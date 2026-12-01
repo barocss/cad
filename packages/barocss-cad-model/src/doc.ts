@@ -2,6 +2,7 @@
 export * from './engine/doc';
 export * from './engine/ids';
 export * from './engine/container';
+export * from './engine/meshSnapshot';
 export * from './engine/migrate';
 export * from './engine/blobs';
 export * from './engine/render';

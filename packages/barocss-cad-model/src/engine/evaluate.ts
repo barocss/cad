@@ -1,3 +1,4 @@
+import { bearingContextOf } from './bearingContext';
 import { checkDrawingBodyOwner } from './drawingScopeCheck';
 import type { DrawingBodySelector } from '../doc/drawingScopeTypes';
 import { sewGapLocation } from './sewGapLocation';
@@ -181,6 +182,31 @@ export interface RebuildData { evaluated: readonly string[]; reused: readonly st
 const ALUMINIUM = 2.7;
 // The last successful evaluation: unchanged features are reused by the next one.
 let last: CadPartSnapshot | null = null;
+const PART_SNAPSHOT_CACHE_LIMIT = 8;
+const partSnapshotCache = new Map<string, CadPartSnapshot>();
+function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
+  partSnapshotCache.delete(key);
+  partSnapshotCache.set(key, snapshot);
+  while (partSnapshotCache.size > PART_SNAPSHOT_CACHE_LIMIT) {
+    const oldest = partSnapshotCache.keys().next().value;
+    if (oldest === undefined) break;
+    partSnapshotCache.delete(oldest);
+  }
+}
+function snapshotForDoc(doc: StudioDoc, build: () => CadPartSnapshot, options?: EvalOperationOptions): CadPartSnapshot {
+  if (options?.signal?.aborted) throw new CadOperationAbortError();
+  if (bearingContextOf(doc) || options?.onProgress) return build();
+  const key = evaluationKey(doc);
+  const hit = partSnapshotCache.get(key);
+  if (hit) {
+    partSnapshotCache.delete(key);
+    partSnapshotCache.set(key, hit);
+    return hit;
+  }
+  const built = build();
+  rememberPartSnapshot(key, built);
+  return built;
+}
 
 // Unchanged features keep their B-rep objects from one evaluation to the next: their tessellation (per
 // quality) and mass properties are worked out once. The meshes handed out are copies (the worker
@@ -265,6 +291,8 @@ function touchField(brep: Brep, mesh: DisplayMesh): { lumpTouch?: [number, numbe
 }
 /** A body's evaluated result: its mesh, and its volume, mass, centroid and inertia when it has a volume. */
 function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision: number, quality: number, counts?: Map<ModelNode, number>): BodyResult {
+  //Tessellate/cache the display mesh first so downstream area/mass quadrature shares the q=8 tessellation pass.
+  const mesh = meshOf(o.brep, revision, quality);
   // (O18: a member's cut piece needs its volume, so a member's mass is never deferred.)
   const known = masses.get(o.brep), defer = deferring && known === undefined && !o.member;
   const m = defer ? null : massOfBrep(o);
@@ -331,7 +359,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
+  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
@@ -340,8 +368,23 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
 /** The main part's evaluation profiles its features (O10; a reused snapshot keeps the option). */
 const PROFILED = { profile: true } as const;
 export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadPartSnapshot {
+  if (options?.signal?.aborted) throw new CadOperationAbortError();
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
-  return partSnapshot(doc, part => last ? reevaluate(last, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+  if (bearingContextOf(doc) || options?.onProgress) {
+    const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+    return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+  }
+  const key = evaluationKey(doc);
+  const hit = partSnapshotCache.get(key);
+  if (hit?.profile) {
+    partSnapshotCache.delete(key);
+    partSnapshotCache.set(key, hit);
+    return hit;
+  }
+  const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+  const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+  rememberPartSnapshot(key, built);
+  return built;
 }
 const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
 
@@ -569,7 +612,12 @@ export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, s
   try {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
     const evalOpts = options ? { ...PREVIEW, ...options } : PREVIEW;
-    const last = lastPreview[slot], snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts)); lastPreview[slot] = snapshot;
+    const slotLast = lastPreview[slot];
+    const snapshot = snapshotForDoc(doc, () => {
+      const seed = slotLast ?? last ?? lastParts.get('refs') ?? null;
+      return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+    }, options);
+    lastPreview[slot] = snapshot;
     if (slot === 'preview' && cutFeature && emptyExtrudeCut(snapshot, doc, cutFeature)) {
       return { ok: false, revision, wallTime: (performance.now() - t0) / 1000,
         error: { code: 'CUT_NO_MATERIAL', feature: cutFeature, title: 'Cut does not remove any material',
@@ -633,7 +681,11 @@ export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot
   try {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
     doc = skeletonsNow(doc);
-    const last = lastParts.get(slot), snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }, options) : evaluateCadPart(part, undefined, options));
+    const slotLast = lastParts.get(slot);
+    const snapshot = snapshotForDoc(doc, () => {
+      const seed = slotLast ?? last ?? lastPreview.preview ?? null;
+      return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, options) : evaluateCadPart(part, undefined, options));
+    }, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     lastParts.set(slot, snapshot);
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
@@ -651,7 +703,11 @@ export type VolumeEvaluation = { ok: true; volumes: { key: string; volume: numbe
 export function evaluateVolumes(doc: StudioDoc, slot: PartSlot = 'probe', intersection?: number): VolumeEvaluation {
   try {
     doc = skeletonsNow(doc);
-    const last = lastParts.get(slot), snapshot = partSnapshot(doc, part => last ? reevaluate(last, { document: part }) : evaluateCadPart(part)); lastParts.set(slot, snapshot);
+    const slotLast = lastParts.get(slot);
+    const snapshot = snapshotForDoc(doc, () => {
+      const seed = slotLast ?? last ?? lastPreview.preview ?? null;
+      return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }) : evaluateCadPart(part));
+    }); lastParts.set(slot, snapshot);
     const terminal = doc.nodes.length - 1;
     const expected = intersection === terminal && doc.nodes[terminal]?.kind === 'intersect' ? featureId(doc.nodes, terminal) : null;
     // Empty solids are omitted from outputs. Confirm the requested terminal feature ran before reporting empty.
@@ -1279,7 +1335,7 @@ const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSn
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
 export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
+export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
 /** Exact derived bead & rigid placed B-reps reuse cached origin snapshots and transformBrep without redundant per-copy feature evaluation. */
 function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: StudioDoc): CadPartSnapshot['outputs'] {
   const base = placedBase(inst, parent), place = placementOf(inst);

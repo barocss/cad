@@ -1810,11 +1810,17 @@ export class Viewer {
    * kept region, when the first surface after that among the capped meshes (their faces unclipped, every instance) is a
    * back face — that mesh's (instance's) cap, on the plane it came in through; a back face wins a tie. Null: none.
    */
-  private capHit(origin: Vec3, direction: Vec3): { mesh: Mesh; instance: number | null; t: number; plane: number } | null {
+  private capHit(
+    origin: Vec3,
+    direction: Vec3,
+    includeBodies?: ReadonlySet<string>,
+    excludeBodies?: ReadonlySet<string>,
+  ): { mesh: Mesh; instance: number | null; t: number; plane: number } | null {
     if (!this.clip) return null;
     let first: { mesh: Mesh; instance: number | null; t: number; back: boolean; entry: number; plane: number } | null = null;
     for (const m of this.meshes) {
       if (!m.visible || m.geometry.disposed || !this.probed(m)) continue;
+      if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
       for (let i = 0; i < m.instanceCount; i++) {
         const instance = m.instances ? i : null, r = clippedRayFull(m.geometry.data, this.instanceTransform(m, instance), origin, direction, this.clip, true, true);
         if (!r.beyond) continue;
@@ -1857,8 +1863,14 @@ export class Viewer {
    * What is under a point of the canvas (CSS pixels), found on the CPU at once: a ray against the
    * triangles of every visible, pickable mesh (pick() reads the GPU instead and waits for it).
    */
-  raycast(x: number, y: number): PickHit | null {
+  raycast(
+    x: number,
+    y: number,
+    options?: { bodies?: { include?: readonly string[] | ReadonlySet<string>; exclude?: readonly string[] | ReadonlySet<string> } },
+  ): PickHit | null {
     this.alive();
+    const includeBodies = toBodyFilterSet(options?.bodies?.include);
+    const excludeBodies = toBodyFilterSet(options?.bodies?.exclude);
     const cw = this.canvas.clientWidth || this.canvas.width, ch = this.canvas.clientHeight || this.canvas.height;
     this.clipCamera();
     const ray = this.camera.ray((x / cw) * 2 - 1, 1 - (y / ch) * 2, this.aspect);
@@ -1871,18 +1883,20 @@ export class Viewer {
         if (best && ts[k] > best.t) break;
         const leaf = leaves[k], m = S.rayMesh[leaf];
         if (!m.visible || !m.pickable || m.geometry.disposed) continue;
+        if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
         const instance = S.rayInstance[leaf] < 0 ? null : S.rayInstance[leaf], hit = this.meshRay(m, instance, ray.origin, ray.direction);
         if (hit && (!best || hit.t < best.t || (hit.t === best.t && leaf < best.leaf))) best = { mesh: m, triangle: hit.triangle, t: hit.t, instance, cap: hit.cap, plane: hit.plane, leaf };
       }
     } else for (const m of this.meshes) {
       if (!m.visible || !m.pickable || m.geometry.topology !== 'triangles' || m.geometry.disposed) continue;
+      if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
       for (let i = 0; i < m.instanceCount; i++) {
         const instance = m.instances ? i : null, hit = this.meshRay(m, instance, ray.origin, ray.direction);
         if (hit && (!best || hit.t < best.t)) best = { mesh: m, triangle: hit.triangle, t: hit.t, instance, cap: hit.cap, plane: hit.plane, leaf: 0 };
       }
     }
     // (The cap the ray meets, when nearer: G19 — a tie is the cap's, as the cap pass is drawn after the surfaces.)
-    const cap = this.capHit(ray.origin, ray.direction);
+    const cap = this.capHit(ray.origin, ray.direction, includeBodies, excludeBodies);
     if (cap && cap.mesh.pickable && (!best || cap.t <= best.t)) best = { mesh: cap.mesh, triangle: null, t: cap.t, instance: cap.instance, cap: true, plane: cap.plane, leaf: 0 };
     if (!best) return null;
     const point = add(ray.origin, scale(ray.direction, best.t)), faces = best.mesh.geometry.data.faces;
@@ -2180,5 +2194,20 @@ const shadowFrameBlock = new Float32Array(FRAME_BYTES / 4), outputBlock = new Ar
 // (The scene trees' candidates, reused a pick: leaves, where a ray enters them, their order by entry; G9.)
 const candLeaves: number[] = [], candTs: number[] = [], candOrder: number[] = [], markOut: Mesh[] = [];
 const byEntry = (a: number, b: number): number => candTs[a] - candTs[b] || candLeaves[a] - candLeaves[b];
+
+function toBodyFilterSet(value: readonly string[] | ReadonlySet<string> | undefined): ReadonlySet<string> | undefined {
+  if (!value) return undefined;
+  return value instanceof Set ? value : new Set(value as readonly string[]);
+}
+
+function meshAllowedByBodies(
+  name: string | undefined,
+  includeBodies: ReadonlySet<string> | undefined,
+  excludeBodies: ReadonlySet<string> | undefined,
+): boolean {
+  if (excludeBodies && name !== undefined && excludeBodies.has(name)) return false;
+  if (includeBodies && (name === undefined || !includeBodies.has(name))) return false;
+  return true;
+}
 
 export const createViewer = (canvas: HTMLCanvasElement, options?: ViewerOptions): Promise<Viewer> => Viewer.create(canvas, options);

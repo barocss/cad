@@ -2,15 +2,16 @@
 // Callers must recheck their owner after awaiting these helpers, immediately before any adoption or UI write.
 import { emptyDoc, prefixDoc, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
-import { encodeStudioFile, readStudioFile } from '@barocss/cad-model/engine/container';
+import { encodeStudioFile, readStudioFileWithCache } from '@barocss/cad-model/engine/container';
+import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { featureId, nodeIndexOf } from '@barocss/cad-model/engine/ids';
 import { isSplitCapFace } from '@barocss/cad-model/engine/rematch';
 import { verifyReferences, type Problem } from '@barocss/cad-model/engine/references';
 import type { StoredInsetReply } from '../engine/client';
 import { downloadBytes } from '../ui/files';
 
-export function writeDocumentFile(doc: StudioDoc, name: string): void {
-  const bytes = encodeStudioFile(doc);
+export function writeDocumentFile(doc: StudioDoc, name: string, cachedBodies?: readonly BodyResult[]): void {
+  const bytes = encodeStudioFile(doc, cachedBodies?.length ? { cachedBodies } : undefined);
   downloadBytes(bytes, name, bytes[0] === 0x7b ? 'application/json' : 'application/octet-stream');
 }
 
@@ -18,7 +19,7 @@ export function writeDocumentFile(doc: StudioDoc, name: string): void {
 export async function readDocumentFile(file: File, current: () => boolean) {
   const bytes = await file.arrayBuffer();
   if (!current()) return null;
-  const read = await readStudioFile(new Uint8Array(bytes));
+  const read = await readStudioFileWithCache(new Uint8Array(bytes));
   return current() ? read : null;
 }
 

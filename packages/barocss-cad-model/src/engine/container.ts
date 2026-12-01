@@ -12,6 +12,8 @@
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
 import { readStudioDoc } from './migrate';
 import type { StudioDoc } from '../doc/types';
+import { decodeDisplayMeshSnapshot, encodeDisplayMeshSnapshot } from './meshSnapshot';
+import type { BodyResult } from './evaluate';
 import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentSectionViews } from './sectionViews';
@@ -25,6 +27,11 @@ import { canonical, fnv64 } from '../util/revision';
 const MAGIC = 'BCADPACK', VERSION = 1;
 const pad8 = (n: number) => (n + 7) & ~7;
 
+
+export interface EncodeStudioFileOptions {
+  /** Optional evaluated display bodies persisted as a fast instant-open cache chunk (`display-mesh-cache`). */
+  readonly cachedBodies?: readonly BodyResult[];
+}
 
 function validateSerializedDocRoundTrip(docJson: string): void {
   let decodedJson: string;
@@ -43,8 +50,8 @@ function validateSerializedDocRoundTrip(docJson: string): void {
   }
 }
 
-/** The file's bytes: plain JSON (indented, as before) without blobs; the container with them. Throws when a named blob is missing or fails round-trip validation. */
-export function encodeStudioFile(doc: StudioDoc): Uint8Array {
+/** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
+export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptions): Uint8Array {
   validateRoundedInsetDocument(doc, true);
   assertSavedDrawingDocument(doc);
   assertRouteBundleDocument(doc);
@@ -56,14 +63,15 @@ export function encodeStudioFile(doc: StudioDoc): Uint8Array {
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const planeProblem = planeAlongPathDocumentProblem(doc);
   if (planeProblem) throw refusal('BAD_REFERENCE', planeProblem);
-  return encodeDocument(doc);
+  return encodeDocument(doc, options?.cachedBodies);
 }
 
-function encodeDocument(doc: StudioDoc): Uint8Array {
+function encodeDocument(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): Uint8Array {
   const refs = [...blobRefs(doc)];
+  const hasCache = !!cachedBodies?.length;
   let docJson: string;
   try {
-    docJson = refs.length ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+    docJson = (refs.length || hasCache) ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
   } catch (error) {
     throw refusal('VALUE', `Cannot save .bcad: document serialization failed (${error instanceof Error ? error.message : String(error)}).`);
   }
@@ -72,13 +80,19 @@ function encodeDocument(doc: StudioDoc): Uint8Array {
   }
   validateSerializedDocRoundTrip(docJson);
   const enc = new TextEncoder();
-  if (!refs.length) return enc.encode(docJson);
+  if (!refs.length && !hasCache) return enc.encode(docJson);
   const chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
   chunks.push({ header: enc.encode(JSON.stringify({ kind: 'document' })), payload: enc.encode(docJson) });
   for (const h of refs) {
     const a = getBlob(h);
     if (!a) throw refusal('MESH_NOT_LOADED', `the mesh data ${h.slice(0, 12)}… is not loaded: it cannot be saved`);
     chunks.push({ header: enc.encode(JSON.stringify({ kind: 'blob', sha256: h, dtype: blobTypeOf(a), count: a.length })), payload: new Uint8Array(a.buffer, a.byteOffset, a.byteLength) });
+  }
+  if (hasCache) {
+    chunks.push({
+      header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
+      payload: encodeDisplayMeshSnapshot(cachedBodies!, doc),
+    });
   }
   let size = 16; for (const c of chunks) size += 8 + pad8(c.header.length) + pad8(c.payload.length);
   const out = new Uint8Array(size), view = new DataView(out.buffer);
@@ -95,24 +109,21 @@ function encodeDocument(doc: StudioDoc): Uint8Array {
 /** Whether the bytes are a container (else plain JSON text). */
 export const isContainer = (bytes: Uint8Array) => bytes.length >= 16 && new TextDecoder().decode(bytes.subarray(0, 8)) === MAGIC;
 
-/**
- * A file's document text, its blobs checked and put in the store (a container), or the text as it is (plain
- * JSON). Refused when a blob's bytes do not hash to its name, or the container is cut short or from a newer studio.
- */
-export async function decodeStudioFile(bytes: Uint8Array): Promise<{ text: string; blobs: number }> {
-  if (!isContainer(bytes)) return { text: new TextDecoder().decode(bytes), blobs: 0 };
+async function decodeStudioContainer(bytes: Uint8Array): Promise<{ text: string; blobs: number; meshCacheBytes: Uint8Array | null }> {
+  if (!isContainer(bytes)) return { text: new TextDecoder().decode(bytes), blobs: 0, meshCacheBytes: null };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), dec = new TextDecoder();
   const version = view.getUint32(8, true), count = view.getUint32(12, true);
   if (version > VERSION) throw refusal('CONTAINER_NEWER', `this file was saved by a newer cad-studio (container version ${version}; this one reads ${VERSION})`);
-  let at = 16, text: string | null = null, blobs = 0;
+  let at = 16, text: string | null = null, blobs = 0, meshCacheBytes: Uint8Array | null = null;
   for (let k = 0; k < count; k++) {
     if (at + 8 > bytes.length) throw refusal('CONTAINER_DAMAGED', 'the file is cut short');
     const hl = view.getUint32(at, true), pl = view.getUint32(at + 4, true); at += 8;
     if (at + pad8(hl) + pl > bytes.length) throw refusal('CONTAINER_DAMAGED', 'the file is cut short');
-    const header = JSON.parse(dec.decode(bytes.subarray(at, at + hl))) as { kind: string; sha256?: string; dtype?: BlobType; count?: number };
+    const header = JSON.parse(dec.decode(bytes.subarray(at, at + hl))) as { kind: string; sha256?: string; dtype?: BlobType; count?: number; format?: string };
     at += pad8(hl);
     const payload = bytes.subarray(at, at + pl); at += pad8(pl);
     if (header.kind === 'document') { text = dec.decode(payload); continue; }
+    if (header.kind === 'display-mesh-cache' && header.format === 'bcad-mesh-v1') { meshCacheBytes = payload; continue; }
     if (header.kind !== 'blob') continue;
     const width = header.dtype === 'f64' ? 8 : header.dtype === 'u32' || header.dtype === 'f32' || header.dtype === 'i32' ? 4 : header.dtype === 'u8' ? 1 : 0;
     if (!width || typeof header.count !== 'number' || !Number.isSafeInteger(header.count) || header.count < 0 || header.count * width !== pl || typeof header.sha256 !== 'string') throw refusal('CONTAINER_DAMAGED', 'a mesh chunk is malformed');
@@ -122,6 +133,15 @@ export async function decodeStudioFile(bytes: Uint8Array): Promise<{ text: strin
     putKnownBlob(header.sha256, array); blobs++;
   }
   if (text === null) throw refusal('CONTAINER_DAMAGED', 'the file has no document');
+  return { text, blobs, meshCacheBytes };
+}
+
+/**
+ * A file's document text, its blobs checked and put in the store (a container), or the text as it is (plain
+ * JSON). Refused when a blob's bytes do not hash to its name, or the container is cut short or from a newer studio.
+ */
+export async function decodeStudioFile(bytes: Uint8Array): Promise<{ text: string; blobs: number }> {
+  const { text, blobs } = await decodeStudioContainer(bytes);
   return { text, blobs };
 }
 
@@ -139,6 +159,24 @@ export async function readStudioFile(bytes: Uint8Array): Promise<ReturnType<type
   const missing = missingBlobs(read.doc);
   if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
   return read;
+}
+
+/** Decode a .bcad file and hydrate any matching instant-open `display-mesh-cache` chunk when valid. */
+export async function readStudioFileWithCache(
+  bytes: Uint8Array,
+): Promise<({ doc: StudioDoc; notes: string[]; cachedBodies?: BodyResult[] }) | { error: string }> {
+  let decoded: { text: string; blobs: number; meshCacheBytes: Uint8Array | null };
+  try { decoded = await decodeStudioContainer(bytes); }
+  catch (e) {
+    if (isRefusal(e)) return { error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
+    return { error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
+  }
+  const read = readStudioDoc(decoded.text);
+  if ('error' in read) return read;
+  const missing = missingBlobs(read.doc);
+  if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
+  const snapshot = decoded.meshCacheBytes ? decodeDisplayMeshSnapshot(decoded.meshCacheBytes, read.doc) : null;
+  return snapshot ? { ...read, cachedBodies: snapshot.bodies } : read;
 }
 
 // Raw snapshot admission is distinct from a reader's normalized/defaulted result.

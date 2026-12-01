@@ -130,19 +130,72 @@ export function planar(surface: Surface): { origin: Point; normal: Point; e1: Po
   const e1 = unit(u), normal = unit(n); return { origin: p00, normal, e1, e2: cross(normal, e1) };
 }
 
-export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh { return tessellate(brep, options, null); }
+interface CachedFullTessellation {
+  readonly facesRef: Brep['faces'];
+  readonly edgesRef: Brep['edges'];
+  readonly verticesRef: Brep['vertices'];
+  readonly mesh: BrepMesh;
+  readonly parameters: Map<string, FaceParameters>;
+  readonly segments: Map<string, EdgeSegment>;
+  readonly edgeParameters: Map<BrepEdge, readonly number[]>;
+}
+const fullTessellations = new WeakMap<Brep, Map<number, CachedFullTessellation>>();
+
+function clampPerQuarter(options: BrepTessellationOptions = {}): number {
+  return Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
+}
+
+function getOrBuildFullTessellation(brep: Brep, options: BrepTessellationOptions = {}): CachedFullTessellation {
+  const perQuarter = clampPerQuarter(options);
+  let byQ = fullTessellations.get(brep);
+  const existing = byQ?.get(perQuarter);
+  if (
+    existing
+    && existing.facesRef === brep.faces
+    && existing.edgesRef === brep.edges
+    && existing.verticesRef === brep.vertices
+  ) {
+    return existing;
+  }
+  const parameters = new Map<string, FaceParameters>();
+  const segments = new Map<string, EdgeSegment>();
+  const edgeParameters = new Map<BrepEdge, readonly number[]>();
+  const mesh = tessellate(brep, options, parameters, null, segments, undefined, edgeParameters);
+  const entry: CachedFullTessellation = {
+    facesRef: brep.faces,
+    edgesRef: brep.edges,
+    verticesRef: brep.vertices,
+    mesh,
+    parameters,
+    segments,
+    edgeParameters,
+  };
+  if (!byQ) {
+    byQ = new Map();
+    fullTessellations.set(brep, byQ);
+  }
+  byQ.set(perQuarter, entry);
+  return entry;
+}
+
+export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh {
+  return getOrBuildFullTessellation(brep, options).mesh;
+}
 
 /** Retain the final native stations of the same mesh, including any shared-edge refinement. */
 export function tessellateBrepWithEdgeParameters(brep: Brep, options: BrepTessellationOptions = {}) {
-  const edgeParameters = new Map<BrepEdge, readonly number[]>();
-  return { mesh: tessellate(brep, options, null, null, null, undefined, edgeParameters), edgeParameters };
+  const cached = getOrBuildFullTessellation(brep, options);
+  return { mesh: cached.mesh, edgeParameters: cached.edgeParameters };
 }
 
 /** Internal HLR preparation: retain face UV parameters (and optional loft edge stations) in one pass. */
 export function tessellateBrepForHiddenLine(brep: Brep, options: BrepTessellationOptions = {}, trackEdges = false) {
-  const parameters = new Map<string, FaceParameters>();
-  const edgeParameters = trackEdges ? new Map<BrepEdge, readonly number[]>() : undefined;
-  return { mesh: tessellate(brep, options, parameters, null, null, undefined, edgeParameters), edgeParameters, parameters };
+  const cached = getOrBuildFullTessellation(brep, options);
+  return {
+    mesh: cached.mesh,
+    edgeParameters: trackEdges ? cached.edgeParameters : undefined,
+    parameters: cached.parameters,
+  };
 }
 
 /** A face's vertices in a parameter domain of its surface, and the exact surface there (mass quadrature). */
@@ -163,6 +216,31 @@ export interface FaceParameters {
 /** An edge's stretch between two of its samples: its curve, and the parameters at `from` (a sample point) and at the other end. */
 export interface EdgeSegment { readonly curve: Curve; readonly from: Point; readonly tFrom: number; readonly tTo: number }
 export function tessellateBrepWithParameters(brep: Brep, options: BrepTessellationOptions = {}, only: ReadonlySet<string> | null = null, capacity?: NativeMeshPreparationGuard): { mesh: BrepMesh; parameters: Map<string, FaceParameters>; segments: Map<string, EdgeSegment> } {
+  if (!capacity) {
+    if (only === null) {
+      const cached = getOrBuildFullTessellation(brep, options);
+      return { mesh: cached.mesh, parameters: cached.parameters, segments: cached.segments };
+    }
+    const perQuarter = clampPerQuarter(options);
+    const cached = fullTessellations.get(brep)?.get(perQuarter);
+    if (
+      cached
+      && cached.facesRef === brep.faces
+      && cached.edgesRef === brep.edges
+      && cached.verticesRef === brep.vertices
+    ) {
+      const faces: BrepMeshFace[] = [];
+      for (let i = 0; i < cached.mesh.faces.length; i++) {
+        const f = cached.mesh.faces[i];
+        if (only.has(f.faceId)) faces.push(f);
+      }
+      return {
+        mesh: { ...cached.mesh, faces },
+        parameters: cached.parameters,
+        segments: cached.segments,
+      };
+    }
+  }
   const parameters = new Map<string, FaceParameters>(), segments = new Map<string, EdgeSegment>();
   return { mesh: tessellate(brep, options, parameters, only, segments, capacity), parameters, segments };
 }

@@ -12,7 +12,9 @@ import { applyMerge, type MergeResult, type Resolutions } from '@barocss/cad-mod
 import { BarocssError } from '@barocss/cad/api';
 import { browserProject, pickFolder, recentFolder, reopenFolder } from './access';
 import { createCloudStore, type CloudProjectStore, type CloudStoreOptions } from './cloudStore';
-import { clearAutosave, partsOf, readAutosave, readPart, readVersions, writeAutosave, writePart, writeVersions, rememberSavedCheckpoint } from './project';
+import { clearAutosave, partsOf, readAutosave, readCachedBodies, readPart, readVersions, writeAutosave, writeCachedBodies, writePart, writeVersions, rememberSavedCheckpoint } from './project';
+import { stageInstantOpenBodies } from '../files/instantOpenCache';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import type { ProjectStore, StoreEntry, StoreFile } from './store';
 import type { DirHandle } from './handleStore';
 import { linkedRevisions, type Linked } from './linked';
@@ -205,6 +207,10 @@ export function useProject(cb: ProjectCallbacks) {
           if (call.current.confirmOpen) {
             if (!(await call.current.confirmOpen(focus)) || !current() || (call.current.canOpen && !call.current.canOpen())) return false;
           }
+          const targetDoc = prepared?.doc ?? r.doc;
+          const cachedBodies = r.cachedBodies ?? await readCachedBodies(store, path, targetDoc);
+          if (!current()) return false;
+          if (cachedBodies?.length) stageInstantOpenBodies(targetDoc, cachedBodies);
           const accepted = call.current.onOpened(r.doc, path, r.notes, prepared);
           if (accepted === false) return false;
           if (accepted) owner.scope = accepted;
@@ -248,7 +254,7 @@ export function useProject(cb: ProjectCallbacks) {
       async save(doc: StudioDoc, name: string, onCurrent?: () => void, versionWrite?: {
         expect: string | null;
         didWrite(receipt: StoreFile): void;
-      }) {
+      }, cachedBodies?: readonly BodyResult[]) {
         const store = live.current.store; if (!store) return false;
         const part = live.current.part, path = part ?? partPathOf(name);
         if (saves.current.path !== path) invalidateSaves(path);
@@ -262,6 +268,7 @@ export function useProject(cb: ProjectCallbacks) {
         const checkpoint = preceding?.checkpoint;
         try {
           const written = await writePart(store, path, doc, { expect: versionWrite ? versionWrite.expect : part ? tags.current.part : null });
+          if (cachedBodies?.length) void writeCachedBodies(store, path, doc, cachedBodies);
           versionWrite?.didWrite(written);
           if (!current() || !acceptSaveReceipt(owner, order)) return false;
           // A newer document edit must not leave this file's tag behind its own successful write.

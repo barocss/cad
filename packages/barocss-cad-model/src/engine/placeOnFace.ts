@@ -1,6 +1,6 @@
 // Place on Face / Drag-on-Surface core geometry, frame alignment, surface raycasting,
 // face-boundary clamping, and deterministic kernel feature lowering.
-import { CadPartLimits, type CadPartFeature } from '@barocss/cad';
+import { CadPartLimits, triangleBvh, type CadPartFeature, type TriangleBvh } from '@barocss/cad';
 import { featureId } from '../doc/ids';
 import type { Axis, BodyRef, ModelNode, PartInstance, PlaceOnFaceNode, StudioDoc } from '../doc/types';
 import { DEG, type Mat3 } from '../util/rotation';
@@ -512,6 +512,73 @@ function closestPointOnTriangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3): { point: Ve
   return { point: add(a, add(scale(ab, u), scale(ac, v))), w, u, v };
 }
 
+interface CachedMeshBvh {
+  readonly positions: DisplayMesh['positions'];
+  readonly indices: DisplayMesh['indices'];
+  readonly bvh: TriangleBvh;
+}
+
+const meshBvhCache = new WeakMap<DisplayMesh, CachedMeshBvh>();
+let meshBvhStack = new Int32Array(256);
+
+function growMeshBvhStack(): void {
+  const next = new Int32Array(meshBvhStack.length * 2);
+  next.set(meshBvhStack);
+  meshBvhStack = next;
+}
+
+function getMeshBvh(mesh: DisplayMesh): TriangleBvh {
+  const hit = meshBvhCache.get(mesh);
+  if (hit && hit.positions === mesh.positions && hit.indices === mesh.indices) return hit.bvh;
+  const bvh = triangleBvh(mesh.positions, mesh.indices);
+  meshBvhCache.set(mesh, { positions: mesh.positions, indices: mesh.indices, bvh });
+  return bvh;
+}
+
+function toStringSet(value: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> | undefined {
+  if (!value) return undefined;
+  return value instanceof Set ? value : new Set(value as readonly string[]);
+}
+
+function boxEnter(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  ix: number, iy: number, iz: number,
+  minX: number, minY: number, minZ: number,
+  maxX: number, maxY: number, maxZ: number,
+  maxT: number,
+): number {
+  let t0 = 0, t1 = maxT;
+  if (Math.abs(dx) < 1e-12) {
+    if (ox < minX - 1e-6 || ox > maxX + 1e-6) return Infinity;
+  } else {
+    let a = (minX - ox) * ix, b = (maxX - ox) * ix;
+    if (a > b) { const tmp = a; a = b; b = tmp; }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    if (t0 > t1) return Infinity;
+  }
+  if (Math.abs(dy) < 1e-12) {
+    if (oy < minY - 1e-6 || oy > maxY + 1e-6) return Infinity;
+  } else {
+    let a = (minY - oy) * iy, b = (maxY - oy) * iy;
+    if (a > b) { const tmp = a; a = b; b = tmp; }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    if (t0 > t1) return Infinity;
+  }
+  if (Math.abs(dz) < 1e-12) {
+    if (oz < minZ - 1e-6 || oz > maxZ + 1e-6) return Infinity;
+  } else {
+    let a = (minZ - oz) * iz, b = (maxZ - oz) * iz;
+    if (a > b) { const tmp = a; a = b; b = tmp; }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    if (t0 > t1) return Infinity;
+  }
+  return t0;
+}
+
 /**
  * Raycast across candidate body/instance meshes in float64 to locate the closest surface hit
  * and compute its exact outward normal (analytic plane, analytic cylinder, or smooth curved normal).
@@ -523,11 +590,20 @@ export function sampleMeshSurfaceHit(
   options?: {
     skipBodyKeys?: ReadonlySet<string>;
     skipInstanceIds?: ReadonlySet<string>;
+    bodies?: {
+      include?: ReadonlySet<string> | readonly string[];
+      exclude?: ReadonlySet<string> | readonly string[];
+    };
   },
 ): SurfaceRayHit | null {
   const dir = safeUnit(rayDir);
   if (!dir) return null;
   const o = rayOrigin;
+  const ox = o[0], oy = o[1], oz = o[2];
+  const dx = dir[0], dy = dir[1], dz = dir[2];
+  const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
+  const includeBodies = toStringSet(options?.bodies?.include);
+  const excludeBodies = toStringSet(options?.bodies?.exclude);
   let bestT = Infinity;
   let best: {
     candidate: SurfaceCandidate;
@@ -540,55 +616,82 @@ export function sampleMeshSurfaceHit(
     triNormal: Vec3;
   } | null = null;
 
+  const hitsAabb: { candidate: SurfaceCandidate; tEnter: number }[] = [];
   for (const candidate of candidates) {
     if (options?.skipBodyKeys?.has(candidate.bodyKey)) continue;
     if (candidate.instanceId && options?.skipInstanceIds?.has(candidate.instanceId)) continue;
+    if (excludeBodies && (excludeBodies.has(candidate.bodyKey) || (candidate.instanceId && excludeBodies.has(candidate.instanceId)))) continue;
+    if (includeBodies && !includeBodies.has(candidate.bodyKey) && !(candidate.instanceId && includeBodies.has(candidate.instanceId))) continue;
     const { mesh } = candidate;
+    if (mesh.indices.length < 3) continue;
     const { min, max } = mesh.bounds;
-    let t0 = 0, t1 = bestT;
-    let miss = false;
-    for (let k = 0; k < 3; k++) {
-      if (Math.abs(dir[k]) < 1e-12) {
-        if (o[k] < min[k] - 1e-6 || o[k] > max[k] + 1e-6) { miss = true; break; }
+    const tEnter = boxEnter(ox, oy, oz, dx, dy, dz, ix, iy, iz, min[0], min[1], min[2], max[0], max[1], max[2], Infinity);
+    if (tEnter < Infinity) hitsAabb.push({ candidate, tEnter });
+  }
+  hitsAabb.sort((a, b) => a.tEnter - b.tEnter);
+
+  for (let ci = 0; ci < hitsAabb.length; ci++) {
+    const { candidate, tEnter } = hitsAabb[ci];
+    if (tEnter >= bestT) break;
+    const { mesh } = candidate;
+    const bvh = getMeshBvh(mesh);
+    const P = bvh.positions, I = bvh.indices, B = bvh.box, F = mesh.faceOfVertex;
+    const pad = Math.max(1e-7, 1e-7 * bvh.size);
+    let top = 0;
+    meshBvhStack[top++] = 0;
+    while (top > 0) {
+      const node = meshBvhStack[--top];
+      const nb = 6 * node;
+      if (boxEnter(ox, oy, oz, dx, dy, dz, ix, iy, iz, B[nb] - pad, B[nb + 1] - pad, B[nb + 2] - pad, B[nb + 3] + pad, B[nb + 4] + pad, B[nb + 5] + pad, bestT) === Infinity) {
         continue;
       }
-      let a = (min[k] - o[k]) / dir[k], b = (max[k] - o[k]) / dir[k];
-      if (a > b) [a, b] = [b, a];
-      t0 = Math.max(t0, a);
-      t1 = Math.min(t1, b);
-      if (t0 > t1) { miss = true; break; }
-    }
-    if (miss) continue;
-
-    const P = mesh.positions, I = mesh.indices, F = mesh.faceOfVertex;
-    for (let idx = 0; idx < I.length; idx += 3) {
-      const ia = I[idx], ib = I[idx + 1], ic = I[idx + 2];
-      const ax = P[ia * 3], ay = P[ia * 3 + 1], az = P[ia * 3 + 2];
-      const e1x = P[ib * 3] - ax, e1y = P[ib * 3 + 1] - ay, e1z = P[ib * 3 + 2] - az;
-      const e2x = P[ic * 3] - ax, e2y = P[ic * 3 + 1] - ay, e2z = P[ic * 3 + 2] - az;
-      const qx = dir[1] * e2z - dir[2] * e2y;
-      const qy = dir[2] * e2x - dir[0] * e2z;
-      const qz = dir[0] * e2y - dir[1] * e2x;
-      const det = e1x * qx + e1y * qy + e1z * qz;
-      if (Math.abs(det) < 1e-12) continue;
-      const invDet = 1 / det;
-      const sx = o[0] - ax, sy = o[1] - ay, sz = o[2] - az;
-      const u = (sx * qx + sy * qy + sz * qz) * invDet;
-      if (u < -1e-7 || u > 1 + 1e-7) continue;
-      const rx = sy * e1z - sz * e1y;
-      const ry = sz * e1x - sx * e1z;
-      const rz = sx * e1y - sy * e1x;
-      const v = (dir[0] * rx + dir[1] * ry + dir[2] * rz) * invDet;
-      if (v < -1e-7 || u + v > 1 + 1e-7) continue;
-      const t = (e2x * rx + e2y * ry + e2z * rz) * invDet;
-      if (t > 1e-6 && t < bestT) {
-        bestT = t;
-        const tn: Vec3 = [
-          e1y * e2z - e1z * e2y,
-          e1z * e2x - e1x * e2z,
-          e1x * e2y - e1y * e2x,
-        ];
-        best = { candidate, faceIndex: F[ia], ia, ib, ic, u: Math.max(0, Math.min(1, u)), v: Math.max(0, Math.min(1, v)), triNormal: tn };
+      const left = bvh.left[node];
+      if (left < 0) {
+        const end = bvh.start[node] + bvh.count[node];
+        for (let k = bvh.start[node]; k < end; k++) {
+          const tri = bvh.order[k], off = tri * 3;
+          const ia = I[off], ib = I[off + 1], ic = I[off + 2];
+          const ax = P[ia * 3], ay = P[ia * 3 + 1], az = P[ia * 3 + 2];
+          const e1x = P[ib * 3] - ax, e1y = P[ib * 3 + 1] - ay, e1z = P[ib * 3 + 2] - az;
+          const e2x = P[ic * 3] - ax, e2y = P[ic * 3 + 1] - ay, e2z = P[ic * 3 + 2] - az;
+          const qx = dy * e2z - dz * e2y;
+          const qy = dz * e2x - dx * e2z;
+          const qz = dx * e2y - dy * e2x;
+          const det = e1x * qx + e1y * qy + e1z * qz;
+          if (Math.abs(det) < 1e-12) continue;
+          const invDet = 1 / det;
+          const sx = ox - ax, sy = oy - ay, sz = oz - az;
+          const u = (sx * qx + sy * qy + sz * qz) * invDet;
+          if (u < -1e-7 || u > 1 + 1e-7) continue;
+          const rx = sy * e1z - sz * e1y;
+          const ry = sz * e1x - sx * e1z;
+          const rz = sx * e1y - sy * e1x;
+          const v = (dx * rx + dy * ry + dz * rz) * invDet;
+          if (v < -1e-7 || u + v > 1 + 1e-7) continue;
+          const t = (e2x * rx + e2y * ry + e2z * rz) * invDet;
+          if (t > 1e-6 && t < bestT) {
+            bestT = t;
+            const tn: Vec3 = [
+              e1y * e2z - e1z * e2y,
+              e1z * e2x - e1x * e2z,
+              e1x * e2y - e1y * e2x,
+            ];
+            best = { candidate, faceIndex: F[ia], ia, ib, ic, u: Math.max(0, Math.min(1, u)), v: Math.max(0, Math.min(1, v)), triNormal: tn };
+          }
+        }
+        continue;
+      }
+      const right = left + 1;
+      const lb = 6 * left, rb = 6 * right;
+      const tl = boxEnter(ox, oy, oz, dx, dy, dz, ix, iy, iz, B[lb] - pad, B[lb + 1] - pad, B[lb + 2] - pad, B[lb + 3] + pad, B[lb + 4] + pad, B[lb + 5] + pad, bestT);
+      const tr = boxEnter(ox, oy, oz, dx, dy, dz, ix, iy, iz, B[rb] - pad, B[rb + 1] - pad, B[rb + 2] - pad, B[rb + 3] + pad, B[rb + 4] + pad, B[rb + 5] + pad, bestT);
+      if (top + 2 > meshBvhStack.length) growMeshBvhStack();
+      if (tl < tr) {
+        if (tr < Infinity) meshBvhStack[top++] = right;
+        if (tl < Infinity) meshBvhStack[top++] = left;
+      } else {
+        if (tl < Infinity) meshBvhStack[top++] = left;
+        if (tr < Infinity) meshBvhStack[top++] = right;
       }
     }
   }

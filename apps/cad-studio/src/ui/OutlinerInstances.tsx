@@ -1,7 +1,8 @@
-import { memo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import { featureLabel, type ModelNode, type PartInstance } from '@barocss/cad-model/engine/doc';
 import { Icon } from './atoms';
 import { hasNestedParts, nestedRows } from '../assembly/nestedSelection';
+import { OUTLINER_ROW_HEIGHT_PX, useContainerVirtualWindow, VIRTUALIZATION_THRESHOLD } from './useVirtualWindow';
 
 // The outliner's placed parts (R1c): the list and each row memoised, so a selection change renders the rows whose look
 // it changes — the App's render on a pick went through all of them (63 ms over 120 rows, G8).
@@ -68,7 +69,47 @@ export const OutlinerInstances = memo(function OutlinerInstances({ instances, se
 }) {
   // (The nested part selected, as its host's row takes it: a path is only ever under its first id.)
   const nested = selection.length === 1 && selection[0].includes('/') ? selection[0] : null;
-  return <>{instances.map(inst => <InstanceRow key={inst.id} inst={inst} selected={selection.includes(inst.id)} only={selection.length === 1 && selection[0] === inst.id}
-    editIndex={edit?.owner === inst.id ? edit.index : null} locked={locked} open={open} nestedSel={nested && nested.startsWith(inst.id + '/') ? nested : null}
-    isolationAction={isolationAction} onToggle={onToggle} registerRow={registerRow} onPick={onPick} onEdit={onEdit} onToggleHidden={onToggleHidden} onToggleGhost={onToggleGhost} iconFor={iconFor} />)}</>;
+  const selectedSet = useMemo(() => new Set(selection), [selection]);
+  const singleSelectedId = selection.length === 1 ? selection[0] : null;
+  const virtualized = instances.length > VIRTUALIZATION_THRESHOLD;
+  const rowHeights = useMemo(() => {
+    if (!virtualized) return [];
+    const heights = new Array<number>(instances.length);
+    for (let i = 0; i < instances.length; i++) {
+      const inst = instances[i];
+      let rows = 1;
+      if (hasNestedParts(inst) && open.has(inst.id)) {
+        rows += nestedRows(inst, open).length;
+      }
+      if (singleSelectedId === inst.id) {
+        for (let k = 0; k < inst.doc.nodes.length; k++) {
+          if (inst.doc.nodes[k].kind === 'bearing') rows++;
+        }
+      }
+      heights[i] = rows * OUTLINER_ROW_HEIGHT_PX;
+    }
+    return heights;
+  }, [virtualized, instances, open, singleSelectedId]);
+  const { anchorRef, range } = useContainerVirtualWindow(virtualized, rowHeights);
+
+  if (!virtualized) {
+    return <>{instances.map(inst => <InstanceRow key={inst.id} inst={inst} selected={selectedSet.has(inst.id)} only={singleSelectedId === inst.id}
+      editIndex={edit?.owner === inst.id ? edit.index : null} locked={locked} open={open} nestedSel={nested && nested.startsWith(inst.id + '/') ? nested : null}
+      isolationAction={isolationAction} onToggle={onToggle} registerRow={registerRow} onPick={onPick} onEdit={onEdit} onToggleHidden={onToggleHidden} onToggleGhost={onToggleGhost} iconFor={iconFor} />)}</>;
+  }
+
+  const visible: ReactNode[] = [];
+  for (let i = range.startIndex; i < range.endIndex; i++) {
+    const inst = instances[i];
+    visible.push(<InstanceRow key={inst.id} inst={inst} selected={selectedSet.has(inst.id)} only={singleSelectedId === inst.id}
+      editIndex={edit?.owner === inst.id ? edit.index : null} locked={locked} open={open} nestedSel={nested && nested.startsWith(inst.id + '/') ? nested : null}
+      isolationAction={isolationAction} onToggle={onToggle} registerRow={registerRow} onPick={onPick} onEdit={onEdit} onToggleHidden={onToggleHidden} onToggleGhost={onToggleGhost} iconFor={iconFor} />);
+  }
+
+  return <>
+    <div ref={anchorRef} data-virtual-list="instances" data-virtual-total={instances.length} style={{ height: 0, overflow: 'hidden' }} aria-hidden="true" />
+    {range.topSpacerPx > 0 && <div style={{ height: range.topSpacerPx, flex: 'none' }} aria-hidden="true" />}
+    {visible}
+    {range.bottomSpacerPx > 0 && <div style={{ height: range.bottomSpacerPx, flex: 'none' }} aria-hidden="true" />}
+  </>;
 });

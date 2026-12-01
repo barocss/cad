@@ -13,6 +13,19 @@ import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { cross, dist as distance, dot } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
+import {
+  brepSurfaceDigest,
+  curveDigest,
+  edgeEndpointKey,
+  faceWindingKey,
+  getCachedEdgeEndpointGap,
+  getCachedPcurveGap,
+  hasCachedFaceWinding,
+  pcurveSampleKey,
+  setCachedEdgeEndpointGap,
+  setCachedFaceWinding,
+  setCachedPcurveGap,
+} from './brep-check-cache.js';
 import { facetPatchProblem, facetVectorArea } from '../mesh/facet-patch.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
@@ -302,6 +315,18 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   };
   const validSurfaces = new Set<Surface>();
   const outerLoopByFace = new Map<string, BrepLoop>();
+  const surfaceHashCache = new Map<Surface | FacetPatch, string>();
+  const curveHashCache = new Map<Curve, string>();
+  const getSurfaceHash = (s: Surface | FacetPatch): string => {
+    let h = surfaceHashCache.get(s);
+    if (h === undefined) { h = brepSurfaceDigest(s); surfaceHashCache.set(s, h); }
+    return h;
+  };
+  const getCurveHash = (c: Curve): string => {
+    let h = curveHashCache.get(c);
+    if (h === undefined) { h = curveDigest(c); curveHashCache.set(c, h); }
+    return h;
+  };
   for (let fi = 0; fi < brep.faces.length; fi++) {
     const f = brep.faces[fi];
     need(shells, f.shell, `face ${f.id}`);
@@ -325,20 +350,33 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   }
   for (let ei = 0; ei < brep.edges.length; ei++) {
     const e = brep.edges[ei];
+    const pv0 = vertices.get(e.vertices[0]), pv1 = vertices.get(e.vertices[1]);
+    let eCacheKey: string | undefined;
+    if (pv0 && pv1) {
+      eCacheKey = edgeEndpointKey(getCurveHash(e.curve), pv0.point, pv1.point);
+      const cached = getCachedEdgeEndpointGap(eCacheKey);
+      if (cached !== undefined && cached.g0 <= Math.max(pv0.tolerance, e.tolerance) && cached.g1 <= Math.max(pv1.tolerance, e.tolerance)) {
+        if (cached.g0 > maximumVertexGap) maximumVertexGap = cached.g0;
+        if (cached.g1 > maximumVertexGap) maximumVertexGap = cached.g1;
+        continue;
+      }
+    }
     try { validateCurve(e.curve); } catch (err) { add('geometry', `edge ${e.id} curve: ${(err as Error).message}`); continue; }
     const v0 = need(vertices, e.vertices[0], `edge ${e.id}`), v1 = need(vertices, e.vertices[1], `edge ${e.id}`);
     const cp = e.curve.controlPoints, w = e.curve.weights, last = cp.length - 1;
     const t0 = e.curve.knots[e.curve.degree], t1 = e.curve.knots[cp.length];
+    let g0 = 0, g1 = 0, edgeValid = true;
     if (v0) {
       const p0 = w[0] === 1 ? cp[0] : getCurveEv(e.curve)(t0);
-      const gap = distance(p0, v0.point); if (gap > maximumVertexGap) maximumVertexGap = gap;
-      if (gap > Math.max(v0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v0.id}`);
-    }
+      g0 = distance(p0, v0.point); if (g0 > maximumVertexGap) maximumVertexGap = g0;
+      if (g0 > Math.max(v0.tolerance, e.tolerance)) { add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${v0.id}`); edgeValid = false; }
+    } else edgeValid = false;
     if (v1) {
       const p1 = w[last] === 1 ? cp[last] : getCurveEv(e.curve)(t1);
-      const gap = distance(p1, v1.point); if (gap > maximumVertexGap) maximumVertexGap = gap;
-      if (gap > Math.max(v1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${gap} mm from vertex ${v1.id}`);
-    }
+      g1 = distance(p1, v1.point); if (g1 > maximumVertexGap) maximumVertexGap = g1;
+      if (g1 > Math.max(v1.tolerance, e.tolerance)) { add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${v1.id}`); edgeValid = false; }
+    } else edgeValid = false;
+    if (edgeValid && eCacheKey !== undefined) setCachedEdgeEndpointGap(eCacheKey, g0, g1);
   }
 
   // Loops: coedges form one next/prev cycle in listed order, and consecutive coedges share a vertex.
@@ -420,22 +458,32 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!c.pcurve) continue;
     const edge = edges.get(c.edge), face = faces.get(loops.get(c.loop)?.face ?? '');
     if (!edge || !face || face.surface.kind === 'facets') continue;
-    const edgeEv = getCurveEv(edge.curve), pcurveEv = curveEvaluator(c.pcurve);
     const t0 = edge.curve.knots[edge.curve.degree], t1 = edge.curve.knots[edge.curve.controlPoints.length];
     const p0 = c.pcurve.knots[c.pcurve.degree], p1 = c.pcurve.knots[c.pcurve.controlPoints.length];
     if (p0 !== t0 || p1 !== t1) { add('geometry', `coedge ${c.id} pcurve domain differs from its edge`); continue; }
-    const S = face.surface, surfEv = getSurfEv(S);
+    const S = face.surface;
+    const pcKey = pcurveSampleKey(getSurfaceHash(S), c, getCurveHash(edge.curve), samples);
+    const cachedGap = getCachedPcurveGap(pcKey);
+    if (cachedGap !== undefined && cachedGap <= edge.tolerance) {
+      if (cachedGap > maximumPcurveGap) maximumPcurveGap = cachedGap;
+      continue;
+    }
+    const edgeEv = getCurveEv(edge.curve), pcurveEv = curveEvaluator(c.pcurve);
+    const surfEv = getSurfEv(S);
     const u0 = S.knotsU[S.degreeU], u1 = S.knotsU[S.controlPoints.length];
     const v0 = S.knotsV[S.degreeV], v1 = S.knotsV[S.controlPoints[0].length];
+    let localMaxGap = 0, pcurveOk = true;
     for (let k = 0; k < samples; k++) {
       const t = t0 + (t1 - t0) * k / (samples - 1), uv = pcurveEv(t);
-      if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); break; }
+      if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); pcurveOk = false; break; }
       surfEv(Math.min(u1, Math.max(u0, uv[0])), Math.min(v1, Math.max(v0, uv[1])), _bcP0);
       const ep = edgeEv(t);
       const gap = Math.hypot(_bcP0[0] - ep[0], _bcP0[1] - ep[1], _bcP0[2] - ep[2]);
+      if (gap > localMaxGap) localMaxGap = gap;
       maximumPcurveGap = Math.max(maximumPcurveGap, gap);
-      if (gap > edge.tolerance) { add('geometry', `coedge ${c.id} pcurve is ${gap} mm off its edge`); break; }
+      if (gap > edge.tolerance) { add('geometry', `coedge ${c.id} pcurve is ${gap} mm off its edge`); pcurveOk = false; break; }
     }
+    if (pcurveOk && validSurfaces.has(S)) setCachedPcurveGap(pcKey, localMaxGap);
   }
 
   // Connectivity: the faces of a shell form one component through twin coedges.
@@ -503,13 +551,13 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     const surf = f.surface as Surface;
     if (!validSurfaces.has(surf)) continue;
     const oc = outer.coedges;
-    const uses: { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[] = [];
-    let validUses = true, extent = 0;
+    const isPlanar = planarSurface(surf);
+    let maxTol = 0, extent = 0, validUses = true;
     for (let ci = 0; ci < oc.length; ci++) {
       const ce = coedges.get(oc[ci]);
       const e = ce ? edges.get(ce.edge) : undefined;
       if (!ce || !e) { validUses = false; break; }
-      uses.push({ curve: e.curve, sense: ce.sense });
+      if (e.tolerance > maxTol) maxTol = e.tolerance;
       const pts = e.curve.controlPoints;
       for (let pi = 0; pi < pts.length; pi++) {
         const p = pts[pi];
@@ -520,21 +568,23 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       }
     }
     if (!validUses) continue;
+    const reachForKey = isPlanar ? 0 : Math.max(100 * maxTol, 1e-6 * Math.max(1, extent));
+    const wKey = faceWindingKey(f, getSurfaceHash(surf), outer, coedges, edges, reachForKey, getCurveHash);
+    if (hasCachedFaceWinding(wKey)) continue;
+    const uses: { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[] = [];
+    for (let ci = 0; ci < oc.length; ci++) {
+      const ce = coedges.get(oc[ci])!;
+      uses.push({ curve: edges.get(ce.edge)!.curve, sense: ce.sense });
+    }
     const area = loopVectorAreaWith(uses, curveEvCache), size = Math.hypot(area[0], area[1], area[2]);
     const normal = bilinearPlaneNormal(surf) ?? surfaceNormalAtCentreWith(surf, getSurfEv(surf));
     if (size <= 1e-6 * Math.max(1, extent) ** 2 || Math.hypot(normal[0], normal[1], normal[2]) === 0) continue;
     const disagree = dot(area, normal) * (f.sense === 'forward' ? 1 : -1) < 0;
-    const isPlanar = planarSurface(surf);
-    let reach = 0;
-    if (disagree || !isPlanar) {
-      for (let ci = 0; ci < oc.length; ci++) {
-        const tol = edges.get(coedges.get(oc[ci])!.edge)!.tolerance;
-        if (tol > reach) reach = tol;
-      }
-      reach = Math.max(100 * reach, 1e-6 * Math.max(1, extent));
-    }
+    const reach = (disagree || !isPlanar) ? Math.max(100 * maxTol, 1e-6 * Math.max(1, extent)) : 0;
     const winds = disagree || (!isPlanar && wrapsWithoutPolesWith(surf, reach, getSurfEv(surf))) ? loopWindsInDomain(surf, uses, reach) : undefined;
-    if (winds === undefined ? disagree : winds !== (f.sense === 'forward')) add('orientation', `face ${f.id} sense disagrees with its outer loop`);
+    const windingMismatch = winds === undefined ? disagree : winds !== (f.sense === 'forward');
+    if (windingMismatch) add('orientation', `face ${f.id} sense disagrees with its outer loop`);
+    else if (!isPlanar || !disagree) setCachedFaceWinding(wKey);
   }
 
   // Euler–Poincaré per body.
@@ -580,7 +630,12 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   let maximumEdgeSurfaceGapMM = 0;
   if (options.strict) {
     let size = 1; for (const v of brep.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));
-    maximumEdgeSurfaceGapMM = strictGeometry(brep, { loops, coedges, edges }, size, add).maximumEdgeSurfaceGapMM;
+    maximumEdgeSurfaceGapMM = strictGeometry(brep, { loops, coedges, edges }, size, add, {
+      vertices,
+      issueCount: () => issues.length,
+      getSurfaceHash,
+      getCurveHash,
+    }).maximumEdgeSurfaceGapMM;
   }
 
   return {

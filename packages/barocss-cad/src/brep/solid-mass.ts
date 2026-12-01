@@ -76,8 +76,13 @@ export function prismaticMassProperties(solid: PrismaticSolid, density: number):
  * The quadrature's integrals, kept per B-rep and step (PERF3 C16): mass properties and surface area read the same
  * run — a STEP export's validation properties ask for both — and a B-rep is a value. Read only by the callers.
  */
-interface LocalQuadrature { readonly integrals: number[]; readonly origin: Point | null }
+interface LocalQuadrature {
+  readonly integrals: number[];
+  readonly origin: Point | null;
+  readonly sphericalArea?: number | null;
+}
 const quadratures = new WeakMap<Brep, Map<number, LocalQuadrature | null>>();
+const sphericalQuadratures = new WeakMap<Brep, Map<number, LocalQuadrature | null>>();
 /** One common 3D origin, only where all translated subtractions are exact and keep the native range. */
 function quadratureOrigin(brep: Brep): Point | null {
   const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity], origin: Point = [0, 0, 0];
@@ -93,10 +98,27 @@ function quadratureOrigin(brep: Brep): Point | null {
   }
   return origin[0] === 0 && origin[1] === 0 && origin[2] === 0 ? null : origin;
 }
-function quadrature(brep: Brep, q: number): LocalQuadrature | null {
+function quadrature(brep: Brep, q: number, sphericalAreas?: ReadonlyMap<string, number>): LocalQuadrature | null {
+  if (sphericalAreas?.size) {
+    let byQ = sphericalQuadratures.get(brep);
+    if (!byQ) { byQ = new Map(); sphericalQuadratures.set(brep, byQ); }
+    if (byQ.has(q)) return byQ.get(q)!;
+    const existing = quadratures.get(brep)?.get(q);
+    // Notice `sphericalAreas` only overrides I[10] (face surface area), leaving I[0..9] identical.
+    const out = quadratureOf(brep, q, sphericalAreas);
+    byQ.set(q, out);
+    if (!existing) {
+      let plainByQ = quadratures.get(brep);
+      if (!plainByQ) { plainByQ = new Map(); quadratures.set(brep, plainByQ); }
+      plainByQ.set(q, out);
+    }
+    return out;
+  }
   let byQ = quadratures.get(brep);
   if (!byQ) { byQ = new Map(); quadratures.set(brep, byQ); }
   if (byQ.has(q)) return byQ.get(q)!;
+  const sphericalExisting = sphericalQuadratures.get(brep)?.get(q);
+  if (sphericalExisting !== undefined) { byQ.set(q, sphericalExisting); return sphericalExisting; }
   const out = quadratureOf(brep, q);
   byQ.set(q, out);
   return out;
@@ -133,7 +155,7 @@ export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuart
   if (poly) return poly[10];
   const q = options.quadratureSegments ?? 8;
   const sphericalAreas = defaults ? sphericalTrimAreas(brep) : undefined;
-  const Q = sphericalAreas?.size ? quadratureOf(brep, q, sphericalAreas) : q > 0 ? quadrature(brep, q) : null;
+  const Q = sphericalAreas?.size ? quadrature(brep, q, sphericalAreas) : q > 0 ? quadrature(brep, q) : null;
   if (Q && Q.integrals[10] > 0) return Q.integrals[10];
   const curved = brep.faces.some(f => f.surface.kind === 'surface' && (f.surface.degreeU > 1 || f.surface.degreeV > 1));
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: curved ? options.segmentsPerQuarter ?? 64 : 1 }), p = mesh.positions, ix = mesh.indices;

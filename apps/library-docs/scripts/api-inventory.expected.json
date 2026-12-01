@@ -5314,6 +5314,7 @@
       "DrivenEdgeRef [type]": "|src/doc/types.ts:interface|J8esL9NnAR8cYpnFkkfhAxVMn1stV1JgiEGFTEdUJ6I",
       "DrivenFaceRef [type]": "|src/doc/types.ts:interface|THcJKXPH7xjJd5MLwZsB7V-cMAPOT6RpeUOR7aEfvRY",
       "DrivenSketchNode [type]": "|src/doc/nodeTypes.ts:type|T1EHMrepJHlsHBGLq6ejIOqcdPE01JEtPBGQpqt-RZM",
+      "EncodeStudioFileOptions [type]": "|src/engine/container.ts:interface|iglCwWHWuIQzyzyHpDGMMT3UkQZn3a5a0ecGP7dinN8",
       "FINISH_KINDS [value]": "|src/doc/renderTypes.ts:const|zm99InahENXWJS2xjZQzRkd5u25BZUBFD5Eyo7Rp9bI",
       "FaceEndExtrudeNode [type]": "|src/doc/nodeTypes.ts:interface|4CoHzNWqWfNILz1uePOYw4Q2TJv3uhf_ZqKf2rsOqVI",
       "FilletSection [type]": "|src/doc/nodeTypes.ts:type|8TTYxW82iXZW-p_-Ed5t6rPG-FAYHZKx2rvWCQPHDEc",
@@ -5447,6 +5448,7 @@
       "cylinderPart [value]": "|src/doc/graph.ts:function|AboPhT-619xSn2QtzXdJJzxA2XRBEKXQneciqIKiZ3M",
       "cylindricalBossTopFace [value]": "|src/doc/validateFaceEditSources.ts:function|Bx5kzx_XwJiONESwHKTXrOpq0DnIJ5OpgGbK1pV_sRc",
       "cylindricalWrapNodeProblem [value]": "|src/doc/validate.ts:function|iA-mvJqXTxQfNt83TUCGvAcC2dT78eSlxB_zvvnCTN4",
+      "decodeDisplayMeshSnapshot [value]": "|src/engine/meshSnapshot.ts:function|mye9tqTTH9fLYeaOkZcUOX7CJE5I4F64kOWSLR3hKk4",
       "decodeStudioFile [value]": "|src/engine/container.ts:function|nPVQ1LtORC1VqCo4DlP3t5GvICqI8yZ_A7VQIbe9f9M",
       "defaultRender [value]": "|src/engine/render.ts:function|Uz9u0q86L5QUbI1DxBsGIpvuYPzoqL6C2rLRUekBvvY",
       "deserializeCommandStack [value]": "|src/history/commandStack.ts:function|LrVjtqWZjAfjzX3ZGHz6QECjpnhxVyzo4Ypgci-syCw",
@@ -5461,7 +5463,8 @@
       "dropStaleMade [value]": "|src/doc/graph.ts:function|lXq7jSyIeCQGYNepyrOxv6pmYt_mQ6UXyLYtGet9VeE",
       "effectiveInstanceDoc [value]": "|src/engine/placedDoc.ts:function|3qKzylwaV183bdxFKOBnp28xNQ209I--Jf-SldMku8Y",
       "emptyDoc [value]": "|src/doc/types.ts:function|APIOsBqNgUKrGykiMOLug5Rhtvyvmm4RdwlPVSy5hws",
-      "encodeStudioFile [value]": "|src/engine/container.ts:function|4XLDvn_ldHJdR2fNciOudMywvi_HZI5_tWW7UfdHmmY",
+      "encodeDisplayMeshSnapshot [value]": "|src/engine/meshSnapshot.ts:function|v91IUABQRguhJgo9VFc9BLD6M5z0X687TKwQzy2X3ZY",
+      "encodeStudioFile [value]": "|src/engine/container.ts:function|hPH3YmI3WNgVaJw4owYt8D6Xo8iY8YZTpPwmDXWGu-A",
       "encodeStudioSnapshot [value]": "|src/engine/container.ts:function|sn1sVioQudtCYP7UmchDoMIRLkJDBlMyEkCya6w9e04",
       "evictBlobs [value]": "|src/engine/blobs.ts:function|jHX-tlQbCQmXsRhPjEzz2ZqaMBZFWJhkgImwxRAcNy0",
       "exactSemicylinderCapAfterWall [value]": "|src/doc/validateFaceEditSources.ts:function|RIvcHk-L1VIix5N7a3qSMjkSuG-c9m3DuVPwtKSWIeg",
@@ -5565,6 +5568,7 @@
       "readRender [value]": "|src/engine/render.ts:function|lfa_rl9xbOzy15FXkieDLNqlbsTQWPXLgmb8H2WpHog",
       "readStudioDoc [value]": "|src/engine/migrate.ts:function|a-49IMFAG8WZtV6KeYPFq-qsPLb_txMy8RzEyMp1r4s",
       "readStudioFile [value]": "|src/engine/container.ts:function|eyvJB-oJdFHP8qMBKfvy6dQ4JZOLYTAF6yzhFdNeVGY",
+      "readStudioFileWithCache [value]": "|src/engine/container.ts:function|60D3w0ePWJMXvjjBtsmrhD_imSbXrBnrBqPUMjidHd8",
       "readStudioSnapshot [value]": "|src/engine/container.ts:function|ZUE-MQhDe1HioFvr_6vyWNlN52lvrOY4OnmfujUFlus",
       "readStudioWorkingCopy [value]": "|src/engine/container.ts:function|eyvJB-oJdFHP8qMBKfvy6dQ4JZOLYTAF6yzhFdNeVGY",
       "receivePersonRowFiles [value]": "|src/engine/rowFiles.ts:function|Yu2KWVrhHgizbS1zZyYM2m8mWWwGRH63RA4oZZpn0DA",
@@ -7957,6 +7961,7 @@
       "evaluatePlaneAlongPathNode [value]": "|src/engine/planeAlongPath.ts:function|3avNHRZLas0_cVi2TZGPeE8VSEt48p6ZDjHWRbHVWOY",
       "evaluatePreview [value]": "|src/engine/evaluate.ts:function|dINlrN1S7sszexYxlg55k8v7I3jpsfp8YI64UKT743o",
       "evaluateVolumes [value]": "|src/engine/evaluate.ts:function|eO86e7sD0WL1xw5VRkOIskvH4Vy_016bC3qVcubNpqs",
+      "evaluationKey [value]": "|src/engine/evalMemo.ts:function|gx2b3W3Uo27YnCyL78M_69vZZXS7UI-mi9qsDjh2CVA",
       "exportStudioStep [value]": "|src/engine/evaluate.ts:function|TMRdNnY14bvpQu9NNak5UJUBXYtS-a59FaLd2qg47FU",
       "featureOf [value]": "|src/engine/part.ts:function|C_tXB08GngsVzJ1zTwqE3lEaBxYHEdUXf9ouk1Kx2vc",
       "firstProblem [value]": "|src/engine/refusal.ts:function|CtrpCO-pUFQC4Lsxmg2kdq4BVQUCg-5uO-HgjcuJLV0",
@@ -8197,11 +8202,13 @@
       "editConnectorRows [value]": "|src/engine/connectors.ts:function|iLbgJ7_EcEkmgV-gPx-vkfvgxqxJaC7RemRdN5eVdI0"
     },
     "@barocss/cad-model ./engine/container": {
+      "EncodeStudioFileOptions [type]": "|src/engine/container.ts:interface|iglCwWHWuIQzyzyHpDGMMT3UkQZn3a5a0ecGP7dinN8",
       "decodeStudioFile [value]": "|src/engine/container.ts:function|nPVQ1LtORC1VqCo4DlP3t5GvICqI8yZ_A7VQIbe9f9M",
-      "encodeStudioFile [value]": "|src/engine/container.ts:function|4XLDvn_ldHJdR2fNciOudMywvi_HZI5_tWW7UfdHmmY",
+      "encodeStudioFile [value]": "|src/engine/container.ts:function|hPH3YmI3WNgVaJw4owYt8D6Xo8iY8YZTpPwmDXWGu-A",
       "encodeStudioSnapshot [value]": "|src/engine/container.ts:function|sn1sVioQudtCYP7UmchDoMIRLkJDBlMyEkCya6w9e04",
       "isContainer [value]": "|src/engine/container.ts:function|L6AYafwBCm2J-lhIcAoR6sLzu4zQk5_g8notyx9wFh4",
       "readStudioFile [value]": "|src/engine/container.ts:function|eyvJB-oJdFHP8qMBKfvy6dQ4JZOLYTAF6yzhFdNeVGY",
+      "readStudioFileWithCache [value]": "|src/engine/container.ts:function|60D3w0ePWJMXvjjBtsmrhD_imSbXrBnrBqPUMjidHd8",
       "readStudioSnapshot [value]": "|src/engine/container.ts:function|ZUE-MQhDe1HioFvr_6vyWNlN52lvrOY4OnmfujUFlus",
       "readStudioWorkingCopy [value]": "|src/engine/container.ts:function|eyvJB-oJdFHP8qMBKfvy6dQ4JZOLYTAF6yzhFdNeVGY"
     },
@@ -8835,6 +8842,10 @@
       "meshInMM [value]": "|src/engine/meshImport.ts:function|gaIMGy_2qy_MXaPcTk-cEahreH_29o3bdQDakU3ZtSk",
       "readMeshFile [value]": "|src/engine/meshImport.ts:function|7EjjctBL1O4ZOj01aKKMKWpXdl2fAk62hECAXcmVqHo"
     },
+    "@barocss/cad-model ./engine/meshSnapshot": {
+      "decodeDisplayMeshSnapshot [value]": "|src/engine/meshSnapshot.ts:function|mye9tqTTH9fLYeaOkZcUOX7CJE5I4F64kOWSLR3hKk4",
+      "encodeDisplayMeshSnapshot [value]": "|src/engine/meshSnapshot.ts:function|v91IUABQRguhJgo9VFc9BLD6M5z0X687TKwQzy2X3ZY"
+    },
     "@barocss/cad-model ./engine/meshWire": {
       "MeshReceiver [type+value]": "|src/engine/meshWire.ts:class|2vBeNdipZlNcQc4XcvUa6UgxOpg9DVUwO79aP49z5ls",
       "MeshSender [type+value]": "|src/engine/meshWire.ts:class|rqCoAT6LLq2gmiABp_U7CiSMLjR54KJcNm68XX7WSU0",
@@ -9015,7 +9026,7 @@
       "placeOnFaceNodeProblem [value]": "|src/engine/placeOnFace.ts:function|rCtGkBedlTCCx8YvAYpqKSJmLzbtWc0mi2L9hvUC0mQ",
       "placeOnFaceRotation [value]": "|src/engine/placeOnFace.ts:function|lem5K--AumoUyVpPs0scF362fJbDlQgXMKi_AYJ-0UI",
       "safeUnit [value]": "|src/engine/placeOnFace.ts:function|zIlfLhQhV8jRbmx9rCKlei2LzTCHMqsacjMgVb6z38Q",
-      "sampleMeshSurfaceHit [value]": "|src/engine/placeOnFace.ts:function|517qEgrj-yDhe9i5nZE2K9CHwJZlMSxQ3VOFHDejNHE",
+      "sampleMeshSurfaceHit [value]": "|src/engine/placeOnFace.ts:function|eThenfardcLaJ6qsguLbA7u5foOguMkbh91VYBstItA",
       "sourceFootprintExtents [value]": "|src/engine/placeOnFace.ts:function|7iUgYPvfouBYQ25dQFe9rPsZg56RPFmorYDRQNLKgwA"
     },
     "@barocss/cad-model ./engine/placedDoc": {
@@ -12489,7 +12500,7 @@
       "UniformCurvePreviewInput [type]": "import,types|src/mesh/uniform-curve-preview.ts:interface|TLjqDzAxm0LD_ZpbZu26zYr9iREVmGe0RpXp0ipf5yw",
       "UpdateResult [type]": "import,types|src/core/gpu-error.ts:type|fjeaW-DkUJXdwxook30DgXpwLK1zmCXIV_53CwPCmuQ",
       "Vec3 [type]": "import,types|src/core/geometry-types.ts:type|M9IcYYujKyWmOo5699whGcUtHSYK4LR6EoiXI1mciSs",
-      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|KIGCsqixLbQEHl0K_Cs__AU5gDb6IcHnwU4XwbIIzT4",
+      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|ThGhHHkLELie6SbGvjjmuWPscLCkROhge2A9CdIay6A",
       "ViewerError [type+value]": "import,types|src/viewer/viewer-error.ts:class|MwnxUDXerFizKbuyWGS0Yh6j4TJN0Dy8Zz0Fl_Ql9XQ",
       "ViewerErrorCode [type]": "import,types|src/viewer/viewer-error.ts:type|D3wipD_p798ClH8999Pkb5ffuWSP52FrrWUf1xty7gg",
       "ViewerOptions [type]": "import,types|src/viewer/viewer-types.ts:interface|Yn_t0WT6Sb7se7pNgzug9CkksQ0gQE7Ucr0tgkHKhfw",
@@ -13081,7 +13092,7 @@
       "UniformCurvePreviewInput [type]": "import,types|src/mesh/uniform-curve-preview.ts:interface|TLjqDzAxm0LD_ZpbZu26zYr9iREVmGe0RpXp0ipf5yw",
       "UpdateResult [type]": "import,types|src/core/gpu-error.ts:type|fjeaW-DkUJXdwxook30DgXpwLK1zmCXIV_53CwPCmuQ",
       "Vec3 [type]": "import,types|src/core/geometry-types.ts:type|M9IcYYujKyWmOo5699whGcUtHSYK4LR6EoiXI1mciSs",
-      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|KIGCsqixLbQEHl0K_Cs__AU5gDb6IcHnwU4XwbIIzT4",
+      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|ThGhHHkLELie6SbGvjjmuWPscLCkROhge2A9CdIay6A",
       "ViewerError [type+value]": "import,types|src/viewer/viewer-error.ts:class|MwnxUDXerFizKbuyWGS0Yh6j4TJN0Dy8Zz0Fl_Ql9XQ",
       "ViewerErrorCode [type]": "import,types|src/viewer/viewer-error.ts:type|D3wipD_p798ClH8999Pkb5ffuWSP52FrrWUf1xty7gg",
       "ViewerOptions [type]": "import,types|src/viewer/viewer-types.ts:interface|Yn_t0WT6Sb7se7pNgzug9CkksQ0gQE7Ucr0tgkHKhfw",
@@ -13273,7 +13284,7 @@
       "TextureOptions [type]": "import,types|src/viewer/scene.ts:interface|k8rQqmS1ti5w06-NH90LzA-td0JoWIqEhHj89CSHhms",
       "TextureSource [type]": "import,types|src/viewer/scene.ts:type|2IZDixCzjPJBAcFwoDgTKC6xDkuGTEa-BWkYaA0bAY0",
       "Vec3 [type]": "import,types|src/core/geometry-types.ts:type|M9IcYYujKyWmOo5699whGcUtHSYK4LR6EoiXI1mciSs",
-      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|KIGCsqixLbQEHl0K_Cs__AU5gDb6IcHnwU4XwbIIzT4",
+      "Viewer [type+value]": "import,types|src/viewer/viewer.ts:class|ThGhHHkLELie6SbGvjjmuWPscLCkROhge2A9CdIay6A",
       "ViewerError [type+value]": "import,types|src/viewer/viewer-error.ts:class|MwnxUDXerFizKbuyWGS0Yh6j4TJN0Dy8Zz0Fl_Ql9XQ",
       "ViewerErrorCode [type]": "import,types|src/viewer/viewer-error.ts:type|D3wipD_p798ClH8999Pkb5ffuWSP52FrrWUf1xty7gg",
       "ViewerOptions [type]": "import,types|src/viewer/viewer-types.ts:interface|Yn_t0WT6Sb7se7pNgzug9CkksQ0gQE7Ucr0tgkHKhfw",
