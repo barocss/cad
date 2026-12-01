@@ -96,10 +96,37 @@ export function parseQuickFitUrl(search: string): ParsedQuickFitUrl {
   for (const [key, value] of params.entries()) {
     if (!key.startsWith('p.')) continue;
     const name = key.slice(2).trim();
-    const num = Number(value);
-    if (name && Number.isFinite(num)) paramOverrides[name] = num;
+    const rawValue = value.trim();
+    if (!name || !rawValue) continue;
+    const num = Number(rawValue);
+    if (Number.isFinite(num)) paramOverrides[name] = num;
   }
   return { active, preset, paramOverrides };
+}
+
+/**
+ * Serializes a finite numeric Quick-Fit parameter override to an exact, round-trippable
+ * URL query value (`Number(serialized) === value`). Returns `null` for non-numeric or
+ * non-finite values so callers never emit NaN/Infinity or rounded approximations.
+ */
+export function serializeQuickFitParamValue(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Object.is(value, -0) ? '0' : String(value);
+}
+
+/** Appends exact finite numeric `p.<name>` overrides onto URLSearchParams without rounding. */
+export function appendQuickFitParamOverrides(
+  params: URLSearchParams,
+  parameters: Readonly<Record<string, number>>,
+): void {
+  for (const [rawName, value] of Object.entries(parameters)) {
+    const name = rawName.trim();
+    if (!name) continue;
+    const serialized = serializeQuickFitParamValue(value);
+    if (serialized !== null) {
+      params.set(`p.${name}`, serialized);
+    }
+  }
 }
 
 /** Applies numeric URL parameter overrides onto matching keys of a StudioDoc safely. */
@@ -109,7 +136,7 @@ export function applyQuickFitOverrides(
 ): StudioDoc {
   const patch: Record<string, number> = {};
   for (const [name, value] of Object.entries(overrides)) {
-    if (name in doc.parameters && Number.isFinite(value)) {
+    if (name in doc.parameters && typeof value === 'number' && Number.isFinite(value)) {
       patch[name] = value;
     }
   }
@@ -118,7 +145,7 @@ export function applyQuickFitOverrides(
 }
 
 /**
- * Builds a shareable `?mode=quickfit` URL preserving a built-in named preset and its current numeric parameters.
+ * Builds a shareable `?mode=quickfit` URL preserving a built-in named preset and its exact numeric parameters.
  * Returns `null` when no shareable named preset is active (e.g. `preset === 'current'` or `null`), because
  * local Studio parts have no shareable preset reference and omitting `preset` would open the default enclosure.
  */
@@ -132,11 +159,7 @@ export function buildQuickFitShareUrl(
   const params = new URLSearchParams();
   params.set('mode', 'quickfit');
   params.set('preset', preset);
-  for (const [name, value] of Object.entries(parameters)) {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      params.set(`p.${name}`, String(Number(value.toFixed(3))));
-    }
-  }
+  appendQuickFitParamOverrides(params, parameters);
   return `${originPath}?${params.toString()}`;
 }
 
