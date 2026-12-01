@@ -292,9 +292,12 @@ function torusSurface(G: WheelGeom, R: number, z0: number, z1: number, a0: numbe
   arc.controlPoints.forEach((q, i) => { cp.push(mer.map(m => [m[0] * q[0], m[0] * q[1], m[1]])); wt.push(mer.map(m => m[2] * arc.weights[i])); });
   return { kind: 'surface', id: sid, degreeU: 2, degreeV: 2, knotsU: [...arc.knots], knotsV: [0, 0, 0, 1, 1, 1], controlPoints: cp, weights: wt };
 }
+const wrapPi = (a: number): number => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
 /** A circular arc about the wheel's axis at height z from the point p to the point q (counter-clockwise), radius taken from p. */
 function arcBetween(p: readonly number[], q: readonly number[], z: number): Curve {
-  const r = Math.hypot(p[0], p[1]), a0 = Math.atan2(p[1], p[0]); let sw = Math.atan2(q[1], q[0]) - a0; while (sw <= 0) sw += 2 * Math.PI;
+  const r = Math.hypot(p[0], p[1]), a0 = Math.atan2(p[1], p[0]), sw = wrapPi(Math.atan2(q[1], q[0]) - a0);
+  if (!(sw > 0 && sw < Math.PI)) throw gearError('SELF_INTERSECTION', 'throated wheel: tooth tip or root arc collapsed or inverted');
   const c = arcCurve('a', r, a0, sw);
   return { ...c, controlPoints: c.controlPoints.map(x => [x[0], x[1], z]) };
 }
@@ -374,6 +377,33 @@ export function throatedWormWheel(spec: ThroatedWheelSpec, options: { readonly i
     const rt = rhoAtTip(G, s, c); let prev = Infinity;
     for (let i = 0; i <= 64; i++) { const r = flankRadius(G, s, c, rt + (G.Rh - rt) * i / 64); if (!(r < prev + 1e-12)) throw gearError('UNSUPPORTED_GEAR_KIND', `throated wheel: the generated flank turns back (undercut) ${c.toFixed(3)} mm from the mid-plane — more teeth`); prev = r; }
   }
+  // Check that neither the tooth tip nor the root land collapses/inverts anywhere along the face width.
+  const wL = Math.PI / 2 + Math.PI / G.z2 - G.step, wR = Math.PI / 2 + Math.PI / G.z2;
+  const tipArcAt = (c: number): number => {
+    flankPoint(G, up, c, rhoAtTip(G, up, c), o); const aL = Math.atan2(o[1], o[0]) + wL;
+    flankPoint(G, lo, c, rhoAtTip(G, lo, c), o); const aR = Math.atan2(o[1], o[0]) + wR;
+    return wrapPi(aR - aL);
+  };
+  const rootArcAt = (c: number): number => {
+    filletPoint(G, lo, c, 0, o); const aR = Math.atan2(o[1], o[0]) + wR;
+    filletPoint(G, up, c, 0, o); const aNextL = Math.atan2(o[1], o[0]) + wL + G.step;
+    return wrapPi(aNextL - aR);
+  };
+  const minTipArc = 1e-6 / Math.max(1, tipRadius(G, 0)), minRootArc = 1e-6 / Math.max(1, rootRadius(G, 0));
+  for (let i = 0; i <= 24; i++) {
+    const c = -G.b / 2 + G.b * i / 24;
+    if (!(tipArcAt(c) > minTipArc)) {
+      if (!(tipArcAt(0) > minTipArc))
+        throw gearError('SELF_INTERSECTION', 'throated wheel: the tooth comes to a point below its throat torus at the mid-plane — reduce toothThicknessReduction or increase teeth');
+      const sign = c < 0 ? -1 : 1;
+      let a = 0, bMax = Math.abs(c);
+      for (let it = 0; it < 40; it++) { const mid = (a + bMax) / 2; if (tipArcAt(sign * mid) > minTipArc) a = mid; else bMax = mid; }
+      const maxFace = Math.floor(2 * a * 100) / 100;
+      throw gearError('SELF_INTERSECTION', `throated wheel: the tooth comes to a point below its throat torus at ±${a.toFixed(3)} mm from the mid-plane — reduce faceWidth below ${maxFace.toFixed(2)} mm`);
+    }
+    if (!(rootArcAt(c) > minRootArc))
+      throw gearError('SELF_INTERSECTION', `throated wheel: neighbouring teeth meet at the root at ${Math.abs(c).toFixed(3)} mm from the mid-plane`);
+  }
   const fl = fitKind(G, 'flank', up, tol), fi = fitKind(G, 'fillet', up, tol);
   // Past the budget, or the surfaces' measured distance past the tolerance: refused, with what was measured (the owner's word, D129).
   for (const [what, f] of [['flank', fl], ['root fillet', fi]] as const)
@@ -382,7 +412,6 @@ export function throatedWormWheel(spec: ThroatedWheelSpec, options: { readonly i
   // the edge they share is one curve.)
   const nvAll = Math.max(fl.nv, fi.nv), S = Math.ceil(nvAll / PER), nvs = Math.ceil(nvAll / S), Ff = Math.ceil(fl.nu / PER), Fi = Math.ceil(fi.nu / PER), nuf = Math.ceil(fl.nu / Ff), nui = Math.ceil(fi.nu / Fi), nvf = nvs, nvi = nvs;
   // Tooth 1's pieces, counter-clockwise; the other teeth turned copies.
-  const wL = Math.PI / 2 + Math.PI / G.z2 - G.step, wR = Math.PI / 2 + Math.PI / G.z2;
   const T: { P: WPiece; nu: number; nv: number }[] = [];
   for (let f = 0; f < Fi; f++) T.push({ P: { name: `filletL${f ? f + 1 : ''}`, kind: 'fillet', sigma: up, sA: f / Fi, sB: (f + 1) / Fi, rot: wL }, nu: nui, nv: nvi });
   for (let f = 0; f < Ff; f++) T.push({ P: { name: `flankL${f ? f + 1 : ''}`, kind: 'flank', sigma: up, sA: f / Ff, sB: (f + 1) / Ff, rot: wL }, nu: nuf, nv: nvf });
@@ -428,15 +457,34 @@ export function throatedWormWheel(spec: ThroatedWheelSpec, options: { readonly i
     const tolerant = !fitted(k) || !fitted((k + m - 1) % m);
     for (let j = 0; j < S; j++) edges.push({ id: ES(i, j), curve: turnCurve(side[k][j], a, `${ES(i, j)}c`), vertices: [V(i, j), V(i, j + 1)], ...(tolerant ? { tolerance: tolEdge } : {}) });
   }
+  // Precompute the actual azimuth span of each non-fitted (tip/root) torus segment on tooth 1 so high lead angles stay strictly inside the patch.
+  const torusAz: ({ a0: number; sweep: number } | null)[][] = Array.from({ length: m }, (_, k) => {
+    if (fitted(k)) return Array.from({ length: S }, () => null);
+    const P = T[k].P, ref = P.kind === 'tip' ? 0 : G.step / 2, nxK = (k + 1) % m, nxRot = k + 1 === m ? G.step : 0;
+    const cs = Math.cos(nxRot), sn = Math.sin(nxRot);
+    return Array.from({ length: S }, (_, j) => {
+      let azMin = Infinity, azMax = -Infinity;
+      const take = (p: Point) => {
+        const ang = ref + wrapPi(Math.atan2(p[1], p[0]) - ref);
+        if (ang < azMin) azMin = ang;
+        if (ang > azMax) azMax = ang;
+      };
+      for (const p of side[k][j].controlPoints) take(p);
+      for (const p of side[nxK][j].controlPoints) take(nxRot ? turnPt(p, cs, sn) : p);
+      const pad = Math.max(0.05 * G.step, 0.05 * (azMax - azMin));
+      const a0 = azMin - pad, sweep = Math.min(azMax - azMin + 2 * pad, 1.9 * Math.PI);
+      return { a0, sweep };
+    });
+  });
   for (let i = 0; i < n; i++) {
     const k = tk(i), a = rotOf(i), P = T[k].P, nx = (i + 1) % n, tooth = toothOf(i) + 1;
     for (let j = 0; j < S; j++) {
       let surface: Surface;
       if (fitted(k)) surface = turnSurface(surf[k][j]!, a, `${id}_f${i}_${j}`);
       else {
-        // (The tooth's tip or the space's root, its patch a pitch wide about the middle.)
-        const mid = P.kind === 'tip' ? G.step * (tooth - 1) : G.step * (tooth - 1) + G.step / 2;
-        surface = torusSurface(G, P.kind === 'tip' ? G.Rt : G.Rh, cj(j) + G.b / 2, cj(j + 1) + G.b / 2, mid - G.step / 2, G.step, `${id}_f${i}_${j}`);
+        // (The tooth's tip or the space's root, spanning its actual helical azimuth interval with margin.)
+        const az = torusAz[k][j]!;
+        surface = torusSurface(G, P.kind === 'tip' ? G.Rt : G.Rh, cj(j) + G.b / 2, cj(j + 1) + G.b / 2, az.a0 + a, az.sweep, `${id}_f${i}_${j}`);
       }
       faces.push({ id: `${id}_f${i}_${j}`, name: `${id}.${P.name}#${tooth}${j ? `.${j + 1}` : ''}`, sense: 'forward', surface,
         loops: [{ kind: 'outer', uses: [{ edge: EL(i, j), sense: 'forward' }, { edge: ES(nx, j), sense: 'forward' }, { edge: EL(i, j + 1), sense: 'reversed' }, { edge: ES(i, j), sense: 'reversed' }] }] });
