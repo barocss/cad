@@ -1,0 +1,531 @@
+// Rotation-Minimizing Frame (RMF) construction plane along an arbitrary 3D NURBS curve.
+// Supports normalized arc-length ratio t in [0, 1] or exact arc-length distanceMm (with fromEnd & flip).
+import { KernelError } from '../../core/barocss-error.js';
+import { curveD1Evaluator } from '../../core/derivatives.js';
+import { curveDomain, curveEvaluator, validateCurve } from '../../core/math.js';
+import { add, cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
+import type { Curve, Point } from '../../types.js';
+
+export const PlaneAlongPathDiagnosticCode = Object.freeze({
+  INPUT: 'INPUT',
+  RANGE: 'RANGE',
+  DEGENERATE: 'DEGENERATE',
+  BUDGET: 'BUDGET',
+} as const);
+export type PlaneAlongPathDiagnosticCode =
+  typeof PlaneAlongPathDiagnosticCode[keyof typeof PlaneAlongPathDiagnosticCode];
+
+export class PlaneAlongPathError extends KernelError {
+  readonly code: PlaneAlongPathDiagnosticCode;
+  constructor(code: PlaneAlongPathDiagnosticCode, detail: string, cause?: unknown) {
+    super(('Plane along path: ' + detail).slice(0, 1024), cause === undefined ? undefined : { cause });
+    this.name = 'PlaneAlongPathError';
+    this.code = code;
+  }
+}
+
+export interface PlaneAlongPathOptions {
+  /** Normalized arc-length ratio in [0, 1]. Mutually exclusive with distanceMm. */
+  readonly t?: number;
+  /** Exact arc-length distance in mm from path start (or end when fromEnd is true). Mutually exclusive with t. */
+  readonly distanceMm?: number;
+  /** Measure t or distanceMm from the end of the path instead of the start (default false). */
+  readonly fromEnd?: boolean;
+  /** Flip the plane normal (normal = -T(s), xAxis = -X_rmf(s), preserving right-handed Y). */
+  readonly flip?: boolean;
+  /** Optional hint direction for initial RMF X/Y orientation (ignored if collinear with start tangent). */
+  readonly referenceDirection?: Point;
+  /** Arc-length quadrature and inversion tolerance in mm (default 1e-8, clamped to [1e-11, 1e-4]). */
+  readonly toleranceMm?: number;
+}
+
+export interface PlaneAlongPathResult {
+  readonly origin: Point;
+  readonly normal: Point;
+  readonly xAxis: Point;
+  readonly yAxis: Point;
+  /** Curve knot parameter u at the evaluated station. */
+  readonly parameter: number;
+  /** Arc length in mm from curve start to the evaluated station. */
+  readonly arcLength: number;
+  /** Total arc length of the curve in mm. */
+  readonly totalLength: number;
+  /** Normalized arc-length ratio arcLength / totalLength in [0, 1]. */
+  readonly ratio: number;
+}
+
+export interface CurveArcLengthPanel {
+  readonly u0: number;
+  readonly u1: number;
+  readonly s0: number;
+  readonly s1: number;
+  readonly length: number;
+  readonly spanIndex: number;
+}
+
+export interface CurveArcLengthTable {
+  readonly totalLength: number;
+  readonly breaks: readonly number[];
+  readonly panels: readonly CurveArcLengthPanel[];
+}
+
+const G3_NODE = Math.sqrt(3 / 5);
+const G5_OUTER = Math.sqrt(5 + 2 * Math.sqrt(10 / 7)) / 3;
+const G5_INNER = Math.sqrt(5 - 2 * Math.sqrt(10 / 7)) / 3;
+const GL7_NODES = [-G5_OUTER, -G3_NODE, -G5_INNER, 0, G5_INNER, G3_NODE, G5_OUTER] as const;
+const G3_WEIGHTS = [5 / 9, 8 / 9, 5 / 9] as const;
+const G5_OUTER_W = (322 - 13 * Math.sqrt(70)) / 900;
+const G5_INNER_W = (322 + 13 * Math.sqrt(70)) / 900;
+const G5_WEIGHTS = [G5_OUTER_W, G5_INNER_W, 128 / 225, G5_INNER_W, G5_OUTER_W] as const;
+const G5_NODES = [-G5_OUTER, -G5_INNER, 0, G5_INNER, G5_OUTER] as const;
+
+const MAX_PANELS = 4096;
+const MAX_DEPTH = 14;
+const MAX_TURN_RAD = 0.05;
+const MIN_RMF_STEPS_PER_SPAN = 16;
+const MAX_RMF_STEPS = 4096;
+
+function fail(code: PlaneAlongPathDiagnosticCode, detail: string, cause?: unknown): never {
+  throw new PlaneAlongPathError(code, detail, cause);
+}
+
+function distinctBreaks(curve: Curve): number[] {
+  const [u0, u1] = curveDomain(curve);
+  const breaks = [u0];
+  for (const knot of curve.knots) {
+    if (knot > u0 && knot < u1 && knot !== breaks[breaks.length - 1]) breaks.push(knot);
+  }
+  breaks.push(u1);
+  return breaks;
+}
+
+function spanSpeed(
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  u: number,
+): number {
+  const { derivative } = evalD1(u);
+  const s = len(derivative);
+  if (!Number.isFinite(s)) fail('DEGENERATE', 'Curve derivative speed is not finite.');
+  return s;
+}
+
+function integrateG5(
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  a: number,
+  b: number,
+): number {
+  const width = b - a;
+  const minWidth = 1e-13 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (!(width > minWidth)) return 0;
+  const half = 0.5 * width;
+  const mid = a + half;
+  let sum = 0;
+  for (let i = 0; i < 5; i++) {
+    const u = i === 2 ? mid : mid + half * G5_NODES[i];
+    sum += G5_WEIGHTS[i] * spanSpeed(evalD1, u > a && u < b ? u : mid);
+  }
+  return half * sum;
+}
+
+function integratePair(
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  a: number,
+  b: number,
+): { q3: number; q5: number; err: number } {
+  const width = b - a;
+  const minWidth = 1e-13 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (!(width > minWidth)) return { q3: 0, q5: 0, err: 0 };
+  const half = 0.5 * width;
+  const mid = a + half;
+  const speeds = GL7_NODES.map((node, idx) => {
+    const u = idx === 3 ? mid : mid + half * node;
+    return spanSpeed(evalD1, u > a && u < b ? u : mid);
+  });
+  const q3 = half * (G3_WEIGHTS[0] * speeds[1] + G3_WEIGHTS[1] * speeds[3] + G3_WEIGHTS[2] * speeds[5]);
+  const q5 = half * (
+    G5_WEIGHTS[0] * speeds[0]
+    + G5_WEIGHTS[1] * speeds[2]
+    + G5_WEIGHTS[2] * speeds[3]
+    + G5_WEIGHTS[3] * speeds[4]
+    + G5_WEIGHTS[4] * speeds[6]
+  );
+  return { q3, q5, err: Math.abs(q5 - q3) };
+}
+
+/** Measure exact arc length of any valid degree 1..5 NURBS curve via adaptive Gauss-Legendre quadrature. */
+export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveArcLengthTable {
+  try {
+    validateCurve(curve);
+  } catch (cause) {
+    fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
+  }
+  const tol = Number.isFinite(toleranceMm) ? Math.min(1e-4, Math.max(1e-11, toleranceMm)) : 1e-8;
+  const breaks = distinctBreaks(curve);
+  const evalD1 = curveD1Evaluator(curve);
+
+  interface RawPanel {
+    u0: number;
+    u1: number;
+    length: number;
+    err: number;
+    depth: number;
+    spanIndex: number;
+  }
+
+  const stack: RawPanel[] = [];
+  const initialCount = breaks.length - 1;
+  const panelTol = tol / Math.max(1, initialCount);
+
+  for (let s = 0; s < initialCount; s++) {
+    const u0 = breaks[s];
+    const u1 = breaks[s + 1];
+    const { q5, err } = integratePair(evalD1, u0, u1);
+    stack.push({ u0, u1, length: q5, err, depth: 0, spanIndex: s });
+  }
+
+  // Adaptive refinement on panels exceeding error threshold.
+  const refined: RawPanel[] = [];
+  let totalPanels = stack.length;
+  // Process in span order using an explicit LIFO stack reversed per span.
+  for (let i = 0; i < stack.length; i++) {
+    const work: RawPanel[] = [stack[i]];
+    while (work.length > 0) {
+      const p = work.pop()!;
+      const localTol = Math.max(panelTol * (p.u1 - p.u0) / Math.max(1e-15, breaks[p.spanIndex + 1] - breaks[p.spanIndex]), 1e-12 * Math.max(1, p.length));
+      if (p.err <= localTol || p.depth >= MAX_DEPTH || totalPanels >= MAX_PANELS) {
+        refined.push(p);
+        continue;
+      }
+      const mid = 0.5 * (p.u0 + p.u1);
+      if (!(mid > p.u0 && mid < p.u1)) {
+        refined.push(p);
+        continue;
+      }
+      const left = integratePair(evalD1, p.u0, mid);
+      const right = integratePair(evalD1, mid, p.u1);
+      totalPanels++;
+      work.push(
+        { u0: mid, u1: p.u1, length: right.q5, err: right.err, depth: p.depth + 1, spanIndex: p.spanIndex },
+        { u0: p.u0, u1: mid, length: left.q5, err: left.err, depth: p.depth + 1, spanIndex: p.spanIndex },
+      );
+    }
+  }
+
+  let acc = 0;
+  const panels: CurveArcLengthPanel[] = refined.map(p => {
+    const s0 = acc;
+    acc += p.length;
+    return { u0: p.u0, u1: p.u1, s0, s1: acc, length: p.length, spanIndex: p.spanIndex };
+  });
+
+  return { totalLength: acc, breaks, panels };
+}
+
+/** Invert arc length s in [0, totalLength] to curve parameter u via safeguarded Newton-Raphson. */
+function invertArcLength(
+  curve: Curve,
+  table: CurveArcLengthTable,
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  sTarget: number,
+  tolMm: number,
+): number {
+  const [uMin, uMax] = curveDomain(curve);
+  if (sTarget <= 0) return uMin;
+  if (sTarget >= table.totalLength) return uMax;
+
+  // Binary search panel containing sTarget.
+  let loIdx = 0;
+  let hiIdx = table.panels.length - 1;
+  while (loIdx < hiIdx) {
+    const midIdx = (loIdx + hiIdx) >> 1;
+    if (table.panels[midIdx].s1 < sTarget) loIdx = midIdx + 1;
+    else hiIdx = midIdx;
+  }
+  const panel = table.panels[loIdx];
+  const localTarget = sTarget - panel.s0;
+  if (localTarget <= 0) return panel.u0;
+  if (localTarget >= panel.length) return panel.u1;
+
+  const invTol = Math.min(1e-10, tolMm * 0.01);
+  if (localTarget <= invTol) return panel.u0;
+  if (localTarget >= panel.length - invTol) return panel.u1;
+
+  let lo = panel.u0;
+  let hi = panel.u1;
+  let u = lo + (hi - lo) * (localTarget / panel.length);
+
+  for (let iter = 0; iter < 48; iter++) {
+    if (u - panel.u0 <= 1e-13 * Math.max(1, Math.abs(panel.u0), Math.abs(panel.u1))) return panel.u0;
+    if (panel.u1 - u <= 1e-13 * Math.max(1, Math.abs(panel.u0), Math.abs(panel.u1))) return panel.u1;
+    const sCur = integrateG5(evalD1, panel.u0, u);
+    const res = sCur - localTarget;
+    if (Math.abs(res) <= invTol || hi - lo <= 1e-13 * Math.max(1, Math.abs(u))) break;
+    if (res < 0) lo = u;
+    else hi = u;
+
+    // Safeguarded Newton step using analytic curve speed at interior parameter u.
+    let next = 0.5 * (lo + hi);
+    if (u > panel.u0 && u < panel.u1) {
+      const speed = spanSpeed(evalD1, u);
+      if (speed > 1e-12) {
+        const candidate = u - res / speed;
+        if (candidate > lo && candidate < hi) next = candidate;
+      }
+    }
+    u = next;
+  }
+  return u;
+}
+
+/** Evaluate point and unit tangent safely inside a smooth span [spanLo, spanHi], handling C0 knots and degenerate endpoints. */
+function evalSpanState(
+  evalPt: (u: number) => Point,
+  evalD1: (u: number) => { point: Point; derivative: Point },
+  u: number,
+  spanLo: number,
+  spanHi: number,
+  side: 'right' | 'left',
+): { point: Point; tangent: Point } {
+  const width = spanHi - spanLo;
+  const point = evalPt(u);
+
+  const tryTangent = (param: number): Point | null => {
+    try {
+      const d = evalD1(param).derivative;
+      const l = len(d);
+      return Number.isFinite(l) && l > 1e-12 ? [d[0] / l, d[1] / l, d[2] / l] : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Strictly interior of the span: direct D1 is exact.
+  if (u > spanLo && u < spanHi) {
+    const t = tryTangent(u);
+    if (t) return { point, tangent: t };
+  }
+
+  // At span boundary (possibly C0 knot or endpoint): try direct first if endpoint, else step strictly inward.
+  const epsSteps = [1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3];
+  const dir = side === 'right' ? 1 : -1;
+  // Direct evaluation works at curve endpoints and C1+ interior knots, but for C0 interior knots it throws.
+  const direct = tryTangent(u);
+  if (direct) return { point, tangent: direct };
+
+  for (const frac of epsSteps) {
+    const shifted = Math.min(spanHi - 1e-15 * width, Math.max(spanLo + 1e-15 * width, u + dir * frac * width));
+    if (shifted > spanLo && shifted < spanHi) {
+      const t = tryTangent(shifted);
+      if (t) return { point, tangent: t };
+    }
+  }
+
+  // Final chord fallback inside the span.
+  const probe = side === 'right' ? Math.min(spanHi, u + 1e-4 * width) : Math.max(spanLo, u - 1e-4 * width);
+  const chord = side === 'right' ? sub(evalPt(probe), point) : sub(point, evalPt(probe));
+  const cl = len(chord);
+  if (cl > 1e-12) return { point, tangent: [chord[0] / cl, chord[1] / cl, chord[2] / cl] };
+  fail('DEGENERATE', 'Curve has zero tangent vector at the requested location.');
+}
+
+/** Rotate vector v by the minimal rotation that maps unit vector tFrom onto unit vector tTo. */
+function transportAcrossCorner(r: Point, tFrom: Point, tTo: Point): Point {
+  const axis = cross(tFrom, tTo);
+  const sinA = len(axis);
+  const cosA = Math.max(-1, Math.min(1, dot(tFrom, tTo)));
+  let next = r;
+  if (sinA > 1e-12) {
+    const k = scale(axis, 1 / sinA);
+    // Rodrigues rotation formula: r*cosA + (k x r)*sinA + k*(k.r)*(1 - cosA)
+    next = add(add(scale(r, cosA), scale(cross(k, r), sinA)), scale(k, dot(k, r) * (1 - cosA)));
+  } else if (cosA < 0) {
+    // 180-degree reversal: reflect across r's orthogonal plane (keep r unchanged, since r is already perpendicular to tFrom = -tTo).
+    next = r;
+  }
+  const orth = sub(next, scale(tTo, dot(next, tTo)));
+  const ol = len(orth);
+  return ol > 1e-12 ? [orth[0] / ol, orth[1] / ol, orth[2] / ol] : r;
+}
+
+/** One Wang et al. (2008) double-reflection RMF transport step from (p0, t0, r0) to (p1, t1). */
+function doubleReflectionStep(p0: Point, t0: Point, r0: Point, p1: Point, t1: Point): Point {
+  const v1 = sub(p1, p0);
+  const c1 = dot(v1, v1);
+  if (c1 <= 1e-24) return transportAcrossCorner(r0, t0, t1);
+  const rL = sub(r0, scale(v1, (2 / c1) * dot(v1, r0)));
+  const tL = sub(t0, scale(v1, (2 / c1) * dot(v1, t0)));
+  const v2 = sub(t1, tL);
+  const c2 = dot(v2, v2);
+  const rNext = c2 > 1e-24 ? sub(rL, scale(v2, (2 / c2) * dot(v2, rL))) : rL;
+  const orth = sub(rNext, scale(t1, dot(rNext, t1)));
+  const ol = len(orth);
+  if (ol <= 1e-12) return transportAcrossCorner(r0, t0, t1);
+  return [orth[0] / ol, orth[1] / ol, orth[2] / ol];
+}
+
+/** Canonical initial local X axis perpendicular to t0, matching XY/XZ/YZ standard plane conventions. */
+function initialRmfX(t0: Point, referenceDirection?: Point): Point {
+  if (referenceDirection !== undefined) {
+    if (!Array.isArray(referenceDirection) || referenceDirection.length !== 3 || !referenceDirection.every(Number.isFinite)) {
+      fail('INPUT', 'referenceDirection must be a finite [x, y, z] vector.');
+    }
+    const proj = sub(referenceDirection, scale(t0, dot(referenceDirection, t0)));
+    const pl = len(proj);
+    if (pl > 1e-6) return [proj[0] / pl, proj[1] / pl, proj[2] / pl];
+  }
+  const up: Point = Math.abs(t0[2]) < 1 - 1e-6 ? [0, 0, 1] : [0, 1, 0];
+  return unit(cross(up, t0));
+}
+
+function cleanVector(v: Point): Point {
+  return v.map(c => (Math.abs(c) < 1e-12 ? 0 : Math.abs(Math.abs(c) - 1) < 1e-12 ? Math.sign(c) : c)) as Point;
+}
+
+/**
+ * Evaluate a stable Rotation-Minimizing Frame (RMF) construction plane perpendicular to a 3D NURBS curve
+ * at either normalized arc-length ratio `t in [0, 1]` or exact arc-length `distanceMm`.
+ */
+export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOptions): PlaneAlongPathResult {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    fail('INPUT', 'Options object is required.');
+  }
+  const hasT = options.t !== undefined;
+  const hasDist = options.distanceMm !== undefined;
+  if (hasT === hasDist) {
+    fail('INPUT', 'Specify exactly one of t (in [0, 1]) or distanceMm.');
+  }
+  if (hasT) {
+    if (typeof options.t !== 'number' || !Number.isFinite(options.t) || options.t < 0 || options.t > 1) {
+      fail('RANGE', 't must be a finite number in [0, 1].');
+    }
+  }
+  if (hasDist) {
+    if (typeof options.distanceMm !== 'number' || !Number.isFinite(options.distanceMm) || options.distanceMm < 0) {
+      fail('RANGE', 'distanceMm must be a finite non-negative number.');
+    }
+  }
+  if (options.fromEnd !== undefined && typeof options.fromEnd !== 'boolean') {
+    fail('INPUT', 'fromEnd must be a boolean.');
+  }
+  if (options.flip !== undefined && typeof options.flip !== 'boolean') {
+    fail('INPUT', 'flip must be a boolean.');
+  }
+
+  const tolMm = options.toleranceMm !== undefined && Number.isFinite(options.toleranceMm)
+    ? Math.min(1e-4, Math.max(1e-11, options.toleranceMm))
+    : 1e-8;
+  const table = measureCurveArcLength(curve, tolMm);
+  if (!(table.totalLength > 1e-12)) {
+    fail('DEGENERATE', 'Path curve has zero arc length.');
+  }
+
+  const fromEnd = options.fromEnd === true;
+  const flip = options.flip === true;
+  let sTarget: number;
+  if (hasDist) {
+    const d = options.distanceMm!;
+    if (d > table.totalLength + 1e-6) {
+      fail('RANGE', `distanceMm (${d} mm) exceeds path arc length (${table.totalLength.toFixed(6)} mm).`);
+    }
+    const clampedD = Math.min(table.totalLength, Math.max(0, d));
+    sTarget = fromEnd ? table.totalLength - clampedD : clampedD;
+  } else {
+    const ratio = fromEnd ? 1 - options.t! : options.t!;
+    sTarget = ratio * table.totalLength;
+  }
+  sTarget = Math.min(table.totalLength, Math.max(0, sTarget));
+
+  const evalPt = curveEvaluator(curve);
+  const evalD1 = curveD1Evaluator(curve);
+  const uTarget = invertArcLength(curve, table, evalD1, sTarget, tolMm);
+
+  const breaks = table.breaks;
+  const spanCount = breaks.length - 1;
+
+  // Start state at u0 in span 0.
+  let curState = evalSpanState(evalPt, evalD1, breaks[0], breaks[0], breaks[1], 'right');
+  let curX = initialRmfX(curState.tangent, options.referenceDirection);
+  let stepCount = 0;
+
+  if (uTarget > breaks[0]) {
+    for (let s = 0; s < spanCount; s++) {
+      const a = breaks[s];
+      const b = breaks[s + 1];
+      if (uTarget <= a) break;
+      const segEnd = Math.min(b, uTarget);
+      if (!(segEnd > a)) break;
+
+      // Cross C0 corner from previous span into this span if tangent jumps.
+      if (s > 0) {
+        const entry = evalSpanState(evalPt, evalD1, a, a, b, 'right');
+        curX = transportAcrossCorner(curX, curState.tangent, entry.tangent);
+        curState = entry;
+      }
+
+      // Build adaptive RMF stations across [a, segEnd] inside smooth span [a, b].
+      const spanSteps = Math.max(MIN_RMF_STEPS_PER_SPAN, Math.ceil(64 * (segEnd - a) / Math.max(1e-15, breaks[spanCount] - breaks[0])));
+      const uStack: number[] = [];
+      for (let k = spanSteps; k >= 1; k--) {
+        uStack.push(a + ((segEnd - a) * k) / spanSteps);
+      }
+
+      let curU = a;
+      while (uStack.length > 0) {
+        const nextU = uStack.pop()!;
+        const isSpanEnd = nextU === segEnd;
+        const nextState = evalSpanState(evalPt, evalD1, nextU, a, b, isSpanEnd ? 'left' : 'right');
+        const cosAngle = Math.max(-1, Math.min(1, dot(curState.tangent, nextState.tangent)));
+        const turnRad = Math.acos(cosAngle);
+        if (turnRad > MAX_TURN_RAD && stepCount < MAX_RMF_STEPS && nextU - curU > 1e-10 * (b - a)) {
+          const midU = 0.5 * (curU + nextU);
+          if (midU > curU && midU < nextU) {
+            uStack.push(nextU, midU);
+            continue;
+          }
+        }
+        curX = doubleReflectionStep(curState.point, curState.tangent, curX, nextState.point, nextState.tangent);
+        curState = nextState;
+        curU = nextU;
+        stepCount++;
+      }
+
+      if (uTarget <= b) break;
+    }
+  }
+
+  let normal: Point = flip ? scale(curState.tangent, -1) : curState.tangent;
+  let xAxis: Point = flip ? scale(curX, -1) : curX;
+  // Final Gram-Schmidt orthogonalization & right-handed Y.
+  normal = unit(normal);
+  xAxis = unit(sub(xAxis, scale(normal, dot(xAxis, normal))));
+  let yAxis = unit(cross(normal, xAxis));
+
+  const cleanedN = cleanVector(normal);
+  const cleanedX = cleanVector(xAxis);
+  const cleanedY = cleanVector(yAxis);
+  if (
+    Math.abs(len(cleanedN) - 1) <= 1e-12
+    && Math.abs(len(cleanedX) - 1) <= 1e-12
+    && Math.abs(len(cleanedY) - 1) <= 1e-12
+    && Math.abs(dot(cleanedN, cleanedX)) <= 1e-12
+    && Math.abs(dot(cleanedN, cleanedY)) <= 1e-12
+    && Math.abs(dot(cleanedX, cleanedY)) <= 1e-12
+    && dot(cross(cleanedX, cleanedY), cleanedN) > 1 - 1e-12
+  ) {
+    normal = cleanedN;
+    xAxis = cleanedX;
+    yAxis = cleanedY;
+  }
+
+  const ratio = table.totalLength > 0 ? sTarget / table.totalLength : 0;
+  return {
+    origin: [curState.point[0], curState.point[1], curState.point[2]],
+    normal,
+    xAxis,
+    yAxis,
+    parameter: uTarget,
+    arcLength: sTarget,
+    totalLength: table.totalLength,
+    ratio,
+  };
+}

@@ -33,6 +33,7 @@ import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { textReliefCommand } from './textReliefCommand';
 import { alignCommand, distributeCommand, snapMoveCommand } from './alignCommand';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
+import { planeAlongPathCommand } from './planeAlongPathCommand';
 import { fastenerCommand } from './fasteners';
 import { mountCommand } from './mounts';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
@@ -1201,6 +1202,7 @@ const allCommands: Command[] = [
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
   ATTACHED_RIB,
   ...enclosureCommands,
+  planeAlongPathCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

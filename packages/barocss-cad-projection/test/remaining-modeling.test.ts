@@ -195,6 +195,29 @@ const CASES: readonly ModelingCase[] = [
     expectApproxDiagnostic: true,
     document: () => loadConformance('packages/barocss-cad/conformance/r4/facet-cube-split-z.json'),
   },
+  {
+    id: 'plane-along-path-extrude',
+    authoredKinds: ['plane-along-path'],
+    expectOutputs: 1,
+    document: () => ({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        {
+          id: 'p0',
+          kind: 'plane-along-path',
+          path: {
+            degree: 3,
+            knots: [0, 0, 0, 0, 1, 1, 1, 1],
+            controlPoints: [[0, 0, 0], [20, 25, 10], [50, -25, 25], [70, 0, 35]],
+            weights: [1, 1, 1, 1],
+          },
+          t: 0.5,
+        },
+        { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-10, -8], max: [10, 8], planeRef: 'p0' },
+        { id: 'e0', kind: 'extrude', sketch: 's0', height: 12 },
+      ],
+    }),
+  },
 ];
 
 for (const entry of CASES) {

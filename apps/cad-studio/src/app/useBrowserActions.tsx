@@ -80,7 +80,7 @@ export function useBrowserActions({ model, instances, selection, browser, histor
     reveal, revealBlocked, isolationAction, queryOwner,
     editFeature(index: number, body: number, event: MouseEvent<HTMLButtonElement>) {
       history.switchWhenReady(() => {
-        const selected: Selection = { faces: [], edges: [], bodies: [body] };
+        const selected: Selection = { faces: [], edges: [], bodies: body >= 0 ? [body] : [] };
         history.cutIntent.current = doc.nodes[index]?.kind === 'difference' ? { doc, selection: selected, index } : null;
         history.openEditor(index);
         history.select(selected);

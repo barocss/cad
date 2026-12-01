@@ -29,9 +29,23 @@ export function alignRecipeProblem(node: Record<string, unknown>, index: number,
   if (node.spinDeg !== undefined && (typeof node.spinDeg !== 'number' || !Number.isFinite(node.spinDeg) || Math.abs(node.spinDeg) > 360)) {
     return 'Align: enter a Spin angle from −360° to 360°.';
   }
-  const parent = bodyIndex(node.parent, index), target = record(node.target) ? bodyIndex(node.target.body, index) : null;
-  if (parent === null || target === null || parent === target || !faceValid(node.source, faceFields, nodes[parent])
-    || !faceValid(node.target, targetFields, nodes[target])) return 'Align: select named native faces on two preceding solids.';
+  const parent = bodyIndex(node.parent, index);
+  if (parent === null || !faceValid(node.source, faceFields, nodes[parent])) return 'Align: select a named native source face on a preceding solid.';
+  if (record(node.target) && Object.keys(node.target).length === 1 && Object.hasOwn(node.target, 'plane')) {
+    const planeIdx = node.target.plane;
+    if (typeof planeIdx !== 'number' || !Number.isSafeInteger(planeIdx) || planeIdx < 0 || planeIdx >= index) {
+      return 'Align: target plane must reference an earlier construction plane.';
+    }
+    const targetNode = nodes[planeIdx];
+    if (!record(targetNode) || targetNode.kind !== 'plane-along-path') {
+      return 'Align: target plane must be a plane-along-path construction plane.';
+    }
+    return null;
+  }
+  const target = record(node.target) ? bodyIndex(node.target.body, index) : null;
+  if (target === null || parent === target || !faceValid(node.target, targetFields, nodes[target])) {
+    return 'Align: select named native faces on two preceding solids.';
+  }
   return null;
 }
 

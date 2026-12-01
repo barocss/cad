@@ -10,6 +10,8 @@ import type { CoordinateIntent } from '../sketch/coordinateFeedback';
 import { SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
 import { sketchStatus } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { featureLabel } from '@barocss/cad-model/doc';
+import { constructionPlaneIndices } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
@@ -41,7 +43,7 @@ const NONE: SketchPick[] = [];
  * tangent joints stay tangent. The app settles every edit (see sketch/settle.ts) and reports `error`. O16: the contents
  * on shadcn (Input, NativeSelect, Button, FIELD); the shell (its title) and the chip toggles are the studio's.
  */
-export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, errorClassification, coordinateFeedback, finishError, onEditEllipseAxes, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; errorClassification?: EditRefusalClassification; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number): void;
+export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, errorClassification, coordinateFeedback, finishError, onEditEllipseAxes, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; errorClassification?: EditRefusalClassification; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number, planeRef?: number): void;
   onTransformOutline?(owner: SketchState, doc: StudioDoc, candidate: SketchShape): boolean;
   onEditEllipseAxes?(): boolean;
   onDrivingDimension?(source: Polygon, field: 'lengths' | 'radii', edge: number, value: number): boolean;
@@ -132,23 +134,37 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
       {sketch.associationDetached && <p role="status">Link detached by a geometry or plane edit. This profile is now a snapshot.</p>}
       {onPlace && (() => {
         const anchor = sketch.anchor ?? { kind: 'xy' as const, offset: 0 };
+        const planes = constructionPlaneIndices(constraintDocument.nodes);
+        const selectValue = anchor.kind === 'construction' && anchor.planeRef !== undefined ? `plane:${anchor.planeRef}` : anchor.kind;
+        const handleSelect = (raw: string) => {
+          if (raw.startsWith('plane:')) {
+            onPlace('construction', anchor.offset, anchor.angle, Number(raw.slice(6)));
+          } else {
+            onPlace(raw as SketchAnchor['kind'], anchor.offset, anchor.angle);
+          }
+        };
         return <div className="sk-plane">
           <label className={FIELD}><span>Plane</span>
-            <NativeSelect className={CONTROL} aria-label="Sketch plane" value={anchor.kind} onChange={e => onPlace(e.target.value as SketchAnchor['kind'], anchor.offset, anchor.angle)}>
+            <NativeSelect className={CONTROL} aria-label="Sketch plane" value={selectValue} onChange={e => handleSelect(e.target.value)}>
               {anchor.face && <option value="face">Selected face</option>}
               {anchor.vertexPlane && <option value="vertices">Selected vertices</option>}
               {anchor.midpointPlane && <option value="midpoint">Face midpoint</option>}
+              {planes.map(idx => (
+                <option key={`plane:${idx}`} value={`plane:${idx}`}>
+                  {featureLabel(constraintDocument.nodes[idx], idx, constraintDocument.nodes)}
+                </option>
+              ))}
               <option value="xy">XY (top)</option><option value="xz">XZ (front)</option><option value="yz">YZ (right)</option>
             </NativeSelect></label>
           <label className={FIELD}><span>Offset</span>
             <span className={NUM}><Input aria-label="Plane offset" type="number" step="any"
               {...liveNumber('plane-offset', anchor.offset, value => {
-                if (Math.abs(value) <= 10000) onPlace(anchor.kind, value, anchor.angle);
+                if (Math.abs(value) <= 10000) onPlace(anchor.kind, value, anchor.angle, anchor.planeRef);
               }, sketch)} /><em>mm</em></span></label>
           <label className={FIELD}><span>Angle</span>
             <span className={NUM}><Input aria-label="Plane angle" type="number" step={5} min={-89} max={89}
               {...liveNumber('plane-angle', anchor.angle ?? 0, value => {
-                if (Math.abs(value) < 90) onPlace(anchor.kind, anchor.offset, value);
+                if (Math.abs(value) < 90) onPlace(anchor.kind, anchor.offset, value, anchor.planeRef);
               }, sketch)} /><em>°</em></span></label>
         </div>;
       })()}

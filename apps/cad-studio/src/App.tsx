@@ -33,6 +33,7 @@ import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
+import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
 import { viewportRecoveryToast } from './viewport/viewportRecovery';
 
 // (The recovery copy's blobs kept in this browser's IndexedDB: the store set before the studio reads or writes one — PKG-g2.)
@@ -44,9 +45,9 @@ function StudioShell() {
   countRender('App');
   const c = useStudioSessionController();
   const {
-    doc, bodies, shownBodies, drawnBodies, viewBodies,
+    doc, evaluated, bodies, shownBodies, drawnBodies, viewBodies,
     fresh, busy, massReady, modelUnavailable, fileName, setFileName, dirty,
-    marker, inPlace, engine, revision, viewport,
+    marker, inPlace, engine, revision, viewport, editNode,
     instanceSel, directSel, selBodies, workspace, rendering, drawing, sketch, setSketch, sketchModeButton,
     leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
@@ -103,6 +104,11 @@ function StudioShell() {
     onNotice: setToast,
   });
 
+  const constructionPlanes = useMemo(
+    () => buildConstructionPlaneVisuals(evaluated, active, editNode),
+    [evaluated, active, editNode],
+  );
+
   const viewportElement = (
     <ViewportErrorBoundary>
       <SceneViewport
@@ -122,6 +128,7 @@ function StudioShell() {
       ghost={sketchGhost}
       sketch={sketch}
       curvatureComb={directCurvature.overlay ?? edgeInspection.comb}
+      constructionPlanes={constructionPlanes}
       continuityLocation={edgeInspection.location}
       errorDiagnostic={featureDiagnostic.viewportDiagnostic}
       errorDiagnosticActions={featureDiagnostic.viewportActions}

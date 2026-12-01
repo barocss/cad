@@ -3,6 +3,7 @@
   "description": "Declarative mapping of every @barocss/cad CadPartFeature['kind'] to its self-contained 2D projection test. No line-number, owner-file, or kernel-barrel pinning.",
   "features": {
     "sketch": "test/projection.test.ts",
+    "plane-along-path": "test/remaining-modeling.test.ts",
     "extrude": "test/projection.test.ts",
     "revolve": "test/body-operations.test.ts",
     "union": "test/booleans.test.ts",

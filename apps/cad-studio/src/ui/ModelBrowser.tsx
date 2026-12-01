@@ -6,7 +6,7 @@ import type { useBrowserActions } from '../app/useBrowserActions';
 import { onBlockRender } from '../devRenders';
 import { BodyBrowserRows } from './BodyBrowserRows';
 import { BodySelectionQuery } from './BodySelectionQuery';
-import { DirectBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
+import { ConstructionPlaneBrowserRows, DirectBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
 import { OutlinerCuts } from './OutlinerCuts';
 import { OutlinerInstances } from './OutlinerInstances';
 import { iconFor } from './featureIcon';
@@ -51,6 +51,7 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
     <>
       <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
       <BodyBrowserRows model={model} registerBodyRow={reveal.register} {...geometry.bodies} />
+      <ConstructionPlaneBrowserRows doc={doc} editNode={geometry.bodies.rows.editNode} locked={geometry.locked} onEdit={(index, event) => geometry.bodies.changes.editFeature(index, -1, event)} />
       <SketchBrowserRows {...geometry.sketches} />
       {!!doc.instances?.length && <div className="ol-head">Instances <span className="muted">{doc.instances.length}</span></div>}
       <OutlinerInstances instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} iconFor={iconFor}

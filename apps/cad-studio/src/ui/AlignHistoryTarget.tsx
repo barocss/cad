@@ -3,7 +3,8 @@ import type { AlignNode } from '@barocss/cad-model/engine/doc';
 
 type Target = AlignNode['target'];
 export type AlignTargetOption = { target: Target; bodyName: string; hidden?: true };
-const keyOf = (target: Target) => JSON.stringify([target.feature, target.face, target.axis, target.sign]);
+const keyOf = (target: Target) => 'plane' in target ? JSON.stringify(['plane', target.plane]) : JSON.stringify([target.feature, target.face, target.axis, target.sign]);
+const labelOf = (target: Target, bodyName: string) => 'plane' in target ? (bodyName || `Construction plane #${target.plane + 1}`) : (bodyName ? `${bodyName} · ${target.face}` : target.face);
 
 export function AlignHistoryTarget({ value, disabled, read, onChange }: {
   value: Target;
@@ -30,13 +31,13 @@ export function AlignHistoryTarget({ value, disabled, read, onChange }: {
       if (next) onChange(next.target);
     }}>
       {choices.map(({ target, bodyName, hidden }) => <option key={keyOf(target)} value={keyOf(target)} disabled={hidden}>
-        {bodyName ? `${bodyName} · ${target.face}` : target.face}
+        {labelOf(target, bodyName)}
       </option>)}
     </select>
     {current && (
       <div className="col-start-2 min-w-0 [overflow-wrap:anywhere]" role="group" aria-label="Current Align target">
         <div>{current.bodyName}</div>
-        <div><span>{value.face}</span>{current.hidden && <> · <span>Hidden</span></>}</div>
+        <div><span>{'plane' in value ? `Construction plane #${value.plane + 1}` : value.face}</span>{current.hidden && <> · <span>Hidden</span></>}</div>
       </div>
     )}
     {failed && <span className="muted small col-span-2">The preceding model could not be evaluated.</span>}

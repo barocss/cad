@@ -68,6 +68,17 @@ export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && 
 
 /** What each command needs selected and what its values mean. */
 export const COMMAND_DOCS: Record<string, { selection: string; values: Record<string, string> }> = {
+  'plane-along-path': {
+    selection: 'Select a B-rep edge or choose a path source (Direct curve, 2D sketch, 3D skeleton edge, or selected edge) to construct a perpendicular RMF workplane along the curve.',
+    values: {
+      path: 'path selector (direct:<id>, sketch:<index>, skeleton:<node>:<edge>, or edge:<node>:<side>:<edgeName>)',
+      mode: 'ratio | distance',
+      t: 'normalized arc-length ratio in [0, 1] when mode is ratio',
+      distanceMm: 'exact arc-length distance in mm when mode is distance',
+      fromEnd: 'measure from the end of the curve instead of the start',
+      flip: 'reverse the plane normal and local X axis while keeping a right-handed frame',
+    },
+  },
   rib: {
     selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
     values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },

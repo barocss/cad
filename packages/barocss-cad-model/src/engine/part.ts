@@ -17,6 +17,7 @@ import { linearSpanPatternInput, linearSpanPatternProblem } from './linearSpanPa
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem, resolveCurveFeaturePatternPath } from './curveFeaturePattern';
 import { curveBodyPatternDocumentProblem, resolveCurveBodyPatternGuide } from './curveBodyPattern';
+import { lowerPlaneAlongPathFeature, planeAlongPathDocumentProblem } from './planeAlongPath';
 import { resolveShopTree } from './shopRows';
 // The studio document as a kernel part document: a node is the feature of its stable id (`n<k>`, see ids.ts),
 // so persistent face and edge names read `n1.side0`, `n1.top`, `n2.side0|n1.top` and keep their names as other
@@ -135,6 +136,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'text-relief': throw refusal('BAD_REFERENCE', 'Text relief: a text modifier requires complete feature expansion.', { source: 'text-relief' });
     // (FRf: a skeleton makes no feature — toPartDocument leaves it out; frames on it take its points.)
     case 'skeleton': throw new Error('a skeleton makes no kernel feature');
+    case 'plane-along-path': throw refusal('BAD_REFERENCE', 'Plane along path requires document context for kernel conversion.');
     // The drawn outline and its constraints are the studio's own (the kernel takes the solved profile).
     case 'driven-sketch': throw refusal('BAD_REFERENCE', 'Driven sketch requires document parameter resolution before kernel conversion.');
     case 'rounded-rectangle-inset': throw refusal('BAD_REFERENCE', 'Rounded inset requires source resolution before kernel conversion.');
@@ -142,7 +144,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (node.pocketFloor !== undefined) throw refusal('BAD_REFERENCE', 'Pocket floor sketch requires the current native document prefix.');
       if (node.association !== undefined) throw associationError('linked sketches require document-prefix resolution before kernel conversion.');
       if (node.profile === 'band') throw refusal('VALUE', 'A band sketch must be resolved first (bandProfile).');
-      const profile = { ...node }; delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association;
+      const profile: Record<string, unknown> = { ...node };
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association;
+      if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
     }
@@ -228,7 +232,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'blind-drill-hole', target: ref(node.parent), center: node.center, radius: node.radius, depth: node.depth, face: node.face };
     }
     case 'hole': return { ...at, kind: 'hole', target: ref(node.parent), center: node.center, radius: node.radius,
-      ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.face ? { face: node.face } : {}) };
+      ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.face ? { face: node.face } : {}), ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}) };
     case 'translate': return { ...at, kind: 'translate', target: ref(node.parent), offset: node.offset };
     case 'rotate': return { ...at, kind: 'rotate', target: ref(node.parent), axis: node.axis, angle: node.angle, ...(node.pivot ? { pivot: node.pivot } : {}) };
     case 'mirror': {
@@ -621,7 +625,7 @@ function associationSource(doc: StudioDoc, index: number): number {
   if (doc.instances?.length) throw associationError('assembly recipes are not supported.');
   if (!source || !Number.isInteger(source.node) || source.node < 0 || source.node >= index || source.side !== 'solid' || Object.keys(source).some(k => k !== 'node' && k !== 'side')) throw associationError('the source must be an earlier same-document solid; forward and cyclic references are not supported.');
   const parent = doc.nodes[source.node];
-  if (!parent || parent.kind === 'sketch' || parent.kind === 'driven-sketch' || parent.kind === 'skeleton' || parent.suppressed) throw associationError('the source solid is missing or suppressed.');
+  if (!parent || parent.kind === 'sketch' || parent.kind === 'driven-sketch' || parent.kind === 'skeleton' || parent.kind === 'plane-along-path' || parent.suppressed) throw associationError('the source solid is missing or suppressed.');
   if (typeof a.sourceFeature !== 'string' || featureId(doc.nodes, source.node) !== a.sourceFeature || doc.nodes.filter((_, i) => featureId(doc.nodes, i) === a.sourceFeature).length !== 1) throw associationError('the source feature binding is missing, changed or ambiguous.');
   if (typeof a.face !== 'string' || !a.face || a.face.includes('+')) throw associationError('one persistent named face is required.');
   if (!Number.isFinite(a.insetMM) || a.insetMM <= 0) throw associationError('the inset must be finite and positive.');
@@ -720,6 +724,8 @@ export function currentFaceEndDistance(doc: StudioDoc, index: number): number {
 }
 
 function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
+  const planeProblem = planeAlongPathDocumentProblem(doc);
+  if (planeProblem) throw coded('BAD_REFERENCE', planeProblem);
   const splitProblem = splitOutputDocumentProblem(doc);
   if (splitProblem) throw refusal('BAD_REFERENCE', splitProblem);
   const faceEditProblem = directFaceDocumentProblem(doc);
@@ -786,6 +792,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
           if (why) throw refusal('SKETCH3D_INPUT', `skeleton.${why}`);
         }
       }
+      return;
+    }
+    if (node.kind === 'plane-along-path') {
+      if (node.suppressed) { gone.add(i); return; }
+      features.push(resolveFeatureDims(lowerPlaneAlongPathFeature(doc, node, i, id, ref, features)));
       return;
     }
     if (node.kind === 'rounded-rectangle-inset') {

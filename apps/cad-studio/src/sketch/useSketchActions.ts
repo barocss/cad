@@ -11,8 +11,10 @@ import { draftShapeOrder, sketchRegion, detachSketchLink, sketchCutInputs, sketc
 import { emptySel } from '../app/studioConstants';
 import { useCallback, useRef, useState } from 'react';
 import { currentPocketSketch, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
+import { evaluatePlaneAlongPathNode } from '@barocss/cad-model/engine';
+import { partBreps } from '@barocss/cad-model/engine/evaluate';
 import { dropStaleMade, prefixDoc, withNode, NODE_EXTRA_FIELDS, type ModelNode, type SketchNode } from '@barocss/cad-model/engine/doc';
-import { featureId } from '@barocss/cad-model/engine/ids';
+import { bodyNodeOf, featureId } from '@barocss/cad-model/engine/ids';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { type SketchAnchor } from '../viewport/Viewport';
 import { planeOf } from '@barocss/cad-model/app/profiles';
@@ -139,17 +141,37 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     recordDraft?.(before, next);
   };
   /** Moves the sketch to another plane (its shapes keep their plane coordinates) and faces it. */
-  const placeSketch = (kind: SketchAnchor['kind'], offset: number, angle = 0) => {
+  const placeSketch = (kind: SketchAnchor['kind'], offset: number, angle = 0, planeRef?: number) => {
     if (!sketch || !ownsSketch()) return;
     const anchor = sketch.anchor ?? { kind: 'xy', offset: 0 };
-    if (anchor.kind === kind && anchor.offset === offset && (anchor.angle ?? 0) === angle) return;
+    if (anchor.kind === kind && anchor.offset === offset && (anchor.angle ?? 0) === angle && anchor.planeRef === planeRef) return;
     const face = sketch.anchor?.face, base = kind === 'face' ? face?.base ?? null : null;
-    const source = kind === 'midpoint' ? sketch.anchor?.midpointPlane : kind === 'vertices' ? sketch.anchor?.vertexPlane
+    let constructionPlane = sketch.anchor?.constructionPlane;
+    if (kind === 'construction' && planeRef !== undefined) {
+      try {
+        const brepMap = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
+        for (const item of partBreps(doc)) {
+          const ref = bodyNodeOf(doc.nodes, item.key);
+          const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+          const outId = ref?.side === 'negative' ? `${feature}/0`
+            : ref?.side === 'positive' ? `${feature}/1`
+              : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
+                : feature;
+          brepMap.set(outId, item.brep);
+          brepMap.set(feature, item.brep);
+        }
+        constructionPlane = evaluatePlaneAlongPathNode(doc, planeRef, undefined, brepMap).plane;
+      } catch {
+        return;
+      }
+    }
+    const source = kind === 'construction' ? constructionPlane
+      : kind === 'midpoint' ? sketch.anchor?.midpointPlane : kind === 'vertices' ? sketch.anchor?.vertexPlane
       : kind === 'face' ? face?.plane ?? standardPlane('xy') : standardPlane(kind);
     if (!source) return;
     const plane = offsetPlane(tiltPlane(source, angle), offset);
     const next = { ...(JSON.stringify(sketch.plane) === JSON.stringify(plane) ? sketch : detachSketchLink(sketch)),
-      plane, base, anchor: { ...anchor, kind, offset, angle } };
+      plane, base, anchor: { ...anchor, kind, offset, angle, ...(kind === 'construction' ? { planeRef, constructionPlane } : {}) } };
     commitDraft(sketch, next);
     const [min, max] = sketchRegion(bodies, plane);
     viewport.current?.frameSketch(min, max, plane);
@@ -268,10 +290,33 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     let reopened: ReturnType<typeof sketchShapes>;
     try { reopened = sketchShapes(node, doc.parameters); }
     catch (error) { setToast({ title: 'Cannot open sketch', hint: error instanceof Error ? error.message.replace(/^\[[A-Z_]+\] /, '') : String(error), detail: '' }); return; }
-    const { shape, done, positional } = reopened, plane: SketchPlane = node.plane ? { origin: [...node.plane.origin], normal: [...node.plane.normal], xAxis: [...node.plane.xAxis] } : xyPlane();
+    const { shape, done, positional } = reopened;
+    let plane: SketchPlane = node.plane ? { origin: [...node.plane.origin], normal: [...node.plane.normal], xAxis: [...node.plane.xAxis] } : xyPlane();
+    let constructionAnchor: SketchAnchor | undefined;
+    if (node.planeRef !== undefined) {
+      try {
+        const brepMap = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
+        for (const item of partBreps(doc)) {
+          const ref = bodyNodeOf(doc.nodes, item.key);
+          const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+          const outId = ref?.side === 'negative' ? `${feature}/0`
+            : ref?.side === 'positive' ? `${feature}/1`
+              : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
+                : feature;
+          brepMap.set(outId, item.brep);
+          brepMap.set(feature, item.brep);
+        }
+        plane = evaluatePlaneAlongPathNode(doc, node.planeRef, undefined, brepMap).plane;
+        constructionAnchor = { kind: 'construction', offset: 0, planeRef: node.planeRef, constructionPlane: plane };
+      } catch (error) {
+        setToast({ title: 'Cannot open sketch', hint: error instanceof Error ? error.message : String(error), detail: '' });
+        return;
+      }
+    }
     setEditNode(null); setActive(null); setPreviewBodies(null); setSelection(emptySel);
     const floor = node.pocketFloor && node.on ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, pocketFloor: node.pocketFloor } } : undefined;
-    const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(floor ? { anchor: floor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
+    const anchor = constructionAnchor ?? floor;
+    const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(anchor ? { anchor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
     reopenedDraft.current = { doc, source: stored, draft, recoveredLengths: new WeakSet() };
     setSketch(draft);
     if (autoFrameReopened) { const [min, max] = sketchRegion(bodies, plane); viewport.current?.frameSketch(min, max, plane); }
@@ -376,8 +421,9 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       && face?.kind === 'face' && !face.offset && !face.angle
       ? face.face?.pocketFloor : undefined;
     // A linked pocket sketch retains its authored frame. Evaluation supplies its current Z.
+    const linkedPlaneRef = face?.kind === 'construction' && face.planeRef !== undefined && !face.offset && !face.angle ? face.planeRef : undefined;
     const plane = pocketFloor && storedSketch?.kind === 'sketch' && storedSketch.pocketFloor ? storedSketch.plane! : sketch.plane;
-    const placedNode: ModelNode = { ...node, ...(isDefaultPlane(plane) && !pocketFloor ? {} : { plane: { origin: [...plane.origin], normal: [...plane.normal], xAxis: [...plane.xAxis] } }), ...(pocketFloor ? { pocketFloor } : {}), ...(sketch.association ? { association: sketch.association } : {}), ...((sketch.association || sketch.associationDetached || pocketFloor) && sketch.base ? { on: sketch.base } : {}) } as SketchNode;
+    const placedNode: ModelNode = { ...node, ...(linkedPlaneRef !== undefined ? { planeRef: linkedPlaneRef } : isDefaultPlane(plane) && !pocketFloor ? {} : { plane: { origin: [...plane.origin], normal: [...plane.normal], xAxis: [...plane.xAxis] } }), ...(pocketFloor ? { pocketFloor } : {}), ...(sketch.association ? { association: sketch.association } : {}), ...((sketch.association || sketch.associationDetached || pocketFloor) && sketch.base ? { on: sketch.base } : {}) } as SketchNode;
     if (sketch.editNode !== undefined) {
       const at = sketch.editNode;
       // Each bound value the person did not change keeps its parameter.

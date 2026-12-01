@@ -1,4 +1,5 @@
 import { alignRecipeProblem } from '../engine/alignRecipe';
+import { planeAlongPathNodeProblem } from '../engine/planeAlongPath';
 import { sewNodeProblem } from '../engine/sew';
 import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { solveShape } from '../sketch/rules';
@@ -38,6 +39,7 @@ import { isObj, isVec3 } from '../util/guards';
 type Spec = Record<string, string>;
 /** `?` marks an optional field. */
 const SPECS: Record<string, Spec> = {
+  'plane-along-path': { 'name?': 'text', source: 'any', 't?': 'num', 'distanceMm?': 'dim', 'fromEnd?': 'bool', 'flip?': 'bool' },
   text: { text: 'text', font: 'any', size: 'dim', height: 'dim', tolerance: 'num', 'tracking?': 'dim', 'plane?': 'plane' },
   bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
   extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num' },
@@ -84,7 +86,7 @@ const SPECS: Record<string, Spec> = {
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
   fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },
-  hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim' },
+  hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'plane?': 'plane', 'planeRef?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
   'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
@@ -122,7 +124,7 @@ const PROFILE: Record<string, Spec> = {
   polygon: { points: 'points' },
   loop: { segments: 'loop' },
 };
-const ON_PLANE: Spec = { 'plane?': 'plane', 'regions?': 'loops', 'holes?': 'loops', 'sideTags?': 'any' };
+const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'sideTags?': 'any' };
 
 /** A body reference as the agent writes it (`node` an index), with the body's key (by its stable id). */
 const refText = (r: BodyRef, nodes: readonly ModelNode[]) => `{node ${r.node}, side ${r.side}} (body ${bodyKeyFor(nodes, r.node, r.side)})`;
@@ -257,6 +259,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     const why = boundRefusal(node.points as V3[], node.segments as [number, number][], b);
     if (why) return `[SKETCH3D_INPUT] skeleton.${why}`;
   }
+  if (kind === 'plane-along-path') return planeAlongPathNodeProblem(node, nodes.length, nodes, parameters);
   return null;
 }
 
@@ -470,7 +473,15 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   if (n.kind === 'loft') { (n as Extract<ModelNode, { kind: 'loft' }>).sections = n.sections.map(s => ({ ...s, sketch: map(s.sketch) })); if (n.from) (n as { from: number[] }).from = n.from.map(map); }
   if ((n.kind === 'sketch' || n.kind === 'driven-sketch') && n.on) (n as { on: BodyRef }).on = ref(n.on);
   if (n.kind === 'sketch' && n.association !== undefined) { parentsOf(n); n.association = { ...n.association, source: ref(n.association.source) }; }
-  if (n.kind === 'align') n.target = { ...n.target, body: ref(n.target.body) };
+  if (n.kind === 'plane-along-path') {
+    const src = n.source;
+    if (src.kind === 'sketch') n.source = { ...src, sketch: map(src.sketch) };
+    else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
+    else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
+  }
+  if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  if (n.kind === 'align') n.target = 'plane' in n.target ? { plane: map(n.target.plane) } : { ...n.target, body: ref(n.target.body) };
   if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source)
     n.source = ref(n.source);
   if (n.kind === 'replace-face' || n.kind === 'face-end-extrude' || (n.kind === 'offset-face' && n.target)) n.target = { ...n.target, body: ref(n.target.body) };
@@ -501,10 +512,14 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
   if (node.kind === 'region-extrude') return withExtras({ ...node, sourceFeature: rename(node.sourceFeature) });
   if ((node.kind === 'union' || node.kind === 'difference') && node.made?.command === 'offset-face'
     && typeof node.made.values?.face === 'string') return withExtras({ ...node, made: { ...node.made, values: { ...node.made.values, face: r(node.made.values.face) } } });
+  if (node.kind === 'plane-along-path' && node.source.kind === 'edge') return withExtras({
+    ...node,
+    source: { ...node.source, edge: r(node.source.edge) },
+  });
   if (node.kind === 'align') return withExtras({
     ...node,
     source: { ...node.source, feature: rename(node.source.feature), face: r(node.source.face) },
-    target: { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },
+    target: 'plane' in node.target ? node.target : { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },
   });
   if (node.kind === 'revolve' && node.axisRef) return withExtras({
     ...node, axisRef: { ...node.axisRef, sourceFeature: rename(node.axisRef.sourceFeature), edge: r(node.axisRef.edge) },
@@ -545,7 +560,8 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
   return withExtras(node);
 }
 /** The persistent names a node is built on. */
-const named = (n: ModelNode): readonly string[] => n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
+const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path' && n.source.kind === 'edge' ? [n.source.edge]
+  : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
   : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
