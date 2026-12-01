@@ -19,6 +19,7 @@ import { holdSweeps } from '@barocss/cad-model/engine/blobs';
 import { chatStatus, newChatBlobs, type ChatStatus } from './client';
 import { imageUrl, type ChatImage } from './images';
 import { MAX_CONVERSATION_IMAGE_TRACES } from './imageLimits';
+import { viewportSnapshotDataUrl, type ViewportSnapshot } from './viewportSnapshot';
 import { StudioTransport, type StudioMessage, type TurnDone, type TurnInputs } from './transport';
 import { scriptedChat, scriptedTransport, withTurnEnd } from './scripted';
 import { turnMoved, versionsToMerge } from '../app/editInPlace';
@@ -163,17 +164,31 @@ export function useStudioChat(props: ChatPanelProps) {
 
   /** One turn: what was typed (or the studio's message), the attachments and the selection as context. */
   const send = async (said0: string, attached: ChatImage[], rowFiles: readonly { name: string; text: string }[], chips: readonly { kind: 'face' | 'edge' | 'body'; name: string }[],
-    { taskFinding, approval, faceDiagnosis, onAdmitted }: {
-      taskFinding?: TaskRunFindingSelection; approval?: ChatPanelProps['approvalAttachment']; faceDiagnosis?: ChatPanelProps['faceDiagnosis']; onAdmitted?(): void;
+    { taskFinding, approval, faceDiagnosis, includeViewport, onAdmitted }: {
+      taskFinding?: TaskRunFindingSelection; approval?: ChatPanelProps['approvalAttachment']; faceDiagnosis?: ChatPanelProps['faceDiagnosis']; includeViewport?: boolean; onAdmitted?(): void;
     } = {}): Promise<boolean> => {
     if (running || turn.current || !statusRef.current?.enabled || latest.current.blocked) return false;
-    if (!said0.trim() && !attached.length && !rowFiles.length) return false;
+    if (!said0.trim() && !attached.length && !rowFiles.length && !includeViewport) return false;
     if (approval?.isCurrent() === false || faceDiagnosis?.isCurrent() === false) return false;
     const versions = latest.current.versions?.turn(approval?.versionIds), versionLog = versions?.log;
     if (approval && (!versionLog || approval.snapshots.some(snapshot => !Object.hasOwn(versionLog.snapshots, snapshot)))) {
       notice('The selected approval snapshots do not fit this chat turn.');
       return false;
     }
+    let viewportSnapshot: ViewportSnapshot | undefined;
+    if (includeViewport) {
+      const captured = latest.current.captureViewport
+        ? await latest.current.captureViewport()
+        : { ok: false as const, reason: 'Live viewport capture is not connected.' };
+      if (captured.ok) {
+        viewportSnapshot = captured.snapshot;
+      } else {
+        notice(`Live viewport snapshot unavailable: ${captured.reason}`);
+        if (!said0.trim() && !attached.length && !rowFiles.length) return false;
+      }
+      if (running || turn.current || latest.current.blocked) return false;
+    }
+    const studioContext = latest.current.studioContext?.();
     const n = said.current.length + 1;
     const incoming = rowFiles.map(file => ({ ...file, turn: n }));
     const pasted = pastedRowFile(said0, n);
@@ -187,11 +202,18 @@ export function useStudioChat(props: ChatPanelProps) {
     const note = attached.length ? `\n\n[Attached: ${attached.map((img, k) => `image ${first + k} (${img.name}, traced into ${img.trace.layers.length} layers: ${img.trace.layers.map(l => l.id).join(', ')})`).join('; ')}]` : '';
     // (The selection as context: names the tools take, A4.3.)
     const sel = chips.length ? `\n\n[Selected in the viewport: ${(['face', 'edge', 'body'] as const).flatMap(k => { const names = chips.filter(c => c.kind === k).map(c => c.name); return names.length ? [`${k}${names.length > 1 ? 's' : ''} ${names.join(', ')}`] : []; }).join('; ')}]` : '';
-    const message = (said0.trim() || (attached.length ? 'Model what the image shows.' : incoming.length ? 'Use the attached row files.' : '')) + (said0.trim() || attached.length ? sel : '') + note;
+    const defaultPrompt = attached.length
+      ? 'Model what the image shows.'
+      : viewportSnapshot
+        ? 'Inspect the current viewport.'
+        : incoming.length
+          ? 'Use the attached row files.'
+          : '';
+    const message = (said0.trim() || defaultPrompt) + (said0.trim() || attached.length || viewportSnapshot ? sel : '') + note;
     if (!message) return false;
     suppliedRows.current = allRows;
     traces.current = [...traces.current, ...attached.map(i => i.trace)];
-    said.current = [...said.current, recorded || (incoming.length ? 'Use the attached row files.' : 'Model what the image shows.')];
+    said.current = [...said.current, recorded || defaultPrompt];
     // (No blob sweep while the turn runs: its base, built and shared states and their meshes are held here, O135.)
     const release = holdSweeps(), base = faceDiagnosis?.doc ?? latest.current.base();
     if (attachmentSessionContext.current && !attachmentSessionContext.current()) {
@@ -206,13 +228,14 @@ export function useStudioChat(props: ChatPanelProps) {
     const ended = new Promise<string[]>(resolve => { end = resolve; });
     turn.current = { message, base, shared: base, built: null, ops: [], previews, ended, end, scope: latest.current.scope ?? null,
       attachmentIsCurrent, taskSourceKey: latest.current.taskRun?.sourceKey(), versions,
-      inputs: { text: message, turns: said.current, rowFiles: allRows, rowConversation: chatBlobs.current.session, images: attached, traces: traces.current, doc: base, autonomy, blobs: chatBlobs.current, session: session.current, ...(versionLog ? { versions: versionLog } : {}), ...(taskFinding ? { taskFinding } : {}), ...(approval ? { selectedApproval: approval.payload } : {}), selectedFaceDiagnosis: faceDiagnosis?.selection } };
+      inputs: { text: message, turns: said.current, rowFiles: allRows, rowConversation: chatBlobs.current.session, images: attached, traces: traces.current, ...(studioContext ? { studioContext } : {}), ...(viewportSnapshot ? { viewportSnapshot } : {}), doc: base, autonomy, blobs: chatBlobs.current, session: session.current, ...(versionLog ? { versions: versionLog } : {}), ...(taskFinding ? { taskFinding } : {}), ...(approval ? { selectedApproval: approval.payload } : {}), selectedFaceDiagnosis: faceDiagnosis?.selection } };
     // (The message as shown: what was typed — or the row files' names — its images as file parts, its row files named.)
-    const shown = said0.trim() || (incoming.length ? incoming.map(f => f.name).join(', ') : '');
+    const shown = said0.trim() || (incoming.length ? incoming.map(f => f.name).join(', ') : viewportSnapshot && !attached.length ? 'Inspect current viewport' : '');
     try {
       onAdmitted?.();
       await chat.sendMessage({ role: 'user', parts: [
         ...(shown ? [{ type: 'text' as const, text: shown }] : []),
+        ...(viewportSnapshot ? [{ type: 'file' as const, mediaType: viewportSnapshot.media_type, filename: 'viewport-snapshot.png', url: viewportSnapshotDataUrl(viewportSnapshot) }] : []),
         ...attached.map(img => ({ type: 'file' as const, mediaType: img.media_type, filename: img.name, url: imageUrl(img) })),
         ...incoming.map(f => ({ type: 'data-rowfile' as const, data: { name: f.name } })),
       ] });
