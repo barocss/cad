@@ -68,10 +68,10 @@ interface CachedDisplayBody {
   readonly indices: Uint32Array;
 }
 
-const brepMeshCache = new WeakMap<Brep, Map<number, CachedDisplayBody>>();
+const brepMeshCache = new WeakMap<Brep, Map<number | undefined, CachedDisplayBody>>();
 
 function cachedDisplayBody(brep: Brep, options?: BrepTessellationOptions): CachedDisplayBody {
-  const spqKey = options?.segmentsPerQuarter ?? -1;
+  const spqKey = options?.segmentsPerQuarter;
   let bySpq = brepMeshCache.get(brep);
   const hit = bySpq?.get(spqKey);
   if (hit) return hit;
@@ -79,7 +79,7 @@ function cachedDisplayBody(brep: Brep, options?: BrepTessellationOptions): Cache
   const entry: CachedDisplayBody = {
     positions: new Float32Array(mesh.positions),
     normals: new Float32Array(mesh.normals),
-    indices: mesh.indices,
+    indices: new Uint32Array(mesh.indices),
   };
   if (!bySpq) {
     bySpq = new Map();
@@ -89,10 +89,24 @@ function cachedDisplayBody(brep: Brep, options?: BrepTessellationOptions): Cache
   return entry;
 }
 
+function cloneDisplayBody(
+  bodyId: string,
+  cached: CachedDisplayBody,
+): ViewerDisplayMeshInputV0['bodies'][number] {
+  return {
+    bodyId,
+    positions: new Float32Array(cached.positions),
+    normals: new Float32Array(cached.normals),
+    indices: new Uint32Array(cached.indices),
+  };
+}
+
 /**
  * Tessellate a `@barocss/cad` `CadPartSnapshot` into `@barocss/viewer` display meshes.
- * Caches per-`Brep` display buffers via WeakMap so unchanged bodies across incremental
- * re-evaluations are reused in O(1). Returns `null` if the snapshot has no output bodies.
+ * Caches per-`Brep` tessellation internally via WeakMap so unchanged bodies across
+ * incremental re-evaluations avoid redundant tessellation, while returning fresh
+ * caller-owned typed-array copies isolated from cache state.
+ * Returns `null` if the snapshot has no output bodies.
  */
 export function snapshotToDisplayMeshes(
   snapshot: CadPartSnapshot,
@@ -100,15 +114,9 @@ export function snapshotToDisplayMeshes(
   options?: BrepTessellationOptions,
 ): ViewerDisplayMeshInputV0 | null {
   if (snapshot.outputs.length === 0) return null;
-  const bodies = snapshot.outputs.map(output => {
-    const cached = cachedDisplayBody(output.brep, options);
-    return {
-      bodyId: output.id,
-      positions: cached.positions,
-      normals: cached.normals,
-      indices: cached.indices,
-    };
-  });
+  const bodies = snapshot.outputs.map(output =>
+    cloneDisplayBody(output.id, cachedDisplayBody(output.brep, options)),
+  );
   return {
     version: 0,
     sourceFrame: 'right-handed-z-up',

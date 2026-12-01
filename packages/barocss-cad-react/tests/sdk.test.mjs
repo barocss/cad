@@ -441,17 +441,44 @@ test('<CadDrawing /> reuses projected document when only render options change (
 test('<CadViewport /> resizes without recreating viewer and caches per-Brep display meshes (#1107)', async t => {
   const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
   const dsl = await loadSource(t, 'src/dsl.ts');
+  const viewerDisplay = await loadSource(t, '../barocss-viewer/src/display-mesh.ts');
   const host = mount(t);
 
   const snapshot = dsl.evaluateCadElement(
     h(dsl.Box, { id: 'cube', width: 20, depth: 20, height: 20 }),
   );
-  const first = sdk.snapshotToDisplayMeshes(snapshot, 1, { segmentsPerQuarter: 8 });
-  const second = sdk.snapshotToDisplayMeshes(snapshot, 2, { segmentsPerQuarter: 8 });
+  let brepReads = 0;
+  const trackedSnapshot = {
+    ...snapshot,
+    outputs: snapshot.outputs.map(output => ({
+      ...output,
+      brep: new Proxy(output.brep, {
+        get(target, prop, receiver) {
+          brepReads++;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    })),
+  };
+
+  const first = sdk.snapshotToDisplayMeshes(trackedSnapshot, 1, { segmentsPerQuarter: 8 });
+  const readsAfterFirst = brepReads;
+  assert.ok(readsAfterFirst > 0, 'initial snapshotToDisplayMeshes should tessellate the B-rep');
+
+  const second = sdk.snapshotToDisplayMeshes(trackedSnapshot, 2, { segmentsPerQuarter: 8 });
+  assert.equal(brepReads, readsAfterFirst, 'repeated snapshotToDisplayMeshes for same Brep should reuse internal tessellation cache without re-tessellating');
   assert.ok(first && second);
-  assert.equal(second.bodies[0].positions, first.bodies[0].positions, 'unchanged Brep should reuse cached Float32Array positions');
-  assert.equal(second.bodies[0].normals, first.bodies[0].normals);
-  assert.equal(second.bodies[0].indices, first.bodies[0].indices);
+  assert.notEqual(second.bodies[0].positions, first.bodies[0].positions, 'caller buffers must be isolated copies');
+  assert.notEqual(second.bodies[0].positions.buffer, first.bodies[0].positions.buffer);
+  assert.notEqual(second.bodies[0].normals.buffer, first.bodies[0].normals.buffer);
+  assert.notEqual(second.bodies[0].indices.buffer, first.bodies[0].indices.buffer);
+  assert.deepEqual(second.bodies[0].positions, first.bodies[0].positions);
+  assert.deepEqual(second.bodies[0].normals, first.bodies[0].normals);
+  assert.deepEqual(second.bodies[0].indices, first.bodies[0].indices);
+  assert.deepEqual(
+    viewerDisplay.prepareViewerDisplayMeshes(second, 0.01).boundsScene,
+    viewerDisplay.prepareViewerDisplayMeshes(first, 0.01).boundsScene,
+  );
 
   let createCalls = 0;
   let disposeCalls = 0;
@@ -479,6 +506,100 @@ test('<CadViewport /> resizes without recreating viewer and caches per-Brep disp
   assert.equal(disposeCalls, 0, 'viewer must not be disposed on width/height prop changes');
   assert.deepEqual(resizeCalls, ['640x480']);
   assert.equal(loadCalls.length, 1, 'inline equivalent tessellationOptions must not trigger mesh reload');
+});
+
+test('snapshotToDisplayMeshes isolates cached buffers from transfer and caller mutation (#1115)', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const viewerDisplay = await loadSource(t, '../barocss-viewer/src/display-mesh.ts');
+
+  const buildCylinder = () => dsl.evaluateCadElement(
+    h(dsl.Part, null, h(dsl.Cylinder, { id: 'c', radius: 10, height: 20 })),
+  );
+
+  // 1. Transferring returned buffers via structuredClone must not detach subsequent results
+  //    and must still reuse the internal per-Brep tessellation cache.
+  const rawTransferSnapshot = buildCylinder();
+  let brepReads = 0;
+  const transferSnapshot = {
+    ...rawTransferSnapshot,
+    outputs: rawTransferSnapshot.outputs.map(output => ({
+      ...output,
+      brep: new Proxy(output.brep, {
+        get(target, prop, receiver) {
+          brepReads++;
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    })),
+  };
+
+  const first = sdk.snapshotToDisplayMeshes(transferSnapshot, 1);
+  assert.ok(first);
+  const readsAfterFirst = brepReads;
+  assert.ok(readsAfterFirst > 0, 'first conversion should tessellate the B-rep');
+
+  const { positions, normals, indices } = first.bodies[0];
+  const expectedPosBytes = positions.byteLength;
+  const expectedNormBytes = normals.byteLength;
+  const expectedIdxBytes = indices.byteLength;
+  assert.ok(expectedPosBytes > 0 && expectedNormBytes > 0 && expectedIdxBytes > 0);
+
+  const receiver = structuredClone(first, {
+    transfer: [positions.buffer, normals.buffer, indices.buffer],
+  });
+  assert.equal(first.bodies[0].positions.byteLength, 0, 'transferred caller positions buffer should be detached');
+  assert.equal(receiver.bodies[0].positions.byteLength, expectedPosBytes);
+
+  const next = sdk.snapshotToDisplayMeshes(transferSnapshot, 2);
+  assert.ok(next);
+  assert.equal(brepReads, readsAfterFirst, 'cache hit must avoid re-tessellating after transfer');
+  assert.equal(next.bodies[0].positions.byteLength, expectedPosBytes);
+  assert.equal(next.bodies[0].normals.byteLength, expectedNormBytes);
+  assert.equal(next.bodies[0].indices.byteLength, expectedIdxBytes);
+  assert.deepEqual(next.bodies[0].positions, receiver.bodies[0].positions);
+  assert.deepEqual(next.bodies[0].normals, receiver.bodies[0].normals);
+  assert.deepEqual(next.bodies[0].indices, receiver.bodies[0].indices);
+
+  const receiverPrepared = viewerDisplay.prepareViewerDisplayMeshes(receiver, 0.01);
+  const nextPrepared = viewerDisplay.prepareViewerDisplayMeshes(next, 0.01);
+  assert.deepEqual(nextPrepared.boundsScene, receiverPrepared.boundsScene);
+  assert.deepEqual(nextPrepared.bodies, receiverPrepared.bodies);
+
+  // Different tessellation options should miss the cache and tessellate cleanly
+  const finer = sdk.snapshotToDisplayMeshes(transferSnapshot, 3, { segmentsPerQuarter: 12 });
+  assert.ok(finer);
+  assert.ok(brepReads > readsAfterFirst, 'different segmentsPerQuarter should re-tessellate the B-rep');
+  assert.ok(finer.bodies[0].positions.byteLength > expectedPosBytes);
+  viewerDisplay.prepareViewerDisplayMeshes(finer, 0.01);
+
+  // 2. Mutating returned positions/normals/indices must not pollute subsequent conversions or Viewer bounds.
+  const mutateSnapshot = buildCylinder();
+  const controlSnapshot = buildCylinder();
+  const controlPrepared = viewerDisplay.prepareViewerDisplayMeshes(
+    sdk.snapshotToDisplayMeshes(controlSnapshot, 1),
+    0.01,
+  );
+
+  const mutated = sdk.snapshotToDisplayMeshes(mutateSnapshot, 1);
+  assert.ok(mutated);
+  const origPos0 = mutated.bodies[0].positions[0];
+  const origNorm0 = mutated.bodies[0].normals[0];
+  const origIdx0 = mutated.bodies[0].indices[0];
+  mutated.bodies[0].positions[0] = 500;
+  mutated.bodies[0].normals[0] = 99;
+  mutated.bodies[0].indices[0] = 999999;
+
+  const afterMutate = sdk.snapshotToDisplayMeshes(mutateSnapshot, 2);
+  assert.ok(afterMutate);
+  assert.equal(afterMutate.bodies[0].positions[0], origPos0);
+  assert.equal(afterMutate.bodies[0].normals[0], origNorm0);
+  assert.equal(afterMutate.bodies[0].indices[0], origIdx0);
+
+  const afterMutatePrepared = viewerDisplay.prepareViewerDisplayMeshes(afterMutate, 0.01);
+  assert.ok(Math.abs(afterMutatePrepared.boundsScene.max[0] - 0.1) < 1e-4, `expected Viewer X max ~0.1, got ${afterMutatePrepared.boundsScene.max[0]}`);
+  assert.deepEqual(afterMutatePrepared.boundsScene, controlPrepared.boundsScene);
+  assert.deepEqual(afterMutatePrepared.bodies, controlPrepared.bodies);
 });
 
 test('useCadDocument preserves stable EMPTY_OUTPUTS and avoids re-evaluating on inline options (#1107)', async t => {
