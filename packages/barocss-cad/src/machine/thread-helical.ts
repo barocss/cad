@@ -8,7 +8,7 @@
 // parameters) and in the end planes; the ends, the head's underside and the nut's faces are planes bounded
 // by those curves and the hex.
 import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
-import { evaluateCurve, curveDomain } from '../core/math.js';
+import { curveEvaluator, evaluateCurve, curveDomain } from '../core/math.js';
 import { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-profile.js';
 import type { Curve, Surface } from '../types.js';
 import { lerp as lerp3 } from '../core/vec3.js';
@@ -130,8 +130,9 @@ export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
         const c = p.side === 'bottom' ? c0 : c1, alpha = (c - ta / (2 * Math.PI) - f0) / df, beta = -1 / (2 * df);
         curve = joined(spansBetween(A, B, up, uq, alpha, beta), curveId());
       }
-      const [t0, t1] = curveDomain(curve);
-      const piece: Piece = { curve, a: evaluateCurve(curve, t0) as P3, b: evaluateCurve(curve, t1) as P3, plane: p.side === 'bottom' || p.side === 'top' ? p.side : null };
+      const cp = curve.controlPoints;
+      const pA = cp[0], pB = cp[cp.length - 1];
+      const piece: Piece = { curve, a: [pA[0], pA[1], pA[2]], b: [pB[0], pB[1], pB[2]], plane: p.side === 'bottom' || p.side === 'top' ? p.side : null };
       pieces.push(piece);
       if (piece.plane === 'bottom') ends.push(piece); else if (piece.plane === 'top') tops.push(piece);
     }
@@ -186,11 +187,16 @@ const reversed = (pieces: readonly Piece[]): Piece[] => pieces.map(p => ({ ...p,
 /** A closed loop of pieces turned to run counter-clockwise (seen from +Z) when `ccw`, else clockwise. */
 function turned(loop: Piece[], ccw: boolean): Piece[] {
   let area = 0;
-  for (const p of loop) {
-    const [t0, t1] = curveDomain(p.curve), n = 8, fwd = sameEnd(evaluateCurve(p.curve, t0), p.a);
-    for (let i = 0; i < n; i++) {
-      const s = (k: number) => evaluateCurve(p.curve, fwd ? t0 + (t1 - t0) * k / n : t1 - (t1 - t0) * k / n), q = s(i), r = s(i + 1);
+  for (let pi = 0; pi < loop.length; pi++) {
+    const p = loop[pi], c = p.curve, n = 8;
+    const ev = curveEvaluator(c), [t0, t1] = curveDomain(c), dt = t1 - t0;
+    const start = c.controlPoints[0];
+    const fwd = sameEnd(start, p.a);
+    let q = fwd ? ev(t0) : ev(t1);
+    for (let i = 1; i <= n; i++) {
+      const r = ev(fwd ? t0 + dt * i / n : t1 - dt * i / n);
       area += q[0] * r[1] - r[0] * q[1];
+      q = r;
     }
   }
   return (area > 0) === ccw ? loop : reversed(loop);
@@ -209,18 +215,63 @@ function chain(pieces: readonly Piece[]): Piece[] {
   return loop;
 }
 
+const hashCell3 = (x: number, y: number, z: number): number => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) | 0;
+const PAIR_STRIDE = 67108864;
+
 /** The faces' pieces welded into vertices and shared edges (a piece and its neighbour's are one edge), as a B-rep. */
 function assemble(id: string, drafts: readonly FaceDraft[], size: number): Brep {
-  const tol = 1e-7 * size, points: P3[] = [], vertexOf = (p: P3) => {
-    for (let i = 0; i < points.length; i++) if (Math.abs(points[i][0] - p[0]) <= tol && Math.abs(points[i][1] - p[1]) <= tol && Math.abs(points[i][2] - p[2]) <= tol) return i;
-    points.push(p); return points.length - 1;
+  const tol = 1e-7 * size, cell = tol * 8, pad = 2 * tol;
+  const points: P3[] = [], grid = new Map<number, number[]>();
+  const vertexOf = (p: P3): number => {
+    const px = p[0], py = p[1], pz = p[2];
+    const gx = Math.floor(px / cell), gy = Math.floor(py / cell), gz = Math.floor(pz / cell);
+    const x0 = px - gx * cell <= pad ? -1 : 0, x1 = (gx + 1) * cell - px <= pad ? 1 : 0;
+    const y0 = py - gy * cell <= pad ? -1 : 0, y1 = (gy + 1) * cell - py <= pad ? 1 : 0;
+    const z0 = pz - gz * cell <= pad ? -1 : 0, z1 = (gz + 1) * cell - pz <= pad ? 1 : 0;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
+      const key = hashCell3(gx, gy, gz);
+      const g = grid.get(key);
+      if (g) {
+        for (let k = 0; k < g.length; k++) {
+          const i = g[k], q = points[i];
+          if (Math.abs(q[0] - px) <= tol && Math.abs(q[1] - py) <= tol && Math.abs(q[2] - pz) <= tol) return i;
+        }
+        const i = points.length; points.push(p); g.push(i); return i;
+      }
+      const i = points.length; points.push(p); grid.set(key, [i]); return i;
+    }
+    let best = -1;
+    for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) for (let iz = z0; iz <= z1; iz++) {
+      const g = grid.get(hashCell3(gx + ix, gy + iy, gz + iz));
+      if (!g) continue;
+      for (let k = 0; k < g.length; k++) {
+        const i = g[k];
+        if (best >= 0 && i >= best) break;
+        const q = points[i];
+        if (Math.abs(q[0] - px) <= tol && Math.abs(q[1] - py) <= tol && Math.abs(q[2] - pz) <= tol) { best = i; break; }
+      }
+    }
+    if (best >= 0) return best;
+    const i = points.length; points.push(p);
+    const key = hashCell3(gx, gy, gz), g = grid.get(key);
+    if (g) g.push(i); else grid.set(key, [i]);
+    return i;
   };
-  const edges: { id: string; curve: Curve; vertices: [string, string]; mid: P3 }[] = [], byPair = new Map<string, number[]>();
+  const edges: { id: string; curve: Curve; vertices: [string, string]; mid: P3 }[] = [], byPair = new Map<number, number[]>();
   const edgeOf = (p: Piece): { edge: string; sense: 'forward' | 'reversed' } => {
-    const [t0, t1] = curveDomain(p.curve), s = vertexOf(evaluateCurve(p.curve, t0) as P3), e = vertexOf(evaluateCurve(p.curve, t1) as P3), mid = evaluateCurve(p.curve, (t0 + t1) / 2) as P3;
-    const from = vertexOf(p.a), key = `${Math.min(s, e)}:${Math.max(s, e)}`, list = byPair.get(key) ?? [];
-    let k = list.find(i => Math.hypot(edges[i].mid[0] - mid[0], edges[i].mid[1] - mid[1], edges[i].mid[2] - mid[2]) <= 1e3 * tol);
-    if (k === undefined) { k = edges.length; edges.push({ id: `${id}_e${k}`, curve: { ...p.curve, id: `${id}_e${k}` }, vertices: [`${id}_v${s}`, `${id}_v${e}`], mid }); list.push(k); byPair.set(key, list); }
+    const c = p.curve, cp = c.controlPoints;
+    const s = vertexOf(cp[0] as P3), e = vertexOf(cp[cp.length - 1] as P3);
+    const mid: P3 = c.degree === 1 && cp.length === 2
+      ? [(cp[0][0] + cp[1][0]) * 0.5, (cp[0][1] + cp[1][1]) * 0.5, (cp[0][2] + cp[1][2]) * 0.5]
+      : evaluateCurve(c, (c.knots[c.degree] + c.knots[cp.length]) * 0.5) as P3;
+    const from = vertexOf(p.a), lo = s < e ? s : e, hi = s < e ? e : s, key = lo * PAIR_STRIDE + hi, list = byPair.get(key);
+    const midTol = 1e3 * tol;
+    let k = list ? list.find(i => Math.hypot(edges[i].mid[0] - mid[0], edges[i].mid[1] - mid[1], edges[i].mid[2] - mid[2]) <= midTol) : undefined;
+    if (k === undefined) {
+      k = edges.length;
+      edges.push({ id: `${id}_e${k}`, curve: { ...c, id: `${id}_e${k}` }, vertices: [`${id}_v${s}`, `${id}_v${e}`], mid });
+      if (list) list.push(k); else byPair.set(key, [k]);
+    }
     return { edge: edges[k].id, sense: edges[k].vertices[0] === `${id}_v${from}` ? 'forward' : 'reversed' };
   };
   const faces: BrepFaceInput[] = drafts.map((f, i) => ({ id: `${id}_f${i}`, name: f.name, surface: f.surface, sense: f.sense, loops: f.loops.map(l => ({ kind: l.kind, uses: l.pieces.map(edgeOf) })) }));
