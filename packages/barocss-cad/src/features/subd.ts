@@ -12,6 +12,7 @@
 // Extraordinary vertices (valence ≠ 4), n-gons and darts (a crease ending inside the surface) are SD2's (R7,
 // subd-sd2.ts): a Catmull–Clark step, then G1 caps at those vertices; the quads away from them stay exact here.
 import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildCaps, capKnots, polyMesh, refine, SubdError, type Cap, type PolyMesh } from './subd-sd2.js';
 import { dot as dot3 } from '../core/vec3.js';
@@ -343,7 +344,7 @@ function assemble(id: string, t: Topo, blocks: Block[], labels: readonly string[
   });
   const open = t.across.some(x => x < 0);
   // A closed body outward: the cage wound inward is turned (its faces reversed).
-  const brep = buildBrep({ source: { family: 'subd', id }, vertices, edges, bodies: [{ id, kind: open ? 'sheet' : 'solid', shells: [{ id: `${id}_shell`, faces, closed: !open }] }] });
+  const brep = assignBrepEdgeNames(buildBrep({ source: { family: 'subd', id }, vertices, edges, bodies: [{ id, kind: open ? 'sheet' : 'solid', shells: [{ id: `${id}_shell`, faces, closed: !open }] }] }));
   return brep;
 }
 /** A cap's side as its boundary curve, running the loop's way (knots 0 0 0 0 τ τ 1 1 1 1, or 1 − τ run back). */

@@ -18,6 +18,7 @@
 // fillet, the envelope of the round in closed form (D129), up to where it meets the involute — tangentially at the form
 // circle, or, when the gear is undercut, where it crosses it (the involute below is cut away).
 import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 
@@ -528,7 +529,7 @@ export function extrudedProfile(id: string, family: string, outerPieces: readonl
   const loops = (uses: string[], up: boolean) => up ? uses.map(edge => ({ edge, sense: 'forward' as const })) : [...uses].reverse().map(edge => ({ edge, sense: 'reversed' as const }));
   faces.push({ id: `${id}_face0`, name: `${id}.face0`, surface: plane(z0, false, `${id}_p0`), sense: 'forward', loops: [{ kind: 'outer', uses: loops(outer.bottom, false) }, ...(hole ? [{ kind: 'inner' as const, uses: loops(hole.bottom, false) }] : [])] });
   faces.push({ id: `${id}_face1`, name: `${id}.face1`, surface: plane(z1, true, `${id}_p1`), sense: 'forward', loops: [{ kind: 'outer', uses: loops(outer.top, true) }, ...(hole ? [{ kind: 'inner' as const, uses: loops(hole.top, true) }] : [])] });
-  return buildBrep({ source: { family, id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+  return assignBrepEdgeNames(buildBrep({ source: { family, id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] }));
 }
 
 /** The rotation's Hermite fit over [θa, θb] in `pieces` cubic pieces: 3N + 1 (cos, sin) coefficients (not unit between the ends). */
