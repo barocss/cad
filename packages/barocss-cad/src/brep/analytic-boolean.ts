@@ -181,12 +181,27 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
      * the surface — a flank of two spans — the two sides' Jacobians differ).
      */
     const rate = (q: XY, dP: P3, toward?: XY): XY | null => {
-      const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv)), hu = 1e-7 * (s.U[1] - s.U[0]), hv = 1e-7 * (s.V[1] - s.V[0]);
+      const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
+      const hu = 1e-7 * (s.U[1] - s.U[0]), hv = 1e-7 * (s.V[1] - s.V[0]);
       const su = toward && toward[0] * s.ku < 0 ? -1 : 1, sv = toward && toward[1] * s.kv < 0 ? -1 : 1;
-      const ua = u + su * hu <= s.U[1] && u + su * hu >= s.U[0] ? u + su * hu : u - su * hu, va = v + sv * hv <= s.V[1] && v + sv * hv >= s.V[0] ? v + sv * hv : v - sv * hv, Q = s.ev(u, v);
-      const Su = scale(sub(s.ev(ua, v), Q), 1 / (ua - u)), Sv = scale(sub(s.ev(u, va), Q), 1 / (va - v));
-      const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dP), r2 = dot(Sv, dP);
+      const ua = u + su * hu <= s.U[1] && u + su * hu >= s.U[0] ? u + su * hu : u - su * hu;
+      const va = v + sv * hv <= s.V[1] && v + sv * hv >= s.V[0] ? v + sv * hv : v - sv * hv;
+      const invDu = 1 / (ua - u), invDv = 1 / (va - v);
+      let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
+      const evInto = s.evInto;
+      if (evInto) {
+        evInto(u, v, _abP0); evInto(ua, v, _abP1); evInto(u, va, _abP2);
+        su0 = (_abP1[0] - _abP0[0]) * invDu; su1 = (_abP1[1] - _abP0[1]) * invDu; su2 = (_abP1[2] - _abP0[2]) * invDu;
+        sv0 = (_abP2[0] - _abP0[0]) * invDv; sv1 = (_abP2[1] - _abP0[1]) * invDv; sv2 = (_abP2[2] - _abP0[2]) * invDv;
+      } else {
+        const Q = s.ev(u, v), Qu = s.ev(ua, v), Qv = s.ev(u, va);
+        su0 = (Qu[0] - Q[0]) * invDu; su1 = (Qu[1] - Q[1]) * invDu; su2 = (Qu[2] - Q[2]) * invDu;
+        sv0 = (Qv[0] - Q[0]) * invDv; sv1 = (Qv[1] - Q[1]) * invDv; sv2 = (Qv[2] - Q[2]) * invDv;
+      }
+      const g11 = su0 * su0 + su1 * su1 + su2 * su2, g12 = su0 * sv0 + su1 * sv1 + su2 * sv2, g22 = sv0 * sv0 + sv1 * sv1 + sv2 * sv2;
+      const det = g11 * g22 - g12 * g12;
       if (!(det > 1e-24 * (g11 + g22) ** 2)) return null;
+      const r1 = su0 * dP[0] + su1 * dP[1] + su2 * dP[2], r2 = sv0 * dP[0] + sv1 * dP[1] + sv2 * dP[2];
       return [(r1 * g22 - r2 * g12) / det * s.ku, (g11 * r2 - g12 * r1) / det * s.kv];
     };
     for (let i = 0; i <= n; i++) {
@@ -1389,6 +1404,43 @@ function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols: Boole
   throw new BrepError('GEOMETRY', 'analytic Boolean: every test ray was degenerate');
 }
 
+const _abD1 = new Float64Array(9);
+const _abP0 = new Float64Array(3);
+const _abP1 = new Float64Array(3);
+const _abP2 = new Float64Array(3);
+// 6x6 macro-cell AABBs (each covering 4x4 grid quads of the 24x24 NURBS grid, padded by 12% of cell span for the
+// u,v in [-0.1, 1.1] Möller–Trumbore triangle tolerance), cached lazily per grid array.
+const gridMacroBoxes = new WeakMap<object, Float64Array>();
+function macroBoxesOf(grid: readonly { readonly x: P3 }[]): Float64Array {
+  let boxes = gridMacroBoxes.get(grid);
+  if (boxes) return boxes;
+  boxes = new Float64Array(36 * 6);
+  for (let bi = 0; bi < 6; bi++) {
+    const i0 = bi * 4, i1 = i0 + 4;
+    for (let bj = 0; bj < 6; bj++) {
+      const j0 = bj * 4, j1 = j0 + 4;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = i0; i <= i1; i++) {
+        const row = i * 25;
+        for (let j = j0; j <= j1; j++) {
+          const p = grid[row + j].x;
+          if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+          if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+          if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+        }
+      }
+      const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ);
+      const pad = 0.12 * span + 1e-9;
+      const o = (bi * 6 + bj) * 6;
+      boxes[o] = minX - pad; boxes[o + 1] = minY - pad; boxes[o + 2] = minZ - pad;
+      boxes[o + 3] = maxX + pad; boxes[o + 4] = maxY + pad; boxes[o + 5] = maxZ + pad;
+    }
+  }
+  gridMacroBoxes.set(grid, boxes);
+  return boxes;
+}
+
 /**
  * Ray parameters where x + t·dir meets a NURBS patch: candidate triangles of its grid, each refined by
  * Newton on (u, v, t). Null when a hit grazes the surface (degenerate ray).
@@ -1398,50 +1450,148 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
   // (The patch lies in its control points' box: a ray that misses the box, widened, meets nothing.)
   if (rayMissesBox(s.hullMin, s.hullMax, x, dir, curveSnapTol)) return [];
   const solveTolerance = solveTol;
-  const atExcludedPole = (point: P3, residual: P3, u: number, v: number) => {
-    if (!s.poles.length || !(len(residual) < solveTolerance)) return false;
+  const atExcludedPole = (p0: number, p1: number, p2: number, f0: number, f1: number, f2: number, u: number, v: number) => {
+    if (!s.poles.length || !(Math.hypot(f0, f1, f2) < solveTolerance)) return false;
     const bounds = regionBox(region);
-    return s.poles.some(pole => {
+    for (let pi = 0; pi < s.poles.length; pi++) {
+      const pole = s.poles[pi];
       // The varying coordinate is undefined at a pole. Its fixed coordinate must exclude the whole collapsed side.
       const axis = pole.along === 0 ? 1 : 0;
       const fixed = axis === 1 ? v * s.kv : u * s.ku;
-      return (pole.at < bounds[axis] - vertexMergeTol || pole.at > bounds[axis + 2] + vertexMergeTol)
-        && Math.abs(fixed - pole.at) <= solveTolerance && len(sub(point, pole.point)) <= solveTolerance;
-    });
-  };
-  const n = 24, G = (i: number, j: number) => s.grid[i * 25 + j], out: number[] = [];
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (const tri of [[G(i, j), G(i + 1, j), G(i + 1, j + 1)], [G(i, j), G(i + 1, j + 1), G(i, j + 1)]]) {
-    const e1 = sub(tri[1].x, tri[0].x), e2 = sub(tri[2].x, tri[0].x), h = cross(dir, e2), a = dot(e1, h);
-    if (Math.abs(a) < 1e-300) continue;
-    const f = 1 / a, q0 = sub(x, tri[0].x), u = f * dot(q0, h), q1 = cross(q0, e1), v = f * dot(dir, q1);
-    if (u < -0.1 || v < -0.1 || u + v > 1.1) continue;
-    let pu = tri[0].p[0] + (tri[1].p[0] - tri[0].p[0]) * u + (tri[2].p[0] - tri[0].p[0]) * v, pv = tri[0].p[1] + (tri[1].p[1] - tri[0].p[1]) * u + (tri[2].p[1] - tri[0].p[1]) * v, t = f * dot(e2, q1);
-    // Newton on S(u, v) − (x + t·dir) = 0, from inside the domain.
-    pu = Math.min(s.U[1], Math.max(s.U[0], pu)); pv = Math.min(s.V[1], Math.max(s.V[0], pv));
-    let ok = false;
-    for (let it = 0; it < 30; it++) {
-      const H = 1e-7, ia = pu + H * (s.U[1] - s.U[0]) <= s.U[1] ? pu + H * (s.U[1] - s.U[0]) : pu - H * (s.U[1] - s.U[0]), ib = pv + H * (s.V[1] - s.V[0]) <= s.V[1] ? pv + H * (s.V[1] - s.V[0]) : pv - H * (s.V[1] - s.V[0]);
-      const P = s.ev(pu, pv), Su = scale(sub(s.ev(ia, pv), P), 1 / (ia - pu)), Sv = scale(sub(s.ev(pu, ib), P), 1 / (ib - pv));
-      const F = sub(P, add(x, scale(dir, t))), M = [[Su[0], Sv[0], -dir[0]], [Su[1], Sv[1], -dir[1]], [Su[2], Sv[2], -dir[2]]];
-      const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-      if (det === 0 || Math.abs(det) < 1e-12 * len(Su) * len(Sv)) {
-        if (atExcludedPole(P, F, pu, pv)) break;
-        return null; // grazing
-      }
-      const inv = (r: number, c: number) => { const m = [0, 1, 2].filter(k => k !== r), q = [0, 1, 2].filter(k => k !== c); return ((r + c) % 2 ? -1 : 1) * (M[m[0]][q[0]] * M[m[1]][q[1]] - M[m[0]][q[1]] * M[m[1]][q[0]]) / det; };
-      const du = inv(0, 0) * F[0] + inv(1, 0) * F[1] + inv(2, 0) * F[2], dv = inv(0, 1) * F[0] + inv(1, 1) * F[1] + inv(2, 1) * F[2], dt = inv(0, 2) * F[0] + inv(1, 2) * F[1] + inv(2, 2) * F[2];
-      // (A step that is not a number — the patch degenerate there, a ball's pole — makes the ray degenerate: another is
-      // cast, not the patch evaluated at NaN, R10.B, D99.)
-      if (!Number.isFinite(du) || !Number.isFinite(dv) || !Number.isFinite(dt)) {
-        if (atExcludedPole(P, F, pu, pv)) break;
-        return null;
-      }
-      // Clamped to the domain (a hit beyond it is no hit: tested below).
-      pu = Math.min(s.U[1], Math.max(s.U[0], pu - du)); pv = Math.min(s.V[1], Math.max(s.V[0], pv - dv)); t -= dt;
-      if (len(F) < solveTolerance) { ok = true; break; }
+      if ((pole.at < bounds[axis] - vertexMergeTol || pole.at > bounds[axis + 2] + vertexMergeTol)
+        && Math.abs(fixed - pole.at) <= solveTolerance
+        && Math.hypot(p0 - pole.point[0], p1 - pole.point[1], p2 - pole.point[2]) <= solveTolerance) return true;
     }
-    if (!ok || pu < s.U[0] - 1e-9 || pu > s.U[1] + 1e-9 || pv < s.V[0] - 1e-9 || pv > s.V[1] + 1e-9) continue;
-    if (!out.some(o => Math.abs(o - t) <= curveSnapTol)) out.push(t);
+    return false;
+  };
+  const grid = s.grid, boxes = macroBoxesOf(grid), out: number[] = [];
+  const x0 = x[0], x1 = x[1], x2 = x[2];
+  const dx = dir[0], dy = dir[1], dz = dir[2];
+  const hasDx = Math.abs(dx) >= 1e-300, hasDy = Math.abs(dy) >= 1e-300, hasDz = Math.abs(dz) >= 1e-300;
+  const invDx = hasDx ? 1 / dx : 0, invDy = hasDy ? 1 / dy : 0, invDz = hasDz ? 1 / dz : 0;
+  const uMin = s.U[0], uMax = s.U[1], vMin = s.V[0], vMax = s.V[1];
+  const dU = 1e-7 * (uMax - uMin), dV = 1e-7 * (vMax - vMin);
+  const evInto = s.evInto;
+  let d1Into: Nurbs['d1Into'] | null = null;
+
+  const refineTri = (
+    a: { readonly p: readonly [number, number]; readonly x: P3 },
+    b: { readonly p: readonly [number, number]; readonly x: P3 },
+    c: { readonly p: readonly [number, number]; readonly x: P3 },
+  ): boolean => {
+    const ax = a.x[0], ay = a.x[1], az = a.x[2];
+    const e1x = b.x[0] - ax, e1y = b.x[1] - ay, e1z = b.x[2] - az;
+    const e2x = c.x[0] - ax, e2y = c.x[1] - ay, e2z = c.x[2] - az;
+    const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+    const detA = e1x * hx + e1y * hy + e1z * hz;
+    if (Math.abs(detA) < 1e-300) return true;
+    const invA = 1 / detA;
+    const q0x = x0 - ax, q0y = x1 - ay, q0z = x2 - az;
+    const u = invA * (q0x * hx + q0y * hy + q0z * hz);
+    if (u < -0.1) return true;
+    const q1x = q0y * e1z - q0z * e1y, q1y = q0z * e1x - q0x * e1z, q1z = q0x * e1y - q0y * e1x;
+    const v = invA * (dx * q1x + dy * q1y + dz * q1z);
+    if (v < -0.1 || u + v > 1.1) return true;
+
+    let pu = a.p[0] + (b.p[0] - a.p[0]) * u + (c.p[0] - a.p[0]) * v;
+    let pv = a.p[1] + (b.p[1] - a.p[1]) * u + (c.p[1] - a.p[1]) * v;
+    let t = invA * (e2x * q1x + e2y * q1y + e2z * q1z);
+    pu = Math.min(uMax, Math.max(uMin, pu));
+    pv = Math.min(vMax, Math.max(vMin, pv));
+    let ok = false;
+    if (d1Into === null) d1Into = s.d1Into;
+    for (let it = 0; it < 30; it++) {
+      let p0: number, p1: number, p2: number;
+      let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
+      if (d1Into && d1Into(pu, pv, _abD1)) {
+        p0 = _abD1[0]; p1 = _abD1[1]; p2 = _abD1[2];
+        su0 = _abD1[3]; su1 = _abD1[4]; su2 = _abD1[5];
+        sv0 = _abD1[6]; sv1 = _abD1[7]; sv2 = _abD1[8];
+      } else {
+        const ia = pu + dU <= uMax ? pu + dU : pu - dU;
+        const ib = pv + dV <= vMax ? pv + dV : pv - dV;
+        const invDu = 1 / (ia - pu), invDv = 1 / (ib - pv);
+        if (evInto) {
+          evInto(pu, pv, _abP0); evInto(ia, pv, _abP1); evInto(pu, ib, _abP2);
+          p0 = _abP0[0]; p1 = _abP0[1]; p2 = _abP0[2];
+          su0 = (_abP1[0] - p0) * invDu; su1 = (_abP1[1] - p1) * invDu; su2 = (_abP1[2] - p2) * invDu;
+          sv0 = (_abP2[0] - p0) * invDv; sv1 = (_abP2[1] - p1) * invDv; sv2 = (_abP2[2] - p2) * invDv;
+        } else {
+          const P = s.ev(pu, pv), Pu = s.ev(ia, pv), Pv = s.ev(pu, ib);
+          p0 = P[0]; p1 = P[1]; p2 = P[2];
+          su0 = (Pu[0] - p0) * invDu; su1 = (Pu[1] - p1) * invDu; su2 = (Pu[2] - p2) * invDu;
+          sv0 = (Pv[0] - p0) * invDv; sv1 = (Pv[1] - p1) * invDv; sv2 = (Pv[2] - p2) * invDv;
+        }
+      }
+      const f0 = p0 - (x0 + dx * t), f1 = p1 - (x1 + dy * t), f2 = p2 - (x2 + dz * t);
+      const m02 = -dx, m12 = -dy, m22 = -dz;
+      const c00 = sv1 * m22 - m12 * sv2;
+      const c10 = m02 * sv2 - sv0 * m22;
+      const c20 = sv0 * m12 - m02 * sv1;
+      const det = su0 * c00 + su1 * c10 + su2 * c20;
+      if (det === 0 || Math.abs(det) < 1e-12 * Math.hypot(su0, su1, su2) * Math.hypot(sv0, sv1, sv2)) {
+        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv)) break;
+        return false; // grazing
+      }
+      const invDet = 1 / det;
+      const c01 = m12 * su2 - su1 * m22;
+      const c11 = su0 * m22 - m02 * su2;
+      const c21 = m02 * su1 - su0 * m12;
+      const c02 = su1 * sv2 - sv1 * su2;
+      const c12 = sv0 * su2 - su0 * sv2;
+      const c22 = su0 * sv1 - sv0 * su1;
+      const du = (c00 * f0 + c10 * f1 + c20 * f2) * invDet;
+      const dv = (c01 * f0 + c11 * f1 + c21 * f2) * invDet;
+      const dt = (c02 * f0 + c12 * f1 + c22 * f2) * invDet;
+      if (!Number.isFinite(du) || !Number.isFinite(dv) || !Number.isFinite(dt)) {
+        if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv)) break;
+        return false;
+      }
+      pu = Math.min(uMax, Math.max(uMin, pu - du));
+      pv = Math.min(vMax, Math.max(vMin, pv - dv));
+      t -= dt;
+      if (Math.hypot(f0, f1, f2) < solveTolerance) { ok = true; break; }
+    }
+    if (!ok || pu < uMin - 1e-9 || pu > uMax + 1e-9 || pv < vMin - 1e-9 || pv > vMax + 1e-9) return true;
+    for (let k = 0; k < out.length; k++) if (Math.abs(out[k] - t) <= curveSnapTol) return true;
+    out.push(t);
+    return true;
+  };
+
+  for (let bi = 0; bi < 6; bi++) {
+    for (let bj = 0; bj < 6; bj++) {
+      const bo = (bi * 6 + bj) * 6;
+      // Full-line AABB rejection against the padded 4x4 macro-cell box (preserves negative-t grazing behavior).
+      let near = -Infinity, far = Infinity;
+      if (hasDx) {
+        let t0 = (boxes[bo] - x0) * invDx, t1 = (boxes[bo + 3] - x0) * invDx;
+        if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+        if (t0 > near) near = t0; if (t1 < far) far = t1;
+        if (near > far) continue;
+      } else if (x0 < boxes[bo] || x0 > boxes[bo + 3]) continue;
+      if (hasDy) {
+        let t0 = (boxes[bo + 1] - x1) * invDy, t1 = (boxes[bo + 4] - x1) * invDy;
+        if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+        if (t0 > near) near = t0; if (t1 < far) far = t1;
+        if (near > far) continue;
+      } else if (x1 < boxes[bo + 1] || x1 > boxes[bo + 4]) continue;
+      if (hasDz) {
+        let t0 = (boxes[bo + 2] - x2) * invDz, t1 = (boxes[bo + 5] - x2) * invDz;
+        if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+        if (t0 > near) near = t0; if (t1 < far) far = t1;
+        if (near > far) continue;
+      } else if (x2 < boxes[bo + 2] || x2 > boxes[bo + 5]) continue;
+
+      const iEnd = bi * 4 + 4, jEnd = bj * 4 + 4;
+      for (let i = bi * 4; i < iEnd; i++) {
+        const row0 = i * 25, row1 = row0 + 25;
+        for (let j = bj * 4; j < jEnd; j++) {
+          const g00 = grid[row0 + j], g10 = grid[row1 + j], g11 = grid[row1 + j + 1], g01 = grid[row0 + j + 1];
+          if (!refineTri(g00, g10, g11)) return null;
+          if (!refineTri(g00, g11, g01)) return null;
+        }
+      }
+    }
   }
   return out;
 }
