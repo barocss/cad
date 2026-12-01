@@ -11,9 +11,9 @@ type XY = [number, number];
 export interface Patch {
   readonly at: (p: XY) => Point;
   readonly box: readonly [XY, XY];
-  /** Optional analytic point + first partial derivatives into out[0..8]: [x,y,z, dux,duy,duz, dvx,dvy,dvz]. */
-  readonly d1?: (p: XY, out: Float64Array | number[]) => boolean;
 }
+/** Internal extension for callers providing analytic point + first partial derivatives into out[0..8]. */
+type PatchWithD1 = Patch & { readonly d1?: (p: XY, out: Float64Array | number[]) => boolean };
 export interface IntersectionChain {
   readonly points: readonly Point[]; readonly tangents: readonly Point[]; readonly closed: boolean;
   /** Each point's coordinates on the two patches. */
@@ -33,9 +33,10 @@ const _JJ = [_jj0, _jj1, _jj2, _jj3];
 const _rhs = new Float64Array(4), _sol = new Float64Array(4);
 
 function derivativesInto(P: Patch, u: number, v: number, out: Float64Array): void {
-  if (P.d1) {
+  const d1 = (P as PatchWithD1).d1;
+  if (d1) {
     _uv[0] = u; _uv[1] = v;
-    if (P.d1(_uv, out)) return;
+    if (d1(_uv, out)) return;
   }
   const b0 = P.box[0], b1 = P.box[1];
   const hu = 1e-6 * (b1[0] - b0[0] || 1), hv = 1e-6 * (b1[1] - b0[1] || 1);
@@ -149,7 +150,8 @@ function solveInto(M: Float64Array[], b: Float64Array, x: Float64Array, n: numbe
 function normalOf(P: Patch, p: XY): Point {
   const u = p[0], v = p[1];
   let dux: number, duy: number, duz: number, dvx: number, dvy: number, dvz: number;
-  if (P.d1 && P.d1(p, _normD)) {
+  const d1 = (P as PatchWithD1).d1;
+  if (d1 && d1(p, _normD)) {
     dux = _normD[3]; duy = _normD[4]; duz = _normD[5];
     dvx = _normD[6]; dvy = _normD[7]; dvz = _normD[8];
   } else {
