@@ -98,19 +98,27 @@ interface SentMessage { role: string; parts: readonly { type: string; text?: str
  * images — what the chat panel holds), sent as one turn; `after(done)`, the turn's end in the studio (its merge and
  * commit), whose notices end the turn's message. `reconnectToStream` has nothing to resume: a turn is one request.
  */
+export type TurnRunnerFn = (options: Parameters<typeof runServerTurn>[0]) => Promise<Done>;
+
 export class StudioTransport {
-  constructor(private readonly o: { inputs(text: string): TurnInputs; taskSourceKey?(): string | undefined; after?(done: Done): Promise<readonly string[]> }) {}
+  constructor(private readonly o: {
+    inputs(text: string): TurnInputs;
+    taskSourceKey?(): string | undefined;
+    runTurn?: TurnRunnerFn;
+    after?(done: Done): Promise<readonly string[]>;
+  }) {}
   async sendMessages(options: { messages: readonly SentMessage[]; abortSignal?: AbortSignal }): Promise<ReadableStream<StudioChunk>> {
     const last = [...options.messages].reverse().find(m => m.role === 'user');
     const text = (last?.parts ?? []).filter(p => p.type === 'text').map(p => p.text ?? '').join('\n');
     const { text: sent, ...inputs } = this.o.inputs(text), chunker = new TurnChunker(this.o.taskSourceKey?.());
+    const runTurn = this.o.runTurn ?? runServerTurn;
     return new ReadableStream<StudioChunk>({
       start: async controller => {
         // (Stopped, the reader cancels the stream and reads no further: the turn still ends here, written to nothing.)
         let reading = true;
         const put = (c: StudioChunk) => { if (reading) try { controller.enqueue(c); } catch { reading = false; } };
         put({ type: 'start' });
-        const done = await runServerTurn({ ...inputs, text: sent ?? text, signal: options.abortSignal, onEvent: e => { for (const c of chunker.chunks(e as Exclude<TurnEvent, Done>)) put(c); } });
+        const done = await runTurn({ ...inputs, text: sent ?? text, signal: options.abortSignal, onEvent: e => { for (const c of chunker.chunks(e as Exclude<TurnEvent, Done>)) put(c); } });
         const notices = this.o.after ? await this.o.after(done) : [];
         for (const c of chunker.end(done, notices)) put(c);
         if (reading) try { controller.close(); } catch { /* cancelled */ }

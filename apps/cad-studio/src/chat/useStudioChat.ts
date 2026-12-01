@@ -16,7 +16,9 @@ import { nextSerial } from '@barocss/cad-model/engine/ids';
 import { changedDuring, mergeTurn, type Merged, type TurnOp } from '@barocss/cad-model/chat/merge';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { holdSweeps } from '@barocss/cad-model/engine/blobs';
-import { chatStatus, newChatBlobs, type ChatStatus } from './client';
+import { newChatBlobs, runServerTurn, type ChatStatus } from './client';
+import { runBrowserByokTurn } from './browserAiRunner';
+import { useAiRuntime } from './useAiRuntime';
 import { imageUrl, type ChatImage } from './images';
 import { MAX_CONVERSATION_IMAGE_TRACES } from './imageLimits';
 import { viewportSnapshotDataUrl, type ViewportSnapshot } from './viewportSnapshot';
@@ -49,7 +51,25 @@ interface Turn {
 
 export function useStudioChat(props: ChatPanelProps) {
   const latest = useRef(props); latest.current = props;
-  const [status, setStatus] = useState<ChatStatus | null>(null);
+  const fallbackRuntime = useAiRuntime(!!props.runtime);
+  const runtime = props.runtime ?? fallbackRuntime;
+  const runtimeRef = useRef(runtime); runtimeRef.current = runtime;
+  // Preserve legacy `status` shape (null while initial local probe runs if no browser runtime is ready).
+  const status: ChatStatus | null = runtime.resolved.enabled
+    ? {
+        enabled: true,
+        model: runtime.resolved.model,
+        via: runtime.resolved.via,
+        runtime: runtime.resolved.mode === 'local-mcp' ? runtime.localStatus?.runtime : 'direct',
+        provider: runtime.resolved.provider,
+      }
+    : runtime.localStatus === null && runtime.probingLocal
+      ? null
+      : {
+          enabled: false,
+          model: runtime.resolved.model,
+          ...(runtime.resolved.reason ? { reason: runtime.resolved.reason } : {}),
+        };
   const [autonomy, setAutonomyState] = useState(readAutonomy);
   const suppliedRows = useRef<RowFileInput[]>([]);
   const rowAuthority = useRef<PersonRowFiles | undefined>(undefined);
@@ -125,7 +145,36 @@ export function useStudioChat(props: ChatPanelProps) {
   const afterRef = useRef(after); afterRef.current = after;
   // (The server's turns, or — in DEV, when the flow has scripted the conversation — createChat's, with the same end, O17.)
   const transport = useMemo((): ChatTransport<StudioMessage> => {
-    const server = new StudioTransport({ inputs: () => turn.current!.inputs, taskSourceKey: () => turn.current?.taskSourceKey, after: done => afterRef.current(done) }) as unknown as ChatTransport<StudioMessage>;
+    const server = new StudioTransport({
+      inputs: () => turn.current!.inputs,
+      taskSourceKey: () => turn.current?.taskSourceKey,
+      runTurn: async turnOptions => {
+        const active = runtimeRef.current;
+        const resolved = active.resolved;
+        if (resolved.mode === 'byok') {
+          return runBrowserByokTurn({
+            byok: active.settings.byok,
+            text: turnOptions.text,
+            doc: turnOptions.doc,
+            autonomy: turnOptions.autonomy,
+            turns: turnOptions.turns,
+            images: turnOptions.images,
+            studioContext: turnOptions.studioContext,
+            viewportSnapshot: turnOptions.viewportSnapshot,
+            evaluate: async doc => (await latest.current.check(doc)) ?? { ok: false, error: 'Evaluation unavailable' } as never,
+            signal: turnOptions.signal,
+            onEvent: turnOptions.onEvent,
+          });
+        }
+        if (resolved.mode === 'trial' && resolved.trialEndpoint) {
+          const done = await runServerTurn({ ...turnOptions, base: resolved.trialEndpoint });
+          if (done.end === 'done') active.markTrialTurnUsed();
+          return done;
+        }
+        return runServerTurn(turnOptions);
+      },
+      after: done => afterRef.current(done),
+    }) as unknown as ChatTransport<StudioMessage>;
     return {
       sendMessages: async options => {
         const s = scriptedChat(); if (!s) return server.sendMessages(options);
@@ -146,9 +195,11 @@ export function useStudioChat(props: ChatPanelProps) {
     },
   });
   const running = chat.status === 'submitted' || chat.status === 'streaming';
-  // A newly mounted panel starts a new conversation. Closing it keeps pending UI approval usable.
-  useEffect(() => { latest.current.onRowFiles?.(undefined); }, []);
-  useEffect(() => { let live = true; chatStatus().then(s => { if (live) setStatus(s); }); return () => { live = false; }; }, []);
+  // A newly mounted panel starts a new conversation and refreshes local MCP status. Closing it keeps pending UI approval usable.
+  useEffect(() => {
+    latest.current.onRowFiles?.(undefined);
+    if (latest.current.runtime) void latest.current.runtime.refreshLocalStatus();
+  }, []);
   useEffect(() => () => { void chat.stop(); }, []);
 
   const notice = (text: string) => chat.setMessages(list => [...list, noticeMessage(text)]);
@@ -246,5 +297,5 @@ export function useStudioChat(props: ChatPanelProps) {
 
   /** A new conversation: a new CLI session, its quotes, rows, traces and blobs forgotten. */
   const reset = () => { session.current = undefined; attachmentSessionContext.current = undefined; said.current = []; suppliedRows.current = []; replaceRowFiles(); traces.current = []; chatBlobs.current = newChatBlobs(); chat.setMessages([]); };
-  return { status, autonomy, setAutonomy, messages: chat.messages, running, send, stop: () => void chat.stop(), reset, notice, imageLimitNotice };
+  return { status, runtime, autonomy, setAutonomy, messages: chat.messages, running, send, stop: () => void chat.stop(), reset, notice, imageLimitNotice };
 }

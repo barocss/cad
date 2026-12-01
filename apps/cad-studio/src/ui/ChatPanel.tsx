@@ -13,6 +13,8 @@ import { ACCEPT, imageUrl, prepareImage, type ChatImage } from '../chat/images';
 import { useStudioChat } from '../chat/useStudioChat';
 import { AUTONOMY_MODES, autonomyModeOf } from '../app/autonomyModes';
 import { START_CHAT_COMMAND } from '../chat/client';
+import type { AiRuntimeController } from '../chat/useAiRuntime';
+import { AiRuntimePopover } from './AiRuntimePopover';
 import type { StudioChatModeGuidance, StudioTurnContext } from '../chat/studioTurnContext';
 import type { ViewportSnapshotCaptureResult } from '../chat/viewportSnapshot';
 import { useBrowserPartSummary, type BrowserPartSummarySource } from '../chat/useBrowserPartSummary';
@@ -26,6 +28,7 @@ import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvi
 import type { WorkingApprovalChecks } from '../files/workingApprovalChecks';
 import type { CheckpointReview } from '../files/taskCheckpoint';
 import { Message } from '@/components/ai/message';
+import { Button } from '@/components/ui/button';
 import { Tool } from '@/components/ai/tool';
 import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
@@ -102,6 +105,8 @@ export interface ChatPanelProps {
   scope?: object | null;
   /** Whether a turn is running (the studio does not swap the document under one). */
   onRunning?(running: boolean): void;
+  /** Shared 3-mode AI runtime controller (Trial / BYOK / Local MCP / Offline). */
+  runtime?: AiRuntimeController;
   /** The document's proposals, for a `propose` call's linked card (O17), and how they are decided (as the Proposals list). */
   proposals?: readonly Proposal[];
   proposalStale?(p: Proposal): boolean;
@@ -122,7 +127,8 @@ interface RunStatuses {
 }
 
 export function ChatPanel(props: ChatPanelProps) {
-  const chat = useStudioChat(props), { status, autonomy, messages, running } = chat;
+  const chat = useStudioChat(props), { status, runtime, autonomy, messages, running } = chat;
+  const [runtimePopoverOpen, setRuntimePopoverOpen] = useState(false);
   const browserSummary = useBrowserPartSummary(props.browserSummary);
   const browserProposal = useBrowserPartProposal(props.browserSummary, props.browserProposal, !!browserSummary?.enabled);
   useEffect(() => { props.onRunning?.(running); return () => props.onRunning?.(false); }, [running]);
@@ -222,7 +228,16 @@ export function ChatPanel(props: ChatPanelProps) {
     <aside className="card chat" aria-label="Chat"
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
       onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
-      <div className="card-title">CHAT <span className="muted">{status?.model ?? ''}</span>
+      <div className="card-title">CHAT
+        <AiRuntimePopover
+          settings={runtime.settings}
+          resolved={runtime.resolved}
+          probingLocal={runtime.probingLocal}
+          open={runtimePopoverOpen}
+          onOpenChange={setRuntimePopoverOpen}
+          onUpdateSettings={runtime.updateSettings}
+          onRefreshLocal={() => { void runtime.refreshLocalStatus(); }}
+        />
         <span className="grow" />
         <ChatIntegrationsPopover browserSummary={browserSummary} browserProposal={browserProposal} />
         <select className="chat-autonomy" aria-label="Autonomy" title={autonomyModeOf(autonomy).tooltip} value={autonomy} disabled={running}
@@ -239,9 +254,17 @@ export function ChatPanel(props: ChatPanelProps) {
         {status && !enabled && <div className="chat-setup" role="note">
           <b>Chat is off.</b>
           {status.reason ? <span>{status.reason}</span> : <>
-            <span>Start the local Chat server from a terminal.</span>
+            <span>Connect a browser API key (BYOK), Instant Cloud Trial, or start the local Chat server:</span>
             <code>{START_CHAT_COMMAND}</code>
           </>}
+          <div className="chat-setup-actions">
+            <Button type="button" size="xs" variant="default" onClick={() => setRuntimePopoverOpen(true)}>
+              Use BYOK / Cloud Trial
+            </Button>
+            <Button type="button" size="xs" variant="outline" disabled={runtime.probingLocal} onClick={() => { void runtime.refreshLocalStatus(); }}>
+              {runtime.probingLocal ? 'Checking…' : 'Recheck Local MCP'}
+            </Button>
+          </div>
         </div>}
         {enabled && !messages.length && !props.taskRun?.reopened && <div className="chat-empty muted">Describe a part or a change, e.g. “a 64×32×8 plate with four Ø8 holes 6 mm from the corners and R2 vertical edges” — or attach a sketch, photo or drawing of it.<br />Your messages are kept in the part’s design history, saved with the file.</div>}
         {props.taskRun?.reopened && <section className="chat-tool" aria-label="Reopened task run">
