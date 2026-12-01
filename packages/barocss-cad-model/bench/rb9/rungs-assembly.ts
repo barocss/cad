@@ -1,20 +1,20 @@
 // RB9 rungs 12 and 14 (O70): assemblies placed by mates. The checker reads the assembly as the studio solves it: each
 // part's box where the mates put it, the joint tree (RM1) for every part's freedoms, the assembly gate (A8.4) for parts
 // meeting or touching undeclared, the mass against its closed form, the BOM view's rows.
-import { nativeRobotCheckOfDoc, robotOfDoc, treeOfDoc, urdfOfDoc } from '../chat/robot';
-import { forwardKinematics } from '../robot/fk';
-import { treeInertia } from '../robot/inertia';
-import { jointSettingsOut } from '../robot/units';
-import { readUrdf, urdfFk } from '../robot/urdfCheck';
-import { workspaceMap } from '../robot/workspace';
-import type { NativeDuty } from '../robot/native/duty';
-import { materialData } from '../library/materials';
-import { assemblyBodies, bomView, checkAssembly } from '../team/assembly';
+import { nativeRobotCheckOfDoc, robotOfDoc, treeOfDoc, urdfOfDoc } from '../../src/chat/robot';
+import { forwardKinematics } from '../../src/robot/fk';
+import { treeInertia } from '../../src/robot/inertia';
+import { jointSettingsOut } from '../../src/robot/units';
+import { readUrdf, urdfFk } from '../../src/robot/urdfCheck';
+import { workspaceMap } from '../../src/robot/workspace';
+import type { NativeDuty } from '../../src/robot/native/duty';
+import { materialData } from '../../src/library/materials';
+import { assemblyBodies, bomView, checkAssembly } from '../../src/team/assembly';
 import { prng, type Call, type Evaluate, type Outcome, type Params, type Rung } from './core';
 import { cylindersOf, holds, near } from './measure';
-import { boundsOf } from '../engine/bounds';
-import type { StudioDoc } from '../engine/doc';
-import type { BodyResult } from '../engine/evaluate';
+import { boundsOf } from '../../src/engine/bounds';
+import type { StudioDoc } from '../../src/engine/doc';
+import type { BodyResult } from '../../src/engine/evaluate';
 
 const num = (p: Params, k: string) => p[k] as number;
 const cmd = (part: string, command: string, values: Record<string, unknown>, sel: Record<string, unknown> = {}): Call => ({ tool: 'run_command', args: { part, command, values, ...sel } });

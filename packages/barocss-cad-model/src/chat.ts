@@ -1,0 +1,8 @@
+// Curated domain entrypoint (`@barocss/cad-model/chat`): agent tool dispatch, toolset contract, groups, merge, brief, and spec helpers.
+export * from './chat/tools';
+export * from './chat/toolset';
+export * from './chat/contract';
+export * from './chat/groups';
+export * from './chat/merge';
+export * from './chat/brief';
+export * from './chat/spec';

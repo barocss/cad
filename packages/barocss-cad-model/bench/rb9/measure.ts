@@ -1,13 +1,13 @@
 // What the RB9 checkers measure on a part (O70): exact quantities from the kernel — volumes from its mass properties,
 // cylinders from the B-rep's exact faces — and the studio's own checks (check_spec queries) run on a copy of the part
 // with the checker's requirements, never the agent's.
-import type { StudioDoc } from '../engine/doc';
-import type { BodyResult } from '../engine/evaluate';
-import type { Vec3 } from '../engine/mesh';
-import { checkSpec } from '../chat/spec';
-import type { Requirement } from '../engine/schema/spec';
+import type { StudioDoc } from '../../src/engine/doc';
+import type { BodyResult } from '../../src/engine/evaluate';
+import type { Vec3 } from '../../src/engine/mesh';
+import { checkSpec } from '../../src/chat/spec';
+import type { Requirement } from '../../src/engine/schema/spec';
 import type { Evaluate, Outcome } from './core';
-import { boundsOf } from '../engine/bounds';
+import { boundsOf } from '../../src/engine/bounds';
 
 export const volumeOf = (bodies: readonly BodyResult[]) => bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
 export interface Cylinder { c: Vec3; a: Vec3; r: number; zMin: number; zMax: number; body: number; face: number }

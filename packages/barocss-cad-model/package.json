@@ -15,6 +15,17 @@
     "url": "https://github.com/barocss/cad/issues"
   },
   "exports": {
+    "./api": "./src/api.ts",
+    "./doc": "./src/doc.ts",
+    "./engine": "./src/engine.ts",
+    "./sketch": "./src/sketch.ts",
+    "./assembly": "./src/assembly.ts",
+    "./drawing": "./src/drawing.ts",
+    "./chat": "./src/chat.ts",
+    "./versions": "./src/versions/index.ts",
+    "./app": "./src/app.ts",
+    "./mfg": "./src/mfg.ts",
+    "./robot": "./src/robot.ts",
     "./samples/*": "./samples/*",
     "./*.json": "./src/*.json",
     "./*": "./src/*.ts"
@@ -29,7 +40,8 @@
     "access": "public"
   },
   "scripts": {
-    "lint": "eslint src test",
+    "lint": "eslint src test bench",
+    "check:imports": "node scripts/cad-model-imports-guard.mjs --check",
     "type-check": "tsc --noEmit -p .",
     "type-check:src": "tsc --noEmit -p tsconfig.src.json",
     "test": "node scripts/test.mjs",

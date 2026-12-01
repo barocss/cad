@@ -25,8 +25,8 @@ import { AUTONOMY } from './codex';
 import { lookOf } from '@barocss/cad-model/app/bodies';
 import { dispatchTool, acceptProposal, type ChatState } from '@barocss/cad-model/chat/tools';
 import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
-import { RUNGS } from '@barocss/cad-model/rb9/rungs';
-import { sample } from '@barocss/cad-model/rb9/core';
+import { RUNGS } from '../../../../packages/barocss-cad-model/bench/rb9/rungs';
+import { sample } from '../../../../packages/barocss-cad-model/bench/rb9/core';
 import { renderBodies, type Camera, type View } from './render';
 import type { PlacedBody } from '@barocss/cad-model/team/clearanceMap';
 
