@@ -15,7 +15,6 @@
 // the part's wall or off its face. Warnings SQUEEZE_RANGE, FILL_RANGE, STRETCH_RANGE against the ranges.
 import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
 import { lookupFit, FitError, type FitTable } from './fits.js';
@@ -136,7 +135,18 @@ const frameOf = (origin: Point, a: Point): BrepAffine => {
   const v: Point = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
   return { matrix: [u[0], v[0], a[0], u[1], v[1], a[1], u[2], v[2], a[2]], offset: origin };
 };
-const vol = (b: Brep) => brepMassProperties(b, 1, { quadratureSegments: 12 }).volume;
+
+/** Exact volume of a torus (major radius Rc, tube radius rs) beyond chord c (Pappus on circular segment). */
+function torusOverlapVolume(kind: 'piston' | 'rod' | 'face', Rc: number, rs: number, c: number): number {
+  if (!(rs > 0 && Rc > 0) || c >= rs) return 0;
+  if (c <= -rs) return 2 * Math.PI * Math.PI * Rc * rs * rs;
+  const r2 = rs * rs;
+  const rem = Math.max(0, r2 - c * c);
+  const root = Math.sqrt(rem);
+  const area = r2 * Math.acos(c / rs) - c * root;
+  if (kind === 'face') return 2 * Math.PI * Rc * area;
+  return 2 * Math.PI * (Rc * area + (2 / 3) * rem * root);
+}
 
 /** The gland's groove cut into `target` at its face, with the gland's check. */
 export function glandCut(target: Brep, spec: GlandSpec & { readonly face: string; readonly at?: number; readonly center?: Point }, id: string): { readonly brep: Brep; readonly report: GlandReport; readonly place: GlandPlace } {
@@ -150,7 +160,7 @@ export function glandCut(target: Brep, spec: GlandSpec & { readonly face: string
     const off = (c[0] - pl.o[0]) * n[0] + (c[1] - pl.o[1]) * n[1] + (c[2] - pl.o[2]) * n[2];
     if (Math.abs(off) > 1e-6) fail('GLAND_DIMENSIONS', `the gland's centre is ${mm(off)} mm off the face's plane`);
     const inward: Point = [-n[0], -n[1], -n[2]], origin: Point = [c[0] + n[0] * 1, c[1] + n[1] * 1, c[2] + n[2] * 1];
-    tool = transformBrep(prism(`${id}__g`, { profile: 'circle', center: [0, 0], radius: Dg / 2 + w, holes: [ring(Dg / 2)], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, h + 1), frameOf(origin, inward));
+    tool = transformBrep(prism(`${id}__g`, { profile: 'circle', center: [0, 0], radius: Dg / 2 + w, holes: [ring(Dg / 2)], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, h + 1), frameOf(origin, inward), () => `${id}.groove`);
     place = { origin: c, axis: n, from: -h, to: 0, ringCenterRadius: Dg / 2 + report.stretchedCrossSection / 2, ringCenterAlong: -h + report.stretchedCrossSection / 2 };
   } else {
     if (g.kind !== 'cylinder') fail('GLAND_DIMENSIONS', `${spec.face} is not a cylinder: a ${spec.kind} gland is cut into one`);
@@ -167,20 +177,19 @@ export function glandCut(target: Brep, spec: GlandSpec & { readonly face: string
     if (at < -1e-9 || at + w > hi - lo + 1e-9) fail('GLAND_DIMENSIONS', `the groove (${mm(at)} to ${mm(at + w)}) runs off the face (0 to ${mm(hi - lo)})`);
     const origin: Point = [cy.c[0] + a[0] * (lo + at), cy.c[1] + a[1] * (lo + at), cy.c[2] + a[2] * (lo + at)];
     const outer = spec.kind === 'piston' ? cy.r + 1 : Dg / 2, inner = spec.kind === 'piston' ? Dg / 2 : Math.max(cy.r - Math.min(1, cy.r / 2), cy.r / 2);
-    tool = transformBrep(prism(`${id}__g`, { profile: 'circle', center: [0, 0], radius: outer, holes: [ring(inner)], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, w), frameOf(origin, a));
+    tool = transformBrep(prism(`${id}__g`, { profile: 'circle', center: [0, 0], radius: outer, holes: [ring(inner)], plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, w), frameOf(origin, a), () => `${id}.groove`);
     const rs = report.stretchedCrossSection / 2;
     // (The free ring rests where it is stretched, centred along the groove: a piston's on the groove's bottom, the bore
     // displacing its outer side; a rod's on the rod (its stretch is on the rod, D163's fix), the groove's bottom
     // displacing its outer side. Either way its volume is the free ring's, 2π²(ID/2 + r)r².)
     place = { origin, axis: a, from: 0, to: w, ringCenterRadius: spec.kind === 'piston' ? Dg / 2 + rs : report.sealDiameter! / 2 + rs, ringCenterAlong: w / 2 };
   }
-  const named = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, () => `${id}.groove`);
-  const brep = booleanAnalytic(target, named, 'difference');
+  const brep = booleanAnalytic(target, tool, 'difference');
   if (brep.bodies.length > target.bodies.length) fail('GLAND_DIMENSIONS', 'the groove cuts through the part\'s wall: it splits it');
   return { brep, report, place };
 }
 
-/** The O-ring in its gland as an exact torus (stretched section, at rest where it is stretched: a piston's groove bottom, a rod), and the free ring's overlap with what squeezes it (the bore, the rod gland's groove bottom, the face's flange) by the analytic Boolean. */
+/** The O-ring in its gland as an exact torus (stretched section, at rest where it is stretched: a piston's groove bottom, a rod), and the free ring's exact overlap volume with what squeezes it (the bore, the rod gland's groove bottom, the face's flange). */
 export function oringInGland(report: GlandReport, place: GlandPlace, id: string): { readonly brep: Brep; readonly overlap: number } {
   const rs = report.stretchedCrossSection / 2, Rc = place.ringCenterRadius, sub = `${id}__t`;
   const revolved = revolveSketchBrep(
@@ -189,13 +198,11 @@ export function oringInGland(report: GlandReport, place: GlandPlace, id: string)
     { origin: [0, 0], direction: 'y' },
     360,
   );
-  const local = transformBrep(revolved, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, n => n.split(`${sub}.`).join(`${id}.`));
   // What squeezes it, in the gland's frame: beyond the bore (piston), beyond the groove's bottom (rod), above the face (face).
-  let keep: Brep, overlap = 0;
-  if (report.kind === 'piston') keep = prism(`${id}__b`, { profile: 'circle', center: [0, 0], radius: report.sealDiameter! / 2, plane: { origin: [0, 0, place.ringCenterAlong - 2 * rs - 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, 4 * rs + 2);
-  else if (report.kind === 'rod') keep = prism(`${id}__b`, { profile: 'circle', center: [0, 0], radius: report.grooveDiameter / 2, plane: { origin: [0, 0, place.ringCenterAlong - 2 * rs - 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, 4 * rs + 2);
-  else keep = prism(`${id}__b`, { profile: 'circle', center: [0, 0], radius: Rc + 2 * rs + 1, plane: { origin: [0, 0, place.ringCenterAlong - 2 * rs - 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, 2 * rs + 1 - place.ringCenterAlong);
-  // (What is displaced: the ring less its side of the squeezing surface, measured directly.)
-  try { const out = booleanAnalytic(local, keep, 'difference'); overlap = out.bodies.length ? vol(out) : 0; } catch (cause) { if (!(cause instanceof Error && /empty|no solid|nothing/i.test(cause.message))) throw cause; overlap = 0; }
-  return { brep: transformBrep(local, frameOf(place.origin, place.axis)), overlap: overlap };
+  const chord = report.kind === 'piston' ? report.sealDiameter! / 2 - Rc
+    : report.kind === 'rod' ? report.grooveDiameter / 2 - Rc
+    : -place.ringCenterAlong;
+  const overlap = torusOverlapVolume(report.kind, Rc, rs, chord);
+  const brep = transformBrep(revolved, frameOf(place.origin, place.axis), n => n.split(`${sub}.`).join(`${id}.`));
+  return { brep, overlap };
 }

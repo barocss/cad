@@ -106,3 +106,24 @@ test('R12c.5 cut refusals: a piston gland on a bore, a groove off its face, a gr
   assert.throws(() => evaluateCadPart(D(feats.map(f => f.id === 'gl' ? { ...f, seal: 25 } : f))), e => e.code === 'GEOMETRY' && e.message.includes('[GLAND_DIMENSIONS]'));
   assert.throws(() => evaluateCadPart(D([...feats, { id: 'x', kind: 'oring', gland: 'pe' }])), e => e.code === 'REFERENCE');
 });
+
+test('R12c.5 high-aspect-ratio face gland (#1067): exact Pappus overlap across zero, >50% squeeze, and full-overlap bounds', () => {
+  const plate = outputOf(evaluateCadPart(D([{ id: 'ps', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 70, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, { id: 'pl', kind: 'extrude', sketch: 'ps', height: 14 }])), 'pl').brep;
+  const ring = { id: '104x3', insideDiameter: 104, crossSection: 3.0, estimate: true };
+  const fg = glandCut(plate, { kind: 'face', ring, grooveDiameter: 104, width: 4.2, depth: 2.3, face: 'pl.bottom', center: [0, 0, 0] }, 'og');
+  assert.equal(checkBrep(fg.brep, { strict: true }).valid, true);
+  near(vol(plate) - vol(fg.brep), Math.PI * (56.2 ** 2 - 52 ** 2) * 2.3, 1e-4, 'face groove volume');
+  const fo = oringInGland(fg.report, fg.place, 'or');
+  assert.equal(checkBrep(fo.brep, { strict: true }).valid, true);
+  const fr = fg.report.stretchedCrossSection / 2, FR = 52 + fr, sf = segment(fr, 2.3 - fr);
+  near(fo.overlap, 2 * Math.PI * FR * sf.A, 1e-9, 'high-aspect face overlap');
+  // >50% squeeze (c < 0): groove depth smaller than stretched radius rs (wider groove so fill < 100%)
+  const deepSqueeze = glandCut(plate, { kind: 'face', ring, grooveDiameter: 104, width: 9.0, depth: 1.0, face: 'pl.bottom', center: [0, 0, 0] }, 'og2');
+  const ds = oringInGland(deepSqueeze.report, deepSqueeze.place, 'or2');
+  const cNeg = 1.0 - fr;
+  const areaNeg = fr * fr * Math.acos(cNeg / fr) - cNeg * Math.sqrt(fr * fr - cNeg * cNeg);
+  near(ds.overlap, 2 * Math.PI * FR * areaNeg, 1e-9, '>50% squeeze face overlap');
+  // Zero overlap (c >= rs) and full-torus overlap (c <= -rs) boundary guards
+  assert.equal(oringInGland(fg.report, { ...fg.place, ringCenterAlong: -fr - 0.5 }, 'oz').overlap, 0);
+  near(oringInGland(fg.report, { ...fg.place, ringCenterAlong: fr + 0.5 }, 'of').overlap, 2 * Math.PI ** 2 * FR * fr * fr, 1e-9, 'full torus overlap');
+});
