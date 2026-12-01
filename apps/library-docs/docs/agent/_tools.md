@@ -16,7 +16,7 @@ Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or select
 |---|---|---|
 | `features.command` | `run_command` | command, values?, faces?, edges?, bodies?, point?, expectedRevision? |
 | `features.add` | `add_features` | features: [node] — raw feature nodes (sketches, extrudes, revolves, sweeps, lofts, …) |
-| `features.edit` | `edit_feature` | index, values? \| feature?, expectedRevision? — values.detachToDistance: true uses the current native length of a base-part Extrude to face; pass expectedRevision and omit other edits |
+| `features.edit` | `edit_feature` | index, values? \| feature?, expectedRevision? — detachToDistance:true fixes Extrude length; Box corner proposal: absolute X or match to a second vertex (see describe) |
 | `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? — named parameters; bind a feature's value to one |
 | `features.load_rows` | `load_rows` | kind, file, part?, feature? — rows from the person’s conversation file |
 | `features.delete` | `delete_feature` | index, expectedRevision? |
@@ -35,9 +35,9 @@ Reads the part without changing it.
 | Action | Handler | Arguments and notes |
 |---|---|---|
 | `query.summary` | `get_part_summary` | body?, page? — features and persistent geometry names |
-| `query.inspect` | `inspect` | faces?, edges?, curve?, surface? — native detail and review pins |
+| `query.inspect` | `inspect` | faces?, edges?, curve?, surface?, guidedFill? — native detail and review pins |
 | `query.measure` | `measure` | a, b? — a face or edge, or the distance and angle between two |
-| `query.mass` | `mass_properties` | bodies? |
+| `query.mass` | `mass_properties` | bodies? — describe for full area |
 | `query.interference` | `interference` | bodies? — overlap and clearance |
 | `query.section` | `section` | axis, at |
 | `query.native_joints` | `list_native_joints` | body |
@@ -117,7 +117,7 @@ Parts placed and mated with the base part; changes to it are proposed. A part to
 |---|---|---|
 | `assembly.add_step` | `add_assembly_step` | name, parts: exact occurrence IDs — propose for user approval |
 | `assembly.bundle` | `output_bundle` | baseline?, expectedRevision? — approved current evidence files |
-| `assembly.get` | `get_assembly` | faces_of?, include_steps?, step_index? — saved instructions only; index requires include_steps true |
+| `assembly.get` | `get_assembly` | faces_of?, include_steps?, step_index?, step_presentation? — saved assembly steps |
 | `assembly.add_part` | `add_part` | name, copy_of?, position?, rotation?, grounded? |
 | `assembly.place` | `place_part` | part, position?, rotation?, name?, grounded?, hidden?, joints?, looks? |
 | `assembly.delete_part` | `delete_part` | part |
@@ -178,7 +178,7 @@ The part's 2D drawing; a drawing change is always the user's, so make it as ops 
 |---|---|---|
 | `drawing.issues` | `drawing_issues` | include_targets? — opaque dimension IDs and view for this snapshot only |
 | `drawing.tolerances` | `tolerance_suggestions` | mode? |
-| `drawing.dimensions` | `get_drawing_dimensions` | sheet?, include_diameters?, include_radii?, include_callouts?, review? |
+| `drawing.dimensions` | `get_drawing_dimensions` | sheet?, include_diameters?, include_radii?, include_callouts?, include_svg?, review? |
 | `drawing.stack` | `calculate_drawing_tolerance_stack` | sheet?, expectedRevision from dimensions, terms: [{id, sign: 1 or -1}] |
 | `drawing.auto` | `auto_dimension` | layout? |
 | `drawing.fix` | `fix_drawing` | codes? |
@@ -211,5 +211,7 @@ A traced picture (a character, logo, icon) as solids.
 | Action | Handler | Arguments and notes |
 |---|---|---|
 | `image.layers` | `get_image_layers` | image? |
+| `image.measure_pair` | `measure_photo_pair` | frontImage, sideImage, reference, parts |
+| `image.propose_pair` | `propose_photo_pair` | frontImage, sideImage, reference, parts, traceRevision |
 | `image.extrude` | `extrude_image_layer` | width, height, image?, layer?, base?, orientation?, at?, y? |
 | `image.inflate` | `inflate_image_layer` | width, depth, image?, layer?, mode?, body_depth?, orientation?, at?, y? |

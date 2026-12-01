@@ -5,7 +5,7 @@
 | Code | Declared or raised in | For example |
 |---|---|---|
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
-| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
+| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
 | `[ARC]` | `core/error-codes.ts (declared)` | — |
 | `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
 | `[ARITHMETIC]` | `core/error-codes.ts (declared)` | — |
@@ -23,9 +23,9 @@
 | `[BAND_TOUCH]` | `core/error-codes.ts (declared)` | — |
 | `[BASIS]` | `core/error-codes.ts (declared)` | — |
 | `[BEAD_ANGLE]` | `core/error-codes.ts (declared)`, `part` | … meets its face at …° from square: fillets on oblique ends are not modelled yet |
-| `[BEAD_KIND]` | `core/error-codes.ts (declared)`, `part` | a cap sits flush with its member's outline: it is welded by a corner weld, not a fillet (its seam is in its endCap report) |
+| `[BEAD_KIND]` | `core/error-codes.ts (declared)`, `part` | … is mitred: a mitre takes a groove weld (its seam only), not a fillet |
 | `[BEAD_SEAM_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `part` | … is trimmed to an envelope or a body: its complete seam is not one plane's loop |
-| `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)`, `part` | sharing is supported only on endpoint beads |
+| `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)`, `part` | overlap failed without a proved boundary component: … |
 | `[BEAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | …: a leg of … mm does not fit its … (a concave round or the bore's rounds under the leg) |
 | `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
@@ -175,14 +175,18 @@
 | `[NOTCH_CUTTER]` | `core/error-codes.ts (declared)`, `part` | notch cutters on curved frames are not supported |
 | `[NOT_ANALYTIC_PAIR]` | `core/error-codes.ts (declared)` | — |
 | `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)`, `frame-sheet` | … is not a frame member |
-| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `part` | the target is not sheet metal: made by a sheet feature (its holes and cuts carry it; moves, patterns and unions do not) |
+| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `part` | the target is not sheet metal. Select a body with a retained sheet report. |
 | `[NOT_FINITE]` | `core/error-codes.ts (declared)` | — |
 | `[NUMBER]` | `core/error-codes.ts (declared)` | — |
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
 | `[OBSTRUCTED_ABOVE]` | `core/error-codes.ts (declared)`, `part` | material … mm above … over the hole at (…, …): a blind hole from that face would cut it |
-| `[OFFSET_FOLDS]` | `blend`, `core/error-codes.ts (declared)`, `mesh` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
+| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
 | `[OPENING_AT_A_VERTEX]` | `blend`, `core/error-codes.ts (declared)` | the … … times round the vertex at (…): the wall's ends would touch there; … |
+| `[OPEN_SWEEP_BREP]` | `brep`, `core/error-codes.ts (declared)` | The two fitted walls do not share an exact section at the rail knot. |
+| `[OPEN_SWEEP_CLEARANCE]` | `brep`, `core/error-codes.ts (declared)` | Mixed sweep coefficients cannot preserve the certified affine chart. |
+| `[OPEN_SWEEP_PROFILE]` | `brep`, `core/error-codes.ts (declared)` | … needs one square with straight sides. |
+| `[OPEN_SWEEP_RAIL]` | `brep`, `core/error-codes.ts (declared)` | Fitted closed sweep needs matching velocity and acceleration at every rail join, including the seam. |
 | `[ORIENTATION]` | `core/error-codes.ts (declared)` | — |
 | `[OWNED]` | `core/error-codes.ts (declared)` | — |
 | `[OWNERSHIP]` | `core/error-codes.ts (declared)` | — |
@@ -231,9 +235,10 @@
 | `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | the sheet's section meets itself: … and … near (…, …) |
 | `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
 | `[SHELL]` | `core/error-codes.ts (declared)` | — |
+| `[SHELL_DISCONNECTED]` | `core/error-codes.ts (declared)`, `part` | Four-opening per-face Shell would leave two opposite retained walls disconnected. |
 | `[SHELL_FACE_KIND]` | `blend`, `core/error-codes.ts (declared)` | face … is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet |
 | `[SHELL_MESH_NOT_CLOSED]` | `core/error-codes.ts (declared)`, `mesh` | the mesh is not closed and wound one way at its edge (…) to (…): repair it first |
-| `[SHELL_NOT_CLOSED]` | `blend`, `core/error-codes.ts (declared)` | a wall of … mm cannot be closed on this body: … |
+| `[SHELL_NOT_CLOSED]` | `blend`, `core/error-codes.ts (declared)`, `part` | a wall of … mm cannot be closed on this body: … |
 | `[SHELL_OPENING_NOT_PLANAR]` | `blend`, `core/error-codes.ts (declared)` | the opened face … lies beside a smooth region and is not a plane: opening there is not supported yet |
 | `[SHELL_PLANE_NOT_BOUNDING]` | `blend`, `core/error-codes.ts (declared)` | face … is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet |
 | `[SHELL_REGIONS_SHARP]` | `blend`, `core/error-codes.ts (declared)` | faces … and … of two smooth regions meet at a sharp edge (at …): shelling there is not supported yet |
@@ -256,6 +261,12 @@
 | `[STRUCTURE]` | `core/error-codes.ts (declared)` | — |
 | `[SUPPORT]` | `core/error-codes.ts (declared)` | — |
 | `[SURFACE_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[SWEEP_BINORMAL]` | `brep`, `core/error-codes.ts (declared)`, `part` | Binormal needs nonzero curvature along the entire rail, including each join. |
+| `[SWEEP_FIXED_FRAME]` | `brep`, `core/error-codes.ts (declared)`, `part` | The fixed direction needs three finite components and nonzero length. |
+| `[SWEEP_FRENET]` | `brep`, `core/error-codes.ts (declared)`, `part` | Frenet needs nonzero curvature along the entire rail, including each join. |
+| `[SWEEP_GUIDE]` | `brep`, `core/error-codes.ts (declared)`, `part` | The closed guide needs matching velocity and acceleration at each join. |
+| `[SWEEP_SECTION_LAW]` | `brep`, `core/error-codes.ts (declared)`, `part` | Twist and scale need a fitted closed cubic rail. |
+| `[SWEEP_SELF_INTERSECTS]` | `brep`, `core/error-codes.ts (declared)` | The initial section crosses the rail curvature center. |
 | `[SYNTAX]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENCY]` | `core/error-codes.ts (declared)` | — |
 | `[TANGENT_FACES]` | `core/error-codes.ts (declared)` | — |
@@ -309,7 +320,7 @@
 | `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
-| `[BAD_REFERENCE]` | `app`, `chat`, `engine` | The band surface changed. Select it again. |
+| `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `engine`, `sketch/internal` | Replace inset source: … |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
 | `[BAD_VALUE]` | `chat`, `engine` | … is a size above 0 mm |
 | `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
@@ -342,6 +353,7 @@
 | `[CASTING_RULE_ROW]` | `engine` | no … rules loaded — load your casting rules (samples/rows/casting-rules.json is an example) |
 | `[CASTING_SHRINK]` | `api`, `chat/part` | shrink is a ratio (mm/mm), 0 to 0.1 (0.013 is 1.3 %): …. |
 | `[CONFIRM_IS_THE_USERS]` | `chat/part` | …: only the user confirms a requirement, in the studio; leave "confirmed" and "said" out. |
+| `[CONNECTOR_EDIT_KEEPOUT]` | `app` | the saved keep-out is missing, modified or ambiguous. Recreate the connector instead. |
 | `[CONNECTOR_INVALID]` | `assembly` | A connector is an object with point, offset, turn and flip. |
 | `[CONNECTOR_KIND]` | `assembly` | A cam or lock mate cannot carry connectors. |
 | `[CONNECTOR_POINT]` | `assembly` | Point … is not available on …. |
@@ -363,9 +375,9 @@
 | `[DIRECT_LOOP]` | `engine` | Pick four curves that meet end to end in a loop. |
 | `[DIRECT_PICK]` | `app`, `engine` | Select one solid cut result, not a direct curve or surface. |
 | `[DIRECT_PLANE]` | `engine` | The curve lies in the plane … = …: it does not cross it. |
-| `[DIRECT_RANGE]` | `engine` | The curves run over different parameter ranges: trim or rebuild them to one range first. |
+| `[DIRECT_RANGE]` | `engine` | Original domain endpoint bits must agree, including every clamp slot. |
 | `[DIRECT_SOURCE]` | `engine` | This CAD source has no curves or surfaces. |
-| `[DIRECT_VALUE]` | `engine` | Extend at u-min, u-max, v-min or v-max. |
+| `[DIRECT_VALUE]` | `engine` | Bridge: continuity must be G0 or G1. |
 | `[DRAFT_ANGLE]` | `app` | A draft angle is not 0 and below 45° in size. |
 | `[DRAFT_PICK]` | `app` | … |
 | `[DRAIN_NO_ROOM]` | `print` | a drain of Ø… at (…) does not fit inside the part's bottom |
@@ -373,28 +385,29 @@
 | `[DRAWING_DETAIL_PARENT]` | `drawing` | Detail … enlarges section …, which the drawing does not have. |
 | `[DRAWING_DETAIL_REFERENCES]` | `drawing` | A changed or removed detail has dimensions or geometric controls. Keep its view, centre and radius, or remove those annotations first. |
 | `[DRAWING_OPTIONS]` | `chat`, `drawing`, `engine` | Unknown drawing setting …. |
-| `[DRAWING_SCOPE]` | `drawing` | scope is {kind: part, part?: id} or {kind: assembly} |
+| `[DRAWING_SCOPE]` | `drawing`, `engine` | Selected drawing body must be explicitly defined. |
 | `[DRAWING_SCOPE_AUTO]` | `chat` | automatic component dimensions belong to a part drawing; assembly annotations and BOM are retained |
 | `[DRAWING_SCOPE_REFERENCES]` | `drawing` | this sheet has manual model references; keep its scope or remove those references explicitly before changing scope |
-| `[DRAWING_SECTION_REFERENCES]` | `drawing` | A changed or removed section has dimensions. Keep its definition or remove those dimensions explicitly first. |
+| `[DRAWING_SECTION_REFERENCES]` | `drawing` | A new section cannot use a letter still named by an annotation, detail or sheet. Choose another letter or remove the old reference first. |
 | `[DRIVE_ROW_UNKNOWN]` | `engine` | a … names the drive row "…", which the document's drive rows do not hold (rows: …) |
 | `[DRIVE_WHEELS]` | `engine` | a belt runs on two sprockets or pulleys: feature … is … |
 | `[DWG_NOT_READ]` | `sketch` | this is a DWG file (AutoCAD …), and the studio reads DXF, not DWG. … |
 | `[DXF_EMPTY]` | `sketch` | no profile geometry (… entities…) |
-| `[DXF_MALFORMED]` | `sketch` | an odd number of lines: a group code without its value |
+| `[DXF_MALFORMED]` | `sketch` | a … bulge has coincident endpoints |
 | `[DXF_NESTED]` | `sketch` | a loop inside a hole (at (…, …) mm): an island in a hole is a sketch of its own |
-| `[DXF_OPEN]` | `sketch` | the profile is not closed at (…, …) mm: an edge ends there with nothing joining it… |
-| `[DXF_UNSUPPORTED]` | `sketch` | $INSUNITS …: only inches, feet, millimetres, centimetres and metres are read |
+| `[DXF_OPEN]` | `sketch` | the profile has ambiguous connections at (…, …) mm: more than one endpoint could join there |
+| `[DXF_UNSUPPORTED]` | `sketch` | a … off the XY plane (group … is …, expected …) |
 | `[FACE_DISTANCE]` | `app` | The owned native cap has no loop profile. |
 | `[FACE_FILLET_PICK]` | `app` | … |
 | `[FASTENER_GRIP]` | `app` | Give the joint its grip: the thickness the bolt clamps (mm). |
+| `[FASTENER_HOLE_FIT]` | `app` | Ø… is too small for M…: clearance Ø…+, tap drill Ø…. Choose a fitting size or place the fastener away from this hole. |
 | `[FASTENER_LENGTH]` | `app` | … … come …–… mm long (…). |
 | `[FASTENER_POSITION]` | `app` | Give the fastener a position (X, Y and Z in mm). |
 | `[FASTENER_ROW]` | `engine` | a fastener row is an object { id, kind, size, lengthMM (a screw or bolt), source \| estimate: true } |
 | `[FASTENER_SIZE_ROW]` | `app`, `engine` | no fastener sizes loaded — load your fastener sizes (samples/rows/fastener-sizes.json is an example) |
 | `[FEATURE_DELETED_EDITED]` | `versions` | the … … was deleted on one branch and changed on the other |
 | `[FEATURE_EDITED_BOTH]` | `versions` | the … … was changed on both branches |
-| `[FILLET_CHAIN]` | `app` | A varying radius needs the picked edges to form one open chain: its two ends take the two radii. |
+| `[FILLET_CHAIN]` | `app` | An interior radius needs one original straight edge. |
 | `[FIT_FACE]` | `chat/part`, `engine` | … carries no tolerance class: give hole_class / shaft_class, or set the face's class first. |
 | `[FIT_TABLE]` | `engine` | … |
 | `[FRAME_KERF]` | `chat/part` | kerf is mm, 0 to 20. |
@@ -419,7 +432,7 @@
 | `[GRID_TOO_FINE]` | `print` | … nodes at h … mm, over …: take h ≥ … mm |
 | `[GUSSET_PICK]` | `app` | … |
 | `[HARNESS_RAW_PROVENANCE_UNAVAILABLE]` | `robot` | Project the original harness result before cloning or serializing it. |
-| `[HOLE_PATTERN]` | `app` | A hole pattern has 2 to 64 holes. |
+| `[HOLE_PATTERN]` | `app` | Count must be a whole number from 2 to 64. Choose One hole for a single hole. |
 | `[HOLE_SIZE]` | `app` | The counterbore must be wider than the hole. |
 | `[ID_CLASH]` | `versions` | both branches added a different … item “…” |
 | `[IGES_EXPORT]` | `engine` | There are no visible curves or surfaces to export. |
@@ -429,7 +442,7 @@
 | `[INPUT_DEFAULT]` | `assembly` | …: the master is the default variant |
 | `[INPUT_NAME]` | `assembly`, `chat` | variant …: no input … |
 | `[INPUT_RANGE]` | `assembly` | … = …: true or false |
-| `[INPUT_TARGET]` | `assembly` | …: … has no parameter … |
+| `[INPUT_TARGET]` | `assembly` | …: … is driven by pattern …; bind … instead of an occurrence |
 | `[INPUT_TYPE]` | `assembly`, `chat` | … (…) cannot drive … |
 | `[ITEM_DELETED_EDITED]` | `versions` | … “…” was deleted on one branch and changed on the other |
 | `[JOINT_LIMIT]` | `robot` | waypoint …: … = … is outside its limits … to … |
@@ -437,10 +450,10 @@
 | `[JOINT_UNKNOWN]` | `robot` | waypoint …: no moving joint … (joints: …) |
 | `[LIBRARY_ID]` | `library` | … is a built-in library: give yours another id |
 | `[LIBRARY_UNKNOWN]` | `library` | No library … (libraries: …) |
-| `[LIMIT]` | `engine` | Text solid: a component boundary exceeds the native loop budget. |
+| `[LIMIT]` | `engine` | Align: the native feature limit was reached. |
 | `[LIMITS_BAD]` | `api`, `robot` | motion limits are a record of joint rate settings |
 | `[LIMITS_MISSING]` | `robot` | joint … has no … limits above 0 |
-| `[LOFT_SECTIONS]` | `app` | A two-guide loft needs exactly two ruled sections. |
+| `[LOFT_SECTIONS]` | `app` | A two-guide loft needs two or three ruled sections. |
 | `[LOOP_MATE_UNSUPPORTED]` | `robot` | … (… between ….… and ….…) closes a loop, and no loop closure holds that mate yet: concentric round faces, edges, cones or spheres, coincident, distance or … |
 | `[LOOP_OPEN]` | `api`, `robot` | the robot has a closed loop (…); facade sweep/CCD does not yet check its closed motion |
 | `[LOOP_PASSIVE]` | `robot` | the loop… … degree… of freedom: give … of …, and the rest are solved (… given) |
@@ -470,7 +483,7 @@
 | `[NOT_PLANAR]` | `robot` | … is not a turn about the pin's axis direction |
 | `[NOT_READ]` | `chat`, `engine` | … could not be read: … |
 | `[NO_BASELINE]` | `team` | no baseline …; baselines: … |
-| `[NO_BODY]` | `engine` | … |
+| `[NO_BODY]` | `engine` | There are no visible root or placed bodies to export. |
 | `[NO_CHANGE]` | `app`, `team` | It is already there. |
 | `[NO_CLOSURE]` | `robot` | … at … rad: the loop does not close (its pin … mm apart after … steps) |
 | `[NO_CUT]` | `assembly` | No cut "…"; cuts: …. |
@@ -509,7 +522,7 @@
 | `[PATH_TOO_SHORT]` | `robot` | a path needs at least two waypoints |
 | `[PATTERN_DRIVEN]` | `assembly` | … is occurrence … of pattern …, driven by its seed …: … |
 | `[PATTERN_REFERENCED]` | `assembly` | … would remove …, and …: change that first. |
-| `[PATTERN_VALUE]` | `assembly`, `engine` | No part "…" to repeat; parts: …. |
+| `[PATTERN_VALUE]` | `assembly`, `engine` | Pattern of …: orientation must be rotate or keep for a circular pattern. |
 | `[PRIMITIVE_SIZE]` | `app` | The tube radius must be smaller than the ring radius. |
 | `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
 | `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
@@ -524,8 +537,9 @@
 | `[ROW_IN_USE]` | `engine` | … … … |
 | `[ROW_UNKNOWN]` | `engine` | no … … to remove (…: …) |
 | `[SECTION_TABLE]` | `frames` | … |
-| `[SHEET_PICK]` | `app` | Pick one finished sketch. |
-| `[SHEET_VALUE]` | `app` | Give the sheet a thickness and a bend radius above 0. |
+| `[SHEET_PICK]` | `app` | Select a sheet-metal body for Reflected body only. |
+| `[SHEET_VALUE]` | `app`, `engine` | Give the sheet a thickness and a bend radius above 0. |
+| `[SHELL_DISCONNECTED]` | `app` | … |
 | `[SHOP_ROWS_FLATTEN_SCOPE]` | `engine` | nested part … references distinct … row …; flattening must retain its row context |
 | `[SHOP_ROW_INHERITED_REMOVE]` | `engine` | cannot remove inherited ….… rows … from this part; change the parent rows |
 | `[SHRINK_POROSITY]` | `casting` | … hot spot… not fed from the gate through sections at least as thick (Chvorinov: they freeze last, cut off): … — feed … (a riser, a gate there) or make the … |
@@ -548,7 +562,7 @@
 | `[TRIM_CURVE]` | `engine` | The curve does not close: trim by a closed curve (a loop). |
 | `[UNDRAINED]` | `print` | the lattice leaves empty regions undrained after … drains: take a larger cell or a finer voxel |
 | `[UNKNOWN_ARGUMENT]` | `chat` | … takes no …: its arguments are ….… |
-| `[VALUE]` | `api`, `app`, `assembly`, `chat/part`, `engine`, `robot`, `sketch` | …: a joint's value is a number (degrees, or mm for a slide), not … |
+| `[VALUE]` | `api`, `app`, `assembly`, `chat/part`, `engine`, `io`, `robot`, `sketch` | …: a joint's value is a number (degrees, or mm for a slide), not … |
 | `[VARIANT_UNKNOWN]` | `assembly`, `chat` | no variant … (variants: …) |
 | `[VERSION_INPUT]` | `versions` | the time a version is made is an ISO 8601 text (got …) |
 | `[VERSION_KEY_COLLISION]` | `versions` | two different documents have the content key …: the version is not kept |
@@ -568,20 +582,23 @@
 
 | Code | Declared or raised in | For example |
 |---|---|---|
-| `[BAD_REFERENCE]` | `.` | Route bundle: inserting a linked route document as a part is not supported. Detach the bundle first. |
+| `[BAD_REFERENCE]` | `app` | The source features changed. Reopen their shared layout. |
 | `[BEARING_EDIT_SCOPE]` | `app` | … |
+| `[DIRECT_PICK]` | `app` | Choose two different quadratic Bézier guides. |
+| `[FILLET_CHAIN]` | `state` | An interior radius needs one original straight edge. |
+| `[HOLE_PATTERN]` | `app` | Copies must be a whole number from 1 to 64. |
 | `[LOOP_OPEN]` | `state` | the closed motion needs its current document and joint tree |
 | `[STORAGE_CHANGED]` | `storage` | … changed since it was read |
 | `[STORAGE_DENIED]` | `storage` | the browser does not allow …: open the folder again to grant access |
 | `[STORAGE_MISSING]` | `storage` | the project has no … |
 | `[STORAGE_PATH]` | `storage` | a document's path ends in .bcad, outside …/ (got …) |
-| `[STORAGE_UNAVAILABLE]` | `storage` | this browser cannot write files here: export the project instead |
-| `[VALUE]` | `state` | …: a motion value must be finite |
+| `[STORAGE_UNAVAILABLE]` | `storage` | safe browser-project saving requires Web Locks: keep this tab open and export your document, or use a browser with Web Locks support |
+| `[VALUE]` | `app`, `state` | Path cut pattern: each quadratic middle point must be the exact endpoint midpoint. |
 
 ### The studio's servers
 
 | Code | Declared or raised in | For example |
 |---|---|---|
 | `[STORAGE_BUSY]` | `.` | A cad-mcp save lock is present for this file. Retry when the other save has finished. |
-| `[STORAGE_CHANGED]` | `.` | The model file changed since this session last read or saved it. Reopen the file in a new cad-mcp session. |
+| `[STORAGE_CHANGED]` | `.` | … |
 | `[STORAGE_UNAVAILABLE]` | `.` | Open the model at its direct path to save it. |

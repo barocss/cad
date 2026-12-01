@@ -9,7 +9,7 @@ const ANGULAR = 1024 * Number.EPSILON;
 export function circularChainInterval(chain: Point[], circle: Circle): [number, number] | undefined {
   const total = circle.spans.reduce((sum, span) => sum + span.phi, 0);
   if (!(total > 0 && total <= Math.PI + ANGULAR) || chain.length < 2 || chain.length > 512) return;
-  const error = ANGULAR * Math.max(1, circle.r, ...circle.c.map(Math.abs)), normal = cross(circle.e1, circle.e2);
+  const error = ANGULAR * Math.max(1, circle.r, Math.abs(circle.c[0]), Math.abs(circle.c[1]), Math.abs(circle.c[2])), normal = cross(circle.e1, circle.e2);
   const epsilon = Math.max(ANGULAR, 4 * error / circle.r);
   let previous: number | undefined, direction = 0, lo = Infinity, hi = -Infinity;
   for (const point of chain) {

@@ -92,7 +92,7 @@ export function readInwardAnnularBoundary(brep: Brep): AnnularRange | undefined 
     direction.set(wall, phase);
   }
   for (const radius of [lowRadius, highRadius]) {
-    const halves = [...direction].filter(([wall]) => Math.abs(wall.radius - radius) <= roundoff);
+    const halves = Array.from(direction).filter(([wall]) => Math.abs(wall.radius - radius) <= roundoff);
     if (halves.length !== 2 || !opposite(halves[0][1], halves[1][1])) return;
   }
 

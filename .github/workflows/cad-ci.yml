@@ -44,6 +44,8 @@ jobs:
       - run: pnpm build:viewer
       - run: pnpm build:casual
       - run: pnpm build:docs
+      - run: pnpm --filter @barocss/library-docs check:docs
+      - run: pnpm --filter @barocss/library-docs test:samples
 
   test:
     runs-on: ubuntu-latest

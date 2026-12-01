@@ -77,7 +77,7 @@ function applyCircularBindings(result: Brep, bindings: ReadonlyMap<string, Curve
   if (!bindings.size) return result;
   return { ...result, coedges: result.coedges.map((use): BrepCoedge => {
     const pcurve = bindings.get(use.id);
-    return pcurve ? { ...use, pcurve } : use;
+    return pcurve ? Object.assign({}, use, { pcurve }) : use;
   }) };
 }
 
@@ -111,8 +111,8 @@ function contactEdgeDirection(edge: BrepEdge, boundary: Curve, vertices: Readonl
   if (!start || !end || !Number.isFinite(start.tolerance) || !Number.isFinite(end.tolerance)) return;
   const matches = ([1, -1] as const).filter(direction => {
     if (!sameNormalizedKnots(raw, boundary, direction)) return false;
-    const points = direction === 1 ? boundary.controlPoints : [...boundary.controlPoints].reverse();
-    const weights = direction === 1 ? boundary.weights : [...boundary.weights].reverse();
+    const points = direction === 1 ? boundary.controlPoints : boundary.controlPoints.slice().reverse();
+    const weights = direction === 1 ? boundary.weights : boundary.weights.slice().reverse();
     const endpoints = [start, end].every((vertex, side) => {
       const index = side === 0 ? 0 : last, tolerance = Math.min(vertex.tolerance, edge.tolerance);
       const native = points[index], rebuilt = raw.controlPoints[index];
@@ -122,11 +122,15 @@ function contactEdgeDirection(edge: BrepEdge, boundary: Curve, vertices: Readonl
     if (!endpoints) return false;
     const gaps = points.map((point, i) => len(sub(point, raw.controlPoints[i])));
     if (gaps.slice(1, -1).some(gap => gap > roundoff)) return false;
-    const weightError = Math.max(...weights.map((weight, i) => Math.abs((weight / weights[0]) / (raw.weights[i] / raw.weights[0]) - 1)));
+    let weightError = -Infinity;
+    for (let i = 0; i < weights.length; i++) weightError = Math.max(weightError, Math.abs((weights[i] / weights[0]) / (raw.weights[i] / raw.weights[0]) - 1));
     if (!(weightError <= 64 * Number.EPSILON)) return false;
     // Positive weights bound the positional residual by the pole gap and the change in normalized basis contributions.
-    const diameter = Math.max(...points.flatMap(a => points.map(b => len(sub(a, b)))));
-    return Math.max(...gaps) + 2 * weightError * diameter / (1 - weightError) + 4 * roundoff <= edge.tolerance;
+    let diameter = -Infinity;
+    for (const a of points) for (const b of points) diameter = Math.max(diameter, len(sub(a, b)));
+    let maxGap = -Infinity;
+    for (const gap of gaps) maxGap = Math.max(maxGap, gap);
+    return maxGap + 2 * weightError * diameter / (1 - weightError) + 4 * roundoff <= edge.tolerance;
   });
   if (matches.length === 1) return matches[0];
 }
@@ -155,7 +159,7 @@ function coneFilletBindings(edge: BrepEdge, cone: Surface, axis: Point, torus: S
     if (!chart) return [];
     const direction = circularBoundaryDirection(boundary.curve, chart.curve, roundoff);
     if (!direction || !sameNormalizedKnots(boundary.curve, chart.curve, direction)) return [];
-    const weights = direction === 1 ? chart.curve.weights : [...chart.curve.weights].reverse();
+    const weights = direction === 1 ? chart.curve.weights : chart.curve.weights.slice().reverse();
     if (!boundary.curve.weights.every((weight, i) => weight / boundary.curve.weights[0] === weights[i] / weights[0])) return [];
     const coneDirection = rawDirection === direction ? 1 : -1;
     if (contactEdgeDirection(edge, chart.curve, vertices, roundoff) !== coneDirection) return [];
@@ -214,7 +218,7 @@ export function retainCircularFilletContacts(trace: ReturnType<typeof booleanAna
     if (pair.length !== 2) return [];
     const [a, b] = pair;
     if (a.oldSupport === b.oldSupport || a.toolBlend === b.toolBlend || !oppositeHalves(a.half, b.half, roundoff)) return [];
-    return [...a.bindings, ...b.bindings];
+    return a.bindings.concat(b.bindings);
   });
   return applyCircularBindings(brep, new Map(proven));
 }

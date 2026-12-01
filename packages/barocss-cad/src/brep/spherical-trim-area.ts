@@ -29,10 +29,12 @@ function boundaryArc(edge: Edge, sphere: Sphere) {
 type Arc = NonNullable<ReturnType<typeof boundaryArc>>;
 type LoopArc = { arc: Arc; reversed: boolean; from: string; to: string };
 
+const ZERO_POINT: Point = [0, 0, 0];
+
 function solidAngle(arcs: readonly LoopArc[], pole: Point, rule: typeof fineRule) {
   let result = 0;
   for (const { arc, reversed } of arcs) {
-    const at = curveD1Evaluator({ ...arc.curve, controlPoints: arc.poles }), span = arc.hi - arc.lo;
+    const at = curveD1Evaluator(Object.assign({}, arc.curve, { controlPoints: arc.poles })), span = arc.hi - arc.lo;
     for (const [i, sample] of rule.x.entries()) {
       const { point: position, derivative } = at(arc.lo + span * sample);
       const length = len(position);
@@ -67,13 +69,13 @@ export function sphericalTrimAreas(brep: Brep): ReadonlyMap<string, number> {
       const [edgeStart, edgeEnd] = edge.vertices.map(vertex => vertices.get(vertex));
       if (!edgeStart || !edgeEnd || dist(edgeStart, arc.curve.controlPoints[0]) > arc.limit
         || dist(edgeEnd, arc.curve.controlPoints[2]) > arc.limit) break;
-      const reversed = use.sense === 'reversed', [from, to] = reversed ? [...edge.vertices].reverse() : edge.vertices;
+      const reversed = use.sense === 'reversed', from = reversed ? edge.vertices[1] : edge.vertices[0], to = reversed ? edge.vertices[0] : edge.vertices[1];
       if (arcs.length && arcs[arcs.length - 1].to !== from) break;
       arcs.push({ arc, reversed, from, to });
     }
     if (arcs.length !== loop.coedges.length || arcs.at(-1)!.to !== arcs[0].from || new Set(arcs.map(a => a.from)).size !== arcs.length) continue;
     const rim = arcs.map(({ arc, reversed }) => reversed ? arc.end : arc.start);
-    const pole = unit(rim.reduce((sum, point) => add(sum, point), [0, 0, 0] as Point));
+    const pole = unit(rim.reduce((sum, point) => add(sum, point), ZERO_POINT));
     const planes = rim.map((point, i) => unit(cross(point, rim[(i + 1) % rim.length])));
     const side = circle.orientation * (face.sense === 'forward' ? 1 : -1);
     if (arcs.some(({ arc }) => arc.poles.some(point =>

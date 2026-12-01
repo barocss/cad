@@ -235,8 +235,13 @@ function readPeerLoop(rim: PlanarRim, topology: Topology, shell: BrepShell) {
 }
 
 function heightRange(ring: readonly Point[], slope: Point): number {
-  const heights = ring.map(point => dot(slope, point));
-  return Math.max(...heights) - Math.min(...heights);
+  let lo = Infinity, hi = -Infinity;
+  for (const point of ring) {
+    const h = dot(slope, point);
+    if (h < lo) lo = h;
+    if (h > hi) hi = h;
+  }
+  return hi - lo;
 }
 
 function readPlateWalls(rim: PlanarRim, topology: Topology, shell: BrepShell, axis: Point, tolerance: number) {
@@ -337,7 +342,8 @@ function hasTiltedRim(brep: Brep, topology: Topology, shell: BrepShell, members:
       || !hasAxialSeams(topology, shell, [...a.walls], a, b, cylinder.a, tolerance)) return false;
     supports = [...a.supports, ...b.supports];
   }
-  const clearanceRadius = Math.max(...supports.map(support => support.radius));
+  let clearanceRadius = -Infinity;
+  for (const support of supports) clearanceRadius = Math.max(clearanceRadius, support.radius);
   const flat = (rim: PlanarRim) => {
     if (!twoBore || !rim.plateRing) return clearanceRadius * len(rim.slope) <= tolerance;
     return heightRange(rim.plateRing, rim.slope) <= tolerance;

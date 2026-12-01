@@ -12,7 +12,8 @@ export function recordSphericalBoxArea(source: Brep, result: Brep, radius: numbe
   if (!box) return;
   const [width, depth, height] = box.ranges.map(([lo, hi]) => hi - lo);
   const x = width - 2 * radius, y = depth - 2 * radius, z = height - 2 * radius;
-  const scale = Math.max(1, ...box.ranges.flatMap(range => range.map(Math.abs)));
+  let scale = 1;
+  for (const [lo, hi] of box.ranges) scale = Math.max(scale, Math.abs(lo), Math.abs(hi));
   const smallest = Math.min(radius, x, y, z);
   // Allow for frame and inset roundoff relative to the narrowest retained band.
   if (!(smallest * 1e-10 >= 64 * Number.EPSILON * scale)) return;
