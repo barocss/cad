@@ -14,7 +14,10 @@ export type XYCircularNumericalSketchBranchGuard = XYNumericalSketchBranchGuard;
 export interface XYCircularNumericalSketchCircle { id: string; centerPointId: string; radius: { id: string; valueMM: number }; seamId: string }
 export type XYCircularNumericalSketchConstraint = XYNumericalSketchConstraint
   | { id: string; kind: 'radius'; circleId: string; radiusMM: number }
-  | { id: string; kind: 'line-circle-tangent'; segmentId: string; circleId: string; side: 'left' | 'right' };
+  | { id: string; kind: 'line-circle-tangent'; segmentId: string; circleId: string; side: 'left' | 'right' }
+  | { id: string; kind: 'equal-radius'; circleA: string; circleB: string }
+  | { id: string; kind: 'concentric'; circleA: string; circleB: string }
+  | { id: string; kind: 'circle-circle-tangent'; circleA: string; circleB: string; tangency: 'external' | 'internal' };
 export interface XYCircularNumericalSketchDocumentV0 {
   format: 'barocss-xy-circular-numerical-sketch'; version: 0; profile: 'bounded-radius-interior-tangent-v0'; id: string; lengthUnit: 'mm'; angleUnit: 'rad';
   points: XYCircularNumericalSketchPoint[]; segments: XYCircularNumericalSketchSegment[]; circles: XYCircularNumericalSketchCircle[];

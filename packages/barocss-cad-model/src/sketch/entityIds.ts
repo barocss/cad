@@ -86,10 +86,12 @@ function ruleFields(r: SketchRule): [string, 'pt' | 'seg'][] {
     case 'parallel': case 'perpendicular': case 'equal': case 'angle': return [['a', 'seg'], ['b', 'seg']];
     case 'fix': case 'adia': return [['point', 'pt']];
     case 'coincident': return [['point', 'pt'], ['arc', 'seg']];
+    case 'carcconc': case 'actan': return [['arc', 'seg']];
     case 'distance': case 'dx': case 'dy': return [['a', 'pt'], ['b', 'pt']];
     case 'cdist': case 'cdx': case 'cdy': case 'pcdx': case 'pcdy': return [['a', 'pt']];
     case 'cedge': case 'cgap': case 'ctan': return [['edge', 'seg']];
     case 'symmetric': return [['a', 'pt'], ['b', 'pt'], ['line', 'seg']];
+    case 'csym': return [['line', 'seg']];
     default: return [];
   }
 }

@@ -292,6 +292,11 @@ export function sketchMarks({ shape: s, project, outlinePath, view, dimensionAre
     const k = (stack.get('p' + i) ?? 0); stack.set('p' + i, k + 1);
     const q = pts[i]; glyph([q[0] - 16 - 20 * k, q[1] + 16], q, text, key, title);
   };
+  const onCircle = (j: number, text: string, key: string, title: string) => {
+    const c = s.circles?.[j]; if (!c) return;
+    const k = (stack.get('c' + j) ?? 0); stack.set('c' + j, k + 1);
+    const q = P(c.c); glyph([q[0] - 16 - 20 * k, q[1] - 16], q, text, key, title);
+  };
   (s.rules ?? []).forEach((r, k) => {
     if (r.kind === 'parallel' || r.kind === 'perpendicular' || r.kind === 'equal') {
       const sym = r.kind === 'parallel' ? '∥' : r.kind === 'perpendicular' ? '⊥' : '=';
@@ -302,6 +307,28 @@ export function sketchMarks({ shape: s, project, outlinePath, view, dimensionAre
       onEdge(r.a, sym, `ga${k}`, title); onEdge(r.b, sym, `gb${k}`, title);
     } else if (r.kind === 'fix') onPoint(r.point, '⚓', `gf${k}`, `Point ${r.point + 1} fixed`);
     else if (r.kind === 'coincident') onPoint(r.point, '◎', `gc${k}`, `Point ${r.point + 1} on the centre of arc ${r.arc + 1}`);
+    else if (r.kind === 'symmetric') {
+      const title = `Points ${r.a + 1} and ${r.b + 1} symmetric about edge ${r.line + 1}`;
+      onPoint(r.a, '⟷', `gsa${k}`, title); onPoint(r.b, '⟷', `gsb${k}`, title); onEdge(r.line, '⟷', `gsl${k}`, title);
+    } else if (r.kind === 'csym') {
+      const title = `Circles ${r.a + 1} and ${r.b + 1} symmetric about edge ${r.line + 1}`;
+      onCircle(r.a, '⟷', `gcsa${k}`, title); onCircle(r.b, '⟷', `gcsb${k}`, title); onEdge(r.line, '⟷', `gcsl${k}`, title);
+    } else if (r.kind === 'cconc') {
+      const title = `Concentric circles ${r.a + 1} and ${r.b + 1}`;
+      onCircle(r.a, '◎', `gcc${k}`, title);
+    } else if (r.kind === 'carcconc') {
+      const title = `Concentric arc ${r.arc + 1} and circle ${r.circle + 1}`;
+      onCircle(r.circle, '◎', `gac${k}`, title);
+    } else if (r.kind === 'ctan') {
+      const title = `Edge ${r.edge + 1} tangent to circle ${r.circle + 1}`;
+      onEdge(r.edge, '⌒', `gte${k}`, title); onCircle(r.circle, '⌒', `gtc${k}`, title);
+    } else if (r.kind === 'actan') {
+      const title = `Arc ${r.arc + 1} tangent to circle ${r.circle + 1}`;
+      onEdge(r.arc, '⌒', `gate${k}`, title); onCircle(r.circle, '⌒', `gatc${k}`, title);
+    } else if (r.kind === 'cctan') {
+      const title = `Circles ${r.a + 1} and ${r.b + 1} tangent`;
+      onCircle(r.a, '⌒', `gcta${k}`, title); onCircle(r.b, '⌒', `gctb${k}`, title);
+    }
   });
 
   if (rail) dimensionBoxes.push(rail);

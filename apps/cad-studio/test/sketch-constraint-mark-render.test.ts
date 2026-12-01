@@ -63,3 +63,27 @@ test('same rule index in a different sketch does not retain old title, glyph or 
   assert.deepEqual(render({ ...shape, rules: [] }), { glyphs: [], leaders: [] });
   assert.deepEqual(render(shape, 0.2), first, 'returning to the first sketch recalculates its own marks');
 });
+
+test('symmetry, concentricity, and circle/arc tangency rules render deterministic on-canvas glyphs', () => {
+  const rich: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [40, 0], [40, 24], [0, 24]],
+    bulges: [0, 1, 0, 0],
+    circles: [{ c: [40, 12], r: 5 }, { c: [15, 12], r: 4 }],
+    rules: [
+      { kind: 'symmetric', a: 0, b: 3, line: 0 },
+      { kind: 'carcconc', arc: 1, circle: 0 },
+      { kind: 'ctan', edge: 2, circle: 1 },
+      { kind: 'cctan', a: 0, b: 1 },
+      { kind: 'csym', a: 0, b: 1, line: 3 },
+    ],
+  };
+  const result = render(rich);
+  const symbols = result.glyphs.map(g => g.text);
+  assert.ok(symbols.includes('⟷'), 'symmetry glyph rendered');
+  assert.ok(symbols.includes('◎'), 'concentricity glyph rendered');
+  assert.ok(symbols.includes('⌒'), 'tangency glyph rendered');
+  assert.ok(result.glyphs.some(g => g.title === 'Concentric arc 2 and circle 1'));
+  assert.ok(result.glyphs.some(g => g.title === 'Circles 1 and 2 symmetric about edge 4'));
+});

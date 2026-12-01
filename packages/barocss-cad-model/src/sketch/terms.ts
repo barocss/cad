@@ -17,6 +17,14 @@ export type { AxisDiameterRule, EdgeCircleGapRule, PatternCopyDimRule, SketchRev
 const angle = (v: P2) => Math.atan2(v[1], v[0]);
 const wrap = (a: number) => { const w = Math.atan2(Math.sin(a), Math.cos(a)); return w === -Math.PI ? Math.PI : w; };
 const nearest = (current: number, options: number[]) => options.reduce((best, o) => Math.abs(wrap(current - o)) < Math.abs(wrap(current - best)) ? o : best);
+function arcCenterRadius(a: P2, b: P2, bulge: number): { center: P2; radius: number } {
+  const chord = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const m: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const nx = -(b[1] - a[1]) / chord, ny = (b[0] - a[0]) / chord;
+  const d = (chord / 2) * (1 - bulge * bulge) / (2 * bulge);
+  const center: P2 = [m[0] + nx * d, m[1] + ny * d];
+  return { center, radius: Math.hypot(a[0] - center[0], a[1] - center[1]) };
+}
 
 /** The angle a parallel / perpendicular rule holds between edges a and b, chosen nearest the current drawing. */
 export function ruleAngle(kind: 'parallel' | 'perpendicular', points: readonly P2[], a: number, b: number): number {
@@ -114,6 +122,20 @@ export function ruleTerms(
         { id: id + 'm', kind: 'signed-angle', segmentA: 's' + r.line, segmentB: 'sl' + k, angle: nearest(wrap(toM - edge), [0, Math.PI, -Math.PI]) },
         { id, kind: 'signed-angle', segmentA: 's' + r.line, segmentB: 'sab' + k, angle: nearest(wrap(across - edge), [Math.PI / 2, -Math.PI / 2]) });
     }
+    else if (r.kind === 'csym' && r.a !== r.b && r.a >= 0 && r.b >= 0 && r.a < circles.length && r.b < circles.length && line(r.line)) {
+      const A = circles[r.a], B = circles[r.b], la = r.line, lb = (r.line + 1) % n, L0 = points[la], L1 = points[lb];
+      const M: P2 = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], far = Math.hypot(M[0] - L0[0], M[1] - L0[1]) >= Math.hypot(M[0] - L1[0], M[1] - L1[1]) ? la : lb;
+      const ca = centre(r.a), cb = centre(r.b);
+      helpers.push({ id: 'sm' + k, position: M });
+      segments.push({ id: 'sa' + k, startPointId: ca, endPointId: 'sm' + k }, { id: 'sb' + k, startPointId: 'sm' + k, endPointId: cb },
+        { id: 'sab' + k, startPointId: ca, endPointId: cb }, { id: 'sl' + k, startPointId: 'p' + far, endPointId: 'sm' + k });
+      const dir = (p: P2, q: P2) => angle([q[0] - p[0], q[1] - p[1]]), edge = dir(L0, L1);
+      const toM = far === la ? dir(L0, M) : dir(L1, M), across = dir(A, B);
+      constraints.push({ id: id + 'c', kind: 'signed-angle', segmentA: 'sa' + k, segmentB: 'sb' + k, angle: 0 },
+        { id: id + 'e', kind: 'equal-length', segmentA: 'sa' + k, segmentB: 'sb' + k },
+        { id: id + 'm', kind: 'signed-angle', segmentA: 's' + r.line, segmentB: 'sl' + k, angle: nearest(wrap(toM - edge), [0, Math.PI, -Math.PI]) },
+        { id, kind: 'signed-angle', segmentA: 's' + r.line, segmentB: 'sab' + k, angle: nearest(wrap(across - edge), [Math.PI / 2, -Math.PI / 2]) });
+    }
     else if (r.kind === 'ctan' && line(r.edge) && r.circle >= 0 && r.circle < circles.length && radii[r.circle] > 0) {
       // The touching point F: on the edge's line (in line with its farther end), the circle's radius from
       // its centre, square to the edge.
@@ -127,8 +149,40 @@ export function ruleTerms(
       constraints.push({ id: id + 'l', kind: 'signed-angle', segmentA: 's' + r.edge, segmentB: 'tl' + k, angle: far === r.edge ? 0 : Math.PI },
         { id: id + 'p', kind: 'signed-angle', segmentA: 's' + r.edge, segmentB: 'tr' + k, angle: side * Math.PI / 2 }, { id, kind: 'length', segmentId: 'tr' + k, length: radii[r.circle] });
     }
+    else if (r.kind === 'actan' && arc(r.arc) && r.circle >= 0 && r.circle < circles.length && radii[r.circle] > 0) {
+      // Touching point T lies on the arc's circle (|T - C| = R_arc) and on the attached circle (|T - K| = r_c),
+      // with radii C->T and K->T collinear (0 internal, pi external): +2 vars, 3 rows => net -1 DOF.
+      const { center: C, radius: R } = arcCenterRadius(points[r.arc], points[(r.arc + 1) % n], bulges[r.arc]);
+      const K = circles[r.circle], rc = radii[r.circle];
+      const dx = K[0] - C[0], dy = K[1] - C[1], dist = Math.hypot(dx, dy);
+      const external = Math.abs(dist - (R + rc)) <= Math.abs(dist - Math.abs(R - rc));
+      const dirSign = !external && R < rc ? -1 : 1;
+      const ux = dist > 1e-9 ? dirSign * dx / dist : 1, uy = dist > 1e-9 ? dirSign * dy / dist : 0;
+      const tc: P2 = [C[0] + ux * R, C[1] + uy * R];
+      const tk: P2 = [K[0] + ux * (external ? -rc : rc), K[1] + uy * (external ? -rc : rc)];
+      let T: P2 = [(tc[0] + tk[0]) / 2, (tc[1] + tk[1]) / 2];
+      if (Math.hypot(T[0] - C[0], T[1] - C[1]) < 0.01 || Math.hypot(T[0] - K[0], T[1] - K[1]) < 0.01) {
+        T = [C[0] + ux * (R + 0.25 * rc), C[1] + uy * (R + 0.25 * rc)];
+      }
+      helpers.push({ id: 'at' + k, position: T });
+      segments.push({ id: 'ata' + k, startPointId: 'c' + r.arc, endPointId: 'at' + k }, { id: 'atc' + k, startPointId: centre(r.circle), endPointId: 'at' + k });
+      constraints.push(
+        { id: id + 'r', kind: 'equal-length', segmentA: 'ata' + k, segmentB: 'ra' + r.arc },
+        { id: id + 'c', kind: 'length', segmentId: 'atc' + k, length: rc },
+        { id, kind: 'signed-angle', segmentA: 'ata' + k, segmentB: 'atc' + k, angle: external ? Math.PI : 0 },
+      );
+    }
+    else if (r.kind === 'cctan' && r.a !== r.b && r.a >= 0 && r.b >= 0 && r.a < circles.length && r.b < circles.length && radii[r.a] > 0 && radii[r.b] > 0) {
+      const A = circles[r.a], B = circles[r.b], ra = radii[r.a], rb = radii[r.b];
+      const dist = Math.hypot(B[0] - A[0], B[1] - A[1]), ext = ra + rb, intr = Math.abs(ra - rb);
+      const target = intr >= 0.001 && Math.abs(dist - intr) < Math.abs(dist - ext) ? intr : ext;
+      segments.push({ id: 'ct' + k, startPointId: centre(r.a), endPointId: centre(r.b) });
+      constraints.push({ id, kind: 'length', segmentId: 'ct' + k, length: target });
+    }
     else if (r.kind === 'cconc' && r.a !== r.b && r.a >= 0 && r.b >= 0 && r.a < circles.length && r.b < circles.length)
       constraints.push({ id, kind: 'coincident', pointA: centre(r.a), pointB: centre(r.b) });
+    else if (r.kind === 'carcconc' && arc(r.arc) && r.circle >= 0 && r.circle < circles.length)
+      constraints.push({ id, kind: 'coincident', pointA: 'c' + r.arc, pointB: centre(r.circle) });
     else if (r.kind === 'angle' && line(r.a) && line(r.b)) {
       const e = edgeAngle(points, r.a, r.b);
       constraints.push({ id, kind: 'signed-angle', segmentA: 's' + r.a, segmentB: 's' + r.b, angle: wrap(e.sign * r.value * Math.PI / 180 + e.flip * Math.PI) });
