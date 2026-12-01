@@ -2271,7 +2271,10 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   });
   useEffect(() => {
     if (!error || empty) return;
-    const owned = { title: 'Could not draw the part', hint: 'Fix the model’s errors first, then open the drawing again.', detail: error };
+    const isProjectionError = /budget|projection|hidden[- ]line|silhouette|view up direction/i.test(error);
+    const owned = isProjectionError
+      ? { title: 'Could not project the 2D drawing', hint: 'The 3D model is valid, but 2D hidden-line projection hit a limit. Try projecting a single part or fewer views.', detail: error }
+      : { title: 'Could not draw the part', hint: 'Fix the model’s errors first, then open the drawing again.', detail: error };
     onToast(owned);
     return () => onClearToast(owned);
   }, [error, empty, onToast, onClearToast]);

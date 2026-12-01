@@ -31,3 +31,14 @@ test('cubicPlane skips non-planar high-pole helicoid faces without exhausting th
   assert.ok(nonPlanarChecked > 500);
   assert.ok(support.queryBudget.snapshot().work < 500000);
 });
+
+test('#1063: large multi-body assembly gets per-body circular budget and never aborts on cumulative setup work', () => {
+  const snap = evaluateCadPart(load('conformance/r12b/accept-planetary.json'));
+  const baseBreps = snap.outputs.map(o => o.brep);
+  // Repeat 5 copies of the 5-gear planetary assembly (25 bodies total) to exceed a single shared 2M setup budget.
+  const manyBreps = [];
+  for (let i = 0; i < 5; i++) manyBreps.push(...baseBreps);
+  const drawing = projectBrepHiddenLines(manyBreps, view, { segmentsPerQuarter: 8 });
+  assert.ok(drawing.edges.length > 0);
+  assert.ok(drawing.edges.some(edge => edge.pieces.some(piece => piece.visible)));
+});
