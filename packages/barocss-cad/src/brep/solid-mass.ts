@@ -5,7 +5,7 @@ import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 // faces the chord error of the tessellation, reported). Bodies of facet faces and straight-edged planar faces
 // (mesh bodies) are integrated exactly from their triangles and loops, once per B-rep.
 import { regionMoments } from './curved-arrangement.js';
-import { recordIntegralMass, transferNativeMassBasis, unsupportedNativeMass } from '../internal/native-si-mass-state.js';
+import { buildIntegralSIInertia, unsupportedSIInertia, type NativeSIInertiaResult } from './mass-si.js';
 import { transformBrep } from './brep-transform.js';
 import { planar, tessellateBrep } from './brep-tessellate.js';
 import { brepQuadratureIntegrals } from './brep-mass-quadrature.js';
@@ -31,6 +31,8 @@ export interface MassProperties {
    * change from a mesh of half the segments, which the chord error's square makes some three times the error itself.
    */
   readonly volumeBound?: number;
+  /** First-class SI inertia tensor (kg·m²) and provenance when computed directly from volume integrals. */
+  readonly siInertia?: NativeSIInertiaResult;
 }
 /** This module's refusal (R7.3a batch 2: the SolidMassError class folded, D279): a BarocssError, `details.source` 'solid-mass'. */
 export const solidMassError = (detail: string) => kernelRefusal('solid-mass', 'SOLID_MASS', 'Mass properties: ' + detail) as KernelError & { readonly code: 'SOLID_MASS' };
@@ -46,10 +48,11 @@ export function solidMassFromIntegrals(I: readonly number[], density: number, me
   const xx = XX - V * c[0] * c[0], yy = YY - V * c[1] * c[1], zz = ZZ - V * c[2] * c[2];
   const xy = XY - V * c[0] * c[1], xz = XZ - V * c[0] * c[2], yz = YZ - V * c[1] * c[2];
   // (g/cm³ is 1e-3 g/mm³: the mass in g, the inertia in g·mm².)
-  const props: MassProperties = { volume: V, mass: density * V * 1e-3, centroid: c, method,
-    inertia: [[k * (yy + zz), -k * xy, -k * xz], [-k * xy, k * (xx + zz), -k * yz], [-k * xz, -k * yz, k * (xx + yy)]] };
-  recordIntegralMass(props, density, [xx, yy, zz, xy, xz, yz]);
-  return props;
+  return {
+    volume: V, mass: density * V * 1e-3, centroid: c, method,
+    inertia: [[k * (yy + zz), -k * xy, -k * xz], [-k * xy, k * (xx + zz), -k * yz], [-k * xz, -k * yz, k * (xx + yy)]],
+    siInertia: buildIntegralSIInertia(density, [xx, yy, zz, xy, xz, yz]),
+  };
 }
 
 export function prismaticMassProperties(solid: PrismaticSolid, density: number): MassProperties {
@@ -157,9 +160,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
     if (!local || local.origin[0] === 0 && local.origin[1] === 0 && local.origin[2] === 0) return solidMassFromIntegrals(poly, density, 'planar-exact');
     const props = solidMassFromIntegrals(local.integrals, density, 'planar-exact');
     // The tensor is already centroidal. Restore only the centroid, without rebuilding large world raw moments.
-    const result: MassProperties = { ...props, centroid: [props.centroid[0] + local.origin[0], props.centroid[1] + local.origin[1], props.centroid[2] + local.origin[2]] };
-    transferNativeMassBasis(props, result);
-    return result;
+    return { ...props, centroid: [props.centroid[0] + local.origin[0], props.centroid[1] + local.origin[1], props.centroid[2] + local.origin[2]] };
   }
   const curved = brep.faces.some(f => f.surface.kind === 'surface' && (f.surface.degreeU > 1 || f.surface.degreeV > 1));
   const q = options.quadratureSegments ?? 8;
@@ -169,9 +170,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
       const props = solidMassFromIntegrals(Q.integrals, density, 'quadrature');
       if (!Q.origin) return props;
       // Inertia is about the centroid: translate only the centroid, never reconstruct large world raw moments.
-      const result: MassProperties = { ...props, centroid: [props.centroid[0] + Q.origin[0], props.centroid[1] + Q.origin[1], props.centroid[2] + Q.origin[2]] };
-      transferNativeMassBasis(props, result);
-      return result;
+      return { ...props, centroid: [props.centroid[0] + Q.origin[0], props.centroid[1] + Q.origin[1], props.centroid[2] + Q.origin[2]] };
     }
   }
   const segments = curved ? options.segmentsPerQuarter ?? 64 : 1, I = meshIntegrals(brep, segments);
@@ -180,9 +179,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
   // three times its error as the error falls with the square of the step. L4 fuzz 171, D200.)
   const half = meshIntegrals(brep, Math.max(1, Math.floor(segments / 2)));
   const mass = solidMassFromIntegrals(I, density, 'tessellated');
-  const result = { ...mass, volumeBound: Math.abs(I[0] - half[0]) };
-  transferNativeMassBasis(mass, result);
-  return result;
+  return { ...mass, volumeBound: Math.abs(I[0] - half[0]) };
 }
 /** Volume integrals over a B-rep's watertight tessellation: tetrahedra from the origin (divergence theorem). */
 function meshIntegrals(brep: Brep, segmentsPerQuarter: number): number[] {
@@ -218,7 +215,7 @@ export function combineMassProperties(parts: readonly { readonly props: MassProp
     const d = [0, 1, 2].map(k => w.centroid[k] - C[k]), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     return a + w.I[i][j] + w.m * ((i === j ? dd : 0) - d[i] * d[j]);
   }, 0))) as [[number, number, number], [number, number, number], [number, number, number]];
-  return unsupportedNativeMass({ volume: V, mass: M, centroid: C, inertia: I, method: 'closed-form' }, 'combined');
+  return { volume: V, mass: M, centroid: C, inertia: I, method: 'closed-form', siInertia: unsupportedSIInertia('combined') };
 }
 
 // ---- Polyhedral bodies (PERF3 B9): facet faces and planar faces bounded by straight edges, the mesh bodies ----

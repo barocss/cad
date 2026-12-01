@@ -1,5 +1,4 @@
-import { CadNumericPolicy, CadPartLimits, ExtrudedProfileLimits, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, type Brep, type BrepFace, type CadPartFeature, type Point } from '@barocss/cad';
-import { annularCapReplacementFrame, circularCapReplacementFrame } from '@barocss/cad/internal/bored-cap-offset';
+import { CadNumericPolicy, CadPartLimits, ExtrudedProfileLimits, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, queryFaceEditCapabilities, type Brep, type BrepFace, type CadPartFeature, type Point } from '@barocss/cad';
 import { NODE_EXTRA_FIELDS, type DocPlane, type FaceEndExtrudeNode, type ModelNode, type NodeExtras, type SketchNode, type StudioDoc } from './doc';
 import { featureId } from './ids';
 import { refusal } from './refusal';
@@ -210,7 +209,7 @@ function circularProfileTarget(doc: StudioDoc, node: FaceEndExtrudeNode, sketch:
     || target.draft || face.name !== `${node.target.feature}.${cap}`) return;
   const circle = doc.nodes[target.sketch];
   if (circle?.kind !== 'sketch' || circle.profile !== 'circle' || circle.suppressed || circle.held || circle.plane || !literalCircle(circle)) return;
-  const frame = circularCapReplacementFrame(brep, face.name);
+  const frame = queryFaceEditCapabilities(brep, face.name, { mode: 'replacement', families: ['circular-cap'] }).replacement;
   if (!frame || frame.normal[0] !== 0 || frame.normal[1] !== 0 || frame.normal[2] !== -axes.sign) return;
   // The kernel verifies the complete rational disk, its two outward half cylinders and exact trims.
   // Bound the disk from the same native supports, rather than from the authored circle radius.
@@ -239,7 +238,7 @@ function probeCircleSource(doc: StudioDoc, node: FaceEndExtrudeNode, prefix: rea
     features: [{ ...sources[0], id: 'source' }, { id: 'probe', kind: 'extrude', sketch: 'source', height }] });
   const [output] = probe.outputs;
   if (probe.outputs.length !== 1 || !checkOutput(output).valid) throw invalid('the circular source needs one current exact solid.');
-  const brep = output.brep, frame = circularCapReplacementFrame(brep, cap);
+  const brep = output.brep, frame = queryFaceEditCapabilities(brep, cap, { mode: 'replacement', families: ['circular-cap'] }).replacement;
   const cylinders = brep.faces.map(face => faceGeometry(face)).filter(support => support.kind === 'cylinder');
   if (!frame || frame.normal[2] !== -1 || cylinders.length !== 2) throw invalid('the circular source supports cannot be certified.');
   const extent = Math.max(1, ...brep.faces.flatMap(face => face.surface.kind === 'surface'
@@ -308,7 +307,7 @@ function annularProfileTarget(doc: StudioDoc, node: FaceEndExtrudeNode, sketch: 
   if (!source || face.name !== `${source.stock.id}.${cap}`) return;
   const authoredCircle = annularStockCircle(source, doc.nodes, doc.parameters);
   if (!authoredCircle) return;
-  const frame = annularCapReplacementFrame(brep, face.name!);
+  const frame = queryFaceEditCapabilities(brep, face.name!, { mode: 'replacement', families: ['annular-cap'] }).replacement;
   if (!frame || frame.normal[0] !== 0 || frame.normal[1] !== 0 || frame.normal[2] !== -axes.sign) return;
   // The kernel certifies the entire annular trim and both pairs of native half cylinders.
   // Its anchor is a material point: only its Z station is a cap coordinate.

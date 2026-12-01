@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { importStep, checkBrep, brepMassProperties, brepSurfaceArea, transformBrep, facetBrepFromTriangles } from '../dist/index.js';
+import { importStep, checkBrep, brepMassProperties, brepSurfaceArea, transformBrep, facetBrepFromTriangles, readNativeSIInertia } from '../dist/index.js';
 import { wholePatchTest, brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass-state.js';
 import { massTranslationSphereStep, massTranslationSphereOracle, MASS_TRANSLATION_BUDGET as budget, quadraticRoofBox } from './brep-mass-translation-fixtures.mjs';
 import { cylinderStep } from './step-fixtures.mjs';
 const identity=[1,0,0,0,1,0,0,0,1];

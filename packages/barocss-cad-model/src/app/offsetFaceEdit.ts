@@ -1,4 +1,4 @@
-import { draftedFaceOffsetFrame } from '@barocss/cad/internal/drafted-cap-offset';
+import { queryFaceEditCapabilities } from '@barocss/cad';
 import { exactSemicylinderCapSource, exactSemicylinderSecondOffset, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isExactCylinderOffsetChain, sweepOffsetPlaneSource, offsetFaceGroup, prefixDoc, usesOf, type BodyRef, type ModelNode, type StudioDoc } from '../engine/doc';
 import { evaluateDoc, partBreps } from '../engine/evaluate';
 import { bodyKeyFor, featureId } from '../engine/ids';
@@ -46,7 +46,7 @@ function savedDraftWallFrame(source: Ctx, face: DisplayFace, saved: Extract<Mode
     face.id !== original.id || face.exact?.kind !== 'plane' || face.nativeAxisPlane) return;
   const native = partBreps(source.doc).filter(candidate => candidate.key === body.key);
   if (native.length !== 1) return;
-  const frame = draftedFaceOffsetFrame(native[0].brep, face.name);
+  const frame = queryFaceEditCapabilities(native[0].brep, face.name, { mode: 'offset', families: ['drafted-face'] }).offset;
   if (!frame || frame.normal[0] <= 0 || Math.abs(frame.normal[1]) > 1e-12 || frame.normal[2] <= 0 ||
     Math.abs(dot(frame.normal, face.exact.n) - 1) > 1e-12) return;
   const distance = Number(saved.distance);

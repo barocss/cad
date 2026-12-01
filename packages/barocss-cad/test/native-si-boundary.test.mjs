@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { solidMassFromIntegrals, combineMassProperties, evaluateCadPart, massPropertiesOf, brepMassProperties, revolveMassProperties } from '../dist/index.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass.js';
+import { solidMassFromIntegrals, combineMassProperties, evaluateCadPart, massPropertiesOf, brepMassProperties, revolveMassProperties, readNativeSIInertia } from '../dist/index.js';
 
 const cubeIntegrals = [1000, 5000, 5000, 5000, 100000 / 3, 100000 / 3, 100000 / 3, 25000, 25000, 25000];
 const close = (a, b, tolerance = 1e-9) => assert.ok(Math.abs(a - b) <= tolerance, `${a} vs ${b}`);
@@ -16,7 +15,8 @@ test('native SI lookup preserves the public MMGS cube and actual density', () =>
     const before = structuredClone(props), keys = Object.keys(props);
     const result = readNativeSIInertia(props);
     assert.equal(result.ok, true); assert.equal(result.density, density);
-    assert.deepEqual(Object.keys(props), ['volume', 'mass', 'centroid', 'method', 'inertia']);
+    assert.deepEqual(Object.keys(props), ['volume', 'mass', 'centroid', 'method', 'inertia', 'siInertia']);
+    assert.equal(props.siInertia, result, 'siInertia is exposed as a first-class field on MassProperties');
     assert.deepEqual(Object.keys(props), keys); assert.deepEqual(props, before);
     assert.equal(props.volume, 1000); close(props.mass, density);
     assert.deepEqual(props.centroid, [5, 5, 5]);
@@ -46,9 +46,11 @@ test('invalid density and volume keep the existing typed refusal', () => {
   assert.throws(() => solidMassFromIntegrals([0, ...cubeIntegrals.slice(1)], 2.7, 'closed-form'), e => e.code === 'SOLID_MASS');
 });
 
-test('a clone or fabricated mass result cannot claim native SI provenance', () => {
+test('a fabricated mass result without siInertia reports untracked provenance; first-class field survives cloning', () => {
   const props = solidMassFromIntegrals(cubeIntegrals, 2.7, 'closed-form');
-  for (const copy of [{ ...props }, structuredClone(props)]) assert.deepEqual(readNativeSIInertia(copy), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'untracked' });
+  const { siInertia: _stripped, ...fabricated } = props;
+  assert.deepEqual(readNativeSIInertia(fabricated), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'untracked' });
+  for (const copy of [{ ...props }, structuredClone(props)]) assert.deepEqual(readNativeSIInertia(copy), props.siInertia);
 });
 
 test('combined public mass remains physical and reports its unsupported SI order explicitly', () => {
@@ -81,10 +83,12 @@ test('revolved mass is not silently reinterpreted as an integral result', () => 
   assert.equal(readNativeSIInertia(tessellated).ok, true, 'metadata-only volumeBound wrapper retains provenance');
 });
 
-test('package source and emitted internal entries share the same mass module', () => {
+test('package exports expose zero ./internal/* subpaths and expose layered public subpaths', () => {
   const p = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(p.exports['./internal/native-si-mass'].import, './src/internal/native-si-mass.ts');
-  assert.equal(p.publishConfig.exports['./internal/native-si-mass'].import, './dist/internal/native-si-mass.js');
+  assert.deepEqual(Object.keys(p.exports).filter(k => k.startsWith('./internal/')), []);
+  assert.deepEqual(Object.keys(p.publishConfig.exports).filter(k => k.startsWith('./internal/')), []);
+  assert.equal(p.exports['./brep'].import, './src/brep/index.ts');
+  assert.equal(p.publishConfig.exports['./brep'].import, './dist/brep/index.js');
   assert.equal(readNativeSIInertia(solidMassFromIntegrals(cubeIntegrals, 2.7, 'closed-form')).ok, true);
 });
 
@@ -124,8 +128,9 @@ test('native SI: pure translation preserves the integral tensor and density befo
       const mmgs = density * 1e-3;
       [20720, 16240, 9520].forEach((moment, i) => close(moved.inertia[i][i], mmgs * moment));
       assert.deepEqual(Object.keys(moved).sort(), Object.keys(plain).sort());
-      assert.deepEqual(moved, movedBefore, 'private SI lookup does not change public properties');
-      for (const copy of [{ ...moved }, structuredClone(moved)]) assert.deepEqual(readNativeSIInertia(copy), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'untracked' });
+      assert.deepEqual(moved, movedBefore, 'first-class SI lookup does not mutate properties');
+      const { siInertia: _strippedMoved, ...fabricatedMoved } = moved;
+      assert.deepEqual(readNativeSIInertia(fabricatedMoved), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'untracked' });
     }
     assert.deepEqual(plain, before, 'source mass properties remain unchanged');
     assert.deepEqual(readNativeSIInertia(plain).inertia, originalSI.inertia);

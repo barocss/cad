@@ -1,7 +1,4 @@
-import { CadNumericPolicy, ExtrudedProfileLimits, faceGeometry, surfaceD1Evaluator, surfaceDomain, type Brep, type BrepFace } from '@barocss/cad';
-import { compactStepTurnKind } from '@barocss/cad/internal/step-turn-display';
-import { tessellateTwoGuideLoftDisplay } from '@barocss/cad/internal/two-guide-loft-display';
-import { tessellateStepTwoGuideLoftDisplay } from '@barocss/cad/internal/two-guide-loft-step-display';
+import { CadNumericPolicy, ExtrudedProfileLimits, faceGeometry, queryBrepDisplayMetadata, surfaceD1Evaluator, surfaceDomain, tessellateRefinedDisplay, type Brep, type BrepFace } from '@barocss/cad';
 import { bodyMesh, type DisplayMesh, type BoundedDisplayMesh, type SmoothTurnDisplayMesh, type Vec3 } from './mesh';
 import { compactTurnDisplayGrid } from './screwDisplay';
 import { cross, dot, len, scale, sub } from './vec3';
@@ -19,7 +16,7 @@ export function loftDisplayMesh(base: DisplayMesh, brep: Brep): DisplayMesh {
 }
 
 function buildDetail(base: DisplayMesh, brep: Brep): BoundedDisplayMesh | undefined {
-  const refined = brep.source.family === 'step' ? tessellateStepTwoGuideLoftDisplay(brep) : tessellateTwoGuideLoftDisplay(brep);
+  const refined = tessellateRefinedDisplay(brep);
   if (!refined) return;
   const { mesh, error } = refined, { positions, indices } = mesh;
   if (mesh.faces.length !== base.faces.length) return;
@@ -129,7 +126,7 @@ function buildTurnDetail(base: DisplayMesh, brep: Brep, sections: number | undef
   let refined: DisplayMesh, screw = structured;
   try {
     if (sections === undefined) {
-      const family = compactStepTurnKind(brep);
+      const family = queryBrepDisplayMetadata(brep, { includeHalfRingRims: false }).compactTurnKind;
       if (!family) return;
       screw = family === 'screw';
     } else if (!isAuthoredCompactTurn(brep, sections)) return;

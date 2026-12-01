@@ -1,17 +1,17 @@
-export * from './types.js';
+export type { Point, Curve, Surface, FacetPatch, Model, CurveSample, SurfaceSample } from './types.js';
 export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
 export { binary64Dyadic } from './core/dyadic.js';
-export * from './io/iges.js';
-export * from './core/packet.js';
-export * from './core/preview.js';
-export * from './core/extrusion.js';
-export * from './core/derivatives.js';
-export * from './core/boundary.js';
-export * from './core/face.js';
-export * from './core/adjacency.js';
-export * from './core/orthogonal-adjacency.js';
-export * from './core/box-shell.js';
-export * from './core/box-solid.js';
+export { exportIGES, type IGESObjectReport, type IGESExportReport } from './io/iges.js';
+export { validatePreviewPacket, copyPreviewPacket, type PreviewPacket } from './core/packet.js';
+export { tessellateSurface, type TessellationOptions, type ApproximationReport } from './core/preview.js';
+export { extrudeCurve, type ExtrusionOptions } from './core/extrusion.js';
+export { evaluateCurveD1, curveD1Evaluator, evaluateSurfaceD1, surfaceD1Evaluator, type CurveD1Result, type SurfaceD1Result } from './core/derivatives.js';
+export { extractSurfaceBoundary, type SurfaceBoundary, type SurfaceBoundaryOptions } from './core/boundary.js';
+export { validateFaceBundle, buildParametricFace, type Four, type UV, type FaceIds, type FaceVertex, type FaceEdge, type FaceUse, type FaceBundle, type FaceValidationReport } from './core/face.js';
+export { validateRectangleAdjacency, buildRectangleAdjacency, type RectangleAdjacencyIds, type QualifiedEdgeReference, type RectangleAdjacencyUse, type RectangleAdjacencyFace, type RectangleAdjacencyVertex, type RectangleAdjacencyEdge, type RectangleAdjacency, type RectangleAdjacencyValidationReport } from './core/adjacency.js';
+export { validateOrthogonalRectangleAdjacency, buildOrthogonalRectangleAdjacency, type OrthogonalRectangleAdjacencyIds, type OrthogonalRectangleAdjacency, type OrthogonalRectangleAdjacencyValidationReport } from './core/orthogonal-adjacency.js';
+export { validateAxisBoxShell, buildAxisBoxShell, type AxisBoxShellIds, type AxisBoxShell, type AxisBoxShellValidationReport } from './core/box-shell.js';
+export { validateAxisBoxSolid, type AxisBoxSolidValidationReport } from './core/box-solid.js';
 
 export { compileCadModel } from './model-compiler.js';
 export type { CadCompileOptions, CadCompileResult, CadDiagnostic, CadModelIR, CadModelAst, CadSourceRange } from './model-compiler.js';
@@ -363,9 +363,11 @@ export type { ConvexPlanarSolidAsset, ConvexPlanarSolidUseReference, ConvexPlana
 export { buildXYCircularNumericalSketch, solveXYCircularNumericalSketch, validateXYCircularNumericalSketch, XYCircularNumericalSketchError, XYCircularNumericalSketchDiagnosticCode } from './sketch/xy-circular-numerical-sketch.js';
 export type { XYCircularNumericalSketchPoint, XYCircularNumericalSketchSegment, XYCircularNumericalSketchCircle, XYCircularNumericalSketchConstraint, XYCircularNumericalSketchBranchGuard, XYCircularNumericalSketchDocumentV0, XYCircularNumericalSketchRadius, XYCircularNumericalSketchContact, XYCircularNumericalSketchBinding, XYCircularNumericalSketchReport, XYCircularNumericalSketchSuccess, XYCircularNumericalSketchDiagnostic, XYCircularNumericalSketchResult } from './sketch/xy-circular-numerical-sketch.js';
 
-export * from "./convex-planar-slab-subtraction.js";
+export { subtractConvexPlanarSlab, validateConvexPlanarSlabSubtraction, ConvexPlanarSlabSubtractionError } from './convex-planar-slab-subtraction.js';
+export type { ConvexPlanarSlabSubtractionDiagnosticCode, ConvexPlanarSlabFaceReference, ConvexPlanarSlabSubtractionOptions, ConvexPlanarSlabSubtractionSource, ConvexPlanarSlabSubtractionNode, ConvexPlanarSlabSubtractionEdgeOrigin, ConvexPlanarSlabSubtractionFace, ConvexPlanarSlabSubtractionOutcome, ConvexPlanarSlabSubtractionComponent, ConvexPlanarSlabSubtractionReport, ConvexPlanarSlabSubtractionResult } from './convex-planar-slab-subtraction.js';
 
-export * from './features/extruded-profile-solid.js';
+export { ExtrudedProfileDiagnosticCode, isExtrudedProfileError, ExtrudedProfileLimits, buildProfileLoop, segmentCurve, extrudedSurface, capSurface, buildExtrudedProfileSolid, measureExtrudedProfileSolid, tessellateExtrudedProfileSolid, exportExtrudedProfileSolidStl } from './features/extruded-profile-solid.js';
+export type { XY, ProfileSegmentInput, ProfileSegment, ProfileLoop, ExtrudedProfileVertex, ExtrudedProfileEdge, ExtrudedProfileEdgeUse, ExtrudedProfileFace, ExtrudedProfileSolidResult, ExtrudedProfileSolidOptions, ExtrudedProfileMass, ExtrudedProfileMeshFace, ExtrudedProfileMesh } from './features/extruded-profile-solid.js';
 export { encodeBinaryStl } from './io/stl.js';
 export { brepFromTriangles, readObj, readStl, meshBrepError, isMeshBrepError, type MeshBrepOptions } from './mesh/mesh-brep.js';
 export { facetBrepFromTriangles, facetBrepsFromTriangles, facetPieces, type FacetBrepOptions } from './mesh/facet-brep.js';
@@ -503,3 +505,44 @@ export type { CadPartNameSignature } from './part/part-expect.js';
 export { CAD_ERROR_CODES, CAD_REFUSAL_CODES, refusalCodeOf, type CadErrorCode, type CadRefusalCode } from './core/error-codes.js';
 
 export type { CylindricalWrapReport } from './features/cylindrical-wrap-feature.js';
+
+// First-class SI mass provenance, face-edit capability queries, and unified display metadata (#911).
+export { readNativeSIInertia } from './brep/mass-si.js';
+export type { NativeSIInertiaResult, NativeSITensor, NativeSIUnavailableReason } from './brep/mass-si.js';
+export {
+  queryFaceEditCapabilities,
+  applyExactSemicylinderFaceEdit,
+  queryClosedLShellWallLimit,
+  queryScrewAxisClearance,
+  inspectTwoThroughBorePlate,
+  inspectPerpendicularAnnularSweep,
+} from './brep/face-edit-capabilities.js';
+export type {
+  FaceEditFamily,
+  FaceEditFrame,
+  FaceEditCapabilities,
+  FaceEditCapabilityOptions,
+  FaceReplacementPlane,
+  ExactSemicylinderSourceContext,
+  ExactSemicylinderFaceEdit,
+  ExactSweepSourceContext,
+  ScrewAxisClearance,
+  TwoThroughBorePlateOpening,
+  TwoThroughBorePlateBore,
+  TwoThroughBorePlateReceipt,
+  ExactPerpendicularAnnularCapReceipt,
+  ExactPerpendicularAnnularSweepReceipt,
+} from './brep/face-edit-capabilities.js';
+export {
+  tessellateRefinedDisplay,
+  queryBrepDisplayMetadata,
+  queryEdgeFilletCapability,
+} from './brep/display-metadata.js';
+export type {
+  CompactStepTurnKind,
+  RefinedDisplayMesh,
+  HalfRingFilletReferenceRim,
+  BrepDisplayMetadataOptions,
+  BrepDisplayMetadata,
+  EdgeFilletCapability,
+} from './brep/display-metadata.js';

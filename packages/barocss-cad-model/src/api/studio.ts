@@ -5,7 +5,7 @@
 // add_features writes one (checked, the next id), and the command takes it as the newest sketch no feature uses yet. So
 // a facade-built StudioDoc is the one the agent's tools would write, `made` and signatures and all.
 import { BarocssError, bracketedCode, refuse, type Bound, type FeatureSpec, type PartBackend } from '@barocss/cad/api';
-import { supportsQuarterRimFillet } from '@barocss/cad/internal/quarter-rim-fillet';
+import { queryEdgeFilletCapability } from '@barocss/cad';
 import { emptyDoc, featureLabel, withNode, type ModelNode, type StudioDoc } from '../engine/doc';
 import { withIds } from '../engine/ids';
 import { addParameters, bindParameter, withParameters as coreWithParameters } from '../engine/parameters';
@@ -120,7 +120,7 @@ export const studioBackend: PartBackend<StudioDoc> = {
   select: (doc, body) => meshSelection(bodyOf(doc, body).mesh),
   supportsCircularFillet(doc, body, edge) {
     const native = partBreps(doc).find(candidate => candidate.key === body);
-    return !!native && supportsQuarterRimFillet(native.brep, edge.names[0], [...edge.a], [...edge.b]);
+    return !!native && queryEdgeFilletCapability(native.brep, edge.names[0], [...edge.a], [...edge.b]).supportsQuarterRimFillet;
   },
   mass: (doc, body, density) => massOf(bodyOf(doc, body), density),
   step: stepOf,

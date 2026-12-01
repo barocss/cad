@@ -4,7 +4,7 @@ import { prismaticFromProfile, brepFromPrismatic } from '../dist/index.js';
 import { buildCylindricalWrapBoundReference, isCylindricalWrapBoundReferenceError } from '../dist/features/cylindrical-wrap-bound-reference.js';
 import { buildCylindricalWrapNativeBoundAssembly, isCylindricalWrapAssemblyError } from '../dist/features/cylindrical-wrap-assembly.js';
 import { certifyCylindricalWrapFormalPadMass, isFormalPadMassError } from '../dist/features/cylindrical-wrap-formal-mass.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass-state.js';
+import { readNativeSIInertia } from '../dist/index.js';
 
 // These fixtures exercise actual fresh child requests. Their separate suites own
 // the independent D0, native-position and ten-moment mathematical oracles.

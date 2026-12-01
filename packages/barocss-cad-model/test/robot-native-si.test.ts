@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { readNativeSIInertia } from '@barocss/cad/internal/native-si-mass';
+import { readNativeSIInertia } from '@barocss/cad';
 import { evaluatePart, nativeMassPropertiesOfBody } from '../src/engine/evaluate';
 import { rectanglePart, type StudioDoc } from '../src/engine/doc';
 import { partsOf, robotViewOf, treeOf } from '../src/robot/verbs';

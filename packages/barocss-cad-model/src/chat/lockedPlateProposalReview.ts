@@ -1,5 +1,4 @@
-import type { Brep } from '@barocss/cad';
-import { readTwoThroughBorePlate } from '@barocss/cad/internal/bored-cap-offset';
+import { inspectTwoThroughBorePlate, type Brep } from '@barocss/cad';
 import type { StudioDoc } from '../engine/doc';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import type { Proposal } from '../engine/schema/proposals';
@@ -32,7 +31,7 @@ export function lockedPlateProposal(doc: StudioDoc, proposal: Proposal) {
 }
 
 type ReferencePin = NonNullable<ReturnType<typeof lockedPlateProposal>>['reference'];
-type PlateProof = NonNullable<ReturnType<typeof readTwoThroughBorePlate>>;
+type PlateProof = NonNullable<ReturnType<typeof inspectTwoThroughBorePlate>>;
 type LockedPlateEvidence = { brep: Brep; lockedPlateReference: ReferencePin; throughBorePlates: (PlateProof & { body: string })[] };
 
 /** Certify the replayed native body. The mesh stays a separate reference. */
@@ -44,7 +43,7 @@ export function reviewedLockedPlateEvidence(doc: StudioDoc, bodies: readonly Bod
   const [part] = native;
   if (native.length !== 1 || bodies.length !== 1 || bodies[0].key !== part.key)
     return { error: 'The candidate must produce one native plate body.' };
-  const plate = readTwoThroughBorePlate(part.brep);
+  const plate = inspectTwoThroughBorePlate(part.brep);
   if (!plate) return { error: 'Two circular passages through both exterior plate faces could not be verified.' };
   return { brep: part.brep, lockedPlateReference: reference, throughBorePlates: [{ body: part.key, ...plate }] };
 }

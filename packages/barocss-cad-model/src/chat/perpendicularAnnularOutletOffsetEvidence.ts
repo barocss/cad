@@ -1,5 +1,4 @@
-import { brepMassProperties, CadNumericPolicy, type Brep, type Curve, type Point } from '@barocss/cad';
-import { exactPerpendicularAnnularSweepReceipt } from '@barocss/cad/internal/exact-paired-elbow-offset';
+import { brepMassProperties, CadNumericPolicy, inspectPerpendicularAnnularSweep, type Brep, type Curve, type Point } from '@barocss/cad';
 import { add, len, scale, sub, unit } from '../engine/vec3';
 import { canonical } from '../util/revision';
 
@@ -36,7 +35,7 @@ export function perpendicularAnnularOutletOffsetEvidence(original: Brep, candida
       || ![outerRadius, boreRadius].every(radius => Number.isFinite(radius) && radius > 0 && radius <= CadNumericPolicy.coordinateAbs)
       || !(outerRadius > boreRadius)) return;
     const minimal = { id: feature, mode: 'exact' as const, path: { ...path, kind: 'curve' as const, id: 'path' } };
-    const before = exactPerpendicularAnnularSweepReceipt(original, minimal);
+    const before = inspectPerpendicularAnnularSweep(original, minimal);
     if (!before || before.dimensions.tailLength + distance < .0001) return;
     // Recover intent from authored endpoints, independently of the production Offset frame.
     const normal = unit(sub(path.controlPoints[8], path.controlPoints[6])), vector = scale(normal, distance);
@@ -44,7 +43,7 @@ export function perpendicularAnnularOutletOffsetEvidence(original: Brep, candida
     movedPath.controlPoints[7] = add(movedPath.controlPoints[7], scale(vector, .5));
     movedPath.controlPoints[8] = add(movedPath.controlPoints[8], vector);
     if (same(movedPath.controlPoints[8], path.controlPoints[8])) return;
-    const after = exactPerpendicularAnnularSweepReceipt(candidate, { ...minimal, path: { ...minimal.path, ...movedPath } });
+    const after = inspectPerpendicularAnnularSweep(candidate, { ...minimal, path: { ...minimal.path, ...movedPath } });
     if (!after || !same(incidence(original), incidence(candidate)) || !same(before.caps[0], after.caps[0])
       || !same(before.junctions, after.junctions)) return;
     for (const packet of [before, after]) if (Math.abs(packet.section.outerRadius - outerRadius) > packet.roundoffMM

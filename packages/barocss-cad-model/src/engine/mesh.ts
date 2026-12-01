@@ -3,8 +3,7 @@
 // `x#2`: a cylinder wall in halves) shown as one face; display edges are the real B-rep edges minus
 // seams and smooth (tangent) joints, with connected pieces between the same two faces joined. Faces and
 // edges carry their persistent B-rep names, which features use to refer to them.
-import { closestPointOnSurface, createCylindricalBoreCheck, faceGeometry, pointTriangleDistance2, revolutionOf, surfaceDomain, surfaceEvaluator, surfaceSeedGrid, tessellateBrep, type Brep, type BrepFace, type BrepMesh, type BrepMeshEdge, type SurfaceSeedGrid } from '@barocss/cad';
-import { supportsQuarterRimFillet } from '@barocss/cad/internal/quarter-rim-fillet';
+import { closestPointOnSurface, createCylindricalBoreCheck, faceGeometry, pointTriangleDistance2, queryEdgeFilletCapability, revolutionOf, surfaceDomain, surfaceEvaluator, surfaceSeedGrid, tessellateBrep, type Brep, type BrepFace, type BrepMesh, type BrepMeshEdge, type SurfaceSeedGrid } from '@barocss/cad';
 export { sub, cross, dot, len, unit as norm } from './vec3';
 import { sub, cross, dot, len, unit as norm } from './vec3';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
@@ -366,7 +365,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
         if (frame) {
           const weights = source.curve.weights;
           const quarter = Math.abs(weights[1] / weights[0] - Math.SQRT1_2) < 1e-12
-            && supportsQuarterRimFillet(brep, name, a, z);
+            && queryEdgeFilletCapability(brep, name, a, z).supportsQuarterRimFillet;
           made.nativeFilletRim = quarter ? { ...frame, quarter: true } : frame;
         }
       }

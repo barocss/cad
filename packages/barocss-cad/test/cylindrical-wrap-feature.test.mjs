@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, massPropertiesOf, checkOutput, saveCadPart, loadCadPart, reevaluate, tessellateBrep, CadPartError, prismaticFromProfile, brepFromPrismatic } from '../dist/index.js';
+import { evaluateCadPart, massPropertiesOf, checkOutput, saveCadPart, loadCadPart, reevaluate, tessellateBrep, CadPartError, prismaticFromProfile, brepFromPrismatic, readNativeSIInertia } from '../dist/index.js';
 import { part, BarocssError } from '../dist/api/index.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass.js';
 import { buildCylindricalWrapClosedReference } from '../dist/features/cylindrical-wrap-closed-reference.js';
 
 const bounds = { u: [0.1, 0.4], v: [0.2, 0.7] };
@@ -129,8 +128,12 @@ test('cylindrical wrap: public MMGS data is unchanged while native SI authority 
   for (const density of [1, 7.85]) {
     const reference = buildCylindricalWrapClosedReference(source, components, { id: 'wrap', height: 10, density, budgets });
     const actual = massPropertiesOf(out, density);
-    assert.deepEqual(actual, reference.mass.properties, 'all MMGS values and metadata retain the private audited values');
+    const { siInertia: actualSI, ...actualMmgs } = actual;
+    const { siInertia: referenceSI, ...referenceMmgs } = reference.mass.properties;
+    assert.deepEqual(actualMmgs, referenceMmgs, 'all MMGS values and metadata retain the private audited values');
     assert.notEqual(actual, reference.mass.properties);
+    assert.equal(referenceSI?.ok, true, 'first-class SI provenance is preserved on reference mass');
+    assert.deepEqual(actualSI, { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'combined' });
     assert.equal(readNativeSIInertia(reference.mass.properties).ok, true, 'private entry behavior remains unchanged');
     for (let i = 0; i < 2; i++) assert.deepEqual(readNativeSIInertia(actual), { ok: false, code: 'NATIVE_SI_PROVENANCE_UNAVAILABLE', reason: 'combined' });
     assert.equal(readNativeSIInertia(reference.mass.properties).ok, true, 'public lookup does not change private provenance');

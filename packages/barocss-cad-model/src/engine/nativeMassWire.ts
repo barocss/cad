@@ -1,5 +1,5 @@
 // Private native-file provenance. Public bodies, saved documents and mesh packets carry no added fields.
-import { readNativeSIInertia, type NativeSIInertiaResult } from '@barocss/cad/internal/native-si-mass';
+import { readNativeSIInertia, type NativeSIInertiaResult } from '@barocss/cad';
 import type { BodyResult } from './evaluate';
 
 export type MassFields = Pick<BodyResult, 'volume' | 'mass' | 'centroid' | 'inertia' | 'volumeBasis' | 'massMethod'>;

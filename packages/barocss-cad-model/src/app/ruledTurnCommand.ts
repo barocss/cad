@@ -1,6 +1,4 @@
-import { buildProfileLoop, CadNumericPolicy, ExtrudedProfileLimits } from '@barocss/cad';
-import { convexPolygonScrewAxisTolerance } from '@barocss/cad/internal/convex-polygon-screw-axis';
-import { triangleClearsScrewAxis } from '@barocss/cad/internal/triangular-screw-axis';
+import { buildProfileLoop, CadNumericPolicy, ExtrudedProfileLimits, queryScrewAxisClearance } from '@barocss/cad';
 import { withNode, type SketchNode, type StudioDoc } from '../engine/doc';
 import type { Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
@@ -239,8 +237,8 @@ export const smoothScrewCommand: Command = {
       if (rectangularAxisClearance(corners[0], corners[2], [axisX, axisY]) <= CadNumericPolicy.linearTolerance)
         throw refusal('VALUE', 'Place the Screw axis outside the rectangle.');
     } else if (triangular) {
-      if (!triangleClearsScrewAxis(local)) throw refusal('VALUE', 'Place the Screw axis outside the triangle with clearance.');
-    } else if (convexPolygonScrewAxisTolerance(local) === undefined) {
+      if (!queryScrewAxisClearance(local, 'triangle').clears) throw refusal('VALUE', 'Place the Screw axis outside the triangle with clearance.');
+    } else if (!queryScrewAxisClearance(local, 'convex-polygon').clears) {
       throw refusal('VALUE', 'Use a strictly convex polygon and place the Screw axis outside it with clearance.');
     }
     if (local.some(point => Math.hypot(...point) > limit))

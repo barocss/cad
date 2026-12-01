@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readNativeSIInertia } from '@barocss/cad/internal/native-si-mass';
+import { readNativeSIInertia } from '@barocss/cad';
 import { rectanglePart, cylinderPart, emptyDoc, placedBase, placedDoc, type PartInstance } from '../src/engine/doc';
 import { deferMasses, evaluatePart, evaluatePlaced, forgetSnapshots, massOfRef, nativeMassPropertiesOfBody, placedMassFields, placeBody, type BodyResult } from '../src/engine/evaluate';
 import { nativeMassEnvelope, nativeSIOfBody, receiveNativeMass, receiveNativeMassPatch, matchesNativeMassPatch, type NativeMassSource } from '../src/engine/nativeMassWire';

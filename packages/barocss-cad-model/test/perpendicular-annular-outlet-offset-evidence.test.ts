@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { brepMassProperties, checkBrep, evaluateCadPart, type Brep, type CadPartDocument, type Curve, type Point } from '@barocss/cad';
-import { exactPerpendicularAnnularOutletOffsetFrame, exactPerpendicularAnnularSweepReceipt } from '@barocss/cad/internal/exact-paired-elbow-offset';
+import { brepMassProperties, checkBrep, evaluateCadPart, inspectPerpendicularAnnularSweep, queryFaceEditCapabilities, type Brep, type CadPartDocument, type Curve, type Point } from '@barocss/cad';
 import { perpendicularAnnularOutletOffsetEvidence } from '../src/chat/perpendicularAnnularOutletOffsetEvidence';
 
 type Path = Pick<Curve, 'degree' | 'knots' | 'controlPoints' | 'weights'>;
@@ -26,14 +25,15 @@ const minimal = (path: Path) => ({ id: 'w', mode: 'exact' as const, path: { ...p
 
 test('shared circular receipts expose the same native frames, cap owners, lanes and twelve junction edges', () => {
   const path = rail(), original = native(path), before = structuredClone({ original, path });
-  const receipt = exactPerpendicularAnnularSweepReceipt(original, minimal(path)); assert.ok(receipt);
+  const receipt = inspectPerpendicularAnnularSweep(original, minimal(path)); assert.ok(receipt);
   assert.equal(receipt.pathKind, 'line-arc-arc-line'); assert.equal(receipt.feature, 'w');
   near(receipt.section.outerRadius, 2); near(receipt.section.boreRadius, 1);
   assert.deepEqual(receipt.dimensions, { leadLength: 10, tailLength: 10 });
   assert.deepEqual(receipt.caps.map(cap => [cap.face, cap.outerEdges.length, cap.innerEdges.length]), [['w.start', 2, 2], ['w.end', 2, 2]]);
   assert.deepEqual(receipt.junctions.map(join => join.pieces), [['lead', 'first'], ['first', 'second'], ['second', 'tail']]);
   assert.equal(new Set(receipt.junctions.flatMap(join => [...join.outerEdges, ...join.innerEdges])).size, 12);
-  assert.deepEqual(exactPerpendicularAnnularOutletOffsetFrame(original, 'w.end', minimal(path)), { anchor: receipt.caps[1].center, normal: receipt.caps[1].normal });
+  const outlet = queryFaceEditCapabilities(original, 'w.end', { mode: 'offset', families: ['exact-perpendicular-annular-outlet'], exactSweep: minimal(path) }).offset;
+  assert.deepEqual(outlet && { anchor: outlet.anchor, normal: outlet.normal }, { anchor: receipt.caps[1].center, normal: receipt.caps[1].normal });
   assert.ok(receipt.maximumGapMM < 1e-10); assert.ok(receipt.roundoffMM < 1e-10);
   assert.deepEqual({ original, path }, before);
 });
@@ -80,7 +80,7 @@ test('equal-volume inlet edits, wrong signed intent, stale rails and different d
 
 test('both source and candidate require actual pcurves on the outlet, opposite inlet and all three joins', () => {
   const path = rail(), original = native(path), candidate = native(path, -4);
-  const receipt = exactPerpendicularAnnularSweepReceipt(original, minimal(path)); assert.ok(receipt);
+  const receipt = inspectPerpendicularAnnularSweep(original, minimal(path)); assert.ok(receipt);
   const selectedEdges = [receipt.caps[0].outerEdges[0], receipt.caps[1].innerEdges[0],
     ...receipt.junctions.map(join => join.innerEdges[0])];
   for (const target of ['original', 'candidate']) for (const id of selectedEdges) {
@@ -105,7 +105,7 @@ test('changed retained coefficients and false carrier or topology ownership rema
   assert.ok(checkBrep(changed, { strict: true }).valid);
   assert.equal(perpendicularAnnularOutletOffsetEvidence(original, changed, path, source, 4), undefined);
   const duplicate: Brep = { ...candidate, edges: [...candidate.edges, { ...candidate.edges[0], id: 'duplicate' }] };
-  assert.equal(exactPerpendicularAnnularSweepReceipt(duplicate, minimal(path)), undefined);
+  assert.equal(inspectPerpendicularAnnularSweep(duplicate, minimal(path)), undefined);
   assert.equal(perpendicularAnnularOutletOffsetEvidence(original, duplicate, path, source, 4), undefined);
   const renamed: Brep = { ...candidate, source: { family: 'analytic-boolean', id: 'w' } };
   assert.equal(perpendicularAnnularOutletOffsetEvidence(original, renamed, path, source, 4), undefined);

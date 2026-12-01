@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkBrep, exportStep, importStep, loftSolid, tessellateBrep } from '../dist/index.js';
-import { tessellateTwoGuideLoftDisplay } from '../dist/internal/two-guide-loft-display.js';
-import { tessellateStepTwoGuideLoftDisplay } from '../dist/internal/two-guide-loft-step-display.js';
+import { tessellateRefinedDisplay } from '../dist/index.js';
+const tessellateTwoGuideLoftDisplay = tessellateRefinedDisplay;
+const tessellateStepTwoGuideLoftDisplay = tessellateRefinedDisplay;
 
 const add = (p, q) => p.map((x, i) => x + q[i]);
 const sub = (p, q) => p.map((x, i) => x - q[i]);

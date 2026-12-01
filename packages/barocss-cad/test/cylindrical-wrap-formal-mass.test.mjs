@@ -4,7 +4,7 @@ import { prismaticFromProfile, brepFromPrismatic } from '../dist/index.js';
 import { certifyCylindricalWrapFormalPadMass, isFormalPadMassError } from '../dist/features/cylindrical-wrap-formal-mass.js';
 import { isCylindricalWrapSourceError } from '../dist/features/cylindrical-wrap-source.js';
 import { isCylindricalWrapMapError } from '../dist/features/cylindrical-wrap-map.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass-state.js';
+import { readNativeSIInertia } from '../dist/index.js';
 import { SectionRationalContext } from '../dist/section-rational-internal.js';
 
 const rectangle = { u: [0.1, 0.4], v: [0.2, 0.7] };

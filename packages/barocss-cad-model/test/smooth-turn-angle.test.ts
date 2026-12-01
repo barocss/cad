@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { brepMassProperties, checkBrep, evaluateCurve, type Point } from '@barocss/cad';
-import { isCompactStepTurn } from '@barocss/cad/internal/step-turn-display';
+import { brepMassProperties, checkBrep, evaluateCurve, queryBrepDisplayMetadata, type Brep, type Point } from '@barocss/cad';
+const isCompactStepTurn = (brep: Brep) => queryBrepDisplayMetadata(brep, { includeHalfRingRims: false }).isCompactTurn;
 import { commandById, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { smoothTurnAngleKey, smoothTurnWidthBounds, smoothTurnWidthKey } from '../src/app/smoothLoftTurn';
