@@ -23,18 +23,14 @@ import { viewportSnapshotDataUrl, type ViewportSnapshot } from './viewportSnapsh
 import { StudioTransport, type StudioMessage, type TurnDone, type TurnInputs } from './transport';
 import { scriptedChat, scriptedTransport, withTurnEnd } from './scripted';
 import { turnMoved, versionsToMerge } from '../app/editInPlace';
+import { AUTONOMY_MODES, normalizeAutonomyLevel } from '../app/autonomyModes';
 import type { TaskRunFindingSelection } from './taskRunOffer';
 import type { ChatPanelProps } from '../ui/ChatPanel';
 
 /** What each autonomy level lets the agent do (D41). */
-export const AUTONOMY_TIPS = [
-  'L1 · Propose only: every change is a proposal you accept',
-  'L2 · Values: the agent edits values of one feature or parameters directly, and builds an empty part; anything more is a proposal you accept',
-  'L3 · Edit and accept low or medium risk proposals changing no hard requirement',
-  'L4 · Edit and accept proposals breaking no hard requirement',
-];
+export const AUTONOMY_TIPS = AUTONOMY_MODES.map(mode => mode.tooltip);
 function readAutonomy(): number {
-  try { const n = Number(localStorage.getItem('studio.autonomy')); return n >= 1 && n <= 4 ? n : 2; } catch { return 2; }
+  try { return normalizeAutonomyLevel(localStorage.getItem('studio.autonomy')); } catch { return 2; }
 }
 /** A notice of its own (an attachment refused before any turn): an assistant message with only that part. */
 const noticeMessage = (text: string): StudioMessage => ({ id: `notice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, role: 'assistant', parts: [{ type: 'data-notice', data: { text } }] });

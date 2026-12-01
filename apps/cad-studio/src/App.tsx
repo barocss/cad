@@ -80,6 +80,10 @@ import { clearConstraintInspection, createConstraintInspection } from './sketch/
 import { createWorkspaceNavigation, useWorkspaceModeExit } from './ui/useWorkspaceModeExit';
 import { useProposalPreview } from './state/useProposalPreview';
 import { ProposalBrowser } from './ui/ProposalBrowser';
+import { FloatingProposalBar } from './ui/FloatingProposalBar';
+import { SpatialPinPrompt } from './ui/SpatialPinPrompt';
+import { useSpatialPinPrompt } from './app/useSpatialPinPrompt';
+import type { ChatOutboxMessage } from './ui/ChatPanel';
 import { DeleteDependentsDialog } from './ui/DeleteDependentsDialog';
 import { useFeatureHistory } from './state/useFeatureHistory';
 import { createStudioHistoryControls } from './state/studioHistoryControls';
@@ -413,7 +417,7 @@ export function App() {
   const chatRowFiles = useRef<PersonRowFiles | undefined>(undefined);
   // (The references' bodies in their own coordinates, the keep-outs' solids, and the keep-outs' verdicts, A6.3.)
   // (A message the studio sends to the chat as the user's: the Specify panel's answers, A6.2.)
-  const [chatOutbox, setChatOutbox] = useState<{ id: number; text: string } | null>(null);
+  const [chatOutbox, setChatOutbox] = useState<ChatOutboxMessage | null>(null);
   /** What a chat turn asked to show selected once its part is evaluated. */
   const chatSelection = useRef<NameSelection | null>(null);
   // The pointer's model point, shown in the status bar by its own component (a move re-renders only it).
@@ -1362,6 +1366,16 @@ export function App() {
     }, undo: cageEd.undo, redo: cageEd.redo } : null,
     skeleton: sketch3dInputActive && skel.session ? { availability: skel.historyAvailable, undo: skel.undo, redo: skel.redo } : null,
   });
+  const spatialPinPrompt = useSpatialPinPrompt({
+    bodies,
+    fresh,
+    selection,
+    pick,
+    docGeneration,
+    disabled: drawing || rendering,
+    onOpenChat: () => setChat(true),
+    onSendOutbox: setChatOutbox,
+  });
   useStudioKeyboard({
     dialog: {
       blocked: help || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
@@ -1373,6 +1387,11 @@ export function App() {
       finishEdge: finishEdgeEditor.current ? finishEdgeEditor.cancel : undefined,
       stepExport: stepAsk ? clearStepAsk : undefined,
     },
+    spatialPin: !drawing && !rendering ? {
+      open: spatialPinPrompt.open,
+      openPrompt: spatialPinPrompt.openFromKeyboard,
+      closePrompt: spatialPinPrompt.close,
+    } : undefined,
     model: {
       doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel,
       canChange: canChangeDocument, commit, commitDirect, deleteSelection,
@@ -2145,6 +2164,16 @@ export function App() {
         analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
         picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection }} explodeStore={explodeStore} />
 
+      {!rendering && !drawing && !sketch && <FloatingProposalBar controller={proposals} doc={doc} bodies={bodies} fresh={fresh}
+        massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} reviewRecovery={proposalReviewRecovery}
+        shortcutsDisabled={help || palette || spatialPinPrompt.open || !!active || !!sketch || rendering || drawing} />}
+      {!rendering && !drawing && <SpatialPinPrompt open={spatialPinPrompt.open} pins={spatialPinPrompt.pins}
+        activePin={spatialPinPrompt.activePin} canPinSelection={spatialPinPrompt.canPinSelection}
+        captureViewportAvailable={!!viewport.current || viewBackend !== null}
+        onPinSelection={spatialPinPrompt.pinCurrentSelection} onSelectPin={spatialPinPrompt.selectPin}
+        onRemovePin={spatialPinPrompt.removePin} onClearPins={spatialPinPrompt.clearPins}
+        onSubmit={spatialPinPrompt.submit} onClose={spatialPinPrompt.close} />}
+
       {palette && <Palette ctx={ctx} execution={{ showingVariant: variants.showing, fresh, busy }} onRun={start} onClose={() => setPalette(false)} extra={PALETTE_EXTRA} />}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       <FeatureHistoryMenu doc={doc} ctx={ctx} marker={marker} historyMenu={historyMenu} close={() => setHistoryMenu(null)}
@@ -2153,7 +2182,9 @@ export function App() {
       <ViewContextMenu model={{ doc, bodies, ctx, placed: placedMeasureContext ? liveMeasurement.placedSources : undefined, placedMeasureContextReady,
         canRotateAtEdge: () => nativeVertexReady && shownDoc === doc && previewMode === 'none' && !section && !measure &&
           !rendering && !drawing && !sketch && !activeStore.get() && ownsEvaluatedSource() }}
-        menu={modelUnavailable ? null : menu} setMenu={setMenu} viewport={viewport} changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }} />
+        menu={modelUnavailable ? null : menu} setMenu={setMenu} viewport={viewport}
+        onAskAi={spatialPinPrompt.openFromContextMenu}
+        changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }} />
 
       {cutListView && (() => { const list = partCutList(doc, bodies, material); return list ? <CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /> : null; })()}
       {flatPattern && <FlatPatternDialog {...flatPattern} />}
