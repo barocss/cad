@@ -101,6 +101,7 @@ await f.run(async () => {
   await button('Select').click();
   assert.equal(await f.page.locator('g.edge-condition[data-edge-condition="ec1"]').count(), 1);
   assert.equal(await f.page.locator('g.edge-condition[data-edge-condition="ec2"]').count(), 1);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF edge condition compatibility' }).count(), 1);
   await f.snapshot('01-edge-conditions-placed');
 

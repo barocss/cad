@@ -36,6 +36,7 @@ await f.run(async()=>{
   const saved=await f.save('original-'+label);
   if (!(await button('Export STEP').count())) await button('More tools').click();
   await button('Export STEP').or(f.page.getByRole('menuitem', {name:'Export STEP',exact:true})).click(); const panel=f.page.getByRole('region',{name:'STEP export',exact:true});
+  await f.openAudit('step-export-notes');
   await panel.getByLabel('STEP continuity inspection').waitFor(); assert.match(await panel.innerText(),/original .bcad/);
   assert.equal(((await panel.innerText()).match(/history/gi)??[]).length,1); await f.same(doc); await f.snapshot('export-'+label);
   const downloadPromise=f.page.waitForEvent('download'); await button('Export',panel).click(); const download=await downloadPromise;

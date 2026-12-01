@@ -228,6 +228,7 @@ await f.run(async () => {
   near(movedDim.value, 500, 1e-6);
 
   f.phase = 'export actual SVG and DXF and independently verify jogged polyline and true R500';
+  await f.openAudit('drawing-export-notes');
   const dxfNotice = f.page.getByRole('note', { name: 'DXF radius display compatibility' });
   await dxfNotice.waitFor();
   assert.match(await dxfNotice.innerText(), /display block.*redraws.*ordinary radius.*Use SVG/);

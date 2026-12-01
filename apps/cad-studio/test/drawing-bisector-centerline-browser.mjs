@@ -106,6 +106,7 @@ await f.run(async () => {
   await wait(() => document.querySelectorAll('g.bisector-centerline[data-bisector-centerline="cl1"] line').length === 1);
   await wait(() => document.querySelectorAll('[data-bisector-centerline-source] line').length === 2);
   await f.page.locator('[aria-label="Centerlines"]').filter({ hasText: 'L40' }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF straight centerline compatibility' }).count(), 1);
   await f.snapshot('01-placed-y5');
 

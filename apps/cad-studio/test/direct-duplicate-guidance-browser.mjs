@@ -17,6 +17,7 @@ await f.run(async()=>{
  await f.newPage();const [chooser]=await Promise.all([f.page.waitForEvent('filechooser'),f.page.getByRole('button',{name:'Open',exact:true}).click()]);await chooser.setFiles({name:'duplicate-control.bcad',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(seed))});await f.same(seed);await select('Original curve');
  const button=panel().getByRole('button',{name:'Duplicate',exact:true});await button.scrollIntoViewIfNeeded();
  if(baseline){assert.equal(await button.getAttribute('aria-describedby'),null);await f.snapshot('01-no-guidance');f.report.observations.push({label:'baseline',relationshipGuidance:false});return;}
+ await f.openAudit('direct-duplicate-note');
  const note=panel().getByRole('note',{name:'Duplicate relationship'});assert.match(await note.innerText(),/independent copies in the same position/);assert.match(await note.innerText(),/does not update the original/);
  assert.equal(await button.evaluate(e=>document.getElementById(e.getAttribute('aria-describedby'))?.textContent),await note.innerText());await f.snapshot('01-before-duplicate');
  await button.click();await f.changed(seed);const duplicated=await f.doc();assert.equal(duplicated.direct.objects.length,2);const copy=duplicated.direct.objects[1];assert.notEqual(copy.id,'line1');assert.deepEqual(duplicated.direct.objects[0],seed.direct.objects[0]);assert.equal(await panel().getByLabel('Object name',{exact:true}).inputValue(),copy.name);

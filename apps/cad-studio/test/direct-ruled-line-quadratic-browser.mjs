@@ -86,6 +86,7 @@ await f.run(async () => {
   f.phase = 'refuse the different parameter domain without changing either rail';
   const mismatch = model(start + 1);
   await open('01-different-domain', mismatch);
+  await f.openAudit('two-curve-details');
   await direction().getByText(/normal unavailable/i).waitFor();
   await button(panel(), 'Ruled surface').click();
   await f.waitToast(/original domain|matching domain|common domain/i);

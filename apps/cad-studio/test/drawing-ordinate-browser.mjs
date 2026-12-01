@@ -90,6 +90,7 @@ await f.run(async () => {
     return g && g.originText === '0' && g.members.map(m => m.text).join(',') === '10,25,40';
   });
   await wait(() => document.querySelectorAll('g.ordinate-group[data-ordinate-group="ord1"] text').length === 4);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF ordinate compatibility' }).count(), 1);
   await f.snapshot('01-ordinate-0-10-25-40');
 

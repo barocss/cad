@@ -64,6 +64,23 @@ button { font: inherit; color: inherit; }
 .legend-chip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
 .panel-details { font-size: 11px; color: var(--muted); }
 .panel-details summary { cursor: pointer; color: var(--text-2); }
+.cad-info-tip { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; vertical-align: middle; flex: none; }
+.cad-info-tip:hover, .cad-info-tip:focus-visible { background: var(--ui-hover); color: var(--text); outline: none; }
+.cad-info-tip .ui-icon { width: 13px !important; height: 13px !important; }
+.cad-audit-disclosure { margin-top: 6px; border: 1px solid var(--line-soft); border-radius: 6px; background: transparent; font-size: 11px; color: var(--text-2); }
+.cad-audit-disclosure[open] { background: rgba(255, 255, 255, 0.02); }
+:root[data-theme='light'] .cad-audit-disclosure[open] { background: rgba(20, 30, 45, 0.025); }
+.cad-audit-summary { display: flex; align-items: center; gap: 6px; padding: 5px 8px; cursor: pointer; color: var(--text-2); font-size: 11px; font-weight: 500; list-style: none; user-select: none; }
+.cad-audit-summary::-webkit-details-marker { display: none; }
+.cad-audit-summary::before { content: '▸'; font-size: 10px; color: var(--muted); transition: transform 120ms ease; }
+.cad-audit-disclosure[open] > .cad-audit-summary::before { transform: rotate(90deg); }
+.cad-audit-summary:hover { color: var(--text); }
+.cad-audit-summary-label { flex: 1; min-width: 0; }
+.cad-audit-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px; font: 600 10px var(--mono); background: var(--warn-soft); color: var(--warn); }
+.cad-audit-body { padding: 4px 8px 8px; border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 6px; color: var(--muted); line-height: 1.4; }
+.cad-audit-item { font-size: 11px; line-height: 1.4; color: var(--muted); }
+.cad-audit-item strong { color: var(--text-2); font-weight: 600; margin-right: 4px; }
+.cad-scope-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .nfp-chip { display: inline-flex; padding: 0 6px; border-radius: 6px; font-size: 10px; font-weight: 600; letter-spacing: 0.03em; color: #f6c9a4; background: var(--warn-soft); }
 .dock-body > .outliner, .dock-body > .hud, .dock .right-col > * { background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; backdrop-filter: none; }
 .chat-col-chat { flex: 1; min-height: 0; display: flex; }

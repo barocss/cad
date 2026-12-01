@@ -86,6 +86,7 @@ await f.run(async () => {
   await row('Straight reference').click({ modifiers: ['Shift'] });
   f.phase = 'refuse the opposite order and keep both selected source curves';
   const before = await f.page.locator('.ol.direct.sel').allTextContents();
+  await f.openAudit('two-curve-details');
   await group().getByText(/endpoints match in the opposite order/).waitFor();
   await button(panel(), 'Join').click();
   await f.waitToast(/exactly numerically equal/);

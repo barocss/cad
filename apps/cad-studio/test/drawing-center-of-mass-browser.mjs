@@ -79,6 +79,7 @@ await f.run(async () => {
   await wait(() => document.querySelectorAll('g.center-of-mass[data-center-of-mass="com1"] path').length === 3);
   await wait(() => document.querySelectorAll('g.center-of-mass[data-center-of-mass="com1"] line').length === 2);
   await f.page.locator('[aria-label="Center of mass"]').filter({ hasText: '(18.57, 10)' }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF center of mass compatibility' }).count(), 1);
   const comInfo = await f.page.evaluate(() => window.__studioDrawing?.()?.centerOfMass?.[0]);
   assert.ok(comInfo && Math.abs(comInfo.point[0] - 130 / 7) < 1e-4, `expected COM X=130/7, got ${JSON.stringify(comInfo)}`);

@@ -56,6 +56,7 @@ await f.run(async () => {
   f.phase = 'explicit support-only Iso scope before action';
   await panel().getByLabel('Surface direction').selectOption('u'); await set('At u', 0);
   const iso = panel().getByRole('button', { name: 'Iso-curve', exact: true });
+  await f.openAudit('direct-surface-notes');
   const scope = await panel().getByRole('note', { name: 'Iso-curve scope' }).innerText();
   assert.match(scope, /whole support surface/); assert.match(scope, /trim loops are not applied/);
   const described = await iso.evaluate(e => (e.getAttribute('aria-describedby') ?? '').split(/\s+/).map(id => document.getElementById(id)?.textContent ?? '').join(' '));

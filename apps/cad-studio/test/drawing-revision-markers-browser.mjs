@@ -108,6 +108,7 @@ await f.run(async () => {
     return svgText.includes('SHEETS') && svgText.includes('ZONES') && svgText.includes('1, 2') && svgText.includes('A1, C4');
   });
   await button('Select').click();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF revision marker compatibility' }).count(), 1);
   await f.snapshot('01-multisheet-markers-placed');
 

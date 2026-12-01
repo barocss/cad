@@ -113,6 +113,7 @@ await f.run(async () => {
   assert.equal(split2.length, 2);
   near(split2[1].x1 - split2[0].x2, 2.0, 0.02);
   assert.deepEqual(await verticalDimLines('v1'), baseV);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF crossing break compatibility' }).count(), 1);
   await f.snapshot('01-break-2mm');
 
@@ -200,6 +201,7 @@ await f.run(async () => {
   await button('Remove crossing break h1').click();
   await wait(() => !window.__studioDoc?.drawing?.dimensions?.[0]?.crossingBreak);
   assert.equal((await horizontalDimLines('h1')).length, 1);
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF crossing break compatibility' }).count(), 0);
   await f.snapshot('04-cleared');
 });

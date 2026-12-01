@@ -135,6 +135,7 @@ await f.run(async () => {
     checkX(tip,manual[i].tip[0]);
     assert.equal(Math.sign(tip-(Number(pair(solid,11))+Number(pair(solid,12)))/2),1);
   }
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note',{name:'DXF arrow display compatibility'}).count(),1);
   f.report.observations.push({svgArrows:manual, dxfMeasuredMM:40, dxfPaperSpanMM:p2-p1, dxfDisplayBlock:pair(dim,2)});
   f.phase='reopen native Save, edit tolerance again, restore both automatic';

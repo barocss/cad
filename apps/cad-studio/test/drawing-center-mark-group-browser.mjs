@@ -137,6 +137,7 @@ await f.run(async () => {
   await wait(() => document.querySelectorAll('g.center-mark-group[data-center-mark-group="cmg1"] line').length === 2);
   await wait(() => document.querySelectorAll('[data-center-mark-group-source]').length === 3);
   await f.page.locator('[aria-label="Hole rows"]').filter({ hasText: '3 holes' }).waitFor();
+  await f.openAudit('drawing-export-notes');
   assert.equal(await f.page.getByRole('note', { name: 'DXF hole row compatibility' }).count(), 1);
   await f.snapshot('01-placed-3holes');
 
