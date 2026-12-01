@@ -1,6 +1,6 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { withNode } from '../doc/graph';
-import type { BodyRef, Dim, ModelNode, SketchNode, StudioDoc } from '../doc/types';
+import { dimNumber, type BodyRef, type Dim, type ModelNode, type SketchNode, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { toWorld, xyPlane } from '../sketch/plane';
@@ -51,8 +51,7 @@ export function bossPatternSupport(doc: StudioDoc, ref: BodyRef): BodyRef | unde
   if (source && plainExtrude(plate) && rectangleOf(doc.nodes, plate)) return source.support;
 }
 
-const dim = (value: Dim, parameters: StudioDoc['parameters']) =>
-  typeof value === 'number' ? value : value && Object.hasOwn(parameters, value.parameter) ? parameters[value.parameter] : NaN;
+const dim = (value: Dim, parameters: StudioDoc['parameters']) => dimNumber(value, parameters);
 
 function rectangleBounds(sketch: Rectangle, parameters: StudioDoc['parameters']) {
   const plane = sketch.plane ?? xyPlane(), { origin, normal, xAxis } = plane;

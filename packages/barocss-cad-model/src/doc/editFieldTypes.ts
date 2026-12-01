@@ -9,11 +9,11 @@ export type EditField =
   | { kind: 'toggle'; key: string; label: string; get(nodes: Nodes): boolean; set(nodes: Nodes, value: boolean): ModelNode[] };
 
 /**
- * With the document's parameters, a number field reads parameter references as their values, says
- * which parameter it is bound to, and binds or unbinds one (a field that writes its value to one place,
- * as it is: a diameter stored as a radius cannot take a parameter).
+ * With the document's parameters, a number field reads parameter references and expressions as their values,
+ * says which parameter it is bound to, and binds or unbinds one (a field that writes its value to one place,
+ * directly or as a linear affine expression `scale * p + offset`).
  */
 export type BindableField = Extract<EditField, { kind: 'number' }> & {
   param(nodes: Nodes): string | null;
-  bind(nodes: Nodes, name: string): ModelNode[] | null;
+  bind(nodes: Nodes, name: string, optionScale?: number): ModelNode[] | null;
 };

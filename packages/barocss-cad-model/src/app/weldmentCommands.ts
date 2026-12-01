@@ -2,7 +2,7 @@
 // in) a picked member's square end. The kernel places each by the members as built and refuses what does not fit
 // (GUSSET_FIT, CAP_END). Legs, clip and thickness are the user's: the palette's values are a first try, no data.
 import { frameGeometry, withNode } from '../doc/graph';
-import type { Dim, ModelNode } from '../doc/types';
+import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 import type { Command, Ctx, Field } from './commands';
 import { refusal } from '../engine/refusal';
 
@@ -22,7 +22,7 @@ const picked = (ctx: Ctx) => [...new Set([...ctx.selection.bodies, ...ctx.select
 function skeletonOf(ctx: Ctx, node: FrameNode): { points: V3[]; segments: [number, number][] } | null {
   const g = frameGeometry(ctx.doc.nodes, node, ctx.doc.parameters, ctx.doc.instances);
   if ('code' in g || node.bends?.length || g.segments.some(segment => !Array.isArray(segment))) return null;
-  const n = (d: Dim) => typeof d === 'number' ? d : Number(ctx.doc.parameters?.[d.parameter]);
+  const n = (d: Dim) => dimNumber(d, ctx.doc.parameters);
   return { points: g.points.map(p => p.map(n) as V3), segments: g.segments as [number, number][] };
 }
 const same = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 1e-6;

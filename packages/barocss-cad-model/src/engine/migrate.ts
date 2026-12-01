@@ -1,3 +1,4 @@
+import { resolveDim } from '../doc/dim';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
@@ -197,8 +198,8 @@ const axis = (value: unknown): boolean => value === 'x' || value === 'y' || valu
 
 function dimension(value: unknown, parameters: Record<string, unknown>): number | undefined {
   if (finite(value)) return value;
-  if (record(value) && Object.keys(value).length === 1 && typeof value.parameter === 'string' && Object.hasOwn(parameters, value.parameter) && finite(parameters[value.parameter])) return parameters[value.parameter] as number;
-  return undefined;
+  const resolved = resolveDim(value, parameters as Readonly<Record<string, number>>);
+  return resolved === null ? undefined : resolved;
 }
 
 function dimensionPoint(value: unknown, parameters: Record<string, unknown>): boolean {

@@ -1,6 +1,6 @@
 // Feature-editor fields for machine elements, gears, shafts, springs, cams, drives, sheet metal, and structural frames.
 import { frameGeometry } from '../doc/graph';
-import type { Dim, FrameCorners, FrameNotch, ModelNode } from '../doc/types';
+import { dimNumber, type Dim, type FrameCorners, type FrameNotch, type ModelNode } from '../doc/types';
 import type { BearingAssemblyInput } from '../engine/bearingContext';
 import { helixOf } from '../engine/part';
 import { EMPTY_DIM_CONTEXT, makeNumberAdder, replace, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
@@ -41,7 +41,7 @@ export function editFieldsMechanical(
       const rootDefault = (n: Nodes) => {
         const rack = self<typeof node>(n), parent = rack.mesh ? n[rack.mesh.gear] : undefined;
         const module = rack.mesh ? parent?.kind === 'gear' ? parent.module : NaN : rack.module;
-        return 0.38 * (typeof module === 'number' ? module : parameters[module.parameter] ?? NaN);
+        return 0.38 * dimNumber(module, parameters);
       };
       if (node.generator === 'spur-rack@1') out.push({
         kind: 'number', key: 'rf', label: 'Root fillet', unit: 'mm',

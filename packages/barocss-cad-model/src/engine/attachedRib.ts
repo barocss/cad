@@ -1,5 +1,5 @@
 import { CadNumericPolicy, checkOutput, coedgeVertices, evaluateCadPart, faceGeometry, type Brep, type CadPartFeature, type CadPartOutput, type Point } from '@barocss/cad';
-import type { BodyRef, Dim, ModelNode, StudioDoc } from '../doc/types';
+import { resolveDim, type BodyRef, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import type { Sig } from './references';
 import { refusal } from './refusal';
@@ -10,8 +10,7 @@ const TOL = CadNumericPolicy.linearTolerance;
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= CadNumericPolicy.coordinateAbs;
 const bad = (message: string): never => { throw refusal('BAD_REFERENCE', `Attached Rib: ${message}`); };
 function dimension(value: Dim, doc: StudioDoc): number {
-  const resolved = typeof value === 'number' ? value : value && Object.keys(value).length === 1 && typeof value.parameter === 'string'
-    && Object.hasOwn(doc.parameters, value.parameter) ? doc.parameters[value.parameter] : NaN;
+  const resolved = resolveDim(value, doc.parameters);
   return finite(resolved) ? resolved : bad('coordinates must resolve to finite values within the modeling range.');
 }
 

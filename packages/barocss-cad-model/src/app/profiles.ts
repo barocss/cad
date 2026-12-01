@@ -4,7 +4,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // sketches of a loft brought onto its first section's plane (the kernel lofts sections of one plane).
 import type { LoftSectionFrame } from '@barocss/cad';
 import type { Vec3 } from '../engine/mesh';
-import { NODE_EXTRA_FIELDS, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../doc/types';
+import { dimParameterNames, isDimObject, NODE_EXTRA_FIELDS, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../doc/types';
 import { parentsOf } from '../doc/graph';
 import { toLocal, toWorld, xyPlane, yAxisOf, type SketchPlane } from '../sketch/plane';
 import { loopOf } from '../sketch/loops';
@@ -28,11 +28,11 @@ const valued = (n: SketchNode | DrivenSketchNode, params: Params, index?: number
   }
 };
 
-// Adds the name of every `{ parameter }` value inside v to names.
+// Adds the name of every parameter referenced inside v to names.
 function collectParameters(v: unknown, names: Set<string>): void {
   if (Array.isArray(v)) { for (const x of v) collectParameters(x, names); return; }
   if (!v || typeof v !== 'object') return;
-  if (Object.keys(v).length === 1 && typeof (v as { parameter?: unknown }).parameter === 'string') { names.add((v as { parameter: string }).parameter); return; }
+  if (isDimObject(v)) { for (const name of dimParameterNames(v)) names.add(name); return; }
   for (const x of Object.values(v)) collectParameters(x, names);
 }
 

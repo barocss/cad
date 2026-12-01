@@ -1,6 +1,6 @@
 // Core feature-editor fields for sketches, extrusions, sweeps, lofts, holes, finishes, shells, transforms, and patterns.
 import { withExtrusionHeight } from '../doc/graph';
-import { HOLE_PLANE, type Axis, type Dim, type HolePattern, type ModelNode } from '../doc/types';
+import { dimNumber, HOLE_PLANE, type Axis, type Dim, type HolePattern, type ModelNode } from '../doc/types';
 import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
 import { eligibleCurvePatternPaths } from '../engine/curveFeaturePattern';
 import { eligibleFillPatternRegions, fillRegionSnapshot } from '../engine/fillFeaturePattern';
@@ -364,7 +364,7 @@ export function editFieldsCore(
         set: (ns, value) => {
           if (value !== 'equal' && value !== 'two-distance' && value !== 'distance-angle') return [...ns];
           const cur = self<typeof node>(ns), next = { ...cur };
-          const baseD = typeof cur.distance === 'number' ? cur.distance : parameters[cur.distance.parameter] ?? 2;
+          const baseD = dimNumber(cur.distance, parameters);
           if (value === 'equal') {
             delete next.distance2; delete next.angle; delete next.flip;
           } else if (value === 'two-distance') {
@@ -423,7 +423,7 @@ export function editFieldsCore(
       if (node.diameter === undefined) number('relief', 'Relief groove', 'mm', (n, ctx) => {
         const thread = n as typeof node;
         if (thread.relief !== undefined) return ctx.num(thread.relief);
-        return typeof thread.pitch === 'number' ? thread.pitch : parameters[thread.pitch.parameter] ?? NaN;
+        return dimNumber(thread.pitch, parameters);
       }, (n, relief) => ({ ...(n as typeof node), relief }));
       for (const [key, label, options] of [
         ['hand', 'Hand', [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }]],

@@ -1,4 +1,4 @@
-import type { Dim, ModelNode, StudioDoc } from '../doc/types';
+import { resolveDim, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
 import type { DisplayEdge } from './mesh';
 import type { Problem } from './references';
 
@@ -9,10 +9,8 @@ export type Parameters = Readonly<Record<string, number>>;
 export const nativeLine = (edge: DisplayEdge) => (edge.nativeLine || edge.nativeFinishLine) &&
   edge.straight && point(edge.a) && point(edge.b) && distinct(edge.a, edge.b);
 export function positiveSize(dim: Dim, parameters: Parameters): boolean {
- const value = typeof dim === 'number' ? dim
-  : dim && typeof dim === 'object' && !Array.isArray(dim) && Object.keys(dim).length === 1
-    && Object.hasOwn(dim,'parameter') && typeof dim.parameter === 'string' && Object.hasOwn(parameters, dim.parameter) ? parameters[dim.parameter] : NaN;
- return typeof value === 'number' && Number.isFinite(value) && value > 0;
+ const value = resolveDim(dim, parameters);
+ return value !== null && value > 0;
 }
 
 export function isHeldConstantFinishGroup(node: ModelNode | undefined): node is HeldFinish {

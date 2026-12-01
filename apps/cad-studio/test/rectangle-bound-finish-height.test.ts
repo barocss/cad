@@ -2,7 +2,7 @@ import { createHistoryFeatureApply } from '../src/state/historyFeatureApply';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rectanglePart, withNode, prefixDoc, type StudioDoc, type ModelNode } from '@barocss/cad-model/engine/doc';
+import { dimNumber, rectanglePart, withNode, prefixDoc, type StudioDoc, type ModelNode } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
 import { signaturesOf } from '@barocss/cad-model/engine/rematch';
 import { toSig } from '@barocss/cad-model/engine/references';
@@ -38,7 +38,7 @@ for (const kind of ['constant', 'chamfer'] as const) test(`Height with bound ${k
   if (finish.kind === 'chamfer' && f.finish.kind === 'chamfer') assert.equal(finish.distance, f.finish.distance);
   if (finish.kind === 'fillet' && f.finish.kind === 'fillet') { assert.equal(finish.radius, f.finish.radius); assert.equal(finish.radii, f.finish.radii); }
   const r = evaluateDoc(out, 2); assert.ok(r.ok, r.ok ? '' : r.error.hint);
-  const numeric = { ...out, nodes: out.nodes.map(n => n.kind === 'chamfer' ? { ...n, distance: 2 } : n.kind === 'fillet' ? { ...n, radius: 2, ...(n.radii ? { radii: n.radii.map(p => ({ ...p, radius: typeof p.radius === 'number' ? p.radius : out.parameters[p.radius.parameter] })) } : {}) } : n) };
+  const numeric = { ...out, nodes: out.nodes.map(n => n.kind === 'chamfer' ? { ...n, distance: 2 } : n.kind === 'fillet' ? { ...n, radius: 2, ...(n.radii ? { radii: n.radii.map(p => ({ ...p, radius: dimNumber(p.radius, out.parameters) })) } : {}) } : n) };
   const expected = evaluateDoc(numeric, 3); assert.ok(expected.ok); if (r.ok && expected.ok) {
     assert.ok(Math.abs(r.bodies[0].volume! - expected.bodies[0].volume!) < 1e-8);
     assert.deepEqual(r.bodies[0].mesh.positions, expected.bodies[0].mesh.positions);

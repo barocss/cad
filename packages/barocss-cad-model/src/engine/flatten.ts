@@ -7,7 +7,7 @@ import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { placedDoc } from './placedDoc';
 import { prefixDoc } from '../doc/graph';
-import type { BodyRef, Dim, MemberSection, ModelNode, StudioDoc } from '../doc/types';
+import { isDimObject, resolveDim, type BodyRef, type Dim, type MemberSection, type ModelNode, type StudioDoc } from '../doc/types';
 import { nextSerial, renameFeatureIds, withIds } from '../doc/ids';
 import { cutsOf } from './assemblyCut';
 import { refusal } from './refusal';
@@ -126,8 +126,7 @@ function inlineParameters(node: ModelNode, parameters: Record<string, number>): 
     if (font && v === font) return v;
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') {
-      const keys = Object.keys(v);
-      if (keys.length === 1 && keys[0] === 'parameter') { const p = (v as { parameter: string }).parameter; return (parameters[p] ?? 0) as Dim; }
+      if (isDimObject(v)) return (resolveDim(v, parameters) ?? 0) as Dim;
       return Object.fromEntries(Object.entries(v).map(([key, x]) => [key, walk(x)]));
     }
     return v;

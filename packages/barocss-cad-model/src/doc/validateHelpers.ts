@@ -1,5 +1,6 @@
 // Shared primitive validation helpers for document recipe validators.
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
+import { resolveDim } from './dim';
 import { fontSourceError } from './fontSource';
 
 export function textRecord(value: unknown): value is Record<string, unknown> {
@@ -7,10 +8,8 @@ export function textRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function textDimension(value: unknown, parameters: Readonly<Record<string, number>>): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= CadPartLimits.length ? value : null;
-  if (!textRecord(value) || Object.keys(value).length !== 1 || typeof value.parameter !== 'string' || !Object.hasOwn(parameters, value.parameter)) return null;
-  const resolved = parameters[value.parameter];
-  return typeof resolved === 'number' && Number.isFinite(resolved) && Math.abs(resolved) <= CadPartLimits.length ? resolved : null;
+  const resolved = resolveDim(value, parameters);
+  return resolved !== null && Number.isFinite(resolved) && Math.abs(resolved) <= CadPartLimits.length ? resolved : null;
 }
 
 export function textVector(value: unknown, bound: boolean): value is [number, number, number] {

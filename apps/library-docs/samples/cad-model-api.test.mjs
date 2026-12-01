@@ -169,8 +169,10 @@ test('parameters: bound as the studio\'s editor binds them, edited by withParame
   assert.deepEqual(narrow.doc.nodes[2].edges, p.doc.nodes[2].edges); // the same named edges
   // #endregion parameters
   assert.throws(() => p.withParameters({ H: 1 }), e => e instanceof BarocssError && e.code === 'PARAMETER_UNKNOWN');
-  // A hole's diameter is stored as a radius, so it can't follow a parameter: refused, never baked in.
-  assert.throws(() => p.parameter('D', 4).hole(b => b.faces().facing('+z'), { d: param('D'), x: 20, y: 20 }),
+  // A hole's diameter binds as a linear scaled radius (`scale: 0.5`), while multi-leaf options like box's `x` still refuse.
+  const holed = p.parameter('D', 4).hole(b => b.faces().facing('+z'), { d: param('D'), x: 20, y: 20 });
+  assert.deepEqual(holed.doc.nodes[3].radius, { parameter: 'D', scale: 0.5 });
+  assert.throws(() => part().parameter('X', 5).box({ w: 10, d: 10, h: 10, x: param('X') }),
     e => e instanceof BarocssError && e.code === 'PARAMETER_UNBINDABLE');
 });
 

@@ -1,5 +1,5 @@
 import { brepMassProperties, CadNumericPolicy, checkBrep, faceGeometry, type Brep } from '@barocss/cad';
-import type { Dim, SketchNode, StudioDoc } from '../doc/types';
+import { dimNumber, dimUsesParameter, type Dim, type SketchNode, type StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { bodyKeyFor } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
@@ -10,8 +10,8 @@ import { closedDuctCircle, isolatedDuctShell, outwardDuctCavity } from './closed
 
 const tolerance = CadNumericPolicy.linearTolerance;
 const near = (a: number, b: number) => Number.isFinite(a) && Math.abs(a - b) <= tolerance;
-const usesParameter = (value: Dim, name: string) => typeof value !== 'number' && value.parameter === name;
-const dimension = (value: Dim, doc: StudioDoc) => typeof value === 'number' ? value : doc.parameters[value.parameter];
+const usesParameter = (value: Dim, name: string) => dimUsesParameter(value, name);
+const dimension = (value: Dim, doc: StudioDoc) => dimNumber(value, doc.parameters);
 const range = (values: number[]): [number, number] => [Math.min(...values), Math.max(...values)];
 const volumeNear = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b)
   && Math.abs(a - b) <= CadNumericPolicy.relativeComparison * Math.max(1, b);

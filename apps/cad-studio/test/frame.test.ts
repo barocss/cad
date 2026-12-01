@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commands } from '@barocss/cad-model/app/commands';
 import { evaluateDoc, evaluatePart, type BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { emptyDoc, featureLabel, rectanglePart, sectionLabel, withNode, type Dim, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, featureLabel, formatDim, rectanglePart, sectionLabel, withNode, type Dim, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { readStudioDoc } from '@barocss/cad-model/engine/migrate';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
@@ -264,7 +264,7 @@ test('D127 the cut list: the palette\'s mitred rectangle of sharp tubes — two 
 
 test('FRk3 legacy channel labels omit absent and literal zero slope; nonzero and parameter labels stay visible', () => {
   const channel = { kind: 'channel' as const, height: 80, width: 40, web: 5, flange: 8, rootRadius: 6 };
-  const dim = (v: Dim) => typeof v === 'number' ? String(v) : v.parameter;
+  const dim = (v: Dim) => formatDim(v);
   assert.equal(sectionLabel(channel, dim), 'C 80×40');
   assert.equal(sectionLabel({ ...channel, flangeSlope: 0 }, dim), 'C 80×40');
   assert.equal(sectionLabel({ ...channel, flangeSlope: .05 }, dim), 'C 80×40 · slope 0.05');

@@ -1,7 +1,7 @@
 import { applyExactSemicylinderFaceEdit, reevaluate, type Brep, type CadPartSnapshot, type Surface } from '@barocss/cad';
 import { canonical } from '../util/revision';
 import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, radialBoreDeleteFaces } from '../doc/validateFaceEdits';
-import type { StudioDoc } from '../doc/types';
+import { dimNumber, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { resolveOffsetPlaneDistance, resolveReplacementPlane } from './offsetPlane';
 
@@ -31,7 +31,7 @@ export function isExactThickenEdit(doc: StudioDoc, snapshot: CadPartSnapshot, in
   if ((edit?.kind !== 'offset-face' && edit?.kind !== 'replace-face') || edit.kind !== node.kind ||
       edit.target !== target || edit.face !== face || stock?.kind !== 'thicken' || stock.mode !== 'exact-cylinder' ||
       parentIndex >= editIndex) return false;
-  const thickness = typeof stock.thickness === 'number' ? stock.thickness : parameters[stock.thickness.parameter];
+  const thickness = dimNumber(stock.thickness, parameters);
   if (thickness !== parent.thickness) return false;
 
   try {

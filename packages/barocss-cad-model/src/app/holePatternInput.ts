@@ -1,4 +1,4 @@
-import type { Dim, ModelNode } from '../doc/types';
+import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 
 export function holeRowSpacingProblem(step: readonly [number, number], diameter: number): string | undefined {
   if (!step.every(Number.isFinite)) return 'Enter finite coordinates for the row step.';
@@ -16,7 +16,7 @@ export function holePatternEditProblem(before: ModelNode, after: ModelNode, para
   if (before.kind !== 'hole' || after.kind !== 'hole') return;
   const prior = before.pattern, next = after.pattern;
   if (!prior || !next || next.count <= 1) return;
-  const value = (dimension: Dim) => typeof dimension === 'number' ? dimension : parameters[dimension.parameter];
+  const value = (dimension: Dim) => dimNumber(dimension, parameters);
   if ('step' in prior && 'step' in next) {
     if (before.radius === after.radius && prior.step[0] === next.step[0] && prior.step[1] === next.step[1]
       && prior.count === next.count) return;

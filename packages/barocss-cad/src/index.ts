@@ -455,6 +455,7 @@ export type { MassProperties } from './brep/solid-mass.js';
 export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
 export type { MassInertiaAxis } from './brep/axis-inertia.js';
 export { evaluateCadPart, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
+export { resolveCadPartDim, cadPartDimParameters, isCadPartDimLinear, isCadPartDimExpr, isCadPartDimObject, type CadPartDimLinear, type CadPartDimExpr } from './part/part-dim.js';
 export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';

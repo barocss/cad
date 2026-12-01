@@ -1,5 +1,5 @@
 import { tessellateBrep } from '@barocss/cad';
-import { emptyDoc, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
+import { dimNumber, emptyDoc, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
 import { brepsFor } from '../engine/evaluate';
 import { featureId } from '../doc/ids';
 
@@ -33,7 +33,7 @@ export function newCasualPlate(): StudioDoc {
   };
 }
 
-const dimValue = (v: Dim, d: StudioDoc) => typeof v === 'number' ? v : d.parameters[v.parameter];
+const dimValue = (v: Dim, d: StudioDoc) => dimNumber(v, d.parameters);
 
 export function inspectCasualPlate(doc: StudioDoc): Result<PlateDocument> {
   const [sketch, plate, a, b] = doc.nodes;

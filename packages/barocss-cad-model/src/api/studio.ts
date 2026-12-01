@@ -82,16 +82,16 @@ function apply(doc: StudioDoc, spec: FeatureSpec, body: string | null): StudioDo
 
 /**
  * R7.4d: which of a verb's options take a parameter in the studio, and where — the node, counted from the first one the
- * command adds, and the feature editor's field there. It is the ƒ editor's own set: a field whose value lands as it is
- * in one place (a hole's diameter is stored as a radius; a box's width, when it doesn't start at 0, is the sketch's
- * x + w).
+ * command adds, the feature editor's field there, and an optional multiplier when the option's unit differs from the
+ * editor field (e.g. cylinder's `r` binds via `dia` with multiplier `2` so `sketch.radius` becomes `{ parameter: R }`).
  */
-const BINDS: Record<string, Record<string, readonly [node: number, field: string]>> = {
+type BindTarget = readonly [node: number, field: string] | readonly [node: number, field: string, scale: number];
+const BINDS: Record<string, Record<string, BindTarget>> = {
   box: { w: [1, 'w'], d: [1, 'd'], h: [1, 'h'] },
-  cylinder: { x: [1, 'cc0'], y: [1, 'cc1'], h: [1, 'h'] },
+  cylinder: { r: [1, 'dia', 2], x: [1, 'cc0'], y: [1, 'cc1'], h: [1, 'h'] },
   extrude: { h: [1, 'h'] },
   revolve: { deg: [1, 'deg'] },
-  hole: { x: [0, 'c0'], y: [0, 'c1'] },
+  hole: { d: [0, 'dia'], x: [0, 'c0'], y: [0, 'c1'], depth: [0, 'depth'] },
   fillet: { radius: [0, 'r'], endRadius: [0, 'r1'] },
   chamfer: { distance: [0, 'd'], distance2: [0, 'd2'] },
   shell: { t: [0, 't'] },
@@ -112,7 +112,7 @@ function bound(doc: StudioDoc, command: string, first: number, given: Bound): St
   for (const { option, parameter } of given) {
     const at = BINDS[command]?.[option];
     if (!at) throw refuse('PARAMETER_UNBINDABLE', `${command}'s ${option} can't take a parameter (in the studio its options that do are ${bindable(command)})`);
-    doc = bindParameter(doc, { feature: first + at[0], value: at[1], parameter });
+    doc = bindParameter(doc, { feature: first + at[0], value: at[1], parameter, ...(at[2] !== undefined ? { scale: at[2] } : {}) });
   }
   return doc;
 }

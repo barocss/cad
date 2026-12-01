@@ -10,6 +10,7 @@ import * as React from 'react';
 import {
   evaluateCadPart,
   reevaluate,
+  resolveCadPartDim,
   tessellateBrep,
   type CadPartAxis,
   type CadPartDim,
@@ -248,7 +249,7 @@ class DslCompilerSession {
   }
 
   private numericValue(dim: CadPartDim): number {
-    return isParam(dim) ? this.parameters[dim.parameter] : dim;
+    return resolveCadPartDim(dim, this.parameters) ?? NaN;
   }
 
   private checkPoint2(value: unknown, label: string): CadDslPoint2 {

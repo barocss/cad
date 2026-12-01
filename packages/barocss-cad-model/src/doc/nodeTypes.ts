@@ -6,10 +6,12 @@ import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from 
 import type { BoundConstraint3D } from './renderTypes';
 import type { SketchLinearPattern, SketchReferenceDimension, SketchRule } from './sketchTypes';
 
+import type { Dim } from './dim';
+
 export type { BearingHousingRef } from './refTypes';
+export type { Dim, DimExpr, DimLinear } from './dim';
 
 export type Axis = 'x' | 'y' | 'z';
-export type Dim = number | { parameter: string };
 /** A loft section: a legacy height or an explicit world-mm frame, never both. */
 export type LoftSection = { sketch: number } & ({ z: Dim; frame?: never } | { frame: LoftSectionFrame; z?: never });
 /** A cam's motion laws (R12c.6a, D160): closed forms, the kernel's. */

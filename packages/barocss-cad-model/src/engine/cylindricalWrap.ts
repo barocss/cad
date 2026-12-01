@@ -1,5 +1,5 @@
 import { refusal } from './refusal';
-import type { StudioDoc } from '../doc/types';
+import { dimNumber, type StudioDoc } from '../doc/types';
 import type { BodyResult } from './evaluate';
 import type { DisplayFace, NativeDisplayFace } from './mesh';
 
@@ -16,7 +16,7 @@ export function cylindricalWrapRadius(doc: StudioDoc, body: BodyResult): number 
   const source = body.ref ? doc.nodes[body.ref.node] : undefined;
   const sketch = source?.kind === 'extrude' ? doc.nodes[source.sketch] : undefined;
   if (!sketch || sketch.kind !== 'sketch' || sketch.profile !== 'circle') throw refusal('BAD_REFERENCE', 'Cylindrical wrap: select one original circle extrusion.');
-  const radius = typeof sketch.radius === 'number' ? sketch.radius : doc.parameters[sketch.radius.parameter];
+  const radius = dimNumber(sketch.radius, doc.parameters);
   if (!Number.isFinite(radius) || radius <= 0) throw refusal('VALUE', 'Cylindrical wrap: the authored cylinder radius is unavailable.');
   return radius;
 }

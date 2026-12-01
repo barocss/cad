@@ -1,4 +1,4 @@
-import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { isPlainDimRef, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
 import { prepareLinearPatternHoleEdit } from '../app/patternHoleSpacing';
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
@@ -19,7 +19,7 @@ function affected(before:StudioDoc,next:StudioDoc):boolean {
   if(hole.kind!=='hole'||hole.held||hole.suppressed||typeof hole.face!=='string'||!/@\d+(?:#\d+)?$/.test(hole.face))continue;
   const index=hole.parent.node,a=before.nodes[index],b=next.nodes[index];
   for(const pattern of [a,b]){
-   if(pattern?.kind!=='linear-pattern'||!record(pattern.spacing)||typeof pattern.spacing.parameter!=='string')continue;
+   if(pattern?.kind!=='linear-pattern'||!isPlainDimRef(pattern.spacing))continue;
    const key=pattern.spacing.parameter;
    if(Object.hasOwn(before.parameters,key)!==Object.hasOwn(next.parameters,key)||!Object.is(before.parameters[key],next.parameters[key])
     ||a?.kind!=='linear-pattern'||b?.kind!=='linear-pattern'||!same(a.spacing,b.spacing))return true;
@@ -47,7 +47,7 @@ export function prepareParameterPatternHoleSpacing(before:StudioDoc,next:StudioD
  const ids=before.nodes.map(n=>n.id);if(ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==4)fail();
  const outputs=Object.entries(before.outputs);if(outputs.length!==1||outputs[0][0]!==bodyKeyFor(before.nodes,3,'solid')||!same(outputs[0][1],{node:3,side:'solid'}))fail();
  const binding=pattern.spacing;
- if(!record(binding)||!only(binding,['parameter'])||!Object.hasOwn(binding,'parameter')||typeof binding.parameter!=='string')fail();
+ if(!isPlainDimRef(binding))fail();
  const key=binding.parameter,keys=Object.keys(before.parameters),oldPitch=before.parameters[key],newPitch=next.parameters[key];
  if(!Object.hasOwn(before.parameters,key)||!Object.hasOwn(next.parameters,key)||keys.length!==Object.keys(next.parameters).length
   ||!keys.every(k=>Object.hasOwn(next.parameters,k)&&(k===key||same(before.parameters[k],next.parameters[k])))

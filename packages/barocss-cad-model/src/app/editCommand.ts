@@ -7,7 +7,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 import { bandSurfaceEditCommand } from './bandSurfaceCommand';
 import { dropStaleMade, parentsOf, prefixDoc } from '../doc/graph';
 import { featureLabel } from '../doc/labels';
-import type { ModelNode, SketchNode, StudioDoc } from '../doc/types';
+import { dimNumber, type ModelNode, type SketchNode, type StudioDoc } from '../doc/types';
 import { toWorld } from '../sketch/plane';
 import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
@@ -89,7 +89,7 @@ function placedHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Ha
     const box = ctx.splitSourceBounds.bounds;
     if (box.min.every((value, i) => Number.isFinite(value) && Number.isFinite(box.max[i]) && value <= box.max[i])) {
       const normal: V3 = n.normal ?? [n.axis === 'x' ? 1 : 0, n.axis === 'y' ? 1 : 0, n.axis === 'z' ? 1 : 0];
-      const at = typeof n.at === 'number' ? n.at : ctx.doc.parameters[n.at.parameter];
+      const at = dimNumber(n.at, ctx.doc.parameters);
       return splitPlaneHandle(box, normal, at);
     }
   }
@@ -97,7 +97,7 @@ function placedHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Ha
     const sides = ctx.bodies.filter(body => body.ref?.node === index);
     if (sides.length !== 2 || !sides.some(body => body.ref?.side === 'negative')
       || !sides.some(body => body.ref?.side === 'positive')) return [];
-    const at = typeof n.at === 'number' ? n.at : ctx.doc.parameters[n.at.parameter];
+    const at = dimNumber(n.at, ctx.doc.parameters);
     return splitPlaneHandle(boundsOf(sides), n.normal, at);
   }
   const box = madeBounds(ctx, index); if (!box) return [];
@@ -302,7 +302,7 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
     ...(node.kind === 'split' ? { steps: (ctx: Ctx, v: Values) => {
       const current = edited(ctx.doc.nodes, index, v, ctx.doc.parameters)[index];
       if (current.kind !== 'split' || splitPlaneProblem(current)) return [];
-      const at = typeof current.at === 'number' ? current.at : ctx.doc.parameters[current.at.parameter];
+      const at = dimNumber(current.at, ctx.doc.parameters);
       return Number.isFinite(at) ? [{ label: 'Plane', text: `${current.normal ? splitPlaneText(current.normal) : current.axis.toUpperCase()} = ${at}`, done: true }] : [];
     } } : {}),
     build: (ctx, v) => {

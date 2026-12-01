@@ -17,7 +17,7 @@ import { countersinkHistoryProblem } from '../app/countersinkHistoryInput';
 import { nodeFilletType } from '../app/filletFamily';
 import { FilletTypeFields } from './FilletTypeFields';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { featureLabel, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { dimNumber, featureLabel, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureId } from '@barocss/cad-model/engine/ids';
 import { detachFaceEndExtrude } from '@barocss/cad-model/engine/faceEndExtrude';
 import type { FaceEndDistanceReply } from '../engine/client';
@@ -142,8 +142,8 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   };
   const node = draft[index];
   const drillTotalDepth = node?.kind === 'blind-drill-hole' ? (() => {
-    const radius = typeof node.radius === 'number' ? node.radius : parameters[node.radius.parameter];
-    const depth = typeof node.depth === 'number' ? node.depth : parameters[node.depth.parameter];
+    const radius = dimNumber(node.radius, parameters);
+    const depth = dimNumber(node.depth, parameters);
     return radius > 0 && depth > 0 ? depth + blindDrillPointHeight(radius) : null;
   })() : null;
   const loftGuides = originalLoft?.guides;

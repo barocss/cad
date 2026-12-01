@@ -4,7 +4,7 @@ import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // value. The studio's Parameters panel, the agent's features.parameters action and the facade's withParameters call
 // these. Pure: the document is evaluated by whoever uses it. The codes and texts are the facade's
 // (packages/barocss-cad/src/api/part.ts): PARAMETER_UNKNOWN, PARAMETER_NAME, VALUE, PARAMETER_UNBINDABLE.
-import type { ModelNode, StudioDoc } from '../doc/types';
+import { dimUsesParameter, isDimObject, renameDimParameter, type ModelNode, type StudioDoc } from '../doc/types';
 import { nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
@@ -63,12 +63,13 @@ export function removeParameter(doc: StudioDoc, name: string): StudioDoc {
 }
 
 /** Where a parameter goes: a feature (its index, or its stable id) and its value's key, as edit_feature names them. */
-export interface Binding { feature: number | string; value: string; parameter: string }
+export interface Binding { feature: number | string; value: string; parameter: string; scale?: number }
 /**
  * A feature's value bound to a parameter (the feature editor's ƒ): the value becomes the parameter's, held by
- * reference at the one place the value is written. A value written to more than one place, or not as it is (a
- * diameter stored as a radius), can't take one (PARAMETER_UNBINDABLE). A supported mixed-outline
- * LINE length uses an explicit driven-sketch recipe and solves its numeric seed at document evaluation.
+ * reference (or a linear affine expression when the stored leaf is scaled/offset, such as diameter → radius or
+ * rectangle width at non-zero origin) at the one place the value is written. A value written to more than one place
+ * can't take one (PARAMETER_UNBINDABLE). A supported mixed-outline LINE length uses an explicit driven-sketch recipe
+ * and solves its numeric seed at document evaluation.
  */
 export function bindParameter(doc: StudioDoc, b: Binding): StudioDoc {
   checkKnown(doc, [b.parameter]);
@@ -76,7 +77,7 @@ export function bindParameter(doc: StudioDoc, b: Binding): StudioDoc {
   if (!Number.isInteger(i) || i < 0 || i >= doc.nodes.length) throw refusal('NO_FEATURE', `no feature ${JSON.stringify(b.feature)} (features 0–${doc.nodes.length - 1})`);
   const fields = editFields(doc.nodes, i, doc.parameters), f = fields.find(x => x.key === b.value);
   if (!f || f.kind !== 'number' || !('bind' in f)) throw refusal('PARAMETER_UNBINDABLE', `feature ${i}'s ${b.value} can't take a parameter (its values that can are ${fields.filter(x => x.kind === 'number' && 'bind' in x).map(x => x.key).join(', ') || 'none'})`);
-  const nodes = (f as BindableField).bind(doc.nodes, b.parameter);
+  const nodes = (f as BindableField).bind(doc.nodes, b.parameter, b.scale);
   if (!nodes) throw refusal('PARAMETER_UNBINDABLE', `feature ${i}'s ${b.value} doesn't land as it is in one place, so it can't take ${b.parameter}`);
   return { ...doc, nodes };
 }
@@ -92,10 +93,9 @@ export const parameterUses = (nodes: readonly ModelNode[], name: string) => node
 export function referencesRenamed(nodes: readonly ModelNode[], from: string, to: string | number): ModelNode[] {
   return nodes.map(n => renamed(n, from, to) as ModelNode);
 }
-const isReference = (v: unknown, name: string): boolean => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 1 && (v as { parameter?: unknown }).parameter === name;
 function renamed(v: unknown, from: string, to: string | number): unknown {
   if (!v || typeof v !== 'object') return v;
-  if (isReference(v, from)) return typeof to === 'number' ? to : { parameter: to };
+  if (isDimObject(v)) return renameDimParameter(v, from, to);
   if (Array.isArray(v)) {
     let out: unknown[] | null = null;
     for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= v.slice())[i] = y; }
@@ -107,7 +107,7 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
 }
 function uses(v: unknown, name: string): boolean {
   if (!v || typeof v !== 'object') return false;
-  if (isReference(v, name)) return true;
+  if (isDimObject(v)) return dimUsesParameter(v, name);
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
   for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;
   return false;
