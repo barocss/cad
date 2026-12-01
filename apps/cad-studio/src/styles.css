@@ -940,43 +940,6 @@ button.chip.snap:hover { background: #3a3c41; }
 :root[data-theme='light'] .error-diag-entity-chip { background: #ffe8d2; border-color: #e2995a; color: #7a3b0a; }
 :root[data-theme='light'] .hud-error-code { background: #ffe4cc; border-color: #e2995a; color: #9c3b07; }
 
-/* Collision-Aware Contact Stop toolbar chip, HUD row, and viewport overlay (#1186). */
-.contact-stop-group { display: inline-flex; align-items: center; gap: 3px; }
-.contact-stop-toggle.on { background: #10b981 !important; border-color: #10b981 !important; color: #052e22 !important; font-weight: 600; }
-.contact-stop-clearance { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 6px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.14); color: var(--text); }
-.contact-stop-clearance-input { width: 42px; border: 0; background: transparent; color: inherit; font-size: 11px; text-align: right; outline: none; }
-.contact-stop-clearance-unit { font-size: 10px; opacity: 0.8; }
-
-.contact-stop-hud { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
-.contact-stop-hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.contact-stop-hud-label { font-size: 11.5px; color: var(--text-2); font-weight: 500; }
-.contact-stop-hud-btn { height: 22px !important; padding: 0 9px !important; font-size: 11px !important; }
-.contact-stop-hud-btn.on { background: #10b981 !important; color: #052e22 !important; font-weight: 600; }
-.contact-stop-hud-status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.16); color: #6ee7b7; font-size: 11px; font-weight: 600; }
-.contact-stop-hud-status.overlap { border-color: rgba(245, 158, 11, 0.65); background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-.contact-stop-hud-dot { width: 7px; height: 7px; border-radius: 999px; background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.85); }
-.contact-stop-hud-status.overlap .contact-stop-hud-dot { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.85); }
-
-.vp-overlay .contact-stop-hit .contact-stop-face-tri { fill: rgba(16, 185, 129, 0.22); stroke: none; }
-.vp-overlay .contact-stop-hit .contact-stop-face-edge { stroke: #34d399; stroke-width: 2.2; stroke-linecap: round; }
-.vp-overlay .contact-stop-hit .contact-stop-halo { fill: rgba(16, 185, 129, 0.22); stroke: #34d399; stroke-width: 1.5; }
-.vp-overlay .contact-stop-hit .contact-stop-dot { fill: #10b981; stroke: #ecfdf5; stroke-width: 1.5; }
-.vp-overlay .contact-stop-hit .contact-stop-normal { stroke: #6ee7b7; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 3 2; }
-.vp-overlay .contact-stop-hit .contact-stop-leader { stroke: #34d399; stroke-width: 1.25; stroke-opacity: 0.85; }
-.vp-overlay .contact-stop-hit .contact-stop-badge-bg { fill: #0a1f1a; stroke: #10b981; stroke-width: 1.5; }
-.vp-overlay .contact-stop-hit .contact-stop-badge-dot { fill: #34d399; }
-.vp-overlay .contact-stop-hit .contact-stop-badge-text { fill: #d1fae5; font: 600 11.5px var(--mono); font-variant-numeric: tabular-nums; }
-
-.vp-overlay .contact-stop-overlap .contact-stop-face-tri { fill: rgba(245, 158, 11, 0.24); stroke: none; }
-.vp-overlay .contact-stop-overlap .contact-stop-face-edge { stroke: #fbbf24; stroke-width: 2.2; stroke-linecap: round; }
-.vp-overlay .contact-stop-overlap .contact-stop-halo { fill: rgba(245, 158, 11, 0.25); stroke: #fbbf24; stroke-width: 1.5; }
-.vp-overlay .contact-stop-overlap .contact-stop-dot { fill: #f59e0b; stroke: #fffbeb; stroke-width: 1.5; }
-.vp-overlay .contact-stop-overlap .contact-stop-normal { stroke: #fcd34d; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 3 2; }
-.vp-overlay .contact-stop-overlap .contact-stop-leader { stroke: #fbbf24; stroke-width: 1.25; }
-.vp-overlay .contact-stop-overlap .contact-stop-badge-bg { fill: #261a05; stroke: #f59e0b; stroke-width: 1.5; }
-.vp-overlay .contact-stop-overlap .contact-stop-badge-dot { fill: #fbbf24; }
-.vp-overlay .contact-stop-overlap .contact-stop-badge-text { fill: #fef3c7; font: 600 11.5px var(--mono); font-variant-numeric: tabular-nums; }
-
 :root[data-theme='light'] .contact-stop-toggle.on { background: #059669 !important; border-color: #059669 !important; color: #ffffff !important; }
 :root[data-theme='light'] .contact-stop-clearance { background: #ecfdf5; border-color: #10b981; color: #064e3b; }
 :root[data-theme='light'] .contact-stop-hud-status { background: #ecfdf5; border-color: #10b981; color: #065f46; }
@@ -987,3 +950,20 @@ button.chip.snap:hover { background: #3a3c41; }
 :root[data-theme='light'] .vp-overlay .contact-stop-overlap .contact-stop-badge-bg { fill: #fffbeb; stroke: #d97706; }
 :root[data-theme='light'] .vp-overlay .contact-stop-overlap .contact-stop-badge-dot { fill: #d97706; }
 :root[data-theme='light'] .vp-overlay .contact-stop-overlap .contact-stop-badge-text { fill: #78350f; }
+
+.param-entry { display: flex; flex-direction: column; gap: 3px; padding: 3px 4px; border-radius: 6px; }
+.param-entry.is-selected { background: rgba(95, 168, 255, 0.08); }
+.param-uses-btn { min-width: 28px; height: 22px; padding: 0 5px; border-radius: 5px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+.param-uses-btn:not(:disabled):hover, .param-uses-btn.is-open { color: var(--ink); border-color: var(--accent); background: rgba(95, 168, 255, 0.12); }
+.param-uses-btn:disabled { opacity: 0.45; cursor: default; }
+.param-driven-val { width: 64px; text-align: right; font-size: 12px; color: var(--ink); padding: 2px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.05); }
+.param-driven-badge { font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(95, 208, 138, 0.45); color: #7be3a5; background: rgba(95, 208, 138, 0.12); }
+.param-used-by { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; margin-top: 2px; border-left: 2px solid var(--accent); background: rgba(255, 255, 255, 0.03); border-radius: 0 4px 4px 0; }
+.param-used-by-title { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.param-used-by-list { display: flex; flex-direction: column; gap: 2px; }
+.param-used-chip { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 2px 6px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--ink); font-size: 11px; text-align: left; cursor: pointer; }
+.param-used-chip:hover { background: rgba(95, 168, 255, 0.14); }
+.param-used-chip.is-highlighted { background: rgba(95, 168, 255, 0.22); border-color: var(--accent); font-weight: 600; }
+:root[data-theme='light'] .param-driven-badge { color: #196b2c; background: rgba(25, 107, 44, 0.1); border-color: rgba(25, 107, 44, 0.35); }
+:root[data-theme='light'] .param-driven-val { background: rgba(0, 0, 0, 0.05); }
+:root[data-theme='light'] .param-used-by { background: rgba(0, 0, 0, 0.03); }

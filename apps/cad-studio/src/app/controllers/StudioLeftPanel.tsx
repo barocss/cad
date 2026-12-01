@@ -28,7 +28,8 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     spec, specRunning, specStale, failingOnly, setFailingOnly, setRequirement,
     historyOpen, setHistoryOpen, saveShared, referenceLabels, refMarks, refProblems, refChoices,
     previewReference, settleRef, showRefChoices,
-    parameterActions, versionsVisible, project, makeVersion, compareBase, setCompareBase,
+    parameterActions, drivenState, highlightedUsage, selectParameterUsage, submitDriven,
+    versionsVisible, project, makeVersion, compareBase, setCompareBase,
     evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
     candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart, modelExports,
   } = c;
@@ -56,7 +57,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
       : null,
   };
 
-  const paramCount = Object.keys(doc.parameters).length;
+  const paramCount = Object.keys(doc.parameters).length + drivenState.entries.length;
   const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances);
   const browserReadout = resolveBrowserBodyReadout({
     rootBodyCount: bodies.length,
@@ -127,6 +128,11 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
         <>
           <ParametersPanel
             doc={doc}
+            bodies={bodies}
+            drivenValues={drivenState.values}
+            highlightedUsage={highlightedUsage}
+            onSelectUsage={selectParameterUsage}
+            onDrivenChange={submitDriven}
             onChange={parameterActions.submit}
             onError={parameterActions.invalidInput}
             onClose={() => setLeftPanelTab('tree')}

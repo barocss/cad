@@ -7,7 +7,7 @@ import {
   addLinearPattern, addReferenceDimension, applyConstraint, axisDiameterGeometry, axisDiameterKey, circleDimensionKeys,
   circlePairKeys, constraintOptions, convertReferenceToDriving, dimensionKey, edgeCircleGapKey, findDerivedPatternCircle,
   isSettled, patternCopyDimensionKeys, pointDimensionKeys, redundancy, removeLinearPattern, removeReferenceDimension,
-  resolveReferenceDimension, updateLinearPattern, type ConstraintKind, type EditRefusalClassification, type Polygon,
+  renameReferenceDimension, resolveReferenceDimension, updateLinearPattern, type ConstraintKind, type EditRefusalClassification, type Polygon,
   type ReferenceDimensionKind, type SketchLinearPattern, type SketchPatternAxis, type SketchPick,
 } from '@barocss/cad-model/sketch/rules';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
@@ -339,11 +339,38 @@ export function ConstraintTools({ shape: s, owner, solved, conflictIds, document
       <div className="card-title" style={{ marginTop: 10 }}>REFERENCE DIMENSIONS · {resolvedRefs.length}</div>
       <div role="list" aria-label="Reference dimensions">
         {resolvedRefs.map(item => (
-          <div key={item.ref.id} className="cons-row" role="listitem" data-reference-id={item.ref.id}>
+          <div key={item.ref.id} className="cons-row" role="listitem" data-reference-id={item.ref.id} style={{ flexWrap: 'wrap', gap: 4 }}>
             <div className="kv">
-              <span>{item.label}</span>
+              <span>{item.ref.name ? `${item.ref.name} · ${item.label}` : item.label}</span>
               <b>{item.ok ? `(${Math.round(item.value * 1e4) / 1e4}) REF` : 'Unresolved'}</b>
             </div>
+            <input
+              type="text"
+              data-sketch-action
+              className="mono"
+              style={{ width: 92 }}
+              aria-label={`Driven name for ${item.label}`}
+              placeholder="Name…"
+              defaultValue={item.ref.name ?? ''}
+              key={`refn-${item.ref.id}-${item.ref.name ?? ''}`}
+              onBlur={e => {
+                const trimmed = e.currentTarget.value.trim();
+                if (trimmed === (item.ref.name ?? '')) return;
+                if (trimmed && !/^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(trimmed)) {
+                  setRefused('Name must start with a letter or _ and contain only letters, digits and _.');
+                  e.currentTarget.value = item.ref.name ?? '';
+                  return;
+                }
+                if (trimmed && documentScope?.parameters && Object.hasOwn(documentScope.parameters, trimmed)) {
+                  setRefused(`Parameter ${trimmed} already exists.`);
+                  e.currentTarget.value = item.ref.name ?? '';
+                  return;
+                }
+                setRefused(null);
+                onShape(renameReferenceDimension(s, item.ref.id, trimmed || undefined));
+              }}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } e.stopPropagation(); }}
+            />
             {item.ok && (
               <button
                 type="button"

@@ -61,7 +61,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     material, setMaterial, showBox, setShowBox, inertiaAt, setInertiaAt,
     sketchSession, loadBendTable, setFlatView, setCutListView, separate,
     vertexExtrude, matchBoxDimensions, edgeInspection,
-    commandDoc, ctx, discardFeatureDraft, replaceRevolveAxis, startRevolveAxisReplacement,
+    commandDoc, ctx, effectiveParameters, discardFeatureDraft, replaceRevolveAxis, startRevolveAxisReplacement,
     editPivotFace, parameterEdit, applyRoundedInsetEdit, insetSource, insetRelink,
     insetReview, midpointReview, midpointSketch, cancelNativeReview,
     stageFeatureCandidate, publishFilletStations, replacementEndpointLocations,
@@ -456,7 +456,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             {edgeInspection.combControls}
             {editNode !== null && (
               <HistoryFeatureEditor
-                model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession }}
+                model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}
                 owner={{
                   document: () => docNow.current,
                   evaluated: () => evaluatedRef.current,

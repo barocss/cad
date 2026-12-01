@@ -269,26 +269,27 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     commitDraft(sketch, bandRemove(sketch));
   };
   /** Reopens the sketch node `index` in the sketcher (Select tool, its kept constraints back); Finish writes it back in place. */
-  const editSketch = (index: number) => {
-    const stored = doc.nodes[index];
-    if (doc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
+  const editSketch = (index: number, docOverride?: StudioDoc) => {
+    const sourceDoc = docOverride ?? doc;
+    const stored = sourceDoc.nodes[index];
+    if (sourceDoc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
       setToast({ title: 'Rounded inset is read-only', hint: 'Open another part to edit it.', detail: '' });
       return;
     }
     if (stored?.kind === 'driven-sketch') { setToast({ title: 'Cannot edit sketch', hint: 'Unbind the line length before editing this sketch.', detail: '' }); return; }
     if (stored?.kind !== 'sketch') return;
-    if (doc.nodes.some(node => node.kind === 'region-extrude' && node.sketch === index)) {
+    if (sourceDoc.nodes.some(node => node.kind === 'region-extrude' && node.sketch === index)) {
       setToast({ title: 'Region source is locked', hint: 'Remove the region extrusion before editing its source sketch.', detail: '' });
       return;
     }
     let node: SketchNode;
     try {
-      node = stored.association !== undefined ? resolveAssociativeSketch(doc, index) : currentPocketSketch(doc, index);
+      node = stored.association !== undefined ? resolveAssociativeSketch(sourceDoc, index) : currentPocketSketch(sourceDoc, index);
     }
     catch (error) { setToast({ title: 'Cannot open linked sketch', hint: error instanceof Error ? error.message : String(error), detail: '' }); return; }
     // Bound dimensions open as the parameters' current values; a missing parameter refuses the reopen.
     let reopened: ReturnType<typeof sketchShapes>;
-    try { reopened = sketchShapes(node, doc.parameters); }
+    try { reopened = sketchShapes(node, sourceDoc.parameters); }
     catch (error) { setToast({ title: 'Cannot open sketch', hint: error instanceof Error ? error.message.replace(/^\[[A-Z_]+\] /, '') : String(error), detail: '' }); return; }
     const { shape, done, positional } = reopened;
     let plane: SketchPlane = node.plane ? { origin: [...node.plane.origin], normal: [...node.plane.normal], xAxis: [...node.plane.xAxis] } : xyPlane();
@@ -296,9 +297,9 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     if (node.planeRef !== undefined) {
       try {
         const brepMap = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
-        for (const item of partBreps(doc)) {
-          const ref = bodyNodeOf(doc.nodes, item.key);
-          const feature = ref ? featureId(doc.nodes, ref.node) : item.key;
+        for (const item of partBreps(sourceDoc)) {
+          const ref = bodyNodeOf(sourceDoc.nodes, item.key);
+          const feature = ref ? featureId(sourceDoc.nodes, ref.node) : item.key;
           const outId = ref?.side === 'negative' ? `${feature}/0`
             : ref?.side === 'positive' ? `${feature}/1`
               : ref?.side.startsWith('part') ? `${feature}/${ref.side.slice(4)}`
@@ -306,7 +307,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
           brepMap.set(outId, item.brep);
           brepMap.set(feature, item.brep);
         }
-        plane = evaluatePlaneAlongPathNode(doc, node.planeRef, undefined, brepMap).plane;
+        plane = evaluatePlaneAlongPathNode(sourceDoc, node.planeRef, undefined, brepMap).plane;
         constructionAnchor = { kind: 'construction', offset: 0, planeRef: node.planeRef, constructionPlane: plane };
       } catch (error) {
         setToast({ title: 'Cannot open sketch', hint: error instanceof Error ? error.message : String(error), detail: '' });
@@ -317,7 +318,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     const floor = node.pocketFloor && node.on ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, pocketFloor: node.pocketFloor } } : undefined;
     const anchor = constructionAnchor ?? floor;
     const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(anchor ? { anchor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
-    reopenedDraft.current = { doc, source: stored, draft, recoveredLengths: new WeakSet() };
+    reopenedDraft.current = { doc: sourceDoc, source: stored, draft, recoveredLengths: new WeakSet() };
     setSketch(draft);
     if (autoFrameReopened) { const [min, max] = sketchRegion(bodies, plane); viewport.current?.frameSketch(min, max, plane); }
   };
@@ -350,12 +351,16 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     return opened;
   }
 
-  const finishSketch = useCallback(() => {
+  const finishSketch = useCallback((options?: { onFinished?: (outcome: { empty: boolean; nextDoc: StudioDoc; sketchIndex?: number; nextSelection: Selection }) => void }) => {
     if (!canChangeDocument()) return;
     if (sketch?.editNode !== undefined && (doc.nodes[sketch.editNode]?.kind === 'driven-sketch' || docNow.current.nodes[sketch.editNode]?.kind === 'driven-sketch')) {
       setToast({ title: 'Cannot edit sketch', hint: 'Unbind the line length before editing this sketch.', detail: '' }); return;
     }
-    if (!sketch || (!sketch.shape && !sketch.done?.length)) { setSketch(null); return; }
+    if (!sketch || (!sketch.shape && !sketch.done?.length)) {
+      setSketch(null);
+      if (sketch) options?.onFinished?.({ empty: true, nextDoc: doc, nextSelection: emptySel });
+      return;
+    }
     const opened = reopenedDraft.current;
     const stored = sketch.editNode === undefined ? undefined : doc.nodes[sketch.editNode];
     // Keep the source and history of an unchanged sketch. Legacy positional sides still need migration.
@@ -365,6 +370,11 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       && sketch.band === opened.draft.band && sketch.association === opened.draft.association
       && sketch.associationDetached === opened.draft.associationDetached) {
       setSketch(null);
+      if (sketch.editNode !== undefined) {
+        const sel: Selection = { ...emptySel, sketches: [sketch.editNode] };
+        setSelection(sel);
+        options?.onFinished?.({ empty: false, nextDoc: doc, sketchIndex: sketch.editNode, nextSelection: sel });
+      }
       return;
     }
     const requestedGeneration = sketchGeneration.current;
@@ -432,6 +442,11 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       // A tool change or an undone draft edit can rebuild the same authored sketch.
       if (!sketch.positional && stored.kind === 'sketch' && canonical(replacement) === canonical(stored)) {
         setSketch(null);
+        const sel: Selection = { ...emptySel, sketches: [at] };
+        if (options?.onFinished) {
+          setSelection(sel);
+          options.onFinished({ empty: false, nextDoc: doc, sketchIndex: at, nextSelection: sel });
+        }
         return;
       }
       const edited = { ...doc, nodes: dropStaleMade(doc.nodes, doc.nodes.map((n, k) => k === at ? replacement : n)) };
@@ -441,24 +456,36 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       const candidate = linked || usesLinkedAxis ? next : prefixDoc(next, marker ?? next.nodes.length);
       evaluateFinish(candidate, () => {
         if (!commit(next)) return;
+        const committed = docNow.current;
         setSketch(null);
-        if (rebound.dropped.length) setToast(droppedBindingsToast(rebound.dropped));
+        const sel: Selection = { ...emptySel, sketches: [at] };
+        if (options?.onFinished) {
+          setSelection(sel);
+          options.onFinished({ empty: false, nextDoc: committed, sketchIndex: at, nextSelection: sel });
+        } else if (rebound.dropped.length) {
+          setToast(droppedBindingsToast(rebound.dropped));
+        }
       });
       return;
     }
     // A finished sketch is a feature of its own (it remembers the body it was drawn on): picked, ready
     // for Extrude, Revolve, Pipe or Loft.
     const base = sketch.base ?? null, next = withNode(doc, { ...placedNode, ...(base ? { on: base } : {}) } as SketchNode);
+    const sketchIndex = next.nodes.length - 1;
+    const nextSelection: Selection = { ...emptySel, sketches: [sketchIndex] };
     if (sketch.association || pocketFloor) {
       evaluateFinish(next, () => {
         if (!commit(next)) return;
+        const committed = docNow.current;
         setSketch(null);
-        setSelection({ ...emptySel, sketches: [next.nodes.length - 1] });
+        setSelection(nextSelection);
+        options?.onFinished?.({ empty: false, nextDoc: committed, sketchIndex, nextSelection });
       });
       return;
     }
-    if (!commit(next)) return; setSketch(null);
-    setSelection({ ...emptySel, sketches: [next.nodes.length - 1] });
+    if (!commit(next)) return; const committed = docNow.current; setSketch(null);
+    setSelection(nextSelection);
+    options?.onFinished?.({ empty: false, nextDoc: committed, sketchIndex, nextSelection });
   }, [sketch, doc, marker, commit, engine, setSketch, acceptanceScope]);
 
   const finishError = sketch && finishRefusal?.generation === sketchGeneration.current ? finishRefusal.message : null;

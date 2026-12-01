@@ -134,6 +134,18 @@ export function prefixDoc(doc: StudioDoc, marker: number): StudioDoc {
   }
   const outputs: Record<string, BodyRef> = {};
   leafBodies(nodes).forEach(ref => { outputs[bodyKey(ref, nodes)] = ref; });
+  if (doc.drivenDimensions && marker < doc.nodes.length) {
+    const entries = Object.entries(doc.drivenDimensions).filter(([, spec]) =>
+      spec.kind === 'edge-length'
+        ? spec.target.body.node < marker
+        : spec.a.body.node < marker && spec.b.body.node < marker);
+    if (entries.length !== Object.keys(doc.drivenDimensions).length) {
+      const next: StudioDoc = { ...doc, nodes, outputs };
+      if (entries.length) next.drivenDimensions = Object.fromEntries(entries);
+      else delete next.drivenDimensions;
+      return next;
+    }
+  }
   return { ...doc, nodes, outputs };
 }
 

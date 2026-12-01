@@ -51,6 +51,7 @@ const FIELD = 'h-[26px]! w-full px-1.5! text-xs! font-medium [font-family:var(--
 
 interface Props {
   filletEndpoints?: FilletEndpoints | null;
+  extraParameters?: Readonly<Record<string, number>>;
   /** The running command (R1d): the HUD subscribes to it — its values, preview state and error — not the App. */
   store: ValueStore<Active | null>;
   onChange(key: string, value: number | string, owner?: Active): void; onApply(owner: Active): void; onCancel(): void;
@@ -71,7 +72,7 @@ interface Props {
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
+export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
@@ -179,7 +180,7 @@ export function Hud({ filletEndpoints, store, onChange, onExpressionDraft, onApp
     else if (field.kind === 'text') control = <Input className={FIELD} ref={ref} type="text" aria-label={field.label} data-key={field.key} data-kind="text" maxLength={field.maxLength} value={String(value ?? '')} onChange={changeValue} />;
     else if (field.kind === 'file') control = <span className="min-w-0"><Input className={FIELD} ref={ref} type="file" aria-label={field.label} data-key={field.key} accept={field.accept} disabled={!onFile} onChange={chooseFile} /><span className="muted small">{field.filename(value ?? '') ?? 'No file prepared'}</span></span>;
     else {
-      const docParams = active.ctx.doc.parameters;
+      const docParams = extraParameters ? { ...active.ctx.doc.parameters, ...extraParameters } : active.ctx.doc.parameters;
       const paramNames = Object.keys(docParams);
       const editingExpr = !!fieldExpr;
       const commitExpression = (raw: string) => {

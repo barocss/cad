@@ -11,16 +11,17 @@ import { Icon, Kbd } from './atoms';
 
 /** `extra`: the studio's own commands, after the model's (G17's 3D sketch). (G12f: shadcn's Command — cmdk's keyboard
  *  selection — in its Dialog; the list ranked by paletteList, not cmdk's filter. Typing changes only the palette's state.) */
-export function Palette({ ctx, onRun, onClose, extra, execution, activeDomainPacks, onActivateDomainPack }: {
+export function Palette({ ctx, onRun, onClose, extra, execution, activeDomainPacks, onActivateDomainPack, autoFinishSketch }: {
   ctx: Ctx; execution: PaletteExecutionContext; onRun(c: StudioCommand): void; onClose(): void; extra?: readonly StudioCommand[];
   activeDomainPacks?: ReadonlySet<DomainPackId>;
   onActivateDomainPack?(id: DomainPackId): void;
+  autoFinishSketch?: { hasGeometry: boolean };
 }) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null), reasonId = useId();
   const reason = paletteExecutionReason(execution);
   const all = useMemo(() => extra?.length ? [...commands, ...extra] : commands, [extra]);
-  const list = useMemo(() => filletPaletteRows(paletteList(q, ctx, all), q, ctx), [q, ctx, all]);
+  const list = useMemo(() => filletPaletteRows(paletteList(q, ctx, all, autoFinishSketch), q, ctx), [q, ctx, all, autoFinishSketch]);
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="card palette top-[18vh] translate-y-0" overlayClassName="palette-backdrop bg-black/25"
       aria-label="Command palette" aria-describedby={undefined} onEscapeKeyDown={event => event.stopPropagation()}>

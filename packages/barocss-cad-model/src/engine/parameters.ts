@@ -4,13 +4,16 @@ import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // value. The studio's Parameters panel, the agent's features.parameters action and the facade's withParameters call
 // these. Pure: the document is evaluated by whoever uses it. The codes and texts are the facade's
 // (packages/barocss-cad/src/api/part.ts): PARAMETER_UNKNOWN, PARAMETER_NAME, VALUE, PARAMETER_UNBINDABLE.
-import { dimUsesParameter, isDimObject, renameDimParameter, type ModelNode, type StudioDoc } from '../doc/types';
+import { dimUsesParameter, isDimObject, renameDimParameter, type DrivenDimensionSpec, type ModelNode, type StudioDoc } from '../doc/types';
 import { nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
+import { collectDrivenEntries, parameterUsages, type ParameterUsage } from './drivenDimensions';
+
+export { parameterUsages, type ParameterUsage };
 
 /** What the parameter functions refuse with. */
-export const PARAMETER_CODES: readonly CadModelCode[] = ['PARAMETER_UNKNOWN', 'PARAMETER_NAME', 'PARAMETER_EXISTS', 'PARAMETER_UNBINDABLE', 'VALUE', 'NO_FEATURE'];
+export const PARAMETER_CODES: readonly CadModelCode[] = ['PARAMETER_UNKNOWN', 'PARAMETER_NAME', 'PARAMETER_EXISTS', 'PARAMETER_UNBINDABLE', 'PARAMETER_CYCLE', 'VALUE', 'NO_FEATURE'];
 
 /** A parameter's name, as the Parameters panel takes one: a letter, then letters, digits and _, up to 32. */
 export const PARAMETER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
@@ -36,9 +39,11 @@ export function withParameters(doc: StudioDoc, edits: Readonly<Record<string, nu
 
 /** New parameters with their values, after the ones there (a name there already is refused, PARAMETER_EXISTS). */
 export function addParameters(doc: StudioDoc, values: Readonly<Record<string, number>>): StudioDoc {
+  const drivenNames = new Set(collectDrivenEntries({ ...doc, parameters: {} }).map(e => e.name));
   for (const [k, v] of Object.entries(values)) {
     checkName(k); checkValue(k, v);
     if (Object.hasOwn(doc.parameters, k)) throw refusal('PARAMETER_EXISTS', `there is a parameter ${k} already; set its value instead`);
+    if (drivenNames.has(k)) throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${k} already; rename it first`);
   }
   return { ...doc, parameters: { ...doc.parameters, ...values } };
 }
@@ -48,11 +53,91 @@ export function renameParameter(doc: StudioDoc, from: string, to: string): Studi
   checkKnown(doc, [from]); checkName(to);
   if (to === from) return doc;
   if (Object.hasOwn(doc.parameters, to)) throw refusal('PARAMETER_EXISTS', `there is a parameter ${to} already`);
+  const drivenNames = new Set(collectDrivenEntries({ ...doc, parameters: {} }).map(e => e.name));
+  if (drivenNames.has(to)) throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${to} already`);
   const collision = Object.entries(doc.configurations ?? {}).find(([, values]) => Object.hasOwn(values, to));
   if (collision) throw refusal('PARAMETER_EXISTS', `configuration ${JSON.stringify(collision[0])} already contains parameter ${to}`);
   const parameters = Object.fromEntries(Object.entries(doc.parameters).map(([k, v]) => [k === from ? to : k, v]));
   const configurations = doc.configurations && Object.fromEntries(Object.entries(doc.configurations).map(([c, vs]) => [c, Object.fromEntries(Object.entries(vs).map(([k, v]) => [k === from ? to : k, v]))]));
   return { ...doc, parameters, nodes: referencesRenamed(doc.nodes, from, to), ...(configurations ? { configurations } : {}) };
+}
+
+/** Add or replace one named 3D driven dimension measurement (face distance or edge length). */
+export function setDrivenDimension(doc: StudioDoc, name: string, spec: DrivenDimensionSpec): StudioDoc {
+  checkName(name);
+  if (Object.hasOwn(doc.parameters, name)) throw refusal('PARAMETER_EXISTS', `there is a parameter ${name} already`);
+  const existing = collectDrivenEntries(doc).filter(e => e.name === name);
+  if (existing.some(e => e.kind === 'sketch-reference')) {
+    throw refusal('PARAMETER_EXISTS', `there is a sketch reference dimension named ${name} already`);
+  }
+  return { ...doc, drivenDimensions: { ...(doc.drivenDimensions ?? {}), [name]: spec } };
+}
+
+/** Remove a named driven dimension, substituting `resolvedValue` into downstream references when given. */
+export function removeDrivenDimension(doc: StudioDoc, name: string, resolvedValue?: number): StudioDoc {
+  const hasModel = Boolean(doc.drivenDimensions && Object.hasOwn(doc.drivenDimensions, name));
+  let hasSketchRef = false;
+  let nodes = doc.nodes.map(node => {
+    if (node.kind !== 'sketch') return node;
+    const topMatch = node.references?.some(r => r.name === name);
+    const outMatch = node.outline?.references?.some(r => r.name === name);
+    if (!topMatch && !outMatch) return node;
+    hasSketchRef = true;
+    const strip = (refs: NonNullable<typeof node.references>) => refs.map(r => {
+      if (r.name !== name) return r;
+      const copy = { ...r };
+      delete copy.name;
+      return copy;
+    });
+    return {
+      ...node,
+      ...(topMatch && node.references ? { references: strip(node.references) } : {}),
+      ...(outMatch && node.outline?.references ? { outline: { ...node.outline, references: strip(node.outline.references) } } : {}),
+    } as ModelNode;
+  });
+  if (!hasModel && !hasSketchRef) throw refusal('PARAMETER_UNKNOWN', `no driven dimension ${name}`);
+  if (resolvedValue !== undefined && Number.isFinite(resolvedValue)) {
+    nodes = referencesRenamed(nodes, name, resolvedValue);
+  }
+  const next: StudioDoc = { ...doc, nodes };
+  if (hasModel) {
+    const rest = { ...doc.drivenDimensions! };
+    delete rest[name];
+    if (Object.keys(rest).length) next.drivenDimensions = rest;
+    else delete next.drivenDimensions;
+  }
+  return next;
+}
+
+/** Rename a driven dimension (model-level or sketch reference) and update downstream expressions cleanly. */
+export function renameDrivenDimension(doc: StudioDoc, from: string, to: string): StudioDoc {
+  checkName(to);
+  if (to === from) return doc;
+  if (Object.hasOwn(doc.parameters, to)) throw refusal('PARAMETER_EXISTS', `there is a parameter ${to} already`);
+  const allNames = new Set(collectDrivenEntries(doc).map(e => e.name));
+  if (!allNames.has(from)) throw refusal('PARAMETER_UNKNOWN', `no driven dimension ${from}`);
+  if (allNames.has(to)) throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${to} already`);
+  let drivenDimensions = doc.drivenDimensions;
+  if (drivenDimensions && Object.hasOwn(drivenDimensions, from)) {
+    drivenDimensions = Object.fromEntries(Object.entries(drivenDimensions).map(([k, v]) => [k === from ? to : k, v]));
+  }
+  const updatedNodes = doc.nodes.map(node => {
+    if (node.kind !== 'sketch') return node;
+    const topMatch = node.references?.some(r => r.name === from);
+    const outMatch = node.outline?.references?.some(r => r.name === from);
+    if (!topMatch && !outMatch) return node;
+    const re = (refs: NonNullable<typeof node.references>) => refs.map(r => r.name === from ? { ...r, name: to } : r);
+    return {
+      ...node,
+      ...(topMatch && node.references ? { references: re(node.references) } : {}),
+      ...(outMatch && node.outline?.references ? { outline: { ...node.outline, references: re(node.outline.references) } } : {}),
+    } as ModelNode;
+  });
+  return {
+    ...doc,
+    ...(drivenDimensions ? { drivenDimensions } : {}),
+    nodes: referencesRenamed(updatedNodes, from, to),
+  };
 }
 
 /** A parameter removed: each feature using it keeps its value in place (the configurations as they are, as the panel's). */

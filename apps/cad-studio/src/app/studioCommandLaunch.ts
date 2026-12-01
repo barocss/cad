@@ -68,59 +68,60 @@ interface StudioCommandLaunch {
   };
 }
 
-/** Admit and route a command while App retains the current document and editor ownership. */
-export function launchStudioCommand(cmd: Command, initial: Values | undefined, { model, owner, view, entry }: StudioCommandLaunch) {
+/** Admit and route a command while App retains the current document and editor ownership. Returns true if launched cleanly. */
+export function launchStudioCommand(cmd: Command, initial: Values | undefined, { model, owner, view, entry }: StudioCommandLaunch): boolean {
   const { doc, evaluated, ctx, selection, bodies, fresh, busy } = model;
   const request = owner.begin();
   if (model.unavailable && (cmd.build || cmd.action === 'sketch' || cmd.action === 'measure' || cmd.action === 'cage')) {
     view.closePalette();
     view.notice({ title: `${cmd.label} not started`, hint: 'Fix the model evaluation or undo the last change first.', detail: '', documentSource: { doc, evaluated } });
-    return;
+    return false;
   }
   if (cmd.id === SKETCH_AT_MIDPOINT.id || cmd.id === PROJECT_TO_SKETCH.id) {
     view.closePalette();
     launchDerivedSketch(cmd.id === SKETCH_AT_MIDPOINT.id ? 'midpoint' : 'projection', { ctx, doc, evaluated }, entry.derived(request));
-    return;
+    return true;
   }
   if ((cmd.build || cmd.action === 'sketch' || cmd.action === 'cage' || cmd.action === 'assembly-cut' || cmd.id === SKETCH3D_COMMAND.id)
-    && !owner.canChangeDocument()) return;
-  if (cmd.action === 'cage' && entry.switchHeldCage()) return;
+    && !owner.canChangeDocument()) return false;
+  if (cmd.action === 'cage' && entry.switchHeldCage()) return true;
 
   const vertices = cmd.id === 'sketch' ? resolveSketchLaunchVertices(doc, ctx, model.nativeVertexReady) : null;
-  if (vertices?.ok === false) { view.notice(vertices.notice); return; }
+  if (vertices?.ok === false) { view.notice(vertices.notice); return false; }
   view.closeWorkspaceDrafts(cmd);
   const family = filletType(cmd.id);
   if (family && (!fresh || busy)) {
     view.notice({ title: 'Fillet not started', hint: 'Wait for the current part to finish evaluating.', detail: '' });
-    return;
+    return false;
   }
   const cut = prepareCutPatternLaunch({ command: cmd, ctx, doc, selection, intent: owner.cutIntent(), canUseEarlier: owner.canUseEarlierCut() });
-  if ('notice' in cut) { view.notice(cut.notice); return; }
+  if ('notice' in cut) { view.notice(cut.notice); return false; }
   const avail = family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
-  if (!avail.ok) { view.notice({ title: `${cmd.label} can’t run here`, hint: avail.reason, detail: '', inputPick: cmd }); return; }
-  if (model.variant) { view.notice({ title: `${cmd.label} can’t run here`, hint: `Showing ${model.variant}: show the master to edit.`, detail: '' }); return; }
+  if (!avail.ok) { view.notice({ title: `${cmd.label} can’t run here`, hint: avail.reason, detail: '', inputPick: cmd }); return false; }
+  if (model.variant) { view.notice({ title: `${cmd.label} can’t run here`, hint: `Showing ${model.variant}: show the master to edit.`, detail: '' }); return false; }
   if (cmd === LINKED_INSET_EXTRUDE && !owner.canStartLinkedInset()) {
     view.notice({ title: 'Linked inset not started', hint: 'Show the latest History of a standalone part.', detail: '' });
-    return;
+    return false;
   }
 
   view.clearInputNotice(cmd);
-  if (cmd.id === SKETCH3D_COMMAND.id) { entry.sketch3D(); return; }
-  if (cmd.id === STEPS_COMMAND.id) { entry.steps(); return; }
-  if (cmd.id === SHOW_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.showHiddenUnderCursor?.(); return; }
-  if (cmd.id === PEEK_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.peekHiddenUnderCursor?.(); return; }
-  if (cmd.id === ISOLATE_SELECTION_COMMAND.id) { entry.isolateSelection?.(); return; }
+  if (cmd.id === SKETCH3D_COMMAND.id) { entry.sketch3D(); return true; }
+  if (cmd.id === STEPS_COMMAND.id) { entry.steps(); return true; }
+  if (cmd.id === SHOW_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.showHiddenUnderCursor?.(); return true; }
+  if (cmd.id === PEEK_HIDDEN_UNDER_CURSOR_COMMAND.id) { entry.peekHiddenUnderCursor?.(); return true; }
+  if (cmd.id === ISOLATE_SELECTION_COMMAND.id) { entry.isolateSelection?.(); return true; }
   if (cmd.action === 'sketch') {
     const sketch = prepareSketchLaunch({ command: cmd.id, doc, ctx, hasPlacedSelection: model.hasPlacedSelection, vertexPlane: vertices?.plane });
-    if (sketch.ok) entry.sketch(sketch); else view.notice(sketch.notice);
-    return;
+    if (sketch.ok) { entry.sketch(sketch); return true; }
+    view.notice(sketch.notice);
+    return false;
   }
-  if (cmd.action === 'assembly-cut') { entry.cut(); return; }
-  if (cmd.action === 'interference') { entry.interference(); return; }
+  if (cmd.action === 'assembly-cut') { entry.cut(); return true; }
+  if (cmd.action === 'interference') { entry.interference(); return true; }
   if (cmd.action === 'cage') {
     const index = subdNodeOf(ctx);
-    if (index !== null) entry.cage(index);
-    return;
+    if (index !== null) { entry.cage(index); return true; }
+    return false;
   }
   if (cmd.action === 'measure') {
     const face = selection.faces[0], edge = selection.edges[0], vertex = selection.vertices?.[0];
@@ -128,10 +129,11 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
     const target = first && captureMeasureTarget(first, doc, bodies[first.body],
       !!face && entry.measureReady() && !!currentNativePlanePick(ctx, face, doc));
     entry.measure(target ? [target] : []);
-    return;
+    return true;
   }
-  if (!cmd.fields) { entry.immediate(cmd.build!(ctx, {})); return; }
+  if (!cmd.fields) { entry.immediate(cmd.build!(ctx, {})); return true; }
   const next = prepareStudioFeatureCommand({ ...entry.feature({ command: cmd, cutSource: cut.source }), initial, family });
   if (family) entry.select(next.ctx.selection);
   entry.activate(next);
+  return true;
 }

@@ -339,6 +339,7 @@ export function StudioStageOverlays({
           extra={PALETTE_EXTRA}
           activeDomainPacks={activeDomainPacks}
           onActivateDomainPack={activateDomainPack}
+          autoFinishSketch={sketch ? { hasGeometry: Boolean(sketch.shape || sketch.done?.length) } : undefined}
         />
       )}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}

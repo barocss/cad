@@ -180,7 +180,8 @@ export function contentKey(doc: StudioDoc): string {
   const rows = resolved.frames?.sections?.length ? `\u0002${plainJson(resolved.frames.sections)}` : '';
   const welds = resolved.frames?.welds?.length ? `\u0003${plainJson(resolved.frames.welds)}` : '';
   const ownership = resolved.frames?.beadOwnership !== undefined ? `\u0004${plainJson(resolved.frames.beadOwnership)}` : '';
-  const key = `${nodesKey(resolved.nodes)}\u0002${plainJson(resolved.parameters ?? null)}${rows}${welds}${ownership}\u0005${cataloguesKey(resolved)}${bearingDependencyKey(resolved) ?? ''}`;
+  const driven = resolved.drivenDimensions ? `\u0006${plainJson(resolved.drivenDimensions)}` : '';
+  const key = `${nodesKey(resolved.nodes)}\u0002${plainJson(resolved.parameters ?? null)}${rows}${welds}${ownership}${driven}\u0005${cataloguesKey(resolved)}${bearingDependencyKey(resolved) ?? ''}`;
   contentKeys.set(resolved, key);
   if (resolved !== doc) contentKeys.set(doc, key);
   return key;

@@ -518,8 +518,9 @@
 | `[OUTPUT_FAILED]` | `chat` | … |
 | `[OUTPUT_INPUT]` | `chat` | … |
 | `[OUTPUT_STALE]` | `chat`, `chat/part` | Expected document revision …, current …. |
-| `[PARAMETER_EXISTS]` | `engine` | there is a parameter … already; set its value instead |
-| `[PARAMETER_NAME]` | `engine` | a parameter's name starts with a letter and has letters, digits and _ (up to 32), not … |
+| `[PARAMETER_CYCLE]` | `engine` | Circular dependency: feature … (…) references driven dimension "…" produced at or downstream of that feature. |
+| `[PARAMETER_EXISTS]` | `engine` | driven dimension … conflicts with existing document parameter … |
+| `[PARAMETER_NAME]` | `engine` | driven dimension name must start with a letter or _ and contain only letters, digits and _ (up to 32), not … |
 | `[PARAMETER_UNBINDABLE]` | `engine`, `sketch` | feature …'s … can't take a parameter (its values that can are …) |
 | `[PARAMETER_UNKNOWN]` | `app`, `engine`, `sketch` | no parameter …; the parameters are … |
 | `[PART_MATED]` | `app`, `assembly` | …: … is connected by a mate. Constrained parts are positioned by mates. |

@@ -178,6 +178,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (linearSpanProblem) return { error: refusal(linearSpanProblem.code, linearSpanProblem.message).message };
   const textProblem = textDocumentProblem({ ...o, parameters });
   if (textProblem) return { error: textProblem };
+  const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);
+  if (drivenProblem) return { error: drivenProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
   try {
     assertRouteBundleDocument(doc);
@@ -386,6 +388,40 @@ function instanceIdProblem(raw: unknown, where: string): string | null {
     if (typeof instance.id === 'string' && instance.id.includes('/')) return `${where}instances[${i}]: the part id "${instance.id}" cannot hold "/", which names a part inside a sub-assembly (sub1/p2). Rename the id.`;
     const inner = instanceIdProblem(instance.doc, `${where}instances[${i}].doc.`);
     if (inner) return inner;
+  }
+  return null;
+}
+
+const DRIVEN_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+
+function drivenBodyRefOk(v: unknown, nodeCount: number): boolean {
+  if (!record(v) || !Number.isInteger(v.node) || Number(v.node) < 0 || Number(v.node) >= nodeCount) return false;
+  return typeof v.side === 'string' && v.side.length > 0;
+}
+
+function drivenDimensionsDocumentProblem(o: Record<string, unknown>, parameters: Record<string, number>): string | null {
+  if (o.drivenDimensions === undefined) return null;
+  if (!record(o.drivenDimensions)) return 'drivenDimensions must be an object mapping parameter names to driven dimension measurements.';
+  const nodes = Array.isArray(o.nodes) ? o.nodes : [];
+  for (const [name, spec] of Object.entries(o.drivenDimensions)) {
+    if (!DRIVEN_NAME.test(name)) return `Driven dimension ${JSON.stringify(name)} must be a valid parameter name.`;
+    if (Object.hasOwn(parameters, name)) return `Driven dimension ${name} conflicts with existing parameter ${name}.`;
+    if (!record(spec)) return `Driven dimension ${name} must be an object.`;
+    if (spec.kind === 'face-distance') {
+      if (!record(spec.a) || !drivenBodyRefOk(spec.a.body, nodes.length) || typeof spec.a.face !== 'string' || !spec.a.face
+        || !record(spec.b) || !drivenBodyRefOk(spec.b.body, nodes.length) || typeof spec.b.face !== 'string' || !spec.b.face) {
+        return `Driven dimension ${name} (face-distance) must name valid a/b body faces.`;
+      }
+      if (spec.mode !== undefined && spec.mode !== 'normal' && spec.mode !== 'min') {
+        return `Driven dimension ${name} mode must be "normal" or "min".`;
+      }
+    } else if (spec.kind === 'edge-length') {
+      if (!record(spec.target) || !drivenBodyRefOk(spec.target.body, nodes.length) || typeof spec.target.edge !== 'string' || !spec.target.edge) {
+        return `Driven dimension ${name} (edge-length) must name a valid body edge.`;
+      }
+    } else {
+      return `Driven dimension ${name} has unknown kind ${JSON.stringify(spec.kind)}.`;
+    }
   }
   return null;
 }
