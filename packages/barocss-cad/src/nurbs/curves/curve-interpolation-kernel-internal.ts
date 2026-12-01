@@ -1,14 +1,23 @@
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, evaluateCurve, curveDomain } from '../../core/math.js';
+import { KernelError } from '../../core/barocss-error.js';
 import { adopt } from '../../intersect/own-plane-cylinder-intersection-internal.js';
 import { copyCadData } from '../../data-copy.js';
-import { CurveInterpolationError } from './curve-interpolation.js';
-import type { CurveInterpolationDiagnosticCode, CurveInterpolationPoint, CurveInterpolationOptions, CurveInterpolationReport, CurveInterpolationResult } from './curve-interpolation.js';
+import type { CurveInterpolationPoint, CurveInterpolationOptions, CurveInterpolationReport, CurveInterpolationResult } from './curve-interpolation.js';
 import type { Curve, Model, Point } from '../../types.js';
 
-// Private literal codes avoid top-level reads of the public module during its import cycle.
-const CODE = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE', REPRESENTABILITY: 'REPRESENTABILITY',
-  CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const), PIVOT_EPSILON = 128 * Number.EPSILON, TOLERANCE = CadNumericPolicy.linearTolerance;
+export const CurveInterpolationDiagnosticCode = Object.freeze({ INPUT: 'INPUT', IDENTITY: 'IDENTITY', BUDGET: 'BUDGET', NATIVE: 'NATIVE',
+  REPRESENTABILITY: 'REPRESENTABILITY', CONDITIONING: 'CONDITIONING', BINDING: 'BINDING', OWNED: 'OWNED' } as const);
+export type CurveInterpolationDiagnosticCode = typeof CurveInterpolationDiagnosticCode[keyof typeof CurveInterpolationDiagnosticCode];
+export class CurveInterpolationError extends KernelError {
+  readonly code: CurveInterpolationDiagnosticCode;
+  constructor(code: CurveInterpolationDiagnosticCode, detail: string, cause?: unknown) {
+    super(('Curve interpolation: ' + detail).slice(0, 1024), cause === undefined ? undefined : { cause });
+    this.name = 'CurveInterpolationError'; this.code = code;
+  }
+}
+
+const CODE = CurveInterpolationDiagnosticCode, PIVOT_EPSILON = 128 * Number.EPSILON, TOLERANCE = CadNumericPolicy.linearTolerance;
 function check(condition: boolean, code: CurveInterpolationDiagnosticCode, detail: string): asserts condition { if (!condition) throw new CurveInterpolationError(code, detail); }
 function native<T>(action: () => T, detail: string, code: CurveInterpolationDiagnosticCode = CODE.NATIVE): T {
   try { return action(); } catch (cause) { if (cause instanceof CurveInterpolationError) throw cause;

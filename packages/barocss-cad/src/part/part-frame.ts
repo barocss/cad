@@ -12,14 +12,14 @@ import { type Point } from '../types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { revolveMassProperties, revolveProfile, type RevolveInput } from '../features/revolve.js';
 import { lookupSection, sectionTableProblem, type SectionTable } from '../features/section-table.js';
-import { type SideTags } from '../document/side-names.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
-import { CadPartError, isRecord, CadPartLimits, moveAll, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid } from './part-model.js';
+import { CadPartError, isRecord, CadPartLimits, moveAll, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid } from './part-runtime.js';
 import type { CadPartDim, Solid, CadPartPoint3, Part, Result, CadPartFeature, Tools } from './part-model.js';
+import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, sideContact, type GussetArm, type MemberPlace, type MemberShape } from './part-frame-geometry.js';
 import { endBead, endpointContext, gussetBead, isEndpointBead, planEndpointBeads, type EndpointBead } from './part-frame-beads.js';
-export { endpointContext, isEndpointBead, planEndpointBeads, type EndpointBead };
+export { boxCorners, endName, endpointContext, gussetSide, isEndpointBead, MEMBER_MIN_MM, placedSolid, planEndpointBeads, sectionPoint, type EndpointBead, type MemberPlace };
 
 /** A frame or weldment feature's evaluation (part-model.ts's operation() for these kinds). */
 export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
@@ -178,11 +178,6 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
   throw new Error(`frameOperation: ${f.kind} is not one of its features`);
 }
 // Frame helpers moved from part-model.ts (3b, D361).
-/** A member shorter than this is refused (FR1, D123). */
-export const MEMBER_MIN_MM = 1e-6;
-/** A member's section ready to extrude: its loops and roles, and (a kind's) its closed-form area, centroid and box. */
-type MemberShape = { readonly kind: string; readonly label: string; readonly outer: readonly ProfileSegmentInput[]; readonly holes: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags;
-  readonly outerNames?: readonly string[]; readonly holeNames?: readonly (readonly string[])[]; readonly areaMM2?: number; readonly centroid?: XY; readonly box?: { readonly min: XY; readonly max: XY }; readonly derived?: Readonly<Record<string, string>> };
 /** A frame's members at most (FR2, D124). */
 const FRAME_MAX_MEMBERS = 256;
 /** How a member's section sits on its line: its anchor, the offset it moves by, its roll, mirrored or not. */
@@ -288,8 +283,6 @@ function memberFrame(u: Point, up: Point, rollDegrees: number): { x: Point; y: P
   const x = snapUnit(add(scale(x0, c), scale(y0, s)));
   return { x, y: snapUnit(cross(u, x)), ...(fallback ? { fallback } : {}) };
 }
-/** The point (sx, sy) of a section in its frame, from `base`. */
-export const sectionPoint = (F: { x: Point; y: Point }, sx: number, sy: number, base: Point): Point => add(base, add(scale(F.x, sx), scale(F.y, sy)));
 /** A member built: its section extruded L in its own XY (ends `.start`, `.end`), moved onto its line, its report on it. */
 type JointKind = 'mitre' | 'butt' | 'cope' | 'order' | 'none';
 type CornerAt = { readonly kind: JointKind; readonly through?: number; readonly trim?: 'face' | 'envelope'; readonly order?: readonly number[]; readonly gap?: number; readonly notch?: FrameNotchReport };
@@ -366,8 +359,6 @@ function sectionVertices(P: MemberPlace, at: Point): Point[] {
   }
   return out;
 }
-/** The corners of a section's box in the part, as placed at a point of its line. */
-export const boxCorners = (P: MemberPlace, at: Point): Point[] => [[P.box.min[0], P.box.min[1]], [P.box.max[0], P.box.min[1]], [P.box.max[0], P.box.max[1]], [P.box.min[0], P.box.max[1]]].map(c => sectionPoint(P.F, c[0] - P.q[0], c[1] - P.q[1], at));
 /** Whether two point sets are the same (each of one within tol of one of the other, the counts equal). */
 function samePoints(a: readonly Point[], b: readonly Point[], tol: number): boolean {
   if (a.length !== b.length) return false;
@@ -439,7 +430,6 @@ type JointEnd = { readonly member: number; readonly end: 0 | 1 };
 type JointPass = { readonly member: number; readonly s: number };
 /** Per member, as planned: how far each end runs on, its plane cuts, the solids taken from it, what each end is. */
 type EndsPlan = { extend: [number, number][]; cuts: { o: Point; n: Point; name: string }[][]; subtract: MemberSubtract[][]; report: FrameEndReport[][] };
-export const endName = (e: 0 | 1) => e ? 'end' : 'start';
 /** A member's envelope (its outer loop filled, no bore) along its line from `from` to `to` mm past its start: what other members are trimmed to. */
 function envelopeOf(P: MemberPlace, start: Point, from: number, to: number, name: string): Solid {
   const solid = prismaticFromProfile({ outer: P.shape.outer, height: to - from, from: from, tag: name, names: { outer: P.shape.outer.map(() => name), bottom: name, top: name } });
@@ -448,21 +438,6 @@ function envelopeOf(P: MemberPlace, start: Point, from: number, to: number, name
 }
 /** The half-diagonal of a member's section box from its line: how far its section reaches from its line. */
 const reachOf = (P: MemberPlace, at: Point): number => Math.max(...boxCorners(P, at).map(v => len(sub(v, at))));
-/**
- * Where a box side of T's section has material: the spans, along T's other section axis, of its outer loop's straight
- * segments lying on that side (merged). A butt on the face may only land within them (FR3b, D126: no silent gap).
- */
-function sideContact(P: MemberPlace, axis: 0 | 1, at: number): [number, number][] {
-  const loop = P.shape.outer, spans: [number, number][] = [], other = 1 - axis, tol = 1e-9 * Math.max(1, P.box.max[0] - P.box.min[0], P.box.max[1] - P.box.min[1]);
-  for (let i = 0; i < loop.length; i++) {
-    const g = loop[i], e = loop[(i + 1) % loop.length].start;
-    if (g.kind === 'line' && Math.abs(g.start[axis] - at) <= tol && Math.abs(e[axis] - at) <= tol) spans.push([Math.min(g.start[other], e[other]), Math.max(g.start[other], e[other])]);
-  }
-  spans.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
-  for (const sp of spans) { const last = merged[merged.length - 1]; if (last && sp[0] <= last[1] + tol) last[1] = Math.max(last[1], sp[1]); else merged.push([sp[0], sp[1]]); }
-  return merged;
-}
 /**
  * A butt of O on T's box face facing it, at `at` (O's end there): the face plane, the cut, how far O runs on into T, O's
  * angle from square; refused where the side is no face of T's box (`BUTT_NOT_ON_A_FACE`) or where O's end would reach past
@@ -729,8 +704,6 @@ function crossingMembers(points: readonly Point[], pairs: readonly (readonly [nu
   }
   return null;
 }
-/** A member's section placed on its line: the (mirrored) shape, area, centroid, box, the line's direction, the frame, the line's section point. */
-export type MemberPlace = { readonly shape: MemberShape; readonly area: number; readonly centroid: XY; readonly box: { readonly min: XY; readonly max: XY }; readonly u: Point; readonly F: { x: Point; y: Point; fallback?: Point }; readonly q: XY };
 function placeMember(given: MemberShape, o: MemberLook & { start: Point; end: Point; L: number; up: Point }): MemberPlace {
   const shape = o.mirror ? mirroredShape(given) : given;
   let area = shape.areaMM2, centroid = shape.centroid;
@@ -944,28 +917,6 @@ function endCapOf(part: Part, frame: string, k: number, end: 0 | 1, fit: 'over' 
 }
 /** A report's point with −0 written as 0. */
 const noNegativeZero = (v: Point): Point => [v[0] + 0, v[1] + 0, v[2] + 0];
-/** A member at a joint: its index, its direction away from the joint, how far it reaches that way, and where its line lies. */
-type GussetArm = { readonly k: number; readonly away: Point; readonly reach: number; readonly part: Part };
-/**
- * Where a member's side facing `w` (square to its line) lies, and whether it is flat over a plate's span (`n`-ward from
- * the line, lo to hi): its distance from the line, and the name of the straight face there. Refused `GUSSET_FIT` at an
- * edge of its section (turned) and where the side has no flat material over the span (a round tube, a round corner).
- */
-export function gussetSide(arm: GussetArm, w: Point, n: Point, lo: number, hi: number, fail: Tools['fail']): { h: number; face?: string } {
-  const { place: P, at } = arm.part.memberPlace!, wx = dot(w, P.F.x), wy = dot(w, P.F.y);
-  const axis = Math.abs(Math.abs(wx) - 1) < 1e-9 ? 0 : Math.abs(Math.abs(wy) - 1) < 1e-9 ? 1 : -1;
-  if (axis < 0) fail('PARAMETER', `[GUSSET_FIT] member ${arm.k} meets the gusset at an edge of its section, not a face (turn the member a quarter, or leave the gusset out)`);
-  const ax = axis as 0 | 1, sign = (ax === 0 ? wx : wy) > 0 ? 1 : -1, boxAt = sign > 0 ? P.box.max[ax] : P.box.min[ax], other = 1 - ax;
-  const nd = dot(n, ax === 0 ? P.F.y : P.F.x), a = P.q[other] + nd * lo, b = P.q[other] + nd * hi, s0 = Math.min(a, b), s1 = Math.max(a, b);
-  const tol = 1e-9 * Math.max(1, P.box.max[0] - P.box.min[0], P.box.max[1] - P.box.min[1]), loop = P.shape.outer;
-  for (let i = 0; i < loop.length; i++) {
-    const g = loop[i], e = loop[(i + 1) % loop.length].start;
-    if (g.kind !== 'line' || Math.abs(g.start[ax] - boxAt) > tol || Math.abs(e[ax] - boxAt) > tol) continue;
-    if (Math.min(g.start[other], e[other]) <= s0 + tol && Math.max(g.start[other], e[other]) >= s1 - tol) return { h: sign * (boxAt - P.q[ax]), ...(P.shape.outerNames ? { face: `${at}.${P.shape.outerNames[i]}` } : {}) };
-  }
-  const spans = sideContact(P, ax, boxAt).map(([p, q]) => `${+p.toFixed(3)} to ${+q.toFixed(3)}`).join(', ') || 'none';
-  return fail('PARAMETER', `[GUSSET_FIT] member ${arm.k} has no flat face under the gusset: it spans ${+s0.toFixed(3)} to ${+s1.toFixed(3)} mm across that side, whose flat material is at ${spans} (a round tube or a round corner)`);
-}
 /**
  * A gusset (FRk1, D165) in the corner of two members of a frame at a skeleton point: in their plane (its normal a × b of
  * their directions away from the joint), its legs along their inner faces from where those faces meet, the corner
@@ -1016,8 +967,3 @@ function gussetOf(byMember: ReadonlyMap<number, Part>, g: { frame: string; point
 /** A gusset as built (FRk2): its corner's frame (p, n; ua, ey along member A; ub, wb along member B), its corner, legs, clip, thickness, offset. */
 export type GussetPlaced = { readonly p: Point; readonly n: Point; readonly ua: Point; readonly ey: Point; readonly ub: Point; readonly wb: Point; readonly xV: number; readonly yV: number; readonly s: number;
   readonly legs: readonly [number, number]; readonly clip: number; readonly t: number; readonly offset: number; readonly members: readonly [number, number] };
-/** A B-rep or a prism moved from a local frame (its columns X, Y, W) at `o` into the part. */
-export function placedSolid(s: Solid, X: Point, Y: Point, W: Point, o: Point): Solid {
-  const m: BrepAffine['matrix'] = [X[0], Y[0], W[0], X[1], Y[1], W[1], X[2], Y[2], W[2]];
-  return s.kind === 'upright' ? (moveAll([{ solid: s }], m, o) as Extract<Result, { kind: 'solid' }>).parts[0].solid : { kind: 'brep', brep: transformBrep(s.brep, { matrix: m, offset: [o[0], o[1], o[2]] }) };
-}

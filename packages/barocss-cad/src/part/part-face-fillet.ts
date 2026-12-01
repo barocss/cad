@@ -14,7 +14,7 @@ import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { finishEdges } from './part-finish.js';
 import type { CadPartDim, CadPartErrorCode, Solid, CadPartFeature, Result, Tools, Part } from './part-model.js';
-import { CadPartError, affine, boolean, brepOf, empty, exactVolume } from './part-model.js';
+import { CadPartError, affine, boolean, brepOf, empty, exactVolume } from './part-runtime.js';
 /** A face-fillet feature's evaluation (part-model.ts's operation() for this kind). */
 export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, solids, fail, at } = t;

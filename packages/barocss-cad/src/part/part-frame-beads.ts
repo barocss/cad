@@ -12,9 +12,9 @@ import { curveDomain, evaluateCurve } from '../core/math.js';
 import { draftedExtrusion } from '../features/drafted-extrusion.js';
 import { planar } from '../brep/brep-tessellate.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { CadPartError, isRecord, CadPartLimits, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid, resolvedDefinition } from './part-model.js';
+import { CadPartError, isRecord, CadPartLimits, boolean, brepOf, obliqueHalf, splitBodies, empty, volumeOfSolid, resolvedDefinition } from './part-runtime.js';
 import type { Solid, Part, Result, CadPartFeature, Tools } from './part-model.js';
-import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, type MemberPlace } from './part-frame.js';
+import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, type MemberPlace } from './part-frame-geometry.js';
 
 /** A flat face another member offers an end, in the end's plane: its loops in the plane's (a, b) from E, and the member. */
 type Landing = { readonly k: number; readonly outer: readonly XY[]; readonly holes: readonly (readonly XY[])[] };

@@ -4,7 +4,7 @@
 import { bandSurface, BandError, type BandSideInput } from '../features/band-surface.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import type { CadPartFeature, Result, Tools } from './part-model.js';
-import { brepOf, isRecord } from './part-model.js';
+import { brepOf, isRecord } from './part-runtime.js';
 
 const KEYS = new Set(['id', 'kind', 'a', 'b', 'flip', 'expect', 'suppressed']);
 const MAX_NAMES = 32;

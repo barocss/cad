@@ -9,7 +9,7 @@
 // by those curves and the hex.
 import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
-import { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-solid.js';
+import { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-profile.js';
 import type { Curve, Surface } from '../types.js';
 import { lerp as lerp3 } from '../core/vec3.js';
 

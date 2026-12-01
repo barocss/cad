@@ -21,7 +21,7 @@ import type { Brep } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
+import { revolveSketchBrep, type MachineLoopSegment } from './machine-primitives.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
 import { lookupFit, FitError, type FitLimit, type FitTable } from './fits.js';
 import type { PlacedShaft } from './shaft-parts.js';
@@ -84,7 +84,7 @@ export function bearingRowProblem(r: unknown): string | null {
 /** The envelope in its own frame: axis +Z, from z 0 to B, faces named under `id`. */
 export function bearingEnvelope(row: BearingRow, id: string): Brep {
   const p = bearingRowProblem(row); if (p) fail('INVALID_INPUT', p);
-  const ri = row.bore / 2, ro = row.outside / 2, B = row.width, c = row.chamfer ?? 0, segs: unknown[] = [], tags: string[] = [];
+  const ri = row.bore / 2, ro = row.outside / 2, B = row.width, c = row.chamfer ?? 0, segs: MachineLoopSegment[] = [], tags: string[] = [];
   const line = (x: number, y: number, t: string) => { segs.push({ kind: 'line', start: [x, y] }); tags.push(t); };
   const arc = (x: number, y: number, cx: number, cy: number, t: string) => { segs.push({ kind: 'arc', start: [x, y], center: [cx, cy], direction: 'ccw' }); tags.push(t); };
   line(ri + c, 0, 'face0');
@@ -95,11 +95,10 @@ export function bearingEnvelope(row: BearingRow, id: string): Brep {
   if (c) arc(ri + c, B, ri + c, B - c, 'corner3');
   line(ri, B - c, 'bore');
   if (c) arc(ri, c, ri + c, c, 'corner4');
-  const sub = `${id}__e`, doc = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [
-    { id: `${sub}s`, kind: 'sketch', profile: 'loop', segments: segs, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, sideTags: { outer: tags } },
-    { id: sub, kind: 'revolve', sketch: `${sub}s`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 }] };
+  const sub = `${id}__e`;
+  const revolvedBrep = revolveSketchBrep(sub, { profile: 'loop', segments: segs, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, sideTags: { outer: tags } }, { origin: [0, 0], direction: 'y' }, 360);
   const prefix = `${sub}.side[`;
-  return transformBrep(outputOf(evaluateCadPart(doc as unknown as Parameters<typeof evaluateCadPart>[0]), sub).brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  return transformBrep(revolvedBrep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
     nm => nm.split('|').map(q => q.startsWith(prefix) ? `${id}.${q.slice(prefix.length, q.indexOf(']'))}${q.slice(q.indexOf(']') + 1)}` : q).join('|'));
 }
 

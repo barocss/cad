@@ -1,4 +1,4 @@
-import { readFaceGeometry as faceGeometry } from './analytic-surface.js';
+import { readFaceGeometry } from './analytic-surface.js';
 import { checkBrep, type Brep } from './brep-core.js';
 
 export interface BoxSide { readonly axis: 0 | 1 | 2; readonly side: 0 | 1 }
@@ -27,8 +27,8 @@ export function cardinalBoxOf(brep: Brep): CardinalBox | undefined {
   const sides = new Map<string, BoxSide>();
   for (const face of faces) {
     if (face.surface.kind !== 'surface') return undefined;
-    let plane: ReturnType<typeof faceGeometry>;
-    try { plane = faceGeometry(face); } catch { return undefined; }
+    let plane: ReturnType<typeof readFaceGeometry>;
+    try { plane = readFaceGeometry(face); } catch { return undefined; }
     if (plane.kind !== 'plane') return undefined;
     const axis = axes.find(axis => Math.abs(plane.n[axis]) === 1 && axes.every(i => i === axis || plane.n[i] === 0));
     if (axis === undefined || face.loops.length !== 1) return undefined;
