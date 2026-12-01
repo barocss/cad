@@ -11,15 +11,21 @@ import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import { draftWarning } from '@barocss/cad-model/chat/drafts';
 import { sourceBytes, sourceRecord } from '@barocss/cad-model/team/source';
 import { withCutNodes } from '@barocss/cad-model/assembly/cuts';
-import { write3mf } from '@barocss/cad-model/print/threemf';
+import { write3mf, type ThreeMfLengthUnit } from '@barocss/cad-model/print/threemf';
 import { threeMfModelOf } from '@barocss/cad-model/print/export3mf';
 import { looksOnFold } from '@barocss/cad-model/assembly/looks';
+import { revisionOf } from '@barocss/cad-model/util/revision';
 import { placedLooksOf } from '../state/useInstanceLooks';
 import type { EngineClient } from '../engine/client';
 import { downloadBytes, lumpStls, meshToStl } from '../ui/files';
 import { createStepPreparation, type StepPreview, type StepMeshes } from './stepExportPreparation';
 import { createEditableStepPreparation, type EditableStepPreview } from './editableStepPreparation';
-import { computeStlApproximation } from './stlApproximation';
+import {
+  computeStlApproximation,
+  rescaleBinaryStl,
+  type StlExportTargetScope,
+  type StlExportUnit,
+} from './stlApproximation';
 import { writeDocumentFile } from './documentFile';
 import { buildReleaseEvidenceBundle } from './releaseEvidenceBundle';
 
@@ -54,7 +60,10 @@ function currentStepOwner(s: { model: ModelExportContext; fileName: string; curr
     hasBody: all.some(b => b.role !== 'infill' && !b.band), hasMeshes: all.some(mesh),
     hasVisibleMeshes: placed.some(mesh) || s.model.bodies.some(b => mesh(b) && !lookOf(s.model.shown, b).hidden) };
 }
-const stlMeshLoss = 'Triangles only. Coordinates use millimetres. STL leaves out the unit setting, colours, body names and editable CAD data.';
+const stlMeshLoss = (unit: StlExportUnit) => {
+  const unitName = unit === 'm' ? 'metres' : unit === 'in' ? 'inches' : 'millimetres';
+  return `Triangles only. Coordinates use ${unitName}. STL leaves out the unit setting, colours, body names and editable CAD data.`;
+};
 const stlPlacedLoss = 'Visible placed parts are omitted. Automatic writes root bodies only.';
 
 function lastStepMeshes(): StepMeshes {
@@ -98,14 +107,43 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   useEffect(() => () => { stepControl.current?.dispose(); copyControl.current?.dispose(); }, []);
   const reviewEditableCopy = () => { stepControl.current?.cancel(); return copyControl.current!.prepare(); };
   const [stlAsk, setStlAsk] = useState(false), [stlQuality, setStlQuality] = useState<'automatic' | '8' | '16' | '32'>('automatic'), [stlBusy, setStlBusy] = useState(false);
+  const [stlTarget, setStlTarget] = useState<StlExportTargetScope>('all');
+  const [stlUnit, setStlUnit] = useState<StlExportUnit>('mm');
+  const effectiveStlTarget: StlExportTargetScope = stlTarget.startsWith('body:') && !bodies.some(b => `body:${b.key}` === stlTarget) ? 'all' : stlTarget;
+  const stlTargetOptions: readonly { readonly value: StlExportTargetScope; readonly label: string }[] = [
+    { value: 'all', label: `All root bodies (${bodies.length})` },
+    { value: 'visible', label: `Visible root bodies (${bodies.filter(body => !lookOf(doc, body).hidden).length})` },
+    ...(bodies.length > 1
+      ? bodies.map(body => ({
+          value: `body:${body.key}` as StlExportTargetScope,
+          label: `Body: ${bodyName(doc, body)}${lookOf(doc, body).hidden ? ' [hidden]' : ''}`,
+        }))
+      : []),
+  ];
+  const stlSelectedBodies = effectiveStlTarget === 'visible'
+    ? bodies.filter(body => !lookOf(doc, body).hidden)
+    : effectiveStlTarget.startsWith('body:')
+      ? bodies.filter(body => `body:${body.key}` === effectiveStlTarget)
+      : bodies;
+  const stlOmittedHiddenCount = effectiveStlTarget === 'visible' ? bodies.filter(body => !!lookOf(doc, body).hidden).length : 0;
+  const stlOmittedUnselectedCount = effectiveStlTarget.startsWith('body:') ? Math.max(0, bodies.length - stlSelectedBodies.length) : 0;
+  const stlTargetLabel = stlTargetOptions.find(opt => opt.value === effectiveStlTarget)?.label ?? 'All root bodies';
   const stlHasPlacedParts = model.shown.instances?.some(i => !i.hidden) ?? false;
   const stlPlacedHint = stlQuality === 'automatic' ? stlPlacedLoss : 'Draft, Standard and Fine require no visible placed parts.';
-  const stlTargets = bodies.map(body => ({ key: body.key, name: bodyName(doc, body), type: bodyTopologyLabel(body), boundaries: nativeBoundaryLabel(body), open: !!body.topology?.openShells, hidden: !!lookOf(doc, body).hidden }));
-  const stlLossHint = stlHasPlacedParts ? `${stlPlacedHint} ${stlMeshLoss}` : stlMeshLoss;
-  const stlApproximation = computeStlApproximation(bodies, stlQuality, stlHasPlacedParts);
+  const stlTargets = stlSelectedBodies.map(body => ({ key: body.key, name: bodyName(doc, body), type: bodyTopologyLabel(body), boundaries: nativeBoundaryLabel(body), open: !!body.topology?.openShells, hidden: !!lookOf(doc, body).hidden }));
+  const stlLossText = stlMeshLoss(stlUnit);
+  const stlLossHint = stlHasPlacedParts ? `${stlPlacedHint} ${stlLossText}` : stlLossText;
+  const stlApproximation = computeStlApproximation(stlSelectedBodies, stlQuality, stlHasPlacedParts, {
+    unit: stlUnit,
+    targetScope: effectiveStlTarget,
+    targetLabel: stlTargetLabel,
+    omittedHiddenCount: stlOmittedHiddenCount,
+    omittedUnselectedCount: stlOmittedUnselectedCount,
+    sourceRevision: revisionOf(doc),
+  });
   const stlGeneration = useRef(0), stlPending = useRef(false), stlCancelButton = useRef<HTMLButtonElement>(null);
   const cancelStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlAsk(false); };
-  const askStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlQuality('automatic'); setStlAsk(true); };
+  const askStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlQuality('automatic'); setStlTarget('all'); setStlUnit('mm'); setStlAsk(true); };
   const exportStepFile = async (choice?: StepMeshes, rootScope: StudioStepRootScope = 'all') => {
     copyControl.current?.cancel();
     const meshes = choice ?? lastStepMeshes();
@@ -116,9 +154,21 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const exportStl = async () => {
     if (stlPending.current) return;
     if (!fresh) { setStlAsk(false); onNotice({ title: 'Not written yet', hint: busy ? 'The part is still evaluating: export once it is up to date.' : 'The part did not evaluate: fix it first.', detail: '' }); return; }
-    const captured = { doc, shown: model.shown, evaluated, bodies: [...bodies], quality: stlQuality, name: fileName }, explicit = captured.quality !== 'automatic';
+    const captured = {
+      doc,
+      shown: model.shown,
+      evaluated,
+      bodies: [...stlSelectedBodies],
+      quality: stlQuality,
+      target: effectiveStlTarget,
+      unit: stlUnit,
+      name: fileName,
+    }, explicit = captured.quality !== 'automatic';
     const refuse = (hint: string, detail = '') => { setStlAsk(false); onNotice({ title: 'Could not write STL', hint, detail }); };
-    if (!captured.bodies.length) { refuse('There are no root bodies to export.'); return; }
+    if (!captured.bodies.length) {
+      refuse(captured.target === 'visible' ? 'There are no visible root bodies to export.' : 'There are no root bodies to export.');
+      return;
+    }
     for (const body of captured.bodies) if (!hasExportTriangles(body.mesh.positions, body.mesh.indices)) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
     if (explicit && stlHasPlacedParts) { refuse('This STL quality cannot export a document with visible placed instances. Export the placed part from its own document.'); return; }
     if (explicit) for (const body of captured.bodies) {
@@ -135,10 +185,20 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
     try {
       const fallback: string[] = [], prepared: { name: string; bytes: Uint8Array }[] = [];
       let split = 0;
+      const scaleForUnit = (rawBytes: Uint8Array, label: string) =>
+        captured.unit === 'mm' ? rawBytes : rescaleBinaryStl(rawBytes, captured.unit, `barocss studio ${label} (${captured.unit})`);
       for (const body of captured.bodies) {
         // Automatic keeps the existing display-mesh split for touching pieces.
         const lumps = !explicit && body.lumpTouch?.length ? lumpStls(body.mesh, body.key) : null;
-        if (lumps) { if (!lumps.length || lumps.some(f => !hasStlTriangles(f.bytes))) { refuse(emptyBodyExportHint(captured.doc, body)); return; } split++; for (const f of lumps) prepared.push({ name: `${captured.name}-${body.key}-lump${f.lump + 1}.stl`, bytes: f.bytes }); continue; }
+        if (lumps) {
+          if (!lumps.length || lumps.some(f => !hasStlTriangles(f.bytes))) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
+          split++;
+          for (const f of lumps) {
+            const bytes = scaleForUnit(f.bytes, `${body.key} lump ${f.lump + 1}`);
+            prepared.push({ name: `${captured.name}-${body.key}-lump${f.lump + 1}.stl`, bytes });
+          }
+          continue;
+        }
         const kernel = captured.quality === 'automatic'
           ? await engine.stl(captured.evaluated, body.key)
           : await engine.stl(captured.evaluated, body.key, { segmentsPerQuarter: Number(captured.quality) });
@@ -146,8 +206,9 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
         if (kernel && 'error' in kernel) { refuse(`STL export stopped for ${bodyName(captured.doc, body)}.`, kernel.error); return; }
         if (!kernel && explicit) { refuse(`The kernel could not write ${bodyName(captured.doc, body)} at the selected STL quality. No files were downloaded.`); return; }
         if (!kernel) fallback.push(bodyName(captured.doc, body));
-        const bytes = kernel ?? meshToStl(body.mesh, body.key);
-        if (!hasStlTriangles(bytes)) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
+        const rawBytes = kernel ?? meshToStl(body.mesh, body.key);
+        if (!hasStlTriangles(rawBytes)) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
+        const bytes = scaleForUnit(rawBytes, body.key);
         prepared.push({ name: `${captured.name}-${body.key}.stl`, bytes });
       }
       // Prepare the sidecar before any download: a failed body or stale request writes no files.
@@ -158,12 +219,18 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       for (const file of prepared) downloadBytes(file.bytes, file.name, 'model/stl');
       downloadBytes(sidecar, `${captured.name}.source.json`, 'application/json');
       setStlAsk(false);
+      const hiddenIncluded = captured.bodies.filter(body => lookOf(captured.doc, body).hidden).length;
+      const scopeHint = captured.target === 'visible'
+        ? `${captured.bodies.length} visible root ${captured.bodies.length === 1 ? 'body' : 'bodies'} (${stlOmittedHiddenCount} hidden excluded).`
+        : captured.target.startsWith('body:')
+          ? `Single body ${bodyName(captured.doc, captured.bodies[0])} (${captured.bodies[0].key}).`
+          : `${captured.bodies.length} root bodies, including ${hiddenIncluded} hidden. Hidden root bodies are included.`;
       const hints = [
-        `${captured.bodies.length} root bodies, including ${captured.bodies.filter(body => lookOf(captured.doc, body).hidden).length} hidden. Hidden root bodies are included.`,
+        scopeHint,
         draftWarning(captured.doc),
         captured.bodies.some(body => !!body.topology?.openShells) ? 'Open surfaces were exported. STL may contain open mesh boundaries; this is not a watertightness or manufacturing certificate.' : null,
         stlHasPlacedParts ? stlPlacedLoss : null,
-        stlMeshLoss,
+        stlMeshLoss(captured.unit),
         fallback.length ? `${fallback.join(', ')} ${fallback.length === 1 ? 'was' : 'were'} written from the on-screen mesh (the kernel’s tessellation refused ${fallback.length === 1 ? 'it' : 'them'}).` : null,
         split ? 'A body whose pieces only touch along an edge or a point is written as one STL a piece; 3MF keeps them in one file as separate objects.' : null,
       ];
@@ -204,8 +271,9 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   };
 
   /** 3MF (AM5, D76): every shown body and instance, its material and colours, turned the way it prints when chosen. */
-  const exportThreeMf = async () => {
+  const exportThreeMf = async (options?: { unit?: ThreeMfLengthUnit }) => {
     const latest = stepLatest.current, owner = currentStepOwner(latest);
+    const unit: ThreeMfLengthUnit = options?.unit ?? 'mm';
     const visible = (latest.model.shown.instances ?? []).filter(i => !i.hidden);
     const complete = (m: ModelExportContext) => (m.shown.instances ?? []).every(i => i.hidden || m.instanceBodies.has(i.id));
     if (!owner.fresh || !complete(latest.model)) {
@@ -229,7 +297,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
         if (current()) latest.onNotice({ title: 'Could not write 3MF', hint: model, detail: '' });
         return;
       }
-      const r = await write3mf(model);
+      const r = await write3mf(unit === 'mm' ? model : { ...model, unit });
       if (!current()) return;
       if ('error' in r) { latest.onNotice({ title: 'Could not write 3MF', hint: r.error, detail: '' }); return; }
       downloadBytes(r.bytes, `${owner.name}.3mf`, 'model/3mf');
@@ -238,12 +306,14 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       const purchasedRoots = printSourceScope(captured, parts[0].bodies).excludedBought;
       const count = grouped ? `${s.objects} object${s.objects === 1 ? '' : 's'}` : `${s.objects} bod${s.objects === 1 ? 'y' : 'ies'}`;
       const assemblyLoss = captured.instances?.length ? 'Assembly hierarchy, mates and variant definitions are omitted.' : null;
+      const unitLabel = unit === 'm' ? 'metres' : unit === 'in' ? 'inches' : 'millimetres';
       const hints = [
         purchasedRoots.length ? `3MF includes visible purchased root bodies: ${purchasedRoots.map(body => `${body.name} (${body.key})`).join(', ')}. Print layers exclude these bodies; 3MF follows visibility, not bought/made.` : null,
         grouped ? `${grouped.objects} 3MF ${grouped.objects === 1 ? 'object contains' : 'objects contain'} ${grouped.pieces} separate solid pieces.` : null,
         draftWarning(captured),
         captured.print ? 'Turned the way it prints and set on the bed.' : 'As modelled (choose a print direction to have it turned for printing).',
-        'The on-screen mesh, in millimetres, with materials and colours.',
+        `The on-screen mesh, in ${unitLabel} (embedded), with materials and colours.`,
+        model.source ? `Source revision ${model.source} embedded.` : null,
         'Editable features, parameters and history are omitted.',
         assemblyLoss,
         !assemblyLoss && captured.variability ? 'Variant definitions are omitted.' : null,
@@ -293,7 +363,13 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const changeStlQuality = (value: string) => {
     if (value === 'automatic' || value === '8' || value === '16' || value === '32') { stlGeneration.current++; setStlQuality(value); }
   };
-  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality,
+  const changeStlTarget = (value: string) => {
+    if (value === 'all' || value === 'visible' || value.startsWith('body:')) { stlGeneration.current++; setStlTarget(value as StlExportTargetScope); }
+  };
+  const changeStlUnit = (value: string) => {
+    if (value === 'mm' || value === 'm' || value === 'in') { stlGeneration.current++; setStlUnit(value); }
+  };
+  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlTarget: effectiveStlTarget, stlTargetOptions, stlUnit, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality, changeStlTarget, changeStlUnit,
     askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf, exportReleaseBundle, releaseBundleBusy,
     editablePreview, saveEditableCopy: copyControl.current.save,
     editableCopy: (doc.nodes.length === 1 && doc.nodes[0].kind === 'import') || editableStepSourceShape(doc)

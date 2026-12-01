@@ -12,11 +12,12 @@ export interface StepPreview {
   profile: string;
   losses: readonly string[];
   omittedRootDatums?: StudioStep['omittedRootDatums'];
+  source?: string;
   error?: string;
   size?: number;
   scope?: StudioStep['scope'];
 }
-type StepResult = Pick<StudioStep, 'text' | 'omitted' | 'omittedRootDatums'> & { scope?: StudioStep['scope'] } | { error: string };
+type StepResult = Pick<StudioStep, 'text' | 'omitted' | 'omittedRootDatums'> & { source?: string; scope?: StudioStep['scope'] } | { error: string };
 interface Options {
   current(): StepOwner;
   step(doc: StudioDoc, name: string, meshes: StepMeshes, rootScope: StudioStepRootScope): Promise<StepResult>;
@@ -58,6 +59,7 @@ export function createStepPreparation(options: Options) {
       bytes = new TextEncoder().encode(result.text);
       publish({ ...pending, stage: 'ready', profile: profile(result.text), losses: [...(result.omitted ?? [])],
         ...(result.omittedRootDatums?.length ? { omittedRootDatums: result.omittedRootDatums } : {}),
+        ...(result.source ? { source: result.source } : {}),
         size: bytes.byteLength, scope: result.scope ? { ...result.scope } : undefined });
     } catch (error) {
       if (generation !== ticket) return;

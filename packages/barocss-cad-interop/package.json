@@ -47,6 +47,10 @@
         "types": "./dist/document-glb.d.ts",
         "import": "./dist/document-glb.js"
       },
+      "./interchange-report": {
+        "types": "./dist/interchange-report.d.ts",
+        "import": "./dist/interchange-report.js"
+      },
       "./boolean-mesh-glb": {
         "types": "./dist/boolean-mesh-glb.d.ts",
         "import": "./dist/boolean-mesh-glb.js"
@@ -285,6 +289,10 @@
     "./document-glb": {
       "types": "./src/document-glb.ts",
       "import": "./src/document-glb.ts"
+    },
+    "./interchange-report": {
+      "types": "./src/interchange-report.ts",
+      "import": "./src/interchange-report.ts"
     },
     "./boolean-mesh-glb": {
       "types": "./src/boolean-mesh-glb.ts",

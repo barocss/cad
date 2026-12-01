@@ -67,6 +67,7 @@ export function StepExportPanel({ controller }: { controller: ModelExportControl
   return <section className="card" aria-label="STEP export" {...cadContractAttrs({ status: step.stage === 'ready' ? 'ready' : step.stage === 'error' ? 'invalid' : 'busy', scope: step.rootScope, compatIds })} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); clearStepAsk(); } }}>
     <div className="card-title">STEP EXPORT {step.stage === 'ready' && <span className="muted">{step.profile}</span>} <button className="ghost small" aria-label="Close STEP export" onClick={clearStepAsk}>Close</button></div>
     <div className="kv"><span>File</span><b>{step.name}.step</b></div>
+    <div className="kv"><span>Units</span><b>mm · embedded (ISO 10303-21)</b></div>
     <label className="kv"><span>Root bodies</span><select aria-label="STEP root body scope" value={step.rootScope} onChange={e => void exportStepFile(step.meshes, e.target.value as typeof step.rootScope)}>
       <option value="all">All root bodies</option><option value="visible">Visible root bodies</option>
     </select></label>
@@ -94,6 +95,7 @@ export function StepExportPanel({ controller }: { controller: ModelExportControl
             {step.omittedRootDatums!.map(datum => <li key={datum.id}>{datum.name} · {datum.id} · {datum.kind}</li>)}
           </ul>
         </div>}
+        {step.source && <p className="cad-audit-item" aria-label="STEP source revision">Source revision: {step.source} (embedded in FILE_DESCRIPTION).</p>}
         <p className="cad-audit-item">Geometry profile: no semantic PMI or named datum transfer. Generated face names are separate from user labels.</p>
         <p className="cad-audit-item" aria-label="STEP continuity inspection">{stepContinuityNotice}</p>
       </AuditDisclosure>

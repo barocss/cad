@@ -3,6 +3,14 @@ import { hasExportTriangles } from '../engine/exportMeshAdmission';
 // with display colours, face colours (as further base materials, or a Materials-extension colour group) and Production
 // extension UUIDs. Written by our own code: the model XML deflated by CompressionStream, the package by our ZIP writer.
 import { writeZip } from '../io/zip';
+import { MM_PER_INCH } from '../util/units';
+
+export type ThreeMfLengthUnit = 'mm' | 'm' | 'in';
+const THREE_MF_UNITS: Readonly<Record<ThreeMfLengthUnit, { xml: 'millimeter' | 'meter' | 'inch'; scale: number }>> = {
+  mm: { xml: 'millimeter', scale: 1 },
+  m: { xml: 'meter', scale: 0.001 },
+  in: { xml: 'inch', scale: 1 / MM_PER_INCH },
+};
 
 export interface ThreeMfObject {
   readonly name: string;
@@ -25,6 +33,8 @@ export interface ThreeMfModel {
   readonly date?: Date;
   /** O9: the source revision the model was made from, as metadata (left out when not given). */
   readonly source?: string;
+  /** Output length unit embedded in `<model unit="...">` (default `'mm'`; scales mm positions and build translations). */
+  readonly unit?: ThreeMfLengthUnit;
 }
 export interface ThreeMfStats {
   readonly objects: number; readonly items: number; readonly triangles: number; readonly vertices: number;
@@ -118,6 +128,9 @@ function intern<T>(index: Map<string, number>, list: T[], key: string, value: T)
 /** The 3MF package of the model, with what was written; refused (said) with nothing to write or a bad item. */
 export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array; stats: ThreeMfStats } | { error: string }> {
   const t0 = performance.now(), uuid = model.uuid ?? randomUuid, faceMode = model.faceColors ?? 'base';
+  const unitKey = model.unit ?? 'mm';
+  if (!Object.hasOwn(THREE_MF_UNITS, unitKey)) return { error: `unsupported 3MF length unit "${String(unitKey)}"; supported units are mm, m, in` };
+  const unitSpec = THREE_MF_UNITS[unitKey];
   if (!model.objects.length) return { error: 'there is no body to write' };
   if (!model.items.length) return { error: 'there is no build item' };
   for (const it of model.items) {
@@ -127,7 +140,13 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   // Base materials: one per (material, colour) of the bodies, in their order; face colours after them ('base' mode).
   const bases: { name: string; color: string }[] = [], baseIndex = new Map<string, number>(), colors: string[] = [], colorIndex = new Map<string, number>();
   for (const o of model.objects) if (!hasExportTriangles(o.positions, o.indices)) return { error: `${o.name} has no triangles to export. Repair or remove this empty object and export again.` };
-  const welded = model.objects.map(o => weld(o.positions, o.indices));
+  const scalePositions = (positions: ArrayLike<number>): ArrayLike<number> => {
+    if (unitSpec.scale === 1) return positions;
+    const scaled = new Float64Array(positions.length);
+    for (let i = 0; i < positions.length; i++) scaled[i] = positions[i] * unitSpec.scale;
+    return scaled;
+  };
+  const welded = model.objects.map(o => weld(scalePositions(o.positions), o.indices));
   for (const [k, w] of welded.entries()) if (!hasExportTriangles(w.positions, w.triangles)) return { error: `${model.objects[k].name} has no triangles after vertex welding. Repair this object and export again.` };
   const objBase = model.objects.map(o => { const c = colorOf(o.color) ?? DEFAULT_COLOR; return intern(baseIndex, bases, `${o.material || 'Default'}\u0000${c}`, { name: o.material || 'Default', color: c }); });
   // (A face colour per kept triangle: its base or colour-group index, or −1 for the body's.)
@@ -142,7 +161,7 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   });
   const usesGroup = faceMode === 'colorgroup' && colors.length > 0, baseId = 1, groupId = 2, firstObject = 3;
   const x: string[] = [];
-  x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="${NS_CORE}" xmlns:p="${NS_PROD}"${model.source ? ` xmlns:barocss="${NS_BAROCSS}"` : ''}${usesGroup ? ` xmlns:m="${NS_MAT}" requiredextensions="m"` : ''}>\n`);
+  x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="${unitSpec.xml}" xml:lang="en-US" xmlns="${NS_CORE}" xmlns:p="${NS_PROD}"${model.source ? ` xmlns:barocss="${NS_BAROCSS}"` : ''}${usesGroup ? ` xmlns:m="${NS_MAT}" requiredextensions="m"` : ''}>\n`);
   x.push(` <metadata name="Title">${esc(model.title)}</metadata>\n <metadata name="Application">BaroCSS Studio</metadata>\n`);
   if (model.date) x.push(` <metadata name="CreationDate">${model.date.toISOString().slice(0, 10)}</metadata>\n`);
   if (model.source) x.push(` <metadata name="barocss:SourceRevision">${esc(model.source)}</metadata>\n`);
@@ -167,7 +186,10 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   });
   x.push(` </resources>\n <build p:UUID="${uuid()}">\n`);
   for (const it of model.items) {
-    const tr = it.transform && !isIdentity(it.transform) ? ` transform="${it.transform.map(num).join(' ')}"` : '';
+    const scaledTransform = it.transform && unitSpec.scale !== 1
+      ? [...it.transform.slice(0, 9), it.transform[9] * unitSpec.scale, it.transform[10] * unitSpec.scale, it.transform[11] * unitSpec.scale]
+      : it.transform;
+    const tr = scaledTransform && !isIdentity(scaledTransform) ? ` transform="${scaledTransform.map(num).join(' ')}"` : '';
     x.push(`  <item objectid="${firstObject + it.object}"${tr}${it.name ? ` partnumber="${esc(it.name)}"` : ''} p:UUID="${uuid()}"/>\n`);
   }
   x.push(' </build>\n</model>\n');
