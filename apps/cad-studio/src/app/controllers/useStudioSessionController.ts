@@ -617,7 +617,7 @@ export function useStudioSessionController() {
     doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
   });
-  const { play, animatedAt, videoBusy, recordVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
+  const { play, animatedAt, videoBusy, recordVideo, exportRenderVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
   const { rememberOpener, restoreOpener, holeCloseFocus } = useStudioCommandEntry(openIntent, activeStore.get, restoreEditorFocusAfterClose);
 
   const cancel = useCallback(() => {
@@ -1835,7 +1835,7 @@ export function useStudioSessionController() {
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
-    render, renderGeometryReady, play, videoBusy, recordVideo, exportImage,
+    render, renderGeometryReady, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
     routePanelOpen, setRoutePanelOpen, routeAvailable, routeContext, routeViewDoc, routePhase,
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, routeGizmo,
     openRoute, discardRoute, discardRouteRef, setRoutePhase, changeRouteMove, selectRouteBundle,
