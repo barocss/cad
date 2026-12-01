@@ -440,3 +440,219 @@ test('meets < 8 ms per-frame interactive query budget on a multi-body scene', ()
   assert.ok(avgClr < avgBudgetMs, `2 mm clearance avg query time ${avgClr.toFixed(2)} ms exceeded ${avgBudgetMs} ms budget`);
   assert.ok(p90Clr < p90BudgetMs, `2 mm clearance p90 query time ${p90Clr.toFixed(2)} ms exceeded ${p90BudgetMs} ms budget`);
 });
+
+/** Reorder triangles (shift/reverse) and optionally flip quad diagonals while keeping outward winding. */
+function permuteBoxTriangulation(
+  mesh: ContactStopMesh,
+  flipDiagonals: boolean,
+  shiftTris: number,
+  reverse: boolean,
+): ContactStopMesh {
+  const srcIdx = mesh.indices;
+  const triCount = Math.floor(srcIdx.length / 3);
+  const tris: [number, number, number][] = [];
+  if (flipDiagonals && triCount === 12) {
+    // Each quad in makeBoxMesh is 2 triangles sharing a face: (a,b,c), (a,c,d) -> flip to (b,c,d), (b,d,a)
+    for (let f = 0; f < 6; f++) {
+      const b = f * 6;
+      const v0 = srcIdx[b], v1 = srcIdx[b + 1], v2 = srcIdx[b + 2], v3 = srcIdx[b + 5];
+      tris.push([v1, v2, v3], [v1, v3, v0]);
+    }
+  } else {
+    for (let t = 0; t < triCount; t++) {
+      tris.push([srcIdx[3 * t], srcIdx[3 * t + 1], srcIdx[3 * t + 2]]);
+    }
+  }
+  const shifted = tris.map((_, i) => tris[(i + shiftTris) % tris.length]);
+  if (reverse) shifted.reverse();
+  const out = new Uint32Array(shifted.length * 3);
+  for (let t = 0; t < shifted.length; t++) {
+    out[3 * t] = shifted[t][0];
+    out[3 * t + 1] = shifted[t][1];
+    out[3 * t + 2] = shifted[t][2];
+  }
+  return {
+    key: `${mesh.key}-${flipDiagonals ? 'flip' : 'orig'}-${shiftTris}-${reverse ? 'rev' : 'fwd'}`,
+    positions: mesh.positions,
+    indices: out,
+    faceOfVertex: mesh.faceOfVertex,
+  };
+}
+
+function makeRotatedBoxMesh(key: string, cx: number, cy: number, zMin: number, zMax: number, halfW: number, angleRad: number): ContactStopMesh {
+  const c = Math.cos(angleRad), s = Math.sin(angleRad);
+  const rot = (lx: number, ly: number, z: number): [number, number, number] => [cx + lx * c - ly * s, cy + lx * s + ly * c, z];
+  const p00 = rot(-halfW, -halfW, zMin), p10 = rot(halfW, -halfW, zMin);
+  const p11 = rot(halfW, halfW, zMin), p01 = rot(-halfW, halfW, zMin);
+  const q00 = rot(-halfW, -halfW, zMax), q10 = rot(halfW, -halfW, zMax);
+  const q11 = rot(halfW, halfW, zMax), q01 = rot(-halfW, halfW, zMax);
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const fov: number[] = [];
+  const pushQuad = (a: [number, number, number], b: [number, number, number], d: [number, number, number], e: [number, number, number], f: number) => {
+    const base = pos.length / 3;
+    for (const v of [a, b, d, e]) { pos.push(v[0], v[1], v[2]); fov.push(f); }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  pushQuad(p00, q00, q01, p01, 0);
+  pushQuad(p10, p11, q11, q10, 1);
+  pushQuad(p00, p10, q10, q00, 2);
+  pushQuad(p01, q01, q11, p11, 3);
+  pushQuad(p00, p01, p11, p10, 4);
+  pushQuad(q00, q10, q11, q01, 5);
+  return { key, positions: new Float64Array(pos), indices: new Uint32Array(idx), faceOfVertex: new Float32Array(fov) };
+}
+
+test('detects shallow overlap with coplanar side faces across triangulation orders and preserves flush/gap controls (#1233)', () => {
+  const baseMoving = makeBoxMesh('moving', 0, 0, 0, 10, 10, 10);
+  const permutations: [boolean, number, boolean][] = [
+    [false, 0, false],
+    [true, 0, false],
+    [false, 1, false],
+    [false, 5, true],
+    [true, 7, true],
+  ];
+
+  for (const [flip, shift, rev] of permutations) {
+    const moving = permuteBoxTriangulation(baseMoving, flip, shift, rev);
+
+    // 1. Shallow and deeper overlaps with identical Y/Z extents ([0, 10] x [0, 10])
+    for (const obsX of [9.5, 9.9, 9.95, 9.99, 9.999]) {
+      const obs = permuteBoxTriangulation(makeBoxMesh(`obs-${obsX}`, obsX, 0, 0, obsX + 10, 10, 10), flip, (shift + 3) % 12, !rev);
+      for (const reqX of [0.25, 1, 5]) {
+        for (const clearanceMm of [0, 2]) {
+          const hit = querySweptContact({ moving, obstacles: [obs], delta: [reqX, 0, 0], clearanceMm });
+          assert.equal(hit.stopped, true, `obsX=${obsX} reqX=${reqX} clr=${clearanceMm}`);
+          assert.equal(hit.initiallyPenetrating, true, `obsX=${obsX} reqX=${reqX} clr=${clearanceMm}`);
+          assert.equal(hit.tHit, 0);
+          assert.deepEqual(hit.clampedDelta, [0, 0, 0]);
+          assert.equal(hit.hitBodyKey, obs.key);
+        }
+      }
+    }
+
+    // 2. Flush control (obsX = 10): stops at 0 without reporting initial penetration, allows sliding and moving away
+    const flushObs = permuteBoxTriangulation(makeBoxMesh('obs-flush', 10, 0, 0, 20, 10, 10), flip, shift, rev);
+    const flushInto = querySweptContact({ moving, obstacles: [flushObs], delta: [5, 0, 0], clearanceMm: 0 });
+    assert.equal(flushInto.stopped, true);
+    assert.equal(flushInto.initiallyPenetrating, false);
+    assert.equal(flushInto.tHit, 0);
+    assert.equal(flushInto.hitBodyKey, flushObs.key);
+
+    for (const slideDelta of [[0, 5, 0], [0, -5, 0], [0, 0, 5], [0, 0, -5], [-5, 0, 0]] as const) {
+      const free = querySweptContact({ moving, obstacles: [flushObs], delta: slideDelta, clearanceMm: 0 });
+      assert.equal(free.stopped, false, `flush slide ${slideDelta.join(',')} should not snag`);
+      assert.equal(free.initiallyPenetrating, false);
+      assert.ok(Math.abs(free.tHit - 5) < 1e-6);
+    }
+
+    // 3. Positive gap control (obsX = 10.5): stops after 0.5 mm
+    const gapObs = permuteBoxTriangulation(makeBoxMesh('obs-gap', 10.5, 0, 0, 20.5, 10, 10), flip, shift, rev);
+    const gapHit = querySweptContact({ moving, obstacles: [gapObs], delta: [5, 0, 0], clearanceMm: 0 });
+    assert.equal(gapHit.stopped, true);
+    assert.equal(gapHit.initiallyPenetrating, false);
+    assert.ok(Math.abs(gapHit.tHit - 0.5) < 1e-6);
+  }
+});
+
+test('detects shallow overlap on rotated coplanar faces and preserves flush rotated and sub-tolerance contacts', () => {
+  // Two 45-degree rotated 10x10x10 boxes with overlapping world AABBs:
+  // A centered at (0, 0), B placed along (+cos45, +sin45) at distance d from center
+  const angle = Math.PI / 4;
+  const dir: [number, number, number] = [Math.SQRT1_2, Math.SQRT1_2, 0];
+  const a = makeRotatedBoxMesh('rot-a', 0, 0, 0, 10, 5, angle);
+
+  // Flush at center distance = 10 -> root AABBs overlap, zero volume overlap!
+  const bFlush = makeRotatedBoxMesh('rot-flush', 10 * dir[0], 10 * dir[1], 0, 10, 5, angle);
+  const flushPush = querySweptContact({ moving: a, obstacles: [bFlush], delta: [5 * dir[0], 5 * dir[1], 0], clearanceMm: 0 });
+  assert.equal(flushPush.stopped, true);
+  assert.equal(flushPush.initiallyPenetrating, false);
+  assert.ok(Math.abs(flushPush.tHit) < 1e-6);
+
+  const flushSlide = querySweptContact({ moving: a, obstacles: [bFlush], delta: [-5 * dir[1], 5 * dir[0], 0], clearanceMm: 0 });
+  assert.equal(flushSlide.stopped, false);
+  assert.equal(flushSlide.initiallyPenetrating, false);
+
+  // Shallow 0.05 mm overlap along normal -> center distance = 9.95
+  const bOverlap = makeRotatedBoxMesh('rot-overlap', 9.95 * dir[0], 9.95 * dir[1], 0, 10, 5, angle);
+  const overlapHit = querySweptContact({ moving: a, obstacles: [bOverlap], delta: [5 * dir[0], 5 * dir[1], 0], clearanceMm: 0 });
+  assert.equal(overlapHit.stopped, true);
+  assert.equal(overlapHit.initiallyPenetrating, true);
+  assert.equal(overlapHit.tHit, 0);
+  assert.equal(overlapHit.hitBodyKey, 'rot-overlap');
+
+  // Sub-EPS_PENETRATION (1e-6 mm) Float32-scale overlap must not tunnel 5 mm through the wall
+  const moving = makeBoxMesh('jitter-a', 0, 0, 0, 10, 10, 10);
+  const jitterObs = makeBoxMesh('jitter-b', 10 - 1e-6, 0, 0, 20 - 1e-6, 10, 10);
+  const jitterHit = querySweptContact({ moving, obstacles: [jitterObs], delta: [5, 0, 0], clearanceMm: 0 });
+  assert.equal(jitterHit.stopped, true);
+  assert.equal(jitterHit.initiallyPenetrating, false);
+  assert.ok(Math.abs(jitterHit.tHit) < 1e-6);
+});
+
+/** Build a closed L-bracket: vertical leg [0,10]x[0,10]x[0,20] + horizontal base [10,20]x[0,10]x[0,10]. */
+function makeLBracketMesh(key: string): ContactStopMesh {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const fov: number[] = [];
+  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number], f: number) => {
+    const base = pos.length / 3;
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    fov.push(f, f, f);
+    idx.push(base, base + 1, base + 2);
+  };
+  const pushQuad = (a: [number, number, number], b: [number, number, number], c: [number, number, number], d: [number, number, number], f: number) => {
+    pushTri(a, b, c, f);
+    pushTri(a, c, d, f);
+  };
+  // -X (x=0, z in [0,20])
+  pushQuad([0, 0, 0], [0, 0, 20], [0, 10, 20], [0, 10, 0], 0);
+  // +X upper (x=10, z in [10,20])
+  pushQuad([10, 0, 10], [10, 10, 10], [10, 10, 20], [10, 0, 20], 1);
+  // +Z lower shelf (z=10, x in [10,20])
+  pushQuad([10, 0, 10], [20, 0, 10], [20, 10, 10], [10, 10, 10], 2);
+  // +X outer (x=20, z in [0,10])
+  pushQuad([20, 0, 0], [20, 10, 0], [20, 10, 10], [20, 0, 10], 3);
+  // +Z top (z=20, x in [0,10])
+  pushQuad([0, 0, 20], [10, 0, 20], [10, 10, 20], [0, 10, 20], 4);
+  // -Z bottom (z=0, x in [0,20])
+  pushQuad([0, 0, 0], [0, 10, 0], [20, 10, 0], [20, 0, 0], 5);
+  // -Y L-face (y=0)
+  pushQuad([0, 0, 0], [20, 0, 0], [20, 0, 10], [0, 0, 10], 6);
+  pushQuad([0, 0, 10], [10, 0, 10], [10, 0, 20], [0, 0, 20], 6);
+  // +Y L-face (y=10)
+  pushQuad([0, 10, 0], [0, 10, 10], [20, 10, 10], [20, 10, 0], 7);
+  pushQuad([0, 10, 10], [0, 10, 20], [10, 10, 20], [10, 10, 10], 7);
+  return { key, positions: new Float64Array(pos), indices: new Uint32Array(idx), faceOfVertex: new Float32Array(fov) };
+}
+
+test('preserves flush concave L-bracket pocket contacts (overlapping root AABBs) and detects 0.05 mm overlap', () => {
+  const bracket = makeLBracketMesh('l-bracket');
+  // Flush payload sitting at [10, 20] x [0, 10] x [10, 20] -> strictly inside bracket's root AABB [0,20]x[0,10]x[0,20]
+  const flushPayload = makeBoxMesh('payload-flush', 10, 0, 10, 20, 10, 20);
+
+  // Pushing into vertical wall (-X) or floor (-Z) stops at 0 without reporting initial penetration
+  const intoWall = querySweptContact({ moving: flushPayload, obstacles: [bracket], delta: [-5, 0, 0], clearanceMm: 0 });
+  assert.equal(intoWall.stopped, true);
+  assert.equal(intoWall.initiallyPenetrating, false);
+  assert.ok(Math.abs(intoWall.tHit) < 1e-6);
+
+  const intoFloor = querySweptContact({ moving: flushPayload, obstacles: [bracket], delta: [0, 0, -5], clearanceMm: 0 });
+  assert.equal(intoFloor.stopped, true);
+  assert.equal(intoFloor.initiallyPenetrating, false);
+  assert.ok(Math.abs(intoFloor.tHit) < 1e-6);
+
+  // Tangential sliding (+Y) and lifting (+X, +Z) move freely
+  for (const freeDelta of [[0, 5, 0], [5, 0, 0], [0, 0, 5]] as const) {
+    const free = querySweptContact({ moving: flushPayload, obstacles: [bracket], delta: freeDelta, clearanceMm: 0 });
+    assert.equal(free.stopped, false, `flush L-pocket delta ${freeDelta.join(',')} should not snag`);
+    assert.equal(free.initiallyPenetrating, false);
+  }
+
+  // Shallow 0.05 mm penetration into the vertical leg (x = 9.95..19.95, flush on z=10 and coplanar y=0,10)
+  const overlapPayload = makeBoxMesh('payload-overlap', 9.95, 0, 10, 19.95, 10, 20);
+  const overlapHit = querySweptContact({ moving: overlapPayload, obstacles: [bracket], delta: [-5, 0, 0], clearanceMm: 0 });
+  assert.equal(overlapHit.stopped, true);
+  assert.equal(overlapHit.initiallyPenetrating, true);
+  assert.equal(overlapHit.tHit, 0);
+});

@@ -64,3 +64,66 @@ test('Studio gizmoContactStop allows penetration when OFF and clamps at 0.00 mm 
   assert.equal(sanitizeClearanceMm(Number.NaN), 0);
   assert.equal(sanitizeClearanceMm(2.5), 2.5);
 });
+
+test('Studio gizmoContactStop blocks deeper-overlap delta on shallow 0.1 mm overlap while preserving flush & gap controls (#1233)', () => {
+  const evalBoxes = (obsX: number) => {
+    let doc = emptyDoc();
+    doc = addBox(doc, 0, 0, 10, 10, 10);
+    doc = addBox(doc, obsX, 0, 10, 10, 10);
+    const evaluated = evaluateDoc(doc, 1);
+    if (!evaluated.ok) assert.fail('Expected evaluation to succeed');
+    return evaluated.bodies as [typeof evaluated.bodies[0], typeof evaluated.bodies[0]];
+  };
+
+  // 0.1 mm overlap (obsX = 9.9): stopped drag cannot apply deeper-overlap +5 / +1 / +0.25 mm delta
+  const [overlapMover, overlapObs] = evalBoxes(9.9);
+  for (const targetX of [0.25, 1, 5]) {
+    const res = applyContactStopToMove({
+      moving: overlapMover,
+      obstacles: [overlapObs],
+      startOffset: [0, 0, 0],
+      targetOffset: [targetX, 0, 0],
+      settings: { enabled: true, clearanceMm: 0 },
+    });
+    assert.deepEqual(res.move, [0, 0, 0]);
+    assert.ok(res.hit !== null && res.hit.stopped && res.hit.initiallyPenetrating);
+    assert.ok(res.feedback !== null && res.feedback.initiallyPenetrating);
+    assert.equal(formatContactStopBadge(res.feedback), '0.00 mm Overlap');
+  }
+
+  // Flush (obsX = 10): +5 X stops cleanly at 0 without Overlap badge, tangential sliding moves freely
+  const [flushMover, flushObs] = evalBoxes(10);
+  const flushStop = applyContactStopToMove({
+    moving: flushMover,
+    obstacles: [flushObs],
+    startOffset: [0, 0, 0],
+    targetOffset: [5, 0, 0],
+    settings: { enabled: true, clearanceMm: 0 },
+  });
+  assert.deepEqual(flushStop.move, [0, 0, 0]);
+  assert.ok(flushStop.feedback !== null && !flushStop.feedback.initiallyPenetrating);
+  assert.equal(formatContactStopBadge(flushStop.feedback), '0.00 mm Contact');
+
+  const flushSlide = applyContactStopToMove({
+    moving: flushMover,
+    obstacles: [flushObs],
+    startOffset: [0, 0, 0],
+    targetOffset: [0, 5, 0],
+    settings: { enabled: true, clearanceMm: 0 },
+  });
+  assert.deepEqual(flushSlide.move, [0, 5, 0]);
+  assert.equal(flushSlide.feedback, null);
+
+  // Positive gap (obsX = 10.5): +5 X stops at 0.5 mm
+  const [gapMover, gapObs] = evalBoxes(10.5);
+  const gapStop = applyContactStopToMove({
+    moving: gapMover,
+    obstacles: [gapObs],
+    startOffset: [0, 0, 0],
+    targetOffset: [5, 0, 0],
+    settings: { enabled: true, clearanceMm: 0 },
+  });
+  assert.ok(Math.abs(gapStop.move[0] - 0.5) < 1e-4);
+  assert.ok(gapStop.feedback !== null && !gapStop.feedback.initiallyPenetrating);
+  assert.equal(formatContactStopBadge(gapStop.feedback), '0.00 mm Contact');
+});
