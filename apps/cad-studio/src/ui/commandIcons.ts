@@ -33,6 +33,19 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'belt-drive': 'cad-belt',
   'gear-rack': 'cad-rack',
   'oring-gland': 'cad-oring',
+  // Deduplicated command glyphs (#1073).
+  rib: 'cad-rib',
+  sew: 'cad-sew',
+  thicken: 'cad-thicken',
+  'replace-face': 'cad-replace-face',
+  'replace-face-edit': 'cad-replace-face',
+  'assembly-cut': 'cad-assembly-cut',
+  'band-surface': 'cad-band-surface',
+  'smooth-screw': 'cad-smooth-screw',
+  'fill-feature-pattern': 'cad-pattern-fill',
+  'curve-feature-pattern': 'cad-pattern-curve',
+  'rectangular-feature-pattern': 'cad-pattern-rect',
+  'delete-face': 'cad-delete-face',
 };
 
 export function commandIconName(commandId: string, fallback: string): string {

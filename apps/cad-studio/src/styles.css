@@ -194,6 +194,10 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .shapes .tool { width: 30px; height: 30px; }
 /* The right-hand tools (ui/ToolsTray.tsx): the bar's spacing between them; the rest in More tools, under its button at the right. */
 .tools-tray { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
+.tools-tray > .tool-group-start:not(:first-child) { position: relative; margin-left: 6px; }
+.tools-tray > .tool-group-start:not(:first-child)::before { content: ''; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 1px; background: var(--line); pointer-events: none; }
+.tools-more .tool-group-start { margin-left: 0; }
+.tools-more .tool-group-start::before { display: none; }
 .tools-more-anchor { position: relative; display: inline-flex; }
 /* (G12f: the More menus are shadcn's DropdownMenu, placed by Radix: their grids here.) */
 .tools-more { display: grid; grid-template-columns: repeat(4, 30px); gap: 6px; padding: 8px; }
@@ -204,6 +208,7 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .mode button.on { background: #3c3e43; color: var(--text); }
 .mode button.on.sketching { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .finish { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 5px; border: 0; background: var(--ok); color: #fff; font-weight: 600; cursor: pointer; }
+.sketch-focus-pill .finish .kbd { height: 15px; padding: 0 4px; border-color: rgba(0, 0, 0, 0.2); background: rgba(0, 0, 0, 0.14); color: inherit; font-size: 9.5px; }
 
 .tool { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; }
 .tool:hover:not(:disabled) { background: #34363b; }
@@ -217,7 +222,9 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .model-command-groups { border-top: 1px solid var(--line-soft); margin-top: 2px; padding-top: 2px; }
 .model-toolbar .tool.model-command, .model-toolbar .tool.model-group-trigger { width: 100%; gap: 7px; font: 500 11px var(--sans); }
 .model-group-trigger[aria-expanded='true'] { background: var(--line-soft); }
-.tool-group { display: grid; grid-template-columns: repeat(3, var(--tool-w, 34px)); justify-content: center; gap: 2px; padding: 2px 0; }
+.tool-group { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 2px 6px; border-left: 1px solid var(--line-soft); margin-left: 4px; }
+.tool-group .tool.model-command { height: 28px; }
+.tool-group .tool.model-command > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-group[hidden] { display: none; }
 .sep { height: 1px; width: 26px; background: var(--line); margin: 4px 0; }
 

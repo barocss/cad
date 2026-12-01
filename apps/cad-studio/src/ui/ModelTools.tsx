@@ -63,12 +63,12 @@ function filterByDomainPacks(list: readonly Command[], activePacks?: ReadonlySet
 
 function InspectButtons({ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, showDev }: ModelToolsProps['panels'] & { showDev: boolean }) {
   return <>
-    <ToolIconButton state={bomOpen ? 'on' : 'idle'} aria-label="BOM" data-tip="Bill of materials" data-tip-desc="Parts and purchase list"
-      onClick={() => setBomOpen(v => !v)}><Icon name="cad-bom" /></ToolIconButton>
-    {showDev && <ToolIconButton state={rebuildOpen ? 'on' : 'idle'} aria-label="Rebuild" data-tip="Rebuild" data-tip-desc="Rebuild timings and kernel calls"
-      onClick={() => { setBomOpen(false); setRebuildOpen(v => !v); }}><Icon name="cad-rebuild" /></ToolIconButton>}
-    <ToolIconButton state={variantsOpen ? 'on' : 'idle'} aria-label="Variants" data-tip="Variants" data-tip-desc="Assembly variants"
-      onClick={() => setVariantsOpen(v => !v)}><Icon name="tune" /></ToolIconButton>
+    <ToolIconButton state={bomOpen ? 'on' : 'idle'} className="model-command justify-start px-1.5" aria-label="BOM" data-tip="Bill of materials" data-tip-desc="Parts and purchase list"
+      onClick={() => setBomOpen(v => !v)}><Icon name="cad-bom" small /><span>BOM</span></ToolIconButton>
+    {showDev && <ToolIconButton state={rebuildOpen ? 'on' : 'idle'} className="model-command justify-start px-1.5" aria-label="Rebuild" data-tip="Rebuild" data-tip-desc="Rebuild timings and kernel calls"
+      onClick={() => { setBomOpen(false); setRebuildOpen(v => !v); }}><Icon name="cad-rebuild" small /><span>Rebuild</span></ToolIconButton>}
+    <ToolIconButton state={variantsOpen ? 'on' : 'idle'} className="model-command justify-start px-1.5" aria-label="Variants" data-tip="Variants" data-tip-desc="Assembly variants"
+      onClick={() => setVariantsOpen(v => !v)}><Icon name="tune" small /><span>Variants</span></ToolIconButton>
   </>;
 }
 
@@ -234,7 +234,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
               </ToolIconButton>
               <div id={id} className="tool-group" role="group" aria-label={label} hidden={!open}>
                 {open && <>
-                  <CommandButtons list={visible} {...commandStates(visible, ctx)} activeId={activeId} {...handlers} />
+                  <CommandButtons list={visible} {...commandStates(visible, ctx)} activeId={activeId} showLabel {...handlers} />
                   {name === 'inspect' && <InspectButtons {...panels} showDev={!domainPacks || domainPacks.active.has('developer')} />}
                 </>}
               </div>
@@ -281,8 +281,6 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
           className="model-group-trigger justify-between px-1.5"
           onClick={openPalette}
           aria-label="Command palette"
-          data-tip="All commands"
-          data-tip-key="⇧⌘K"
         >
           <span>Search</span>
           <Kbd>⇧⌘K</Kbd>
