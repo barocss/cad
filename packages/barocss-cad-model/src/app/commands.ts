@@ -666,6 +666,15 @@ const allCommands: Command[] = [
       if (d.extrude !== null) return [{ label: 'Faces', text: "Every side of the extrusion", done: true }];
       return [{ label: 'Faces', text: d.faces.join(', '), done: true }, draftNeutralStep(v, axis => selectedDraftEnd(ctx, axis))];
     },
+    handles: (ctx, v) => {
+      const pull = readDraftPull(v.pull), d = draftOf(ctx, pull, pull === 'z' && v.neutralMode !== 'fixed');
+      if (typeof d === 'string') return [];
+      const pick = ctx.selection.faces[0], face = pick ? d.body.mesh.faces[pick.face] : undefined;
+      if (!face) return [];
+      const at: [number, number, number] = [face.centroid[0], face.centroid[1], face.centroid[2]];
+      const n = face.normal ?? [1, 0, 0];
+      return [{ key: 'deg', at, dir: [n[0], n[1], n[2]], scale: 0.5, step: 1, min: -45, max: 45, unit: '°' }];
+    },
     build: (ctx, v) => {
       const pull = readDraftPull(v.pull), neutral = draftNeutral(v);
       return buildDraft(ctx, { deg: v.deg, ...(pull !== 'z' ? { pull } : {}), ...(neutral !== undefined ? { neutral } : {}) });
@@ -1032,6 +1041,11 @@ const allCommands: Command[] = [
     available: ctx => ctx.bodies.length === 1 ? ok : no(ctx.bodies.length ? 'The part has several bodies: hollowing takes one.' : 'There is no body to hollow.'),
     fields: () => [{ key: 't', label: 'Wall', kind: 'mm' }, { key: 'h', label: 'Voxel', kind: 'mm' }, { key: 'drain', label: 'Drain Ø', kind: 'mm' }],
     defaults: () => ({ t: 2, h: 0.5, drain: 4 }),
+    handles: ctx => {
+      if (ctx.bodies.length !== 1) return [];
+      const { min, max } = ctx.bodies[0].mesh.bounds;
+      return [{ key: 't', at: [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]], dir: [0, 0, -1], min: 0.2, step: 0.5 }];
+    },
     build: (ctx, v) => planHollow(ctx.doc, ctx.bodies, { t: Number(v.t), h: Number(v.h), drain: Number(v.drain) }).doc,
   },
   {
