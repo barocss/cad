@@ -62,9 +62,9 @@ import { reviewedShellWallsProblem } from './reviewedShellWalls';
 /** Commands the chat can run (the ones that build; sketch-mode and measure UI actions are tools of their own). */
 // (Loft takes sketches picked in the studio, Align a face clicked there; chat writes a loft node with
 // add_features, and moves with move or rotate, instead.)
-// (Loft, Align, Thicken, Sew and Band Surface need picked-source contexts absent from these tool arguments.
+// (Loft, Thicken, Sew and Band Surface need picked-source contexts absent from these tool arguments.
 // Surface snapshots can be supplied as checked nodes through features.add or through the public Part API.)
-export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && c.id !== 'align' && c.id !== 'thicken' && c.id !== 'sew' && c.id !== 'band-surface').map(c => c.id);
+export const CHAT_COMMANDS = commands.filter(c => c.build && c.id !== 'loft' && c.id !== 'thicken' && c.id !== 'sew' && c.id !== 'band-surface').map(c => c.id);
 
 /** What each command needs selected and what its values mean. */
 export const COMMAND_DOCS: Record<string, { selection: string; values: Record<string, string> }> = {
@@ -192,6 +192,8 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   rotate: { selection: 'Choose one body for ordinary Rotate. For about=edge or about=vertex, give one exact native edge name from query.summary in edges and expectedRevision from query.rebuild for the same standalone solid. Stage with proposals.propose for Studio review.',
     values: { axis: 'x | y | z for ordinary Rotate or about=vertex', angle: 'signed degrees (for about=edge or about=vertex, nonzero with magnitude below 360)', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm', about: 'edge: use the exact straight X, Y or Z edge as the axis and give angle. vertex: use one exact native endpoint as the pivot and give endpoint, axis and angle.', endpoint: 'from | to, matching the named edge in query.summary, for about=vertex' } },
   scale: { selection: 'bodies: [one body]', values: { factor: 'uniform factor (1 = unchanged)', px: 'pivot x mm (default: the body\'s centre)', py: 'pivot y mm', pz: 'pivot z mm' } },
+  align: { selection: 'bodies: [two or more body keys or placed instance IDs] (first selected is the anchor; or one body key to drop onto the floor Z=0)', values: { axis: 'x | y | z', mode: 'min | center | max', reference: 'anchor (first selected, default) | bounds (collective selection bounds)' } },
+  distribute: { selection: 'bodies: [three or more body keys or placed instance IDs] (the two outer bodies along the axis stay fixed)', values: { axis: 'x | y | z', mode: 'gaps (equal clear gaps between bounding boxes, default) | centers (equal center-to-center spacing)' } },
   mount: { selection: 'faces: [one flat face facing ±X/±Y/±Z]', values: { row: 'a mount row\'s id (the person\'s datasheet rows, loaded with features.load_rows kind mounts)', x: 'the output axis on the face, first axis (as hole)', y: 'the output axis, second axis', turn: '0 | 90 | 180 | 270 (degrees about the face\'s normal)', pilot: 'through | recess (the pilot its depth, the shaft through), for a row with a pilot depth' } },
   fastener: { selection: 'none', values: { kind: 'hex-bolt (ISO 4017) | socket-screw (ISO 4762) | csk-screw (ISO 10642, countersunk: the head sinks below z, its top flush) | hex-nut (ISO 4032) | washer (ISO 7089)', size: 'M3 | M4 | M5 | M6 | M8 | M10 | M12 (coarse pitch)', length: 'bolt/screw length in mm, from the size\'s standard lengths (ISO 4017 for hex bolts, ISO 4762 for cap screws, ISO 10642 for countersunk screws, overall; as text, e.g. "20")', joint: 'free (on its own) | nut (through a clearance hole: washer + nut under the far face, `grip` below the seat) | tapped (into a tapped hole)', grip: 'with joint nut: the clamped thickness in mm below the seat (the bolt must reach grip + washer + nut + 2 pitches)', x: 'axis X', y: 'axis Y', z: 'seat Z: heads, nuts and washers sit on it, a shank goes down from it (a hole\'s rim)', insert: 'part (its features join this part) | instance (a part of its own placed in the assembly: in the bill of materials, mated like any part)', model: 'hex-bolt and hex-nut: cosmetic (a plain cylinder, the thread drawn) | modelled (the ISO 68-1 thread as helical B-spline faces: true shape and mass)' } },
   duplicate: { selection: 'bodies: [one body]', values: { dx: 'copy offset X', dy: 'copy offset Y', dz: 'copy offset Z' } },
@@ -287,7 +289,12 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
       return fail(state, `${cmd.label} takes one stable sketch ID in values.sketch and no face, edge, body or point selection.`, { code: 'COMMAND_INPUT' });
   }
   // (Faces and edges by name or by selector, A1.2: each selector resolves to its name, reported back.)
-  const sel = resolveSelectors(state.doc.nodes, state.bodies, { faces: list(args.faces), edges: list(args.edges), bodies: list(args.bodies) });
+  const rawBodies = list(args.bodies);
+  const instanceTargets = (cmd.id === 'align' || cmd.id === 'distribute')
+    && rawBodies.length >= (cmd.id === 'distribute' ? 3 : 2)
+    && !list(args.faces).length && !list(args.edges).length
+    && rawBodies.every(entry => typeof entry === 'string' && !state.bodies.some(body => body.key === entry) && state.doc.instances?.some(inst => inst.id === entry));
+  const sel = resolveSelectors(state.doc.nodes, state.bodies, { faces: list(args.faces), edges: list(args.edges), bodies: instanceTargets ? [] : rawBodies });
   if (sel.error) return fail(state, sel.error);
   const deleteFace = cmd.id === 'delete-face';
   if (deleteFace && sel.names.faces.length > 2) return fail(state, 'Delete face takes one original face or two distinct bore walls of the same flat two-hole plate.');
@@ -336,7 +343,7 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   if (toPlane && (sel.names.faces.length !== 2 || selection.faces.length !== 2 ||
       sel.names.faces.some(name => state.bodies.flatMap(body => body.mesh.faces.filter(face => face.name === name && face.nativePlaneName === name)).length !== 1)))
     return fail(state, `${cmd.id === 'offset-face' ? 'Offset face to plane' : cmd.label} needs two unique native face names in source, reference order.`);
-  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: toPlane ? { ...selection, faces: [sourceFace] } : selection, pick: point };
+  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: toPlane ? { ...selection, faces: [sourceFace] } : selection, ...(instanceTargets ? { instanceSelection: rawBodies as string[] } : {}), pick: point };
   let cutSource: { source: string; target: string; body: string } | undefined;
   let rotatePivot: { edge: string; endpoint?: 'from' | 'to' } | undefined;
   let moveReferences: Values | undefined;

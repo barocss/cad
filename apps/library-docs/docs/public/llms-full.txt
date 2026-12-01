@@ -11848,7 +11848,7 @@ when it is raised. A code raised in several places has more messages than the on
 | Code | Declared or raised in | For example |
 |---|---|---|
 | `[ACTUATOR_INPUT]` | `robot` | unit "…" is not known (…) |
-| `[ALIGN_PICK]` | `app` | Pick the face of the body to move. |
+| `[ALIGN_PICK]` | `app` | Could not read geometry bounds for …. |
 | `[ALIGN_TURN]` | `app` | The faces must face along X, Y or Z for the body to be turned onto it: turn it first (Rotate). |
 | `[APPROVAL_IS_THE_USERS]` | `team` | …: only the user moves a baseline |
 | `[BAD_CONNECTOR]` | `print` | a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d …, length …, count …, fit …, wall …) |
@@ -12052,7 +12052,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PARAMETER_NAME]` | `engine` | a parameter's name starts with a letter and has letters, digits and _ (up to 32), not … |
 | `[PARAMETER_UNBINDABLE]` | `engine`, `sketch` | feature …'s … can't take a parameter (its values that can are …) |
 | `[PARAMETER_UNKNOWN]` | `app`, `engine`, `sketch` | no parameter …; the parameters are … |
-| `[PART_MATED]` | `assembly` | … mate… move …; delete … first, or fix the other part. |
+| `[PART_MATED]` | `app`, `assembly` | …: … is connected by a mate. Constrained parts are positioned by mates. |
 | `[PATH_TOO_SHORT]` | `robot` | a path needs at least two waypoints |
 | `[PATTERN_DRIVEN]` | `assembly` | … is occurrence … of pattern …, driven by its seed …: … |
 | `[PATTERN_REFERENCED]` | `assembly` | … would remove …, and …: change that first. |

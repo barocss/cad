@@ -12,6 +12,8 @@ const chamfer = findCmd('chamfer');
 const offsetFace = findCmd('offset-face');
 const shell = findCmd('shell');
 const mirror = findCmd('mirror');
+const align = findCmd('align');
+const distribute = findCmd('distribute');
 const union = findCmd('union');
 const difference = findCmd('difference');
 const intersect = findCmd('intersect');
@@ -95,14 +97,23 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Two bodies selected -> Union, Subtract, Intersect, Interference
+  // Two bodies selected -> Union, Subtract, Intersect, Align, Clash
   const pickedBodies = selectedBodies(ctx.selection);
   if (!faces.length && !edges.length && pickedBodies.length === 2) {
     if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
     pushIfAvailable(union, 'Union');
     pushIfAvailable(difference, 'Subtract');
     pushIfAvailable(intersect, 'Intersect');
+    pushIfAvailable(align, 'Align');
     pushIfAvailable(interference, 'Clash');
+    return chips;
+  }
+
+  // Three or more bodies selected -> Align, Distribute
+  if (!faces.length && !edges.length && pickedBodies.length >= 3) {
+    if (!pickedBodies.every(idx => Boolean(ctx.bodies[idx]))) return [];
+    pushIfAvailable(align, 'Align');
+    pushIfAvailable(distribute, 'Distribute');
     return chips;
   }
 

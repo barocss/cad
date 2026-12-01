@@ -335,7 +335,22 @@ test('Design quick rail exposes 6 essential commands and expands contextual chip
 
   const twoBodyCtx: Ctx = { doc: twoBodiesDoc, bodies: evaluated.bodies, selection: { ...empty, bodies: [0, 1] } };
   const twoBodyChips = contextualActionChips(twoBodyCtx, true).map(c => c.command.id);
-  assert.deepEqual(twoBodyChips, ['union', 'difference', 'intersect', 'interference']);
+  assert.deepEqual(twoBodyChips, ['union', 'difference', 'intersect', 'align', 'interference']);
+
+  const threeBodiesDoc: StudioDoc = {
+    ...twoBodiesDoc,
+    nodes: [
+      ...twoBodiesDoc.nodes,
+      { kind: 'sketch', profile: 'rectangle', min: [60, 0], max: [75, 10] },
+      { kind: 'extrude', sketch: 4, height: 8 },
+    ],
+  };
+  const evaluated3 = evaluateDoc(threeBodiesDoc, 2);
+  assert.equal(evaluated3.ok, true);
+  if (!evaluated3.ok) return;
+  const threeBodyCtx: Ctx = { doc: threeBodiesDoc, bodies: evaluated3.bodies, selection: { ...empty, bodies: [0, 1, 2] } };
+  const threeBodyChips = contextualActionChips(threeBodyCtx, true).map(c => c.command.id);
+  assert.deepEqual(threeBodyChips, ['align', 'distribute']);
 });
 
 test('Domain Packs stay hidden on default parts and auto-activate for robotics, frames, mould, subd, and Cmd+K commands', () => {

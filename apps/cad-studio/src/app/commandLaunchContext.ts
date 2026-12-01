@@ -56,6 +56,24 @@ export function commandLaunchContext({ command, ctx, doc, shownDoc, selection, h
   // Loft reads the displayed Direct rail while keeping that evaluated prefix.
   switch (command.id) {
     case 'bearing': return { ...ctx, doc: { ...ctx.doc, instances: doc.instances } };
+    case 'align':
+    case 'distribute': {
+      if (!ctx.instanceSelection?.length) return ctx;
+      if (ctx.doc.instances === doc.instances && ctx.doc.mates === doc.mates
+        && ctx.doc.instancePatterns === doc.instancePatterns
+        && ctx.doc.assemblyCuts === doc.assemblyCuts && ctx.doc.robot === doc.robot) return ctx;
+      return {
+        ...ctx,
+        doc: {
+          ...ctx.doc,
+          instances: doc.instances,
+          mates: doc.mates,
+          instancePatterns: doc.instancePatterns,
+          assemblyCuts: doc.assemblyCuts,
+          robot: doc.robot,
+        },
+      };
+    }
     case 'loft': return { ...ctx, doc: { ...ctx.doc, direct: shownDoc.direct } };
     case 'hole': return { ...ctx, holeSnapStep: snapStep };
     case 'extrude': return { ...ctx, viewportEndFace: true };

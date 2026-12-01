@@ -5,7 +5,7 @@ import { placeReference, readReferences } from '@barocss/cad-model/chat/referenc
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
-import { emptyDoc, prefixDoc, type InspectionView, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { emptyDoc, prefixDoc, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
 import { withParameters } from '@barocss/cad-model/engine/parameters';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -491,7 +491,11 @@ export function useStudioSessionController() {
   const nativePicks = nativeVertexReady && shownDoc === doc ? selection.vertices : undefined;
   const solidVertex = currentSolidVertexPick(doc, bodies, nativePicks);
   const solidVertexPair = currentSolidMoveVertices(doc, bodies, nativePicks);
-  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, pick: pick ?? undefined, direct: directSel,
+  const ctxInstanceBodies = useMemo(
+    () => new Map(Array.from(instanceBodies, ([id, entry]) => [id, entry.bodies] as const)),
+    [instanceBodies],
+  );
+  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
     rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' } };
   const { evaluatedRef, source: evaluatedSource, ownsEvaluatedSource } = useStudioEvaluatedSource(
     { doc, evaluated, workerSession, marker }, { docNow, workOwnership, workerSessionNow, markerNow });
@@ -634,7 +638,8 @@ export function useStudioSessionController() {
       && workerSessionNow.current === workerSession && !project.opening(),
     commit: commitInstances,
   });
-  const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances);
+  const [previewInstances, setPreviewInstances] = useState<readonly PartInstance[] | null>(null);
+  const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances, previewInstances);
   const instancePreview = cpuInstanceSection ? null : dragPreview;
   const insertPart = useStudioPartInsertion({
     doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
@@ -649,7 +654,7 @@ export function useStudioSessionController() {
     if (running?.independentExtrude) commandApply.clear();
     restoreOpener(running);
     if (command) setToast(current => (current?.inputPick === command ? null : current));
-    discardDirectCandidateRef.current(); discardRouteRef.current(); setActive(null); setPreviewBodies(null); setSketch(null);
+    discardDirectCandidateRef.current(); discardRouteRef.current(); setActive(null); setPreviewBodies(null); setPreviewInstances(null); setSketch(null);
   }, [activeStore, commandApply, restoreOpener, setActive, setPreviewBodies, setSketch, setToast]);
   const openRoute = () => { cancel(); poleEditor.clear(); routeEditor.open(directSel); };
   useEffect(() => routeEditor.cancelIfChanged(doc), [doc]);
@@ -664,18 +669,18 @@ export function useStudioSessionController() {
   const commandPreview = useCommandPreview({
     command: { activeStore, bearingRootCurrent },
     worker: { engine, nextRevision: () => revision.current++, currentBearingDoc: () => bearingEditScope.current.doc, wholeMs: () => lastEvalMs.current },
-    result: { setPreviewBodies, previewFor },
+    result: { setPreviewBodies, setPreviewInstances, previewFor },
   });
   const { handleDrag, lastTyped } = commandPreview;
   const activeJoinView = active?.independentExtrude ? joinView : undefined;
   const activeJoinSource = active?.independentExtrude ? doc : undefined;
   useEffect(() => commandPreview.watch(), [active?.cmd, engine, bearingRootCurrent, activeStore, activeJoinView, activeJoinSource]);
 
-  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
+  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
   const { discardFeatureDraft, apply, uploadFont } = useStudioCommandApply({
     command: { activeStore, activeCommand: active?.cmd, commandApply, bearingRootCurrent, commandDoc },
     model: { doc, evaluated, docNow, evaluatedRef, markerNow, acceptanceScope, fresh, busy, massReady, canChangeDocument, commitApply, stageFeatureCandidate },
-    view: { commandPreview, bodies, previewBodies, claimBodies, setBodies, setPreviewBodies, setSelection, setDirectSel, setSketch, setToast, holeCloseFocus },
+    view: { commandPreview, bodies, previewBodies, claimBodies, setBodies, setPreviewBodies, setPreviewInstances, setSelection, setDirectSel, setSketch, setToast, holeCloseFocus },
     draft: { fontUpload, hudValues, setRestart },
   });
 
