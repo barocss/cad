@@ -71,7 +71,7 @@ export const TOOLS: { tool: SketchTool; key: string; label: string; icon: string
   { tool: 'ellipse', key: 'I', label: 'Ellipse', icon: 'cad-sk-ellipse', hint: 'Click the centre, the end of the first axis, then a point that sets the other semi-axis · kept as tangent arcs; Make curves keeps it exact' },
   { tool: 'slot', key: 'O', label: 'Slot', icon: 'cad-sk-slot', hint: 'Click both centres, then the width' },
   { tool: 'spline', key: 'P', label: 'Spline', icon: 'cad-sk-spline', hint: 'Click points the curve runs smoothly through · click the first point to close it · it is kept as tangent arcs' },
-  { tool: 'bezier', key: 'B', label: 'Bézier', icon: 'cad-sk-spline', hint: 'Click control points: three make a quadratic, a fourth a cubic; the curve does not pass through the middle points' },
+  { tool: 'bezier', key: 'B', label: 'Bézier', icon: 'cad-sk-bezier', hint: 'Click control points: three make a quadratic, a fourth a cubic; the curve does not pass through the middle points' },
   { tool: 'band', key: 'M', label: 'Band', icon: 'cad-sk-band', hint: 'Click closed shapes (construction circles, slots, polygons) to pick them, then Make band · one outline wraps them all; it follows when they move' },
   { tool: 'trim', key: 'T', label: 'Trim', icon: 'cad-sk-trim', hint: 'Click to trim one piece, or drag across up to three straight lines' },
   { tool: 'extend', key: 'E', label: 'Extend', icon: 'cad-sk-extend', hint: 'Click near the open end of a line or arc to run it on to the next piece it meets' },

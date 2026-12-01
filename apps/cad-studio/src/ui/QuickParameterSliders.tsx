@@ -20,6 +20,14 @@ export interface QuickParameterSlidersProps {
 
 const MAX_SLIDERS = 6;
 
+export function parameterUnit(name: string): string {
+  const n = name.trim();
+  if (/^(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)\b|_(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)$/i.test(n)) return '';
+  if (/(^|_)(angle|deg|degrees|tilt|draft|twist|taper|sweep_angle)$/i.test(n)) return '°';
+  if (/(^|_)(ratio|factor|scale)$/i.test(n)) return '×';
+  return 'mm';
+}
+
 export function QuickParameterSliders({
   parameters,
   surfacedNames,
@@ -97,11 +105,12 @@ export function QuickParameterSliders({
             const bounds = sliderBoundsForParameter(name, committed);
             const min = Math.min(bounds.min, current);
             const max = Math.max(bounds.max, current);
+            const unit = parameterUnit(name);
             return (
               <label key={name} className="quick-param-row">
                 <span className="quick-param-meta">
                   <span className="mono quick-param-name" title={name}>{name}</span>
-                  <span className="mono quick-param-val">{Number(current.toFixed(2))} mm</span>
+                  <span className="mono quick-param-val">{Number(current.toFixed(2))}{unit ? ` ${unit}` : ''}</span>
                 </span>
                 <input
                   type="range"

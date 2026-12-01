@@ -91,7 +91,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     rebuildOpen,
     variantsOpen,
     libraryOpen,
-    hasMeasurement: !!measurementReadouts.panel,
+    hasMeasurement: measurementReadouts.hasActiveMeasurement,
     hasCutDraft: !!cutDraft,
     cageActive: !!(cageInputActive && cageEd.session && doc.nodes[cageEd.session.node]),
     skeletonActive: !!(sketch3dInputActive && skel.session),
@@ -283,7 +283,12 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           />
         )}
 
-        {surface === 'measurement' && measurementReadouts.panel}
+        {surface === 'measurement' && (
+          <>
+            {measurementReadouts.panel}
+            {measurementReadouts.pinnedPanel}
+          </>
+        )}
 
         {surface === 'assembly-cut' && cutDraft && (
           <AssemblyCutHud
@@ -427,6 +432,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         )}
 
         {surface === 'selection' && (
+          <>
           <SelectionInspector
             model={{ doc, evaluated, bodies, fresh, busy, massReady }}
             selection={selection}
@@ -507,6 +513,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               />
             )}
           </SelectionInspector>
+          {measurementReadouts.pinnedPanel}
+          </>
         )}
       </div>
     </Profiler>

@@ -294,6 +294,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sk-carc': <>{ghost('M7 17l10-0.01M7 17l8.5-8.5')}{line('M17 17A10 10 0 0 0 14.07 9.93')}{dots([[7, 17], [17, 17], [14.07, 9.93]])}</>,
   // Spline: a smooth curve through its lit points.
   'cad-sk-spline': <>{line('M4 17C7 5 11 5 12 12S17 19 20 7')}{dots([[4, 17], [12, 12], [20, 7]])}</>,
+  // Bézier: a curve with tangent control polygon arms and off-curve control handles.
+  'cad-sk-bezier': <>{ghost('M4 18L7.5 6M20 16L16.5 5')}{line('M4 18C7.5 6 16.5 5 20 16')}{dots([[4, 18], [20, 16]])}<rect x="5.9" y="4.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /><rect x="14.9" y="3.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /></>,
   'cad-sk-slot': <><path d="M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z" style={tone(0.12)} />{line('M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z')}{ghost('M8 12h8')}{dots([[8, 12], [16, 12]])}</>,
   // Trim: a line across two others, the piece between them cut away (dashed), its new ends lit.
   'cad-sk-trim': <>{line('M7.5 4.5v15M16.5 4.5v15')}{line('M3 12h4.5M16.5 12h4.5')}<path d="M9.6 12h4.8" className="ac" strokeDasharray="1.4 1.7" />{dots([[7.5, 12], [16.5, 12]])}</>,
