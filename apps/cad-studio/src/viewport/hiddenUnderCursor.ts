@@ -3,7 +3,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { InstanceItem, PeekHiddenTarget } from './viewportSceneShared';
 
-export interface HiddenCursorCandidateInstance extends Pick<InstanceItem, 'id' | 'looks' | 'placement'> {
+export interface HiddenCursorCandidateInstance extends Pick<InstanceItem, 'id' | 'looks'> {
   bodies: readonly BodyResult[];
   name?: string;
   hidden?: boolean;
@@ -158,7 +158,8 @@ export function findHiddenOrGhostUnderCursor(input: {
   });
 
   for (const inst of input.instances ?? []) {
-    const pose = input.instanceTransforms?.get(inst.id) ?? inst.placement;
+    // InstanceItem.bodies are already evaluated in world space; only apply live pose/explode delta transforms.
+    const pose = input.instanceTransforms?.get(inst.id);
     inst.bodies.forEach((body, bodyIndex) => {
       const look = inst.looks?.get(body.key);
       const isHidden = !!(inst.hidden || look?.hidden);
