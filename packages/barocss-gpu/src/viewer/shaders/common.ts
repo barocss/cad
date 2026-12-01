@@ -44,8 +44,8 @@ struct Frame {
   clips: array<vec4f, ${MAX_CLIP_PLANES}>,
   // Fixed metadata slots: directional 0–3, spot 4–7, one point's +X/-X/+Y/-Y/+Z/-Z faces 8–13.
   // Active depth-array layers are compacted by mask bit order; shadowActive.y is the point index + 1 (0: none).
-  // shadowActive.z packs CAD surface analysis mode (low 8 bits: 0 none, 1 zebra) and view-space axis (bits 8..15: 0 horiz, 1 vert, 2 diag).
-  // shadowActive.w packs zebra stripeCount*256 (low 16 bits) and contrast*65535 (high 16 bits); both .z and .w are 0 when off.
+  // shadowActive.z packs CAD surface analysis mode (low 8 bits: 0 none, 1 zebra, 2 draft, 3 curvature) and sub-mode axis (bits 8..15).
+  // shadowActive.w packs mode-specific fixed-point parameters; both .z and .w are 0 when off.
   shadowLights: array<ShadowLight, ${MAX_SHADOWS}>,
   shadowActive: vec4u,
   // Spot PCSS: near, far, focal length (1/tan(cone angle)), world-space disk radius; zero for PCF.

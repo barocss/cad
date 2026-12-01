@@ -201,12 +201,24 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
   }
   u[shadowStart + MAX_SHADOWS * 20] = shadowMask;
   u[shadowStart + MAX_SHADOWS * 20 + 1] = pointActive ? pointCaster + 1 : 0;
-  if (surfaceAnalysis && surfaceAnalysis.mode === 'zebra') {
-    const axisCode = surfaceAnalysis.axis === 'vertical' ? 1 : surfaceAnalysis.axis === 'diagonal' ? 2 : 0;
-    const stripesFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.stripeCount * 256)));
-    const contrastFixed = Math.max(0, Math.min(0xffff, Math.round(surfaceAnalysis.contrast * 65535)));
-    u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8)) >>> 0;
-    u[shadowStart + MAX_SHADOWS * 20 + 3] = (stripesFixed | (contrastFixed << 16)) >>> 0;
+  if (surfaceAnalysis && surfaceAnalysis.mode !== 'none') {
+    if (surfaceAnalysis.mode === 'zebra') {
+      const axisCode = surfaceAnalysis.axis === 'vertical' ? 1 : surfaceAnalysis.axis === 'diagonal' ? 2 : 0;
+      const stripesFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.stripeCount * 256)));
+      const contrastFixed = Math.max(0, Math.min(0xffff, Math.round(surfaceAnalysis.contrast * 65535)));
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8)) >>> 0;
+      u[shadowStart + MAX_SHADOWS * 20 + 3] = (stripesFixed | (contrastFixed << 16)) >>> 0;
+    } else if (surfaceAnalysis.mode === 'draft') {
+      const pullMap = { z: 0, '-z': 1, x: 2, '-x': 3, y: 4, '-y': 5 } as const;
+      const pullCode = pullMap[surfaceAnalysis.pullAxis];
+      const sinThreshFixed = Math.max(1, Math.min(0xffff, Math.round(Math.sin((surfaceAnalysis.draftAngle * Math.PI) / 180) * 65535)));
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (2 | (pullCode << 8)) >>> 0;
+      u[shadowStart + MAX_SHADOWS * 20 + 3] = sinThreshFixed >>> 0;
+    } else if (surfaceAnalysis.mode === 'curvature') {
+      const scaleFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.curvatureScale * 256)));
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = 3;
+      u[shadowStart + MAX_SHADOWS * 20 + 3] = scaleFixed >>> 0;
+    }
   }
   const spotParamsStart = shadowStart + MAX_SHADOWS * 20 + 4;
   for (let i = 0; i < spots.length; i++) {

@@ -78,7 +78,7 @@ function StudioShell() {
     discardRoute, detachRoute, previewMode, choosePreview,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint,
     camOptions, patchCam, camState, clearanceNear, setClearanceNear, clearanceReason, clearanceLabels,
-    analysis, setAnalysis, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
+    analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
     pmiReason, pmiSheet, setMouldSpread,
     openProposals, decidedProposals, decidedShown, setDecidedShown, proposals, proposalReviewRecovery,
     project, parameterActions, handleQuickParameterChange, setPalette,
@@ -433,6 +433,8 @@ function StudioShell() {
             analysis={{
               analysis,
               onAnalysis: setAnalysis,
+              settings: surfaceAnalysisSettings,
+              onSettings: patch => setSurfaceAnalysisSettings(prev => ({ ...prev, ...patch })),
               map: mapKind,
               onMap: k => { setMapHover(null); setMouldSpread(0); setMapKind(k); },
               printing: !!printing,

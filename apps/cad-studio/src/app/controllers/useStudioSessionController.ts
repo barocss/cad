@@ -202,7 +202,7 @@ export function useStudioSessionController() {
   const {
     workspace, leftPanelTab, manufactureTab, domainPackOverrides, invokedDomainPacks, quickFitMode, quickFitPreset,
     rendering, drawing, time, playing, ortho, fov, ao, viewBackend, previewMode,
-    clearanceNear, camOptions, pmiEnabled, isolatedInstances, analysis, mapKind,
+    clearanceNear, camOptions, pmiEnabled, isolatedInstances, analysis, surfaceAnalysisSettings, mapKind,
     mouldResult, mouldSpread, inertiaAt, showBox, menu, benchCloud,
     paramsOpen, libraryOpen, bomOpen, rebuildOpen, variantsOpen, versionsOpen,
     cutListView, help, palette, historyOpen, failingOnly, decidedShown,
@@ -221,7 +221,7 @@ export function useStudioSessionController() {
     setQuickFitMode, setQuickFitPreset,
     setRendering, setDrawing, setTime, setPlaying, setOrtho, setFov, setAo, setViewBackend,
     setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances,
-    setAnalysis, setMapKind, setMouldResult, setMouldSpread, setInertiaAt, setShowBox,
+    setAnalysis, setSurfaceAnalysisSettings, setMapKind, setMouldResult, setMouldSpread, setInertiaAt, setShowBox,
     setMenu, setBenchCloud, setParamsOpen, setLibraryOpen, setBomOpen, setRebuildOpen,
     setVariantsOpen, setVersionsOpen, setCutListView, setHelp, setPalette, setHistoryOpen,
     setFailingOnly, setDecidedShown,
@@ -403,7 +403,13 @@ export function useStudioSessionController() {
   const printing = processProfile(doc.process)?.additive ? processProfile(doc.process)! : null;
   const viewAnalysis: Analysis | null = analysis === 'overhang'
     ? (printing ? { kind: 'overhang', sinLimit: Math.sin(printing.thresholds.maxOverhangDeg.value * Math.PI / 180), bedZ: bodies.reduce((m, b) => Math.min(m, b.mesh.bounds.min[2]), Infinity) } : null)
-    : analysis;
+    : analysis === 'zebra'
+    ? { kind: 'zebra', axis: surfaceAnalysisSettings.zebraAxis, stripeCount: surfaceAnalysisSettings.zebraStripes }
+    : analysis === 'draft'
+    ? { kind: 'draft', pullAxis: surfaceAnalysisSettings.draftPullAxis, draftAngle: surfaceAnalysisSettings.draftAngle }
+    : analysis === 'curvature'
+    ? { kind: 'curvature', curvatureScale: surfaceAnalysisSettings.curvatureScale }
+    : null;
   useEffect(() => { setLibraryStore(browserStore()); loadUserLibraries(); }, []);
   const sectionState = useSectionState(viewBackend);
   const { sectionDragFrom, sectionDebug, sectionLive, section, setSection, dragSection, sectionFacePick, setSectionFacePick,
@@ -1797,7 +1803,7 @@ export function useStudioSessionController() {
     time, setTime, playing, setPlaying, turnFrom, ortho, setOrtho, fov, setFov, ao, setAo,
     viewBackend, setViewBackend, previewMode, choosePreview, clearanceNear, setClearanceNear,
     camOptions, pmiEnabled, setPmiEnabled, isolatedInstances, setIsolatedInstances,
-    analysis, setAnalysis, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
+    analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
     inertiaAt, setInertiaAt, showBox, setShowBox, menu, setMenu, benchCloud,
     paramsOpen, setParamsOpen, libraryOpen, setLibraryOpen, bomOpen, setBomOpen,
     rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, versionsOpen, cutListView, setCutListView,

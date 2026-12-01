@@ -1,6 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
-import type { Viewer, ViewerGeometryRef, ViewerState } from '@barocss/viewer';
+import type {
+  SurfaceAnalysisAxis,
+  SurfaceAnalysisMode,
+  SurfaceAnalysisPullAxis,
+  SurfaceAnalysisState,
+  Viewer,
+  ViewerGeometryRef,
+  ViewerState,
+} from '@barocss/viewer';
 import { createViewerController } from '../controller.js';
 import { Button } from './components/ui/button';
 import { ViewerIcon as Icon } from './components/ViewerIcon';
@@ -107,6 +115,8 @@ type ViewModel = {
   appearanceNote: string;
   lightingCapabilities: ReturnType<Viewer['getLightingCapabilities']> | null;
   lightingError: string;
+  surfaceAnalysis: SurfaceAnalysisState;
+  surfaceAnalysisError: string;
   measurement: DistanceMeasurement;
   measurementOverlay: { width: number; height: number; points: ProjectedMeasurementPoint[] };
   assemblyInspection: AssemblyInspection | null;
@@ -127,6 +137,8 @@ const initialModel: ViewModel = {
   statusError: false, exportStatus: '', exportBusy: false, reviewBusy: false, viewPreset: null, pickFilter: 'all',
   appearanceTarget: '', appearancePreset: 'default', appearanceNote: 'Load a Surface to change its appearance.',
   lightingCapabilities: null, lightingError: '',
+  surfaceAnalysis: { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1 },
+  surfaceAnalysisError: '',
   measurement: { active: false, points: [], result: null, error: '' },
   measurementOverlay: { width: 0, height: 0, points: [] },
   assemblyInspection: null,
@@ -933,6 +945,58 @@ export function App() {
             disabled={!model.ready || !model.lightingCapabilities.supported}
             error={model.lightingError} reason={model.ready ? model.lightingCapabilities.reason : 'Load a Surface to adjust lighting.'}
             onApply={input => api()?.applyLighting(input)} onReset={() => api()?.resetLighting()} />}
+          <section className="inspector-section surface-analysis-section">
+            <div className="section-heading">
+              <h3>Surface Analysis</h3>
+              {model.surfaceAnalysis.mode !== 'none' && (
+                <Button size="sm" variant="ghost" disabled={!model.ready} onClick={() => api()?.resetSurfaceAnalysis()}>Off</Button>
+              )}
+            </div>
+            <label className="field-label" htmlFor="surface-analysis-mode">Mode</label>
+            <NativeSelect id="surface-analysis-mode" className="h-8 w-full rounded px-2.5 text-xs" disabled={!model.ready}
+              value={model.surfaceAnalysis.mode}
+              onChange={event => api()?.applySurfaceAnalysis({ mode: event.target.value as SurfaceAnalysisMode })}>
+              <option value="none">Off (PBR)</option>
+              <option value="zebra">Zebra stripes</option>
+              <option value="draft">Draft angle</option>
+              <option value="curvature">Curvature heatmap</option>
+            </NativeSelect>
+            {model.surfaceAnalysis.mode === 'zebra' && <>
+              <label className="field-label" htmlFor="surface-analysis-axis">Stripe axis</label>
+              <NativeSelect id="surface-analysis-axis" className="h-8 w-full rounded px-2.5 text-xs" disabled={!model.ready}
+                value={model.surfaceAnalysis.axis}
+                onChange={event => api()?.applySurfaceAnalysis({ axis: event.target.value as SurfaceAnalysisAxis })}>
+                <option value="horizontal">Horizontal</option>
+                <option value="vertical">Vertical</option>
+                <option value="diagonal">Diagonal</option>
+              </NativeSelect>
+              <label className="field-label" htmlFor="surface-analysis-stripes">Stripes ({model.surfaceAnalysis.stripeCount})</label>
+              <input id="surface-analysis-stripes" type="range" min={2} max={36} step={1} disabled={!model.ready}
+                value={model.surfaceAnalysis.stripeCount}
+                onChange={event => api()?.applySurfaceAnalysis({ stripeCount: Number(event.target.value) })} />
+            </>}
+            {model.surfaceAnalysis.mode === 'draft' && <>
+              <label className="field-label" htmlFor="surface-analysis-pull">Pull direction</label>
+              <NativeSelect id="surface-analysis-pull" className="h-8 w-full rounded px-2.5 text-xs" disabled={!model.ready}
+                value={model.surfaceAnalysis.pullAxis}
+                onChange={event => api()?.applySurfaceAnalysis({ pullAxis: event.target.value as SurfaceAnalysisPullAxis })}>
+                <option value="z">+Z</option><option value="-z">-Z</option>
+                <option value="y">+Y</option><option value="-y">-Y</option>
+                <option value="x">+X</option><option value="-x">-X</option>
+              </NativeSelect>
+              <label className="field-label" htmlFor="surface-analysis-draft">Draft angle ({model.surfaceAnalysis.draftAngle.toFixed(1)}°)</label>
+              <input id="surface-analysis-draft" type="range" min={0} max={15} step={0.5} disabled={!model.ready}
+                value={model.surfaceAnalysis.draftAngle}
+                onChange={event => api()?.applySurfaceAnalysis({ draftAngle: Number(event.target.value) })} />
+            </>}
+            {model.surfaceAnalysis.mode === 'curvature' && <>
+              <label className="field-label" htmlFor="surface-analysis-curvature">Sensitivity ({model.surfaceAnalysis.curvatureScale.toFixed(1)}x)</label>
+              <input id="surface-analysis-curvature" type="range" min={0.2} max={5} step={0.1} disabled={!model.ready}
+                value={model.surfaceAnalysis.curvatureScale}
+                onChange={event => api()?.applySurfaceAnalysis({ curvatureScale: Number(event.target.value) })} />
+            </>}
+            {model.surfaceAnalysisError && <p className="context-note error">{model.surfaceAnalysisError}</p>}
+          </section>
           <section className="inspector-section appearance-section">
             <div className="section-heading"><h3>Appearance</h3></div>
             <label className="field-label" htmlFor="appearance-target">Surface</label>

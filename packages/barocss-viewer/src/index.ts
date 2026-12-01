@@ -21,6 +21,19 @@ import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateMeshMat
 import type { MeshCamera, MeshLighting,
   PrimitiveSceneEntryV2, MeshMaterialBinding, ParticleLayerV0, ClothLayerV0,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0, BooleanShellSceneInputV0 } from '@barocss/gpu';
+import type {
+  SurfaceAnalysisAxis,
+  SurfaceAnalysisMode,
+  SurfaceAnalysisOptions,
+  SurfaceAnalysisPullAxis,
+} from '@barocss/gpu/viewer';
+export type {
+  SurfaceAnalysisAxis,
+  SurfaceAnalysisMode,
+  SurfaceAnalysisOptions,
+  SurfaceAnalysisPullAxis,
+} from '@barocss/gpu/viewer';
+export type SurfaceAnalysisState = Required<SurfaceAnalysisOptions>;
 import { Presenter, itemsOf, DEFAULT_LIGHTING } from './presenter.js';
 import type { Drawing, DrawnItem } from './presenter.js';
 
@@ -1528,6 +1541,16 @@ export class Viewer {
     check(capabilities.supported, capabilities.reason!);
     this.presenter.setLighting(this.effectiveLighting(lighting));
     this.acceptedLighting = lighting;
+  }
+  /** Read the current GPU surface analysis state (Zebra, Draft Angle, Curvature, or none). */
+  getSurfaceAnalysis(): Required<SurfaceAnalysisOptions> {
+    this.gpuLive();
+    return this.presenter.getSurfaceAnalysis();
+  }
+  /** Toggle or configure zero-overhead GPU surface analysis without rebuilding geometry or camera state. */
+  setSurfaceAnalysis(options: SurfaceAnalysisOptions | null): void {
+    this.gpuLive();
+    this.presenter.setSurfaceAnalysis(options);
   }
   private reviewScene(): ViewerReviewSceneV1 {
     this.gpuLive(); this.primitiveScope();

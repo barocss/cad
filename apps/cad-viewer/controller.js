@@ -80,6 +80,8 @@ export function createViewerController({ canvas, stage, onChange }) {
   let exportStatus = '', exportBusy = false;
   let reviewBusy = false, reviewOperation = 0;
   let lightingError = '';
+  let surfaceAnalysis = { mode: 'none', axis: 'horizontal', stripeCount: 12, contrast: 1, pullAxis: 'z', draftAngle: 2, curvatureScale: 1 };
+  let surfaceAnalysisError = '';
   let measurement = emptyMeasurement();
   let assemblyInspection = null;
   let assemblyPoints = [null, null];
@@ -191,7 +193,7 @@ export function createViewerController({ canvas, stage, onChange }) {
       search, candidate: summary(candidate), admissionIds: [...admissionIds], admissionError,
       status, statusError, exportStatus, exportBusy, reviewBusy, viewPreset, appearanceTarget,
       appearancePreset, appearanceNote, lightingCapabilities: viewer?.getLightingCapabilities() ?? null,
-      lightingError, measurement: structuredClone(measurement), measurementOverlay,
+      lightingError, surfaceAnalysis: { ...surfaceAnalysis }, surfaceAnalysisError, measurement: structuredClone(measurement), measurementOverlay,
       pointMeasurementActions,
       assemblyInspection: assemblyInspection ? structuredClone(assemblyInspection) : null,
       assemblyPoints: structuredClone(assemblyPoints),
@@ -708,6 +710,21 @@ export function createViewerController({ canvas, stage, onChange }) {
       refresh();
     },
     resetLighting() { api.applyLighting(null); },
+    applySurfaceAnalysis(patch) {
+      if (!loaded()) return;
+      const next = patch === null ? { ...surfaceAnalysis, mode: 'none' } : { ...surfaceAnalysis, ...patch };
+      try {
+        viewer.setSurfaceAnalysis(next.mode === 'none' ? null : next);
+        surfaceAnalysis = viewer.getSurfaceAnalysis();
+        surfaceAnalysisError = '';
+        message(surfaceAnalysis.mode === 'none' ? 'Surface analysis turned off.' : `Surface analysis: ${surfaceAnalysis.mode}.`);
+      } catch (error) {
+        surfaceAnalysisError = error?.message || String(error);
+        message(surfaceAnalysisError, true);
+      }
+      refresh();
+    },
+    resetSurfaceAnalysis() { api.applySurfaceAnalysis(null); },
     applyAppearance() { run(() => {
       if (active.kind === 'assembly') throw new Error('Material changes are unavailable for assembly instances.');
       const ref = viewer.getState().surfaces.find(ref => surfaceKey(ref) === appearanceTarget);

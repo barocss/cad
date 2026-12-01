@@ -37,6 +37,7 @@ import { modelFitArea } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
 import type { ScalarMap } from './scalarMaps';
+import { analysisKeyOf } from './analysis';
 import { GpuRenderer } from './gpuRenderer';
 import type { RenderCamera } from '@barocss/cad-model/engine/render';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
@@ -700,7 +701,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   const overlayKey = shapeOf([props.gizmo, props.handles]);
   useEffect(() => { request(); }, [props.sketch, overlayKey]);
   useEffect(() => { renderer.current?.setRender?.(props.render ?? null); request(); }, [props.render, backend]);
-  useEffect(() => { renderer.current?.setAnalysis?.(props.analysis ?? null); request(); }, [typeof props.analysis === 'object' && props.analysis ? `${props.analysis.sinLimit}:${props.analysis.bedZ}` : props.analysis, backend]);
+  useEffect(() => { renderer.current?.setAnalysis?.(props.analysis ?? null); request(); }, [analysisKeyOf(props.analysis ?? null), backend]);
   useEffect(() => { renderer.current?.setThreads?.(props.threads ?? new Float32Array()); request(); }, [props.threads, backend]);
   useEffect(() => { renderer.current?.setRegions?.(props.regions?.length ? regionMesh(props.regions) : null); request(); }, [props.regions, backend]);
   useEffect(() => { const r = renderer.current; if (r) syncDirect(r); request(); }, [props.direct, props.directSelection, backend]);

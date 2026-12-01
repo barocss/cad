@@ -2,10 +2,73 @@
 // zebra stripes — a striped environment's reflection, where a stripe that bends sharply or breaks shows a
 // joint that is not smooth — and a curvature map — how fast the normal turns across the surface (from the
 // pixel's own derivatives), flat blue through green to red.
-import type { ShaderMaterial } from '@barocss/gpu/viewer';
+import type {
+  ShaderMaterial,
+  SurfaceAnalysisAxis,
+  SurfaceAnalysisOptions,
+  SurfaceAnalysisPullAxis,
+} from '@barocss/gpu/viewer';
 
-/** Zebra, curvature, or the printing overhang map (AM2): faces leaning down past `sinLimit` (sin of the process's limit from the vertical) red, the bed at `bedZ` left out. */
-export type Analysis = 'zebra' | 'curvature' | { readonly kind: 'overhang'; readonly sinLimit: number; readonly bedZ: number };
+export interface SurfaceAnalysisSettings {
+  readonly zebraAxis: SurfaceAnalysisAxis;
+  readonly zebraStripes: number;
+  readonly draftPullAxis: SurfaceAnalysisPullAxis;
+  readonly draftAngle: number;
+  readonly curvatureScale: number;
+}
+
+export const DEFAULT_SURFACE_ANALYSIS_SETTINGS: SurfaceAnalysisSettings = {
+  zebraAxis: 'horizontal',
+  zebraStripes: 12,
+  draftPullAxis: 'z',
+  draftAngle: 2,
+  curvatureScale: 1,
+};
+
+/**
+ * Zebra reflection stripes, draft-angle inspection, curvature heatmap, or the printing overhang map (AM2).
+ * Zebra, draft, and curvature run on `@barocss/gpu`'s zero-overhead built-in `Viewer.surfaceAnalysis` uniform path.
+ */
+export type Analysis =
+  | 'zebra'
+  | 'draft'
+  | 'curvature'
+  | { readonly kind: 'zebra'; readonly axis?: SurfaceAnalysisAxis; readonly stripeCount?: number; readonly contrast?: number }
+  | { readonly kind: 'draft'; readonly pullAxis?: SurfaceAnalysisPullAxis; readonly draftAngle?: number }
+  | { readonly kind: 'curvature'; readonly curvatureScale?: number }
+  | { readonly kind: 'overhang'; readonly sinLimit: number; readonly bedZ: number };
+
+export function analysisKeyOf(mode: Analysis | null): string | null {
+  if (!mode) return null;
+  if (typeof mode === 'string') return mode;
+  switch (mode.kind) {
+    case 'zebra':
+      return `zebra:${mode.axis ?? 'horizontal'}:${mode.stripeCount ?? 12}:${mode.contrast ?? 1}`;
+    case 'draft':
+      return `draft:${mode.pullAxis ?? 'z'}:${mode.draftAngle ?? 2}`;
+    case 'curvature':
+      return `curvature:${mode.curvatureScale ?? 1}`;
+    case 'overhang':
+      return `overhang:${mode.sinLimit}:${mode.bedZ}`;
+  }
+}
+
+export function surfaceAnalysisOptionsOf(mode: Analysis | null): SurfaceAnalysisOptions | null {
+  if (!mode) return null;
+  if (mode === 'zebra') return { mode: 'zebra' };
+  if (mode === 'draft') return { mode: 'draft' };
+  if (mode === 'curvature') return { mode: 'curvature' };
+  switch (mode.kind) {
+    case 'zebra':
+      return { mode: 'zebra', axis: mode.axis, stripeCount: mode.stripeCount, contrast: mode.contrast };
+    case 'draft':
+      return { mode: 'draft', pullAxis: mode.pullAxis, draftAngle: mode.draftAngle };
+    case 'curvature':
+      return { mode: 'curvature', curvatureScale: mode.curvatureScale };
+    case 'overhang':
+      return null;
+  }
+}
 
 const VIEW = 'select(-frame.forward.xyz, normalize(frame.eye.xyz - world), frame.eye.w > 0.5)';
 

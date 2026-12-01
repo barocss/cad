@@ -2,7 +2,16 @@
 // meshes of the @barocss/gpu viewer core. The Viewer keeps the CPU state, picking and measurement;
 // Geometry changes rebuild the drawing (scenes are bounded to a few thousand vertices).
 import { createViewer as createCore } from '@barocss/gpu/viewer';
-import type { Viewer as Core, Mesh, ShaderMaterial, Light, Environment, GeometryInput, AddMeshOptions } from '@barocss/gpu/viewer';
+import type {
+  Viewer as Core,
+  Mesh,
+  ShaderMaterial,
+  Light,
+  Environment,
+  GeometryInput,
+  AddMeshOptions,
+  SurfaceAnalysisOptions,
+} from '@barocss/gpu/viewer';
 import { bindingShader } from '@barocss/gpu';
 import type { MeshCamera, MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEntryV2, PrimitiveSceneMaterial,
   ParticleLayerV0, ClothLayerV0 } from '@barocss/gpu';
@@ -231,6 +240,16 @@ export class Presenter {
       }
       throw error;
     }
+  }
+
+  /** Read the current GPU surface analysis state (Zebra, Draft Angle, Curvature, or none). */
+  getSurfaceAnalysis(): Required<SurfaceAnalysisOptions> {
+    return this.core.surfaceAnalysis;
+  }
+
+  /** Toggle or configure GPU surface analysis without rebuilding geometry or changing the camera. */
+  setSurfaceAnalysis(options: SurfaceAnalysisOptions | null): void {
+    this.core.surfaceAnalysis = options;
   }
 
   setSize(width: number, height: number): void { this.core.setSize(width, height); }
