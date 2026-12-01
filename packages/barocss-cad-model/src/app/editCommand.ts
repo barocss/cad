@@ -5,6 +5,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // fields, app/editFields.ts) as a command, with arrows in the viewport where they act. Selecting a body
 // shows them; dragging one opens the edit with the usual preview, limits and Apply.
 import { bandSurfaceEditCommand } from './bandSurfaceCommand';
+import { projectCurveEditCommand } from './projectCurveCommand';
 import { dropStaleMade, parentsOf, prefixDoc } from '../doc/graph';
 import { featureLabel } from '../doc/labels';
 import { dimNumber, type ModelNode, type SketchNode, type StudioDoc } from '../doc/types';
@@ -290,6 +291,7 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
   if (node.kind === 'text') return textEditCommand(index, node);
   if (node.kind === 'cylindrical-wrap') return cylindricalWrapEditCommand(index, node);
   if (node.kind === 'band-surface') return bandSurfaceEditCommand(index, node);
+  if (node.kind === 'project-curve') return projectCurveEditCommand(index, node);
   if (node.kind === 'text-relief') return textReliefEditCommand(index, node);
   const shape = shapeEdit(index, nodes, rows); if (shape) return shape;
   const fields = editFields(nodes, index, rows.parameters).filter(f => f.kind !== 'toggle' && !(node.kind === 'hole' && f.key === 'end') && !(node.kind === 'extrude' && f.key === 'cutDepthMode') && !(node.kind === 'revolve' && (f.key === 'sketchAxis' || f.key === 'fixedAxisPosition')) && !(node.kind === 'circular-pattern' && f.key === 'patternAxis') && !(node.kind === 'shell' && f.key === 'shellOpening') && !(node.kind === 'fillet' && (f.key === 'filletSection' || f.key === 'filletRadiusMode')) && !(f.kind === 'number' && Number.isNaN(f.get(nodes))));

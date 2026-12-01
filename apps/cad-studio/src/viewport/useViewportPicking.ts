@@ -177,7 +177,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
   const onPickProfile = useCallback((id: number | null, additive: boolean, region?: number) => {
     if (meshCirclePick?.current?.({})) return;
     if (id === null || retargetSweep({ profile: id })) return;
-    if (region !== undefined || typeof sweepPath(doc, directSel) === 'string') setDirectSel([]);
+    if (region !== undefined || (typeof sweepPath(doc, directSel) === 'string' && !directSel.every(id => id.startsWith('proj:')))) setDirectSel([]);
     setInstanceSel([]);
     setSelection(prev => {
       const list = prev.sketches ?? [];

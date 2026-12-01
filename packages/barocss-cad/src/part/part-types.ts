@@ -40,7 +40,8 @@ import type { BendTable, SheetReport } from '../frame-sheet/sheet-metal.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { BeadReport, EndCapReport, GussetReport, BeadJointRef } from '../frame-sheet/frame-weldment.js';
 import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-section.js';
-import type { Point } from '../types.js';
+import type { ProjectCurveMode, ProjectCurveReport } from '../features/project-curve.js';
+import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
 import type { CadPartDim, CadPartDimExpr, CadPartDimLinear } from './part-dim.js';
@@ -241,7 +242,13 @@ export type CadPartFeature = Base & (
    * The `exact-straight` mode sweeps one closed line-and-arc profile along a single straight segment.
    * The outer profile's area centroid starts at the first path point. One interior circular hole is allowed.
    */
-  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path: RawNurbsPath; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: ClosedSweepFrameLaw; readonly mode?: 'exact' | 'exact-straight' }
+  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path?: RawNurbsPath; readonly pathCurve?: string; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: ClosedSweepFrameLaw; readonly mode?: 'exact' | 'exact-straight' }
+  /**
+   * Project 2D sketch or explicit NURBS curve(s) onto one or more faces of a body (read, never consumed)
+   * along a direction vector (default: sketch plane normal) or by closest-point normal projection,
+   * producing associative 3D NURBS curves riding on the target surfaces.
+   */
+  | { readonly kind: 'project-curve'; readonly target: string; readonly faces: readonly string[]; readonly sketch?: string; readonly curves?: readonly RawNurbsPath[]; readonly mode: ProjectCurveMode; readonly direction?: CadPartPoint3; readonly trimToFace?: boolean; readonly tolerance?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /**
    * Draft (taper) on chosen side faces along the signed `pull` axis (default: positive Z). Each planar side
    * face turns about its line on the neutral plane by `angle` degrees: positive leans into the material,
@@ -267,7 +274,7 @@ export type CadPartFeature = Base & (
    * `pull`; the face by name (a base name naming one face). The pieces are named `<face>#1`, `<face>#2` … (an isocline's +
    * side first), or by `names`; every other face, its name and the volume are kept.
    */
-  | { readonly kind: 'split-face'; readonly target: string; readonly face: string; readonly curves?: readonly { readonly degree: number; readonly knots: readonly number[]; readonly controlPoints: readonly (readonly [number, number, number])[]; readonly weights: readonly number[] }[]; readonly pull?: CadPartPoint3; readonly names?: readonly string[] }
+  | { readonly kind: 'split-face'; readonly target: string; readonly face: string; readonly curves?: readonly { readonly degree: number; readonly knots: readonly number[]; readonly controlPoints: readonly (readonly [number, number, number])[]; readonly weights: readonly number[] }[]; readonly projectedCurve?: string; readonly pull?: CadPartPoint3; readonly names?: readonly string[] }
   /** An open NURBS surface thickened into a solid: `thickness` along its normal (or against it, or half each way). Faceted. */
   | { readonly kind: 'thicken'; readonly surface: { readonly degreeU: number; readonly degreeV: number; readonly knotsU: readonly number[]; readonly knotsV: readonly number[]; readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[]; readonly weights: readonly (readonly number[])[] }; readonly thickness: CadPartDim; readonly side?: 'normal' | 'reverse' | 'both'; readonly mode?: ThickenMode }
   /**
@@ -736,10 +743,18 @@ export interface CadPartOutput {
   /** A fillet weld bead's report (FRk2, D166): its joint, leg, seam and volume. */
   readonly bead?: BeadReport;
 }
+export interface CadPartCurveOutput {
+  readonly id: string;
+  readonly feature: string;
+  readonly curves: readonly Curve[];
+  readonly report: ProjectCurveReport;
+}
 export interface CadPartSnapshot {
   readonly document: CadPartDocument;
   /** Parts no later feature consumes, in feature order. */
   readonly outputs: readonly CadPartOutput[];
+  /** First-class 3D curve outputs (e.g., `project-curve`), in feature order. */
+  readonly curves?: readonly CadPartCurveOutput[];
   readonly features: readonly { readonly id: string; readonly kind: CadPartFeature['kind']; readonly dependencies: readonly string[] }[];
   /** Features computed in this evaluation, and features reused unchanged from the previous one. */
   readonly recomputation: { readonly evaluated: readonly string[]; readonly reused: readonly string[] };
@@ -822,7 +837,8 @@ export type Frame = { readonly m: BrepAffine['matrix']; readonly o: Point };
 export type Result =
   | { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags }
   | { readonly kind: 'plane'; readonly plane: CadPartSketchPlane; readonly frame: Frame; readonly parameter: number; readonly arcLength: number; readonly totalLength: number; readonly ratio: number }
-  | { readonly kind: 'solid'; readonly parts: readonly Part[] };
+  | { readonly kind: 'solid'; readonly parts: readonly Part[] }
+  | { readonly kind: 'curve'; readonly curves: readonly Curve[]; readonly report: ProjectCurveReport };
 
 /**
  * `facetExplodeTriangles`: the F0 planar-path limit for this evaluation (FACET_PREVIEW_TRIANGLES for a preview; default

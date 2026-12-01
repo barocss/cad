@@ -6,7 +6,7 @@ import { commandBuildFailure } from './commandBuildFailure';
 import { createPreviewLifetime, ownedPreview } from './previewLifetime';
 import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { prefixDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { BodyResult, ProjectedCurveResult } from '@barocss/cad-model/engine/evaluate';
 import { patchValues, shownFields, type Values } from '@barocss/cad-model/app/commands';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import { refOf } from '@barocss/cad-model/app/bodyRef';
@@ -26,7 +26,7 @@ interface CommandPreviewOptions {
   command: { activeStore: ValueStore<Active | null>; bearingRootCurrent: boolean };
   /** `wholeMs`: the last whole-document evaluation's time, the cost of a whole-part preview until one of this document is measured. */
   worker: { engine: EngineClient; nextRevision(): number; currentBearingDoc(): StudioDoc; wholeMs?(): number };
-  result: { setPreviewBodies: Dispatch<SetStateAction<BodyResult[] | null>>; setPreviewInstances?: Dispatch<SetStateAction<readonly PartInstance[] | null>>; previewFor: { current: string | null } };
+  result: { setPreviewBodies: Dispatch<SetStateAction<BodyResult[] | null>>; setPreviewInstances?: Dispatch<SetStateAction<readonly PartInstance[] | null>>; setPreviewProjectedCurves?: Dispatch<SetStateAction<ProjectedCurveResult[] | null>>; previewFor: { current: string | null } };
 }
 /** A whole-part preview slower than this (ms) makes a handle drag show only the part up to the dragged feature (roadmap 20 ①). */
 export const ROLL_AFTER_MS = 120;
@@ -44,7 +44,7 @@ function bisectValue(hd: { lastOk: number; bad: number | null; want: number; wal
 export function useCommandPreview({ command, worker, result }: CommandPreviewOptions) {
   const { activeStore, bearingRootCurrent } = command, setActive = activeStore.set;
   const { engine, nextRevision, currentBearingDoc, wholeMs } = worker;
-  const { setPreviewBodies, setPreviewInstances, previewFor } = result;
+  const { setPreviewBodies, setPreviewInstances, setPreviewProjectedCurves, previewFor } = result;
   // Live preview: re-evaluate the candidate whenever HUD values change. One evaluation at a time, the
   // newest values next (a drag sends many): the preview keeps up as fast as the kernel does, with no
   // wait before it starts; values typed into a box wait a moment so each keystroke is not evaluated.
@@ -65,7 +65,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
    * measures it again. (Keyed by the document, not the command: an idle handle's edit is a new command each time.)
    */
   const fullTimer = useRef(0), lifetime = useRef(createPreviewLifetime()), stopCurrent = useRef<(() => void) | undefined>(undefined);
-  const retire = useCallback(() => { lifetime.current.retire(); stopCurrent.current?.(); previewRun.current.next = null; window.clearTimeout(fullTimer.current); handleDrag.current = null; lastTyped.current = 0; previewFor.current = null; setPreviewBodies(null); setPreviewInstances?.(null); }, [setPreviewBodies, setPreviewInstances, previewFor]);
+  const retire = useCallback(() => { lifetime.current.retire(); stopCurrent.current?.(); previewRun.current.next = null; window.clearTimeout(fullTimer.current); handleDrag.current = null; lastTyped.current = 0; previewFor.current = null; setPreviewBodies(null); setPreviewInstances?.(null); setPreviewProjectedCurves?.(null); }, [setPreviewBodies, setPreviewInstances, setPreviewProjectedCurves, previewFor]);
   const wholeCost = useRef<{ doc: StudioDoc; ms: number } | null>(null);
   const watch = () => {
     // (R1d: run on each change of the command's values, followed in the store — the App does not render for a value typed
@@ -163,6 +163,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
           if (live && current?.cmd === cmd && current.values === values) {
             setPreviewBodies(null);
             setPreviewInstances?.(null);
+            setPreviewProjectedCurves?.(null);
             setActive(a => a && a.cmd === cmd && a.values === values ? { ...a, preview: 'error', error: commandBuildFailure(cmd.id, e, ctx) } : a);
           }
           return;
@@ -274,6 +275,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
             ? flangeBodies[0].flangePreviewFlat : undefined;
           previewFor.current = rolled ? '' : JSON.stringify(values);
           setPreviewBodies(result.bodies);
+          setPreviewProjectedCurves?.(result.projectedCurves ?? null);
           setActive(a => {
             if (!a || a.cmd !== cmd || a.ctx !== ctx) return a;
             const ready = !rolled && JSON.stringify(a.values) === JSON.stringify(values);
@@ -297,6 +299,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
             ? closedPerimeterFilletFailure(finishError, ctx, candidate) ?? finishError
             : ownedFinish && cmd.id === 'shell' ? openingShellFailure(finishError, ctx, candidate) ?? finishError : finishError;
           setPreviewBodies(null);
+          setPreviewProjectedCurves?.(null);
           const recovery = shown === candidate && result.revision === revision
             ? offsetCollapseFailure(cmd.id, ctx.doc, candidate, { ...error, failedFeature }) : undefined;
           const finalError = recovery ?? { ...error, failedFeature };

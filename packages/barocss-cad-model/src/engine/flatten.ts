@@ -87,7 +87,9 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'region-extrude': return { ...node, sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) };
     case 'revolve': return { ...node, sketch: node.sketch + k,
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}) };
-    case 'extrude': case 'sweep': case 'sweep-curve': case 'sheet-base': return { ...node, sketch: node.sketch + k };
+    case 'extrude': case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
+    case 'sweep-curve': return { ...node, sketch: node.sketch + k, ...(node.pathNode !== undefined ? { pathNode: node.pathNode + k } : {}) };
+    case 'project-curve': return { ...node, parent: ref(node.parent), faces: node.faces.map(name), ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}) };
     case 'frame-member': return node.section.kind === 'sketch' ? { ...node, section: { kind: 'sketch', sketch: node.section.sketch + k } } : node;
     case 'skeleton': return node;
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
@@ -124,7 +126,8 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
         : { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'cylindrical-wrap': case 'text-relief': case 'delete-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
-    case 'face-thread': case 'blind-drill-hole': case 'split-face': return { ...node, parent: ref(node.parent), face: name(node.face) };
+    case 'face-thread': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
+    case 'split-face': return { ...node, parent: ref(node.parent), face: name(node.face), ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}) };
     case 'shell': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
     case 'shell-walls': return { ...node, parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
       ...(node.secondOpening === undefined ? {} : { secondOpening: name(node.secondOpening) }),

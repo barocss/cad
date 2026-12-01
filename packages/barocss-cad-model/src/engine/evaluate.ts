@@ -46,6 +46,8 @@ import { nativeFilletPairOf, type NativeFilletPair } from './nativeFilletPair';
 import { nativeBoxTopFilletsOf, type NativeBoxTopFillet } from './nativeBoxTopFillets';
 import { angledTopFilletSource, nativeAngledTopFilletOf, type NativeAngledTopFillet } from './nativeAngledTopFillet';
 import { nativeVerticalFilletsOf, type NativeVerticalFillet } from './nativeVerticalFillets';
+import { curveToSweepPath, projectedCurveDisplay, type ProjectedCurveResult } from './projectCurve';
+export type { ProjectedCurveResult } from './projectCurve';
 
 /** A kernel output's body key and the node and side it is now. */
 /** A body's role, from the node that made it (O60: 'infill' on a print infill's mesh node). */
@@ -164,7 +166,7 @@ export type EvalResult =
   // (`faceTable`: the part's flat and round faces from the B-rep just built — the face table the requirement checks,
   // print rules and mates read, kept so they do not evaluate the part again; PERF3 A1.)
   // (`rebuild`: the part's own evaluation as the kernel profiled it — evaluateDoc only; O10.)
-  | { ok: true; revision: number; bodies: BodyResult[]; wallTime: number; faceTable?: FaceTable; shopRows?: readonly ShopTreeProvenance[]; rebuild?: RebuildData; checkedScrewWinding?: number }
+  | { ok: true; revision: number; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; wallTime: number; faceTable?: FaceTable; shopRows?: readonly ShopTreeProvenance[]; rebuild?: RebuildData; checkedScrewWinding?: number }
   | { ok: false; revision: number; error: FriendlyError; wallTime: number };
 
 /** The main evaluation's rebuild (O10): the features built again and those reused, and each one's own cost (D228). */
@@ -349,12 +351,29 @@ function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): 
   }
   return { ok: false, revision, error, wallTime: (performance.now() - t0) / 1000 };
 }
+function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): ProjectedCurveResult[] | undefined {
+  if (!snapshot.curves?.length) return undefined;
+  return snapshot.curves.map(entry => {
+    const nodeIdx = nodeIndexOf(doc.nodes, entry.feature);
+    const node = nodeIdx >= 0 ? doc.nodes[nodeIdx] : undefined;
+    const label = node?.kind === 'project-curve' && node.name ? node.name : `Projected ${entry.feature}`;
+    return {
+      id: entry.id,
+      node: nodeIdx,
+      name: label,
+      curves: entry.curves.map(curveToSweepPath),
+      report: entry.report,
+      display: projectedCurveDisplay(entry.id, label, entry.curves),
+    };
+  });
+}
 /** A part's bodies from its snapshot, its face table remembered (evaluateDoc's and evaluatePart's one path; R4 C3). */
 function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
   const counts = new Map<ModelNode, number>(); // (each frame's member count once this evaluation)
   const bodies: BodyResult[] = withFitNotes(snapshot.outputs.map(o => bodyOf(o, doc, revision, quality, counts)), doc, snapshot.outputs);
+  const projectedCurves = projectedCurvesOf(doc, snapshot);
   const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
-  return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
+  return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
 }
 function refineSmoothTurns(bodies: BodyResult[], snapshot: CadPartSnapshot, doc: StudioDoc, scope?: number | 'screw'): void {
   for (const [i, body] of bodies.entries()) {

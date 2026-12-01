@@ -3,6 +3,7 @@
 const COMMAND_ICONS: Readonly<Record<string, string>> = {
   sketch3d: 'cad-sketch3d',
   'cylindrical-wrap': 'cad-cylindrical-wrap',
+  'project-curve': 'cad-project-curve',
   edit: 'cad-edit',
   text: 'cad-text',
   'text-relief': 'cad-text-relief',

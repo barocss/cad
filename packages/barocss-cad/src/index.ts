@@ -456,7 +456,7 @@ export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
 export type { MassInertiaAxis } from './brep/axis-inertia.js';
 export { evaluateCadPart, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
 export { resolveCadPartDim, cadPartDimParameters, isCadPartDimLinear, isCadPartDimExpr, isCadPartDimObject, type CadPartDimLinear, type CadPartDimExpr } from './part/part-dim.js';
-export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
+export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartCurveOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
 export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';
@@ -572,7 +572,6 @@ export type {
   CurveBodyPatternPlan,
   CurveBodyPatternPlanOptions,
 } from './features/curve-body-pattern.js';
-
 export {
   evaluatePlaneAlongPath,
   measureCurveArcLength,
@@ -585,3 +584,13 @@ export type {
   CurveArcLengthPanel,
   CurveArcLengthTable,
 } from './nurbs/curves/plane-along-path.js';
+export { projectCurvesOntoFaces, ProjectCurveError } from './features/project-curve.js';
+export type {
+  ProjectCurveMode,
+  ProjectCurveErrorCode,
+  ProjectCurveInput,
+  ProjectedCurvePiece,
+  ProjectCurveReportPiece,
+  ProjectCurveReport,
+  ProjectCurveResult,
+} from './features/project-curve.js';

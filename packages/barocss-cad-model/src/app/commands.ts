@@ -30,6 +30,7 @@ import type { ThickenSnapshot } from '../engine/thicken';
 import { textCommand } from './textCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
+import { projectCurveCommand } from './projectCurveCommand';
 import { textReliefCommand } from './textReliefCommand';
 import { alignCommand, distributeCommand, snapMoveCommand } from './alignCommand';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
@@ -42,7 +43,7 @@ import { HOLE_PLANE, type Axis, type BodyRef, type FilletSection, type HolePatte
 import { leafBodies, withNode } from '../doc/graph';
 import { planeText } from '../doc/labels';
 import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
-import type { BodyResult } from '../engine/evaluate';
+import type { BodyResult, ProjectedCurveResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
 import { shellCommand } from './shellCommand';
@@ -85,7 +86,7 @@ export interface VertexSel { body: number; at: [number, number, number] }
 export interface Selection { faces: FaceSel[]; edges: EdgeSel[]; bodies: number[]; sketches?: number[]; profileRegions?: { sketch: number; indices: number[] }; vertices?: VertexSel[] }
 /** `direct`: the direct curves and surfaces picked (their ids). */
 /** placedPartCount overrides the evaluated document for assembly-only availability after metadata-only edits. */
-export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
+export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
 
 export type Values = Record<string, number | string>;
 /** `when`: shown (and required) only for these values. */
@@ -576,6 +577,7 @@ const allCommands: Command[] = [
   textReliefCommand,
   cylindricalWrapCommand,
   bandSurfaceCommand,
+  projectCurveCommand,
   {
     id: 'box', label: 'Box', icon: 'cad-box', hint: 'A block by width, depth and height', shortcut: 'B', group: 'create', keywords: 'cube block plate',
     available: () => ok,

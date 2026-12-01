@@ -19,6 +19,7 @@ import { ruledTurnCommand, smoothScrewCommand, smoothTurnCommand } from './ruled
 import { faceProfile } from './faceProfile';
 import { nativeExtrudeFace } from './nativeExtrudeFace';
 import { resolveDirectOffsetFace, resolveNativeOffsetFace, validateNativeOffsetDistance, validateNativeOffsetResult } from './nativeOffsetFace';
+import { parseProjectedCurveDisplayId, type ProjectedCurveResult } from '../engine/projectCurve';
 import { directNow } from '../engine/directModule';
 import type { Command, Ctx, Field, Values } from './commands';
 
@@ -669,10 +670,33 @@ export const loftCommand: Command = {
   },
 };
 
-/** The one direct curve picked, as a path (its NURBS data), or why there is none. */
-export function sweepPath(doc: Pick<StudioDoc, 'direct'>, ids: readonly string[]): { name: string; path: SweepCurvePath } | string {
+/** The one direct or projected curve picked, as a path (its NURBS data), or why there is none. */
+export function sweepPath(
+  doc: Pick<StudioDoc, 'direct'>,
+  ids: readonly string[],
+  projectedCurves?: readonly ProjectedCurveResult[],
+): { name: string; path: SweepCurvePath; pathNode?: number; pathPiece?: number } | string {
+  if (ids.length === 1 && projectedCurves?.length) {
+    const parsed = parseProjectedCurveDisplayId(ids[0]);
+    if (parsed) {
+      const entry = projectedCurves.find(c => c.id === parsed.featureId);
+      const curve = entry?.curves[parsed.pieceIndex];
+      if (entry && curve) {
+        return {
+          name: entry.curves.length > 1 ? `${entry.name} #${parsed.pieceIndex + 1}` : entry.name,
+          path: {
+            degree: curve.degree,
+            knots: [...curve.knots],
+            controlPoints: curve.controlPoints.map(p => [p[0], p[1], p[2]] as [number, number, number]),
+            weights: [...curve.weights],
+          },
+          ...(entry.node >= 0 ? { pathNode: entry.node, ...(parsed.pieceIndex > 0 ? { pathPiece: parsed.pieceIndex } : {}) } : {}),
+        };
+      }
+    }
+  }
   const d = doc.direct;
-  if (ids.length !== 1 || !d) return 'Pick one curve as the path (in the Browser, under Curves and surfaces): draw it in a sketch and Make curves, or take a model edge as a curve.';
+  if (ids.length !== 1 || !d) return 'Pick one curve as the path (in the Browser, under Curves and surfaces): draw it in a sketch and Make curves, project a curve onto a surface, or take a model edge as a curve.';
   const objects = d.objects.filter(object => object.id === ids[0]);
   if (objects.length !== 1 || objects[0].hidden) return 'Pick one visible and unambiguous curve for the path.';
   const [o] = objects;
@@ -685,7 +709,7 @@ export function sweepPath(doc: Pick<StudioDoc, 'direct'>, ids: readonly string[]
   return { name: o.name, path: { degree: g.degree, knots: [...g.knots], controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as [number, number, number]), weights: [...g.weights] } };
 }
 
-const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? []);
+const pickedPath = (ctx: Ctx) => sweepPath(ctx.doc, ctx.direct ?? [], ctx.projectedCurves);
 
 export const SWEEP_CURVE = 'sweep-curve';
 
@@ -864,10 +888,12 @@ export const sweepCurveCommand: Command = {
       if (closed && v.guide && !guide)
         throw refusal('VALUE', 'Choose a visible closed cubic guide with the same knots as the rail.');
       const sectionLaw = closed ? { twist: Number(v.sweepTwist ?? 0), scale: Number(v.sweepScale ?? 1) } : undefined;
-      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path, mode,
-        ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}), ...(frameLaw ? { frameLaw } : {}) });
+      return withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path,
+        ...(path.pathNode !== undefined ? { pathNode: path.pathNode, ...(path.pathPiece !== undefined ? { pathPiece: path.pathPiece } : {}) } : {}),
+        mode, ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}), ...(frameLaw ? { frameLaw } : {}) });
     }
-    return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path }), baseOf(ctx, p.node)?.ref ?? null, v.op);
+    return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path,
+      ...(path.pathNode !== undefined ? { pathNode: path.pathNode, ...(path.pathPiece !== undefined ? { pathPiece: path.pathPiece } : {}) } : {}) }), baseOf(ctx, p.node)?.ref ?? null, v.op);
   },
 };
 
