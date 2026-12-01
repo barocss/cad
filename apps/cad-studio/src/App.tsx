@@ -2046,6 +2046,10 @@ export function App() {
     setChat(true);
     setChatOutbox({ id: Date.now(), text: prompt });
   }, [setChat]);
+  const askDrawingAi = useCallback((prompt: string) => {
+    setChat(true);
+    setChatOutbox({ id: Date.now(), text: prompt });
+  }, [setChat]);
 
   return (
     <div className={'studio' + (historyLayout.visible ? ' has-history' : '') + (historyLayout.row.stacked ? ' history-stacked' : '') + (historyLayout.row.cramped ? ' stage-cramped' : '')} style={{ '--history-left': historyLeft + 'px', '--strip-w': chatColumnShown ? '0px' : CHAT_STRIP + 'px', '--dock-strip-w': dockEdge + 'px', '--chat-col-w': (chatColumnShown ? layout.chatShown : CHAT_STRIP) + 'px', '--rail-w': sketch || rendering || drawing ? '44px' : '116px' } as CSSProperties}>
@@ -2112,7 +2116,7 @@ export function App() {
 
       {browserPlacement === 'left' && browserPanel}
 
-      {drawing && <Suspense fallback={null}><DrawingWorkspace key={docGeneration} engine={engine} doc={{ ...evaluated, instances: doc.instances, assemblyCuts: doc.assemblyCuts }} bodies={bodies} settings={doc.drawing ?? defaultDrawing()} modelInput={evaluated} workerSession={workerSession} sourceCurrent={fresh && !busy && marker === null && !variants.showing} fileName={fileName} onChange={commitDrawing} onToast={setToast} onClearToast={clearOwnedNotice} referencePreview={referencePreview?.owner === doc && fresh && !busy ? referencePreview : null} onClearReferencePreview={clearReferencePreview} onReferenceLabels={receiveReferenceLabels} /></Suspense>}
+      {drawing && <Suspense fallback={null}><DrawingWorkspace key={docGeneration} engine={engine} doc={{ ...evaluated, instances: doc.instances, assemblyCuts: doc.assemblyCuts }} bodies={bodies} settings={doc.drawing ?? defaultDrawing()} modelInput={evaluated} workerSession={workerSession} sourceCurrent={fresh && !busy && marker === null && !variants.showing} fileName={fileName} onChange={commitDrawing} onToast={setToast} onClearToast={clearOwnedNotice} referencePreview={referencePreview?.owner === doc && fresh && !busy ? referencePreview : null} onClearReferencePreview={clearReferencePreview} onReferenceLabels={receiveReferenceLabels} onAskDrawingAi={askDrawingAi} /></Suspense>}
 
       {!dockDocked && hud}
 
