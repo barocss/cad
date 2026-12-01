@@ -26,7 +26,8 @@ const dot = (a: IntegerPoint, b: IntegerPoint) => a.reduce((sum, value, axis) =>
 /** Put the stored binary64 controls on a common exact integer grid. */
 function integerControls(points: Point[]): IntegerPoint[] {
   const dyadics = points.map(point => point.map(binary64Dyadic));
-  const exponent = Math.max(...dyadics.flat().map(value => value.k));
+  let exponent = -Infinity;
+  for (const row of dyadics) for (const value of row) exponent = Math.max(exponent, value.k);
   return dyadics.map(point => {
     const at = (axis: number) => point[axis].m << BigInt(exponent - point[axis].k);
     return [at(0), at(1), at(2)];
@@ -84,7 +85,9 @@ function sectorFrame(surface: Surface, a: IntegerPoint, b: IntegerPoint, c: Inte
   const tangent = Math.sqrt((1 - lambda) / lambda);
   // This is an arithmetic reconstruction envelope, not the much looser native millimetre tolerance.
   // Exact equal legs and the half-ULP weight certificate above remain the admission authority.
-  const envelope = 64 * Number.EPSILON * Math.max(radius, ...surface.controlPoints.flat().flat().map(Math.abs), ...center.map(Math.abs));
+  let maxCoord = Math.max(radius, Math.abs(center[0]), Math.abs(center[1]), Math.abs(center[2]));
+  for (const row of surface.controlPoints) for (const pt of row) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+  const envelope = 64 * Number.EPSILON * maxCoord;
   const local = [[radius, 0], [radius, radius * tangent], [radius * end[0], radius * end[1]]];
   if (![...center, ...first, ...last, radius, ...end].every(Number.isFinite)
     || local.some(([x, y], index) => len(sub([x * first[0] + y * last[0] + center[0], x * first[1] + y * last[1] + center[1], p0[2]], surface.controlPoints[index][0])) > envelope))
@@ -132,7 +135,9 @@ function semicircleFrame(surface: Surface): CylinderFrame {
   const firstAxis: Point = [first[0] / radius, first[1] / radius, 0], lastAxis: Point = [last[0] / radius, last[1] / radius, 0];
   const represented = [first, [first[0] + last[0], first[1] + last[1], 0], last,
     [last[0] - first[0], last[1] - first[1], 0], [-first[0], -first[1], 0]];
-  const envelope = 64 * Number.EPSILON * Math.max(radius, ...points.flat().map(Math.abs), ...center.map(Math.abs));
+  let maxCoord = Math.max(radius, Math.abs(center[0]), Math.abs(center[1]), Math.abs(center[2]));
+  for (const pt of points) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+  const envelope = 64 * Number.EPSILON * maxCoord;
   if (![...center, ...firstAxis, ...lastAxis].every(Number.isFinite)
     || represented.some((radial, index) => len(sub([center[0] + radial[0], center[1] + radial[1], p0[2]], surface.controlPoints[index][0])) > envelope))
     return fail('the semicircle frame does not reconstruct its stored controls within the binary64 arithmetic envelope.');

@@ -125,7 +125,7 @@ export function createSphericalSeamBinder(brep: Brep, toward: Point) {
       const match = remaining.findIndex(boundary => sameBoundary(current.curve, boundary, limit));
       if (match < 0) return;
       remaining.splice(match, 1);
-      corners.push(use.sense === 'forward' ? [...current.vertices] : [current.vertices[1], current.vertices[0]]);
+      corners.push(use.sense === 'forward' ? [current.vertices[0], current.vertices[1]] : [current.vertices[1], current.vertices[0]]);
       if (current === edge) seam = use;
     }
     return corners.every(([, end], i) => end === corners[(i + 1) % count][0]) ? seam : undefined;
@@ -147,7 +147,9 @@ export function createSphericalSeamBinder(brep: Brep, toward: Point) {
     if (curve.degree !== 2 || curve.controlPoints.length !== points || !followsKnots(curve.knots, knots)) return;
     const circle = circleOf(curve);
     if (!circle || len(cross(cross(circle.e1, circle.e2), toward)) > ROUND) return;
-    const limit = ROUND * Math.max(1, ...curve.controlPoints.flat().map(Math.abs));
+    let maxCoord = 1;
+    for (const pt of curve.controlPoints) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+    const limit = ROUND * maxCoord;
     return { circle, limit };
   };
   const meridian = (edge: BrepEdge, first: BrepFace, second: BrepFace): Circle | undefined => {

@@ -57,7 +57,9 @@ export function createNativeLoftProbe(breps: readonly Brep[], project: Project, 
     if (!source.edgeParameters || breps.length > 16 || attempts >= 64 || chain.length < 3 || chain.length > 128
       || face.surface.kind !== 'surface' || breps.indexOf(body) !== breps.lastIndexOf(body)) return;
     attempts++;
-    const epsilon = 1024 * Number.EPSILON * Math.max(1, ...face.surface.controlPoints.flat(2).map(Math.abs));
+    let maxCoord = 1;
+    for (const row of face.surface.controlPoints) for (const pt of row) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+    const epsilon = 1024 * Number.EPSILON * maxCoord;
     const matches = source.mesh.edges.flatMap(edge => [false, true].flatMap(reverse =>
       matchesChain(chain, edge.points, project, epsilon, reverse) ? [{ edge, reverse }] : []));
     if (matches.length !== 1) return;

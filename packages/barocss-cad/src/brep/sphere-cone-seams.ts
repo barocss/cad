@@ -39,7 +39,9 @@ export function sphericalHalfTurnFrame(surface: Surface): { centre: Point; radiu
   const [bottom, , equator, , top] = surface.controlPoints[0];
   const radius = len(sub(top, bottom)) / 2;
   const centre = add(bottom, scale(sub(top, bottom), 0.5));
-  const roundoff = UNIT_ROUNDOFF * Math.max(1, ...surface.controlPoints.flat(2).map(Math.abs));
+  let maxCoord = 1;
+  for (const row of surface.controlPoints) for (const pt of row) maxCoord = Math.max(maxCoord, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+  const roundoff = UNIT_ROUNDOFF * maxCoord;
   if (!(radius > 0) || !(roundoff < radius * 1e-9)) return;
   const pole = unit(sub(top, bottom)), start = unit(sub(equator, centre)), inside = unit(sub(surface.controlPoints[2][2], centre));
   if (Math.abs(dot(pole, start)) > UNIT_ROUNDOFF || Math.abs(dot(pole, inside)) > UNIT_ROUNDOFF

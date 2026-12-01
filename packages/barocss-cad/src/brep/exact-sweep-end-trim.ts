@@ -34,7 +34,7 @@ export function trimExactSweepEnd(
     const shift = displacement(vertex.point);
     if (!(shift < -tolerance && rail.length + shift > Math.max(tolerance, ExtrudedProfileLimits.minimumLengthMM)))
       return fail(`the new cap must stay strictly between the original ${rail.end} and the adjacent bend join.`);
-    return { ...vertex, point: lift(vertex.point) };
+    return Object.assign({}, vertex, { point: lift(vertex.point) });
   });
   const points = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
   const movedEdges = new Map<string, Brep['edges'][number]>();
@@ -43,7 +43,7 @@ export function trimExactSweepEnd(
     const curve = edge.curve;
     if (curve.degree !== 1 || curve.controlPoints.length !== 2 || curve.weights[0] !== curve.weights[1])
       return fail('the moved cap and its straight span must have linear edges.');
-    const next = { ...edge, curve: { ...curve, controlPoints: edge.vertices.map(id => points.get(id)!) } };
+    const next = Object.assign({}, edge, { curve: Object.assign({}, curve, { controlPoints: edge.vertices.map(id => points.get(id)!) }) });
     movedEdges.set(edge.id, next);
     return next;
   });
@@ -61,7 +61,7 @@ export function trimExactSweepEnd(
       return fail('the moved edges must stay on the original straight walls.');
     const binding = affinePlaneBinding(edge.curve, wall.surface, tolerance);
     if (!binding) return fail('a shortened edge could not bind to its original wall chart.');
-    return { ...use, pcurve: { ...binding, id: use.pcurve.id } };
+    return Object.assign({}, use, { pcurve: Object.assign({}, binding, { id: use.pcurve.id }) });
   });
   const result = { ...brep, vertices, edges, faces, coedges };
   const support = faceGeometry(newCap);

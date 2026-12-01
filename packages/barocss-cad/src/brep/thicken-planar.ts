@@ -17,7 +17,8 @@ export const isThickenPlanarError = (error: unknown): error is KernelError => is
 
 /** Test the stored binary64 identity without a rounded subtraction or a planarity tolerance. */
 function parallelogram(a: number, b: number, c: number, d: number): boolean {
-  const values = [a, b, c, d].map(binary64Dyadic), exponent = Math.max(...values.map(value => value.k));
+  const values = [a, b, c, d].map(binary64Dyadic);
+  const exponent = Math.max(values[0].k, values[1].k, values[2].k, values[3].k);
   const integers = values.map(value => value.m << BigInt(exponent - value.k));
   return integers[0] + integers[3] === integers[1] + integers[2];
 }
@@ -43,7 +44,8 @@ function ratio(numerator: bigint, denominator: bigint): number {
 /** Exact positive bilinear Jacobians at all four UV corners prove an unfurled convex planar sheet. */
 function convexCorner(origin: Point, p01: Point, p10: Point, p11: Point, tolerance: number): XY {
   const points = [origin, p10, p11, p01], dyadics = points.map(point => point.map(binary64Dyadic));
-  const exponent = Math.max(...dyadics.flat().map(value => value.k));
+  let exponent = -Infinity;
+  for (const row of dyadics) for (const value of row) exponent = Math.max(exponent, value.k);
   const [o, a, b, c] = dyadics.map(point => {
     const at = (axis: number) => point[axis].m << BigInt(exponent - point[axis].k);
     return [at(0), at(1), at(2)] as const;

@@ -15,7 +15,7 @@ export function cardinalBoxOf(brep: Brep): CardinalBox | undefined {
     || coedges.length !== 24 || edges.length !== 12 || vertices.length !== 8) return undefined;
 
   const axes = [0, 1, 2] as const;
-  const ranges = axes.map(axis => [...new Set(vertices.map(vertex => vertex.point[axis]))].sort((a, b) => a - b));
+  const ranges = axes.map(axis => Array.from(new Set(vertices.map(vertex => vertex.point[axis]))).sort((a, b) => a - b));
   if (ranges.some(range => range.length !== 2) || new Set(vertices.map(vertex => vertex.point.join(','))).size !== 8)
     return undefined;
   const pointOf = new Map(vertices.map(vertex => [vertex.id, vertex.point]));
