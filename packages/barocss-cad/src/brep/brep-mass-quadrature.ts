@@ -672,6 +672,7 @@ export function wholePatchTest(brep: Brep): (face: BrepFace) => boolean {
   return face => face.surface.kind === 'surface' && !faceBoundaryContradiction(brep, face) && wholePatch(face, maps);
 }
 const _sideTmp = new Float64Array(3);
+const _sideTmp2 = new Float64Array(3);
 const _sideEndA = new Float64Array(3);
 const _sideEndB = new Float64Array(3);
 interface BoundarySide {
@@ -679,6 +680,32 @@ interface BoundarySide {
   readonly linear: boolean;
   readonly pts: Float64Array; // 6 floats (A, B) when linear, else 3 * (ISO_SAMPLES + 1)
   readonly len: number;
+  readonly minX: number; readonly minY: number; readonly minZ: number;
+  readonly maxX: number; readonly maxY: number; readonly maxZ: number;
+}
+function sideControlBox(S: Surface, k: number, U: readonly number[], V: readonly number[], lo: Point, hi: Point): [number, number, number, number, number, number] {
+  const cp = S.controlPoints, nu = cp.length, nv = cp[0].length;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  if (k === 0 && S.knotsU[0] === U[0]) {
+    const row = cp[0];
+    for (let j = 0; j < nv; j++) { const p = row[j]; if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2]; }
+    return [x0, y0, z0, x1, y1, z1];
+  }
+  if (k === 1 && S.knotsU[S.knotsU.length - 1] === U[1]) {
+    const row = cp[nu - 1];
+    for (let j = 0; j < nv; j++) { const p = row[j]; if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2]; }
+    return [x0, y0, z0, x1, y1, z1];
+  }
+  if (k === 2 && S.knotsV[0] === V[0]) {
+    for (let i = 0; i < nu; i++) { const p = cp[i][0]; if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2]; }
+    return [x0, y0, z0, x1, y1, z1];
+  }
+  if (k === 3 && S.knotsV[S.knotsV.length - 1] === V[1]) {
+    const col = nv - 1;
+    for (let i = 0; i < nu; i++) { const p = cp[i][col]; if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2]; }
+    return [x0, y0, z0, x1, y1, z1];
+  }
+  return [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
 }
 function isSingleLinearNonRationalSide(S: Surface, k: number): boolean {
   if (k < 2) {
@@ -738,7 +765,11 @@ function wholePatch(face: BrepFace, maps: Maps): boolean {
       pts[0] = _sideEndA[0]; pts[1] = _sideEndA[1]; pts[2] = _sideEndA[2];
       pts[3] = _sideEndB[0]; pts[4] = _sideEndB[1]; pts[5] = _sideEndB[2];
       const len = Math.hypot(pts[3] - pts[0], pts[4] - pts[1], pts[5] - pts[2]);
-      sides.push({ k, linear: true, pts, len });
+      sides.push({
+        k, linear: true, pts, len,
+        minX: pts[0] < pts[3] ? pts[0] : pts[3], minY: pts[1] < pts[4] ? pts[1] : pts[4], minZ: pts[2] < pts[5] ? pts[2] : pts[5],
+        maxX: pts[0] > pts[3] ? pts[0] : pts[3], maxY: pts[1] > pts[4] ? pts[1] : pts[4], maxZ: pts[2] > pts[5] ? pts[2] : pts[5],
+      });
       perimeter += len;
     } else {
       const pts = new Float64Array(3 * (ISO_SAMPLES + 1));
@@ -747,7 +778,8 @@ function wholePatch(face: BrepFace, maps: Maps): boolean {
         pts[3 * i] = _sideTmp[0]; pts[3 * i + 1] = _sideTmp[1]; pts[3 * i + 2] = _sideTmp[2];
       }
       const len = polylineLength(pts);
-      sides.push({ k, linear: false, pts, len });
+      const [minX, minY, minZ, maxX, maxY, maxZ] = sideControlBox(S, k, U, V, lo, hi);
+      sides.push({ k, linear: false, pts, len, minX, minY, minZ, maxX, maxY, maxZ });
       perimeter += len;
     }
   }
@@ -833,6 +865,8 @@ function nearBoundary(
   const near2 = near * near, px = p[0], py = p[1], pz = p[2];
   for (let k = 0; k < 4; k++) {
     const sd = bSides[k], s = sd.pts;
+    // By the B-spline convex-hull property, any point outside the side's control-point box padded by `near` cannot be within `near`.
+    if (px < sd.minX - near || px > sd.maxX + near || py < sd.minY - near || py > sd.maxY + near || pz < sd.minZ - near || pz > sd.maxZ + near) continue;
     if (sd.linear) {
       const ax = s[0], ay = s[1], az = s[2], dx = s[3] - ax, dy = s[4] - ay, dz = s[5] - az;
       const l2 = dx * dx + dy * dy + dz * dz;
@@ -857,9 +891,11 @@ function nearBoundary(
   }
   if (bestD <= near) return true;
   if (side < 0) return false;
-  // Try linear chord projection on the adjacent sample chord(s) first: converges in 1 eval for low-curvature sides.
+  // Try linear chord projection + 1 guarded 3D secant Gauss-Newton step on the adjacent sample chord(s) first:
+  // converges smooth curved/helical boundary probes in 3 evals instead of 12-15 Brent iterations.
   const pts = bSides[side].pts;
   const i0 = Math.max(0, best - 1), i1 = Math.min(ISO_SAMPLES, best + 1);
+  const aLim = i0 / ISO_SAMPLES, bLim = i1 / ISO_SAMPLES;
   for (let seg = i0; seg < i1; seg++) {
     const o0 = 3 * seg, o1 = o0 + 3;
     const ax = pts[o0], ay = pts[o0 + 1], az = pts[o0 + 2];
@@ -870,8 +906,19 @@ function nearBoundary(
       if (t > 0 && t < 1) {
         const sProj = (seg + t) / ISO_SAMPLES;
         sidePointInto(ev, U, V, side, sProj, _sideTmp);
-        const ex = _sideTmp[0] - px, ey = _sideTmp[1] - py, ez = _sideTmp[2] - pz;
+        const p0x = _sideTmp[0], p0y = _sideTmp[1], p0z = _sideTmp[2];
+        const ex = p0x - px, ey = p0y - py, ez = p0z - pz;
         if (ex * ex + ey * ey + ez * ez <= near2 && Math.hypot(ex, ey, ez) <= near) return true;
+        const hStep = sProj + 1e-6 <= bLim ? 1e-6 : -1e-6;
+        sidePointInto(ev, U, V, side, sProj + hStep, _sideTmp2);
+        const tx = _sideTmp2[0] - p0x, ty = _sideTmp2[1] - p0y, tz = _sideTmp2[2] - p0z;
+        const tl2 = tx * tx + ty * ty + tz * tz;
+        if (tl2 > 1e-300) {
+          const sNext = Math.min(bLim, Math.max(aLim, sProj + hStep * (-(ex * tx + ey * ty + ez * tz)) / tl2));
+          sidePointInto(ev, U, V, side, sNext, _sideTmp);
+          const rx = _sideTmp[0] - px, ry = _sideTmp[1] - py, rz = _sideTmp[2] - pz;
+          if (rx * rx + ry * ry + rz * rz <= near2 && Math.hypot(rx, ry, rz) <= near) return true;
+        }
       }
     }
   }
