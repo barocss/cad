@@ -8,7 +8,7 @@ export const providerManifest = {
     "replay.ts"
   ],
   "files": {
-    "broadphase.ts": "3c85e77a6192a077e663b69fa94f398dfce56ce83a9baf3939710e8fef6779ac",
+    "broadphase.ts": "44dee4adb3bedb090cdac56625d09310e6ea58a0ff225b45e6f61766c3ace5f8",
     "capsule-contact.ts": "cc29d60423bd9a1883585cf164cca0b0736b9fc72e7feb3575c5208c7d892929",
     "capsule-query-error.ts": "fc49c7e09495dee70e9f5cea4782b29e1350f72a470a3059f1df3533768e565f",
     "capsule-query.ts": "ff66d04550032e0328793f52516edf1ad47fc427f954b031b5836defa14367d1",
@@ -40,9 +40,9 @@ export const providerManifest = {
     "cloth/profile.ts": "11ba66ccf169ca69883f331f1fcbd38b423fa98e30ee4eb6515489d1b212f33f",
     "cloth/solver.ts": "3aeb46169cf8f587f3e79196f3cdd21d28785cf2f7aa0a1be2fe7b5e5a466c1d",
     "cloth/types.ts": "bad411f3fa02e4ba7039b5d447de395074342aa207f2eeed251705b15facb6d1",
-    "collision.ts": "189cf061d127eadcc8ea5cde39874c53b562fb44ac25db44b9eab902474da976",
-    "contact-contribution.ts": "2703a20ec122414f4c4352fc5b53c235b20dc162800f6f71248d413aa7960d86",
-    "contact-manifold.ts": "bd5ded2eb5b22422eb020f44129ef1f5687fc84831b123d9a6dadbf7f0d69428",
+    "collision.ts": "f54e0a5878a1135ea4f516dde570b8b6137cf7fc5baf86579532f1b591e72ef9",
+    "contact-contribution.ts": "88f258fbebd6f53188f33d59a5a7c09d9f2b9cb046d4e4d1865fb5c0e2deab6b",
+    "contact-manifold.ts": "3e9d65f021a467c53396bd9c072bf042968cc09f046bc6b8425456b5d348aedc",
     "contact-tangent.ts": "5e1bddc158f9a6f307fdcc60ce8078ab36a06e372d530e7f5d05466d29bf9673",
     "disjoint-hinge/admission.ts": "2088e36fc689f114d31a208263d1b1273e0e49874deee90e38b290a14df0ec3d",
     "disjoint-hinge/errors.ts": "5e51e5662fbce80bee3ccd3aa3694ee986b1492ed816d171774e261ab982bf4f",
@@ -72,7 +72,7 @@ export const providerManifest = {
     "fluid/static-box.ts": "899351a48081261902684f6b0f67c6ac3e7cd3d0eba217bbdd8a331c2ff875a9",
     "fluid/types.ts": "c75f020afeb760ec596c3043fc6d2a7166995ce0c3cedbc7e5424a6a83e56a62",
     "fluid/visual-viscosity.ts": "0b26713f05556367d8266c0010e12a521d4adefa536e6c422eac7691309bbfc3",
-    "identity.ts": "ebabb654375eb0c213dca4db06769011248ed58f844b9c3f9038dfb676caf4be",
+    "identity.ts": "e883fb320d8ce01d3bc77eee35364030f18953acdbd8a664622c62a0ac18d67c",
     "index.ts": "dc4085b1a0b4e2af15198e35c43125d907c4b0991fc1c57a24ee421bb7011d30",
     "internal-types.ts": "29f39921c4a9806e2ade9126a5748b1a17cafb40a8ade1d67fc303cafe2916a8",
     "joint-motor.ts": "9a50b0d006ca2386cd2d79b8ba162f6850a5d08d3eb1c7d03460d606559b56ea",
@@ -118,7 +118,7 @@ export const providerManifest = {
     "stack/witness.ts": "0369d4f3ffc8428a067c043cf262d19bde713cb3cb38045306eb360e8833bb64",
     "stack/world-types.ts": "57d1a3d76c3caea2d7a9b649838615c0c5e0812fa4a51c9956527c332f60a2a0",
     "types.ts": "f7c6b5ebf7732fc412d324192e55087cdeaa7d44e5228091bd8f8a05a9038666",
-    "validation.ts": "c5787fdbe5e31a51e52fb6b91634f75b363a629bb4a88248273e85c8ffc948af",
-    "world.ts": "6e307bfdb38937c6e30bcbbf921d6cea0a6896845243ad49e35dcb0c5dd37954"
+    "validation.ts": "b5d477a262f33155c1cebdf46a4f094edff2fa9984fefd61f60b9120a94c4823",
+    "world.ts": "c0b5627e95748fca7a1f362893cc94b487955be673f2d277bfcf29ed07e35039"
   }
 } as const;

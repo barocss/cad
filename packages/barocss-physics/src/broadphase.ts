@@ -3,7 +3,8 @@ import { error } from './validation.js';
 
 export interface Bounds { min: Vec3; max: Vec3 }
 
-export function bodyBounds(body: Body): Bounds {
+/** Write a body's exact world-space AABB into a flat Float64Array at offset `o` (minX..minZ, maxX..maxZ). */
+export function writeBodyBounds(body: Body, out: Float64Array, o: number): void {
   const shape = body.shape;
   let hx: number, hy: number, hz: number;
   if (shape.kind === 'sphere') {
@@ -46,7 +47,17 @@ export function bodyBounds(body: Body): Bounds {
     Number.isFinite(maxX) && Number.isFinite(maxY) && Number.isFinite(maxZ))) {
     error('NUMERIC_LIMIT', 'nonfinite broad-phase bounds');
   }
-  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+  out[o] = minX; out[o + 1] = minY; out[o + 2] = minZ;
+  out[o + 3] = maxX; out[o + 4] = maxY; out[o + 5] = maxZ;
+}
+
+const boundsScratch = new Float64Array(6);
+export function bodyBounds(body: Body): Bounds {
+  writeBodyBounds(body, boundsScratch, 0);
+  return {
+    min: [boundsScratch[0], boundsScratch[1], boundsScratch[2]],
+    max: [boundsScratch[3], boundsScratch[4], boundsScratch[5]],
+  };
 }
 
 export function boundsOverlap(a: Bounds, b: Bounds): boolean {

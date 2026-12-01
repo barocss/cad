@@ -151,16 +151,41 @@ function capsuleMoments(massKg: number, radiusM: number, halfLengthM: number): V
 }
 
 export function copyShape(value: PhysicsShape): PhysicsShape {
-  return value.kind === 'sphere' ? { kind: 'sphere', radiusM: value.radiusM }
-    : value.kind === 'box' ? { kind: 'box', halfExtentsM: [...value.halfExtentsM] as Vec3 }
-      : { kind: 'capsule', radiusM: value.radiusM, halfLengthM: value.halfLengthM };
+  if (value.kind === 'sphere') return { kind: 'sphere', radiusM: value.radiusM };
+  if (value.kind === 'box') {
+    const h = value.halfExtentsM;
+    return { kind: 'box', halfExtentsM: [h[0], h[1], h[2]] };
+  }
+  return { kind: 'capsule', radiusM: value.radiusM, halfLengthM: value.halfLengthM };
 }
 export function copyBody(body: Body): Body {
-  return { ...body, shape: copyShape(body.shape), positionM: [...body.positionM], velocityMps: [...body.velocityMps],
-    orientation: [...body.orientation], angularVelocityRadps: [...body.angularVelocityRadps],
-    ...(body.collisionFilter ? { collisionFilter: { ...body.collisionFilter } } : {}),
-    ...(body.inertiaDiagonalKgM2 ? { inertiaDiagonalKgM2: [...body.inertiaDiagonalKgM2] as Vec3 } : {}),
-    inverseInertiaLocal: [...body.inverseInertiaLocal] };
+  const p = body.positionM, v = body.velocityMps, q = body.orientation, w = body.angularVelocityRadps, ii = body.inverseInertiaLocal;
+  const copy: Body = {
+    id: body.id,
+    kind: body.kind,
+    shape: copyShape(body.shape),
+    positionM: [p[0], p[1], p[2]],
+    velocityMps: [v[0], v[1], v[2]],
+    orientation: [q[0], q[1], q[2], q[3]],
+    angularVelocityRadps: [w[0], w[1], w[2]],
+    inverseInertiaLocal: [ii[0], ii[1], ii[2]],
+    sensor: body.sensor,
+    inverseMass: body.inverseMass,
+    restitution: body.restitution,
+    frictionStatic: body.frictionStatic,
+    frictionDynamic: body.frictionDynamic,
+  };
+  if (body.collisionFilter !== undefined) {
+    copy.collisionFilter = { categoryBits: body.collisionFilter.categoryBits, maskBits: body.collisionFilter.maskBits };
+  }
+  if (body.sleeping !== undefined) copy.sleeping = body.sleeping;
+  if (body.ccd !== undefined) copy.ccd = body.ccd;
+  if (body.inertiaKgM2 !== undefined) copy.inertiaKgM2 = body.inertiaKgM2;
+  if (body.inertiaDiagonalKgM2 !== undefined) {
+    const d = body.inertiaDiagonalKgM2;
+    copy.inertiaDiagonalKgM2 = [d[0], d[1], d[2]];
+  }
+  return copy;
 }
 export type AdmittedCommands = { forceN?: Vec3; impulseNs?: Vec3; torqueNm?: Vec3; angularImpulseNms?: Vec3; positionM?: Vec3 };
 function commandVector(input: unknown, bound: number, label: string): Vec3 {
@@ -175,6 +200,9 @@ function commandVector(input: unknown, bound: number, label: string): Vec3 {
   return result as Vec3;
 }
 export function parseCommands(input: unknown, bodies: Body[]): Map<string, AdmittedCommands> {
+  if (Array.isArray(input) && input.length === 0 && Reflect.ownKeys(input).length === 1) {
+    return new Map<string, AdmittedCommands>();
+  }
   if (!Array.isArray(input) || input.length > MAX_COMMANDS ||
     Reflect.ownKeys(input).length !== input.length + 1 ||
     !Array.from({ length: input.length }, (_, index) => Object.hasOwn(input, index)).every(Boolean)) {
