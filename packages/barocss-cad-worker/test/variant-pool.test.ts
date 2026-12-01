@@ -214,3 +214,13 @@ test('computeSafeParameterBounds and extractVariantParameters reflect Spec & pro
   const thumb = projectVariantThumbnail(evalRes.bodies);
   assert.ok(thumb && thumb.segments.length > 0);
 });
+
+test('projectVariantThumbnail renders curved internal hole rims from mesh.edgeLines (#1044)', () => {
+  const doc = starterDoc();
+  const evalRes = evaluateDoc(doc, 1, 8, false);
+  assert.ok(evalRes.ok);
+  const thumb = projectVariantThumbnail(evalRes.bodies);
+  assert.ok(thumb, 'thumbnail must be produced');
+  // 12 outer straight edges + curved top/bottom circular hole rims (decimated to <= 16 segs each)
+  assert.ok(thumb.segments.length >= 28, `expected outer box + hole rim segments (>=28), got ${thumb.segments.length}`);
+});

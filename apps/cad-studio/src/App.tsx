@@ -386,7 +386,7 @@ function StudioShell() {
             />
           </nav>
         </Profiler>
-        <StudioStageOverlays c={stageController} />
+        <StudioStageOverlays c={stageController} variantExplorerOpen={variantExplorer.open} />
         <VariantExplorerOverlay
           controller={variantExplorer}
           showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost}

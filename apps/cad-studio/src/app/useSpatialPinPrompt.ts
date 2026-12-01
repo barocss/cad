@@ -22,8 +22,33 @@ export interface UseSpatialPinPromptOptions {
   pick: Vec3 | null;
   docGeneration: number;
   disabled: boolean;
+  projectPoint?(point: Vec3): SpatialPinAnchor | null;
   onOpenChat(): void;
   onSendOutbox(message: ChatOutboxMessage): void;
+}
+
+function fallbackPointForSelection(selection: Selection, bodies: readonly BodyResult[]): Vec3 | null {
+  const faceSel = selection.faces[0];
+  if (faceSel) {
+    const body = bodies[faceSel.body];
+    const face = body?.mesh.faces[faceSel.face];
+    if (face?.centroid) return face.centroid;
+    if (body) {
+      const { min, max } = body.mesh.bounds;
+      return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]];
+    }
+  }
+  const edgeSel = selection.edges[0];
+  if (edgeSel) {
+    const edge = bodies[edgeSel.body]?.mesh.edges[edgeSel.edge];
+    if (edge) return [(edge.a[0] + edge.b[0]) / 2, (edge.a[1] + edge.b[1]) / 2, (edge.a[2] + edge.b[2]) / 2];
+  }
+  const bodyIdx = selection.bodies[0];
+  if (bodyIdx !== undefined && bodies[bodyIdx]) {
+    const { min, max } = bodies[bodyIdx].mesh.bounds;
+    return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  }
+  return null;
 }
 
 function stageRelativeAnchor(at: { x: number; y: number }): SpatialPinAnchor {
@@ -41,6 +66,7 @@ export function useSpatialPinPrompt({
   pick,
   docGeneration,
   disabled,
+  projectPoint,
   onOpenChat,
   onSendOutbox,
 }: UseSpatialPinPromptOptions) {
@@ -91,8 +117,10 @@ export function useSpatialPinPrompt({
   }, [disabled, fresh, bodies]);
 
   const openFromKeyboard = useCallback(() => {
-    dropPin(selection, { point: pick });
-  }, [dropPin, selection, pick]);
+    const point = pick ?? fallbackPointForSelection(selection, bodies);
+    const anchor = point ? (projectPoint?.(point) ?? null) : null;
+    dropPin(selection, { point, anchor });
+  }, [dropPin, selection, pick, bodies, projectPoint]);
 
   const openFromContextMenu = useCallback((menu: ViewportMenu) => {
     const anchor = stageRelativeAnchor(menu.at);
@@ -100,8 +128,10 @@ export function useSpatialPinPrompt({
   }, [dropPin, pick]);
 
   const pinCurrentSelection = useCallback(() => {
-    dropPin(selection, { point: pick });
-  }, [dropPin, selection, pick]);
+    const point = pick ?? fallbackPointForSelection(selection, bodies);
+    const anchor = point ? (projectPoint?.(point) ?? null) : null;
+    dropPin(selection, { point, anchor });
+  }, [dropPin, selection, pick, bodies, projectPoint]);
 
   const selectPin = useCallback((pin: SpatialPin) => {
     setActivePinIndex(pin.index);

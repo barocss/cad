@@ -155,7 +155,8 @@ interface LaneHandle {
 const DEFAULT_MAX_LANES = 4;
 const THUMBNAIL_WIDTH = 152;
 const THUMBNAIL_HEIGHT = 86;
-const THUMBNAIL_MAX_SEGMENTS = 128;
+const THUMBNAIL_MAX_SEGMENTS = 420;
+const CURVED_EDGE_MAX_SEGMENTS = 16;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -555,24 +556,102 @@ export function projectVariantThumbnail(
     return [u, v];
   };
 
-  const raw: { u1: number; v1: number; u2: number; v2: number; len2: number }[] = [];
+  interface RawSeg {
+    u1: number;
+    v1: number;
+    u2: number;
+    v2: number;
+    len2: number;
+    curved: boolean;
+  }
+
+  const straightRaw: RawSeg[] = [];
+  const curvedRaw: RawSeg[] = [];
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
 
+  const pushSeg = (a: readonly [number, number, number], b: readonly [number, number, number], curved: boolean) => {
+    const [u1, v1] = project(a);
+    const [u2, v2] = project(b);
+    if (!Number.isFinite(u1) || !Number.isFinite(v1) || !Number.isFinite(u2) || !Number.isFinite(v2)) return;
+    const du = u2 - u1, dv = v2 - v1;
+    const len2 = du * du + dv * dv;
+    if (len2 < 1e-8) return;
+    (curved ? curvedRaw : straightRaw).push({ u1, v1, u2, v2, len2, curved });
+    if (u1 < minU) minU = u1; if (u1 > maxU) maxU = u1;
+    if (u2 < minU) minU = u2; if (u2 > maxU) maxU = u2;
+    if (v1 < minV) minV = v1; if (v1 > maxV) maxV = v1;
+    if (v2 < minV) minV = v2; if (v2 > maxV) maxV = v2;
+  };
+
   for (const body of bodies) {
-    for (const edge of body.mesh.edges) {
-      const [u1, v1] = project(edge.a);
-      const [u2, v2] = project(edge.b);
-      if (!Number.isFinite(u1) || !Number.isFinite(v1) || !Number.isFinite(u2) || !Number.isFinite(v2)) continue;
-      const du = u2 - u1, dv = v2 - v1;
-      const len2 = du * du + dv * dv;
-      if (len2 < 1e-8) continue;
-      raw.push({ u1, v1, u2, v2, len2 });
-      if (u1 < minU) minU = u1; if (u1 > maxU) maxU = u1;
-      if (u2 < minU) minU = u2; if (u2 > maxU) maxU = u2;
-      if (v1 < minV) minV = v1; if (v1 > maxV) maxV = v1;
-      if (v2 < minV) minV = v2; if (v2 > maxV) maxV = v2;
+    const edgeLines = body.mesh.edgeLines;
+    const edgeOfSegment = body.mesh.edgeOfSegment;
+    const segCount = edgeLines ? Math.floor(edgeLines.length / 6) : 0;
+
+    if (segCount > 0) {
+      // Group tessellated edgeLines by DisplayEdge so closed curved loops (holes, fillets, bores)
+      // are uniformly decimated into smooth closed ellipses instead of being dropped when a === b.
+      const byEdge = new Map<number, [readonly [number, number, number], readonly [number, number, number]][]>();
+      for (let s = 0; s < segCount; s++) {
+        const off = s * 6;
+        const a: [number, number, number] = [edgeLines[off], edgeLines[off + 1], edgeLines[off + 2]];
+        const b: [number, number, number] = [edgeLines[off + 3], edgeLines[off + 4], edgeLines[off + 5]];
+        const edgeIdx = edgeOfSegment && s < edgeOfSegment.length ? Math.round(edgeOfSegment[s]) : -1;
+        let list = byEdge.get(edgeIdx);
+        if (!list) {
+          list = [];
+          byEdge.set(edgeIdx, list);
+        }
+        list.push([a, b]);
+      }
+
+      for (const [edgeIdx, segs] of byEdge) {
+        const edgeMeta = edgeIdx >= 0 ? body.mesh.edges[edgeIdx] : undefined;
+        const isCurved = edgeMeta ? !edgeMeta.straight : segs.length > 2;
+        if (!isCurved || segs.length <= CURVED_EDGE_MAX_SEGMENTS) {
+          for (const [a, b] of segs) pushSeg(a, b, isCurved);
+          continue;
+        }
+        // Walk connected chains and downsample each chain uniformly to preserve watertight hole rims.
+        const chains: [number, number, number][][] = [];
+        for (const [a, b] of segs) {
+          const prev = chains.at(-1);
+          const last = prev?.at(-1);
+          if (
+            prev && last &&
+            Math.abs(last[0] - a[0]) < 1e-3 &&
+            Math.abs(last[1] - a[1]) < 1e-3 &&
+            Math.abs(last[2] - a[2]) < 1e-3
+          ) {
+            prev.push([b[0], b[1], b[2]]);
+          } else {
+            chains.push([[a[0], a[1], a[2]], [b[0], b[1], b[2]]]);
+          }
+        }
+        for (const pts of chains) {
+          const nSeg = pts.length - 1;
+          if (nSeg <= CURVED_EDGE_MAX_SEGMENTS) {
+            for (let i = 0; i < nSeg; i++) pushSeg(pts[i], pts[i + 1], true);
+          } else {
+            let prevIdx = 0;
+            for (let k = 1; k <= CURVED_EDGE_MAX_SEGMENTS; k++) {
+              const nextIdx = Math.min(nSeg, Math.round((k * nSeg) / CURVED_EDGE_MAX_SEGMENTS));
+              if (nextIdx > prevIdx) {
+                pushSeg(pts[prevIdx], pts[nextIdx], true);
+                prevIdx = nextIdx;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      for (const edge of body.mesh.edges) {
+        pushSeg(edge.a, edge.b, !edge.straight);
+      }
     }
   }
+
+  const raw: RawSeg[] = [...straightRaw, ...curvedRaw];
 
   if (!raw.length || !Number.isFinite(minU)) {
     // Fallback to bounding-box wireframe if a body has no explicit feature edges.
@@ -593,7 +672,7 @@ export function projectVariantThumbnail(
     for (const [i, j] of pairs) {
       const [u1, v1] = project(corners[i]);
       const [u2, v2] = project(corners[j]);
-      raw.push({ u1, v1, u2, v2, len2: (u2 - u1) ** 2 + (v2 - v1) ** 2 });
+      raw.push({ u1, v1, u2, v2, len2: (u2 - u1) ** 2 + (v2 - v1) ** 2, curved: false });
       minU = Math.min(minU, u1, u2); maxU = Math.max(maxU, u1, u2);
       minV = Math.min(minV, v1, v2); maxV = Math.max(maxV, v1, v2);
     }
@@ -606,10 +685,27 @@ export function projectVariantThumbnail(
   const offsetX = (width - spanU * scale) / 2 - minU * scale;
   const offsetY = (height - spanV * scale) / 2 - minV * scale;
 
-  // Keep the most visually prominent edges when a complex mesh has many segments.
-  const picked = raw.length > THUMBNAIL_MAX_SEGMENTS
-    ? [...raw].sort((a, b) => b.len2 - a.len2).slice(0, THUMBNAIL_MAX_SEGMENTS)
-    : raw;
+  // Keep straight structural edges first, then preserve curved feature edges uniformly (so small holes are never dropped).
+  let picked: RawSeg[];
+  if (raw.length <= THUMBNAIL_MAX_SEGMENTS) {
+    picked = raw;
+  } else {
+    const keepStraight = straightRaw.length > Math.floor(THUMBNAIL_MAX_SEGMENTS * 0.5)
+      ? [...straightRaw].sort((a, b) => b.len2 - a.len2).slice(0, Math.floor(THUMBNAIL_MAX_SEGMENTS * 0.5))
+      : straightRaw;
+    const budget = Math.max(0, THUMBNAIL_MAX_SEGMENTS - keepStraight.length);
+    const keepCurved: RawSeg[] = [];
+    if (budget > 0 && curvedRaw.length > 0) {
+      if (curvedRaw.length <= budget) {
+        keepCurved.push(...curvedRaw);
+      } else {
+        for (let k = 0; k < budget; k++) {
+          keepCurved.push(curvedRaw[Math.floor((k * curvedRaw.length) / budget)]);
+        }
+      }
+    }
+    picked = [...keepStraight, ...keepCurved];
+  }
 
   const segments: VariantThumbnailSegment[] = picked.map(s => ({
     x1: round2(s.u1 * scale + offsetX),
