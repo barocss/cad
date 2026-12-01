@@ -5,18 +5,42 @@
 import type { ModelNode } from '@barocss/cad-model/engine/doc';
 import type { Axis3, V3 } from '@barocss/cad-model/frames/sketch3d';
 import type { ToolView } from '../viewport/Viewport';
+import { resolveSkeletonPoint } from './skeletonBounds';
 import { constraintMarks, PLANE_AXES, type Diagnosis, type Selection3D, type SkeletonDraft, type Snap, type WorkPlane } from './skeletonTool';
 
 const AXIS_COLOR = { x: '#e5534b', y: '#57b26b', z: '#4f8ff7' } as const;
 const UNIT = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } as const;
 
-export function SkeletonMarks({ view, skeletons, draft, diagnosis, selection, chainFrom, hover, dragging, plane, axis, onPickConstraint }: {
-  view: ToolView; skeletons: readonly Extract<ModelNode, { kind: 'skeleton' }>[]; draft: SkeletonDraft | null; diagnosis: Diagnosis | null;
+const isFinite3 = (p: readonly number[]): p is V3 =>
+  Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
+
+export function SkeletonMarks({ view, skeletons, parameters, selectedSkeletons, draft, diagnosis, selection, chainFrom, hover, dragging, plane, axis, onPickConstraint }: {
+  view: ToolView; skeletons: readonly Extract<ModelNode, { kind: 'skeleton' }>[]; parameters?: Readonly<Record<string, number>>; selectedSkeletons?: ReadonlySet<number>; draft: SkeletonDraft | null; diagnosis: Diagnosis | null;
   selection: Selection3D; chainFrom: number | null; hover: { at: V3 | null; snap: Snap | null } | null; dragging: number | null; plane: WorkPlane; axis: Axis3 | null;
   onPickConstraint(k: number, additive: boolean): void;
 }) {
   const P = (p: readonly number[]) => view.project(p as V3);
-  const faint = skeletons.flatMap((n, s) => n.segments.map(([i, j], k) => { const a = P(n.points[i].map(Number)), b = P(n.points[j].map(Number)); return <line key={`f${s}.${k}`} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} className="skel-faint" />; }));
+  const faint = skeletons.flatMap((n, s) => {
+    const resolved = n.points.map(pt => resolveSkeletonPoint(pt, parameters));
+    const isSelected = !!selectedSkeletons?.has(s);
+    const lines = n.segments.flatMap(([i, j], k) => {
+      const p = resolved[i], q = resolved[j];
+      if (!p || !q || !isFinite3(p) || !isFinite3(q)) return [];
+      const a = P(p), b = P(q);
+      if (!Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) return [];
+      return [<line key={`f${s}.${k}`} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} className={isSelected ? 'skel-faint sel' : 'skel-faint'} />];
+    });
+    if (!draft && isSelected) {
+      const dots = resolved.flatMap((pt, vi) => {
+        if (!isFinite3(pt)) return [];
+        const c = P(pt);
+        if (!Number.isFinite(c[0]) || !Number.isFinite(c[1])) return [];
+        return [<circle key={`fp${s}.${vi}`} cx={c[0]} cy={c[1]} r={3} className="skel-sel-pt" />];
+      });
+      return [...lines, ...dots];
+    }
+    return lines;
+  });
   if (!draft) return <g aria-label="Skeletons">{faint}</g>;
   const solve = diagnosis && !('error' in diagnosis) ? diagnosis.solve : null;
   const free = new Set(solve?.free ?? []), unmet = new Set(solve?.unmet.map(u => u.constraint) ?? []), redundant = new Set(solve?.redundant ?? []);

@@ -6,7 +6,7 @@ import type { useBrowserActions } from '../app/useBrowserActions';
 import { onBlockRender } from '../devRenders';
 import { BodyBrowserRows } from './BodyBrowserRows';
 import { BodySelectionQuery } from './BodySelectionQuery';
-import { ConstructionPlaneBrowserRows, DirectBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
+import { ConstructionPlaneBrowserRows, DirectBrowserRows, SkeletonBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
 import { OutlinerCuts } from './OutlinerCuts';
 import { OutlinerInstances } from './OutlinerInstances';
 import { OutlinerSectionViews } from './OutlinerSectionViews';
@@ -28,6 +28,7 @@ interface ModelBrowserProps {
   geometry: {
     bodies: Pick<ComponentProps<typeof BodyBrowserRows>, 'selection' | 'rows' | 'changes'>;
     sketches: ComponentProps<typeof SketchBrowserRows>;
+    skeletons?: ComponentProps<typeof SkeletonBrowserRows>;
     instances: Pick<ComponentProps<typeof OutlinerInstances>, 'selection' | 'edit' | 'onPick' | 'onEdit' | 'onToggleHidden' | 'onToggleGhost'>;
     cuts: Pick<ComponentProps<typeof OutlinerCuts>, 'editing' | 'onEdit' | 'onDelete'>;
     direct: Omit<ComponentProps<typeof DirectBrowserRows>, 'doc'>;
@@ -56,6 +57,7 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
       <BodyBrowserRows model={model} registerBodyRow={reveal.register} {...geometry.bodies} />
       <ConstructionPlaneBrowserRows doc={doc} editNode={geometry.bodies.rows.editNode} locked={geometry.locked} onEdit={(index, event) => geometry.bodies.changes.editFeature(index, -1, event)} />
       <SketchBrowserRows {...geometry.sketches} />
+      {geometry.skeletons && <SkeletonBrowserRows {...geometry.skeletons} />}
       {!!doc.instances?.length && <div className="ol-head">Instances <span className="muted">{doc.instances.length}</span></div>}
       <OutlinerInstances instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} iconFor={iconFor}
         open={reveal.openPaths} onToggle={reveal.togglePath} registerRow={reveal.registerInstance} isolationAction={isolationAction} {...geometry.instances} />

@@ -32,6 +32,7 @@ export interface ViewportSliceState {
   pmiEnabled: boolean;
   isolatedInstances: readonly string[] | undefined;
   isolatedBodyKeys: readonly string[] | undefined;
+  hiddenSkeletonKeys: readonly string[];
   isolationContextMode: 'hide' | 'ghost' | 'wireframe';
   peekHiddenActive: boolean;
   analysis: 'zebra' | 'draft' | 'curvature' | 'overhang' | null;
@@ -90,6 +91,7 @@ export function createViewportSlice(): ViewportSlice {
     pmiEnabled: false,
     isolatedInstances: undefined,
     isolatedBodyKeys: undefined,
+    hiddenSkeletonKeys: [],
     isolationContextMode: 'ghost',
     peekHiddenActive: false,
     analysis: null,

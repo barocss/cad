@@ -1,5 +1,6 @@
 import { Profiler, Suspense, lazy } from 'react';
-import { featureLabel } from '@barocss/cad-model/engine/doc';
+import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
+import { pointsBounds } from '../../skeleton/skeletonBounds';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
 import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
@@ -59,6 +60,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     instanceBodies, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
     bridge, directFill, poleEditor, directCurveVisible, directCurvature, start,
     interference, cageInputActive, cageEd, sketch3dInputActive, skel,
+    skeletonItems, skeletonSel, toggleSkeletonHidden, openSkeletonEditor,
     material, setMaterial, showBox, setShowBox, inertiaAt, setInertiaAt,
     sketchSession, loadBendTable, setFlatView, setCutListView, separate,
     vertexExtrude, matchBoxDimensions, edgeInspection,
@@ -457,6 +459,37 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               matchBoxDimensions,
             }}
           >
+            {skeletonSel.length > 0 && !selection.faces.length && !selection.edges.length && !selection.bodies.length && !selection.vertices?.length && (() => {
+              const picked = skeletonItems.filter(item => skeletonSel.includes(item.index));
+              if (!picked.length) return null;
+              const single = picked.length === 1 ? picked[0] : null;
+              const box = pointsBounds(picked.flatMap(item => item.points));
+              return (
+                <div className="part-summary">
+                  <div className="card-title">
+                    <span>{single ? `SKELETON · ${single.name}` : `SKELETONS · ${picked.length} selected`}</span>
+                  </div>
+                  {single && (
+                    <>
+                      <div className="kv">Points <b>{single.points.length}</b></div>
+                      <div className="kv">Segments <b>{single.segments.length}</b></div>
+                    </>
+                  )}
+                  {box && (
+                    <div className="kv">Bounds <b>{[0, 1, 2].map(k => fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100)).join(' × ')} mm</b></div>
+                  )}
+                  <div className="kv">
+                    <button type="button" className="ghost small" onClick={() => viewport.current?.fit(box ?? undefined)}>Fit</button>
+                    {single && (
+                      <span style={{ display: 'inline-flex', gap: 6 }}>
+                        <button type="button" className="ghost small" onClick={() => toggleSkeletonHidden(single.key)}>{single.hidden ? 'Show' : 'Hide'}</button>
+                        <button type="button" className="ghost small" onClick={() => openSkeletonEditor(single.index)}>Edit 3D Sketch</button>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             {edgeInspection.panel}
             {edgeInspection.combControls}
             {editNode !== null && (

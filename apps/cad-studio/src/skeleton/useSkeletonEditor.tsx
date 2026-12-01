@@ -12,6 +12,7 @@ import { checkSkeletonEdit, SKELETON_CODES, solvedSkeleton } from '@barocss/cad-
 import { firstProblem, isRefusal } from '@barocss/cad-model/engine/refusal';
 import type { ToolView, ViewportTool } from '../viewport/Viewport';
 import { diagnoseDraft, dragSolve, NO_SELECTION, nearestSnap, onAxisLine, onGrid, onPlane, removeFromDraft, segmentAt, type Diagnosis, type Selection3D, type SkeletonDraft, type Snap, type WorkPlane } from './skeletonTool';
+import { listSkeletonItems } from './skeletonBounds';
 import { SkeletonMarks } from './SkeletonMarks';
 
 type SkeletonNode = Extract<ModelNode, { kind: 'skeleton' }>;
@@ -82,7 +83,16 @@ function settled(d: SkeletonDraft, parameters: Readonly<Record<string, number>>)
   return 'error' in r || r.solve.status === 'conflict' ? d : { ...d, points: r.solve.points };
 }
 
-export function useSkeletonEditor(doc: StudioDoc, commit: (next: StudioDoc) => void, fail: (title: string, hint: string) => void, snapStep: number, inputActive: boolean): SkeletonEditor {
+const NO_SELECTED_INDICES: readonly number[] = [];
+
+export function useSkeletonEditor(
+  doc: StudioDoc,
+  commit: (next: StudioDoc) => void,
+  fail: (title: string, hint: string) => void,
+  snapStep: number,
+  inputActive: boolean,
+  display?: { hiddenKeys?: ReadonlySet<string>; selectedIndices?: readonly number[] },
+): SkeletonEditor {
   const [session, setSession] = useState<SkeletonSession | null>(null);
   const [selection, select] = useState<Selection3D>(NO_SELECTION);
   const [mode, setMode] = useState<SkeletonMode>('draw');
@@ -98,12 +108,14 @@ export function useSkeletonEditor(doc: StudioDoc, commit: (next: StudioDoc) => v
   const press = useRef<{ x: number; y: number; snap: Snap | null } | null>(null);
   const history = useRef<{ past: SkeletonDraft[]; future: SkeletonDraft[] }>({ past: [], future: [] });
   const params = doc.parameters;
+  const hiddenKeys = display?.hiddenKeys;
+  const selectedIndices = display?.selectedIndices ?? NO_SELECTED_INDICES;
   const invalidConstraintInput = session?.draft.constraints.some(c => {
     const raw = constraintInputs.get(c);
     return raw !== undefined && !!constraintNumberError(c.kind, raw);
   }) ?? false;
-  const ref = useRef({ session, selection, mode, plane, axis, params, snapStep, inputActive, constraintInputs, invalidConstraintInput });
-  ref.current = { session, selection, mode, plane, axis, params, snapStep, inputActive, constraintInputs, invalidConstraintInput };
+  const ref = useRef({ session, selection, mode, plane, axis, params, snapStep, inputActive, constraintInputs, invalidConstraintInput, selectedIndices });
+  ref.current = { session, selection, mode, plane, axis, params, snapStep, inputActive, constraintInputs, invalidConstraintInput, selectedIndices };
   useLayoutEffect(() => {
     if (inputActive) return;
     press.current = null;
@@ -206,8 +218,8 @@ export function useSkeletonEditor(doc: StudioDoc, commit: (next: StudioDoc) => v
   };
 
   const tool = useMemo((): ViewportTool | null => {
-    const skeletons = doc.nodes.flatMap((n, i) => n.kind === 'skeleton' && !n.suppressed ? [{ i, n }] : []);
-    if ((!session || !inputActive) && !skeletons.length) return null;
+    const allSkeletons = listSkeletonItems(doc, hiddenKeys);
+    if ((!session || !inputActive) && !allSkeletons.length) return null;
     return {
       down(x, y, view, e) {
         const { session: s, mode: m } = ref.current; if (!s || !ref.current.inputActive) return false;
@@ -273,13 +285,19 @@ export function useSkeletonEditor(doc: StudioDoc, commit: (next: StudioDoc) => v
       },
       marks(view) {
         const s = ref.current.inputActive ? ref.current.session : null;
-        return <SkeletonMarks view={view} skeletons={s ? skeletons.filter(k => k.i !== s.node).map(k => k.n) : skeletons.map(k => k.n)}
+        const visible = allSkeletons.filter(k => k.index !== s?.node && !k.hidden);
+        const selectedSet = new Set<number>();
+        if (!s && ref.current.selectedIndices.length) {
+          const picked = new Set(ref.current.selectedIndices);
+          visible.forEach((item, pos) => { if (picked.has(item.index)) selectedSet.add(pos); });
+        }
+        return <SkeletonMarks view={view} skeletons={visible.map(k => ({ ...k.node, points: k.points }))} parameters={ref.current.params} selectedSkeletons={selectedSet}
           draft={s ? { ...s.draft, points: drag.current?.live ?? s.draft.points } : null} diagnosis={s ? (drag.current?.live ? diagnoseDraft({ ...s.draft, points: drag.current.live }, ref.current.params) : diagnosis) : null}
           selection={ref.current.selection} chainFrom={ref.current.mode === 'draw' ? chain.current : null} hover={s ? hover.current : null} dragging={drag.current?.moved ? drag.current.index : null} plane={ref.current.plane} axis={ref.current.axis}
           onPickConstraint={(k, additive) => select(sel => additive ? { ...sel, constraints: sel.constraints.includes(k) ? sel.constraints.filter(c => c !== k) : [...sel.constraints, k] } : { ...NO_SELECTION, constraints: [k] })} />;
       },
     };
-  }, [doc.nodes, session, diagnosis, inputActive, step]);
+  }, [doc, hiddenKeys, selectedIndices, session, diagnosis, inputActive, step]);
 
   const onKey = useCallback<SkeletonEditor['onKey']>((e, requestExit) => {
     const s = ref.current.session; if (!s) return false;

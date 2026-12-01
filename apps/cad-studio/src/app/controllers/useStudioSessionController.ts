@@ -40,6 +40,7 @@ import { columnShown } from '../../layout/ChatColumn';
 import { type PreviewMode } from '../../layout/PreviewSection';
 import { CHAT_DEFAULT, CHAT_STRIP, LEFT_PANEL_WIDTH, LEFT_STRIP, useLayout } from '../../layout/useLayout';
 import { useSkeletonEditor } from '../../skeleton/useSkeletonEditor';
+import { listSkeletonItems, skeletonBoundsOf } from '../../skeleton/skeletonBounds';
 import { clearConstraintInspection, createConstraintInspection } from '../../sketch/constraintInspection';
 import { createInsetSourceReview } from '../../sketch/insetSourceReview';
 import { useInsetRelink } from '../../sketch/useInsetRelink';
@@ -208,11 +209,11 @@ export function useStudioSessionController() {
     lastMs, workerSession, importWorkerRecovery, workerFailure, inPlace, askDiscard,
     parameterEdit, candidateReview, checkpointReview, instanceBodies,
   } = docState;
-  const { selection, pick, instanceSel, directSel, rowHover, renaming, expanded } = selState;
+  const { selection, pick, instanceSel, directSel, skeletonSel, rowHover, renaming, expanded } = selState;
   const {
     workspace, leftPanelTab, manufactureTab, domainPackOverrides, invokedDomainPacks, quickFitMode, quickFitPreset,
     rendering, drawing, time, playing, ortho, fov, ao, viewBackend, previewMode,
-    clearanceNear, camOptions, pmiEnabled, isolatedInstances, isolatedBodyKeys, isolationContextMode, peekHiddenActive, analysis, surfaceAnalysisSettings, mapKind,
+    clearanceNear, camOptions, pmiEnabled, isolatedInstances, isolatedBodyKeys, hiddenSkeletonKeys, isolationContextMode, peekHiddenActive, analysis, surfaceAnalysisSettings, mapKind,
     mouldResult, mouldSpread, inertiaAt, showBox, menu, benchCloud,
     paramsOpen, libraryOpen, bomOpen, rebuildOpen, variantsOpen, versionsOpen,
     cutListView, help, palette, historyOpen, failingOnly, decidedShown,
@@ -228,11 +229,11 @@ export function useStudioSessionController() {
     setWorkerFailure, setInPlace, setAskDiscard, setParameterEdit, setCandidateReview,
     setCheckpointReview, setInstanceBodies, bumpWorkCompletionVersion,
     refs: { docNow, fileNameNow, dirtyNow, markerNow, bodiesRef, inPlaceNow, workerSessionNow, parameterEditNow },
-    setSelection, setPick, setInstanceSel, setDirectSel, setRowHover, setRenaming, setExpanded,
+    setSelection, setPick, setInstanceSel, setDirectSel, setSkeletonSel, setRowHover, setRenaming, setExpanded,
     setWorkspace, setLeftPanelTab, setManufactureTab, setDomainPackOverrides, setInvokedDomainPacks,
     setQuickFitMode, setQuickFitPreset,
     setRendering, setDrawing, setTime, setPlaying, setOrtho, setFov, setAo, setViewBackend,
-    setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances, setIsolatedBodyKeys, setIsolationContextMode, setPeekHiddenActive,
+    setPreviewMode, setClearanceNear, setCamOptions, setPmiEnabled, setIsolatedInstances, setIsolatedBodyKeys, setHiddenSkeletonKeys, setIsolationContextMode, setPeekHiddenActive,
     setAnalysis, setSurfaceAnalysisSettings, setMapKind, setMouldResult, setMouldSpread, setInertiaAt, setShowBox,
     setMenu, setBenchCloud, setParamsOpen, setLibraryOpen, setBomOpen, setRebuildOpen,
     setVariantsOpen, setVersionsOpen, setCutListView, setHelp, setPalette, setHistoryOpen,
@@ -447,7 +448,12 @@ export function useStudioSessionController() {
   const modelEditorInput = !rendering && !drawing && !sketch && !active;
   const cageInputActive = modelEditorInput && !!cageEd.session;
   const sketch3dInputActive = modelEditorInput && !cageInputActive;
-  const skel = useSkeletonEditor(doc, useCallback((next: StudioDoc) => commitRef.current(next), []), useCallback((title: string, hint: string) => setToast({ title, hint, detail: '' }), [setToast]), snapStep, sketch3dInputActive);
+  const hiddenSkeletonKeySet = useMemo(() => new Set(hiddenSkeletonKeys), [hiddenSkeletonKeys]);
+  const validSkeletonSel = useMemo(
+    () => skeletonSel.filter(i => { const n = doc.nodes[i]; return n?.kind === 'skeleton' && !n.suppressed; }),
+    [skeletonSel, doc.nodes],
+  );
+  const skel = useSkeletonEditor(doc, useCallback((next: StudioDoc) => commitRef.current(next), []), useCallback((title: string, hint: string) => setToast({ title, hint, detail: '' }), [setToast]), snapStep, sketch3dInputActive, { hiddenKeys: hiddenSkeletonKeySet, selectedIndices: validSkeletonSel });
 
   const { compareBase, setCompareBase, workingComparison, compareOverlay } = useWorkingVersionComparison(doc, project.view, engine, lanes, revision);
   const bearingEditor = usePlacedBearingEditor({ doc, instanceSel, editNode, engine, lanes, revision, onNotice: setToast });
@@ -957,6 +963,33 @@ export function useStudioSessionController() {
   const finishEdgePick = finishEdgeEditor.current ? finishEdgeEditor.pick : undefined;
   const pickProfile = picking.onPickProfile;
   const { freeSketches, innerSteps, profiles } = useStudioProfilePresentation(doc.nodes, evaluated, shownDoc.parameters, selection, sketch);
+  const skeletonItems = useMemo(() => listSkeletonItems(evaluated, hiddenSkeletonKeySet), [evaluated, hiddenSkeletonKeySet]);
+  const skeletonBounds = useMemo(() => skeletonBoundsOf(evaluated, { hiddenKeys: hiddenSkeletonKeySet }), [evaluated, hiddenSkeletonKeySet]);
+  const evaluatedSkeletonSel = useMemo(
+    () => skeletonSel.filter(i => { const n = evaluated.nodes[i]; return n?.kind === 'skeleton' && !n.suppressed; }),
+    [skeletonSel, evaluated.nodes],
+  );
+  const pickSkeleton = useCallback((index: number, additive: boolean) => {
+    setDirectSel([]);
+    setInstanceSel([]);
+    setSelection(emptySel);
+    setSkeletonSel(prev => additive
+      ? (prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index])
+      : [index]);
+  }, [setDirectSel, setInstanceSel, setSelection, setSkeletonSel]);
+  const toggleSkeletonHidden = useCallback((key: string) => {
+    setHiddenSkeletonKeys(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]);
+  }, [setHiddenSkeletonKeys]);
+  const hasOtherSelection = selection.bodies.length > 0
+    || selection.faces.length > 0
+    || selection.edges.length > 0
+    || (selection.sketches?.length ?? 0) > 0
+    || (selection.vertices?.length ?? 0) > 0
+    || instanceSel.length > 0
+    || directSel.length > 0;
+  useEffect(() => {
+    if (hasOtherSelection && skeletonSel.length > 0) setSkeletonSel([]);
+  }, [hasOtherSelection, skeletonSel.length, setSkeletonSel]);
 
   const { slow, invalidateDocumentWork, retryWorker, stopImport, stopDocumentWork } = useStudioWorkerRecovery({
     busy, setBusy, work: { ownership: workOwnership, undoFor, completion: workCompletion, evidence: evaluationEvidence },
@@ -1020,7 +1053,7 @@ export function useStudioSessionController() {
     clearCheckpointReview: () => setCheckpointReview(null), clearCompareBase: () => setCompareBase(null), setFileName,
     resetAcceptedView: () => {
       cancel(); setCutDraft(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
-      setIsolatedInstances(undefined); setIsolatedBodyKeys(undefined); setPeekHiddenActive(false); setDirectSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
+      setIsolatedInstances(undefined); setIsolatedBodyKeys(undefined); setHiddenSkeletonKeys([]); setPeekHiddenActive(false); setDirectSel([]); setSkeletonSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
     },
     onNotice: setToast,
   });
@@ -1322,9 +1355,9 @@ export function useStudioSessionController() {
     } : undefined,
     toggleAiCopilot: () => setChat(v => !v),
     model: {
-      doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel,
+      doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel, skeletonSelection: evaluatedSkeletonSel,
       canChange: canChangeDocument, commit, commitDirect, deleteSelection,
-      clearSelection: () => { setSelection(emptySel); setInstanceSel([]); setDirectSel([]); },
+      clearSelection: () => { setSelection(emptySel); setInstanceSel([]); setDirectSel([]); setSkeletonSel([]); },
       fit: bounds => viewport.current?.fit(bounds), notice: setToast,
     },
     drawing, save, replayHistory: historyControls.replay,
@@ -1609,7 +1642,7 @@ export function useStudioSessionController() {
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
       instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
     },
-    actions: { ...picking, onPick: (hit, additive) => { bridge.rememberPick(hit, additive); onPick(hit, additive); } },
+    actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
     historyPreview: !!historyPreviewBodies,
     draftFace: !heldDraftFace.view ? null : heldDraftFace.view.kind === 'ready' ? { kind: 'ready' } : { kind: 'picking', pick: heldDraftFace.pick },
     shellFace: shellFaceEditor.current ? shellFaceEditor.pick : undefined,
@@ -2154,6 +2187,18 @@ export function useStudioSessionController() {
     !activeStore.get() && !sectionRef.current && !parameterEditNow.current && !cageEdRef.current?.session &&
     !workEditRefusal(workOwnership.current, acceptanceScope, workCompletion.current);
 
+  const openSkeletonEditor = useCallback((index: number) => {
+    workspaceModeExit.switchWhenReady(() => {
+      cancel();
+      skel.begin(index);
+      setSelection(emptySel);
+      setInstanceSel([]);
+      setDirectSel([]);
+      setSkeletonSel([]);
+      setEditNode(null);
+    });
+  }, [workspaceModeExit, cancel, skel, setSelection, setInstanceSel, setDirectSel, setSkeletonSel, setEditNode]);
+
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
   return {
@@ -2165,7 +2210,9 @@ export function useStudioSessionController() {
     fileName, setFileName, dirty, setDirty, docGeneration, marker, setMarker, markerNow, inPlace, inPlaceNow,
     askDiscard, setAskDiscard, parameterEdit, shownVariant, refProblems,
     // Selection & UI state
-    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, rowHover, setRowHover,
+    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
+    skeletonSel: evaluatedSkeletonSel, setSkeletonSel, skeletonItems, skeletonBounds, pickSkeleton, toggleSkeletonHidden, openSkeletonEditor,
+    rowHover, setRowHover,
     renaming, setRenaming, expanded, setExpanded, selBodies,
     rendering, drawing, workspace, setWorkspace, leftPanelTab, setLeftPanelTab, openLeftTab, showLeftTab,
     leftPanelWidth, leftPanelHidden, manufactureTab, selectManufactureTab,

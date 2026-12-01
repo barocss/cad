@@ -62,7 +62,7 @@ function StudioShell() {
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
     routeGizmo, gizmo, distanceMatePreview, ghost, placedPreviewEnabled, instGizmo,
-    poleEditor, skel, sectionDrag, handles, instancePreview, render, viewAnalysis,
+    poleEditor, skel, skeletonBounds, sectionDrag, handles, instancePreview, render, viewAnalysis,
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
@@ -145,6 +145,7 @@ function StudioShell() {
       cage={cageInputActive ? cageEd.overlay : null}
       onPickCage={cageInputActive ? cageEd.onPick : undefined}
       tool={skel.tool}
+      skeletonBounds={skeletonBounds}
       handles={sectionDrag.length ? sectionDrag : handles}
       instancePreview={instancePreview}
       contactStopFeedback={contactStop.feedback}
