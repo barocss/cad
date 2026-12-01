@@ -6,7 +6,7 @@ import type { ModelExportController } from './useModelExports';
 
 /** Export options presented by the model export controller. */
 export function ModelExportDialogs({ controller }: { controller: ModelExportController }) {
-  const { stlAsk, stlQuality, stlBusy, stlLossHint, stlTargets, stlCancelButton, changeStlQuality, cancelStlExport, exportStl } = controller;
+  const { stlAsk, stlQuality, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, changeStlQuality, cancelStlExport, exportStl } = controller;
   const hiddenCount = stlTargets.filter(body => body.hidden).length;
   const hasOpen = stlTargets.some(body => body.open);
   const compatIds = [
@@ -31,6 +31,7 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
             {stlTargets.length} {stlTargets.length === 1 ? 'body' : 'bodies'}
             {hiddenCount > 0 ? ` (${hiddenCount} hidden)` : ''}
             {hasOpen ? ' · open surface' : ''}
+            {stlApproximation ? ` · ${stlApproximation.compactSummary}` : ''}
           </div>
           <AuditDisclosure
             auditId="stl-export-targets"
@@ -40,6 +41,9 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
             compatIds={compatIds}
           >
             {stlLossHint && <div className="cad-audit-item">{stlLossHint}</div>}
+            {stlApproximation && <div className="cad-audit-item" aria-label="STL approximation report">
+              {stlApproximation.approximationLines.map((line, i) => <div key={i}>{line}</div>)}
+            </div>}
             <div className="cad-audit-item" aria-label="STL target boundaries">Root bodies: {stlTargets.length}, including {hiddenCount} hidden. Hidden bodies are included; not selection-only:
               <ul className="max-h-32 overflow-y-auto">{stlTargets.map(body => <li key={body.key}>{body.name} ({body.key}){body.hidden ? ' [hidden]' : ''}: {body.type} · {body.boundaries}</li>)}</ul>
               Native boundary counts are not STL mesh edge counts.{hasOpen && ' Open surfaces may produce open STL mesh boundaries. Check the downloaded mesh before use.'}

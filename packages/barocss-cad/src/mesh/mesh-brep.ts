@@ -163,16 +163,46 @@ export function readStl(bytes: Uint8Array): Float64Array {
   if (bytes.length >= 84) {
     const count = view.getUint32(80, true);
     if (84 + count * 50 === bytes.length) {
+      if (count === 0) throw meshBrepError('the binary STL has no triangles');
       const out = new Float64Array(count * 9);
-      for (let t = 0; t < count; t++) for (let k = 0; k < 9; k++) out[t * 9 + k] = view.getFloat32(84 + t * 50 + 12 + k * 4, true);
+      for (let t = 0; t < count; t++) {
+        const base = 84 + t * 50;
+        for (let k = 0; k < 3; k++) {
+          if (!Number.isFinite(view.getFloat32(base + k * 4, true))) {
+            throw meshBrepError(`the binary STL triangle ${t + 1} has a normal that is not a finite number`);
+          }
+        }
+        for (let k = 0; k < 9; k++) {
+          const v = view.getFloat32(base + 12 + k * 4, true);
+          if (!Number.isFinite(v)) {
+            throw meshBrepError(`the binary STL triangle ${t + 1} has a coordinate that is not a finite number`);
+          }
+          out[t * 9 + k] = v;
+        }
+      }
       return out;
     }
   }
+  if (bytes.includes(0)) {
+    throw meshBrepError('this is neither a binary STL (its size does not match its triangle count) nor an ASCII one (it contains binary NUL bytes)');
+  }
   const text = new TextDecoder().decode(bytes);
   if (!/^\s*solid\b/i.test(text)) throw meshBrepError('this is neither a binary STL (its size does not match its triangle count) nor an ASCII one (it does not start with "solid")');
+  if (!/\bendsolid\b/i.test(text)) throw meshBrepError('the ASCII STL is truncated (missing "endsolid")');
+  let facets = 0;
+  for (const m of text.matchAll(/\bfacet\s+normal\s+(\S+)\s+(\S+)\s+(\S+)/gi)) {
+    facets++;
+    if (![Number(m[1]), Number(m[2]), Number(m[3])].every(Number.isFinite)) {
+      throw meshBrepError('the ASCII STL has a facet with a normal that is not three finite numbers');
+    }
+  }
+  const endfacets = [...text.matchAll(/\bendfacet\b/gi)].length;
+  if (facets !== endfacets) throw meshBrepError('the ASCII STL is truncated (unmatched "facet" and "endfacet")');
   const values: number[] = [];
   for (const m of text.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/gi)) values.push(Number(m[1]), Number(m[2]), Number(m[3]));
-  if (values.length % 9 || values.some(v => !Number.isFinite(v))) throw meshBrepError('the ASCII STL has a facet without three numeric vertices');
+  if (values.length % 9 || values.some(v => !Number.isFinite(v)) || (facets > 0 && values.length !== facets * 9)) {
+    throw meshBrepError('the ASCII STL has a facet without three numeric vertices');
+  }
   return Float64Array.from(values);
 }
 

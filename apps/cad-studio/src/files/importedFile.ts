@@ -1,4 +1,4 @@
-import { DEFAULT_REPAIR } from '@barocss/cad';
+import { BarocssError, DEFAULT_REPAIR, meshBrepError } from '@barocss/cad';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -72,9 +72,22 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
       }
       // An STL or OBJ file starts a new part from its closed mesh, once its unit is chosen (the files say none).
       if (/\.(stl|obj)$/i.test(file.name)) {
-        const name = file.name.replace(/\.(stl|obj)$/i, '');
-        try { const bytes = await file.arrayBuffer(); if (!ownership.isCurrent()) return; setMeshAsk({ owner: ownership, name, format: /\.obj$/i.test(file.name) ? 'OBJ' : 'STL', mesh: readMeshFile(file.name, new Uint8Array(bytes)), unit: 'mm' }); }
-        catch (e) { if (!ownership.isCurrent()) return; setToast({ title: 'Could not open this file', hint: `${e instanceof Error ? e.message : String(e)}. Your part is unchanged.`, detail: '' }); }
+        const name = file.name.replace(/\.(stl|obj)$/i, ''), format = /\.obj$/i.test(file.name) ? 'OBJ' : 'STL';
+        try {
+          const bytes = await file.arrayBuffer();
+          if (!ownership.isCurrent()) return;
+          const mesh = readMeshFile(file.name, new Uint8Array(bytes));
+          if (mesh.positions.length < 9 || (mesh.indices && mesh.indices.length < 3)) {
+            throw meshBrepError(`the ${format} file has no triangles`);
+          }
+          setMeshAsk({ owner: ownership, name, format, mesh, unit: 'mm' });
+        } catch (e) {
+          if (!ownership.isCurrent()) return;
+          const raw = e instanceof Error ? e.message : String(e);
+          const clean = raw.replace(/^\[[A-Z_]+\] /, '');
+          const detail = e instanceof BarocssError && e.code ? `[${e.code}] ${clean}` : raw;
+          setToast({ title: 'Could not open this file', hint: `${clean}. Your part is unchanged.`, detail });
+        }
         return;
       }
       // An IGES file adds its curves and surfaces as direct geometry too, saying what came in.
