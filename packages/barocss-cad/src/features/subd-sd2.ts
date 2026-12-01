@@ -241,8 +241,18 @@ export function bezierNet(m: PolyMesh, face: number, r: number): P3[][] {
  * Measured (D78): the cube cage 0.0020 mm at τ = 0.2, 0.0033 at ¼, 0.0105 at ½; the half star of 5 0.26, 0.16, 0.21.
  */
 const CAP_TAU = 0.25;
+/** Alternative split knots tried in order when the default CAP_TAU produces a folded or pinched cap. */
+const ADAPTIVE_TAUS_LOW = [0.25, 0.35, 0.45, 0.5] as const;
+const ADAPTIVE_TAUS_HIGH = [0.45, 0.35, 0.5, 0.25] as const;
 /** The fit: limit samples on a (2^levels + 1)² grid of each cap, rounds of fitting (each after the first moves the samples' parameters), the pull μ to the start: on the cube cage 0.0105 mm; 0.0116 with one round; 0.0122 with no fit (the least change). */
 const CAP_FIT = { levels: 3, rounds: 4, mu: 1e-6 };
+/** Regularization ladder used when unregularized fitting folds or pinches a cap. */
+const ADAPTIVE_MUS = [1e-4, 1e-2, 0.5, 2, 10, Infinity] as const;
+/** Cap shape thresholds matching subdReport's fold/degeneracy expectations and hard refusal limits. */
+const CAP_GOOD_TURN_DEG = 15;
+const CAP_GOOD_JACOBIAN = 0.05;
+const CAP_REFUSAL_TURN_DEG = 45;
+const CAP_REFUSAL_JACOBIAN = 1e-3;
 /** The deviation's grid: 17 × 17 (finer than the fit's), as the report measures. */
 const CAP_DEVIATION_LEVELS = 4;
 const lerp = (a: P3, b: P3, t: number): P3 => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
@@ -354,10 +364,136 @@ function edgeAlpha(m: PolyMesh, v: number, fan: Fan): (number | null)[] {
   }
   return out;
 }
-function capsAt(m: PolyMesh, v: number, fan: Fan, scale: number): Cap[] {
+interface CapShape { readonly minJacobianRatio: number; readonly maxNormalTurnDeg: number }
+interface AnisoInfo { readonly L: number[]; readonly phi: number[]; readonly valid: boolean; readonly nonUniform: boolean }
+interface CapSystem {
+  readonly tau: number;
+  readonly x0: P3[];
+  readonly xp: P3[];
+  readonly n: number;
+  readonly basis: RowBasis;
+  readonly free: Float64Array[];
+  readonly checks: number[];
+  readonly fairForms: Form[];
+  readonly formAt: (k: number, u: number, w: number) => Form;
+  readonly gridOf: (k: number, x: P3[]) => P3[][];
+  readonly polesOf: (k: number, x: P3[]) => Point[][];
+}
+
+const SHAPE_N = 32, SHAPE_SIDE = SHAPE_N + 1, SHAPE_TOTAL = SHAPE_SIDE * SHAPE_SIDE;
+const SHAPE_NRM = new Float64Array(SHAPE_TOTAL * 3), SHAPE_LEN = new Float64Array(SHAPE_TOTAL);
+const SHAPE_SORT = new Float64Array(SHAPE_TOTAL), SHAPE_VALID = new Uint8Array(SHAPE_TOTAL);
+
+/** Measure a cap grid's Jacobian ratio and max adjacent normal turn on a 33 × 33 grid, matching subdReport. */
+function gridShape(G: P3[][], tau: number, straight: boolean): CapShape {
+  let cnt = 0;
+  for (let i = 0; i <= SHAPE_N; i++) for (let j = 0; j <= SHAPE_N; j++) {
+    const idx = i * SHAPE_SIDE + j;
+    if (straight && i === 0 && j === 0) { SHAPE_LEN[idx] = NaN; SHAPE_VALID[idx] = 0; continue; }
+    gridAt(G, tau, i / SHAPE_N, j / SHAPE_N, true);
+    const nx = GU[1] * GV[2] - GU[2] * GV[1], ny = GU[2] * GV[0] - GU[0] * GV[2], nz = GU[0] * GV[1] - GU[1] * GV[0];
+    const l = Math.hypot(nx, ny, nz);
+    SHAPE_LEN[idx] = l;
+    SHAPE_SORT[cnt++] = l;
+    if (l > 0) {
+      SHAPE_VALID[idx] = 1;
+      const o = idx * 3;
+      SHAPE_NRM[o] = nx / l; SHAPE_NRM[o + 1] = ny / l; SHAPE_NRM[o + 2] = nz / l;
+    } else SHAPE_VALID[idx] = 0;
+  }
+  SHAPE_SORT.subarray(0, cnt).sort();
+  const median = cnt > 0 ? SHAPE_SORT[cnt >> 1] : 0;
+  const minJacobianRatio = median > 0 ? SHAPE_SORT[0] / median : 0;
+  let maxNormalTurnDeg = 0;
+  for (let i = 0; i <= SHAPE_N; i++) for (let j = 0; j <= SHAPE_N; j++) {
+    if (straight && i === 0 && j === 0) continue;
+    const idx = i * SHAPE_SIDE + j, o = idx * 3;
+    for (let dir = 0; dir < 2; dir++) {
+      const ni = dir === 0 ? i + 1 : i, nj = dir === 1 ? j + 1 : j;
+      if (ni > SHAPE_N || nj > SHAPE_N) continue;
+      const nIdx = ni * SHAPE_SIDE + nj, no = nIdx * 3;
+      if (!SHAPE_VALID[idx] || !SHAPE_VALID[nIdx]) { maxNormalTurnDeg = 180; continue; }
+      const dot = SHAPE_NRM[o] * SHAPE_NRM[no] + SHAPE_NRM[o + 1] * SHAPE_NRM[no + 1] + SHAPE_NRM[o + 2] * SHAPE_NRM[no + 2];
+      const ang = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+      if (ang > maxNormalTurnDeg) maxNormalTurnDeg = ang;
+    }
+  }
+  return { minJacobianRatio, maxNormalTurnDeg };
+}
+
+function fanShape(grids: P3[][][], fan: Fan, tau: number): CapShape {
+  let minJacobianRatio = Infinity, maxNormalTurnDeg = 0;
+  for (let k = 0; k < fan.faces.length; k++) {
+    const straight = fan.sharp[k] && fan.sharp[(k + 1) % fan.sharp.length];
+    const s = gridShape(grids[k], tau, straight);
+    if (s.minJacobianRatio < minJacobianRatio) minJacobianRatio = s.minJacobianRatio;
+    if (s.maxNormalTurnDeg > maxNormalTurnDeg) maxNormalTurnDeg = s.maxNormalTurnDeg;
+  }
+  return { minJacobianRatio: fan.faces.length ? minJacobianRatio : 1, maxNormalTurnDeg };
+}
+
+const isGoodShape = (s: CapShape) => s.maxNormalTurnDeg < CAP_GOOD_TURN_DEG && s.minJacobianRatio > CAP_GOOD_JACOBIAN;
+
+/** Estimate the limit surface's local edge lengths and sector angles around a smooth or dart vertex. */
+function anisotropicInfo(fan: Fan, lim4: readonly LimitSample[][]): AnisoInfo {
+  const K = fan.faces.length, E = fan.ends.length, T0: P3[] = [];
+  const sampleAt = (list: readonly LimitSample[], u: number, w: number): P3 => {
+    for (const g of list) if (Math.abs(g.u - u) < 1e-12 && Math.abs(g.v - w) < 1e-12) return g.p;
+    return list[0].p;
+  };
+  for (let e = 0; e < E; e++) {
+    const list = e < K ? lim4[e] : lim4[K - 1];
+    const p0 = sampleAt(list, 0, 0), p1 = e < K ? sampleAt(list, 0.0625, 0) : sampleAt(list, 0, 0.0625);
+    T0.push([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
+  }
+  const normal: P3 = [0, 0, 0];
+  for (let k = 0; k < K; k++) {
+    const a = T0[k], b = T0[(k + 1) % E];
+    normal[0] += a[1] * b[2] - a[2] * b[1];
+    normal[1] += a[2] * b[0] - a[0] * b[2];
+    normal[2] += a[0] * b[1] - a[1] * b[0];
+  }
+  const nl = Math.hypot(normal[0], normal[1], normal[2]);
+  if (!(nl > 1e-12)) return { L: [], phi: [], valid: false, nonUniform: false };
+  const N: P3 = [normal[0] / nl, normal[1] / nl, normal[2] / nl];
+  const Tp: P3[] = T0.map(t => { const d = t[0] * N[0] + t[1] * N[1] + t[2] * N[2]; return [t[0] - d * N[0], t[1] - d * N[1], t[2] - d * N[2]]; });
+  const L = Tp.map(t => Math.hypot(t[0], t[1], t[2]));
+  if (L.some(l => !(l > 1e-12))) return { L, phi: [], valid: false, nonUniform: false };
+  const U: P3[] = Tp.map((t, i) => [t[0] / L[i], t[1] / L[i], t[2] / L[i]]);
+  const phi: number[] = [];
+  for (let k = 0; k < K; k++) {
+    const a = U[k], b = U[(k + 1) % E];
+    const c0 = a[1] * b[2] - a[2] * b[1], c1 = a[2] * b[0] - a[0] * b[2], c2 = a[0] * b[1] - a[1] * b[0];
+    phi.push(Math.atan2(c0 * N[0] + c1 * N[1] + c2 * N[2], Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))));
+  }
+  const valid = phi.every(p => p > 0.05 && p < Math.PI - 0.05);
+  let minL = Infinity, maxL = 0, minP = Infinity, maxP = 0;
+  for (const l of L) { if (l < minL) minL = l; if (l > maxL) maxL = l; }
+  for (const p of phi) { if (p < minP) minP = p; if (p > maxP) maxP = p; }
+  const nonUniform = valid && (maxL / minL > 1.25 || maxP / minP > 1.25);
+  return { L, phi, valid, nonUniform };
+}
+
+/** Construct the G1 linear constraint system and nullspace basis for a vertex fan at split parameter `tau`. */
+function buildCapSystem(
+  m: PolyMesh, v: number, fan: Fan, tau: number, scale: number,
+  options: { readonly useAniso: boolean; readonly unfixSharpCorner: boolean; readonly aniso?: AnisoInfo },
+): CapSystem | null {
   const K = fan.faces.length, E = fan.ends.length;
-  const tau = CAP_TAU, grids = fan.faces.map(f => { if (m.F[f.face].length !== 4) throw new SubdError('CAPABILITY', `vertex ${v} touches face ${f.face} of ${m.F[f.face].length} sides after refinement`); return splitNet(bezierNet(m, f.face, f.side)); });
+  const grids = fan.faces.map(f => splitNet(bezierNet(m, f.face, f.side), tau));
   const uEdge = (k: number) => k, vEdge = (k: number) => fan.closed ? (k + 1) % K : k + 1;
+  // Sharp fan edges bordering a 2+ face corner sector can require inner [0, tau] tangent relaxation on curved surfaces
+  // (e.g. an interior T-junction crease on a dome) to remain G1 along the smooth interior edge without pinching.
+  const sharpRelax = new Uint8Array(E);
+  if (options.unfixSharpCorner && fan.kind === 'corner') {
+    const sh = fan.sharp.flatMap((x, i) => x && (fan.closed ? i < K : true) ? [i] : []);
+    for (let s = 0; s < sh.length; s++) {
+      const a = sh[s], b = fan.closed ? sh[(s + 1) % sh.length] : sh[s + 1];
+      if (b === undefined) break;
+      const k = fan.closed ? ((b - a + K) % K) || K : b - a;
+      if (k >= 2) { sharpRelax[a] = 1; sharpRelax[b % E] = 1; }
+    }
+  }
   // Fixed: sharp fan edges (a crease's or a boundary's curve; a dart's edge is shared, not fixed), and the vertex itself.
   const edgeFixed = fan.sharp.map(s => s && fan.kind !== 'dart');
   const keys = new Map<string, number>(), x0: P3[] = [];
@@ -369,47 +505,60 @@ function capsAt(m: PolyMesh, v: number, fan: Fan, scale: number): Cap[] {
     if (j === 3) return formAdd(formScale(term(k, i, 2), 1 - tau), term(k, i, 4), tau);
     const g = grids[k][i][j];
     if (i >= 5 || j >= 5 || (i === 0 && j === 0)) return formConst(g);
-    if (j === 0) { const e = uEdge(k); return edgeFixed[e] ? formConst(g) : { idx: [unknown(`e${e}_${i}`, g)], w: [1], c: [0, 0, 0] }; }
-    if (i === 0) { const e = vEdge(k); return edgeFixed[e] ? formConst(g) : { idx: [unknown(`e${e}_${j}`, g)], w: [1], c: [0, 0, 0] }; }
+    if (j === 0) { const e = uEdge(k); const fix = edgeFixed[e] && !(sharpRelax[e] && i <= 2); return fix ? formConst(g) : { idx: [unknown(`e${e}_${i}`, g)], w: [1], c: [0, 0, 0] }; }
+    if (i === 0) { const e = vEdge(k); const fix = edgeFixed[e] && !(sharpRelax[e] && j <= 2); return fix ? formConst(g) : { idx: [unknown(`e${e}_${j}`, g)], w: [1], c: [0, 0, 0] }; }
     return { idx: [unknown(`c${k}_${i}_${j}`, g)], w: [1], c: [0, 0, 0] };
   };
-  // (Every point's unknown made first: one not in any condition keeps its start.)
   for (let k = 0; k < K; k++) for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) term(k, i, j);
-  // G1 rows along every fan edge with a sector angle: left cap (its second edge) and right cap (its first).
+
   const alphas = edgeAlpha(m, v, fan), rows: Form[] = [];
+  const aniso = options.useAniso && options.aniso?.valid ? options.aniso : null;
   for (let e = 0; e < E; e++) {
     const alpha = alphas[e]; if (alpha === null) continue;
     const A = fan.closed ? (e - 1 + K) % K : e - 1, B = e % K;
     if (A < 0 || B >= K) continue;
-    // α = 2 cos θ (1 − t/τ)² on the half at the vertex, 0 on the other: C1 at τ (value and slope 0), as the cross
-    // derivatives are along the edge there (a double knot) — a kink in α where it is 0 would force the edge's
-    // derivative to 0 at τ (folded caps). The half at the vertex kept quadratic (third difference 0), so α·b′ is cubic
-    // there, as the cross derivatives are; the condition, of degree ≤ 4 on each half, is then 0 at five points of each.
-    // (Tried and measured worse: α nonzero on the far half — c (1 − s)², the edge quadratic there — folds or has no
-    // solution; the limit's own edge directions for α at a crease vertex deviate more than even angles.)
-    rows.push(formAdd(formAdd(formAdd(term(A, 0, 0), term(A, 0, 1), -3), term(A, 0, 2), 3), term(A, 0, 3), -1));
+    let lam0 = 1, mu0 = 1, nu0 = alpha;
+    if (aniso) {
+      const phiA = aniso.phi[A], phiB = aniso.phi[B];
+      const la = aniso.L[(e - 1 + E) % E], le = aniso.L[e], lb = aniso.L[(e + 1) % E];
+      const rawL = Math.sin(phiB) / la, rawM = Math.sin(phiA) / lb, rawN = Math.sin(phiA + phiB) / le;
+      const avg = (rawL + rawM) / 2;
+      lam0 = rawL / avg; mu0 = rawM / avg; nu0 = rawN / avg;
+    }
+    if (!aniso) {
+      rows.push(formAdd(formAdd(formAdd(term(A, 0, 0), term(A, 0, 1), -3), term(A, 0, 2), 3), term(A, 0, 3), -1));
+    }
+    const svList0 = aniso ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0, 0.25, 0.5, 0.75, 1];
     for (const piece of [0, 1]) {
       const off = 3 * piece, len = piece ? 1 - tau : tau;
-      for (const sv of [0, 0.25, 0.5, 0.75, 1]) {
-        const al = piece ? 0 : alpha * (1 - sv) * (1 - sv), b3 = bern(sv), b2 = bern2(sv);
+      const svList = piece ? [0, 0.25, 0.5, 0.75, 1] : svList0;
+      for (const sv of svList) {
+        const w0 = (1 - sv) * (1 - sv);
+        const lam = piece ? 1 : 1 + (lam0 - 1) * w0;
+        const muW = piece ? 1 : 1 + (mu0 - 1) * w0;
+        const nuW = piece ? 0 : nu0 * w0;
+        const b3 = bern(sv), b2 = bern2(sv);
         let row = formConst([0, 0, 0]);
         for (let mm = 0; mm < 4; mm++) {
-          const g = off + mm, x = formAdd(formAdd(formAdd(term(A, 1, g), term(A, 0, g), -1), term(B, g, 1), 1), term(B, g, 0), -1);
-          row = formAdd(row, x, b3[mm] * 3 / tau);
+          const g = off + mm;
+          row = formAdd(row, formAdd(term(A, 1, g), term(A, 0, g), -1), b3[mm] * 3 / tau * lam);
+          row = formAdd(row, formAdd(term(B, g, 1), term(B, g, 0), -1), b3[mm] * 3 / tau * muW);
         }
-        for (let j = 0; j < 3; j++) row = formAdd(row, formAdd(term(A, 0, off + j + 1), term(A, 0, off + j), -1), -al * 3 / len * b2[j]);
+        for (let j = 0; j < 3; j++) row = formAdd(row, formAdd(term(A, 0, off + j + 1), term(A, 0, off + j), -1), -nuW * 3 / len * b2[j]);
         rows.push(row);
       }
     }
   }
-  // The conditions met exactly; within them, the caps fitted to the limit surface itself (sampled on a 9 × 9 grid of
-  // each, by refining its one-ring three times), with a slight pull to the starting points for what the samples leave free.
-  // Fitted to the surface, not its parametrisation (the limit's at an irregular vertex is not polynomial): each
-  // sample's parameters moved to its closest point on the cap just fitted, and fitted again (four rounds).
-  const n = x0.length, basis = orthonormalRows(rows, x0, n, scale, v), free = freeDirections(basis.Q, n);
-  // (Both from one refinement of each face's one-ring: the fit's samples and the finer grid the deviation is measured on.)
-  const limits = fan.faces.map(f => limitGrids(m, f.face, f.side, [CAP_FIT.levels, CAP_DEVIATION_LEVELS]));
-  const samples = limits.map(([fit]) => fit.map(g => ({ u: g.u, v: g.v, p: g.p })));
+  const n = x0.length, checks: number[] = [];
+  let basis: RowBasis;
+  try { basis = orthonormalRows(rows, x0, n, scale, v, checks); }
+  catch (err) { if (err instanceof SubdError && err.code === 'CAPABILITY') return null; throw err; }
+  const free = freeDirections(basis.Q, n);
+  const xp = x0.map(p => [p[0], p[1], p[2]] as P3);
+  for (let q = 0; q < basis.Q.length; q++) {
+    const qq = basis.Q[q];
+    for (let i = 0; i < n; i++) if (qq[i]) for (let d = 0; d < 3; d++) xp[i][d] += qq[i] * basis.C[q][d];
+  }
   const formAt = (k: number, u: number, w: number): Form => {
     const pu = u < tau ? 0 : 1, pv = w < tau ? 0 : 1, bu = bern(pu ? (u - tau) / (1 - tau) : u / tau), bv = bern(pv ? (w - tau) / (1 - tau) : w / tau);
     let form: Form = formConst([0, 0, 0]);
@@ -424,18 +573,199 @@ function capsAt(m: PolyMesh, v: number, fan: Fan, scale: number): Cap[] {
     const at = (i: number, j: number): Point => { const f = term(k, i, j), p: Point = [f.c[0], f.c[1], f.c[2]]; for (let a = 0; a < f.idx.length; a++) for (let d = 0; d < 3; d++) p[d] += f.w[a] * x[f.idx[a]][d]; return p; };
     return [0, 1, 2, 4, 5, 6].map(i => [0, 1, 2, 4, 5, 6].map(j => at(i, j)));
   };
-  let sol = x0;
-  for (let round = 0; round < CAP_FIT.rounds; round++) {
-    sol = fitWithin(basis, free, samples.flatMap((list, k) => list.map(g => ({ form: formAt(k, g.u, g.v), target: g.p }))), x0, n);
-    if (round === CAP_FIT.rounds - 1) break;
-    samples.forEach((list, k) => { const G = gridOf(k, sol); for (const g of list) [g.u, g.v] = closestOnGrid(G, tau, g.p, g.u, g.v); });
+  // Control-net fairness forms: inner-piece second differences + C2 jump across tau so adaptive high-valence caps avoid ripples.
+  const fairForms: Form[] = [];
+  const invTau = 1 / tau, inv1m = 1 / (1 - tau), c2Scale = tau * (1 - tau);
+  for (let k = 0; k < K; k++) {
+    for (let j = 0; j < 6; j++) {
+      fairForms.push(formAdd(formAdd(term(k, 0, j), term(k, 1, j), -2), term(k, 2, j), 1));
+      fairForms.push(formAdd(formAdd(term(k, 1, j), term(k, 2, j), -2), term(k, 3, j), 1));
+      const d2L = formAdd(formAdd(term(k, 1, j), term(k, 2, j), -2), term(k, 3, j), 1);
+      const d2R = formAdd(formAdd(term(k, 3, j), term(k, 4, j), -2), term(k, 5, j), 1);
+      fairForms.push(formAdd(formScale(d2L, c2Scale * invTau * invTau), d2R, -c2Scale * inv1m * inv1m));
+    }
+    for (let i = 0; i < 6; i++) {
+      fairForms.push(formAdd(formAdd(term(k, i, 0), term(k, i, 1), -2), term(k, i, 2), 1));
+      fairForms.push(formAdd(formAdd(term(k, i, 1), term(k, i, 2), -2), term(k, i, 3), 1));
+      const d2L = formAdd(formAdd(term(k, i, 1), term(k, i, 2), -2), term(k, i, 3), 1);
+      const d2R = formAdd(formAdd(term(k, i, 3), term(k, i, 4), -2), term(k, i, 5), 1);
+      fairForms.push(formAdd(formScale(d2L, c2Scale * invTau * invTau), d2R, -c2Scale * inv1m * inv1m));
+    }
   }
-  // (Each cap's distance from the limit, sampled finer than the fit (17 × 17, as the report does), after the last fit.)
-  const deviation = fan.faces.map((_f, k) => { const G = gridOf(k, sol); let worst = 0; for (const g of limits[k][1]) { const [u, w] = closestOnGrid(G, tau, g.p, g.u, g.v); worst = Math.max(worst, gridDistance(G, tau, g.p, u, w)); } return worst; });
+  return { tau, x0, xp, n, basis, free, checks, fairForms, formAt, gridOf, polesOf };
+}
+
+function addNormalEquations(
+  sys: CapSystem, fit: { form: Form; target: P3; weight?: number }[], out?: { H0: Float64Array; g0: P3[]; reg: P3[] },
+): { H0: Float64Array; g0: P3[]; reg: P3[] } {
+  const D = sys.free.length, S = fit.length, { xp, x0, n, free } = sys;
+  const H0 = out ? out.H0.slice() : new Float64Array(D * D);
+  const g0: P3[] = out ? out.g0.map(v => [v[0], v[1], v[2]] as P3) : Array.from({ length: D }, () => [0, 0, 0] as P3);
+  const reg: P3[] = out ? out.reg : Array.from({ length: D }, () => [0, 0, 0] as P3);
+  const row = new Float64Array(n), nz: number[] = [];
+  const nzCols = new Int32Array(D), nzVals = new Float64Array(D);
+  for (let s = 0; s < S; s++) {
+    const f = fit[s].form, wt = fit[s].weight ?? 1, at: P3 = [f.c[0], f.c[1], f.c[2]];
+    for (let a = 0; a < f.idx.length; a++) {
+      const i = f.idx[a];
+      if (!row[i]) nz.push(i);
+      row[i] += f.w[a];
+      for (let d = 0; d < 3; d++) at[d] += f.w[a] * xp[i][d];
+    }
+    nz.sort(ascending);
+    let mCnt = 0;
+    for (let c = 0; c < D; c++) {
+      let dot = 0; const col = free[c];
+      for (let t = 0; t < nz.length; t++) { const i = nz[t]; if (row[i]) dot += row[i] * col[i]; }
+      if (dot) { nzCols[mCnt] = c; nzVals[mCnt] = wt * dot; mCnt++; }
+    }
+    for (let t = 0; t < nz.length; t++) row[nz[t]] = 0;
+    nz.length = 0;
+    const rx = wt * (fit[s].target[0] - at[0]), ry = wt * (fit[s].target[1] - at[1]), rz = wt * (fit[s].target[2] - at[2]);
+    for (let p = 0; p < mCnt; p++) {
+      const a = nzCols[p], va = nzVals[p], off = a * D;
+      g0[a][0] += va * rx; g0[a][1] += va * ry; g0[a][2] += va * rz;
+      H0[off + a] += va * va;
+      for (let q = p + 1; q < mCnt; q++) {
+        const b = nzCols[q], add = va * nzVals[q];
+        H0[off + b] += add;
+        H0[b * D + a] += add;
+      }
+    }
+  }
+  if (!out) {
+    for (let a = 0; a < D; a++) for (let i = 0; i < n; i++) if (free[a][i]) for (let d = 0; d < 3; d++) reg[a][d] += free[a][i] * (x0[i][d] - xp[i][d]);
+  }
+  return { H0, g0, reg };
+}
+
+function solveNormalEquations(sys: CapSystem, eq: { H0: Float64Array; g0: P3[]; reg: P3[] }, mu: number): P3[] {
+  const { xp, free, n } = sys, D = free.length;
+  if (!D || !Number.isFinite(mu)) return xp.map(p => [p[0], p[1], p[2]] as P3);
+  const H = eq.H0.slice(), g: P3[] = eq.g0.map((v, a) => [v[0] + mu * eq.reg[a][0], v[1] + mu * eq.reg[a][1], v[2] + mu * eq.reg[a][2]]);
+  for (let a = 0; a < D; a++) H[a * D + a] += mu;
+  const L = cholesky(H, D), z = g.map(() => [0, 0, 0] as P3);
+  for (let d = 0; d < 3; d++) { const y = choleskySolve(L, D, g.map(x => x[d])); for (let a = 0; a < D; a++) z[a][d] = y[a]; }
+  const x = xp.map(p => [p[0], p[1], p[2]] as P3);
+  for (let a = 0; a < D; a++) { const col = free[a]; for (let i = 0; i < n; i++) if (col[i]) for (let d = 0; d < 3; d++) x[i][d] += col[i] * z[a][d]; }
+  return x;
+}
+
+function finalizeCaps(
+  sys: CapSystem, sol: P3[], fan: Fan, v: number, limits: readonly (readonly LimitSample[])[][],
+): Cap[] {
+  if (checksOut && sys.checks.length) checksOut.push(...sys.checks);
+  const { tau, gridOf, polesOf } = sys;
   return fan.faces.map((f, k) => {
-    const poles = polesOf(k, sol);
-    return { face: f.face, r: f.side, vertex: v, poles, tau, deviationMM: deviation[k], kind: fan.kind };
+    const G = gridOf(k, sol);
+    let worst = 0;
+    for (const g of limits[k][1]) {
+      const [u, w] = closestOnGrid(G, tau, g.p, g.u, g.v);
+      worst = Math.max(worst, gridDistance(G, tau, g.p, u, w));
+    }
+    return { face: f.face, r: f.side, vertex: v, poles: polesOf(k, sol), tau, deviationMM: worst, kind: fan.kind };
   });
+}
+
+function capsAt(m: PolyMesh, v: number, fan: Fan, scale: number): Cap[] {
+  const K = fan.faces.length;
+  for (const f of fan.faces) if (m.F[f.face].length !== 4) throw new SubdError('CAPABILITY', `vertex ${v} touches face ${f.face} of ${m.F[f.face].length} sides after refinement`);
+  // (Both from one refinement of each face's one-ring: the fit's samples and the finer grid the deviation is measured on.)
+  const limits = fan.faces.map(f => limitGrids(m, f.face, f.side, [CAP_FIT.levels, CAP_DEVIATION_LEVELS]));
+
+  // Fast path: standard τ = 0.25 with 4 closest-point rounds and μ = 1e-6. Preserves existing exact results when fold-free.
+  const std = buildCapSystem(m, v, fan, CAP_TAU, scale, { useAniso: false, unfixSharpCorner: false });
+  if (std) {
+    const samples = limits.map(([fit]) => fit.map(g => ({ u: g.u, v: g.v, p: g.p })));
+    let sol = std.x0;
+    for (let round = 0; round < CAP_FIT.rounds; round++) {
+      sol = fitWithin(std.basis, std.free, samples.flatMap((list, k) => list.map(g => ({ form: std.formAt(k, g.u, g.v), target: g.p }))), std.x0, std.n);
+      if (round === CAP_FIT.rounds - 1) break;
+      samples.forEach((list, k) => { const G = std.gridOf(k, sol); for (const g of list) [g.u, g.v] = closestOnGrid(G, CAP_TAU, g.p, g.u, g.v); });
+    }
+    const grids = fan.faces.map((_f, k) => std.gridOf(k, sol));
+    if (isGoodShape(fanShape(grids, fan, CAP_TAU))) return finalizeCaps(std, sol, fan, v, limits);
+  }
+
+  // Adaptive G1 & regularized fallback: handles high-valence caps (v=14..32), curved T-junction corners, and anisotropic darts.
+  const aniso = (fan.kind === 'smooth' || fan.kind === 'dart') ? anisotropicInfo(fan, limits.map(x => x[1])) : undefined;
+  const modes: { useAniso: boolean; unfixSharpCorner: boolean }[] = [];
+  if (fan.kind === 'corner') {
+    modes.push({ useAniso: false, unfixSharpCorner: true }, { useAniso: false, unfixSharpCorner: false });
+  } else if (aniso?.nonUniform) {
+    modes.push({ useAniso: true, unfixSharpCorner: false }, { useAniso: false, unfixSharpCorner: false });
+  } else {
+    modes.push({ useAniso: false, unfixSharpCorner: false });
+    if (aniso?.valid) modes.push({ useAniso: true, unfixSharpCorner: false });
+  }
+  const taus = K > 12 ? ADAPTIVE_TAUS_HIGH : ADAPTIVE_TAUS_LOW;
+  const fairWeights = K > 12 ? [4.0, 1.5, 0] : [0, 1.5];
+  const zeroTarget: P3 = [0, 0, 0];
+  type CapCand = { sys: CapSystem; sol: P3[]; shape: CapShape };
+  let bestGood: CapCand | undefined;
+  let bestAny: CapCand | undefined;
+  const betterShape = (a: CapShape, b: CapShape) =>
+    a.minJacobianRatio > CAP_REFUSAL_JACOBIAN && (b.minJacobianRatio <= CAP_REFUSAL_JACOBIAN || a.maxNormalTurnDeg < b.maxNormalTurnDeg);
+  for (const mode of modes) {
+    for (const tau of taus) {
+      const sys = buildCapSystem(m, v, fan, tau, scale, { ...mode, aniso });
+      if (!sys) continue;
+      // For high valence, project Catmull-Clark limit samples onto the G1-projected grid first to remove r ~ u^0.55 parameter skew.
+      const fitItems = K > 12
+        ? limits.flatMap(([list], k) => {
+            const G0 = sys.gridOf(k, sys.xp);
+            return list.map(g => { const [u, w] = closestOnGrid(G0, tau, g.p, g.u, g.v); return { form: sys.formAt(k, u, w), target: g.p }; });
+          })
+        : limits.flatMap(([list], k) => list.map(g => ({ form: sys.formAt(k, g.u, g.v), target: g.p })));
+      const dataEq = addNormalEquations(sys, fitItems);
+      let fairEq: { H0: Float64Array; g0: P3[]; reg: P3[] } | null = null;
+      for (const wFair of fairWeights) {
+        let eq = dataEq;
+        if (wFair > 0) {
+          fairEq ??= addNormalEquations(sys, sys.fairForms.map(form => ({ form, target: zeroTarget })));
+          const H0 = dataEq.H0.slice(), w2 = wFair * wFair;
+          for (let i = 0; i < H0.length; i++) H0[i] += w2 * fairEq.H0[i];
+          const g0 = dataEq.g0.map((vec, a) => [vec[0] + w2 * fairEq!.g0[a][0], vec[1] + w2 * fairEq!.g0[a][1], vec[2] + w2 * fairEq!.g0[a][2]] as P3);
+          eq = { H0, g0, reg: dataEq.reg };
+        }
+        const mus = wFair > 0 ? [1e-3, 0.1, 2, Infinity] : ADAPTIVE_MUS;
+        for (const mu of mus) {
+          let sol = solveNormalEquations(sys, eq, mu);
+          let grids = fan.faces.map((_f, k) => sys.gridOf(k, sol));
+          let shape = fanShape(grids, fan, tau);
+          if (isGoodShape(shape)) {
+            if (wFair === 0 && Number.isFinite(mu)) {
+              const samples = limits.map(([fit]) => fit.map(g => ({ u: g.u, v: g.v, p: g.p })));
+              for (let r = 0; r < 2; r++) {
+                samples.forEach((list, k) => { const G = grids[k]; for (const g of list) [g.u, g.v] = closestOnGrid(G, tau, g.p, g.u, g.v); });
+                const nextEq = addNormalEquations(sys, samples.flatMap((list, k) => list.map(g => ({ form: sys.formAt(k, g.u, g.v), target: g.p }))));
+                const nextSol = solveNormalEquations(sys, nextEq, mu);
+                const nextGrids = fan.faces.map((_f, k) => sys.gridOf(k, nextSol));
+                const nextShape = fanShape(nextGrids, fan, tau);
+                if (!isGoodShape(nextShape)) break;
+                sol = nextSol; grids = nextGrids; shape = nextShape;
+              }
+            }
+            if (K <= 12) return finalizeCaps(sys, sol, fan, v, limits);
+            if (shape.maxNormalTurnDeg < 4.5 && shape.minJacobianRatio > 0.2) return finalizeCaps(sys, sol, fan, v, limits);
+            if (bestGood === undefined || shape.maxNormalTurnDeg < bestGood.shape.maxNormalTurnDeg - 0.5) {
+              bestGood = { sys, sol, shape };
+            }
+          }
+          if (bestAny === undefined || betterShape(shape, bestAny.shape)) bestAny = { sys, sol, shape };
+        }
+        if (bestGood !== undefined && bestGood.shape.maxNormalTurnDeg < 7 && bestGood.shape.minJacobianRatio > 0.2) break;
+      }
+      if (bestGood !== undefined && bestGood.shape.maxNormalTurnDeg < 7 && bestGood.shape.minJacobianRatio > 0.2) break;
+    }
+    if (bestGood !== undefined && (fan.kind === 'corner' || bestGood.shape.maxNormalTurnDeg < 9)) break;
+  }
+  if (bestGood !== undefined) return finalizeCaps(bestGood.sys, bestGood.sol, fan, v, limits);
+  if (bestAny === undefined) throw missedCondition(v, scale);
+  if (bestAny.shape.maxNormalTurnDeg >= CAP_REFUSAL_TURN_DEG || bestAny.shape.minJacobianRatio <= CAP_REFUSAL_JACOBIAN) {
+    throw new SubdError('CAPABILITY', `the G1 cap at vertex ${v} folds or degenerates (normal turn ${bestAny.shape.maxNormalTurnDeg.toFixed(1)}°, Jacobian ratio ${bestAny.shape.minJacobianRatio.toExponential(2)})`);
+  }
+  return finalizeCaps(bestAny.sys, bestAny.sol, fan, v, limits);
 }
 const bern = (s: number) => { const t = 1 - s; return [t * t * t, 3 * s * t * t, 3 * s * s * t, s * s * s]; };
 const bern2 = (s: number) => { const t = 1 - s; return [t * t, 2 * s * t, s * s]; };
@@ -443,7 +773,7 @@ const bern2 = (s: number) => { const t = 1 - s; return [t * t, 2 * s * t, s * s]
 interface RowBasis { readonly Q: Float64Array[]; readonly C: P3[] }
 /** Modified Gram–Schmidt (twice) over the rows; a dependent row must be met already (within 1e-9 of the cage's size). */
 const missedCondition = (v: number, miss: number) => new SubdError('CAPABILITY', `the G1 cap at vertex ${v} has no solution (a condition missed by ${miss.toExponential(2)} mm)`);
-function orthonormalRows(rows: Form[], x0: P3[], n: number, scale: number, v: number): RowBasis {
+function orthonormalRows(rows: Form[], x0: P3[], n: number, scale: number, v: number, checksLog: number[] | null = checksOut): RowBasis {
   const Q: Float64Array[] = [], C: P3[] = [], tol = 1e-9 * Math.max(scale, 1e-9);
   for (const r of rows) {
     const a = new Float64Array(n);
@@ -461,7 +791,7 @@ function orthonormalRows(rows: Form[], x0: P3[], n: number, scale: number, v: nu
     const norm = Math.sqrt(a.reduce((s, x) => s + x * x, 0));
     if (norm <= 1e-10 * Math.max(norm0, 1)) {
       const miss = Math.hypot(rhs[0], rhs[1], rhs[2]);
-      checksOut?.push(miss, Math.max(norm0, 1));
+      checksLog?.push(miss, Math.max(norm0, 1));
       if (miss > tol * Math.max(norm0, 1)) throw missedCondition(v, miss);
       continue;
     }

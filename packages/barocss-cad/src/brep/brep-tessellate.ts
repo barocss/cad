@@ -1698,18 +1698,37 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     wX = x; wY = y;
   };
   // Bent: an interior edge across which the normal turns by more than 1.5 steps (boundary chords are
-  // already one step long and cannot be split).
+  // already one step long and cannot be split), bounded by a Float32-safe minimum spatial and parametric
+  // step so inverted/folded or pinched surfaces never hang or emit sub-ULP Float32 sliver triangles.
   const interior = adj.isInterior;
+  let coordScale = 1;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], ax = Math.abs(p[0]), ay = Math.abs(p[1]), az = Math.abs(p[2]);
+    if (ax > coordScale) coordScale = ax;
+    if (ay > coordScale) coordScale = ay;
+    if (az > coordScale) coordScale = az;
+  }
+  const minUv = Math.max(1e-4 * (Lu + Lv), 1e-6);
+  const min3d = Math.max(1e-4 * (Lu + Lv), 8e-6 * coordScale, 1e-5);
+  const min3dSq = min3d * min3d;
   // Edges at a pole are left out: its normal depends on the direction it is approached from (a cone tip).
   const hasPoles = polar3.size > 0;
   const poleCount = hasPoles ? pts.length : 0;
   const poleMask = hasPoles ? new Uint8Array(poleCount) : null;
   if (poleMask) for (let i = 0; i < poleCount; i++) if (polar3.has(pts[i])) poleMask[i] = 1;
   const atPoleIdx = (i: number) => hasPoles && i < poleCount && poleMask![i] === 1;
+  const canBisect = (x: number, y: number): boolean => {
+    if (!interior(x, y) || atPoleIdx(x) || atPoleIdx(y)) return false;
+    if (len2(x, y) <= minUv) return false;
+    const dx = posX[x] - posX[y], dy = posY[x] - posY[y], dz = posZ[x] - posZ[y];
+    if (dx * dx + dy * dy + dz * dz <= min3dSq) return false;
+    const nx = nrmX[x], ny = nrmY[x], nz = nrmZ[x];
+    const mx = nrmX[y], my = nrmY[y], mz = nrmZ[y];
+    return nx * nx + ny * ny + nz * nz > 0.5 && mx * mx + my * my + mz * mz > 0.5;
+  };
   // (A flat triangle is left too: bisecting it only makes flat triangles.)
   const bentEdge = (x: number, y: number) =>
-    interior(x, y) && !atPoleIdx(x) && !atPoleIdx(y)
-    && (nrmX[x] * nrmX[y] + nrmY[x] * nrmY[y] + nrmZ[x] * nrmZ[y]) < cosStep;
+    canBisect(x, y) && (nrmX[x] * nrmX[y] + nrmY[x] * nrmY[y] + nrmZ[x] * nrmZ[y]) < cosStep;
   const bent = (t: number) => { const o = t * 3, a = triV[o], b = triV[o + 1], c = triV[o + 2]; return !flatOf(a, b, c) && (bentEdge(a, b) || bentEdge(b, c) || bentEdge(c, a)); };
   const across = adj.across;
   const bisect = (a: number, b: number) => {
@@ -1804,28 +1823,31 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     }
   };
   const refine = () => {
-    for (let t = 0, guard = 0; t < nTris && guard < 2e5; guard++) {
+    const maxBisects = Math.min(2e5, Math.max(8192, nTris * 64));
+    for (let t = 0, bisects = 0; t < nTris && bisects < maxBisects;) {
       if (!bent(t)) { t++; continue; }
       let cur = t;
       setWidest(t);
       let x = wX, y = wY;
-      for (let depth = 0; depth < 1000; depth++) {
+      for (let depth = 0; depth < 128; depth++) {
         const next = across(cur, x, y);
         if (next === undefined) break;
         setWidest(next);
         if ((wX === x && wY === y) || (wX === y && wY === x)) break;
         cur = next; x = wX; y = wY;
       }
-      if (across(cur, x, y) === undefined) {
-        // The longest-edge path ends on the boundary: split the most bent interior edge of t itself.
+      if (across(cur, x, y) === undefined || !canBisect(x, y)) {
+        // The longest-edge path ends on the boundary or a minimal edge: split the most bent bisect-able interior edge of t itself.
         const o = t * 3, a = triV[o], b = triV[o + 1], c = triV[o + 2];
-        let bestDot = Infinity, bx = a, by = b;
-        if (interior(a, b)) { const d = nrmX[a] * nrmX[b] + nrmY[a] * nrmY[b] + nrmZ[a] * nrmZ[b]; if (d < bestDot) { bestDot = d; bx = a; by = b; } }
-        if (interior(b, c)) { const d = nrmX[b] * nrmX[c] + nrmY[b] * nrmY[c] + nrmZ[b] * nrmZ[c]; if (d < bestDot) { bestDot = d; bx = b; by = c; } }
-        if (interior(c, a)) { const d = nrmX[c] * nrmX[a] + nrmY[c] * nrmY[a] + nrmZ[c] * nrmZ[a]; if (d < bestDot) { bestDot = d; bx = c; by = a; } }
+        let bestDot = cosStep, bx = -1, by = -1;
+        if (bentEdge(a, b)) { const d = nrmX[a] * nrmX[b] + nrmY[a] * nrmY[b] + nrmZ[a] * nrmZ[b]; if (d < bestDot) { bestDot = d; bx = a; by = b; } }
+        if (bentEdge(b, c)) { const d = nrmX[b] * nrmX[c] + nrmY[b] * nrmY[c] + nrmZ[b] * nrmZ[c]; if (d < bestDot) { bestDot = d; bx = b; by = c; } }
+        if (bentEdge(c, a)) { const d = nrmX[c] * nrmX[a] + nrmY[c] * nrmY[a] + nrmZ[c] * nrmZ[a]; if (d < bestDot) { bestDot = d; bx = c; by = a; } }
+        if (bx < 0) { t++; continue; }
         x = bx; y = by;
       }
       bisect(x, y);
+      bisects++;
     }
   };
   // Interior points on a grid about one angular step apart (by the surface's turning along each
@@ -1849,7 +1871,8 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     }
     return worst;
   };
-  const nu = Math.min(256, Math.ceil(turning(0) / step)), nv = Math.min(256, Math.ceil(turning(1) / step));
+  const maxTurnAxis = Math.min(256, Math.max(64, Math.round(Math.PI / 2 / step) * 8));
+  const nu = Math.min(maxTurnAxis, Math.ceil(turning(0) / step)), nv = Math.min(maxTurnAxis, Math.ceil(turning(1) / step));
   capacity?.check('turning-axis', face.id, nu); capacity?.check('turning-axis', face.id, nv); capacity?.check('turning-pairs', face.id, Math.max(0, nu - 1) * Math.max(0, nv - 1));
   let boundaryEdges = 0;
   for (const r of ringsUV) boundaryEdges += r.length;
@@ -1874,6 +1897,7 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
   const thirdAt = (o: number, x: number, y: number) => { const v0 = triV[o], v1 = triV[o + 1]; return v0 !== x && v0 !== y ? v0 : v1 !== x && v1 !== y ? v1 : triV[o + 2]; };
   const legalize = (t: number, x: number, y: number, preparationDepth = 1): void => {
     capacity?.check('legalize-depth', face.id, preparationDepth);
+    if (preparationDepth > 512) return;
     const o = across(t, x, y); if (o === undefined) return;
     const ot = t * 3, oo = o * 3;
     const m = thirdAt(ot, x, y), d = thirdAt(oo, x, y);
