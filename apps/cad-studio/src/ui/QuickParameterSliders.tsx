@@ -14,6 +14,7 @@ export interface QuickParameterSlidersProps {
   busy?: boolean;
   onChangeParameter(name: string, value: number): void;
   onOpenAllParameters(): void;
+  onOpenQuickFit?(): void;
   onDismiss(): void;
 }
 
@@ -25,6 +26,7 @@ export function QuickParameterSliders({
   busy = false,
   onChangeParameter,
   onOpenAllParameters,
+  onOpenQuickFit,
   onDismiss,
 }: QuickParameterSlidersProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -55,6 +57,17 @@ export function QuickParameterSliders({
           <Icon name={collapsed ? 'expand_less' : 'expand_more'} small />
         </button>
         <div className="quick-params-actions">
+          {onOpenQuickFit && (
+            <button
+              type="button"
+              className="ghost tiny"
+              aria-label="Open Quick-Fit Configure view"
+              title="Open Quick-Fit Configure view"
+              onClick={onOpenQuickFit}
+            >
+              Quick-Fit
+            </button>
+          )}
           <button
             type="button"
             className="ghost tiny"

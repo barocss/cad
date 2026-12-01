@@ -8,6 +8,7 @@ import { onBlockRender } from '../../devRenders';
 import { MeshFileDialogs } from '../../files/MeshFileDialogs';
 import { ModelExportDialogs } from '../../files/ModelExportDialogs';
 import { bodyTopologyCounts } from '../../ui/bodyTopologyLabel';
+import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { CursorReadout } from '../../ui/CursorReadout';
 import { CutListDialog } from '../../ui/CutListDialog';
 import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
@@ -35,7 +36,7 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
     drawing, rendering, sketch, activeStore, selection, setSelection,
-    setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
+    instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
     dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
@@ -61,8 +62,9 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
     active, chatRunning, previewBodies, chatAndHealth, aiRuntime,
     showQuickstart, setQuickstartDismissed, handleQuickstartPrompt, handleQuickstartCard,
     handleQuickstartDrop, activeSurfacedParams, setSurfacedParams, handleQuickParameterChange,
-    setParamsOpen, proposals, massReady, placedPreviewEnabled, proposalReviewRecovery,
-    spatialPinPrompt,
+    proposals, massReady, placedPreviewEnabled, proposalReviewRecovery,
+    spatialPinPrompt, workspace, showLeftTab, enterQuickFit, activeDomainPacks, activateDomainPack,
+    requestSketchWorkspace,
   } = c;
 
   return (
@@ -186,8 +188,18 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
           surfacedNames={activeSurfacedParams}
           busy={busy}
           onChangeParameter={handleQuickParameterChange}
-          onOpenAllParameters={() => setParamsOpen(true)}
+          onOpenAllParameters={() => showLeftTab('specs')}
+          onOpenQuickFit={() => enterQuickFit()}
           onDismiss={() => setSurfacedParams([])}
+        />
+      )}
+
+      {!rendering && !drawing && !sketch && !active && (workspace === 'Design' || workspace === 'Assemble') && (
+        <ContextualActionChips
+          ctx={ctx}
+          current={fresh && !busy && !variants.showing && !instanceSel.length}
+          onStart={cmd => start(cmd)}
+          onStartSketch={requestSketchWorkspace}
         />
       )}
 
@@ -269,7 +281,17 @@ export function StudioStageOverlays({ c }: { c: StudioSessionController }) {
         />
       )}
 
-      {palette && <Palette ctx={ctx} execution={{ showingVariant: variants.showing, fresh, busy }} onRun={start} onClose={() => setPalette(false)} extra={PALETTE_EXTRA} />}
+      {palette && (
+        <Palette
+          ctx={ctx}
+          execution={{ showingVariant: variants.showing, fresh, busy }}
+          onRun={start}
+          onClose={() => setPalette(false)}
+          extra={PALETTE_EXTRA}
+          activeDomainPacks={activeDomainPacks}
+          onActivateDomainPack={activateDomainPack}
+        />
+      )}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       <FeatureHistoryMenu
         doc={doc}

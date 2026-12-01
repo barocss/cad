@@ -97,7 +97,7 @@ export function useWorkspaceModeExit(sketch: SketchState | null, sketchGeneratio
   return { pending: !!current, hasDraft: () => !!(sketchDraft || featureDraft()), rememberFocus, takeFocus, switchWhenReady, dialog };
 }
 
-type WorkspaceMode = 'Model' | 'Drawing' | 'Render';
+import { normalizeWorkspaceMode, type LegacyWorkspaceMode, type StudioWorkspace } from '../app/workspaceIa';
 
 interface WorkspaceNavigationOptions {
   switchWhenReady: ReturnType<typeof useWorkspaceModeExit>['switchWhenReady'];
@@ -112,32 +112,48 @@ interface WorkspaceNavigationOptions {
     clearMeasurement(): void;
     closeFeatureEditor(): void;
     stopPlayback(): void;
+    setWorkspace?(value: StudioWorkspace): void;
     setRendering(value: boolean): void;
     setDrawing(value: boolean): void;
+    onWorkspaceChanged?(workspace: StudioWorkspace): void;
   };
 }
 
 export function createWorkspaceNavigation({ switchWhenReady, readCommandDraft, hasEditorDraft, hasSketch,
   sketchButton, showSketch, changes }: WorkspaceNavigationOptions) {
-  const showWorkspace = (mode: WorkspaceMode) => {
+  const showWorkspace = (rawMode: LegacyWorkspaceMode) => {
+    const mode = normalizeWorkspaceMode(rawMode);
     changes.clearSketch();
-    if (mode !== 'Model') {
+    if (mode !== 'Design') {
       changes.discardFeatureDraft();
       changes.clearMeasurement();
     }
     if (mode === 'Render' && hasEditorDraft()) changes.closeFeatureEditor();
     if (mode !== 'Render') changes.stopPlayback();
-    changes.setRendering(mode === 'Render');
-    changes.setDrawing(mode === 'Drawing');
+    if (changes.setWorkspace) {
+      changes.setWorkspace(mode);
+    } else {
+      changes.setRendering(mode === 'Render');
+      changes.setDrawing(mode === 'Draw');
+    }
+    changes.onWorkspaceChanged?.(mode);
   };
-  const requestWorkspace = (mode: WorkspaceMode, event: MouseEvent<HTMLButtonElement>) =>
+  const requestWorkspace = (rawMode: LegacyWorkspaceMode, event?: MouseEvent<HTMLButtonElement>) => {
+    const mode = normalizeWorkspaceMode(rawMode);
     switchWhenReady(() => showWorkspace(mode), {
-      event, ...(mode === 'Model' ? { readFeature: () => null } : mode === 'Drawing' ? { readFeature: readCommandDraft } : {}),
+      event, ...(mode === 'Design' ? { readFeature: () => null } : mode === 'Draw' ? { readFeature: readCommandDraft } : {}),
     });
+  };
   const requestSketchWorkspace = (event: MouseEvent<HTMLButtonElement>) => {
     if (hasSketch) return;
     switchWhenReady(() => {
       if (hasEditorDraft()) changes.closeFeatureEditor();
+      if (changes.setWorkspace) {
+        changes.setWorkspace('Design');
+      } else {
+        changes.setRendering(false);
+        changes.setDrawing(false);
+      }
       showSketch();
     }, { event, destinationFocus: sketchButton.current });
   };

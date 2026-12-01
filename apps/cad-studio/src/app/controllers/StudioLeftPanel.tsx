@@ -1,0 +1,140 @@
+import { linkSource } from '../../storage/linked';
+import { VersionsPanel } from '../../storage/VersionsPanel';
+import { LeftNavigationPanel } from '../../ui/LeftNavigationPanel';
+import { ModelBrowser } from '../../ui/ModelBrowser';
+import { ParametersPanel } from '../../ui/ParametersPanel';
+import { StudioBrowserPanels } from '../../ui/StudioBrowserPanels';
+import type { StudioSessionController } from './useStudioSessionController';
+
+/**
+ * Controller-bound Left Navigation Panel (#934):
+ * Composes Tree (ModelBrowser), Specs (Parameters + Brief/Requirements/References),
+ * and Versions (Project/Branches/History) in a collapsible 260px left column.
+ */
+export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
+  const {
+    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration,
+    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
+    expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
+    active, sketch, rendering, drawing,
+    leftPanelTab, setLeftPanelTab, leftPanelHidden,
+    referenceBrowser, browserActions, browserOpen, toggleBrowser, clearReferencePreview,
+    commit, editRepair, freeSketches, pickProfile, sketchSession, workspaceModeExit,
+    instanceEdit, pickInstanceRow, editInstanceRow, cutDraft, cutEditor, deleteCut,
+    retargetActiveSweep, commitDirect,
+    answerQuestions, acceptAll, confirmBrief, addDrawingFile, setToast,
+    refLocal, refErrors, refPending, keepoutVerdicts, addReferenceFile, placeRef, removeRef, refTool,
+    spec, specRunning, specStale, failingOnly, setFailingOnly, setRequirement,
+    historyOpen, setHistoryOpen, saveShared, referenceLabels, refMarks, refProblems, refChoices,
+    previewReference, settleRef, showRefChoices,
+    parameterActions, versionsVisible, project, makeVersion, compareBase, setCompareBase,
+    evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
+    candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart,
+  } = c;
+
+  const browserPanelsProps = {
+    doc,
+    bodies,
+    specification: { onAnswer: answerQuestions, onAcceptAll: acceptAll, confirmBrief },
+    drafts: { addDrawing: addDrawingFile, commit, notice: setToast },
+    references: {
+      local: refLocal,
+      errors: refErrors,
+      pending: refPending,
+      verdicts: keepoutVerdicts,
+      onAddFile: addReferenceFile,
+      onPlace: placeRef,
+      onRemove: removeRef,
+      onDatum: (reference: string, face: string, kind: 'plane' | 'axis') => void refTool('add_datum', { reference, face, kind }),
+      onEnvelope: (reference: string, offset: number, clearance: number) => void refTool('add_keepout', { around: reference, offset, shape: 'box', clearance }),
+    },
+    requirements: { spec, specRunning, specStale, failingOnly, setFailingOnly, setSelection, setRequirement },
+    history: { historyOpen, setHistoryOpen, saveShared },
+    decisions: !sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
+      ? { referenceLabels, refMarks, refProblems, refChoices, previewReference, settleRef, showRefChoices }
+      : null,
+  };
+
+  const paramCount = Object.keys(doc.parameters).length;
+
+  return (
+    <LeftNavigationPanel
+      open={browserOpen}
+      tab={leftPanelTab}
+      hidden={leftPanelHidden}
+      badges={{ tree: bodies.length, specs: paramCount || null }}
+      onToggle={toggleBrowser}
+      onSelectTab={setLeftPanelTab}
+      onCollapse={clearReferencePreview}
+      treeContent={
+        <ModelBrowser
+          ref={referenceBrowser}
+          embedded
+          model={{ doc, evaluated, namesDoc, bodies, generation: docGeneration, fresh, busy }}
+          actions={browserActions}
+          state={{ open: browserOpen, toggle: toggleBrowser, blocked: browserActions.revealBlocked, onCollapse: clearReferencePreview }}
+          geometry={{
+            bodies: {
+              selection,
+              rows: { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover },
+              changes: {
+                commit,
+                commitVisibility: sketchSession.commitBodyVisibility,
+                setSelection,
+                setDirectSel,
+                setInstanceSel,
+                rememberFocus: workspaceModeExit.rememberFocus,
+                editRepair,
+                editFeature: browserActions.editFeature,
+              },
+            },
+            sketches: { indices: freeSketches, selected: selection.sketches, onPick: pickProfile },
+            instances: { selection: instanceSel, edit: instanceEdit, onPick: pickInstanceRow, onEdit: editInstanceRow },
+            cuts: { editing: cutDraft?.editing ?? null, onEdit: cutEditor.open, onDelete: deleteCut },
+            direct: { selected: directSel, actions: { retarget: retargetActiveSweep, commit: commitDirect, selectGeometry: setDirectSel, selectModel: setSelection } },
+            locked: !!active || !!sketch || rendering || drawing,
+          }}
+        />
+      }
+      specsContent={
+        <>
+          <ParametersPanel
+            doc={doc}
+            onChange={parameterActions.submit}
+            onError={parameterActions.invalidInput}
+            onClose={() => setLeftPanelTab('tree')}
+          />
+          <StudioBrowserPanels section="specs" {...browserPanelsProps} />
+        </>
+      }
+      versionsContent={
+        <>
+          {versionsVisible && (
+            <VersionsPanel
+              project={project}
+              projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }}
+              doc={doc}
+              onMakeVersion={makeVersion}
+              comparing={compareBase}
+              onCompare={setCompareBase}
+              evaluate={evaluateVersion}
+              checkpointReview={checkpointReview}
+              onPrepareFaceRepair={versionActions.prepareFaceRepair}
+              onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
+              onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
+              candidate={candidateReview ? {
+                ...candidateReview,
+                available: candidateAvailable,
+                toggle: toggleCandidatePreview,
+                decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined,
+              } : undefined}
+              onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
+              onOpen={versionActions.openVersion}
+            />
+          )}
+          <StudioBrowserPanels section="history" {...browserPanelsProps} />
+        </>
+      }
+    />
+  );
+}

@@ -11,6 +11,7 @@ const GROUPS: [string, string][] = [['create', 'Create'], ['modify', 'Modify'], 
 const GENERAL: [string, string][] = [
   ['Space / ⇧⌘K', 'Find a command'],
   ['⌘K', 'Ask AI inline (pins selected geometry)'],
+  ['⌘L', 'Toggle AI Copilot pane'],
   ['Space / ⌘↵', 'Before/After · Accept previewed proposal'],
   ['Alt+M', 'Focus current measurement / pin (opens the dock)'],
   ['Enter', 'Apply'], ['⇧Enter', 'Apply, then the same command again'],

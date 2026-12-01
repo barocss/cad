@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import type { StudioWorkspace } from '../../app/workspaceIa';
 import { fieldRef, type SliceStore } from './createSlice';
 import { useStudioStore, type StudioStore } from './studioStore';
 
@@ -84,8 +85,33 @@ export function useStudioDomainSlices(overrideStore?: StudioStore) {
       clearAllSelection: store.selection.clearAll,
 
       // Viewport & panel setters
-      setRendering: makeSetter(v, 'rendering'),
-      setDrawing: makeSetter(v, 'drawing'),
+      setWorkspace: (update: SetStateAction<StudioWorkspace>) => {
+        const prev = v.get().workspace;
+        const next = typeof update === 'function' ? update(prev) : update;
+        if (!Object.is(prev, next) || v.get().rendering !== (next === 'Render') || v.get().drawing !== (next === 'Draw')) {
+          v.patch({ workspace: next, rendering: next === 'Render', drawing: next === 'Draw' });
+        }
+      },
+      setLeftPanelTab: makeSetter(v, 'leftPanelTab'),
+      setManufactureTab: makeSetter(v, 'manufactureTab'),
+      setDomainPackOverrides: makeSetter(v, 'domainPackOverrides'),
+      setInvokedDomainPacks: makeSetter(v, 'invokedDomainPacks'),
+      setQuickFitMode: makeSetter(v, 'quickFitMode'),
+      setQuickFitPreset: makeSetter(v, 'quickFitPreset'),
+      setRendering: (update: SetStateAction<boolean>) => {
+        const state = v.get();
+        const next = typeof update === 'function' ? update(state.rendering) : update;
+        if (next === state.rendering) return;
+        const workspace = next ? 'Render' : state.workspace === 'Render' ? 'Design' : state.workspace;
+        v.patch({ rendering: next, drawing: next ? false : state.drawing, workspace });
+      },
+      setDrawing: (update: SetStateAction<boolean>) => {
+        const state = v.get();
+        const next = typeof update === 'function' ? update(state.drawing) : update;
+        if (next === state.drawing) return;
+        const workspace = next ? 'Draw' : state.workspace === 'Draw' ? 'Design' : state.workspace;
+        v.patch({ drawing: next, rendering: next ? false : state.rendering, workspace });
+      },
       setTime: makeSetter(v, 'time'),
       setPlaying: makeSetter(v, 'playing'),
       setOrtho: makeSetter(v, 'ortho'),

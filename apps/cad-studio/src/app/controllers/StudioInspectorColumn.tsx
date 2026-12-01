@@ -2,12 +2,12 @@ import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel } from '@barocss/cad-model/engine/doc';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
+import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
 import { onBlockRender } from '../../devRenders';
 import { RobotInspector } from '../../robot/RobotInspector';
-import { linkSource } from '../../storage/linked';
-import { VersionsPanel } from '../../storage/VersionsPanel';
 import { AssemblyCutHud } from '../../ui/AssemblyCutHud';
 import { AssemblyStepsPanel } from '../../ui/AssemblyStepsPanel';
+import { BomPanel } from '../../ui/BomPanel';
 import { BridgeCurvePanel } from '../../ui/BridgeCurvePanel';
 import { CagePanel } from '../../ui/CagePanel';
 import { DirectFillPanel } from '../../ui/DirectFillPanel';
@@ -16,39 +16,45 @@ import { GravityExperimentPanel } from '../../ui/GravityExperimentPanel';
 import { HistoryFeatureEditor } from '../../ui/HistoryFeatureEditor';
 import { InsetSourceReview } from '../../ui/InsetSourceReview';
 import { InstanceInspector } from '../../ui/InstanceInspector';
+import { LibraryPanel } from '../../ui/LibraryPanel';
+import { ManufactureWorkspacePanel } from '../../ui/ManufactureWorkspacePanel';
 import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
 import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
+import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
 import { SkeletonPanel } from '../../ui/SkeletonPanel';
-import { StudioDocumentInspectorPanels } from '../../ui/StudioDocumentInspectorPanels';
 import { StudioSketchInspector } from '../../ui/StudioSketchInspector';
-import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
+import { VariantsPanel } from '../../ui/VariantsPanel';
+import { ClearancePanel } from '../../viewport/ClearancePanel';
 import { supportsPlacedBoxSnapRotation } from '../../viewport/placedBoxSnap';
 import { NO_INSTANCES } from '../studioConstants';
+import { resolveInspectorSurface } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
 const RenderPanel = lazy(() => import('../../ui/RenderPanel').then(m => ({ default: m.RenderPanel })));
 
+/**
+ * Single-purpose Right Contextual Inspector (#934):
+ * Uses `resolveInspectorSurface` so only the active selection editor, workspace panel,
+ * or command HUD renders at a time — eliminating stacked vertical scroll walls.
+ */
 export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
   const {
     doc, docNow, evaluated, evaluatedRef, bodies, bodiesRef, fresh, busy, massReady,
     fileName, docGeneration, workerSession, workerSessionNow, markerNow, inPlaceNow, shownVariant,
     openIntent, engine, revision, viewport, selection, instanceSel, directSel,
-    rendering, drawing, sketch, active, measure, editNode,
+    workspace, drawing, sketch, active, editNode,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
-    libraryOpen, setLibraryOpen, paramsOpen, setParamsOpen,
-    versionsVisible, project, workspaceModeExit, makeVersion, compareBase, setCompareBase,
-    evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview,
-    hideCandidatePreview, candidateReview, candidateAvailable, toggleCandidatePreview,
-    decideTaskRunCandidate, insertPart, stepsShown, stepsPanel,
+    libraryOpen, setLibraryOpen, paramsOpen,
+    stepsShown, stepsPanel,
     render, renderGeometryReady, commitRender, exportImage, fov, setFov,
     measurementReadouts, cutDraft, cutEditor, nestedPartPanel, groupMoveBlocked,
     canChangeDocument, commit, commitInstances, commitParts, commitAssembly, commitDirect,
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
     setEditNode, setActive, setToast, variants, rebuildStore, effectiveDisplayMode,
-    parameterActions, modelExports, assembly, bearingEditor, setInstanceEdit,
+    modelExports, assembly, bearingEditor, setInstanceEdit,
     instanceBodies, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
     bridge, directFill, poleEditor, directCurveVisible, directCurvature, start,
     interference, cageInputActive, cageEd, sketch3dInputActive, skel,
@@ -65,14 +71,58 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     nodeEditorDraft, bearingEditScope, ownsEvaluatedSource,
     constraintInspection, sketchGeneration, objectSnapKinds, setObjectSnapKinds,
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
+    activeDomainPacks, manufactureTab, selectManufactureTab,
+    printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
+    camOptions, patchCam, camState, camReason,
+    askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
+    previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
+    stepAsk, routePanelOpen,
   } = c;
+
+  const surface = resolveInspectorSurface({
+    workspace,
+    hasActiveCommand: !!active,
+    stepAsk: !!stepAsk,
+    routePanelOpen,
+    hasInsetReview: !!insetReview,
+    hasMidpointReview: !!midpointReview,
+    sketching: !!sketch,
+    bomOpen,
+    rebuildOpen,
+    variantsOpen,
+    libraryOpen,
+    hasMeasurement: !!measurementReadouts.panel,
+    hasCutDraft: !!cutDraft,
+    cageActive: !!(cageInputActive && cageEd.session && doc.nodes[cageEd.session.node]),
+    skeletonActive: !!(sketch3dInputActive && skel.session),
+    hasBridgeActive: !!bridge.shown,
+    hasDirectFillActive: !!directFill.shown,
+    hasDirectSelection: directSel.length > 0 && !!doc.direct,
+    hasInterference: !!(interference.result && fresh),
+    stepsShown,
+    hasNestedPart: !!nestedPartPanel,
+    instanceSelectionCount: instanceSel.length,
+    hasAssemblyDraft: !!assembly.draft,
+    roboticsPackActive: activeDomainPacks.has('robotics'),
+    hasJointTree: !!robotMotion.jointTree,
+    clearanceActive: previewMode === 'clearance',
+  });
+
+  const firstSheetBody = bodies.find(b => b.sheet);
+  const hasFrameBody = doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
 
   return (
     <Profiler id="right-col" onRender={onBlockRender}>
-      <div className="right-col">
-        {insetReview && <InsetSourceReview review={insetReview} cancel={() => insetRelink.cancel(true)} apply={insetRelink.apply} />}
-        {midpointReview && <MidpointSketchReview review={midpointReview} cancel={cancelNativeReview} adopt={midpointSketch.adopt} />}
-        {sketch && (
+      <div className="right-col" data-inspector-surface={surface}>
+        {surface === 'inset-review' && insetReview && (
+          <InsetSourceReview review={insetReview} cancel={() => insetRelink.cancel(true)} apply={insetRelink.apply} />
+        )}
+
+        {surface === 'midpoint-review' && midpointReview && (
+          <MidpointSketchReview review={midpointReview} cancel={cancelNativeReview} adopt={midpointSketch.adopt} />
+        )}
+
+        {surface === 'sketch' && sketch && (
           <StudioSketchInspector
             sketch={sketch}
             document={{ shown: doc, live: docNow }}
@@ -118,44 +168,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             }}
           />
         )}
-        <StudioDocumentInspectorPanels
-          model={{ doc, name: fileName, session: docGeneration, showPanels: !rendering && !drawing && !sketch && !active }}
-          open={{ bom: bomOpen, rebuild: rebuildOpen, variants: variantsOpen, library: libraryOpen, parameters: paramsOpen }}
-          setOpen={{ bom: setBomOpen, rebuild: setRebuildOpen, variants: setVariantsOpen, library: setLibraryOpen, parameters: setParamsOpen }}
-          evaluate={d => engine.part(d, revision.current++, 'read')}
-          commit={commit}
-          notice={setToast}
-          variants={variants}
-          rebuild={{ store: rebuildStore, evaluated, busy, problems: assembly.problems, mode: effectiveDisplayMode, viewport }}
-          parameters={{ onChange: parameterActions.submit, onError: parameterActions.invalidInput }}
-          library={{ applyFitTables: commitFitTables, exportQuote: modelExports.exportQuote }}
-        >
-          {versionsVisible && (
-            <VersionsPanel
-              project={project}
-              projectOpenFocus={{ remember: workspaceModeExit.rememberFocus, take: workspaceModeExit.takeFocus }}
-              doc={doc}
-              onMakeVersion={makeVersion}
-              comparing={compareBase}
-              onCompare={setCompareBase}
-              evaluate={evaluateVersion}
-              checkpointReview={checkpointReview}
-              onPrepareFaceRepair={versionActions.prepareFaceRepair}
-              onAttachApprovalEvidence={versionActions.attachApprovalEvidence}
-              onCollapse={() => { cancelLocalCandidateReview(); hideCandidatePreview(); }}
-              candidate={candidateReview ? {
-                ...candidateReview,
-                available: candidateAvailable,
-                toggle: toggleCandidatePreview,
-                decide: candidateReview.review.localRun ? decision => decideTaskRunCandidate(candidateReview.review, decision) : undefined,
-              } : undefined}
-              onInsert={path => void project.fileOf(path).then(f => { if (f) void insertPart(f, linkSource(path)); })}
-              onOpen={versionActions.openVersion}
-            />
-          )}
-          {stepsShown && <AssemblyStepsPanel {...stepsPanel} />}
-        </StudioDocumentInspectorPanels>
-        {rendering && !sketch && (
+
+        {surface === 'render' && (
           <Suspense fallback={null}>
             <RenderPanel
               render={render}
@@ -179,8 +193,99 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             />
           </Suspense>
         )}
-        {measurementReadouts.panel}
-        {cutDraft && !rendering && !sketch && !measure && (
+
+        {surface === 'manufacture' && (
+          <ManufactureWorkspacePanel
+            tab={manufactureTab}
+            onTab={selectManufactureTab}
+            doc={doc}
+            bodies={bodies}
+            ctx={ctx}
+            onStartCommand={start}
+            print={{
+              resetKey: doc,
+              options: printOptions,
+              onOptions: commitPrintPreview,
+              onDirection: commitPrintDirection,
+              state: printState,
+              reason: printReason,
+              warnings: printWarnings,
+              scopeHint: printScopeHint,
+            }}
+            cam={{
+              options: camOptions,
+              onOptions: patchCam,
+              state: camState,
+              reason: camReason,
+            }}
+            exports={{
+              threeMf: () => void exportThreeMf(),
+              stl: askStlExport,
+            }}
+            sheet={{
+              hasSheetBody: !!firstSheetBody,
+              openFlatPattern: () => { if (firstSheetBody) setFlatView(firstSheetBody.key); },
+            }}
+            frame={{
+              hasFrameBody,
+              openCutList: () => setCutListView(true),
+            }}
+            mould={{
+              mapKind,
+              hasPull: !!doc.mould?.pull,
+              onMapKind: kind => { setMapHover(null); setMouldSpread(0); setMapKind(kind); },
+            }}
+          />
+        )}
+
+        {surface === 'library' && (
+          <LibraryPanel
+            doc={doc}
+            documentSession={docGeneration}
+            onCommit={next => commit(next)}
+            onFitTableCommit={next => { void commitFitTables(next); }}
+            onClose={() => setLibraryOpen(false)}
+            onError={(title, hint) => setToast({ title, hint, detail: '' })}
+            onQuote={() => { void modelExports.exportQuote(); }}
+          />
+        )}
+
+        {surface === 'bom' && (
+          <BomPanel
+            doc={doc}
+            name={fileName}
+            evaluate={d => engine.part(d, revision.current++, 'read')}
+            onCommit={next => commit(next, false)}
+            onClose={() => setBomOpen(false)}
+            onError={(title, hint) => setToast({ title, hint, detail: '', documentSource: { doc, name: fileName } })}
+          />
+        )}
+
+        {surface === 'rebuild' && (
+          <RebuildPanel
+            store={rebuildStore}
+            evaluated={evaluated}
+            busy={busy}
+            problems={assembly.problems}
+            mode={effectiveDisplayMode}
+            viewport={viewport}
+            onClose={() => setRebuildOpen(false)}
+          />
+        )}
+
+        {surface === 'variants' && (
+          <VariantsPanel
+            doc={doc}
+            variants={variants}
+            onCommit={next => commit(next, false)}
+            onError={hint => setToast({ title: 'Variants: refused', hint, detail: '' })}
+            onClose={() => setVariantsOpen(false)}
+          />
+        )}
+
+        {surface === 'measurement' && measurementReadouts.panel}
+
+        {surface === 'assembly-cut' && cutDraft && (
           <AssemblyCutHud
             draft={cutDraft}
             instances={doc.instances ?? NO_INSTANCES}
@@ -191,81 +296,42 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             onCancel={cutEditor.cancel}
           />
         )}
-        {nestedPartPanel}
-        {!rendering && !drawing && !sketch && !measure && !active && !assembly.draft && !bomOpen && !libraryOpen && !paramsOpen && instanceSel.length > 1
-          && instanceSel.every(id => !id.includes('/') && doc.instances?.some(i => i.id === id)) && (
-            <SelectedInstancesPanel
+
+        {surface === 'cage' && cageEd.session && doc.nodes[cageEd.session.node] && (
+          <CagePanel editor={cageEd} name={featureLabel(doc.nodes[cageEd.session.node], cageEd.session.node, doc.nodes)} />
+        )}
+
+        {surface === 'skeleton' && skel.session && (
+          <SkeletonPanel editor={skel} name={skel.session.node === null ? 'new skeleton' : featureLabel(doc.nodes[skel.session.node], skel.session.node, doc.nodes)} />
+        )}
+
+        {surface === 'bridge-curve' && <BridgeCurvePanel bridge={bridge} />}
+
+        {surface === 'direct-fill' && <DirectFillPanel tool={directFill} />}
+
+        {surface === 'direct' && doc.direct && (
+          <>
+            <BridgeCurvePanel bridge={bridge} />
+            <DirectFillPanel tool={directFill} />
+            <DirectInspector
               doc={doc}
-              moveBlocked={groupMoveBlocked}
-              instances={doc.instances!.filter(i => instanceSel.includes(i.id))}
-              {...selectedInstanceActions({
-                doc,
-                selected: instanceSel,
-                moveBlocked: groupMoveBlocked,
-                canChangeDocument,
-                commitInstances,
-                groundMany: assembly.groundMany,
-                notice: setToast,
-              })}
+              directSel={directSel}
+              onSelect={setDirectSel}
+              poleControls={poleEditor.controls}
+              curveCurvature={directCurveVisible ? directCurvature : undefined}
+              changes={{ commitDirect }}
+              onThicken={(id, t, side) => {
+                if (directSel.length === 1 && directSel[0] === id) start(commands.find(cmd => cmd.id === 'thicken')!, { t, side });
+              }}
+              onSew={(ids, tol) => {
+                if (ids.length === directSel.length && ids.every((id, i) => id === directSel[i])) start(commands.find(cmd => cmd.id === 'sew')!, { tol });
+              }}
+              onNotice={setToast}
             />
-          )}
-        {!rendering && !sketch && !measure && instanceSel.length === 1 && (
-          <InstanceInspector
-            model={{ doc, selectedId: instanceSel[0], entry: instanceBodies.get(instanceSel[0]) }}
-            bearing={{
-              selected: bearingEditor.selected,
-              blocked: bomOpen || libraryOpen || paramsOpen || drawing || !!active,
-              pending: bearingEditor.pending,
-              close: () => setInstanceEdit(null),
-              apply: (session, nodes) => bearingEditor.apply(session, nodes, commitInstances),
-            }}
-            assembly={assembly}
-            changes={{ commitInstances, commitParts, commitAssembly, patternEdit, startInPlace, clearSelection: () => setInstanceSel([]) }}
-            onNotice={setToast}
-          />
+          </>
         )}
-        {!rendering && !sketch && !measure && robotMotion.jointTree && !assembly.draft && !instanceSel.length && (
-          <RobotInspector
-            controller={robotMotion.robotExports}
-            motion={robotMotion.joints}
-            loopMotionContext={robotMotion.loopMotionContext}
-            chosenMotion={robotMotion.chosenMotion}
-            video={{ busy: videoBusy, record: recordVideo }}
-            changes={{ canChangeDocument, pushUndo, setDoc, setDirty }}
-            engine={engine}
-          />
-        )}
-        {!rendering && !drawing && !sketch && !measure && !instanceSel.length && (
-          <GravityExperimentPanel doc={doc} joints={robotMotion.jointTree?.joints ?? []} />
-        )}
-        {!rendering && !sketch && !measure && !!doc.instances?.length && (assembly.draft || !!singleTop(instanceSel)) && (
-          <MatePanel
-            assembly={assembly}
-            instances={doc.instances}
-            instance={singleTop(instanceSel)}
-            onRefused={why => setToast({ title: 'The mate was refused', hint: why, detail: '' })}
-          />
-        )}
-        <BridgeCurvePanel bridge={bridge} />
-        <DirectFillPanel tool={directFill} />
-        {!rendering && !active && !sketch && !measure && !instanceSel.length && directSel.length > 0 && doc.direct && (
-          <DirectInspector
-            doc={doc}
-            directSel={directSel}
-            onSelect={setDirectSel}
-            poleControls={poleEditor.controls}
-            curveCurvature={directCurveVisible ? directCurvature : undefined}
-            changes={{ commitDirect }}
-            onThicken={(id, t, side) => {
-              if (directSel.length === 1 && directSel[0] === id) start(commands.find(cmd => cmd.id === 'thicken')!, { t, side });
-            }}
-            onSew={(ids, tol) => {
-              if (ids.length === directSel.length && ids.every((id, i) => id === directSel[i])) start(commands.find(cmd => cmd.id === 'sew')!, { tol });
-            }}
-            onNotice={setToast}
-          />
-        )}
-        {interference.result && fresh && !rendering && !sketch && (
+
+        {surface === 'interference' && interference.result && (
           <InterferenceInspector
             doc={doc}
             bodies={bodies}
@@ -274,13 +340,93 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             setSelection={next => { if (interference.ownsResult()) setSelection(next); }}
           />
         )}
-        {cageInputActive && cageEd.session && doc.nodes[cageEd.session.node] && (
-          <CagePanel editor={cageEd} name={featureLabel(doc.nodes[cageEd.session.node], cageEd.session.node, doc.nodes)} />
+
+        {surface === 'assembly-steps' && <AssemblyStepsPanel {...stepsPanel} />}
+
+        {surface === 'nested-part' && nestedPartPanel}
+
+        {surface === 'mate' && !!doc.instances?.length && (
+          <MatePanel
+            assembly={assembly}
+            instances={doc.instances}
+            instance={singleTop(instanceSel)}
+            onRefused={why => setToast({ title: 'The mate was refused', hint: why, detail: '' })}
+          />
         )}
-        {sketch3dInputActive && skel.session && (
-          <SkeletonPanel editor={skel} name={skel.session.node === null ? 'new skeleton' : featureLabel(doc.nodes[skel.session.node], skel.session.node, doc.nodes)} />
+
+        {surface === 'selected-instances' && instanceSel.every(id => !id.includes('/') && doc.instances?.some(i => i.id === id)) && (
+          <SelectedInstancesPanel
+            doc={doc}
+            moveBlocked={groupMoveBlocked}
+            instances={doc.instances!.filter(i => instanceSel.includes(i.id))}
+            {...selectedInstanceActions({
+              doc,
+              selected: instanceSel,
+              moveBlocked: groupMoveBlocked,
+              canChangeDocument,
+              commitInstances,
+              groundMany: assembly.groundMany,
+              notice: setToast,
+            })}
+          />
         )}
-        {!cageEd.session && !skel.session && !rendering && !sketch && !measure && !active && !directSel.length && !instanceSel.length && !assembly.draft && (
+
+        {surface === 'instance' && instanceSel.length === 1 && (
+          <>
+            <InstanceInspector
+              model={{ doc, selectedId: instanceSel[0], entry: instanceBodies.get(instanceSel[0]) }}
+              bearing={{
+                selected: bearingEditor.selected,
+                blocked: bomOpen || libraryOpen || paramsOpen || drawing || !!active,
+                pending: bearingEditor.pending,
+                close: () => setInstanceEdit(null),
+                apply: (session, nodes) => bearingEditor.apply(session, nodes, commitInstances),
+              }}
+              assembly={assembly}
+              changes={{ commitInstances, commitParts, commitAssembly, patternEdit, startInPlace, clearSelection: () => setInstanceSel([]) }}
+              onNotice={setToast}
+            />
+            {!!doc.instances?.length && !!singleTop(instanceSel) && (
+              <MatePanel
+                assembly={assembly}
+                instances={doc.instances}
+                instance={singleTop(instanceSel)}
+                onRefused={why => setToast({ title: 'The mate was refused', hint: why, detail: '' })}
+              />
+            )}
+          </>
+        )}
+
+        {surface === 'clearance' && (
+          <aside className="card props" aria-label="Clearance">
+            <div className="card-title">CLEARANCE</div>
+            <ClearancePanel
+              resetKey={doc}
+              near={clearanceNear}
+              onNear={setClearanceNear}
+              display={clearanceDisplay}
+              reason={clearanceReason}
+              labels={clearanceLabels}
+            />
+          </aside>
+        )}
+
+        {surface === 'robot' && robotMotion.jointTree && (
+          <>
+            <RobotInspector
+              controller={robotMotion.robotExports}
+              motion={robotMotion.joints}
+              loopMotionContext={robotMotion.loopMotionContext}
+              chosenMotion={robotMotion.chosenMotion}
+              video={{ busy: videoBusy, record: recordVideo }}
+              changes={{ canChangeDocument, pushUndo, setDoc, setDirty }}
+              engine={engine}
+            />
+            <GravityExperimentPanel doc={doc} joints={robotMotion.jointTree.joints} />
+          </>
+        )}
+
+        {surface === 'selection' && (
           <SelectionInspector
             model={{ doc, evaluated, bodies, fresh, busy, massReady }}
             selection={selection}

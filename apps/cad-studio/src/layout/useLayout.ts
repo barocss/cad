@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** The chat column's width range and default (CSS px), and its collapsed strip's. */
 export const CHAT_MIN = 320, CHAT_MAX = 520, CHAT_DEFAULT = 360, CHAT_STRIP = 44;
+/** The left navigation panel's expanded and collapsed widths (#934). */
+export const LEFT_PANEL_WIDTH = 260, LEFT_STRIP = 38;
 /** The right dock's width (G12b), counted already when deciding what fits; and the centre's least width. */
-export const DOCK_WIDTH = 300, DOCK_NARROW = 280, CENTRE_MIN = 560;
+export const DOCK_WIDTH = 300, DOCK_NARROW = 280, CENTRE_MIN = 520;
 
 const WIDTH_KEY = 'studio.chatWidth', OPEN_KEY = 'studio.chatOpen';
 const read = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -41,6 +43,7 @@ export function useLayout() {
   // (G12b: the dock's width, and whether it is docked beside the centre or a strip with a sheet — the chat shown or not.)
   const dockWidth = windowWidth >= 1280 ? DOCK_WIDTH : DOCK_NARROW;
   const [dockSheet, setDockSheet] = useState(false);
-  const dockDocked = (chatColumnWidth: number) => windowWidth - chatColumnWidth >= dockWidth + CENTRE_MIN;
+  const dockDocked = (chatColumnWidth: number, leftPanelWidth = 0) =>
+    windowWidth - chatColumnWidth - leftPanelWidth >= dockWidth + CENTRE_MIN;
   return { chatOpen, setChatOpen, chatWidth, chatShown, setChatWidth, windowWidth, dockWidth, dockDocked, dockSheet, setDockSheet };
 }

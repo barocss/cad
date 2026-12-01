@@ -1,4 +1,5 @@
 import { filletPaletteRows, filletType, FILLET_TYPES } from '../app/filletFamily';
+import { DOMAIN_PACKS, domainPackForCommand, type DomainPackId } from '../app/workspaceIa';
 import { commandIconName } from './commandIcons';
 import { useId, useMemo, useRef, useState } from 'react';
 import { paletteCommandBlocked, paletteExecutionReason, runPaletteSelection, type PaletteExecutionContext } from './paletteExecution';
@@ -10,7 +11,11 @@ import { Icon, Kbd } from './atoms';
 
 /** `extra`: the studio's own commands, after the model's (G17's 3D sketch). (G12f: shadcn's Command — cmdk's keyboard
  *  selection — in its Dialog; the list ranked by paletteList, not cmdk's filter. Typing changes only the palette's state.) */
-export function Palette({ ctx, onRun, onClose, extra, execution }: { ctx: Ctx; execution: PaletteExecutionContext; onRun(c: StudioCommand): void; onClose(): void; extra?: readonly StudioCommand[] }) {
+export function Palette({ ctx, onRun, onClose, extra, execution, activeDomainPacks, onActivateDomainPack }: {
+  ctx: Ctx; execution: PaletteExecutionContext; onRun(c: StudioCommand): void; onClose(): void; extra?: readonly StudioCommand[];
+  activeDomainPacks?: ReadonlySet<DomainPackId>;
+  onActivateDomainPack?(id: DomainPackId): void;
+}) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null), reasonId = useId();
   const reason = paletteExecutionReason(execution);
@@ -29,11 +34,19 @@ export function Palette({ ctx, onRun, onClose, extra, execution }: { ctx: Ctx; e
           {list.length === 0 && <div className="px-2 py-2 text-xs text-muted-foreground" role="status">No matching commands.</div>}
           {list.map(({ c, a }) => {
             const blocked = paletteCommandBlocked(c, execution);
+            const packId = domainPackForCommand(c.id);
+            const packMeta = packId ? DOMAIN_PACKS.find(p => p.id === packId) : undefined;
             return (
             <CommandItem key={c.id} value={c.id} className={'pl-item' + (a.ok && !blocked ? '' : ' off')} aria-describedby={blocked ? reasonId : undefined}
               onMouseDown={event => { if (blocked || !a.ok) event.preventDefault(); }}
-              onSelect={() => runPaletteSelection(blocked, a.ok, () => onRun(c), () => input.current?.focus())}>
+              onSelect={() => runPaletteSelection(blocked, a.ok, () => {
+                if (packId) onActivateDomainPack?.(packId);
+                onRun(c);
+              }, () => input.current?.focus())}>
               <Icon name={commandIconName(c.id, c.icon)} small /><span className="pl-label">{filletType(c.id) ? 'Fillet' : c.label}</span>{filletType(c.id) && <span className="muted">{FILLET_TYPES.find(t => t.value === filletType(c.id))!.label}</span>}
+              {packMeta && (!activeDomainPacks || !activeDomainPacks.has(packMeta.id)) && (
+                <span className="pack-pill">{packMeta.shortLabel}</span>
+              )}
               {!blocked && !a.ok && <span className="pl-reason">{a.reason}</span>}
               <span className="grow" />{c.shortcut && <Kbd>{c.shortcut}</Kbd>}
             </CommandItem>); })}
