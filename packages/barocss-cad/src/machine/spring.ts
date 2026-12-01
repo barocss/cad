@@ -398,8 +398,9 @@ export function compressionSpring(spec: SpringSpec, options: { readonly id?: str
     const P = prepare(sweepSpec), half = R + 2 * d + 1;
     let cut = 0;
     while (cut < P.end / 2 && !(heightAt(P, cut) - a * gammaAt(P, cut) > a / 4)) cut += P.end / 2048;
-    const g0 = slab(`${id}_g0`, half, -d - 1, 0, 'top', `${id}.ground0`), g1 = slab(`${id}_g1`, half, P.endZ, P.endZ + d + 1, 'bottom', `${id}.ground1`);
+    const g0 = slab(`${id}_g0`, half, -d - 1, 0, 'top', `${id}.ground0`);
     if (!(cut < P.end / 2 - P.s0)) {
+      const g1 = slab(`${id}_g1`, half, P.endZ, P.endZ + d + 1, 'bottom', `${id}.ground1`);
       const made = sweepRange(id, id, P, 0, P.end, 1, 0, [false, false]);
       brep = booleanAnalytic(booleanAnalytic(made.brep, g0, 'difference'), g1, 'difference');
       sw = { wireLength: P.wireLength, pieces: made.pieces, segments: made.segments, profileDeviation: made.deviation, profileTolerance: P.tol, minCurvatureRadius: P.minRho };
@@ -408,13 +409,28 @@ export function compressionSpring(spec: SpringSpec, options: { readonly id?: str
       const s0 = sweepRange(`${id}_0`, id, P, 0, cut, 1, 0, [false, true]), lo = booleanAnalytic(s0.brep, g0, 'difference', { id: `${id}_0` });
       const m0 = lo.faces.filter(f => f.name?.startsWith(`${id}.wire#`)).length;
       const s1 = sweepRange(`${id}_1`, id, P, cut, P.end - cut, m0 + 1, s0.pieces, [true, true]);
-      const s2 = sweepRange(`${id}_2`, id, P, P.end - cut, P.end, 1, s0.pieces + s1.pieces, [true, false]);
-      const off = m0 + 4 * s1.segments, mark = `${id}.wire#`;
-      const hi = transformBrep(booleanAnalytic(s2.brep, g1, 'difference', { id: `${id}_2` }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, n => n.split(mark).map((x, i) => i === 0 ? x : x.replace(/^\d+/, k => String(+k + off))).join(mark));
+      const totalPieces = 2 * s0.pieces + s1.pieces;
+      if (totalPieces > P.budget) {
+        throw springError('PROFILE_BUDGET_EXCEEDED', `a wire within ${P.tol} mm of its pipe needs more than ${P.budget} cubic pieces along the sweep (${totalPieces} so far, measured ${Math.max(s0.deviation, s1.deviation).toExponential(2)} mm)`);
+      }
+      // Proper 180° rotational symmetry R_π about axis (cos(P.end/2), sin(P.end/2), 0) through (0, 0, P.endZ/2):
+      // maps [0, cut] → [P.end, P.end - cut], z = 0 → z = P.endZ, and the shared cap disc at φ = cut → φ = P.end - cut.
+      const off = m0 + 4 * s1.segments, mark = `${id}.wire#`, g0Name = `${id}.ground0`, g1Name = `${id}.ground1`, e0Name = `${id}.end0`, e1Name = `${id}.end1`;
+      const c2 = Math.cos(P.end), sn2 = Math.sin(P.end);
+      const hi = transformBrep(
+        lo,
+        { matrix: [c2, sn2, 0, sn2, -c2, 0, 0, 0, -1], offset: [0, 0, P.endZ] },
+        n => n
+          .replaceAll(g0Name, g1Name)
+          .replaceAll(e0Name, e1Name)
+          .split(mark)
+          .map((x, i) => i === 0 ? x : x.replace(/^\d+/, k => String(off + m0 + 1 - +k)))
+          .join(mark),
+      );
       const source = { family: 'spring', id }, joined = glueAtSharedFace(lo, s1.brep, source), all = joined && glueAtSharedFace(joined, hi, source);
       if (!all) throw springError('PROFILE_BUDGET_EXCEEDED', 'the ground end pieces did not meet the body at their discs');
       brep = all;
-      sw = { wireLength: P.wireLength, pieces: s0.pieces + s1.pieces + s2.pieces, segments: s0.segments + s1.segments + s2.segments, profileDeviation: Math.max(s0.deviation, s1.deviation, s2.deviation), profileTolerance: P.tol, minCurvatureRadius: P.minRho };
+      sw = { wireLength: P.wireLength, pieces: totalPieces, segments: 2 * s0.segments + s1.segments, profileDeviation: Math.max(s0.deviation, s1.deviation), profileTolerance: P.tol, minCurvatureRadius: P.minRho };
     }
   }
   if (hand === 'left') brep = transformBrep(brep, { matrix: [1, 0, 0, 0, -1, 0, 0, 0, 1] });
