@@ -338,9 +338,33 @@ export interface FilletReport {
   readonly section: number; readonly ball: number;
 }
 type Face = Brep['faces'][number];
+const _curveCache = new WeakMap<Curve, { readonly ev: (t: number) => Point; readonly t0: number; readonly t1: number }>();
+function cachedCurve(c: Curve): { readonly ev: (t: number) => Point; readonly t0: number; readonly t1: number } {
+  let entry = _curveCache.get(c);
+  if (!entry) {
+    const [t0, t1] = curveDomain(c);
+    entry = { ev: curveEvaluator(c), t0, t1 };
+    _curveCache.set(c, entry);
+  }
+  return entry;
+}
+function ringBox2D(ring: readonly XY[]): readonly [number, number, number, number] {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], x = p[0], y = p[1];
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  return [x0, y0, x1, y1];
+}
 /** A face for the solve: its sheet, and its trimmed region in its (u, v) as polygons (outer first). */
-interface Side { readonly face: Face; readonly sheet: Sheet; readonly rings: XY[][]; readonly margin: number;
-  readonly finiteContact?: { readonly chart: FiniteRuledContactChart; readonly rim: FiniteRuledContactChart['rims'][number]; used: boolean } }
+interface Side {
+  readonly face: Face; readonly sheet: Sheet; readonly rings: XY[][];
+  readonly ringBoxes: readonly (readonly [number, number, number, number])[]; readonly margin: number;
+  readonly finiteContact?: { readonly chart: FiniteRuledContactChart; readonly rim: FiniteRuledContactChart['rims'][number]; used: boolean };
+}
 /** The surface carried on along each straight direction (degree 1, two rows: a plane, an extrusion, a cone's ruling) by k times its length either way — exactly the same surface, room for a tool running past the face. */
 export function extendedSurface(S: Surface, k = 2): Surface {
   let P = S.controlPoints.map(r => r.map(q => [...q] as Point));
@@ -377,32 +401,50 @@ function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Side {
   const run = extend ? runSheet(body, face, scaleMM) : null;
   const sheet = run?.sheet ?? sheetOf(face.surface as Surface, face.sense), loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
   const rings: XY[][] = [];
+  const ringBoxes: (readonly [number, number, number, number])[] = [];
   for (const lid of face.loops) {
     const ring: XY[] = []; let hint: XY | undefined;
     for (const cid of loops.get(lid)!.coedges) {
-      const c = coedges.get(cid)!, e = edges.get(c.edge)!, [t0, t1] = curveDomain(e.curve);
-      for (let i = 0; i < 48; i++) { const t = c.sense === 'forward' ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48, uv = invertOn(sheet, evaluateCurve(e.curve, t), hint); ring.push(uv); hint = uv; }
+      const c = coedges.get(cid)!, e = edges.get(c.edge)!, { ev, t0, t1 } = cachedCurve(e.curve);
+      for (let i = 0; i < 48; i++) { const t = c.sense === 'forward' ? t0 + (t1 - t0) * i / 48 : t1 - (t1 - t0) * i / 48, uv = invertOn(sheet, ev(t), hint); ring.push(uv); hint = uv; }
     }
     rings.push(ring);
+    ringBoxes.push(ringBox2D(ring));
   }
   const margin = run?.margin ?? 1e-7 * Math.max(sheet.u1 - sheet.u0, sheet.v1 - sheet.v0);
-  return { face, sheet, rings, margin };
+  return { face, sheet, rings, ringBoxes, margin };
 }
 /** Whether (u, v) lies inside the face's region: inside its rings an odd number of times (even-odd), off them by a margin. */
 function insideFace(side: Side, uv: XY): boolean {
-  const margin = side.margin;
-  let inside = false, near = Infinity;
-  for (const ring of side.rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if ((yi > uv[1]) !== (yj > uv[1]) && uv[0] < (xj - xi) * (uv[1] - yi) / (yj - yi) + xi) inside = !inside;
-    near = Math.min(near, segmentDistance(uv, ring[j], ring[i]));
+  const px = uv[0], py = uv[1], rings = side.rings, boxes = side.ringBoxes;
+  let inside = false;
+  for (let r = 0; r < rings.length; r++) {
+    const rb = boxes[r];
+    if (py < rb[1] || py >= rb[3] || px < rb[0] - 1e-12 * (1 + Math.abs(rb[0])) || px > rb[2] + 1e-12 * (1 + Math.abs(rb[2]))) continue;
+    const ring = rings[r];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+    }
   }
+  if (inside) return true;
   // (On a ring — a contact on the seam between two halves — counts as inside both.)
-  return inside || near <= margin;
-}
-function segmentDistance(p: XY, a: XY, b: XY): number {
-  const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy, t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
-  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  const margin = side.margin, m2 = margin * margin;
+  for (let r = 0; r < rings.length; r++) {
+    const rb = boxes[r];
+    if (px < rb[0] - margin || px > rb[2] + margin || py < rb[1] - margin || py > rb[3] + margin) continue;
+    const ring = rings[r];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[j], b = ring[i];
+      const ax = a[0], ay = a[1], bx = b[0], by = b[1];
+      if (px < (ax < bx ? ax : bx) - margin || px > (ax > bx ? ax : bx) + margin || py < (ay < by ? ay : by) - margin || py > (ay > by ? ay : by) + margin) continue;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+      const ex = px - ax - t * dx, ey = py - ay - t * dy;
+      if (ex * ex + ey * ey <= m2 && Math.hypot(ex, ey) <= margin) return true;
+    }
+  }
+  return false;
 }
 /** An end the chain runs past, its normal pointing past it (away from the chain): beyond it the body has ended. */
 interface PastEnd { readonly o: Point; readonly n: Point; readonly tol: number }
@@ -759,14 +801,16 @@ function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Si
   return { contact, turn };
 }
 /** How far x lies from a curve (its nearest point by a coarse search and Newton). */
-function curveDistance(c: Curve, x: Point): number { const t = footOn(c, x); return len(sub(evaluateCurve(c, t), x)); }
+function curveDistance(c: Curve, x: Point): number { const { ev } = cachedCurve(c), t = footOn(c, x); return len(sub(ev(t), x)); }
 /** The parameter of the curve's point nearest x: the best of 32 samples, then Newton on (C − x)·C′ (clamped). */
 function footOn(c: Curve, x: Point, hint?: number): number {
-  const [t0, t1] = curveDomain(c);
+  const { ev, t0, t1 } = cachedCurve(c);
   let t = hint ?? t0;
-  if (hint === undefined) { let best = Infinity; for (let i = 0; i <= 32; i++) { const s = t0 + (t1 - t0) * i / 32, d = len(sub(evaluateCurve(c, s), x)); if (d < best) { best = d; t = s; } } }
+  if (hint === undefined) { let best = Infinity; for (let i = 0; i <= 32; i++) { const s = t0 + (t1 - t0) * i / 32, d = len(sub(ev(s), x)); if (d < best) { best = d; t = s; } } }
+  const h = 1e-6 * (t1 - t0);
   for (let k = 0; k < 30; k++) {
-    const p = evaluateCurve(c, t), d1 = curveTangent(c, t), f = dot(sub(p, x), d1), g = dot(d1, d1);
+    const p = ev(t), a = Math.max(t0, t - h), b = Math.min(t1, t + h), d1 = scale(sub(ev(b), ev(a)), 1 / (b - a));
+    const f = dot(sub(p, x), d1), g = dot(d1, d1);
     if (!(g > 0)) break;
     const next = Math.min(t1, Math.max(t0, t - f / g));
     if (Math.abs(next - t) <= 1e-15 * (t1 - t0 + 1)) { t = next; break; }
@@ -776,8 +820,8 @@ function footOn(c: Curve, x: Point, hint?: number): number {
 }
 /** C′(t) by differences (central, one-sided at the domain's ends). */
 function curveTangent(c: Curve, t: number): Point {
-  const [t0, t1] = curveDomain(c), h = 1e-6 * (t1 - t0), a = Math.max(t0, t - h), b = Math.min(t1, t + h);
-  return scale(sub(evaluateCurve(c, b), evaluateCurve(c, a)), 1 / (b - a));
+  const { ev, t0, t1 } = cachedCurve(c), h = 1e-6 * (t1 - t0), a = Math.max(t0, t - h), b = Math.min(t1, t + h);
+  return scale(sub(ev(b), ev(a)), 1 / (b - a));
 }
 /**
  * The sides grown by the faces that go on smoothly from the last contacts' faces (R10.4a, D95): across an edge of that
@@ -787,7 +831,11 @@ function curveTangent(c: Curve, t: number): Point {
 function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number; b: number }, extend: boolean, scaleMM: number): boolean {
   const loops = new Map(body.loops.map(l => [l.id, l])), faceOfLoop = new Map(body.loops.map(l => [l.id, l.face])), byId = new Map(body.faces.map(f => [f.id, f]));
   const facesOfEdge = new Map<string, string[]>();
-  for (const c of body.coedges) facesOfEdge.set(c.edge, [...(facesOfEdge.get(c.edge) ?? []), faceOfLoop.get(c.loop)!]);
+  for (const c of body.coedges) {
+    let list = facesOfEdge.get(c.edge);
+    if (!list) { list = []; facesOfEdge.set(c.edge, list); }
+    list.push(faceOfLoop.get(c.loop)!);
+  }
   const known = new Set([...As, ...Bs].map(sd => sd.face.id)), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
   let added = false;
   // (From the last contacts' faces first; at the chain's start, or where that adds nothing, from every face of the side.)
@@ -796,7 +844,7 @@ function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number; b: num
     for (const lid of face.loops) for (const cid of loops.get(lid)!.coedges) {
       const e = edges.get(coedges.get(cid)!.edge)!, other = (facesOfEdge.get(e.id) ?? []).find(f => f !== face.id);
       if (!other || known.has(other)) continue;
-      const [t0, t1] = curveDomain(e.curve), x = evaluateCurve(e.curve, (t0 + t1) / 2), g = byId.get(other)!;
+      const { ev, t0, t1 } = cachedCurve(e.curve), x = ev((t0 + t1) / 2), g = byId.get(other)!;
       const s1 = sheetOf(face.surface as Surface, face.sense), s2 = sheetOf(g.surface as Surface, g.sense);
       if (len(sub(normalOn(s1, ...invertOn(s1, x)), normalOn(s2, ...invertOn(s2, x)))) > 1e-6) continue;
       list.push(sideOf(body, g, extend, scaleMM)); known.add(other); added = true;
@@ -806,10 +854,16 @@ function growSides(body: Brep, As: Side[], Bs: Side[], last: { a: number; b: num
 }
 /** Inside the face's region with no margin (the bisection's test: on the seam counts as off). */
 function strictlyInside(side: Side, uv: XY): boolean {
+  const px = uv[0], py = uv[1], rings = side.rings, boxes = side.ringBoxes;
   let inside = false;
-  for (const ring of side.rings) for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if ((yi > uv[1]) !== (yj > uv[1]) && uv[0] < (xj - xi) * (uv[1] - yi) / (yj - yi) + xi) inside = !inside;
+  for (let r = 0; r < rings.length; r++) {
+    const rb = boxes[r];
+    if (py < rb[1] || py >= rb[3] || px < rb[0] - 1e-12 * (1 + Math.abs(rb[0])) || px > rb[2] + 1e-12 * (1 + Math.abs(rb[2]))) continue;
+    const ring = rings[r];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+    }
   }
   return inside;
 }
@@ -830,8 +884,8 @@ function slerpUnit(a: Point, b: Point, theta: number): Point {
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, at the angle θ round it. */
 function cornerResidual(S: Sheet, sigma: number, r: number, C: Curve, n1: Point, n2: Point, theta: number, q: readonly number[]): number[] {
-  const c = offsetPoint(S, sigma, r, q[0], q[1]), [t0, t1] = curveDomain(C), t = Math.min(t1, Math.max(t0, q[2]));
-  const e = unit(curveTangent(C, t)), d = sub(c, evaluateCurve(C, t)), m = slerpUnit(across(scale(n1, sigma), e), across(scale(n2, sigma), e), theta);
+  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
+  const e = unit(curveTangent(C, t)), d = sub(c, ev(t)), m = slerpUnit(across(scale(n1, sigma), e), across(scale(n2, sigma), e), theta);
   return [dot(d, e), len(d) - r, dot(d, cross(e, m))];
 }
 /** The faces' outward normals at a point of the edge between them. */
@@ -846,8 +900,8 @@ function edgeNormals(before: Sheet, next: Sheet, p: Point, hints: [XY | undefine
  * the ball lies on the wrong side of the edge.
  */
 export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
-  const [t0, t1] = curveDomain(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size;
-  let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], frame = edgeNormals(before, next, evaluateCurve(C, q[2]), [undefined, undefined]);
+  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size;
+  let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], frame = edgeNormals(before, next, ev(q[2]), [undefined, undefined]);
   const hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   for (let outer = 0; outer < 4; outer++) {
     let f = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, q);
@@ -873,19 +927,19 @@ export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before
       q = nextQ; f = fn;
     }
     if (!(norm(f) <= 1e-9 * size)) return null;
-    const moved = edgeNormals(before, next, evaluateCurve(C, q[2]), frame.hints), settled = len(sub(moved.n1, frame.n1)) + len(sub(moved.n2, frame.n2)) <= 1e-13;
+    const moved = edgeNormals(before, next, ev(q[2]), frame.hints), settled = len(sub(moved.n1, frame.n1)) + len(sub(moved.n2, frame.n2)) <= 1e-13;
     frame = moved;
     if (settled) break;
   }
-  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = evaluateCurve(C, q[2]);
+  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = ev(q[2]);
   const e = unit(curveTangent(C, q[2])), m = slerpUnit(across(scale(frame.n1, sigma), e), across(scale(frame.n2, sigma), e), theta);
   if (!(dot(sub(c, foot), m) > 0) || Math.abs(len(sub(c, foot)) - r) > 1e-9 * size) return null;
   return { c, pS, uvS, nS, foot, t: q[2], m };
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, its centre in the station's plane. */
 function cliffResidual(S: Sheet, sigma: number, r: number, C: Curve, X: Point, tn: Point, q: readonly number[]): number[] {
-  const c = offsetPoint(S, sigma, r, q[0], q[1]), [t0, t1] = curveDomain(C), t = Math.min(t1, Math.max(t0, q[2]));
-  const e = unit(curveTangent(C, t)), d = sub(c, evaluateCurve(C, t));
+  const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
+  const e = unit(curveTangent(C, t)), d = sub(c, ev(t));
   return [dot(d, e), len(d) - r, dot(sub(c, X), tn)];
 }
 /**
@@ -894,7 +948,7 @@ function cliffResidual(S: Sheet, sigma: number, r: number, C: Curve, X: Point, t
  * converge; `m` the unit way from the foot to the centre.
  */
 export function solveCliff(S: Sheet, sigma: number, r: number, C: Curve, X: Point, tn: Point, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
-  const [t0, t1] = curveDomain(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size, hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
+  const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size, hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], f = cliffResidual(S, sigma, r, C, X, tn, q);
   for (let it = 0; it < 40 && norm(f) > tol; it++) {
     const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
@@ -918,7 +972,7 @@ export function solveCliff(S: Sheet, sigma: number, r: number, C: Curve, X: Poin
     q = nextQ; f = fn;
   }
   if (!(norm(f) <= 1e-9 * size)) return null;
-  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = evaluateCurve(C, q[2]);
+  const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = add(pS, scale(nS, sigma * r)), foot = ev(q[2]);
   return { c, pS, uvS, nS, foot, t: q[2], m: unit(sub(c, foot)) };
 }
 /** Whether a ball's way from its foot on an edge (`m`) lies within the wedge outside the edge's two faces (normals n1, n2, σ as for the ball), off both. */
