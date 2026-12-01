@@ -2542,18 +2542,49 @@ class PointSet3 {
   // (Integer cell hash avoids string allocations; adjacent cells never collide and distance ≤ eps rejects far collisions.
   // A neighbour cell is checked only when p lies within 2 eps of the shared wall.)
   find(p: P3): number {
-    const c = this.cell, gx = Math.floor(p[0] / c), gy = Math.floor(p[1] / c), gz = Math.floor(p[2] / c), P = this.points, eps = this.eps, r = 2 * eps;
-    const x0 = p[0] - gx * c <= r ? -1 : 0, x1 = (gx + 1) * c - p[0] <= r ? 1 : 0, y0 = p[1] - gy * c <= r ? -1 : 0, y1 = (gy + 1) * c - p[1] <= r ? 1 : 0, z0 = p[2] - gz * c <= r ? -1 : 0, z1 = (gz + 1) * c - p[2] <= r ? 1 : 0;
+    const px = p[0], py = p[1], pz = p[2], c = this.cell, P = this.points, eps = this.eps, r = 2 * eps;
+    const gx = Math.floor(px / c), gy = Math.floor(py / c), gz = Math.floor(pz / c);
+    const x0 = px - gx * c <= r ? -1 : 0, x1 = (gx + 1) * c - px <= r ? 1 : 0;
+    const y0 = py - gy * c <= r ? -1 : 0, y1 = (gy + 1) * c - py <= r ? 1 : 0;
+    const z0 = pz - gz * c <= r ? -1 : 0, z1 = (gz + 1) * c - pz <= r ? 1 : 0;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
+      const g = this.grid.get(hashCell3(gx, gy, gz));
+      if (g) for (let k = 0; k < g.length; k++) {
+        const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
+        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+      }
+      return -1;
+    }
     for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) for (let m = z0; m <= z1; m++) {
       const g = this.grid.get(hashCell3(gx + i, gy + j, gz + m));
-      if (g) for (const v of g) { const q = P[v]; if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= eps) return v; }
+      if (g) for (let k = 0; k < g.length; k++) {
+        const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
+        if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+      }
     }
     return -1;
   }
   add(p: P3): number {
+    const px = p[0], py = p[1], pz = p[2], c = this.cell, P = this.points, eps = this.eps, r = 2 * eps;
+    const gx = Math.floor(px / c), gy = Math.floor(py / c), gz = Math.floor(pz / c);
+    const x0 = px - gx * c <= r ? -1 : 0, x1 = (gx + 1) * c - px <= r ? 1 : 0;
+    const y0 = py - gy * c <= r ? -1 : 0, y1 = (gy + 1) * c - py <= r ? 1 : 0;
+    const z0 = pz - gz * c <= r ? -1 : 0, z1 = (gz + 1) * c - pz <= r ? 1 : 0;
+    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
+      const key = hashCell3(gx, gy, gz);
+      const g = this.grid.get(key);
+      if (g) {
+        for (let k = 0; k < g.length; k++) {
+          const v = g[k], q = P[v], dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
+          if (Math.abs(dx) <= eps && Math.abs(dy) <= eps && Math.abs(dz) <= eps && Math.hypot(dx, dy, dz) <= eps) return v;
+        }
+        const v = P.length; P.push(p); g.push(v); return v;
+      }
+      const v = P.length; P.push(p); this.grid.set(key, [v]); return v;
+    }
     const f = this.find(p); if (f >= 0) return f;
-    const v = this.points.length, c = this.cell, k = hashCell3(Math.floor(p[0] / c), Math.floor(p[1] / c), Math.floor(p[2] / c));
-    this.points.push(p); const g = this.grid.get(k); if (g) g.push(v); else this.grid.set(k, [v]); return v;
+    const v = P.length, k = hashCell3(gx, gy, gz);
+    P.push(p); const g = this.grid.get(k); if (g) g.push(v); else this.grid.set(k, [v]); return v;
   }
 }
 const pointOf = (k: Curve3, u: number): P3 => k.kind === 'line' ? add(k.p, scale(sub(k.q, k.p), u)) : k.kind === 'param' ? paramAt(k, u) : arcAt(k, k.sweep * u);
@@ -2905,22 +2936,26 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   });
   const vertexOf = (x: P3) => canon(set.find(x));
   // Split at every vertex lying on a curve (T-junctions between neighbouring pieces).
-  const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<string, number[]>();
+  const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
   const edgeCurveOf = (rec: { k?: Curve3; curve?: Curve }): Curve3 => rec.k ?? (rec.k = curve3(rec.curve!, true));
   const edgeMidOf = (rec: { k?: Curve3; mid?: P3; curve?: Curve }): P3 => rec.mid ?? (rec.mid = midOf(edgeCurveOf(rec)));
   // (A traced curve met again by the piece that made it is two curves within the tolerance of each other — a lens the
   // inputs' graze left, collapsed into one edge used both ways by one face. Such a result is checked strictly before it
   // is returned: RB K9, D186. A seam met twice only adds that check.)
   let piece = -1, collapsed = 0;
+  const EDGE_KEY_STRIDE = 67108864;
   const edgeOf = (k: Curve3, a: number, b: number) => {
-    const mid = midOf(k), key = Math.min(a, b) + ':' + Math.max(a, b), list = between.get(key) ?? [];
+    const mid = midOf(k), lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
     // The same curve from either face: a parametric piece's midpoint depends on the face that
     // parametrized it, so it is looked for on the other copy rather than compared.
     // A traced curve is within its tracing tolerance of the exact one it copies.
     const loose = (x: Curve3) => x.kind === 'param' && !x.exact;
-    let e = list.find(i => { const ek = edgeCurveOf(edges[i]), eps = loose(k) || loose(ek) ? marchTol : curveSnapTol; return len(sub(edgeMidOf(edges[i]), mid)) <= eps || onCurve(ek, mid, eps) !== null; });
-    if (e === undefined) { e = edges.length; edges.push({ id: `${id}_e${e}`, k, v: [a, b], mid, by: piece }); list.push(e); between.set(key, list); }
-    else if (edges[e].by === piece && (k.kind === 'param' || edgeCurveOf(edges[e]).kind === 'param')) collapsed++;
+    let e = list ? list.find(i => { const ek = edgeCurveOf(edges[i]), eps = loose(k) || loose(ek) ? marchTol : curveSnapTol; return len(sub(edgeMidOf(edges[i]), mid)) <= eps || onCurve(ek, mid, eps) !== null; }) : undefined;
+    if (e === undefined) {
+      e = edges.length;
+      edges.push({ id: `${id}_e${e}`, k, v: [a, b], mid, by: piece });
+      if (list) list.push(e); else between.set(key, [e]);
+    } else if (edges[e].by === piece && (k.kind === 'param' || edgeCurveOf(edges[e]).kind === 'param')) collapsed++;
     return { edge: edges[e].id, sense: (edges[e].v[0] === a ? 'forward' : 'reversed') as 'forward' | 'reversed', index: e };
   };
   // (Frozen faces' edges first, each once: their input curves, between their vertices; k/mid materialized lazily on collision.)
@@ -2932,8 +2967,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       if (seen.has(c.edge)) continue;
       const e = R.edges.get(c.edge)!, a = vertexOf(R.vertices.get(e.vertices[0])!.point as P3), b = vertexOf(R.vertices.get(e.vertices[1])!.point as P3);
       if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
-      const i = edges.length, key = Math.min(a, b) + ':' + Math.max(a, b), list = between.get(key) ?? [];
-      edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve }); list.push(i); between.set(key, list); seen.set(c.edge, i);
+      const i = edges.length, lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
+      edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve });
+      if (list) list.push(i); else between.set(key, [i]);
+      seen.set(c.edge, i);
     }
   });
   // (Only the vertices in a curve's box can lie on it: a 3D point BVH over P, so flat/elongated bodies are O(log V).)
@@ -2964,17 +3001,44 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // refused below. L4 fuzz 49, 50, 100, 131, D204.)
   splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point (two solids touching at a point keep two vertices).
-  const vroot = new Map<string, string>(), vfind = (x: string): string => { let r = x; while (vroot.has(r) && vroot.get(r) !== r) r = vroot.get(r)!; return r; };
-  const endsOf = (u: { index: number; sense: string }) => { const v = edges[u.index].v; return u.sense === 'forward' ? [v[0], v[1]] : [v[1], v[0]]; };
-  for (const ls of loops) for (const ring of ls) ring.forEach((u, k) => {
-    const n = ring[(k + 1) % ring.length], a = `${endsOf(u)[1]}|${u.index}`, b = `${endsOf(n)[0]}|${n.index}`, ra = vfind(a), rb = vfind(b);
-    if (ra !== rb) vroot.set(ra, rb);
-  });
-  const vertexIds = new Map<string, string>(), vertexList: { id: string; point: P3 }[] = [];
-  const vertexAt = (p: number, e: number) => { const r = vfind(`${p}|${e}`); let v = vertexIds.get(r); if (!v) { v = `${id}_v${vertexList.length}`; vertexIds.set(r, v); vertexList.push({ id: v, point: P[p] }); } return v; };
+  const vSlots = edges.length * 2;
+  const vparent = new Int32Array(vSlots);
+  for (let i = 0; i < vSlots; i++) vparent[i] = i;
+  const vfind = (x: number): number => { while (vparent[x] !== x) x = vparent[x] = vparent[vparent[x]]; return x; };
+  const slotOf = (p: number, e: number): number => (p === edges[e].v[0] ? (e << 1) : (e << 1) | 1);
+  for (let pi = 0; pi < loops.length; pi++) {
+    const ls = loops[pi];
+    for (let li = 0; li < ls.length; li++) {
+      const ring = ls[li], rLen = ring.length;
+      for (let k = 0; k < rLen; k++) {
+        const u = ring[k], n = ring[k + 1 < rLen ? k + 1 : 0];
+        const uv = edges[u.index].v, nv = edges[n.index].v;
+        const pu = u.sense === 'forward' ? uv[1] : uv[0];
+        const pn = n.sense === 'forward' ? nv[0] : nv[1];
+        const ra = vfind(slotOf(pu, u.index)), rb = vfind(slotOf(pn, n.index));
+        if (ra !== rb) vparent[ra] = rb;
+      }
+    }
+  }
+  const vertexIds = new Array<string | undefined>(vSlots), vertexList: { id: string; point: P3 }[] = [];
+  const vertexAt = (p: number, e: number) => {
+    const r = vfind(slotOf(p, e));
+    let v = vertexIds[r];
+    if (v === undefined) { v = `${id}_v${vertexList.length}`; vertexIds[r] = v; vertexList.push({ id: v, point: P[p] }); }
+    return v;
+  };
   // Every edge is used once in each direction.
   const uses = new Map<number, { piece: number; sense: string }[]>();
-  loops.forEach((ls, pi) => ls.flat().forEach(u => { const list = uses.get(u.index), use = { piece: pi, sense: u.sense }; if (list) list.push(use); else uses.set(u.index, [use]); }));
+  for (let pi = 0; pi < loops.length; pi++) {
+    const ls = loops[pi];
+    for (let li = 0; li < ls.length; li++) {
+      const ring = ls[li];
+      for (let k = 0; k < ring.length; k++) {
+        const u = ring[k], list = uses.get(u.index), use = { piece: pi, sense: u.sense };
+        if (list) list.push(use); else uses.set(u.index, [use]);
+      }
+    }
+  }
   for (const [e, list] of uses) if (list.length !== 2 || list[0].sense === list[1].sense)
     throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${list.length} uses; the inputs touch along an edge or at a vertex)`);
   // Shells by connectivity, signed volume by the divergence theorem (exact on these pieces).
@@ -3066,18 +3130,48 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   for (let vi = 0; vi < vertexList.length; vi++) vertexPoints.set(vertexList[vi].id, vertexList[vi].point);
   loops.forEach((ls, pi) => { if (!frozenAt[pi] && pieces[pi].face.surf.kind === 'plane') { const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol); if (at) throw new BrepError('GEOMETRY', `analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`); } });
   const surface = (pi: number): { surface: Surface; sense: 'forward' | 'reversed' } => {
-    const p = pieces[pi], s = p.face.surf, pts: XY[] = [], z = frozenAt[pi];
+    const p = pieces[pi], s = p.face.surf, z = frozenAt[pi];
     if (z) return { surface: { ...(z.face.surface as Surface), id: `${id}_s${pi}` }, sense: z.face.sense };
     if (s.kind === 'nurbs') return { surface: s.S, sense: s.sense * p.out > 0 ? 'forward' : 'reversed' };
     // (A plane or cylinder piece is spanned over its edges' control points in its own coordinates.)
-    for (const ring of loops[pi]) for (const u of ring) for (const x of edgeList[u.index].curve.controlPoints) pts.push(to2(p.face, x));
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-    for (const x of pts) { if (x[0] < u0) u0 = x[0]; if (x[0] > u1) u1 = x[0]; if (x[1] < v0) v0 = x[1]; if (x[1] > v1) v1 = x[1]; }
+    const faceLoops = loops[pi];
     if (s.kind === 'plane') {
+      const ox = s.o[0], oy = s.o[1], oz = s.o[2];
+      const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
+      const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
+      for (let li = 0; li < faceLoops.length; li++) {
+        const ring = faceLoops[li];
+        for (let ui = 0; ui < ring.length; ui++) {
+          const cps = edgeList[ring[ui].index].curve.controlPoints;
+          for (let ci = 0; ci < cps.length; ci++) {
+            const x = cps[ci], dx = x[0] - ox, dy = x[1] - oy, dz = x[2] - oz;
+            const u = dx * e1x + dy * e1y + dz * e1z, v = dx * e2x + dy * e2y + dz * e2z;
+            if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+          }
+        }
+      }
       const at = (u: number, v: number) => to3(p.face, [u, v]), pad = tol;
       // ∂S/∂u × ∂S/∂v = e1 × e2 = n.
       return { surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1],
         controlPoints: [[at(u0 - pad, v0 - pad), at(u0 - pad, v1 + pad)], [at(u1 + pad, v0 - pad), at(u1 + pad, v1 + pad)]], weights: [[1, 1], [1, 1]] }, sense: p.out > 0 ? 'forward' : 'reversed' };
+    }
+    const cx = s.c[0], cy = s.c[1], cz = s.c[2];
+    const ax = s.a[0], ay = s.a[1], az = s.a[2];
+    const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
+    const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
+    const sr = s.s * s.r, ref = s.ref;
+    for (let li = 0; li < faceLoops.length; li++) {
+      const ring = faceLoops[li];
+      for (let ui = 0; ui < ring.length; ui++) {
+        const cps = edgeList[ring[ui].index].curve.controlPoints;
+        for (let ci = 0; ci < cps.length; ci++) {
+          const x = cps[ci], dx = x[0] - cx, dy = x[1] - cy, dz = x[2] - cz;
+          const th = Math.atan2(dx * e2x + dy * e2y + dz * e2z, dx * e1x + dy * e1y + dz * e1z);
+          const u = sr * (ref + wrap(th - ref)), v = dx * ax + dy * ay + dz * az;
+          if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+        }
+      }
     }
     // An arc of the cylinder from the smallest to the largest θ (CCW about a) extruded along a: ∂u × ∂v is radial.
     const th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r), lo = Math.min(th0, th1), hi = Math.max(th0, th1);
