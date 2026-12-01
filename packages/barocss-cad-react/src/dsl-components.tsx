@@ -10,13 +10,25 @@ import type * as React from 'react';
 import type {
   CadPartAxis,
   CadPartDim,
+  CadPartFeature,
   CadPartLoopSegment,
   CadPartSketchPlane,
+  CadPartSweepStep,
+  LoftInput,
+  LoftSectionFrame,
 } from '@barocss/cad';
 import type { BodyQuery, Direction } from '@barocss/cad/api';
 
 export type CadDslPoint2 = readonly [CadPartDim, CadPartDim];
 export type CadDslPoint3 = readonly [CadPartDim, CadPartDim, CadPartDim];
+export type CadMirrorPlane = 'xy' | 'xz' | 'yz';
+export type CadDraftPull = CadPartAxis | Direction | readonly [number, number, number];
+
+type SweepCurveFeature = Extract<CadPartFeature, { readonly kind: 'sweep-curve' }>;
+export type CadSweepCurvePath = SweepCurveFeature['path'];
+export type CadSweepSectionLaw = NonNullable<SweepCurveFeature['sectionLaw']>;
+export type CadSweepFrameLaw = NonNullable<SweepCurveFeature['frameLaw']>;
+export type CadSweepCurveMode = NonNullable<SweepCurveFeature['mode']>;
 
 export const DSL_KIND = Symbol.for('@barocss/cad-react/dsl/kind');
 
@@ -46,6 +58,13 @@ export type CadDslNodeKind =
   | 'fillet'
   | 'chamfer'
   | 'shell'
+  | 'draft'
+  | 'mirror'
+  | 'split'
+  | 'loft'
+  | 'loft-section'
+  | 'sweep'
+  | 'rib'
   | 'linear-pattern'
   | 'circular-pattern';
 
@@ -69,6 +88,17 @@ export interface CadEdgeSelector {
   readonly curved?: boolean;
   /** Select edges lying on faces matching a cardinal direction ('+z', '-x', ...) or an exact face name. */
   readonly onFace?: Direction | string;
+  readonly sortBy?: CadPartAxis;
+  readonly first?: number;
+  readonly last?: number;
+}
+
+/** Semantic face selection criteria resolved against the target B-rep during compilation. */
+export interface CadFaceSelector {
+  /** Select planar faces whose outward normal matches a cardinal direction or any of the listed directions. */
+  readonly facing?: Direction | readonly Direction[];
+  readonly planar?: boolean;
+  readonly curved?: boolean;
   readonly sortBy?: CadPartAxis;
   readonly first?: number;
   readonly last?: number;
@@ -284,6 +314,99 @@ export interface CircularPatternProps {
   readonly children: React.ReactNode;
 }
 
+export interface DraftProps {
+  readonly id?: string;
+  /** Draft angle in degrees (nonzero, strictly within (-45, 45)). Positive leans into the material; negative leans out. */
+  readonly angle: number;
+  /** Explicit persistent face names (1..64 distinct names). Mutually exclusive with `selector` and `select`. */
+  readonly faces?: readonly string[];
+  /** Declarative face filter resolved against the target B-rep. Mutually exclusive with `faces` and `select`. */
+  readonly selector?: CadFaceSelector;
+  /** Custom BodyQuery selector callback returning persistent face names. Mutually exclusive with `faces` and `selector`. */
+  readonly select?: (query: BodyQuery) => readonly string[];
+  /** Pull direction: cardinal axis ('x' | 'y' | 'z' | '+x' | '-x' | '+y' | '-y' | '+z' | '-z') or nonzero 3D vector (default 'z'). */
+  readonly pull?: CadDraftPull;
+  /** Neutral plane coordinate in mm along the pull axis. Mutually exclusive with `hingeEdge`. */
+  readonly neutral?: CadPartDim;
+  /** Persistent name of a hinge edge shared by a single moving face and its pull-start face. Mutually exclusive with `neutral`. */
+  readonly hingeEdge?: string;
+  readonly children: React.ReactNode;
+}
+
+export interface MirrorProps {
+  readonly id?: string;
+  /** Coordinate mirror plane ('xy', 'xz', or 'yz'). */
+  readonly plane: CadMirrorPlane;
+  /** Keep and union the original body with its mirrored copy (default `true`). Set `false` to reflect without keeping the original. */
+  readonly keep?: boolean;
+  /** Offset of the mirror plane along its normal axis in mm (default `0`, through the origin). */
+  readonly at?: number;
+  readonly children: React.ReactNode;
+}
+
+export type SplitProps = {
+  readonly id?: string;
+  /** Plane offset in mm (`axis = at`, or `normal · p = at`). */
+  readonly at: CadPartDim;
+  readonly children: React.ReactNode;
+} & (
+  | { readonly axis: CadPartAxis; readonly normal?: never }
+  | { readonly normal: CadDslPoint3; readonly axis?: never }
+);
+
+export type LoftSectionProps = {
+  readonly children: React.ReactNode;
+} & (
+  | { readonly z: CadPartDim; readonly frame?: never }
+  | { readonly frame: LoftSectionFrame; readonly z?: never }
+);
+
+export interface LoftProps {
+  readonly id?: string;
+  /** Create C1 smooth loft sides across three or more sections (default `false`, ruled). */
+  readonly smooth?: boolean;
+  /** Single seam guide curve (quadratic/cubic Bezier or polynomial NURBS). Mutually exclusive with `guides`. */
+  readonly guide?: LoftInput['guide'];
+  /** Two quadratic Bezier guides for two or three ruled sections. Mutually exclusive with `guide`. */
+  readonly guides?: LoftInput['guides'];
+  /** Two to 64 `<LoftSection>` children ordered along the loft direction. */
+  readonly children: React.ReactNode;
+}
+
+export type SweepProps = {
+  readonly id?: string;
+  /** Closed 2D profile element (`Rectangle`, `Circle`, `Polygon`, `Loop`, or `Profile`). */
+  readonly children: React.ReactNode;
+} & (
+  | {
+      /** Stepped sweep path of straight runs and circular bends (lowers to `kind: 'sweep'`). */
+      readonly path: readonly CadPartSweepStep[];
+      readonly curve?: never;
+      readonly mode?: never;
+      readonly guide?: never;
+      readonly sectionLaw?: never;
+      readonly frameLaw?: never;
+    }
+  | {
+      /** 3D NURBS curve path in mm (lowers to `kind: 'sweep-curve'`). */
+      readonly curve: CadSweepCurvePath;
+      readonly path?: never;
+      readonly mode?: CadSweepCurveMode;
+      readonly guide?: CadSweepCurvePath;
+      readonly sectionLaw?: CadSweepSectionLaw;
+      readonly frameLaw?: CadSweepFrameLaw;
+    }
+);
+
+export interface RibProps {
+  readonly id?: string;
+  /** Minimum world-axis-aligned corner `[x, y, z]` of the reinforcing rib in mm. */
+  readonly min: CadDslPoint3;
+  /** Maximum world-axis-aligned corner `[x, y, z]` of the reinforcing rib in mm (must exceed `min` on every axis). */
+  readonly max: CadDslPoint3;
+  readonly children: React.ReactNode;
+}
+
 export const Part = defineDslComponent<PartProps>('part', 'Cad.Part');
 export const Box = defineDslComponent<BoxProps>('box', 'Cad.Box');
 export const Cylinder = defineDslComponent<CylinderProps>('cylinder', 'Cad.Cylinder');
@@ -309,5 +432,12 @@ export const Rotate = defineDslComponent<RotateProps>('rotate', 'Cad.Rotate');
 export const Fillet = defineDslComponent<FilletProps>('fillet', 'Cad.Fillet');
 export const Chamfer = defineDslComponent<ChamferProps>('chamfer', 'Cad.Chamfer');
 export const Shell = defineDslComponent<ShellProps>('shell', 'Cad.Shell');
+export const Draft = defineDslComponent<DraftProps>('draft', 'Cad.Draft');
+export const Mirror = defineDslComponent<MirrorProps>('mirror', 'Cad.Mirror');
+export const Split = defineDslComponent<SplitProps>('split', 'Cad.Split');
+export const Loft = defineDslComponent<LoftProps>('loft', 'Cad.Loft');
+export const LoftSection = defineDslComponent<LoftSectionProps>('loft-section', 'Cad.LoftSection');
+export const Sweep = defineDslComponent<SweepProps>('sweep', 'Cad.Sweep');
+export const Rib = defineDslComponent<RibProps>('rib', 'Cad.Rib');
 export const LinearPattern = defineDslComponent<LinearPatternProps>('linear-pattern', 'Cad.LinearPattern');
 export const CircularPattern = defineDslComponent<CircularPatternProps>('circular-pattern', 'Cad.CircularPattern');
