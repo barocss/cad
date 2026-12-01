@@ -46,7 +46,7 @@ export function StudioStageOverlays({
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
     dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
-    recordVideo, turnFrom, viewport, historyLayout, editNode, innerSteps, freeSketches,
+    exportRenderVideo, viewport, historyLayout, editNode, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
     stage, stopStage, cancelWork, ortho, lastMs, cursorSink,
@@ -114,11 +114,7 @@ export function StudioStageOverlays({
             onPlay={play}
             onChange={a => commitRender({ ...render, animation: a })}
             exporting={videoBusy}
-            onExportVideo={() => {
-              setPlaying(false);
-              turnFrom.current = viewport.current?.getCamera() ?? null;
-              void recordVideo(render.animation.duration, setTime, `${fileName}-render.webm`);
-            }}
+            onExportVideo={exportRenderVideo}
           />
         );
       })()}
