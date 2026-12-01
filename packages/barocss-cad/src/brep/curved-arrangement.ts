@@ -201,32 +201,25 @@ function liesAlong(a: CurveSegment2, b: CurveSegment2, eps: number): boolean {
   for (const p of ps) if (surelyOff(b, p, eps) || segDistance(b, p) > eps) return false;
   return true;
 }
-/** Squared distance from p to the segment's point at u (scalar fast paths avoid allocating [x, y]). */
-function segD2(s: CurveSegment2, p: XY, u: number): number {
-  if (s.kind === 'line') {
-    const dx = s.a[0] + (s.b[0] - s.a[0]) * u - p[0], dy = s.a[1] + (s.b[1] - s.a[1]) * u - p[1];
-    return dx * dx + dy * dy;
-  }
-  if (s.kind === 'arc') {
-    const t = s.t0 + s.sweep * u;
-    const dx = s.c[0] + s.r * Math.cos(t) - p[0], dy = s.c[1] + s.r * Math.sin(t) - p[1];
-    return dx * dx + dy * dy;
-  }
-  const q = s.f(s.t0 + (s.t1 - s.t0) * u);
-  return (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
-}
 const INV_PHI = (Math.sqrt(5) - 1) / 2;
 const CGOLD = 1 - INV_PHI;
+let _gnDx = 0, _gnDy = 0, _gnD2 = 0;
 /**
  * Guarded Brent parabolic + secant search with golden-section fallback for the u in [lo, hi] nearest p.
  * Initializes with the same two golden-section probes as pure golden section so non-unimodal brackets
  * select the same sub-interval, then converges superlinearly instead of 60 fixed steps.
+ * Records the converged delta (_gnDx, _gnDy, _gnD2) so paramOf/segDistance avoid redundant curve evaluations.
  */
 function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number {
-  if (!(hi > lo)) return lo;
-  const px = p[0], py = p[1], span = hi - lo;
+  const px = p[0], py = p[1];
   const isCurve = s.kind === 'curve';
   const t0 = isCurve ? s.t0 : 0, dt = isCurve ? s.t1 - s.t0 : 0;
+  if (!(hi > lo)) {
+    const q = isCurve ? s.f(t0 + dt * lo) : segAt(s, lo);
+    _gnDx = q[0] - px; _gnDy = q[1] - py; _gnD2 = _gnDx * _gnDx + _gnDy * _gnDy;
+    return lo;
+  }
+  const span = hi - lo;
   const m1 = hi - span * INV_PHI, m2 = lo + span * INV_PHI;
   const q1 = isCurve ? s.f(t0 + dt * m1) : segAt(s, m1);
   const x1 = q1[0], y1 = q1[1], f1 = (x1 - px) * (x1 - px) + (y1 - py) * (y1 - py);
@@ -250,7 +243,10 @@ function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number 
   let d = 0, e = 0;
   for (let iter = 0; iter < 80; iter++) {
     const xm = 0.5 * (a + b);
-    if (Math.abs(x - xm) <= tol2 - 0.5 * (b - a)) return x;
+    if (Math.abs(x - xm) <= tol2 - 0.5 * (b - a)) {
+      _gnDx = xx - px; _gnDy = xy - py; _gnD2 = fx;
+      return x;
+    }
     let useGolden = true;
     let u = xm;
     // Priority 1: guarded chord-secant Gauss–Newton step when the chord is local and step stays inside (a, b).
@@ -307,15 +303,26 @@ function goldenNearest(s: CurveSegment2, p: XY, lo: number, hi: number): number 
       }
     }
   }
-  return 0.5 * (a + b);
+  const mid = 0.5 * (a + b);
+  const q = isCurve ? s.f(t0 + dt * mid) : segAt(s, mid);
+  _gnDx = q[0] - px; _gnDy = q[1] - py; _gnD2 = _gnDx * _gnDx + _gnDy * _gnDy;
+  return mid;
 }
 /** Parameter u ∈ [0, 1] of a point known to lie on the segment's carrier (line or circle). */
 export function paramOf(s: CurveSegment2, p: XY): number {
   if (s.kind === 'curve') {
     // Nearest polyline sample, then golden-section search on the squared distance around it.
     const ps = samplesOf(s);
-    let best = 0, bd = Infinity; for (let k = 0; k <= CURVE_SAMPLES; k++) { const q = ps[k], v = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; if (v < bd) { bd = v; best = k; } }
-    if (bd === 0 && best > 0 && best < CURVE_SAMPLES) return best / CURVE_SAMPLES;
+    const px = p[0], py = p[1];
+    let best = 0, bd = Infinity;
+    for (let k = 0; k <= CURVE_SAMPLES; k++) {
+      const q = ps[k], dx = q[0] - px, dy = q[1] - py, v = dx * dx + dy * dy;
+      if (v < bd) { bd = v; best = k; }
+    }
+    if (bd === 0 && best > 0 && best < CURVE_SAMPLES) {
+      _gnDx = 0; _gnDy = 0; _gnD2 = 0;
+      return best / CURVE_SAMPLES;
+    }
     const lo = Math.max(0, (best - 1) / CURVE_SAMPLES), hi = Math.min(1, (best + 1) / CURVE_SAMPLES);
     // (A point on a curve sampled sparsely against its turn — a plane's ellipse on a cylinder nearly along its axis, 25 mm
     // a sample — can lie nearer a sample of another of its branches, and the search beside that sample ends far off: a
@@ -324,12 +331,16 @@ export function paramOf(s: CurveSegment2, p: XY): number {
     // off the curve keeps the search beside its nearest sample, and so does a point by a closed curve's ends: there the
     // chord across from its nearest end is not searched — the arrangement takes such a point at the end it is nearest.
     // L4 fuzz 73, D197.)
-    const u0 = goldenNearest(s, p, lo, hi), d0 = segD2(s, p, u0), on = 1e-6 * (1 + Math.abs(p[0]) + Math.abs(p[1])), N = CURVE_SAMPLES;
-    const closed = Math.hypot(ps[0][0] - ps[N][0], ps[0][1] - ps[N][1]) <= on;
-    if (d0 > on * on) for (const k of nearerChords(ps, p, d0)) {
-      if (closed && ((best === N && k === 0) || (best === 0 && k === N - 1))) continue;
-      const u = goldenNearest(s, p, Math.max(0, (k - 0.5) / CURVE_SAMPLES), Math.min(1, (k + 1.5) / CURVE_SAMPLES));
-      if (segD2(s, p, u) <= on * on) return u;
+    const u0 = goldenNearest(s, p, lo, hi), d0 = _gnD2, dx0 = _gnDx, dy0 = _gnDy;
+    const on = 1e-6 * (1 + Math.abs(px) + Math.abs(py)), on2 = on * on, N = CURVE_SAMPLES;
+    if (d0 > on2) {
+      const closed = Math.hypot(ps[0][0] - ps[N][0], ps[0][1] - ps[N][1]) <= on;
+      for (const k of nearerChords(ps, p, d0)) {
+        if (closed && ((best === N && k === 0) || (best === 0 && k === N - 1))) continue;
+        const u = goldenNearest(s, p, Math.max(0, (k - 0.5) / CURVE_SAMPLES), Math.min(1, (k + 1.5) / CURVE_SAMPLES));
+        if (_gnD2 <= on2) return u;
+      }
+      _gnDx = dx0; _gnDy = dy0; _gnD2 = d0;
     }
     return u0;
   }
@@ -367,8 +378,8 @@ export function segDistance(s: CurveSegment2, p: XY): number {
     const t = s.t0 + s.sweep * u;
     return Math.hypot(s.c[0] + s.r * Math.cos(t) - p[0], s.c[1] + s.r * Math.sin(t) - p[1]);
   }
-  const q = segAt(s, Math.min(1, Math.max(0, paramOf(s, p))));
-  return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  paramOf(s, p);
+  return Math.hypot(_gnDx, _gnDy);
 }
 /** Intersection points of two segments (crossings, tangencies, endpoints touching, overlap ends). */
 /** Points shared by two segments (crossings, tangencies, touching ends, overlap ends) within eps. */
@@ -475,7 +486,13 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
   const push = (p: XY) => { if (on(s, p) && on(t, p)) out.push(p); };
   // (Each end is tested against the other segment first: it lies on its own nearly always, and the other test — a general
   // curve's nearest-point search — mostly fails at once. The same points, in the same order: K13, D242.)
-  const ends = () => { for (const p of [segStart(s), segEnd(s)]) if (on(t, p) && on(s, p)) out.push(p); for (const p of [segStart(t), segEnd(t)]) push(p); };
+  const ends = () => {
+    const s0 = segStart(s), s1 = segEnd(s), t0 = segStart(t), t1 = segEnd(t);
+    if (on(t, s0) && on(s, s0)) out.push(s0);
+    if (on(t, s1) && on(s, s1)) out.push(s1);
+    push(t0);
+    push(t1);
+  };
   if (s.kind === 'curve' || t.kind === 'curve') {
     // (One lying along the other — every one of its 65 samples within eps of it: a contact curve cut twice, from the face
     // that made it and from a coincident face's boundary — shares with it only the ends of their run. The search below
@@ -496,43 +513,63 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
       ends(); return overlapEnds(s, t, out, eps);
     }
     const A = A0, B = B0;
-    for (let i = 0; i < ns; i++) for (let j = 0; j < nt; j++) {
-      const p = A[i], q = A[i + 1], r = B[j], w = B[j + 1], d1 = [q[0] - p[0], q[1] - p[1]], d2 = [w[0] - r[0], w[1] - r[1]], den = d1[0] * d2[1] - d1[1] * d2[0];
-      if (Math.abs(den) < 1e-300) continue;
-      const e = [r[0] - p[0], r[1] - p[1]], a = (e[0] * d2[1] - e[1] * d2[0]) / den, b = (e[0] * d1[1] - e[1] * d1[0]) / den;
-      if (a < -0.25 || a > 1.25 || b < -0.25 || b > 1.25) continue;
-      let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
-      const fromEnd = u === 1 || v === 1;
-      for (let it = 0; it < 30; it++) {
-        const P = segAt(s, u), Q = segAt(t, v), F = [P[0] - Q[0], P[1] - Q[1]], h = 1e-7;
-        // (Started at an end that already meets the other segment, it stays there: the end is the point.)
-        if (it === 0 && (u === 1 || v === 1) && Math.hypot(F[0], F[1]) <= eps) break;
-        // (At a segment's end the difference is taken back from it: forward, it was taken at the end itself and came out
-        // zero, and Newton stopped before its first step — a crossing just inside the end, the chords meeting past it, was
-        // lost. L4 fuzz 20261026 #184, D259.)
-        const hu = Math.min(1, u + h) - u || -h, hv = Math.min(1, v + h) - v || -h, Pu = segAt(s, u + hu), Qv = segAt(t, v + hv);
-        const J = [(Pu[0] - P[0]) / hu, -(Qv[0] - Q[0]) / hv, (Pu[1] - P[1]) / hu, -(Qv[1] - Q[1]) / hv], det = J[0] * J[3] - J[1] * J[2];
-        if (Math.abs(det) < 1e-300) break;
-        const du = (F[0] * J[3] - F[1] * J[1]) / det, dv = (J[0] * F[1] - J[2] * F[0]) / det;
-        // (Held where it is by the clamp — the step points past an end — it would only repeat itself: done.)
-        const nu = Math.min(1, Math.max(0, u - du)), nv = Math.min(1, Math.max(0, v - dv)), held = nu === u && nv === v;
-        u = nu; v = nv;
-        if (held || (Math.abs(du) < 1e-15 && Math.abs(dv) < 1e-15)) break;
+    // Precompute 0.26-padded chord AABBs of B to reject >98% of non-overlapping chord pairs with zero allocations.
+    const bMinX = new Float64Array(nt), bMaxX = new Float64Array(nt);
+    const bMinY = new Float64Array(nt), bMaxY = new Float64Array(nt);
+    for (let j = 0; j < nt; j++) {
+      const rx = B[j][0], ry = B[j][1], wx = B[j + 1][0], wy = B[j + 1][1];
+      const padX = Math.abs(wx - rx) * 0.26, padY = Math.abs(wy - ry) * 0.26;
+      bMinX[j] = (rx < wx ? rx : wx) - padX; bMaxX[j] = (rx > wx ? rx : wx) + padX;
+      bMinY[j] = (ry < wy ? ry : wy) - padY; bMaxY[j] = (ry > wy ? ry : wy) + padY;
+    }
+    for (let i = 0; i < ns; i++) {
+      const px = A[i][0], py = A[i][1], qx = A[i + 1][0], qy = A[i + 1][1];
+      const d1x = qx - px, d1y = qy - py;
+      const apx = Math.abs(d1x) * 0.26, apy = Math.abs(d1y) * 0.26;
+      const aMinX = (px < qx ? px : qx) - apx, aMaxX = (px > qx ? px : qx) + apx;
+      const aMinY = (py < qy ? py : qy) - apy, aMaxY = (py > qy ? py : qy) + apy;
+      for (let j = 0; j < nt; j++) {
+        if (aMaxX < bMinX[j] || bMaxX[j] < aMinX || aMaxY < bMinY[j] || bMaxY[j] < aMinY) continue;
+        const rx = B[j][0], ry = B[j][1], d2x = B[j + 1][0] - rx, d2y = B[j + 1][1] - ry;
+        const den = d1x * d2y - d1y * d2x;
+        if (Math.abs(den) < 1e-300) continue;
+        const ex = rx - px, ey = ry - py;
+        const a = (ex * d2y - ey * d2x) / den, b = (ex * d1y - ey * d1x) / den;
+        if (a < -0.25 || a > 1.25 || b < -0.25 || b > 1.25) continue;
+        let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
+        const fromEnd = u === 1 || v === 1;
+        for (let it = 0; it < 30; it++) {
+          const P = segAt(s, u), Q = segAt(t, v), fx = P[0] - Q[0], fy = P[1] - Q[1], h = 1e-7;
+          // (Started at an end that already meets the other segment, it stays there: the end is the point.)
+          if (it === 0 && (u === 1 || v === 1) && Math.hypot(fx, fy) <= eps) break;
+          // (At a segment's end the difference is taken back from it: forward, it was taken at the end itself and came out
+          // zero, and Newton stopped before its first step — a crossing just inside the end, the chords meeting past it, was
+          // lost. L4 fuzz 20261026 #184, D259.)
+          const hu = Math.min(1, u + h) - u || -h, hv = Math.min(1, v + h) - v || -h, Pu = segAt(s, u + hu), Qv = segAt(t, v + hv);
+          const j00 = (Pu[0] - P[0]) / hu, j01 = -(Qv[0] - Q[0]) / hv, j10 = (Pu[1] - P[1]) / hu, j11 = -(Qv[1] - Q[1]) / hv;
+          const det = j00 * j11 - j01 * j10;
+          if (Math.abs(det) < 1e-300) break;
+          const du = (fx * j11 - fy * j01) / det, dv = (j00 * fy - j10 * fx) / det;
+          // (Held where it is by the clamp — the step points past an end — it would only repeat itself: done.)
+          const nu = Math.min(1, Math.max(0, u - du)), nv = Math.min(1, Math.max(0, v - dv)), held = nu === u && nv === v;
+          u = nu; v = nv;
+          if (held || (Math.abs(du) < 1e-15 && Math.abs(dv) < 1e-15)) break;
+        }
+        const P = segAt(s, u), Q = segAt(t, v);
+        // (Found from an end — searched on from it since D259 — a point counts only where the two cross: a near-tangent
+        // touch beside an end, as a fillet's section along its wall, was a point the search from there never reached.)
+        if (fromEnd && u !== 1 && v !== 1 && !crossesAt(s, t, u, v, eps)) continue;
+        if (Math.hypot(P[0] - Q[0], P[1] - Q[1]) <= eps) { const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2]; if (!out.some(o => Math.hypot(o[0] - m[0], o[1] - m[1]) <= eps) && !touchOfEnd(s, t, u, m, eps) && !touchOfEnd(t, s, v, m, eps)) push(m); }
       }
-      const P = segAt(s, u), Q = segAt(t, v);
-      // (Found from an end — searched on from it since D259 — a point counts only where the two cross: a near-tangent
-      // touch beside an end, as a fillet's section along its wall, was a point the search from there never reached.)
-      if (fromEnd && u !== 1 && v !== 1 && !crossesAt(s, t, u, v, eps)) continue;
-      if (Math.hypot(P[0] - Q[0], P[1] - Q[1]) <= eps) { const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2]; if (!out.some(o => Math.hypot(o[0] - m[0], o[1] - m[1]) <= eps) && !touchOfEnd(s, t, u, m, eps) && !touchOfEnd(t, s, v, m, eps)) push(m); }
     }
     ends(); return overlapEnds(s, t, out, eps);
   }
   if (s.kind === 'line' && t.kind === 'line') {
-    const d1 = [s.b[0] - s.a[0], s.b[1] - s.a[1]], d2 = [t.b[0] - t.a[0], t.b[1] - t.a[1]], den = d1[0] * d2[1] - d1[1] * d2[0];
-    const len = Math.hypot(...d1) * Math.hypot(...d2);
+    const d1x = s.b[0] - s.a[0], d1y = s.b[1] - s.a[1], d2x = t.b[0] - t.a[0], d2y = t.b[1] - t.a[1], den = d1x * d2y - d1y * d2x;
+    const len = Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y);
     if (Math.abs(den) <= 1e-12 * len) { ends(); return out; } // parallel (and possibly overlapping)
-    const w = [t.a[0] - s.a[0], t.a[1] - s.a[1]], u = (w[0] * d2[1] - w[1] * d2[0]) / den;
-    push([s.a[0] + d1[0] * u, s.a[1] + d1[1] * u]); ends(); return out;
+    const wx = t.a[0] - s.a[0], wy = t.a[1] - s.a[1], u = (wx * d2y - wy * d2x) / den;
+    push([s.a[0] + d1x * u, s.a[1] + d1y * u]); ends(); return out;
   }
   if (s.kind === 'arc' && t.kind === 'arc') {
     const dx = t.c[0] - s.c[0], dy = t.c[1] - s.c[1], d = Math.hypot(dx, dy);
@@ -544,8 +581,8 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
     ends(); return out;
   }
   const line = (s.kind === 'line' ? s : t) as Extract<CurveSegment2, { kind: 'line' }>, arc = (s.kind === 'arc' ? s : t) as Extract<CurveSegment2, { kind: 'arc' }>;
-  const d = [line.b[0] - line.a[0], line.b[1] - line.a[1]], l = Math.hypot(...d), ux = d[0] / l, uy = d[1] / l;
-  const f = [line.a[0] - arc.c[0], line.a[1] - arc.c[1]], proj = f[0] * ux + f[1] * uy, dist2 = f[0] * f[0] + f[1] * f[1] - proj * proj, h2 = arc.r * arc.r - dist2;
+  const dx = line.b[0] - line.a[0], dy = line.b[1] - line.a[1], l = Math.hypot(dx, dy), ux = dx / l, uy = dy / l;
+  const fx = line.a[0] - arc.c[0], fy = line.a[1] - arc.c[1], proj = fx * ux + fy * uy, dist2 = fx * fx + fy * fy - proj * proj, h2 = arc.r * arc.r - dist2;
   const band = 2 * eps * arc.r;
   if (h2 >= -band) { const h = h2 > band ? Math.sqrt(h2) : 0; for (const sgn of h > 0 ? [-1, 1] : [0]) { const k = -proj + sgn * h; push([line.a[0] + ux * k, line.a[1] + uy * k]); } }
   ends(); return out;
@@ -1107,9 +1144,14 @@ function crossingsAt(rings: readonly (readonly CurveSegment2[])[], y: number): n
       if (aAbove === b[1] > yAbove) continue;
       if (g.kind === 'line') { xs.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])); continue; }
       if (g.kind === 'arc') {
-        const cy = g.c[1], r = g.r, t0 = g.t0, sweep = g.sweep;
-        for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((cy + r * Math.sin(t0 + sweep * m) > yAbove) === aAbove) lo = m; else hi = m; }
-        xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
+        const cy = g.c[1], r = g.r, t0 = g.t0, sweep = g.sweep, dy = yAbove - cy;
+        if (Math.abs(dy) <= r) {
+          const dx = Math.sqrt(Math.max(0, r * r - dy * dy));
+          xs.push(Math.cos(t0 + sweep * ((lo + hi) * 0.5)) >= 0 ? g.c[0] + dx : g.c[0] - dx);
+        } else {
+          for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if ((cy + r * Math.sin(t0 + sweep * m) > yAbove) === aAbove) lo = m; else hi = m; }
+          xs.push(g.c[0] + r * Math.cos(t0 + sweep * ((lo + hi) / 2)));
+        }
         continue;
       }
       let ya = a[1] - yAbove, yb = b[1] - yAbove, side = 0, xm = (a[0] + b[0]) * 0.5;
@@ -1176,17 +1218,40 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
   for (const ring of rings) for (const g of ring) for (const p of extent(g)) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
   // Candidates: the middles of the inside intervals on several lines; the one farthest from the boundary
   // wins (a line along an edge or through a vertex gives a candidate on the boundary, never chosen).
+  const ringBoxesList = rings.map(ringBox);
   let best: XY | null = null, clearance = -1;
   for (const f of [0.5, 0.3819660112501051, 0.6180339887498949, 0.2360679774997897, 0.7639320225002103, 0.1458980337503155, 0.8541019662496845, 0.0901699437494742, 0.9098300562505258]) {
-    const y = y0 + (y1 - y0) * f, xs = crossingsAt(rings, y).sort((a, b) => a - b);
+    const y = y0 + (y1 - y0) * f;
+    const yAbove = y + 1e-12 * (1 + Math.abs(y));
+    const activeRings: (readonly CurveSegment2[])[] = [];
+    for (let ri = 0; ri < rings.length; ri++) {
+      const rb = ringBoxesList[ri];
+      if (yAbove >= rb[1] && yAbove < rb[3]) activeRings.push(rings[ri]);
+    }
+    const xs = crossingsAt(activeRings, y).sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const p: XY = [(xs[k] + xs[k + 1]) / 2, y];
-      // (A candidate no farther from the boundary than the best so far is dropped at once; a general
-      // curve whose padded sample box is no nearer than the nearest so far is not measured.)
+      // (A candidate no farther from the boundary than the best so far is dropped at once; a ring or general
+      // curve whose padded box is no nearer than the nearest so far is not measured.)
       let d = Infinity;
-      scan: for (const ring of rings) for (const g of ring) {
-        if (g.kind === 'curve') { const { lo, hi } = samples(g); if (Math.hypot(Math.max(lo[0] - p[0], 0, p[0] - hi[0]), Math.max(lo[1] - p[1], 0, p[1] - hi[1])) >= d) continue; }
-        d = Math.min(d, segDistance(g, p)); if (d <= clearance) break scan;
+      scan: for (let ri = 0; ri < rings.length; ri++) {
+        const rb = ringBoxesList[ri];
+        if (d < Infinity) {
+          const rx = rb[0] > p[0] ? rb[0] - p[0] : p[0] > rb[2] ? p[0] - rb[2] : 0;
+          const ry = rb[1] > p[1] ? rb[1] - p[1] : p[1] > rb[3] ? p[1] - rb[3] : 0;
+          if (rx * rx + ry * ry >= d * d) continue;
+        }
+        const ring = rings[ri];
+        for (let gi = 0; gi < ring.length; gi++) {
+          const g = ring[gi];
+          if (g.kind === 'curve') {
+            const { lo, hi } = samples(g);
+            const gx = lo[0] > p[0] ? lo[0] - p[0] : p[0] > hi[0] ? p[0] - hi[0] : 0;
+            const gy = lo[1] > p[1] ? lo[1] - p[1] : p[1] > hi[1] ? p[1] - hi[1] : 0;
+            if (gx * gx + gy * gy >= d * d) continue;
+          }
+          d = Math.min(d, segDistance(g, p)); if (d <= clearance) break scan;
+        }
       }
       if (d > clearance) { clearance = d; best = p; }
     }
