@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { evaluateCadPart, outputOf } from '../dist/index.js';
+import * as apiSubpath from '../dist/api/index.js';
+import * as brepSubpath from '../dist/brep/index.js';
+import * as ioSubpath from '../dist/io/index.js';
+import * as meshSubpath from '../dist/mesh/index.js';
+
+test('layered public subpaths expose expected runtime symbols and package.json has zero ./internal/* entries', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.exports).filter(k => k.startsWith('./internal/')), []);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).filter(k => k.startsWith('./internal/')), []);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './brep', './io', './mesh']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './brep', './io', './mesh']);
+
+  assert.equal(typeof apiSubpath.part, 'function');
+  assert.equal(typeof brepSubpath.queryFaceEditCapabilities, 'function');
+  assert.equal(typeof brepSubpath.applyExactSemicylinderFaceEdit, 'function');
+  assert.equal(typeof brepSubpath.queryClosedLShellWallLimit, 'function');
+  assert.equal(typeof brepSubpath.queryScrewAxisClearance, 'function');
+  assert.equal(typeof brepSubpath.inspectTwoThroughBorePlate, 'function');
+  assert.equal(typeof brepSubpath.inspectPerpendicularAnnularSweep, 'function');
+  assert.equal(typeof brepSubpath.tessellateRefinedDisplay, 'function');
+  assert.equal(typeof brepSubpath.queryBrepDisplayMetadata, 'function');
+  assert.equal(typeof brepSubpath.queryEdgeFilletCapability, 'function');
+  assert.equal(typeof brepSubpath.readNativeSIInertia, 'function');
+  assert.equal(typeof ioSubpath.exportStep, 'function');
+  assert.equal(typeof ioSubpath.exportIGES, 'function');
+  assert.equal(typeof ioSubpath.encodeBinaryStl, 'function');
+  assert.equal(typeof ioSubpath.writeDxf, 'function');
+  assert.equal(typeof meshSubpath.triangleBvh, 'function');
+  assert.equal(typeof meshSubpath.diagnoseMesh, 'function');
+  assert.equal(typeof meshSubpath.brepFromTriangles, 'function');
+});
+
+test('src/index.ts contains zero export * wildcard re-exports', () => {
+  const indexSource = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.equal(/\bexport\s+\*\s+from\b/.test(indexSource), false);
+});
+
+test('queryFaceEditCapabilities resolves offset and replacement frames on box and bored-plate faces', () => {
+  const snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'p', kind: 'extrude', sketch: 's', height: 5 },
+      { id: 'h1', kind: 'hole', target: 'p', center: [15, 20], radius: 3, axis: 'z', side: 'max' },
+      { id: 'h2', kind: 'hole', target: 'h1', center: [45, 20], radius: 4, axis: 'z', side: 'max' },
+    ],
+  });
+  const plate = outputOf(snap, 'h2').brep;
+  const topCaps = brepSubpath.queryFaceEditCapabilities(plate, 'p.top', { mode: 'replacement', families: ['bored-cap'] });
+  assert.equal(topCaps.face, 'p.top');
+  assert.equal(topCaps.replacement?.family, 'bored-cap');
+  assert.deepEqual(topCaps.replacement?.normal, [0, 0, 1]);
+
+  const receipt = brepSubpath.inspectTwoThroughBorePlate(plate);
+  assert.ok(receipt);
+  assert.equal(receipt.bores.length, 2);
+  assert.equal(receipt.openings.length, 2);
+});
+
+test('queryClosedLShellWallLimit and queryScrewAxisClearance match geometric limits', () => {
+  const lPoints = [[0, 0], [20, 0], [20, 6], [8, 6], [8, 20], [0, 20]];
+  const limit = brepSubpath.queryClosedLShellWallLimit(lPoints, 10);
+  assert.equal(limit, 3);
+  assert.equal(brepSubpath.queryClosedLShellWallLimit([[0, 0], [10, 0], [10, 10], [0, 10]], 10), undefined);
+
+  const clearTri = brepSubpath.queryScrewAxisClearance([[10, 0], [20, 0], [15, 10]], 'triangle');
+  assert.equal(clearTri.clears, true);
+  assert.ok(typeof clearTri.tolerance === 'number' && clearTri.tolerance > 0);
+  const enclosingTri = brepSubpath.queryScrewAxisClearance([[-10, -10], [10, -10], [0, 10]], 'triangle');
+  assert.equal(enclosingTri.clears, false);
+
+  const clearQuad = brepSubpath.queryScrewAxisClearance([[10, 0], [20, 0], [20, 10], [10, 10]], 'convex-polygon');
+  assert.equal(clearQuad.clears, true);
+  assert.ok(typeof clearQuad.tolerance === 'number' && clearQuad.tolerance > 0);
+});
+
+test('queryBrepDisplayMetadata and queryEdgeFilletCapability report clean defaults on ordinary solids', () => {
+  const snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 10 },
+    ],
+  });
+  const box = outputOf(snap, 'e').brep;
+  const meta = brepSubpath.queryBrepDisplayMetadata(box);
+  assert.equal(meta.isCompactTurn, false);
+  assert.equal(meta.compactTurnKind, undefined);
+  assert.equal(meta.halfRingFilletRims, undefined);
+  assert.equal(brepSubpath.tessellateRefinedDisplay(box), undefined);
+  assert.equal(brepSubpath.queryEdgeFilletCapability(box, 'e.top|e.side0', [0, 0, 10], [10, 0, 10]).supportsQuarterRimFillet, false);
+});

@@ -5,7 +5,7 @@
     "featureType": "packages/barocss-cad/src/part/part-types.ts#CadPartFeature",
     "publicModule": "packages/barocss-cad/src/index.ts",
     "featureKinds": 78,
-    "runtimeExports": 751,
+    "runtimeExports": 759,
     "inventoryMethod": "TypeScript AST: outer authored kind discriminants; recursive explicit and export-star runtime declarations. Interfaces/type aliases/type-only re-exports are excluded from runtime entries.",
     "sourceChangeNotes": "Committed kernel milestone575f37eac contains the bounded cam extrusion and convex outer cylinder rim corrections. Its fresh scoped compatibility receipt is separate from unfinished generator qualification. Later core changes require fresh affected checks or exact owning-source reuse proof. Spring exact-field/C0 experiments remain outside production."
   },
@@ -3625,8 +3625,6 @@
         "ExactPairedVLinearSurfaceIntersectionError",
         "ExactSurfaceBandTrimError",
         "ExactSurfaceLowerTrimError",
-        "ExtrudedProfileDiagnosticCode",
-        "extrudedProfileError",
         "FACET_EXPLODE_TRIANGLES",
         "FACET_PREVIEW_TRIANGLES",
         "facetBooleanError",
@@ -3837,6 +3835,7 @@
         "tessellateExtrudedProfileSolid",
         "tessellateOwnPlateCircularHole",
         "tessellateQualifiedTranslatedStripBody",
+        "tessellateRefinedDisplay",
         "tessellateSurface"
       ],
       "outputRoutes": [
@@ -3945,6 +3944,7 @@
       "id": "other-helpers-and-boundaries",
       "members": [
         "anchorPoint",
+        "applyExactSemicylinderFaceEdit",
         "averagedKnots",
         "bearingRowProblem",
         "bendTableProblem",
@@ -4232,6 +4232,8 @@
         "facetVectorArea",
         "fitLimits",
         "glandCheck",
+        "inspectPerpendicularAnnularSweep",
+        "inspectTwoThroughBorePlate",
         "internalGearCenterDistance",
         "locateInRegion",
         "lookupBend",
@@ -4253,11 +4255,17 @@
         "polygonSectionProperties",
         "prismaticMassProperties",
         "prismaticVolume",
+        "queryBrepDisplayMetadata",
         "queryCadAssemblyInstancePoint",
         "queryCadDocumentBounds",
         "queryCadDocumentCurveArcLength",
         "queryCadDocumentPoint",
         "queryCadDocumentSurfaceArea",
+        "queryClosedLShellWallLimit",
+        "queryEdgeFilletCapability",
+        "queryFaceEditCapabilities",
+        "queryScrewAxisClearance",
+        "readNativeSIInertia",
         "rebindCadGeometryReference",
         "regionMoments",
         "resolveCadGeometryReference",
@@ -4469,6 +4477,20 @@
       "evidence": [],
       "representative": null,
       "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "applyExactSemicylinderFaceEdit",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 344,
+      "declaration": "FunctionDeclaration",
+      "signature": "Brep | undefined",
+      "family": "other-helpers-and-boundaries",
+      "outputRoute": "needs-explicit-result-route-review",
+      "status": "not-run",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "Qualify the optional Brep result route and select a bounded representative after its owning feature stage.",
       "evidenceCases": []
     },
     {
@@ -8742,34 +8764,6 @@
       ]
     },
     {
-      "name": "ExtrudedProfileDiagnosticCode",
-      "owner": "packages/barocss-cad/src/features/extruded-profile-solid.ts",
-      "line": 16,
-      "declaration": "TypeAliasDeclaration",
-      "signature": "typeof ExtrudedProfileDiagnosticCode[keyof typeof ExtrudedProfileDiagnosticCode]",
-      "family": "errors-constants-types",
-      "outputRoute": "none",
-      "status": "not-projectable",
-      "evidence": [],
-      "representative": null,
-      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
-      "evidenceCases": []
-    },
-    {
-      "name": "extrudedProfileError",
-      "owner": "packages/barocss-cad/src/features/extruded-profile-solid.ts",
-      "line": 19,
-      "declaration": "variable",
-      "signature": "(code: ExtrudedProfileDiagnosticCode, detail: string, cause?: unknown) => kernelRefusal('extruded-profile', code, ('Extruded profile: ' + detail).slice(0, 1024), cause) as KernelEr",
-      "family": "errors-constants-types",
-      "outputRoute": "none",
-      "status": "not-projectable",
-      "evidence": [],
-      "representative": null,
-      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
-      "evidenceCases": []
-    },
-    {
       "name": "ExtrudedProfileLimits",
       "owner": "packages/barocss-cad/src/features/extruded-profile-solid.ts",
       "line": 63,
@@ -9612,6 +9606,34 @@
           "case": "direct-curve-and-surface-ops"
         }
       ]
+    },
+    {
+      "name": "inspectPerpendicularAnnularSweep",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 417,
+      "declaration": "FunctionDeclaration",
+      "signature": "ExactPerpendicularAnnularSweepReceipt | undefined",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "inspectTwoThroughBorePlate",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 412,
+      "declaration": "FunctionDeclaration",
+      "signature": "TwoThroughBorePlateReceipt | undefined",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
     },
     {
       "name": "instantiateLibraryPart",
@@ -11737,6 +11759,20 @@
       "evidenceCases": []
     },
     {
+      "name": "queryBrepDisplayMetadata",
+      "owner": "packages/barocss-cad/src/brep/display-metadata.ts",
+      "line": 51,
+      "declaration": "FunctionDeclaration",
+      "signature": "BrepDisplayMetadata",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
       "name": "queryCadAssemblyInstancePoint",
       "owner": "packages/barocss-cad/src/document/cad-assembly-instance-point.ts",
       "line": 64,
@@ -11807,6 +11843,62 @@
       "evidenceCases": []
     },
     {
+      "name": "queryClosedLShellWallLimit",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 368,
+      "declaration": "FunctionDeclaration",
+      "signature": "number | undefined",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "queryEdgeFilletCapability",
+      "owner": "packages/barocss-cad/src/brep/display-metadata.ts",
+      "line": 68,
+      "declaration": "FunctionDeclaration",
+      "signature": "EdgeFilletCapability",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "queryFaceEditCapabilities",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 305,
+      "declaration": "FunctionDeclaration",
+      "signature": "FaceEditCapabilities",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "queryScrewAxisClearance",
+      "owner": "packages/barocss-cad/src/brep/face-edit-capabilities.ts",
+      "line": 381,
+      "declaration": "FunctionDeclaration",
+      "signature": "ScrewAxisClearance",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
       "name": "rayHit",
       "owner": "packages/barocss-cad/src/mesh/triangle-bvh.ts",
       "line": 77,
@@ -11814,6 +11906,20 @@
       "signature": "number",
       "family": "other-helpers-and-boundaries",
       "outputRoute": "none-report/query/math/manufacturing/intermediate",
+      "status": "not-projectable",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "No direct scene-input rendering task. Preserve helper/report/profile semantics; review an adapter only if it exposes geometry.",
+      "evidenceCases": []
+    },
+    {
+      "name": "readNativeSIInertia",
+      "owner": "packages/barocss-cad/src/brep/mass-si.ts",
+      "line": 43,
+      "declaration": "FunctionDeclaration",
+      "signature": "NativeSIInertiaResult",
+      "family": "queries-reports-sampling",
+      "outputRoute": "none-or-explicit-sampled-adapter",
       "status": "not-projectable",
       "evidence": [],
       "representative": null,
@@ -12197,7 +12303,7 @@
       "owner": "packages/barocss-cad/src/features/revolve.ts",
       "line": 315,
       "declaration": "FunctionDeclaration",
-      "signature": "{ volume: number; mass: number; centroid: Point; inertia: [[number, number, number], [number, number, number], [number, number, number]]; method: 'closed-form' }",
+      "signature": "{ volume: number; mass: number; centroid: Point; inertia: [[number, number, number], [number, number, number], [number, number, number]]; method: 'closed-form'; siInertia: NativeSIInertiaResult }",
       "family": "queries-reports-sampling",
       "outputRoute": "none-or-explicit-sampled-adapter",
       "status": "not-projectable",
@@ -13911,6 +14017,20 @@
           "type": "QualifiedTranslatedStripBodyMeshPacket"
         }
       ]
+    },
+    {
+      "name": "tessellateRefinedDisplay",
+      "owner": "packages/barocss-cad/src/brep/display-metadata.ts",
+      "line": 44,
+      "declaration": "FunctionDeclaration",
+      "signature": "RefinedDisplayMesh | undefined",
+      "family": "mesh-array-adapters",
+      "outputRoute": "inspect-result-sampled-mesh-positions/indices",
+      "status": "not-run",
+      "evidence": [],
+      "representative": null,
+      "nextAction": "Qualify the sampled mesh result route and select a bounded representative after its owning feature stage.",
+      "evidenceCases": []
     },
     {
       "name": "tessellateSurface",

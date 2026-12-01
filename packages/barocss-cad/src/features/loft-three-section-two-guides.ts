@@ -3,7 +3,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { combineMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { binary64Dyadic } from '../core/dyadic.js';
-import { unsupportedNativeMass } from '../internal/native-si-mass-state.js';
+import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import type { LoftInput } from './loft.js';
@@ -123,6 +123,6 @@ export function threeSectionTwoGuideLoft(input: LoftInput, buildSpan: SpanBuilde
     // Both child centroids already use the same global Z coordinates; do not translate the upper span again.
     const axes: [Point, Point, Point] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], offset: Point = [0, 0, 0];
     const combined = combineMassProperties([{ props: first.mass(density), axes, offset }, { props: second.mass(density), axes, offset }]);
-    return unsupportedNativeMass({ ...combined, method: 'quadrature' }, 'combined');
+    return { ...combined, method: 'quadrature', siInertia: unsupportedSIInertia('combined') };
   } };
 }

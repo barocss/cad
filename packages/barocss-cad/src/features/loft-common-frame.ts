@@ -2,7 +2,7 @@
 import { BrepError } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { combineMassProperties } from '../brep/solid-mass.js';
-import { unsupportedNativeMass } from '../internal/native-si-mass-state.js';
+import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import type { loftSolid } from './loft.js';
 import type { Point } from '../types.js';
@@ -43,7 +43,7 @@ function outside(p: Point): boolean {
 }
 function placedMass(local: BuiltLoft, frame: LoftCommonFrame, density: number) {
   const props = local.mass(density), world = combineMassProperties([{ props, axes: [frame.u, frame.v, frame.n], offset: frame.origin }]);
-  return unsupportedNativeMass({ ...world, method: props.method }, 'transformed');
+  return { ...world, method: props.method, siInertia: unsupportedSIInertia('transformed') };
 }
 
 /** One world transform; preserve the original local mass method and existing transformed SI refusal. */

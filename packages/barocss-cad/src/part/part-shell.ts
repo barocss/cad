@@ -11,7 +11,7 @@ import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { revolveProfile, revolveMassProperties, type RevolveInput } from '../features/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { unsupportedNativeMass } from '../internal/native-si-mass-state.js';
+import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { generalShell } from '../blend/general-shell.js';
 import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
@@ -529,7 +529,7 @@ function massLess(outer: MassProperties, inner: readonly MassProperties[]): Mass
   const T = about(outer); for (const p of inner) about(p).forEach((row, i) => row.forEach((v, j) => { T[i][j] -= v; }));
   const cc = c[0] ** 2 + c[1] ** 2 + c[2] ** 2;
   const I = T.map((row, i) => row.map((v, j) => v - m * ((i === j ? cc : 0) - c[i] * c[j]))) as [[number, number, number], [number, number, number], [number, number, number]];
-  return unsupportedNativeMass({ volume: V, mass: m, centroid: c, inertia: I, method: outer.method }, 'difference');
+  return { volume: V, mass: m, centroid: c, inertia: I, method: outer.method, siInertia: unsupportedSIInertia('difference') };
 }
 /** A ring of section segments as profile segments (each from its start). */
 const profileOfRing = (ring: readonly CurveSegment2[]): ProfileSegmentInput[] => ring.map(g => {

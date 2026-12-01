@@ -1,5 +1,4 @@
-import { checkBrep, diagnoseMesh, faceGeometry, tessellateBrep, type Brep, type Point } from '@barocss/cad';
-import { readTwoThroughBorePlate } from '@barocss/cad/internal/bored-cap-offset';
+import { checkBrep, diagnoseMesh, faceGeometry, inspectTwoThroughBorePlate, tessellateBrep, type Brep, type Point } from '@barocss/cad';
 import { emptyDoc, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { partBreps } from '@barocss/cad-model/engine/evaluate';
 import type { Reference } from '@barocss/cad-model/engine/schema/references';
@@ -105,7 +104,7 @@ export function evaluatePlate(doc: StudioDoc, target: Target, exposeGeometry: bo
     if (!expected) issues.push('WRONG_BORE_LOCATION');
     else if (!close(actual.diameter, expected.diameter)) issues.push('WRONG_BORE_DIAMETER');
   }
-  const through = readTwoThroughBorePlate(brep);
+  const through = inspectTwoThroughBorePlate(brep);
   if (!through || !close(through.openings[0].z, min[2]) || !close(through.openings[1].z, max[2]))
     issues.push('UNVERIFIED_THROUGH_BORE');
   const evidence: PlateEvidence = {

@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, brepSurfaceArea, checkBrep, evaluateCadPart, exportStep, facetBrepFromTriangles, importStep, transformBrep } from '../dist/index.js';
+import { brepMassProperties, brepSurfaceArea, checkBrep, evaluateCadPart, exportStep, facetBrepFromTriangles, importStep, transformBrep, readNativeSIInertia } from '../dist/index.js';
 import { polyhedralIntegrals, solidMassFromIntegrals } from '../dist/brep/solid-mass.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass-state.js';
 
 // Fixed before execution: physical fixture reserves, not kernel geometry tolerances.
 const reserve = 4096 * Number.EPSILON, far = [999000, -998000, 997000], identity = [1, 0, 0, 0, 1, 0, 0, 0, 1];

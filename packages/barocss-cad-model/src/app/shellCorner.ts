@@ -1,4 +1,4 @@
-import { closedLShellWallLimit } from '@barocss/cad/internal/closed-l-shell-profile';
+import { queryClosedLShellWallLimit } from '@barocss/cad';
 import type { BodyRef, Dim, ModelNode } from '../engine/doc';
 import type { BodyResult } from '../engine/evaluate';
 import { featureId } from '../engine/ids';
@@ -114,5 +114,5 @@ export function canSetClosedShellCorner(nodes: readonly ModelNode[], parent: Bod
     if (typeof x !== 'number' || typeof y !== 'number') return false;
     numeric.push([x, y]);
   }
-  return closedLShellWallLimit(numeric, height) !== undefined;
+  return queryClosedLShellWallLimit(numeric, height) !== undefined;
 }

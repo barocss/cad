@@ -11,11 +11,9 @@ import { faceTableFrom, rememberFaceTable } from '../assembly/faces';
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, checkOutput, massPropertiesOf, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type RackPlacement, type SubdSummary, type CutPiece, exportStep, stepProductNameHasLoss } from '@barocss/cad';
+import { BarocssError, checkOutput, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, stepProductNameHasLoss } from '@barocss/cad';
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
 import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
-import { boreWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
-import { halfRingFilletReferenceRims } from '@barocss/cad/internal/quarter-rim-fillet';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
 import { arcSweepMixedDisplayMesh, mixedSweepFilletExterior } from './arcSweepMixedDisplay';
 import { bandRailDisplayMesh } from './bandRailDisplay';
@@ -87,7 +85,7 @@ export interface BodyResult {
   /** Three original convex vertical rounds on one unplaced body. */
   nativeVerticalFillets?: NativeVerticalFillet[];
   /** Whole native cap rims certified on the original, unplaced half ring. */
-  halfRingFilletRims?: NonNullable<ReturnType<typeof halfRingFilletReferenceRims>>;
+  halfRingFilletRims?: readonly HalfRingFilletReferenceRim[];
   /** The successful Chamfer preview's original native edge targets. */
   chamferTargets?: readonly string[];
   /** Mass belongs to the closed radial reference; literal stored coefficient closure is not asserted. */
@@ -315,7 +313,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const nativeAngledTopFillet = angledSource ? nativeAngledTopFilletOf(o, angledSource) : undefined;
   const nativeVerticalFillets = node?.kind === 'fillet' && typeof node.radius === 'number' && !node.radii && !node.section &&
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
-  const halfRingFilletRims = node?.kind === 'intersect' ? halfRingFilletReferenceRims(o.brep) : undefined;
+  const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   return { ...at, topology: nativeBodyTopology(o.brep), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh: meshOf(o.brep, revision, quality), ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, meshOf(o.brep, revision, quality)) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
@@ -396,7 +394,7 @@ function uprightTubeDisplaySource(nodes: readonly ModelNode[], index: number, br
   const offset = node.kind === 'offset-face' ? node : undefined;
   if (offset && (offset.target !== undefined || offset.faces.length !== 1 || offset.parent.side !== 'solid'
     || !(typeof offset.distance === 'number' && Number.isFinite(offset.distance) && offset.distance !== 0)
-    || !boreWallOffsetFrame(brep, offset.faces[0]))) return false;
+    || !queryFaceEditCapabilities(brep, offset.faces[0], { mode: 'offset', families: ['bore-wall'] }).offset)) return false;
   const holeIndex = offset ? offset.parent.node : index, hole = nodes[holeIndex];
   if (hole?.kind !== 'hole' || !isAnnularReplacementSource(nodes, holeIndex) || hole.suppressed || hole.held) return false;
   const stock = nodes[hole.parent.node];

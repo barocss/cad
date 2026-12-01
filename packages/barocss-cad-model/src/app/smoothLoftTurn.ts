@@ -1,6 +1,4 @@
-import { CadNumericPolicy, ExtrudedProfileLimits } from '@barocss/cad';
-import { convexPolygonScrewAxisTolerance } from '@barocss/cad/internal/convex-polygon-screw-axis';
-import { triangleClearsScrewAxis, triangleScrewAxisTolerance } from '@barocss/cad/internal/triangular-screw-axis';
+import { CadNumericPolicy, ExtrudedProfileLimits, queryScrewAxisClearance } from '@barocss/cad';
 import { usesOf, type ModelNode } from '../engine/doc';
 import { canonical } from '../util/revision';
 import type { EditField } from './editFields';
@@ -109,8 +107,8 @@ function turnSections(nodes: readonly ModelNode[], index: number) {
   const external = convexPolygon || !matches(centre);
   if (external && !matches(externalAxis)) return;
   if (convexPolygon) {
-    if (angle === 0 || convexPolygonScrewAxisTolerance(first) === undefined) return;
-  } else if (external && (triangular ? !triangleClearsScrewAxis(first)
+    if (angle === 0 || !queryScrewAxisClearance(first, 'convex-polygon').clears) return;
+  } else if (external && (triangular ? !queryScrewAxisClearance(first, 'triangle').clears
     : rectangularAxisClearance(first[0], first[2], externalAxis) <= CadNumericPolicy.linearTolerance)) return;
   return { start, last, first, rows, height, angle, radians, limit, triangular, convexPolygon, external, circularSegment: false as const };
 }
@@ -189,8 +187,8 @@ function savedScrewWinding(nodes: readonly ModelNode[], index: number) {
   if (turn.circularSegment) return turn;
   if (turn.convexPolygon && turn.first.length > 4) return turn;
   const [[left, bottom], , [right, top]] = turn.first;
-  const tol = turn.triangular ? triangleScrewAxisTolerance(turn.first)
-    : turn.convexPolygon ? convexPolygonScrewAxisTolerance(turn.first)
+  const tol = turn.triangular ? queryScrewAxisClearance(turn.first, 'triangle').tolerance
+    : turn.convexPolygon ? queryScrewAxisClearance(turn.first, 'convex-polygon').tolerance
       : Math.max(CadNumericPolicy.linearTolerance, CadNumericPolicy.relativeLinearTolerance * Math.max(right - left, top - bottom));
   if (tol === undefined || (!turn.triangular && !turn.convexPolygon
     && rectangularAxisClearance(turn.first[0], turn.first[2], [0, 0]) <= tol)) return;

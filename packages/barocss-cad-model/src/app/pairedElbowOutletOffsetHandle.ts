@@ -1,5 +1,4 @@
-import { CadNumericPolicy, type Brep } from '@barocss/cad';
-import { exactPairedElbowOutletOffsetFrame } from '@barocss/cad/internal/exact-paired-elbow-offset';
+import { CadNumericPolicy, queryFaceEditCapabilities, type Brep } from '@barocss/cad';
 import { isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, type StudioDoc } from '../engine/doc';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { bodyKeyFor, featureId } from '../engine/ids';
@@ -61,9 +60,11 @@ function certify(doc: StudioDoc, index: number, ctx: Ctx, source: () => Ctx): Re
   const adjacent = inlet ? 1 : end - 1;
   path.controlPoints[adjacent] = add(path.controlPoints[adjacent], scale(frame.normal, distance / 2));
   path.controlPoints[end] = add(path.controlPoints[end], scale(frame.normal, distance));
-  const moved = exactPairedElbowOutletOffsetFrame(after[0].brep, faceName, {
-    id: featureId(doc.nodes, 1), mode: 'exact', path: { kind: 'curve', id: 'path', ...path },
-  });
+  const moved = queryFaceEditCapabilities(after[0].brep, faceName, {
+    mode: 'offset',
+    families: ['exact-paired-elbow-outlet'],
+    exactSweep: { id: featureId(doc.nodes, 1), mode: 'exact', path: { kind: 'curve', id: 'path', ...path } },
+  }).offset;
   const expected = add(frame.anchor, scale(frame.normal, distance));
   if (!moved || !nearPoint(moved.anchor, expected) || len(sub(moved.normal, frame.normal)) > 1e-12
     || len(sub(face.exact.n, frame.normal)) > 1e-12

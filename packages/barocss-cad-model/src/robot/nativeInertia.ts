@@ -1,5 +1,5 @@
 // Native file boundary only. Public JSON and dynamics keep the default MMGS-to-SI calculation.
-import { type NativeSIUnavailableReason } from '@barocss/cad/internal/native-si-mass';
+import { type NativeSIUnavailableReason } from '@barocss/cad';
 import type { StudioDoc } from '../engine/doc';
 import type { BodyResult } from '../engine/evaluate';
 import { nativeSIOfBody } from '../engine/nativeMassWire';

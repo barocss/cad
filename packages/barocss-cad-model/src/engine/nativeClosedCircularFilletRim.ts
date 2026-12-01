@@ -1,5 +1,4 @@
-import { faceGeometry, type Brep } from '@barocss/cad';
-import { circularCapReplacementFrame } from '@barocss/cad/internal/bored-cap-offset';
+import { faceGeometry, queryFaceEditCapabilities, type Brep } from '@barocss/cad';
 import type { DisplayEdge, DisplayFace } from './mesh';
 import { nativeCircleOf, sameNativeCircle } from './nativeCircle';
 import { add, len, sub, unit, type Vec3 } from './vec3';
@@ -28,7 +27,7 @@ export function nativeClosedCircularFilletRim(brep: Brep, edge: DisplayEdge, fac
     if (displayWall.length !== 1) return;
     // This existing native certificate checks BOTH cap loops, matching pcurves, reciprocal closed incidence
     // and two nonoverlapping outward half cylinders with their full rational coefficients.
-    const frame = circularCapReplacementFrame(brep, cap.name!), opposite = faceGeometry(other);
+    const frame = queryFaceEditCapabilities(brep, cap.name!, { mode: 'replacement', families: ['circular-cap'] }).replacement, opposite = faceGeometry(other);
     if (!frame || opposite.kind !== 'plane' || frame.normal[2] !== -opposite.n[2] ||
       frame.normal[0] !== 0 || frame.normal[1] !== 0 || opposite.n[0] !== 0 || opposite.n[1] !== 0 ||
       frame.anchor[2] === opposite.o[2]) return;

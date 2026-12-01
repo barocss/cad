@@ -1,5 +1,5 @@
 import { KernelError } from '../core/barocss-error.js';
-import { unsupportedNativeMass } from '../internal/native-si-mass-state.js';
+import { unsupportedSIInertia } from '../brep/mass-si.js';
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { CadPartErrorCode, Part } from '../part/part-model.js';
 import type { FormalPadBudgets, FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
@@ -32,7 +32,7 @@ function refused(error: unknown, fail: Fail): never {
 }
 /** The reference union has MMGS error audits, but no native SI-order accuracy proof. */
 function publicReferenceMass(properties: MassProperties): MassProperties {
-  return Object.freeze(unsupportedNativeMass({ ...properties }, 'combined'));
+  return Object.freeze({ ...properties, siInertia: unsupportedSIInertia('combined') });
 }
 /** Only this fresh evaluation owns a provider. A serialized report supplies no mass authority. */
 export function cylindricalWrapFeature(source: Part, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail): Part {

@@ -1,5 +1,4 @@
-import { reevaluate, type Brep, type CadPartSnapshot, type Surface } from '@barocss/cad';
-import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, offsetExactSemicylinderWallIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted, replaceExactSemicylinderCapIfAdmitted } from '@barocss/cad/internal/exact-cylinder-cap-offset';
+import { applyExactSemicylinderFaceEdit, reevaluate, type Brep, type CadPartSnapshot, type Surface } from '@barocss/cad';
 import { canonical } from '../util/revision';
 import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, radialBoreDeleteFaces, type StudioDoc } from './doc';
 import { featureId } from './ids';
@@ -45,8 +44,9 @@ export function isExactThickenEdit(doc: StudioDoc, snapshot: CadPartSnapshot, in
     const priorIndex = prefix.findIndex(feature => feature.id === target), first = prefix[priorIndex];
     const replayOffset = (prior: { face: string; distance: number }, kind: 'cylinder' | 'plane') => {
       if (first?.kind !== 'offset-face' || first.target !== parent.id || first.face !== prior.face || first.distance !== prior.distance) return;
-      const offset = kind === 'cylinder' ? offsetExactSemicylinderWallIfAdmitted : offsetExactSemicylinderCapIfAdmitted;
-      return offset(original.brep, prior.face, source, prior.distance);
+      return applyExactSemicylinderFaceEdit(original.brep, source, {
+        kind: kind === 'cylinder' ? 'offset-wall' : 'offset-cap', face: prior.face, distance: prior.distance,
+      });
     };
     let expected: Brep | undefined;
     if (node.kind === 'replace-face' && edit.kind === 'replace-face') {
@@ -55,9 +55,9 @@ export function isExactThickenEdit(doc: StudioDoc, snapshot: CadPartSnapshot, in
       if (beforeWall) {
         const before = replayOffset(beforeWall.prior, 'cylinder');
         if (!before) return false;
-        expected = replaceExactSemicylinderCapAfterWallIfAdmitted(before, face, source, beforeWall.prior, plane);
+        expected = applyExactSemicylinderFaceEdit(before, source, { kind: 'replace-cap-after-wall', face, prior: beforeWall.prior, plane });
       } else {
-        expected = replaceExactSemicylinderCapIfAdmitted(original.brep, face, source, plane);
+        expected = applyExactSemicylinderFaceEdit(original.brep, source, { kind: 'replace-cap', face, plane });
       }
     } else if (node.kind === 'offset-face' && edit.kind === 'offset-face') {
       const distance = node.target ? resolveOffsetPlaneDistance(doc, node.target, node, prefix, build) : node.distance;
@@ -66,19 +66,23 @@ export function isExactThickenEdit(doc: StudioDoc, snapshot: CadPartSnapshot, in
         const { prior } = second;
         const before = replayOffset(prior, second.priorKind);
         if (!before) return false;
-        const apply = second.mixed ? offsetExactSemicylinderMixedOffsetIfAdmitted : offsetExactSemicylinderSecondWallIfAdmitted;
-        expected = apply(before, face, source, prior, edit.distance);
+        expected = applyExactSemicylinderFaceEdit(before, source, {
+          kind: second.mixed ? 'offset-mixed' : 'offset-second-wall', face, prior, distance: edit.distance,
+        });
       } else if (beforeReplace) {
         const priorFace = beforeReplace.prior.faces[0];
         if (first?.kind !== 'replace-face' || first.target !== parent.id || first.face !== priorFace) return false;
         const plane = resolveReplacementPlane(doc, beforeReplace.prior, prefix.slice(0, priorIndex), build);
         if (canonical(plane) !== canonical(first.plane)) return false;
-        const before = replaceExactSemicylinderCapIfAdmitted(original.brep, priorFace, source, plane);
+        const before = applyExactSemicylinderFaceEdit(original.brep, source, { kind: 'replace-cap', face: priorFace, plane });
         if (!before) return false;
-        expected = offsetExactSemicylinderWallAfterReplacementIfAdmitted(before, face, source, { face: priorFace, plane }, edit.distance);
+        expected = applyExactSemicylinderFaceEdit(before, source, {
+          kind: 'offset-wall-after-replacement', face, prior: { face: priorFace, plane }, distance: edit.distance,
+        });
       } else {
-        const offset = radial ? offsetExactSemicylinderWallIfAdmitted : offsetExactSemicylinderCapIfAdmitted;
-        expected = offset(original.brep, face, source, edit.distance);
+        expected = applyExactSemicylinderFaceEdit(original.brep, source, {
+          kind: radial ? 'offset-wall' : 'offset-cap', face, distance: edit.distance,
+        });
       }
     }
     return expected !== undefined && canonical(expected) === canonical(brep);

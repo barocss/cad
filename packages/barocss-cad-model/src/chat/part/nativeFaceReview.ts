@@ -1,5 +1,4 @@
-import { faceGeometry, type Brep } from '@barocss/cad';
-import { readTwoThroughBorePlate } from '@barocss/cad/internal/bored-cap-offset';
+import { faceGeometry, inspectTwoThroughBorePlate, type Brep } from '@barocss/cad';
 import type { StudioDoc } from '../../engine/doc';
 import { partBreps, type BodyResult } from '../../engine/evaluate';
 import { revisionOf } from '../../util/revision';
@@ -16,13 +15,13 @@ export function nativeFaceReview(state: ChatState, doc: StudioDoc, bodies: reado
   const keys = new Set(bodies.map(body => body.key));
   const native = placed ?? partBreps(doc).filter(({ key }) => keys.has(key));
   const owners = native.flatMap(({ key, brep }) => brep.faces.map(face => ({ key, brep, face })));
-  const reviewedPlates = new Map<Brep, ReturnType<typeof readTwoThroughBorePlate>>();
+  const reviewedPlates = new Map<Brep, ReturnType<typeof inspectTwoThroughBorePlate>>();
   function throughBorePlate(brep: Brep) {
-    if (!reviewedPlates.has(brep)) reviewedPlates.set(brep, readTwoThroughBorePlate(brep));
+    if (!reviewedPlates.has(brep)) reviewedPlates.set(brep, inspectTwoThroughBorePlate(brep));
     return reviewedPlates.get(brep);
   }
   const faces = [];
-  const boredPlates = new Map<string, NonNullable<ReturnType<typeof readTwoThroughBorePlate>>>();
+  const boredPlates = new Map<string, NonNullable<ReturnType<typeof inspectTwoThroughBorePlate>>>();
   const pinnedPlates = review && 'throughBorePlates' in review ? review.throughBorePlates : undefined;
   for (const name of names) {
     const matches = owners.filter(({ face }) => (face.name ?? face.id) === name);

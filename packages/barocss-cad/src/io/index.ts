@@ -1,0 +1,17 @@
+// Public file-exchange subpath (`@barocss/cad/io`): STEP, IGES, STL, and DXF readers and writers.
+export {
+  exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes,
+  stepProductNameHasLoss, stepTessellatedChars, stepValidationProperties, compareValidationProperties,
+  type StepExportOptions, type StepValidationProperties, type ValidationCheck,
+} from './step.js';
+export { stepGeometryRecipeKey } from './step-import.js';
+export { exportIGES, type IGESObjectReport, type IGESExportReport } from './iges.js';
+export { importIGES, validateIGESImport, IGESImportError, IGESImportDiagnosticCode } from './iges-import.js';
+export type { IGESImportOptions, IGESImportEntity, IGESImportReport, IGESImportResult } from './iges-import.js';
+export { encodeBinaryStl } from './stl.js';
+export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './dxf-writer.js';
+export type {
+  DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock,
+  DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY,
+  DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode,
+} from './dxf-writer.js';

@@ -1,7 +1,6 @@
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
 import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec } from '../core/own-data.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
-import { transferNativeMassBasis } from '../internal/native-si-mass-state.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational, type SectionFraction } from '../section-rational-internal.js';
 import type { Part } from '../part/part-model.js';
@@ -327,7 +326,6 @@ function publicProperties(data: MomentData, density: number, ctx: Context): { pr
   const local = solidMassFromIntegrals(estimates, density, 'closed-form'), shift = ctx.nearest(data.zCenter);
   const worldZ = local.centroid[2] + shift;
   const properties: MassProperties = { ...local, centroid: [local.centroid[0], local.centroid[1], worldZ] };
-  transferNativeMassBasis(local, properties);
   const center = [quotient(I[1], I[0], ctx), quotient(I[2], I[0], ctx), quotient(I[3], I[0], ctx)];
   const centroid = [center[0], center[1], plus(center[2], ctx.round(data.zCenter), ctx)];
   const qxx = minus(I[4], quotient(square(I[1], ctx), I[0], ctx), ctx), qyy = minus(I[5], quotient(square(I[2], ctx), I[0], ctx), ctx), qzz = minus(I[6], quotient(square(I[3], ctx), I[0], ctx), ctx);

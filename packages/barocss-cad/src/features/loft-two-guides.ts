@@ -1,7 +1,6 @@
 import { BrepError, buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
-import { transferNativeMassBasis } from '../internal/native-si-mass-state.js';
 import { registerTwoGuideLoftDisplay } from '../internal/two-guide-loft-display.js';
 import type { Curve, Point } from '../types.js';
 import { capSurface, ExtrudedProfileLimits, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
@@ -183,9 +182,7 @@ function buildTwoGuideLoft(input: LoftInput, guides: NonNullable<LoftInput['guid
   const origin = lo.points[0], integrals = sliceIntegrals(rows, origin, hi.z - lo.z);
   return { brep, mass: (density: number) => {
     const local = solidMassFromIntegrals(integrals, density, 'quadrature');
-    const result = { ...local, centroid: local.centroid.map((x, i) => x + origin[i]) as Point };
-    transferNativeMassBasis(local, result);
-    return result;
+    return { ...local, centroid: local.centroid.map((x, i) => x + origin[i]) as Point };
   } };
 }
 

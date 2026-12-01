@@ -1,5 +1,4 @@
-import { exportStep, faceGeometry, shaftSolid, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
-import { boreWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
+import { exportStep, faceGeometry, queryFaceEditCapabilities, shaftSolid, stepGeometryRecipeKey, type Brep } from '@barocss/cad';
 import { bodyMesh, type CylinderDisplayTier, type DisplayMesh } from './mesh';
 import { cross, dot, len, sub, unit } from './vec3';
 import { twoStepShaftDimensions } from './twoStepShaftGeometry';
@@ -58,9 +57,9 @@ function uprightTube(base: DisplayMesh, brep: Brep): boolean {
     const support = faceGeometry(face);
     return support.kind === 'cylinder' && support.out === -1;
   });
-  const frame = inward?.name && boreWallOffsetFrame(brep, inward.name);
-  if (!frame || caps.length !== 2 || walls.length !== 2 || !walls.some(wall => wall.nativeFaces?.length === 2
-    && frame.faces.every(name => wall.nativeFaces!.some(member => member.name === name)))
+  const frame = inward?.name ? queryFaceEditCapabilities(brep, inward.name, { mode: 'offset', families: ['bore-wall'] }).offset : undefined;
+  if (!frame?.faces || caps.length !== 2 || walls.length !== 2 || !walls.some(wall => wall.nativeFaces?.length === 2
+    && frame.faces!.every(name => wall.nativeFaces!.some(member => member.name === name)))
     || !caps.every(cap => cap.exact?.kind === 'plane' && Math.abs(cap.exact.n[2]) === 1)) return false;
   const extent = Math.max(1, ...base.bounds.min.map(Math.abs), ...base.bounds.max.map(Math.abs)), tolerance = 64 * Number.EPSILON * extent;
   if (!walls.every(wall => nativeTubeWall(wall, brep, tolerance)) || new Set(walls.flatMap(wall => wall.nativeFaces!.map(member => member.name))).size !== 4) return false;

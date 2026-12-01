@@ -1,10 +1,5 @@
 // Offset face owns a native cap snapshot. Display data identifies the pick only; it never authors a profile.
-import { CadNumericPolicy, CadPartLimits, brepFromPrismatic, checkBrep, prismaticFromProfile, prismaticMassProperties, reevaluate, transformBrep, type Brep, type BrepFace, type Curve, type Surface } from '@barocss/cad';
-import { boxCapOffsetFrame, boxWallOffsetFrame, draftedFaceOffsetFrame } from '@barocss/cad/internal/drafted-cap-offset';
-import { annularCapReplacementFrame, boredCapOffsetFrame, boredPlateWallOffsetFrame, boreWallOffsetFrame, circularWallOffsetFrame } from '@barocss/cad/internal/bored-cap-offset';
-import { exactSemicylinderBoredOuterWallOffsetFrame, exactSemicylinderCapOffsetFrame, exactSemicylinderMixedOffsetFrame, exactSemicylinderSecondWallOffsetFrame, exactSemicylinderWallOffsetAfterReplacementFrame, exactSemicylinderWallOffsetFrame } from '@barocss/cad/internal/exact-cylinder-cap-offset';
-import { exactPairedElbowOutletOffsetFrame, exactPerpendicularAnnularInletOffsetFrame, exactPerpendicularAnnularOutletOffsetFrame } from '@barocss/cad/internal/exact-paired-elbow-offset';
-import { prismWallOffsetFrame } from '@barocss/cad/internal/prism-wall-offset';
+import { CadNumericPolicy, CadPartLimits, brepFromPrismatic, checkBrep, prismaticFromProfile, prismaticMassProperties, queryFaceEditCapabilities, reevaluate, transformBrep, type Brep, type BrepFace, type Curve, type Surface } from '@barocss/cad';
 import { fillFeaturePatternSpec } from '@barocss/cad/api';
 import { finiteBinary64Integer } from '../engine/binary64';
 import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, leafBodies, perpendicularAnnularOffsetEnd, type SketchNode, type StudioDoc } from '../engine/doc';
@@ -370,7 +365,11 @@ function boredWallFrame(doc: StudioDoc, cutIndex: number, bore: NonNullable<Retu
   const tool = outputs.find(output => output.id === toolId && output.feature === toolId)?.brep;
   if (!stock || !tool) return;
   // The frame's native check owns the material-side witness and verifies that the through bore is complete.
-  const frame = exactSemicylinderBoredOuterWallOffsetFrame(current, stock, tool, bore.wallFace, bore.capFace);
+  const frame = queryFaceEditCapabilities(current, bore.wallFace, {
+    mode: 'offset',
+    families: ['exact-semicylinder-bored-outer-wall'],
+    exactSemicylinderBore: { stock, tool, capFace: bore.capFace },
+  }).offset;
   if (frame) return { anchor: [...frame.anchor] as XYZ, normal: [...frame.normal] as XYZ };
 }
 
@@ -387,12 +386,14 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       || isPairedElbowInletOffsetSource(ctx.doc.nodes, ref.node, display.name))) {
     currentOffsetBody(ctx.doc, body);
     const { brep } = nativeOffsetBody(ctx, body, display);
-    const readFrame = perpendicularEnd === 'start' ? exactPerpendicularAnnularInletOffsetFrame
-      : perpendicularEnd === 'end' ? exactPerpendicularAnnularOutletOffsetFrame : exactPairedElbowOutletOffsetFrame;
-    const frame = readFrame(brep, display.name, {
-      id: featureId(ctx.doc.nodes, ref.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...node.path },
-    });
-    if (frame) return { parent: ref, face: display.name, ...frame,
+    const sweepFamily = perpendicularEnd === 'start' ? 'exact-perpendicular-annular-inlet'
+      : perpendicularEnd === 'end' ? 'exact-perpendicular-annular-outlet' : 'exact-paired-elbow-outlet';
+    const frame = queryFaceEditCapabilities(brep, display.name, {
+      mode: 'offset',
+      families: [sweepFamily],
+      exactSweep: { id: featureId(ctx.doc.nodes, ref.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...node.path } },
+    }).offset;
+    if (frame) return { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal,
       allowsPlane: !!sweepOffsetPlaneSource(ctx.doc.nodes, ref.node, display.name) };
   }
   const bore = exactSemicylinderRadialBoreSource(ctx.doc.nodes, ref.node, ctx.doc.parameters);
@@ -423,17 +424,31 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       const id = featureId(ctx.doc.nodes, ref.node), prior = snapshotOf(ctx.doc).document.features.find(feature => feature.id === id);
       if (prior?.kind !== 'replace-face' || prior.target !== source.id || prior.face !== replaced.prior.faces[0])
         return missing('the linked upper-cap replacement is missing or changed.');
-      const frame = exactSemicylinderWallOffsetAfterReplacementFrame(brep, display.name, authored, { face: prior.face, plane: prior.plane });
+      const frame = queryFaceEditCapabilities(brep, display.name, {
+        mode: 'offset',
+        families: ['exact-semicylinder-wall-after-replacement'],
+        exactSemicylinder: authored,
+        priorCapReplacement: { face: prior.face, plane: prior.plane },
+      }).offset;
       return frame ? radialOffsetPick(ref, display.name, current, frame)
         : unsupported('the original wall after upper-cap replacement could not be certified.');
     }
-    const pairedFrame = second?.mixed ? exactSemicylinderMixedOffsetFrame : exactSemicylinderSecondWallOffsetFrame;
-    const frame = second ? pairedFrame(brep, display.name, authored, second.prior)
-      : (radial ? exactSemicylinderWallOffsetFrame : exactSemicylinderCapOffsetFrame)(brep, display.name, authored);
+    const frame = second
+      ? queryFaceEditCapabilities(brep, display.name, {
+        mode: 'offset',
+        families: [second.mixed ? 'exact-semicylinder-mixed' : 'exact-semicylinder-second-wall'],
+        exactSemicylinder: authored,
+        priorWallOffset: second.prior,
+      }).offset
+      : queryFaceEditCapabilities(brep, display.name, {
+        mode: 'offset',
+        families: [radial ? 'exact-semicylinder-wall' : 'exact-semicylinder-cap'],
+        exactSemicylinder: authored,
+      }).offset;
     if (!frame) return unsupported(radial ? 'the original cylindrical wall could not be certified for radial offset.'
       : 'the original axial cap of the Exact semicylinder could not be certified.');
     return radial ? radialOffsetPick(ref, display.name, current, frame)
-      : { parent: ref, face: display.name, ...frame, allowsPlane: !second };
+      : { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: !second };
   }
   if (display.exact?.kind === 'cylinder') {
     const plate = isBoredPlateHole(ctx.doc.nodes, ref.node), tube = isAnnularReplacementSource(ctx.doc.nodes, ref.node);
@@ -447,8 +462,11 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       return missing('the cylindrical wall must resolve to both native wall faces.');
     const [face] = members;
     const bore = plate || (tube && acceptedFace.nativeBoreDiameter !== undefined);
-    const frame = (bore ? boreWallOffsetFrame : circularWallOffsetFrame)(natives[0].brep, face);
-    if (!frame || frame.faces.length !== members.length || !frame.faces.every(name => members.includes(name)))
+    const frame = queryFaceEditCapabilities(natives[0].brep, face, {
+      mode: 'offset',
+      families: [bore ? 'bore-wall' : 'circular-wall'],
+    }).offset;
+    if (!frame?.faces || frame.faces.length !== members.length || !frame.faces.every(name => members.includes(name)))
       return unsupported('the radial offset needs two native faces on one complete cylindrical wall.');
     return radialOffsetPick(ref, face, current, frame);
   }
@@ -460,9 +478,10 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
     const sign = display.name === `${stock.id}.top` ? 1 : display.name === `${stock.id}.bottom` ? -1 : undefined;
     if (sign === undefined) return unsupported('only an original annular cap supports a signed offset.');
     currentOffsetBody(ctx.doc, body);
-    const { brep } = nativeOffsetBody(ctx, body, display), frame = annularCapReplacementFrame(brep, display.name);
+    const { brep } = nativeOffsetBody(ctx, body, display);
+    const frame = queryFaceEditCapabilities(brep, display.name, { mode: 'replacement', families: ['annular-cap'] }).replacement;
     if (!frame || !samePoint(frame.normal, [0, 0, sign])) return unsupported('the complete native annulus could not be certified.');
-    return { parent: ref, face: display.name, ...frame, allowsPlane: false };
+    return { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: false };
   }
   const boredPlate = isBoredPlateOffsetSource(ctx.doc.nodes, ref.node);
   const box = isBoxCapOffsetSource(ctx.doc.nodes, ref.node);
@@ -478,10 +497,14 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
   if (!box && node.kind === 'extrude' && !node.draft && ((!hex && !polygonWall) || axis === 'z')) return undefined;
   currentOffsetBody(ctx.doc, body);
   const { brep } = nativeOffsetBody(ctx, body, display);
-  const frame = boredPlate ? boredCapOffsetFrame(brep, display.name) ?? boredPlateWallOffsetFrame(brep, display.name)
-    : box ? (boxCap ? boxCapOffsetFrame : boxWallOffsetFrame)(brep, display.name)
-      : draftedFaceOffsetFrame(brep, display.name) ?? prismWallOffsetFrame(brep, display.name, polygonWall);
-  return frame ? { parent: ref, face: display.name, ...frame, allowsPlane: !boredPlate && !box } : undefined;
+  const frame = queryFaceEditCapabilities(brep, display.name, {
+    mode: 'offset',
+    families: boredPlate ? ['bored-cap', 'bored-plate-wall']
+      : box ? [boxCap ? 'box-cap' : 'box-wall']
+        : ['drafted-face', 'prism-wall'],
+    allowOriginalPolygon: polygonWall,
+  }).offset;
+  return frame ? { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: !boredPlate && !box } : undefined;
 }
 
 /** Current native semantic identity is resolved before qualification; every returned snapshot is owned. */

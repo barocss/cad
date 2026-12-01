@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loftSolid, checkBrep, evaluateSurface, surfaceDomain, tessellateBrep } from '../dist/index.js';
+import { loftSolid, checkBrep, evaluateSurface, surfaceDomain, tessellateBrep, readNativeSIInertia } from '../dist/index.js';
 import { framedNurbsLoftSolid } from '../dist/features/framed-nurbs-loft.js';
-import { readNativeSIInertia } from '../dist/internal/native-si-mass-state.js';
 
 const square = w => [[0, 0], [w, 0], [w, w], [0, w]].map(start => ({ kind: 'line', start }));
 const circle = r => [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }];

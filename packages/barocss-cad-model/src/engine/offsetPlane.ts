@@ -1,12 +1,7 @@
 import {
-  CadNumericPolicy, CadPartLimits, checkOutput, evaluateCadPart, faceGeometry,
+  CadNumericPolicy, CadPartLimits, checkOutput, evaluateCadPart, faceGeometry, queryFaceEditCapabilities,
   type Brep, type CadPartDocument, type CadPartFeature, type CadPartOutput, type CadPartSnapshot,
 } from '@barocss/cad';
-import { boxFaceReplacementFrame, draftedCapReplacementFrame, draftedFaceOffsetFrame, draftedWallReplacementFrame } from '@barocss/cad/internal/drafted-cap-offset';
-import { annularCapReplacementFrame, boredCapReplacementFrame, circularCapReplacementFrame } from '@barocss/cad/internal/bored-cap-offset';
-import { exactSemicylinderCapOffsetFrame, exactSemicylinderCapReplacementAfterWallFrame, exactSemicylinderCapReplacementFrame } from '@barocss/cad/internal/exact-cylinder-cap-offset';
-import { exactPairedElbowOutletOffsetFrame, exactPerpendicularAnnularInletOffsetFrame, exactPerpendicularAnnularOutletOffsetFrame } from '@barocss/cad/internal/exact-paired-elbow-offset';
-import { prismCapReplacementFrame, prismWallOffsetFrame, prismWallReplacementFrame } from '@barocss/cad/internal/prism-wall-offset';
 import { exactSemicylinderCapAfterWall, exactSemicylinderCapSource, isPairedFiveSpanCapPlaneSource, isStraightPolygonOffsetSource, pairedFiveSpanOppositeReplacementSourceIndex, sweepOffsetPlaneSource, type OffsetFaceNode, type OffsetPlaneRef, type ReplaceFaceNode, type StudioDoc } from './doc';
 import { featureId } from './ids';
 import { refusal } from './refusal';
@@ -84,21 +79,28 @@ export function resolveOffsetPlaneDistance(doc: StudioDoc, binding: OffsetPlaneR
   let frame: { anchor: Vec3; normal: Vec3 } | undefined;
   if (owner?.kind === 'sweep-curve') {
     if (sweepCap) {
-      const readFrame = sweepCap === 'paired' ? exactPairedElbowOutletOffsetFrame
-        : sweepCap === 'perpendicular-annular-inlet' ? exactPerpendicularAnnularInletOffsetFrame
-        : exactPerpendicularAnnularOutletOffsetFrame;
-      frame = readFrame(source, face, {
-        id: featureId(doc.nodes, node.parent.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...owner.path },
-      });
+      const family = sweepCap === 'paired' ? 'exact-paired-elbow-outlet'
+        : sweepCap === 'perpendicular-annular-inlet' ? 'exact-perpendicular-annular-inlet'
+        : 'exact-perpendicular-annular-outlet';
+      frame = queryFaceEditCapabilities(source, face, {
+        mode: 'offset',
+        families: [family],
+        exactSweep: { id: featureId(doc.nodes, node.parent.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...owner.path } },
+      }).offset;
     }
   } else if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder') {
     const cap = exactSemicylinderCapSource(doc.nodes, node.parent.node, doc.parameters);
-    if (cap?.faces.includes(face)) frame = exactSemicylinderCapOffsetFrame(source, face, {
-      id: cap.id, surface: { ...owner.surface, kind: 'surface', id: 'surface' }, thickness: cap.thickness, side: owner.side,
-    });
+    if (cap?.faces.includes(face)) frame = queryFaceEditCapabilities(source, face, {
+      mode: 'offset',
+      families: ['exact-semicylinder-cap'],
+      exactSemicylinder: { id: cap.id, surface: { ...owner.surface, kind: 'surface', id: 'surface' }, thickness: cap.thickness, side: owner.side },
+    }).offset;
   } else {
-    frame = draftedFaceOffsetFrame(source, face)
-      ?? prismWallOffsetFrame(source, face, isStraightPolygonOffsetSource(doc.nodes, owner));
+    frame = queryFaceEditCapabilities(source, face, {
+      mode: 'offset',
+      families: ['drafted-face', 'prism-wall'],
+      allowOriginalPolygon: isStraightPolygonOffsetSource(doc.nodes, owner),
+    }).offset;
   }
   if (!frame) throw missing('the original face no longer supports this direct edit.');
   const plane = checkedPlane(target, binding, missing);
@@ -121,16 +123,23 @@ export function resolveReplacementPlane(doc: StudioDoc, node: ReplaceFaceNode, p
   if (owner?.kind === 'thicken' && owner.mode === 'exact-cylinder') {
     const cap = paired?.source ?? exactSemicylinderCapSource(doc.nodes, node.parent.node, doc.parameters);
     const authored = cap && { id: cap.id, surface: { ...owner.surface, kind: 'surface' as const, id: 'surface' }, thickness: cap.thickness, side: owner.side };
-    const frame = authored && (paired ? exactSemicylinderCapReplacementAfterWallFrame(source, face, authored, paired.prior)
-      : exactSemicylinderCapReplacementFrame(source, face, authored));
+    const frame = authored && queryFaceEditCapabilities(source, face, {
+      mode: 'replacement',
+      families: [paired ? 'exact-semicylinder-cap-after-wall' : 'exact-semicylinder-cap'],
+      exactSemicylinder: authored,
+      ...(paired ? { priorWallOffset: paired.prior } : {}),
+    }).replacement;
     if (!frame) throw missing('pick the original upper cap of an Exact semicylinder.');
   } else if (owner?.kind === 'sweep-curve') {
-    if (!pairedCap || !exactPairedElbowOutletOffsetFrame(source, face, {
-      id: featureId(doc.nodes, originalSweep ?? node.parent.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...owner.path },
-    })) throw missing('pick the original straight inlet or outlet of the five-span paired Exact Sweep.');
-  } else if (!boxFaceReplacementFrame(source, face) && !draftedCapReplacementFrame(source, face) &&
-      !draftedWallReplacementFrame(source, face) && !prismCapReplacementFrame(source, face) && !prismWallReplacementFrame(source, face) &&
-      !boredCapReplacementFrame(source, face) && !circularCapReplacementFrame(source, face) && !annularCapReplacementFrame(source, face)) {
+    if (!pairedCap || !queryFaceEditCapabilities(source, face, {
+      mode: 'replacement',
+      families: ['exact-paired-elbow-outlet'],
+      exactSweep: { id: featureId(doc.nodes, originalSweep ?? node.parent.node), mode: 'exact', path: { kind: 'curve', id: 'path', ...owner.path } },
+    }).replacement) throw missing('pick the original straight inlet or outlet of the five-span paired Exact Sweep.');
+  } else if (!queryFaceEditCapabilities(source, face, {
+    mode: 'replacement',
+    families: ['box-face', 'drafted-cap', 'drafted-wall', 'prism-cap', 'prism-wall', 'bored-cap', 'circular-cap', 'annular-cap'],
+  }).replacement) {
     throw missing('the original face no longer supports replacement.');
   }
   const plane = checkedPlane(target, node.target, missing);
