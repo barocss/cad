@@ -37,7 +37,7 @@
   position: absolute;
   left: calc(var(--rail-w, 116px) + 12px);
   right: 12px;
-  bottom: calc(52px + var(--history-height, 0px));
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 28px);
   z-index: 13;
   display: flex;
   justify-content: center;

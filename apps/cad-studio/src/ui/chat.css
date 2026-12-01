@@ -3,7 +3,11 @@
 /* (G12a: in the chat column, full height: no longer placed over the viewport.) */
 .chat { padding: 8px; display: flex; flex-direction: column; min-height: 0; }
 .chat-col .chat.card { border: 0; border-radius: 0; box-shadow: none; background: transparent; backdrop-filter: none; }
-.chat .card-title .tool.small { width: 22px; height: 22px; }
+.chat > .card-title { gap: 4px; min-width: 0; }
+.chat > .card-title .ai-runtime-root { flex-shrink: 0; }
+.chat > .card-title .ai-runtime-label { max-width: 72px; }
+.chat > .card-title .chat-autonomy { min-width: 0; flex: 0 1 112px; max-width: 118px; }
+.chat .card-title .tool.small { flex-shrink: 0; width: 22px; height: 22px; }
 .chat-log { flex: 1; min-height: 60px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px; font-size: 12px; line-height: 1.45; }
 .chat-msg { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-msg.user { align-self: flex-end; max-width: 88%; padding: 5px 9px; border-radius: 8px 8px 2px 8px; background: var(--accent-soft); color: var(--text); }

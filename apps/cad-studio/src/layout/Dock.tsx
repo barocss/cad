@@ -8,8 +8,8 @@ import { CHAT_STRIP } from './useLayout';
  * floats over another panel. Where the window has no room for it beside the centre it is a strip at the stage's right
  * edge, and its button opens it as a sheet over the viewport (over no other panel).
  */
-export function Dock({ width, docked, sheet, onSheet, children }: {
-  width: number; docked: boolean; sheet: boolean; onSheet(open: boolean): void; children: ReactNode;
+export function Dock({ width, docked, sheet, sheetRightOffset = 0, onSheet, children }: {
+  width: number; docked: boolean; sheet: boolean; sheetRightOffset?: number; onSheet(open: boolean): void; children: ReactNode;
 }) {
   // (A plain scroll column: Radix's ScrollArea lets wide content grow past it, and the panels are as wide as they are.)
   const body = <div className="dock-scroll"><div className="dock-body">{children}</div></div>;
@@ -19,6 +19,6 @@ export function Dock({ width, docked, sheet, onSheet, children }: {
       <button className={'tool' + (sheet ? ' on' : '')} aria-label={sheet ? 'Close the dock' : 'Open the dock'} title={sheet ? 'Close the dock' : 'The Browser, the inspector and the panels'} onClick={() => onSheet(!sheet)}>
         <Icon name={sheet ? 'right_panel_close' : 'right_panel_open'} /></button>
     </div>
-    {sheet && <aside className="dock sheet" style={{ width, right: CHAT_STRIP }} aria-label="Dock">{body}</aside>}
+    {sheet && <aside className="dock sheet" style={{ width, right: CHAT_STRIP + sheetRightOffset }} aria-label="Dock">{body}</aside>}
   </>;
 }

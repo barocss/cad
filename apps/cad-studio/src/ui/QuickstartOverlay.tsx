@@ -45,12 +45,12 @@ export function QuickstartOverlay({
   }, [onDismiss, runtimeOpen]);
 
   const handleSubmit = () => {
-    const trimmed = prompt.trim();
-    if (!trimmed) return;
     if (!resolvedRuntime.enabled) {
       setRuntimeOpen(true);
       return;
     }
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
     onSubmitPrompt(trimmed);
     setPrompt('');
   };
@@ -119,7 +119,7 @@ export function QuickstartOverlay({
             aria-label="Quickstart AI prompt"
             placeholder={resolvedRuntime.enabled
               ? 'Describe a part or edit (e.g. “60×40×6 mounting plate with four M4 corner holes”)…'
-              : 'Describe a part — click Generate or the runtime pill to add a BYOK key or Cloud Trial…'}
+              : 'Describe a part — click Connect AI or the runtime pill to add a BYOK key or Cloud Trial…'}
             value={prompt}
             onChange={e => setPrompt(e.currentTarget.value)}
             onKeyDown={e => e.stopPropagation()}
@@ -127,7 +127,7 @@ export function QuickstartOverlay({
           <button
             type="submit"
             className="primary quickstart-submit"
-            disabled={!prompt.trim()}
+            disabled={resolvedRuntime.enabled && !prompt.trim()}
           >
             {resolvedRuntime.enabled ? 'Generate' : 'Connect AI'}
           </button>

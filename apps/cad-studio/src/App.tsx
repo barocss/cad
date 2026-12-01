@@ -15,6 +15,7 @@ import { StepExportPanel } from './files/StepExportPanel';
 import { ChatColumn } from './layout/ChatColumn';
 import { Dock } from './layout/Dock';
 import { PreviewSection } from './layout/PreviewSection';
+import { CHAT_STRIP } from './layout/useLayout';
 import { createStudioStore, StudioStoreProvider } from './state/store';
 import { useVariantExplorer } from './state/useVariantExplorer';
 import { indexedDbBlobStore } from './ui/blobStore';
@@ -47,7 +48,7 @@ function StudioShell() {
     instanceSel, directSel, selBodies, workspace, rendering, drawing, sketch, setSketch, sketchModeButton,
     leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink,
-    active, activeStore, layout, chat, setChat, dockDocked, dockEdge, historyLeft, historyLayout,
+    active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout,
     open, save, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
     sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
@@ -336,7 +337,8 @@ function StudioShell() {
         <VariantParameterScrubber controller={variantExplorer} />
       </div>
 
-      <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
+      {!dockHidden && (
+      <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} sheetRightOffset={chatColumnShown ? layout.chatShown : CHAT_STRIP} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
         {dockDocked && hud ? hud : stepAsk ? (
           <StepExportPanel controller={modelExports} />
         ) : routePanelOpen ? (
@@ -382,6 +384,7 @@ function StudioShell() {
           />
         )}
       </Dock>
+      )}
 
       <ChatColumn
         side="right"
