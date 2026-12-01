@@ -5,10 +5,14 @@
 import { projectBrepHiddenLines, type Brep, type BrepProjection } from '@barocss/cad';
 import {
   encodePng as png,
+  explodeBreps,
   rasterDepthTriangle,
   rasterSegment,
   renderInspectionSheet,
+  renderVisualDiff,
+  type InspectionLabelMode,
   type InspectionMesh,
+  type VisualDiffViewSummary,
 } from '@barocss/cad-projection';
 import { withNode } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
@@ -40,10 +44,45 @@ export interface ViewsResult {
   image: string;
   imageSha256: string;
   legend: Record<string, string>;
-  views: Record<string, { visible_faces: string[]; mm_per_px: number }>;
+  edgeLegend?: Record<string, string>;
+  views: Record<string, { visible_faces: string[]; visible_edges?: string[]; mm_per_px: number }>;
   layout: string;
   notes: string[];
   orientation?: 'opposite';
+  labelMode?: InspectionLabelMode;
+  exploded?: { factor: number; movedBodies: number };
+}
+
+export interface DiffViewOptions {
+  orientation?: 'opposite';
+  baseline: 'turnBase' | 'proposal';
+  explode?: number;
+}
+
+export interface DiffSummary {
+  changed: boolean;
+  baseline: 'turnBase' | 'proposal';
+  totalChangedPixels: number;
+  changedPixelRatio: number;
+  addedPixels: number;
+  removedPixels: number;
+  modifiedDepthPixels: number;
+  unchangedPixels: number;
+  addedFaces: string[];
+  removedFaces: string[];
+  views: Record<string, VisualDiffViewSummary>;
+}
+
+export interface DiffViewsResult {
+  image: string;
+  imageSha256: string;
+  legend: Record<string, string>;
+  views: Record<string, VisualDiffViewSummary>;
+  layout: string;
+  notes: string[];
+  orientation?: 'opposite';
+  exploded?: { factor: number; movedBodies: number };
+  diff: DiffSummary;
 }
 
 const cache = new Map<string, { doc: WeakRef<StudioDoc>; bodies: WeakRef<readonly BodyResult[]>; result: ViewsResult }>();
@@ -155,10 +194,12 @@ export async function renderDirectViews(doc: StudioDoc): Promise<(ViewsResult & 
   };
 }
 
-interface SolidViewOptions {
+export interface SolidViewOptions {
   highlight?: readonly string[];
   section?: { axis: 'x' | 'y' | 'z'; at: number };
   orientation?: 'opposite';
+  labels?: InspectionLabelMode;
+  explode?: number;
 }
 
 export async function renderViews(
@@ -199,6 +240,18 @@ export async function renderViews(
   return result;
 }
 
+function translateMesh(mesh: DisplayMesh, offset: readonly [number, number, number]): DisplayMesh {
+  if (offset[0] === 0 && offset[1] === 0 && offset[2] === 0) return mesh;
+  const src = mesh.positions;
+  const positions = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i += 3) {
+    positions[i] = src[i] + offset[0];
+    positions[i + 1] = src[i + 1] + offset[1];
+    positions[i + 2] = src[i + 2] + offset[2];
+  }
+  return { ...mesh, positions };
+}
+
 /** Paint already verified world-space solids. Both the fill and the hidden lines use these same bodies. */
 export function renderPlacedViews(breps: readonly Brep[], orientation?: 'opposite'): Promise<ViewsResult> {
   return paintSolidViews(breps.map(brep => bodyMesh(brep, 0)), breps, { orientation });
@@ -207,7 +260,20 @@ export function renderPlacedViews(breps: readonly Brep[], orientation?: 'opposit
 async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly Brep[], options: SolidViewOptions): Promise<ViewsResult> {
   const opposite = options.orientation === 'opposite';
   const viewDefs = opposite ? OPPOSITE_VIEWS : VIEWS;
-  const inspectionMeshes: InspectionMesh[] = meshes.map(m => ({
+  const labelMode: InspectionLabelMode = options.labels ?? 'faces';
+
+  let effectiveBreps: readonly Brep[] = breps;
+  let effectiveMeshes: readonly DisplayMesh[] = meshes;
+  let explodedMeta: { factor: number; movedBodies: number } | undefined;
+  if (options.explode !== undefined) {
+    const exploded = explodeBreps(breps, { explodeFactor: options.explode });
+    effectiveBreps = exploded.breps;
+    effectiveMeshes = meshes.map((m, i) => translateMesh(m, exploded.offsets[i] ?? [0, 0, 0]));
+    const movedBodies = exploded.offsets.filter(o => Math.hypot(o[0], o[1], o[2]) > 1e-9).length;
+    explodedMeta = { factor: options.explode, movedBodies };
+  }
+
+  const inspectionMeshes: InspectionMesh[] = effectiveMeshes.map(m => ({
     positions: m.positions,
     indices: m.indices,
     faceOfVertex: m.faceOfVertex,
@@ -218,35 +284,43 @@ async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly B
     }),
   }));
 
-  const inspected = await renderInspectionSheet(inspectionMeshes, breps, {
+  const inspected = await renderInspectionSheet(inspectionMeshes, effectiveBreps, {
     views: VIEW_IDS.map((id: ViewId) => ({
       id,
       view: viewDefs[id],
-      projection: projectionOf(breps, id, opposite),
+      projection: projectionOf(effectiveBreps, id, opposite),
     })),
     ...(opposite ? { viewLabels: { front: 'back', right: 'left' } } : {}),
     cellSize: CELL,
     padding: MARGIN,
     hiddenLines: true,
     shading: 'flat',
-    labels: 'faces',
+    labels: labelMode,
     labelMinPixels: LABEL_MIN_PIXELS,
     ...(options.highlight?.length ? { highlightFaces: options.highlight } : {}),
     frameCells: true,
   });
 
+  const includeEdges = labelMode === 'edges' || labelMode === 'both';
   const out: ViewsResult['views'] = {};
   for (const [viewKey, stats] of Object.entries(inspected.views)) {
-    out[viewKey] = { visible_faces: stats.visibleFaces, mm_per_px: stats.mmPerPx };
+    out[viewKey] = {
+      visible_faces: stats.visibleFaces,
+      ...(includeEdges ? { visible_edges: stats.visibleEdges } : {}),
+      mm_per_px: stats.mmPerPx,
+    };
   }
   const hasHot = (options.highlight?.length ?? 0) > 0;
   return {
     image: base64(inspected.png),
     imageSha256: sha256Hex(inspected.png),
     legend: inspected.legend,
+    ...(includeEdges ? { edgeLegend: inspected.edgeLegend } : {}),
     views: out,
     layout: opposite ? OPPOSITE_LAYOUT : LAYOUT,
     ...(opposite ? { orientation: 'opposite' as const } : {}),
+    ...(options.labels !== undefined ? { labelMode } : {}),
+    ...(explodedMeta ? { exploded: explodedMeta } : {}),
     notes: [
       "edges by the kernel's exact hidden-line projection: solid visible, thin dashed hidden",
       'face fill and labels from the display mesh (to its chord error); a face showing under 60 px is listed but not labelled',
@@ -254,6 +328,81 @@ async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly B
         ? [`cut at ${options.section.axis} = ${options.section.at}, the side ${options.section.axis === 'y' ? 'beyond (y > at)' : `below (${options.section.axis} < at)`} kept: its cut faces look at the ${options.section.axis === 'y' ? 'front' : options.section.axis === 'x' ? 'right' : 'top'} view`]
         : []),
       ...(hasHot ? ['highlighted faces filled red, their labels ringed red'] : []),
+      ...(options.labels !== undefined && options.labels !== 'faces'
+        ? [`Set-of-Mark label mode: ${labelMode}${includeEdges ? ' (blue E1, E2, ... badges index edges in edgeLegend)' : ''}`]
+        : []),
+      ...(explodedMeta
+        ? [`exploded view (factor ${explodedMeta.factor}, ${explodedMeta.movedBodies} ${explodedMeta.movedBodies === 1 ? 'body' : 'bodies'} separated)`]
+        : []),
+    ],
+  };
+}
+
+/** Deterministic Before/After Visual Diff across the standard four-view sheet. */
+export async function renderDiffViews(
+  beforeBreps: readonly Brep[],
+  afterBreps: readonly Brep[],
+  options: DiffViewOptions,
+): Promise<DiffViewsResult | string> {
+  if (!beforeBreps.length && !afterBreps.length) return 'there is no body to diff';
+  const opposite = options.orientation === 'opposite';
+
+  let effectiveBefore: readonly Brep[] = beforeBreps;
+  let effectiveAfter: readonly Brep[] = afterBreps;
+  let explodedMeta: { factor: number; movedBodies: number } | undefined;
+  if (options.explode !== undefined) {
+    const afterExp = afterBreps.length ? explodeBreps(afterBreps, { explodeFactor: options.explode }) : null;
+    const beforeExp = beforeBreps.length
+      ? explodeBreps(beforeBreps, { explodeFactor: options.explode, ...(afterExp ? { center: afterExp.center } : {}) })
+      : null;
+    if (afterExp) effectiveAfter = afterExp.breps;
+    if (beforeExp) effectiveBefore = beforeExp.breps;
+    const movedAfter = afterExp ? afterExp.offsets.filter(o => Math.hypot(o[0], o[1], o[2]) > 1e-9).length : 0;
+    const movedBefore = beforeExp ? beforeExp.offsets.filter(o => Math.hypot(o[0], o[1], o[2]) > 1e-9).length : 0;
+    explodedMeta = { factor: options.explode, movedBodies: Math.max(movedAfter, movedBefore) };
+  }
+
+  const res = await renderVisualDiff(effectiveBefore, effectiveAfter, {
+    orientation: opposite ? 'y+' : 'y-',
+    cellSize: CELL,
+    padding: MARGIN,
+    hiddenLines: false,
+  });
+
+  const viewLabels: Record<string, string> = opposite ? { front: 'back', right: 'left' } : {};
+  const mappedViews: Record<string, VisualDiffViewSummary> = {};
+  for (const [k, v] of Object.entries(res.views)) {
+    mappedViews[viewLabels[k] ?? k] = v;
+  }
+  const totalChangedPixels = res.addedPixels + res.removedPixels + res.modifiedDepthPixels;
+
+  return {
+    image: base64(res.png),
+    imageSha256: sha256Hex(res.png),
+    legend: {},
+    views: mappedViews,
+    layout: opposite ? OPPOSITE_LAYOUT : LAYOUT,
+    ...(opposite ? { orientation: 'opposite' as const } : {}),
+    ...(explodedMeta ? { exploded: explodedMeta } : {}),
+    diff: {
+      changed: totalChangedPixels > 0,
+      baseline: options.baseline,
+      totalChangedPixels,
+      changedPixelRatio: res.changedPixelRatio,
+      addedPixels: res.addedPixels,
+      removedPixels: res.removedPixels,
+      modifiedDepthPixels: res.modifiedDepthPixels,
+      unchangedPixels: res.unchangedPixels,
+      addedFaces: res.addedFaces,
+      removedFaces: res.removedFaces,
+      views: mappedViews,
+    },
+    notes: [
+      'visual diff: green = added geometry, red = removed geometry, saturated green/red = depth change, light gray = unchanged',
+      'dashed red = before visible edges, solid dark = after visible edges',
+      ...(explodedMeta
+        ? [`exploded view (factor ${explodedMeta.factor}, ${explodedMeta.movedBodies} ${explodedMeta.movedBodies === 1 ? 'body' : 'bodies'} separated)`]
+        : []),
     ],
   };
 }

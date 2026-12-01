@@ -8,6 +8,13 @@ import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate
 import { runTool, type ChatState, type Evaluate } from '@barocss/cad-model/chat/tools';
 import { GROUPS, v1Call, v2Result } from '@barocss/cad-model/chat/groups';
 import { TOOLSET } from '@barocss/cad-model/chat/toolset';
+import {
+  buildDynamicToolset,
+  inferWorkspaceMode,
+  resolveDynamicToolCall,
+  type WorkspaceMode,
+} from '@barocss/cad-model/chat/dynamicToolset';
+import type { ToolDefinition } from '@barocss/cad-model/chat/api';
 import { captureOp, type TurnOp } from '@barocss/cad-model/chat/merge';
 import { isObj } from '@barocss/cad-model/util/guards';
 import type { TurnEvent } from './client';
@@ -24,6 +31,8 @@ import {
 } from './studioTurnContext';
 import { formatViewportSnapshotNote, type ViewportSnapshot } from './viewportSnapshot';
 
+export const MAX_TOOL_IMAGES_PER_TURN = 6;
+
 export interface BrowserAiImage {
   media_type: string;
   data: string;
@@ -37,9 +46,15 @@ export interface BrowserByokTurnOptions {
   turns?: readonly string[];
   images?: readonly BrowserAiImage[];
   studioContext?: StudioTurnContext;
+  /** Alias for `studioContext` carrying active workspace mode and viewport/selection context. */
+  turnContext?: StudioTurnContext;
+  /** Optional explicit workspace mode override for dynamic tool schema binding. */
+  workspaceMode?: WorkspaceMode;
   viewportSnapshot?: ViewportSnapshot;
   evaluate?: Evaluate;
   maxSteps?: number;
+  /** Maximum multimodal tool-result images forwarded in a single turn (default: 6). */
+  maxToolImages?: number;
   signal?: AbortSignal;
   fetch?: typeof globalThis.fetch;
   onEvent(e: TurnEvent): void;
@@ -65,10 +80,28 @@ function stateNoteForBrowser(doc: StudioDoc, level: number): string {
   return `[Current part: ${doc.nodes.length} feature${doc.nodes.length === 1 ? '' : 's'}. Call query (action "summary") when you need its faces and edges. Autonomy L${level}.${open ? ` ${open} open proposal${open > 1 ? 's' : ''}.` : ''}]`;
 }
 
-function summarizeToolResult(handler: string, text: string, isError: boolean): string {
+function resolveBrowserWorkspaceMode(
+  doc: StudioDoc,
+  context?: StudioTurnContext,
+  explicit?: WorkspaceMode,
+): WorkspaceMode {
+  if (explicit) return explicit;
+  const mode = context?.mode;
+  if (mode === 'sketch' || mode === 'drawing') return mode;
+  if (mode === 'model' || mode === 'render') {
+    return (doc.instances?.length ?? 0) > 0 || (doc.mates?.length ?? 0) > 0 ? 'assembly' : 'model';
+  }
+  return inferWorkspaceMode(doc);
+}
+
+function summarizeToolResult(handler: string, text: string, isError: boolean, fallbackSummary?: string): string {
   let j: Record<string, unknown>;
   try { j = JSON.parse(text) as Record<string, unknown>; } catch { return text.slice(0, 160); }
   if (isError || j.ok === false) return String(j.error ?? text);
+  if ((handler === 'propose' || handler === 'propose_photo_pair' || handler === 'propose_selected_follow_up_repair') && typeof j.proposal === 'string') {
+    return fallbackSummary || `proposed ${j.proposal}`;
+  }
+  if (handler === 'render_views' && fallbackSummary) return fallbackSummary;
   if (handler === 'get_part_summary') {
     const bodies = Array.isArray(j.bodies) ? j.bodies.length : 0;
     return `${j.feature_count ?? 0} features, ${bodies} bodies`;
@@ -81,7 +114,30 @@ function summarizeToolResult(handler: string, text: string, isError: boolean): s
   return text.length > 160 ? `${text.slice(0, 157)}…` : text;
 }
 
+function extractCreatedProposalRef(
+  beforeDoc: StudioDoc,
+  afterDoc: StudioDoc,
+  toolText: string,
+): { id: string; at: string } | undefined {
+  const afterProposals = afterDoc.proposals ?? [];
+  const beforeCount = beforeDoc.proposals?.length ?? 0;
+  if (afterProposals.length > beforeCount) {
+    const created = afterProposals[afterProposals.length - 1];
+    if (created?.id && created?.at) return { id: created.id, at: created.at };
+  }
+  try {
+    const parsed = JSON.parse(toolText) as { proposal?: unknown };
+    if (typeof parsed.proposal === 'string') {
+      const matched = afterProposals.find(p => p.id === parsed.proposal);
+      if (matched?.id && matched?.at) return { id: matched.id, at: matched.at };
+    }
+  } catch { /* ignore */ }
+  return undefined;
+}
+
 function v1HandlerName(name: string, input: unknown): string {
+  const dyn = resolveDynamicToolCall(name, input);
+  if (dyn) return dyn.v1Name;
   const v = v1Call(name, input);
   return v && !('error' in v) ? v.name : name;
 }
@@ -97,27 +153,20 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-function buildProviderTools() {
-  return TOOLSET.tools.map(tool => ({
-    name: tool.name,
-    description: tool.description,
-    schema: tool.input_schema,
-  }));
-}
-
 async function callAnthropicStep(params: {
   baseUrl: string;
   apiKey: string;
   model: string;
   system: string;
+  tools: readonly ToolDefinition[];
   messages: unknown[];
   signal?: AbortSignal;
   fetchImpl: typeof globalThis.fetch;
 }): Promise<ProviderStepResult> {
-  const tools = buildProviderTools().map(t => ({
+  const tools = params.tools.map(t => ({
     name: t.name,
     description: t.description,
-    input_schema: t.schema,
+    input_schema: t.input_schema,
   }));
   const res = await params.fetchImpl(`${params.baseUrl}/messages`, {
     method: 'POST',
@@ -164,16 +213,17 @@ async function callOpenAiStep(params: {
   apiKey: string;
   model: string;
   system: string;
+  tools: readonly ToolDefinition[];
   messages: unknown[];
   signal?: AbortSignal;
   fetchImpl: typeof globalThis.fetch;
 }): Promise<ProviderStepResult> {
-  const tools = buildProviderTools().map(t => ({
+  const tools = params.tools.map(t => ({
     type: 'function',
     function: {
       name: t.name,
       description: t.description,
-      parameters: t.schema,
+      parameters: t.input_schema,
     },
   }));
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -224,13 +274,40 @@ async function callOpenAiStep(params: {
   };
 }
 
-function sanitizeGeminiSchema(schema: unknown): unknown {
+/** Strips JSON Schema keywords rejected by Google Gemini function declarations. */
+export function sanitizeGeminiSchema(schema: unknown): unknown {
   if (!schema || typeof schema !== 'object') return schema;
   if (Array.isArray(schema)) return schema.map(sanitizeGeminiSchema);
+  const src = schema as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
-    if (k === 'additionalProperties' || k === '$schema') continue;
-    out[k] = sanitizeGeminiSchema(v);
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'additionalProperties' || k === '$schema' || k === 'oneOf' || k === 'uniqueItems' || k === 'exclusiveMinimum') continue;
+    if (k === 'const') {
+      out.enum = [v];
+      continue;
+    }
+    if (k === 'type' && Array.isArray(v)) {
+      const nonNull = v.filter(x => x !== 'null');
+      out.type = nonNull[0] ?? 'string';
+      if (v.includes('null')) out.nullable = true;
+      continue;
+    }
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const props: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) props[pk] = sanitizeGeminiSchema(pv);
+      out.properties = props;
+      continue;
+    }
+    if (k === 'items') {
+      out.items = sanitizeGeminiSchema(v);
+      continue;
+    }
+    if (k === 'anyOf' && Array.isArray(v)) {
+      const first = v[0];
+      Object.assign(out, sanitizeGeminiSchema(first));
+      continue;
+    }
+    out[k] = v;
   }
   return out;
 }
@@ -240,14 +317,15 @@ async function callGeminiStep(params: {
   apiKey: string;
   model: string;
   system: string;
+  tools: readonly ToolDefinition[];
   contents: unknown[];
   signal?: AbortSignal;
   fetchImpl: typeof globalThis.fetch;
 }): Promise<ProviderStepResult> {
-  const functionDeclarations = buildProviderTools().map(t => ({
+  const functionDeclarations = params.tools.map(t => ({
     name: t.name,
     description: t.description,
-    parameters: sanitizeGeminiSchema(t.schema),
+    parameters: sanitizeGeminiSchema(t.input_schema),
   }));
   const url = `${params.baseUrl}/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
   const res = await params.fetchImpl(url, {
@@ -313,9 +391,14 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
   const evaluate: Evaluate = options.evaluate ?? (async (doc, screwWinding) =>
     evaluateDoc(doc, browserEvalRev++, 8, false, screwWinding));
 
-  const modeProposalOnly = studioContextRequiresProposalOnly(options.studioContext);
+  const turnContext = options.studioContext ?? options.turnContext;
+  const workspaceMode = resolveBrowserWorkspaceMode(options.doc, turnContext, options.workspaceMode);
+  const dynamicToolset = buildDynamicToolset({ mode: workspaceMode, doc: options.doc });
+  const systemPrompt = `${TOOLSET.prompt}\n\n${dynamicToolset.promptAddendum}`;
+
+  const modeProposalOnly = studioContextRequiresProposalOnly(turnContext);
   const autonomyLevel = modeProposalOnly ? 1 : (options.autonomy ?? 2);
-  const contextBlock = options.studioContext ? `\n\n${formatStudioContextPrompt(options.studioContext)}` : '';
+  const contextBlock = turnContext ? `\n\n${formatStudioContextPrompt(turnContext)}` : '';
   const snapshotNote = options.viewportSnapshot ? formatViewportSnapshotNote(options.viewportSnapshot) : '';
   const turnImages: BrowserAiImage[] = options.viewportSnapshot
     ? [{ media_type: options.viewportSnapshot.media_type, data: options.viewportSnapshot.data }, ...(options.images ?? [])]
@@ -380,6 +463,8 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
   }
 
   const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
+  const maxToolImages = Math.max(0, options.maxToolImages ?? MAX_TOOL_IMAGES_PER_TURN);
+  let toolImagesSent = 0;
 
   try {
     for (let step = 0; step < maxSteps; step++) {
@@ -393,10 +478,10 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
       }
 
       const result = provider === 'anthropic'
-        ? await callAnthropicStep({ baseUrl, apiKey, model, system: TOOLSET.prompt, messages, signal, fetchImpl })
+        ? await callAnthropicStep({ baseUrl, apiKey, model, system: systemPrompt, tools: dynamicToolset.tools, messages, signal, fetchImpl })
         : provider === 'google'
-          ? await callGeminiStep({ baseUrl, apiKey, model, system: TOOLSET.prompt, contents: messages, signal, fetchImpl })
-          : await callOpenAiStep({ baseUrl, apiKey, model, system: TOOLSET.prompt, messages, signal, fetchImpl });
+          ? await callGeminiStep({ baseUrl, apiKey, model, system: systemPrompt, tools: dynamicToolset.tools, contents: messages, signal, fetchImpl })
+          : await callOpenAiStep({ baseUrl, apiKey, model, system: systemPrompt, tools: dynamicToolset.tools, messages, signal, fetchImpl });
 
       if (result.reasoning) onEvent({ type: 'reasoning', delta: result.reasoning });
       if (result.text) onEvent({ type: 'text', delta: result.text });
@@ -415,6 +500,7 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
 
       const anthropicResults: unknown[] = [];
       const geminiResults: unknown[] = [];
+      const openAiFollowUpImages: { toolName: string; mediaType: string; data: string }[] = [];
 
       for (const call of result.toolCalls) {
         if (signal?.aborted) {
@@ -428,36 +514,59 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
 
         let toolText: string;
         let isError: boolean;
-        const handler = v1HandlerName(call.name, call.input);
+        let toolImages: { data: string; mediaType: 'image/png' }[] = [];
+        let rawSummary: string | undefined;
+        let proposalRef: { id: string; at: string } | undefined;
+
+        const resolvedDynamic = resolveDynamicToolCall(call.name, call.input);
+        const canonicalName = resolvedDynamic ? resolvedDynamic.group : call.name;
+        const canonicalInput = resolvedDynamic
+          ? (resolvedDynamic.group === 'model' ? resolvedDynamic.v1Args : resolvedDynamic.v2Args)
+          : call.input;
+        const handler = resolvedDynamic ? resolvedDynamic.v1Name : v1HandlerName(canonicalName, canonicalInput);
         const beforeDoc = state.doc;
 
-        if (!(call.name in GROUPS)) {
+        if (!(canonicalName in GROUPS)) {
           toolText = JSON.stringify({ ok: false, error: `Unknown tool: ${call.name}. Available: ${Object.keys(GROUPS).join(', ')}.` });
           isError = true;
         } else {
-          const out = await runTool(state, call.name, call.input, evaluate);
+          const out = await runTool(state, canonicalName, canonicalInput, evaluate);
           if (out.changed) {
-            const v1 = v1Call(call.name, call.input);
+            const v1 = resolvedDynamic
+              ? { name: resolvedDynamic.v1Name, args: resolvedDynamic.v1Args }
+              : v1Call(canonicalName, canonicalInput);
             ops.push(captureOp(
               beforeDoc,
               out.state.doc,
-              v1 && !('error' in v1) ? v1.name : call.name,
-              v1 && !('error' in v1) ? v1.args : call.input,
+              v1 && !('error' in v1) ? v1.name : canonicalName,
+              v1 && !('error' in v1) ? v1.args : canonicalInput,
             ));
           }
           state = out.state;
           changed ||= out.changed;
           toolText = v2Result(out.content, handler);
           isError = out.isError || /"ok":false/.test(toolText);
+          rawSummary = out.summary;
+          if (!isError && out.images?.length) {
+            const remaining = Math.max(0, maxToolImages - toolImagesSent);
+            if (remaining > 0) {
+              toolImages = out.images.slice(0, remaining);
+              toolImagesSent += toolImages.length;
+            }
+          }
+          if (!isError && out.changed && (handler === 'propose' || handler === 'propose_photo_pair' || handler === 'propose_selected_follow_up_repair')) {
+            proposalRef = extractCreatedProposalRef(beforeDoc, out.state.doc, toolText);
+          }
         }
 
-        const summary = summarizeToolResult(handler, toolText, isError);
+        const summary = summarizeToolResult(handler, toolText, isError, rawSummary);
         onEvent({
           type: 'tool',
-          name: call.name,
-          input: call.input,
+          name: canonicalName,
+          input: canonicalInput,
           summary,
           isError,
+          ...(proposalRef ? { proposalRef } : {}),
         });
 
         if (changed && ops.length > sentOps) {
@@ -465,10 +574,19 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
         }
 
         if (provider === 'anthropic') {
+          const content = toolImages.length > 0
+            ? [
+                { type: 'text', text: toolText },
+                ...toolImages.map(img => ({
+                  type: 'image',
+                  source: { type: 'base64', media_type: img.mediaType, data: img.data },
+                })),
+              ]
+            : toolText;
           anthropicResults.push({
             type: 'tool_result',
             tool_use_id: call.id,
-            content: toolText,
+            content,
             ...(isError ? { is_error: true } : {}),
           });
         } else if (provider === 'google') {
@@ -485,12 +603,27 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
               response: parsedResp,
             },
           });
+          for (const img of toolImages) {
+            geminiResults.push({
+              inlineData: {
+                mimeType: img.mediaType,
+                data: img.data,
+              },
+            });
+          }
         } else {
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
             content: toolText,
           });
+          for (const img of toolImages) {
+            openAiFollowUpImages.push({
+              toolName: call.name,
+              mediaType: img.mediaType,
+              data: img.data,
+            });
+          }
         }
       }
 
@@ -498,6 +631,18 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
         messages.push({ role: 'user', content: anthropicResults });
       } else if (provider === 'google') {
         messages.push({ role: 'user', parts: geminiResults });
+      } else if (openAiFollowUpImages.length > 0) {
+        const toolNames = [...new Set(openAiFollowUpImages.map(i => i.toolName))].join(', ');
+        messages.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: `Visual output from tool call (${toolNames}).` },
+            ...openAiFollowUpImages.map(img => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mediaType};base64,${img.data}` },
+            })),
+          ],
+        });
       }
     }
 

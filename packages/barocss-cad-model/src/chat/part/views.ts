@@ -2,22 +2,35 @@
 // edge's detail, and the selection by name.
 import { resolveNames, resolveSelectors, type NameSelection } from '../names';
 import { edgeDetail, faceDetail } from '../observe';
-import { renderDirectViews, renderViews } from '../views';
+import { renderDiffViews, renderDirectViews, renderViews } from '../views';
 import { type ChatState, type Evaluate, type ToolOutcome, type PartHandler, type PartRun, json, fail, strings, list } from '../toolKit';
 import { isObj } from '../../util/guards';
 import { revisionOf } from '../../util/revision';
 import { loadDirect } from '../../engine/directModule';
+import { partBreps, type BodyResult } from '../../engine/evaluate';
+import type { StudioDoc } from '../../doc/types';
 import { directInspectionRevision } from '../sweepSource';
+import { proposalRevisionOf } from '../proposals';
 import { isDirectPin, pinnedDirectCandidate, type DirectCandidatePin } from './directCandidate';
 import { reviewModelCandidate } from './modelCandidate';
+import { previewProposalWith } from './proposals';
 import { nativeFaceReview } from './nativeFaceReview';
 import { inspectGuidedFill } from './guidedFillInspection';
-import { evaluateCurve, surfaceDomain } from '@barocss/cad';
+import { evaluateCurve, surfaceDomain, type Brep } from '@barocss/cad';
+import type { InspectionLabelMode } from '@barocss/cad-projection';
+
+function brepsOf(doc: StudioDoc, bodies: readonly BodyResult[]): Brep[] {
+  const all = partBreps(doc);
+  if (!bodies.length) return all.map(b => b.brep);
+  const keys = new Set(bodies.map(b => b.key));
+  const filtered = all.filter(b => keys.has(b.key)).map(b => b.brep);
+  return filtered.length ? filtered : all.map(b => b.brep);
+}
 
 async function renderDirectReview(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, dispatch: PartRun): Promise<ToolOutcome> {
   const { expectedDirectRevision, proposal, expectedProposalRevision } = args;
-  if (!isDirectPin(expectedDirectRevision) || args.expectedRevision !== undefined || args.highlight !== undefined || args.section !== undefined)
-    return fail(state, 'For Direct review, pass direct_revision from query.summary as expectedDirectRevision without expectedRevision, highlight or section.', { code: 'DIRECT_RENDER_INPUT' });
+  if (!isDirectPin(expectedDirectRevision) || args.expectedRevision !== undefined || args.highlight !== undefined || args.section !== undefined || args.labels !== undefined || args.explode !== undefined || args.diff !== undefined)
+    return fail(state, 'For Direct review, pass direct_revision from query.summary as expectedDirectRevision without expectedRevision, highlight, section, labels, explode or diff.', { code: 'DIRECT_RENDER_INPUT' });
   if (state.partOf || state.doc.instances?.length)
     return fail(state, 'Use Direct review in the base part of a document without placed parts.', { code: 'DIRECT_RENDER_SCOPE' });
   if (state.bodies.length && proposal === undefined && expectedProposalRevision === undefined)
@@ -52,10 +65,104 @@ async function renderDirectReview(state: ChatState, args: Record<string, unknown
     images: [{ data: image, mediaType: 'image/png' }] };
 }
 
+const VALID_LABEL_MODES: ReadonlySet<string> = new Set(['faces', 'edges', 'both', 'none']);
+
+async function renderVisualDiffTool(
+  state: ChatState,
+  args: Record<string, unknown>,
+  evaluate: Evaluate,
+  dispatch: PartRun,
+  orientation: 'opposite' | undefined,
+  explode: number | undefined,
+): Promise<ToolOutcome> {
+  if (args.expectedDirectRevision !== undefined)
+    return fail(state, 'Visual diff is only supported for solid views, not Direct review.', { code: 'RENDER_DIFF_SCOPE' });
+  if (args.section !== undefined || args.highlight !== undefined)
+    return fail(state, 'Visual diff cannot be combined with highlight or section.', { code: 'RENDER_DIFF_INPUT' });
+  if (args.expectedRevision !== undefined && (typeof args.expectedRevision !== 'string' || !/^[a-f0-9]{16}$/.test(args.expectedRevision)))
+    return fail(state, 'expectedRevision must be the 16-digit revision from query.rebuild for the same part.', { code: 'RENDER_INPUT' });
+  const baseRevision = revisionOf(state.doc);
+  if (args.expectedRevision !== undefined && args.expectedRevision !== baseRevision)
+    return fail(state, 'The part changed since the requested revision. Read query.rebuild again for the same part.', { code: 'RENDER_STALE', expectedRevision: args.expectedRevision, revision: baseRevision });
+
+  if (args.proposal !== undefined) {
+    if (typeof args.proposal !== 'string' || !args.proposal)
+      return fail(state, 'proposal must be a non-empty proposal ID from proposals.list.', { code: 'RENDER_DIFF_INPUT' });
+    const pending = state.doc.proposals?.find(q => q.id === args.proposal);
+    if (!pending) return fail(state, `No proposal ${args.proposal}.`, { code: 'RENDER_DIFF_PROPOSAL' });
+    if (args.expectedProposalRevision !== undefined) {
+      if (typeof args.expectedProposalRevision !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedProposalRevision))
+        return fail(state, 'expectedProposalRevision must be a 64-digit revision from proposals.list.', { code: 'RENDER_DIFF_INPUT' });
+      const actualRev = proposalRevisionOf(pending);
+      if (args.expectedProposalRevision !== actualRev)
+        return fail(state, 'The proposal changed since the requested revision. Read proposals.list again.', { code: 'RENDER_STALE', expectedProposalRevision: args.expectedProposalRevision, revision: actualRev });
+    }
+    const preview = await previewProposalWith(dispatch, state, args.proposal, evaluate);
+    if ('error' in preview) return fail(state, preview.error, { code: 'RENDER_DIFF_PROPOSAL_FAILED' });
+    const beforeBreps = brepsOf(state.doc, state.bodies);
+    const afterBreps = brepsOf(preview.doc, preview.bodies);
+    const diffRes = await renderDiffViews(beforeBreps, afterBreps, {
+      baseline: 'proposal',
+      ...(orientation ? { orientation } : {}),
+      ...(explode !== undefined ? { explode } : {}),
+    });
+    if (typeof diffRes === 'string') return fail(state, diffRes, { code: 'RENDER_DIFF_EMPTY' });
+    const { image, ...rest } = diffRes;
+    return {
+      state,
+      content: json({ revision: revisionOf(preview.doc), baseRevision, proposal: args.proposal, ...rest }),
+      isError: false,
+      changed: false,
+      summary: `visual diff (${args.proposal}: ${rest.diff.totalChangedPixels} changed px)`,
+      images: [{ data: image, mediaType: 'image/png' }],
+    };
+  }
+
+  if (args.expectedProposalRevision !== undefined)
+    return fail(state, 'Pass proposal together with expectedProposalRevision for a proposal visual diff.', { code: 'RENDER_DIFF_INPUT' });
+  if (!state.turnBase || state.doc === state.turnBase || revisionOf(state.doc) === revisionOf(state.turnBase))
+    return fail(state, 'There is no baseline change to diff in this turn. Make an edit first or pass an open proposal ID.', { code: 'RENDER_DIFF_NO_BASELINE' });
+
+  const beforeBreps = partBreps(state.turnBase).map(b => b.brep);
+  const afterBreps = brepsOf(state.doc, state.bodies);
+  const diffRes = await renderDiffViews(beforeBreps, afterBreps, {
+    baseline: 'turnBase',
+    ...(orientation ? { orientation } : {}),
+    ...(explode !== undefined ? { explode } : {}),
+  });
+  if (typeof diffRes === 'string') return fail(state, diffRes, { code: 'RENDER_DIFF_EMPTY' });
+  const { image, ...rest } = diffRes;
+  return {
+    state,
+    content: json({ revision: baseRevision, baseRevision: revisionOf(state.turnBase), ...rest }),
+    isError: false,
+    changed: false,
+    summary: `visual diff (${rest.diff.totalChangedPixels} changed px)`,
+    images: [{ data: image, mediaType: 'image/png' }],
+  };
+}
+
 const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dispatch) => {
   const orientation = args.orientation === 'opposite' ? 'opposite' as const : undefined;
   if (orientation && (args.expectedDirectRevision !== undefined || args.section !== undefined))
     return fail(state, 'Use opposite orientation for solid views without a section.', { code: 'RENDER_ORIENTATION_SCOPE' });
+  let labels: InspectionLabelMode | undefined;
+  if (args.labels !== undefined) {
+    if (typeof args.labels !== 'string' || !VALID_LABEL_MODES.has(args.labels))
+      return fail(state, 'labels must be one of "faces", "edges", "both", or "none".', { code: 'RENDER_INPUT' });
+    labels = args.labels as InspectionLabelMode;
+  }
+  let explode: number | undefined;
+  if (args.explode !== undefined) {
+    if (typeof args.explode !== 'number' || !Number.isFinite(args.explode) || args.explode <= 0 || args.explode > 3)
+      return fail(state, 'explode must be a finite number greater than 0 and at most 3.', { code: 'RENDER_INPUT' });
+    explode = args.explode;
+  }
+  if (args.diff !== undefined && typeof args.diff !== 'boolean')
+    return fail(state, 'diff must be a boolean.', { code: 'RENDER_INPUT' });
+  if (args.diff === true)
+    return renderVisualDiffTool(state, args, evaluate, dispatch, orientation, explode);
+
   if (args.expectedDirectRevision === undefined && args.expectedRevision !== undefined &&
     (args.proposal !== undefined || args.expectedProposalRevision !== undefined)) {
     const review = await reviewModelCandidate(state, args, evaluate, dispatch, false);
@@ -77,10 +184,20 @@ const renderViewsTool: PartHandler = async (state, args, evaluate, _options, dis
     ...(highlight.length ? { highlight } : {}),
     ...(sec ? { section: { axis: String(sec.axis) as 'x' | 'y' | 'z', at: Number(sec.at) } } : {}),
     ...(orientation ? { orientation } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(explode !== undefined ? { explode } : {}),
   });
   if (typeof r === 'string') return fail(state, r);
   const { image, ...rest } = r;
-  return { state, content: json({ revision, ...rest }), isError: false, changed: false, summary: `views (${Object.keys(r.legend).length} faces labelled)`, images: [{ data: image, mediaType: 'image/png' }] };
+  const faceCount = Object.keys(r.legend).length;
+  const edgeCount = r.edgeLegend ? Object.keys(r.edgeLegend).length : 0;
+  const labelSummary = edgeCount > 0 && faceCount > 0
+    ? `${faceCount} faces, ${edgeCount} edges labelled`
+    : edgeCount > 0
+      ? `${edgeCount} edges labelled`
+      : `${faceCount} faces labelled`;
+  const summary = `views (${labelSummary}${r.exploded ? `, exploded ×${r.exploded.factor}` : ''})`;
+  return { state, content: json({ revision, ...rest }), isError: false, changed: false, summary, images: [{ data: image, mediaType: 'image/png' }] };
 };
 async function inspectCurveJoin(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
   const { curve, parameter, expectedDirectRevision } = args;

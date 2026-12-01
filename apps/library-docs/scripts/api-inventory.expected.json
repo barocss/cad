@@ -4892,7 +4892,12 @@
       "variabilityView [value]": "|src/chat/variability.ts:function|RWZnYFupQpBaWdljy2_Jo_PbC7fvxw-Ln4mlzuRgpAQ"
     },
     "@barocss/cad-model ./chat/views": {
-      "ViewsResult [type]": "|src/chat/views.ts:interface|Y18_YYqnIENsR1317vOJXslbzuTP7897vGFrDdsZoI4",
+      "DiffSummary [type]": "|src/chat/views.ts:interface|S4O3dT17gpL6E3s2K-wwwFfl9poLg8iJz0eAjGFIMUM",
+      "DiffViewOptions [type]": "|src/chat/views.ts:interface|fdRAaNq4MPTVf4qtrjUApWKWuU80h2PWnwXW4iVDCBo",
+      "DiffViewsResult [type]": "|src/chat/views.ts:interface|fAMw5_mFkXOT3m4cr8tFa2poCxCSfFnmE5k4LzyLaIs",
+      "SolidViewOptions [type]": "|src/chat/views.ts:interface|Uf-qPhWDeu7bOvF9OZ-zwc9z3XInBNKxJft-LX8EW8A",
+      "ViewsResult [type]": "|src/chat/views.ts:interface|T5E2oy-UWX7sowIxJbIU7qBIdkNJDG7IncxU9Nrudec",
+      "renderDiffViews [value]": "|src/chat/views.ts:function|eaYRCu4dO43QB_D0tx8ZGzFKq3lTUHfvv_bQC_dMbYo",
       "renderDirectViews [value]": "|src/chat/views.ts:function|rbljF3RCzlhtZoYowBGvigTmrdNDz3-SzmRDiRA06Pc",
       "renderPlacedViews [value]": "|src/chat/views.ts:function|Doip6cL5v_LMYSZurfUD21NpEArqgqQguy9g702SVn4",
       "renderViews [value]": "|src/chat/views.ts:function|gk24Db6Owd62NTW6IQfKqH8PRZsJQK7-efbWS956D4Y"
