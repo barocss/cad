@@ -624,18 +624,121 @@ export function evaluateVolumes(doc: StudioDoc, slot: PartSlot = 'probe', inters
   } catch (cause) { return { ok: false, error: friendlyCause(cause) }; }
 }
 
+const ORIGIN_SNAPSHOT_LIMIT = 128;
+const originSnapshots = new Map<string, CadPartSnapshot>();
+/** Cached origin snapshot for a part definition (LRU by evaluationKey), avoiding redundant B-Rep evaluation across repeated instances. */
+function cachedOriginSnapshot(base: StudioDoc): { snapshot: CadPartSnapshot; key: string } {
+  const key = evaluationKey(base);
+  const hit = originSnapshots.get(key);
+  if (hit) {
+    originSnapshots.delete(key);
+    originSnapshots.set(key, hit);
+    return { snapshot: hit, key };
+  }
+  const snapshot = partSnapshot(base, part => lastBase ? reevaluate(lastBase, { document: part }) : evaluateCadPart(part));
+  lastBase = snapshot;
+  originSnapshots.set(key, snapshot);
+  if (originSnapshots.size > ORIGIN_SNAPSHOT_LIMIT) originSnapshots.delete(originSnapshots.keys().next().value!);
+  return { snapshot, key };
+}
+
+function rigidTurn(axis: 'x' | 'y' | 'z', deg: number): number[] {
+  const k = Math.round(deg / 90);
+  if (k * 90 === deg) {
+    const turns = ((k % 4) + 4) % 4, c = [1, 0, -1, 0][turns], s = [0, 1, 0, -1][turns];
+    return axis === 'x' ? [1, 0, 0, 0, c, -s, 0, s, c] : axis === 'y' ? [c, 0, s, 0, 1, 0, -s, 0, c] : [c, -s, 0, s, c, 0, 0, 0, 1];
+  }
+  const r = deg * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
+  return axis === 'z' ? [c, -sn, 0, sn, c, 0, 0, 0, 1] : axis === 'x' ? [1, 0, 0, 0, c, -sn, 0, sn, c] : [c, 0, sn, 0, 1, 0, -sn, 0, c];
+}
+function mulMat3(a: readonly number[], b: readonly number[]): number[] {
+  const out = Array<number>(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) out[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
+  return out;
+}
+
 /**
- * A placed part's bodies for display. The placed part is evaluated as before (its features reused from
- * the copy before it), but a body whose faces and edges come out as the part's own at the origin — the
- * same names in the same order — shows the origin body's mesh moved by the placement (its tessellation
- * and mass worked out once for every copy): the mesh, its faces' and edges' points and directions, the
- * bounds, the centre of mass and the inertia. Other bodies are tessellated as placed.
+ * Whether `placed` is purely `base` followed by rigid `rotate`/`translate` tail chains on every base output
+ * composing to the exact rigid placement `(place.m, place.t)` — as `placedDoc(inst, parent)` always produces.
+ */
+function isPureRigidPlacement(placed: StudioDoc, base: StudioDoc, baseKey: string, place: { m: readonly number[]; t: readonly number[] }): boolean {
+  const baseLen = base.nodes.length;
+  if (placed.nodes.length < baseLen) return false;
+  const baseOuts = Object.values(base.outputs), placedOuts = Object.values(placed.outputs);
+  if (placedOuts.length !== baseOuts.length) return false;
+  // Prefix nodes must match base nodes (reference-equal in-process; structural fallback across worker clones).
+  const prefixNodes = placed.nodes.length === baseLen ? placed.nodes : placed.nodes.slice(0, baseLen);
+  let sameRefs = true;
+  for (let i = 0; i < baseLen; i++) if (prefixNodes[i] !== base.nodes[i]) { sameRefs = false; break; }
+  if (!sameRefs) {
+    const prefixDoc: StudioDoc = { ...placed, nodes: prefixNodes, outputs: base.outputs };
+    if (evaluationKey(prefixDoc) !== baseKey) return false;
+  } else if (placed !== base) {
+    // Same node refs, still verify parameters/catalogues match base.
+    const prefixDoc: StudioDoc = { ...placed, nodes: base.nodes, outputs: base.outputs };
+    if (evaluationKey(prefixDoc) !== baseKey) return false;
+  }
+  const expectedBaseRefs = new Set(baseOuts.map(r => `${r.node}:${r.side}`));
+  const seenBaseRefs = new Set<string>();
+  const tol = 1e-9;
+  for (const outRef of placedOuts) {
+    // Walk backward from output node through rigid tail nodes to the base output ref.
+    const chain: ModelNode[] = [];
+    let cur: BodyRef = outRef;
+    while (cur.node >= baseLen) {
+      if (cur.side !== 'solid') return false;
+      const n = placed.nodes[cur.node];
+      if (!n || n.suppressed || n.held) return false;
+      if (n.kind === 'rotate') {
+        if (typeof n.angle !== 'number' || !Number.isFinite(n.angle) || n.pivot !== undefined) return false;
+        if ((n.axis === 'x' || n.axis === 'y') && Math.round(n.angle / 90) * 90 !== n.angle) return false;
+        chain.push(n);
+        cur = n.parent;
+      } else if (n.kind === 'translate') {
+        if (!Array.isArray(n.offset) || n.offset.length !== 3 || !n.offset.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
+        chain.push(n);
+        cur = n.parent;
+      } else {
+        return false;
+      }
+    }
+    const baseRefKey = `${cur.node}:${cur.side}`;
+    if (!expectedBaseRefs.has(baseRefKey) || seenBaseRefs.has(baseRefKey)) return false;
+    seenBaseRefs.add(baseRefKey);
+    // Compose chain in forward order (from base output to placed output) and check exact match with (place.m, place.t).
+    let m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    let t: [number, number, number] = [0, 0, 0];
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const n = chain[i];
+      if (n.kind === 'rotate') {
+        const r = rigidTurn(n.axis, n.angle as number);
+        m = mulMat3(r, m);
+        t = [r[0] * t[0] + r[1] * t[1] + r[2] * t[2], r[3] * t[0] + r[4] * t[1] + r[5] * t[2], r[6] * t[0] + r[7] * t[1] + r[8] * t[2]];
+      } else if (n.kind === 'translate') {
+        const o = n.offset as [number, number, number];
+        t = [t[0] + o[0], t[1] + o[1], t[2] + o[2]];
+      }
+    }
+    for (let k = 0; k < 9; k++) if (Math.abs(m[k] - place.m[k]) > tol) return false;
+    for (let k = 0; k < 3; k++) if (Math.abs(t[k] - place.t[k]) > tol) return false;
+  }
+  return seenBaseRefs.size === expectedBaseRefs.size;
+}
+
+/**
+ * A placed part's bodies for display. Repeated instances of the same base part definition reuse a cached
+ * origin snapshot (LRU by evaluationKey) and rigidly move its origin mesh/mass/inertia via `placeBody` without
+ * re-evaluating the placed feature graph when `placed` is a pure rigid placement of `base`.
  */
 export function evaluatePlaced(placed: StudioDoc, base: StudioDoc, place: { m: number[]; t: [number, number, number] }, revision: number, quality = 8): EvalResult {
   const t0 = performance.now();
   try {
+    const { snapshot: origin, key: baseKey } = cachedOriginSnapshot(base);
+    if (isPureRigidPlacement(placed, base, baseKey, place)) {
+      const bodies = origin.outputs.map(at => placeBody(bodyOf(at, base, revision, quality), place.m, place.t));
+      return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
+    }
     const snapshot = partSnapshot(placed, part => lastPlaced ? reevaluate(lastPlaced, { document: part }) : evaluateCadPart(part)); lastPlaced = snapshot;
-    const origin = partSnapshot(base, part => lastBase ? reevaluate(lastBase, { document: part }) : evaluateCadPart(part)); lastBase = origin;
     const bodies = snapshot.outputs.map(o => {
       // Weld records make derived bodies after placedDoc's authored transform nodes. They still need the
       // instance placement; use the exact origin output by id, rather than treating it as a moved member.
@@ -1127,21 +1230,27 @@ export function brepsFor(doc: StudioDoc, options: { made?: boolean; body?: Drawi
  */
 const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSnapshot }>();
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
-export function forgetPlacedOutputs(): void { placedKept.clear(); }
+export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); }
-/** Exact derived bead B-reps receive the same instance placement as the display path. No partition is recomputed. */
+export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
+/** Exact derived bead & rigid placed B-reps reuse cached origin snapshots and transformBrep without redundant per-copy feature evaluation. */
 function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: StudioDoc): CadPartSnapshot['outputs'] {
+  const base = placedBase(inst, parent), place = placementOf(inst);
+  const { snapshot: origin, key: baseKey } = cachedOriginSnapshot(base);
+  if (isPureRigidPlacement(placed, base, baseKey, place)) {
+    const m = place.m as [number, number, number, number, number, number, number, number, number], t = place.t;
+    const identity = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 0 && m[4] === 1 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1 && t[0] === 0 && t[1] === 0 && t[2] === 0;
+    return identity ? origin.outputs : origin.outputs.map(o => ({ ...o, brep: transformBrep(o.brep, { matrix: m, offset: t }) }));
+  }
   const kept = placedKept.get(inst.id);
   const snapshot = partSnapshot(placed, part => kept ? reevaluate(kept.placed, { document: part }) : evaluateCadPart(part)), outputs = snapshot.outputs;
   if (!outputs.some(o => o.bead)) { placedKept.set(inst.id, { placed: snapshot }); return outputs; }
-  const base = placedBase(inst, parent), origin = partSnapshot(base, part => kept?.origin ? reevaluate(kept.origin, { document: part }) : evaluateCadPart(part)), { m, t } = placementOf(inst);
   placedKept.set(inst.id, { placed: snapshot, origin });
   return outputs.map(o => {
     if (!o.bead) return o;
     const bead = origin.outputs.find(x => x.id === o.id && x.bead);
     if (!bead) throw new Error(`placed bead ${o.id} has no origin body`);
-    return { ...o, brep: transformBrep(bead.brep, { matrix: m as [number, number, number, number, number, number, number, number, number], offset: t }) };
+    return { ...o, brep: transformBrep(bead.brep, { matrix: place.m as [number, number, number, number, number, number, number, number, number], offset: place.t }) };
   });
 }
 

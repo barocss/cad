@@ -34,7 +34,7 @@ export const ORIGIN_PLANES: FaceTable = {
 export function faceTableOf(doc: StudioDoc): FaceTable {
   if (!doc.nodes.length) return { ...ORIGIN_PLANES };
   const key = faceKey(doc), have = tableCache.get(key);
-  if (have) return have;
+  if (have) { tableCache.delete(key); tableCache.set(key, have); return have; }
   let outputs;
   try { outputs = withBeadRetry(doc, part => evaluateCadPart(part)).outputs; } catch { return { ...ORIGIN_PLANES }; }
   const table = faceTableFrom(outputs);
@@ -43,7 +43,7 @@ export function faceTableOf(doc: StudioDoc): FaceTable {
 }
 /** A part's evaluation's face table, kept for faceTableOf (by the part's content). */
 export function rememberFaceTable(doc: StudioDoc, table: FaceTable): void { if (doc.nodes.length) remember(faceKey(doc), table); }
-function remember(key: string, table: FaceTable) { tableCache.set(key, table); if (tableCache.size > 32) tableCache.delete(tableCache.keys().next().value!); }
+function remember(key: string, table: FaceTable) { tableCache.delete(key); tableCache.set(key, table); if (tableCache.size > 128) tableCache.delete(tableCache.keys().next().value!); }
 /**
  * The face table of a part's outputs (their B-reps): flat and round faces, spheres and cones (O24 c), a flat face's
  * centroid and a round face's or a cone's extent along its axis, and its straight and circular edges by name (the
