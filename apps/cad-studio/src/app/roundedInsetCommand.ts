@@ -32,25 +32,28 @@ interface RoundedInsetHistoryOptions {
 }
 
 export function createRoundedInsetHistoryEdit({ doc, index, canChangeDocument, ready, stage, notice }: RoundedInsetHistoryOptions) {
-  return (nodes?: ModelNode[], sourceWidth?: number) => {
-    if (!canChangeDocument()) return;
+  return (nodes?: ModelNode[], sourceWidth?: number): boolean => {
     const [source, current, extrude] = doc.nodes, draft = nodes?.[1];
-    if (index !== 2 || doc.nodes.length !== 3 || source?.kind !== 'sketch' || current?.kind !== 'rounded-rectangle-inset'
-      || extrude?.kind !== 'extrude' || extrude.sketch !== 1) return;
-    const changesWidth = sourceWidth !== undefined && sourceWidth !== roundedInsetSourceWidth(source);
+    if (index !== 2 || source?.kind !== 'sketch' || current?.kind !== 'rounded-rectangle-inset'
+      || extrude?.kind !== 'extrude' || extrude.sketch !== 1) return false;
+    const changesWidth = nodes !== undefined && sourceWidth !== undefined && sourceWidth !== roundedInsetSourceWidth(source);
+    if (nodes && (draft?.kind !== 'rounded-rectangle-inset' || (!changesWidth && draft.insetMM === current.insetMM))) return false;
+    if (!canChangeDocument()) return true;
     const failureTitle = !nodes ? 'Inset not detached' : changesWidth ? 'Inset source width not changed' : 'Inset distance not changed';
     if (!ready()) {
       notice({ title: failureTitle, hint: 'Show the master at the latest History and wait for the part.', detail: '' });
-      return;
+      return true;
     }
     try {
       let next: StudioDoc;
       if (!nodes) next = detachRoundedInsetRecipe(doc);
-      else {
-        if (draft?.kind !== 'rounded-rectangle-inset' || (!changesWidth && draft.insetMM === current.insetMM)) return;
+      else if (draft?.kind === 'rounded-rectangle-inset') {
         const resized = changesWidth ? resizeRoundedInsetSource(source, sourceWidth) : source;
         const recipe = draft.insetMM === current.insetMM ? current : { ...current, insetMM: draft.insetMM };
-        next = { ...doc, nodes: [resized, recipe, extrude] };
+        const nextExtrude = nodes[2]?.kind === 'extrude' && nodes[2].sketch === 1 ? nodes[2] : extrude;
+        next = { ...doc, nodes: [resized, recipe, nextExtrude, ...doc.nodes.slice(3)] };
+      } else {
+        return false;
       }
       stage({ next, input: prefixDoc(next, next.nodes.length), failureTitle, roundedInset: nodes ? 'edit' : 'detach' });
     } catch (error) {
@@ -62,5 +65,6 @@ export function createRoundedInsetHistoryEdit({ doc, index, canChangeDocument, r
           detail: '' });
       } else notice({ title: failureTitle, hint: error instanceof Error ? error.message : String(error), detail: '' });
     }
+    return true;
   };
 }

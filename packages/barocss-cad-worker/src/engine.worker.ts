@@ -7,6 +7,7 @@ import { brepsFor, deferMasses, evaluateDoc, evaluatePart, evaluatePlaced, evalu
 import { nativeMassEnvelope, type NativeMassEnvelope, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
 import { MeshSender } from '@barocss/cad-model/engine/meshWire';
 import { bodyKeyOf, currentFaceEndDistance, partSnapshot, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
+import { prefixDoc } from '@barocss/cad-model/engine/doc';
 import { validateRoundedInsetDocument } from '@barocss/cad-model/sketch/internal/roundedInsetRecipe';
 import { relinkAssociativeInset } from '@barocss/cad-model/app/associativeInsetRelink';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
@@ -284,16 +285,19 @@ if (typeof self !== 'undefined') {
       try {
         if (doc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
           validateRoundedInsetDocument(doc, true);
-          const { outputs } = partSnapshot(doc);
-          const [output] = outputs;
-          if (outputs.length !== 1 || output.feature !== doc.nodes[2].id || !Object.hasOwn(doc.outputs, bodyKeyOf(output.id, doc.nodes))
-            || output.brep.bodies.length !== 1 || output.brep.bodies[0].kind !== 'solid' || output.brep.shells.length !== 1 || !output.brep.shells[0].closed
-            || !checkOutput(output).valid) {
-            throw new Error('Rounded rectangle inset: the extrusion must produce one valid closed solid.');
-          }
-          const { volume } = massPropertiesOf(output);
-          if (!Number.isFinite(volume) || volume <= 0) {
-            throw new Error('Rounded rectangle inset: the extrusion must have positive volume.');
+          if (!doc.nodes[2]?.suppressed) {
+            const insetDoc = doc.nodes.length === 3 ? doc : prefixDoc(doc, 3);
+            const { outputs } = partSnapshot(insetDoc);
+            const [output] = outputs;
+            if (outputs.length !== 1 || output.feature !== insetDoc.nodes[2].id || !Object.hasOwn(insetDoc.outputs, bodyKeyOf(output.id, insetDoc.nodes))
+              || output.brep.bodies.length !== 1 || output.brep.bodies[0].kind !== 'solid' || output.brep.shells.length !== 1 || !output.brep.shells[0].closed
+              || !checkOutput(output).valid) {
+              throw new Error('Rounded rectangle inset: the extrusion must produce one valid closed solid.');
+            }
+            const { volume } = massPropertiesOf(output);
+            if (!Number.isFinite(volume) || volume <= 0) {
+              throw new Error('Rounded rectangle inset: the extrusion must have positive volume.');
+            }
           }
         }
         for (const [index, node] of doc.nodes.entries()) {

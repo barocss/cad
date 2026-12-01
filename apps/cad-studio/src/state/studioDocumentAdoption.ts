@@ -6,7 +6,7 @@ import type { ReplacementIntent } from '../app/documentReplacement';
 import { curvePatternDocumentProblem } from '../app/directCurveCandidate';
 import { changesBeyondVariability } from '../app/documentChanges';
 import type { StudioNotice } from '../app/studioNotice';
-import type { RouteEvaluationHandoff, StudioParameterEdit } from './useStudioModelEvaluation';
+import type { RouteEvaluationHandoff } from './useStudioModelEvaluation';
 import { reserveAcceptedChange, workEditRefusal, type WorkHistory, type WorkOwnership } from './workOwnership';
 
 export interface StudioDocumentUndo {
@@ -47,7 +47,6 @@ export function canChangeStudioDocument(owner: ChangeOwner): boolean {
 
 interface Adoption {
   edit: {
-    parameterEdit: RefObject<StudioParameterEdit | null>;
     shownVariant: RefObject<string | null>;
     discardRoute: RefObject<() => void>;
     routeAcceptedHandoff: RefObject<RouteEvaluationHandoff | null>;
@@ -65,19 +64,11 @@ interface Adoption {
 }
 
 export function adoptStudioDocument(owner: ChangeOwner, { edit, history, install }: Adoption, next: StudioDoc, whole: boolean): boolean {
-  const { docNow, undoFor, replacement, workCompletion, workOwnership, setToast } = owner;
+  const { docNow, undoFor, replacement, workOwnership, setToast } = owner;
   const intent = undoFor.current;
   undoFor.current = null;
   const why = changeRefusal(owner, intent);
   if (why) return refusedChange(owner, why);
-  const insetEdit = edit.parameterEdit.current;
-  const acceptsInsetEdit = !whole && workCompletion.current !== null && insetEdit?.roundedInset
-    && insetEdit.base === docNow.current && insetEdit.next === next;
-  if (!replacement.current && !acceptsInsetEdit && (docNow.current.nodes.some(node => node.kind === 'rounded-rectangle-inset')
-    || next.nodes.some(node => node.kind === 'rounded-rectangle-inset'))) {
-    setToast({ title: 'Change not applied', hint: 'Use the Extrude editor to change the inset distance or detach it.', detail: 'The document is unchanged.' });
-    return false;
-  }
   const pathProblem = curvePatternDocumentProblem(next);
   if (pathProblem) {
     setToast({ title: 'Change not applied', hint: pathProblem, detail: 'The document is unchanged.' });

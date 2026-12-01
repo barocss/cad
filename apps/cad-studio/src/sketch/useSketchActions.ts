@@ -272,7 +272,8 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
   const editSketch = (index: number, docOverride?: StudioDoc) => {
     const sourceDoc = docOverride ?? doc;
     const stored = sourceDoc.nodes[index];
-    if (sourceDoc.nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
+    if (stored?.kind === 'rounded-rectangle-inset'
+      || (sourceDoc.nodes[1]?.kind === 'rounded-rectangle-inset' && index === sourceDoc.nodes[1].sourceSketch)) {
       setToast({ title: 'Rounded inset is read-only', hint: 'Open another part to edit it.', detail: '' });
       return;
     }

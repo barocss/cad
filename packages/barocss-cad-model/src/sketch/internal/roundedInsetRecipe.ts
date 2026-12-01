@@ -1,6 +1,6 @@
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
-import { withNode } from '../../doc/graph';
-import type { LoopSegment, RoundedRectangleInsetNode, SketchNode, StudioDoc } from '../../doc/types';
+import { parentsOf, withNode } from '../../doc/graph';
+import { isDimObject, NODE_EXTRA_FIELDS, resolveDim, STUDIO_DOC_FIELDS, type LoopSegment, type ModelNode, type RoundedRectangleInsetNode, type SketchNode, type StudioDoc } from '../../doc/types';
 import { nextSerial } from '../../doc/ids';
 import { refusal } from '../../engine/refusal';
 import { profileOf } from '../loops';
@@ -9,11 +9,11 @@ import { loopShape } from '../reopen';
 import { planRoundedRectangleInset, roundedInsetMinimumSpan } from './roundedRectangleInset';
 
 const recipeKind = 'rounded-rectangle-inset';
-const envelopeKeys = ['format', 'schema', 'units', 'parameters', 'nodes', 'outputs', 'nextId'];
+const envelopeKeys = STUDIO_DOC_FIELDS;
 const recipeKeys = ['kind', 'version', 'sourceSketch', 'sourceFeature', 'insetMM', 'sideMap', 'id'];
 const sourceKeys = ['kind', 'profile', 'segments', 'sideTags', 'id', 'plane', 'outline'];
 const roundOutlineKeys = ['points', 'bulges', 'radii', 'tangents', 'hv'];
-const extrudeKeys = ['kind', 'sketch', 'height', 'id'];
+const extrudeKeys = ['kind', 'sketch', 'height', 'from', 'draft', ...NODE_EXTRA_FIELDS];
 const tolerance = CadNumericPolicy.linearTolerance;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -166,47 +166,99 @@ function plannedRecipe(doc: StudioDoc, index: number) {
   return { profile, retiredIds: inset.retiredIds };
 }
 
-function isExtrude(node: unknown): node is { kind: 'extrude'; id: string } {
-  return record(node) && node.kind === 'extrude' && only(node, extrudeKeys) && featureId(node.id)
-    && node.sketch === 1 && typeof node.height === 'number' && node.height > 0 && node.height <= CadPartLimits.length;
+function dimValue(value: unknown, parameters: Readonly<Record<string, number>>): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  return isDimObject(value) ? resolveDim(value, parameters) : null;
+}
+
+function isExtrude(node: unknown, parameters: Readonly<Record<string, number>>): node is { kind: 'extrude'; id: string } {
+  if (!record(node) || node.kind !== 'extrude' || !only(node, extrudeKeys) || !featureId(node.id) || node.sketch !== 1) {
+    return false;
+  }
+  const height = dimValue(node.height, parameters);
+  if (height === null || !(height > 0 && height <= CadPartLimits.length)) return false;
+  if (node.from !== undefined && dimValue(node.from, parameters) === null) return false;
+  if (node.draft !== undefined && (typeof node.draft !== 'number' || !Number.isFinite(node.draft))) return false;
+  return true;
+}
+
+function findRetiredSideRef(value: unknown, retired: ReadonlySet<string>, key?: string): string | undefined {
+  if (key === 'sigs' || key === 'rematched' || key === 'id' || key === 'kind' || key === 'text' || key === 'step' || key === 'name') {
+    return undefined;
+  }
+  if (typeof value === 'string') {
+    if (value.split(/[|+]/).some(name => retired.has(name.replace(/#\d+$/, '')))) return value;
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findRetiredSideRef(item, retired);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (record(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      const found = findRetiredSideRef(v, retired, k);
+      if (found) return found;
+    }
+  }
+  return undefined;
 }
 
 function namesRetiredSide(node: unknown, owner: string, retiredIds: string[]): string | undefined {
-  if (!record(node) || (node.kind !== 'fillet' && node.kind !== 'chamfer') || !record(node.parent)
-    || !only(node.parent, ['node', 'side']) || node.parent.node !== 2 || node.parent.side !== 'solid' || !Array.isArray(node.edges)) return;
+  if (!retiredIds.length || !record(node) || node.suppressed === true) return;
   const retired = new Set(retiredIds.map(id => `${owner}.side[${id}]`));
-  return node.edges.find((edge): edge is string => typeof edge === 'string'
-    && edge.split(/[|+]/).some(name => retired.has(name.replace(/#\d+$/, ''))));
+  return findRetiredSideRef(node, retired);
 }
 
-/** Raw saved documents require the full three-node recipe. Internal evaluations also see history prefixes. */
+/** Raw saved documents require the recipe at nodes[1] followed by its direct Extrude at nodes[2] (with optional downstream features). */
 export function validateRoundedInsetDocument(doc: StudioDoc, complete: boolean): void {
   const nodes: unknown[] = doc.nodes;
-  if (!Array.isArray(nodes) || !nodes.some(node => record(node) && node.kind === recipeKind)) return;
-  if (complete && (!only(doc as unknown as Record<string, unknown>, envelopeKeys)
-    || (doc.parameters !== undefined && (!record(doc.parameters) || Object.keys(doc.parameters).length !== 0)))) {
-    return badRecipe('stored recipe documents must be standalone and cannot contain parameters or extra document data.');
+  if (!Array.isArray(nodes)) return;
+  const recipeIndices = nodes.flatMap((node, index) => record(node) && node.kind === recipeKind ? [index] : []);
+  if (!recipeIndices.length) return;
+  if (recipeIndices.some(index => index !== 1)) {
+    return badRecipe('the stored recipe is malformed or is not immediately after its source.');
+  }
+  if (complete && !only(doc as unknown as Record<string, unknown>, envelopeKeys)) {
+    return badRecipe('stored recipe documents contain unsupported document data.');
+  }
+  if (doc.parameters !== undefined && (!record(doc.parameters)
+    || Object.values(doc.parameters).some(value => typeof value !== 'number' || !Number.isFinite(value)))) {
+    return badRecipe('document parameters must be a map of finite numbers.');
   }
   if (doc.nextId !== undefined && (!Number.isSafeInteger(doc.nextId) || doc.nextId < 0)) {
     return badRecipe('the stored next feature ID must be a nonnegative safe integer.');
   }
-  if (doc.instances?.length) return badRecipe('placed parts are outside the standalone recipe.');
 
   const { profile, retiredIds } = plannedRecipe(doc, 1);
   if (!complete && nodes.length === 2) return;
   const extrude = nodes[2];
-  if (!isExtrude(extrude) || extrude.id === profile.id || (record(nodes[0]) && extrude.id === nodes[0].id)) {
-    return badRecipe('one direct numeric Extrude with a distinct explicit feature ID must follow the recipe.');
+  const params = record(doc.parameters) ? doc.parameters : {};
+  if (!isExtrude(extrude, params) || extrude.id === profile.id || (record(nodes[0]) && extrude.id === nodes[0].id)) {
+    return badRecipe('one direct Extrude with a distinct explicit feature ID must follow the recipe.');
   }
-  if (nodes.length !== 3) {
-    const edge = nodes.length === 4 && namesRetiredSide(nodes[3], extrude.id, retiredIds);
+  for (let k = 3; k < nodes.length; k++) {
+    const downstream = nodes[k];
+    if (!record(downstream)) continue;
+    if (parentsOf(downstream as ModelNode).includes(1)) {
+      return badRecipe('only one direct Extrude may consume the recipe.');
+    }
+    const edge = namesRetiredSide(downstream, extrude.id, retiredIds);
     if (edge) return badRecipe(`"${edge}" references a retired inset side and cannot be rematched.`);
-    return badRecipe('only one direct Extrude may consume the recipe.');
   }
   if (complete && doc.outputs !== undefined) {
-    const key = `b${extrude.id.slice(1)}`, output = doc.outputs?.[key];
-    if (!record(doc.outputs) || !only(doc.outputs, [key]) || !record(output) || !only(output, ['node', 'side'])
-      || output.node !== 2 || output.side !== 'solid') return badRecipe('the stored output must name the direct Extrude solid.');
+    if (nodes.length === 3) {
+      const key = `b${extrude.id.slice(1)}`, output = doc.outputs?.[key];
+      if (!record(doc.outputs) || !only(doc.outputs, [key]) || !record(output) || !only(output, ['node', 'side'])
+        || output.node !== 2 || output.side !== 'solid') return badRecipe('the stored output must name the direct Extrude solid.');
+    } else if (!record(doc.outputs) || Object.values(doc.outputs).some(output =>
+      !record(output) || !only(output, ['node', 'side'])
+      || !Number.isInteger(output.node) || (output.node as number) < 2 || (output.node as number) >= nodes.length
+      || typeof output.side !== 'string' || output.side.length === 0)) {
+      return badRecipe('stored outputs in a recipe document must name valid feature bodies.');
+    }
   }
 }
 

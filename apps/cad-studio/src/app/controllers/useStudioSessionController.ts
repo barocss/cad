@@ -311,7 +311,7 @@ export function useStudioSessionController() {
   };
   const canChangeDocument = () => canChangeStudioDocument(documentOwner);
   const setDoc = (next: StudioDoc, whole = false) => adoptStudioDocument(documentOwner, {
-    edit: { parameterEdit: parameterEditNow, shownVariant, discardRoute: discardRouteRef, routeAcceptedHandoff },
+    edit: { shownVariant, discardRoute: discardRouteRef, routeAcceptedHandoff },
     history: { clipboard, clearBodyClipboard, setUndo, setRedo },
     install: { referenceProblems, setDocState },
   }, next, whole);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { featureLabel, parentsOf, prefixDoc, withNode, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { featureLabel, isSketchNode, parentsOf, prefixDoc, withNode, type ModelNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureId, nodeIndexOf } from '@barocss/cad-model/engine/ids';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -70,7 +70,7 @@ export function useFeatureHistory({ model, worker, suppression, changes, onNotic
   /** A suppression returns to the end of History, so check all active steps before committing. */
   const toggleSuppress = async (i: number) => {
     if (!canChangeDocument()) return;
-    const n = doc.nodes[i]; if (!n || n.kind === 'sketch' || n.kind === 'driven-sketch') return;
+    const n = doc.nodes[i]; if (!n || isSketchNode(n)) return;
     const next = { ...doc, nodes: doc.nodes.map((x, k) => k !== i ? x : x.suppressed ? (({ suppressed: _s, ...rest }) => rest as ModelNode)(x) : { ...x, suppressed: true as const }) };
     const request = {}, owns = captureOwner();
     suppressionRequest.current = request;
@@ -146,7 +146,7 @@ export function useFeatureHistory({ model, worker, suppression, changes, onNotic
     else if (selection.bodies.length) { indices = [...new Set(selection.bodies.flatMap(body))]; what = selection.bodies.length === 1 ? 'the body' : `${selection.bodies.length} bodies`; }
     else if (selection.faces.length || selection.edges.length) {
       const owner = featureOfPick(selection, bodies, nodes), k = (selection.faces[0] ?? selection.edges[0]).body;
-      const base = owner !== null && parentsOf(nodes[owner]).every(p => nodes[p]?.kind === 'sketch' || nodes[p]?.kind === 'driven-sketch');
+      const base = owner !== null && parentsOf(nodes[owner]).every(p => nodes[p] && isSketchNode(nodes[p]));
       if (owner === null || base) { indices = body(k); what = 'the body'; } else { indices = [owner]; what = featureLabel(nodes[owner], owner, nodes); }
     }
     if (!indices.length) return;

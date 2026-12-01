@@ -36,7 +36,7 @@ interface Options {
     scope(): object; worker(): number; open(): object };
   worker: { engine: Pick<EngineClient, 'evaluate' | 'part'>; nextRevision(): number };
   changes: { onNotice?(notice: StudioNotice): void; canChangeDocument(): boolean; commit(next: StudioDoc): unknown;
-    applyRoundedInsetEdit(nodes?: StudioDoc['nodes'], sourceWidth?: number): void;
+    applyRoundedInsetEdit(nodes?: StudioDoc['nodes'], sourceWidth?: number): boolean | void;
     stageFeatureCandidate(candidate: NonNullable<ReturnType<typeof preparePatternNodeCandidate>>): void };
 }
 /** History edit admission; central commit remains in App and is called only for an owned accepted result. */
@@ -45,7 +45,7 @@ export function createHistoryFeatureApply({ model, owner, worker, changes }: Opt
   const { engine, nextRevision } = worker;
   const { canChangeDocument, commit, applyRoundedInsetEdit, stageFeatureCandidate } = changes;
   return (nodes, ownsDraft, sourceWidth) => {
-    if (doc.nodes[1]?.kind === 'rounded-rectangle-inset') { applyRoundedInsetEdit(nodes, sourceWidth); return; }
+    if (editNode === 2 && doc.nodes[1]?.kind === 'rounded-rectangle-inset' && applyRoundedInsetEdit(nodes, sourceWidth)) return;
     if (!canChangeDocument()) return;
     if (doc.nodes[editNode]?.kind === 'face-end-extrude' && nodes[editNode]?.kind === 'extrude'
       && (owner.marker() !== null || owner.variant() || owner.evaluated() !== evaluated || !fresh || busy)) {

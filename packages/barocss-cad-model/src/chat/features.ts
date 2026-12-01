@@ -633,8 +633,8 @@ export function deleteFeature(doc: StudioDoc, index: number): { doc: StudioDoc; 
     removed.add(offset.start);
     removed.add(offset.start + 1);
   }
-  if (nodes.some(node => node.kind === 'rounded-rectangle-inset')) {
-    return { error: 'Rounded inset: deleting a feature in this stored recipe document is not supported.' };
+  if (nodes.some(node => node.kind === 'rounded-rectangle-inset') && (removed.has(0) || removed.has(1) || removed.has(2))) {
+    return { error: 'Rounded inset: deleting a feature in this stored recipe is not supported; detach it first.' };
   }
   if (nodes[index].kind !== 'region-extrude') {
     for (const s of parentsOf(nodes[index])) if ((nodes[s]?.kind === 'sketch' || nodes[s]?.kind === 'driven-sketch') && users(s).every(k => k === index)) removed.add(s);
@@ -735,6 +735,9 @@ export function moveFeature(doc: StudioDoc, index: number, dir: -1 | 1): { doc: 
   const other = all[at + dir];
   if (!other) return { error: dir < 0 ? 'It is the first step already.' : 'It is the last step already.' };
   const [early, late] = dir < 0 ? [other, all[at]] : [all[at], other];
+  if (nodes[1]?.kind === 'rounded-rectangle-inset' && early[0] <= 2) {
+    return { error: 'Rounded inset: the inset recipe and its Extrude must stay at the start of History.' };
+  }
   const inEarly = (k: number) => k >= early[0] && k <= early[1];
   for (let k = late[0]; k <= late[1]; k++) {
     const n = nodes[k], uses = [...usesOf(n, nodes), ...((n.kind === 'sketch' || n.kind === 'driven-sketch') && n.on ? [n.on.node] : [])].filter(inEarly);
@@ -783,6 +786,7 @@ export function duplicateBody(doc: StudioDoc, body: BodyRef, offset: [number, nu
         : parentsOf(node);
     stack.push(...next);
   }
+  if ([...chain].some(i => nodes[i].kind === 'rounded-rectangle-inset')) throw refusal('BAD_REFERENCE', 'Rounded rectangle inset: duplicating a body made from the stored recipe is not supported; detach the inset first.');
   if ([...chain].some(i => nodes[i].kind === 'align')) throw refusal('BAD_REFERENCE', 'Align: duplicating a body with a bound target face is not supported.');
   if ([...chain].some(i => { const node = nodes[i]; return node.kind === 'offset-face' && node.target; })) throw refusal('BAD_REFERENCE', 'Offset face: duplicating a body with a reference plane is not supported.');
   if ([...chain].some(i => nodes[i].kind === 'replace-face')) throw refusal('BAD_REFERENCE', 'Replace face: duplicating a body with a reference plane is not supported.');

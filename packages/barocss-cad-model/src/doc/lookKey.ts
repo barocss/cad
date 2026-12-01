@@ -2,13 +2,14 @@
 import { refOf, type KeyedBody } from './bodyRef';
 import { bodyKey, parentsOf } from './graph';
 import type { BodyRef, ModelNode } from './nodeTypes';
+import { isSketchNode } from './types';
 
 /** The feature a body was first made by: back through each feature to the solid it was built on (a Boolean's first body). */
 export function rootOf(nodes: readonly ModelNode[], index: number): number {
   for (let i = index, guard = 0; guard < 4096; guard++) {
     const n = nodes[i]; if (!n) return index;
     if (n.kind === 'band-surface') return i;
-    const solids = parentsOf(n).filter(p => nodes[p] && nodes[p].kind !== 'sketch' && nodes[p].kind !== 'driven-sketch');
+    const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]));
     if (!solids.length) return i;
     i = solids[0];
   }
