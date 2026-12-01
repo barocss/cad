@@ -136,7 +136,54 @@ export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation
 
 export const prismaticVolume = (s: PrismaticSolid) => s.slabs.reduce((v, x) => v + x.regions.reduce((a, r) => a + regionArea(r), 0) * (x.z1 - x.z0), 0);
 
-export const inRegion = (p: XY, r: CurveRegion2) => pointInPolygon(p, sampleRing(r.outer, Math.PI / 720)) && !r.holes.some(h => pointInPolygon(p, sampleRing(h, Math.PI / 720)));
+interface RingInCache {
+  minX: number; minY: number; maxX: number; maxY: number;
+  poly?: XY[];
+}
+const ringInCache = new WeakMap<readonly CurveSegment2[], RingInCache>();
+function ringCacheOf(ring: readonly CurveSegment2[]): RingInCache {
+  let cached = ringInCache.get(ring);
+  if (cached) return cached;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let poly: XY[] | undefined;
+  let hasCurve = false;
+  for (let i = 0; i < ring.length; i++) {
+    const s = ring[i];
+    if (s.kind === 'line') {
+      const ax = s.a[0], ay = s.a[1], bx = s.b[0], by = s.b[1];
+      if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
+      if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
+      if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
+      if (by < minY) minY = by; if (by > maxY) maxY = by;
+    } else if (s.kind === 'arc') {
+      const cx = s.c[0], cy = s.c[1], r = s.r;
+      if (cx - r < minX) minX = cx - r; if (cx + r > maxX) maxX = cx + r;
+      if (cy - r < minY) minY = cy - r; if (cy + r > maxY) maxY = cy + r;
+    } else {
+      hasCurve = true;
+      break;
+    }
+  }
+  if (hasCurve) {
+    poly = sampleRing(ring, Math.PI / 720);
+    minX = Infinity; minY = Infinity; maxX = -Infinity; maxY = -Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const x = poly[i][0], y = poly[i][1];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  }
+  cached = { minX, minY, maxX, maxY, poly };
+  ringInCache.set(ring, cached);
+  return cached;
+}
+function pointInCachedRing(p: XY, ring: readonly CurveSegment2[]): boolean {
+  const c = ringCacheOf(ring);
+  if (p[0] < c.minX || p[0] > c.maxX || p[1] < c.minY || p[1] > c.maxY) return false;
+  return pointInPolygon(p, c.poly ??= sampleRing(ring, Math.PI / 720));
+}
+
+export const inRegion = (p: XY, r: CurveRegion2) => pointInCachedRing(p, r.outer) && !r.holes.some(h => pointInCachedRing(p, h));
 /** Whether a point is inside the solid (boundary points either way). */
 export function prismaticContains(s: PrismaticSolid, p: Point): boolean {
   const slab = s.slabs.find(x => x.z0 <= p[2] && p[2] <= x.z1);
@@ -154,7 +201,11 @@ class PointSet {
   add(p: XY): number {
     const f = this.find(p); if (f >= 0) return f;
     const v = this.points.length, k = Math.floor(p[0] / this.cell) + ',' + Math.floor(p[1] / this.cell);
-    this.points.push([p[0], p[1]]); this.grid.set(k, [...(this.grid.get(k) ?? []), v]); return v;
+    this.points.push([p[0], p[1]]);
+    let list = this.grid.get(k);
+    if (!list) this.grid.set(k, list = []);
+    list.push(v);
+    return v;
   }
 }
 
@@ -199,7 +250,24 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     const a = set.find(segStart(s)), b = set.find(segEnd(s));
     if (a < 0 || b < 0) throw new BrepError('GEOMETRY', 'a ring vertex is missing from the arrangement');
     const stops = [{ u: 0, v: a }];
-    P.forEach((p, v) => { if (v === a || v === b || segDistance(s, p) > tol) return; const u = paramOf(s, p); if (u > 0 && u < 1) stops.push({ u, v }); });
+    let sMinX = -Infinity, sMinY = -Infinity, sMaxX = Infinity, sMaxY = Infinity;
+    if (s.kind === 'line') {
+      sMinX = (s.a[0] < s.b[0] ? s.a[0] : s.b[0]) - tol;
+      sMaxX = (s.a[0] > s.b[0] ? s.a[0] : s.b[0]) + tol;
+      sMinY = (s.a[1] < s.b[1] ? s.a[1] : s.b[1]) - tol;
+      sMaxY = (s.a[1] > s.b[1] ? s.a[1] : s.b[1]) + tol;
+    } else if (s.kind === 'arc') {
+      sMinX = s.c[0] - s.r - tol; sMaxX = s.c[0] + s.r + tol;
+      sMinY = s.c[1] - s.r - tol; sMaxY = s.c[1] + s.r + tol;
+    }
+    for (let v = 0; v < P.length; v++) {
+      if (v === a || v === b) continue;
+      const p = P[v];
+      if (p[0] < sMinX || p[0] > sMaxX || p[1] < sMinY || p[1] > sMaxY) continue;
+      if (segDistance(s, p) > tol) continue;
+      const u = paramOf(s, p);
+      if (u > 0 && u < 1) stops.push({ u, v });
+    }
     stops.sort((x, y) => x.u - y.u); stops.push({ u: 1, v: b });
     const out: { piece: number; forward: boolean; tag?: string }[] = [];
     for (let k = 0; k + 1 < stops.length; k++) {
@@ -260,8 +328,14 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
         base: run[0].tag ?? `${id}.wall`, key: [mid[0], mid[1], (za + zb) / 2] });
     }
   }
+  const capsByZ = new Map<number, NonNullable<PrismaticSolid['caps']>[number][]>();
+  for (const cp of solid.caps ?? []) {
+    let list = capsByZ.get(cp.z);
+    if (!list) capsByZ.set(cp.z, list = []);
+    list.push(cp);
+  }
   caps.forEach((c, level) => {
-    const z = levels[level];
+    const z = levels[level], capsAtZ = capsByZ.get(z);
     for (const [up, regions] of [[true, c.up], [false, c.down]] as const) regions.forEach((region, n) => {
       const f = faces.length, fid = `${id}_${up ? 'u' : 'd'}${level}_${n}`;
       const rings = [region.outer, ...region.holes].map(r => { const parts = split(r); return up ? parts : [...parts].reverse().map(x => ({ piece: x.piece, forward: !x.forward })); });
@@ -274,7 +348,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
         return hUse(k, forward, level, f, up ? 'upFace' : 'downFace', { ...e, id: 'pcurve', controlPoints: e.controlPoints.map(uv) });
       }) }));
       // Naming uses the authored stored height, not geometric proximity to another cap.
-      const q = interiorPoint(region), source = (solid.caps ?? []).find(cp => cp.z === z && cp.regions.some(r => inRegion(q, r)));
+      const q = interiorPoint(region), source = capsAtZ?.find(cp => cp.regions.some(r => inRegion(q, r)));
       faces.push({ id: fid, surface: capSurface({ min: [x0, y0], max: [x1, y1] }, z, fid, up), sense: 'forward', analytic: analyticPlane([x0, y0, z], [0, 0, up ? 1 : -1], up ? [1, 0, 0] : [0, 1, 0], up ? [0, 1, 0] : [1, 0, 0]), loops, volume: (up ? 1 : -1) * regionArea(region) * z, cap: { region, z },
         base: source?.tag ?? `${id}.${up ? 'top' : 'bottom'}`, key: [q[0], q[1], z] });
     });
@@ -282,7 +356,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
 
   // 4a. Edges: two uses each; a horizontal line where two solids touch (four uses) becomes two wedges.
   const uses = faces.flatMap(f => f.loops.flatMap(l => l.uses)), byKey = new Map<string, Use[]>();
-  for (const u of uses) byKey.set(u.key, [...(byKey.get(u.key) ?? []), u]);
+  for (const u of uses) { let list = byKey.get(u.key); if (!list) byKey.set(u.key, list = []); list.push(u); }
   for (const [key, list] of byKey) {
     if (list.length === 4) {
       const tags = new Set(list.map(u => u.tag));
@@ -290,7 +364,8 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       for (const u of list) u.key = key + (u.tag === 'lowerWall' || u.tag === 'upFace' ? 'a' : 'b');
     } else if (list.length !== 2) throw new BrepError('TOPOLOGY', `edge ${key} has ${list.length} uses`);
   }
-  const edgeUses = new Map<string, Use[]>(); for (const u of uses) edgeUses.set(u.key, [...(edgeUses.get(u.key) ?? []), u]);
+  const edgeUses = new Map<string, Use[]>();
+  for (const u of uses) { let list = edgeUses.get(u.key); if (!list) edgeUses.set(u.key, list = []); list.push(u); }
   for (const [key, list] of edgeUses) if (list.length !== 2 || list[0].sense === list[1].sense) throw new BrepError('TOPOLOGY', `edge ${key} is not used once in each direction`);
 
   // 4b. Vertices: one per disc of faces around a point (edges consecutive in a loop share a disc).
