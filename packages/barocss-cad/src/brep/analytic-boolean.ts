@@ -315,9 +315,12 @@ const frozenFaceCache = new WeakMap<BrepFaceRecord, FrozenFaceMeta>();
 function cloneCachedSurf(meta: FrozenFaceMeta, face: BrepFaceRecord): Surf {
   const s = meta.surf;
   if (s.kind === 'plane') return s;
-  if (s.kind === 'cylinder') return { kind: 'cylinder', c: s.c, a: s.a, e1: s.e1, e2: s.e2, r: s.r, s: s.s, ref: meta.initRef! };
+  if (s.kind === 'cylinder') return { kind: 'cylinder', ...(s.mappedChord ? { mappedChord: true } : {}), c: s.c, a: s.a, e1: s.e1, e2: s.e2, r: s.r, s: s.s, ref: meta.initRef! };
   return {
     kind: 'nurbs', S: surfaceOfFace(face, 'analytic Boolean'), ev: s.ev,
+    ...(s.evInto ? { evInto: s.evInto } : {}),
+    get d1Into() { return s.d1Into; },
+    ...(s.rev !== undefined ? { rev: s.rev } : {}),
     ku: s.ku, kv: s.kv, U: s.U, V: s.V, sense: s.sense,
     last: { p: [(s.U[0] + s.U[1]) / 2, (s.V[0] + s.V[1]) / 2] },
     size: s.size, poles: s.poles, hullMin: s.hullMin, hullMax: s.hullMax,
