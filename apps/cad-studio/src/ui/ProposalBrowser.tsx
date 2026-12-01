@@ -4,6 +4,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import type { useProposalPreview } from '../state/useProposalPreview';
 import { Icon } from './atoms';
+import { cadContractAttrs } from './cadContract';
 import { ProposalDrawingCallouts } from './ProposalDrawingCallouts';
 interface ProposalBrowserProps {
   controller: ReturnType<typeof useProposalPreview>;
@@ -37,8 +38,8 @@ export function ProposalBrowser({ controller, reviewRecovery = 'Finish or cancel
           const dv = shown && delta !== null ? volumeOf(ghost.bodies) - base + delta : null;
           const stockRemoved = shown && !stale && !reviewBlocked ? controller.proposalOverlay?.stockRemovedMM3 : undefined;
           const volumeLabel = stockRemoved === undefined ? 'Volume change' : 'Output volume change';
-          return <div key={p.id} className={'proposal ' + p.status + ' risk-' + p.risk.level} role="listitem" aria-label={`Proposal ${p.id}`}>
-            <div className="proposal-title"><b>{p.id}</b> {p.title} <span className={'risk-badge ' + p.risk.level} title={`${p.risk.features_touched} features touched · ${p.risk.references_broken} references broken${p.risk.hard_requirements_changed.length ? ` · hard requirements ${p.risk.hard_requirements_changed.join(', ')}` : ''}${p.risk.approval.length ? ` · always needs approval: ${p.risk.approval.join(', ')}` : ''}`}>{p.risk.level} risk</span></div>
+          return <div key={p.id} className={'proposal ' + p.status + ' risk-' + p.risk.level} role="listitem" aria-label={`Proposal ${p.id}`} {...cadContractAttrs({ status: p.status === 'open' ? (stale ? 'stale' : 'ready') : 'empty' })}>
+            <div className="proposal-title"><b>{p.id}</b> {p.title} <span className={'risk-badge ' + p.risk.level} title={`${p.risk.features_touched} features · ${p.risk.references_broken} broken refs`}>{p.risk.level} risk</span></div>
             <div className="muted">{stale ? <b className="stale">stale · </b> : p.rebased ? 'rebased · ' : ''}{partial ? 'Original proposal: ' : ''}{p.summary}{p.risk.references_broken ? ` · ${p.risk.references_broken} reference${p.risk.references_broken > 1 ? 's' : ''} broken` : ''}{p.risk.hard_requirements_changed.length ? ` · hard ${p.risk.hard_requirements_changed.join(', ')}` : ''}{p.risk.approval.length ? ` · needs you (${p.risk.approval.join(', ')})` : ''} · {p.by.agent}{p.by.model ? ` (${p.by.model})` : ''}</div>
             {p.plan && <div className="proposal-plan">{p.plan}</div>}
             {shown && fresh && !sheetOnly && (problem ? <div className="muted proposal-dv">{problem}</div>
@@ -63,7 +64,7 @@ export function ProposalBrowser({ controller, reviewRecovery = 'Finish or cancel
               <span className="grow" />
               <button className="ghost small" disabled={proposalBusy} onClick={() => rejectIt(p)}>Reject</button>
               {stale && p.follow_up_repair ? <span className="muted">Attach the saved follow-up again to recheck.</span>
-                : stale ? <button className="primary small" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} title="Recheck the proposal against the current document and review it before accepting" onClick={() => void rebaseIt(p)}>Rebase &amp; preview</button>
+                : stale ? <button className="primary small" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} title="Recheck proposal against current model" onClick={() => void rebaseIt(p)}>Rebase &amp; preview</button>
                 : <button className="primary small" disabled={proposalBusy || reviewBlocked} aria-describedby={blockedDescription} onClick={() => void acceptIt(p)}>{shown && ghost.leaveOut.length ? `Accept ${ghost.parts.length - ghost.leaveOut.length} of ${ghost.parts.length}` : 'Accept'}</button>}
               {reviewBlocked && <span id={blockedDescription} className="muted" role="status">{reviewRecovery}</span>}
             </div> : <div className="muted">{partial ? 'partially accepted' : p.status} by {p.decided?.by}{partial && <span role="group" aria-label={`${p.id} accepted scope`}> · accepted the proposal except {leftOut.join(', ')}</span>}{decisionNote ? ` · ${decisionNote}` : ''}</div>}

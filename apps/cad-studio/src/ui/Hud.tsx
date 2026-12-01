@@ -27,6 +27,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Icon } from './atoms';
+import { AuditDisclosure } from './AuditDisclosure';
+import { cadContractAttrs } from './cadContract';
 import { FillPatternHints } from './FillPatternHints';
 import { FeatureFailureNotice } from './FeatureFailureNotice';
 import type { ResolvedDiagnosticEntity, ResolvedFeatureDiagnostic, SafeLimitRepair } from '../app/featureDiagnostic';
@@ -136,7 +138,7 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
     const suggestionId = suggestion ? 'hud-extrude-join-suggestion' : undefined;
     let control: ReactNode;
     if (field.kind === 'choice') control = <NativeSelect className={FIELD} ref={ref} aria-label={field.label} data-key={field.key} data-kind="choice" value={String(value)} onChange={changeValue}
-      title={loftGuide ? 'Loft copies the curve. Later edits to the source curve do not update the Loft.' : undefined}
+      title={loftGuide ? 'Copies curve; source edits do not update Loft' : undefined}
       aria-invalid={guideError || shapeError ? true : undefined} aria-describedby={guideError ? guideErrorId : shapeError ? shapeErrorId : suggestionId}
       onKeyDown={independentOperation || (active.cmd.id === 'hole' && field.key === 'type') ? event => {
         if (independentOperation && (event.key === 'Enter' || event.key === ' ')) event.stopPropagation();
@@ -162,9 +164,9 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
       <div className="hud-title"><Icon name={commandIconName(active.cmd.id, active.cmd.icon)} small className="accent" />{active.fillet ? 'Fillet' : active.cmd.label}
-        <span className="grow" /><span className={'status ' + active.preview}>{active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : 'pick face') : 'refused'}</span></div>
+        <span className="grow" /><span className={'status ' + active.preview} {...cadContractAttrs({ status: active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty' })}>{active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : 'pick face') : 'refused'}</span></div>
       {active.cmd.place && <div className="hud-steps"><div className={'hud-step' + (active.placing ? '' : ' done')}>
-        <Icon name={active.placing ? 'radio_button_unchecked' : 'check_circle'} small /><b>Place</b><span>{active.placing ? 'click where it goes (on the ground or a top face)' : 'placed — drag its arrows to size it'}</span></div></div>}
+        <Icon name={active.placing ? 'radio_button_unchecked' : 'check_circle'} small /><b>Place</b><span>{active.placing ? 'Click ground or face to place' : 'Drag arrows to size'}</span></div></div>}
       {active.cmd.steps && <div className="hud-steps">
         {active.cmd.steps(active.ctx, active.values).filter(step => {
           if (edgeScope && step.label === 'Edges') return false;
@@ -185,7 +187,11 @@ export function Hud({ filletEndpoints, store, onChange, onApply, onCancel, onFil
         })}
       </div>}
       {flangeFlatWarning && <div className="hud-error" role="status">No flat pattern for this Flange preview. The bend can still be applied. {flangeFlatWarning.reason}</div>}
-      {shapedSourceScope && <p className="small muted">This count describes the source selection, not the complete fillet scope. Exact tangent scope unavailable.</p>}
+      {shapedSourceScope && (
+        <AuditDisclosure auditId="hud-fillet-scope-note" kind="scope" summary="Tangent scope unavailable">
+          <p className="cad-audit-item">This count describes the source selection, not the complete fillet scope. Exact tangent scope unavailable.</p>
+        </AuditDisclosure>
+      )}
       {active.fillet?.radiusMode === 'varying' && <FilletEndpointNotice locations={filletEndpoints ?? {reason:'Original endpoint locations are unavailable for the current source.'}} />}
       {edgeScope && <div className="hud-steps" role="group" aria-label={active.filletScope ? 'Fillet scope' : 'Chamfer scope'}>
         <div className="field"><span>Picked native edges</span><span title={edgeScope.picked.join('\n')}>{edgeScope.picked.length}</span></div>

@@ -23,7 +23,7 @@ export interface FriendlyError {
 // messages without a code, and rows naming a code unbracketed (messages carry it bare), so they stay regexes. Order
 // matters: the first row that matches wins.
 const DRAFT_ANGLE_HELP = { title: 'Draft needs a nonzero angle below 45°',
-  hint: 'Enter a finite angle greater than −45° and less than 45°, excluding 0°. Use a positive or negative angle to choose the taper direction.' };
+  hint: 'Enter a nonzero angle between −45° and 45°; sign sets taper direction.' };
 
 const rules: { code?: string | readonly string[]; text?: RegExp; title: string; hint: string }[] = [
   { text: /(?:^|: )Replace face: the reference plane is too close to perpendicular to the selected (?:wall|cap)\./,
@@ -47,7 +47,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /\[FACE_THREAD_SIZE\].*length .*longer than the face/,
     title: 'Thread length exceeds the selected face', hint: 'Shorten Length to fit the cylindrical face, or use 0 for the whole face. Reset restores the accepted thread.' },
   { text: /\[FACE_THREAD_SIZE\].*(?:no wider than|shaft is M)/,
-    title: 'Thread nominal diameter does not fit this face', hint: 'For a hole, Nominal Ø must exceed the bore diameter. An external thread must match its shaft diameter. Change the nominal size or reset this edit.' },
+    title: 'Thread nominal diameter does not fit this face', hint: 'Nominal Ø must exceed hole bore Ø or match shaft Ø.' },
   { text: /\[FACE_THREAD_SIZE\].*(?:at least a pitch|too coarse)/,
     title: 'Thread pitch does not fit the available material', hint: 'Reduce Pitch or increase the thread length. The usable length must contain at least one pitch after relief.' },
   { text: /\[FACE_THREAD_RELIEF\]/,
@@ -57,19 +57,19 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Choose the openings so the two retained walls meet.' },
   { text: /(?:^|: )Scale cannot preserve valid geometry for this body\./,
     title: 'Scale would lose usable geometry',
-    hint: 'Increase Factor and try again. The usable factor depends on this body and pivot; there is no single minimum for every part.' },
+    hint: 'Increase Factor and retry (minimum depends on this body and pivot).' },
   { text: /the surface has no normal at a point \(it is degenerate there\)/,
     title: 'The surface normal is undefined',
-    hint: 'This surface is degenerate at a point, so it cannot be thickened there. For a folded Ruled surface, align the source curves with Reverse and create a new surface. Reducing thickness does not repair the fold.' },
+    hint: 'Surface folds to a point. Reverse one curve and recreate; Reducing thickness does not repair the fold.' },
   { text: /loft: guide collapses the span between sections \d+ and \d+ to one point/,
     title: 'The Loft guide collapses a span',
     hint: 'Choose a guide that connects different corners, or add an intermediate section.' },
   { text: /loft: two guides require guide [12] endpoints to exactly match/,
     title: 'A guide misses a section corner',
-    hint: 'Use the minimum X corner for the first guide and the maximum X corner for the second guide, both at minimum Y. Each guide must start on the lower section and end on the upper section.' },
+    hint: 'Attach Guide 1 to min-X/min-Y and Guide 2 to max-X/min-Y, from lower to upper section.' },
   { text: /loft: two guides need both guides to match the middle rectangle front corners exactly/,
     title: 'A guide misses the middle rectangle',
-    hint: 'At parameter 1/2, both guides must meet the minimum-Y corners of the middle rectangle. Use minimum X for Guide 1 and maximum X for Guide 2.' },
+    hint: 'Midpoints (t = 0.5) must meet the middle rectangle\'s min-Y corners (Guide 1 min-X, Guide 2 max-X).' },
   { text: /loft: two guides need a lower section at 0 mm and a middle section exactly halfway/,
     title: 'The Loft needs a halfway middle section',
     hint: 'Set the first section at 0 mm and the middle section halfway to the upper section.' },
@@ -81,7 +81,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'This placement exceeds the coordinate range or cannot keep the requested gap. Reduce Gap or reset this edit.' },
   { text: /\[BAD_REFERENCE\] Rounded rectangle inset: only one direct Extrude may consume the recipe\.$/,
     title: 'The linked inset only supports its Extrude',
-    hint: 'Keep the link by canceling this operation. To use the inset as a regular sketch, open Extrude in History and choose Detach inset. This removes the link to the source sketch.' },
+    hint: 'Cancel to keep the link, or open Extrude in History → Detach inset.' },
   { text: /Extrude to face: the target must be ahead of the source in the positive extrusion direction/i,
     title: 'End face is behind the sketch', hint: 'Pick a parallel face ahead of the sketch along its extrusion direction.' },
   { text: /Offset face: the reference plane must be parallel to the selected face/i,
@@ -98,19 +98,19 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Edit the wrap in its history, or open its saved model file.' },
   { text: /cylindrical wrap/i,
     title: 'This cylindrical wrap is not supported',
-    hint: 'Select the original cylinder wall. Use one rectangle in its +Y half and first native quarter. Keep the rectangle clear of its edges and use the radius as its height.' },
+    hint: 'Pick the original cylinder wall and place one rectangle inside its +Y first quarter (height = radius).' },
   { code: 'BEAD_SHARED_CONTEXT',
     title: 'The shared bead context is incomplete or unsupported',
-    hint: 'Use ownership version 1 and policy equal-length. Keep the complete joint component; do not remove a failed peer to build a full bead.' },
+    hint: 'Use ownership v1 with equal-length policy and keep the full joint component.' },
   { code: 'BEAD_SHARED_UNSUPPORTED',
     title: 'This shared bead geometry is not supported',
-    hint: 'Version 1 supports two equal-leg outer endpoint beads sharing one straight prism in the same frame. The refused component has no modelled bead material.' },
+    hint: 'Only two equal-leg outer endpoint beads on one straight frame prism are supported.' },
   { text: /FRAME_SECTION_UNKNOWN/,
     title: 'A frame names a section that is not in the library',
     hint: 'Add the row back to the section library (Library panel, SECTIONS), or give the frame another section.' },
   { code: 'BEAD_KIND',
     title: 'That joint takes no fillet bead',
-    hint: 'A fillet bead sits where a member\'s square end lands on another member\'s flat face, or along a gusset; a mitre takes a groove weld and a flush cap a corner weld (their seams only).' },
+    hint: 'Use fillet on square-end/gusset joints, groove on mitres, and corner on flush caps.' },
   { code: 'BEAD_SEAM_NOT_PLANAR',
     title: 'The bead\'s seam is not flat',
     hint: 'A coped or envelope-trimmed end meets its member along a curve: a fillet bead there is not modelled.' },
@@ -119,10 +119,10 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Fillet beads on oblique ends are not modelled yet: the seam is listed, the bead is not.' },
   { code: 'BEAD_SIZE',
     title: 'The bead does not fit',
-    hint: 'Make the leg smaller than the concave rounds and the bore\'s rounds, the gusset\'s clip at least the leg, and keep the fillets on the members\' flat faces.' },
+    hint: 'Keep weld leg smaller than nearby rounds, clip ≥ leg, and fillets on flat faces.' },
   { code: 'GUSSET_FIT',
     title: 'The gusset does not fit that corner',
-    hint: 'A gusset sits in the corner of two members on their flat inner faces: name the two members where more meet, keep its legs on the members and its clip under them, and keep it off round tubes and round corners.' },
+    hint: 'Place gusset on flat inner faces of two members (legs within members, clip smaller, off rounds).' },
   { code: 'CAP_END',
     title: 'The end cap does not fit that end',
     hint: 'A cap sits on a square end (not a mitre, butt, cope or trim); a plug (inset) needs a section with one bore.' },
@@ -134,13 +134,13 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Cut it into a flat face, with all of its section on the face and its depth inside the panel.' },
   { code: 'CONNECTOR_FIT',
     title: 'The connector\'s body does not fit its opening',
-    hint: 'The body overlaps the panel: its section must lie inside the opening\'s (a square-cornered body sticks out of a stadium\'s round ends).' },
+    hint: 'Body section must fit completely inside the panel opening.' },
   { code: 'SECTION_TABLE_MISS',
     title: 'A section table has no such size',
     hint: 'Pick a size the table lists, or add the size to your table.' },
   { code: 'SECTION_TABLE',
     title: 'The section table is refused',
-    hint: 'Each size needs every dimension of its kind, a source or the estimate flag (its own or the table\'s), and a section that builds.' },
+    hint: 'Provide all required dimensions, a source or estimate flag, and a valid section.' },
   { code: 'DRIVE_ROW_UNKNOWN',
     title: 'A drive element names a row that is not in your drive rows',
     hint: 'Load the row back (Library panel, DRIVES), or give the feature another row. None is built in.' },
@@ -149,7 +149,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Pick two sprockets (or two pulleys) made for the same chain or belt row, standing in one plane.' },
   { code: 'TOOTH_FORM',
     title: 'The teeth or grooves do not fit',
-    hint: 'A sprocket\'s tip must lie between where its flanks leave the seats and where they meet; a pulley\'s grooves must leave lands between them and stay above the bore.' },
+    hint: 'Keep sprocket tips between flank bounds and pulley grooves spaced above the bore.' },
   { code: 'UNSUPPORTED_TOOTH_FORM',
     title: 'That tooth form is not supported',
     hint: 'Only the pivot-clearance form, derived here, is built: other standards\' forms were not read.' },
@@ -158,40 +158,40 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Move the wheels apart: their pitch circles overlap, or the band is thicker than a wheel is round.' },
   { code: 'CAM_UNDERCUT',
     title: 'The cam cannot make its follower follow the motion',
-    hint: 'A larger base circle, a smaller roller or a longer rise or return angle; uniform motion steps the velocity at its ends (a corner no follower traces): use cycloidal, 3-4-5 or modified trapezoid.' },
+    hint: 'Use a larger base circle, smaller roller, longer angle, or cycloidal/3-4-5/trapezoid motion.' },
   { code: 'COILS_OVERLAP',
     title: 'The spring\'s coils would overlap',
-    hint: 'Raise the pitch (or the free length): neighbouring turns are a wire diameter apart only at the solid pitch, a hair above the wire diameter.' },
+    hint: 'Increase pitch or free length so adjacent coils clear the wire diameter.' },
   { code: 'ORING_ROW_UNKNOWN',
     title: 'A gland names an O-ring row that is not in your O-ring rows',
     hint: 'Load the row back (Library panel, O-RINGS), or give the gland another ring. None is built in.' },
   { code: 'GLAND_DIMENSIONS',
     title: 'The O-ring gland does not work',
-    hint: 'The ring must be squeezed (the gland shallower than its section), fit its groove (fill under 100 %), and the groove stay on its face without cutting through the wall.' },
+    hint: 'Keep gland shallower than ring section, groove fill < 100%, and clear of walls.' },
   { code: 'BEARING_ROW_UNKNOWN',
     title: 'A bearing names a row that is not in your bearing rows',
     hint: 'Load the row back (Library panel, BEARINGS), or give the bearing another row. None is built in.' },
   { code: 'SEAT_ABUTMENT',
     title: 'The bearing does not sit right on its shoulder',
-    hint: 'Its shoulder must lie within the row\'s da min … da max, its fillet within ra max, and its seat at least the bearing\'s width.' },
+    hint: 'Keep shoulder within da min–max, fillet ≤ ra max, and seat ≥ bearing width.' },
   { code: 'SEAT_FIT',
     title: 'The bearing\'s seat does not match it',
     hint: 'Model the seat at the bearing\'s bore (the housing at its outside), on its axis; a class needs a row in your fit tables.' },
   { code: 'FIT_TABLE_MISS',
     title: 'A fit class has no row in your fit tables',
-    hint: 'Load a fit table (Library panel, FITS) with a row for that class whose range holds the face\'s size. None is built in, and limits are never computed.' },
+    hint: 'Load a fit table (Library → FITS) covering this class and face size.' },
   { code: 'FIT_PAIR',
     title: 'The fit does not hold',
-    hint: 'The pair\'s faces are not coaxial enough, not one nominal size, or do not overlap: at its maximum material the shaft runs into the hole. Line them up, or declare another fit.' },
+    hint: 'Align faces coaxially with matching nominal size, or choose another fit.' },
   { code: ['FIT_FACE', 'FIT_TABLE'],
     title: 'A fit class does not suit its face',
     hint: 'A hole\'s face takes a capital-letter class (H7), a shaft\'s a small one (g6), and the face must be a cylinder.' },
   { code: 'LEG_OVERLAP',
     title: 'The spring\'s hooks or legs run into its wire',
-    hint: 'Shorten the loop, open its radius or the bend, or change the hook type: each part of the wire must stay a wire diameter from the rest.' },
+    hint: 'Adjust loop length, radius, or hook type so wire turns clear each other.' },
   { code: 'UNSUPPORTED_SPRING_KIND',
     title: 'This kind of spring is not supported yet',
-    hint: 'Compression, extension and torsion springs of round wire on a cylindrical coil are supported (at most one dead coil each end).' },
+    hint: 'Only round-wire cylindrical compression, extension, and torsion springs (≤ 1 dead coil/end) are supported.' },
   { text: /misses the target/i,
     title: 'The hole misses the body',
     hint: 'Move the centre onto the body (a hole may run off an edge as a notch, but it must cut something).' },
@@ -236,13 +236,13 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use a common-weight cubic loop with matching velocity and acceleration at every span join and at the seam.' },
   { text: /OPEN_SWEEP_RAIL/i,
     title: 'This rail cannot form a fitted Sweep',
-    hint: 'Use an open, nonplanar cubic rail with continuous, nonzero velocity. With positive nonuniform weights, use a clamped rail with one interior knot, or at most five entries counting repeats across two interior knots, or at most six across three. Each knot admits up to three entries.' },
+    hint: 'Use an open, smooth nonplanar cubic rail with valid clamped knot multiplicity (≤ 3 per knot).' },
   { text: /\[OPEN_SWEEP_PROFILE\] Fitted closed sweep/i,
     title: 'This section cannot form a fitted closed Sweep',
     hint: 'Use one square with straight sides and no holes.' },
   { text: /OPEN_SWEEP_PROFILE/i,
     title: 'This section cannot form a fitted Sweep',
-    hint: 'Use a square or a convex outline with straight lines and arcs that split into quarter turns and an optional short span with an exact tangent intersection. Use one closed loop without holes.' },
+    hint: 'Use one closed convex loop (square or tangent lines/quarter-arcs) with no holes.' },
   { text: /OPEN_SWEEP_BREP/i,
     title: 'The fitted Sweep could not close the solid',
     hint: 'Try a shorter or smoother rail.' },
@@ -314,10 +314,10 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use a straight outlet at least 0.0001 mm long.' },
   { text: /Exact two-arc sweep needs two coplanar circular arcs/,
     title: 'The arc planes are outside the exact Sweep range',
-    hint: 'Use two coplanar tangent arcs, or two tangent quarter arcs in perpendicular planes with a circular disk or a concentric annulus.' },
+    hint: 'Use two coplanar tangent arcs, or perpendicular quarter-arcs with a disk/annulus.' },
   { text: /Exact two-arc sweep needs one circular outer section or one bend-aligned rectangular section/,
     title: 'The two-arc Sweep needs a circle or an aligned rectangle',
-    hint: 'Use a circle with an optional concentric bore, or align one rectangle axis with the bend radius and center any rectangular opening.' },
+    hint: 'Use a circle/annulus, or align the rectangle and centered opening with the bend axis.' },
   { text: /Exact (?:two-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle|closed racetrack|perpendicular line-arc-arc(?:-line)?) sweep needs the bore concentric with the outer circle/,
     title: 'The bore must share the outer circle’s centre',
     hint: 'Move the circular hole to the centre of the outer section.' },
@@ -326,7 +326,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Reduce the bore radius to leave wall material around it.' },
   { text: /Exact (?:line-and-arc|line-arc-line|arc-and-line) sweep needs one circular disk or one bend-aligned rectangular section/,
     title: 'This Sweep needs a circle or an aligned rectangle',
-    hint: 'Use a circle with an optional concentric bore, or align the rectangle axes with the bend and center any rectangular opening.' },
+    hint: 'Use a circle/annulus, or align rectangle axes and centered opening with the bend.' },
   { text: /Exact (?:line-arc-line|line-and-arc|arc-and-line|closed-circle|closed racetrack) sweep accepts at most one circular hole/,
     title: 'This circular Sweep accepts one bore',
     hint: 'Use at most one circular hole centered on the outer circle.' },
@@ -365,13 +365,13 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Connect two equal parallel lines with two equal semicircles on the same plane.' },
   { text: /Exact closed racetrack sweep needs a circular disk(?: or annulus|, concentric annulus, or (?:filled )?bend-aligned rectangle)/,
     title: 'The racetrack Sweep needs a supported section',
-    hint: 'Choose a filled circle, a circle with one concentric bore, or a bend-aligned rectangle with an optional centered rectangular opening.' },
+    hint: 'Use a disk, concentric annulus, or bend-aligned rectangle (with optional centered hole).' },
   { text: /Exact closed racetrack sweep needs strictly positive radial clearance/,
     title: 'The circular section reaches the bend axis',
     hint: 'Make the section radius smaller than the bend radius.' },
   { text: /Exact closed-circle sweep needs a disk, an aligned rectangle, a straight triangle, a radial trapezoid, or an aligned chamfered rectangle/,
     title: 'The closed-circle Sweep needs a supported section',
-    hint: 'Choose a disk, aligned rectangle, straight triangle, radial trapezoid, or a rectangle with four equal chamfers. Align the sketch axes to the bend. A triangle, radial trapezoid, or chamfered rectangle can have a rectangular cavity.' },
+    hint: 'Use a bend-aligned disk, rectangle, triangle, trapezoid, or chamfered rectangle.' },
   { text: /Exact closed-circle chamfered rectangular sweep needs strictly positive radial clearance/,
     title: 'The chamfered section reaches the bend axis',
     hint: 'Reduce the section in the radial direction or increase the path radius.' },
@@ -437,7 +437,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Separate two coplanar circular bends from 30° to 120° with one tangent straight span.' },
   { text: /Exact arc-line-arc sweep needs one circular outer section or one bend-aligned rectangular section/,
     title: 'The arc–line–arc Sweep needs a circle or an aligned rectangle',
-    hint: 'Use a circle with an optional concentric bore, or align the rectangle axes with the bend and center any rectangular opening.' },
+    hint: 'Use a circle/annulus, or align rectangle axes and centered opening with the bend.' },
   { text: /Exact (?:arc-line-arc|line-arc-line|line-and-arc|arc-and-line|closed-circle) sweep needs a hole radius of at least 0\.01 mm/,
     title: 'The bore radius is too small',
     hint: 'Use a bore radius of at least 0.01 mm.' },
@@ -470,13 +470,13 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Choose a larger arc radius or reduce the sketch diameter.' },
   { text: /(?:reaches|crosses or touches) the bend's axis/i,
     title: 'The bend is too tight for this section',
-    hint: 'Increase the bend radius so the section does not cross the axis. Contact at profile vertices may be supported; contact between vertices is not.' },
+    hint: 'Increase bend radius so the profile does not cross or touch the bend axis.' },
   { text: /shell works on bodies extruded|extruded from one section|a full turn yet/i,
     title: 'Shell can’t hollow this body yet',
-    hint: 'Shell a body made by extrudes, a full revolve or a pipe (rounded or chamfered, moved, turned, mirrored or scaled) before joining curved bodies to it; then add the rest.' },
+    hint: 'Shell extruded, revolved, or piped bodies before joining freeform/curved bodies.' },
   { text: /is not a plane|trimmed by a curve other than|not a line or an arc/i,
     title: 'Shell can’t hollow this body yet',
-    hint: 'Shell works on bodies of flat and cylindrical faces (and on extrudes, full revolves and pipes). This one has a freeform face (from a loft or a corner blend) joined to others: shell before adding it.' },
+    hint: 'Shell supports flat/cylindrical bodies; shell before adding loft or blend faces.' },
   { text: /a step between sections/i,
     title: 'Open the top, the bottom or a side',
     hint: 'The face you picked is a step between two sections. Open the body’s top, bottom or a side wall instead.' },
@@ -503,31 +503,31 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'The two faces at this edge already meet smoothly. Pick an edge where two faces meet at an angle.' },
   { text: /inside corner of their face/i,
     title: 'These edges meet at an inside corner',
-    hint: 'Chamfers can’t turn an inside corner yet (fillets can). Chamfer them one at a time, or pick edges that meet at outside corners of the face.' },
+    hint: 'Chamfer inside-corner edges separately, or pick outside corners.' },
   { text: /full round|does not fit inside a circle/i,
     title: 'The fillet is as large as the circle',
     hint: 'Use a radius a little smaller than the circle’s radius.' },
   { text: /VERTEX_BLEND_UNSUPPORTED|meets another finished edge at its end/i,
     title: 'These fillets meet at a corner',
-    hint: 'Up to three rounded edges can meet at a corner. Where more meet, or one edge would have to be rounded first at one corner and last at another, leave one of them out and round it in a second fillet.' },
+    hint: 'At most 3 filleted edges can meet at a corner; split extra edges into a second Fillet.' },
   { text: /end square on a face|its end meets a curved face|its end meets more than one face/i,
     title: 'The fillet can’t end here yet',
-    hint: 'This round would stop square on a face, or where more than one face meets. Extend the body past the edge’s end, or pick an edge that ends on one flat face at an angle.' },
+    hint: 'Extend the body past the edge end, or pick an edge ending cleanly on one face.' },
   { text: /its chain branches/i,
     title: 'The edge branches',
     hint: 'The edges joined to this one split into more than one path. Fillet the edges one path at a time.' },
   { text: /NOT_ANALYTIC_PAIR|between two planes only|where a plane meets a cylinder only|between planes and cylinders|stand square on the plane|corners between two straight walls|chamfers along/i,
     title: 'This edge can’t be finished yet',
-    hint: 'Fillets work on straight edges between flat faces and round walls running along them (a rod on a plate, a groove’s rim), on circles between turned faces about one axis (hole rims, boss tops and feet, cone and dome rims), and on any loop or open run of edges where two faces meet (a pipe tee, rods crossing, an oblique groove’s rim, a boss’s whole foot, a lug standing on a tube). Chamfers: flat faces, and circles where a flat face meets a round wall.' },
+    hint: 'Fillet straight, circular, or 2-face edges; Chamfer flat-face or circular-to-flat edges.' },
   { text: /branch points|touch tangentially/i,
     title: 'These round features only graze each other',
-    hint: 'Two crossing cylinders that touch tangentially meet in curves the kernel can’t represent yet. Move one so it passes clearly through the other, or keep them apart.' },
+    hint: 'Offset one cylinder so they clearly intersect or stay separated (avoid tangent touch).' },
   { text: /need(s)? an upright/i,
     title: 'This needs an upright body',
     hint: 'Fillets work on bodies built along Z. Turn the body back, or fillet before rotating it about X or Y.' },
   { text: /multiples of 90/i,
     title: 'Patterns about X and Y step by quarter turns',
-    hint: 'Step a circular pattern about X or Y by 90°, 180° or 270°. About Z any angle works (a single rotation works about any axis).' },
+    hint: 'Use 90°/180°/270° steps about X or Y, or any angle about Z.' },
   { text: /does not cross the target/i,
     title: 'The split plane misses the body',
     hint: 'Choose a position between the body’s minimum and maximum along that axis.' },
@@ -550,7 +550,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Select the edges again and re-apply it (files saved before edges had names keep the chamfer without its selection).' },
   { text: /touches the axis|crosses the axis|meets the axis|lies on the axis/i,
     title: 'The profile can’t turn about this axis',
-    hint: 'Keep the profile on one side of the axis (the sketch’s X or Y axis). It may run along the axis or end on it, but not cross it, touch it mid-curve, or meet it at a single corner.' },
+    hint: 'Keep the profile on one side of the axis (it may run along the axis, not cross or poke it).' },
   { text: /draft closes/i,
     title: 'The draft is too steep for this height',
     hint: 'Use a smaller draft angle or a lower distance, so the walls do not meet before the top.' },
@@ -566,7 +566,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   // The curved-face Boolean only suspects a touch: two crossing rings fail the same way.
   { text: /analytic Boolean: the result is not a manifold solid/i,
     title: 'These bodies could not be joined into one solid',
-    hint: 'They may only touch along an edge or a point: overlap them or keep them apart. If they clearly overlap (two crossing rings, say), the kernel can’t join these curved faces yet.' },
+    hint: 'Overlap the bodies clearly or keep them apart; avoid edge/point-only contact.' },
   { text: /not a manifold solid|touch along an edge or at a vertex/i,
     title: 'The bodies only touch along an edge or a point',
     hint: 'Overlap the bodies (or keep them apart) so the result is a proper solid.' },
@@ -598,13 +598,13 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         ? `At Point ${point + 1}, member ${member + 1} meets member ${through + 1}. ` : '';
       return {
         title: 'Butt joint would leave a gap',
-        hint: `${location}The end does not fully meet material on the through member. For a T-joint, try T-joints → Cope; otherwise change this joint or section. Check the resulting preview before applying.`,
+        hint: `${location}Member end misses through-member material. Try T-joints → Cope or adjust section.`,
       };
     }
     case 'PROFILE_RELIEF_OUTSIDE_CAP':
       return {
         title: 'Text relief extends outside the selected face',
-        hint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material.",
+        hint: "Adjust Baseline X/Y or Em size so all text fits inside the face.",
       };
     case 'DRAFT_ANGLE_RANGE':
       return DRAFT_ANGLE_HELP;
@@ -693,7 +693,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
       if (!face || /\s/.test(face)) return null;
       return {
         title: 'Shell does not support this face',
-        hint: `Shell cannot offset face ${face} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
+        hint: `Shell cannot offset face ${face} here (not a Wall thickness error). Cancel and Shell before finishing features.`,
       };
     }
     case 'SHELL_REGIONS_SHARP': {
@@ -722,7 +722,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
       if (!isSafePositiveInt(count) || !indices?.length || !indices.every(isSafePositiveInt)) return null;
       return {
         title: 'Sew leaves unmatched edges',
-        hint: `${count} ${count === 1 ? 'edge' : 'edges'} could not be matched on ${indices.length === 1 ? 'surface' : 'surfaces'} ${indices.join(', ')} in the listed source order. Check the gap and the tolerance.`,
+        hint: `${count} ${count === 1 ? 'edge' : 'edges'} unmatched on ${indices.length === 1 ? 'surface' : 'surfaces'} ${indices.join(', ')}. Check gap and tolerance.`,
       };
     }
     case 'FINISH_EDGES_LIMIT':
@@ -748,7 +748,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
     case 'VERTEX_BLEND_UNSUPPORTED':
       return {
         title: 'These fillets meet at a corner',
-        hint: 'Up to three rounded edges can meet at a corner. Where more meet, or one edge would have to be rounded first at one corner and last at another, leave one of them out and round it in a second fillet.',
+        hint: 'At most 3 filleted edges can meet at a corner; split extra edges into a second Fillet.',
       };
     default:
       return null;
@@ -767,7 +767,7 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
       ? `At Point ${indices[0] + 1}, member ${indices[1] + 1} meets member ${indices[2] + 1}. ` : '';
     return {
       title: 'Butt joint would leave a gap',
-      hint: `${location}The end does not fully meet material on the through member. For a T-joint, try T-joints → Cope; otherwise change this joint or section. Check the resulting preview before applying.`,
+      hint: `${location}Member end misses through-member material. Try T-joints → Cope or adjust section.`,
     };
   }
   const bossPattern = /^(?:\[VALUE\] )?Joined boss pattern: (.+)$/.exec(detail);
@@ -778,7 +778,7 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
   if (code === 'GEOMETRY' && (detail === 'profile relief component leaves the selected cap or target material'
     || detail === 'profile relief exact containment leaves the selected cap or target material'))
     return { title: 'Text relief extends outside the selected face',
-      hint: "Adjust Baseline X and Baseline Y, or reduce Em size, so every text stroke stays inside the selected face's remaining material." };
+      hint: "Adjust Baseline X/Y or Em size so all text fits inside the face." };
   if (code === 'INPUT' && detail === 'angle must be a number of degrees, not 0, below 45 in size')
     return DRAFT_ANGLE_HELP;
   if (code === 'INPUT' && detail === 'Annular Extrude Draft must be below 45 degrees in size.')
@@ -818,7 +818,7 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
   if (shellFace?.[0] === detail)
     return {
       title: 'Shell does not support this face',
-      hint: `Shell cannot offset face ${shellFace[1]} in this configuration. This is not a Wall thickness error. Cancel Shell, then try another source or Shell before the finishing feature; check the new preview.`,
+      hint: `Shell cannot offset face ${shellFace[1]} here (not a Wall thickness error). Cancel and Shell before finishing features.`,
     };
   const unmatched = /^the surfaces do not close: (\d+ edges?) meet no other surface \((surfaces? [\d, ]+)\)$/.exec(detail);
   if (unmatched)

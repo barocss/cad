@@ -14,6 +14,7 @@ import type { CheckpointReview } from '../files/taskCheckpoint';
 import { SavedRepairChecks } from './SavedRepairChecks';
 import { SavedFaceReferenceRepair, type PrepareFaceRepair } from './SavedFaceReferenceRepair';
 import { SavedFaceRepairLineage } from './SavedFaceRepairLineage';
+import { AuditDisclosure } from '../ui/AuditDisclosure';
 import { useEvidenceSave } from './useEvidenceSave';
 import { bindSavedApproval, bindSavedFollowUp, readSavedApprovalEvidence, readSavedFollowUpEvidence,
   saveApprovalEvidence, saveFollowUpEvidence, type SavedApprovalPair, type SavedApprovalSource } from './savedApprovalEvidence';
@@ -265,11 +266,10 @@ export function CheckpointApprovalChecks({ review, historical = false, working }
         </tr>;
       })}</tbody>
     </table>
-    <details className="mt-1 text-[11px]">
-      <summary>Evidence revisions</summary>
+    <AuditDisclosure auditId="checkpoint-evidence-revisions" kind="evidence" summary="Evidence revisions">
       <dl className="m-0"><dt>Before approval</dt><dd className="m-0 break-all font-mono">{before.revision}</dd>
         <dt>Approved</dt><dd className="m-0 break-all font-mono">{approved.revision}</dd>
         {working && <><dt>Working model</dt><dd className="m-0 break-all font-mono">{working.revision}</dd></>}</dl>
-    </details>
+    </AuditDisclosure>
   </section>;
 }

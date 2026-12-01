@@ -27,6 +27,7 @@ import { SketchMobility } from './SketchMobility';
 import type { ConstraintInspectionStore } from '../sketch/constraintInspection';
 import { canActivateDraftOutline, sketchCutInputs } from '../app/sketchControls';
 import { CONTROL, FIELD, NUM } from './panelStyles';
+import { InfoTip } from './InfoTip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -213,7 +214,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
               <Input id={'sk-' + (b ? 'rad' : 'len') + i} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={driving ?? round(edge)}
                 aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
                 readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
-                title={!s.closed && !b ? openLineEditable ? 'Change length by moving the second point; direction and first point stay fixed (not a locked dimension)' : terminalLineEditable && i === s.points.length - 2 ? 'Move only the last point along the terminal segment; earlier points stay fixed (not a locked dimension)' : 'Only a completed independent two-point line or the last segment of an unconstrained straight polyline can change length' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock` : `Type a ${b ? 'radius' : 'length'} (or press Enter) to lock it`}
+                title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock` : `Type ${b ? 'radius' : 'length'} + Enter to lock`}
                 onKeyDown={e => {
                   // Enter locks the value as shown instead of finishing the sketch.
                   if (e.key !== 'Enter' || !s.closed) return;
@@ -227,7 +228,12 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
           ];
         })}
       </div>}
-      {s?.kind === 'polygon' && !s.closed && !openLineEditable && s.points.some((_, i) => i < s.points.length - 1 && !(s.bulges?.[i] ?? 0)) && <p className="hint">Only the last segment of a completed independent unconstrained straight polyline can change length. Earlier segments remain read-only; this does not lock a dimension or check crossings.</p>}
+      {s?.kind === 'polygon' && !s.closed && !openLineEditable && s.points.some((_, i) => i < s.points.length - 1 && !(s.bulges?.[i] ?? 0)) && (
+        <div className="cad-scope-row muted small">
+          <span>Open polyline</span>
+          <InfoTip title="Open polyline length" desc="Only the last segment of an unconstrained straight polyline is editable." auditId="sketch-open-polyline-help" />
+        </div>
+      )}
       {s?.kind === 'bezier' && wellFormedBezier(s) && <BezierSection key={`${sketch.editNode ?? 'new'}:${sketch.activeOutlineIndex ?? 'active'}`} s={s} onShape={onShape} onError={setSplineError} />}
       {s?.kind === 'polygon' && s.ellipse && ell && <EllipseSection s={s} def={s.ellipse} onShape={onShape} onError={setSplineError} />}
       {s?.kind === 'polygon' && s.spline && sketch.tool !== 'spline' && !s.pending && splineMatches(s) && <SplineSection s={s} def={s.spline} onShape={onShape} onFitShape={next => { if (canRecordOpenSplineFitPointDraft(sketch) && isOpenSplineFitPointChange(s, next)) onShape(next, undefined, { kind: 'open-spline-fit-point', source: s, doc: constraintDocument }); else onShape(next); }} onError={setSplineError} />}
@@ -329,7 +335,7 @@ function BezierSection({ s, onShape, onError }: { s: Extract<SketchShape, { kind
     const why = bezierError(poles); onError(why); if (!why) onShape({ ...s, poles });
   };
   return <>
-    <div className="card-title" style={{ marginTop: 10 }}>BÉZIER</div>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>BÉZIER <InfoTip title="Bézier curve" desc="Not part of profile; use Make curves for lofts/sweeps." auditId="sketch-bezier-help" /></div>
     <div className="pts" role="group" aria-label="Bézier control points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr)' }}>
       <span /><span>X</span><span>Y</span>
       {s.poles.map((p, i) => [
@@ -337,7 +343,6 @@ function BezierSection({ s, onShape, onError }: { s: Extract<SketchShape, { kind
         ...[0, 1].map(k => <DraftInput key={i + '_' + k} label={`Control point ${i + 1} ${'XY'[k]}`} value={String(round(p[k]))} onCommit={t => set(i, k, t)} />),
       ])}
     </div>
-    <p className="muted small">Not part of the profile · Make curves turns it into a curve for lofts and sweeps</p>
   </>;
 }
 /** A spline outline's fit points (X, Y) and handle directions (degrees; empty is automatic), applied on Enter or blur. */
@@ -351,7 +356,7 @@ function SplineSection({ s, def, onShape, onFitShape, onError }: { s: Polygon; d
     applySpline(s, { ...def, handles: handles.some(h => h !== null) ? handles : undefined }, onShape, onError);
   };
   return <>
-    <div className="card-title" style={{ marginTop: 10 }}>SPLINE</div>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>SPLINE <InfoTip title="Spline editing" desc="Enter applies; empty handle uses automatic tangent." auditId="sketch-spline-help" /></div>
     <div className="pts pts-4" role="group" aria-label="Spline fit points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)' }}>
       <span /><span>X</span><span>Y</span><span>Handle °</span>
       {def.fit.map((p, i) => [
@@ -360,7 +365,6 @@ function SplineSection({ s, def, onShape, onFitShape, onError }: { s: Polygon; d
         <DraftInput key={'h' + i} label={`Fit point ${i + 1} handle`} placeholder={String(Math.round(auto[i] * 10) / 10)} value={def.handles?.[i] == null ? '' : String(def.handles[i])} onCommit={t => setHandle(i, t)} />,
       ])}
     </div>
-    <p className="muted small">Enter applies a value; empty handle: automatic.</p>
   </>;
 }
 /** An ellipse outline's centre, semi-axes (mm) and the first axis's angle (degrees), applied on Enter or blur. */
@@ -372,14 +376,13 @@ function EllipseSection({ s, def, onShape, onError }: { s: Polygon; def: Ellipse
   };
   const fields: [Parameters<typeof set>[0], string, number][] = [['cx', 'Centre X', def.center[0]], ['cy', 'Centre Y', def.center[1]], ['rx', 'Rx', def.rx], ['ry', 'Ry', def.ry], ['angle', 'Angle', def.angle]];
   return <>
-    <div className="card-title" style={{ marginTop: 10 }}>ELLIPSE</div>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>ELLIPSE <InfoTip title="Ellipse" desc="Rx is primary axis at angle from +X (max 1:5 ratio)." auditId="sketch-ellipse-help" /></div>
     <div className="pts" role="group" aria-label="Ellipse" style={{ gridTemplateColumns: '64px minmax(0, 1fr)' }}>
       {fields.map(([key, label, value]) => [
         <span key={'l' + key}>{label}{key === 'angle' ? ' °' : ''}</span>,
         <DraftInput key={key} label={label} value={String(round(value))} onCommit={t => set(key, t)} />,
       ])}
     </div>
-    <p className="muted small">Enter applies a value · Rx is the first axis, at the angle from +X · no narrower than 1 : 5.</p>
   </>;
 }
 /** B1: the Band tool's picks and Make band (offset and width as typed), or the made band's Offset / Width (Enter or blur) with Remove band; a refusal in red. */
@@ -390,23 +393,21 @@ function BandSection({ sketch, make, edit, remove }: { sketch: SketchState } & N
   const why = live && 'error' in live ? live.error : null;
   const num = (text: string) => { const v = Number(text); return Number.isFinite(v) ? v : null; };
   if (!band) return <>
-    <div className="card-title" style={{ marginTop: 10 }}>BAND</div>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>BAND <InfoTip title="Band" desc="Pick 2+ separate convex closed shapes; empty width fills." auditId="sketch-band-help" /></div>
     <div className="kv">{picks} shape{picks === 1 ? '' : 's'} picked<b>{picks < 2 ? 'pick at least 2' : 'ready'}</b></div>
     <label className={FIELD}><span>Offset</span><span className={NUM}><Input aria-label="Band offset" type="number" step="any" min={0} value={offset}
       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); } }} onChange={e => setOffset(e.target.value)} /><em>mm</em></span></label>
     <label className={FIELD}><span>Width</span><span className={NUM}><Input aria-label="Band width" type="number" step="any" min={0} placeholder="filled" value={width}
       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); } }} onChange={e => setWidth(e.target.value)} /><em>mm</em></span></label>
-    <Button type="button" variant="ghost" aria-label="Make band" disabled={picks < 2} data-tip="Make band" data-tip-desc="One outline wrapped round the picked shapes (they become construction); empty width: filled, else a strip of that width" onClick={() => make(num(offset) ?? 0, width.trim() === '' ? undefined : num(width) ?? undefined)}>Make band</Button>
-    <p className="muted small">Click closed shapes to pick them (click again to unpick) · they should be convex and apart</p>
+    <Button type="button" variant="ghost" aria-label="Make band" disabled={picks < 2} data-tip="Make band" data-tip-desc="Wrap picked shapes (empty width = filled)" onClick={() => make(num(offset) ?? 0, width.trim() === '' ? undefined : num(width) ?? undefined)}>Make band</Button>
   </>;
   return <>
-    <div className="card-title" style={{ marginTop: 10 }}>BAND · {band.sources.length} sources</div>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>BAND · {band.sources.length} sources <InfoTip title="Band" desc="Enter applies; empty width fills; bound values edit in History." auditId="sketch-band-edit-help" /></div>
     <div className="pts" role="group" aria-label="Band" style={{ gridTemplateColumns: '64px minmax(0, 1fr)' }}>
       <span>Offset mm</span><DraftInput label="Band offset" value={String(typeof band.offset === 'number' ? round(band.offset) : band.offset === undefined ? 0 : '')} onCommit={t => { const v = num(t); if (v !== null && t.trim() !== '') edit({ offset: v }); }} />
       <span>Width mm</span><DraftInput label="Band width" placeholder="filled" value={typeof band.width === 'number' ? String(round(band.width)) : ''} onCommit={t => edit({ width: t.trim() === '' ? null : num(t) })} />
     </div>
     {why && <p className="sk-band-err" role="alert">{why}</p>}
-    <Button type="button" variant="ghost" aria-label="Remove band" data-tip="Remove band" data-tip-desc="The band outline goes; its sources stay in the sketch as construction" onClick={remove}>Remove band</Button>
-    <p className="muted small">Enter applies a value · empty width: filled · a bound (ƒ) offset or width is edited in the feature editor</p>
+    <Button type="button" variant="ghost" aria-label="Remove band" data-tip="Remove band" data-tip-desc="Remove band; sources stay as construction" onClick={remove}>Remove band</Button>
   </>;
 }
