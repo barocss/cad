@@ -237,8 +237,10 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     } : undefined);
     return;
   }
-  const cmd = commands.find(candidate => candidate.shortcut && candidate.shortcut.toLowerCase() === (event.shiftKey ? 'shift ' : '') + lower);
-  if (cmd && !active) { event.preventDefault(); command.start(cmd); }
+  if (!modifier && !event.altKey) {
+    const cmd = commands.find(candidate => candidate.shortcut && candidate.shortcut.toLowerCase() === (event.shiftKey ? 'shift ' : '') + lower);
+    if (cmd && !active) { event.preventDefault(); command.start(cmd); }
+  }
 }
 
 export function useStudioKeyboard(bindings: KeyboardBindings): void {

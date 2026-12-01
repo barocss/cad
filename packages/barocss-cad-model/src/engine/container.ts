@@ -14,6 +14,7 @@ import { readStudioDoc } from './migrate';
 import type { StudioDoc } from '../doc/types';
 import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
+import { checkDocumentSectionViews } from './sectionViews';
 import { regionExtrudeProblem } from './regionExtrude';
 import { planeAlongPathDocumentProblem } from './planeAlongPath';
 import { assertRouteBundleDocument } from './routeBundle';
@@ -49,6 +50,8 @@ export function encodeStudioFile(doc: StudioDoc): Uint8Array {
   assertRouteBundleDocument(doc);
   const [inspectionProblem] = checkDocumentInspectionViews(doc);
   if (inspectionProblem) throw refused(inspectionProblem);
+  const [sectionProblem] = checkDocumentSectionViews(doc);
+  if (sectionProblem) throw refused(sectionProblem);
   const regionProblem = regionExtrudeProblem(doc, true);
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const planeProblem = planeAlongPathDocumentProblem(doc);

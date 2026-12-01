@@ -113,7 +113,7 @@ export function useStudioCommandApply({ command, model, view, draft }: StudioCom
       // Resolve the picks against the accepted topology before installing the preview's new indices.
       const acceptedBodies = bodies;
       if (!clearSelection) {
-        if ((active.cmd.id === 'align' || active.cmd.id === 'distribute' || active.cmd.id === 'snap-move') && next.nodes.length > active.ctx.doc.nodes.length) {
+        if ((active.cmd.id === 'align' || active.cmd.id === 'distribute' || active.cmd.id === 'center-between-faces' || active.cmd.id === 'snap-move') && next.nodes.length > active.ctx.doc.nodes.length) {
           const translatedKeys = new Map<string, string>();
           const resolveOrigin = (key: string) => {
             for (const [origin, current] of translatedKeys) {

@@ -49,6 +49,10 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'rectangular-feature-pattern': 'cad-pattern-rect',
   'delete-face': 'cad-delete-face',
   'place-on-face': 'cad-place-on-face',
+  'center-between-faces': 'cad-center',
+  'select-edge-loop': 'cad-edge-loop',
+  'select-boundary-edges': 'cad-boundary-edges',
+  'invert-selection': 'cad-invert-selection',
 };
 
 export function commandIconName(commandId: string, fallback: string): string {

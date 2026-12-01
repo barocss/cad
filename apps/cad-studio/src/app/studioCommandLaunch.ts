@@ -1,3 +1,4 @@
+import { applySelectCommand } from '@barocss/cad-model/app';
 import { subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import type { MeasurePick } from '@barocss/cad-model/app/measure';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -63,7 +64,7 @@ interface StudioCommandLaunch {
     measure(targets: MeasureTarget[]): void;
     immediate(candidate: StudioDoc): void;
     feature(launch: Pick<FeatureEntry['launch'], 'command' | 'cutSource'>): Omit<FeatureEntry, 'family' | 'initial'>;
-    select(selection: Selection): void;
+    select(selection: Selection, instanceSelection?: string[]): void;
     activate(active: Active): void;
   };
 }
@@ -129,6 +130,12 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
     const target = first && captureMeasureTarget(first, doc, bodies[first.body],
       !!face && entry.measureReady() && !!currentNativePlanePick(ctx, face, doc));
     entry.measure(target ? [target] : []);
+    return true;
+  }
+  if (cmd.action === 'select') {
+    const next = applySelectCommand(cmd.id, ctx);
+    if (next) entry.select(next.selection, next.instanceSelection);
+    view.closePalette();
     return true;
   }
   if (!cmd.fields) { entry.immediate(cmd.build!(ctx, {})); return true; }

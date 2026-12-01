@@ -9,6 +9,8 @@ import { BodySelectionQuery } from './BodySelectionQuery';
 import { ConstructionPlaneBrowserRows, DirectBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
 import { OutlinerCuts } from './OutlinerCuts';
 import { OutlinerInstances } from './OutlinerInstances';
+import { OutlinerSectionViews } from './OutlinerSectionViews';
+import type { NamedSectionViewsController } from '../state/useNamedSectionViews';
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
 import { resolveBrowserBodyReadout } from './studioBodyReadout';
@@ -31,10 +33,11 @@ interface ModelBrowserProps {
     direct: Omit<ComponentProps<typeof DirectBrowserRows>, 'doc'>;
     locked: boolean;
   };
+  sectionViews?: NamedSectionViewsController;
   children?: ReactNode;
 }
 
-export function ModelBrowser({ ref, embedded = false, model, state, actions, geometry, children }: ModelBrowserProps) {
+export function ModelBrowser({ ref, embedded = false, model, state, actions, geometry, sectionViews, children }: ModelBrowserProps) {
   const { doc, bodies, generation, fresh, busy, renderedInstanceBodyCount, instancesBusy } = model;
   const { open, toggle, blocked, onCollapse } = state;
   const { reveal, queryOwner, selectQueryMatches, isolationAction } = actions;
@@ -59,6 +62,7 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
       {!!doc.assemblyCuts?.length && <div className="ol-head">Cuts <span className="muted">{doc.assemblyCuts.length}</span></div>}
       <OutlinerCuts cuts={doc.assemblyCuts ?? NO_CUTS} instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} {...geometry.cuts} />
       <DirectBrowserRows doc={doc} {...geometry.direct} />
+      {sectionViews && <OutlinerSectionViews sectionViews={sectionViews} locked={geometry.locked} />}
       {children}
     </>
   );
