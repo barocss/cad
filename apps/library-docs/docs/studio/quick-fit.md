@@ -8,6 +8,8 @@ Quick-Fit switches Studio into a distraction-free parameter configurator backed 
 
 ### Built-in hardware presets
 
+<StudioEmbed preset="nema17" chrome="minimal" />
+
 | Preset key | Name | Exposed fit workflow |
 | --- | --- | --- |
 | `enclosure` | **Sensor Enclosure** | Fit board width, depth, height, and wall thickness |

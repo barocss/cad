@@ -3,6 +3,7 @@ import { boundsOf, fmt, type StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { buildFullStudioUrl, type EmbedChrome } from '../app/embedMode';
 import { QUICK_FIT_PRESETS, type QuickFitPresetId } from '../app/quickFitMode';
 import { sliderBoundsForParameter } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
@@ -15,6 +16,8 @@ export interface QuickFitModeViewProps {
   busy: boolean;
   preset: QuickFitPresetId | null;
   viewport: ReactNode;
+  embed?: boolean;
+  embedChrome?: EmbedChrome;
   onSelectPreset(preset: Exclude<QuickFitPresetId, 'current'>): void;
   onChangeParameter(name: string, value: number): void;
   onApplyConfiguration(name: string): void;
@@ -40,6 +43,8 @@ export function QuickFitModeView({
   busy,
   preset,
   viewport,
+  embed = false,
+  embedChrome = 'none',
   onSelectPreset,
   onChangeParameter,
   onApplyConfiguration,
@@ -72,42 +77,50 @@ export function QuickFitModeView({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const openInStudioHref = embed && typeof window !== 'undefined'
+    ? buildFullStudioUrl(window.location.href, preset, doc.parameters)
+    : null;
+  const showTopbar = !embed;
+  const showSidebar = !embed || embedChrome === 'minimal';
+
   return (
-    <div className="quickfit-shell" data-quickfit-mode>
-      <header className="quickfit-topbar">
-        <span className="brand">
-          <Icon name="deployed_code" className="accent" />
-          barocss
-          <span className="quickfit-pill">Quick-Fit</span>
-        </span>
+    <div className="quickfit-shell" data-quickfit-mode data-embed-mode={embed ? embedChrome : undefined}>
+      {showTopbar && (
+        <header className="quickfit-topbar">
+          <span className="brand">
+            <Icon name="deployed_code" className="accent" />
+            barocss
+            <span className="quickfit-pill">Quick-Fit</span>
+          </span>
 
-        <div className="quickfit-presets" role="group" aria-label="Quick-Fit presets">
-          {QUICK_FIT_PRESETS.map(item => (
-            <Button
-              key={item.id}
-              size="sm"
-              variant={preset === item.id ? 'default' : 'ghost'}
-              onClick={() => onSelectPreset(item.id)}
-            >
-              {item.title}
+          <div className="quickfit-presets" role="group" aria-label="Quick-Fit presets">
+            {QUICK_FIT_PRESETS.map(item => (
+              <Button
+                key={item.id}
+                size="sm"
+                variant={preset === item.id ? 'default' : 'ghost'}
+                onClick={() => onSelectPreset(item.id)}
+              >
+                {item.title}
+              </Button>
+            ))}
+          </div>
+
+          <div className="grow" />
+
+          <div className="quickfit-actions">
+            <Button size="sm" variant="ghost" onClick={onReset} title="Reset parameters">
+              <Icon name="restart_alt" small /> Reset
             </Button>
-          ))}
-        </div>
-
-        <div className="grow" />
-
-        <div className="quickfit-actions">
-          <Button size="sm" variant="ghost" onClick={onReset} title="Reset parameters">
-            <Icon name="restart_alt" small /> Reset
-          </Button>
-          <Button size="sm" variant="outline" onClick={handleCopy} title="Copy shareable Quick-Fit URL">
-            <Icon name="link" small /> {copied ? 'Copied' : 'Share'}
-          </Button>
-          <Button size="sm" variant="default" onClick={onExitQuickFit}>
-            <Icon name="deployed_code" small /> Open Studio
-          </Button>
-        </div>
-      </header>
+            <Button size="sm" variant="outline" onClick={handleCopy} title="Copy shareable Quick-Fit URL">
+              <Icon name="link" small /> {copied ? 'Copied' : 'Share'}
+            </Button>
+            <Button size="sm" variant="default" onClick={onExitQuickFit}>
+              <Icon name="deployed_code" small /> Open Studio
+            </Button>
+          </div>
+        </header>
+      )}
 
       <div className="quickfit-body">
         <main className="quickfit-stage">
@@ -117,8 +130,19 @@ export function QuickFitModeView({
             <span className="muted">·</span>
             <span>{dimsLabel}</span>
           </div>
+          {openInStudioHref && (
+            <a
+              className="quickfit-embed-open"
+              href={openInStudioHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open in Studio ↗
+            </a>
+          )}
         </main>
 
+        {showSidebar && (
         <aside className="quickfit-sidebar" aria-label="Quick-Fit parameters">
           <div className="quickfit-side-head">
             <span className="card-title">CONFIGURE</span>
@@ -215,6 +239,7 @@ export function QuickFitModeView({
             </form>
           </div>
         </aside>
+        )}
       </div>
     </div>
   );

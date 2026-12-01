@@ -1,9 +1,10 @@
-import { Profiler, Suspense, lazy, useMemo, type CSSProperties } from 'react';
+import { Profiler, Suspense, lazy, useEffect, useMemo, type CSSProperties } from 'react';
 import { setBlobStore } from '@barocss/cad-model/engine/blobs';
 import { boundsOf } from '@barocss/cad-model/engine/bounds';
 import { fmt, prefixDoc } from '@barocss/cad-model/engine/doc';
 import { isPersonRowFiles, revokePersonRowFiles } from '@barocss/cad-model/engine/rowFiles';
 import { planeLabel } from '@barocss/cad-model/sketch/plane';
+import { EMBED_CHANNEL, isAllowedEmbedOrigin, parseHostMessage, type EmbedChildToHost } from './app/embedMode';
 import { filletType } from './app/filletFamily';
 import { StudioInspectorColumn } from './app/controllers/StudioInspectorColumn';
 import { StudioLeftPanel } from './app/controllers/StudioLeftPanel';
@@ -47,7 +48,7 @@ function StudioShell() {
     marker, inPlace, engine, revision, viewport,
     instanceSel, directSel, selBodies, workspace, rendering, drawing, sketch, setSketch, sketchModeButton,
     leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
-    quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink,
+    quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
     active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout,
     open, save, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
     sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
@@ -183,6 +184,60 @@ function StudioShell() {
     />
   );
 
+  useEffect(() => {
+    if (!embedConfig.embed || typeof window === 'undefined' || window.parent === window) return;
+    const post = (msg: EmbedChildToHost) => {
+      try { window.parent.postMessage(msg, '*'); } catch { /* detached */ }
+    };
+    post({
+      channel: EMBED_CHANNEL,
+      type: 'ready',
+      renderer: embedConfig.renderer === 'webgl2' || !('gpu' in navigator) ? 'webgl2' : 'webgpu',
+      preset: quickFitPreset ?? 'nema17',
+    });
+    const onMessage = (event: MessageEvent) => {
+      if (!isAllowedEmbedOrigin(event.origin, window.location.origin)) return;
+      const msg = parseHostMessage(event.data);
+      if (!msg) return;
+      if (msg.type === 'setParam') handleQuickParameterChange(msg.name, msg.value);
+      else if (msg.type === 'setPreset') selectQuickFitPreset(msg.preset);
+      else if (msg.type === 'fitCamera') viewport.current?.fit();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [embedConfig.embed, embedConfig.renderer, handleQuickParameterChange, quickFitPreset, selectQuickFitPreset, viewport]);
+
+  useEffect(() => {
+    if (!embedConfig.embed || !fresh || typeof window === 'undefined' || window.parent === window) return;
+    let vol = 0, mass = 0, hasVol = false, hasMass = false;
+    for (const b of bodies) {
+      if (typeof b.volume === 'number' && Number.isFinite(b.volume)) { vol += b.volume; hasVol = true; }
+      if (typeof b.mass === 'number' && Number.isFinite(b.mass)) { mass += b.mass; hasMass = true; }
+    }
+    const box = bodies.length ? boundsOf([...bodies]) : null;
+    const boundsMm: [number, number, number] | null = box
+      ? [
+          Number((box.max[0] - box.min[0]).toFixed(2)),
+          Number((box.max[1] - box.min[1]).toFixed(2)),
+          Number((box.max[2] - box.min[2]).toFixed(2)),
+        ]
+      : null;
+    const numericParams: Record<string, number> = {};
+    for (const [k, v] of Object.entries(doc.parameters)) {
+      if (typeof v === 'number' && Number.isFinite(v)) numericParams[k] = v;
+    }
+    const payload: EmbedChildToHost = {
+      channel: EMBED_CHANNEL,
+      type: 'metrics',
+      volumeMm3: hasVol ? Number(vol.toFixed(2)) : null,
+      massG: hasMass ? Number(mass.toFixed(2)) : null,
+      boundsMm,
+      health: modelUnavailable ? 'error' : 'healthy',
+      parameters: numericParams,
+    };
+    try { window.parent.postMessage(payload, '*'); } catch { /* detached */ }
+  }, [bodies, doc.parameters, embedConfig.embed, fresh, modelUnavailable]);
+
   if (quickFitMode) {
     return (
       <>
@@ -194,6 +249,8 @@ function StudioShell() {
           busy={busy}
           preset={quickFitPreset}
           viewport={viewportElement}
+          embed={embedConfig.embed}
+          embedChrome={embedConfig.chrome}
           onSelectPreset={id => selectQuickFitPreset(id)}
           onChangeParameter={handleQuickParameterChange}
           onApplyConfiguration={name => {

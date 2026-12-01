@@ -553,4 +553,35 @@
   align-items: center;
   gap: 6px;
 }
+
+.quickfit-shell[data-embed-mode] {
+  height: 100vh;
+}
+
+.quickfit-shell[data-embed-mode] .quickfit-readout {
+  display: none;
+}
+
+.quickfit-embed-open {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(11, 13, 18, 0.86);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  backdrop-filter: blur(8px);
+}
+.quickfit-embed-open:hover {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
 }

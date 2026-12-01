@@ -4,6 +4,8 @@ import Layout from './Layout.vue';
 import CopyForAiBar from './CopyForAiBar.vue';
 import McpSetupTabs from './McpSetupTabs.vue';
 import HomeShowcase from './HomeShowcase.vue';
+import StudioEmbed from './StudioEmbed.vue';
+import ReviewEmbed from './ReviewEmbed.vue';
 import './custom.css';
 
 export default {
@@ -13,5 +15,7 @@ export default {
     app.component('CopyForAiBar', CopyForAiBar);
     app.component('McpSetupTabs', McpSetupTabs);
     app.component('HomeShowcase', HomeShowcase);
+    app.component('StudioEmbed', StudioEmbed);
+    app.component('ReviewEmbed', ReviewEmbed);
   },
 } satisfies Theme;

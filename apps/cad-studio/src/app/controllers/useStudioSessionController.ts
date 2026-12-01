@@ -114,6 +114,7 @@ import { curvePatternInputKey, directCommandDocument } from '../directCurveCandi
 import { createDocumentReplacement } from '../documentReplacement';
 import { openAccepted } from '../editInPlace';
 import { editInPlaceActions } from '../editInPlaceActions';
+import { parseEmbedUrl } from '../embedMode';
 import { readFilletPickedEdgeHighlight } from '../filletPickedEdgeHighlight';
 import type { PlacedMeasureSource } from '../measureTargets';
 import { moveRenderAppearance } from '../moveRenderAppearance';
@@ -361,9 +362,10 @@ export function useStudioSessionController() {
   const approvalAttachmentsEnabled = !inPlace && isLocalTaskRunHost(window.location.hostname);
   const approvalAttachments = useApprovalEvidenceAttachment(approvalAttachmentsEnabled,
     () => (project.opening() ? undefined : project.taskSourceKey()));
-  useEffect(() => { void project.loadRecent(); }, []);
+  const embedConfig = useMemo(() => parseEmbedUrl(typeof window !== 'undefined' ? window.location.search : ''), []);
+  useEffect(() => { if (!embedConfig.embed) void project.loadRecent(); }, [embedConfig.embed]);
   useEffect(() => {
-    if (!dirty || inPlace) return;
+    if (!dirty || inPlace || embedConfig.embed) return;
     if (project.view.part) {
       const current = () => docNow.current === doc && dirtyNow.current && !inPlaceNow.current;
       const t = setTimeout(() => { if (current()) void project.autosave(doc, current); }, 800);
@@ -380,12 +382,13 @@ export function useStudioSessionController() {
         : { title: 'No recovery copy', hint: 'This browser does not keep one (private browsing, or its storage is full). Save to keep your work.', detail: '' });
     }), 800);
     return () => { live = false; clearTimeout(t); };
-  }, [doc, fileName, dirty, project.view.part, inPlace]);
+  }, [doc, fileName, dirty, project.view.part, inPlace, embedConfig.embed]);
   useEffect(() => {
+    if (embedConfig.embed) return;
     const warn = (e: BeforeUnloadEvent) => { if (dirty || inPlaceNow.current) e.preventDefault(); };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, embedConfig.embed]);
 
   const clearanceEnabled = previewMode === 'clearance';
   const printEnabled = previewMode === 'print';
@@ -1667,12 +1670,12 @@ export function useStudioSessionController() {
     if (quickFitBooted.current) return;
     quickFitBooted.current = true;
     const parsed = parseQuickFitUrl(window.location.search);
-    if (!parsed.active) return;
+    if (!parsed.active && !embedConfig.embed) return;
     setQuickstartDismissed(true);
     setQuickFitMode(true);
-    const chosen = parsed.preset ?? 'enclosure';
+    const chosen = parsed.preset ?? (embedConfig.embed ? 'nema17' : 'enclosure');
     selectQuickFitPreset(chosen, parsed.paramOverrides);
-  }, [selectQuickFitPreset, setQuickFitMode]);
+  }, [embedConfig.embed, selectQuickFitPreset, setQuickFitMode]);
 
   const showQuickstart = !quickFitMode && !quickstartDismissed && workspace === 'Design' && isInitialStarterWorkspace(doc)
     && !sketch && !drawing && !rendering && !active && !palette && !help && !chat && !project.opening();
@@ -1859,6 +1862,7 @@ export function useStudioSessionController() {
     activeSurfacedParams,
     setSurfacedParams,
     handleQuickParameterChange,
+    embedConfig,
     hud,
   };
 }
