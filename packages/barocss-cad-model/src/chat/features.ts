@@ -23,6 +23,7 @@ import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatu
 import { checkBearingHousingRef } from '../engine/bearingContext';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
+import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import {
   dimWithParametersSchema,
   DocPlaneSchema,
@@ -74,6 +75,7 @@ const SPECS: Record<string, Spec> = {
   'offset-face': { parent: 'ref', faces: 'names1', 'distance?': 'num', 'target?': 'any' },
   'cylindrical-wrap': { parent: 'ref', faces: 'names1', rectangle: 'any', height: 'dim' },
   'project-curve': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'curves?': 'any', mode: 'enum:along-direction|closest-point', 'direction?': 'vec3', 'trimToFace?': 'bool', 'name?': 'text' },
+  'surface-emboss': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'sketches?': 'any', 'text?': 'any', mode: 'enum:emboss|deboss|split-face', 'depth?': 'dim', 'projection?': 'enum:along-direction|closest-point', 'direction?': 'vec3', 'tolerance?': 'num', 'name?': 'text' },
   // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)
   'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
   'text-relief': { parent: 'ref', faces: 'names1', text: 'text', font: 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', tolerance: 'num', 'tracking?': 'dim' },
@@ -236,6 +238,10 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'cylindrical-wrap') return cylindricalWrapNodeProblem(node, parameters);
   if (kind === 'band-surface') return bandSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'text-relief') return textReliefNodeProblem(node, parameters);
+  if (kind === 'surface-emboss') {
+    const why = surfaceEmbossNodeProblem(node, parameters);
+    if (why) return why;
+  }
   if (kind === 'fill-feature-pattern') return fillFeaturePatternProblem(node, nodes, parameters);
   if (kind === 'curve-feature-pattern') return curveFeaturePatternProblem(node, nodes, parameters);
   if (kind === 'rectangular-feature-pattern') return rectangularFeaturePatternProblem(node, nodes, parameters);
@@ -628,7 +634,7 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
       : { ...recipe, distance });
   }
   if (node.kind === 'draft' && node.hingeEdge !== undefined) return withExtras({ ...node, faces: node.faces.map(r), hingeEdge: r(node.hingeEdge) });
-  if (node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'project-curve') return withExtras({ ...node, faces: node.faces.map(r) });
+  if (node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'project-curve' || node.kind === 'surface-emboss') return withExtras({ ...node, faces: node.faces.map(r) });
   if (node.kind === 'cylindrical-wrap' || node.kind === 'text-relief') return withExtras({ ...node, faces: [r(node.faces[0])] });
   if (node.kind === 'face-fillet') return withExtras({ ...node, faces: [r(node.faces[0]), r(node.faces[1])] });
   if (node.kind === 'band-surface') return withExtras({ ...node, a: { ...node.a, edges: node.a.edges.map(r) }, b: { ...node.b, edges: node.b.edges.map(r) } });
@@ -643,7 +649,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {

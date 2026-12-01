@@ -15,7 +15,7 @@ const KEYS = new Set([
 const MAX_FACES = 64;
 const MAX_CURVES = 64;
 
-function mapPoint2To3(p: readonly [number, number], frame?: Frame): Point {
+export function mapPoint2To3(p: readonly [number, number], frame?: Frame): Point {
   if (!frame) return [p[0], p[1], 0];
   const m = frame.m, o = frame.o;
   return [
@@ -25,7 +25,7 @@ function mapPoint2To3(p: readonly [number, number], frame?: Frame): Point {
   ];
 }
 
-function frameNormal(frame?: Frame): Point {
+export function frameNormal(frame?: Frame): Point {
   if (!frame) return [0, 0, 1];
   const m = frame.m;
   return [m[2], m[5], m[8]];
@@ -70,7 +70,7 @@ function fromQuadraticSpans(spans: readonly { p0: Point; p1: Point; p2: Point; w
   return { kind: 'curve', id, degree: 2, knots, controlPoints, weights };
 }
 
-function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: Frame | undefined, id: string): Curve {
+export function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: Frame | undefined, id: string): Curve {
   const spans: { p0: Point; p1: Point; p2: Point; w: number }[] = [];
   const n = loop.length;
   for (let i = 0; i < n; i++) {

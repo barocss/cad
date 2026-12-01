@@ -409,12 +409,36 @@ export interface ProjectCurveNode {
   trimToFace?: boolean;
   name?: string;
 }
+/** Conformal surface emboss, deboss, or split-face modifier onto curved analytic/NURBS/SubD faces. */
+export interface SurfaceEmbossTextSpec {
+  text: string;
+  font: FontSource;
+  size: Dim;
+  at?: [Dim, Dim];
+  tracking?: Dim;
+  tolerance: number;
+  plane?: DocPlane;
+}
+export interface SurfaceEmbossNode {
+  kind: 'surface-emboss';
+  parent: BodyRef;
+  faces: string[];
+  sketch?: number;
+  sketches?: number[];
+  text?: SurfaceEmbossTextSpec;
+  mode: 'emboss' | 'deboss' | 'split-face';
+  depth?: Dim;
+  projection?: 'along-direction' | 'closest-point';
+  direction?: [number, number, number];
+  tolerance?: number;
+  name?: string;
+}
 /** What the studio keeps on any node besides the feature itself. */
 export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<string, string>; sigs?: Record<string, Sig>; held?: string; bought?: boolean };
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }

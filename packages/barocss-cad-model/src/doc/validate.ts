@@ -2,6 +2,7 @@
 import { leafBodies } from './graph';
 import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, resolveDim, type BodyRef, type ModelNode } from './types';
 import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
+import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 
 export * from './validateFaceEdits';
 export { splitOutputNodesProblem } from './splitOutput';
@@ -148,6 +149,11 @@ export function textDocumentProblem(input: unknown): string | null {
         if (thickness !== undefined || side !== undefined) return 'Band surface: band thickening waits on exact thicken (#2258).';
         for (const s of [a, b]) if (!textRecord(s) || !textRecord(s.parent) || !Number.isSafeInteger(s.parent.node) || (s.parent.node as number) >= i || (s.parent.node as number) < 0 || !Array.isArray(s.edges) || s.edges.length < 1 || s.edges.length > BAND_MAX_EDGES || s.edges.some(e => typeof e !== 'string')) return 'Band surface: both sides need a preceding parent body and 1 to 32 edge names.';
         if (node.version !== 1) return 'Band surface: version must be 1.';
+        continue;
+      }
+      if (textRecord(node) && node.kind === 'surface-emboss') {
+        const sErr = surfaceEmbossNodeProblem(node, parameters) ?? surfaceEmbossOrderProblem(node as never, i);
+        if (sErr) return sErr;
         continue;
       }
       if (!textRecord(node) || node.kind !== 'text' && node.kind !== 'text-relief' && node.kind !== 'cylindrical-wrap') continue;

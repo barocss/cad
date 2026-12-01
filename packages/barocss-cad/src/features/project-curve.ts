@@ -104,7 +104,7 @@ interface RayGrid {
   readonly pts: Float64Array;
 }
 
-interface TargetFace {
+export interface TargetFace {
   readonly index: number;
   readonly name: string;
   readonly face: BrepFace;
@@ -120,7 +120,7 @@ interface TargetFace {
   rayGrid?: RayGrid;
 }
 
-interface SurfaceHit {
+export interface SurfaceHit {
   readonly faceIndex: number;
   readonly point: Point;
   readonly uv: readonly [number, number];
@@ -157,7 +157,7 @@ const MAX_CURVE_POLES = 64;
 
 const baseName = (name: string): string => name.replace(/#\d+$/, '');
 
-function orthonormalBasis(d: Point): { readonly e1: Point; readonly e2: Point } {
+export function orthonormalBasis(d: Point): { readonly e1: Point; readonly e2: Point } {
   const ax = Math.abs(d[0]), ay = Math.abs(d[1]), az = Math.abs(d[2]);
   const ref: Point = ax <= ay && ax <= az ? [1, 0, 0] : ay <= az ? [0, 1, 0] : [0, 0, 1];
   const e1 = unit(cross(d, ref));
@@ -176,7 +176,7 @@ function closesAlongAxis(surface: Surface, U: readonly [number, number], V: read
   return true;
 }
 
-function brepScaleMM(brep: Brep): number {
+export function brepScaleMM(brep: Brep): number {
   let s = 1;
   for (const v of brep.vertices) {
     for (let k = 0; k < 3; k++) {
@@ -187,7 +187,7 @@ function brepScaleMM(brep: Brep): number {
   return s;
 }
 
-function resolveTargetFaces(brep: Brep, refs: readonly string[]): TargetFace[] {
+export function resolveTargetFaces(brep: Brep, refs: readonly string[]): TargetFace[] {
   if (!Array.isArray(refs) || refs.length === 0) {
     throw new ProjectCurveError('INPUT', 'PROJECT_CURVE_FACES', 'select at least one target face.');
   }
@@ -255,7 +255,7 @@ function getD1(tf: TargetFace): (u: number, v: number) => SurfaceD1Result {
   return tf.d1;
 }
 
-function getSeedGrid(tf: TargetFace): SurfaceSeedGrid {
+export function getSeedGrid(tf: TargetFace): SurfaceSeedGrid {
   if (!tf.seedGrid) tf.seedGrid = surfaceSeedGrid(tf.surface, RAY_GRID_N);
   return tf.seedGrid;
 }
@@ -280,7 +280,7 @@ function getRayGrid(tf: TargetFace): RayGrid {
   return tf.rayGrid;
 }
 
-function surfaceNormalOutward(tf: TargetFace, u: number, v: number): Point {
+export function surfaceNormalOutward(tf: TargetFace, u: number, v: number): Point {
   const r = surfaceD1Near(tf.surface, u, v, tf.domain.u, tf.domain.v);
   const c = cross(r.du, r.dv);
   const l = len(c);
@@ -289,7 +289,7 @@ function surfaceNormalOutward(tf: TargetFace, u: number, v: number): Point {
   return [c[0] * sign / l, c[1] * sign / l, c[2] * sign / l];
 }
 
-function isInsideFace(tf: TargetFace, p: Point, uv?: readonly [number, number]): boolean {
+export function isInsideFace(tf: TargetFace, p: Point, uv?: readonly [number, number]): boolean {
   const s = tf.gface.surf;
   if (s.kind === 'nurbs' && uv) {
     const p2: [number, number] = [uv[0] * s.ku, uv[1] * s.kv];
@@ -605,6 +605,48 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     };
   }
 
+  // 3b. Toroidal exact closest-point projection (when descriptor is present)
+  if (tf.face.analytic?.kind === 'torus') {
+    const { center, axis, majorRadius, minorRadius, outward } = tf.face.analytic;
+    const v = sub(Q, center);
+    const vPlanar = sub(v, scale(axis, dot(v, axis)));
+    const rp = len(vPlanar);
+    let eR: Point;
+    if (rp > 1e-10) {
+      eR = scale(vPlanar, 1 / rp);
+    } else if (prevHit && prevHit.faceIndex === tf.index) {
+      const pv = sub(prevHit.point, center);
+      const pvPlanar = sub(pv, scale(axis, dot(pv, axis)));
+      const pl = len(pvPlanar);
+      if (!(pl > 1e-10)) return null;
+      eR = scale(pvPlanar, 1 / pl);
+    } else {
+      return null;
+    }
+    const ringPt = add(center, scale(eR, majorRadius));
+    const tubeVec = sub(Q, ringPt);
+    const tl = len(tubeVec);
+    if (!(tl > 1e-10)) return null;
+    const tubeDir = scale(tubeVec, 1 / tl);
+    const P = add(ringPt, scale(tubeDir, minorRadius));
+    const cp = prevHit && prevHit.faceIndex === tf.index
+      ? closestPointOnSurface(tf.surface, P, { seed: prevHit.uv })
+      : closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) });
+    const bestCp = prevHit && prevHit.faceIndex === tf.index && cp.distance > Math.max(1e-4, 10 * tf.regionTol)
+      ? closestPointOnSurface(tf.surface, P, { grid: getSeedGrid(tf) })
+      : cp;
+    if (bestCp.distance > Math.max(1e-4, 10 * tf.regionTol)) return null;
+    if (!isInsideFace(tf, bestCp.point, [bestCp.u, bestCp.v])) return null;
+    return {
+      faceIndex: tf.index,
+      point: bestCp.point,
+      uv: [bestCp.u, bestCp.v],
+      paramS: tl - minorRadius,
+      dist: dist(bestCp.point, Q),
+      normal: scale(tubeDir, outward),
+    };
+  }
+
   // 4. General NURBS / cone / sphere (revolved) / lofted normal projection
   const grid = getSeedGrid(tf);
   let cp = prevHit && prevHit.faceIndex === tf.index
@@ -623,16 +665,19 @@ function closestHitFace(tf: TargetFace, Q: Point, prevHit: SurfaceHit | null): S
     const d1 = surfaceD1Near(tf.surface, cp.u, cp.v, U, V);
     const r = sub(cp.point, Q);
     const duLen = len(d1.du), dvLen = len(d1.dv);
-    const angTol = 1e-3;
+    const edgeTol = Math.max(1e-7, 0.25 * tf.regionTol);
+    const angTol = 1e-6;
     if (!tf.closedU && duLen > 1e-12) {
-      const gu = dot(r, d1.du) / (cp.distance * duLen);
-      if (cp.u <= U[0] + epsU && gu > angTol) return null;
-      if (cp.u >= U[1] - epsU && gu < -angTol) return null;
+      const offU = dot(r, d1.du) / duLen;
+      const gu = offU / cp.distance;
+      if (cp.u <= U[0] + epsU && (offU > edgeTol || gu > angTol)) return null;
+      if (cp.u >= U[1] - epsU && (offU < -edgeTol || gu < -angTol)) return null;
     }
     if (!tf.closedV && dvLen > 1e-12) {
-      const gv = dot(r, d1.dv) / (cp.distance * dvLen);
-      if (cp.v <= V[0] + epsV && gv > angTol) return null;
-      if (cp.v >= V[1] - epsV && gv < -angTol) return null;
+      const offV = dot(r, d1.dv) / dvLen;
+      const gv = offV / cp.distance;
+      if (cp.v <= V[0] + epsV && (offV > edgeTol || gv > angTol)) return null;
+      if (cp.v >= V[1] - epsV && (offV < -edgeTol || gv < -angTol)) return null;
     }
   }
 
@@ -684,7 +729,7 @@ function selectBestHit(hits: readonly SurfaceHit[], prevHit: SurfaceHit | null, 
   return best;
 }
 
-function projectPointOntoFaces(
+export function projectPointOntoFaces(
   faces: readonly TargetFace[],
   Q: Point,
   mode: ProjectCurveMode,
@@ -708,7 +753,7 @@ function projectPointOntoFaces(
 }
 
 /** Split a NURBS curve into smooth spans at C0 corner knots (multiplicity >= degree with tangent jump). */
-function smoothSpansOf(curve: Curve): { readonly t0: number; readonly t1: number }[] {
+export function smoothSpansOf(curve: Curve): { readonly t0: number; readonly t1: number }[] {
   const [dom0, dom1] = curveDomain(curve);
   const p = curve.degree;
   const U = curve.knots;

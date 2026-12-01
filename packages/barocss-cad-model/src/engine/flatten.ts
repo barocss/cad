@@ -129,6 +129,13 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'extrude': case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
     case 'sweep-curve': return { ...node, sketch: node.sketch + k, ...(node.pathNode !== undefined ? { pathNode: node.pathNode + k } : {}) };
     case 'project-curve': return { ...node, parent: ref(node.parent), faces: node.faces.map(name), ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}) };
+    case 'surface-emboss': return {
+      ...node,
+      parent: ref(node.parent),
+      faces: node.faces.map(name),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+      ...(node.sketches !== undefined ? { sketches: node.sketches.map(s => s + k) } : {}),
+    };
     case 'frame-member': return node.section.kind === 'sketch' ? { ...node, section: { kind: 'sketch', sketch: node.section.sketch + k } } : node;
     case 'skeleton': return node;
     case 'band-surface': throw refusal('BAD_REFERENCE', 'Band surface: a part with a band cannot be placed in an assembly yet.');
@@ -201,7 +208,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
 
 /** Parameter references replaced by their values (the parts' parameters may share names). */
 function inlineParameters(node: ModelNode, parameters: Record<string, number>): ModelNode {
-  const font = node.kind === 'text' || node.kind === 'text-relief' ? node.font : undefined;
+  const font = node.kind === 'text' || node.kind === 'text-relief' ? node.font : node.kind === 'surface-emboss' ? node.text?.font : undefined;
   const walk = (v: unknown): unknown => {
     if (font && v === font) return v;
     if (Array.isArray(v)) return v.map(walk);
