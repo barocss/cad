@@ -82,10 +82,12 @@ export function validateMeshGeometry(positions: ArrayLike<number>, normals: Arra
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     requireValue(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz) && Math.hypot(nx, ny, nz) > 0,
       `${label} triangle has zero area or unsafe geometry`);
-    for (const vertex of [a, b, c]) {
-      const dot = nx * normals[vertex] + ny * normals[vertex + 1] + nz * normals[vertex + 2];
-      requireValue(Number.isFinite(dot) && dot > 0, `${label} triangle winding disagrees with vertex normals`);
-    }
+    const dotA = nx * normals[a] + ny * normals[a + 1] + nz * normals[a + 2];
+    requireValue(Number.isFinite(dotA) && dotA > 0, `${label} triangle winding disagrees with vertex normals`);
+    const dotB = nx * normals[b] + ny * normals[b + 1] + nz * normals[b + 2];
+    requireValue(Number.isFinite(dotB) && dotB > 0, `${label} triangle winding disagrees with vertex normals`);
+    const dotC = nx * normals[c] + ny * normals[c + 1] + nz * normals[c + 2];
+    requireValue(Number.isFinite(dotC) && dotC > 0, `${label} triangle winding disagrees with vertex normals`);
   }
 }
 
@@ -107,25 +109,41 @@ export function validatePreviewPacket(input: unknown): PreviewPacket {
   requireValue(indices.length % 3 === 0, 'indices requires triangle triples');
   const boundsValue = object(value.bounds, ['min', 'max'], 'bounds');
   const min = triple(boundsValue.min, 'bounds.min', 1e6), max = triple(boundsValue.max, 'bounds.max', 1e6);
-  requireValue(positions.every((n) => Math.abs(n) <= 1e6), 'positions exceeds 1e6 mm');
+  let lowX = Infinity, highX = -Infinity, lowY = Infinity, highY = -Infinity, lowZ = Infinity, highZ = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const px = positions[i], py = positions[i + 1], pz = positions[i + 2];
+    requireValue(Math.abs(px) <= 1e6 && Math.abs(py) <= 1e6 && Math.abs(pz) <= 1e6, 'positions exceeds 1e6 mm');
+    if (px < lowX) lowX = px; if (px > highX) highX = px;
+    if (py < lowY) lowY = py; if (py > highY) highY = py;
+    if (pz < lowZ) lowZ = pz; if (pz > highZ) highZ = pz;
+  }
   for (let i = 0; i < normals.length; i += 3) {
     requireValue(Math.abs(Math.hypot(normals[i], normals[i + 1], normals[i + 2]) - 1) <= 1e-5, 'normals must have unit length within 1e-5');
   }
-  requireValue(indices.every((n) => Number.isInteger(n) && n >= 0 && n < count), 'indices must address an existing vertex');
-  for (let axis = 0; axis < 3; axis++) {
-    let low = Infinity, high = -Infinity;
-    for (let i = axis; i < positions.length; i += 3) { low = Math.min(low, positions[i]); high = Math.max(high, positions[i]); }
-    requireValue(min[axis] === low && max[axis] === high, 'bounds must equal exact component-wise position extrema');
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i];
+    requireValue(Number.isInteger(idx) && idx >= 0 && idx < count, 'indices must address an existing vertex');
   }
+  requireValue(
+    min[0] === lowX && max[0] === highX && min[1] === lowY && max[1] === highY && min[2] === lowZ && max[2] === highZ,
+    'bounds must equal exact component-wise position extrema',
+  );
   validateMeshGeometry(positions, normals, indices, 'Packet');
-  // Freeze only owned copies, never caller arrays or objects.
+  // Freeze only owned copies (positions/normals/indices/parameters/min/max are freshly allocated by array()).
   const result: PreviewPacket = {
     version: 0, surfaceId: value.surfaceId, revision: value.revision, lengthUnit: 'mm',
     coordinateSystem: 'right-handed-z-up', winding: 'ccw',
-    positions: positions.slice(), normals: normals.slice(), indices: indices.slice(), parameters: parameters.slice(),
-    bounds: { min: [...min], max: [...max] },
+    positions, normals, indices, parameters,
+    bounds: { min, max },
   };
-  for (const owned of [result.positions, result.normals, result.indices, result.parameters, result.bounds.min, result.bounds.max, result.bounds, result]) Object.freeze(owned);
+  Object.freeze(result.positions);
+  Object.freeze(result.normals);
+  Object.freeze(result.indices);
+  Object.freeze(result.parameters);
+  Object.freeze(result.bounds.min);
+  Object.freeze(result.bounds.max);
+  Object.freeze(result.bounds);
+  Object.freeze(result);
   return result;
 }
 
@@ -164,12 +182,22 @@ export function convertMeshCoordinate(millimeters:number,scale:number,translatio
 }
 export function lowerMesh(packet:PreviewPacket,options:MeshOptions):{packet:PreviewPacket;options:MeshOptions;positions:Float32Array;normals:Float32Array;indices:Uint16Array}{
   // All structural ceilings are validated before typed GPU buffers are allocated.
-  for (let i = 0; i < packet.positions.length; i++) {
-    convertMeshCoordinate(packet.positions[i],options.mmToSceneUnit,options.translate[i%3],
-      'Converted GPU positions must be finite and within 1000 scene units');
+  const srcPos = packet.positions, len = srcPos.length;
+  const scale = options.mmToSceneUnit;
+  const tx = options.translate[0], ty = options.translate[1], tz = options.translate[2];
+  const boundsMsg = 'Converted GPU positions must be finite and within 1000 scene units';
+  for (let i = 0; i < len; i += 3) {
+    convertMeshCoordinate(srcPos[i], scale, tx, boundsMsg);
+    convertMeshCoordinate(srcPos[i + 1], scale, ty, boundsMsg);
+    convertMeshCoordinate(srcPos[i + 2], scale, tz, boundsMsg);
   }
-  const positions = Float32Array.from(packet.positions, (n, i) => n * options.mmToSceneUnit + options.translate[i % 3]);
-  const normals = Float32Array.from(packet.normals), indices = Uint16Array.from(packet.indices);
+  const positions = new Float32Array(len);
+  for (let i = 0; i < len; i += 3) {
+    positions[i] = srcPos[i] * scale + tx;
+    positions[i + 1] = srcPos[i + 1] * scale + ty;
+    positions[i + 2] = srcPos[i + 2] * scale + tz;
+  }
+  const normals = new Float32Array(packet.normals), indices = new Uint16Array(packet.indices);
   validateMeshGeometry(positions, normals, indices, 'Float32 GPU');
   return { packet, options, positions, normals, indices };
 }
