@@ -3,7 +3,7 @@
 // sources and objects; an operation that makes new objects hides the ones it was made from (so they
 // can be shown again), one that refines an object's own source (poles, knots, degree, interval) moves the
 // object to the refined source.
-import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, removeCurveKnotPlain, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
+import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, removeCurveKnotPlain, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
 import { curvesSource, surfacesSource } from './curveSource';
 import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
@@ -910,8 +910,8 @@ export function analyzeSurface(d: DirectGeometry, id: string, u: number, v: numb
   const r = evaluateSurfaceCurvature(surfaceOf(d, id), u, v);
   return { point: r.derivatives.point, normal: r.unitNormal, mean: r.meanCurvaturePer, gaussian: r.gaussianCurvaturePer };
 }
-/** The visible curves and surfaces as one IGES file (at most 16; named by their object ids). */
-export function directIGES(d: DirectGeometry, name = 'barocss_part'): string {
+/** The visible curves and surfaces as one IGES file plus the writer's bounded capability/loss report (at most 16). */
+export function directIGESReport(d: DirectGeometry, name = 'barocss_part'): { iges: string; report: IGESExportReport } {
   const visible = d.objects.filter(o => !o.hidden);
   if (!visible.length) throw refusal('IGES_EXPORT', 'There are no visible curves or surfaces to export.');
   if (visible.length > 16) throw refusal('IGES_EXPORT', 'IGES export takes at most 16 curves and surfaces: hide some first.');
@@ -922,7 +922,11 @@ export function directIGES(d: DirectGeometry, name = 'barocss_part'): string {
     objects.push({ ...g, id: o.id });
   }
   const model: Model = { name: name.replace(/[^A-Za-z0-9_]/g, '_').replace(/^[^A-Za-z_]/, '_').slice(0, 64) || 'part', version: 0, lengthUnit: 'mm', objects };
-  return exportIGES(model, objects.map(o => o.id)).iges;
+  return exportIGES(model, objects.map(o => o.id));
+}
+/** The visible curves and surfaces as one IGES file (at most 16; named by their object ids). */
+export function directIGES(d: DirectGeometry, name = 'barocss_part'): string {
+  return directIGESReport(d, name).iges;
 }
 
 /** The centre of a curve's or surface's control points' box. */

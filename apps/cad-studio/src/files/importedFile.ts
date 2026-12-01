@@ -134,6 +134,12 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
   } catch (error) {
     if (!ownership.isCurrent()) return;
     setStage(null);
-    setToast({ title: 'Could not open this file', hint: error instanceof Error ? error.message : String(error), detail: '' });
+    const raw = error instanceof Error ? error.message : String(error);
+    const clean = raw.replace(/^\[[A-Z_]+\] /, '');
+    const hint = /Your part is unchanged\.?$/i.test(clean)
+      ? clean
+      : `${clean}${/[.!?]$/.test(clean) ? '' : '.'} Your part is unchanged.`;
+    const detail = error instanceof BarocssError && error.code ? `[${error.code}] ${clean}` : '';
+    setToast({ title: 'Could not open this file', hint, detail });
   }
 }

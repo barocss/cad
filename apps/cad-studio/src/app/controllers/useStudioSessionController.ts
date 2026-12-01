@@ -1762,7 +1762,20 @@ export function useStudioSessionController() {
   });
   const canExportIges = !!doc.direct?.objects.some(object => !object.hidden);
   const exportIges = async () => {
-    try { downloadBytes(new TextEncoder().encode((await loadDirect()).directIGES(doc.direct!, fileName)), `${fileName}.igs`, 'model/iges'); }
+    try {
+      const { iges, report } = (await loadDirect()).directIGESReport(doc.direct!, fileName);
+      downloadBytes(new TextEncoder().encode(iges), `${fileName}.igs`, 'model/iges');
+      const curves = report.objects.filter(object => object.entity === 126).length;
+      const surfaces = report.objects.filter(object => object.entity === 128).length;
+      const truncated = report.objects.filter(object => object.directoryLabel !== object.id).length;
+      const hints = [
+        `${curves} curve${curves === 1 ? '' : 's'} (126) and ${surfaces} surface${surfaces === 1 ? '' : 's'} (128) in ${report.lengthUnit} (embedded in IGES 5.3).`,
+        `Scope: ${report.geometryLossScope}.`,
+        truncated ? `${truncated} object ID${truncated === 1 ? '' : 's'} truncated to 8-character IGES directory labels.` : null,
+        `Unsupported / omitted: ${report.unsupported.join(', ')}, feature history and B-rep solids.`,
+      ];
+      setToast({ title: `IGES written: ${report.objects.length} entit${report.objects.length === 1 ? 'y' : 'ies'}`, hint: hints.filter(Boolean).join(' '), detail: '' });
+    }
     catch (e) { setToast({ title: 'Could not write IGES', hint: e instanceof Error ? e.message : String(e), detail: '' }); }
   };
   const routeAvailable = !!doc.routeBundles?.length || (doc.direct?.objects.filter(object => {
