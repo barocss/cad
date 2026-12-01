@@ -1,11 +1,18 @@
-import { useCallback, useMemo, useState } from 'react';
-import { CadDrawing, type ViewId } from '@barocss/cad-react/sdk';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CadDrawing, type ProjectionItem, type ViewId } from '@barocss/cad-react/sdk';
 import type { ViewerState } from '@barocss/viewer';
 import { Button } from './components/ui/button';
 import { NativeSelect } from './components/ui/native-select';
 import { viewerStateToProjectionItems } from './drawing-projection';
 
 type DrawingMode = ViewId | 'four';
+
+interface ProjectedDrawing {
+  readonly items: readonly ProjectionItem[];
+  readonly mode: DrawingMode;
+  readonly hiddenLines: boolean;
+  readonly svg: string;
+}
 
 export interface DrawingPreviewPanelProps {
   readonly state: ViewerState | null;
@@ -16,7 +23,7 @@ export interface DrawingPreviewPanelProps {
 export function DrawingPreviewPanel({ state, disabled, label }: DrawingPreviewPanelProps) {
   const [mode, setMode] = useState<DrawingMode>('iso');
   const [hiddenLines, setHiddenLines] = useState(true);
-  const [svgMarkup, setSvgMarkup] = useState('');
+  const [projected, setProjected] = useState<ProjectedDrawing | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
 
   const items = useMemo(() => viewerStateToProjectionItems(state), [state]);
@@ -24,18 +31,36 @@ export function DrawingPreviewPanel({ state, disabled, label }: DrawingPreviewPa
   const fourViews = mode === 'four';
   const view: ViewId | undefined = fourViews ? undefined : mode;
 
+  useEffect(() => {
+    if (!hasGeometry) {
+      setProjected(null);
+      setErrorMessage('');
+    }
+  }, [hasGeometry]);
+
+  const svgMarkup =
+    hasGeometry &&
+    projected !== null &&
+    projected.items === items &&
+    projected.mode === mode &&
+    projected.hiddenLines === hiddenLines
+      ? projected.svg
+      : '';
+
+  const visibleError = hasGeometry ? errorMessage : '';
+
   const handleProjected = useCallback((_doc: unknown, svg: string) => {
-    setSvgMarkup(svg);
+    setProjected({ items, mode, hiddenLines, svg });
     setErrorMessage('');
-  }, []);
+  }, [items, mode, hiddenLines]);
 
   const handleError = useCallback((error: Error) => {
-    setSvgMarkup('');
+    setProjected(null);
     setErrorMessage(error.message);
   }, []);
 
   function downloadSvg() {
-    if (!svgMarkup) return;
+    if (!hasGeometry || !svgMarkup) return;
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -96,7 +121,7 @@ export function DrawingPreviewPanel({ state, disabled, label }: DrawingPreviewPa
       ) : (
         <p className="context-note">Load visible geometry to generate a 2D HLR drawing.</p>
       )}
-      {errorMessage && <p className="lighting-error" role="alert">{errorMessage}</p>}
+      {visibleError && <p className="lighting-error" role="alert">{visibleError}</p>}
       <Button
         id="download-drawing-svg"
         className="button-wide"
