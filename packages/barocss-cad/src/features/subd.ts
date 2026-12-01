@@ -80,16 +80,25 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
     return { brep: assemble(id, t, blocks, null, sharpEdges, runs), steps: 0, caps: new Map(), mesh: null, labels: null, sharpEdges, runs, cells: cellsOf(blocks), quads };
   }
   // SD2: one Catmull–Clark step; a second when a quad would hold two irregular corners.
+  const finish = (refined: ReturnType<typeof refine>, refinedMesh: PolyMesh, steps: number): SubdBuild => {
+    // (The refined cage is all quads: its mesh already holds the topology — twins, sharp edges, positions — and has made
+    // every check of the cage, so it is read from there rather than built again; PERF3 C16.)
+    let quads: SubdCage = refined.cage, mesh = refinedMesh, t = topoOf(mesh);
+    if (!t.across.some(x => x < 0) && cageVolume(t) < 0) { quads = { ...quads, faces: quads.faces.map(f => [...f].reverse()) }; mesh = polyMesh(quads); t = topoOf(mesh); }
+    let lo = Infinity, hi = -Infinity; for (let i = 0; i < t.P.length; i++) { lo = Math.min(lo, t.P[i]); hi = Math.max(hi, t.P[i]); }
+    const caps = buildCaps(mesh, hi - lo), blocks = packBlocks(t, caps), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
+    return { brep: assemble(id, t, blocks, refined.labels, sharpEdges, runs), steps, caps, mesh, labels: refined.labels, sharpEdges, runs, cells: cellsOf(blocks), quads };
+  };
   let r = refine(first), steps = 1, mesh = polyMesh(r.cage);
   if (twoIrregular(mesh) || options.steps === 2) { r = refine(mesh, r.labels); steps = 2; mesh = polyMesh(r.cage); }
-  // (The refined cage is all quads: its mesh already holds the topology — twins, sharp edges, positions — and has made
-  // every check of the cage, so it is read from there rather than built again; PERF3 C16.)
-  let quads: SubdCage = r.cage;
-  let t = topoOf(mesh);
-  if (!t.across.some(x => x < 0) && cageVolume(t) < 0) { quads = { ...quads, faces: quads.faces.map(f => [...f].reverse()) }; mesh = polyMesh(quads); t = topoOf(mesh); }
-  let lo = Infinity, hi = -Infinity; for (let i = 0; i < t.P.length; i++) { lo = Math.min(lo, t.P[i]); hi = Math.max(hi, t.P[i]); }
-  const caps = buildCaps(mesh, hi - lo), blocks = packBlocks(t, caps), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
-  return { brep: assemble(id, t, blocks, r.labels, sharpEdges, runs), steps, caps, mesh, labels: r.labels, sharpEdges, runs, cells: cellsOf(blocks), quads };
+  try { return finish(r, mesh, steps); }
+  catch (err) {
+    if (steps === 1 && options.steps === undefined && err instanceof SubdError && err.code === 'CAPABILITY') {
+      const r2 = refine(mesh, r.labels);
+      return finish(r2, polyMesh(r2.cage), 2);
+    }
+    throw err;
+  }
 }
 const cellsOf = (blocks: Block[]) => blocks.map(b => b.grid.flatMap((row, j) => row.map((p, i) => ({ face: p.face, r: p.r, i, j }))));
 /** Whether some quad has two irregular corners. */

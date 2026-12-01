@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { subdBrep, subdReport, tessellateBrep, evaluateSurfaceD1, SubdError, checkBrep, brepMassProperties, brepSurfaceArea, evaluateCadPart, exportStep, importStep, evaluateSurface, outputOf, checkOutput, massPropertiesOf } from '../dist/index.js';
+import { subdBrep, subdReport, tessellateBrep, evaluateSurfaceD1, SubdError, checkBrep, brepMassProperties, brepSurfaceArea, evaluateCadPart, exportStep, importStep, evaluateSurface, outputOf, checkOutput, massPropertiesOf, encodeBinaryStl, buildBrep } from '../dist/index.js';
 import { openEdges } from '../scripts/rb/stages.mjs';
 import { tessellateBrepWithParameters } from '../dist/brep/brep-tessellate.js';
 
@@ -343,4 +343,134 @@ test('D84 (R8.3) the owner\'s acceptance part, a SubD pipe clamp (conformance r8
   // D79's to-do, open (A5): sliver triangles along the rims' tight holding loops fold up to 88.6° inside exact patches
   // (the caps' normals turn 3.3° at most, above). Held where it is: no worse.
   assert.ok(worstFold(tessellateBrep(b, { segmentsPerQuarter: 8 })) < 89, 'a fold worse than recorded');
+});
+
+// ---- Issue #1201: high-valence cap folding, T-crease pinch, twisted crease slivers, and tessellateBrep fold guard ----
+function starPatchCage1201(v, radius = 20, domeZ = 5, saddleZ = 1.5) {
+  const positions = [0, 0, domeZ], faces = [];
+  for (let k = 0; k < 2 * v; k++) {
+    const a = Math.PI * k / v, r = k % 2 === 0 ? radius : radius * Math.SQRT2, z = saddleZ * Math.cos(2 * a);
+    positions.push(r * Math.cos(a), r * Math.sin(a), z);
+  }
+  for (let k = 0; k < v; k++) faces.push([0, 1 + 2 * k, 1 + (2 * k + 1) % (2 * v), 1 + (2 * k + 2) % (2 * v)]);
+  return { positions, faces };
+}
+
+function nacaAllQuadBlade(segs = 8, rings = 8, twistDeg = 24) {
+  const positions = [], faces = [], creases = [];
+  for (let k = 0; k < rings; k++) {
+    const t = k / (rings - 1), z = t * 90, chord = 34 * (1 - 0.1 * t), twist = (twistDeg * Math.PI / 180) * t;
+    const nacaY = xc => 5 * 0.29 * chord * (0.2969 * Math.sqrt(xc) - 0.1260 * xc - 0.3516 * xc * xc + 0.2843 * xc * xc * xc - 0.1036 * xc * xc * xc * xc);
+    const xs = [0, 0.12, 0.4, 0.72, 1.0, 0.72, 0.4, 0.12];
+    for (let s = 0; s < segs; s++) {
+      const xc = xs[s], sign = s === 0 || s === 4 ? 0 : s < 4 ? 1 : -1;
+      const px = xc * chord, py = sign * nacaY(xc), cx = px - 0.25 * chord;
+      positions.push(cx * Math.cos(twist) - py * Math.sin(twist) + 0.25 * chord, cx * Math.sin(twist) + py * Math.cos(twist), z);
+    }
+  }
+  for (let k = 0; k < rings - 1; k++) {
+    for (let s = 0; s < segs; s++) faces.push([k * segs + s, k * segs + (s + 1) % segs, (k + 1) * segs + (s + 1) % segs, (k + 1) * segs + s]);
+    creases.push([k * segs + 4, (k + 1) * segs + 4]);
+  }
+  faces.push([0, 7, 6, 1], [1, 6, 5, 2], [2, 5, 4, 3]);
+  const top = (rings - 1) * segs;
+  faces.push([top, top + 1, top + 6, top + 7], [top + 1, top + 2, top + 5, top + 6], [top + 2, top + 3, top + 4, top + 5]);
+  return { positions, faces, creases };
+}
+
+test('Issue #1201: high-valence 3D curved star caps (v=16, 24, 28, 32) avoid folding/inversion and tessellate without hanging', () => {
+  for (const v of [16, 24, 28, 32]) {
+    const cage = starPatchCage1201(v);
+    const b = subdBrep(cage, { id: `star${v}` });
+    const c = checkBrep(b, { strict: true });
+    const r = subdReport(cage, { id: `star${v}` });
+    assert.equal(c.valid, true, `v=${v}: ${c.issues[0]}`);
+    assert.ok(r.g1.maxAngleDeg < 1e-5, `v=${v}: normals ${r.g1.maxAngleDeg}° apart`);
+    assert.ok(r.g1.maxGapMM < 1e-12, `v=${v}: faces ${r.g1.maxGapMM} mm apart`);
+    assert.ok(r.caps.minJacobianRatio > 0.05, `v=${v}: minJacobianRatio ${r.caps.minJacobianRatio}`);
+    assert.ok(r.caps.maxNormalTurnDeg < 15, `v=${v}: maxNormalTurnDeg ${r.caps.maxNormalTurnDeg}°`);
+    const t0 = performance.now();
+    const mesh = tessellateBrep(b, { segmentsPerQuarter: 8 });
+    const tessMs = performance.now() - t0;
+    assert.ok(mesh.indices.length > 0, `v=${v}: non-empty mesh`);
+    assert.ok(tessMs < 5000, `v=${v}: tessellateBrep took ${tessMs.toFixed(0)} ms`);
+    assert.ok(encodeBinaryStl(mesh.positions, mesh.indices).length > 84, `v=${v}: STL export`);
+  }
+});
+
+test('Issue #1201: interior T-junction crease on curved dome avoids pinch and passes strict checks', () => {
+  const positions = [], faces = [];
+  for (let j = 0; j <= 4; j++) for (let i = 0; i <= 4; i++) {
+    const x = (i - 2) * 10, y = (j - 2) * 10;
+    positions.push(x, y, 3.5 * Math.cos(x / 15) * Math.cos(y / 15));
+  }
+  const idx = (i, j) => j * 5 + i;
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) faces.push([idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)]);
+  const cage = { positions, faces, creases: [[10, 11], [11, 12], [12, 13], [13, 14], [12, 17], [17, 22]] };
+  const { b, r } = promised(cage, 'tcrease', 0.4);
+  assert.ok(r.caps.minJacobianRatio > 0.8, `T-crease pinched: minJacobianRatio ${r.caps.minJacobianRatio}`);
+  assert.ok(r.caps.maxNormalTurnDeg < 5, `T-crease pinched: maxNormalTurnDeg ${r.caps.maxNormalTurnDeg}°`);
+  const mesh = tessellateBrep(b, { segmentsPerQuarter: 8 });
+  assert.ok(encodeBinaryStl(mesh.positions, mesh.indices).length > 84);
+});
+
+test('Issue #1201: twisted airfoil blade with sharp trailing-edge crease is strict-valid, watertight, and exports STL without STL_FLOAT32_COLLAPSE', () => {
+  for (const twistDeg of [24, 45]) {
+    const cage = nacaAllQuadBlade(8, 8, twistDeg);
+    const b = subdBrep(cage, { id: `aero${twistDeg}` });
+    const c = checkBrep(b, { strict: true });
+    const r = subdReport(cage, { id: `aero${twistDeg}` });
+    assert.equal(c.valid, true, `twist=${twistDeg}: ${c.issues[0]}`);
+    assert.ok(r.g1.maxAngleDeg < 1e-5, `twist=${twistDeg}: G1 angle ${r.g1.maxAngleDeg}°`);
+    assert.ok(r.caps.minJacobianRatio > 0.05, `twist=${twistDeg}: minJacobianRatio ${r.caps.minJacobianRatio}`);
+    assert.ok(r.caps.maxNormalTurnDeg < 15, `twist=${twistDeg}: maxNormalTurnDeg ${r.caps.maxNormalTurnDeg}°`);
+    const mesh = tessellateBrep(b, { segmentsPerQuarter: 8 });
+    assert.equal(openEdges(mesh.positions, mesh.indices), 0, `twist=${twistDeg}: watertight mesh`);
+    let minEdge = Infinity;
+    for (let o = 0; o < mesh.indices.length; o += 3) {
+      const P = mesh.positions, a = mesh.indices[o], q = mesh.indices[o + 1], s = mesh.indices[o + 2];
+      const d = (i, j) => Math.hypot(P[3 * i] - P[3 * j], P[3 * i + 1] - P[3 * j + 1], P[3 * i + 2] - P[3 * j + 2]);
+      minEdge = Math.min(minEdge, d(a, q), d(q, s), d(s, a));
+    }
+    assert.ok(minEdge > 1e-4, `twist=${twistDeg}: sliver triangle edge ${minEdge}`);
+    const stl = encodeBinaryStl(mesh.positions, mesh.indices);
+    assert.ok(stl.length > 84);
+  }
+});
+
+test('Issue #1201: tessellateBrep guards against directly folded NURBS surfaces and subdBrep refuses impossible folded 1-ring caps', () => {
+  const cp = [];
+  const xs = [0, 12, -2, 10], ys = [0, 12, -2, 10];
+  for (let i = 0; i < 4; i++) {
+    const row = [];
+    for (let j = 0; j < 4; j++) row.push([xs[i], ys[j], Math.sin(i) * Math.cos(j) * 4]);
+    cp.push(row);
+  }
+  const knots = [0, 0, 0, 0, 1, 1, 1, 1];
+  const S = { kind: 'surface', id: 's0', degreeU: 3, degreeV: 3, knotsU: knots, knotsV: knots, controlPoints: cp, weights: cp.map(r => r.map(() => 1)) };
+  const curve = (pts, id) => ({ kind: 'curve', id, degree: 3, knots, controlPoints: pts, weights: [1, 1, 1, 1] });
+  const v = [cp[0][0], cp[3][0], cp[3][3], cp[0][3]].map((point, i) => ({ id: `v${i}`, point }));
+  const edges = [
+    { id: 'e0', curve: curve([cp[0][0], cp[1][0], cp[2][0], cp[3][0]], 'c0'), vertices: ['v0', 'v1'] },
+    { id: 'e1', curve: curve([cp[3][0], cp[3][1], cp[3][2], cp[3][3]], 'c1'), vertices: ['v1', 'v2'] },
+    { id: 'e2', curve: curve([cp[3][3], cp[2][3], cp[1][3], cp[0][3]], 'c2'), vertices: ['v2', 'v3'] },
+    { id: 'e3', curve: curve([cp[0][3], cp[0][2], cp[0][1], cp[0][0]], 'c3'), vertices: ['v3', 'v0'] },
+  ];
+  const brep = buildBrep({
+    source: { family: 'test', id: 'inv' }, vertices: v, edges,
+    bodies: [{ id: 'b', kind: 'sheet', shells: [{ id: 'sh', closed: false, faces: [{ id: 'f0', surface: S, sense: 'forward', loops: [{ kind: 'outer', uses: edges.map(e => ({ edge: e.id, sense: 'forward' })) }] }] }] }],
+  });
+  const t0 = performance.now();
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 });
+  const dt = performance.now() - t0;
+  assert.ok(dt < 2000, `folded NURBS tessellateBrep took ${dt.toFixed(1)} ms`);
+  assert.ok(mesh.indices.length > 0);
+
+  const positions = [0, 0, 0];
+  for (let k = 0; k < 12; k++) {
+    const a = (k % 4 === 0) ? 0 : (k % 4 === 2 ? Math.PI : Math.PI * 0.5);
+    positions.push(10 * Math.cos(a), 10 * Math.sin(a), (k % 2) ? 0 : 0.1);
+  }
+  const faces = Array.from({ length: 6 }, (_, k) => [0, 1 + 2 * k, 1 + (2 * k + 1) % 12, 1 + (2 * k + 2) % 12]);
+  assert.throws(() => subdBrep({ positions, faces }), e => e instanceof SubdError && e.code === 'CAPABILITY');
 });
