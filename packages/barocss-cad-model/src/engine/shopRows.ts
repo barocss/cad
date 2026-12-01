@@ -13,19 +13,168 @@ const roots = new WeakMap<StudioDoc, ShopRowView>();
 const authored = new WeakMap<StudioDoc, StudioDoc>();
 const pairs = new WeakMap<StudioDoc, WeakMap<StudioDoc, ShopRowView>>();
 
+const SHOP_ROW_TO_ROW_KIND: Record<ShopRowKind, RowKind> = {
+  'machining-stock': 'stock',
+  'frame-stock': 'frame-stock',
+  section: 'sections',
+  fit: 'fits',
+  bearing: 'bearings',
+  oring: 'orings',
+  ring: 'rings',
+  drive: 'drives',
+  connector: 'connectors',
+  'fastener-size': 'fastener-sizes',
+  'casting-rule': 'casting-rules',
+  mount: 'mounts',
+};
+
+type RowEntry = ReturnType<typeof rowEntries>[number];
+
+const ABSENT: object = {};
+interface RootCacheNode<T> { next?: WeakMap<object, RootCacheNode<T>>; value?: T }
+const rootProvenanceCache: RootCacheNode<readonly ShopRowProvenance[]> = {};
+const rootSuppliedCache: RootCacheNode<{ rows: readonly RowSupply[]; provenance: readonly ShopRowProvenance[] }> = {};
+const rowKeyCache = new Map<RowKind, WeakMap<object, string>>();
+
+function cachedRowKey(kind: RowKind, value: { id: string }): string {
+  let byValue = rowKeyCache.get(kind);
+  if (!byValue) { byValue = new WeakMap(); rowKeyCache.set(kind, byValue); }
+  let key = byValue.get(value);
+  if (key === undefined) { key = rowKey(kind, value); byValue.set(value, key); }
+  return key;
+}
+
+function trieStep<T>(node: RootCacheNode<T>, key: readonly unknown[] | undefined): RootCacheNode<T> {
+  const k = key && key.length ? key : ABSENT;
+  let next = node.next;
+  if (!next) { next = new WeakMap(); node.next = next; }
+  let child = next.get(k);
+  if (!child) { child = {}; next.set(k, child); }
+  return child;
+}
+
+function catalogueCacheNode<T>(root: RootCacheNode<T>, doc: StudioDoc): RootCacheNode<T> {
+  let node = trieStep(root, doc.machining?.stock);
+  node = trieStep(node, doc.frames?.stock);
+  node = trieStep(node, doc.frames?.sections);
+  node = trieStep(node, doc.fits?.tables);
+  node = trieStep(node, doc.bearings?.rows);
+  node = trieStep(node, doc.orings?.rows);
+  node = trieStep(node, doc.rings?.rows);
+  node = trieStep(node, doc.drives?.rows);
+  node = trieStep(node, doc.connectors?.rows);
+  node = trieStep(node, doc.fastenerSizes?.rows);
+  node = trieStep(node, doc.castingRules?.rows);
+  return trieStep(node, doc.mounts?.rows);
+}
+
+function indexRowSourceIds(rows: readonly RowSupply[] | undefined): Set<string> | undefined {
+  if (!rows?.length) return undefined;
+  const set = new Set<string>();
+  for (let i = 0; i < rows.length; i++) set.add(`${rows[i].kind}\0${rows[i].id}`);
+  return set;
+}
+
 /** Parent rows are available by id; a local row with the same id wins. No input is changed. */
 export function resolveShopRows(child: StudioDoc, parent?: StudioDoc): ShopRowView {
   // Re-resolving a view uses its authored local rows, never the previous parent's effective rows as overrides.
   if (parent) child = authored.get(child) ?? child;
   const saved = parent ? pairs.get(child)?.get(parent) : roots.get(child);
   if (saved) return saved;
+  if (!parent) {
+    if (!child.rowSources) {
+      const slot = catalogueCacheNode(rootProvenanceCache, child);
+      let provenance = slot.value;
+      if (!provenance) {
+        const list: ShopRowProvenance[] = [];
+        const addLocal = (kind: ShopRowKind, local: readonly { id: string }[] | undefined) => {
+          if (!local?.length) return;
+          const seen = new Set<string>();
+          for (let i = 0; i < local.length; i++) {
+            const id = local[i].id;
+            if (!seen.has(id)) {
+              seen.add(id);
+              list.push({ kind, id, origin: 'local', fileSourceStatus: 'not-recorded' });
+            }
+          }
+        };
+        addLocal('machining-stock', child.machining?.stock);
+        addLocal('frame-stock', child.frames?.stock);
+        addLocal('section', child.frames?.sections);
+        addLocal('fit', child.fits?.tables);
+        addLocal('bearing', child.bearings?.rows);
+        addLocal('oring', child.orings?.rows);
+        addLocal('ring', child.rings?.rows);
+        addLocal('drive', child.drives?.rows);
+        addLocal('connector', child.connectors?.rows);
+        addLocal('fastener-size', child.fastenerSizes?.rows);
+        addLocal('casting-rule', child.castingRules?.rows);
+        addLocal('mount', child.mounts?.rows);
+        provenance = list;
+        slot.value = provenance;
+      }
+      const result: ShopRowView = { doc: child, provenance };
+      roots.set(child, result);
+      authored.set(child, authored.get(child) ?? child);
+      return result;
+    }
+    let slot = catalogueCacheNode(rootSuppliedCache, child);
+    slot = trieStep(slot, child.fasteners?.rows);
+    slot = trieStep(slot, child.nodes);
+    slot = trieStep(slot, child.rowSources.rows);
+    const cached = slot.value;
+    if (cached) {
+      const doc: StudioDoc = { ...child, rowSources: { version: 1, rows: [...cached.rows] } };
+      const result: ShopRowView = { doc, provenance: cached.provenance };
+      roots.set(doc, result);
+      authored.set(doc, authored.get(child) ?? child);
+      roots.set(child, result);
+      return result;
+    }
+    const result = resolveShopRowsUncached(child, undefined);
+    slot.value = { rows: [...(result.doc.rowSources?.rows ?? [])], provenance: result.provenance };
+    return result;
+  }
+  return resolveShopRowsUncached(child, parent);
+}
+
+function resolveShopRowsUncached(child: StudioDoc, parent: StudioDoc | undefined): ShopRowView {
   const provenance: ShopRowProvenance[] = [];
   const rows = <T extends { id: string }>(kind: ShopRowKind, local: T[] | undefined, inherited: T[] | undefined): T[] | undefined => {
-    const own = new Map((local ?? []).map(r => [r.id, r]));
-    const above = new Map((inherited ?? []).map(r => [r.id, r]));
-    const merged = new Map([...above, ...own]);
-    for (const id of merged.keys()) provenance.push({ kind, id, origin: own.has(id) ? above.has(id) ? 'override' : 'local' : 'inherited' });
-    return (inherited ?? []).some(r => !own.has(r.id)) ? [...merged.values()] : local;
+    if (!local?.length && !inherited?.length) return local;
+    if (!inherited?.length) {
+      const seen = new Set<string>();
+      for (let i = 0; i < local!.length; i++) {
+        const id = local![i].id;
+        if (!seen.has(id)) {
+          seen.add(id);
+          provenance.push({ kind, id, origin: 'local' });
+        }
+      }
+      return local;
+    }
+    if (!local?.length) {
+      const merged = new Map<string, T>();
+      for (let i = 0; i < inherited.length; i++) merged.set(inherited[i].id, inherited[i]);
+      for (const id of merged.keys()) provenance.push({ kind, id, origin: 'inherited' });
+      return [...merged.values()];
+    }
+    const own = new Map<string, T>();
+    for (let i = 0; i < local.length; i++) own.set(local[i].id, local[i]);
+    const above = new Set<string>();
+    const merged = new Map<string, T>();
+    let hasInheritedOnly = false;
+    for (let i = 0; i < inherited.length; i++) {
+      const r = inherited[i];
+      above.add(r.id);
+      merged.set(r.id, r);
+      if (!own.has(r.id)) hasInheritedOnly = true;
+    }
+    for (const [id, r] of own) merged.set(id, r);
+    for (const id of merged.keys()) {
+      provenance.push({ kind, id, origin: own.has(id) ? (above.has(id) ? 'override' : 'local') : 'inherited' });
+    }
+    return hasInheritedOnly ? [...merged.values()] : local;
   };
   const stock = rows('machining-stock', child.machining?.stock, parent?.machining?.stock);
   const frameStock = rows('frame-stock', child.frames?.stock, parent?.frames?.stock);
@@ -54,16 +203,38 @@ export function resolveShopRows(child: StudioDoc, parent?: StudioDoc): ShopRowVi
     ...(castingRules ? { castingRules: { version: 1, rows: castingRules } } : {}),
     ...(mounts ? { mounts: { version: 1, rows: mounts } } : {}),
   } : child;
-  doc = inheritRowSources(doc, child, parent);
-  const kinds: Record<ShopRowKind, RowKind> = { 'machining-stock': 'stock', 'frame-stock': 'frame-stock', section: 'sections', fit: 'fits', bearing: 'bearings', oring: 'orings', ring: 'rings', drive: 'drives', connector: 'connectors', 'fastener-size': 'fastener-sizes', 'casting-rule': 'casting-rules', mount: 'mounts' };
-  const receipts = validRowSupplies(doc);
-  for (const origin of provenance) {
-    const kind = kinds[origin.kind], entry = rowEntries(doc).find(e => e.kind === kind && e.value.id === origin.id);
-    const matched = entry ? receipts.filter(r => r.fingerprint === rowKey(kind, entry.value)) : [];
-    const sourceDoc = origin.origin === 'inherited' ? parent : child;
-    const past = sourceDoc?.rowSources?.rows.some(r => r.kind === kind && r.id === origin.id);
-    origin.fileSourceStatus = matched.length ? 'matched' : past ? 'changed' : 'not-recorded';
-    if (matched.length) origin.fileSources = matched;
+  if (doc.rowSources || child.rowSources?.rows.length || parent?.rowSources?.rows.length) {
+    doc = inheritRowSources(doc, child, parent);
+  }
+  const receipts = doc.rowSources?.rows.length ? validRowSupplies(doc) : [];
+  let entriesByKey: Map<string, RowEntry> | undefined;
+  let receiptsByFingerprint: Map<string, RowSupply[]> | undefined;
+  if (receipts.length) {
+    entriesByKey = new Map();
+    for (const entry of rowEntries(doc)) {
+      const key = `${entry.kind}\0${entry.value.id}`;
+      if (!entriesByKey.has(key)) entriesByKey.set(key, entry);
+    }
+    receiptsByFingerprint = new Map();
+    for (let i = 0; i < receipts.length; i++) {
+      const receipt = receipts[i];
+      let bucket = receiptsByFingerprint.get(receipt.fingerprint);
+      if (!bucket) { bucket = []; receiptsByFingerprint.set(receipt.fingerprint, bucket); }
+      bucket.push(receipt);
+    }
+  }
+  const childPast = indexRowSourceIds(child.rowSources?.rows);
+  const parentPast = indexRowSourceIds(parent?.rowSources?.rows);
+  for (let i = 0; i < provenance.length; i++) {
+    const origin = provenance[i];
+    const kind = SHOP_ROW_TO_ROW_KIND[origin.kind];
+    const key = `${kind}\0${origin.id}`;
+    const entry = entriesByKey?.get(key);
+    const matched = entry && receiptsByFingerprint ? receiptsByFingerprint.get(cachedRowKey(kind, entry.value)) : undefined;
+    const pastSet = origin.origin === 'inherited' ? parentPast : childPast;
+    const past = pastSet?.has(key) ?? false;
+    origin.fileSourceStatus = matched?.length ? 'matched' : past ? 'changed' : 'not-recorded';
+    if (matched?.length) origin.fileSources = matched;
   }
   const result = { doc, provenance };
   if (doc !== child || !parent) roots.set(doc, result);
