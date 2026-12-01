@@ -3,6 +3,7 @@ import { VersionsPanel } from '../../storage/VersionsPanel';
 import { LeftNavigationPanel } from '../../ui/LeftNavigationPanel';
 import { ModelBrowser } from '../../ui/ModelBrowser';
 import { ParametersPanel } from '../../ui/ParametersPanel';
+import { countRenderedInstanceBodies, resolveBrowserBodyReadout } from '../../ui/studioBodyReadout';
 import { StudioBrowserPanels } from '../../ui/StudioBrowserPanels';
 import type { StudioSessionController } from './useStudioSessionController';
 
@@ -13,7 +14,7 @@ import type { StudioSessionController } from './useStudioSessionController';
  */
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
-    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration,
+    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy,
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
@@ -56,13 +57,22 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   };
 
   const paramCount = Object.keys(doc.parameters).length;
+  const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances);
+  const browserReadout = resolveBrowserBodyReadout({
+    rootBodyCount: bodies.length,
+    instanceCount: doc.instances?.length ?? 0,
+    renderedInstanceBodyCount,
+    fresh,
+    busy,
+    instancesBusy: placedBusy,
+  });
 
   return (
     <LeftNavigationPanel
       open={browserOpen}
       tab={leftPanelTab}
       hidden={leftPanelHidden}
-      badges={{ tree: bodies.length, specs: paramCount || null }}
+      badges={{ tree: browserReadout.count, specs: paramCount || null }}
       onToggle={toggleBrowser}
       onSelectTab={setLeftPanelTab}
       onCollapse={clearReferencePreview}
@@ -70,7 +80,17 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
         <ModelBrowser
           ref={referenceBrowser}
           embedded
-          model={{ doc, evaluated, namesDoc, bodies, generation: docGeneration, fresh, busy }}
+          model={{
+            doc,
+            evaluated,
+            namesDoc,
+            bodies,
+            generation: docGeneration,
+            fresh,
+            busy,
+            renderedInstanceBodyCount,
+            instancesBusy: placedBusy,
+          }}
           actions={browserActions}
           state={{ open: browserOpen, toggle: toggleBrowser, blocked: browserActions.revealBlocked, onCollapse: clearReferencePreview }}
           geometry={{

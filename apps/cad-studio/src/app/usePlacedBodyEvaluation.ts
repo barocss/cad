@@ -10,10 +10,12 @@ import type { EngineClient } from '../engine/client';
 import type { Lanes } from '../engine/lanes';
 import { instanceEvaluationCurrent, instanceEvaluationSources } from '../viewport/instanceEvaluation';
 
-export type PlacedBodyMap = Map<string, { key: string; sourceKey: string; inst: PartInstance; bodies: BodyResult[] }>;
+export type PlacedBodyMap = Map<string, { key: string; sourceKey: string; inst: PartInstance; bodies: BodyResult[]; evalMs?: number }>;
 type PlacedBodyWorker = {
   client: EngineClient; lanes: Lanes; revision: RefObject<number>; session: number; currentSession: RefObject<number>;
 };
+
+const evalMsOf = (wallTime: number): number => (Number.isFinite(wallTime) && wallTime >= 0 ? wallTime * 1000 : 0);
 
 /** Evaluate placed parts and keep Assembly Cut previews separate from the accepted body cache. */
 export function usePlacedBodyEvaluation({
@@ -30,9 +32,11 @@ export function usePlacedBodyEvaluation({
   const { client, lanes, revision, session, currentSession } = worker;
   const { bodies, update } = accepted;
   const run = useRef(0);
+  const [settled, setSettled] = useState<{ shown: StudioDoc; session: number } | null>(null);
   const instanceSources = useMemo(() => instanceEvaluationSources(shown), [shown]);
 
   useEffect(() => {
+    let cancelled = false;
     const asked = (shown.instances ?? []).map(inst => `placed:${inst.id}`);
     const generation = currentSession.current;
     const reportFailure = (error: FriendlyError) => {
@@ -40,30 +44,44 @@ export function usePlacedBodyEvaluation({
       onNotice({ ...error, documentSource: { doc, placed: { view: shown, workerSession: generation } } });
     };
     void (async () => {
-      const next: PlacedBodyMap = new Map();
-      for (const inst of shown.instances ?? []) {
-        if (generation !== currentSession.current) return;
-        const source = instanceSources.get(inst.id);
-        if (!source?.ok) {
-          reportFailure({ title: 'The placed part could not be evaluated', hint: source && !source.ok ? source.error : 'Missing part context.', detail: '' });
-          continue;
+      let stale = false;
+      try {
+        const next: PlacedBodyMap = new Map();
+        for (const inst of shown.instances ?? []) {
+          if (cancelled || generation !== currentSession.current) { stale = true; return; }
+          const source = instanceSources.get(inst.id);
+          if (!source?.ok) {
+            reportFailure({ title: 'The placed part could not be evaluated', hint: source && !source.ok ? source.error : 'Missing part context.', detail: '' });
+            continue;
+          }
+          const have = bodies.get(inst.id);
+          if (have && have.sourceKey === source.key && samePlacement(have.inst, inst)) {
+            next.set(inst.id, have.inst === inst ? have : { ...have, inst });
+            continue;
+          }
+          const at = revision.current++;
+          const reply = await lanes.run(`placed:${inst.id}`, { revision: at, source: source.key },
+            () => client.placed(placedDoc(inst, shown), source.base, placementOf(inst), at));
+          if (cancelled || reply.stale || generation !== currentSession.current) { stale = true; return; }
+          const result = reply.result;
+          if (result.ok) {
+            next.set(inst.id, {
+              key: `${inst.id}#${++run.current}`,
+              sourceKey: source.key,
+              inst,
+              bodies: result.bodies,
+              evalMs: evalMsOf(result.wallTime),
+            });
+          } else {
+            reportFailure(result.error);
+          }
         }
-        const have = bodies.get(inst.id);
-        if (have && have.sourceKey === source.key && samePlacement(have.inst, inst)) {
-          next.set(inst.id, have.inst === inst ? have : { ...have, inst });
-          continue;
-        }
-        const at = revision.current++;
-        const reply = await lanes.run(`placed:${inst.id}`, { revision: at, source: source.key },
-          () => client.placed(placedDoc(inst, shown), source.base, placementOf(inst), at));
-        if (reply.stale || generation !== currentSession.current) return;
-        const result = reply.result;
-        if (result.ok) next.set(inst.id, { key: `${inst.id}#${++run.current}`, sourceKey: source.key, inst, bodies: result.bodies });
-        else reportFailure(result.error);
+        if (!cancelled && generation === currentSession.current) update(next);
+      } finally {
+        if (!cancelled && !stale && generation === currentSession.current) setSettled({ shown, session });
       }
-      if (generation === currentSession.current) update(next);
     })();
-    return () => { for (const lane of asked) lanes.cancel(lane); };
+    return () => { cancelled = true; for (const lane of asked) lanes.cancel(lane); };
     // The body cache contains replies for these inputs. A reply must not restart an evaluation.
   }, [doc, shown, instanceSources, session]);
 
@@ -73,7 +91,14 @@ export function usePlacedBodyEvaluation({
     ? new Map([...bodies, ...cutPreview]) : bodies, [rendering, bodies, cutPreview, cutPreviewDoc, shown]);
   const renderGeometryReady = (shown.instances ?? []).every(inst => inst.hidden
     || instanceEvaluationCurrent(bodies.get(inst.id), inst, instanceSources.get(inst.id)));
-  return { instanceSources, sceneInstanceBodies, renderGeometryReady };
+  const needsEval = (shown.instances ?? []).some(inst => {
+    const source = instanceSources.get(inst.id);
+    if (!source?.ok) return false;
+    const have = bodies.get(inst.id);
+    return !(have && have.sourceKey === source.key && samePlacement(have.inst, inst));
+  });
+  const placedBusy = needsEval && !(settled?.shown === shown && settled?.session === session);
+  return { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy };
 }
 
 function useCutPreview(preview: StudioDoc, shown: StudioDoc, instanceSources: ReturnType<typeof instanceEvaluationSources>,
@@ -98,7 +123,15 @@ function useCutPreview(preview: StudioDoc, shown: StudioDoc, instanceSources: Re
         const reply = await lanes.run(`placed-preview:${inst.id}`, { revision: at, source: source.key },
           () => client.placed(placedDoc(inst, preview), source.base, placementOf(inst), at));
         if (reply.stale || generation !== currentSession.current) return;
-        if (reply.result.ok) next.set(inst.id, { key: `${inst.id}#p${++run.current}`, sourceKey: source.key, inst, bodies: reply.result.bodies });
+        if (reply.result.ok) {
+          next.set(inst.id, {
+            key: `${inst.id}#p${++run.current}`,
+            sourceKey: source.key,
+            inst,
+            bodies: reply.result.bodies,
+            evalMs: evalMsOf(reply.result.wallTime),
+          });
+        }
       }
       update(next);
     })();
