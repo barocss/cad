@@ -458,7 +458,7 @@ function StudioShell() {
             clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
             analysis={{
               analysis,
-              onAnalysis: setAnalysis,
+              onAnalysis: a => { if (a) { setMapHover(null); setMouldSpread(0); } setAnalysis(a); },
               settings: surfaceAnalysisSettings,
               onSettings: patch => setSurfaceAnalysisSettings(prev => ({ ...prev, ...patch })),
               map: mapKind,

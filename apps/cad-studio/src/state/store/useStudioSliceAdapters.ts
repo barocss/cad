@@ -3,6 +3,37 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { StudioWorkspace } from '../../app/workspaceIa';
 import { fieldRef, type SliceStore } from './createSlice';
 import { useStudioStore, type StudioStore } from './studioStore';
+import type { ViewportSliceState } from './viewportSlice';
+
+/** Update surface shader analysis while clearing any mutually exclusive scalar/mould map. */
+export function setSurfaceAnalysisAction(
+  store: SliceStore<ViewportSliceState>,
+  update: SetStateAction<ViewportSliceState['analysis']>,
+): void {
+  const state = store.get();
+  const next = typeof update === 'function' ? update(state.analysis) : update;
+  if (next !== null) {
+    if (Object.is(state.analysis, next) && state.mapKind === null && state.mouldResult === null && state.mouldSpread === 0) return;
+    store.patch({ analysis: next, mapKind: null, mouldResult: null, mouldSpread: 0 });
+  } else if (state.analysis !== null) {
+    store.patch({ analysis: null });
+  }
+}
+
+/** Update scalar/mould analysis map while clearing any mutually exclusive surface shader. */
+export function setAnalysisMapAction(
+  store: SliceStore<ViewportSliceState>,
+  update: SetStateAction<ViewportSliceState['mapKind']>,
+): void {
+  const state = store.get();
+  const next = typeof update === 'function' ? update(state.mapKind) : update;
+  if (next !== null) {
+    if (Object.is(state.mapKind, next) && state.analysis === null) return;
+    store.patch({ mapKind: next, analysis: null });
+  } else if (state.mapKind !== null) {
+    store.patch({ mapKind: null });
+  }
+}
 
 function makeSetter<S extends object, K extends keyof S>(
   store: SliceStore<S>,
@@ -126,9 +157,9 @@ export function useStudioDomainSlices(overrideStore?: StudioStore) {
       setIsolatedBodyKeys: makeSetter(v, 'isolatedBodyKeys'),
       setIsolationContextMode: makeSetter(v, 'isolationContextMode'),
       setPeekHiddenActive: makeSetter(v, 'peekHiddenActive'),
-      setAnalysis: makeSetter(v, 'analysis'),
+      setAnalysis: (update: SetStateAction<ViewportSliceState['analysis']>) => setSurfaceAnalysisAction(v, update),
       setSurfaceAnalysisSettings: makeSetter(v, 'surfaceAnalysisSettings'),
-      setMapKind: makeSetter(v, 'mapKind'),
+      setMapKind: (update: SetStateAction<ViewportSliceState['mapKind']>) => setAnalysisMapAction(v, update),
       setMouldResult: makeSetter(v, 'mouldResult'),
       setMouldSpread: makeSetter(v, 'mouldSpread'),
       setInertiaAt: makeSetter(v, 'inertiaAt'),

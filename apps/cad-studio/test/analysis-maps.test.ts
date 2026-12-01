@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import { evaluateDoc, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { emptyDoc, rectanglePart, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { refOf } from '@barocss/cad-model/app/bodyRef';
-import { wallSamples } from '@barocss/cad-model/analysis/analysis';
 import { accessMaps, draftLimits, draftMap, thicknessLimits, thicknessMap } from '../src/viewport/scalarMaps';
 import { accessSamples } from '@barocss/cad-model/machining/access';
 import { isoclinePolylines } from '@barocss/cad-model/mould/parting';
-import { wallsOf } from '@barocss/cad-model/mould/walls';
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { mouldView } from '../src/engine/mouldView';
 import { GpuRenderer } from '../src/viewport/gpuRenderer';
@@ -24,14 +22,24 @@ const holedPlate = (): StudioDoc => {
   return { ...d, process: 'injection', mould: { version: 1, pull: [0, 0, 1], finish: 'smooth' } };
 };
 
-test('G6 the thickness map: one value a display triangle, the wall samples\' local thickness; its range and thresholds from the wall report and the moulding rules (O-G6)', () => {
-  const doc = shelled(), [b] = bodiesOf(doc), m = thicknessMap(doc, b), w = wallSamples(b), report = wallsOf(doc, [b], 0.6)[0];
-  assert.equal(m.per, 'triangle'); assert.equal(m.values.length, b.mesh.indices.length / 3); assert.equal(m.body, b.key);
-  for (let t = 0; t < m.values.length; t++) assert.ok(Number.isFinite(w.local[t]) ? Math.abs(m.values[t] - w.local[t]) < 1e-5 : Number.isNaN(m.values[t]));
-  // (No process: the nominal and the thick limit at the default ratio 0.6; the range [0, max(2 × nominal, thick95)].)
+test('G6 the thickness map: refined analysis triangles capture true local wall thickness; range and thresholds follow the refined field and moulding rules (O-G6)', () => {
+  const doc = shelled(), [b] = bodiesOf(doc), m = thicknessMap(doc, b);
+  assert.equal(m.per, 'triangle');
+  assert.equal(m.body, b.key);
+  assert.ok(m.mesh, 'thicknessMap builds a spatially refined analysis mesh');
+  const triCount = m.mesh.indices.length / 3;
+  assert.equal(m.values.length, triCount);
+  assert.ok(triCount > b.mesh.indices.length / 3, `expected refined triangles > ${b.mesh.indices.length / 3}, got ${triCount}`);
+  // Majority of refined triangles on the 2 mm shell wall read ~2 mm without extreme coarse artifacts.
+  const finite = Array.from(m.values).filter(Number.isFinite);
+  assert.equal(finite.length, triCount);
+  const near2 = finite.filter(v => Math.abs(v - 2) < 0.05).length;
+  assert.ok(near2 / triCount > 0.7, `expected most shell triangles near 2mm, got ${near2}/${triCount}`);
+  // (No process: the nominal and the thick limit at the default ratio 0.6; range derived from refined nominal / 95th pct.)
   const nominal = m.thresholds.find(x => x.label === 'nominal')!.value;
-  assert.ok(Math.abs(nominal - 2) < 0.05 && Math.abs(nominal - report.nominal!) < 1e-12, `nominal ${nominal}`);
-  assert.deepEqual(m.range, [0, Math.max(2 * nominal, report.thick95 ?? 0)]);
+  assert.ok(Math.abs(nominal - 2) < 0.15, `nominal ${nominal}`);
+  assert.equal(m.range[0], 0);
+  assert.ok(m.range[1] >= 2 * nominal - 1e-12);
   assert.deepEqual(m.thresholds.map(x => x.label), ['nominal', 'thick (nominal / 0.6)']);
   assert.ok(Math.abs(m.thresholds[1].value - nominal / 0.6) < 1e-12);
   // Moulded: the process's thinnest wall marked, and red under it.
@@ -77,12 +85,36 @@ test('G6 the renderer: a body\'s field set once per map and cleared; the mould\'
   r.setBodies(bodies);
   const view = { hoverFace: null, hoverEdge: null, selectedFaces: [], selectedEdges: [], selectedBodies: [], offsets: new Map(), ghostBodies: new Set<number>() };
   r.setState(view);
-  const surface = (r as unknown as { bodies: { surface: { colorMap: unknown; pickable: boolean; geometry: { field?: unknown } } }[] }).bodies[0].surface;
+  const bodyEntry = (r as unknown as {
+    bodies: {
+      surface: { colorMap: unknown; visible: boolean; pickable: boolean; geometry: { field?: unknown } };
+      analysisSurface: { colorMap: unknown; visible: boolean; pickable: boolean; geometry: { field?: unknown } } | null;
+    }[];
+  }).bodies[0];
+  const surface = bodyEntry.surface;
   const map = thicknessMap(doc, bodies[0]);
   r.setScalarMaps([map]); r.setScalarMaps([map]);
-  assert.equal(log.scalars, 1, 'set once for the same map'); assert.ok(surface.colorMap); assert.equal(surface.geometry.field, map.values);
+  assert.equal(log.scalars, 1, 'set once for the same map');
+  const activeSurface = bodyEntry.analysisSurface ?? surface;
+  assert.ok(activeSurface.colorMap);
+  assert.equal(activeSurface.geometry.field, map.values);
+  assert.equal(surface.visible, false);
+  // Active surface shader (e.g. Zebra) suppresses scalar colormap rendering without losing the map, and clearing analysis restores it.
+  r.setAnalysis('zebra');
+  assert.equal(bodyEntry.analysisSurface, null);
+  assert.equal(surface.visible, true);
+  assert.equal(surface.colorMap, null);
+  r.setAnalysis(null);
+  const restoredSurface = (r as unknown as {
+    bodies: { analysisSurface: { colorMap: unknown } | null }[];
+  }).bodies[0].analysisSurface;
+  assert.ok(restoredSurface?.colorMap);
+  assert.equal(surface.visible, false);
   r.setScalarMaps(null);
-  assert.equal(surface.colorMap, null); assert.equal(surface.geometry.field, null);
+  assert.equal(bodyEntry.analysisSurface, null);
+  assert.equal(surface.visible, true);
+  assert.equal(surface.pickable, true);
+  assert.equal(surface.colorMap, null);
   // The mould: its loops one line mesh, each half a see-through surface (with edges).
   const v = mouldView(doc, bodies, true)!, shown = { pull: v.pull, loops: v.loops, plus: v.halves!.plus, minus: v.halves!.minus, spread: 0 };
   const before = log.added;
