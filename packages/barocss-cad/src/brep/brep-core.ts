@@ -8,10 +8,10 @@ import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js
 //
 // Records live in flat id-keyed arrays so a B-rep is plain JSON. Tolerances are per entity
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
-import { evaluateCurve, curveDomain, surfaceDomain, validateCurve, validateSurface, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { curveDomain, surfaceDomain, validateCurve, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { cross, dist as distance, dot, sub } from '../core/vec3.js';
+import { cross, dist as distance, dot } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
 import { facetPatchProblem, facetVectorArea } from '../mesh/facet-patch.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';

@@ -182,7 +182,15 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
         const rLen = ring.length;
         const occurrences: number[] = [];
         for (let k = 0; k < rLen; k++) if (same(pts[ring[k]], M)) occurrences.push(k);
-        const k = occurrences.length === 1 ? occurrences[0] : occurrences.find(idx => inWedge(pts[ring[(idx - 1 + rLen) % rLen]], M, pts[ring[(idx + 1) % rLen]], probe));
+        let k: number | undefined;
+        if (occurrences.length === 1) {
+          k = occurrences[0];
+        } else {
+          for (let oi = 0; oi < occurrences.length; oi++) {
+            const idx = occurrences[oi];
+            if (inWedge(pts[ring[(idx - 1 + rLen) % rLen]], M, pts[ring[(idx + 1) % rLen]], probe)) { k = idx; break; }
+          }
+        }
         if (k === undefined) continue;
         const r = rotate(j);
         ring = ring.slice(0, k + 1).concat(r.slice(1), [r[0]], ring.slice(k + 1));
@@ -205,7 +213,8 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
         dist[k] = Math.hypot(vx - mx, vy - my);
         order.push(k);
       }
-      order.sort((x, y) => dist[x] - dist[y] || x - y);
+      const d = dist;
+      order.sort((x, y) => d[x] - d[y] || x - y);
       let chosen = -1;
       for (let oi = 0; oi < order.length; oi++) {
         const k = order[oi];

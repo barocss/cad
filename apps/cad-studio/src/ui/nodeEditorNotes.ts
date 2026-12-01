@@ -1,6 +1,6 @@
 // Structured editing-rule notes for NodeEditor, quarantined inside AuditDisclosure
 // instead of stacking always-visible manual paragraphs inside the feature form.
-import type { ModelNode } from '@barocss/cad-model/engine/doc';
+import type { ModelNode } from '@barocss/cad-model/doc';
 
 export interface NodeEditorNote {
   id: string;

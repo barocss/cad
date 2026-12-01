@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rectanglePart, starterDoc } from '@barocss/cad-model/engine/doc';
+import { rectanglePart, starterDoc } from '@barocss/cad-model/doc';
 import { runBrowserByokTurn } from '../src/chat/browserAiRunner';
 import type { TurnEvent } from '../src/chat/client';
 import type { StudioTurnContext } from '../src/chat/studioTurnContext';
