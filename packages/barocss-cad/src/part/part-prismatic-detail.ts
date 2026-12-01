@@ -1,6 +1,6 @@
 // Prismatic detail operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
 import { profileRelief, type ReliefSketch } from '../features/profile-relief.js';
-import type { Brep } from '../brep/brep-core.js';
+import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, CadPartPoint3, Part, Result, Solid } from './part-types.js';
@@ -29,8 +29,6 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
       if (!min.every((v, k) => v < max[k])) fail('PARAMETER', 'rib min must be below max on every axis');
       const source = target[0].solid, body = brepOf({ solid: source }, at);
       if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid') fail('REFERENCE', 'rib target must be one nonempty solid');
-      // Stay in the existing straight-sided prismatic Boolean and volume path; no curved quadrature admission.
-      if (source.kind !== 'upright' || !lineOnly(source.solid)) fail('CAPABILITY', 'rib requires a straight-sided upright prismatic target');
       return () => {
         const rib = boxSolid(min, max, at);
         const overlap = boolean(source, rib, 'intersection', at);
@@ -41,7 +39,8 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         if (!(Number.isFinite(addedVolume) && addedVolume > 0)) fail('GEOMETRY', 'rib must add positive volume outside its target');
         const joined = boolean(source, rib, 'union', at), joinedBrep = brepOf({ solid: joined }, at);
         const volume = empty(joined) ? 0 : exactVolume(joined);
-        if (joinedBrep.bodies.length !== 1 || joinedBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0)) fail('GEOMETRY', 'rib union must be one nonempty solid');
+        if (joinedBrep.bodies.length !== 1 || joinedBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0) || !checkBrep(joinedBrep, { strict: true }).valid)
+          fail('GEOMETRY', 'rib union must be one nonempty solid');
         return one(joined);
       };
     }

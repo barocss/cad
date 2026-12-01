@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, param, BarocssError, type StudioPart } from '../src/api';
+import { emptyDoc, withNode } from '../src/engine/doc';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { checkBrep } from '@barocss/cad';
 
 // Frozen oracle.json: base12000 + rib240 - overlap40 =12200mm3, at density1 mass12.2g.
-// Only line-only upright prismatic targets; this is not general rib, UI or manufacturing validation.
-const close = (a: number, b: number) => assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b)), `${a} != ${b}`);
+const close = (a: number, b: number, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 const seed = () => part('rib').box({ w: 40, d: 30, h: 10 });
 const corners = () => ({ min: [10, 14, 9] as [number, number, number], max: [30, 16, 15] as [number, number, number] });
 function result(p: StudioPart, volume = 12200, top = 15) {
@@ -46,7 +46,7 @@ test('public rib: world corner parameter references remain stored and edits add 
   assert.deepEqual(input, inputBefore); assert.deepEqual(base.doc, before); assert.deepEqual(made.doc, doc);
 });
 
-test('public rib: zero contact, no added material, invalid corners and unsupported curved targets refuse atomically', () => {
+test('public rib: zero contact, no added material, invalid corners and hole-interior ribs refuse atomically', () => {
   const base = seed(), before = base.doc, accepted = base.rib(corners()), acceptedDoc = accepted.doc, acceptedMass = accepted.mass({ density: 1 });
   const cases = [
     { input: { min: [10, 14, 10], max: [30, 16, 15] }, code: 'GEOMETRY' },
@@ -62,9 +62,76 @@ test('public rib: zero contact, no added material, invalid corners and unsupport
     assert.deepEqual(input, snapshot); assert.deepEqual(base.doc, before);
     assert.deepEqual(accepted.doc, acceptedDoc); assert.deepEqual(accepted.mass({ density: 1 }), acceptedMass);
   }
-  const curved = part('unsupported curved rib').cylinder({ r: 10, h: 10 }), curvedBefore = curved.doc;
-  assert.throws(() => curved.rib({ min: [0, -1, 9], max: [2, 1, 15] }), error => error instanceof BarocssError && error.code === 'CAPABILITY');
-  assert.deepEqual(curved.doc, curvedBefore);
+  // Rib lying entirely inside a circular hole must still refuse atomically.
+  let holed = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] });
+  holed = withNode(holed, { kind: 'extrude', sketch: 0, height: 10 });
+  holed = withNode(holed, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [30, 20], radius: 8 });
+  const holedPart = part('holed', holed), holedBefore = holedPart.doc;
+  assert.throws(() => holedPart.rib({ min: [28, 18, 2], max: [32, 22, 15] }), error => error instanceof BarocssError && error.code === 'GEOMETRY');
+  assert.deepEqual(holedPart.doc, holedBefore);
+});
+
+test('public rib (#1169): upright plates with circular holes, holed sketches, curved outer walls, and fillets succeed with strict B-rep and round-trip', async () => {
+  const expectedHoledVol = 60 * 40 * 10 - Math.PI * 9 * 10 + 50 * 4 * 14;
+
+  // 1. Minimal repro from #1169: hole feature + rib
+  let holeDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] });
+  holeDoc = withNode(holeDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  holeDoc = withNode(holeDoc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [10, 10], radius: 3 });
+  holeDoc = withNode(holeDoc, { kind: 'rib', parent: { node: 2, side: 'solid' }, min: [5, 28, 5], max: [55, 32, 24] });
+
+  const holeEval = evaluateDoc(holeDoc, 1);
+  assert.ok(holeEval.ok, holeEval.ok ? '' : holeEval.error.detail);
+  assert.equal(holeEval.bodies.length, 1);
+  assert.ok(holeEval.bodies[0].volume !== null);
+  close(holeEval.bodies[0].volume, expectedHoledVol);
+  const holeBreps = partBreps(holeDoc);
+  assert.equal(holeBreps.length, 1);
+  const holeReport = checkBrep(holeBreps[0].brep, { strict: true });
+  assert.equal(holeReport.valid, true, holeReport.issues.join('; '));
+  assert.equal(holeReport.topology[0].genus, 1);
+  const holeReopened = await readStudioFile(encodeStudioFile(holeDoc));
+  assert.ok('doc' in holeReopened, JSON.stringify(holeReopened));
+  assert.deepEqual(holeReopened.doc, holeDoc);
+  const holeReopenedEval = evaluateDoc(holeReopened.doc, 1);
+  assert.ok(holeReopenedEval.ok);
+  close(holeReopenedEval.bodies[0].volume!, expectedHoledVol);
+
+  // 2. Multi-loop holed sketch + rib
+  let sketchDoc = withNode(emptyDoc(), {
+    kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40],
+    holes: [[{ kind: 'arc', start: [13, 10], center: [10, 10], direction: 'ccw' }]],
+  });
+  sketchDoc = withNode(sketchDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  sketchDoc = withNode(sketchDoc, { kind: 'rib', parent: { node: 1, side: 'solid' }, min: [5, 28, 5], max: [55, 32, 24] });
+  const sketchEval = evaluateDoc(sketchDoc, 1);
+  assert.ok(sketchEval.ok, sketchEval.ok ? '' : sketchEval.error.detail);
+  close(sketchEval.bodies[0].volume!, expectedHoledVol);
+  assert.equal(checkBrep(partBreps(sketchDoc)[0].brep, { strict: true }).valid, true);
+
+  // 3. Curved outer wall (cylinder) via fluent part API + Save/reopen round-trip
+  const curved = part('curved rib').cylinder({ r: 10, h: 10 }).rib({ min: [0, -1, 9], max: [2, 1, 15] });
+  const curvedVol = Math.PI * 100 * 10 + 2 * 2 * 5;
+  close(curved.mass({ density: 1 }).volume, curvedVol);
+  const curvedReport = checkBrep(partBreps(curved.doc)[0].brep, { strict: true });
+  assert.equal(curvedReport.valid, true, curvedReport.issues.join('; '));
+  const curvedReopened = await readStudioFile(encodeStudioFile(curved.doc));
+  assert.ok('doc' in curvedReopened);
+  close(part('reopened curved rib', curvedReopened.doc).mass({ density: 1 }).volume, curvedVol);
+
+  // 4. Filleted + holed upright plate via evaluateDoc (general curved B-rep union path)
+  let filletDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] });
+  filletDoc = withNode(filletDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  filletDoc = withNode(filletDoc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [10, 10], radius: 3 });
+  filletDoc = withNode(filletDoc, { kind: 'fillet', parent: { node: 2, side: 'solid' }, edges: ['n1.side0|n1.top'], radius: 2 });
+  filletDoc = withNode(filletDoc, { kind: 'rib', parent: { node: 3, side: 'solid' }, min: [5, 28, 5], max: [55, 32, 24] });
+  const filletEval = evaluateDoc(filletDoc, 1);
+  assert.ok(filletEval.ok, filletEval.ok ? '' : filletEval.error.detail);
+  const expectedFilletVol = 60 * 40 * 10 - (1 - Math.PI / 4) * 4 * 60 - Math.PI * 9 * 10 + 50 * 4 * 14;
+  close(filletEval.bodies[0].volume!, expectedFilletVol, 1e-6);
+  const filletReport = checkBrep(partBreps(filletDoc)[0].brep, { strict: true });
+  assert.equal(filletReport.valid, true, filletReport.issues.join('; '));
+  assert.equal(filletReport.topology[0].genus, 1);
 });
 
 test('public rib: one-body focus semantics preserve unrelated bodies and reject an ambiguous target', () => {
