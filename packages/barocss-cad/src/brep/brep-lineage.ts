@@ -76,22 +76,137 @@ function entryDedupeKey(e: BrepLineageEntry): string {
   return `${e.opId}|${e.entityKind ?? ''}|${e.relation}|${e.sourceEntityIds.join(',')}|${e.targetEntityIds.join(',')}`;
 }
 
+interface LineageTableMeta {
+  readonly opIds: ReadonlySet<string>;
+  readonly entryCount: number;
+  readonly prefixTables: readonly BrepLineageTable[];
+}
+const lineageTableMeta = new WeakMap<BrepLineageTable, LineageTableMeta>();
+
 /** Merges lineage tables chronologically, deduplicating identical entries from shared DAG ancestors. */
 export function mergeLineageTables(...tables: readonly (BrepLineageTable | undefined)[]): BrepLineageTable | undefined {
-  const entries: BrepLineageEntry[] = [];
-  const seen = new Set<string>();
+  const nonEmpty: BrepLineageTable[] = [];
   for (let t = 0; t < tables.length; t++) {
     const table = tables[t];
-    if (!table?.entries.length) continue;
+    if (table?.entries.length) nonEmpty.push(table);
+  }
+  if (nonEmpty.length === 0) return undefined;
+
+  // Fast path 1: single already-deduplicated table.
+  if (nonEmpty.length === 1) {
+    const only = nonEmpty[0];
+    const m0 = lineageTableMeta.get(only);
+    if (m0 && m0.entryCount === only.entries.length) return only;
+  }
+
+  // Fast path 2: last table was already constructed from the exact preceding prefix tables in order.
+  const last = nonEmpty[nonEmpty.length - 1];
+  const lastMeta = lineageTableMeta.get(last);
+  if (lastMeta && lastMeta.entryCount === last.entries.length && lastMeta.prefixTables.length === nonEmpty.length - 1) {
+    let prefixMatches = true;
+    for (let i = 0; i < lastMeta.prefixTables.length; i++) {
+      if (lastMeta.prefixTables[i] !== nonEmpty[i]) { prefixMatches = false; break; }
+    }
+    if (prefixMatches) return last;
+  }
+
+  // Fast path 3: first table is already deduplicated — copy it directly and only hash entries whose opIds overlap.
+  const first = nonEmpty[0];
+  const m0 = lineageTableMeta.get(first);
+  if (m0 && m0.entryCount === first.entries.length) {
+    const entries: BrepLineageEntry[] = first.entries.slice();
+    const seenOpIds = new Set<string>(m0.opIds);
+    let seenKeys: Set<string> | null = null;
+    const hashedOpIds = new Set<string>();
+    const ensureOpIdHashed = (opId: string) => {
+      if (hashedOpIds.has(opId)) return;
+      hashedOpIds.add(opId);
+      if (!seenKeys) seenKeys = new Set<string>();
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].opId === opId) seenKeys.add(entryDedupeKey(entries[i]));
+      }
+    };
+    for (let t = 1; t < nonEmpty.length; t++) {
+      const tbl = nonEmpty[t];
+      const mt = lineageTableMeta.get(tbl);
+      const tDeduped = !!(mt && mt.entryCount === tbl.entries.length);
+      if (tDeduped) {
+        let overlapOps: Set<string> | null = null;
+        for (const op of mt.opIds) {
+          if (seenOpIds.has(op)) {
+            if (!overlapOps) overlapOps = new Set<string>();
+            overlapOps.add(op);
+          }
+        }
+        if (!overlapOps) {
+          for (let i = 0; i < tbl.entries.length; i++) entries.push(tbl.entries[i]);
+          for (const op of mt.opIds) seenOpIds.add(op);
+        } else {
+          for (const op of overlapOps) ensureOpIdHashed(op);
+          for (let i = 0; i < tbl.entries.length; i++) {
+            const entry = tbl.entries[i];
+            if (overlapOps.has(entry.opId)) {
+              const key = entryDedupeKey(entry);
+              if (seenKeys!.has(key)) continue;
+              seenKeys!.add(key);
+            }
+            entries.push(entry);
+          }
+          for (const op of mt.opIds) seenOpIds.add(op);
+        }
+      } else {
+        // Untracked table: dedupe within itself (and against prior entries only if an opId overlaps).
+        const localKeys = new Set<string>();
+        const newOps = new Set<string>();
+        for (let i = 0; i < tbl.entries.length; i++) {
+          const entry = tbl.entries[i];
+          const opId = entry.opId;
+          const key = entryDedupeKey(entry);
+          if (seenOpIds.has(opId)) {
+            ensureOpIdHashed(opId);
+            if (seenKeys!.has(key)) continue;
+            seenKeys!.add(key);
+          } else {
+            if (localKeys.has(key)) continue;
+            localKeys.add(key);
+            newOps.add(opId);
+          }
+          entries.push(entry);
+        }
+        for (const op of newOps) seenOpIds.add(op);
+      }
+    }
+    const result: BrepLineageTable = { version: 1, entries };
+    lineageTableMeta.set(result, {
+      opIds: seenOpIds,
+      entryCount: entries.length,
+      prefixTables: nonEmpty.slice(0, nonEmpty.length - 1),
+    });
+    return result;
+  }
+
+  // Fallback: full deduplication when the first table was not produced by mergeLineageTables.
+  const entries: BrepLineageEntry[] = [];
+  const seen = new Set<string>();
+  const opIds = new Set<string>();
+  for (let t = 0; t < nonEmpty.length; t++) {
+    const table = nonEmpty[t];
     for (let i = 0; i < table.entries.length; i++) {
       const entry = table.entries[i];
       const key = entryDedupeKey(entry);
       if (seen.has(key)) continue;
       seen.add(key);
+      opIds.add(entry.opId);
       entries.push(entry);
     }
   }
-  return entries.length ? { version: 1, entries } : undefined;
+  const result: BrepLineageTable = { version: 1, entries };
+  lineageTableMeta.set(result, {
+    opIds,
+    entryCount: entries.length,
+    prefixTables: nonEmpty.length > 1 ? nonEmpty.slice(0, nonEmpty.length - 1) : [],
+  });
+  return result;
 }
 
 function withLineage(brep: Brep, lineage: BrepLineageTable): Brep {
@@ -169,10 +284,14 @@ function sameEndpoints(a0: Point, a1: Point, b0: Point, b1: Point, tol: number):
   return (samePoint(a0, b0, tol) && samePoint(a1, b1, tol)) || (samePoint(a0, b1, tol) && samePoint(a1, b0, tol));
 }
 
+const brepFingerprintCache = new WeakMap<Brep, { readonly faces: readonly FaceFingerprint[]; readonly edges: readonly EdgeFingerprint[] }>();
+
 function fingerprintBrep(brep: Brep): {
   readonly faces: readonly FaceFingerprint[];
   readonly edges: readonly EdgeFingerprint[];
 } {
+  const cached = brepFingerprintCache.get(brep);
+  if (cached) return cached;
   const vertices = new Map<string, Point>();
   let maxTol = 1e-6;
   for (let i = 0; i < brep.vertices.length; i++) {
@@ -255,7 +374,9 @@ function fingerprintBrep(brep: Brep): {
     const adjList = adj ? Array.from(adj).sort() : [];
     edges.push({ key, id: e.id, base: stripPieceSuffix(key), faces: adjList, p0, p1, tolerance: Math.max(maxTol, e.tolerance) });
   }
-  return { faces, edges };
+  const fp = { faces, edges };
+  brepFingerprintCache.set(brep, fp);
+  return fp;
 }
 
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
@@ -586,9 +707,18 @@ export function attachOperationLineage(
 ): Brep {
   const priors: (BrepLineageTable | undefined)[] = [];
   for (let i = 0; i < inputs.length; i++) priors.push(inputs[i].lineage);
-  if (output.lineage?.entries.some(e => e.opId === opId && e.opKind === opKind)) {
-    const merged = mergeLineageTables(...priors, output.lineage);
-    return merged ? withLineage(output, merged) : output;
+  const outLineage = output.lineage;
+  if (outLineage?.entries.length) {
+    const meta = lineageTableMeta.get(outLineage);
+    if (!meta || meta.entryCount !== outLineage.entries.length || meta.opIds.has(opId)) {
+      const list = outLineage.entries;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].opId === opId && list[i].opKind === opKind) {
+          const merged = mergeLineageTables(...priors, outLineage);
+          return merged ? withLineage(output, merged) : output;
+        }
+      }
+    }
   }
   const entries = deriveOperationLineage({
     opId,
