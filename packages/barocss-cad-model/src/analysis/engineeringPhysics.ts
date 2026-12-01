@@ -42,6 +42,8 @@ export interface DocStabilityOptions {
   readonly includeInstances?: boolean;
   /** Optional pre-evaluated instance bodies (local coordinates) to avoid re-evaluating instances. */
   readonly instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>;
+  /** Optional pre-evaluated, already-placed instance bodies (world coordinates) from the live worker cache (#1082). */
+  readonly placedInstanceBodies?: ReadonlyMap<string, readonly BodyResult[]>;
   /** Maximum height above the support plane (mm) for vertices to contribute to the support polygon. */
   readonly contactToleranceMm?: number;
 }
@@ -262,26 +264,41 @@ function collectStabilityBodies(
   }
 
   if (options.includeInstances !== false && doc.instances?.length) {
-    const solved = solveDoc(doc).doc;
-    for (const inst of solved.instances ?? []) {
-      if (inst.hidden) continue;
-      let instBodies = options.instanceBodies?.get(inst.id);
-      if (!instBodies) {
-        try {
-          const evalRes = evaluateDoc(cutDocOf(inst, solved), 0);
-          instBodies = evalRes.ok ? evalRes.bodies : [];
-        } catch {
-          instBodies = [];
+    if (options.placedInstanceBodies) {
+      for (const inst of doc.instances) {
+        if (inst.hidden) continue;
+        const placedBodies = options.placedInstanceBodies.get(inst.id);
+        if (!placedBodies?.length) continue;
+        const looksDoc = looksDocOf(inst);
+        for (const placed of placedBodies) {
+          if (placed.volume === null || !(placed.volume > 0) || !placed.centroid) continue;
+          const densityGPerCm3 = densityGPerCm3Of(looksDoc, placed);
+          const id = placedBodies.length === 1 ? inst.id : `${inst.id}:${placed.key}`;
+          out.push({ id, body: placed, densityGPerCm3 });
         }
       }
-      if (!instBodies.length) continue;
-      const looksDoc = looksDocOf(inst);
-      for (const localBody of instBodies) {
-        if (localBody.volume === null || !(localBody.volume > 0) || !localBody.centroid) continue;
-        const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
-        const densityGPerCm3 = densityGPerCm3Of(looksDoc, localBody);
-        const id = instBodies.length === 1 ? inst.id : `${inst.id}:${localBody.key}`;
-        out.push({ id, body: placed, densityGPerCm3 });
+    } else {
+      const solved = solveDoc(doc).doc;
+      for (const inst of solved.instances ?? []) {
+        if (inst.hidden) continue;
+        let instBodies = options.instanceBodies?.get(inst.id);
+        if (!instBodies) {
+          try {
+            const evalRes = evaluateDoc(cutDocOf(inst, solved), 0);
+            instBodies = evalRes.ok ? evalRes.bodies : [];
+          } catch {
+            instBodies = [];
+          }
+        }
+        if (!instBodies.length) continue;
+        const looksDoc = looksDocOf(inst);
+        for (const localBody of instBodies) {
+          if (localBody.volume === null || !(localBody.volume > 0) || !localBody.centroid) continue;
+          const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
+          const densityGPerCm3 = densityGPerCm3Of(looksDoc, localBody);
+          const id = instBodies.length === 1 ? inst.id : `${inst.id}:${localBody.key}`;
+          out.push({ id, body: placed, densityGPerCm3 });
+        }
       }
     }
   }

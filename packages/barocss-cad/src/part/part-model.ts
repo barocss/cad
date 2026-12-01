@@ -471,8 +471,24 @@ function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail
 }
 /** A point of a sketch's own XYZ in the part. */
 const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
-/** Parts made from sheets (holes, cuts) carrying their sheet's report, part for part (R12.2, D117). */
-const carrySheet = (r: Result, from: readonly Part[]): Result => r.kind === 'solid' && from.some(p => p.sheet) ? { kind: 'solid', parts: r.parts.map((q, i) => from[i]?.sheet ? { ...q, sheet: from[i].sheet } : q) } : r;
+/** Parts made from sheets or gears (holes, cuts, single-gear unions) carrying their sheet/gear metadata forward (#1066). */
+const carryMetadataFrom = (q: Part, from: Part | undefined): Part => {
+  if (!from) return q;
+  const hasGear = from.gear || from.gearPlace || from.internalGear || from.internalPlace;
+  if (!from.sheet && !hasGear) return q;
+  return {
+    ...q,
+    ...(from.sheet && !q.sheet ? { sheet: from.sheet } : {}),
+    ...(from.gear && !q.gear ? { gear: from.gear } : {}),
+    ...(from.gearPlace && !q.gearPlace ? { gearPlace: from.gearPlace } : {}),
+    ...(from.internalGear && !q.internalGear ? { internalGear: from.internalGear } : {}),
+    ...(from.internalPlace && !q.internalPlace ? { internalPlace: from.internalPlace } : {}),
+  };
+};
+const carrySheet = (r: Result, from: readonly Part[]): Result =>
+  r.kind === 'solid' && from.some(p => p.sheet || p.gear || p.gearPlace || p.internalGear || p.internalPlace)
+    ? { kind: 'solid', parts: r.parts.map((q, i) => carryMetadataFrom(q, from[i])) }
+    : r;
 /** A result built on a sketch's own XY, moved onto its plane. */
 /** A guide given in world coordinates, into a sketch frame's (z along its normal); left as given when it is not well formed (the loft refuses it). */
 function guideInFrame(g: Record<string, unknown>, frame: Frame | undefined): Record<string, unknown> {
@@ -658,7 +674,12 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         // tool[0] ∪ tool[0], a Boolean of a body with itself, D260/D268.)
         const joined = tool.slice(1).reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), tool[0].solid);
         // Unions merge every target part into one; difference and intersection act on each part.
-        if (op === 'union') return one(target.reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), joined));
+        if (op === 'union') {
+          const merged = one(target.reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), joined));
+          // Preserve gear placement metadata when unioning a hub/flange onto a single gear body (#1066).
+          const gearSources = [...target, ...tool].filter(p => p.gearPlace || p.internalPlace);
+          return gearSources.length === 1 ? carrySheet(merged, gearSources) : merged;
+        }
         // (A sheet's holes and cuts: still the sheet, its rules carried on; R12.2, D117.)
         const out = many(target.map((p): Solid => {
           const solid = boolean(p.solid, joined, op, at);

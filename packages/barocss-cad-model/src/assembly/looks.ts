@@ -176,7 +176,21 @@ function target(doc: StudioDoc, o: { part: string; body: string }, resetting = f
   if (!chain) { throw refusal('VALUE', `${inst.name} (${inst.id}) has no part "${path.join('/')}" inside it${inst.doc.instances?.length ? ` (its parts: ${inst.doc.instances.map(i => i.id).join(', ')})` : ' (it holds no parts)'}.`); }
   const last = chain[chain.length - 1];
   if (!keyExists(last.doc, b.key)) throw refusal('VALUE', `${last.name} (${path.length ? `${inst.id}/${path.join('/')}` : inst.id}) has no body "${b.key}": the keys are those its bodies are listed by (partLooks, get_assembly).`);
-  return { inst, full: lookPathKey(path, b.key), path, key: b.key };
+  const normalized = resetting ? b.key : normalizeLeafLookKey(last.doc, b.key);
+  return { inst, full: lookPathKey(path, normalized), path, key: normalized };
+}
+/**
+ * Normalize a live leaf body key (e.g. `b6` after shell/union/fillet) to its root look key (`b1`) so
+ * callers passing `body.key` from evaluation match the key `instanceLookOf` resolves against (#1082).
+ * Absorbed or historical keys that are not active leaf bodies are left untouched so held overrides never re-aim.
+ */
+function normalizeLeafLookKey(doc: StudioDoc, key: string): string {
+  const live = doc.nodes.map(n => n.suppressed ? { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [0, 0] } as unknown as typeof n : n);
+  const leaves = leafBodies(live);
+  const rootKeys = new Set(leaves.map(ref => bodyKey(bodyLookRef(doc.nodes, ref), doc.nodes)));
+  if (rootKeys.has(key)) return key;
+  const leaf = leaves.find(ref => bodyKey(ref, doc.nodes) === key);
+  return leaf ? bodyKey(bodyLookRef(doc.nodes, leaf), doc.nodes) : key;
 }
 /**
  * The look keys the part's bodies have: each visible body (a feature nothing builds on, a split's side, a member) by the feature it
