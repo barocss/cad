@@ -70,7 +70,7 @@ function StudioShell() {
     bodyColors, faceColors, hiddenBodies, snapStep, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
-    filletEndpointLocations, changeHudValue, changeFillet, removeFilletEdge, locateFilletEdge,
+    filletEndpointLocations, changeHudValue, setHudExpressionDraft, changeFillet, removeFilletEdge, locateFilletEdge,
     uploadFont, applyHoleOptions, applyHud, cancel,
     cancelLocalCandidateReview, cancelNativeReview, stepAsk, routeViewDoc, routePhase,
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, discardRouteRef,
@@ -283,6 +283,7 @@ function StudioShell() {
       filletEndpoints={filletEndpointLocations}
       store={activeStore}
       onChange={changeHudValue}
+      onExpressionDraft={setHudExpressionDraft}
       onFilletType={changeFillet}
       onRemoveFilletEdge={removeFilletEdge}
       onLocateFilletEdge={locateFilletEdge}

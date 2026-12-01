@@ -25,11 +25,13 @@ type FilletScope = EdgeScope & (
 );
 export type JoinedRevolvePick = { union: number; stock: import('@barocss/cad-model/engine/evaluate').BodyResult };
 export interface ExtrudeJoinReceipt { scope: object; evidence: ExtrudeJoinEvidence }
+export interface HudExpressionDraft { text: string; attempted?: boolean }
 export interface Active { ownsSource?(): boolean; historyFilletRadius?: true; offsetCollapse?: { cmd: Command; ctx: Ctx; values: Values; error: FeatureFailure }; offsetPlanePickIssue?: { cmd: Command; ctx: Ctx; values: Values; hint: string }; joinedRevolvePick?: JoinedRevolvePick; cmd: Command; values: Values; preview: 'busy' | 'ok' | 'error' | 'input'; error?: FeatureFailure; ctx: Ctx; placing?: boolean; upload?: 'busy' | 'error'; fillet?: { type: import('./filletFamily').FilletType; radiusMode: import('./filletFamily').RadiusMode; varyingDraft?: Values }; extrudeResult?: { target: string; pieces: number; solid: boolean }; filletScope?: FilletScope; chamferScope?: ChamferScope; flangeFlatWarning?: { ctx: Ctx; values: Values; reason: string };
   independentExtrude?: { ownsModel(): boolean; joinScope(): object | null };
   historyOffsetDistance?: true;
   extrudeJoinReceipt?: ExtrudeJoinReceipt;
   independentExtrudePreview?: { receipt?: ExtrudeJoinReceipt; values: Values; doc: StudioDoc; bodies: BodyResult[] };
+  exprDrafts?: Readonly<Record<string, HudExpressionDraft>>;
 }
 
 export function historyPreviewNeedsOwner(active: Active): boolean {

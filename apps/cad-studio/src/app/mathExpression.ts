@@ -7,11 +7,19 @@ type Token =
   | { kind: 'id'; name: string }
   | { kind: 'op'; op: '+' | '-' | '*' | '/' | '(' | ')' };
 
-function tokenize(source: string): Token[] | null {
+export type NumericExpressionResult =
+  | { ok: true; value: number }
+  | { ok: false; error: string };
+
+type TokenizeResult =
+  | { ok: true; tokens: Token[] }
+  | { ok: false; error: string };
+
+function tokenize(source: string): TokenizeResult {
   const tokens: Token[] = [];
   let i = 0;
   const text = source.trim().replace(/^=/, '').trim();
-  if (!text) return null;
+  if (!text) return { ok: false, error: 'Enter a number or formula.' };
 
   while (i < text.length) {
     const ch = text[i];
@@ -39,7 +47,7 @@ function tokenize(source: string): Token[] | null {
         if (j > expStart) i = j;
       }
       const value = Number(text.slice(start, i));
-      if (!Number.isFinite(value)) return null;
+      if (!Number.isFinite(value)) return { ok: false, error: 'Invalid number in formula.' };
       tokens.push({ kind: 'num', value });
       continue;
     }
@@ -50,9 +58,107 @@ function tokenize(source: string): Token[] | null {
       tokens.push({ kind: 'id', name: text.slice(start, i) });
       continue;
     }
-    return null;
+    return { ok: false, error: `Unexpected character "${ch}".` };
   }
-  return tokens.length ? tokens : null;
+  return tokens.length ? { ok: true, tokens } : { ok: false, error: 'Enter a number or formula.' };
+}
+
+/**
+ * Evaluates a numeric or arithmetic expression string and returns either the evaluated finite number
+ * or a concise user-facing error explaining why it could not be evaluated.
+ */
+export function evaluateNumericExpressionDetailed(
+  raw: string,
+  parameters: Readonly<Record<string, number>> = {},
+): NumericExpressionResult {
+  const tokenized = tokenize(raw);
+  if (!tokenized.ok) return tokenized;
+  const { tokens } = tokenized;
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr(): NumericExpressionResult {
+    let left = parseTerm();
+    if (!left.ok) return left;
+    let acc = left.value;
+    while (true) {
+      const t = peek();
+      if (t?.kind === 'op' && (t.op === '+' || t.op === '-')) {
+        consume();
+        const right = parseTerm();
+        if (!right.ok) return right;
+        acc = t.op === '+' ? acc + right.value : acc - right.value;
+      } else {
+        break;
+      }
+    }
+    return Number.isFinite(acc) ? { ok: true, value: acc } : { ok: false, error: 'Formula result is not finite.' };
+  }
+
+  function parseTerm(): NumericExpressionResult {
+    let left = parseUnary();
+    if (!left.ok) return left;
+    let acc = left.value;
+    while (true) {
+      const t = peek();
+      if (t?.kind === 'op' && (t.op === '*' || t.op === '/')) {
+        consume();
+        const right = parseUnary();
+        if (!right.ok) return right;
+        if (t.op === '/' && right.value === 0) return { ok: false, error: 'Cannot divide by zero.' };
+        acc = t.op === '*' ? acc * right.value : acc / right.value;
+      } else {
+        break;
+      }
+    }
+    return Number.isFinite(acc) ? { ok: true, value: acc } : { ok: false, error: 'Formula result is not finite.' };
+  }
+
+  function parseUnary(): NumericExpressionResult {
+    const t = peek();
+    if (t?.kind === 'op' && (t.op === '+' || t.op === '-')) {
+      consume();
+      const inner = parseUnary();
+      if (!inner.ok) return inner;
+      return { ok: true, value: t.op === '-' ? -inner.value : inner.value };
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): NumericExpressionResult {
+    const t = peek();
+    if (!t) return { ok: false, error: 'Incomplete formula.' };
+    if (t.kind === 'num') { consume(); return { ok: true, value: t.value }; }
+    if (t.kind === 'id') {
+      consume();
+      if (!Object.hasOwn(parameters, t.name)) return { ok: false, error: `Unknown parameter "${t.name}".` };
+      const v = parameters[t.name];
+      return typeof v === 'number' && Number.isFinite(v)
+        ? { ok: true, value: v }
+        : { ok: false, error: `Parameter "${t.name}" is not a valid number.` };
+    }
+    if (t.kind === 'op' && t.op === '(') {
+      consume();
+      const inner = parseExpr();
+      if (!inner.ok) return inner;
+      const close = peek();
+      if (close?.kind !== 'op' || close.op !== ')') return { ok: false, error: 'Missing closing parenthesis ")".' };
+      consume();
+      return inner;
+    }
+    return { ok: false, error: 'Invalid formula syntax.' };
+  }
+
+  const result = parseExpr();
+  if (!result.ok) return result;
+  if (pos !== tokens.length) {
+    const extra = tokens[pos];
+    if (extra.kind === 'op' && extra.op === ')') return { ok: false, error: 'Unexpected closing parenthesis ")".' };
+    return { ok: false, error: 'Invalid formula syntax.' };
+  }
+  if (!Number.isFinite(result.value)) return { ok: false, error: 'Formula result is not finite.' };
+  return { ok: true, value: Math.round(result.value * 1e9) / 1e9 };
 }
 
 /**
@@ -63,83 +169,8 @@ export function evaluateNumericExpression(
   raw: string,
   parameters: Readonly<Record<string, number>> = {},
 ): number | null {
-  const tokens = tokenize(raw);
-  if (!tokens) return null;
-  let pos = 0;
-  const peek = () => tokens[pos];
-  const consume = () => tokens[pos++];
-
-  function parseExpr(): number | null {
-    let left = parseTerm();
-    if (left === null) return null;
-    while (true) {
-      const t = peek();
-      if (t?.kind === 'op' && (t.op === '+' || t.op === '-')) {
-        consume();
-        const right = parseTerm();
-        if (right === null) return null;
-        left = t.op === '+' ? left + right : left - right;
-      } else {
-        break;
-      }
-    }
-    return Number.isFinite(left) ? left : null;
-  }
-
-  function parseTerm(): number | null {
-    let left = parseUnary();
-    if (left === null) return null;
-    while (true) {
-      const t = peek();
-      if (t?.kind === 'op' && (t.op === '*' || t.op === '/')) {
-        consume();
-        const right = parseUnary();
-        if (right === null) return null;
-        if (t.op === '/' && right === 0) return null;
-        left = t.op === '*' ? left * right : left / right;
-      } else {
-        break;
-      }
-    }
-    return Number.isFinite(left) ? left : null;
-  }
-
-  function parseUnary(): number | null {
-    const t = peek();
-    if (t?.kind === 'op' && (t.op === '+' || t.op === '-')) {
-      consume();
-      const inner = parseUnary();
-      if (inner === null) return null;
-      return t.op === '-' ? -inner : inner;
-    }
-    return parsePrimary();
-  }
-
-  function parsePrimary(): number | null {
-    const t = peek();
-    if (!t) return null;
-    if (t.kind === 'num') { consume(); return t.value; }
-    if (t.kind === 'id') {
-      consume();
-      if (!Object.hasOwn(parameters, t.name)) return null;
-      const v = parameters[t.name];
-      return typeof v === 'number' && Number.isFinite(v) ? v : null;
-    }
-    if (t.kind === 'op' && t.op === '(') {
-      consume();
-      const inner = parseExpr();
-      if (inner === null) return null;
-      const close = peek();
-      if (close?.kind !== 'op' || close.op !== ')') return null;
-      consume();
-      return inner;
-    }
-    return null;
-  }
-
-  const result = parseExpr();
-  if (result === null || pos !== tokens.length || !Number.isFinite(result)) return null;
-  return Math.round(result * 1e9) / 1e9;
+  const result = evaluateNumericExpressionDetailed(raw, parameters);
+  return result.ok ? result.value : null;
 }
 
 /** Keystrokes that should promote a `<input type="number">` into inline expression mode. */
