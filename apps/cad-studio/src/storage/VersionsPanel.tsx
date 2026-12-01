@@ -26,6 +26,22 @@ import { approvedRequirementComparison } from '@barocss/cad-model/versions/appro
 import type { PrepareFaceRepair } from './SavedFaceReferenceRepair';
 import { MergeConflictChoices } from './MergeConflictChoices';
 import { DrawingDimensionComparison } from './DrawingDimensionComparison';
+import {
+  applyManualParameterOverrides,
+  buildConflictPreviewDocs,
+  resolveMergeBranchDocs,
+  type ConflictOverlayMode,
+  type ConflictPreviewDocs,
+} from './mergeConflictPreview';
+import {
+  createLocalCloudDemoStore,
+  type CloudProjectStore,
+  type CloudSharePayload,
+  type TeamLibrary,
+} from './cloudStore';
+
+const isCloudStore = (store: ProjectActions['view']['store']): store is CloudProjectStore =>
+  Boolean(store && store.kind === 'cloud' && 'createShareUrl' in store && 'teamLibraries' in store);
 
 const KIND = { folder: 'folder', browser: 'in this browser', memory: 'in memory', cloud: 'cloud' } as const;
 const when = (at: string) => new Date(at).toLocaleString();
@@ -42,7 +58,7 @@ export function changeLines(c: DocChanges): string[] {
   return out;
 }
 
-export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, comparing, onInsert, projectOpenFocus, evaluate, checkpointReview, candidate, onCollapse, onAttachApprovalEvidence, onPrepareFaceRepair }: {
+export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, comparing, onInsert, projectOpenFocus, evaluate, checkpointReview, candidate, onCollapse, onAttachApprovalEvidence, onPrepareFaceRepair, onExportReleaseBundle }: {
   project: ProjectActions; doc: StudioDoc;
   onMakeVersion(name?: string): Promise<boolean>;
   /** A document to work on: restored, switched to or merged. */
@@ -62,9 +78,17 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
   onCollapse?(): void;
   onAttachApprovalEvidence?: AttachApprovalEvidence;
   onPrepareFaceRepair?: PrepareFaceRepair;
+  /** One-click Release Evidence Pack export (.zip with BCAD, STEP, 2D SVG/PDF, BOM CSV & SHA-256 certificate). */
+  onExportReleaseBundle?: (context?: { branch?: string; versionId?: string; versionName?: string; baselineDoc?: StudioDoc }) => Promise<void> | void;
 }) {
   const { view } = project, log = view.log;
   const [browserName, setBrowserName] = useState('My project');
+  const [cloudFormOpen, setCloudFormOpen] = useState(false);
+  const [cloudBaseUrl, setCloudBaseUrl] = useState('https://cloud.barocss.dev/api/v1');
+  const [cloudProjectId, setCloudProjectId] = useState('hardware-team-demo');
+  const [cloudShare, setCloudShare] = useState<CloudSharePayload | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
+  const [teamLibs, setTeamLibs] = useState<TeamLibrary[] | null>(null);
   const [versionName, setVersionName] = useState('');
   const [branchName, setBranchName] = useState('');
   const [mergeFrom, setMergeFrom] = useState('');
@@ -101,21 +125,78 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
   // Answers belong to these exact working/source revisions, not a reusable
   // conflict key such as bodies:b1 on a different branch or document.
   const mergeOwner = useMemo(() => ({}), [store, projectDocument, doc, log?.current, head, mergeSource, sourceHead]);
-  const [mergeState, setMergeState] = useState<{ owner: object; conflicts: Conflict[] | null; answers: Record<string, Side> }>({ owner: mergeOwner, conflicts: null, answers: {} });
+  const mergeBranchDocs = useMemo(() => resolveMergeBranchDocs(log, mergeSource), [log, mergeSource]);
+  const [mergeState, setMergeState] = useState<{
+    owner: object;
+    conflicts: Conflict[] | null;
+    answers: Record<string, Side>;
+    preview: ConflictPreviewDocs | null;
+    showDims: boolean;
+    manualValues: Record<string, string>;
+    manualError: string | null;
+  }>({ owner: mergeOwner, conflicts: null, answers: {}, preview: null, showDims: false, manualValues: {}, manualError: null });
   const owned = mergeState.owner === mergeOwner;
-  if (!owned) setMergeState({ owner: mergeOwner, conflicts: null, answers: {} });
-  const conflicts = owned ? mergeState.conflicts : null, answers = owned ? mergeState.answers : {};
+  if (!owned) {
+    setMergeState({ owner: mergeOwner, conflicts: null, answers: {}, preview: null, showDims: false, manualValues: {}, manualError: null });
+  }
+  const conflicts = owned ? mergeState.conflicts : null;
+  const answers = owned ? mergeState.answers : {};
+  const conflictPreview = owned ? mergeState.preview : null;
+  const showMergeDims = owned ? mergeState.showDims : false;
+  const manualValues = owned ? mergeState.manualValues : {};
+  const manualError = owned ? mergeState.manualError : null;
+
+  const setConflictOverlay = (conflict: Conflict, mode: ConflictOverlayMode) => {
+    if (!owned || !conflicts || !mergeBranchDocs || !view.store || !view.part) return;
+    if (mode === 'none') {
+      setMergeState({ owner: mergeOwner, conflicts, answers, preview: null, showDims: showMergeDims, manualValues, manualError });
+      if (comparing?.conflictPreview) onCompare(null);
+      return;
+    }
+    const nextPreview = buildConflictPreviewDocs(
+      mergeBranchDocs,
+      conflicts,
+      conflict,
+      mode,
+      answers,
+      { ours: log?.current, theirs: mergeSource },
+    );
+    setMergeState({ owner: mergeOwner, conflicts, answers, preview: nextPreview, showDims: showMergeDims, manualValues, manualError });
+    onCompare({
+      id: mergeBranchDocs.oursHead,
+      doc: nextPreview.beforeDoc,
+      store: view.store,
+      path: view.part,
+      snapshot: log?.versions.find(v => v.id === mergeBranchDocs.oursHead)?.snapshot ?? '',
+      conflictPreview: nextPreview,
+    });
+  };
 
   const merge = async (resolve?: Resolutions) => {
     if (resolve && !owned) return;
     const r = await project.merge(mergeSource, doc, resolve);
     if (!r) return;
     if ('conflicts' in r) {
-      setMergeState(previous => previous.owner === mergeOwner ? { owner: mergeOwner, conflicts: r.conflicts, answers: {} } : previous);
+      setMergeState(previous => previous.owner === mergeOwner
+        ? { owner: mergeOwner, conflicts: r.conflicts, answers: {}, preview: null, showDims: false, manualValues: {}, manualError: null }
+        : previous);
       return;
     }
-    setMergeState({ owner: mergeOwner, conflicts: null, answers: {} }); onOpen(r.doc);
+    let nextDoc = r.doc;
+    if (resolve && conflicts && Object.values(manualValues).some(v => v.trim() !== '')) {
+      const manual = applyManualParameterOverrides(r.doc, manualValues, conflicts);
+      if ('error' in manual) {
+        setMergeState({ owner: mergeOwner, conflicts, answers, preview: conflictPreview, showDims: showMergeDims, manualValues, manualError: manual.error });
+        return;
+      }
+      nextDoc = manual.doc;
+    }
+    if (comparing?.conflictPreview) onCompare(null);
+    setMergeState({ owner: mergeOwner, conflicts: null, answers: {}, preview: null, showDims: false, manualValues: {}, manualError: null });
+    onOpen(nextDoc);
   };
+
+  const cloudStore = isCloudStore(view.store) ? view.store : null;
 
   const checkpoint = checkpointReview ? <CheckpointApprovalChecks review={checkpointReview} /> : null;
   const candidateSection = candidate ? <CandidateReviewSection key={candidate.review.attemptId + ':' + candidate.review.candidateDigest} {...candidate} /> : null;
@@ -126,20 +207,78 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
     <div className="flex flex-wrap gap-1 py-1">
       {canPickFolder() && <Button variant="default" aria-label="Open folder" onClick={() => void project.openFolder()}>Open folder…</Button>}
       {canPickFolder() && project.recent && <Button variant="ghost" aria-label={`Reopen ${project.recent}`} onClick={() => void project.reopen()}>Reopen {project.recent}</Button>}
+      {typeof project.openCloud === 'function' && <Button variant="ghost" aria-label="Connect cloud project" onClick={() => setCloudFormOpen(open => !open)}>Connect cloud…</Button>}
     </div>
+    {cloudFormOpen && typeof project.openCloud === 'function' && <form className="mt-1 space-y-1 rounded-md border border-[var(--line)] p-2 text-[11px]" aria-label="Cloud project connection" onSubmit={e => {
+      e.preventDefault();
+      if (cloudBaseUrl.trim() && cloudProjectId.trim()) {
+        void project.openCloud({ baseUrl: cloudBaseUrl.trim(), projectId: cloudProjectId.trim(), name: cloudProjectId.trim() });
+        setCloudFormOpen(false);
+      }
+    }}>
+      <div className="font-medium">Cloud ProjectStore</div>
+      <TextInput aria-label="Cloud server URL" placeholder="https://cloud.barocss.dev/api/v1" value={cloudBaseUrl} onChange={e => setCloudBaseUrl(e.target.value)} onKeyDown={stop} />
+      <TextInput aria-label="Cloud project ID" placeholder="Project ID" value={cloudProjectId} onChange={e => setCloudProjectId(e.target.value)} onKeyDown={stop} />
+      <div className="flex flex-wrap gap-1">
+        <Button type="submit" variant="default" size="xs" aria-label="Open cloud project">Connect</Button>
+        <Button type="button" variant="ghost" size="xs" aria-label="Open local cloud sandbox" onClick={() => {
+          void project.openCloud(createLocalCloudDemoStore(cloudProjectId.trim() || 'hardware-team-demo'));
+          setCloudFormOpen(false);
+        }}>Local sandbox</Button>
+        <Button type="button" variant="ghost" size="xs" onClick={() => setCloudFormOpen(false)}>Cancel</Button>
+      </div>
+    </form>}
     {canKeepInBrowser() && <form className={ROW} onSubmit={e => { e.preventDefault(); if (browserName.trim()) void project.openInBrowser(browserName.trim()); }}>
       <TextInput aria-label="Browser project name" value={browserName} onChange={e => setBrowserName(e.target.value)} onKeyDown={stop} />
       <Button type="submit" variant="ghost" aria-label="Project in this browser">Keep in this browser</Button>
     </form>}
   </DockSection></aside>;
 
+  const activeVersionMeta = head ? list.find(v => v.id === head) : undefined;
+
   return <aside className="card props" aria-label="Versions panel"><DockSection id="versions" title="Project & versions" summary={log ? log.current : view.store.name} onCollapse={onCollapse} expandOn={candidate?.review.localRun ?? checkpointReview?.localRun}>
     {candidateSection}
     {checkpoint}
     <div className={ROW} aria-label="Project">
       <span title={view.store.name}><b>{view.store.name}</b> <span className="text-muted-foreground">· {KIND[view.store.kind]}</span></span>
-      <Button variant="ghost" size="xs" aria-label="Close project" onClick={() => { onCompare(null); project.close(); }}>Close</Button>
+      <Button variant="ghost" size="xs" aria-label="Close project" onClick={() => { onCompare(null); setCloudShare(null); setCloudSyncStatus(null); setTeamLibs(null); project.close(); }}>Close</Button>
     </div>
+    {cloudStore && <div className="mt-1 space-y-1 rounded-md border border-[var(--line)] bg-[var(--panel-2)]/40 p-1.5 text-[11px]" aria-label="Cloud collaboration">
+      <div className="flex flex-wrap items-center gap-1">
+        <Button variant="ghost" size="xs" aria-label="Create cloud share URL" onClick={async () => {
+          try {
+            const shared = await cloudStore.createShareUrl({ part: view.part ?? undefined, branch: log?.current, versionId: head ?? undefined, access: 'comment' });
+            setCloudShare(shared);
+          } catch { setCloudSyncStatus('Could not create share link.'); }
+        }}>Share URL</Button>
+        {log && view.part && <Button variant="ghost" size="xs" aria-label="Sync cloud branch" onClick={async () => {
+          try {
+            const res = await cloudStore.syncBranch(view.part!, log);
+            setCloudSyncStatus(`Branch ${res.branch}: ${res.status}`);
+          } catch (e) { setCloudSyncStatus(e instanceof Error ? e.message : String(e)); }
+        }}>Sync branch</Button>}
+        <Button variant="ghost" size="xs" aria-label="Browse team standard parts" onClick={async () => {
+          try { setTeamLibs(await cloudStore.teamLibraries.list()); }
+          catch { setTeamLibs([]); }
+        }}>Team libraries</Button>
+      </div>
+      {cloudShare && <div className="rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-1 text-[10px]" aria-label="Cloud share link">
+        <div className="text-muted-foreground">Shareable URL ({cloudShare.access})</div>
+        <div className="truncate font-mono" title={cloudShare.url}>{cloudShare.url}</div>
+      </div>}
+      {cloudSyncStatus && <div className="text-[10px] text-muted-foreground" role="status" aria-label="Cloud sync status">{cloudSyncStatus}</div>}
+      {teamLibs && <div className="space-y-1 pt-0.5" aria-label="Team standard-parts libraries">
+        <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Team libraries · {teamLibs.length}</div>
+        {teamLibs.length === 0 && <div className="text-[10px] text-muted-foreground">No team standard parts published yet.</div>}
+        {teamLibs.map(lib => <div key={lib.id} className="space-y-0.5">
+          <div className="font-medium">{lib.name}</div>
+          {lib.parts.map(part => <div key={part.id} className={ROW}>
+            <span className="truncate" title={`${part.category} · v${part.version} · ${part.sha256.slice(0, 10)}`}>{part.name} <span className="text-muted-foreground">v{part.version}</span></span>
+            <span className="font-mono text-[9px] text-muted-foreground">{part.sha256.slice(0, 8)}</span>
+          </div>)}
+        </div>)}
+      </div>}
+    </div>}
     <div className="card-title" style={{ marginTop: 6 }}>DOCUMENTS · {view.parts.length}</div>
     <ul className="m-0 list-none p-0" aria-label="Project documents">{view.parts.map(p => <li key={p.path} className={ROW} data-active={p.path === view.part || undefined}>
       <span className={p.path === view.part ? 'font-semibold' : ''}>{p.path}</span>
@@ -210,12 +349,79 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
           {others.map(b => <option key={b.name} value={b.name}>{b.name}</option>)}</NativeSelect>
         <Button variant="ghost" aria-label="Merge" onClick={() => void merge()}>Merge into {log.current}</Button>
       </div>}
-      {conflicts && <div className="mt-1 text-[11px]" role="alert" aria-label="Merge conflicts">
-        <div className="warn">{conflicts.length} conflict{conflicts.length === 1 ? '' : 's'}: choose a side for each.</div>
-        {conflicts.map(c => <MergeConflictChoices key={c.where} conflict={c} ours={log.current} theirs={mergeSource} answer={answers[c.where]}
-          onAnswer={side => setMergeState({ owner: mergeOwner, conflicts, answers: { ...answers, [c.where]: side } })} />)}
+      {conflicts && <div className="mt-1 space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-[11px]" role="alert" aria-label="Merge conflicts">
+        <div className="flex items-center justify-between gap-1">
+          <div className="warn font-medium">{conflicts.length} conflict{conflicts.length === 1 ? '' : 's'}: inspect in 3D and choose a side for each.</div>
+          {mergeBranchDocs && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label="Toggle merge drawing dimension diff"
+              aria-pressed={showMergeDims}
+              onClick={() => setMergeState({ owner: mergeOwner, conflicts, answers, preview: conflictPreview, showDims: !showMergeDims, manualValues, manualError })}
+            >{showMergeDims ? 'Hide 2D diffs' : '2D diffs'}</Button>
+          )}
+        </div>
+        {conflictPreview && <div className="flex items-center justify-between gap-1 rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-1 text-[10px]" role="status" aria-label="Active 3D merge conflict overlay">
+          <span className="truncate font-medium">{conflictPreview.label}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-label="Hide 3D conflict overlay"
+            onClick={() => {
+              setMergeState({ owner: mergeOwner, conflicts, answers, preview: null, showDims: showMergeDims, manualValues, manualError });
+              if (comparing?.conflictPreview) onCompare(null);
+            }}
+          >Hide 3D</Button>
+        </div>}
+        {conflicts.map(c => <MergeConflictChoices
+          key={c.where}
+          conflict={c}
+          ours={log.current}
+          theirs={mergeSource}
+          answer={answers[c.where]}
+          previewMode={conflictPreview?.where === c.where ? conflictPreview.mode : 'none'}
+          onPreviewMode={mergeBranchDocs ? mode => setConflictOverlay(c, mode) : undefined}
+          manualValue={manualValues[c.where]}
+          onManualValue={c.where.startsWith('parameter:') ? value => setMergeState(prev => prev.owner === mergeOwner ? {
+            ...prev,
+            answers: value.trim() && !prev.answers[c.where] ? { ...prev.answers, [c.where]: 'ours' } : prev.answers,
+            manualValues: { ...prev.manualValues, [c.where]: value },
+            manualError: null,
+          } : prev) : undefined}
+          onAnswer={side => setMergeState(prev => prev.owner === mergeOwner ? {
+            ...prev,
+            answers: { ...prev.answers, [c.where]: side },
+            manualError: null,
+          } : prev)}
+        />)}
+        {manualError && <div className="text-[10px] text-red-500" role="alert">{manualError}</div>}
+        {showMergeDims && mergeBranchDocs && (
+          <div className="rounded border border-[var(--line)] bg-[var(--panel)] p-1.5" aria-label="Merge drawing dimension comparison">
+            <DrawingDimensionComparison before={mergeBranchDocs.oursDoc} after={mergeBranchDocs.theirsDoc} />
+          </div>
+        )}
         <Button variant="default" aria-label="Merge with these answers" disabled={conflicts.some(c => !answers[c.where])} onClick={() => void merge({ ...answers })}>Merge with these answers</Button>
       </div>}
     </>}
+    {onExportReleaseBundle && <div className="mt-2 border-t border-[var(--line)] pt-2" aria-label="Release Evidence Bundle">
+      <div className="card-title">RELEASE HANDOFF</div>
+      <div className="py-0.5 text-[11px] text-muted-foreground">Package .bcad, STEP, 2D SVG/PDF, BOM CSV &amp; SHA-256 signed certificate in one click.</div>
+      <Button
+        type="button"
+        variant="default"
+        size="sm"
+        className="mt-1 w-full"
+        aria-label="Export Release Evidence Pack"
+        onClick={() => void onExportReleaseBundle({
+          branch: log?.current,
+          versionId: activeVersionMeta?.id,
+          versionName: activeVersionMeta?.name,
+          baselineDoc: comparedFrom,
+        })}
+      >Export Release Evidence Pack (.zip)</Button>
+    </div>}
   </DockSection></aside>;
 }

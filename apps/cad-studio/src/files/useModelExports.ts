@@ -20,6 +20,7 @@ import { downloadBytes, lumpStls, meshToStl } from '../ui/files';
 import { createStepPreparation, type StepPreview, type StepMeshes } from './stepExportPreparation';
 import { createEditableStepPreparation, type EditableStepPreview } from './editableStepPreparation';
 import { writeDocumentFile } from './documentFile';
+import { buildReleaseEvidenceBundle } from './releaseEvidenceBundle';
 
 export interface ModelExportContext {
   doc: StudioDoc;
@@ -252,11 +253,46 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
     }
   };
 
+  const [releaseBundleBusy, setReleaseBundleBusy] = useState(false);
+  const exportReleaseBundle = async (context?: { branch?: string; versionId?: string; versionName?: string; baselineDoc?: StudioDoc }) => {
+    if (releaseBundleBusy) return;
+    if (!fresh) {
+      onNotice({ title: 'Release pack not ready', hint: busy ? 'Wait for the current design to finish evaluating.' : 'Fix evaluation errors before exporting a Release Evidence Pack.', detail: '' });
+      return;
+    }
+    setReleaseBundleBusy(true);
+    try {
+      const captured = { ...model.shown, nodes: evaluated.nodes, outputs: evaluated.outputs };
+      const bundle = await buildReleaseEvidenceBundle({
+        doc: captured,
+        name: fileName,
+        bodies,
+        stepExporter: (d, name) => engine.step(d, name, 'auto', 'all'),
+        branch: context?.branch,
+        versionId: context?.versionId,
+        versionName: context?.versionName,
+        baselineDoc: context?.baselineDoc,
+      });
+      downloadBytes(bundle.zip, bundle.fileName, 'application/zip');
+      const cert = bundle.certificate;
+      const shaShort = cert.signature.certificateSha256.slice(0, 12);
+      onNotice({
+        title: `Release Evidence Pack written (${cert.artifacts.length} artifacts)`,
+        hint: `SHA-256 ${shaShort}… · Hard Specs ${cert.hardSpecs.passed}/${cert.hardSpecs.total} · DFM ${cert.dfm.passed} pass${cert.issues.length ? ` · ${cert.issues.length} note(s)` : ''}`,
+        detail: '',
+      });
+    } catch (error) {
+      onNotice({ title: 'Could not build Release Evidence Pack', hint: error instanceof Error ? error.message : String(error), detail: '' });
+    } finally {
+      setReleaseBundleBusy(false);
+    }
+  };
+
   const changeStlQuality = (value: string) => {
     if (value === 'automatic' || value === '8' || value === '16' || value === '32') { stlGeneration.current++; setStlQuality(value); }
   };
   return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlBusy, stlLossHint, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality,
-    askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf,
+    askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf, exportReleaseBundle, releaseBundleBusy,
     editablePreview, saveEditableCopy: copyControl.current.save,
     editableCopy: (doc.nodes.length === 1 && doc.nodes[0].kind === 'import') || editableStepSourceShape(doc)
       ? { run: reviewEditableCopy, disabled: busy || !fresh || editablePreview?.stage === 'checking' } : undefined };

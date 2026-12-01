@@ -6,3 +6,4 @@ export * from './chat/groups';
 export * from './chat/merge';
 export * from './chat/brief';
 export * from './chat/spec';
+export { requirementEvidenceOf, isCurrentRequirement, type RequirementEvidence } from './chat/requirementEvidence';

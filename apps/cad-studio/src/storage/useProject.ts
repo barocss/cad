@@ -11,6 +11,7 @@ import { applyBranch, makeBranch, makeVersion, makeVersions, readVersion, turnLo
 import { applyMerge, type MergeResult, type Resolutions } from '@barocss/cad-model/versions/merge';
 import { BarocssError } from '@barocss/cad/api';
 import { browserProject, pickFolder, recentFolder, reopenFolder } from './access';
+import { createCloudStore, type CloudProjectStore, type CloudStoreOptions } from './cloudStore';
 import { clearAutosave, partsOf, readAutosave, readPart, readVersions, writeAutosave, writePart, writeVersions, rememberSavedCheckpoint } from './project';
 import type { ProjectStore, StoreEntry, StoreFile } from './store';
 import type { DirHandle } from './handleStore';
@@ -162,6 +163,13 @@ export function useProject(cb: ProjectCallbacks) {
         } catch (e) { if (currentOpen(owner)) fail('The folder could not be opened', e); }
       },
       async openInBrowser(name: string) { const owner = beginOpen(); try { await use(await browserProject(name), owner); } catch (e) { if (currentOpen(owner)) fail('The project could not be opened', e); } },
+      async openCloud(target: CloudStoreOptions | CloudProjectStore) {
+        const owner = beginOpen();
+        try {
+          const store = 'kind' in target && target.kind === 'cloud' ? target : createCloudStore(target);
+          await use(store, owner);
+        } catch (e) { if (currentOpen(owner)) fail('The cloud project could not be opened', e); }
+      },
       close() { beginOpen(); projectSession.current = {}; invalidateSaves(); tags.current = { part: null, sourceSHA256: null, log: null }; set(EMPTY); },
       documentBinding(): ProjectDocumentBinding | null {
         const { store, part, log } = live.current;
