@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type DependencyList, type RefObject } from 'react';
+import { HISTORY_CHIP_STRIDE_PX } from './useVirtualWindow';
 
 /** The room kept for the "+n" chip and its gap (CSS px). */
 const MORE_W = 48;
@@ -19,10 +20,13 @@ export function useFitChips(bar: RefObject<HTMLElement | null>, expanded: boolea
     const fit = () => {
       const chips = [...el.querySelectorAll<HTMLElement>(':scope > .hs')];
       for (const c of chips) c.style.display = '';
-      el.scrollLeft = 0;
-      const natural = el.scrollWidth + 2;
+      const virtualTotalAttr = el.getAttribute('data-virtual-chips-total');
+      const virtualTotal = virtualTotalAttr ? Number(virtualTotalAttr) : chips.length;
+      const omittedCount = Math.max(0, virtualTotal - chips.length);
+      if (!expanded) el.scrollLeft = 0;
+      const natural = el.scrollWidth + 2 + omittedCount * HISTORY_CHIP_STRIDE_PX;
       let n = 0;
-      if (!expanded && chips.length && el.scrollWidth > el.clientWidth + 0.5) {
+      if (!expanded && chips.length && (el.scrollWidth > el.clientWidth + 0.5 || omittedCount > 0)) {
         const style = getComputedStyle(el), gap = parseFloat(style.columnGap) || 0;
         // (What follows the last chip — the marker, the note, not the "+n" chip — and the "+n" chip's room.)
         let trailing = MORE_W;
@@ -30,6 +34,7 @@ export function useFitChips(bar: RefObject<HTMLElement | null>, expanded: boolea
           if (!x.classList.contains('hs-more')) trailing += x.offsetWidth + gap;
         const limit = el.clientWidth - (parseFloat(style.paddingRight) || 0) - trailing;
         for (const c of chips) if (c.offsetLeft + c.offsetWidth > limit) { c.style.display = 'none'; n++; }
+        n += omittedCount;
       }
       setFitted(f => f.hidden === n && Math.abs(f.natural - natural) < 1 ? f : { hidden: n, natural });
     };

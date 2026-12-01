@@ -21,6 +21,8 @@ import { unappliedSaveNotice } from './unappliedSaveNotice';
 import type { useProject } from '../storage/useProject';
 import { placedProposalPreview } from '../viewport/instanceEvaluation';
 import { prepareSignedFinishOpen, readDocumentFile, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
+import { stageInstantOpenBodies } from './instantOpenCache';
+import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { isImportedFile, openImportedFile } from './importedFile';
 import { MAX_TASK_CHECKPOINT_BYTES, readTaskCheckpoint, TASK_CHECKPOINT_EXT, verifyTaskCheckpoint, type CheckpointReview } from './taskCheckpoint';
 import { candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
@@ -76,6 +78,7 @@ interface StudioDocumentFileOptions {
     commitDirect(direct: DirectGeometry, selection?: string[]): boolean;
   };
   validateSave(): Promise<EvalResult> | undefined;
+  getCachedBodies?(): readonly BodyResult[] | undefined;
   getUnappliedSaveHint?(): string | null;
   fit(): void;
   onNotice: Dispatch<SetStateAction<FriendlyError | null>>;
@@ -87,7 +90,7 @@ const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 
 /** File actions use the App's current document, dispatch and Worker ownership. */
-export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getUnappliedSaveHint, fit, onNotice: setToast }: StudioDocumentFileOptions) {
+export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getCachedBodies, getUnappliedSaveHint, fit, onNotice: setToast }: StudioDocumentFileOptions) {
   const { doc, docNow, fileNameNow, recoveryDoc, project } = document;
   const { saveAcceptanceScope, saveDocumentToken, beginOpenIntent, currentOpenScope, isOpenCurrent, sessionBlocked, canOpenImport } = ownership;
   const { engine, workerSessionNow, nextRevision, stopImport } = worker;
@@ -111,8 +114,8 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
 
   // (A document with mesh blobs is saved as the container, else as plain JSON: engine/container.ts. Saved, the
   // recovery copy and its blobs go.)
-  const writeFile = (d: StudioDoc, name: string) => {
-    try { writeDocumentFile(d, name); return true; }
+  const writeFile = (d: StudioDoc, name: string, cached?: readonly BodyResult[]) => {
+    try { writeDocumentFile(d, name, cached); return true; }
     catch (e) { setToast({ title: 'Could not save', hint: e instanceof Error ? e.message : String(e), detail: '' }); return false; }
   };
   const projectSaveReceipt = (name: string, savedNotice: () => void) => {
@@ -145,8 +148,9 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     if (sessionBlocked('saving')) return;
     const savedNotice = captureSaveNotice('Applied part saved');
     void checkedSave('Could not save the model', name => {
-      if (project.view.store) return project.save(doc, name, projectSaveReceipt(name, savedNotice));
-      if (!writeFile(doc, `${name}.bcad`)) return false;
+      const cached = getCachedBodies?.();
+      if (project.view.store) return project.save(doc, name, projectSaveReceipt(name, savedNotice), undefined, cached);
+      if (!writeFile(doc, `${name}.bcad`, cached)) return false;
       setDirty(false); clearRecovery(); void collectRecoveryBlobs(recoveryDoc); savedNotice();
       return true;
     });
@@ -641,6 +645,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       if (!owner.isCurrent()) return;
       const source = prepared?.doc ?? parsed;
       const acceptedDoc = { ...source, ...(source.render ? { render: readRender(source.render) } : {}), ...(source.drawing ? { drawing: readDrawing(source.drawing) } : {}) };
+      if (read.cachedBodies?.length) stageInstantOpenBodies(acceptedDoc, read.cachedBodies);
       ownership.requestNativeOpen(() => {
         if (!owner.isCurrent() || !replaceDoc(acceptedDoc)) return;
         setFileName(file.name.replace(/\.(bcad|json)$/i, ''));

@@ -199,10 +199,18 @@ export interface ViewerPick {
   approximate: true;
   ambiguous: boolean;
 }
+export interface ViewerBodyFilter {
+  include?: readonly string[];
+  exclude?: readonly string[];
+}
+export interface ViewerSurfacePickOptions {
+  bodies?: ViewerBodyFilter;
+}
 export interface ViewerGeometryPoint { xCss: number; yCss: number }
 export interface ViewerGeometryPickOptions {
   curveTolerancePx?: number;
   kinds?: Array<'surface' | 'curve'>;
+  bodies?: ViewerBodyFilter;
 }
 export type ViewerGeometryPick =
   | ({ kind: 'surface' } & ViewerPick)

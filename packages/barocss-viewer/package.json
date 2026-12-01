@@ -31,7 +31,7 @@
   "scripts": {
     "build:library": "tsc -p tsconfig.json",
     "type-check": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test tests/clipping-contract.test.mjs tests/assembly-distance.test.mjs tests/assembly-native-capacity.test.mjs tests/device-events.test.mjs tests/presenter-lifetime.test.mjs tests/review-state.test.mjs tests/iges-exchange.test.mjs tests/display-mesh-validation.test.mjs tests/assembly-review-qualified-face-stability.test.mjs tests/dispose-cleanup.test.mjs tests/webgl-context-recovery.test.mjs"
+    "test": "node --test tests/clipping-contract.test.mjs tests/assembly-distance.test.mjs tests/assembly-native-capacity.test.mjs tests/device-events.test.mjs tests/presenter-lifetime.test.mjs tests/review-state.test.mjs tests/iges-exchange.test.mjs tests/display-mesh-validation.test.mjs tests/assembly-review-qualified-face-stability.test.mjs tests/dispose-cleanup.test.mjs tests/webgl-context-recovery.test.mjs tests/pick-bvh-filter.test.mjs"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",

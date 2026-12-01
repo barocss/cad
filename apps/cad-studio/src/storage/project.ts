@@ -7,7 +7,9 @@
 // document that was not kept.
 import { sha256Hex } from '@barocss/cad-model/util/digest';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { encodeStudioFile, readStudioFile, encodeStudioSnapshot, readStudioSnapshot } from '@barocss/cad-model/engine/container';
+import { encodeStudioFile, readStudioFileWithCache, encodeStudioSnapshot, readStudioSnapshot } from '@barocss/cad-model/engine/container';
+import { decodeDisplayMeshSnapshot, encodeDisplayMeshSnapshot } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
 import { checkVersions, type VersionLog } from '@barocss/cad-model/versions/log';
 import { refusal, type ProjectStore, type StoreEntry, type StoreFile } from './store';
 
@@ -16,6 +18,7 @@ export const versionsPath = (part: string) => `${META}/versions/${part}.json`;
 export const snapshotPath = (key: string) => `${META}/snapshots/${key}.bcad`;
 export const autosaveSaveBoundaryPath = (part: string) => `${META}/autosave-saved/${part}.json`;
 export const autosavePath = (part: string) => `${META}/autosave/${part}`;
+export const meshCachePath = (part: string) => `${META}/mesh-cache/${part}.bin`;
 const isPart = (path: string) => /\.bcad$/i.test(path) && !path.startsWith(`${META}/`);
 
 /** The project's documents: every .bcad outside .barocss, in path order. */
@@ -23,10 +26,25 @@ export async function partsOf(store: ProjectStore): Promise<StoreEntry[]> {
   return (await store.list()).filter(e => isPart(e.path));
 }
 
-export type ReadPart = { doc: StudioDoc; notes: string[]; tag: string } | { error: string };
+export type ReadPart = { doc: StudioDoc; notes: string[]; tag: string; cachedBodies?: BodyResult[] } | { error: string };
 async function decodePart(f: StoreFile): Promise<ReadPart> {
-  const r = await readStudioFile(f.bytes);
-  return 'error' in r ? r : { doc: r.doc, notes: r.notes, tag: f.tag };
+  const r = await readStudioFileWithCache(f.bytes);
+  return 'error' in r ? r : { doc: r.doc, notes: r.notes, tag: f.tag, ...(r.cachedBodies ? { cachedBodies: r.cachedBodies } : {}) };
+}
+/** Persist an optional instant-open display mesh cache sidecar alongside a project part. */
+export async function writeCachedBodies(store: ProjectStore, part: string, doc: StudioDoc, bodies: readonly BodyResult[]): Promise<void> {
+  if (!bodies.length) return;
+  try {
+    await store.write(meshCachePath(part), encodeDisplayMeshSnapshot(bodies, doc));
+  } catch { /* Optional cache write must never fail a save or evaluation. */ }
+}
+/** Read an optional instant-open display mesh cache sidecar matching `doc`'s evaluation key. */
+export async function readCachedBodies(store: ProjectStore, part: string, doc: StudioDoc): Promise<BodyResult[] | null> {
+  try {
+    const file = await store.read(meshCachePath(part));
+    if (!file?.bytes.length) return null;
+    return decodeDisplayMeshSnapshot(file.bytes, doc)?.bodies ?? null;
+  } catch { return null; }
 }
 /** A document of the project, checked as Open checks a file. Refused, STORAGE_MISSING, when there is none. */
 export async function readPart(store: ProjectStore, path: string) {

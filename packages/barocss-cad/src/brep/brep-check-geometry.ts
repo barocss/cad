@@ -3,10 +3,20 @@
 // parameters), no face is a sliver (narrower than its tolerance allows), and no tolerance has grown past a cap
 // of the model's size. Kept out of the builders' own checks (assertValidBrep): they cost point inversions.
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import type { Brep, BrepFace } from './brep-core.js';
-import type { Point, Surface } from '../types.js';
+import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
+import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { add, cross, dist, dot, sub, unit } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
+import {
+  beginStrictLensKey,
+  endStrictLensKey,
+  feedStrictLensNeighbor,
+  getCachedStrictFace,
+  hasCachedStrictLens,
+  setCachedStrictFace,
+  setCachedStrictLens,
+  strictFaceKey,
+} from './brep-check-cache.js';
 
 /** Every polyline edge vertex of a facet face is one of its patch's vertices (exactly). */
 function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (kind: string, detail: string) => void): void {
@@ -21,6 +31,33 @@ function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (ki
 type XY = [number, number];
 export interface StrictGeometry { maximumEdgeSurfaceGapMM: number }
 interface Maps { loops: Map<string, Brep['loops'][number]>; coedges: Map<string, Brep['coedges'][number]>; edges: Map<string, Brep['edges'][number]> }
+interface StrictCacheContext {
+  readonly vertices: ReadonlyMap<string, BrepVertex>;
+  readonly issueCount: () => number;
+  readonly getSurfaceHash: (s: Surface | FacetPatch) => string;
+  readonly getCurveHash: (c: Curve) => string;
+}
+
+function appendCoedgeByEdge(map: Map<string, BrepCoedge[]>, edgeId: string, coedge: BrepCoedge): void {
+  const existing = map.get(edgeId);
+  if (existing) existing.push(coedge);
+  else map.set(edgeId, [coedge]);
+}
+
+function otherAdjacentFace(
+  edgeId: string,
+  face: BrepFace,
+  faceByLoop: ReadonlyMap<string, BrepFace>,
+  coedgesByEdge: ReadonlyMap<string, readonly BrepCoedge[]>,
+): BrepFace | undefined {
+  const list = coedgesByEdge.get(edgeId);
+  if (!list) return undefined;
+  for (let i = 0; i < list.length; i++) {
+    const other = faceByLoop.get(list[i].loop);
+    if (other && other !== face) return other;
+  }
+  return undefined;
+}
 
 /** Samples along an edge use (a line: its ends and middle; a curve: 9), in the coedge's direction. */
 const SAMPLES_LINE = 3, SAMPLES_CURVE = 9;
@@ -147,23 +184,87 @@ export function planarScaleSliver(brep: Brep): string | undefined {
   return undefined;
 }
 
-export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind: string, detail: string) => void): StrictGeometry {
+export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind: string, detail: string) => void, ctx?: StrictCacheContext): StrictGeometry {
   let maximumEdgeSurfaceGapMM = 0;
-  const cap = TOLERANCE_CAP * Math.max(1, size);
+  const sizeScale = Math.max(1, size);
+  const cap = TOLERANCE_CAP * sizeScale;
   for (const e of brep.edges) if (e.tolerance > cap) add('tolerance', `edge ${e.id} tolerance ${e.tolerance} mm is past the cap ${cap} mm`);
   for (const v of brep.vertices) if (v.tolerance > cap) add('tolerance', `vertex ${v.id} tolerance ${v.tolerance} mm is past the cap ${cap} mm`);
+  const faceByLoop = new Map<string, BrepFace>();
+  for (let fi = 0; fi < brep.faces.length; fi++) {
+    const f = brep.faces[fi];
+    for (let li = 0; li < f.loops.length; li++) faceByLoop.set(f.loops[li], f);
+  }
+  const coedgesByEdge = new Map<string, BrepCoedge[]>();
+  for (let ci = 0; ci < brep.coedges.length; ci++) {
+    const c = brep.coedges[ci];
+    appendCoedgeByEdge(coedgesByEdge, c.edge, c);
+  }
   for (const face of brep.faces) {
     // (A lens: one loop of two edges between the same two vertices, the curves within a hundredth of their chord of
     // each other all along, and across one of them a face tangent to it — a seam between patches of one smooth surface
     // a hair beside the face that cut it, D102. Not a thin face of real geometry: a cylinder grazing a box makes lenses
     // as thin, their faces meeting at an angle.)
-    const lens = lensGap(brep, face, maps);
+    let lens: { gap: number; chord: number } | null = null;
+    let lensCacheKey: string | undefined;
+    if (ctx && face.loops.length === 1) {
+      const lp = maps.loops.get(face.loops[0]);
+      if (lp && lp.coedges.length === 2) {
+        const ce1 = maps.coedges.get(lp.coedges[0]), ce2 = maps.coedges.get(lp.coedges[1]);
+        const ed1 = ce1 ? maps.edges.get(ce1.edge) : undefined, ed2 = ce2 ? maps.edges.get(ce2.edge) : undefined;
+        if (ed1 && ed2 && ed1 !== ed2) {
+          const o1 = otherAdjacentFace(ed1.id, face, faceByLoop, coedgesByEdge);
+          const o2 = otherAdjacentFace(ed2.id, face, faceByLoop, coedgesByEdge);
+          beginStrictLensKey(ctx.getSurfaceHash(face.surface), face.sense, ctx.getCurveHash(ed1.curve), ctx.getCurveHash(ed2.curve));
+          feedStrictLensNeighbor(o1 ? ctx.getSurfaceHash(o1.surface) : null);
+          feedStrictLensNeighbor(o2 ? ctx.getSurfaceHash(o2.surface) : null);
+          lensCacheKey = endStrictLensKey();
+          if (!hasCachedStrictLens(lensCacheKey)) {
+            lens = lensGap(brep, face, maps, faceByLoop, coedgesByEdge);
+            if (!lens) setCachedStrictLens(lensCacheKey);
+          }
+        }
+      }
+    } else {
+      lens = lensGap(brep, face, maps, faceByLoop, coedgesByEdge);
+    }
     if (lens) add('geometry', `face ${face.id} is a sliver: its two edges lie within ${lens.gap.toExponential(2)} mm of each other over a ${lens.chord.toExponential(2)} mm chord`);
+    const fKey = ctx ? strictFaceKey(face, ctx.getSurfaceHash(face.surface), maps.loops, maps.coedges, maps.edges, ctx.vertices, ctx.getCurveHash) : undefined;
+    if (fKey !== undefined) {
+      const cachedFace = getCachedStrictFace(fKey);
+      if (cachedFace !== undefined) {
+        if (face.surface.kind === 'facets') {
+          continue;
+        }
+        let minEdgeLimit = Infinity, maxFaceTol = 0;
+        for (const lid of face.loops) {
+          const lp = maps.loops.get(lid);
+          if (!lp) continue;
+          for (const cid of lp.coedges) {
+            const c = maps.coedges.get(cid);
+            const e = c ? maps.edges.get(c.edge) : undefined;
+            if (!c || !e) continue;
+            const lim = Math.max(10 * e.tolerance, 1e-6 * sizeScale);
+            if (lim < minEdgeLimit) minEdgeLimit = lim;
+            if (e.tolerance > maxFaceTol) maxFaceTol = e.tolerance;
+          }
+        }
+        if (cachedFace.faceMaxGap <= minEdgeLimit && cachedFace.planarWidth >= maxFaceTol) {
+          if (cachedFace.faceMaxGap > maximumEdgeSurfaceGapMM) maximumEdgeSurfaceGapMM = cachedFace.faceMaxGap;
+          continue;
+        }
+      }
+    }
+    const issuesBefore = ctx ? ctx.issueCount() : 0;
     // (A facet face's edges are polylines through its own vertices: on it by construction. Checked here: each
     // polyline vertex is one of the patch's.)
-    if (face.surface.kind === 'facets') { facetEdgesOnPatch(face, face.surface.positions, maps, add); continue; }
+    if (face.surface.kind === 'facets') {
+      facetEdgesOnPatch(face, face.surface.positions, maps, add);
+      if (ctx && fKey !== undefined && ctx.issueCount() === issuesBefore && issuesBefore < 32) setCachedStrictFace(fKey, 0, Infinity);
+      continue;
+    }
     const mapper = planeMapper(face) ?? surfaceMapper(face), rings: XY[][] = [], marks: (string | null)[][] = [];
-    let perimeter = 0, faceTol = 0;
+    let perimeter = 0, faceTol = 0, faceMaxGap = 0, facePlanarWidth = Infinity;
     for (const lid of face.loops) {
       const loop = maps.loops.get(lid); if (!loop) continue;
       const ring: XY[] = [], mark: (string | null)[] = [];
@@ -176,13 +277,14 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
         const samples = stations?.length ?? n;
         // Edges stay within their own tolerance of the surface, or 1e-6 of the model where that is larger
         // (traced intersections are fitted to that).
-        const limit = Math.max(10 * e.tolerance, 1e-6 * Math.max(1, size));
+        const limit = Math.max(10 * e.tolerance, 1e-6 * sizeScale);
         let last: Point | null = null, hint: XY | null = null;
         for (let k = 0; k < samples; k++) {
           const f = k / (n - 1);
           const t = c.sense === 'forward' ? stations?.[k] ?? t0 + (t1 - t0) * f : stations?.[samples - 1 - k] ?? t1 - (t1 - t0) * f;
           const p = at(t), q = mapper.uv(p, hint), gap = mapper.gap(p, q);
           hint = q;
+          if (gap > faceMaxGap) faceMaxGap = gap;
           if (gap > maximumEdgeSurfaceGapMM) maximumEdgeSurfaceGapMM = gap;
           if (gap > limit) { add('geometry', `edge ${e.id} is ${gap.toExponential(2)} mm off the surface of face ${face.id}`); break; }
           if (last) perimeter += dist(last, p);
@@ -193,17 +295,21 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
       }
       rings.push(ring); marks.push(mark);
     }
-    if (mapper.closed) continue;
-    // (A curve's chords cut inside its bulge: where the strip between a curve and another edge of the face is thinner
-    // than a 9-sample chord's sagitta, the chords cross though the edges do not. A crossing found on them is confirmed
-    // on chords 8 times finer, their sagitta 64 times smaller, and only one that is still there is reported: L4 fuzz 83
-    // and 93, D191.)
-    const crossing = ringsCross(rings, marks) && ringsCross(...sampledRings(face, maps, mapper, 8 * (SAMPLES_CURVE - 1) + 1));
-    if (crossing) add('geometry', `face ${face.id}: its loops cross or touch themselves or each other (${crossing})`);
-    // A sliver: a planar face whose width (twice its area over its perimeter) is below its edges' tolerance.
-    if (mapper.planar) {
-      const width = planarWidth(rings, perimeter);
-      if (perimeter > 0 && width < faceTol) add('geometry', `face ${face.id} is a sliver (width ${width.toExponential(2)} mm)`);
+    if (!mapper.closed) {
+      // (A curve's chords cut inside its bulge: where the strip between a curve and another edge of the face is thinner
+      // than a 9-sample chord's sagitta, the chords cross though the edges do not. A crossing found on them is confirmed
+      // on chords 8 times finer, their sagitta 64 times smaller, and only one that is still there is reported: L4 fuzz 83
+      // and 93, D191.)
+      const crossing = ringsCross(rings, marks) && ringsCross(...sampledRings(face, maps, mapper, 8 * (SAMPLES_CURVE - 1) + 1));
+      if (crossing) add('geometry', `face ${face.id}: its loops cross or touch themselves or each other (${crossing})`);
+      // A sliver: a planar face whose width (twice its area over its perimeter) is below its edges' tolerance.
+      if (mapper.planar && perimeter > 0) {
+        facePlanarWidth = planarWidth(rings, perimeter);
+        if (facePlanarWidth < faceTol) add('geometry', `face ${face.id} is a sliver (width ${facePlanarWidth.toExponential(2)} mm)`);
+      }
+    }
+    if (ctx && fKey !== undefined && ctx.issueCount() === issuesBefore && issuesBefore < 32) {
+      setCachedStrictFace(fKey, faceMaxGap, facePlanarWidth);
     }
   }
   return { maximumEdgeSurfaceGapMM };
@@ -213,11 +319,18 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
  * A face of one loop of two edges joining the same two vertices that lie within 1e-2 of their chord of each other, one
  * of them a seam to a face tangent to it (normals within 1e-4 rad at its middle).
  */
-function lensGap(brep: Brep, face: Brep['faces'][number], maps: Maps): { gap: number; chord: number } | null {
+function lensGap(
+  brep: Brep,
+  face: Brep['faces'][number],
+  maps: Maps,
+  faceByLoop: ReadonlyMap<string, BrepFace>,
+  coedgesByEdge: ReadonlyMap<string, readonly BrepCoedge[]>,
+): { gap: number; chord: number } | null {
   if (face.loops.length !== 1) return null;
   const loop = maps.loops.get(face.loops[0]);
   if (!loop || loop.coedges.length !== 2) return null;
-  const [e1, e2] = loop.coedges.map(cid => maps.edges.get(maps.coedges.get(cid)?.edge ?? ''));
+  const c0 = maps.coedges.get(loop.coedges[0]), c1 = maps.coedges.get(loop.coedges[1]);
+  const e1 = c0 ? maps.edges.get(c0.edge) : undefined, e2 = c1 ? maps.edges.get(c1.edge) : undefined;
   if (!e1 || !e2 || e1 === e2) return null;
   const [d1, d2] = [curveDomain(e1.curve), curveDomain(e2.curve)], a1 = curveEvaluator(e1.curve), a2 = curveEvaluator(e2.curve);
   const p = a1(d1[0]), q = a1(d1[1]), chord = dist(p, q);
@@ -232,7 +345,7 @@ function lensGap(brep: Brep, face: Brep['faces'][number], maps: Maps): { gap: nu
     if (gap >= 1e-2 * chord) return null;
   }
   const seam = [e1, e2].some(e => {
-    const other = brep.coedges.filter(c => c.edge === e.id).map(c => brep.faces.find(f => f.loops.includes(c.loop))).find(f => f && f !== face);
+    const other = otherAdjacentFace(e.id, face, faceByLoop, coedgesByEdge);
     if (!other || other.surface.kind === 'facets' || face.surface.kind === 'facets') return false;
     const [t0, t1] = curveDomain(e.curve), x = curveEvaluator(e.curve)((t0 + t1) / 2), n1 = normalAt(face, x), n2 = normalAt(other, x);
     return !!n1 && !!n2 && Math.acos(Math.min(1, Math.abs(n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]))) < 1e-4;

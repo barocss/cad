@@ -1078,6 +1078,7 @@ export function useStudioSessionController() {
       if (fresh && !busy && markerNow.current === null && shownDocNow.current === doc) return;
       return engine.part(prefixDoc(doc, doc.nodes.length), revision.current++, 'read');
     },
+    getCachedBodies: () => (fresh && !busy && markerNow.current === null && shownDocNow.current === doc ? bodiesRef.current : undefined),
     fit: () => { if (inspectionCameraClaimedGen.current !== docGenerationNow.current) viewport.current?.fit(); },
     getUnappliedSaveHint: () => (cageEdRef.current?.session ? 'The cage draft is not included. Use Done, then save to include it.' : null),
     onNotice: setToast,

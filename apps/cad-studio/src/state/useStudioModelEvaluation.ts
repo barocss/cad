@@ -10,6 +10,7 @@ import type { StudioNotice } from '../app/studioNotice';
 import type { EngineClient } from '../engine/client';
 import { candidateReferenceProblem, refreshCandidateReferences } from './candidateReferences';
 import type { createEvaluationEvidence } from './evaluationEvidence';
+import { consumeInstantOpenBodies } from '../files/instantOpenCache';
 import { prepareParameterHeightFinish } from './parameterHeightFinish';
 import { prepareParameterPatternHoleSpacing } from './parameterPatternHoleSpacing';
 import { beginWork, finishWork, settleWorkReservation, type WorkOwnership } from './workOwnership';
@@ -131,6 +132,14 @@ export function useStudioModelEvaluation({ model, owner, work, params, worker, e
         ...(!edit.kind && !edit.roundedInset ? { documentSource: { doc: edit.base } } : {}) });
     };
     setBusy(true); onProgress?.(null);
+    if (!edit && variantShown === false && marker === null) {
+      const instantBodies = consumeInstantOpenBodies(evaluated);
+      if (instantBodies?.length) {
+        setBodies(instantBodies);
+        setBodiesFor(evaluated);
+        claimBodies.current = false;
+      }
+    }
     const run = async () => {
       if (edit?.roundedInset) {
         // Detach stores the exact profile used to build the linked base.

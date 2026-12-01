@@ -91,7 +91,7 @@ export type {
   ViewerCurveRef, ViewerNativeCurveParameter, ViewerNativeCurvePoint,
   ViewerNativeCurveMeasurement, ViewerNativeSurfaceCurveMeasurement,
   ViewerNativePointInput, ViewerNativePoint, ViewerNativePointDistance, ViewerNativePointProjection,
-  ViewerPick, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
+  ViewerPick, ViewerBodyFilter, ViewerSurfacePickOptions, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
   ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
 } from './viewer-types.js';
 import type {
@@ -110,7 +110,7 @@ import type {
   ViewerCurveRef, ViewerNativeCurveParameter, ViewerNativeCurvePoint,
   ViewerNativeCurveMeasurement, ViewerNativeSurfaceCurveMeasurement,
   ViewerNativePointInput, ViewerNativePoint, ViewerNativePointDistance, ViewerNativePointProjection,
-  ViewerPick, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
+  ViewerPick, ViewerSurfacePickOptions, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
   ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
 } from './viewer-types.js';
 import {
@@ -1448,9 +1448,9 @@ export class Viewer {
       nativeModel: (modelId: string) => this.nativeModel(modelId),
     };
   }
-  pick(xCss: number, yCss: number): ViewerPick | null {
+  pick(xCss: number, yCss: number, options?: ViewerSurfacePickOptions): ViewerPick | null {
     this.gpuLive(); this.primitiveScope();
-    return pickViewerSurface(this.pickContext(), xCss, yCss);
+    return pickViewerSurface(this.pickContext(), xCss, yCss, options);
   }
   pickShell(point: ViewerGeometryPoint): ViewerShellPick | null {
     this.gpuLive();
