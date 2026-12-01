@@ -1,5 +1,6 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from '../brep/brep-core.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface } from '../types.js';
@@ -221,5 +222,5 @@ export function healAnalyticLFilletIfAdmitted(brep: Brep, faceName: string, shar
   const candidate: Brep = { ...brep, shells: [{ ...shell, faces: shell.faces.filter(id => id !== selected.id) }], faces: newFaces,
     loops: newLoops, coedges: newUses, edges: [...newEdges, ridge], vertices: [...brep.vertices.filter(vertex => !relocated.has(vertex.id)), ...ridgeEnds] };
   if (!checkBrep(candidate, { strict: true }).valid || !provesStraightL(candidate, start.point, tolerance)) return undefined;
-  return candidate;
+  return attachOperationLineage(candidate, [brep], prefix, 'delete-face');
 }

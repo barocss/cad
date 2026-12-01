@@ -23,7 +23,7 @@ const ownerOf = (body: BodyResult) => canonical({ key: body.key, ref: body.ref, 
 /** Every persistent owner and incidence survives; only native geometry coefficients may move. */
 function identity(brep: Brep) {
   return { source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-    faces: brep.faces.map(({ surface, ...face }) => [face, surface.id]),
+    faces: brep.faces.map(({ surface, analytic: _analytic, ...face }) => [face, surface.id]),
     coedges: brep.coedges.map(({ pcurve, ...use }) => [use, pcurve?.id]),
     edges: brep.edges.map(({ curve, ...edge }) => [edge, curve.id]),
     vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex) };

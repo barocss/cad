@@ -24,7 +24,7 @@ const freeze = value => {
 };
 const identity = brep => ({
   source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops, coedges: brep.coedges,
-  faces: brep.faces.map(({ surface, ...face }) => ({ ...face, surface: { ...surface, controlPoints: undefined } })),
+  faces: brep.faces.map(({ surface, analytic: _analytic, ...face }) => ({ ...face, surface: { ...surface, controlPoints: undefined } })),
   edges: brep.edges.map(({ curve, ...edge }) => ({ ...edge, curve: { ...curve, controlPoints: undefined } })),
   vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex),
 });

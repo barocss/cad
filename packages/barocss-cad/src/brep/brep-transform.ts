@@ -2,6 +2,8 @@
 // unchanged, so lines, circles and planes stay exact). A map that reverses orientation (det < 0) also
 // reverses every loop and face sense, so faces still point out of the solid.
 import { BrepError, type Brep, type BrepCoedge, type BrepFace, type BrepLoop } from './brep-core.js';
+import { transformAnalyticDescriptor } from './analytic-descriptor.js';
+import { renameLineageTable } from './brep-lineage.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { transformFacetPatch } from '../mesh/facet-patch.js';
 
@@ -21,10 +23,23 @@ export function transformBrep(brep: Brep, map: BrepAffine, rename?: ((name: stri
   const flip = det < 0, nameOf = <T extends { name?: string }>(x: T) => rename && x.name !== undefined ? { name: typeof rename === 'string' ? x.name + rename : rename(x.name) } : {};
   const loops: BrepLoop[] = brep.loops.map(l => flip ? { ...l, coedges: [...l.coedges].reverse() } : l);
   const coedges: BrepCoedge[] = brep.coedges.map(c => flip ? { ...c, sense: c.sense === 'forward' ? 'reversed' : 'forward', next: c.prev, prev: c.next } : c);
-  const faces: BrepFace[] = brep.faces.map(f => ({ ...f, surface: surface(f.surface), ...(flip ? { sense: f.sense === 'forward' ? 'reversed' as const : 'forward' as const } : {}), ...nameOf(f) }));
+  const faces: BrepFace[] = brep.faces.map(f => {
+    const analytic = f.analytic ? (identity ? f.analytic : transformAnalyticDescriptor(f.analytic, map)) : undefined;
+    const base: BrepFace = {
+      id: f.id, shell: f.shell, surface: surface(f.surface),
+      sense: flip ? (f.sense === 'forward' ? 'reversed' : 'forward') : f.sense,
+      loops: f.loops,
+      ...(f.name === undefined ? {} : { name: f.name }),
+      ...nameOf(f),
+      ...(analytic ? { analytic } : {}),
+    };
+    return base;
+  });
+  const lineage = rename && brep.lineage ? renameLineageTable(brep.lineage, rename) : brep.lineage;
   return { ...brep, faces, loops, coedges,
     edges: brep.edges.map(e => ({ ...e, curve: curve(e.curve), ...nameOf(e) })),
-    vertices: brep.vertices.map(v => ({ ...v, point: at(v.point) })) };
+    vertices: brep.vertices.map(v => ({ ...v, point: at(v.point) })),
+    ...(lineage ? { lineage } : {}) };
 }
 
 /** Rotation by a multiple of 90° about a coordinate axis: exact entries 0 and ±1. */

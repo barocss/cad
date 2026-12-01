@@ -42,7 +42,7 @@ function retained(brep) {
 
 function incidence(brep) {
   return { bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-    faces: brep.faces.map(({ surface: _surface, ...face }) => face), coedges: brep.coedges.map(({ pcurve: _pcurve, ...use }) => use),
+    faces: brep.faces.map(({ surface: _surface, analytic: _analytic, ...face }) => face), coedges: brep.coedges.map(({ pcurve: _pcurve, ...use }) => use),
     edges: brep.edges.map(({ curve: _curve, ...edge }) => edge), vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex) };
 }
 

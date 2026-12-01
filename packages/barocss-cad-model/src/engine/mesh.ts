@@ -32,7 +32,7 @@ export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number;
   /** A non-linear B-rep boundary of this planar face, including hidden tangent joints. */
   curvedBoundary?: true;
   /** The face's exact surface where the kernel knows it (A6.3: datums and measures to rounding, not to the Float32 mesh): a plane (a point, the normal out of the face) or a cylinder (a point on the axis, its direction, the radius). */
-  exact?: { kind: 'plane'; o: Vec3; n: Vec3 } | { kind: 'cylinder'; c: Vec3; a: Vec3; r: number };
+  exact?: { kind: 'plane'; o: Vec3; n: Vec3 } | { kind: 'cylinder'; c: Vec3; a: Vec3; r: number; out?: 1 | -1 };
   /** Diameter in millimetres, verified on the current group of native B-rep faces. */
   nativeBoreDiameter?: number;
   /** Area in square millimetres of the full native source face, verified for one cylindrical member. */
@@ -258,7 +258,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
         const g = faceGeometry(face);
         if (g.kind === 'cylinder') {
           radius = g.r;
-          df.exact = { kind: 'cylinder', c: [...g.c], a: [...g.a], r: g.r };
+          df.exact = { kind: 'cylinder', c: [...g.c], a: [...g.a], r: g.r, out: g.out };
           if (members.length === 1) {
             readCylinderArea ??= nativeCylinderAreaReader(brep);
             const area = readCylinderArea(face);

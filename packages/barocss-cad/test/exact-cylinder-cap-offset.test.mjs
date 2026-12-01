@@ -39,7 +39,7 @@ const freeze = value => {
 };
 const incidence = brep => ({
   source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops, coedges: brep.coedges,
-  faces: brep.faces.map(({ surface, ...face }) => [face, surface.id]),
+  faces: brep.faces.map(({ surface, analytic: _analytic, ...face }) => [face, surface.id]),
   edges: brep.edges.map(({ curve, ...edge }) => [edge, curve.id]),
   vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex),
 });

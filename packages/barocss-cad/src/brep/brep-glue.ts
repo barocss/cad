@@ -4,6 +4,7 @@
 // sweep do); the caller makes sure of that. Returns null when the faces do not match exactly, for the
 // caller to fall back to a Boolean union.
 import { BrepError, buildBrep, type Brep, type BrepFace, type BrepLoopInput } from './brep-core.js';
+import { flipAnalyticDescriptor } from './analytic-descriptor.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { evaluateCurve } from '../core/math.js';
 import { dot, len, sub } from '../core/vec3.js';
@@ -52,7 +53,7 @@ export function glueAtSharedFace(a: Brep, b: Brep, source: Brep['source']): Brep
   // Ids are prefixed so that the two B-reps' ids stay apart.
   const ia = (id: string) => `a.${id}`, ib = (id: string) => `b.${id}`;
   const faceInputs = (x: Brep, X: typeof A, skip: BrepFace, id: (s: string) => string, remap?: typeof edge) => x.faces.filter(f => f !== skip).map(f => ({
-    id: id(f.id), surface: f.surface, sense: f.sense, ...(f.name === undefined ? {} : { name: f.name }),
+    id: id(f.id), surface: f.surface, sense: f.sense, ...(f.name === undefined ? {} : { name: f.name }), ...(f.analytic === undefined ? {} : { analytic: f.analytic }),
     loops: f.loops.map((lid): BrepLoopInput => {
       const l = X.loops.get(lid)!;
       return { kind: l.kind, uses: l.coedges.map(cid => {
@@ -91,7 +92,8 @@ export function withCavities(outer: Brep, inner: Brep, source: Brep['source']): 
     const loops = new Map(x.loops.map(l => [l.id, l])), coedges = new Map(x.coedges.map(c => [c.id, c]));
     return x.shells.map(sh => ({ id: id(sh.id), closed: true, faces: sh.faces.map(fid => {
       const f = x.faces.find(q => q.id === fid)!;
-      return { id: id(f.id), surface: f.surface, sense: (flip ? (f.sense === 'forward' ? 'reversed' : 'forward') : f.sense) as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }),
+      const analytic = f.analytic ? (flip ? flipAnalyticDescriptor(f.analytic) : f.analytic) : undefined;
+      return { id: id(f.id), surface: f.surface, sense: (flip ? (f.sense === 'forward' ? 'reversed' : 'forward') : f.sense) as 'forward' | 'reversed', ...(f.name === undefined ? {} : { name: f.name }), ...(analytic ? { analytic } : {}),
         loops: f.loops.map((lid): BrepLoopInput => { const l = loops.get(lid)!, uses = l.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: id(c.edge), sense: c.sense, pcurve: c.pcurve }; });
           return { kind: l.kind, uses: flip ? [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed', pcurve: null })) : uses }; }) };
     }) }));

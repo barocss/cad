@@ -131,7 +131,8 @@ test('top-open floor retains original literal and upright source boundaries', ()
 });
 
 test('cohesive helper extraction preserves closed independent and ordinary top-open native bytes', () => {
-  const hash = source => createHash('sha256').update(JSON.stringify(output(source).brep)).digest('hex');
+  const legacyBytes = b => JSON.stringify(b, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v);
+  const hash = source => createHash('sha256').update(legacyBytes(output(source).brep)).digest('hex');
   const closed = documentOf(); delete closed.features.at(-1).open; closed.features.at(-1).ceilingThickness = 5;
   assert.equal(hash(closed), '7641721886db9116f0c2a2a9a832a1ef8f0e5da459f02f10bba8af4d4da86bd4');
   const ordinary = documentOf(); delete ordinary.features.at(-1).floorThickness;

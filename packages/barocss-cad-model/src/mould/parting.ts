@@ -52,7 +52,7 @@ function isoclineSegments(m: DisplayMesh, f: number, normal: (p: readonly number
       let c = cut.get(key); if (!c) { c = crossing(normal, at(i), at(j), d, si); cut.set(key, c); }
       pts.push(c);
     }
-    if (pts.length === 2) out.push([pts[0][0], pts[0][1], pts[0][2], pts[1][0], pts[1][1], pts[1][2]]);
+    if (pts.length === 2 && Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]) > 1e-12) out.push([pts[0][0], pts[0][1], pts[0][2], pts[1][0], pts[1][1], pts[1][2]]);
   }
   return out;
 }
@@ -73,7 +73,7 @@ function chain(segs: readonly Seg[], tol: number): { pts: Vec3[]; closed: boolea
         let best = -1, bk: 0 | 1 = 0, bd = tol;
         for (let i = 0; i < segs.length; i++) {
           if (used[i]) continue;
-          for (const k of [0, 1] as const) { const e = end(segs[i], k), dd = Math.hypot(e[0] - tip[0], e[1] - tip[1], e[2] - tip[2]); if (dd <= bd) { bd = dd; best = i; bk = k; } }
+          for (const k of [0, 1] as const) { const e = end(segs[i], k), dd = Math.hypot(e[0] - tip[0], e[1] - tip[1], e[2] - tip[2]); if (dd < bd) { bd = dd; best = i; bk = k; } }
         }
         if (best < 0) break;
         used[best] = 1;
@@ -83,7 +83,7 @@ function chain(segs: readonly Seg[], tol: number): { pts: Vec3[]; closed: boolea
       }
     }
     const a = pts[0], z = pts[pts.length - 1];
-    out.push({ pts, closed: pts.length > 2 && Math.hypot(a[0] - z[0], a[1] - z[1], a[2] - z[2]) <= tol });
+    out.push({ pts, closed: pts.length > 2 && Math.hypot(a[0] - z[0], a[1] - z[1], a[2] - z[2]) < tol });
   }
   return out;
 }

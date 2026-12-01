@@ -17,6 +17,7 @@
 // Faces: planes bounded by lines and arcs (any region, holes included) and cylinders whose domain is a
 // rectangle (bounded by lines along the axis and circles across it). Others are refused by name.
 import { BrepError, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
@@ -280,7 +281,8 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     if ([...concaveAt.values()].some(n => n >= 2)) refuse('an arc join at a vertex where concave edges meet is not supported yet');
   }
   if (!slabs.length) refuse('every face is opened');
-  return booleanAnalytic(body, joined(slabs, `${id}_wall`), 'intersection', { id, exactEdges: true });
+  const shelled = booleanAnalytic(body, joined(slabs, `${id}_wall`), 'intersection', { id, exactEdges: true });
+  return attachOperationLineage(shelled, [body], id, 'shell');
 }
 
 /**

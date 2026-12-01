@@ -283,7 +283,7 @@ test('existing solid, single-aperture and two-aperture line-arc native bytes rem
   ];
   for (const [sketch, expected] of cases) {
     const brep = evaluateCadPart(document(rail().path, sketch)).outputs[0].brep;
-    assert.equal(createHash('sha256').update(JSON.stringify(brep)).digest('hex'), expected);
+    assert.equal(createHash('sha256').update(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), expected);
   }
 });
 

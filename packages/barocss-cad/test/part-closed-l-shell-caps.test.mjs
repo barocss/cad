@@ -188,7 +188,7 @@ test('prior uniform closed and original top/bottom archives retain their exact n
     delete source.features.at(-1).floorThickness; delete source.features.at(-1).ceilingThickness;
     if (open !== undefined) source.features.at(-1).open = open;
     const snapshot = evaluateCadPart(source), result = snapshot.outputs[0];
-    assert.equal(createHash('sha256').update(JSON.stringify(result.brep)).digest('hex'), digest);
+    assert.equal(createHash('sha256').update(JSON.stringify(result.brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), digest);
     const feature = JSON.parse(saveCadPart(snapshot)).features.at(-1);
     assert.equal(Object.hasOwn(feature, 'floorThickness'), false); assert.equal(Object.hasOwn(feature, 'ceilingThickness'), false);
   }

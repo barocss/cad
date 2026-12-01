@@ -114,7 +114,7 @@ test('incumbent unplaced world-Z circular Draft native bytes remain unchanged', 
   for (const [i, angle] of [10, -10].entries()) {
     const input = doc(angle, 'z', 11); delete input.features[0].plane;
     const brep = evaluateCadPart(input).outputs[0].brep;
-    assert.equal(createHash('sha256').update(JSON.stringify(brep)).digest('hex'), hashes[i]);
+    assert.equal(createHash('sha256').update(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), hashes[i]);
   }
 });
 
@@ -205,6 +205,8 @@ test('placed XY Draft admits the exact world-Z charts and keeps partial, snapped
 
 test('incumbent non-XY native Draft bytes remain unchanged', () => {
   const hashes = ['83fa52e251b3324beafbd87af2dd575c9acffd390e6123ef16f97277743fc212', '7beaf5cc9c07e2823b4d281aefad05a3925380110559bdf8c4a2e8cbd927ae24'];
-  for (const [i, angle] of [10, -10].entries())
-    assert.equal(createHash('sha256').update(JSON.stringify(evaluateCadPart(doc(angle)).outputs[0].brep)).digest('hex'), hashes[i]);
+  for (const [i, angle] of [10, -10].entries()) {
+    const brep = evaluateCadPart(doc(angle)).outputs[0].brep;
+    assert.equal(createHash('sha256').update(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), hashes[i]);
+  }
 });

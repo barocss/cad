@@ -21,6 +21,8 @@ import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution }
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
+import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
+import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace } from './brep-lineage.js';
 import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
 import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies } from './boolean-strategies.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
@@ -364,11 +366,13 @@ function propagateFrozenFaceCache(
 function makeLazyGFace(
   solid: 0 | 1, surf: Surf, buildRegion: () => CurveRegion2, min: P3, max: P3,
   id: string, name: string | undefined, nativeRulings: readonly Curve[],
+  analytic?: AnalyticSurfaceDescriptor,
 ): GFace {
   let cached: CurveRegion2 | null = null;
   const f = {
     solid, surf, out: 1 as const, min, max, cuts: [] as CurveSegment2[], id,
     ...(name === undefined ? {} : { name }),
+    ...(analytic === undefined ? {} : { analytic }),
     ...(nativeRulings.length ? { nativeRulings } : {}),
   } as GFace;
   Object.defineProperty(f, 'region', {
@@ -474,7 +478,7 @@ function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false):
           && nativeRulingMatches(edge.curve, face.surface as Surface, use.pcurve, roundoff)
           && nativeRulingMatches(edge.curve, peer.surface, twin.pcurve, roundoff) ? [edge.curve] : [];
       })) : [];
-    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : baseName(face.name), nativeRulings);
+    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : baseName(face.name), nativeRulings, face.analytic);
   });
 }
 
@@ -1606,7 +1610,10 @@ function faceViewOf(p: Piece): GFace {
 let booleanTrace: ((pieces: { face: string; solid: number; where: string; at: P3; area: number; cuts: number; ends: P3[][]; ring: P3[][]; raw: unknown }[]) => void) | null = null;
 export function setBooleanTrace(f: typeof booleanTrace): void { booleanTrace = f; }
 export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[] } = {}): Brep {
-  return analyticBoolean(a, b, operation, options, true);
+  const trace = faceSourceTrace(a, b);
+  const brep = analyticBoolean(a, b, operation, options, true, trace);
+  const receipt = trace.results.get(brep);
+  return attachBooleanLineage(brep, a, b, options.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
 }
 type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[] };
 /**
@@ -1618,9 +1625,14 @@ type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /*
  * Only the final returned B-rep's receipt is published, including after a rejudge or frozen-stitch retry.
  */
 export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly edgeSources: ReadonlyMap<string, BooleanEdgeSource>; readonly complete: boolean } {
-  const trace = faceSourceTrace(a, b, true), brep = analyticBoolean(a, b, operation, options, true, trace);
-  const receipt = trace.results.get(brep);
-  if (receipt) return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
+  const trace = faceSourceTrace(a, b, true), raw = analyticBoolean(a, b, operation, options, true, trace);
+  const receipt = trace.results.get(raw);
+  const opId = options.id ?? `analytic-${operation}`;
+  if (receipt) {
+    const brep = attachBooleanLineage(raw, a, b, opId, operation, pieceFaceOriginsFromTrace(a, b, receipt.faceSources));
+    return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
+  }
+  const brep = attachBooleanLineage(raw, a, b, opId, operation);
   // A future shortcut that does not pass through stitch cannot silently claim complete provenance.
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
@@ -2123,7 +2135,8 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   const all: Piece[] = [...others, ...groups.flat()];
   const faceNames = [...brep.faces.filter((_, i) => i !== index).map(x => x.name), ...pieces.flatMap(p => p.faces)];
   const inputTol = maxInputTolerance(brep);
-  return { brep: stitch(all, options.id ?? 'split', tols, true, inputTol, faceNames), pieces };
+  const opId = options.id ?? 'split';
+  return { brep: attachOperationLineage(stitch(all, opId, tols, true, inputTol, faceNames), [brep], opId, 'split-face'), pieces };
 }
 
 // ---- merging ----------------------------------------------------------------------------------------
@@ -2918,9 +2931,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       controlPoints: curve.controlPoints.map(q => [q, add(q, scale(s.a, v1 - v0))]), weights: curve.weights.map(w => [w, w]) }, sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
   };
   const faceInput = (pi: number) => {
-    const chart = surface(pi), inherited = pieces[pi].face.nativeRulings;
+    const chart = surface(pi), inherited = pieces[pi].face.nativeRulings, z = frozenAt[pi];
+    const analytic = z ? z.face.analytic : analyticDescriptorForPiece(pieces[pi].face.surf, pieces[pi].out, pieces[pi].face.analytic, chart.surface);
     const roundoff = inherited ? 512 * Number.EPSILON * Math.max(1, geometryScaleMM(chart.surface.controlPoints.flat())) : 0;
-    return { id: 'f' + pi, name: faceNames[pi], ...chart, loops: loops[pi].map((uses2, li) => ({
+    return { id: 'f' + pi, name: faceNames[pi], ...chart, ...(analytic ? { analytic } : {}), loops: loops[pi].map((uses2, li) => ({
       kind: li === 0 ? 'outer' as const : 'inner' as const,
       uses: uses2.map(u => {
         const edge = edgeList[u.index].curve;

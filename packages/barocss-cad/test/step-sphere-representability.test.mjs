@@ -60,7 +60,7 @@ for (const [name, center, fingerprint, tolerance] of [
   ['far', far, '82f5403bda7fb8f5451ba52af9f301859d46ee1d7fba1a224872c7590c152200', 9.9900000048e-6],
 ]) test(`existing .001 ${name} sphere retains its exact native tables`, () => {
   const b = validNative(importStep(representabilitySphereStep({ center })));
-  assert.equal(createHash('sha256').update(JSON.stringify(b)).digest('hex'), fingerprint);
+  assert.equal(createHash('sha256').update(JSON.stringify(b, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex'), fingerprint);
   assert.deepEqual(b.edges.map(e => e.tolerance), [tolerance,tolerance]);
   assert.deepEqual(b.vertices.map(v => v.tolerance), [tolerance,tolerance]);
 });

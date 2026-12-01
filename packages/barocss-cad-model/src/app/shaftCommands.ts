@@ -90,7 +90,8 @@ function pickedBore(ctx: Ctx): { ref: NonNullable<Ctx['bodies'][number]['ref']>;
   if (!body?.ref || face?.exact?.kind !== 'cylinder') return null;
   const e = face.exact, d = [face.centroid[0] - e.c[0], face.centroid[1] - e.c[1], face.centroid[2] - e.c[2]], along = d[0] * e.a[0] + d[1] * e.a[1] + d[2] * e.a[2], radial = [d[0] - e.a[0] * along, d[1] - e.a[1] * along, d[2] - e.a[2] * along];
   // (A bore's outward normal points to its axis.)
-  return radial[0] * face.normal[0] + radial[1] * face.normal[1] + radial[2] * face.normal[2] < 0 ? { ref: body.ref, name: face.name } : null;
+  const isBore = e.out !== undefined ? e.out < 0 : radial[0] * face.normal[0] + radial[1] * face.normal[1] + radial[2] * face.normal[2] < 0;
+  return isBore ? { ref: body.ref, name: face.name } : null;
 }
 const keywayCommand: Command = {
   id: 'keyway', label: 'Keyway', icon: 'cad-key', group: 'modify', keywords: 'keyway hub broach',

@@ -16,7 +16,8 @@ import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.j
 //
 // A face once round with holes is cut where no hole is. Other entities (general offsets, vertex loops,
 // holes across a seam) are refused by name.
-import { BrepError, buildBrep, mergeBreps, type Brep } from '../brep/brep-core.js';
+import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep } from '../brep/brep-core.js';
+import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
@@ -1178,6 +1179,21 @@ export function importStep(source: string, options: { readonly id?: string } = {
   let extent = 0;
   for (const p of points.values()) for (const x of p) extent = Math.max(extent, Math.abs(x));
   const tolerant = accuracy > 1e-6 * (1 + 1e-9) ? Math.min(accuracy, 1e-5 * Math.max(1, extent)) : undefined;
+  const stepAnalytic = (sd: SurfDef, outwardPositive: boolean, surface: Surface): AnalyticSurfaceDescriptor | undefined => {
+    const out: 1 | -1 = outwardPositive ? 1 : -1;
+    if (sd.kind === 'plane') {
+      const origin = (surface.controlPoints[0]?.[0] as Point | undefined) ?? sd.f.o;
+      return analyticPlane(origin, outwardPositive ? sd.f.z : scale(sd.f.z, -1), sd.f.x, outwardPositive ? sd.f.y : scale(sd.f.y, -1));
+    }
+    if (sd.kind === 'cylinder' && sd.r > 0) return analyticCylinder(sd.f.o, sd.f.z, sd.r, out);
+    if (sd.kind === 'cone' && sd.r >= 0 && Number.isFinite(sd.tan) && Math.abs(sd.tan) > 1e-12) {
+      const halfAngle = Math.atan(Math.abs(sd.tan));
+      if (halfAngle > 0 && halfAngle < Math.PI / 2) return analyticCone(sd.f.o, sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), sd.r, halfAngle, out);
+    }
+    if (sd.kind === 'sphere' && sd.r > 0) return analyticSphere(sd.f.o, sd.r, out);
+    if (sd.kind === 'torus' && sd.R > 0 && sd.r > 0) return analyticTorus(sd.f.o, sd.f.z, sd.R, sd.r, out);
+    return undefined;
+  };
   const brep = buildBrep({
     ...(tolerant ? { tolerance: tolerant } : {}),
     source: { family: 'step', id },
@@ -1186,7 +1202,8 @@ export function importStep(source: string, options: { readonly id?: string } = {
     bodies: bodies.map(b => ({ id: b.id, kind: 'solid' as const, shells: b.shells.map(sh => ({ id: sh.id, closed: true, faces: sh.faces.map(f => {
       const { surface, sense } = surfaceFor(f);
       const forward = (sense === 'forward') !== sh.voidShell;
-      return { id: f.id, surface, sense: forward ? 'forward' : 'reversed', loops: f.loops.map(l => ({
+      const analytic = stepAnalytic(f.sd, f.same !== sh.voidShell, surface);
+      return { id: f.id, surface, sense: forward ? 'forward' : 'reversed', ...(analytic ? { analytic } : {}), loops: f.loops.map(l => ({
         kind: l.outer ? 'outer' : 'inner',
         uses: (sh.voidShell ? l.uses.slice().reverse() : l.uses).map(us => ({ edge: us.edge, sense: us.fwd !== sh.voidShell ? 'forward' : 'reversed' })),
       })), ...(f.name ? { name: f.name } : {}) };

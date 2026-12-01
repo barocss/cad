@@ -38,7 +38,7 @@ const scene = bracket();
 test('independent cross-view hole locations with equal values are retained; missing target remains diagnosed', async () => {
   const { doc } = await scene, settings = dimensions(doc), first = location(settings, 'n2.side', 'vertical'), second = location(settings, 'n5.side', 'horizontal');
   const values = context(doc, settings).sheet.dimensions.filter(d => d.dim.id === first.id || d.dim.id === second.id);
-  assert.deepEqual(values.map(d => d.ok ? d.value : null), [15, 15]);
+  assert.deepEqual(values.map(d => d.ok ? +d.value.toFixed(12) : null), [15, 15]);
   assert.deepEqual(duplicates(doc, settings).filter(i => i.dims?.includes(first.id) && i.dims.includes(second.id)), []);
   const retained = { ...settings, dimensions: settings.dimensions.filter(d => d.id !== second.id) };
   assert.equal(missing(doc, retained).length, 1);
@@ -54,7 +54,7 @@ test('public edit changes only the second hole location from 15 to 17; both targ
   // Signature metadata can be refreshed by the public edit. Persistent references and placements stay authored.
   assert.deepEqual(JSON.parse(JSON.stringify(result.state.doc.drawing, (key, value) => key === 'sig' ? undefined : value)), settings);
   const ctx = context(result.state.doc, settings);
-  assert.deepEqual([first.id, second.id].map(id => { const r = ctx.sheet.dimensions.find(d => d.dim.id === id); return r?.ok ? r.value : null; }), [15, 17]);
+  assert.deepEqual([first.id, second.id].map(id => { const r = ctx.sheet.dimensions.find(d => d.dim.id === id); return r?.ok ? +r.value.toFixed(12) : null; }), [15, 17]);
   assert.deepEqual(duplicates(result.state.doc, settings).filter(i => i.dims?.includes(first.id) && i.dims.includes(second.id)), []);
   assert.deepEqual(missing(result.state.doc, settings), []);
   assert.equal(missing(result.state.doc, { ...settings, dimensions: settings.dimensions.filter(d => d.id !== second.id) }).length, 1);

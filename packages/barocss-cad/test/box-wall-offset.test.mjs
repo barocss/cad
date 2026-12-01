@@ -14,7 +14,7 @@ const document = (face = 'box.side0', distance = 2, shifted = false) => ({
 });
 const close = (a, b, label, epsilon = 1e-9) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= epsilon, `${label}: ${a} vs ${b}`);
 const owners = brep => ({ source: brep.source, bodies: brep.bodies, shells: brep.shells, loops: brep.loops,
-  faces: brep.faces.map(({ surface, ...face }) => ({ ...face, surface: surface.id })),
+  faces: brep.faces.map(({ surface, analytic: _analytic, ...face }) => ({ ...face, surface: surface.id })),
   edges: brep.edges.map(({ curve, ...edge }) => ({ ...edge, curve: curve.id })),
   coedges: brep.coedges.map(({ pcurve, ...use }) => ({ ...use, pcurve: pcurve?.id })),
   vertices: brep.vertices.map(({ point: _point, ...vertex }) => vertex) });
@@ -124,11 +124,12 @@ test('legacy cap native bytes, cap refusal strings and tilted Replace remain unc
   // Native JSON captured before adding the wall route. These are old cap/Replace outputs, not the new producer's oracle.
   const hashes = ['c83c4bded2898d2ad2790a74fa23ffd0acaa2d9e43b79341b0a868790793300b', '7dad1e4f5c4b448e564f0fc43b6f75843a98d1ccaa0b28da4d3befa12faa1f4d',
     '472a77b1dbba4eb18020a01f736103b72f088b3bb5c4fd2a75126274470b055b', '4586fcd89022b9b92db04d96d4869729084f66edf80287be4ec64fd54621dc68'];
+  const legacyBytes = b => JSON.stringify(b, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v);
   let k = 0;
   for (const face of ['box.top', 'box.bottom']) for (const distance of [2, -2])
-    assert.equal(createHash('sha256').update(JSON.stringify(evaluateCadPart(document(face, distance)).outputs[0].brep)).digest('hex'), hashes[k++]);
+    assert.equal(createHash('sha256').update(legacyBytes(evaluateCadPart(document(face, distance)).outputs[0].brep)).digest('hex'), hashes[k++]);
   const d = document(); d.features[2] = { id: 'replace', kind: 'replace-face', target: 'box', face: 'box.side1', plane: { origin: [37, 60, 0], normal: [2, 0, -1] } };
-  assert.equal(createHash('sha256').update(JSON.stringify(evaluateCadPart(d).outputs[0].brep)).digest('hex'), '3aafcef78607168ae49b82758facc7c9b701d657a0f59a8c506bd18aeca23519');
+  assert.equal(createHash('sha256').update(legacyBytes(evaluateCadPart(d).outputs[0].brep)).digest('hex'), '3aafcef78607168ae49b82758facc7c9b701d657a0f59a8c506bd18aeca23519');
   const original = evaluateCadPart({ ...d, features: d.features.slice(0, 2) }).outputs[0].brep;
   assert.throws(() => offsetBoxCapIfAdmitted(original, 'box.top', -20), error => error.message === 'B-rep: box cap offset: the offset would reach or cross the opposite cap');
   assert.throws(() => offsetBoxCapIfAdmitted(original, 'box.top', 0), error => error.message === 'B-rep: box cap offset: distance must be nonzero and within the modeling range');

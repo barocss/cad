@@ -23,6 +23,8 @@
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
 import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
@@ -103,7 +105,7 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
         published.clear();
         for (const name of staged) published.add(name);
       }
-      return result;
+      return options.phased ? result : attachOperationLineage(result, [body], id, kind, { generatedSourceEdges: names });
     }
     catch (cause) {
       if (options.reports) options.reports.length = n0;
@@ -975,7 +977,11 @@ function tetrahedron(p: Point[], name: string): Brep {
   };
   const edgeIds = new Map<string, { id: string; v: [number, number] }>();
   const use = (i: number, j: number) => { const k = i < j ? `${i}-${j}` : `${j}-${i}`; let e = edgeIds.get(k); if (!e) { e = { id: 'te' + edgeIds.size, v: i < j ? [i, j] : [j, i] }; edgeIds.set(k, e); } return { edge: e.id, sense: (e.v[0] === i ? 'forward' : 'reversed') as 'forward' | 'reversed' }; };
-  const faceInputs = faces.map((ids, fi) => ({ id: 'tf' + fi, name, surface: plane(ids), sense: 'forward' as const, loops: [{ kind: 'outer' as const, uses: ids.map((v, k) => use(v, ids[(k + 1) % 3])) }] }));
+  const faceInputs = faces.map((ids, fi) => {
+    const surface = plane(ids);
+    const analytic = planeDescriptorFromBilinear(surface, 'forward');
+    return { id: 'tf' + fi, name, surface, sense: 'forward' as const, analytic, loops: [{ kind: 'outer' as const, uses: ids.map((v, k) => use(v, ids[(k + 1) % 3])) }] };
+  });
   return buildBrep({ source: { family: 'corner-tool', id: 'corner' }, vertices: p.map((x, i) => ({ id: 'tv' + i, point: x })),
     edges: [...edgeIds.values()].map(e => ({ id: e.id, curve: lineCurve(e.id, p[e.v[0]], p[e.v[1]]), vertices: ['tv' + e.v[0], 'tv' + e.v[1]] as [string, string] })),
     bodies: [{ id: 'corner', kind: 'solid', shells: [{ id: 's', closed: true, faces: faceInputs }] }] });

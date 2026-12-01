@@ -14,7 +14,7 @@ const expectedVolume = (t, join, openTop = false) => {
   return 12000 - (sharpArea + (join === 'arc' ? t * t * (1 - Math.PI / 4) : 0)) * (20 - (openTop ? t : 2 * t));
 };
 const close = (a, b, label, tolerance = 1e-8) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= tolerance, `${label}: ${a} vs ${b}`);
-const hash = brep => createHash('sha256').update(JSON.stringify(brep)).digest('hex');
+const hash = brep => createHash('sha256').update(JSON.stringify(brep, (k, v) => (k === 'lineage' || k === 'analytic') ? undefined : v)).digest('hex');
 function strict(brep, join, openTop = false) {
   const report = checkBrep(brep, { strict: true }); assert.ok(report.valid, report.issues.join('\n'));
   assert.deepEqual(report.counts, join === 'arc'

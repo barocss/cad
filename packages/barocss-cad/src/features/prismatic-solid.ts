@@ -24,7 +24,8 @@ import {
   booleanCurveRegions, curveArrangementVertices, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart,
   type CurveRegion2, type CurveSegment2, type XY,
 } from '../brep/curved-arrangement.js';
-import { BrepError, buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { buildProfileLoop, capSurface, extrudedSurface, segmentCurve, type ProfileSegment, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { sideName, type SideTags } from '../document/side-names.js';
@@ -166,7 +167,7 @@ const profileSegment = (s: CurveSegment2, start: XY, end: XY): ProfileSegment =>
 type Tag = 'lowerWall' | 'upperWall' | 'upFace' | 'downFace' | 'strut';
 /** pcurve is null for struts until their final extent is known (u is their wall parameter). */
 interface Use { key: string; sense: 'forward' | 'reversed'; pcurve: Curve | null; u?: number; face: number; tag: Tag; start: string; end: string; startRoot?: string; endRoot?: string }
-interface FaceDraft { id: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer' | 'inner'; uses: Use[] }[]; volume: number; cap?: { region: CurveRegion2; z: number }; wall?: { za: number; zb: number }; base: string; key: Point; name?: string }
+interface FaceDraft { id: string; surface: Surface; sense: 'forward' | 'reversed'; analytic?: AnalyticSurfaceDescriptor; loops: { kind: 'outer' | 'inner'; uses: Use[] }[]; volume: number; cap?: { region: CurveRegion2; z: number }; wall?: { za: number; zb: number }; base: string; key: Point; name?: string }
 
 /** The solid as a B-rep: walls on extruded lines and arcs, planar caps, pcurves on every coedge. */
 export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?: string } = {}): Brep {
@@ -247,7 +248,15 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
         hUse(k, !forward, iHi, f, 'lowerWall', pc([0, 1, 0], [1, 1, 0])),
         ...[...run].reverse().map(c => strutUse(c.sStart, false, uStart)),
       ];
-      faces.push({ id: fid, surface: extrudedSurface(curveOf(k, za, fid), za, zb, fid), sense: forward ? 'forward' : 'reversed', loops: [{ kind: 'outer', uses: loop }], volume: 0, wall: { za, zb },
+      const wallSurface = extrudedSurface(curveOf(k, za, fid), za, zb, fid);
+      const wallSense = forward ? 'forward' as const : 'reversed' as const;
+      const seg = pieces[k].seg;
+      const wallAnalytic = seg.kind === 'line'
+        ? planeDescriptorFromBilinear(wallSurface, wallSense)
+        : seg.kind === 'arc'
+          ? analyticCylinder([seg.c[0], seg.c[1], za], [0, 0, 1], seg.r, (seg.sweep > 0) === forward ? 1 : -1)
+          : undefined;
+      faces.push({ id: fid, surface: wallSurface, sense: wallSense, ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [{ kind: 'outer', uses: loop }], volume: 0, wall: { za, zb },
         base: run[0].tag ?? `${id}.wall`, key: [mid[0], mid[1], (za + zb) / 2] });
     }
   }
@@ -266,7 +275,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       }) }));
       // Naming uses the authored stored height, not geometric proximity to another cap.
       const q = interiorPoint(region), source = (solid.caps ?? []).find(cp => cp.z === z && cp.regions.some(r => inRegion(q, r)));
-      faces.push({ id: fid, surface: capSurface({ min: [x0, y0], max: [x1, y1] }, z, fid, up), sense: 'forward', loops, volume: (up ? 1 : -1) * regionArea(region) * z, cap: { region, z },
+      faces.push({ id: fid, surface: capSurface({ min: [x0, y0], max: [x1, y1] }, z, fid, up), sense: 'forward', analytic: analyticPlane([x0, y0, z], [0, 0, up ? 1 : -1], up ? [1, 0, 0] : [0, 1, 0], up ? [0, 1, 0] : [1, 0, 0]), loops, volume: (up ? 1 : -1) * regionArea(region) * z, cap: { region, z },
         base: source?.tag ?? `${id}.${up ? 'top' : 'bottom'}`, key: [q[0], q[1], z] });
     });
   });
@@ -371,7 +380,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     if (best < 0) throw new BrepError('TOPOLOGY', 'a cavity shell lies in no body');
     bodies[best].cavities.push(cavity);
   }
-  const faceInput = (i: number): BrepFaceInput => ({ id: faces[i].id, name: faces[i].name, surface: faces[i].surface, sense: faces[i].sense,
+  const faceInput = (i: number): BrepFaceInput => ({ id: faces[i].id, name: faces[i].name, surface: faces[i].surface, sense: faces[i].sense, ...(faces[i].analytic ? { analytic: faces[i].analytic } : {}),
     loops: faces[i].loops.map((l): BrepLoopInput => ({ kind: l.kind, uses: l.uses.map(u => ({ edge: edgeIds.get(u.key)!, sense: u.sense, pcurve: u.pcurve! })) })) });
   const brep = buildBrep({
     source: { family: 'prismatic-solid', id }, vertices, edges,

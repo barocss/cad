@@ -5,7 +5,8 @@
 // seams); a partial turn gets two planar end caps. The profile may reach the axis at vertices (poles:
 // spheres, cone tips, discs) and run along it (axis segments bound no wall; the caps of a partial turn
 // share them), but not touch or cross it anywhere else.
-import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, flipAnalyticDescriptor } from '../brep/analytic-descriptor.js';
 import { curveTolerance, intersectSegments, locateInRegion, segStart, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from '../brep/planar-arrangement.js';
 import { sideName, SIDE_TAG } from '../document/side-names.js';
@@ -71,6 +72,7 @@ function revolveHollow(input: RevolveInput, clearance?: SweepClearance): Brep {
   const faceInputs = (b: Brep, inward: boolean): BrepFaceInput[] => {
     const loops = new Map(b.loops.map(l => [l.id, l])), coedges = new Map(b.coedges.map(c => [c.id, c]));
     return b.faces.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: inward ? reverse(f.sense) : f.sense,
+      ...(f.analytic ? { analytic: inward ? flipAnalyticDescriptor(f.analytic) : f.analytic } : {}),
       loops: f.loops.map(lid => {
         const loop = loops.get(lid)!, uses = loop.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; });
         return { kind: loop.kind, uses: inward ? uses.reverse().map(u => ({ edge: u.edge, sense: reverse(u.sense) })) : uses };
@@ -234,7 +236,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
   const curveOf = new Map(edges.map(e => [e.id, e.curve]));
 
   // Faces: the wall of every profile segment over every part, and the end caps of a partial turn.
-  const faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer' | 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
+  const faces: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; analytic?: AnalyticSurfaceDescriptor; loops: { kind: 'outer' | 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
   const orient = (uses: { edge: string; sense: 'forward' | 'reversed' }[], outward: Point) => {
     const area = loopVectorArea(uses.map(u => ({ curve: curveOf.get(u.edge)!, sense: u.sense })));
     return dot(area, outward) >= 0 ? uses : [...uses].reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
@@ -245,6 +247,28 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
     const c = profileCurves[i], [t0, t1] = curveDomain(c), mid = evaluateCurve(c, (t0 + t1) / 2), ahead = evaluateCurve(c, (t0 + t1) / 2 + (t1 - t0) * 1e-4);
     const tan = unit(sub(ahead, mid)), right: Point = [tan[1], -tan[0], 0]; // outward in the sketch plane (material on the left)
     const [nh, nr] = [dot(right, D), dot(right, S)], [h0, r0] = toHR(seg.start), [h1, r1] = toHR(seg.end);
+    let wallAnalytic: AnalyticSurfaceDescriptor | undefined;
+    if (seg.kind === 'line') {
+      if (Math.abs(h1 - h0) <= 1e-12 * Math.max(1, Math.abs(h0))) {
+        wallAnalytic = analyticPlane(add(A0, scale(D, h0)), scale(D, nh >= 0 ? 1 : -1));
+      } else if (Math.abs(r1 - r0) <= 1e-12 * Math.max(1, r0, r1)) {
+        const radius = (r0 + r1) / 2;
+        if (radius > 0) wallAnalytic = analyticCylinder(A0, D, radius, nr >= 0 ? 1 : -1);
+      } else {
+        const dh = h1 - h0, dr = r1 - r0, halfAngle = Math.atan2(Math.abs(dr), Math.abs(dh));
+        if (halfAngle > 0 && halfAngle < Math.PI / 2) {
+          const incAxis = dr * dh > 0 ? D : scale(D, -1);
+          const minH = r0 <= r1 ? h0 : h1, minR = Math.max(0, Math.min(r0, r1));
+          wallAnalytic = analyticCone(add(A0, scale(D, minH)), incAxis, minR, halfAngle, nr >= 0 ? 1 : -1);
+        }
+      }
+    } else if (seg.kind === 'arc') {
+      const [hc, rc] = toHR(seg.center), [hm, rm] = toHR(mid);
+      const outSign: 1 | -1 = (hm - hc) * nh + (rm - rc) * nr >= 0 ? 1 : -1;
+      const center = add(A0, scale(D, hc));
+      if (Math.abs(rc) <= 1e-9 * Math.max(1, seg.radius)) wallAnalytic = analyticSphere(center, seg.radius, outSign);
+      else if (rc > 0) wallAnalytic = analyticTorus(center, D, rc, seg.radius, outSign);
+    }
     for (let k = 0; k < parts; k++) {
       const phi0 = stations[k], phi1 = stations[k + 1], pm = (phi0 + phi1) / 2;
       const outward = add(scale(D, nh), add(scale(S, nr * Math.cos(pm)), scale(z, nr * Math.sin(pm))));
@@ -265,7 +289,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
       // A pole end has no arc edge: the loop passes through the pole vertex.
       const uses = orient(([{ edge: pid(k, i), sense: 'forward' }, pole[(i + 1) % n] ? null : { edge: aid(k, (i + 1) % n), sense: 'forward' }, { edge: pid(k + 1, i), sense: 'reversed' }, pole[i] ? null : { edge: aid(k, i), sense: 'reversed' }] as const)
         .filter(u => u !== null).map(u => ({ edge: u!.edge, sense: u!.sense as 'forward' | 'reversed' })), outward);
-      faces.push({ id: `${id}_f${i}_${k}`, name: tags && built.length === 1 ? `${sideOf(i)}#${i * parts + k + 1}` : parts > 1 ? `${sideOf(i)}#${k + 1}` : sideOf(i), surface, sense: senseFor(surface, outward), loops: [{ kind: 'outer', uses }] });
+      faces.push({ id: `${id}_f${i}_${k}`, name: tags && built.length === 1 ? `${sideOf(i)}#${i * parts + k + 1}` : parts > 1 ? `${sideOf(i)}#${k + 1}` : sideOf(i), surface, sense: senseFor(surface, outward), ...(wallAnalytic ? { analytic: wallAnalytic } : {}), loops: [{ kind: 'outer', uses }] });
     }
   });
   if (!full) for (const [k, name] of [[0, 'start'], [parts, 'end']] as const) {
@@ -275,7 +299,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
     const p = (h: number, r: number): Point => add(add(A0, scale(D, h)), scale(radial, r));
     const surface: Surface = { kind: 'surface', id: `${id}_${name}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(ha, ra), p(ha, rb)], [p(hb, ra), p(hb, rb)]], weights: [[1, 1], [1, 1]] };
     const uses = orient(loop.map((_, i) => ({ edge: pid(k, i), sense: 'forward' as const })), outward);
-    faces.push({ id: `${id}_${name}`, name: `${id}.${name}`, surface, sense: senseFor(surface, outward), loops: [{ kind: 'outer', uses }] });
+    faces.push({ id: `${id}_${name}`, name: `${id}.${name}`, surface, sense: senseFor(surface, outward), analytic: analyticPlane(A0, unit(outward)), loops: [{ kind: 'outer', uses }] });
   }
   const brep = buildBrep({ source: { family: 'revolve', id }, vertices, edges: edges.map(e => ({ ...e, name: e.id })),
     bodies: [{ id: `${id}_body`, kind: 'solid', shells: [{ id: 's', closed: true, faces }] }] });

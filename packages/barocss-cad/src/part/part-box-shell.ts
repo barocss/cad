@@ -1,5 +1,6 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { checkBrep, type Brep } from '../brep/brep-core.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { cardinalBoxOf, type BoxSide, type CardinalBox } from '../brep/cardinal-box.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { cross } from '../core/vec3.js';
@@ -300,7 +301,7 @@ export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
   const solid = booleanPrismatic(stock, namedBoxPrism(cavity, innerNames), 'difference');
   const brep = brepFromPrismatic(solid, { id });
   checkTwoOpeningBoxShell(brep, source, box, cavity, openings, { primary: openings[top], secondary: openings[vertical], tube }, id, fail);
-  return { solid, brep };
+  return { solid, brep: attachOperationLineage(brep, [source], id, 'shell-walls') };
 }
 
 /** Validate exact world supports and canonical rim roles after either direct construction or signed placement. */
