@@ -95,5 +95,5 @@ test('adjacent repeated knots preserve speed refusal, clearance and the two-trip
     controlPoints: [...tripleFirst.controlPoints.slice(0, 6), [60, 12, 11], ...tripleFirst.controlPoints.slice(6)],
     weights: [...tripleFirst.weights.slice(0, 6), 1, ...tripleFirst.weights.slice(6)] };
   assert.throws(() => evaluateCadPart(document(twoTriples)),
-    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL' && /entries counting repeats/.test(error.message));
+    error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_RAIL' && /same velocity/.test(error.message));
 });
