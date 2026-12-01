@@ -19,6 +19,7 @@ import type { EngineClient } from '../engine/client';
 import { downloadBytes, lumpStls, meshToStl } from '../ui/files';
 import { createStepPreparation, type StepPreview, type StepMeshes } from './stepExportPreparation';
 import { createEditableStepPreparation, type EditableStepPreview } from './editableStepPreparation';
+import { computeStlApproximation } from './stlApproximation';
 import { writeDocumentFile } from './documentFile';
 import { buildReleaseEvidenceBundle } from './releaseEvidenceBundle';
 
@@ -101,6 +102,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const stlPlacedHint = stlQuality === 'automatic' ? stlPlacedLoss : 'Draft, Standard and Fine require no visible placed parts.';
   const stlTargets = bodies.map(body => ({ key: body.key, name: bodyName(doc, body), type: bodyTopologyLabel(body), boundaries: nativeBoundaryLabel(body), open: !!body.topology?.openShells, hidden: !!lookOf(doc, body).hidden }));
   const stlLossHint = stlHasPlacedParts ? `${stlPlacedHint} ${stlMeshLoss}` : stlMeshLoss;
+  const stlApproximation = computeStlApproximation(bodies, stlQuality, stlHasPlacedParts);
   const stlGeneration = useRef(0), stlPending = useRef(false), stlCancelButton = useRef<HTMLButtonElement>(null);
   const cancelStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlAsk(false); };
   const askStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlQuality('automatic'); setStlAsk(true); };
@@ -291,7 +293,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const changeStlQuality = (value: string) => {
     if (value === 'automatic' || value === '8' || value === '16' || value === '32') { stlGeneration.current++; setStlQuality(value); }
   };
-  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlBusy, stlLossHint, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality,
+  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality,
     askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf, exportReleaseBundle, releaseBundleBusy,
     editablePreview, saveEditableCopy: copyControl.current.save,
     editableCopy: (doc.nodes.length === 1 && doc.nodes[0].kind === 'import') || editableStepSourceShape(doc)
