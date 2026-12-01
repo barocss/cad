@@ -17,7 +17,7 @@ import { circleFromCommonWeightGauge } from './brep-circle-gauge.js';
 //                      turns by more than 1.5 steps bisected conformingly
 //   other faces        refused (BrepError GEOMETRY): poles, seams inside one face, edges off the surface
 import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-core.js';
-import { evaluateCurve, curveDomain, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
+import { curveEvaluator, evaluateCurve, curveDomain, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
@@ -177,10 +177,45 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   assertBoundaryBindings(brep);
   const perQuarter = Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
   const edges = new Map(brep.edges.map(e => [e.id, e])), loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
+  const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
+  const subsetOnly = only !== null && !retainedEdgeParameters && !capacity;
+  let activeEdges: Set<string> | null = null;
+  let refiningFaces: Set<string> | null = null;
+  let neededEdges: Set<string> | null = null;
+  if (subsetOnly) {
+    activeEdges = new Set<string>();
+    for (const f of brep.faces) {
+      if (!only.has(f.id)) continue;
+      for (const eid of edgesOf.get(f.id)!) activeEdges.add(eid);
+    }
+    refiningFaces = new Set<string>();
+    neededEdges = new Set<string>(activeEdges);
+    for (const f of brep.faces) {
+      const fe = edgesOf.get(f.id)!;
+      let touch = only.has(f.id);
+      if (!touch) for (const eid of fe) if (activeEdges.has(eid)) { touch = true; break; }
+      if (touch) {
+        refiningFaces.add(f.id);
+        for (const eid of fe) neededEdges.add(eid);
+      }
+    }
+  }
   // Faces on a cylinder that are not two rails with straight sides: triangulated in their (r·θ, height) domain.
   const trimmed = new Map<string, CylinderFrame>(), ruledCylinders = new Map<string, CylinderFrame>();
-  const params = new Map(brep.edges.map(e => [e.id, edgeParameters(e.curve, perQuarter, capacity, e.id)]));
+  const params = new Map<string, number[]>();
+  for (const e of brep.edges) {
+    if (neededEdges && !neededEdges.has(e.id)) continue;
+    params.set(e.id, edgeParameters(e.curve, perQuarter, capacity, e.id));
+  }
+  const curveEvs = new Map<string, (t: number) => Point>();
+  const curveEvOf = (e: BrepEdge): (t: number) => Point => {
+    let ev = curveEvs.get(e.id);
+    if (!ev) { ev = curveEvaluator(e.curve); curveEvs.set(e.id, ev); }
+    return ev;
+  };
   for (const face of brep.faces) {
+    if (refiningFaces && !refiningFaces.has(face.id)) continue;
     if (face.surface.kind === 'facets' || planar(face.surface)) continue;
     const frame = cylinderFrame(face.surface); if (!frame) continue;
     if (railsOf(face, loops, coedges, edges) === undefined) trimmed.set(face.id, frame);
@@ -190,6 +225,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   // Straight rails of a curved ruled face (a loft's side): sampled as finely as its other rail, or a
   // quarter turn's worth when both are straight (a twisted side), so the strip can follow the surface.
   for (const face of brep.faces) {
+    if (refiningFaces && !refiningFaces.has(face.id)) continue;
     if (face.surface.kind === 'facets' || planar(face.surface) || trimmed.has(face.id) || flat(face.surface)) continue;
     const rails = railsOf(face, loops, coedges, edges); if (rails === undefined) continue;
     const ids = rails.map(r => coedges.get(loops.get(face.loops.find(l => loops.get(l)!.kind === 'outer')!)!.coedges[r])!.edge);
@@ -210,7 +246,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       if (!isLine(o.curve)) {
         // At the other rail's samples' parameters across, so that both rails pair point for point.
         capacity?.check('edge-stations', id, params.get(o.id)!.length);
-        const there = params.get(o.id)!.map(t => evaluateCurve(o.curve, t)), io = frame.isoOf(there), ie = frame.isoOf([a, add3(a, d)]);
+        const oEv = curveEvOf(o);
+        const there = params.get(o.id)!.map(t => oEv(t)), io = frame.isoOf(there), ie = frame.isoOf([a, add3(a, d)]);
         if (io >= 0 && ie >= 0 && (io >> 1) === (ie >> 1) && io !== ie) {
           const ts = there.map(p => frame.project(io, p)[0]).map(u => frame.point(ie, u)).map(p => t0 + (t1 - t0) * dot(sub(p, a), d) / dd).sort((x, y) => x - y);
           ts[0] = t0; ts[ts.length - 1] = t1; params.set(id, ts); return;
@@ -228,19 +265,44 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   // midpoint added to its edge, which both faces share, and those faces are tessellated again (PERF3 A5: only those;
   // a face's mesh reads its own loops' samples only, so the others' stand, and the mesh is the same).
   // (Not an edge of a facet face: its points are the mesh's own, which it triangulates as they are.)
-  for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
   const facetEdges = new Set(brep.faces.filter(f => f.surface.kind === 'facets').flatMap(f => f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge))));
-  const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
   const sampled = (e: BrepEdge): Point[] => {
-    capacity?.check('edge-stations', e.id, params.get(e.id)!.length);
-    const s = params.get(e.id)!.map(t => evaluateCurve(e.curve, t)), a = vertexPoint.get(e.vertices[0]), b = vertexPoint.get(e.vertices[1]);
+    const ts = params.get(e.id)!;
+    capacity?.check('edge-stations', e.id, ts.length);
+    const ev = curveEvOf(e);
+    const s = new Array<Point>(ts.length);
+    for (let i = 0; i < ts.length; i++) s[i] = ev(ts[i]);
+    const a = vertexPoint.get(e.vertices[0]), b = vertexPoint.get(e.vertices[1]);
     if (a && s.length) s[0] = [a[0], a[1], a[2]];
     if (b && s.length > 1) s[s.length - 1] = [b[0], b[1], b[2]];
     return s;
   };
-  const samples = new Map(brep.edges.map(e => [e.id, sampled(e)])), segIndex = new Map<string, [string, number]>();
-  const index = (id: string, add: boolean) => { const sm = samples.get(id)!; for (let j = 0; j + 1 < sm.length; j++) { capacity?.check('segment-entries', '', segIndex.size + (add ? 1 : 0)); const k = segmentKey(sm[j], sm[j + 1]); if (add) segIndex.set(k, [id, j]); else if (segIndex.get(k)?.[0] === id) segIndex.delete(k); } };
-  for (const e of brep.edges) if (!facetEdges.has(e.id)) index(e.id, true);
+  const samples = new Map<string, Point[]>(), segIndex = new Map<string, [string, number]>(), edgeKeys = new Map<string, string[]>();
+  const targetEdges = activeEdges ? brep.edges.filter(e => activeEdges!.has(e.id)) : brep.edges;
+  for (const e of targetEdges) samples.set(e.id, sampled(e));
+  const index = (id: string, add: boolean) => {
+    const sm = samples.get(id)!;
+    if (add) {
+      const keys = new Array<string>(Math.max(0, sm.length - 1));
+      for (let j = 0; j + 1 < sm.length; j++) {
+        capacity?.check('segment-entries', '', segIndex.size + 1);
+        const k = segmentKey(sm[j], sm[j + 1]);
+        keys[j] = k;
+        segIndex.set(k, [id, j]);
+      }
+      edgeKeys.set(id, keys);
+    } else {
+      const keys = edgeKeys.get(id);
+      if (keys) {
+        for (let j = 0; j < keys.length; j++) {
+          const k = keys[j];
+          if (segIndex.get(k)?.[0] === id) segIndex.delete(k);
+        }
+        edgeKeys.delete(id);
+      }
+    }
+  };
+  for (const e of targetEdges) if (!facetEdges.has(e.id)) index(e.id, true);
   // Each face's mesh, kept from round to round (local indices), joined in the faces' order at the end.
   interface FaceMesh { positions: number[]; normals: number[]; indices: number[]; faces: BrepMeshFace[] }
   const meshes = new Map<string, FaceMesh>();
@@ -411,12 +473,15 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     if (!splits.size) {
       // (For mass quadrature: each segment between an edge's samples with its curve and parameters, so the curved
       // strip between the chord and the edge can be integrated too.)
-      if (segments) for (const e of brep.edges) {
-        const ts = params.get(e.id)!, s = samples.get(e.id)!;
-        for (let j = 0; j + 1 < s.length; j++) { capacity?.check('segment-entries', '', segments.size + 1); segments.set(segmentKey(s[j], s[j + 1]), { curve: e.curve, from: s[j], tFrom: ts[j], tTo: ts[j + 1] }); }
+      if (segments) for (const e of targetEdges) {
+        const ts = params.get(e.id)!, s = samples.get(e.id)!, keys = edgeKeys.get(e.id);
+        for (let j = 0; j + 1 < s.length; j++) {
+          capacity?.check('segment-entries', '', segments.size + 1);
+          segments.set(keys ? keys[j] : segmentKey(s[j], s[j + 1]), { curve: e.curve, from: s[j], tFrom: ts[j], tTo: ts[j + 1] });
+        }
       }
       if (retainedEdgeParameters) for (const edge of brep.edges) retainedEdgeParameters.set(edge, params.get(edge.id)!);
-      return { ...joined(brep.faces.flatMap(f => meshes.get(f.id) ?? []), capacity), edges: brep.edges.map(e => ({ edgeId: e.id, points: new Float64Array(samples.get(e.id)!.flat()) })) };
+      return { ...joined(brep.faces.flatMap(f => meshes.get(f.id) ?? []), capacity), edges: targetEdges.map(e => ({ edgeId: e.id, points: new Float64Array(samples.get(e.id)!.flat()) })) };
     }
     if (curvedSplit) curvedRounds++;
     if (planarSplit) planarRounds++;
