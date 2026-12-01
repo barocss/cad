@@ -23,7 +23,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { joined } from './general-shell.js';
-import { edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE } from './offset-cavity.js';
+import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE } from './offset-cavity.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
@@ -58,7 +58,9 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   if (exits.length) {
     for (const f0 of exits) {
       // (Each on the body as extended so far: an earlier prism's glue renames its faces.)
-      const f = work.faces.find(x => x.name === f0.name)!, g = planeOf(f) ?? refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${f.name} lies beside a smooth region and is not a plane: opening there is not supported yet`);
+      const fInit = work.faces.find(x => x.name === f0.name)!, g = planeOf(fInit) ?? refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${fInit.name} lies beside a smooth region and is not a plane: opening there is not supported yet`);
+      work = splitDenseFaceEdges(work, fInit);
+      const f = work.faces.find(x => x.name === f0.name)!;
       const prism = prismOn(work, f, g.n, 2 * t, `${id}_x${exits.indexOf(f0)}`);
       work = glueAtSharedFace(work, prism, work.source) ?? refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${f.name} could not be extended through`);
       opened.delete(f.name!); opened.add(`${f.name}.ext`);
@@ -176,6 +178,92 @@ function bandOf(n: Point, o: Point, t: number, L: number, id: string): Brep {
   const sq: XY[] = [[-L, -L], [L, -L], [L, L], [-L, L]], ring: CurveSegment2[] = sq.map((a, i) => ({ kind: 'line' as const, a, b: sq[(i + 1) % 4] }));
   const box = brepFromPrismatic(prismaticExtrude([ring], -t, OUT * t), { id });
   return transformBrep(box, { matrix: [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]], offset: [foot[0], foot[1], foot[2]] });
+}
+
+/**
+ * Split any boundary edge of planar face `f` whose curve has more than 16 control points into exact <=16-pole pieces so
+ * `prismOn` builds valid ruled side surfaces (within validateSurface's 2..16 U control point cap) that glue 1-to-1.
+ */
+function splitDenseFaceEdges(body: Brep, f: BrepFace): Brep {
+  const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e]));
+  const splitMap = new Map<string, { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string }[]>();
+  const extraVerts: { id: string; point: Point; tolerance: number }[] = [];
+  const usedIds = new Set(f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge)));
+  for (const eid of usedIds) {
+    const e = edges.get(eid)!;
+    if (e.curve.controlPoints.length <= 16) continue;
+    const ts = chunksOf(e.curve);
+    if (ts.length <= 2) continue;
+    const pieces: { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string }[] = [];
+    const vids: string[] = [e.vertices[0]];
+    for (let k = 1; k + 1 < ts.length; k++) {
+      const vid = `${e.id}_spv${k}`;
+      vids.push(vid);
+      extraVerts.push({ id: vid, point: evaluateCurve(e.curve, ts[k]), tolerance: e.tolerance });
+    }
+    vids.push(e.vertices[1]);
+    for (let k = 0; k + 1 < ts.length; k++) {
+      const pid = `${e.id}_sp${k}`;
+      const cid = pid.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
+      const piece: { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string } = {
+        id: pid,
+        curve: curvePiece(e.curve, ts[k], ts[k + 1], cid),
+        vertices: [vids[k], vids[k + 1]],
+        tolerance: e.tolerance,
+      };
+      if (e.name !== undefined) piece.name = `${e.name}#sp${k + 1}`;
+      pieces.push(piece);
+    }
+    splitMap.set(eid, pieces);
+  }
+  if (!splitMap.size) return body;
+  const newEdges: { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string }[] = [];
+  for (const e of body.edges) {
+    const pieces = splitMap.get(e.id);
+    if (pieces) {
+      for (const p of pieces) newEdges.push(p);
+    } else {
+      const item: { id: string; curve: Curve; vertices: [string, string]; tolerance: number; name?: string } = {
+        id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]], tolerance: e.tolerance,
+      };
+      if (e.name !== undefined) item.name = e.name;
+      newEdges.push(item);
+    }
+  }
+  return buildBrep({
+    source: body.source,
+    vertices: [...body.vertices.map(v => ({ id: v.id, point: v.point, tolerance: v.tolerance })), ...extraVerts],
+    edges: newEdges,
+    bodies: body.bodies.map(b => ({
+      id: b.id,
+      kind: b.kind,
+      shells: b.shells.map(shId => {
+        const sh = body.shells.find(s => s.id === shId)!;
+        return {
+          id: sh.id,
+          closed: sh.closed,
+          faces: sh.faces.map(fid => {
+            const face = body.faces.find(x => x.id === fid)!;
+            const faceLoops = face.loops.map(lid => {
+              const l = loops.get(lid)!;
+              const uses: { edge: string; sense: 'forward' | 'reversed'; pcurve?: typeof body.coedges[number]['pcurve'] }[] = [];
+              for (const cid of l.coedges) {
+                const c = coedges.get(cid)!, pieces = splitMap.get(c.edge);
+                if (!pieces) { uses.push({ edge: c.edge, sense: c.sense, pcurve: c.pcurve }); continue; }
+                if (c.sense === 'forward') {
+                  for (let i = 0; i < pieces.length; i++) uses.push({ edge: pieces[i].id, sense: c.sense });
+                } else {
+                  for (let i = pieces.length - 1; i >= 0; i--) uses.push({ edge: pieces[i].id, sense: c.sense });
+                }
+              }
+              return { kind: l.kind, uses };
+            });
+            return { id: face.id, surface: face.surface, sense: face.sense, loops: faceLoops, name: face.name, analytic: face.analytic };
+          }),
+        };
+      }),
+    })),
+  });
 }
 
 /**

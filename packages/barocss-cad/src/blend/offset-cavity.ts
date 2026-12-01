@@ -404,7 +404,7 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
  * The piece of a NURBS curve between parameters a < b, exactly: each knot inserted to the full multiplicity there
  * (Boehm, on the homogeneous points), the middle segment kept.
  */
-function curvePiece(curve: Curve, a: number, b: number, id: string): Curve {
+export function curvePiece(curve: Curve, a: number, b: number, id: string): Curve {
   let K = [...curve.knots], P = curve.controlPoints.map((p, i) => [p[0] * curve.weights[i], p[1] * curve.weights[i], p[2] * curve.weights[i], curve.weights[i]]);
   const p = curve.degree;
   for (const x of [a, b]) {
@@ -498,7 +498,7 @@ function exactFold(exacts: readonly Exact[], t: number): number {
   return min;
 }
 /** A curve's parameters cut so no piece has more control points than a surface may (a band on each). */
-function chunksOf(c: Curve): number[] {
+export function chunksOf(c: Curve): number[] {
   const [c0, c1] = curveDomain(c), ts = [c0];
   if (c.controlPoints.length <= MAX_POLES) return [c0, c1];
   // (A piece from knot a to b has degree + 1 poles and one more for each knot between, counted with multiplicity.)
