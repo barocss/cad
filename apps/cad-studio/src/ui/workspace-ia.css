@@ -17,7 +17,7 @@
 }
 
 .studio.ia-3panel .quick-params {
-  bottom: 94px;
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 28px);
   left: calc(var(--rail-w, 116px) + 22px);
 }
 
@@ -136,6 +136,18 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* Keep collapsed dock strip between stage and right ChatColumn so it never covers Chat controls. */
+.studio.ia-3panel .dock-strip {
+  order: 1;
+  position: relative;
+  right: auto;
+  top: auto;
+  flex: none;
+  margin-top: 36px;
+  pointer-events: auto;
+  z-index: 4;
 }
 
 /* Right-side split AI Copilot column */

@@ -1394,7 +1394,8 @@ export function useStudioSessionController() {
   const chatColumnShown = columnShown(chat, openProposals, decidedProposals, decidedShown);
   const leftPanelHidden = drawing;
   const leftPanelWidth = leftPanelHidden ? 0 : (browserOpen ? LEFT_PANEL_WIDTH : LEFT_STRIP);
-  const dockDocked = layout.dockDocked(chatColumnShown ? layout.chatShown : 0, leftPanelWidth);
+  const dockHidden = drawing && !stepAsk && !routePanelOpen;
+  const dockDocked = !dockHidden && layout.dockDocked(chatColumnShown ? layout.chatShown : 0, leftPanelWidth);
   useEffect(() => {
     if (!measurementFocus) return;
     const panel = document.querySelector<HTMLElement>('aside[aria-label="Measurement"], aside[aria-label="Pinned measurement"]');
@@ -1494,7 +1495,7 @@ export function useStudioSessionController() {
     : !isolationSelection ? 'Select a visible placed instance to isolate.' : undefined;
 
   const browserPlacement = BROWSER_PLACEMENT;
-  const dockEdge = dockDocked ? 0 : CHAT_STRIP + (layout.dockSheet ? layout.dockWidth : 0);
+  const dockEdge = dockHidden || dockDocked ? 0 : (layout.dockSheet ? layout.dockWidth : 0);
   const historyLeft = HISTORY_LEFT_RAIL;
   const historyLayout = useFeatureHistoryLayout({
     nodes: doc.nodes, marker, sketching: !!sketch, commandActive: !!active, rendering,
@@ -1842,7 +1843,7 @@ export function useStudioSessionController() {
     previewReference, settleRef, showRefChoices, referencePreview, clearReferencePreview, receiveReferenceLabels,
     proposals, ghost, proposalOverlay, proposalBusy, isStale, partEval, acceptIt, rejectIt,
     openProposals, decidedProposals, proposalReviewRecovery,
-    chatColumnShown, dockDocked, dockEdge, historyLeft,
+    chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft,
     chatRunning, setChatRunning, chatOutbox, setChatOutbox, chatRowFiles,
     reopenedTaskRun, decidedTaskRun, approvalAttachments, saveAcceptanceScope, reviewView,
     browserSummaryOpen, browserSummaryReady, browserProposalIdle,

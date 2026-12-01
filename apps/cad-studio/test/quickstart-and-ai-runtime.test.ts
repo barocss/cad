@@ -314,7 +314,20 @@ test('QuickstartOverlay, AiRuntimePopover, and QuickParameterSliders render expe
   assert.match(overlayHtml, /Import \.step \/ \.bcad \/ Photo/);
   assert.match(overlayHtml, /Blank Sketch/);
   assert.match(overlayHtml, /Local MCP Connected/);
-  assert.match(overlayHtml, /Generate/);
+  assert.match(overlayHtml, /<button[^>]*class="primary quickstart-submit"[^>]*disabled=""[^>]*>Generate<\/button>/);
+
+  const offlineOverlayHtml = renderToStaticMarkup(createElement(QuickstartOverlay, {
+    runtimeSettings: settings,
+    resolvedRuntime: negotiateAiRuntime({ settings, localStatus: { enabled: false } }),
+    onUpdateRuntime: () => {},
+    onRefreshLocal: () => {},
+    onSubmitPrompt: () => {},
+    onSelectCard: () => {},
+    onDropFiles: () => {},
+    onDismiss: () => {},
+  }));
+  assert.match(offlineOverlayHtml, /<button[^>]*class="primary quickstart-submit"[^>]*>Connect AI<\/button>/);
+  assert.doesNotMatch(offlineOverlayHtml, /<button[^>]*class="primary quickstart-submit"[^>]*disabled[^>]*>Connect AI<\/button>/);
 
   const popoverHtml = renderToStaticMarkup(createElement(AiRuntimePopover, {
     settings,
