@@ -38,6 +38,7 @@ import { revolveProfile } from '../features/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
+import { isCliffEndConcave, solveCliffSection, type CliffSectionResult } from './cliff-fillet.js';
 import { acrossOf, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -205,7 +206,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -459,9 +460,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const e = body.edges.find(x => x.id === eid)!, [E0, E1] = ends(e), L = len(sub(E1.x, E0.x));
     if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`);
   }
-  if (kind === 'fillet' && !options.radii) {
-    validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom);
-  }
+  const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver);
+  const cliffPlans = kind === 'fillet' && !options.radii
+    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff)
+    : new Map<string, StraightCliffPlan>();
   // R10.3a (D92): two finished edges meeting at an inside corner of the face they share, where the edge between their
   // other faces (not finished) turns the other way to the fillet — convex for a concave fillet (a lug's corner standing
   // on a tube), concave for a convex one: the ball rolls round that edge from one to the other, and they are one chain.
@@ -668,9 +670,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const clipAt = [0, 1].map(i => (pair === 'planes' || pair === 'translational') && !sharedCorner[i] && !continues(e, i === 0 ? E0 : E1).some(o => chain.has(o.id)) && endPlanes[i] && endKind[i] === (convex ? 'wall' : 'ends') ? endPlanes[i] : null);
     const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
-    const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer)
+    const cliffPlan = cliffPlans.get(e.id);
+    const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer, cliffPlan)
       : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, runs, size, id, scaleMM)
-      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer)
+      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom)
       : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer);
     for (const [i, pl] of clipAt.entries()) if (pl && !(trim && trim[i])) {
       const end = i === 0 ? E0 : E1, kept = add(end.x, scale(end.out, 1e-3 * len(sub(E1.x, E0.x))));
@@ -828,6 +831,13 @@ function straightEndRuns(
   return runs;
 }
 
+interface StraightCliffPlan {
+  readonly result: CliffSectionResult;
+  readonly u: Point;
+  readonly v: Point;
+  readonly narrowFaceId: string;
+}
+
 function validateStraightPlanarFillets(
   body: Brep,
   chain: ReadonlyMap<string, Edge>,
@@ -842,10 +852,23 @@ function validateStraightPlanarFillets(
   facesOf: (edge: Edge) => string[],
   continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
   geom: (fid: string) => Geo,
-): void {
+  allowCliff = false,
+): Map<string, StraightCliffPlan> {
   let bestRefusal: { message: string; diagnostic: KernelDiagnostic; limit: number } | null = null;
   let overflowEdgeId: string | null = null;
   const byFace = new Map<string, PlaneFilletCandidate[]>();
+  const plans = new Map<string, StraightCliffPlan>();
+  const faceEdgeCount = new Map<string, number>();
+
+  for (const e of chain.values()) {
+    if (skip.has(e.id)) continue;
+    const uses = usesOf.get(e.id) ?? [];
+    if (uses.length !== 2) continue;
+    for (let k = 0; k < 2; k++) {
+      const fid = uses[k].face.id;
+      faceEdgeCount.set(fid, (faceEdgeCount.get(fid) ?? 0) + 1);
+    }
+  }
 
   for (const e of chain.values()) {
     if (skip.has(e.id)) continue;
@@ -860,6 +883,7 @@ function validateStraightPlanarFillets(
     const half = alpha / 2;
     const setbackFactor = 1 / Math.tan(half);
     const back = size * setbackFactor;
+    let cliff: StraightCliffPlan | undefined;
 
     if (!generalEdges?.includes(e.id)) {
       const lim = { smooth: Infinity };
@@ -869,11 +893,31 @@ function validateStraightPlanarFillets(
         if ((back <= w0 + 1e3 * tol || lim.smooth <= w0 + 1e3 * tol) && (back <= w1 + 1e3 * tol || lim.smooth <= w1 + 1e3 * tol)) {
           if (!overflowEdgeId) overflowEdgeId = e.id;
         } else {
-          const minWall = Math.min(w0, w1);
-          const limit = minWall * Math.tan(half);
-          const message = `edge ${e.name}: fillet ${+size.toFixed(6)} mm is too large for walls of ${+w0.toFixed(6)} and ${+w1.toFixed(6)} mm`;
-          if (!bestRefusal || limit < bestRefusal.limit) {
-            bestRefusal = { message, diagnostic: radiusExceedsFaceDiagnostic([e.name ?? e.id], size, limit), limit };
+          if (allowCliff) {
+            const u = sides[0].w;
+            const perp = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
+            if (len(perp) > 1e-12) {
+              const v = unit(perp);
+              const to2 = (p: Point): [number, number] => [dot(p, u), dot(p, v)];
+              const concave0 = isCliffEndConcave(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
+              const concave1 = isCliffEndConcave(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
+              const res = solveCliffSection([0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n), w0, w1, size, convex, concave0, concave1, 1e3 * tol, true);
+              if (res) {
+                const narrowFaceId = uses[res.narrowIndex].face.id;
+                if ((faceEdgeCount.get(narrowFaceId) ?? 0) <= 1) {
+                  cliff = { result: res, u, v, narrowFaceId };
+                  plans.set(e.id, cliff);
+                }
+              }
+            }
+          }
+          if (!cliff) {
+            const minWall = Math.min(w0, w1);
+            const limit = minWall * Math.tan(half);
+            const message = `edge ${e.name}: fillet ${+size.toFixed(6)} mm is too large for walls of ${+w0.toFixed(6)} and ${+w1.toFixed(6)} mm`;
+            if (!bestRefusal || limit < bestRefusal.limit) {
+              bestRefusal = { message, diagnostic: radiusExceedsFaceDiagnostic([e.name ?? e.id], size, limit), limit };
+            }
           }
         }
       }
@@ -882,9 +926,11 @@ function validateStraightPlanarFillets(
     const run = straightEndRuns(e, uses, E0, E1, convex, chain, atVertex, facesOf, continues, geom);
     for (let k = 0; k < 2; k++) {
       const faceId = uses[k].face.id;
+      if (cliff && faceId === cliff.narrowFaceId) continue;
+      const factor = cliff ? cliff.result.wideContact / size : setbackFactor;
       let list = byFace.get(faceId);
       if (!list) { list = []; byFace.set(faceId, list); }
-      list.push({ edge: e, faceId, p0: E0.x, p1: E1.x, w: sides[k].w, setbackFactor, run });
+      list.push({ edge: e, faceId, p0: E0.x, p1: E1.x, w: sides[k].w, setbackFactor: factor, run });
     }
   }
 
@@ -904,6 +950,7 @@ function validateStraightPlanarFillets(
 
   if (bestRefusal) refuseFillet('RADIUS_EXCEEDS_FACE', bestRefusal.message, bestRefusal.diagnostic);
   if (overflowEdgeId) throw new Overflow(overflowEdgeId);
+  return plans;
 }
 
 function radialRimTangents(edge: Edge, uses: readonly Use[], atVertex: Map<string, Edge[]>,
@@ -1213,23 +1260,26 @@ function named(tool: Brep, id: string, marker: Point | null): Brep {
   return { ...tool, faces: tool.faces.map((f, i) => ({ ...f, name: d[i] <= least + 1e-9 * size ? `${id}.face` : `${id}.tool` })) };
 }
 
-function straightTool(e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, trim: number[] = [0, 0], chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
+function straightTool(e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, trim: number[] = [0, 0], chamfer?: ChamferProfile, cliff?: StraightCliffPlan): { brep: Brep; convex: boolean } {
   const along = unit(sub(Q, P)), sides = intoFaces(e, uses, P, along), L = len(sub(Q, P));
   if (dot(sides[0].w, sides[1].w) < -1 + 1e-9) refuseFillet('TANGENT_FACES', `edge ${e.name}: its faces meet tangentially; there is no corner to finish`);
-  const u = sides[0].w, v = unit(sub(sides[1].w, scale(u, dot(sides[1].w, u)))), z = cross(u, v);
+  const u = cliff ? cliff.u : sides[0].w, v = cliff ? cliff.v : unit(sub(sides[1].w, scale(u, dot(sides[1].w, u)))), z = cross(u, v);
   const to2 = (w: Point): XY => [dot(w, u), dot(w, v)];
   const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
-  const [t1, t2] = kind === 'chamfer'
-    ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
-    : (() => { const t0 = finishSize(sides, size, kind); return [t0, t0] as [number, number]; })();
-  const t = Math.max(t1, t2), g = Math.max(t, size) * 0.5;
-  const profile = cornerProfile([0, 0], to2(sides[0].w), to2(sides[1].w), kind === 'chamfer' ? t1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? t2 : undefined);
+  const [t1, t2] = cliff
+    ? [cliff.result.wideContact, cliff.result.wideContact] as [number, number]
+    : kind === 'chamfer'
+      ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
+      : (() => { const t0 = finishSize(sides, size, kind); return [t0, t0] as [number, number]; })();
+  const t = Math.max(t1, t2), g = cliff ? cliff.result.growth : Math.max(t, size) * 0.5;
+  const profile = cliff ? cliff.result.profile : cornerProfile([0, 0], to2(sides[0].w), to2(sides[1].w), kind === 'chamfer' ? t1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? t2 : undefined);
   // The section's extent past each end: enough to clear a cap face leaning back over the tool.
   // (A corner blend takes over the last stretch before a vertex: there the tool is cut back by `trim`.)
   const extent = (t + 2 * g) * 2, zq = dot(sub(Q, P), z), ext0 = reach[0] * extent - trim[0], ext1 = reach[1] * extent - trim[1];
   const [z0, z1] = zq > 0 ? [-ext0, L + ext1] : [-L - ext1, ext0];
-  const prism = brepFromPrismatic(prismaticFromProfile({ outer: profile, height: z1 - z0, from: z0, tag: `${id}_t` }), { id: `${id}_t` });
+  const prism = brepFromPrismatic(prismaticFromProfile({ outer: profile, height: z1 - z0, from: z0, tag: `${id}_t`, ...(cliff ? { sideTags: { outer: cliff.result.tags } } : {}) }), { id: `${id}_t` });
   const tool = transformBrep(prism, { matrix: [u[0], v[0], z[0], u[1], v[1], z[1], u[2], v[2], z[2]], offset: [P[0], P[1], P[2]] });
+  if (cliff) return { brep: byTag(tool, id), convex: convexAt(sides) };
   // A point of the finishing surface: midpoint of the chamfer bevel, or on the bisector for a fillet arc.
   const midAlong = add(P, scale(along, trim[0] + (L - trim[0] - trim[1]) / 2));
   const marker = kind === 'chamfer'
@@ -1442,7 +1492,7 @@ function perpendicularSweepInletWall(body: Brep, edge: Edge, uses: Use[], closed
   return { width: outside - bore, margin: Math.max(10 * linearToleranceMM(scaleMM), 2 * roundoff) };
 }
 
-function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
+function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, chamfer?: ChamferProfile, allowCliff = false, geom?: (fid: string) => Geo): { brep: Brep; convex: boolean } {
   const wall = uses.find(u => u.geometry.kind === 'cylinder')!;
   const cyl = wall.geometry as Extract<FaceGeometry, { kind: 'cylinder' }>;
   // The circle's centre on the axis; the radial direction at the start; the axis oriented so that
@@ -1460,7 +1510,7 @@ function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q:
   const [leg1, leg2] = kind === 'chamfer'
     ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
     : (() => { const t0 = finishSize(sides, size, kind); return [t0, t0] as [number, number]; })();
-  const t = Math.max(leg1, leg2);
+  let t = Math.max(leg1, leg2);
   const inlet = kind === 'fillet' && perpendicularSweepInletWall(body, e, uses, closed, scaleMM);
   if (inlet && !(t < inlet.width - inlet.margin))
     refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: the inlet bore fillet must stay strictly inside the ${+inlet.width.toPrecision(9)} mm annular cap wall`, {
@@ -1475,22 +1525,56 @@ function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q:
   let g = Math.max(t, size) * 0.5;
   const w1 = to2(sides[0].w), w2 = to2(sides[1].w);
   let profile = cornerProfile([R, 0], w1, w2, kind === 'chamfer' ? leg1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? leg2 : undefined);
-  const minRho = (p: ProfileSegmentInput[]) => Math.min(...p.map(s => s.start[0]));
+  const minRho = (p: ProfileSegmentInput[]) => {
+    let m = Infinity;
+    for (let i = 0; i < p.length; i++) if (p[i].start[0] < m) m = p[i].start[0];
+    return m;
+  };
   for (let k = 0; k < 8 && minRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile([R, 0], w1, w2, kind === 'chamfer' ? leg1 : size, kind, g, e.name ?? e.id, kind === 'chamfer' ? leg2 : undefined); }
   const tip = Math.min(R + w1[0] * leg1, R + w2[0] * leg2);
-  if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`);
-  if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`);
-  // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
   const sec: SectionSide[] = [w1, w2].map((w, k) => ({ curve: { kind: 'line', p: [R, 0], d: w }, w, n: to2(sides[k].n) }));
   const contacts: XY[] = [[R + w1[0] * leg1, w1[1] * leg1], [R + w2[0] * leg2, w2[1] * leg2]];
-  fitsFaces(body, e, uses, { kind: 'circle', c: centre, a: axis, er0, et0, sweep: closed ? 2 * Math.PI : sweep }, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convexAt(sides));
+  const ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep: closed ? 2 * Math.PI : sweep };
+  const convex = convexAt(sides);
+  let cliffTags: string[] | undefined;
+
+  if (allowCliff && kind === 'fillet' && geom) {
+    const lim0 = trueReach(body, uses[0].face.id, e, ch, sec[0], [R, 0], scaleMM, convex, { smooth: Infinity });
+    const lim1 = trueReach(body, uses[1].face.id, e, ch, sec[1], [R, 0], scaleMM, convex, { smooth: Infinity });
+    const need0 = acrossOf(sec[0], [R, 0], contacts[0]);
+    const need1 = acrossOf(sec[1], [R, 0], contacts[1]);
+    if (need0 > lim0 - 1e-6 * scaleMM || need1 > lim1 - 1e-6 * scaleMM) {
+      const c0 = isCliffEndConcave(body, e, uses[0].face, sides[0].w, lim0, geom, scaleMM);
+      const c1 = isCliffEndConcave(body, e, uses[1].face, sides[1].w, lim1, geom, scaleMM);
+      const cliffRes = solveCliffSection([R, 0], w1, to2(sides[0].n), w2, to2(sides[1].n), lim0, lim1, size, convex, c0, c1, 1e-6 * scaleMM, true);
+      if (cliffRes && minRho(cliffRes.profile) >= -1e-9 * R) {
+        const wideContactPoint = add2R([R, 0], cliffRes.wideIndex === 0 ? w1 : w2, cliffRes.wideContact);
+        const wideNeed = acrossOf(sec[cliffRes.wideIndex], [R, 0], wideContactPoint);
+        const wideLim = cliffRes.wideIndex === 0 ? lim0 : lim1;
+        if (wideNeed < wideLim + 1e-6 * scaleMM) {
+          profile = cliffRes.profile;
+          g = cliffRes.growth;
+          t = Math.max(cliffRes.wideContact, cliffRes.narrowIndex === 0 ? lim0 : lim1);
+          cliffTags = cliffRes.tags;
+        }
+      }
+    }
+  }
+
+  if (!cliffTags) {
+    if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`);
+    if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`);
+    // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
+    fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex);
+  }
   // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
   profile = profile.map(s => ({ ...s, start: [Math.abs(s.start[0]) <= 1e-9 * R ? 0 : s.start[0], s.start[1]] as XY, ...(s.kind === 'arc' ? { center: [Math.abs(s.center[0]) <= 1e-9 * R ? 0 : s.center[0], s.center[1]] as XY } : {}) })) as ProfileSegmentInput[];
   // Past the ends: by angle, as for a straight edge.
   const extent = (t + 2 * g) * 2 / R, back = closed ? 0 : reach[0] * extent, on = closed ? 0 : reach[1] * extent;
   const total = Math.min(2 * Math.PI, sweep + back + on), start = total >= 2 * Math.PI ? 0 : back;
   const c0 = Math.cos(-start), s0 = Math.sin(-start), erS = add(scale(er0, c0), scale(et0, s0)), etS = cross(erS, axis);
-  const turned = revolveProfile({ id: `${id}_t`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI });
+  const turned = revolveProfile({ id: `${id}_t`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI, ...(cliffTags ? { sideTags: cliffTags } : {}) });
   const tool = transformBrep(turned, { matrix: [erS[0], axis[0], etS[0], erS[1], axis[1], etS[1], erS[2], axis[2], etS[2]], offset: [centre[0], centre[1], centre[2]] });
-  return { brep: named(tool, id, null), convex: convexAt(sides) };
+  return { brep: cliffTags ? byTag(tool, id) : named(tool, id, null), convex };
 }
+function add2R(p: XY, d: XY, k: number): XY { return [p[0] + d[0] * k, p[1] + d[1] * k]; }

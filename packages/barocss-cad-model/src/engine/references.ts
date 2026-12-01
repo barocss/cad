@@ -70,7 +70,7 @@ type Pointed = { sig?: Sig; was?: string };
 
 /** The list of names a feature references (its key), or null. */
 function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
-  const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' ? 'faces' : null;
+  const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' || node.kind === 'transform-face' ? 'faces' : null;
   return key && 'parent' in node ? key : null;
 }
 /** A band surface's or tab-and-slot's two entity-name groups, each on its own parent body. */
@@ -136,7 +136,7 @@ export function referencesOf(source: StudioDoc, readOnly = false): { doc: Studio
     const n = node as unknown as Record<string, unknown> & Named;
     const hinge = node.kind === 'draft' ? node.hingeEdge : undefined;
     const nativeFace = node.kind === 'replace-face' || hinge !== undefined ? 'plane'
-      : node.kind === 'offset-face' ? node.sigs?.[node.faces[0]]?.k === 'curved' ? 'individual' : 'plane'
+      : node.kind === 'offset-face' || node.kind === 'transform-face' ? node.sigs?.[node.faces[0]]?.k === 'curved' ? 'individual' : 'plane'
       : node.kind === 'delete-face' ? node.sigs?.[node.faces[0]]?.k === 'plane' ? 'plane' : 'individual'
       : node.kind === 'cylindrical-wrap' ? true : undefined;
     for (const { parent, list, edge } of groups) list.forEach((name, i) => refs.push({

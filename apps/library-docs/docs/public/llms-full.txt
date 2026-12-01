@@ -11661,7 +11661,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[FACE_THREAD_FACE]` | `core/error-codes.ts (declared)`, `part` | … is not a cylindrical face |
 | `[FACE_THREAD_NOT_CLEAR]` | `core/error-codes.ts (declared)`, `part` | the wall round … is thinner than the thread needs (… mm past the hole) |
 | `[FACE_THREAD_RELIEF]` | `core/error-codes.ts (declared)`, `part` | the thread on … ends at a shoulder or inside the face: it needs a relief groove (relief > 0) |
-| `[FACE_THREAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | the thread's length … is longer than the face (…) |
+| `[FACE_THREAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | startOffset (…) + length (…) is longer than the face (…) |
 | `[FIELD]` | `core/error-codes.ts (declared)` | — |
 | `[FILE]` | `core/error-codes.ts (declared)` | — |
 | `[FILL_RANGE]` | `core/error-codes.ts (declared)` | — |
@@ -11856,11 +11856,20 @@ when it is raised. A code raised in several places has more messages than the on
 | `[TANGENT_PLANE_SURFACE]` | `core/error-codes.ts (declared)`, `features` | Tangent plane requires a cylindrical, conical, or spherical face; '…' is …. |
 | `[TARGET]` | `core/error-codes.ts (declared)` | — |
 | `[TEXT_TOO_LONG]` | `core/error-codes.ts (declared)` | — |
+| `[THREAD_FLANK_ANGLE]` | `core/error-codes.ts (declared)`, `machine`, `part` | flankAngleDeg …° makes root diameter non-positive for diameter … and pitch … |
+| `[THREAD_START_OFFSET]` | `core/error-codes.ts (declared)`, `machine`, `part` | startOffset must be a non-negative finite number |
+| `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `machine`, `part` | invalid ISO metric tolerance class "…" |
 | `[THREE_POINT_PLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Three-point plane requires three distinct points. |
 | `[THREE_POINT_PLANE_COLLINEAR]` | `core/error-codes.ts (declared)`, `features` | Three points are collinear and do not define a unique plane. |
 | `[TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
 | `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
 | `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSFORM_FACE_DEGENERATE]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSFORM_FACE_INPUT]` | `core/error-codes.ts (declared)`, `part` | transform-face mode="translate" requires offset: [dx, dy, dz] |
+| `[TRANSFORM_FACE_INVALID]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSFORM_FACE_PARALLEL]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSFORM_FACE_TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
+| `[TRANSFORM_FACE_UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |
 | `[TRANSLATION]` | `core/error-codes.ts (declared)` | — |
 | `[TRIANGULATION]` | `core/error-codes.ts (declared)` | — |
 | `[TRIM]` | `core/error-codes.ts (declared)` | — |
@@ -12148,7 +12157,10 @@ when it is raised. A code raised in several places has more messages than the on
 | `[SWEEP_PATH]` | `app` | … |
 | `[TANGENT_PLANE_SURFACE]` | `app` | Select a cylindrical, conical, or spherical face. |
 | `[TEXT_RELIEF_PICK]` | `app` | … |
+| `[THREAD_FLANK_ANGLE]` | `app` | flankAngle must lie strictly between 0° and 180°. |
 | `[THREAD_PICK]` | `app` | … |
+| `[THREAD_START_OFFSET]` | `app` | startOffset must be non-negative. |
+| `[THREAD_TOLERANCE_CLASS]` | `app` | invalid ISO metric tolerance class "…" |
 | `[TOO_BIG_TWO_WAYS]` | `print` | no split along one axis makes …'s pieces: the part (… mm) is too big two ways |
 | `[TRIM_CURVE]` | `engine` | The curve does not close: trim by a closed curve (a loop). |
 | `[UNDRAINED]` | `print` | the lattice leaves empty regions undrained after … drains: take a larger cell or a finer voxel |

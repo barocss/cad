@@ -86,14 +86,15 @@ const SPECS: Record<string, Spec> = {
   draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
-  'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left' },
+  'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim' },
+  'transform-face': { parent: 'ref', faces: 'names1', mode: 'enum:translate|rotate', 'offset?': 'dim3', 'pivot?': 'dim3', 'axis?': 'any', 'angle?': 'dim' },
   // (R9, D85: a mesh body simplified; its keep and bounds are values.)
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
   'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
   'fit-mesh-section': { target: 'ref', 'plane?': 'any', 'planeRef?': 'any', 'offset?': 'dim', 'lineTolerance?': 'num', 'arcTolerance?': 'num', 'minCircleVertices?': 'count' },
   chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
-  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section' },
+  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },
   hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'plane?': 'plane', 'planeRef?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
@@ -235,6 +236,10 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'thicken') return thickenNodeProblem(node, parameters);
   if (kind === 'text') return textNodeProblem(node, parameters);
   if (kind === 'offset-face') return offsetFaceNodeProblem(node, nodes.length);
+  if (kind === 'transform-face') {
+    if (node.mode === 'translate' && node.offset === undefined) return 'transform-face.offset: required for translate mode.';
+    if (node.mode === 'rotate' && (node.axis === undefined || node.angle === undefined)) return 'transform-face: axis and angle are required for rotate mode.';
+  }
   if (kind === 'cylindrical-wrap') return cylindricalWrapNodeProblem(node, parameters);
   if (kind === 'band-surface') return bandSurfaceNodeProblem(node, nodes, parameters);
   if (kind === 'text-relief') return textReliefNodeProblem(node, parameters);
@@ -622,6 +627,7 @@ function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode 
     walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
   });
   if (node.kind === 'delete-face') return withExtras({ ...node, faces: [r(node.faces[0])] });
+  if (node.kind === 'transform-face') return withExtras({ ...node, faces: node.faces.map(r) });
   if (node.kind === 'replace-face') return withExtras({
     ...node, faces: [r(node.faces[0])],
     target: { ...node.target, feature: rename(node.target.feature), face: r(node.target.face) },
@@ -649,7 +655,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {

@@ -68,17 +68,24 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       });
       if (!Array.isArray(f.edges) || !f.edges.length || f.edges.length > CadPartLimits.edges || !f.edges.every(e => typeof e === 'string')) fail('INPUT', 'edges must list 1 to 64 edge names');
       if (target.length !== 1) fail('REFERENCE', 'finish one part at a time (name it as id/k)');
+      const keepTopEdge = f.kind === 'fillet' ? f.keepTopEdge : undefined;
+      const rollOver = f.kind === 'fillet' ? f.rollOver : undefined;
+      if (keepTopEdge !== undefined && typeof keepTopEdge !== 'boolean') fail('INPUT', 'keepTopEdge must be a boolean');
+      if (rollOver !== undefined && typeof rollOver !== 'boolean') fail('INPUT', 'rollOver must be a boolean');
+      if (f.kind === 'chamfer' && (f.keepTopEdge !== undefined || f.rollOver !== undefined)) fail('INPUT', 'keepTopEdge and rollOver apply only to fillets');
+      const cliffOptions = (keepTopEdge || rollOver) ? { ...(keepTopEdge ? { keepTopEdge } : {}), ...(rollOver ? { rollOver } : {}) } : undefined;
       return () => {
         const t = target[0], kind = f.kind as 'chamfer' | 'fillet', reports: FilletReport[] = [];
         const radii = authored && atChainEnds(authored, k.brepOf(t, 'target'), f.edges as string[], fail);
         const targets = !shape ? new Set<string>() : undefined;
         const singleConvexEdge = authored?.length === 4 && authored.some(point => point.fraction !== undefined);
-        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile);
+        const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile, cliffOptions);
         // A body that left the upright family keeps how it was made, so that it can still be shelled — past a
         // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one
         // or an asymmetric chamfer.
         const base = t.solid.kind === 'upright' ? t.solid.solid : t.history?.base, before = t.solid.kind === 'upright' ? [] : t.history?.finishes ?? [];
-        const history = solid.kind === 'brep' && base && !shape && !chamferProfile ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
+        const history = solid.kind === 'brep' && base && !shape && !chamferProfile && !keepTopEdge && !rollOver
+          ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
         const scope = targets?.size
           ? kind === 'chamfer' ? { chamferTargets: [...targets] } : { filletTargets: [...targets] }
           : {};
@@ -149,7 +156,7 @@ function atStraightEdgeStations(
 }
 // Edge-finishing helpers moved from part-model.ts (3b, D361).
 // ---- chamfers and fillets ------------------------------------------------------------------------------
-export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile): Solid {
+export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean }): Solid {
   if (profiling) profiling.finishes++;
   // Vertical corners of an upright body keep it upright (its section is finished exactly); straight
   // chamfers elsewhere cut a wedge; every other edge (sloping or curved, on any body) gets a rolling-ball
@@ -163,8 +170,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     if (!e) fail('SELECTION', `no edge named ${name}; edges: ${brep.edges.slice(0, 12).map(x => x.name).join(', ')}${brep.edges.length > 12 ? ', …' : ''}`);
     const p = e!.curve.controlPoints, a = p[0], b = p[p.length - 1], straight = isStraightCurve(e!.curve);
     const tol = 1e-9 * Math.max(1, ...a.map(Math.abs), ...b.map(Math.abs));
-    // (A variable radius: every edge the rolling ball's, D100.)
-    if (radii || shape) { general.push(name); continue; }
+    // (A variable radius or cliff/rollover option routes directly through finishBrepEdges.)
+    if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver) { general.push(name); continue; }
     if (straight && part.solid.kind === 'upright' && Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && uprightCorner(part.solid.solid, a[0], a[1], tol)) vertical.push({ x: a[0], y: a[1], z0: Math.min(a[2], b[2]), z1: Math.max(a[2], b[2]), name: name });
     else if (straight && kind === 'chamfer') wedges.push(e!);
     else general.push(name);
@@ -221,7 +228,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
       const missing = general.find(name => !remaining.has(name));
       if (missing !== undefined) fail('SELECTION', `Chamfer intermediate edge ${missing} is unavailable at this distance.`);
     }
-    try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}) }) }; }
+    try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}), ...(cliffOptions ? cliffOptions : {}) }) }; }
     catch (cause) { failFromBrepError(cause, fail, true); }
   }
   if (targets) {

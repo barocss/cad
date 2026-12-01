@@ -7,26 +7,46 @@
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import type { Brep } from '../brep/brep-core.js';
 import { helicalThreadSolid } from './thread-helical.js';
-import { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-profile.js';
+import { clearanceOf, isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
 
-export { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-profile.js';
+export { clearanceOf, isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './thread-profile.js';
 
 export function threadSolid(req: ThreadSolidRequest): Brep {
   if ((req.form ?? 'helical') === 'helical') return helicalThreadSolid(req);
   const d = req.diameter, P = req.pitch, [cx, cy] = req.center ?? [0, 0], seat = req.seat ?? 0, N = req.around ?? 48, K = req.along ?? 12;
+  const flankAngleDeg = req.flankAngleDeg ?? req.flankAngle ?? 60;
+  const startOffset = req.startOffset ?? 0;
   if (!(d > 0 && P > 0 && P < d / 2)) throw new RangeError('a thread needs a diameter and a pitch below half of it');
   if (!(N >= 12 && N % 12 === 0)) throw new RangeError('steps round a turn must be a multiple of 12');
+  const H = threadFundamentalHeight(P, flankAngleDeg);
   const hex = req.hex, nut = !!hex?.internal;
   if (hex && !(hex.across > d && hex.height > 0)) throw new RangeError('a hex must be wider across flats than the thread and have a height');
   if (!nut && !((req.length ?? 0) > 0)) throw new RangeError('a threaded rod or shank needs a length');
+  if (req.toleranceClass !== undefined && !parseThreadToleranceClass(req.toleranceClass)) {
+    throw new RangeError(`[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${req.toleranceClass}"`);
+  }
+  if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
+    throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
+  }
   // (A nut's thread leaves a little clearance on the bolt's.)
-  const clear = clearanceOf(req, nut);
+  const clear = clearanceOf(req, nut), rMin = d / 2 - (5 * H) / 8 + clear;
+  if (!(rMin > 1e-6 * d)) {
+    throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
+  }
   const z0 = nut ? seat : seat - req.length!, z1 = nut ? seat + hex!.height : seat;
+  if (startOffset > 0 && !((z1 - z0) - startOffset >= P - 1e-9)) {
+    throw new RangeError(`[THREAD_START_OFFSET] startOffset ${startOffset} leaves less than one pitch (${P}) of thread on length ${z1 - z0}`);
+  }
   const M = Math.max(1, Math.ceil((z1 - z0) / (P / K))), zs = Array.from({ length: M + 1 }, (_, j) => j === M ? z1 : z0 + (z1 - z0) * j / M);
   const P3: number[] = [], I: number[] = [], vertex = (x: number, y: number, z: number) => { P3.push(x, y, z); return P3.length / 3 - 1; };
   const angle = (i: number) => 2 * Math.PI * i / N;
   // The thread surface: rows of N points, the radius following the helix (a column a turn later is a pitch higher).
-  const ring = zs.map(z => Array.from({ length: N }, (_, i) => { const r = isoThreadRadius(d, P, z / P - i / N) + clear, t = angle(i); return vertex(cx + r * Math.cos(t), cy + r * Math.sin(t), z); }));
+  const ring = zs.map(z => Array.from({ length: N }, (_, i) => {
+    const inPilot = startOffset > 0 && (nut ? z < z0 + startOffset : z > z1 - startOffset);
+    const r = inPilot ? (nut ? rMin : d / 2 + clear) : isoThreadRadius(d, P, z / P - i / N, flankAngleDeg) + clear;
+    const t = angle(i);
+    return vertex(cx + r * Math.cos(t), cy + r * Math.sin(t), z);
+  }));
   const quad = (a: number, b: number, c: number, e: number) => I.push(a, b, c, a, c, e);
   for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) {
     const i1 = (i + 1) % N, a = ring[j][i], b = ring[j][i1], c = ring[j + 1][i1], e = ring[j + 1][i];

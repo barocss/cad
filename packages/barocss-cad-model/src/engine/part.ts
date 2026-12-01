@@ -181,6 +181,18 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       return { ...at, kind: 'cylindrical-wrap', target: ref(node.parent), faces: [name], rectangle: structuredClone(node.rectangle), height: structuredClone(node.height), ...expectOf(node, node.faces) };
     }
     case 'delete-face': return { ...at, kind: 'delete-face', target: ref(node.parent), face: node.faces[0], ...expectOf(node, node.faces) };
+    case 'transform-face': return {
+      ...at,
+      kind: 'transform-face',
+      target: ref(node.parent),
+      faces: [...node.faces],
+      mode: node.mode,
+      ...(node.offset !== undefined ? { offset: [...node.offset] as [Dim, Dim, Dim] } : {}),
+      ...(node.pivot !== undefined ? { pivot: [...node.pivot] as [Dim, Dim, Dim] } : {}),
+      ...(node.axis !== undefined ? { axis: Array.isArray(node.axis) ? [...node.axis] as [Dim, Dim, Dim] : node.axis } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...expectOf(node, node.faces),
+    };
     case 'replace-face': throw refusal('BAD_REFERENCE', 'Replace face requires the current native document prefix.');
     case 'offset-face': {
       if (node.target) throw refusal('BAD_REFERENCE', 'Offset face to plane requires the current native document prefix.');
@@ -358,7 +370,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     }
     case 'import': return { ...at, kind: 'import', step: node.step, ...((node.solids ?? 1) > 1 ? { each: true } : {}) };
     case 'mesh': return { ...at, kind: 'mesh', ...meshArrays(node.repair ? { blob: node.repair.result } : node), ...(node.repair ? repaired(node.repair) : {}), ...(node.representation ? { representation: node.representation } : {}), ...((node.pieces ?? 1) > 1 ? { each: true } : {}) };
-    case 'thread': return { ...at, kind: 'thread', diameter: node.diameter, pitch: node.pitch, center: node.center, seat: node.seat, ...(node.length !== undefined ? { length: node.length } : {}), ...(node.hex ? { hex: node.hex } : {}), ...(node.form ? { form: node.form } : {}) };
+    case 'thread': return { ...at, kind: 'thread', diameter: node.diameter, pitch: node.pitch, center: node.center, seat: node.seat, ...(node.length !== undefined ? { length: node.length } : {}), ...(node.hex ? { hex: node.hex } : {}), ...(node.form ? { form: node.form } : {}), ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
     case 'shell': return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
       ...(node.join === undefined ? {} : { join: node.join }),
       ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
@@ -521,13 +533,14 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       // A rigid stock move can change world normals. The support-relative route proves the exact original binding.
       ...(followsRotatedPivotStock(nodes ?? current, node) ? {} : expectOf(node, node.faces)) };
     case 'face-thread': return { ...at, kind: 'face-thread', target: ref(node.parent), face: node.face, pitch: node.pitch, ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
-      ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}) };
+      ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}),
+      ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
     case 'face-fillet': return { ...at, kind: 'face-fillet', target: ref(node.parent), faces: [node.faces[0], node.faces[1]], radius: node.radius, ...expectOf(node, node.faces) };
     case 'full-round': return { ...at, kind: 'full-round', target: ref(node.parent), faces: node.faces, ...(node.along ? { along: node.along } : {}), ...expectOf(node, node.faces) };
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,
       ...(node.curveNode !== undefined ? { projectedCurve: id(node.curveNode) } : node.curves !== undefined ? { curves: structuredClone(node.curves) } : { pull: node.pull }),
       ...(node.names ? { names: node.names } : {}) } as CadPartFeature;
-    case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...expectOf(node, node.edges) };
+    case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...(node.keepTopEdge ? { keepTopEdge: true } : {}), ...(node.rollOver ? { rollOver: true } : {}), ...expectOf(node, node.edges) };
   }
 }
 

@@ -49,6 +49,7 @@
     "offset-face": "test/features.test.ts",
     "replace-face": "test/features.test.ts",
     "delete-face": "test/features.test.ts",
+    "transform-face": "test/issue-1216-projection.test.ts",
     "split-face": "test/operation-matrix.test.ts",
     "thicken": "test/body-operations.test.ts",
     "band-surface": "test/authored-features.test.ts",

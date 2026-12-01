@@ -63,7 +63,14 @@ function apply(doc: StudioDoc, spec: FeatureSpec, body: string | null): StudioDo
       ...(spec.values.angle !== undefined ? { angle: spec.values.angle } : {}),
       ...(spec.values.flip ? { flip: 'yes' } : {}),
     }
-    : { ...spec.values };
+    : spec.command === 'fillet'
+      ? {
+        radius: spec.values.radius,
+        ...(spec.values.endRadius !== undefined ? { endRadius: spec.values.endRadius } : {}),
+        ...(spec.values.keepTopEdge ? { keepTopEdge: 'yes' } : {}),
+        ...(spec.values.rollOver ? { rollOver: 'yes' } : {}),
+      }
+      : { ...spec.values };
   const values: Values = givenValues(cmd, ctx, cmd.defaults?.(ctx) ?? {}, rawValues);
   const why = checkValues(cmd.fields?.(ctx, values) ?? [], values);
   if (why) throw refuse('VALUE', `${cmd.label}: ${why}`);

@@ -42,7 +42,7 @@ export function storedNames(f: { readonly kind: string } & Record<string, unknow
       ? [...[f.opening, f.secondOpening, f.thirdOpening, f.fourthOpening].filter((name): name is string => typeof name === 'string'), ...Object.keys(f.walls)] : [],
     edges: false,
   };
-  const list = f.kind === 'fillet' || f.kind === 'chamfer' ? f.edges : f.kind === 'shell' ? f.open : f.kind === 'draft' || f.kind === 'full-round' || f.kind === 'face-fillet' || f.kind === 'profile-relief' || f.kind === 'cylindrical-wrap' || f.kind === 'project-curve' || f.kind === 'surface-emboss' ? f.faces : undefined;
+  const list = f.kind === 'fillet' || f.kind === 'chamfer' ? f.edges : f.kind === 'shell' ? f.open : f.kind === 'draft' || f.kind === 'full-round' || f.kind === 'face-fillet' || f.kind === 'profile-relief' || f.kind === 'cylindrical-wrap' || f.kind === 'project-curve' || f.kind === 'surface-emboss' || f.kind === 'transform-face' ? f.faces : undefined;
   if (list === undefined && f.kind !== 'shell') return null;
   return { names: Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [], edges: f.kind === 'fillet' || f.kind === 'chamfer' };
 }
@@ -136,7 +136,7 @@ function radiusOf(face: BrepFace): number | undefined {
  * A name not on the body is left to the feature's own refusal.
  */
 export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edges: boolean, kind: string, fail: (code: CadPartErrorCode, detail: string) => never): void {
-  const sigs = edges ? edgeSignatures(brep) : faceSignatures(brep, kind === 'offset-face' || kind === 'replace-face'), what = edges ? 'edge' : 'face';
+  const sigs = edges ? edgeSignatures(brep) : faceSignatures(brep, kind === 'offset-face' || kind === 'replace-face' || kind === 'transform-face'), what = edges ? 'edge' : 'face';
   for (const [name, old] of expect) {
     const now = sigs.get(name); if (!now) continue;
     if (!alike(old, now, edges)) fail('REFERENCE', moved(kind, what, name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way'));

@@ -501,6 +501,26 @@ export function editFieldsCore(
       } else number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v }));
       if (node.section?.kind === 'conic') number('rho', 'Rho', undefined, n => ((n as typeof node).section as { rho: number }).rho, (n, v) => ({ ...(n as typeof node), section: { kind: 'conic', rho: v } }));
       if (node.section?.kind === 'g2') number('tension', 'Tension', undefined, n => ((n as typeof node).section as { tension?: number }).tension ?? 0.5, (n, v) => ({ ...(n as typeof node), section: { kind: 'g2', tension: v } }));
+      out.push({
+        kind: 'choice', key: 'rollOver', label: 'Step roll-over',
+        options: [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }],
+        get: ns => self<typeof node>(ns).rollOver ? 'yes' : 'no',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'yes') next.rollOver = true; else delete next.rollOver;
+          return replace(ns, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice', key: 'keepTopEdge', label: 'Keep top edge',
+        options: [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }],
+        get: ns => self<typeof node>(ns).keepTopEdge ? 'yes' : 'no',
+        set: (ns, value) => {
+          const next = { ...self<typeof node>(ns) };
+          if (value === 'yes') next.keepTopEdge = true; else delete next.keepTopEdge;
+          return replace(ns, i, next);
+        },
+      });
       break;
     case 'keyway': {
       const k = (n: ModelNode) => n as typeof node;
@@ -588,6 +608,12 @@ export function editFieldsCore(
         if (thread.relief !== undefined) return ctx.num(thread.relief);
         return dimNumber(thread.pitch, parameters);
       }, (n, relief) => ({ ...(n as typeof node), relief }));
+      number('flankAngle', 'Flank angle', '°', (n, ctx) => ctx.num((n as typeof node).flankAngle ?? 60), (n, flankAngle) => {
+        const next = { ...(n as typeof node) }; if (flankAngle === 60) delete next.flankAngle; else next.flankAngle = flankAngle; return next;
+      });
+      number('startOffset', 'Start offset', 'mm', (n, ctx) => ctx.num((n as typeof node).startOffset ?? 0), (n, startOffset) => {
+        const next = { ...(n as typeof node) }; if (startOffset === 0) delete next.startOffset; else next.startOffset = startOffset; return next;
+      });
       for (const [key, label, options] of [
         ['hand', 'Hand', [{ value: 'right', label: 'Right' }, { value: 'left', label: 'Left' }]],
         ['end', 'From', [{ value: '+', label: 'The + end' }, { value: '-', label: 'The − end' }]],
@@ -602,6 +628,15 @@ export function editFieldsCore(
           return replace(ns, i, next);
         },
       });
+      break;
+    case 'transform-face':
+      if (node.mode === 'translate') {
+        number('dx', 'Offset X', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[0]), (n, x) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [x, cur[1], cur[2]] }; });
+        number('dy', 'Offset Y', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[1]), (n, y) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [cur[0], y, cur[2]] }; });
+        number('dz', 'Offset Z', 'mm', (n, ctx) => ctx.num(((n as typeof node).offset ?? [0, 0, 0])[2]), (n, z) => { const cur = (n as typeof node).offset ?? [0, 0, 0]; return { ...(n as typeof node), offset: [cur[0], cur[1], z] }; });
+      } else {
+        number('angle', 'Angle', '°', (n, ctx) => ctx.num((n as typeof node).angle ?? 0), (n, angle) => ({ ...(n as typeof node), angle }));
+      }
       break;
     case 'full-round':
       out.push({

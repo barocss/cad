@@ -13,9 +13,9 @@ import { type KeyFitClasses, type KeywayReport, type ShaftPartCode, isShaftPartE
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { type ShaftDiagnosticCode, isShaftError, type ShaftSpec, shaftSolid } from '../machine/shaft.js';
 import { type XY } from '../brep/curved-arrangement.js';
-import { threadSolid } from '../machine/thread-solid.js';
+import { parseThreadToleranceClass, threadSolid } from '../machine/thread-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, Solid, CadPartFeature, Tools, PartHelpers } from './part-model.js';
+import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from './part-model.js';
 
 /** Shaft diagnostics as the part model's codes (the shaft's own code kept in the message). */
 const SHAFT_CODES: Record<ShaftDiagnosticCode, CadPartErrorCode> = { INVALID_INPUT: 'INPUT', SHAFT_STEPS: 'INPUT', KEYSEAT_DIMENSIONS: 'GEOMETRY', GROOVE_DIMENSIONS: 'GEOMETRY', HOLE_DIMENSIONS: 'GEOMETRY' };
@@ -37,7 +37,6 @@ const SPRING_CODES: Record<SpringDiagnosticCode, CadPartErrorCode> = { INVALID_I
 export function machineOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PartHelpers): () => Result {
   const { dim, xy, xyz, solids, ref, fail, at } = t;
   const { isRecord, brepOf } = k;
-  const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
   switch (f.kind) {
     case 'connector-opening': {
       const target = solids(f.target, 'target');
@@ -257,10 +256,47 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       if (h !== undefined && !isRecord(h)) fail('INPUT', 'hex must be { across, height, internal? }');
       const hex = h ? { across: dim(h.across as CadPartDim, 'hex.across', true), height: dim(h.height as CadPartDim, 'hex.height', true), internal: h.internal === true } : undefined;
       if (f.form !== undefined && f.form !== 'faceted' && f.form !== 'helical') fail('INPUT', "form must be 'helical' or 'faceted'");
+      const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
+      if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
+        fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
+      }
+      const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
+      if (!(Number.isFinite(startOffset) && startOffset >= 0)) fail('PARAMETER', '[THREAD_START_OFFSET] startOffset must be non-negative');
+      let toleranceClass: string | undefined;
+      if (f.toleranceClass !== undefined) {
+        if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
+          fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
+        }
+        toleranceClass = f.toleranceClass.trim();
+      }
       // (Left out: the faceted form, as such documents were built before helical became the default.)
       const form = (f.form as 'faceted' | 'helical' | undefined) ?? 'faceted';
       return () => {
-        try { return one({ kind: 'brep', brep: threadSolid({ id: at, diameter: d, pitch: p, center: c, seat, form, ...(length === undefined ? {} : { length }), ...(hex ? { hex } : {}) }) }); }
+        try {
+          const brep = threadSolid({
+            id: at, diameter: d, pitch: p, center: c, seat, form,
+            ...(length === undefined ? {} : { length }),
+            ...(hex ? { hex } : {}),
+            ...(f.flankAngle !== undefined ? { flankAngleDeg: flankAngle } : {}),
+            ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+            ...(startOffset > 0 ? { startOffset } : {}),
+          });
+          return {
+            kind: 'solid',
+            parts: [{
+              solid: { kind: 'brep', brep },
+              thread: {
+                diameter: d,
+                pitch: p,
+                flankAngle,
+                startOffset,
+                ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+                hand: 'right',
+                external: !hex?.internal,
+              },
+            }],
+          };
+        }
         catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
       };
     }

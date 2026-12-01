@@ -68,12 +68,13 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       return [{ id: nextId(doc, 'hole'), kind: 'hole', target: on.id, center: [x, y], radius: d / 2, ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: face.name, ...(depth !== undefined ? { depth } : {}) }];
     }
     case 'fillet': {
-      if (spec.values.endRadius === undefined) return [{ id: nextId(doc, 'fillet'), kind: 'fillet', target: target(), edges: [...spec.edges], radius: spec.values.radius }];
+      const cliff = { ...(spec.values.keepTopEdge ? { keepTopEdge: true } : {}), ...(spec.values.rollOver ? { rollOver: true } : {}) };
+      if (spec.values.endRadius === undefined) return [{ id: nextId(doc, 'fillet'), kind: 'fillet', target: target(), edges: [...spec.edges], radius: spec.values.radius, ...cliff }];
       const on = output(doc, body!), edge = selectionOf(on).edges().list().find(e => e.names.includes(spec.edges[0]));
       if (!edge) throw refuse('SELECTION_UNKNOWN', 'the variable fillet edge is no longer on the selected body');
       return [{ id: nextId(doc, 'fillet'), kind: 'fillet', target: on.id, edges: [...spec.edges], radii: [
         { at: [...edge.a], radius: spec.values.radius, atEnd: true }, { at: [...edge.b], radius: spec.values.endRadius, atEnd: true },
-      ] }];
+      ], ...cliff }];
     }
     case 'chamfer':
       return [{
