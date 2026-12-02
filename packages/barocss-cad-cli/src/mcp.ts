@@ -377,6 +377,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const faces = Array.isArray(args.faces) ? args.faces : Array.isArray(sel.faces) ? sel.faces : undefined;
           const edges = Array.isArray(args.edges) ? args.edges : Array.isArray(sel.edges) ? sel.edges : undefined;
           const bodies = Array.isArray(args.bodies) ? args.bodies : Array.isArray(sel.bodies) ? sel.bodies : undefined;
+          const sketches = Array.isArray(args.sketches) ? args.sketches : Array.isArray(sel.sketches) ? sel.sketches : undefined;
           outcome = await dispatchTool(
             baseState,
             'run_command',
@@ -386,6 +387,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               ...(faces ? { faces } : {}),
               ...(edges ? { edges } : {}),
               ...(bodies ? { bodies } : {}),
+              ...(sketches ? { sketches } : {}),
               ...(Array.isArray(args.point) ? { point: args.point } : {}),
               ...(typeof args.part === 'string' ? { part: args.part } : {}),
               ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),

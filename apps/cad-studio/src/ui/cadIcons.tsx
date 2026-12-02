@@ -323,6 +323,10 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sk-bezier': <>{ghost('M4 18L7.5 6M20 16L16.5 5')}{line('M4 18C7.5 6 16.5 5 20 16')}{dots([[4, 18], [20, 16]])}<rect x="5.9" y="4.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /><rect x="14.9" y="3.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /></>,
   // Equation curve: coordinate axes with a parametric trigonometric wave between accent endpoints.
   'cad-sk-equation': <>{ghost('M3.5 12h17M12 4.5v15')}{line('M4 15.5C6.5 6.5 9.5 6.5 12 12s5.5 5.5 8-3.5')}{dots([[4, 15.5], [20, 8.5]])}</>,
+  // Sketch text: an outlined glyph on its baseline anchored at a sketch point.
+  'cad-sk-text': <>{ghost('M3.5 18.5h17')}{line('M5.5 18L10.8 5.5h2.4L18.5 18M8.7 13.4h6.6')}{dots([[5.5, 18]])}</>,
+  // Explode text: a text glyph broken into independent editable sketch curve segments with vertices.
+  'cad-explode-text': <>{ghost('M3.5 19h17')}{line('M5 17.5L9.8 6M14.2 6L19 17.5')}{ac('M8 12.8c2.2-1.8 5.8-1.8 8 0M10.5 5.2c1-.4 2-.4 3 0')}{dots([[5, 17.5], [9.8, 6], [14.2, 6], [19, 17.5]])}</>,
   'cad-sk-slot': <><path d="M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z" style={tone(0.12)} />{line('M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z')}{ghost('M8 12h8')}{dots([[8, 12], [16, 12]])}</>,
   // Trim: a line across two others, the piece between them cut away (dashed), its new ends lit.
   'cad-sk-trim': <>{line('M7.5 4.5v15M16.5 4.5v15')}{line('M3 12h4.5M16.5 12h4.5')}<path d="M9.6 12h4.8" className="ac" strokeDasharray="1.4 1.7" />{dots([[7.5, 12], [16.5, 12]])}</>,

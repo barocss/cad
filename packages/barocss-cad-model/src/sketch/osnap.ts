@@ -22,7 +22,8 @@ export type SnapShape =
   | { kind: 'polygon'; points: XY[]; closed: boolean; bulges?: number[] }
   | { kind: 'slot'; a: XY; b: XY; r: number }
   | { kind: 'bezier'; poles: XY[] }
-  | ({ kind: 'equation-curve' } & EquationCurveShapeFields);
+  | ({ kind: 'equation-curve' } & EquationCurveShapeFields)
+  | { kind: 'text'; at: XY };
 
 const mid = (a: XY, b: XY): XY => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const roundModelSnap = (point: XY): XY => [Math.round(point[0] * 1e4) / 1e4, Math.round(point[1] * 1e4) / 1e4];
@@ -68,6 +69,7 @@ export function shapeSnaps(s: SnapShape, moving = false, parameters: Readonly<Re
       }
       return out;
     }
+    case 'text': return [{ at: s.at, kind: 'end' }];
     case 'polygon': {
       const polygon: Extract<SketchShape, { kind: 'polygon' }> = s;
       const authored = !polygon.fromSpline && !polygon.spline && !polygon.fromEllipse && !polygon.ellipse;

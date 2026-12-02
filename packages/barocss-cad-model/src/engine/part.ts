@@ -27,6 +27,7 @@ import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, MeshSectio
 import { getBlob } from './blobs';
 import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluateCadPartAsync, fitCurvesToMeshSection, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
 import { readFontSource } from './font/source';
+import { explodeSketchTextItemsToLoops } from './font/explode';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
 import { cross, dot, scale, sub, unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
@@ -156,8 +157,23 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (node.pocketFloor !== undefined) throw refusal('BAD_REFERENCE', 'Pocket floor sketch requires the current native document prefix.');
       if (node.association !== undefined) throw associationError('linked sketches require document-prefix resolution before kernel conversion.');
       if (node.profile === 'band') throw refusal('VALUE', 'A band sketch must be resolved first (bandProfile).');
+      if (node.profile === 'text') {
+        const { segments, regions, holes } = explodeSketchTextItemsToLoops(node.texts, params);
+        const planeFields = node.planeRef !== undefined
+          ? { planeRef: id(node.planeRef) }
+          : node.plane ? { plane: node.plane } : {};
+        return {
+          ...at,
+          kind: 'sketch',
+          profile: 'loop',
+          segments,
+          ...(regions.length ? { regions } : {}),
+          ...(holes.length ? { holes } : {}),
+          ...planeFields,
+        } as CadPartFeature;
+      }
       const profile: Record<string, unknown> = { ...node };
-      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references;
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references; delete profile.texts;
       if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
@@ -1128,7 +1144,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   const gone = new Set<number>(), features: CadPartFeature[] = [], prefixEnds = new Map<number, number>();
   const pocketSketches = new Map<number, SketchNode>();
   let hasText = false;
-  for (const node of doc.nodes) if (node.kind === 'text' || node.kind === 'text-relief' || (node.kind === 'surface-emboss' && node.text !== undefined)) { hasText = true; break; }
+  for (const node of doc.nodes) if (node.kind === 'text' || node.kind === 'text-relief' || (node.kind === 'surface-emboss' && node.text !== undefined) || (node.kind === 'sketch' && (node.profile === 'text' || (node.texts?.length ?? 0) > 0))) { hasText = true; break; }
   // Only this validated document path may remove a linked sweep's marker for kernel conversion.
   const convert = (node: ModelNode, index: number): CadPartFeature[] => {
     if (node.kind !== 'sweep-curve' || !Object.prototype.hasOwnProperty.call(node, 'routeBundleMember')) return featuresOf(node, index, CadPartLimits.features - features.length);

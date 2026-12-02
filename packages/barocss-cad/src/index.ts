@@ -749,3 +749,25 @@ export {
   type EquationCurveResult,
   type EquationCurveEvalOutcome,
 } from './sketch/equation-curve.js';
+export {
+  quadraticToCubicBezierCurve,
+  spansToCubicBSplineCurves,
+  expandTrueTypeContour,
+  quadraticToArcsOrLines,
+  explodeTextContour,
+  type ExplodeTextPoint,
+  type ExplodeTextCurveMode,
+  type ExplodedSpanSegment,
+  type ExplodedProfilePrimitive,
+  type ExplodedTextContourOptions,
+  type ExplodedTextContourResult,
+} from './sketch/explode-text.js';
+export {
+  explodeTextContours,
+  extrudeExplodedText,
+  type ExplodeTextContoursOptions,
+  type ExplodedTextComponent,
+  type ExplodedTextContoursResult,
+  type ExtrudeExplodedTextOptions,
+  type ExtrudedExplodedTextResult,
+} from './features/explode-text.js';

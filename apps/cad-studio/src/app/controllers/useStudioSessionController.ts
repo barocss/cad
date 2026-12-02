@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
+import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
+import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import {
   bodyPrintFace,
@@ -828,6 +830,10 @@ export function useStudioSessionController() {
     }
     const ownerPack = domainPackForCommand(cmd.id);
     if (ownerPack) activateDomainPack(ownerPack);
+    if (sketch && cmd.id === 'explode-text') {
+      setPalette(false);
+      return sketchSession.sketchActions.explodeSketchText();
+    }
     if (autoFinishSketchForLaunchRef.current?.(cmd, initial)) return true;
     const launched = launchStudioCommand(cmd, initial, {
       model: {
@@ -1537,6 +1543,25 @@ export function useStudioSessionController() {
     if (n?.kind !== 'sketch') return;
     try { downloadBytes(sketchDxf(n, doc.parameters).bytes, `${fileName}-sketch-${index + 1}.dxf`, 'image/vnd.dxf'); }
     catch (e) { setToast({ title: 'Could not write the DXF', hint: e instanceof Error ? e.message : String(e), detail: '' }); }
+  };
+  const explodeTextNode = (index: number) => {
+    if (!canChangeDocument()) return;
+    try {
+      const result = explodeTextNodeInDoc(doc, index);
+      if (!commit(result.doc)) return;
+      setSelection({ ...emptySel, sketches: [result.sketchIndex] });
+      setToast({
+        title: 'Exploded text to curves',
+        hint: `${result.explodedShapesCount} editable contour${result.explodedShapesCount === 1 ? '' : 's'} created.`,
+        detail: '',
+      });
+    } catch (e) {
+      setToast({
+        title: 'Cannot explode text',
+        hint: isRefusal(e) ? e.message : e instanceof Error ? e.message : String(e),
+        detail: '',
+      });
+    }
   };
   const modelExports = useModelExports({
     model: { doc, evaluated, shown: shownDoc, bodies, fresh, busy, massReady, instanceBodies, instancesFresh: (shownDoc.instances ?? []).filter(i => !i.hidden).every(i => { const source = instanceSources.get(i.id), have = instanceBodies.get(i.id); return source?.ok && have?.sourceKey === source.key && samePlacement(have.inst, i); }) },
@@ -2791,7 +2816,7 @@ export function useStudioSessionController() {
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun,
     meshImport, editRepair, meshAsk, repairAsk, stage, stageProgress, evalProgress, stopStage, cancelWork,
     modelExports, stepAsk, stlAsk, askStlExport, exportStepFile, exportQuote, exportThreeMf,
-    canExportIges, exportIges, exportSketchDxf,
+    canExportIges, exportIges, exportSketchDxf, explodeTextNode,
     documentEntry, recovery, recoveryActions,
     startInPlace, finishInPlaceSession, cancelInPlaceSession,
     flatPattern, loadBendTable, setFlatView,

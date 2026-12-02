@@ -10,6 +10,8 @@ import { bandProfile } from './band';
 import { bezierError } from './bezier';
 import { evaluateEquationCurveShape } from './equationCurve';
 import { loopOf } from './loops';
+import { explodeSketchTextItemsToLoops } from '../engine/font/explode';
+import { explodeSketchTextShape } from './explodeText';
 
 export const SKETCH_DXF_VERSION = 'cad-studio-sketch-dxf-v1';
 
@@ -111,6 +113,10 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
       out.push({ type: 'spline', degree: curve2.degree, knots: [...curve2.knots], control: curve2.controlPoints.map(p => [p[0], p[1]]), weights: [...curve2.weights], layer });
     }
   }
+  else if (shape.kind === 'text') {
+    const exploded = explodeSketchTextShape(shape);
+    for (const poly of exploded.shapes) constructionEntities({ ...poly, construction: true }, out);
+  }
   else if (shape.points.length >= 2) {
     const n = shape.points.length, bulges = shape.bulges?.slice(0, n);
     out.push({ type: 'lwpolyline', points: shape.points, ...(bulges?.some(b => b) ? { bulges: Array.from({ length: n }, (_, i) => bulges[i] ?? 0) } : {}), closed: shape.closed, layer });
@@ -121,8 +127,16 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
 /** A sketch node as a DXF document in its plane's coordinates (mm). */
 export function sketchDxfDocument(sketch: SketchNode, parameters: Readonly<Record<string, number>>): DxfDocument {
   // (A band sketch is drawn as the loop it makes, its construction sources as reference shapes.)
-  const node = bandProfile(sketch, parameters) as Exclude<SketchNode, { profile: 'band' }>;
   const entities: DxfEntity[] = [];
+  if (sketch.profile === 'text') {
+    const expanded = explodeSketchTextItemsToLoops(sketch.texts, parameters);
+    entities.push(...docLoopEntities(expanded.segments, parameters, 'PROFILE'));
+    for (const r of expanded.regions) entities.push(...docLoopEntities(r, parameters, 'PROFILE'));
+    for (const h of expanded.holes) entities.push(...docLoopEntities(h, parameters, 'HOLES'));
+    for (const c of (sketch.construction ?? []) as SketchShape[]) if (c && typeof c === 'object' && 'kind' in c) constructionEntities(c, entities);
+    return { units: 'mm', linetypes: LINETYPES, layers: LAYERS, entities };
+  }
+  const node = bandProfile(sketch, parameters) as Exclude<SketchNode, { profile: 'band' | 'text' }>;
   if (node.profile === 'rectangle') {
     const [x0, y0] = point(node.min, parameters), [x1, y1] = point(node.max, parameters);
     entities.push({ type: 'lwpolyline', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true, layer: 'PROFILE' });

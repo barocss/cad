@@ -1,6 +1,6 @@
 import type { ComponentProps, Dispatch, RefObject, SetStateAction } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { activateDraftOutline, activateDraftSavedCurve, draftShapeOrder, sketchCutInputs, TOOLS } from '../app/sketchControls';
 import { CircleChordControls } from '../sketch/CircleChordControls';
 import { currentCoordinateFeedback, type CoordinateIntent } from '../sketch/coordinateFeedback';
@@ -38,6 +38,7 @@ interface Props {
     openEnds: ComponentProps<typeof OpenEndsControls>['openEnds'];
     setObjectKinds: Dispatch<SetStateAction<ObjectSnapKinds>>;
     closeDimension(): void;
+    textAnchorHint?: readonly [number, number];
   };
   edit: Omit<ComponentProps<typeof SketchOutlineTools>, 'sketch'> & {
     place: Panel['onPlace'];
@@ -45,6 +46,7 @@ interface Props {
     onFinishOpenPath?: Panel['onFinishOpenPath'];
     recoverDimension: NonNullable<Panel['onDrivingDimension']>;
     recoverCoordinate(intent: CoordinateIntent): boolean;
+    onAddAnotherText?(current: Extract<SketchShape, { kind: 'text' }>): void;
   };
 }
 
@@ -110,7 +112,12 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
     onDrivingDimension={(source, field, edge, value) => !ownsPanelEdit() || edit.recoverDimension(source, field, edge, value)}
     onPlace={sketch.editNode === undefined ? edit.place : undefined}
     onUi={patch => setSketch(current => current && { ...current, ...patch })} onBand={edit.band}
-    outlineTools={<SketchOutlineTools sketch={sketch} onOffset={edit.onOffset} onToCurves={edit.onToCurves}
+    textTools={edit.onExplodeText ? {
+      anchorHint: tools.textAnchorHint ?? [0, 0],
+      onAddAnother: current => edit.onAddAnotherText?.(current),
+      onExplodeText: edit.onExplodeText,
+    } : undefined}
+    outlineTools={<SketchOutlineTools sketch={sketch} onOffset={edit.onOffset} onToCurves={edit.onToCurves} onExplodeText={edit.onExplodeText}
       onLinkedInset={face?.linkSource ? edit.onLinkedInset : undefined} onUseOutline={face?.outline?.length ? edit.onUseOutline : undefined} />}
   />;
 }

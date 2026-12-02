@@ -204,6 +204,12 @@ export const SweepStepSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const FontSourceSchema = z.union([
+  z.object({
+    blob: z.string().regex(/^[a-f0-9]{64}$/),
+    filename: z.string().max(256).refine(s => s.trim().length > 0 && !s.includes('\0')),
+    source: z.string().max(4096).refine(s => !s.includes('\0')).optional(),
+    license: z.string().max(65536).refine(s => !s.includes('\0')).optional(),
+  }).strict(),
   z.object({ kind: z.literal('bundled'), family: z.string().min(1), style: z.string().optional() }),
   z.object({ kind: z.literal('inline'), name: z.string().min(1), base64: z.string().min(1) }),
   z.object({ kind: z.literal('blob'), name: z.string().min(1), hash: z.string().min(1) }),

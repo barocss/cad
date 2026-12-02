@@ -155,6 +155,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               gap: sketchSession.pathGap,
               scan: sketchSession.overlaidLines,
               openEnds: sketchSession.openEnds,
+              textAnchorHint: sketchSession.textAnchor,
             }}
             edit={{
               place: sketchSession.sketchActions.placeSketch,
@@ -163,6 +164,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onOffset: sketchSession.sketchActions.offsetSketch,
               onLinkedInset: sketchSession.sketchActions.linkSketchInset,
               onToCurves: sketchSession.sketchActions.sketchToCurves,
+              onExplodeText: sketchSession.sketchActions.explodeSketchText,
+              onAddAnotherText: sketchSession.addAnotherText,
               onUseOutline: sketchSession.sketchActions.useFaceOutline,
               onFinishOpenPath: () => sketchSession.finishSketch({ allowOpen: true }),
               band: {

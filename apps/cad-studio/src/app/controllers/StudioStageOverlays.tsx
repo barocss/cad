@@ -11,6 +11,8 @@ import { ModelExportDialogs } from '../../files/ModelExportDialogs';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { ViewportStatusBar } from '../../ui/ViewportStatusBar';
 import { CutListDialog } from '../../ui/CutListDialog';
+import { ContextMenu } from '../../ui/ContextMenu';
+import { switchTool } from '../sketchControls';
 import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
 import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
 import { FeatureHistoryMenu } from '../../ui/FeatureHistoryMenu';
@@ -50,7 +52,7 @@ export function StudioStageOverlays({
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
     viewportInstances, sceneInstanceBodies, placedBusy,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
-    drawing, rendering, sketch, activeStore, selection, setSelection,
+    drawing, rendering, sketch, setSketch, activeStore, selection, setSelection,
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
@@ -74,7 +76,7 @@ export function StudioStageOverlays({
     navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
     navPrefsOpen, setNavPrefsOpen, navPrefsTab, openPreferencesDialog, spacePanActive,
     lastRepeatableTarget, repeatLastCommand, repeatFeedback,
-    historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
+    historyMenu, readFeatureTransitionDraft, exportSketchDxf, explodeTextNode, cancel, skel,
     toggleSuppress, reorder, deleteNode, removeHistory,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
     shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection, applyPrintFaceSelection,
@@ -441,7 +443,10 @@ export function StudioStageOverlays({
           extra={paletteExtra}
           activeDomainPacks={activeDomainPacks}
           onActivateDomainPack={activateDomainPack}
-          autoFinishSketch={sketch ? { hasGeometry: Boolean(sketch.shape || sketch.done?.length) } : undefined}
+          autoFinishSketch={sketch ? {
+            hasGeometry: Boolean(sketch.shape || sketch.done?.length),
+            hasText: sketch.shape?.kind === 'text' || Boolean(sketch.done?.some(item => item.kind === 'text')),
+          } : undefined}
         />
       )}
       {help && (
@@ -476,12 +481,60 @@ export function StudioStageOverlays({
           setDirectSel,
           editSketch: sketchSession.sketchActions.editSketch,
           exportSketchDxf,
+          explodeText: explodeTextNode,
           cancel,
           beginSkeleton: skel.begin,
           setSelection,
         }}
         history={{ toggleSuppress, reorder, setMarker, deleteNode, removeHistory }}
       />
+      {sketch && sketchSession.sketchMenu && (
+        <ContextMenu
+          at={sketchSession.sketchMenu.at}
+          title="SKETCH"
+          ctx={ctx}
+          commands={false}
+          onClose={() => sketchSession.setSketchMenu(null)}
+          onRun={() => {}}
+          actions={[
+            ...((sketch.shape?.kind === 'text' || (sketch.done ?? []).some(item => item.kind === 'text')) ? [{
+              label: 'Explode text',
+              icon: 'cad-explode-text',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                sketchSession.sketchActions.explodeSketchText();
+              },
+            }] : []),
+            ...(sketchSession.sketchMenu.point ? [{
+              label: 'Place text here',
+              icon: 'cad-sk-text',
+              run: () => {
+                const pt = sketchSession.sketchMenu!.point!;
+                sketchSession.setSketchMenu(null);
+                sketchSession.placeTextAt(pt);
+              },
+            }] : []),
+            {
+              label: 'Select',
+              icon: 'cad-sk-select',
+              shortcut: 'S',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                setSketch(current => (current ? switchTool(current, 'select') : current));
+              },
+            },
+            {
+              label: 'Finish sketch',
+              icon: 'check',
+              shortcut: 'Enter',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                sketchSession.finishSketch();
+              },
+            },
+          ]}
+        />
+      )}
       <ViewContextMenu
         model={{
           doc,

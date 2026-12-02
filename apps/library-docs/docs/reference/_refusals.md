@@ -376,7 +376,7 @@
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
 | `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Snap Copy requires command initialization via commands.ts. |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
-| `[BAD_VALUE]` | `app`, `chat`, `engine` | …: enter x, y, z coordinates separated by commas. |
+| `[BAD_VALUE]` | `app`, `chat`, `engine`, `sketch` | …: enter x, y, z coordinates separated by commas. |
 | `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
 | `[BASELINE_FROZEN]` | `team` | … is …: it is never changed; draft a new baseline with … as its parent |
 | `[BEAD_ACCOUNTING_INCOMPLETE]` | `frames` | no complete welded-part quantity: … |

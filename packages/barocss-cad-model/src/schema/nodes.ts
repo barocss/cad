@@ -30,12 +30,25 @@ import {
   Vec3Schema,
 } from './primitives';
 
+export const SketchTextItemSchema = z.object({
+  text: z.string(),
+  font: FontSourceSchema,
+  size: DimSchema,
+  at: Dim2Schema,
+  angle: FiniteNumberSchema.optional(),
+  tracking: DimSchema.optional(),
+  tolerance: PositiveNumberSchema,
+  construction: z.literal(true).optional(),
+  id: z.string().optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
   regions: LoopsSchema.optional(),
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
+  texts: z.array(SketchTextItemSchema).optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),
@@ -124,6 +137,13 @@ export const SketchCurveNodeSchema = NodeExtrasSchema.extend({
   ...OnPlaneFields,
 });
 
+export const SketchTextNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('text'),
+  ...OnPlaneFields,
+  texts: z.array(SketchTextItemSchema).min(1),
+});
+
 export const SketchNodeSchema = z.union([
   SketchRectangleNodeSchema,
   SketchCircleNodeSchema,
@@ -131,6 +151,7 @@ export const SketchNodeSchema = z.union([
   SketchLoopNodeSchema,
   SketchEquationCurveNodeSchema,
   SketchCurveNodeSchema,
+  SketchTextNodeSchema,
 ]);
 
 const ExtrudeThinSchema = z.object({

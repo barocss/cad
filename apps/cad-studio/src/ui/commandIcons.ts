@@ -7,6 +7,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'surface-emboss': 'cad-surface-emboss',
   edit: 'cad-edit',
   text: 'cad-text',
+  'explode-text': 'cad-explode-text',
   'text-relief': 'cad-text-relief',
   'profile-relief': 'cad-profile-relief',
   'weld-bead': 'cad-weld-bead',

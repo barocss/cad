@@ -36,7 +36,7 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
   if (s.kind === 'rectangle') return Math.abs(s.a[0] - s.b[0]) < 1 || Math.abs(s.a[1] - s.b[1]) < 1 ? null
     : { kind: 'sketch', profile: 'rectangle', min: [Math.min(s.a[0], s.b[0]), Math.min(s.a[1], s.b[1])], max: [Math.max(s.a[0], s.b[0]), Math.max(s.a[1], s.b[1])] };
   if (s.kind === 'circle') return { kind: 'sketch', profile: 'circle', center: s.c, radius: s.r };
-  if (s.kind === 'bezier') return null;
+  if (s.kind === 'bezier' || s.kind === 'text') return null;
   if (s.kind === 'equation-curve') {
     if (!wellFormedEquationCurve(s)) return null;
     const ev = evaluateEquationCurveShape(s, parameters);
@@ -176,6 +176,7 @@ export function shapeOutline(s: SketchShape, parameters: Readonly<Record<string,
   if (s.kind === 'slot') return sampleSlot(s.a, s.b, s.r);
   if (s.kind === 'bezier') return wellFormedBezier(s) ? bezierSamples(s.poles) : [];
   if (s.kind === 'equation-curve') return wellFormedEquationCurve(s) ? equationCurveSamples(s, parameters) : [];
+  if (s.kind === 'text') return [];
   return sampleOutline(s.points as P2[], s.bulges, true);
 }
 
@@ -232,6 +233,7 @@ export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number
     }
     case 'curve': return [];
     case 'band': throw new Error('a band sketch must be resolved first (bandProfile)');
+    case 'text': throw new Error('explode sketch text first (explode-text)');
   }
 }
 
@@ -346,8 +348,8 @@ export function openProfileOf(
  * the first region is the main profile. A shape inside a hole (an island) is refused for now.
  */
 export function profileOf(all: SketchShape[], parameters: Readonly<Record<string, number>> = {}): { node: SketchNode } | { error: string } {
-  // (Construction shapes are references: they make no part of the profile. Every side has its id, R10a.)
-  let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier');
+  // (Construction shapes, Bézier curves, and unexploded text entities make no profile geometry until exploded. Every side has its id, R10a.)
+  let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text');
   for (const s of shapes) {
     if (s.kind === 'polygon' && s.closed && s.patterns?.length) {
       const err = linearPatternsProblem(s);

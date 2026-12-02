@@ -188,8 +188,9 @@ const PROFILE: Record<string, Spec> = {
     'samples?': 'num',
     'close?': 'enum:none|chord|x-axis|y-axis',
   },
+  text: { texts: 'any' },
 };
-const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'sideTags?': 'any' };
+const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'texts?': 'any', 'sideTags?': 'any' };
 
 /** A body reference as the agent writes it (`node` an index), with the body's key (by its stable id). */
 const refText = (r: BodyRef, nodes: readonly ModelNode[]) => `{node ${r.node}, side ${r.side}} (body ${bodyKeyFor(nodes, r.node, r.side)})`;
