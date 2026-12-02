@@ -22,10 +22,31 @@ export interface RevisionDocLike {
   readonly instances?: readonly RevisionInstanceLike[];
 }
 
+const canonicalNumber = (x: number): string => (Number.isFinite(x) ? (x === 0 ? '0' : String(x)) : 'null');
+
 /** The canonical JSON of a value: object keys sorted, so equal documents give equal text. */
 export function canonical(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (ArrayBuffer.isView(v)) {
+    if (v instanceof DataView) return '{}';
+    const arr = v as unknown as ArrayLike<number | bigint>;
+    const parts = new Array<string>(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const x = arr[i];
+      parts[i] = typeof x === 'number' ? canonicalNumber(x) : String(x);
+    }
+    return `[${parts.join(',')}]`;
+  }
+  if (Array.isArray(v)) {
+    const parts = new Array<string>(v.length);
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (typeof x === 'number') parts[i] = canonicalNumber(x);
+      else if (x === null || typeof x !== 'object') parts[i] = JSON.stringify(x) ?? 'null';
+      else parts[i] = canonical(x);
+    }
+    return `[${parts.join(',')}]`;
+  }
   const o = v as Record<string, unknown>;
   return `{${Object.keys(o).filter(k => o[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonical(o[k])}`).join(',')}}`;
 }

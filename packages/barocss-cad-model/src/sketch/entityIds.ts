@@ -198,9 +198,9 @@ export function renameToTagged<D extends { nodes: readonly ModelNode[] }>(doc: D
   const name = (s: string) => s.split(/([|+])/).map(part => { const m = /^(.*?)(#\d+)?$/.exec(part)!; const to = map.get(m[1]); return to ? to + (m[2] ?? '') : part; }).join('');
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') return name(v);
+    if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
     if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [name(k), walk(x)]));
-    return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [name(k), walk(x)]));
   };
   const rest = { ...doc } as Record<string, unknown>; delete rest.nodes;
   return { ...(walk(rest) as object), nodes: doc.nodes.map((n, i) => i <= at ? n : walk(n) as ModelNode) } as unknown as D;

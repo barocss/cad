@@ -54,6 +54,7 @@ export function resolveSketchDims(node: SketchNode, params: Params = {}): Sketch
       if (missing) throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${missing}, which this document does not have`);
       throw refusal('PARAMETER_UNKNOWN', `the sketch uses expression ${JSON.stringify(v.expr)}, which has no finite value`);
     }
+    if (ArrayBuffer.isView(v)) return v;
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
     return v;
@@ -130,9 +131,9 @@ function slotsOf(node: SketchNode): Slot[] {
 /** The same loop with only its bound values possibly changed: every unbound value of `a` is the value of `b` at the same place. */
 const named = (s: Slot) => s.named === true || s.sig === 'rectangle' || s.sig === 'circle';
 const sameLoop = (a: Slot, b: Slot) => a.sig === b.sig && a.leaves.every((x, i) => isRef(x) || (typeof x === 'number' && typeof b.leaves[i] === 'number' && SAME(x, b.leaves[i] as number)));
-const hasRef = (v: unknown): boolean => isRef(v) || (Array.isArray(v) ? v.some(hasRef) : !!v && typeof v === 'object' && Object.values(v).some(hasRef));
+const hasRef = (v: unknown): boolean => isRef(v) || (Array.isArray(v) ? v.some(hasRef) : !!v && typeof v === 'object' && !ArrayBuffer.isView(v) && Object.values(v).some(hasRef));
 /** Every reference in `v`, deep (the stored node's, wherever it is kept). */
-const refsIn = (v: unknown): (DimLinear | DimExpr)[] => isRef(v) ? [v] : Array.isArray(v) ? v.flatMap(refsIn) : v && typeof v === 'object' ? Object.values(v).flatMap(refsIn) : [];
+const refsIn = (v: unknown): (DimLinear | DimExpr)[] => isRef(v) ? [v] : Array.isArray(v) ? v.flatMap(refsIn) : v && typeof v === 'object' && !ArrayBuffer.isView(v) ? Object.values(v).flatMap(refsIn) : [];
 
 /**
  * The new node with `{ parameter }` restored where a loop of the stored node is still the same loop (same form and size,

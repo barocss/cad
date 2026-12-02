@@ -226,9 +226,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
 
 /** Parameter references replaced by their values (the parts' parameters may share names). */
 function inlineParameters(node: ModelNode, parameters: Record<string, number>): ModelNode {
+  if (node.kind === 'mesh') return node;
   const font = node.kind === 'text' || node.kind === 'text-relief' ? node.font : node.kind === 'surface-emboss' ? node.text?.font : undefined;
   const walk = (v: unknown): unknown => {
     if (font && v === font) return v;
+    if (ArrayBuffer.isView(v)) return v;
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === 'object') {
       if (isDimObject(v)) return (resolveDim(v, parameters) ?? 0) as Dim;

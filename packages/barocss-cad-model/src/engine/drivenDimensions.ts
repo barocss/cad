@@ -61,17 +61,19 @@ export interface ParameterUsage {
 }
 
 export function collectReferencedParameterNames(value: unknown, out = new Set<string>()): Set<string> {
-  if (!value || typeof value !== 'object') return out;
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return out;
   if (isDimObject(value)) {
     for (const name of dimParameterNames(value)) out.add(name);
     return out;
   }
   if (Array.isArray(value)) {
-    for (const item of value) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
       if (item && typeof item === 'object') collectReferencedParameterNames(item, out);
     }
     return out;
   }
+  if ((value as { kind?: unknown }).kind === 'mesh') return out;
   for (const item of Object.values(value)) {
     if (item && typeof item === 'object') collectReferencedParameterNames(item, out);
   }
@@ -79,7 +81,7 @@ export function collectReferencedParameterNames(value: unknown, out = new Set<st
 }
 
 function collectFieldPaths(value: unknown, name: string, prefix: string, out: string[]): void {
-  if (!value || typeof value !== 'object') return;
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return;
   if (isDimObject(value)) {
     if (dimParameterNames(value).includes(name)) out.push(prefix || 'value');
     return;
@@ -93,6 +95,7 @@ function collectFieldPaths(value: unknown, name: string, prefix: string, out: st
     }
     return;
   }
+  if ((value as { kind?: unknown }).kind === 'mesh') return;
   for (const [k, child] of Object.entries(value)) {
     if (k === 'id' || k === 'kind' || k === 'sigs' || k === 'rematched') continue;
     if (child && typeof child === 'object') {

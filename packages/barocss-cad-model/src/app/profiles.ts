@@ -30,8 +30,8 @@ const valued = (n: SketchNode | DrivenSketchNode, params: Params, index?: number
 
 // Adds the name of every parameter referenced inside v to names.
 function collectParameters(v: unknown, names: Set<string>): void {
+  if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return;
   if (Array.isArray(v)) { for (const x of v) collectParameters(x, names); return; }
-  if (!v || typeof v !== 'object') return;
   if (isDimObject(v)) { for (const name of dimParameterNames(v)) names.add(name); return; }
   for (const x of Object.values(v)) collectParameters(x, names);
 }

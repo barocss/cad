@@ -62,6 +62,126 @@ function remember(key: string, table: FaceTable) { tableCache.delete(key); table
  * pieces of one edge, `x|y#1` and `x|y#2`, read as `x|y` when they are one circle, line or connected curve; else each
  * by its own), and detected straight/arc slots (`<feature>.slot`).
  */
+interface CachedBrepFace {
+  readonly face: Brep['faces'][number];
+  readonly name: string;
+  readonly ownEntry: MateFace | undefined;
+  readonly entryUsed: MateFace | undefined;
+  readonly points: readonly Vec3[] | null;
+  readonly moment: { readonly area: number; readonly moment: Vec3 } | null | undefined;
+  readonly span: readonly [number, number] | undefined;
+}
+
+interface CachedBrepExtract {
+  readonly faces: readonly CachedBrepFace[];
+  readonly edges: readonly { readonly key: string; readonly raw: string; readonly shape: MateFace }[];
+}
+
+const brepExtractCache = new WeakMap<Brep, CachedBrepExtract>();
+
+/** Collects all boundary loop polylines and flat point samples for a single B-rep face. */
+function extractFaceRings(
+  f: Brep['faces'][number],
+  loops: ReadonlyMap<string, Brep['loops'][number]>,
+  coedges: ReadonlyMap<string, Brep['coedges'][number]>,
+  edgePts: ReadonlyMap<string, Vec3[]>,
+): { rings: { curves: Vec3[][]; outer: boolean }[]; points: Vec3[] } {
+  const rings: { curves: Vec3[][]; outer: boolean }[] = [];
+  const points: Vec3[] = [];
+  for (const id of f.loops) {
+    const l = loops.get(id)!;
+    const curves = loopCurves(l, coedges, edgePts);
+    rings.push({ curves, outer: l.kind === 'outer' });
+    for (const curve of curves) for (const p of curve) points.push(p);
+  }
+  return { rings, points };
+}
+
+/** Computes the intrinsic area moment (planar) or axial span (cylindrical/conical) for a face's rings. */
+function computeFaceMeasure(
+  entry: MateFace,
+  rings: { curves: Vec3[][]; outer: boolean }[],
+): { moment?: { area: number; moment: Vec3 } | null; span?: [number, number] } {
+  if (entry.kind === 'plane') return { moment: planeMoment(rings, entry.normal) };
+  if (entry.kind === 'cylinder' || entry.kind === 'cone') {
+    let lo = Infinity, hi = -Infinity;
+    for (const r of rings) for (const curve of r.curves) for (const p of curve) {
+      const t = (p[0] - entry.point[0]) * entry.axis[0] + (p[1] - entry.point[1]) * entry.axis[1] + (p[2] - entry.point[2]) * entry.axis[2];
+      lo = Math.min(lo, t); hi = Math.max(hi, t);
+    }
+    return { span: [lo, hi] };
+  }
+  return {};
+}
+
+/** Accumulates a single face's precomputed or fallback measure into the combined face table maps. */
+function applyFaceMeasure(
+  name: string,
+  entry: MateFace,
+  moment: { readonly area: number; readonly moment: Vec3 } | null | undefined,
+  span: readonly [number, number] | undefined,
+  moments: Map<string, { area: number; moment: Vec3 }>,
+  spans: Map<string, [number, number]>,
+  noCentre: Set<string>,
+): void {
+  if (entry.kind === 'plane') {
+    if (!moment) { noCentre.add(name); return; }
+    const had = moments.get(name);
+    moments.set(name, had ? { area: had.area + moment.area, moment: [had.moment[0] + moment.moment[0], had.moment[1] + moment.moment[1], had.moment[2] + moment.moment[2]] } : { area: moment.area, moment: [...moment.moment] });
+  } else if ((entry.kind === 'cylinder' || entry.kind === 'cone') && span) {
+    const [lo, hi] = spans.get(name) ?? [Infinity, -Infinity];
+    spans.set(name, [Math.min(lo, span[0]), Math.max(hi, span[1])]);
+  }
+}
+
+/** Extracts per-B-rep face entries, ring measures, and edges once per immutable Brep instance. */
+function brepExtractOf(b: Brep): CachedBrepExtract {
+  const cached = brepExtractCache.get(b);
+  if (cached) return cached;
+
+  const localTable: FaceTable = { ...ORIGIN_PLANES };
+  const loops = new Map(b.loops.map(l => [l.id, l]));
+  const coedges = new Map(b.coedges.map(c => [c.id, c]));
+  const edgePts = new Map<string, Vec3[]>();
+  for (const e of b.edges) edgePts.set(e.id, edgePoints(e));
+
+  const faces: CachedBrepFace[] = [];
+  for (const f of b.faces) {
+    const name = (f.name ?? f.id).replace(/#\d+$/, '');
+    let ownEntry: MateFace | undefined;
+    if (!localTable[name]) {
+      try {
+        const g = faceGeometry(f);
+        if (g.kind === 'plane') ownEntry = { kind: 'plane', point: snap(g.o), normal: snapUnit(g.n) };
+        else if (g.kind === 'cylinder') ownEntry = { kind: 'cylinder', point: snap(g.c), axis: snapUnit(g.a), radius: clean(g.r), outer: g.out > 0 };
+        else { const c = curvedFace(f); if (c) ownEntry = c; }
+      } catch { /* a general surface: not mateable */ }
+      if (ownEntry) localTable[name] = ownEntry;
+    }
+    const entry = localTable[name];
+    if (!entry || entry.kind === 'sphere' || name.startsWith('origin:')) {
+      faces.push({ face: f, name, ownEntry, entryUsed: entry, points: null, moment: undefined, span: undefined });
+      continue;
+    }
+    const { rings, points } = extractFaceRings(f, loops, coedges, edgePts);
+    const { moment, span } = computeFaceMeasure(entry, rings);
+    faces.push({ face: f, name, ownEntry, entryUsed: entry, points, moment, span });
+  }
+
+  const edges: { key: string; raw: string; shape: MateFace }[] = [];
+  for (const e of b.edges) {
+    const key = e.name ? edgeKey(e.name) : null;
+    if (!key) continue;
+    const closed = e.vertices[0] === e.vertices[1];
+    const shape = edgeShape(edgePts.get(e.id)!, closed) ?? nurbsEdgeShape(e, closed);
+    if (shape) edges.push({ key, raw: e.name!, shape });
+  }
+
+  const out: CachedBrepExtract = { faces, edges };
+  brepExtractCache.set(b, out);
+  return out;
+}
+
 export function faceTableFrom(outputs: readonly { readonly brep: Brep }[]): FaceTable {
   // Every part's origin planes (in its own coordinates) mate like flat faces.
   const table: FaceTable = { ...ORIGIN_PLANES };
@@ -69,45 +189,42 @@ export function faceTableFrom(outputs: readonly { readonly brep: Brep }[]): Face
   const facePts = new Map<string, Vec3[]>();
   const noCentre = new Set<string>();
   for (const o of outputs) {
-    const b = o.brep, loops = new Map(b.loops.map(l => [l.id, l])), coedges = new Map(b.coedges.map(c => [c.id, c])), edgePts = new Map<string, Vec3[]>();
-    for (const e of b.edges) edgePts.set(e.id, edgePoints(e));
-    for (const f of b.faces) {
-      const name = (f.name ?? f.id).replace(/#\d+$/, '');
-      if (!table[name]) {
-        try {
-          const g = faceGeometry(f);
-          if (g.kind === 'plane') table[name] = { kind: 'plane', point: snap(g.o), normal: snapUnit(g.n) };
-          else if (g.kind === 'cylinder') table[name] = { kind: 'cylinder', point: snap(g.c), axis: snapUnit(g.a), radius: clean(g.r), outer: g.out > 0 };
-          else { const c = curvedFace(f); if (c) table[name] = c; }
-        } catch { /* a general surface: not mateable */ }
-      }
+    const b = o.brep, ext = brepExtractOf(b);
+    let fallbackMaps: {
+      loops: Map<string, Brep['loops'][number]>;
+      coedges: Map<string, Brep['coedges'][number]>;
+      edgePts: Map<string, Vec3[]>;
+    } | null = null;
+    for (const c of ext.faces) {
+      const name = c.name;
+      if (!table[name] && c.ownEntry) table[name] = c.ownEntry;
       const entry = table[name];
       if (!entry || entry.kind === 'sphere' || name.startsWith('origin:')) continue;
-      const rings: { curves: Vec3[][]; outer: boolean }[] = [];
+      if (entry === c.entryUsed && c.points !== null) {
+        const collected = facePts.get(name) ?? [];
+        for (const p of c.points) collected.push(p);
+        facePts.set(name, collected);
+        applyFaceMeasure(name, entry, c.moment, c.span, moments, spans, noCentre);
+        continue;
+      }
+      if (!fallbackMaps) {
+        const edgePts = new Map<string, Vec3[]>();
+        for (const e of b.edges) edgePts.set(e.id, edgePoints(e));
+        fallbackMaps = {
+          loops: new Map(b.loops.map(l => [l.id, l])),
+          coedges: new Map(b.coedges.map(ce => [ce.id, ce])),
+          edgePts,
+        };
+      }
+      const { rings, points } = extractFaceRings(c.face, fallbackMaps.loops, fallbackMaps.coedges, fallbackMaps.edgePts);
       const collected = facePts.get(name) ?? [];
-      for (const id of f.loops) {
-        const l = loops.get(id)!;
-        const curves = loopCurves(l, coedges, edgePts);
-        rings.push({ curves, outer: l.kind === 'outer' });
-        for (const curve of curves) for (const p of curve) collected.push(p);
-      }
+      for (const p of points) collected.push(p);
       facePts.set(name, collected);
-      if (entry.kind === 'plane') {
-        const m = planeMoment(rings, entry.normal), had = moments.get(name);
-        if (!m) { noCentre.add(name); continue; }
-        moments.set(name, had ? { area: had.area + m.area, moment: [had.moment[0] + m.moment[0], had.moment[1] + m.moment[1], had.moment[2] + m.moment[2]] } : m);
-      } else if (entry.kind === 'cylinder' || entry.kind === 'cone') {
-        let [lo, hi] = spans.get(name) ?? [Infinity, -Infinity];
-        for (const r of rings) for (const curve of r.curves) for (const p of curve) { const t = (p[0] - entry.point[0]) * entry.axis[0] + (p[1] - entry.point[1]) * entry.axis[1] + (p[2] - entry.point[2]) * entry.axis[2]; lo = Math.min(lo, t); hi = Math.max(hi, t); }
-        spans.set(name, [lo, hi]);
-      }
+      const { moment, span } = computeFaceMeasure(entry, rings);
+      applyFaceMeasure(name, entry, moment, span, moments, spans, noCentre);
     }
-    for (const e of b.edges) {
-      const key = e.name ? edgeKey(e.name) : null;
-      if (!key) continue;
-      const closed = e.vertices[0] === e.vertices[1];
-      const shape = edgeShape(edgePts.get(e.id)!, closed) ?? nurbsEdgeShape(e, closed);
-      if (shape) (edges.get(key) ?? edges.set(key, []).get(key)!).push({ raw: e.name!, shape });
+    for (const e of ext.edges) {
+      (edges.get(e.key) ?? edges.set(e.key, []).get(e.key)!).push({ raw: e.raw, shape: e.shape });
     }
   }
   for (const [name, m] of moments) { const f = table[name]; if (f.kind === 'plane' && !noCentre.has(name) && Math.abs(m.area) > 1e-12) table[name] = { ...f, centre: snap([m.moment[0] / m.area, m.moment[1] / m.area, m.moment[2] / m.area]) }; }

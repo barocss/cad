@@ -42,22 +42,21 @@ const exprCache = new Map<string, ParsedExpr | null>();
 const MAX_EXPR_CACHE = 512;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v);
+  return !!v && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v);
 }
 
 /** Whether `v` is a plain `{ parameter }` (no scale/offset) reference. */
 export function isPlainDimRef(v: unknown): v is { parameter: string } {
-  if (!isPlainObject(v)) return false;
+  if (!isPlainObject(v) || !Object.hasOwn(v, 'parameter') || typeof v.parameter !== 'string' || v.parameter.length === 0) return false;
   const keys = Object.keys(v);
-  return keys.length === 1 && keys[0] === 'parameter' && typeof v.parameter === 'string' && v.parameter.length > 0;
+  return keys.length === 1 && keys[0] === 'parameter';
 }
 
 /** Whether `v` is a linear affine parameter dimension `{ parameter, scale?, offset? }`. */
 export function isDimLinear(v: unknown): v is DimLinear {
-  if (!isPlainObject(v)) return false;
+  if (!isPlainObject(v) || !Object.hasOwn(v, 'parameter') || typeof v.parameter !== 'string' || v.parameter.length === 0) return false;
   const keys = Object.keys(v);
   if (keys.length < 1 || keys.length > 3) return false;
-  if (typeof v.parameter !== 'string' || v.parameter.length === 0) return false;
   for (const k of keys) {
     if (k === 'parameter') continue;
     if (k === 'scale') {
@@ -75,9 +74,9 @@ export function isDimLinear(v: unknown): v is DimLinear {
 
 /** Whether `v` is an expression dimension `{ expr }`. */
 export function isDimExpr(v: unknown): v is DimExpr {
-  if (!isPlainObject(v)) return false;
+  if (!isPlainObject(v) || !Object.hasOwn(v, 'expr') || typeof v.expr !== 'string') return false;
   const keys = Object.keys(v);
-  return keys.length === 1 && keys[0] === 'expr' && typeof v.expr === 'string';
+  return keys.length === 1 && keys[0] === 'expr';
 }
 
 /** Whether `v` is any non-numeric `Dim` object (`DimLinear` or `DimExpr`). */
@@ -397,6 +396,7 @@ export function resolveDimTree(
 ): unknown {
   const walk = (v: unknown): unknown => {
     if (!v || typeof v !== 'object') return v;
+    if (ArrayBuffer.isView(v)) return v;
     if (options?.skip?.(v)) return v;
     if (isDimObject(v)) {
       if (options?.keepPlainRefs && isPlainDimRef(v)) return v;
@@ -414,11 +414,15 @@ export function resolveDimTree(
       }
       return copy ?? v;
     }
+    const record = v as Record<string, unknown>;
+    const isMesh = record.kind === 'mesh';
     let copy: Record<string, unknown> | null = null;
-    for (const [k, item] of Object.entries(v)) {
+    for (const k of Object.keys(record)) {
+      if (isMesh && (k === 'positions' || k === 'indices' || k === 'normals' || k === 'groups')) continue;
+      const item = record[k];
       if (!item || typeof item !== 'object') continue;
       const next = walk(item);
-      if (next !== item) (copy ??= { ...(v as Record<string, unknown>) })[k] = next;
+      if (next !== item) (copy ??= { ...record })[k] = next;
     }
     return copy ?? v;
   };

@@ -632,6 +632,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
 function textValue(value: Dim): number { return dimNumber(value, params); }
 
 function resolveFeatureDims(feature: CadPartFeature): CadPartFeature {
+  if (feature.kind === 'mesh') return feature;
   return resolveDimTree(feature, params, {
     keepPlainRefs: true,
     onUnresolved: v => {
@@ -811,6 +812,7 @@ function surfaceEmbossTextFeatures(node: SurfaceEmbossNode & Pick<ModelNode, 'si
 
 /** A node's kernel features; generated text components remain distinct sketches with local holes. */
 function featuresOf(node: ModelNode, index: number, available: number = CadPartLimits.features): CadPartFeature[] {
+  if (node.kind === 'mesh') return [featureOf(node, index, current)];
   if (node.kind === 'text') return textFeatures(node, index, available);
   if (node.kind === 'text-relief') return textReliefFeatures(node, index, available);
   if (node.kind === 'surface-emboss' && node.text !== undefined) return surfaceEmbossTextFeatures(node, index, available);
@@ -1052,9 +1054,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
   };
   const pass = (i: number, r: BodyRef) => features.push({ id: id(i), kind: 'translate', target: ref(r), offset: [0, 0, 0] } as CadPartFeature);
   const processNode = (node: ModelNode, i: number): void => {
-    for (const pName of collectReferencedParameterNames(node)) {
-      if (unresolvedDriven.has(pName)) {
-        throw refusal('BAD_REFERENCE', `Driven dimension "${pName}" is unavailable because its source geometry is suppressed or missing.`);
+    if (unresolvedDriven.size > 0) {
+      for (const pName of collectReferencedParameterNames(node)) {
+        if (unresolvedDriven.has(pName)) {
+          throw refusal('BAD_REFERENCE', `Driven dimension "${pName}" is unavailable because its source geometry is suppressed or missing.`);
+        }
       }
     }
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
@@ -1348,7 +1352,10 @@ export function beadIdOf(joint: string): string {
 /** The bead each fillet record with a size makes (`gone`: nodes whose bodies are gone or suppressed). */
 export function beadsOf(doc: StudioDoc, gone: ReadonlySet<number> = new Set()): BeadFeature[] {
   assertRouteBundleDocument(doc);
-  const out: BeadFeature[] = [], nodes = doc.nodes, records = (doc.frames?.welds ?? []) as readonly WeldRecordLike[], input = canonical(modelContent(doc));
+  const records = (doc.frames?.welds ?? []) as readonly WeldRecordLike[];
+  if (!records.length) return [];
+  const out: BeadFeature[] = [], nodes = doc.nodes;
+  let input: string | undefined;
   for (const r of records) {
     if (r.kind === 'butt' || r.size === undefined) continue;
     let feature: Record<string, unknown> | null = null, owner = -1, plate = -1;
@@ -1369,6 +1376,7 @@ export function beadsOf(doc: StudioDoc, gone: ReadonlySet<number> = new Set()): 
     // (A plate's seams share one bead: its first record's.)
     if (out.some(x => x.feature.id === f.id)) continue;
     // Keep the full authored evaluation context even when retry removes failed Kernel features.
+    input ??= canonical(modelContent(doc));
     const key = `${canonical(f)}\u0000${input}`;
     out.push({ key, joint: r.joint, quiet: r.kind === undefined, feature: f });
   }
