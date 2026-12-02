@@ -1188,7 +1188,7 @@ function equationCurveOuter(
     samples: typeof f.samples === 'number' ? f.samples : undefined,
     close: f.close as EquationCurveCloseMode | undefined,
   }, parameters);
-  if (!res.ok) fail('GEOMETRY', res.error);
+  if (!res.ok) fail('GEOMETRY', res.error, res.diagnostic);
   if (!res.result.closedProfile) {
     fail('INPUT', 'equation-curve sketch requires a closed profile (set close or matching endpoints)');
   }

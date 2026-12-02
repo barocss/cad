@@ -282,6 +282,9 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { text: /CONTACT_LEAVES_FACE/i,
     title: 'The fillet runs off its faces',
     hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' },
+  { code: 'EQUATION_CURVE_ACCURACY',
+    title: 'Equation curve exceeds accuracy tolerance',
+    hint: 'Increase Samples (up to 64) or narrow the domain range so the spline tracks the formula within tolerance.' },
   { text: /\[APPROX_TOLERANCE_NOT_MET\] (?:The sampled fit error|The rotation-minimizing frame|Fitted open sweep|The closed Sweep)/i,
     title: 'The Sweep fit exceeds its tolerance',
     hint: 'Try a shorter or smoother rail.' },
@@ -820,6 +823,18 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         title: 'The fillet runs off its faces',
         hint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.',
       };
+    case 'EQUATION_CURVE_ACCURACY': {
+      const measured = diagnostic.measured;
+      const limit = diagnostic.limit;
+      const measureNote = measured !== undefined && limit !== undefined
+        && Number.isFinite(measured) && Number.isFinite(limit)
+        ? ` (measured ${measured.toPrecision(3)} mm > ${limit.toPrecision(3)} mm limit)`
+        : '';
+      return {
+        title: 'Equation curve exceeds accuracy tolerance',
+        hint: diagnostic.recoveryHint ?? `Increase Samples (up to 64) or narrow the domain range so the spline follows the formula within tolerance${measureNote}.`,
+      };
+    }
     case 'VERTEX_BLEND_UNSUPPORTED':
       return {
         title: 'These fillets meet at a corner',
