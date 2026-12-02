@@ -1012,10 +1012,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
   }
   function revolutionCuts(): boolean {
     const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
-    // A curve's parameter ranges on both patches of revolution (off a patch its map into the domain
+    // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
     // jumps); the faces' own intervals are found within them.
-    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
-      const revs = [A, B].map(S => S.kind === 'nurbs' ? S.rev : null).filter((x): x is Revolution => !!x && !!x.patch);
+    const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+      if (!revs.length) return [[lo, hi]];
       const inside = (t: number) => revs.every(R => onPatch(R, at(t), 1e-12));
       const N = 256, out: [number, number][] = []; let start: number | null = inside(lo) ? lo : null, prev = start !== null;
       for (let i = 1; i <= N; i++) {
@@ -1030,6 +1030,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       out.sort((x, y) => x[0] - y[0]);
       return out.filter(([a, b]) => b - a > 1e-9 * Math.max(1, hi - lo));
     };
+    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+      const revs = [A, B].map(S => S.kind === 'nurbs' ? S.rev : null).filter((x): x is Revolution => !!x && !!x.patch);
+      return patchIntervals(revs, at, lo, hi);
+    };
     const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
       for (const [l, h] of onPatches(at, lo, hi)) {
         const ia = intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
@@ -1043,12 +1047,36 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     };
     const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
     // A face's own edges lying on the other surface are cuts of the other (as the general path has it).
+    // Clip to a bounded NURBS revolution patch or cylinder seam window so multi-segment seams (e.g. 4-quadrant loft cones) receive partial cuts.
+    const pushEdgeOn = (into: GFace, k: Curve3, useWindow: boolean) => {
+      if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) return;
+      if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) return;
+      const c2 = curve2(into, k, tol);
+      into.cuts.push(useWindow ? intoWindow(into, c2, tol) : c2);
+    };
+    const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean) => {
+      for (const [a, b] of spans) {
+        const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
+        if (Math.max(len(sub(p1, p0)), len(sub(pm, p0))) <= tol) continue;
+        pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
+      }
+    };
     const edgesOn = (g: GFace, into: GFace) => {
+      const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
+      const revList = rev?.patch ? [rev] : null;
       for (const ring of regionRings(g.region)) for (const seg of ring) {
         const k = exactly(curve3Of(g, seg), tol);
-        if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
-        if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
-        into.cuts.push(curve2(into, k, tol));
+        if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
+          if (into.surf.kind === 'cylinder') {
+            const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
+            if (spans.length > 1) pushClipped(into, k, spans, true, false);
+            else pushEdgeOn(into, k, true);
+            continue;
+          }
+          pushEdgeOn(into, k, false);
+          continue;
+        }
+        if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true);
       }
     };
     const withPlane = (P: Plane, R: Revolution): boolean => {
