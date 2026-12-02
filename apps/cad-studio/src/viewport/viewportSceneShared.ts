@@ -188,6 +188,11 @@ export interface RenderPathTraceSession {
   dispose(): void;
 }
 
+export interface ConnectionHighlights {
+  instances: readonly string[];
+  base?: boolean;
+}
+
 /** What the viewport draws with: the WebGL2 Renderer (`renderer.ts`), or the WebGPU one (`gpuRenderer.ts`). */
 export interface ViewRenderer {
   /** Private Studio feedback, after a recovered frame and its device queue have completed. */
@@ -245,6 +250,8 @@ export interface ViewRenderer {
   setInstances?(items: InstanceItem[], selected: readonly string[]): void;
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
   setContactLinks?(links: readonly string[]): void;
+  /** Assembly Steps: visible mate partner bodies and base highlighted in amber ACCENT (read-only overlay). */
+  setConnectionHighlights?(highlights: ConnectionHighlights | null): void;
   /** WebGL2: the frame drawn again in this task, before its canvas is read (the video recorder). */
   drawNow?(): void;
   /** Instances shown moved by a matrix each (column-major 4 × 4; posed, exploded), the rest as placed (G1). */

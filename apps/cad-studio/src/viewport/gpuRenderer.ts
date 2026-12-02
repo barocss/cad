@@ -285,6 +285,10 @@ export class GpuRenderer implements ViewRenderer {
   private view: ViewState | null = null;
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies). */
   private contactLinks: ReadonlySet<string> = new Set();
+  /** Assembly Steps: read-only partner occurrences (`host` or `host#body`) and base highlighted in amber. */
+  private connectionBodies: ParsedInstanceSelection = parseInstanceSelection([]);
+  private connectionInstanceIds: readonly string[] = [];
+  private connectionBase = false;
 
   private host: { request: () => void } = { request: () => {} };
   private constructor(readonly canvas: HTMLCanvasElement, private readonly viewer: Viewer, private readonly recovery = createViewportRecovery(viewer)) {
@@ -927,8 +931,9 @@ export class GpuRenderer implements ViewRenderer {
         };
       }
       // Body picks use the same native edge centerlines as the normal display.
-      // Keep the surface outline for contact warnings and active hidden/ghost peek.
-      b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
+      // Keep the surface outline for contact warnings, active hidden/ghost peek, and non-faded step connection partners.
+      const connBase = !peeking && !isolated && !this.contactLinks.has(BASE) && bodyState === 0 && this.connectionBase;
+      b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : connBase ? ACCENT : null;
       const moved = t ?? translation(offset ?? [0, 0, 0]);
       b.surface.transform = moved;
       if (b.analysisSurface) {
@@ -955,7 +960,7 @@ export class GpuRenderer implements ViewRenderer {
       const hatch = this.hatchLines.get(bi);
       if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !hideContext && !wireContext && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, fadeContext) }; }
       const edgeStyle = { lineOver: mode === 'wireframe' || peeking || wireContext, lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
-      if (b.edges) { b.edges.material = { color: peeking ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || (this.settings ? this.settings.environment.edges : true))); }
+      if (b.edges) { b.edges.material = { color: peeking || connBase ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : connBase ? 2.6 : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || connBase || (this.settings ? this.settings.environment.edges : true))); }
       for (let i = 0; i < b.highlights.length; i++) { const highlight = b.highlights[i]; highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
     const nextIsolation = view.isolatedInstances?.length ? view.isolatedInstances : null;
@@ -1636,6 +1641,23 @@ export class GpuRenderer implements ViewRenderer {
     this.paintInstances(); this.viewer.requestRender();
   }
 
+  /** Assembly Steps: visible mate partner bodies and base outlined in amber ACCENT (read-only overlay). */
+  setConnectionHighlights(highlights: { instances: readonly string[]; base?: boolean } | null): void {
+    const nextInstances = highlights?.instances ?? [];
+    const nextBase = !!highlights?.base;
+    const sameInstances = nextInstances.length === this.connectionInstanceIds.length && nextInstances.every((v, i) => v === this.connectionInstanceIds[i]);
+    if (sameInstances && nextBase === this.connectionBase) return;
+    const baseChanged = nextBase !== this.connectionBase;
+    this.connectionInstanceIds = [...nextInstances];
+    this.connectionBodies = parseInstanceSelection(nextInstances);
+    this.connectionBase = nextBase;
+    if (baseChanged && this.view) {
+      for (const b of this.bodies) b.state = null;
+      this.setState(this.view);
+    }
+    this.paintInstances(); this.viewer.requestRender();
+  }
+
   setInstances(items: InstanceItem[], selected: readonly string[]): void {
     this.lastItems = items;
     const had = new Map(this.instances.map(it => [it.id, it]));
@@ -1740,13 +1762,16 @@ export class GpuRenderer implements ViewRenderer {
       const hideContext = faded && isolationMode === 'hide';
       const fadeContext = faded && isolationMode === 'ghost';
       // (A nested part of a sub-assembly lights only its own bodies; `sourceBodies`: a section's cut bodies by their source.)
-      const sourceBodies = instanceLit(this.litBodies, it.id) ? this.lastItems.find(x => x.id === it.id)?.sourceBodies : undefined;
+      const sourceBodies = instanceLit(this.litBodies, it.id) || instanceLit(this.connectionBodies, it.id)
+        ? this.lastItems.find(x => x.id === it.id)?.sourceBodies : undefined;
       const look = r ? appearanceOf(r, 'inst:' + it.id) : null;
       it.surfaces.forEach((m, bi) => {
         const tiles = this.instanceTiles.get(m) ?? {}; this.instanceTiles.set(m, tiles);
         const dm = this.instanceMeshes.get(it.id)?.[bi], shared = it.sharing[bi];
         const mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost, customOpacity = mine?.opacity;
         const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
+        const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
+        const partnerLit = !peeking && !faded && !ghost && !selected && !this.contactLinks.has(it.id) && instanceBodyLit(this.connectionBodies, it.id, bi, sourceBodies);
         const lookOpacity = look ? look.opacity : 1;
         const baseOpacity = customOpacity !== undefined
           ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
@@ -1759,7 +1784,7 @@ export class GpuRenderer implements ViewRenderer {
         // Faded line-only / wireframe / hide context never acts as a solid occluder in front of isolated focus.
         m.visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
         m.material = { colorWrite: !lineOnly, opacity: peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined) };
-        m.outline = peeking ? ACCENT : lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
+        m.outline = peeking || partnerLit ? ACCENT : lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
         // Face colours as the bodies' (paint): the base, picked faces mixed with the accent.
         const mesh = this.instanceMeshes.get(it.id)?.[bi];
         if (!mesh) return;
@@ -1826,10 +1851,11 @@ export class GpuRenderer implements ViewRenderer {
         const bi = it.edgeBody[k], mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost;
         const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
         const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
+        const partnerLit = !peeking && !faded && !ghost && !selected && !this.contactLinks.has(it.id) && instanceBodyLit(this.connectionBodies, it.id, bi, sourceBodies);
         const edgeOpacity = peeking ? EDGE_OPACITY : wireContext ? ISOLATION_WIREFRAME_EDGE_OPACITY : fadeContext ? FADED : ghost ? GHOST_OPACITY : 1;
-        e.material = { color: peeking ? ACCENT : selected ? this.theme.selection : this.theme.edge, lineWidth: peeking || selected ? SELECTION_EDGE_WIDTH : 1.2, opacity: edgeOpacity, ...edgeStyle, lineOver: edgeStyle.lineOver || peeking || wireContext };
+        e.material = { color: peeking || partnerLit ? ACCENT : selected ? this.theme.selection : this.theme.edge, lineWidth: peeking || selected ? SELECTION_EDGE_WIDTH : partnerLit ? 2.6 : 1.2, opacity: edgeOpacity, ...edgeStyle, lineOver: edgeStyle.lineOver || peeking || wireContext };
         e.pickable = false;
-        e.visible = peeking || (!hidden && !hideContext && (wireContext || selected || (env ? env.edges : true)));
+        e.visible = peeking || (!hidden && !hideContext && (wireContext || selected || partnerLit || (env ? env.edges : true)));
       });
       // Cosmetic thread rings are not native CAD edges.
       if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: hideContext ? 0 : instanceThreadOpacity(fadeContext) }; it.threads.visible = !lineOnly && !hideContext && !wireContext; }

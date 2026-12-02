@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { MAX_STEP_EXPLODE, stepsOf } from '@barocss/cad-model/assembly/steps';
+import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { BASE } from '@barocss/cad-model/assembly/mates';
+import { MAX_STEP_EXPLODE, resolveOccurrence, stepsOf } from '@barocss/cad-model/assembly/steps';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -8,7 +9,10 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { DockSection } from '../layout/DockSection';
 import { Icon } from './atoms';
 import { FIELD, TICK } from './panelStyles';
-import { canSelectStepPart, type StepOffer, type StepBatchTransferOffer, type StepBatchTakeOutOffer } from '../app/assemblySteps';
+import {
+  canSelectStepPart, type StepBatchTakeOutOffer, type StepBatchTransferOffer,
+  type StepConnection, type StepOffer,
+} from '../app/assemblySteps';
 import { stepExplodeOptions, stepExplodeValue } from '../app/stepExplodeDraft';
 
 // Roadmap 10 ⑥: the Steps panel — an ordered explanation of the assembly, part by part. The primary controls are the step list, Prev and
@@ -56,7 +60,23 @@ function CommitText({ value, onCommit, required, multiline, owner, onDraftChange
   return <Input {...rest} type="text" value={draft} onChange={e => change(e.target.value)} onBlur={done} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />;
 }
 
-export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer, textDraftScope, onTextDraftChange, faded, problems, onSelectPart, selectedParts = [], selectionDisabled = false, onGo, onFaded, onNew, onRename, onNote, onExplode, onAddSelected, onTransfer, onTransferSelected, onTakeOut, onTakeOutSelected, onCaptureView, onResetView, onClearView, onMove, onDelete, onClose }: {
+const PARTNER_STATE_LABEL: Record<StepConnection['partnerState'], string> = {
+  base: 'to base',
+  installed: 'to installed',
+  active: 'in this step',
+  waiting: 'waiting',
+  missing: 'partner missing',
+};
+
+const MATE_STATUS_LABEL: Record<StepConnection['mateStatus'], string> = {
+  solved: 'Solved',
+  conflict: 'Conflict',
+  'missing-part': 'Missing ref',
+  'missing-face': 'Missing face',
+  pending: 'Pending',
+};
+
+export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer, textDraftScope, onTextDraftChange, faded, problems, connections = [], onSelectPart, onSelectConnectionPartner, selectedParts = [], selectionDisabled = false, onGo, onFaded, onNew, onRename, onNote, onExplode, onAddSelected, onTransfer, onTransferSelected, onTakeOut, onTakeOutSelected, onCaptureView, onResetView, onClearView, onMove, onDelete, onClose }: {
   doc: StudioDoc; index: number;
   /** The one selected part's step (to go to) or that it is in none. */
   offer: StepOffer;
@@ -67,18 +87,25 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
   onTakeOutSelected?(id: string): void;
   /** Non-additive session selection, never a Show/Fit or document edit. */
   onSelectPart?(stepId: string, partId: string): void;
+  onSelectConnectionPartner?(partId: string): void;
   selectedParts?: readonly string[];
   selectionDisabled?: boolean;
   faded: boolean;
   /** The steps' notes about parts that are gone or in no step, in words. */
   problems: readonly string[];
+  connections?: readonly StepConnection[];
   onGo(index: number): void; onFaded(on: boolean): void;
   onNew(): void; onRename(id: string, name: string): void; onNote(id: string, note: string): void; onExplode(id: string, scale: number): void;
   onAddSelected(id: string): void; onTransfer(id: string, part: string): void; onTransferSelected?(id: string): void; onTakeOut(id: string, part: string): void;
   onCaptureView(id: string): void; onResetView(): void; onClearView(id: string): void; onMove(id: string, to: number): void; onDelete(id: string): void; onClose(): void;
 }) {
-  const steps = stepsOf(doc), n = steps.length, step = steps[index], instances: readonly PartInstance[] = doc.instances ?? [];
-  const nameOf = (id: string) => instances.find(i => i.id === id)?.name ?? id, placed = (id: string) => instances.some(i => i.id === id);
+  const steps = stepsOf(doc), n = steps.length, step = steps[index];
+  const nameOf = (id: string) => {
+    if (id === BASE) return 'Base';
+    const r = resolveOccurrence(doc, id);
+    return r ? r.chain.map(c => c.name).join(' › ') : id;
+  };
+  const placed = (id: string) => { const r = resolveOccurrence(doc, id); return !!r && !r.nestedHidden; };
   // Name/Note retain their existing value/step lifetime; unrelated document edits do not discard drafts.
   const drafts = useRef({ owner: textDraftScope, step: step?.id, name: false, note: false });
   const [, refreshDrafts] = useState(0);
@@ -106,8 +133,8 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
           {steps.map((s, k) => <li key={s.id}><button className={'ol' + (k === index ? ' sel' : '')} aria-label={`Go to step ${k + 1}: ${s.name}`} aria-current={k === index ? 'step' : undefined} data-step={s.id} onClick={() => onGo(k)}>
             <span className="min-w-0 flex-1 truncate">{k + 1}. {s.name}</span><span className="muted">{s.add.length}</span></button></li>)}
         </ul>
-        {offer?.kind === 'go' && <Button size="xs" variant="secondary" aria-label="Go to its step" title={`${nameOf(offer.part)} is introduced in step ${offer.index + 1}`} onClick={() => onGo(offer.index)}>Go to its step: {offer.name}</Button>}
-        {offer?.kind === 'go' && <Button size="xs" variant="ghost" aria-label="Move selected part to this step" title={`Move ${nameOf(offer.part)} from ${offer.name} to ${step.name} in one undoable edit. Only its instruction-step membership changes.`} onClick={() => onTransfer(step.id, offer.part)}>Move {nameOf(offer.part)} here</Button>}
+        {offer?.kind === 'go' && <Button size="xs" variant="secondary" aria-label="Go to its step" title={offer.via ? `${nameOf(offer.part)} is shown as part of ${nameOf(offer.via)} in step ${offer.index + 1}` : `${nameOf(offer.part)} is introduced in step ${offer.index + 1}`} onClick={() => onGo(offer.index)}>Go to its step: {offer.name}</Button>}
+        {offer?.kind === 'go' && !offer.via && <Button size="xs" variant="ghost" aria-label="Move selected part to this step" title={`Move ${nameOf(offer.part)} from ${offer.name} to ${step.name} in one undoable edit. Only its instruction-step membership changes.`} onClick={() => onTransfer(step.id, offer.part)}>Move {nameOf(offer.part)} here</Button>}
         {batchOffer?.target === step.id && onTransferSelected && <Button size="xs" variant="ghost" aria-label="Move selected parts to this step" title={`Move all ${batchOffer.parts.length} selected parts to ${step.name} in one undoable edit. Only instruction-step membership changes.`} onClick={() => onTransferSelected(step.id)}>Move {batchOffer.parts.length} selected parts here</Button>}
         {offer?.kind === 'none' && <div className="text-[11px] text-muted-foreground" role="status">{nameOf(offer.part)} is in no step. {index === n - 1 ? 'Shown at this last step.' : faded ? 'Shown faded until the last step.' : 'Hidden until the last step.'} Use Add selected to include it here.</div>}
         <label className={FIELD}><span>Name</span><CommitText key={step.id} owner={textDraftScope} onDraftChange={pending => draftChange('name', pending)} aria-label="Step name" className="w-36" maxLength={60} required value={step.name} onCommit={v => onRename(step.id, v)} /></label>
@@ -134,6 +161,42 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
               <button className="tool tiny" aria-label={`Take ${nameOf(id)} out of this step`} onClick={() => onTakeOut(step.id, id)}><Icon name="close" small /></button></span>)
               : <span className="text-[11px] text-muted-foreground">None: select a part, then Add selected.</span>}
           </div>
+        </div>
+        <div className="flex flex-col gap-0.5" role="group" aria-label="Connections of this step">
+          <div className="flex items-center justify-between text-[11px]"><span className="text-muted-foreground">Connections</span><span className="muted">{connections.length}</span></div>
+          {connections.length ? <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Step connections">
+            {connections.map(conn => {
+              const partnerText = conn.partnerState === 'waiting' && conn.partnerStepIndex !== undefined
+                ? `waiting · Step ${conn.partnerStepIndex + 1}`
+                : PARTNER_STATE_LABEL[conn.partnerState];
+              const canSelectPartner = !!onSelectConnectionPartner && conn.to.part !== BASE
+                && (conn.partnerState === 'installed' || conn.partnerState === 'active') && placed(conn.to.part);
+              const healthyMate = conn.mateStatus === 'solved';
+              return <li key={conn.mateId} data-step-connection={conn.mateId} data-partner-state={conn.partnerState} data-mate-status={conn.mateStatus}
+                className={'flex flex-col gap-0.5 rounded border px-1.5 py-1 text-[10px] ' + (healthyMate ? 'border-border' : 'border-[var(--warn,#d19a3b)]')}>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-medium truncate">{conn.kindLabel} ({conn.mateId})</span>
+                  <span className={healthyMate ? 'text-muted-foreground' : 'text-[var(--warn,#d19a3b)] font-medium'} title={conn.mateReason}>{MATE_STATUS_LABEL[conn.mateStatus]}</span>
+                </div>
+                <div className="text-muted-foreground truncate" title={`${conn.from.part}${conn.from.face ? ` · ${conn.from.face}` : ''} ↔ ${conn.to.part}${conn.to.face ? ` · ${conn.to.face}` : ''}`}>
+                  {nameOf(conn.from.part)}{conn.from.face ? ` · ${conn.from.face}` : ''} → {nameOf(conn.to.part)}{conn.to.face ? ` · ${conn.to.face}` : ''}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="muted">{partnerText}</span>
+                  <span className="flex items-center gap-1">
+                    {conn.partnerStepIndex !== undefined && conn.partnerStepIndex !== index && (
+                      <Button type="button" size="xs" variant="ghost" aria-label={`Go to partner step for ${conn.mateId}`} onClick={() => onGo(conn.partnerStepIndex!)}>Step {conn.partnerStepIndex + 1}</Button>
+                    )}
+                    {canSelectPartner && (
+                      <Button type="button" size="xs" variant="ghost" aria-label={`Select partner ${nameOf(conn.to.part)} (${conn.to.part})`}
+                        disabled={selectionDisabled} onClick={() => onSelectConnectionPartner(conn.to.part)}>Select partner</Button>
+                    )}
+                  </span>
+                </div>
+                {!healthyMate && conn.mateReason && <div className="text-[10px] text-[var(--warn,#d19a3b)]" role="status">{conn.mateReason}</div>}
+              </li>;
+            })}
+          </ul> : <span className="text-[11px] text-muted-foreground">No mates on this step’s parts.</span>}
         </div>
         <label className={FIELD}><span>Explode</span>
           <NativeSelect aria-label="Step explode" className="w-24" value={String(step.explode ?? 0)} onChange={e => onExplode(step.id, Number(e.target.value))}>
