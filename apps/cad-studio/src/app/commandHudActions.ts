@@ -66,6 +66,7 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     }
     if ((current.cmd.id === 'mirror' && key === 'pickPlane') || (current.cmd.id === 'split' && ['axis', 'nx', 'ny', 'nz', 'at'].includes(key))) setToast(notice => notice?.inputPick === current.cmd ? null : notice);
     if (key === 'offsetMode' || current.cmd.id === 'split' || (current.cmd.id === 'mirror' && key === 'pickPlane')
+      || (current.cmd.id === 'place-on-face' && (key === 'clampToFace' || key === 'flip'))
       || (current.cmd.id === 'extrude' && (key === 'region'
       || (key === 'depth' && (isExtrudeToFace(current.cmd.id, current.values) || value === 'to-face'))))) {
       clearApply();

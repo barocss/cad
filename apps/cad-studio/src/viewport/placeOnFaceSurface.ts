@@ -9,8 +9,11 @@ import {
 } from '@barocss/cad-model/app/placeOnFaceCommand';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import {
+  clampPlaceOnFacePoint,
   computePlaceOnFaceFrame,
   matVec3,
+  placeOnFaceRotation,
+  safeUnit,
   sampleMeshSurfaceHit,
   type SurfaceCandidate,
   type SurfaceRayHit,
@@ -82,20 +85,74 @@ export function raycastPlaceOnFaceViewport(input: {
   });
 }
 
+function resolveIndicatorTargetMesh(active: Active): { mesh: BodyResult['mesh']; faceIndex: number } | null {
+  const values = active.values;
+  const faceIndex = Number(values.targetFace);
+  if (!Number.isInteger(faceIndex) || faceIndex < 0) return null;
+  const instanceId = typeof values.targetInstance === 'string' && values.targetInstance ? values.targetInstance : '';
+  if (instanceId) {
+    const inst = active.ctx.placedInstances?.find(item => item.id === instanceId);
+    const bodyIndex = Number(values.targetBody);
+    const body = inst && Number.isInteger(bodyIndex) ? inst.bodies[bodyIndex] : undefined;
+    return body ? { mesh: body.mesh, faceIndex } : null;
+  }
+  const key = typeof values.targetBodyKey === 'string' ? values.targetBodyKey : '';
+  const byKey = key ? active.ctx.bodies.find(body => body.key === key) : undefined;
+  if (byKey) return { mesh: byKey.mesh, faceIndex };
+  const bodyIndex = Number(values.targetBody);
+  const body = Number.isInteger(bodyIndex) ? active.ctx.bodies[bodyIndex] : undefined;
+  return body ? { mesh: body.mesh, faceIndex } : null;
+}
+
 /** Build the surface contact crosshair + outward normal indicator for the viewport overlay. */
 export function placeOnFaceIndicatorOf(active: Active | null): PlaceOnFaceIndicator | null {
-  if (!active || active.cmd.id !== PLACE_ON_FACE || !hasPlaceOnFaceTarget(active.values)) return null;
+  if (!active || active.cmd.id !== PLACE_ON_FACE || active.preview === 'error' || !hasPlaceOnFaceTarget(active.values)) {
+    return null;
+  }
   const source = placeOnFaceSourceFrame(active.ctx);
   if (!source) return null;
   const values = active.values;
-  const targetPoint: Vec3 = [Number(values.tx), Number(values.ty), Number(values.tz)];
-  const targetNormal: Vec3 = [Number(values.tnx), Number(values.tny), Number(values.tnz)];
-  const targetTangent: Vec3 | undefined = values.ttx !== undefined && values.tty !== undefined && values.ttz !== undefined
-    ? [Number(values.ttx), Number(values.tty), Number(values.ttz)]
+  let targetPoint: Vec3 = [Number(values.tx), Number(values.ty), Number(values.tz)];
+  let targetNormal = safeUnit([Number(values.tnx), Number(values.tny), Number(values.tnz)]);
+  if (!targetNormal) return null;
+  const targetTangent = values.ttx !== undefined && values.tty !== undefined && values.ttz !== undefined
+    ? safeUnit([Number(values.ttx), Number(values.tty), Number(values.ttz)]) ?? undefined
     : undefined;
   const gap = Number(values.gap ?? 0);
   const spinDeg = Number(values.spinDeg ?? 0);
   const flip = values.flip === 'yes';
+  const safeGap = Number.isFinite(gap) ? gap : 0;
+  const safeSpin = Number.isFinite(spinDeg) ? spinDeg : 0;
+
+  if (values.clampToFace === 'yes') {
+    const targetMesh = resolveIndicatorTargetMesh(active);
+    if (!targetMesh) return null;
+    try {
+      const rot = placeOnFaceRotation(
+        source.sourceNormal,
+        targetNormal,
+        safeSpin,
+        flip,
+        source.sourceTangent,
+        targetTangent,
+      );
+      const clamped = clampPlaceOnFacePoint({
+        mesh: targetMesh.mesh,
+        faceIndex: targetMesh.faceIndex,
+        hitPoint: targetPoint,
+        hitNormal: targetNormal,
+        targetTangent: rot.targetTangent,
+        targetBitangent: rot.targetBitangent,
+        halfU: source.halfU,
+        halfV: source.halfV,
+      });
+      targetPoint = clamped.point;
+      targetNormal = clamped.normal;
+    } catch {
+      return null;
+    }
+  }
+
   const frame = computePlaceOnFaceFrame({
     sourceOrigin: source.sourceOrigin,
     sourceNormal: source.sourceNormal,
@@ -103,8 +160,8 @@ export function placeOnFaceIndicatorOf(active: Active | null): PlaceOnFaceIndica
     targetPoint,
     targetNormal,
     targetTangent,
-    gap: Number.isFinite(gap) ? gap : 0,
-    spinDeg: Number.isFinite(spinDeg) ? spinDeg : 0,
+    gap: safeGap,
+    spinDeg: safeSpin,
     flip,
   });
   return {
