@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
+import {
+  bodyPrintFace,
+  isPlanarPrintFaceCandidate,
+  resetPrintFace,
+  setBodyPrintFace,
+} from '@barocss/cad-model/mfg';
 import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import type { SelectOtherCandidate } from '../../viewport/selectOther';
@@ -1312,6 +1318,15 @@ export function useStudioSessionController() {
   const modelExports = useModelExports({
     model: { doc, evaluated, shown: shownDoc, bodies, fresh, busy, massReady, instanceBodies, instancesFresh: (shownDoc.instances ?? []).filter(i => !i.hidden).every(i => { const source = instanceSources.get(i.id), have = instanceBodies.get(i.id); return source?.ok && have?.sourceKey === source.key && samePlacement(have.inst, i); }) },
     engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast,
+    captureThumbnail: async () => {
+      try {
+        const blob = await viewport.current?.capture?.();
+        if (!blob) return null;
+        return new Uint8Array(await blob.arrayBuffer());
+      } catch {
+        return null;
+      }
+    },
   });
   cancelStepExportRef.current = modelExports.clearStepAsk;
   cancelStlExportRef.current = modelExports.cancelStlExport;
@@ -1383,6 +1398,74 @@ export function useStudioSessionController() {
     togglePeekHidden: () => {},
     toggleIsolateSelection: () => {},
   });
+  const applyPrintFace = useCallback((body: BodyResult, faceIndex: number): boolean => {
+    if (!canChangeDocument()) return false;
+    const face = body.mesh.faces[faceIndex];
+    if (!face) {
+      setToast({ title: 'Print Face', hint: 'Select a planar face first (Ctrl+B).', detail: '' });
+      return false;
+    }
+    const result = setBodyPrintFace(doc, body, face);
+    if ('error' in result) {
+      setToast({ title: 'Print Face requires a planar face', hint: result.error, detail: '' });
+      return false;
+    }
+    pushUndo();
+    if (!setDoc(result.doc)) return false;
+    setDirty(true);
+    if (!active && !sketch && !drawing && !rendering && !inPlace) {
+      setWorkspace('Manufacture');
+      setManufactureTab('print');
+      setPreviewMode('print');
+    }
+    setToast({
+      title: `Print Face set · ${bodyName(result.doc, body)}`,
+      hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
+      detail: '',
+    });
+    return true;
+  }, [active, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
+
+  const applyPrintFaceSelection = useCallback((): boolean => {
+    const picked = selection.faces[0];
+    const body = picked ? bodies[picked.body] : undefined;
+    if (!picked || !body) {
+      setToast({ title: 'Print Face (Ctrl+B)', hint: 'Pick a planar face on a solid or body to orient it flat on the Z=0 print bed.', detail: '' });
+      return false;
+    }
+    return applyPrintFace(body, picked.face);
+  }, [applyPrintFace, bodies, selection.faces, setToast]);
+
+  const resetBodyPrintFace = useCallback((body?: BodyResult): boolean => {
+    if (!canChangeDocument()) return false;
+    const next = resetPrintFace(doc, body);
+    pushUndo();
+    if (!setDoc(next)) return false;
+    setDirty(true);
+    setToast({ title: 'Print Face reset', hint: body ? `Cleared Print Face on ${bodyName(doc, body)}.` : 'Restored default build orientation.', detail: '' });
+    return true;
+  }, [canChangeDocument, doc, pushUndo, setDirty, setDoc, setToast]);
+
+  const printFaceControls = useMemo(() => {
+    const activeFaces = bodies.flatMap(b => {
+      const pf = bodyPrintFace(doc, b);
+      return pf ? [{ bodyKey: b.key, bodyName: bodyName(doc, b), face: pf.face, normal: pf.normal }] : [];
+    });
+    const picked = selection.faces[0];
+    const pickedBody = picked ? bodies[picked.body] : undefined;
+    const pickedFace = pickedBody && picked ? pickedBody.mesh.faces[picked.face] : undefined;
+    return {
+      activeFaces,
+      canApplySelection: Boolean(fresh && !busy && pickedBody && pickedFace && isPlanarPrintFaceCandidate(pickedFace)),
+      selectedFaceLabel: pickedFace?.name,
+      onApplySelection: () => { void applyPrintFaceSelection(); },
+      onReset: (bodyKey?: string) => {
+        const target = bodyKey ? bodies.find(b => b.key === bodyKey) : undefined;
+        void resetBodyPrintFace(target);
+      },
+    };
+  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, resetBodyPrintFace, selection.faces]);
+
   useStudioKeyboard({
     dialog: {
       blocked: help || navPrefsOpen || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
@@ -1426,6 +1509,7 @@ export function useStudioSessionController() {
       peek: on => viewActionsRef.current.peekFromKeyboard(on),
       restore: () => viewActionsRef.current.restoreHiddenUnderCursor(),
     },
+    printFace: () => { void applyPrintFaceSelection(); },
     measurement: {
       active: !!measure, canFocus: !rendering && !drawing && !sketch && !active && !!(measure || pinnedFaces.pair),
       focus: () => { layout.setDockSheet(true); setMeasurementFocus(true); }, clear: () => setMeasure(null),
@@ -2516,6 +2600,7 @@ export function useStudioSessionController() {
     viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
+    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
     modelWheelZoom, quickMeasurement, navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,

@@ -2,6 +2,7 @@ import { selectedFaceGeometry } from './selectedFaceGeometry';
 import { bodyTopologyLabel, nativeBoundaryLabel } from './bodyTopologyLabel';
 import { useId, type ReactNode, type Dispatch, type SetStateAction, type MouseEventHandler } from 'react';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { bodyPrintFace, isPlanarPrintFaceCandidate } from '@barocss/cad-model/mfg';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { selectedBodies, refOf, type Selection } from '@barocss/cad-model/app/commands';
 import { BODY_COLOURS, bodyMaterialOf, bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
@@ -25,7 +26,7 @@ interface SelectionInspectorProps {
   selection: Selection;
   materialSettings: { material: string; setMaterial: Dispatch<SetStateAction<string>> };
   display: { showBox: boolean; setShowBox: Dispatch<SetStateAction<boolean>>; inertiaAt: 'centre' | 'origin'; setInertiaAt: Dispatch<SetStateAction<'centre' | 'origin'>> };
-  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
+  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; printFace?: { apply(body: BodyResult, faceIndex: number): void; reset(body: BodyResult): void }; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
   children: ReactNode;
 }
 /** Properties of the accepted selection; document adoption and feature editing stay in App. */
@@ -75,6 +76,40 @@ export function SelectionInspector({ model, selection, materialSettings, display
               <button className={'swatch none' + (cur ? '' : ' on')} aria-label="No face colour" aria-describedby={faceScopeId} data-tip="The body's colour" onClick={() => set()} />
               {BODY_COLOURS.map(c => <button key={c} className={'swatch' + (cur === c ? ' on' : '')} style={{ background: c }} aria-label={'Face colour ' + c} aria-describedby={faceScopeId} onClick={() => set(c)} />)}
             </span></div> : null; })()}
+          {changes.printFace && sel1.body && (() => {
+            const planar = isPlanarPrintFaceCandidate(sel1.face);
+            const activePf = bodyPrintFace(doc, sel1.body);
+            const isCurrent = activePf?.face === sel1.face.name;
+            return (
+              <div className="kv">
+                <span>Print Face {isCurrent && <b className="accent">Z=0 bed</b>}</span>
+                <span style={{ display: 'inline-flex', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="ghost small"
+                    aria-label="Set face as Print Face"
+                    disabled={!planar || !fresh || busy}
+                    data-tip="Print Face (Ctrl+B)"
+                    data-tip-desc={planar ? 'Orient this planar face flat onto Z=0 print bed' : 'Requires a planar face'}
+                    onClick={() => changes.printFace!.apply(sel1.body!, selection.faces[0].face)}
+                  >
+                    {isCurrent ? 'Bed Z=0' : 'Set Z=0 (Ctrl+B)'}
+                  </button>
+                  {activePf && (
+                    <button
+                      type="button"
+                      className="ghost small"
+                      aria-label="Reset body Print Face"
+                      disabled={!fresh || busy}
+                      onClick={() => changes.printFace!.reset(sel1.body!)}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
         </>) : sel1?.kind === 'edge' && sel1.edge ? (<>
           <div className="card-title">SELECTION · EDGE</div>
           {(() => { const it = measureItem(sel1.body.mesh, { body: selection.edges[0].body, edge: selection.edges[0].edge }); return <>
@@ -184,6 +219,14 @@ export function SelectionInspector({ model, selection, materialSettings, display
             {/* (The kernel's area over the exact surfaces, as mass properties; the display mesh's only where it cannot, said.) */}
             <div className="kv" title={b.areaBasis === 'display mesh' ? 'From the display mesh: the kernel could not integrate this body' : 'Over the exact surfaces'}>Surface area <b>{quantityText(area, fmt(Math.round(area)))} mm²{b.areaBasis === 'display mesh' ? ' (mesh)' : ''}</b></div>
             <div className="kv">Mesh faces <b>{b.mesh.faces.length}</b></div>
+            {bodyPrintFace(doc, b) && (
+              <div className="kv" aria-label="Body Print Face">
+                <span>Print Face <b>{bodyPrintFace(doc, b)!.face} (Z=0)</b></span>
+                {changes.printFace && (
+                  <button type="button" className="ghost small" aria-label="Reset body Print Face" onClick={() => changes.printFace!.reset(b)}>Reset</button>
+                )}
+              </div>
+            )}
             {b.notes?.map((n, k) => <div key={k} className={'hint' + (n.warning ? ' warn' : ' muted')} aria-label="Generator note">{n.warning && <Icon name="warning" small />} {n.text}</div>)}
             {b.sheet && <div className="kv"><span>K <b>{b.sheet.bendTable ? `bend table ${b.sheet.bendTable}` : b.sheet.kFactor}</b></span><label className="ghost small" data-tip="Bend table" data-tip-desc="Load shop bend table (JSON) for sheet bends">Bend table…<input type="file" accept=".json,application/json" aria-label="Bend table file" style={{ display: 'none' }} onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; void loadBendTable(b, file); }} /></label></div>}
             {b.flat && <div className="kv"><span>Flat pattern <b>{fmt(Math.round(b.flat.box.max[0] * 100) / 100)} × {fmt(Math.round(b.flat.box.max[1] * 100) / 100)}</b></span><button className="ghost small" aria-label="Show the flat pattern" data-tip="Flat pattern" data-tip-desc="Unfolded sheet with bend lines; export DXF" onClick={() => setFlatView(b.key)}>Flat</button></div>}

@@ -79,7 +79,7 @@ function StudioShell() {
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, discardRouteRef,
     setRoutePhase, changeRouteMove, selectRouteBundle, createRoute, previewRoute, applyRoute,
     discardRoute, detachRoute, previewMode, choosePreview,
-    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint,
+    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint, printFaceControls,
     camOptions, patchCam, camState, clearanceNear, setClearanceNear, clearanceReason, clearanceLabels,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
     pmiReason, pmiSheet, setMouldSpread,
@@ -385,6 +385,10 @@ function StudioShell() {
           exchange={{
             stl: askStlExport,
             threeMf: exportThreeMf,
+            sendToSlicer: {
+              run: async () => { await modelExports.sendToSlicer(); },
+              disabled: modelExports.slicerBusy,
+            },
             step: exportStepFile,
             releaseBundle: { run: () => modelExports.exportReleaseBundle(), disabled: modelExports.releaseBundleBusy },
             editableCopy: modelExports.editableCopy,
@@ -460,7 +464,7 @@ function StudioShell() {
           <PreviewSection
             mode={previewMode}
             onMode={choosePreview}
-            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint }}
+            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls }}
             cam={{ options: camOptions, onOptions: patchCam, state: camState, reason: camReason }}
             clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
             analysis={{

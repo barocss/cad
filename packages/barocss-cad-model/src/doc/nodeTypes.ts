@@ -202,7 +202,8 @@ export interface SketchOutline {
   /** An ellipse outline's definition (centre, semi-axes in mm, the first axis's angle in degrees), kept while the points still are what it makes. */
   ellipse?: { center: [number, number]; rx: number; ry: number; angle: number };
 }
-export interface BodyLook { name?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string> }
+export interface PrintFaceRef { readonly face: string; readonly normal: readonly [number, number, number] }
+export interface BodyLook { name?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef }
 export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden' | 'ghost' | 'opacity'>;
 export interface Made { command: string; values: Record<string, number | string>; nodes?: number }
 /** One explicit same-document planar face outline and its inward offset. */

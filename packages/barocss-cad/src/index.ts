@@ -386,7 +386,15 @@ export {
 } from './features/thin-extrude.js';
 export { ExtrudedProfileDiagnosticCode, isExtrudedProfileError, ExtrudedProfileLimits, buildProfileLoop, segmentCurve, extrudedSurface, capSurface, buildExtrudedProfileSolid, measureExtrudedProfileSolid, tessellateExtrudedProfileSolid, exportExtrudedProfileSolidStl } from './features/extruded-profile-solid.js';
 export type { XY, ProfileSegmentInput, ProfileSegment, ProfileLoop, ExtrudedProfileVertex, ExtrudedProfileEdge, ExtrudedProfileEdgeUse, ExtrudedProfileFace, ExtrudedProfileSolidResult, ExtrudedProfileSolidOptions, ExtrudedProfileMass, ExtrudedProfileMeshFace, ExtrudedProfileMesh } from './features/extruded-profile-solid.js';
-export { encodeBinaryStl } from './io/stl.js';
+export {
+  encodeBinaryStl,
+  encodeAsciiStl,
+  encodeNamedFaceAsciiStl,
+  sanitizeStlSolidName,
+  transformStlPositions,
+  type AsciiStlFaceGroup,
+  type AsciiStlOptions,
+} from './io/stl.js';
 export { brepFromTriangles, readObj, readStl, meshBrepError, isMeshBrepError, type MeshBrepOptions } from './mesh/mesh-brep.js';
 export { facetBrepFromTriangles, facetBrepsFromTriangles, facetPieces, type FacetBrepOptions } from './mesh/facet-brep.js';
 export { facetArea, facetPlane, facetVectorArea } from './mesh/facet-patch.js';
