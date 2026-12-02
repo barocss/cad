@@ -127,6 +127,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile === 'equation-curve' ? 'equation curve' : node.profile}`;
     case 'face-end-extrude': return 'Extrude to face';
     case 'region-extrude': return `Extrude region ${n(node.height)}`;
+    case 'thin-extrude': return `Thin extrude ${n(node.wallThickness)}${node.height !== undefined ? ` · ${n(node.height)}` : ''}${node.draft ? ` · ${node.draft}°` : ''}`;
     case 'extrude': {
       if (node.cutDepth === 'through') return 'Extrude · Through all';
       const s = nodes[node.sketch];

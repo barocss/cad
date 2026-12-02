@@ -9,6 +9,7 @@
     "three-point-plane": "test/remaining-modeling.test.ts",
     "midplane": "test/remaining-modeling.test.ts",
     "extrude": "test/projection.test.ts",
+    "thin-extrude": "test/authored-features.test.ts",
     "revolve": "test/body-operations.test.ts",
     "union": "test/booleans.test.ts",
     "difference": "test/booleans.test.ts",

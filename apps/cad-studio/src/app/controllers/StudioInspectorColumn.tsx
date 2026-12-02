@@ -163,6 +163,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onLinkedInset: sketchSession.sketchActions.linkSketchInset,
               onToCurves: sketchSession.sketchActions.sketchToCurves,
               onUseOutline: sketchSession.sketchActions.useFaceOutline,
+              onFinishOpenPath: () => sketchSession.finishSketch({ allowOpen: true }),
               band: {
                 make: sketchSession.sketchActions.makeSketchBand,
                 edit: sketchSession.sketchActions.editSketchBand,

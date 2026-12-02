@@ -366,6 +366,24 @@ export type { XYCircularNumericalSketchPoint, XYCircularNumericalSketchSegment, 
 export { subtractConvexPlanarSlab, validateConvexPlanarSlabSubtraction, ConvexPlanarSlabSubtractionError } from './convex-planar-slab-subtraction.js';
 export type { ConvexPlanarSlabSubtractionDiagnosticCode, ConvexPlanarSlabFaceReference, ConvexPlanarSlabSubtractionOptions, ConvexPlanarSlabSubtractionSource, ConvexPlanarSlabSubtractionNode, ConvexPlanarSlabSubtractionEdgeOrigin, ConvexPlanarSlabSubtractionFace, ConvexPlanarSlabSubtractionOutcome, ConvexPlanarSlabSubtractionComponent, ConvexPlanarSlabSubtractionReport, ConvexPlanarSlabSubtractionResult } from './convex-planar-slab-subtraction.js';
 
+export {
+  thinExtrude,
+  buildThinExtrudeSection,
+  ThinExtrudeError,
+  isThinExtrudeError,
+  type ThinWallSide,
+  type ThinEndCap,
+  type ThinExtrudeExtent,
+  type ThinExtrudeBooleanOp,
+  type ThinChainSegmentInput,
+  type ThinExtrudeFrame,
+  type ThinExtrudeToObjectTarget,
+  type ThinExtrudeInput,
+  type ThinExtrudeSectionRegion,
+  type ThinExtrudeSection,
+  type ThinExtrudeResult,
+  type ThinExtrudeDiagnosticCode,
+} from './features/thin-extrude.js';
 export { ExtrudedProfileDiagnosticCode, isExtrudedProfileError, ExtrudedProfileLimits, buildProfileLoop, segmentCurve, extrudedSurface, capSurface, buildExtrudedProfileSolid, measureExtrudedProfileSolid, tessellateExtrudedProfileSolid, exportExtrudedProfileSolidStl } from './features/extruded-profile-solid.js';
 export type { XY, ProfileSegmentInput, ProfileSegment, ProfileLoop, ExtrudedProfileVertex, ExtrudedProfileEdge, ExtrudedProfileEdgeUse, ExtrudedProfileFace, ExtrudedProfileSolidResult, ExtrudedProfileSolidOptions, ExtrudedProfileMass, ExtrudedProfileMeshFace, ExtrudedProfileMesh } from './features/extruded-profile-solid.js';
 export { encodeBinaryStl } from './io/stl.js';

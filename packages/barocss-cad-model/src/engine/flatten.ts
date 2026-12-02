@@ -127,6 +127,19 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'revolve': return { ...node, sketch: node.sketch + k,
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}) };
     case 'extrude': case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
+    case 'thin-extrude': return {
+      ...node,
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
+      ...(node.target !== undefined ? { target: ref(node.target) } : {}),
+      ...(node.toObject ? {
+        toObject: node.toObject.kind === 'body'
+          ? { ...node.toObject, target: ref(node.toObject.target) }
+          : node.toObject.kind === 'plane'
+            ? { kind: 'plane', planeRef: node.toObject.planeRef + k }
+            : node.toObject,
+      } : {}),
+    };
     case 'sweep-curve': return { ...node, sketch: node.sketch + k, ...(node.pathNode !== undefined ? { pathNode: node.pathNode + k } : {}) };
     case 'project-curve': return { ...node, parent: ref(node.parent), faces: node.faces.map(name), ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}) };
     case 'surface-emboss': return {

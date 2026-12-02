@@ -127,6 +127,10 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-extrude': <>{face(isoPath([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]), 0.1)}{ghost(isoPath([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]))}
     {prism([[0.15, 0], [0.85, 0], [0.85, 0.55], [0.15, 0.55]], 0.15, 0.85, { accent: () => true, capAccent: true })}
     {arrow(iso([0.5, 0.5, 0.55]), [12, 1.6])}</>,
+  // Open or closed thin wall pulled along normal: constant-thickness channel wall in accent colour.
+  'cad-thin-extrude': <>{ghost(isoPath([[0.15, 0.15, 0], [0.85, 0.15, 0], [0.85, 0.85, 0]], false))}
+    {prism([[0.12, 0.1], [0.88, 0.1], [0.88, 0.88], [0.7, 0.88], [0.7, 0.28], [0.12, 0.28]], 0.12, 0.82, { accent: () => true, capAccent: true })}
+    {arrow(iso([0.5, 0.5, 0.6]), [12, 1.6])}</>,
   // A profile beside an axis, and the turn round the axis it is swept through.
   'cad-revolve': <>{ghost('M8 2.5V21.5')}{face('M10.5 5.5h4l2.5 3v7l-2.5 3h-4z', TONE.right)}{line('M10.5 5.5h4l2.5 3v7l-2.5 3h-4z')}
     {ac('M8 9.2c-3.6 0-5.4 1-5.4 2.8s1.8 2.8 5.4 2.8c1.2 0 2.2-.1 3-.3')}<g>{head([9.6, 14.6], [13.2, 14.1])}</g></>,

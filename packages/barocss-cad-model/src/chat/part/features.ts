@@ -171,6 +171,18 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
     depth: 'distance | through (a cut only) | to-face (new body at a named native face)',
     sketch: 'stable finished sketch ID from query.summary. For a distance Draft on a standalone sketch, send sketch, numeric h and nonzero numeric draft, with optional depth: distance. For To face, send only sketch and depth: to-face.',
   } },
+  'thin-extrude': { selection: 'Uses one selected or newest unused finished sketch (open polyline/arc/spline/curve or closed outer loop), a picked flat face, or selected direct curves.', values: {
+    wallThickness: 'constant wall thickness in mm (> 0)',
+    wallSide: 'one-side | other-side | symmetric (offset direction from centerline)',
+    endCap: 'miter | round | square (open chain end cap style)',
+    extent: 'blind | symmetric | two-sided | to-object',
+    h: 'extrusion distance (or side-1 distance for two-sided)',
+    height2: 'side-2 distance when extent is two-sided',
+    from: 'start offset along sketch normal in mm',
+    draft: 'wall draft angle in degrees',
+    draft2: 'side-2 draft angle when extent is two-sided',
+    op: 'new | join | cut | intersect (boolean operation against target or base body)',
+  } },
   revolve: { selection: 'none: the newest finished sketch no feature uses yet', values: { axis: 'y | x: the sketch axis to turn about', deg: 'angle, up to 360', op: 'join | new | cut (sketch on a body face)' } },
   pipe: { selection: 'none: the newest finished sketch no feature uses yet', values: { h: 'straight run before and after the bend', bend: 'bend radius', bendAngle: 'bend angle', toward: 'x | -x | y | -y', op: 'join | new | cut (sketch on a body face)' } },
   'sweep-curve': { selection: 'none: provide the sketch and Direct curve IDs from query.summary', values: {

@@ -30,7 +30,8 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (f.kind === 'sheet-base') {
         const sketch = ref(f.sketch, 'sketch').result;
         if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
-        const { outer, frame, regions, holes, tags } = sketch as Extract<Result, { kind: 'sketch' }>;
+        const { outer, frame, regions, holes, tags, open, openCurves } = sketch as Extract<Result, { kind: 'sketch' }>;
+        if (open || openCurves?.length) fail('INPUT', 'sheet-base requires a closed sketch loop');
         if (regions?.length) fail('CAPABILITY', 'a sheet\'s base takes one outer loop (holes allowed) yet');
         if (f.reverse !== undefined && typeof f.reverse !== 'boolean') fail('INPUT', 'reverse must be true or false');
         const report: SheetReport = { thickness: T, bendRadius: R, ...rules, fixedFace: `${at}.top`, bends: [] };

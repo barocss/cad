@@ -2,7 +2,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // Finished sketches as profiles the feature commands take (Extrude, Revolve, Pipe, Loft): which sketches no
 // feature uses yet, the picked ones, where they lie (outlines in world space, to draw and pick), and the
 // sketches of a loft brought onto its first section's plane (the kernel lofts sections of one plane).
-import { evaluateNurbs2, type LoftSectionFrame } from '@barocss/cad';
+import { curveDomain, evaluateCurve, evaluateNurbs2, type Curve, type LoftSectionFrame } from '@barocss/cad';
 import type { Vec3 } from '../engine/mesh';
 import { dimParameterNames, isDimObject, NODE_EXTRA_FIELDS, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../doc/types';
 import { parentsOf } from '../doc/graph';
@@ -57,44 +57,109 @@ export function pickedSketches(nodes: readonly ModelNode[], picked: readonly num
 
 export const planeOf = (n: SketchNode | DrivenSketchNode): SketchPlane => n.plane ? { origin: [...n.plane.origin] as Vec3, normal: [...n.plane.normal] as Vec3, xAxis: [...n.plane.xAxis] as Vec3 } : xyPlane();
 
+function sampleSegmentInterior(s: LoopSegment, a: XY, b: XY, out: XY[]): void {
+  if (s.kind === 'nurbs') {
+    const n = Math.max(12, Math.min(48, s.controlPoints.length * 4));
+    const u0 = s.knots[0], u1 = s.knots[s.knots.length - 1];
+    const curve2 = {
+      degree: s.degree,
+      knots: s.knots,
+      controlPoints: s.controlPoints.map(p => [num(p[0]), num(p[1])] as [number, number]),
+      weights: s.weights,
+    };
+    for (let k = 1; k < n; k++) {
+      const pt = evaluateNurbs2(curve2, u0 + ((u1 - u0) * k) / n);
+      out.push([pt[0], pt[1]]);
+    }
+    return;
+  }
+  if (s.kind !== 'arc') return;
+  const c: XY = [num(s.center[0]), num(s.center[1])], r = Math.hypot(a[0] - c[0], a[1] - c[1]), a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
+  let sweep = Math.atan2(b[1] - c[1], b[0] - c[0]) - a0;
+  if (s.direction === 'ccw') { while (sweep <= 1e-12) sweep += 2 * Math.PI; } else { while (sweep >= -1e-12) sweep -= 2 * Math.PI; }
+  const n = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 30)));
+  for (let k = 1; k < n; k++) out.push([c[0] + r * Math.cos(a0 + sweep * k / n), c[1] + r * Math.sin(a0 + sweep * k / n)]);
+}
+
+function segmentExplicitEnd(s: LoopSegment | undefined): XY | null {
+  if (!s) return null;
+  if (s.kind === 'nurbs') {
+    const lastPt = s.controlPoints[s.controlPoints.length - 1];
+    return lastPt ? [num(lastPt[0]), num(lastPt[1])] : null;
+  }
+  return s.end ? [num(s.end[0]), num(s.end[1])] : null;
+}
+
 /** A loop of line and arc segments as points in the plane (arcs sampled about every 6°). */
 export function sampleLoop(loop: readonly LoopSegment[]): XY[] {
   const out: XY[] = [];
   loop.forEach((s, i) => {
     const a: XY = [num(s.start[0]), num(s.start[1])], next = loop[(i + 1) % loop.length], b: XY = [num(next.start[0]), num(next.start[1])];
     out.push(a);
-    if (s.kind === 'nurbs') {
-      const n = Math.max(12, Math.min(48, s.controlPoints.length * 4));
-      const u0 = s.knots[0], u1 = s.knots[s.knots.length - 1];
-      const curve2 = {
-        degree: s.degree,
-        knots: s.knots,
-        controlPoints: s.controlPoints.map(p => [num(p[0]), num(p[1])] as [number, number]),
-        weights: s.weights,
-      };
-      for (let k = 1; k < n; k++) {
-        const pt = evaluateNurbs2(curve2, u0 + ((u1 - u0) * k) / n);
-        out.push([pt[0], pt[1]]);
-      }
-      return;
-    }
-    if (s.kind !== 'arc') return;
-    const c: XY = [num(s.center[0]), num(s.center[1])], r = Math.hypot(a[0] - c[0], a[1] - c[1]), a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
-    let sweep = Math.atan2(b[1] - c[1], b[0] - c[0]) - a0;
-    if (s.direction === 'ccw') { while (sweep <= 1e-12) sweep += 2 * Math.PI; } else { while (sweep >= -1e-12) sweep -= 2 * Math.PI; }
-    const n = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 30)));
-    for (let k = 1; k < n; k++) out.push([c[0] + r * Math.cos(a0 + sweep * k / n), c[1] + r * Math.sin(a0 + sweep * k / n)]);
+    sampleSegmentInterior(s, a, b, out);
   });
   return out;
 }
-/** Every loop of a sketch (main, regions, holes) as closed world polylines (parameter-bound sizes at the document's values; refuses a missing parameter). */
+function sampleOpenSegments(segments: readonly LoopSegment[], endPt: XY): XY[] {
+  const out: XY[] = [];
+  segments.forEach((s, i) => {
+    const a: XY = [num(s.start[0]), num(s.start[1])];
+    const next = segments[i + 1];
+    const b: XY = next ? [num(next.start[0]), num(next.start[1])] : segmentExplicitEnd(s) ?? endPt;
+    out.push(a);
+    sampleSegmentInterior(s, a, b, out);
+  });
+  if (segments.length) {
+    out.push(segmentExplicitEnd(segments[segments.length - 1]) ?? endPt);
+  }
+  return out;
+}
+
+function sampleWorldCurves(n: Extract<SketchNode, { profile: 'curve' }>): Vec3[][] {
+  return n.curves.map((cur, idx) => {
+    const c: Curve = {
+      kind: 'curve',
+      id: `sk_c${idx}`,
+      degree: cur.degree,
+      knots: cur.knots,
+      controlPoints: cur.controlPoints.map(([x, y, z]) => [num(x), num(y), num(z)] as Vec3),
+      weights: cur.weights,
+    };
+    const [t0, t1] = curveDomain(c);
+    return Array.from({ length: 25 }, (_, k) => evaluateCurve(c, t0 + ((t1 - t0) * k) / 24) as Vec3);
+  });
+}
+
+/** Every loop of a sketch (main, regions, holes) as world polylines (parameter-bound sizes at the document's values; refuses a missing parameter). */
 export function profileRings(stored: SketchNode | DrivenSketchNode, params: Params = {}): Vec3[][] {
   const n = valued(stored, params), plane = planeOf(n);
+  if (n.profile === 'curve') return sampleWorldCurves(n);
+  if (n.profile === 'polygon' && n.closed === false) {
+    return [n.points.map(p => toWorld(plane, [num(p[0]), num(p[1])]))];
+  }
+  if (n.profile === 'loop' && n.closed === false) {
+    const endPt: XY = n.end ? [num(n.end[0]), num(n.end[1])]
+      : segmentExplicitEnd(n.segments[n.segments.length - 1])
+      ?? [num(n.segments[0]?.start[0] ?? 0), num(n.segments[0]?.start[1] ?? 0)];
+    return [sampleOpenSegments(n.segments, endPt).map(p => toWorld(plane, p))];
+  }
   return [loopOf(n, params), ...(n.regions ?? []), ...(n.holes ?? [])].map(loop => sampleLoop(loop).map(p => toWorld(plane, p)));
 }
 /** The middle of a sketch's main loop (plane coordinates; parameter-bound sizes at the document's values; refuses a missing parameter). */
 export function profileMiddle(stored: SketchNode | DrivenSketchNode, params: Params = {}): XY {
-  const pts = sampleLoop(loopOf(valued(stored, params), params));
+  const n = valued(stored, params);
+  let pts: XY[];
+  if (n.profile === 'curve') {
+    const plane = planeOf(n);
+    pts = sampleWorldCurves(n).flat().map(p => toLocal(plane, p));
+  } else if (n.profile === 'polygon' && n.closed === false) {
+    pts = n.points.map(p => [num(p[0]), num(p[1])] as XY);
+  } else if (n.profile === 'loop' && n.closed === false) {
+    const endPt: XY = n.end ? [num(n.end[0]), num(n.end[1])] : [num(n.segments[0]?.start[0] ?? 0), num(n.segments[0]?.start[1] ?? 0)];
+    pts = sampleOpenSegments(n.segments, endPt);
+  } else {
+    pts = sampleLoop(loopOf(n, params));
+  }
   return [pts.reduce((s, p) => s + p[0], 0) / (pts.length || 1), pts.reduce((s, p) => s + p[1], 0) / (pts.length || 1)];
 }
 

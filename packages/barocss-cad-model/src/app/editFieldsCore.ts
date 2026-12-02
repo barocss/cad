@@ -258,6 +258,45 @@ export function editFieldsCore(
         },
       });
       break;
+    case 'thin-extrude':
+      if (node.sketch !== undefined) out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      number('wallThickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).wallThickness), (n, wallThickness) => (wallThickness > 0 ? { ...(n as typeof node), wallThickness } : n));
+      out.push({
+        kind: 'choice', key: 'wallSide', label: 'Side',
+        options: [
+          { value: 'one-side', label: 'One side' },
+          { value: 'other-side', label: 'Other side' },
+          { value: 'symmetric', label: 'Symmetric' },
+        ],
+        get: n => self<typeof node>(n).wallSide ?? 'one-side',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), wallSide: v as typeof node['wallSide'] }),
+      });
+      out.push({
+        kind: 'choice', key: 'endCap', label: 'End cap',
+        options: [
+          { value: 'miter', label: 'Miter' },
+          { value: 'round', label: 'Round' },
+          { value: 'square', label: 'Square' },
+        ],
+        get: n => self<typeof node>(n).endCap ?? 'miter',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), endCap: v as typeof node['endCap'] }),
+      });
+      if ((node.extent ?? 'blind') !== 'to-object') {
+        number('h', node.extent === 'two-sided' ? 'Distance 1' : 'Distance', 'mm',
+          (n, ctx) => ctx.num((n as typeof node).height ?? 10),
+          (n, height) => ({ ...(n as typeof node), height }));
+      }
+      if (node.extent === 'two-sided') {
+        number('height2', 'Distance 2', 'mm',
+          (n, ctx) => ctx.num((n as typeof node).height2 ?? 0),
+          (n, height2) => (height2 >= 0 ? { ...(n as typeof node), height2 } : n));
+      }
+      number('from', 'Start offset', 'mm', (n, ctx) => ctx.num((n as typeof node).from ?? 0), (n, from) => ({ ...(n as typeof node), from }));
+      number('draft', 'Draft', '°', n => (n as typeof node).draft ?? 0, (n, draft) => ({ ...(n as typeof node), draft }));
+      if (node.extent === 'two-sided') {
+        number('draft2', 'Draft 2', '°', n => (n as typeof node).draft2 ?? (n as typeof node).draft ?? 0, (n, draft2) => ({ ...(n as typeof node), draft2 }));
+      }
+      break;
     case 'revolve': {
       const fixedAxis = scope?.doc?.direct === undefined && !scope?.doc?.instances?.length ? fixedRevolveAxisPosition(nodes, i) : undefined;
       if (fixedAxis) out.push({

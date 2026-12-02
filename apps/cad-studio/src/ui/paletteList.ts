@@ -4,7 +4,7 @@
 import { commands as all, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { paletteOrder } from './paletteRank';
 
-const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
+const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
 
 export function paletteList(
   q: string,
