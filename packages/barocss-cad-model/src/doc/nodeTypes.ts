@@ -1,6 +1,6 @@
 // Pure AST / feature-node schema types for barocss-cad-model documents.
 import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
-import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -84,6 +84,15 @@ export interface TextReliefNode { kind: 'text-relief'; parent: BodyRef; faces: [
 /** One side of a band surface: a body and its kernel edge names, in pick order. */
 export interface BandSide { parent: BodyRef; edges: string[] }
 export const BAND_MAX_EDGES = 32;
+/** One boundary chain of a freeform surface patch. */
+export interface SurfacePatchSide { parent: BodyRef; edges: string[]; face?: string }
+export type TrimSurfaceToolNode =
+  | { kind: 'plane'; origin: [number, number, number]; normal: [number, number, number] }
+  | { kind: 'body'; target: BodyRef }
+  | { kind: 'curves'; curves: Curve[] };
+export type BoundaryFillToolNode =
+  | { kind: 'body'; target: BodyRef }
+  | { kind: 'plane'; id?: string; origin: [number, number, number]; normal: [number, number, number] };
 /** One rectangle on the original +Y wall's first native quarter; outward height must equal the source radius. */
 export interface CylindricalWrapNode { kind: 'cylindrical-wrap'; parent: BodyRef; faces: [string]; rectangle: { u: [number, number]; v: [number, number] }; height: Dim }
 /** Signed offset of one exact face on an existing solid. */
@@ -485,6 +494,11 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'frame'; follows?: FrameFollows; points: [Dim, Dim, Dim][]; segments: ModelFrameSegment[]; bends?: ModelFrameBend[]; section: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean; up?: [number, number, number]; overrides?: FrameOverride[]; corners?: FrameCorners; trims?: FrameTrim[]; estimates?: string[] }
   | { kind: 'frame-member'; section: MemberSection; start: [Dim, Dim, Dim]; end: [Dim, Dim, Dim]; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; up?: [number, number, number]; estimates?: string[] }
   | { kind: 'band-surface'; version: 1; a: BandSide; b: BandSide; flip?: true }
+  | { kind: 'surface-patch'; version: 1; sides?: SurfacePatchSide[]; curves?: Curve[]; continuity?: 'C0' | 'G1'; bulge?: number }
+  | { kind: 'ruled-surface'; version: 1; parent?: BodyRef; edges?: string[]; referenceFace?: string; curves?: Curve[]; referenceNormal?: [number, number, number]; directionMode?: 'normal' | 'tangent' | 'direction'; length: Dim; draftAngle?: number; direction?: [number, number, number]; flip?: boolean; cornerMode?: 'miter' | 'split' }
+  | { kind: 'trim-surface'; version: 1; parent: BodyRef; tool: TrimSurfaceToolNode; keep?: 'positive' | 'negative' | 'inside' | 'outside' | 'both' | { point: [number, number, number] } }
+  | { kind: 'extend-surface'; version: 1; parent: BodyRef; edges?: string[]; side?: 'u-min' | 'u-max' | 'v-min' | 'v-max'; distance: Dim; mode?: 'linear' | 'natural' }
+  | { kind: 'boundary-fill'; version: 1; tools: BoundaryFillToolNode[]; select?: 'largest' | 'all' | 'outer-added' | { indices: number[] } | { seedPoints: [number, number, number][] }; consume?: boolean }
   | { kind: 'thicken'; name: string; surface: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }; thickness: Dim; side?: 'normal' | 'reverse' | 'both'; mode?: ThickenOptions['mode'] }
   | { kind: 'library'; name: string; library: CadLibraryOrigin; prefix: string; features: CadPartFeature[]; outputs: string[]; interfaces: CadLibraryInterface[]; warnings: string[]; placement?: { rotation: [number, number, number]; position: [number, number, number] }; addTo?: BodyRef; on?: { face: string; point: [number, number, number] }; context?: Record<string, number>; cut?: boolean }
   | { kind: 'rack'; module: Dim; teeth: number; faceWidth: Dim; height: Dim; thicknessReduction?: Dim; origin: [number, number]; angle?: number; from?: number; mesh?: RackMesh; generator: 'spur-rack@0' | 'spur-rack@1'; rootFillet?: Dim }

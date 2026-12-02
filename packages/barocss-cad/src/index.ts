@@ -418,6 +418,23 @@ export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
 // B2: a band surface's report (the output's `band`).
 export type { CadBandReport } from './features/band-surface.js';
+export {
+  surfacePatch, SurfacePatchError,
+  type PatchContinuity, type SurfacePatchSideInput, type SurfacePatchOptions, type SurfacePatchReport, type SurfacePatchResult,
+} from './features/surface-patch.js';
+export {
+  ruledSurface, RuledSurfaceError,
+  type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
+} from './features/ruled-surface.js';
+export {
+  extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
+  type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
+  type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,
+} from './features/trim-extend-surface.js';
+export {
+  boundaryFillSolid, inspectBoundaryFillCells, BoundaryFillError,
+  type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
+} from './brep/boundary-fill.js';
 export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew-solid.js';
 export { CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
 export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lineCurve, mergeBreps, nurbsOf, BrepError } from './brep/brep-core.js';

@@ -1,0 +1,200 @@
+// Structural admission validators for #1194 Freeform Surface completion nodes:
+// surface-patch, ruled-surface, trim-surface, extend-surface, and boundary-fill.
+import { leafBodies } from './graph';
+import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from './types';
+import { textDimension, textRecord, textVector } from './validateHelpers';
+
+function bodyRefProblem(raw: unknown, leaves: readonly BodyRef[], label: string): string | null {
+  if (!textRecord(raw) || Object.keys(raw).sort().join(',') !== 'node,side'
+    || !Number.isSafeInteger(raw.node) || (raw.node as number) < 0 || typeof raw.side !== 'string') {
+    return `${label}: a valid body reference is required.`;
+  }
+  if (!leaves.some(l => l.node === raw.node && l.side === raw.side)) {
+    return `${label}: referenced body (feature ${String(raw.node)}) is not currently visible.`;
+  }
+  return null;
+}
+
+function edgeNameListProblem(raw: unknown, label: string, maxCount = BAND_MAX_EDGES * 2): string | null {
+  if (!Array.isArray(raw) || !raw.length || raw.length > maxCount) {
+    return `${label}: 1 to ${maxCount} non-empty edge names are required.`;
+  }
+  for (const name of raw) {
+    if (typeof name !== 'string' || !name.trim() || name.includes('+') || name.includes('\0')) {
+      return `${label}: exact individual edge names are required.`;
+    }
+  }
+  return null;
+}
+
+function unknownFieldsProblem(input: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): string | null {
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
+  }
+  return null;
+}
+
+const PATCH_ALLOWED = new Set(['kind', 'version', 'sides', 'curves', 'continuity', 'bulge', ...NODE_EXTRA_FIELDS]);
+
+export function surfacePatchNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  void parameters;
+  if (!textRecord(input) || input.kind !== 'surface-patch') return 'Surface patch: a surface-patch node is required.';
+  const u = unknownFieldsProblem(input, PATCH_ALLOWED, 'Surface patch');
+  if (u) return u;
+  if (input.version !== 1) return 'Surface patch: version must be 1.';
+  if (input.continuity !== undefined && input.continuity !== 'C0' && input.continuity !== 'G1') {
+    return 'Surface patch: continuity must be "C0" or "G1".';
+  }
+  if (input.bulge !== undefined && (typeof input.bulge !== 'number' || !Number.isFinite(input.bulge) || Math.abs(input.bulge) > 2)) {
+    return 'Surface patch: bulge must be a finite number in [-2, 2].';
+  }
+  const hasSides = Array.isArray(input.sides) && input.sides.length > 0;
+  const hasCurves = Array.isArray(input.curves) && input.curves.length > 0;
+  if (!hasSides && !hasCurves) return 'Surface patch: either sides edge references or boundary curves are required.';
+  if (hasSides) {
+    const leaves = leafBodies(nodes);
+    for (let i = 0; i < (input.sides as unknown[]).length; i++) {
+      const side = (input.sides as unknown[])[i];
+      if (!textRecord(side)) return `Surface patch: sides[${i}] must be an object.`;
+      const refProb = bodyRefProblem(side.parent, leaves, `Surface patch sides[${i}]`);
+      if (refProb) return refProb;
+      const edgeProb = edgeNameListProblem(side.edges, `Surface patch sides[${i}]`);
+      if (edgeProb) return edgeProb;
+    }
+  }
+  return null;
+}
+
+const RULED_ALLOWED = new Set([
+  'kind', 'version', 'parent', 'edges', 'referenceFace', 'curves', 'referenceNormal',
+  'directionMode', 'length', 'draftAngle', 'direction', 'flip', 'cornerMode', ...NODE_EXTRA_FIELDS,
+]);
+
+export function ruledSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'ruled-surface') return 'Ruled surface: a ruled-surface node is required.';
+  const u = unknownFieldsProblem(input, RULED_ALLOWED, 'Ruled surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Ruled surface: version must be 1.';
+  const len = textDimension(input.length, parameters);
+  if (len === null || len <= 0) return 'Ruled surface: length must resolve to a positive dimension.';
+  if (input.draftAngle !== undefined && (typeof input.draftAngle !== 'number' || !Number.isFinite(input.draftAngle) || Math.abs(input.draftAngle) > 85)) {
+    return 'Ruled surface: draftAngle must be between -85 and 85 degrees.';
+  }
+  const mode = input.directionMode ?? 'normal';
+  if (mode !== 'normal' && mode !== 'tangent' && mode !== 'direction') {
+    return 'Ruled surface: directionMode must be normal, tangent, or direction.';
+  }
+  if (mode === 'direction' && (!textVector(input.direction, false) || Math.hypot(...input.direction) <= 1e-12)) {
+    return 'Ruled surface: directionMode "direction" requires a non-zero direction vector.';
+  }
+  if (input.parent !== undefined) {
+    const leaves = leafBodies(nodes);
+    const refProb = bodyRefProblem(input.parent, leaves, 'Ruled surface');
+    if (refProb) return refProb;
+    const edgeProb = edgeNameListProblem(input.edges, 'Ruled surface');
+    if (edgeProb) return edgeProb;
+  } else if (!Array.isArray(input.curves) || !input.curves.length) {
+    return 'Ruled surface: either a parent body with edges or curves is required.';
+  }
+  return null;
+}
+
+const TRIM_ALLOWED = new Set(['kind', 'version', 'parent', 'tool', 'keep', ...NODE_EXTRA_FIELDS]);
+
+export function trimSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  void parameters;
+  if (!textRecord(input) || input.kind !== 'trim-surface') return 'Trim surface: a trim-surface node is required.';
+  const u = unknownFieldsProblem(input, TRIM_ALLOWED, 'Trim surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Trim surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Trim surface parent');
+  if (parentProb) return parentProb;
+  if (!textRecord(input.tool) || typeof input.tool.kind !== 'string') return 'Trim surface: a valid tool is required.';
+  if (input.tool.kind === 'plane') {
+    if (!textVector(input.tool.origin, true) || !textVector(input.tool.normal, false) || Math.hypot(...input.tool.normal) <= 1e-12) {
+      return 'Trim surface: plane tool requires finite origin and non-zero normal.';
+    }
+  } else if (input.tool.kind === 'body') {
+    const tProb = bodyRefProblem(input.tool.target, leaves, 'Trim surface tool body');
+    if (tProb) return tProb;
+  } else if (input.tool.kind === 'curves') {
+    if (!Array.isArray(input.tool.curves) || !input.tool.curves.length) return 'Trim surface: curve tool requires at least one curve.';
+  } else {
+    return `Trim surface: unsupported tool kind "${input.tool.kind}".`;
+  }
+  return null;
+}
+
+const EXTEND_ALLOWED = new Set(['kind', 'version', 'parent', 'edges', 'side', 'distance', 'mode', ...NODE_EXTRA_FIELDS]);
+
+export function extendSurfaceNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'extend-surface') return 'Extend surface: an extend-surface node is required.';
+  const u = unknownFieldsProblem(input, EXTEND_ALLOWED, 'Extend surface');
+  if (u) return u;
+  if (input.version !== 1) return 'Extend surface: version must be 1.';
+  const leaves = leafBodies(nodes);
+  const parentProb = bodyRefProblem(input.parent, leaves, 'Extend surface parent');
+  if (parentProb) return parentProb;
+  const dist = textDimension(input.distance, parameters);
+  if (dist === null || dist <= 0) return 'Extend surface: distance must resolve to a positive dimension.';
+  if (input.mode !== undefined && input.mode !== 'linear' && input.mode !== 'natural') {
+    return 'Extend surface: mode must be "linear" or "natural".';
+  }
+  if (input.edges !== undefined) {
+    const edgeProb = edgeNameListProblem(input.edges, 'Extend surface');
+    if (edgeProb) return edgeProb;
+  } else if (input.side !== 'u-min' && input.side !== 'u-max' && input.side !== 'v-min' && input.side !== 'v-max') {
+    return 'Extend surface: either edges or boundary side (u-min/u-max/v-min/v-max) is required.';
+  }
+  return null;
+}
+
+const BOUNDARY_FILL_ALLOWED = new Set(['kind', 'version', 'tools', 'select', 'consume', ...NODE_EXTRA_FIELDS]);
+
+export function boundaryFillNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>>,
+): string | null {
+  void parameters;
+  if (!textRecord(input) || input.kind !== 'boundary-fill') return 'Boundary fill: a boundary-fill node is required.';
+  const u = unknownFieldsProblem(input, BOUNDARY_FILL_ALLOWED, 'Boundary fill');
+  if (u) return u;
+  if (input.version !== 1) return 'Boundary fill: version must be 1.';
+  if (!Array.isArray(input.tools) || input.tools.length < 2) {
+    return 'Boundary fill: at least 2 boundary tools (bodies or planes) are required.';
+  }
+  const leaves = leafBodies(nodes);
+  for (let i = 0; i < input.tools.length; i++) {
+    const t = input.tools[i];
+    if (!textRecord(t) || typeof t.kind !== 'string') return `Boundary fill: tools[${i}] must have a kind.`;
+    if (t.kind === 'body') {
+      const refProb = bodyRefProblem(t.target, leaves, `Boundary fill tools[${i}]`);
+      if (refProb) return refProb;
+    } else if (t.kind === 'plane') {
+      if (!textVector(t.origin, true) || !textVector(t.normal, false) || Math.hypot(...t.normal) <= 1e-12) {
+        return `Boundary fill: tools[${i}] plane requires finite origin and non-zero normal.`;
+      }
+    } else {
+      return `Boundary fill: unsupported tool kind "${t.kind}".`;
+    }
+  }
+  return null;
+}

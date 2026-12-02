@@ -336,6 +336,16 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-assembly-cut': <>{block(0, 0, 0, 1, 1, 0.38)}{block(0, 0, 0.5, 1, 1, 0.88)}<g transform="translate(0 1.4)">{ellipse([0.5, 0.5, 0.88], 0.24, { style: dark })}{ellipse([0.5, 0.5, 0.88], 0.24, { className: 'ac' })}</g>{ac('M12 10.5v6.5')}</>,
   // Band surface: a smooth ribbon bridging two opposite curves.
   'cad-band-surface': <>{face('M3.5 16.5C7 9 13 9 20.5 7.5L17.5 14C12 15.5 8 16 6.5 19.5z', 0, true)}{ac('M3.5 16.5C7 9 13 9 20.5 7.5M6.5 19.5C8 16 12 15.5 17.5 14')}{line('M3.5 16.5L6.5 19.5M20.5 7.5L17.5 14')}</>,
+  // Surface patch: closed 3D boundary curves filled by a smooth C0/G1 sculpted surface patch.
+  'cad-surface-patch': <>{face('M4 15.5C7 8.5 14 7 20 8.5L17.5 17C12 18.5 7.5 18 4 15.5z', 0, true)}{ac('M4 15.5C7 8.5 14 7 20 8.5M17.5 17C12 18.5 7.5 18 4 15.5')}{line('M4 15.5L17.5 17M20 8.5L17.5 17M7.5 11.2c3.5-1.2 7-.5 10.5 1.8')}</>,
+  // Ruled surface: straight draft rulings swept along an edge chain.
+  'cad-ruled-surface': <>{face('M3.5 17.5C8 13.5 13 13 19.5 16L21 8C14 5.5 9.5 6 5.5 9.5z', 0, true)}{ac('M3.5 17.5C8 13.5 13 13 19.5 16')}{line('M5.5 9.5C9.5 6 14 5.5 21 8M3.5 17.5L5.5 9.5M11.5 14.3L13 6.8M19.5 16L21 8')}</>,
+  // Trim surface: a surface sheet cleanly cut along a plane/curve intersection.
+  'cad-trim-surface': <>{face('M3.5 15L11.5 5.5l2.5 2L6 17z', 0, true)}{ghost('M14 7.5l6.5 5-8 9.5-6.5-5')}{line('M3.5 15L11.5 5.5l2.5 2L6 17z')}{ac('M4.5 19L17.5 5.5')}</>,
+  // Extend surface: an open sheet boundary extended smoothly outward.
+  'cad-extend-surface': <>{face('M3.5 15.5l7.5-9 4 3-7.5 9z', TONE.left)}{face('M11 6.5c2.8 1.5 5.2 2.5 8 3l-4 5c-2.5-.8-5.2-1.8-7.5-3.5z', 0, true)}{line('M3.5 15.5l7.5-9 8 3-4 5-7.5 4z')}{ac('M15 9.5l5.5-2.5M18 6l2.5 1-1 2.5')}</>,
+  // Boundary fill: intersecting surfaces materialized into a watertight solid core.
+  'cad-boundary-fill': <>{ghost('M3 14.5C7 6 14 5.5 21 10.5')}{block(0.18, 0.25, 0.15, 0.78, 0.78, 0.72)}{face(isoPath([[0.18, 0.25, 0.72], [0.78, 0.25, 0.72], [0.78, 0.78, 0.72], [0.18, 0.78, 0.72]]), 0, true)}{ac('M5.5 11.5h13')}</>,
   // Smooth screw: a twisted helical loft shaft.
   'cad-smooth-screw': <>{cylinder(0.5, 0.34, -0.05, 0.95)}{ac('M7.8 18.2c3-2.4 5.6-2.4 8.4-4.8M7.8 13.8c3-2.4 5.6-2.4 8.4-4.8M7.8 9.4c3-2.4 5.6-2.4 8.4-4.8')}</>,
   // Fill pattern: staggered instances filling a rectangular region.

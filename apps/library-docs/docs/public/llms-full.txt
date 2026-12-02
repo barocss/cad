@@ -7501,10 +7501,19 @@ band cannot be picked: roll back first). The band's bodies stay bodies, and the 
 from the source edges.
 
 The band stores the edges' persistent names and never follows a renamed edge on its own: a lost or moved edge refuses
-the edit with the reason, a saved file that no longer has one opens with the band held (its reason shown) while the
-rest builds, and only your explicit choice in the reference decisions names another edge. A band cannot be placed in
+a lost or moved edge refuses the edit with the reason, a saved file that no longer has one opens with the band held (its reason shown) while the rest builds, and only your explicit choice in the reference decisions names another edge. A band cannot be placed in
 an assembly or a library part yet, and STEP export leaves the band sheet out and says so (the facade's STEP call refuses instead). Band thickening waits on exact thicken and is refused until then; a raw
 `band-surface` node is accepted through the checked `add_features`, with no chat command or facade verb yet.
+
+### Freeform surfaces and boundary solids
+
+Complete freeform sheet workflows and turn enclosed sheets into solids:
+
+- **Surface patch** fills a closed 3D edge loop (2 to N sides) with a C0 or G1 smooth patch sheet (`continuity`, optional `bulge`).
+- **Ruled surface** sweeps straight rulings of a given **Length** and **Draft** angle along a selected edge chain or curves in `normal`, `tangent`, or explicit direction mode, with mitered or split corners.
+- **Trim surface** cuts a sheet body against an intersecting body, plane, or curve tool while keeping the selected side (and leaving solid cutter tools intact).
+- **Extend surface** lengthens open sheet boundary edges in **Linear (G1 tangent)** or **Natural (G2 curved)** mode along surface curvature.
+- **Boundary fill** finds all enclosed 3D volume cells partitioned by 2 or more intersecting surfaces, solids, or planes, and materializes selected cells into a watertight solid (optionally consuming source sheets).
 
 ### SubD and the cage editor
 

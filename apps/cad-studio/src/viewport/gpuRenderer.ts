@@ -860,9 +860,10 @@ export class GpuRenderer implements ViewRenderer {
       const baseOpacity = customOpacity !== undefined
         ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
         : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
+      const isSheet = b.result.topology?.kind === 'sheet';
       b.surface.material = look
-        ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
-        : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
+        ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided || isSheet, map: this.mapFor(b.surface.geometry, b.result.mesh, look, b), alphaCutoff: look.cutout ?? 0, ...finishOf(look, b.result.mesh.positions) }
+        : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, doubleSided: isSheet, map: this.mapFor(b.surface.geometry, b.result.mesh, null, b), alphaCutoff: 0, ...finishOf(null, null) };
       // Keep the original pick opacity while x-ray changes only its appearance.
       b.surface.pickTransparent = fadeContext || ghost || baseOpacity < 1;
       b.surface.material = { colorWrite: !lineOnly, opacity: peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined) };

@@ -142,10 +142,12 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
       continue;
     }
     if (!what || was < 0 || was < first || !('parent' in node)) continue;
+    const nodeParent = node.parent;
+    if (!nodeParent) continue;
     const parentBefore = (prev.nodes[was] as { parent: { node: number; side: string } }).parent;
     const [a, b] = await Promise.all([evaluate(prefixDoc(prev, was)), evaluate(prefixDoc({ ...next, nodes }, k))]);
     if (!a?.ok || !b?.ok) continue;
-    const before = a.bodies.find(x => x.key === bodyKeyFor(prev.nodes, parentBefore.node, parentBefore.side)), after = b.bodies.find(x => x.key === bodyKeyFor(nodes, node.parent.node, node.parent.side));
+    const before = a.bodies.find(x => x.key === bodyKeyFor(prev.nodes, parentBefore.node, parentBefore.side)), after = b.bodies.find(x => x.key === bodyKeyFor(nodes, nodeParent.node, nodeParent.side));
     if (!before || !after) continue;
     const nativeFaces = node.kind === 'replace-face' || node.kind === 'draft' && node.hingeEdge !== undefined ? 'plane'
       : node.kind === 'offset-face' ? node.sigs?.[node.faces[0]]?.k === 'curved' ? 'individual' : 'plane'

@@ -36,6 +36,15 @@ export function storedNames(f: { readonly kind: string } & Record<string, unknow
     const side = (x: unknown) => (typeof x === 'object' && x !== null && Array.isArray((x as { edges?: unknown }).edges) ? (x as { edges: unknown[] }).edges : []).filter((n): n is string => typeof n === 'string');
     return { names: [...side(f.a), ...side(f.b)], edges: true };
   }
+  if (f.kind === 'surface-patch') {
+    const names = Array.isArray(f.sides)
+      ? f.sides.flatMap(s => (typeof s === 'object' && s !== null && Array.isArray((s as { edges?: unknown }).edges) ? (s as { edges: unknown[] }).edges : [])).filter((n): n is string => typeof n === 'string')
+      : [];
+    return { names, edges: true };
+  }
+  if (f.kind === 'ruled-surface') {
+    return { names: Array.isArray(f.edges) ? f.edges.filter((x): x is string => typeof x === 'string') : [], edges: true };
+  }
   if (f.kind === 'offset-face' || f.kind === 'delete-face' || f.kind === 'replace-face') return { names: typeof f.face === 'string' ? [f.face] : [], edges: false };
   if (f.kind === 'shell-walls') return {
     names: f.walls && typeof f.walls === 'object'

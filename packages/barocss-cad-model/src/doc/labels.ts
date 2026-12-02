@@ -115,6 +115,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const verb = node.mode === 'emboss' ? 'Surface emboss' : node.mode === 'deboss' ? 'Surface deboss' : 'Surface split';
       return node.name ? `${verb} · ${node.name}` : node.text ? `${verb} · ${node.text.text}` : verb;
     }
+    case 'surface-patch': return `Surface patch${node.continuity === 'G1' ? ' · G1' : ''}`;
+    case 'ruled-surface': return `Ruled surface ${n(node.length)}${node.draftAngle ? ` · ${node.draftAngle}°` : ''}`;
+    case 'trim-surface': return 'Trim surface';
+    case 'extend-surface': return `Extend surface ${n(node.distance)}`;
+    case 'boundary-fill': return 'Boundary fill solid';
     case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';

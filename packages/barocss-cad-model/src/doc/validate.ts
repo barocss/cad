@@ -5,6 +5,7 @@ import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVe
 import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 
 export * from './validateFaceEdits';
+export * from './validateFreeformSurface';
 export { splitOutputNodesProblem } from './splitOutput';
 
 /** Current text-node admission only; no missing fields are filled and no source data is rewritten. */

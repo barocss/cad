@@ -202,6 +202,60 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     }
     // (B2: both sides' targets are read, not consumed; the stored signatures of both sides' names go as the kernel's `expect`.)
     case 'band-surface': return { ...at, kind: 'band-surface', a: { target: ref(node.a.parent), edges: [...node.a.edges] }, b: { target: ref(node.b.parent), edges: [...node.b.edges] }, ...(node.flip ? { flip: true } : {}), ...expectOf(node, [...node.a.edges, ...node.b.edges]) };
+    case 'surface-patch': return {
+      ...at,
+      kind: 'surface-patch',
+      ...(node.sides ? { sides: node.sides.map(s => ({ target: ref(s.parent), edges: [...s.edges], ...(s.face ? { face: s.face } : {}) })) } : {}),
+      ...(node.curves ? { curves: structuredClone(node.curves) } : {}),
+      ...(node.continuity ? { continuity: node.continuity } : {}),
+      ...(node.bulge !== undefined ? { bulge: node.bulge } : {}),
+      ...(node.sides ? expectOf(node, node.sides.flatMap(s => s.edges)) : {}),
+    };
+    case 'ruled-surface': return {
+      ...at,
+      kind: 'ruled-surface',
+      ...(node.parent ? { target: ref(node.parent), edges: [...(node.edges ?? [])] } : {}),
+      ...(node.referenceFace ? { referenceFace: node.referenceFace } : {}),
+      ...(node.curves ? { curves: structuredClone(node.curves) } : {}),
+      ...(node.referenceNormal ? { referenceNormal: [...node.referenceNormal] as [number, number, number] } : {}),
+      ...(node.directionMode ? { directionMode: node.directionMode } : {}),
+      length: node.length,
+      ...(node.draftAngle !== undefined ? { draftAngle: node.draftAngle } : {}),
+      ...(node.direction ? { direction: [...node.direction] as [number, number, number] } : {}),
+      ...(node.flip !== undefined ? { flip: node.flip } : {}),
+      ...(node.cornerMode ? { cornerMode: node.cornerMode } : {}),
+      ...(node.edges ? expectOf(node, node.edges) : {}),
+    };
+    case 'trim-surface': return {
+      ...at,
+      kind: 'trim-surface',
+      target: ref(node.parent),
+      tool: node.tool.kind === 'plane'
+        ? { kind: 'plane', origin: [...node.tool.origin] as [number, number, number], normal: [...node.tool.normal] as [number, number, number] }
+        : node.tool.kind === 'body'
+          ? { kind: 'target', target: ref(node.tool.target) }
+          : { kind: 'curves', curves: structuredClone(node.tool.curves) },
+      ...(node.keep !== undefined ? { keep: structuredClone(node.keep) } : {}),
+    };
+    case 'extend-surface': return {
+      ...at,
+      kind: 'extend-surface',
+      target: ref(node.parent),
+      ...(node.edges ? { edges: [...node.edges] } : {}),
+      ...(node.side ? { side: node.side } : {}),
+      distance: node.distance,
+      ...(node.mode ? { mode: node.mode } : {}),
+      ...(node.edges ? expectOf(node, node.edges) : {}),
+    };
+    case 'boundary-fill': return {
+      ...at,
+      kind: 'boundary-fill',
+      tools: node.tools.map(t => t.kind === 'body'
+        ? { kind: 'target' as const, target: ref(t.target) }
+        : { kind: 'plane' as const, ...(t.id ? { id: t.id } : {}), origin: [...t.origin] as [number, number, number], normal: [...t.normal] as [number, number, number] }),
+      ...(node.select !== undefined ? { select: structuredClone(node.select) } : {}),
+      ...(node.consume !== undefined ? { consume: node.consume } : {}),
+    };
     case 'rectangular-relief': return { ...at, kind: 'rectangular-relief', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max), depth: structuredClone(node.depth), mode: node.mode };
     case 'mounting-boss': return {
       ...at, kind: 'mounting-boss', target: ref(node.parent), face: node.face,
@@ -1103,7 +1157,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
     if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
       const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);
@@ -1128,6 +1182,9 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if (node.kind === 'library' && node.addTo) { if (gone.has(node.addTo.node)) { gone.add(i); return; } if (node.suppressed) { pass(i, node.addTo); return; } features.push(...featuresOf(node, i, CadPartLimits.features - features.length)); return; }
       // (A band whose either body is gone or suppressed is gone, as a Boolean's.)
       if (node.kind === 'band-surface' && (node.suppressed || gone.has(node.a.parent.node) || gone.has(node.b.parent.node))) { gone.add(i); return; }
+      if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
+      if (node.kind === 'ruled-surface' && (node.suppressed || (node.parent && gone.has(node.parent.node)))) { gone.add(i); return; }
+      if (node.kind === 'boundary-fill' && (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node)))) { gone.add(i); return; }
       if (node.suppressed || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p))) || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear))) { gone.add(i); return; }
       features.push(...convert(node, i)); return;
     }
@@ -1154,6 +1211,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       return;
     }
     if (gone.has(parent.node)) { gone.add(i); return; }
+    if (node.kind === 'trim-surface' && !node.suppressed && node.tool.kind === 'body' && gone.has(node.tool.target.node)) { pass(i, parent); return; }
     if (node.suppressed) { pass(i, parent); return; }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
   };
@@ -1381,7 +1439,7 @@ function applyBearingReports(source: StudioDoc, snapshot: CadPartSnapshot, repor
     const seen = new Set<number>();
     while (i >= 0 && !seen.has(i)) {
       seen.add(i); const report = reports.get(i); if (report) return { ...o, bearing: report };
-      const node = source.nodes[i]; if (!node || !('parent' in node)) break;
+      const node = source.nodes[i]; if (!node || !('parent' in node) || !node.parent) break;
       i = node.parent.node;
     }
     return o;

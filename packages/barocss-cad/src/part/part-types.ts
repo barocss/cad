@@ -12,6 +12,12 @@ import type { ClosedSweepSectionLaw } from '../brep/closed-sweep-section-law.js'
 import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 import type { SubdSummary } from '../features/subd.js';
 import type { CadBandReport } from '../features/band-surface.js';
+import type {
+  ExtendBoundarySide, ExtendSurfaceMode, ExtendSurfaceReport,
+  PatchContinuity, RuledDirectionMode, RuledSurfaceReport,
+  SurfacePatchReport, TrimKeepSide, TrimSurfaceReport,
+} from './part-freeform-surface.js';
+import type { BoundaryFillCellInfo, BoundaryFillSelect } from '../brep/boundary-fill.js';
 import type { DecimateReport } from '../mesh/mesh-decimate.js';
 import type { MeshToCadReport } from '../mesh/mesh-to-cad.js';
 import type { FilletReport } from '../blend/rolling-ball.js';
@@ -395,6 +401,11 @@ export type CadPartFeature = Base & (
    * `band` report). `flip` runs B the other way. `expect` is each name's signature when stored (checked as a fillet's is).
    */
   | { readonly kind: 'band-surface'; readonly a: { readonly target: string; readonly edges: readonly string[] }; readonly b: { readonly target: string; readonly edges: readonly string[] }; readonly flip?: boolean; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'surface-patch'; readonly sides?: readonly { readonly target: string; readonly edges: readonly string[]; readonly face?: string }[]; readonly curves?: readonly Curve[]; readonly continuity?: PatchContinuity; readonly bulge?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'ruled-surface'; readonly target?: string; readonly edges?: readonly string[]; readonly curves?: readonly Curve[]; readonly referenceFace?: string; readonly referenceNormal?: Point; readonly directionMode?: RuledDirectionMode; readonly length: CadPartDim; readonly draftAngle?: number; readonly direction?: Point; readonly flip?: boolean; readonly cornerMode?: 'miter' | 'split'; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'trim-surface'; readonly target: string; readonly tool: { readonly kind: 'plane'; readonly origin: Point; readonly normal: Point } | { readonly kind: 'target'; readonly target: string } | { readonly kind: 'curves'; readonly curves: readonly Curve[] }; readonly keep?: TrimKeepSide }
+  | { readonly kind: 'extend-surface'; readonly target: string; readonly edges?: readonly string[]; readonly side?: ExtendBoundarySide; readonly distance: CadPartDim; readonly mode?: ExtendSurfaceMode }
+  | { readonly kind: 'boundary-fill'; readonly tools: readonly ({ readonly kind: 'target'; readonly target: string } | { readonly kind: 'plane'; readonly origin: Point; readonly normal: Point; readonly id?: string })[]; readonly select?: BoundaryFillSelect; readonly consume?: boolean }
   /**
    * Open NURBS surfaces sewn into one closed solid along their natural edges (each edge shared by exactly
    * two of them within `tolerance` mm); the faces keep their exact surfaces.
@@ -859,6 +870,11 @@ export interface CadPartOutput {
   readonly band?: CadBandReport;
   /** Conformal surface emboss/deboss/split-face report. */
   readonly surfaceEmboss?: SurfaceEmbossReport;
+  readonly surfacePatch?: SurfacePatchReport;
+  readonly ruledSurface?: RuledSurfaceReport;
+  readonly trimSurface?: TrimSurfaceReport;
+  readonly extendSurface?: ExtendSurfaceReport;
+  readonly boundaryFill?: { readonly selectedCellIndices: readonly number[]; readonly cells: readonly BoundaryFillCellInfo[]; readonly volume: number; readonly surfaceArea: number; readonly genus: number; readonly strictValid: boolean };
   /** A decimated mesh's report: triangles before and after, why it stopped, the measured distance both ways (R9, D85). */
   readonly decimate?: DecimateReport;
   /** Recognition summary when converted from a triangle mesh into analytic B-rep faces. */
@@ -953,6 +969,11 @@ export interface Part {
   readonly band?: CadBandReport;
   /** Conformal surface emboss/deboss/split-face report. */
   readonly surfaceEmboss?: SurfaceEmbossReport;
+  readonly surfacePatch?: SurfacePatchReport;
+  readonly ruledSurface?: RuledSurfaceReport;
+  readonly trimSurface?: TrimSurfaceReport;
+  readonly extendSurface?: ExtendSurfaceReport;
+  readonly boundaryFill?: { readonly selectedCellIndices: readonly number[]; readonly cells: readonly BoundaryFillCellInfo[]; readonly volume: number; readonly surfaceArea: number; readonly genus: number; readonly strictValid: boolean };
   readonly decimate?: DecimateReport;
   readonly recognition?: MeshToCadReport;
   readonly fillet?: readonly FilletReport[];

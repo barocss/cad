@@ -24,7 +24,7 @@ import type { DimPoint, DrawingNote } from '../doc/drawingTypes';
 import { checkDrawingBodyOwner } from './drawingScopeCheck';
 import { bodyKeyFor, featureId } from '../doc/ids';
 import { prefixDoc } from '../doc/graph';
-import type { ModelNode, StudioDoc } from '../doc/types';
+import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { rememberedEvaluate } from './evalMemo';
 import { joinedBossFillets } from './joinedBossPattern';
 import type { BodyResult, EvalResult } from './evaluate';
@@ -73,13 +73,19 @@ function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
   const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' || node.kind === 'transform-face' ? 'faces' : null;
   return key && 'parent' in node ? key : null;
 }
-/** A band surface's or tab-and-slot's two entity-name groups, each on its own parent body. */
-const bandGroups = (node: ModelNode): { parent: ModelNode extends infer U ? U extends { plateA: infer P } ? P : never : never; list: string[]; edge: boolean }[] | null =>
+/** A band surface's, tab-and-slot's, or freeform surface node's entity-name groups, each paired with its own parent body. */
+const bandGroups = (node: ModelNode): { parent: BodyRef; list: string[]; edge: boolean }[] | null =>
   node.kind === 'band-surface'
     ? [{ parent: node.a.parent, list: node.a.edges, edge: true }, { parent: node.b.parent, list: node.b.edges, edge: true }]
     : node.kind === 'tab-and-slot'
       ? [{ parent: node.plateA, list: node.edges, edge: true }, { parent: node.plateB, list: node.faces, edge: false }]
-      : null;
+      : node.kind === 'surface-patch' && node.sides?.length
+        ? node.sides.map(s => ({ parent: s.parent, list: s.edges, edge: true }))
+        : node.kind === 'ruled-surface' && node.parent && node.edges?.length
+          ? [{ parent: node.parent, list: node.edges, edge: true }]
+          : node.kind === 'extend-surface' && node.edges?.length
+            ? [{ parent: node.parent, list: node.edges, edge: true }]
+            : null;
 /** Where a reference's candidates are looked up: its feature and that feature's parent body (a band has two). */
 const parentKey = (node: number, parent: { node: number; side: string }) => `${node}|${parent.node}|${parent.side}`;
 function writableDimPoint(point: DimPoint): DimPoint {
@@ -93,7 +99,14 @@ function writableDimPoint(point: DimPoint): DimPoint {
  * an imported STEP text and all, on every check; every node then new to the engine's wire and memo).
  */
 function writable(d: StudioDoc): StudioDoc {
-  const out: StudioDoc = { ...d, nodes: d.nodes.map(n => { if (n.kind === 'band-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } }; if (n.kind === 'tab-and-slot') return { ...n, edges: [n.edges[0]], faces: [n.faces[0]] }; const key = refKey(n); return key ? { ...n, [key]: [...(n as unknown as Record<string, string[]>)[key]] } as ModelNode : n; }) };
+  const out: StudioDoc = { ...d, nodes: d.nodes.map(n => {
+    if (n.kind === 'band-surface') return { ...n, a: { ...n.a, edges: [...n.a.edges] }, b: { ...n.b, edges: [...n.b.edges] } };
+    if (n.kind === 'tab-and-slot') return { ...n, edges: [n.edges[0]], faces: [n.faces[0]] };
+    if (n.kind === 'surface-patch' && n.sides) return { ...n, sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) };
+    if (n.kind === 'ruled-surface' && n.edges) return { ...n, edges: [...n.edges] };
+    if (n.kind === 'extend-surface' && n.edges) return { ...n, edges: [...n.edges] };
+    const key = refKey(n); return key ? { ...n, [key]: [...(n as unknown as Record<string, string[]>)[key]] } as ModelNode : n;
+  }) };
   if (d.mates) out.mates = d.mates.map(m => ({ ...m, a: { ...m.a }, b: { ...m.b } }));
   if (d.drawing?.dimensions) out.drawing = {
     ...d.drawing,
@@ -274,6 +287,8 @@ function unsigned(doc: StudioDoc): boolean {
     if (n.kind === 'draft' && n.hingeEdge !== undefined && !n.sigs?.[n.hingeEdge]) return true;
     if (n.kind === 'band-surface') { if ([...n.a.edges, ...n.b.edges].some(name => !n.sigs?.[name])) return true; continue; }
     if (n.kind === 'tab-and-slot') { if ([...n.edges, ...n.faces].some(name => !n.sigs?.[name])) return true; continue; }
+    const freeformGroups = bandGroups(n);
+    if (freeformGroups) { if (freeformGroups.some(g => g.list.some(name => !n.sigs?.[name]))) return true; continue; }
     const key = refKey(n), list = key && (n as unknown as Record<string, string[]>)[key];
     if (list?.some(name => !n.sigs?.[name])) return true;
   }
