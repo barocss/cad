@@ -5,13 +5,19 @@ import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import {
+  allPrinterProfiles,
+  assessDocumentPrintBedPlacement,
   assessDocumentPrintFacePlacement,
   bodyPrintFace,
   formatPrintMm,
   isPlanarPrintFaceCandidate,
+  printerProfile,
   resetPrintFace,
   setBodyPrintFace,
+  type CustomPrinterInput,
+  type PrinterProfile,
 } from '@barocss/cad-model/mfg';
+import type { PrintPrinterControls } from '../../viewport/PrintPanel';
 import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import type { SelectOtherCandidate } from '../../viewport/selectOther';
@@ -463,6 +469,7 @@ export function useStudioSessionController() {
     sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep, browserOpen,
     setBrowserOpen, toggleBrowser, material, setMaterial,
+    customPrinters, addCustomPrinter,
   } = useStudioPreferences(viewport);
   useEffect(() => { if (analysis || mapKind) setPreviewMode('analysis'); else setPreviewMode(m => (m === 'analysis' ? 'none' : m)); }, [analysis, mapKind, setPreviewMode]);
   useEffect(() => { if (previewMode !== 'analysis') { setAnalysis(null); setMapKind(null); } }, [previewMode, setAnalysis, setMapKind]);
@@ -593,7 +600,7 @@ export function useStudioSessionController() {
       const entry = instanceBodies.get(item.id);
       return entry?.bodies.length ? [{ id: item.id, bodies: entry.bodies }] : [];
     });
-  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, projectedCurves, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
+  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, projectedCurves, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel, printers: customPrinters,
     rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' },
     ...(selectedPlaceInstance ? { selectedInstance: selectedPlaceInstance } : {}),
     ...(placedInstanceTargets.length ? { placedInstances: placedInstanceTargets } : {}) };
@@ -1598,7 +1605,7 @@ export function useStudioSessionController() {
   };
   const modelExports = useModelExports({
     model: { doc, evaluated, shown: shownDoc, bodies, fresh, busy, massReady, instanceBodies, instancesFresh: (shownDoc.instances ?? []).filter(i => !i.hidden).every(i => { const source = instanceSources.get(i.id), have = instanceBodies.get(i.id); return source?.ok && have?.sourceKey === source.key && samePlacement(have.inst, i); }) },
-    engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast,
+    engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast, customPrinters,
     captureThumbnail: async () => {
       try {
         const blob = await viewport.current?.capture?.();
@@ -1699,7 +1706,7 @@ export function useStudioSessionController() {
       setManufactureTab('print');
       setPreviewMode('print');
     }
-    const placement = assessDocumentPrintFacePlacement(result.doc, bodies);
+    const placement = assessDocumentPrintFacePlacement(result.doc, bodies, { objects: modelExports.threeMfObjectsMode });
     if (placement.status === 'obstructed') {
       const gap = formatPrintMm(placement.clearanceGapMm);
       const blockerText = placement.obstructions
@@ -1730,7 +1737,7 @@ export function useStudioSessionController() {
       });
     }
     return true;
-  }, [active, bodies, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
+  }, [active, bodies, canChangeDocument, doc, drawing, inPlace, modelExports.threeMfObjectsMode, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
 
   const applyPrintFaceSelection = useCallback((): boolean => {
     const picked = selection.faces[0];
@@ -1752,12 +1759,58 @@ export function useStudioSessionController() {
     return true;
   }, [canChangeDocument, doc, pushUndo, setDirty, setDoc, setToast]);
 
-  const printFacePlacement = useMemo(() => assessDocumentPrintFacePlacement(doc, bodies), [doc, bodies]);
+  const selectPrinter = useCallback((printerId: string | null): boolean => {
+    if (!canChangeDocument()) return false;
+    const next: StudioDoc = { ...doc };
+    if (printerId) {
+      const profile = printerProfile(printerId, customPrinters);
+      next.printer = printerId;
+      if (profile?.process) next.process = profile.process;
+    } else {
+      delete next.printer;
+    }
+    pushUndo();
+    if (!setDoc(next)) return false;
+    setDirty(true);
+    return true;
+  }, [canChangeDocument, customPrinters, doc, pushUndo, setDirty, setDoc]);
+
+  const addAndSelectPrinter = useCallback((input: CustomPrinterInput): PrinterProfile => {
+    const created = addCustomPrinter(input);
+    if (canChangeDocument()) {
+      const next: StudioDoc = { ...doc, printer: created.id, process: created.process };
+      pushUndo();
+      if (setDoc(next)) setDirty(true);
+    }
+    return created;
+  }, [addCustomPrinter, canChangeDocument, doc, pushUndo, setDirty, setDoc]);
+
+  const printPlacement = useMemo(
+    () => assessDocumentPrintBedPlacement(doc, bodies, {
+      objects: modelExports.threeMfObjectsMode,
+      printers: customPrinters,
+      fresh,
+      busy,
+    }),
+    [bodies, busy, customPrinters, doc, fresh, modelExports.threeMfObjectsMode],
+  );
+  const allPrinters = useMemo(() => allPrinterProfiles(customPrinters), [customPrinters]);
+  const printPrinterControls = useMemo<PrintPrinterControls>(() => ({
+    process: doc.process,
+    printerId: doc.printer,
+    printers: allPrinters,
+    objectsMode: modelExports.threeMfObjectsMode,
+    onSelectPrinter: id => { void selectPrinter(id); },
+    onAddPrinter: addAndSelectPrinter,
+    onObjectsMode: modelExports.setThreeMfObjectsMode,
+  }), [addAndSelectPrinter, allPrinters, doc.printer, doc.process, modelExports.setThreeMfObjectsMode, modelExports.threeMfObjectsMode, selectPrinter]);
+
   const printFaceControls = useMemo(() => {
+    const facePlacement = printPlacement.facePlacement;
     const activeFaces = bodies.flatMap(b => {
       const pf = bodyPrintFace(doc, b);
       if (!pf) return [];
-      const entry = printFacePlacement.faces.find(f => f.bodyKey === b.key);
+      const entry = facePlacement?.faces.find(f => f.bodyKey === b.key);
       return [{
         bodyKey: b.key,
         bodyName: bodyName(doc, b),
@@ -1775,8 +1828,8 @@ export function useStudioSessionController() {
     const pickedFace = pickedBody && picked ? pickedBody.mesh.faces[picked.face] : undefined;
     return {
       activeFaces,
-      placementStatus: printFacePlacement.status,
-      placementMessage: printFacePlacement.message,
+      placementStatus: printPlacement.validity === 'pending' ? ('pending' as const) : (facePlacement?.status ?? 'none'),
+      placementMessage: facePlacement?.message,
       canApplySelection: Boolean(fresh && !busy && pickedBody && pickedFace && isPlanarPrintFaceCandidate(pickedFace)),
       selectedFaceLabel: pickedFace?.name,
       onApplySelection: () => { void applyPrintFaceSelection(); },
@@ -1785,7 +1838,7 @@ export function useStudioSessionController() {
         void resetBodyPrintFace(target);
       },
     };
-  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, printFacePlacement, resetBodyPrintFace, selection.faces]);
+  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, printPlacement, resetBodyPrintFace, selection.faces]);
 
   useStudioKeyboard({
     dialog: {
@@ -2974,7 +3027,7 @@ export function useStudioSessionController() {
     viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
-    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls,
+    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
     modelWheelZoom, quickMeasurement, navigationPreferences, mouseGesturePreferences, repeatShortcutPref,

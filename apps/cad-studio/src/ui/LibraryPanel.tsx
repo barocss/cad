@@ -9,7 +9,13 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { confirmDocLibrary, libraries, libraryEntry, registerDocLibraries, registerLibrary, shareRefusal, type LibraryEntry, type LibrarySource } from '@barocss/cad-model/library/libraries';
 import { UNLICENSED } from '@barocss/cad-model/library/sharing';
 import { CASTING_PROCESSES, type CastingProcess } from '@barocss/cad-model/casting/report';
-import { MATERIALS_DATA, processProfile } from '@barocss/cad-model/library/materials';
+import {
+  MATERIALS_DATA,
+  allPrinterProfiles,
+  printerProfile,
+  processProfile,
+  type PrinterProfile,
+} from '@barocss/cad-model/mfg';
 import { Icon } from './atoms';
 import { BearingRows } from './BearingRows';
 import { RingRows } from './RingRows';
@@ -34,7 +40,7 @@ function withMould(doc: StudioDoc, patch: { pull?: [number, number, number]; fin
   if (m.pull || m.finish) next.mould = m; else delete next.mould;
   return next;
 }
-export function LibraryPanel({ doc, documentSession, onCommit, onFitTableCommit, onError, onClose, onQuote }: { doc: StudioDoc; /** Accepted whole-document boundary; ordinary edits keep the session. */ documentSession: number; onCommit(next: StudioDoc): void; onFitTableCommit(next: StudioDoc): void; onError(title: string, message: string): void; onClose(): void; /** Writes the injection-moulding quote package (IM6). */ onQuote?(): void }) {
+export function LibraryPanel({ doc, documentSession, customPrinters = [], onCommit, onFitTableCommit, onError, onClose, onQuote }: { doc: StudioDoc; /** Accepted whole-document boundary; ordinary edits keep the session. */ documentSession: number; customPrinters?: readonly PrinterProfile[]; onCommit(next: StudioDoc): void; onFitTableCommit(next: StudioDoc): void; onError(title: string, message: string): void; onClose(): void; /** Writes the injection-moulding quote package (IM6). */ onQuote?(): void }) {
   const [, setTick] = useState(0), refresh = () => setTick(t => t + 1);
   const [variant, setVariant] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -84,11 +90,11 @@ export function LibraryPanel({ doc, documentSession, onCommit, onFitTableCommit,
   return <aside className="card props library-panel" aria-label="Library panel">
     <div className="card-title">LIBRARY <Button variant="ghost" size="xs" aria-label="Close library" onClick={onClose}><Icon name="close" small /></Button></div>
     {/* The process the part is made by: its rules' thresholds for the parts' checks (R6b.7). */}
-    <label className={FIELD}><span>Process</span><NativeSelect className={CONTROL} aria-label="Process" value={doc.process ?? ''} onChange={ev => { const next = { ...doc }; if (ev.target.value) next.process = ev.target.value; else delete next.process; if (next.printer && MATERIALS_DATA.printers.find(p => p.id === next.printer)?.process !== next.process) delete next.printer; onCommit(next); }}>
+    <label className={FIELD}><span>Process</span><NativeSelect className={CONTROL} aria-label="Process" value={doc.process ?? ''} onChange={ev => { const next = { ...doc }; if (ev.target.value) next.process = ev.target.value; else delete next.process; if (next.printer && printerProfile(next.printer, customPrinters)?.process !== next.process) delete next.printer; onCommit(next); }}>
       <option value="">Not chosen (rules unknown)</option>{MATERIALS_DATA.profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</NativeSelect></label>
     {/* The printer (AM1): its build volume; choosing one sets its process. */}
     {processProfile(doc.process)?.additive && <label className={FIELD}><span>Printer</span><NativeSelect className={CONTROL} aria-label="Printer" value={doc.printer ?? ''} onChange={ev => { const next = { ...doc }; if (ev.target.value) next.printer = ev.target.value; else delete next.printer; onCommit(next); }}>
-      <option value="">Not chosen</option>{MATERIALS_DATA.printers.filter(p => p.process === doc.process).map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</NativeSelect></label>}
+      <option value="">Not chosen</option>{allPrinterProfiles(customPrinters, doc.process).map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</NativeSelect></label>}
     {/* (IM1, O77: moulding — the pull, along which the mould opens, and the finish, which sets the least draft.) */}
     {/* (IM8a, O106: casting's mould opens along a pull too; it has no finishes.) */}
     {(processProfile(doc.process)?.finishes || CASTING_PROCESSES.includes(doc.process as CastingProcess)) && <label className={FIELD}><span>Pull</span><NativeSelect className={CONTROL} aria-label="Pull direction" value={doc.mould?.pull ? PULLS.find(p => p.v.every((x, k) => x === doc.mould!.pull![k]))?.id ?? '' : ''} onChange={ev => onCommit(withMould(doc, { pull: PULLS.find(p => p.id === ev.target.value)?.v }))}>

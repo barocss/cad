@@ -8,7 +8,7 @@ import type { DisplayMesh } from '../engine/mesh';
 import { faceTableOf } from '../assembly/faces';
 import { interference, wallThickness } from '../analysis/analysis';
 import { bodyName, materialIdOf } from '../app/bodies';
-import { materialData, printerProfile, processProfile, type MouldFinish, type ProcessProfile } from '../doc/materials';
+import { materialData, printerProfile, processProfile, type MouldFinish, type PrinterProfile, type ProcessProfile } from '../doc/materials';
 import { overhangOf, type Vec3 } from './overhang';
 import { draftField, type DraftFace } from '../analysis/draft';
 import { castability, type CastingSummary } from '../casting/report';
@@ -112,7 +112,7 @@ function thinnestWall(x: BodyResult): number | null {
  * The manufacturability report (see printabilityOf) — and, whatever the process, O8's warning on a body whose lumps touch
  * only along a line or at a point (the kernel's D204: one body, the union asked for; its old refusal, in its words).
  */
-export async function printability(doc: StudioDoc, all: readonly BodyResult[], evaluate: Evaluate, options: { direction?: readonly number[]; finish?: string; sides?: Readonly<Record<string, Half>> } = {}): Promise<PrintabilityReport> {
+export async function printability(doc: StudioDoc, all: readonly BodyResult[], evaluate: Evaluate, options: { direction?: readonly number[]; finish?: string; sides?: Readonly<Record<string, Half>>; printers?: readonly PrinterProfile[] } = {}): Promise<PrintabilityReport> {
   const report = await printabilityOf(doc, all, evaluate, options), touching = lumpTouchNames(doc, madeBodies(doc.nodes, all));
   return touching.length ? { ...report, rules: [...report.rules, { id: 'lump-touch', level: 'feasible', status: 'warn', message: `The bodies only touch along an edge or a point: ${touching.join(', ')}`, entities: touching, why: 'one body of pieces touching only along a line or at a point: they print, cast or cut as separate pieces, and a mesh welded by position reads the touch as non-manifold (the exports write a lump at a time)' }] } : report;
 }
@@ -126,10 +126,10 @@ function lumpTouchNames(doc: StudioDoc, bodies: readonly BodyResult[]): string[]
   }
   return out;
 }
-async function printabilityOf(doc: StudioDoc, all: readonly BodyResult[], evaluate: Evaluate, options: { direction?: readonly number[]; finish?: string; sides?: Readonly<Record<string, Half>> } = {}): Promise<PrintabilityReport> {
+async function printabilityOf(doc: StudioDoc, all: readonly BodyResult[], evaluate: Evaluate, options: { direction?: readonly number[]; finish?: string; sides?: Readonly<Record<string, Half>>; printers?: readonly PrinterProfile[] } = {}): Promise<PrintabilityReport> {
   // (O160: the process judges what it makes — a bought element is not printed, moulded, cast or machined.)
   const bodies = madeBodies(doc.nodes, all);
-  const profile = processProfile(doc.process), printer = printerProfile(doc.printer), dir = options.direction ?? doc.print?.direction;
+  const profile = processProfile(doc.process), printer = printerProfile(doc.printer, options.printers), dir = options.direction ?? doc.print?.direction;
   const b = dir ? unit(dir) : null, rules: PrintRule[] = [];
   // (A9-2: a brief that states a process with no rules here is not judged by another — the studio's Process left from before.)
   const stated = doc.brief?.process, said = stated && stated.basis === 'stated' ? stated.value : null;

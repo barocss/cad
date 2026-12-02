@@ -112,7 +112,107 @@ export const MATERIALS = MATERIALS_DATA.materials.map(m => ({ id: m.id, label: m
 export const materialOf = (id: string | undefined) => MATERIALS.find(m => m.id === id) ?? MATERIALS[0];
 export const materialData = (id: string | undefined): MaterialData | undefined => MATERIALS_DATA.materials.find(m => m.id === id);
 export const processProfile = (id: string | undefined): ProcessProfile | undefined => MATERIALS_DATA.profiles.find(p => p.id === id);
-export const printerProfile = (id: string | undefined): PrinterProfile | undefined => MATERIALS_DATA.printers.find(p => p.id === id);
+export const printerProfile = (
+  id: string | undefined,
+  customPrinters: readonly PrinterProfile[] = [],
+): PrinterProfile | undefined => MATERIALS_DATA.printers.find(p => p.id === id) ?? customPrinters.find(p => p.id === id);
+
+/** All built-in and custom additive printers, optionally filtered to a manufacturing process. */
+export function allPrinterProfiles(
+  customPrinters: readonly PrinterProfile[] = [],
+  process?: string,
+): PrinterProfile[] {
+  const merged = [...MATERIALS_DATA.printers];
+  const seen = new Set(merged.map(p => p.id));
+  for (const printer of customPrinters) {
+    if (!printer?.id || seen.has(printer.id)) continue;
+    seen.add(printer.id);
+    merged.push(printer);
+  }
+  return process ? merged.filter(p => p.process === process) : merged;
+}
+
+const DEFAULT_CUSTOM_LAYER_MM: Readonly<Record<string, number>> = {
+  fdm: 0.2,
+  sla: 0.05,
+  sls: 0.1,
+  mjf: 0.08,
+};
+
+export interface CustomPrinterInput {
+  readonly id?: string;
+  readonly label: string;
+  readonly process: string;
+  readonly buildVolume: readonly [number, number, number];
+  readonly layerHeight?: number;
+  readonly nozzleDiameter?: number;
+  readonly heatedBed?: boolean;
+}
+
+/** Validate and normalize a user-defined printer profile without mutating built-in materials data. */
+export function createCustomPrinterProfile(
+  input: CustomPrinterInput,
+  existing: readonly PrinterProfile[] = [],
+): PrinterProfile {
+  const label = input.label.trim();
+  if (!label) throw new RangeError('Printer name cannot be empty.');
+  const profile = processProfile(input.process);
+  if (!profile?.additive) throw new RangeError(`Process "${input.process}" is not an additive printing process.`);
+  if (!Array.isArray(input.buildVolume) || input.buildVolume.length !== 3 || !input.buildVolume.every(v => typeof v === 'number' && Number.isFinite(v) && v > 0)) {
+    throw new RangeError('Printer build volume (X, Y, Z) must be three positive finite numbers in mm.');
+  }
+  const layerHeight = input.layerHeight ?? DEFAULT_CUSTOM_LAYER_MM[input.process] ?? 0.2;
+  if (typeof layerHeight !== 'number' || !Number.isFinite(layerHeight) || layerHeight <= 0) {
+    throw new RangeError('Printer layer height must be a positive finite number in mm.');
+  }
+  if (input.nozzleDiameter !== undefined && (typeof input.nozzleDiameter !== 'number' || !Number.isFinite(input.nozzleDiameter) || input.nozzleDiameter <= 0)) {
+    throw new RangeError('Printer nozzle diameter must be a positive finite number in mm.');
+  }
+
+  const taken = new Set([...MATERIALS_DATA.printers.map(p => p.id), ...existing.map(p => p.id)]);
+  const rawSlug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'printer';
+  const requestedId = input.id?.trim();
+  const baseId = requestedId || `custom-${rawSlug}`;
+  let id = baseId;
+  for (let suffix = 2; taken.has(id); suffix++) id = `${baseId}-${suffix}`;
+
+  return {
+    id,
+    label,
+    process: input.process,
+    buildVolume: [input.buildVolume[0], input.buildVolume[1], input.buildVolume[2]],
+    layerHeight,
+    ...(input.nozzleDiameter !== undefined ? { nozzleDiameter: input.nozzleDiameter } : {}),
+    ...(input.heatedBed !== undefined ? { heatedBed: input.heatedBed } : {}),
+    source: 'user',
+  };
+}
+
+/** Deserialize persisted custom printers, dropping malformed or non-additive entries safely. */
+export function readCustomPrinters(raw: unknown): PrinterProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PrinterProfile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Record<string, unknown>;
+    if (typeof candidate.label !== 'string' || typeof candidate.process !== 'string') continue;
+    try {
+      const created = createCustomPrinterProfile({
+        ...(typeof candidate.id === 'string' && candidate.id.trim() ? { id: candidate.id } : {}),
+        label: candidate.label,
+        process: candidate.process,
+        buildVolume: candidate.buildVolume as readonly [number, number, number],
+        ...(typeof candidate.layerHeight === 'number' ? { layerHeight: candidate.layerHeight } : {}),
+        ...(typeof candidate.nozzleDiameter === 'number' ? { nozzleDiameter: candidate.nozzleDiameter } : {}),
+        ...(typeof candidate.heatedBed === 'boolean' ? { heatedBed: candidate.heatedBed } : {}),
+      }, out);
+      out.push(created);
+    } catch {
+      // Skip invalid stored custom printer records.
+    }
+  }
+  return out;
+}
 
 /**
  * A context input's value from a material and a process: `material.<field>` (a number field, or `wallMin`/`wallMax` for
