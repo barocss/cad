@@ -71,6 +71,9 @@ export function editInPlaceActions(options: {
     if (result.held.length) {
       ui.notice({ title: `${result.held.length} look${result.held.length > 1 ? 's' : ''} held`,
         hint: result.held.map(look => look.problem).join(' '), detail: '' });
+    } else if (result.problems?.length) {
+      ui.notice({ title: `${current.name} updated with ${result.problems.length} mate conflict${result.problems.length > 1 ? 's' : ''}`,
+        hint: result.problems[0].reason, detail: '' });
     } else if (result.changed) {
       ui.notice({ title: `${current.name} updated`,
         hint: current.shared > 1 ? `All ${current.shared} instances share it. Undo restores the assembly as it was.` : 'Undo restores the assembly as it was.',

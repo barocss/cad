@@ -146,6 +146,9 @@ export interface StudioDoc {
   history?: HistoryEntry[];
 }
 
+/** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
+export type InstanceRigidity = 'rigid' | 'flexible';
+
 /** A copy of another part placed by a rotation (degrees about X, then Y, then Z, through the origin) and a move. */
 export interface PartInstance {
   id: string; name: string;
@@ -157,6 +160,10 @@ export interface PartInstance {
   opacity?: number;
   grounded?: boolean;
   part?: { id: string; rev: string; source?: string };
+  /** Sub-assembly occurrence mode: `'rigid'` (default) freezes internal joints; `'flexible'` articulates child DOFs per occurrence. */
+  rigidity?: InstanceRigidity;
+  /** Boolean alias synchronized with `rigidity` (`true` = `'flexible'`, `false`/omitted = `'rigid'`). */
+  flexible?: boolean;
   joints?: Record<string, number>;
   /** Optional parameter-driven formulas for instance joint values (evaluated into `joints`). */
   jointExpressions?: Record<string, string>;

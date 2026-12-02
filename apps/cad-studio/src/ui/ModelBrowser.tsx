@@ -29,7 +29,7 @@ interface ModelBrowserProps {
     bodies: Pick<ComponentProps<typeof BodyBrowserRows>, 'selection' | 'rows' | 'changes'>;
     sketches: ComponentProps<typeof SketchBrowserRows>;
     skeletons?: ComponentProps<typeof SkeletonBrowserRows>;
-    instances: Pick<ComponentProps<typeof OutlinerInstances>, 'selection' | 'edit' | 'onPick' | 'onEdit' | 'onToggleHidden' | 'onToggleGhost'>;
+    instances: Pick<ComponentProps<typeof OutlinerInstances>, 'selection' | 'edit' | 'onPick' | 'onEdit' | 'onEditInPlace' | 'onToggleHidden' | 'onToggleGhost'>;
     cuts: Pick<ComponentProps<typeof OutlinerCuts>, 'editing' | 'onEdit' | 'onDelete'>;
     direct: Omit<ComponentProps<typeof DirectBrowserRows>, 'doc'>;
     locked: boolean;

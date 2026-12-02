@@ -10,6 +10,7 @@ import { FaceClient } from './faceClient';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { faceOriginOf, flatFaceOf, hostOf, occurrenceProblem, pathTable, splitPart } from '@barocss/cad-model/engine/occurrences';
 import { bodyDocOf } from '@barocss/cad-model/assembly/flexible';
+import { isFlexibleChildPart } from '@barocss/cad-model/assembly';
 import { drivenRefusal, seedMateRefusal, unsettledRefusal } from '@barocss/cad-model/assembly/patterns';
 import { resolved } from '@barocss/cad-model/assembly/edit';
 import { BASE, captureLinkHome, mateKindsOf, lockRel, mateRefusal, prepareCouplingEdit, solveAssembly, type FaceTable, type Freedom, type Mate, type MateKind, type MateRef, type PathOrientation, type Problem, type ScrewHand } from '@barocss/cad-model/assembly/mates';
@@ -160,7 +161,11 @@ export function useAssembly({ doc, evaluated, bodies, instanceBodies, setDoc, co
     if (out.instances) setDoc(d => d.instances === doc.instances ? { ...d, instances: out.instances! } : d);
   }, [solve, instances, mates, facesPending, variantPreview, currentTables]);
 
-  const isFixed = useCallback((part: string) => part === BASE || !!instances.find(i => i.id === hostOf(part))?.grounded, [instances]);
+  const isFixed = useCallback((part: string) => {
+    if (part === BASE) return true;
+    const inst = instances.find(i => i.id === hostOf(part));
+    return !!inst?.grounded && !isFlexibleChildPart(inst, part);
+  }, [instances]);
   const faceOf = (ref: MateRef) => tableFor(ref.part)?.[ref.face];
 
   /** Adds the mate the two picks make, or says why not (and keeps the first pick). */

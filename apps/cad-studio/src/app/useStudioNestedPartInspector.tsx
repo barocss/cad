@@ -8,11 +8,12 @@ import type { InstanceEvaluationSource } from '../viewport/instanceEvaluation';
 import { samePlacement } from './bodyResults';
 import type { PlacedBodyMap } from './usePlacedBodyEvaluation';
 
-export function useStudioNestedPartInspector({ model, instances, view, approval }: {
+export function useStudioNestedPartInspector({ model, instances, view, approval, onEditHostInPlace }: {
   model: { doc: StudioDoc; shown: StudioDoc; evaluate: Evaluate; workerSession: number };
   instances: { selection: readonly string[]; bodies: Readonly<PlacedBodyMap>; sources: ReadonlyMap<string, InstanceEvaluationSource> };
   view: { rendering: boolean; drawing: boolean; sketching: boolean; measuring: boolean; cutting: boolean };
   approval: { enabled: boolean; working: boolean; chatRunning: boolean; project: object | null; owner(): object | undefined; openChat(): void };
+  onEditHostInPlace?(hostId: string): void;
 }) {
   const part = singleNested(instances.selection);
   const { doc, shown, evaluate, workerSession } = model;
@@ -28,6 +29,7 @@ export function useStudioNestedPartInspector({ model, instances, view, approval 
     const current = entry && inst && source?.ok ? entry.sourceKey === source.key && samePlacement(entry.inst, inst) : false;
     const card = nestedCard(shown, part, entry, current);
     if (card) panel = <NestedPartPanel key={workerSession} card={card} doc={shown} evaluate={cutting ? undefined : evaluate}
+      onEditHostInPlace={onEditHostInPlace ? () => onEditHostInPlace(host) : undefined}
       onAttachFaceDiagnosis={enabled && !approval.chatRunning ? selection => {
         if (diagnosis.attach(selection, doc)) approval.openChat();
       } : undefined} />;

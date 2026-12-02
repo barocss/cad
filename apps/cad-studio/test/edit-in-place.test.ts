@@ -5,7 +5,9 @@ import { carryOver, placedDoc } from '@barocss/cad-model/engine/doc';
 import { resolveShopRows } from '@barocss/cad-model/engine/shopRows';
 import { evaluatePart, evaluatePlaced } from '@barocss/cad-model/engine/evaluate';
 import { placementOf } from '@barocss/cad-model/engine/placement';
+import { solveDoc } from '@barocss/cad-model/assembly';
 import { beginInPlace, contextTransform, turnMoved, elsewhereOf, openAccepted, versionsToMerge, editInPlaceRefusal, finishInPlace, inPlaceBlock, inPlaceContext, sessionChanged, stacksAfter, type AssemblySaved } from '../src/app/editInPlace';
+import { modelSketchSnaps } from '../src/viewport/modelSketchSnaps';
 
 // Roadmap 10 ⑧: a part edited in place inside its assembly. Pure helpers: the context's transform, the session's transitions and the actions it blocks.
 
@@ -130,4 +132,45 @@ test('a moved chat turn merges none of its version log (a session turn\'s make_v
   assert.equal(versionsToMerge(true, log), undefined);
   assert.equal(versionsToMerge(false, log), log);
   assert.equal(versionsToMerge(false, undefined), undefined);
+});
+
+test('#1342: finishInPlace re-solves parent assembly mates and ghosted inPlace context supplies sketch vertex and crossing snaps', async () => {
+  const basePlate = rectanglePart(80, 40, 5);
+  const blockA = rectanglePart(20, 20, 10);
+  const blockATaller = rectanglePart(20, 20, 28);
+  const follower = rectanglePart(10, 10, 10);
+  const matedAsm: StudioDoc = solveDoc({
+    ...basePlate,
+    instances: [
+      { id: 'a', name: 'Linked A', doc: blockA, position: [0, 0, 5], rotation: [0, 0, 0], grounded: true, part: { id: 'blk', rev: 'A' } },
+      { id: 'b', name: 'Follower B', doc: follower, position: [0, 0, 40], rotation: [0, 0, 0] },
+    ],
+    mates: [{ id: 'm1', kind: 'coincident', a: { part: 'a', face: 'n1.top' }, b: { part: 'b', face: 'n1.bottom' } }],
+  }).doc;
+  const own = await bodiesOf(matedAsm);
+  const bBodies = await (async () => {
+    const r = evaluatePlaced(placedDoc(matedAsm.instances![1], matedAsm), placedDoc({ ...matedAsm.instances![1], position: [0, 0, 0], rotation: [0, 0, 0] }, matedAsm), placementOf(matedAsm.instances![1]), 1);
+    assert.ok(r.ok);
+    return r.bodies;
+  })();
+  const session = beginInPlace(matedAsm, 'a', own, new Map([['b', { bodies: bBodies }]]), saved)!;
+  assert.ok(session.context.length >= 2, 'ghosted parent base + follower B are in context');
+
+  // Verify snap references against ghosted parent context during Edit in Place on sketch planes.
+  const editedBodies = await bodiesOf(blockA);
+  const viewBodies = [...editedBodies, ...session.context];
+  const crossingBodies = [...editedBodies, ...session.context];
+  const planeTopContext = { origin: [0, 0, -5] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  const snaps = modelSketchSnaps(null, viewBodies, undefined, planeTopContext, crossingBodies);
+  assert.ok(snaps.points.length > 0, 'ghosted parent context exposes vertex/midpoint snap points');
+  // At local z = -2.5 (parent base spans z = 0..5 world -> z = -5..0 in Linked A's local frame), vertical edges of parent base cross the sketch plane.
+  const planeLow = { origin: [0, 0, -2.5] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  const lowSnaps = modelSketchSnaps(null, viewBodies, undefined, planeLow, crossingBodies);
+  assert.ok(lowSnaps.crossings.length > 0, 'ghosted parent base body produces sketch-plane crossing snaps inside Edit in Place');
+
+  // Finish Edit re-solves follower B onto new top of Linked A (+18 mm height).
+  const beforeZ = matedAsm.instances![1].position[2];
+  const finished = finishInPlace(session, blockATaller);
+  assert.ok('doc' in finished && finished.changed);
+  assert.ok(Math.abs(finished.doc.instances![1].position[2] - (beforeZ + 18)) < 1e-4, 'parent mate updated follower B height after Finish Edit');
 });

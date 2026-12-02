@@ -19,10 +19,11 @@ interface ViewContextMenuProps {
   onAskAi?(menu: ViewportMenu): void;
   onShowHiddenUnderCursor?(): void;
   onOpenSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[]): void;
+  onEditInPlace?(id: string): void;
   isolation?: { canIsolate: boolean; active: boolean; toggle(): void };
   changes: { commit(next: StudioDoc): boolean; start(command: Command, initial?: Values): void; deleteSelection(): void; setSelection: Dispatch<SetStateAction<Selection>>; setMeasure: Dispatch<SetStateAction<MeasureTarget[] | null>>; setEditNode(value: null): void };
 }
-export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, onOpenSelectOther, isolation, changes }: ViewContextMenuProps) {
+export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, onOpenSelectOther, onEditInPlace, isolation, changes }: ViewContextMenuProps) {
   const { doc, bodies, ctx, placed } = model;
   const { commit, start, deleteSelection, setSelection, setMeasure, setEditNode } = changes;
   const source = menu?.measureSource;
@@ -42,6 +43,11 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onSho
   return <>      {menu && <ContextMenu at={menu.at} title={menu.title} commands={!menu.viewOnly} ctx={{ ...ctx, selection: menu.selection }} onClose={() => setMenu(null)}
         onRun={c => { setMenu(null); start(c); }}
         actions={[
+          ...(menu.instanceId && onEditInPlace ? [{ label: 'Edit in place', icon: 'edit', run: () => {
+            const id = menu.instanceId!;
+            setMenu(null);
+            onEditInPlace(id);
+          } }] : []),
           ...(onAskAi ? [{ label: 'Ask AI here…', icon: 'chat', shortcut: '⌘K', run: () => {
             const current = menu;
             setMenu(null);

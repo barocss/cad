@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import { jointsOfInstance, type InstanceJoint } from '@barocss/cad-model/assembly/flexible';
+import { isExplicitlyRigidInstance } from '@barocss/cad-model/assembly';
 import { Button } from '@/components/ui/button';
 import { FIELD } from './panelStyles';
 
@@ -27,21 +28,23 @@ export function InstanceJointsControls({ inst, onSet, onReset }: { inst: PartIns
   const info = useMemo(() => jointsOfInstance(inst), [inst]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   useEffect(() => setDrafts({}), [inst]);
+  const rigidLocked = isExplicitlyRigidInstance(inst);
   if (!info.joints.length && !(inst.joints && info.problem)) return null;
   const commit = (j: InstanceJoint) => { const edit = jointsEdit([j], drafts); if (Object.keys(edit).length) onSet(edit); };
   return (
     <div className="flex flex-col gap-1 rounded-md border border-border p-2" role="group" aria-label="Instance joints">
       <div className="card-title">JOINTS (THIS OCCURRENCE)</div>
+      {rigidLocked && <div className="kv muted small">Rigid mode freezes internal joints. Switch to Flexible above to articulate them.</div>}
       {info.joints.map(j => (
         <label key={j.key} className={FIELD} title={limitsText(j) ? `Limits ${limitsText(j)}` : 'No limits'}>
           <span>{j.key} <i className="not-italic text-[10px] text-muted-foreground">{limitsText(j) || (j.type === 'continuous' ? 'free turn' : '')}</i></span>
-          <input aria-label={`Joint ${j.key}`} type="number" step="any" value={drafts[j.key] ?? String(j.value)}
+          <input aria-label={`Joint ${j.key}`} type="number" step="any" disabled={rigidLocked} value={drafts[j.key] ?? String(j.value)}
             onChange={e => setDrafts(d => ({ ...d, [j.key]: e.target.value }))} onBlur={() => commit(j)} onKeyDown={e => { if (e.key === 'Enter') commit(j); }} />
           <em className="not-italic font-mono text-[10px] text-muted-foreground">{unit(j)}</em>
         </label>))}
       {info.problem && inst.joints && <div className="empty warn" role="alert">{info.problem}. It stands as saved.</div>}
       <div className="row-actions" style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-        <Button variant="ghost" disabled={!inst.joints} title="Back to the pose the sub-assembly was saved in" onClick={onReset}>Reset</Button>
+        <Button variant="ghost" disabled={rigidLocked || !inst.joints} title="Back to the pose the sub-assembly was saved in" onClick={onReset}>Reset</Button>
       </div>
     </div>);
 }

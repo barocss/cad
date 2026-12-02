@@ -52,7 +52,7 @@ export function StudioStageOverlays({
     dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
     exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
-    inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
+    inPlace, askDiscard, setAskDiscard, startInPlace, finishInPlaceSession, cancelInPlaceSession,
     stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
     inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
     isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
@@ -423,6 +423,7 @@ export function StudioStageOverlays({
         onAskAi={spatialPinPrompt.openFromContextMenu}
         onShowHiddenUnderCursor={restoreHiddenUnderCursor}
         onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
+        onEditInPlace={!inPlace ? startInPlace : undefined}
         isolation={{
           canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
           active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
