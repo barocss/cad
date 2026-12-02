@@ -196,6 +196,13 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       face: name(node.face),
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
     };
+    case 'sheet-perforate': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+      ...(node.boundarySketch !== undefined ? { boundarySketch: node.boundarySketch + k } : {}),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+    };
     case 'tab-and-slot': return { ...node, plateA: ref(node.plateA), edges: [name(node.edges[0])], plateB: ref(node.plateB), faces: [name(node.faces[0])] };
     case 'finger-joint': return { ...node, plateA: ref(node.plateA), plateB: ref(node.plateB) };
     case 'dogbone': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.faces ? { faces: node.faces.map(name) } : {}) };

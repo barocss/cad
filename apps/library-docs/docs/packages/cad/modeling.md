@@ -36,7 +36,7 @@ The kinds, by family:
 | Copies and moves | `linear-pattern`, `circular-pattern`, `mirror`, `translate`, `rotate`, `scale` |
 | Meshes and imports | `mesh`, `decimate`, `sew`, `separate`, `import` (a STEP file) |
 | Smooth shapes | `subd` (a subdivision cage, as exact B-spline faces) |
-| Sheet metal | `sheet-base`, `sheet-flange`, `sheet-path-flange`, `sheet-bead`, `sheet-contour`, `sheet-corner-relief` |
+| Sheet metal | `sheet-base`, `sheet-flange`, `sheet-path-flange`, `sheet-bead`, `sheet-perforate`, `sheet-contour`, `sheet-corner-relief` |
 | Frames and weldments | `frame`, `frame-member`, `gusset`, `end-cap`, `weld-bead` |
 | Machine elements | `spur-gear`, `spur-rack`, `internal-gear`, `bevel-gear`, `worm`, `worm-wheel`, `shaft`, `key`, `keyway`, `pin`, `retaining-ring`, `bearing`, `oring`, `oring-gland`, `pulley`, `sprocket`, `belt`, `spring`, `cam`, `coupling`, `connector-body`, `connector-opening` |
 

@@ -219,6 +219,7 @@ function carryRigidSheet(result: Result, brepOf: TransformHelpers['brepOf'], at:
         bends,
         ...(curvedBends ? { curvedBends } : {}),
         ...(forms ? { forms } : {}),
+        ...(sheet.perforations ? { perforations: sheet.perforations } : {}),
       },
     }],
   };

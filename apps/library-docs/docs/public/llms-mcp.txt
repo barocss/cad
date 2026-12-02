@@ -1035,7 +1035,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[BEAD_TOO_NARROW]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead width … mm is too narrow for depth … mm at …° draft |
 | `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
-| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path points … and … coincide |
+| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | closed-corner clearance leaves no valid bend span along the edge (… mm) |
 | `[BEND_NOT_CYLINDRICAL]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_RADIUS]` | `core/error-codes.ts (declared)`, `part` | an authored corner conflicts with a consumed bend point |
 | `[BEND_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
@@ -1137,7 +1137,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[FUNCTION_RECURSION]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_REFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_TYPE]` | `core/error-codes.ts (declared)` | — |
-| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `part` | gaps on curved frames are not supported |
+| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | cornerGap must be a finite number above 0 mm (got …) |
 | `[GEOMETRY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: geometry: … |
 | `[GLAND_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[GLOBAL]` | `core/error-codes.ts (declared)` | — |
@@ -1210,6 +1210,10 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PARENT]` | `core/error-codes.ts (declared)` | — |
 | `[PARTITION]` | `core/error-codes.ts (declared)` | — |
 | `[PATH_NOT_TANGENT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead arc segments must join tangentially; use tangent arcs or line polylines |
+| `[PERFORATE_BOUNDARY_OFF_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | perforation boundary extends outside … or across its edges/holes |
+| `[PERFORATE_INVALID_BOUNDARY]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | face … does not have closed outer loops |
+| `[PERFORATE_NO_HOLES]` | `core/error-codes.ts (declared)`, `frame-sheet` | no whole perforation holes fit inside the specified boundary, margin, and bend clearances |
+| `[PERFORATE_PITCH_TOO_SMALL]` | `core/error-codes.ts (declared)`, `frame-sheet` | pitch (… mm) must exceed holeSize (… mm) to maintain positive solid material between holes |
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |

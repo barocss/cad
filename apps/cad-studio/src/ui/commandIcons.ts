@@ -38,6 +38,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'sheet-corner-relief': 'cad-sheet-corner',
   'sheet-path-flange': 'cad-sheet-path-flange',
   'sheet-bead': 'cad-sheet-bead',
+  'sheet-perforate': 'cad-sheet-perforate',
   'belt-drive': 'cad-belt',
   'gear-rack': 'cad-rack',
   'oring-gland': 'cad-oring',

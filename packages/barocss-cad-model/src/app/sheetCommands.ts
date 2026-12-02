@@ -294,8 +294,11 @@ export const sheetFlangeCommand: Command = {
     { key: 'relief', label: 'Relief', kind: 'choice', options: [{ value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }, { value: 'none', label: 'None' }], when: (v: Values) => Number(v.o0) > 0 || Number(v.o1) > 0 },
     { key: 'rw', label: 'Relief width (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
     { key: 'rd', label: 'Relief depth (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
+    { key: 'cornerOverlap', label: 'Corner overlap', kind: 'choice', options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }] },
+    { key: 'cornerGap', label: 'Corner gap', kind: 'mm', min: 0.01, when: (v: Values) => v.cornerOverlap !== undefined && v.cornerOverlap !== 'none' },
+    { key: 'overlapRatio', label: 'Overlap ratio', kind: 'ratio', min: 0.05, max: 0.95, step: 0.05, when: (v: Values) => v.cornerOverlap === 'partial' },
   ],
-  defaults: () => ({ length: 20, angle: 90, position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0 }),
+  defaults: () => ({ length: 20, angle: 90, position: 'material-inside', measure: 'outer', r: 0, o0: 0, o1: 0, relief: 'rectangular', rw: 0, rd: 0, cornerOverlap: 'none', cornerGap: 0.2, overlapRatio: 0.5 }),
   steps: ctx => {
     const p = sheetEdge(ctx), problem = flangeEdgeProblem(p);
     return [{ label: 'Edge', text: problem ?? p?.edge.names[0] ?? FLANGE_PICK, done: !problem }];
@@ -310,11 +313,18 @@ export const sheetFlangeCommand: Command = {
     if (!p || problem) throw refusal('SHEET_PICK', problem ?? FLANGE_PICK);
     const [length, angle, r, o0, o1, rw, rd] = ['length', 'angle', 'r', 'o0', 'o1', 'rw', 'rd'].map(k => Number(v[k]));
     if (!(length > 0) || !(angle > 0 && angle < 180)) throw refusal('SHEET_VALUE', 'A flange has a length above 0 and bends between 0 and 180°.');
+    const rawOverlap = v.cornerOverlap;
+    const cornerOverlap = rawOverlap === 'butt' || rawOverlap === 'partial' || rawOverlap === 'full' ? rawOverlap : undefined;
+    const cornerGap = Number(v.cornerGap ?? 0.2);
+    const overlapRatio = Number(v.overlapRatio ?? 0.5);
+    if (cornerOverlap && !(cornerGap > 0)) throw refusal('SHEET_VALUE', 'Give a corner gap above 0 mm.');
+    if (cornerOverlap === 'partial' && !(overlapRatio > 0 && overlapRatio < 1)) throw refusal('SHEET_VALUE', 'Give an overlap ratio strictly between 0 and 1.');
     // (Part width: its relief written whole — the kernel defaults none (D119); 0 here is the sheet's T, an estimate.)
     const partWidth = o0 > 0 || o1 > 0, relief = !partWidth ? undefined : v.relief === 'none' ? { kind: 'none' as const } : { kind: v.relief as 'rectangular' | 'obround', width: rw > 0 ? rw : p.T, depth: rd > 0 ? rd : p.T };
     const node: ModelNode = { kind: 'sheet-flange', parent: refOf(p.body), edges: [p.edge.names[0]], length,
       ...(angle !== 90 ? { angle: angle } : {}), ...(r > 0 ? { bendRadius: r } : {}), ...(v.measure !== 'outer' ? { measure: v.measure as 'inner' | 'tangent' } : {}),
-      ...(v.position !== 'material-inside' ? { position: v.position as 'material-outside' | 'bend-outside' } : {}), ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}), ...(relief ? { relief } : {}) };
+      ...(v.position !== 'material-inside' ? { position: v.position as 'material-outside' | 'bend-outside' } : {}), ...(partWidth ? { offsets: [o0, o1] as [number, number] } : {}), ...(relief ? { relief } : {}),
+      ...(cornerOverlap ? { cornerOverlap, cornerGap, ...(cornerOverlap === 'partial' ? { overlapRatio } : {}) } : {}) };
     return withNode(ctx.doc, node);
   },
 };
@@ -508,4 +518,50 @@ export const sheetBeadCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetCornerReliefCommand];
+export const sheetPerforateCommand: Command = {
+  id: 'sheet-perforate', label: 'Perforate', icon: 'cad-sheet-perforate', group: 'modify', keywords: 'sheet metal perforate pattern hole hex round square slot vent grille',
+  hint: 'Perforate a planar sheet face with a hex, round, square, or slotted pattern strictly inside an optional closed sketch boundary',
+  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one closed sketch boundary).'),
+  fields: () => [
+    { key: 'pattern', label: 'Pattern', kind: 'choice', options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }] },
+    { key: 'holeSize', label: 'Hole size', kind: 'mm', min: 0.2 },
+    { key: 'slotLength', label: 'Slot length', kind: 'mm', min: 0.4, when: (v: Values) => v.pattern === 'slotted' },
+    { key: 'pitch', label: 'Pitch', kind: 'mm', min: 0.3 },
+    { key: 'margin', label: 'Margin', kind: 'mm', min: 0 },
+    { key: 'bendMargin', label: 'Bend clearance', kind: 'mm', min: 0 },
+    { key: 'angle', label: 'Angle', kind: 'deg', min: -180, max: 180, step: 15 },
+  ],
+  defaults: () => ({ pattern: 'hex', holeSize: 5, slotLength: 10, pitch: 8, margin: 2, bendMargin: 4, angle: 0 }),
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? `${p.faceName}${p.sketch ? ` + Sketch ${p.sketch.index + 1}` : ''}` : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const pattern = v.pattern === 'round' || v.pattern === 'square' || v.pattern === 'slotted' ? v.pattern : 'hex';
+    const holeSize = Number(v.holeSize), slotLength = Number(v.slotLength), pitch = Number(v.pitch), margin = Number(v.margin), bendMargin = Number(v.bendMargin), angle = Number(v.angle);
+    if (!(holeSize > 0) || !(pitch > 0) || margin < 0 || bendMargin < 0 || !Number.isFinite(angle)) {
+      throw refusal('SHEET_VALUE', 'Give positive hole size and pitch, and non-negative clearances.');
+    }
+    if (pattern === 'slotted' && !(slotLength > holeSize)) {
+      throw refusal('SHEET_VALUE', 'Slot length must exceed hole size.');
+    }
+    const node: ModelNode = {
+      kind: 'sheet-perforate',
+      parent: refOf(p.body),
+      face: p.faceName,
+      ...(p.sketch ? { boundarySketch: p.sketch.index } : {}),
+      pattern,
+      holeSize,
+      ...(pattern === 'slotted' ? { slotLength } : {}),
+      pitch,
+      margin,
+      bendMargin,
+      ...(angle !== 0 ? { angle } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetPerforateCommand, sheetCornerReliefCommand];

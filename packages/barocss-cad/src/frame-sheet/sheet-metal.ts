@@ -14,6 +14,23 @@ export const outsideSetback = (angle: number, radius: number, thickness: number)
 export const bendDeduction = (angle: number, radius: number, thickness: number, kFactor: number): number => 2 * outsideSetback(angle, radius, thickness) - bendAllowance(angle, radius, thickness, kFactor);
 
 /** One bend as built: its faces, inner radius, angle, axis and its allowance, setback and deduction. */
+export type CornerOverlapMode = 'butt' | 'partial' | 'full';
+export type SheetPerforationPattern = 'hex' | 'round' | 'square' | 'slotted';
+
+export interface SheetPerforationReport {
+  readonly id: string;
+  readonly face: string;
+  readonly pattern: SheetPerforationPattern;
+  readonly holeCount: number;
+  readonly holeSize: number;
+  readonly slotLength?: number;
+  readonly pitch: number;
+  readonly pitchY?: number;
+  readonly margin: number;
+  readonly bendMargin: number;
+  readonly angleDeg: number;
+}
+
 export interface SheetBendReport {
   /** Ephemeral authored feature provenance; never derived from display names. */
   readonly authoredFlange?: { readonly featureId: string };
@@ -27,6 +44,10 @@ export interface SheetBendReport {
   readonly allowance: number; readonly setback: number; readonly deduction: number;
   /** Its K-factor: the sheet's, or its bend table's for its T, R and angle (R12.4), with the rows used. */
   readonly kFactor: number; readonly table?: BendTableUse;
+  /** Optional closed-corner overlap settings when authored on an edge flange (#1336). */
+  readonly cornerOverlap?: CornerOverlapMode;
+  readonly cornerGap?: number;
+  readonly overlapRatio?: number;
 }
 /** Curved-path arc bend kinematics carried on SheetReport for swept path flanges. */
 export interface SheetCurvedBendReport {
@@ -83,6 +104,7 @@ export interface SheetReport {
   readonly bends: readonly SheetBendReport[];
   readonly curvedBends?: readonly SheetCurvedBendReport[];
   readonly forms?: readonly SheetFormFeature[];
+  readonly perforations?: readonly SheetPerforationReport[];
 }
 
 /** A sheet-metal refusal: the part model's code, the message starting with its own `[CODE]`. */
