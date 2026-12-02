@@ -25,6 +25,7 @@ import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/l
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
+import type { SketchTool } from '@barocss/cad-model/sketch/types';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { pickPlacedPart } from '../../assembly/groundSelection';
 import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/nestedSelection';
@@ -117,6 +118,12 @@ import { currentSolidMoveVertices, currentSolidVertexPick } from '../../viewport
 import { snapshotInstanceIsolation, type ViewportHandle } from '../../viewport/Viewport';
 import { modelWheelZoomAvailable, useWheelZoomPreference } from '../../viewport/wheelZoomPreference';
 import { useNavigationPreferences } from '../../viewport/navigationPreferences';
+import {
+  useMouseGesturePreferences,
+  type GestureActionId,
+} from '../../viewport/mouseGestureRing';
+import { commandIconName } from '../../ui/commandIcons';
+import type { PreferencesDialogTab } from '../../ui/NavigationPreferencesDialog';
 import { shownSelection as litSelection } from '../assemblySteps';
 import { bearingFaceInput } from '../bearingEdit';
 import { sameMeshes, samePlacement, withMasses } from '../bodyResults';
@@ -128,16 +135,27 @@ import { createDocumentReplacement } from '../documentReplacement';
 import { openAccepted } from '../editInPlace';
 import { editInPlaceActions } from '../editInPlaceActions';
 import { parseEmbedUrl } from '../embedMode';
+import { filletLaunchAvailability, filletType } from '../filletFamily';
 import { readFilletPickedEdgeHighlight } from '../filletPickedEdgeHighlight';
 import type { PlacedMeasureSource } from '../measureTargets';
 import { moveRenderAppearance } from '../moveRenderAppearance';
 import { keepRecovery } from '../recovery';
+import {
+  REPEAT_LAST_COMMAND_ID,
+  isTrackableModelCommandId,
+  isTrackableSketchTool,
+  useRepeatShortcutPreference,
+  type RepeatFeedback,
+  type RepeatableModelCommand,
+  type RepeatableSketchAction,
+  type RepeatableTarget,
+} from '../repeatCommand';
 import { createRoundedInsetHistoryEdit } from '../roundedInsetCommand';
 import { sectionSketchAction } from '../sectionSketch';
-import { sketchRegion } from '../sketchControls';
+import { TOOLS, sketchRegion, switchTool } from '../sketchControls';
 import { createStudioAssemblyCommits, createStudioAssemblyFeatureActions } from '../studioAssemblyChanges';
 import { launchStudioCommand } from '../studioCommandLaunch';
-import { BROWSER_PLACEMENT, emptySel } from '../studioConstants';
+import { BROWSER_PLACEMENT, PALETTE_EXTRA, emptySel } from '../studioConstants';
 import { createStudioDocumentEntryActions } from '../studioDocumentEntryActions';
 import { createStudioFilletPicking } from '../studioFilletPicking';
 import { retireDocumentOpenNotice, retireStudioNotice, type StudioNotice } from '../studioNotice';
@@ -789,12 +807,23 @@ export function useStudioSessionController() {
   );
 
   const autoFinishSketchForLaunchRef = useRef<((cmd: Command, initial?: Values) => boolean) | null>(null);
+  const [lastModelCommand, setLastModelCommand] = useState<RepeatableModelCommand | null>(null);
+  const [lastSketchAction, setLastSketchAction] = useState<RepeatableSketchAction | null>(null);
+  const [repeatFeedback, setRepeatFeedback] = useState<RepeatFeedback | null>(null);
+  const repeatFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (repeatFeedbackTimerRef.current) clearTimeout(repeatFeedbackTimerRef.current);
+  }, []);
+  const repeatLastCommandRef = useRef<() => boolean>(() => false);
 
   const start = useCallback((cmd: Command, initial?: Values): boolean => {
+    if (cmd.id === REPEAT_LAST_COMMAND_ID) {
+      return repeatLastCommandRef.current();
+    }
     const ownerPack = domainPackForCommand(cmd.id);
     if (ownerPack) activateDomainPack(ownerPack);
     if (autoFinishSketchForLaunchRef.current?.(cmd, initial)) return true;
-    return launchStudioCommand(cmd, initial, {
+    const launched = launchStudioCommand(cmd, initial, {
       model: {
         doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady,
         hasPlacedSelection: instanceSel.length > 0, variant: variants.showing,
@@ -880,6 +909,15 @@ export function useStudioSessionController() {
         activate: setActive,
       },
     });
+    if (launched && isTrackableModelCommandId(cmd.id)) {
+      setLastModelCommand({
+        kind: 'command',
+        commandId: cmd.id,
+        label: cmd.label,
+        icon: commandIconName(cmd.id, cmd.icon),
+      });
+    }
+    return launched;
   }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, sharpEdgeAngle, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = {
@@ -917,7 +955,14 @@ export function useStudioSessionController() {
   const wheelZoom = useWheelZoomPreference();
   const modelWheelZoom = modelWheelZoomAvailable(rendering, !!printing, printEnabled, camEnabled) ? wheelZoom : undefined;
   const navigationPreferences = useNavigationPreferences();
+  const mouseGesturePreferences = useMouseGesturePreferences();
+  const repeatShortcutPref = useRepeatShortcutPreference();
   const [navPrefsOpen, setNavPrefsOpen] = useState(false);
+  const [navPrefsTab, setNavPrefsTab] = useState<PreferencesDialogTab>('navigation');
+  const openPreferencesDialog = useCallback((tab: PreferencesDialogTab = 'navigation') => {
+    setNavPrefsTab(tab);
+    setNavPrefsOpen(true);
+  }, []);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spaceHeldRef = useRef(false);
   const spaceUsedRef = useRef(false);
@@ -936,6 +981,172 @@ export function useStudioSessionController() {
     engine, nextRevision: () => revision.current++, viewport,
     canChangeDocument, commit, commitDirect, setSelection, setEditNode, setActive, setPreviewBodies, setToast,
   });
+
+  const selectSketchTool = useCallback((tool: SketchTool) => {
+    setSketch(s => (s ? switchTool(s, tool) : s));
+    if (isTrackableSketchTool(tool)) {
+      const meta = TOOLS.find(item => item.tool === tool);
+      if (meta) {
+        setLastSketchAction({
+          kind: 'sketch-tool',
+          tool,
+          label: meta.label,
+          icon: meta.icon,
+        });
+      }
+    }
+  }, [setSketch]);
+
+  const toggleSketchConstruction = useCallback(() => {
+    setSketch(s => (s ? { ...s, construct: !s.construct } : s));
+    setLastSketchAction({
+      kind: 'sketch-construct',
+      label: 'Construction',
+      icon: 'cad-sk-construction',
+    });
+  }, [setSketch]);
+
+  const findStudioCommandById = useCallback((id: string): Command | undefined => (
+    commands.find(candidate => candidate.id === id)
+    ?? PALETTE_EXTRA.find(candidate => candidate.id === id)
+  ), []);
+
+  const showRepeatFeedback = useCallback((label: string, empty = false) => {
+    if (repeatFeedbackTimerRef.current) clearTimeout(repeatFeedbackTimerRef.current);
+    setRepeatFeedback({ id: Date.now(), label, shortcut: repeatShortcutPref.shortcut, empty });
+    repeatFeedbackTimerRef.current = setTimeout(() => {
+      setRepeatFeedback(null);
+      repeatFeedbackTimerRef.current = null;
+    }, 1800);
+  }, [repeatShortcutPref.shortcut]);
+
+  const repeatLastCommand = useCallback((): boolean => {
+    if (sketch) {
+      if (!lastSketchAction) {
+        showRepeatFeedback('No previous sketch command', true);
+        return false;
+      }
+      if (lastSketchAction.kind === 'sketch-tool') {
+        selectSketchTool(lastSketchAction.tool);
+        showRepeatFeedback(lastSketchAction.label);
+        return true;
+      }
+      toggleSketchConstruction();
+      showRepeatFeedback(lastSketchAction.label);
+      return true;
+    }
+    if (!lastModelCommand) {
+      showRepeatFeedback('No previous command', true);
+      return false;
+    }
+    const cmd = findStudioCommandById(lastModelCommand.commandId);
+    if (!cmd) {
+      showRepeatFeedback('Command unavailable', true);
+      return false;
+    }
+    const launched = start(cmd);
+    if (launched) showRepeatFeedback(cmd.label);
+    return launched;
+  }, [sketch, lastSketchAction, lastModelCommand, selectSketchTool, toggleSketchConstruction, findStudioCommandById, start, showRepeatFeedback]);
+  repeatLastCommandRef.current = repeatLastCommand;
+
+  const lastRepeatableTarget: RepeatableTarget | null = sketch ? lastSketchAction : lastModelCommand;
+
+  const invokeGestureCommand = useCallback((actionId: GestureActionId) => {
+    switch (actionId) {
+      case 'repeat-last-command':
+        repeatLastCommand();
+        return;
+      case 'view-fit':
+        viewport.current?.fit();
+        return;
+      case 'view-iso':
+        viewport.current?.setView('iso');
+        return;
+      case 'view-top':
+        viewport.current?.setView('top');
+        return;
+      case 'view-front':
+        viewport.current?.setView('front');
+        return;
+      case 'view-right':
+        viewport.current?.setView('right');
+        return;
+      case 'sketch-fit':
+        sketchSession.sketchActions.fitActiveSketch();
+        return;
+      case 'sketch-finish':
+        sketchSession.finishSketch();
+        return;
+      case 'sketch-construction':
+        toggleSketchConstruction();
+        return;
+      case 'sketch-line':
+        selectSketchTool('polygon');
+        return;
+      case 'sketch-rectangle':
+        selectSketchTool('rectangle');
+        return;
+      case 'sketch-circle':
+        selectSketchTool('circle');
+        return;
+      case 'sketch-arc':
+        selectSketchTool('arc');
+        return;
+      case 'sketch-carc':
+        selectSketchTool('carc');
+        return;
+      case 'sketch-slot':
+        selectSketchTool('slot');
+        return;
+      case 'sketch-ellipse':
+        selectSketchTool('ellipse');
+        return;
+      case 'sketch-spline':
+        selectSketchTool('spline');
+        return;
+      case 'sketch-bezier':
+        selectSketchTool('bezier');
+        return;
+      case 'sketch-dimension':
+        selectSketchTool('dimension');
+        return;
+      case 'sketch-trim':
+        selectSketchTool('trim');
+        return;
+      case 'sketch-extend':
+        selectSketchTool('extend');
+        return;
+      case 'sketch-split':
+        selectSketchTool('split');
+        return;
+      case 'sketch-select':
+        selectSketchTool('select');
+        return;
+      default: {
+        const cmd = findStudioCommandById(actionId);
+        if (cmd) start(cmd);
+      }
+    }
+  }, [repeatLastCommand, viewport, sketchSession, toggleSketchConstruction, selectSketchTool, findStudioCommandById, start]);
+
+  const gestureSlotAvailability = useCallback((actionId: GestureActionId): { ok: boolean; reason?: string } => {
+    if (actionId === 'repeat-last-command') {
+      return lastRepeatableTarget ? { ok: true } : { ok: false, reason: 'No previous command' };
+    }
+    if (
+      actionId.startsWith('view-')
+      || actionId.startsWith('sketch-')
+    ) {
+      return { ok: true };
+    }
+    if (sketch && actionId === 'extrude') return { ok: true };
+    const cmd = findStudioCommandById(actionId);
+    if (!cmd) return { ok: true };
+    if (modelUnavailable) return { ok: false, reason: 'Model unavailable' };
+    const family = filletType(cmd.id);
+    return family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
+  }, [lastRepeatableTarget, findStudioCommandById, modelUnavailable, ctx, sketch]);
 
   const viewBodiesRef = useRef<BodyResult[]>(null!);
   const sectionPickRef = useRef<SectionPick>(() => ({ face: null, edge: null, cap: false }));
@@ -1416,8 +1627,9 @@ export function useStudioSessionController() {
     },
     drawing, save, replayHistory: historyControls.replay,
     command: { active, start, apply, cancel, repeat: commandApply.requestRepeat },
+    repeatCommand: { shortcut: repeatShortcutPref.shortcut, run: repeatLastCommand },
     sketch: {
-      current: sketch, update: setSketch, finish: sketchSession.finishSketch,
+      current: sketch, update: setSketch, switchTool: selectSketchTool, toggleConstruct: toggleSketchConstruction, finish: sketchSession.finishSketch,
       cancelAction: repeat => !!(sketchSession.circleChord.escape(repeat) || sketchSession.overlaidLines.close() || sketchSession.openEnds.hide() || sketchSession.twoPointSnap.cancel() || sketchSession.arcExtensionSnap.cancel() || sketchSession.pathGap.cancel()),
       applyAction: () => !!(sketchSession.circleChord.input.read(sketch) || sketchSession.twoPointSnap.input.read() || sketchSession.arcExtensionSnap.input.read(sketch) || sketchSession.pathGap.input.read(sketch)),
     },
@@ -2520,8 +2732,11 @@ export function useStudioSessionController() {
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
-    modelWheelZoom, quickMeasurement, navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
+    modelWheelZoom, quickMeasurement, navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
+    navPrefsOpen, setNavPrefsOpen, navPrefsTab, setNavPrefsTab, openPreferencesDialog, spacePanActive,
     spacePanProps: { heldRef: spaceHeldRef, usedRef: spaceUsedRef },
+    selectSketchTool, toggleSketchConstruction, repeatLastCommand, lastRepeatableTarget, repeatFeedback,
+    invokeGestureCommand, gestureSlotAvailability,
     cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
     browserPlacement, browserActions, referenceBrowser,
     refLocal, refErrors, refPending, keepoutVerdicts, spec, specRunning, specStale,

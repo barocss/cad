@@ -64,6 +64,7 @@ export interface ViewCameraControls {
   autoScaleSketchOnFirstDimension?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   quickMeasurement?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   navigationPreferences?: { presetLabel: string; open(): void };
+  mouseGesturePreferences?: { label: string; open(): void };
   fitActiveSketch?(): void;
   ao: boolean;
   setAo: StateSetter<boolean>;
@@ -150,7 +151,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       setIsolatedBodyKeys?.(() => isolationBodySelection);
     }
   };
-  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, quickMeasurement, navigationPreferences, fitActiveSketch } = view;
+  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, quickMeasurement, navigationPreferences, mouseGesturePreferences, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
@@ -231,6 +232,10 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             title="CAD mouse presets, Space pan, Free Orbit"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => navigationPreferences.open()}>Navigation: {navigationPreferences.presetLabel}…</Button>}
+          {mouseGesturePreferences && <Button size="sm" variant="ghost" aria-label="Mouse gesture preferences"
+            title="Customize Mouse Gesture Ring & repeat shortcut"
+            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+            onClick={() => mouseGesturePreferences.open()}>Mouse Gestures: {mouseGesturePreferences.label}…</Button>}
           {(sketchReopenCamera || autoScaleSketchOnFirstDimension) && <div className="cad-scope-row muted small" role="group" aria-label="Sketch">Sketch</div>}
           {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
             title="Face and fit existing sketches when reopened"

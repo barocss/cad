@@ -4,6 +4,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { computeQuickMeasurement } from '../app/quickMeasurement';
+import { formatShortcutBinding, formatShortcutKbd, type RepeatableTarget } from '../app/repeatCommand';
 import { Icon } from './atoms';
 import { CursorReadout } from './CursorReadout';
 import {
@@ -22,6 +23,14 @@ export interface StatusBarNavigationControls {
   navigation: NavigationPreferencesState;
   spacePanActive?: boolean;
   onOpenPreferences?: () => void;
+  onOpenGesturePreferences?: () => void;
+  mouseGesturesEnabled?: boolean;
+}
+
+export interface StatusBarRepeatCommand {
+  target: RepeatableTarget | null;
+  shortcut: string;
+  onRepeat(): void;
 }
 
 const ORBIT_PIVOT_ORDER: readonly OrbitAroundMode[] = ['view-center', 'cursor-point', 'origin'];
@@ -50,6 +59,7 @@ export interface ViewportStatusBarProps {
   readonly hideQuickMeasurement?: boolean;
   readonly cursorSink: MutableRefObject<((p: Vec3 | null) => void) | null>;
   readonly navigationControls?: StatusBarNavigationControls;
+  readonly repeatCommand?: StatusBarRepeatCommand;
 }
 
 /** Bottom-left viewport status bar showing live Quick Measurement above projection/body/timing readout. */
@@ -72,6 +82,7 @@ export function ViewportStatusBar({
   hideQuickMeasurement = false,
   cursorSink,
   navigationControls,
+  repeatCommand,
 }: ViewportStatusBarProps) {
   const quickReadout = useMemo(() => {
     if (!quickMeasurementEnabled || hideQuickMeasurement || modelUnavailable || !fresh || busy) {
@@ -166,6 +177,32 @@ export function ViewportStatusBar({
             <span className="nav-status-tag on" role="status">
               Space Pan
             </span>
+          )}
+          {repeatCommand?.target && (
+            <button
+              type="button"
+              className="nav-status-btn repeat-status-btn"
+              aria-label={`Repeat ${repeatCommand.target.label} (${formatShortcutBinding(repeatCommand.shortcut)})`}
+              title={`Repeat ${repeatCommand.target.label} (${formatShortcutBinding(repeatCommand.shortcut)})`}
+              data-repeat-status={repeatCommand.target.label}
+              onClick={repeatCommand.onRepeat}
+            >
+              <Icon name="restart_alt" small />
+              <span>{repeatCommand.target.label}</span>
+              <span className="mono repeat-status-key">{formatShortcutKbd(repeatCommand.shortcut)}</span>
+            </button>
+          )}
+          {navigationControls?.onOpenGesturePreferences && (
+            <button
+              type="button"
+              className={navigationControls.mouseGesturesEnabled ? 'nav-status-btn on' : 'nav-status-btn'}
+              aria-label="Mouse gesture preferences"
+              title="Customize Mouse Gesture Ring & repeat shortcut"
+              onClick={navigationControls.onOpenGesturePreferences}
+            >
+              <Icon name="gesture" small />
+              <span>Gestures</span>
+            </button>
           )}
           {navigationControls?.onOpenPreferences && (
             <button

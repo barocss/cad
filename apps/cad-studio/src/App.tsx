@@ -57,7 +57,8 @@ function StudioShell() {
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
-    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, navigationPreferences, spacePanActive, spacePanProps, setOrtho, setToast,
+    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, navigationPreferences, mouseGesturePreferences, spacePanActive, spacePanProps, setOrtho, setToast,
+    selectSketchTool, toggleSketchConstruction, lastRepeatableTarget, invokeGestureCommand, gestureSlotAvailability,
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
@@ -117,6 +118,10 @@ function StudioShell() {
       onInspectionCamera={inspection.observeCamera}
       reverseWheelZoom={modelWheelZoom?.enabled}
       navigationPreferences={navigationPreferences.preferences}
+      mouseGesturePreferences={mouseGesturePreferences.preferences}
+      onInvokeGestureCommand={invokeGestureCommand}
+      gestureSlotAvailability={gestureSlotAvailability}
+      gestureLastCommandLabel={lastRepeatableTarget?.label ?? null}
       spacePan={spacePanProps}
       spacePanActive={spacePanActive}
       ref={viewport}
@@ -407,6 +412,8 @@ function StudioShell() {
               workspace={workspace}
               sketch={sketch}
               setSketch={setSketch}
+              onSelectSketchTool={selectSketchTool}
+              onToggleConstruction={toggleSketchConstruction}
               clearSketchProfile={sketchSession.sketchActions.clearSketchProfile}
               sketchWorkspace={{ request: requestSketchWorkspace, rememberFocus: workspaceModeExit.rememberFocus }}
               command={{ ctx, current: fresh && !busy && !variants.showing && !instanceSel.length, activeId: active && filletType(active.cmd.id) ? 'fillet' : active?.cmd.id ?? null, startTool, toolDragStart, toolDragEnd }}
