@@ -11,6 +11,7 @@ import {
   loadCadPart,
   massPropertiesOf,
   outputOf,
+  reevaluate,
   saveCadPart,
 } from '../dist/index.js';
 
@@ -242,6 +243,119 @@ test('tab-and-slot: blind slot mode, pitch mode, zero-clearance interference=0, 
   assertStrictValid(angSnap, 'tsAng/0');
   assertStrictValid(angSnap, 'tsAng/1');
   assert.equal(measureOverlap('tsAng/0', 'tsAng/1', angFeatures), 0);
+});
+
+test('#1281: tab-and-slot refuses clearance-expanded slot touches/overlaps while retaining positive-web openings', () => {
+  const baseFeatures = [
+    { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 2 },
+    {
+      id: 'skA',
+      kind: 'sketch',
+      plane: { origin: [0, 28, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      profile: 'rectangle',
+      min: [10, 0],
+      max: [90, 30],
+    },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+  ];
+  const baseSnap = evalDoc(baseFeatures);
+  const baseDocBefore = JSON.stringify(baseSnap.document);
+
+  const makeFeatures = (length, extra = {}) => [
+    ...baseFeatures,
+    {
+      id: 'ts',
+      kind: 'tab-and-slot',
+      plateA: 'plateA',
+      edge: 'plateA.bottom|plateA.side0',
+      plateB: 'plateB',
+      face: 'plateB.top',
+      length,
+      height: 2,
+      count: 3,
+      pitch: 9.1,
+      edgeOffset: 5,
+      clearance: 0.1,
+      through: true,
+      ...extra,
+    },
+  ];
+
+  // Positive-web controls: 8.00 mm (+0.90 mm web) and 8.89 mm (+0.01 mm web) retain 3 independent openings (genus 3)
+  for (const length of [8.00, 8.89]) {
+    const features = makeFeatures(length);
+    const snap = evalDoc(features);
+    assertStrictValid(snap, 'ts/0');
+    assertStrictValid(snap, 'ts/1');
+
+    const reloaded = loadCadPart(saveCadPart(snap));
+    const outA = assertStrictValid(reloaded, 'ts/0');
+    const outB = assertStrictValid(reloaded, 'ts/1');
+    const repB = checkOutput(outB);
+    assert.equal(repB.topology.length, 1);
+    assert.equal(repB.topology[0].genus, 3, `length ${length} must keep 3 independent through openings (genus 3)`);
+
+    const topFaceB = outB.brep.faces.find(f => f.name?.startsWith('plateB.top'));
+    assert.ok(topFaceB, 'expected plateB.top face on receiver');
+    const topLoops = outB.brep.loops.filter(l => l.face === topFaceB.id);
+    assert.equal(topLoops.length, 4, `length ${length} plateB.top must have 1 outer + 3 slot loops`);
+
+    const expectedVolB = 100 * 60 * 2 - 3 * (length + 0.2) * 2.2 * 2;
+    const expectedVolA = 80 * 30 * 2 + 3 * length * 2 * 2;
+    assert.ok(Math.abs(massPropertiesOf(outB).volume - expectedVolB) < 1e-4);
+    assert.ok(Math.abs(massPropertiesOf(outA).volume - expectedVolA) < 1e-4);
+    assert.equal(measureOverlap('ts/0', 'ts/1', features), 0);
+  }
+
+  // Zero-web (8.90 mm -> 0 mm) and negative-web (9.00 mm -> -0.10 mm) must refuse before mutating either solid
+  for (const [length, expectedWeb] of [[8.90, '0'], [9.00, '-0.1']]) {
+    const badDoc = { ...emptyCadPart(), features: makeFeatures(length) };
+    assert.throws(
+      () => reevaluate(baseSnap, { document: badDoc }),
+      err =>
+        err instanceof CadPartError &&
+        err.code === 'SLOTS_OVERLAP' &&
+        err.details.category === 'PARAMETER' &&
+        err.message.includes('pitch 9.1 mm') &&
+        err.message.includes('clearance 0.1 mm') &&
+        err.message.includes(`remaining web ${expectedWeb} mm`),
+    );
+    assert.equal(JSON.stringify(baseSnap.document), baseDocBefore);
+    assert.equal(baseSnap.outputs.length, 2);
+    assertStrictValid(baseSnap, 'plateA');
+    assertStrictValid(baseSnap, 'plateB');
+  }
+
+  // Bare-tab touching (9.10 mm) continues to refuse with TABS_OVERLAP
+  assert.throws(
+    () => evalDoc(makeFeatures(9.10)),
+    err => err instanceof CadPartError && err.code === 'TABS_OVERLAP' && err.details.category === 'PARAMETER',
+  );
+
+  // Count-only and pitch-only spacing modes also refuse clearance-expanded slot overlap
+  assert.throws(
+    () => evalDoc(makeFeatures(26.5, { count: 3, pitch: undefined, edgeOffset: 0, clearance: 0.2 })),
+    err =>
+      err instanceof CadPartError &&
+      err.code === 'SLOTS_OVERLAP' &&
+      err.message.includes('pitch 26.75 mm') &&
+      err.message.includes('clearance 0.2 mm') &&
+      err.message.includes('remaining web -0.15 mm'),
+  );
+  assert.throws(
+    () => evalDoc(makeFeatures(8.90, { count: undefined, pitch: 9.1, clearance: 0.1 })),
+    err => err instanceof CadPartError && err.code === 'SLOTS_OVERLAP',
+  );
+  assert.throws(
+    () => evalDoc(makeFeatures(4, { count: undefined, pitch: undefined, clearance: 2 })),
+    err =>
+      err instanceof CadPartError &&
+      err.code === 'SLOTS_OVERLAP' &&
+      err.message.includes('pitch 8 mm') &&
+      err.message.includes('clearance 2 mm') &&
+      err.message.includes('remaining web 0 mm'),
+  );
 });
 
 test('finger-joint: orthogonal corner & angled (60°) interlocking joints with clearance and bypass', () => {

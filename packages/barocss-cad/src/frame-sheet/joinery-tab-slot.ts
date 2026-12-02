@@ -170,22 +170,15 @@ export function executeTabAndSlot(
   const uB = snapVec(len(uProj) > 1e-6 ? uProj : cross(nB, [0, 0, 1]));
   const vB = snapVec(cross(nB, uB));
 
-  const meshB = tessellateBrep(brepB, { segmentsPerQuarter: 4 });
-  const bvhB = triangleBvh(meshB.positions, meshB.indices);
-
-  let curA = plateA.solid;
-  let curB = plateB.solid;
-
-  for (let i = 0; i < starts.length; i++) {
-    const s0 = starts[i], s1 = s0 + length;
+  // Phase 1: plan all tab/slot footprints and validate every guard before mutating either solid.
+  const plans = starts.map((s0, i) => {
+    const s1 = s0 + length;
     const tabPoly: XY[] = [
       [s0, 0],
       [s1, 0],
       [s1, T_A],
       [s0, T_A],
     ];
-    const tabTool = extrudedPrism(tabPoly, -anchor, height, edgeOrigin, u, wPerp, m, `${at}_tab${i}`, ops);
-    curA = ops.boolean(curA, tabTool, 'union', `${at}_u${i}`);
 
     // Compute slot shadow on face B across the tab portion that enters Plate B.
     const corners: Point[] = [];
@@ -207,16 +200,50 @@ export function executeTabAndSlot(
       if (dd > maxDepth) maxDepth = dd;
     }
 
+    const slotU0 = uMin - clearance, slotU1 = uMax + clearance;
+    const slotV0 = vMin - clearance, slotV1 = vMax + clearance;
+    const slotPoly: XY[] = [
+      [slotU0, slotV0],
+      [slotU1, slotV0],
+      [slotU1, slotV1],
+      [slotU0, slotV1],
+    ];
     const slotCenter = add(planeB.o, add(scale(uB, 0.5 * (uMin + uMax)), scale(vB, 0.5 * (vMin + vMax))));
-    const entryHit = rayHit(bvhB, add(slotCenter, scale(nB, 0.5)), inB, 1e-4);
+    return { i, s0, tabPoly, slotPoly, slotU0, slotU1, slotV0, slotV1, maxDepth, slotCenter };
+  });
+
+  // Verify clearance-expanded slot cut footprints leave a strictly positive material web between adjacent slots.
+  const SLOT_WEB_TOL = 1e-6;
+  const fmtMm = (v: number): number => Number((Math.abs(v) <= 1e-9 ? 0 : v).toFixed(4));
+  for (let i = 0; i < plans.length - 1; i++) {
+    const a = plans[i], b = plans[i + 1];
+    const gapU = Math.max(b.slotU0 - a.slotU1, a.slotU0 - b.slotU1);
+    const gapV = Math.max(b.slotV0 - a.slotV1, a.slotV0 - b.slotV1);
+    const web = Math.max(gapU, gapV);
+    if (web <= SLOT_WEB_TOL) {
+      const effectivePitch = b.s0 - a.s0;
+      const reportedWeb = Math.abs(web) <= SLOT_WEB_TOL ? 0 : web;
+      fail(
+        'PARAMETER',
+        `[SLOTS_OVERLAP] clearance-expanded slots touch or overlap at pitch ${fmtMm(effectivePitch)} mm (tab length ${fmtMm(length)} mm, clearance ${fmtMm(clearance)} mm, remaining web ${fmtMm(reportedWeb)} mm): reduce tab length or clearance, or increase pitch`,
+      );
+    }
+  }
+
+  const meshB = tessellateBrep(brepB, { segmentsPerQuarter: 4 });
+  const bvhB = triangleBvh(meshB.positions, meshB.indices);
+
+  const slotDepths: number[] = [];
+  for (const plan of plans) {
+    const entryHit = rayHit(bvhB, add(plan.slotCenter, scale(nB, 0.5)), inB, 1e-4);
     if (!Number.isFinite(entryHit) || Math.abs(entryHit - 0.5) > 0.05) {
-      fail('GEOMETRY', `[SLOT_OUTSIDE_FACE] tab ${i + 1} does not land inside plate B face ${input.face}`);
+      fail('GEOMETRY', `[SLOT_OUTSIDE_FACE] tab ${plan.i + 1} does not land inside plate B face ${input.face}`);
     }
     // Probe local Plate B thickness along inB from just inside the mating face.
     const stepIn = 0.02;
-    const backHit = rayHit(bvhB, add(slotCenter, scale(inB, stepIn)), inB, 1e-4);
+    const backHit = rayHit(bvhB, add(plan.slotCenter, scale(inB, stepIn)), inB, 1e-4);
     if (!Number.isFinite(backHit)) {
-      fail('GEOMETRY', `[SLOT_OUTSIDE_FACE] cannot measure plate B thickness beneath slot ${i + 1}`);
+      fail('GEOMETRY', `[SLOT_OUTSIDE_FACE] cannot measure plate B thickness beneath slot ${plan.i + 1}`);
     }
     const T_B = stepIn + backHit;
 
@@ -224,20 +251,24 @@ export function executeTabAndSlot(
       if (slotDepth! >= T_B - 1e-4) {
         fail('PARAMETER', `[SLOT_TOO_DEEP] blind slotDepth (${slotDepth} mm) must be strictly less than plate B thickness (${T_B.toFixed(2)} mm)`);
       }
-      if (maxDepth > slotDepth! + 1e-5) {
-        fail('PARAMETER', `[TAB_EXCEEDS_SLOT] tab protrusion (${maxDepth.toFixed(2)} mm) exceeds blind slotDepth (${slotDepth} mm)`);
+      if (plan.maxDepth > slotDepth! + 1e-5) {
+        fail('PARAMETER', `[TAB_EXCEEDS_SLOT] tab protrusion (${plan.maxDepth.toFixed(2)} mm) exceeds blind slotDepth (${slotDepth} mm)`);
       }
     }
+    slotDepths.push(through ? T_B + JOINERY_OVERSHOOT : slotDepth!);
+  }
 
-    const slotPoly: XY[] = [
-      [uMin - clearance, vMin - clearance],
-      [uMax + clearance, vMin - clearance],
-      [uMax + clearance, vMax + clearance],
-      [uMin - clearance, vMax + clearance],
-    ];
-    const z0 = -JOINERY_OVERSHOOT;
-    const z1 = through ? T_B + JOINERY_OVERSHOOT : slotDepth!;
-    const slotTool = extrudedPrism(slotPoly, z0, z1, planeB.o, uB, vB, inB, `${at}_slot${i}`, ops);
+  // Phase 2: apply tab unions and slot differences only after every slot footprint and depth check succeeds.
+  let curA = plateA.solid;
+  let curB = plateB.solid;
+  const z0 = -JOINERY_OVERSHOOT;
+
+  for (let i = 0; i < plans.length; i++) {
+    const plan = plans[i];
+    const tabTool = extrudedPrism(plan.tabPoly, -anchor, height, edgeOrigin, u, wPerp, m, `${at}_tab${i}`, ops);
+    curA = ops.boolean(curA, tabTool, 'union', `${at}_u${i}`);
+
+    const slotTool = extrudedPrism(plan.slotPoly, z0, slotDepths[i], planeB.o, uB, vB, inB, `${at}_slot${i}`, ops);
     curB = ops.boolean(curB, slotTool, 'difference', `${at}_d${i}`);
   }
 
