@@ -239,6 +239,22 @@ function areaQuantile(values: Float32Array, areas: Float64Array, q: number): num
 }
 
 /**
+ * Whether `body` carries confirmed native non-solid topology (e.g. a zero-thickness sheet or open shell)
+ * where cross-sectional wall thickness is physically undefined. Absent or `'unknown'` topology metadata
+ * returns `false` so legacy meshes without topology flags retain their existing behavior.
+ */
+export function isKnownNonSolidSheet(body: Pick<BodyResult, 'topology'>): boolean {
+  const topology = body.topology;
+  if (!topology || topology.kind === 'unknown') return false;
+  return (
+    topology.kind === 'sheet' ||
+    topology.kind === 'mixed' ||
+    (topology.openShells !== null && topology.openShells > 0) ||
+    (topology.boundaryEdges !== null && topology.boundaryEdges > 0)
+  );
+}
+
+/**
  * Compute a spatially refined wall-thickness field for `body.mesh`.
  *
  * Coarse B-rep planar faces can span an entire part with only a few triangles (e.g. a corner-to-hole
@@ -248,6 +264,14 @@ function areaQuantile(values: Float32Array, areas: Float64Array, q: number): num
  * field across uniform-thickness slabs while keeping thin shells and ribs accurate.
  */
 export function refinedWallThickness(body: BodyResult): RefinedThicknessField {
+  if (isKnownNonSolidSheet(body)) {
+    return {
+      values: new Float32Array(Math.floor(body.mesh.indices.length / 3)).fill(Number.NaN),
+      mesh: null,
+      nominal: null,
+      thick95: null,
+    };
+  }
   const cached = cache.get(body.mesh);
   if (cached) return cached;
 

@@ -13,6 +13,7 @@ const pad8 = (n: number) => (n + 7) & ~7;
 interface SnapshotBodyMeta {
   readonly key: string;
   readonly ref?: BodyResult['ref'];
+  readonly topology?: BodyResult['topology'];
   readonly family: string;
   readonly role?: BodyResult['role'];
   readonly volume: number | null;
@@ -62,6 +63,7 @@ export function encodeDisplayMeshSnapshot(bodies: readonly BodyResult[], doc: St
     metaList.push({
       key: b.key,
       ...(b.ref !== undefined ? { ref: b.ref } : {}),
+      ...(b.topology !== undefined ? { topology: b.topology } : {}),
       family: b.family,
       ...(b.role !== undefined ? { role: b.role } : {}),
       volume: b.volume,
@@ -183,6 +185,7 @@ export function decodeDisplayMeshSnapshot(
       bodies.push({
         key: b.key,
         ...(b.ref !== undefined ? { ref: b.ref } : {}),
+        ...(b.topology !== undefined ? { topology: b.topology } : {}),
         family: b.family,
         ...(b.role !== undefined ? { role: b.role } : {}),
         mesh,

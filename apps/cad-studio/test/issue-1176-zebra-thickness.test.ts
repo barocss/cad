@@ -178,6 +178,7 @@ test('Issue #1176: GpuRenderer never renders scalar colormap simultaneously with
   }).bodies[0];
 
   const tMap = thicknessMap(doc, body);
+  assert.ok(tMap);
   r.setScalarMaps([tMap]);
   assert.ok(entry.analysisSurface?.colorMap);
   assert.equal(entry.surface.visible, false);
@@ -206,6 +207,7 @@ test('Issue #1176: Wall Thickness spatial refinement eliminates diagonal coarse 
   assert.ok(body.volume !== null && Math.abs(body.volume - 43788.208) < 1, `unexpected C01 volume ${body.volume}`);
 
   const m = thicknessMap(doc, body);
+  assert.ok(m);
   assert.equal(m.per, 'triangle');
   assert.ok(m.mesh, 'refined mesh should be produced for thicknessMap');
 
@@ -268,6 +270,7 @@ test('Issue #1176: Thin perforated plate reads uniform 2 mm across refined plana
   doc = withNode(doc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [30, 20], radius: 5 } as never);
   const body = evaluateSingle(doc);
   const m = thicknessMap(doc, body);
+  assert.ok(m);
   assert.ok(m.mesh);
   const nominal = m.thresholds.find(t => t.label === 'nominal')?.value ?? NaN;
   assert.ok(Math.abs(nominal - 2) < 0.05, `expected nominal ~2 mm, got ${nominal}`);
