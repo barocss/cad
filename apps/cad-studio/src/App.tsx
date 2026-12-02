@@ -61,7 +61,9 @@ function StudioShell() {
     selectSketchTool, toggleSketchConstruction, lastRepeatableTarget, invokeGestureCommand, gestureSlotAvailability,
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
-    constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
+    constraintInspection, regions, threads, profiles,
+    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim,
+    cageInputActive, cageEd,
     routeGizmo, gizmo, distanceMatePreview, ghost, placedPreviewEnabled, instGizmo,
     poleEditor, skel, skeletonBounds, sectionDrag, handles, instancePreview, render, viewAnalysis,
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
@@ -152,6 +154,12 @@ function StudioShell() {
       regions={regions}
       threads={threads}
       profiles={active ? [] : profiles}
+      modelDims={active ? [] : modelDims}
+      modelDimEdit={editingModelDim}
+      modelDimParams={doc.parameters}
+      onOpenModelDim={openModelDim}
+      onCommitModelDim={commitModelDim}
+      onCancelModelDim={cancelModelDim}
       gizmo={cageInputActive ? cageEd.gizmo : routeGizmo ?? gizmo ?? (distanceMatePreview && ghost?.after && placedPreviewEnabled ? null : instGizmo) ?? poleEditor.gizmo}
       cage={cageInputActive ? cageEd.overlay : null}
       onPickCage={cageInputActive ? cageEd.onPick : undefined}

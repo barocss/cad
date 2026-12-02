@@ -46,3 +46,8 @@ export {
   type RemoveHistoryAnalysis,
   type RemoveHistoryBlocker,
 } from './app/removeHistoryCommand';
+export {
+  resolveFaceSourceFeature,
+  type FaceProvenanceRef,
+  type ResolvedFaceSource,
+} from './app/faceProvenance';

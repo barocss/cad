@@ -3078,6 +3078,7 @@
       "ExtrudeJoinEvidence [type]": "|src/app/profileCommands.ts:type|Vp4tyj8npKsIyLmGFxxjks8MfmOON6oOAyfrNeRVlGw",
       "ExtrudeJoinProbe [type]": "|src/app/profileCommands.ts:type|viOLrTgWztzRIQ1fMFCovo43dqiy46xsB1xMgrL4jWQ",
       "FASTENER_KINDS [value]": "|src/app/fasteners.ts:const|yfvX5CDBAJaU9wjPmVhX-bZgNLfmXH_HcKjrdxNXex4",
+      "FaceProvenanceRef [type]": "|src/app/faceProvenance.ts:interface|cH4Cb6-MyGFqtsbNEBt1XwO8fzoLpe3uBHQnE36SbYY",
       "FaceSel [type]": "|src/app/commands.ts:interface|OPIRtDbp-ey8ZAHDbjXBkHQSS0mqp69v55Wn10A87TA",
       "FastenerKind [type]": "|src/app/fasteners.ts:type|mZu_UnZMGjrZFO_u00vH-nHVLnFomVlkRLG9ezxAAUo",
       "FastenerSize [type]": "|src/doc/rowTypes.ts:interface|Agbo0YxjxH4Qx_hsTT8tRdM58caed9o2a_Z-KrHgh_A",
@@ -3096,6 +3097,7 @@
       "REMOVE_HISTORY_ID [value]": "|src/app/removeHistoryCommand.ts:const|TGcJM2h4JmyiEgJgye7oRgrsGJr6qBN_-HPv4blKdB0",
       "RemoveHistoryAnalysis [type]": "|src/app/removeHistoryCommand.ts:type|R6kbzdniWjKhZ8RbZfelzNFMFQ0gNkNgmaAnkWrOmM8",
       "RemoveHistoryBlocker [type]": "|src/app/removeHistoryCommand.ts:type|bARfN-o9AoF9_kJT3Ohp2RvLwDfsq_GKGe7O1QBgvl4",
+      "ResolvedFaceSource [type]": "|src/app/faceProvenance.ts:interface|0TC3laEfMwIizG2Scyl1R3mqGazHLcWVlg35Aa6dJRo",
       "SWEEP_CURVE [value]": "|src/app/profileCommands.ts:const|qX5IZAoJtvvVK0hAU3sWrYuT2oEA2wM3TpBHGCajhNM",
       "SelectCommandOptions [type]": "|src/app/selectionTools.ts:interface|HQ3H4G4xt1UAt6mJ2Lkru9GjNz0hSeb6chkhONVrW1A",
       "Selection [type]": "|src/app/commands.ts:interface|bNNuOmFwx_ruge47iIhsaqw92EZPQbtUM_w774_TPGQ",
@@ -3203,6 +3205,7 @@
       "refOf [value]": "|src/doc/bodyRef.ts:function|_8xX7Rilj5IqgCaW4SRORqImZdwK9BHrMG4lesTUHq4",
       "removeHistoryCommand [value]": "|src/app/removeHistoryCommand.ts:const|jQQ_evCfbtyXKFzF8DGvOHb9bqlYREGHrMA8qRji3B8",
       "resolveExtrudeJoin [value]": "|src/app/profileCommands.ts:function|QlUp755FmicFtA6bSUCn30fqRRsXr9hdPn5iJdLTFSo",
+      "resolveFaceSourceFeature [value]": "|src/app/faceProvenance.ts:function|3fTAhSLkRBykqOnMfucwbKYdQgB7Og8YfGwhzrtZW04",
       "retargetSweep [value]": "|src/app/profileCommands.ts:function|EZSdyO1iE2bdIsOuTZjMFuAFtVSVNAfJUrkOz3EFU3Q",
       "revolveAxis [value]": "|src/app/profileCommands.ts:function|JQtU1YciVzIUCKZAxQfNBSF0JhYBsqkOjsXTUdSMp5M",
       "revolveCommand [value]": "|src/app/profileCommands.ts:const|jQQ_evCfbtyXKFzF8DGvOHb9bqlYREGHrMA8qRji3B8",
@@ -3542,6 +3545,11 @@
       "faceProfile [value]": "|src/app/faceProfile.ts:function|3uj7n2-EsCWnIcLtLRzlmHzVfN6RX8i10tfdmE8EIPI",
       "faceProfileTolerance [value]": "|src/app/faceProfile.ts:function|D6evzhAI-XoEm4UuujVEhcvGrB01TMPtv0NAG8bcRB4",
       "fitLoop [value]": "|src/app/faceProfile.ts:function|f6eSgOcaCJKNrhAmOmKZZYEo2cObMX5MGItv--clq6E"
+    },
+    "@barocss/cad-model ./app/faceProvenance": {
+      "FaceProvenanceRef [type]": "|src/app/faceProvenance.ts:interface|cH4Cb6-MyGFqtsbNEBt1XwO8fzoLpe3uBHQnE36SbYY",
+      "ResolvedFaceSource [type]": "|src/app/faceProvenance.ts:interface|0TC3laEfMwIizG2Scyl1R3mqGazHLcWVlg35Aa6dJRo",
+      "resolveFaceSourceFeature [value]": "|src/app/faceProvenance.ts:function|3fTAhSLkRBykqOnMfucwbKYdQgB7Og8YfGwhzrtZW04"
     },
     "@barocss/cad-model ./app/fasteners": {
       "FASTENER_KINDS [value]": "|src/app/fasteners.ts:const|yfvX5CDBAJaU9wjPmVhX-bZgNLfmXH_HcKjrdxNXex4",
@@ -11655,6 +11663,8 @@
       "dimensionValue [value]": "|src/sketch/rules.ts:function|P2rpuFsiWRnW_C73l-65vxAmMzDW9s0nU9nexTyTxaQ",
       "distanceKey [value]": "|src/sketch/rules.ts:function|1C1g402ddOVlTBUf8_b-_5ghZUUNfiEDx0nGutzMSSI",
       "drivingDimensionValue [value]": "|src/sketch/rules.ts:function|NmiNdz0RqoePdEQNzO99pogXBogSmigmLPDhr3d-_eo",
+      "drivingDimensions [value]": "|src/sketch/outlineFields.ts:function|uKpz4iJxK6rmKa26m3Q4Go3ENrxGCPPeWn5bqX6nmMc",
+      "drivingValue [value]": "|src/sketch/outlineFields.ts:function|i-X_7q9REZdZa7QrQawIY5YQvqxUSsDfvCHz36tee_Y",
       "dwgRefusal [value]": "|src/sketch/dxfRead.ts:function|g6iYv2LFWzsnLZq7-jn4_y_Yp3ZwvU4Ky27rDKGgoGM",
       "dwgRelease [value]": "|src/sketch/dxfRead.ts:function|ThfjRiMJbd6_Ik8cszET6IHQPIesG0YNNxcaEbI-ORo",
       "edgeCircleGapEndpoints [value]": "|src/sketch/edgeCircleGap.ts:function|GTeueGDn7YytunztTTSm1ZAk-Bb9KNs7GbrG-x6_Mng",
