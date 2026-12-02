@@ -29,6 +29,7 @@ from 0 to 1. The kernel builds in no K values and no default (D115). They come f
 | `sheet-flange` | An edge flange: a bend and a straight leg on a straight edge between a skin and a thickness face | `<id>.bend.inner` / `.outer`, `<id>.leg.inner` / `.outer`, `<id>.tip`; its ends `<id>.start` / `.end` and the plate's cuts `<id>.trim.*`, `<id>.relief<k>.*` where they are not merged into the plate's own faces |
 | `sheet-path-flange` | A swept flange along a connected $G^1$ path of lines and tangent arcs (attached along sheet edges, or standalone from a sketch/`segments`/`path`) | `<id>.bend<i>.inner` / `.outer`, `<id>.leg<i>.inner` / `.outer`, `<id>.tip<i>`, `<id>.start`, `<id>.end` |
 | `sheet-bead` | A formed stiffening bead pressed along open or closed lines/arcs on a planar sheet face with `rounded`, `lance`, or `flat` ends | `<id>.outer.*`, `<id>.inner.*`, end caps / fillets |
+| `sheet-perforate` | Sketch-bounded or full-face sheet perforation array (`hex`, `round`, `square`, or `slotted` whole holes) preserving manifold skins and flat-pattern cutouts | `<id>.hole<k>.*` cylindrical or planar bore walls |
 | `sheet-corner-relief` | A square or a round cut-out at a plate's corner, before its two flanges | — |
 
 A contour path's corners are the reference skin's virtual sharps (explained below). At each corner the radius on the
@@ -143,6 +144,9 @@ sizes are always given: the kernel has no relief defaults (D119).
   `CORNER_NOT_CLEAR`. Corners must be square and convex (`CORNER_NOT_SQUARE`). Flanges on both edges then stop `size`
   from the corner and meet nowhere.
 
+- **Corner overlaps.** An edge flange (`sheet-flange`) can optionally set `cornerOverlap` (`'butt'`, `'partial'`, or `'full'`), positive `cornerGap` (default 0.2 mm), and `overlapRatio` (strictly in (0, 1) for `'partial'`). Adjacent corner bends relieve cleanly while straight legs close flush, partially, or butt-to-butt with exact clearance in both 3D and flat-pattern unfold.
+- **Sketch-bounded perforation.** `sheet-perforate` punches `hex`, `round`, `square`, or `slotted` whole-hole grids on a planar sheet face strictly inside an optional closed `boundarySketch` or inline `profiles`, respecting `margin` and `bendMargin` clearances without leaving partial edge notches. Holes appear directly in unfolded flat loops and DXF `OUTLINE` / `INNER_CUT` layers.
+
 An edge flange also sets where its bend sits. `length` is measured to the outer virtual sharp (`measure: 'outer'`, the
 default), the inner one (`'inner'`), or from the tangent line (`'tangent'`). `position: 'material-inside'` (the default)
 puts the outer sharp on the edge and trims the plate back by OSSB; `'material-outside'` puts the inner sharp there and
@@ -170,6 +174,8 @@ in millimetres:
 | `packages/barocss-cad/src/frame-sheet/sheet-metal.ts` | `bendAllowance`, `outsideSetback`, `bendDeduction`; the contour flange's section (`contourFlangeSection`) and its self-contact test; the edge flange's section (`flangeSection`); bend tables (`bendTableProblem`, `rowKFactor`, `lookupBend`) |
 | `packages/barocss-cad/src/frame-sheet/sheet-path-flange.ts` | `buildSheetPathFlange`: swept flanges along connected $G^1$ lines and tangent arcs (standalone and attached) |
 | `packages/barocss-cad/src/frame-sheet/sheet-bead.ts` | `buildSheetBead`: formed stiffening beads with `rounded`, `lance`, and `flat` end conditions |
+| `packages/barocss-cad/src/frame-sheet/sheet-corner-overlap.ts` | `planCornerOverlap`: butt/partial/full closed-corner trims and straight-leg extensions across adjacent flanges |
+| `packages/barocss-cad/src/frame-sheet/sheet-perforate.ts` | `buildSheetPerforate`: sketch-bounded whole-hole perforation synthesis with atomic B-rep surgery |
 | `packages/barocss-cad/src/frame-sheet/sheet-flat.ts` | `flatPattern`: the fixed face, the skin's developments, the checks, the outline, the bends; `flatPatternDxf` |
 | `packages/barocss-cad/src/frame-sheet/sheet-flat-extensions.ts` | Curved path-flange unfolding (`FlatBend.arc`) and formed bead projection / DXF augmentation |
 | `packages/barocss-cad/src/part/part-sheet.ts` | Sheet features' inputs, checks, and the sheet's report; `sheetFlange`, `sheetCornerRelief`, `bendK` |
@@ -218,6 +224,7 @@ closed forms of cut-outs.
 | `CUT_ACROSS_BEND` | An edge on a bend that does not develop to a straight line (a guard: no cut today's features make reaches it) |
 | `PATH_NOT_TANGENT` | A `sheet-path-flange` path corner whose incoming and outgoing tangents do not match ($G^1$ tangent paths required) |
 | `BEAD_OUT_OF_FACE`, `BEAD_TOO_NARROW` | A `sheet-bead` footprint extending past its host planar face or too narrow for its depth, draft, and fillets |
+| `PERFORATE_BOUNDARY_OFF_FACE`, `PERFORATE_INVALID_BOUNDARY`, `PERFORATE_NO_HOLES`, `PERFORATE_PITCH_TOO_SMALL` | A `sheet-perforate` boundary outside the face/open, pitch leaving no positive web, or margin leaving zero whole holes |
 
 Through `flatPatternOf`, flat refusals become the part's `GEOMETRY` errors, `CUT_ACROSS_BEND` a `CAPABILITY` error, with
 the code in the message. See [Refusals](/reference/refusals) for the full list.

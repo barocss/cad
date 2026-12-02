@@ -1,11 +1,13 @@
 // R5.3 (D226): the part model's sheet-metal features — base and contour flanges, corner reliefs and edge flanges — moved
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
-import { type BendTable, type BendTableUse, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
+import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
+import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from '../frame-sheet/sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
 import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
+import { buildSheetPerforate } from '../frame-sheet/sheet-perforate.js';
 import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
-import type { XY } from '../brep/curved-arrangement.js';
+import type { CurveRegion2, CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { type Point } from '../types.js';
 import { prismaticFromProfile } from '../features/prismatic-solid.js';
 import { type Brep } from '../brep/brep-core.js';
@@ -88,12 +90,31 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (rl !== undefined && rl.kind !== 'rectangular' && rl.kind !== 'obround' && rl.kind !== 'none') fail('INPUT', 'relief.kind must be rectangular, obround or none');
       for (const k of ['width', 'depth'] as const) if (rl !== undefined && rl.kind !== 'none' && rl[k] === undefined) fail('PARAMETER', `[RELIEF_REQUIRED] a ${String(rl.kind)} relief needs its ${k} (mm): the kernel takes no default`);
       const relief = rl === undefined ? undefined : rl.kind === 'none' ? null : { kind: rl.kind as 'rectangular' | 'obround', width: dim(rl.width as CadPartDim, 'relief width', true), depth: dim(rl.depth as CadPartDim, 'relief depth', true) };
+      const cornerOverlap = f.cornerOverlap as CornerOverlapMode | undefined;
+      if (cornerOverlap !== undefined && cornerOverlap !== 'butt' && cornerOverlap !== 'partial' && cornerOverlap !== 'full') {
+        fail('INPUT', 'cornerOverlap must be butt, partial, or full');
+      }
+      if (f.cornerGap !== undefined && f.gap !== undefined) {
+        fail('INPUT', 'give cornerGap or gap, not both');
+      }
+      const rawGap = f.cornerGap ?? f.gap;
+      const cornerGap = rawGap === undefined ? undefined : dim(rawGap as CadPartDim, 'cornerGap', false);
+      if (cornerGap !== undefined && !(cornerGap > 0)) {
+        fail('PARAMETER', `[GAP_SIZE] cornerGap must be above 0 mm (got ${cornerGap})`);
+      }
+      const overlapRatio = f.overlapRatio === undefined ? undefined : Number(f.overlapRatio);
+      if (overlapRatio !== undefined && (!Number.isFinite(overlapRatio) || overlapRatio <= 0 || overlapRatio >= 1)) {
+        fail('PARAMETER', 'overlapRatio must lie strictly between 0 and 1 (use butt for 0 or full for 1)');
+      }
       if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
       const th = (deg as number) * Math.PI / 180, ossb = outsideSetback(th, R, T), issb = R * Math.tan(th / 2);
       const straight = measure === 'outer' ? L - ossb : measure === 'inner' ? L - issb : L;
       if (!(straight > 1e-6)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] a flange ${L} mm long (${measure}) is within its bend's setback of ${+(measure === 'inner' ? issb : ossb).toFixed(6)} mm`);
       const trim = position === 'material-inside' ? ossb : position === 'material-outside' ? issb : 0, k = bendK(sheet, T, R, th, 'the flange', fail);
-      return () => sheetFlange({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, trim, straight, off, relief, fail });
+      const overlap: CornerOverlapInput | undefined = (cornerOverlap !== undefined || cornerGap !== undefined || overlapRatio !== undefined)
+        ? { ...(cornerOverlap !== undefined ? { mode: cornerOverlap } : {}), ...(cornerGap !== undefined ? { cornerGap } : {}), ...(overlapRatio !== undefined ? { overlapRatio } : {}) }
+        : undefined;
+      return () => sheetFlange({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, trim, straight, off, relief, overlap, fail });
     }
     case 'sheet-path-flange': {
       const resolvePathFromSegments = (rawSegs: unknown, closed: boolean, requireTangent: boolean): ConnectedPath2D => {
@@ -307,6 +328,139 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
       };
     }
+    case 'sheet-perforate': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet perforation takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const pattern = f.pattern as SheetPerforationPattern;
+      if (pattern !== 'hex' && pattern !== 'round' && pattern !== 'square' && pattern !== 'slotted') {
+        fail('INPUT', 'perforation pattern must be hex, round, square, or slotted');
+      }
+      const holeSize = dim(f.holeSize as CadPartDim, 'holeSize', false);
+      const slotLength = f.slotLength === undefined ? undefined : dim(f.slotLength as CadPartDim, 'slotLength', false);
+      const pitch = dim(f.pitch as CadPartDim, 'pitch', false);
+      const pitchY = f.pitchY === undefined ? undefined : dim(f.pitchY as CadPartDim, 'pitchY', false);
+      const margin = f.margin === undefined ? 0 : dim(f.margin as CadPartDim, 'margin', false);
+      const bendMargin = f.bendMargin === undefined ? undefined : dim(f.bendMargin as CadPartDim, 'bendMargin', false);
+      const angleDeg = f.angle === undefined ? 0 : Number(f.angle);
+      if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'perforation angle must be a finite number of degrees');
+
+      const sketchId = (f.boundarySketch ?? f.sketch) as string | undefined;
+      if (f.boundarySketch !== undefined && f.sketch !== undefined && f.boundarySketch !== f.sketch) {
+        fail('INPUT', 'specify boundarySketch or sketch, not two different sketches');
+      }
+      if (sketchId !== undefined && f.profiles !== undefined) {
+        fail('INPUT', 'specify boundarySketch/sketch or profiles, not both');
+      }
+
+      let boundaryRegions: CurveRegion2[] | undefined;
+      let boundaryFrame: Frame3D | undefined;
+
+      if (sketchId !== undefined) {
+        if (typeof sketchId !== 'string' || !sketchId) fail('INPUT', 'boundarySketch must reference a sketch feature');
+        const sk = ref(sketchId, 'boundarySketch').result;
+        if (sk.kind !== 'sketch') fail('REFERENCE', `${sketchId} is not a sketch`);
+        const skData = sk as Extract<Result, { kind: 'sketch' }>;
+        if (skData.open || skData.openCurves?.length) {
+          fail('GEOMETRY', `[PERFORATE_INVALID_BOUNDARY] boundary sketch ${sketchId} must be closed`);
+        }
+        const toCurveSegs = (loop: readonly ProfileSegmentInput[]): CurveSegment2[] => {
+          if (!loop.length) fail('GEOMETRY', `[PERFORATE_INVALID_BOUNDARY] boundary loop in ${sketchId} is empty`);
+          const outSegs: CurveSegment2[] = [];
+          for (let i = 0; i < loop.length; i++) {
+            const s = loop[i], a = s.start, b = loop[(i + 1) % loop.length].start;
+            if (s.kind === 'line') {
+              outSegs.push({ kind: 'line', a, b });
+            } else if (s.kind === 'arc') {
+              const r = Math.hypot(a[0] - s.center[0], a[1] - s.center[1]);
+              const t0 = Math.atan2(a[1] - s.center[1], a[0] - s.center[0]);
+              let sweep: number;
+              if (loop.length === 1 || Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-9) {
+                sweep = s.direction === 'ccw' ? 2 * Math.PI : -2 * Math.PI;
+              } else {
+                const t1 = Math.atan2(b[1] - s.center[1], b[0] - s.center[0]);
+                sweep = t1 - t0;
+                if (s.direction === 'ccw') { while (sweep <= 0) sweep += 2 * Math.PI; }
+                else { while (sweep >= 0) sweep -= 2 * Math.PI; }
+              }
+              outSegs.push({ kind: 'arc', c: s.center, r, t0, sweep });
+            } else {
+              fail('GEOMETRY', `[PERFORATE_INVALID_BOUNDARY] boundary sketch ${sketchId} contains unsupported curve segment kind ${s.kind}`);
+            }
+          }
+          return outSegs;
+        };
+        boundaryRegions = skData.regions?.length
+          ? skData.regions.map(r => ({ outer: toCurveSegs(r), holes: [] }))
+          : [{ outer: toCurveSegs(skData.outer), holes: (skData.holes ?? []).map(toCurveSegs) }];
+        if (skData.frame) {
+          boundaryFrame = {
+            origin: skData.frame.o,
+            xAxis: [skData.frame.m[0], skData.frame.m[3], skData.frame.m[6]],
+            yAxis: [skData.frame.m[1], skData.frame.m[4], skData.frame.m[7]],
+            normal: [skData.frame.m[2], skData.frame.m[5], skData.frame.m[8]],
+          };
+        }
+      } else if (f.profiles !== undefined) {
+        if (!Array.isArray(f.profiles) || !f.profiles.length) {
+          fail('INPUT', 'profiles must list at least one closed loop');
+        }
+        const rawProfiles = f.profiles as unknown[];
+        boundaryRegions = rawProfiles.map((rawLoop, loopIdx) => {
+          if (!Array.isArray(rawLoop) || !rawLoop.length) {
+            fail('GEOMETRY', `[PERFORATE_INVALID_BOUNDARY] profiles[${loopIdx}] must list 1 to 64 closed segments`);
+          }
+          const resolved = (rawLoop as CadPartPathSegment[]).map((s, idx) => {
+            if (!isRecord(s)) fail('INPUT', `profiles[${loopIdx}][${idx}] must be an object`);
+            const start = xy(s.start as CadPartPoint2, `profiles[${loopIdx}][${idx}].start`);
+            const end = s.end !== undefined ? xy(s.end as CadPartPoint2, `profiles[${loopIdx}][${idx}].end`) : undefined;
+            if (s.kind === 'line') return { kind: 'line' as const, start, ...(end ? { end } : {}) };
+            if (s.kind === 'arc') {
+              if (s.direction !== 'ccw' && s.direction !== 'cw') fail('INPUT', `profiles[${loopIdx}][${idx}].direction must be ccw or cw`);
+              return { kind: 'arc' as const, start, ...(end ? { end } : {}), center: xy(s.center as CadPartPoint2, `profiles[${loopIdx}][${idx}].center`), direction: s.direction };
+            }
+            return fail('INPUT', `profiles[${loopIdx}][${idx}].kind must be line or arc`);
+          });
+          const conn = normalizeConnectedPath(resolved, { closed: true, requireTangent: false, fail });
+          const segs: CurveSegment2[] = conn.segments.map(s => s.kind === 'line'
+            ? { kind: 'line', a: s.start, b: s.end }
+            : { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep });
+          return { outer: segs, holes: [] };
+        });
+        if (f.plane !== undefined) {
+          const fr = frameOf(f.plane as CadPartSketchPlane, xyz, fail);
+          boundaryFrame = {
+            origin: fr.o,
+            xAxis: [fr.m[0], fr.m[3], fr.m[6]],
+            yAxis: [fr.m[1], fr.m[4], fr.m[7]],
+            normal: [fr.m[2], fr.m[5], fr.m[8]],
+          };
+        }
+      }
+
+      return () => {
+        const built = buildSheetPerforate({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          ...(boundaryRegions !== undefined ? { boundaryRegions } : {}),
+          ...(boundaryFrame !== undefined ? { boundaryFrame } : {}),
+          pattern,
+          holeSize,
+          ...(slotLength !== undefined ? { slotLength } : {}),
+          pitch,
+          ...(pitchY !== undefined ? { pitchY } : {}),
+          margin,
+          ...(bendMargin !== undefined ? { bendMargin } : {}),
+          angleDeg,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
   }
   throw new Error(`sheetOperation: ${f.kind} is not one of its features`);
 }
@@ -323,8 +477,8 @@ export function bendK(rules: { readonly kFactor?: number; readonly bendTable?: B
  * skin, z along the edge), the plate trimmed and relieved, the flange's section extruded and united; refused where it
  * meets the sheet anywhere but its root.
  */
-export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edge: string; T: number; K: { kFactor: number; use?: BendTableUse }; R: number; th: number; trim: number; straight: number; off: [number, number]; relief: { kind: 'rectangular' | 'obround'; width: number; depth: number } | null | undefined; fail: Tools['fail'] }): Result {
-  const { part, sheet, at, T, K, R, th, trim, straight, off, relief, fail } = o, brep = brepOf(part, 'target');
+export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edge: string; T: number; K: { kFactor: number; use?: BendTableUse }; R: number; th: number; trim: number; straight: number; off: [number, number]; relief: { kind: 'rectangular' | 'obround'; width: number; depth: number } | null | undefined; overlap?: CornerOverlapInput; fail: Tools['fail'] }): Result {
+  const { part, sheet, at, T, K, R, th, trim, straight, off, relief, overlap, fail } = o, brep = brepOf(part, 'target');
   const e = edgeNamed(brep, o.edge, fail);
   const ends = e.curve.controlPoints, A = ends[0], B = ends[ends.length - 1], Le = len(sub(B, A));
   const tol = 1e-9 * Math.max(1, ...A.map(Math.abs), ...B.map(Math.abs));
@@ -349,8 +503,21 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
   // The plate behind the edge must reach past the trim.
   const depth = -Math.min(...faceVertices(brep, faces[frame.S].id).map(q => dot(sub(q, A), m)));
   if (trim > 0 && !(depth > trim + tol)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] the sheet is ${+depth.toFixed(6)} mm deep behind ${e.name}; the bend takes ${+trim.toFixed(6)} mm of it`);
+  const cornerPlan = planCornerOverlap({
+    brep, sheet, at, edgeA: A, edgeB: B, m2: m, n, w2: w, z0, z1, zlo, zhi, T, R2: R, th2: th, trim2: trim, straight2: straight, overlap: overlap ?? {}, fail,
+  });
   const F: BrepAffine['matrix'] = [m[0], n[0], w[0], m[1], n[1], w[1], m[2], n[2], w[2]];
   const local = (outer: ProfileSegmentInput[], from: number, h: number, tag: string, names?: { outer: string[]; bottom: string; top: string }) => affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: h, from: from, tag, ...(names ? { names } : {}) }) }, F, A);
+  const runCornerPrism = (spec: CornerPrismSpec) => affine({
+    kind: 'upright',
+    solid: prismaticFromProfile({
+      outer: [...spec.outer],
+      height: spec.height,
+      from: spec.from,
+      tag: spec.tag,
+      ...(spec.names ? { names: { outer: [...spec.names.outer], bottom: spec.names.bottom, top: spec.names.top } } : {}),
+    }),
+  }, spec.matrix, spec.origin);
   // The cut into the plate, one tool (no two cuts with faces on one plane): the trim [−trim, 1] × [z0, z1] and a relief at
   // each end inside the edge, `depth` past the bend's start, as one loop across the edge (x) and along it (z), taken down
   // through the plate. (Bend outside: no trim, each relief its own loop.)
@@ -369,7 +536,9 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
     out.push({ kind: 'arc', start: [xd + r, up ? y1 : y], center: [xd + r, (y + y1) / 2], direction: 'ccw' }, { kind: 'line', start: [xd + r, up ? y : y1] });
   };
   if (trim > 0) {
-    const ya = at0 ? z0 - 2 * r : z0, yb = at1 ? z1 + 2 * r : z1, loop: ProfileSegmentInput[] = [{ kind: 'line', start: [1, ya] }, { kind: 'line', start: [1, yb] }];
+    const ya = at0 ? z0 - 2 * r : cornerPlan.z0Trim, yb = at1 ? z1 + 2 * r : cornerPlan.z1Trim;
+    const trimReach = cornerPlan.ends.length ? Math.min(1, Math.max(0.1, cornerPlan.effectiveGap ?? 0.2)) : 1;
+    const loop: ProfileSegmentInput[] = [{ kind: 'line', start: [trimReach, ya] }, { kind: 'line', start: [trimReach, yb] }];
     if (at1) tail(z1, loop, true);
     loop.push({ kind: 'line', start: [-trim, z1] }, { kind: 'line', start: [-trim, z0] });
     if (at0) tail(z0, loop, false);
@@ -378,16 +547,31 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
     if (at0) { const l: ProfileSegmentInput[] = [{ kind: 'line', start: [1, z0 - 2 * r] }, { kind: 'line', start: [1, z0] }]; tail(z0 - 2 * r, l, true); loops.push(l); }
     if (at1) { const l: ProfileSegmentInput[] = [{ kind: 'line', start: [1, z1] }, { kind: 'line', start: [1, z1 + 2 * r] }]; tail(z1, l, true); loops.push(l); }
   }
-  const G: BrepAffine['matrix'] = [m[0], w[0], -n[0], m[1], w[1], -n[1], m[2], w[2], -n[2]], top = add(A, n);
+  const topOvershoot = cornerPlan.ends.length ? Math.min(0.5, 0.25 * T, Math.max(0.1, 0.5 * R)) : 1;
+  const G: BrepAffine['matrix'] = [m[0], w[0], -n[0], m[1], w[1], -n[1], m[2], w[2], -n[2]], top = add(A, scale(n, topOvershoot));
   let plate = part.solid;
   // (Where the cut or the flange reaches another bend of the sheet the Boolean meets it along an edge: said so by name.)
   const collide = (cause: unknown): never => {
     if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) fail('GEOMETRY', `[FLANGES_COLLIDE] the flange on ${e!.name} or its cut into the plate meets the sheet's other bends or flanges: keep it at least its setback (${+Math.max(trim, (R + T) * Math.tan(th / 2)).toFixed(6)} mm) from them`);
     throw cause;
   };
-  try { loops.forEach((outer, k) => { plate = boolean(plate, affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: T + 2, from: 0, tag: k ? `${at}.relief${k}` : trim > 0 ? `${at}.trim` : `${at}.relief0` }) }, G, top), 'difference', at); }); }
+  try {
+    for (const ce of cornerPlan.ends) {
+      for (const spec of ce.plateCuts) plate = boolean(plate, runCornerPrism(spec), 'difference', at);
+      for (const spec of ce.plateAdds) plate = boolean(plate, runCornerPrism(spec), 'union', at);
+    }
+    loops.forEach((outer, k) => { plate = boolean(plate, affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: T + 1 + topOvershoot, from: 0, tag: k ? `${at}.relief${k}` : trim > 0 ? `${at}.trim` : `${at}.relief0` }) }, G, top), 'difference', at); });
+  }
   catch (cause) { collide(cause); }
-  const sec = flangeSection(at, T, R, th, trim, straight), piece = local([...sec.segments], z0, z1 - z0, at, { outer: [...sec.names], bottom: `${at}.start`, top: `${at}.end` });
+  const sec = flangeSection(at, T, R, th, trim, straight);
+  let piece: Solid = local([...sec.segments], cornerPlan.z0Bend, cornerPlan.z1Bend - cornerPlan.z0Bend, at, { outer: [...sec.names], bottom: `${at}.start`, top: `${at}.end` });
+  try {
+    for (const ce of cornerPlan.ends) {
+      for (const spec of ce.pieceAdds) piece = boolean(piece, runCornerPrism(spec), 'union', at);
+      for (const spec of ce.pieceCuts) piece = boolean(piece, runCornerPrism(spec), 'difference', at);
+    }
+  }
+  catch (cause) { collide(cause); }
   // Joined at its root only: anything more is the flange running into the sheet (or another flange).
   let out: Solid;
   try { out = boolean(plate, piece, 'union', at); }
@@ -398,7 +582,23 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
   const vp = exactVolume(plate), vf = exactVolume(piece), vu = exactVolume(out!);
   if (vp + vf - vu > 1e-8 * (vp + vf)) fail('GEOMETRY', `[FLANGES_COLLIDE] the flange on ${e.name} runs into the sheet: ${+(vp + vf - vu).toPrecision(6)} mm³ of it overlaps`);
   const c = add(A, add(scale(m, sec.center[0]), scale(n, sec.center[1])));
-  const bend = { authoredFlange: { featureId: at }, name: `${at}.bend`, inner: `${at}.bend.inner`, outer: `${at}.bend.outer`, radius: R, angle: th * 180 / Math.PI, axis: { origin: c, direction: w }, allowance: bendAllowance(th, R, T, K.kFactor), setback: outsideSetback(th, R, T), deduction: bendDeduction(th, R, T, K.kFactor), kFactor: K.kFactor, ...(K.use ? { table: K.use } : {}) };
+  const bend = {
+    authoredFlange: { featureId: at },
+    name: `${at}.bend`,
+    inner: `${at}.bend.inner`,
+    outer: `${at}.bend.outer`,
+    radius: R,
+    angle: th * 180 / Math.PI,
+    axis: { origin: c, direction: w },
+    allowance: bendAllowance(th, R, T, K.kFactor),
+    setback: outsideSetback(th, R, T),
+    deduction: bendDeduction(th, R, T, K.kFactor),
+    kFactor: K.kFactor,
+    ...(K.use ? { table: K.use } : {}),
+    ...(overlap?.mode !== undefined ? { cornerOverlap: overlap.mode } : {}),
+    ...(overlap?.cornerGap !== undefined ? { cornerGap: overlap.cornerGap } : {}),
+    ...(overlap?.overlapRatio !== undefined ? { overlapRatio: overlap.overlapRatio } : {}),
+  };
   return { kind: 'solid', parts: [{ solid: out!, sheet: { ...sheet, bends: [...sheet.bends, bend] } }] };
 }
 /** An edge of a B-rep by its name, else by its faces' names without their piece numbers (one such edge). */

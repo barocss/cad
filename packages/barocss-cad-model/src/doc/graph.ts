@@ -125,6 +125,10 @@ export function parentsOf(node: ModelNode): number[] {
     case 'tab-and-slot': case 'finger-joint': return node.plateA.node === node.plateB.node ? [node.plateA.node] : [node.plateA.node, node.plateB.node];
     case 'sheet-path-flange': return [...(node.parent ? [node.parent.node] : []), ...(node.sketch !== undefined ? [node.sketch] : [])];
     case 'sheet-bead': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'sheet-perforate': {
+      const sk = node.boundarySketch ?? node.sketch;
+      return sk !== undefined ? [node.parent.node, sk] : [node.parent.node];
+    }
     case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
     default: return [node.parent.node];
   }

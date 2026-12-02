@@ -555,6 +555,10 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
   offsets: Dim2Schema.optional(),
   relief: z.unknown().optional(),
+  cornerOverlap: z.enum(['butt', 'partial', 'full']).optional(),
+  cornerGap: DimSchema.optional(),
+  gap: DimSchema.optional(),
+  overlapRatio: FiniteNumberSchema.optional(),
 });
 
 export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
@@ -595,6 +599,25 @@ export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
   filletRadius: DimSchema.optional(),
   endCondition: z.enum(['rounded', 'lance', 'flat']).optional(),
   direction: z.enum(['up', 'down']).optional(),
+});
+
+export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-perforate'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  boundarySketch: NonNegativeIntSchema.optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  profiles: z.array(z.array(PathSegmentSchema).min(1)).min(1).optional(),
+  plane: DocPlaneSchema.optional(),
+  pattern: z.enum(['hex', 'round', 'square', 'slotted']),
+  holeSize: DimSchema,
+  slotLength: DimSchema.optional(),
+  pitch: DimSchema,
+  pitchY: DimSchema.optional(),
+  margin: DimSchema.optional(),
+  bendMargin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
 });
 
 export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
@@ -795,6 +818,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetFlangeNodeSchema,
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
+  SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
   DogboneNodeSchema,

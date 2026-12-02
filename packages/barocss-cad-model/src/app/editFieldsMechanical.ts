@@ -455,8 +455,37 @@ export function editFieldsMechanical(
       const position = flangePositionEdit(scope?.doc, nodes, i); if (position) out.push(position);
       const measure = flangeMeasureEdit(scope?.doc, nodes, i); if (measure) out.push(measure);
       number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as F).length), (n, v) => ({ ...(n as F), length: v }));
-      number('angle', 'Angle', '°', n => (n as F).angle ?? 90, (n, v) => ({ ...(n as F), angle: v }));
+      number('angle', 'Angle', '°', n => (n as F).angle ?? (n as F).angleDegrees ?? 90, (n, v) => { const next = { ...(n as F), angle: v }; delete next.angleDegrees; return next; });
       if (node.offsets) [0, 1].forEach(k => number('o' + k, k ? 'Offset at end' : 'Offset at start', 'mm', (n, ctx) => ctx.num((n as F).offsets![k]), (n, v) => { const o = [...(n as F).offsets!] as [Dim, Dim]; o[k] = v; return { ...(n as F), offsets: o }; }));
+      if (node.cornerOverlap || scope?.doc) {
+        out.push({
+          kind: 'choice', key: 'cornerOverlap', label: 'Corner overlap',
+          options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }],
+          get: n => self<F>(n).cornerOverlap ?? 'none',
+          set: (n, v) => {
+            const next = { ...self<F>(n) };
+            if (v === 'none') {
+              delete next.cornerOverlap; delete next.cornerGap; delete next.gap; delete next.overlapRatio;
+            } else {
+              next.cornerOverlap = v as 'butt' | 'partial' | 'full';
+              next.cornerGap ??= 0.2;
+              if (v === 'partial') next.overlapRatio ??= 0.5;
+              else delete next.overlapRatio;
+            }
+            return replace(n, i, next);
+          },
+        });
+      }
+      if (node.cornerOverlap) {
+        number('cornerGap', 'Corner gap', 'mm', (n, ctx) => ctx.num((n as F).cornerGap ?? (n as F).gap ?? 0.2), (n, v) => {
+          const next = { ...(n as F), cornerGap: v };
+          delete next.gap;
+          return next;
+        });
+        if (node.cornerOverlap === 'partial') {
+          number('overlapRatio', 'Overlap ratio', undefined, n => (n as F).overlapRatio ?? 0.5, (n, v) => ({ ...(n as F), overlapRatio: v }));
+        }
+      }
       return out;
     }
     case 'sheet-path-flange': {
@@ -488,6 +517,37 @@ export function editFieldsMechanical(
         get: n => self<B>(n).direction ?? 'up',
         set: (n, v) => replace(n, i, { ...self<B>(n), direction: v as 'up' | 'down' }),
       });
+      return out;
+    }
+    case 'sheet-perforate': {
+      type PF = Extract<ModelNode, { kind: 'sheet-perforate' }>;
+      out.push({
+        kind: 'choice', key: 'pattern', label: 'Pattern',
+        options: [{ value: 'hex', label: 'Hexagonal' }, { value: 'round', label: 'Round' }, { value: 'square', label: 'Square' }, { value: 'slotted', label: 'Slotted' }],
+        get: n => self<PF>(n).pattern,
+        set: (n, v) => {
+          const pat = v as PF['pattern'];
+          const cur = self<PF>(n);
+          const next: PF = { ...cur, pattern: pat };
+          if (pat === 'slotted') {
+            next.slotLength ??= typeof cur.holeSize === 'number' ? cur.holeSize * 2 : 10;
+          } else {
+            delete next.slotLength;
+          }
+          return replace(n, i, next);
+        },
+      });
+      number('holeSize', 'Hole size', 'mm', (n, ctx) => ctx.num((n as PF).holeSize), (n, v) => ({ ...(n as PF), holeSize: v }));
+      if (node.pattern === 'slotted') {
+        number('slotLength', 'Slot length', 'mm', (n, ctx) => ctx.num((n as PF).slotLength ?? 10), (n, v) => ({ ...(n as PF), slotLength: v }));
+      }
+      number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as PF).pitch), (n, v) => ({ ...(n as PF), pitch: v }));
+      if (node.pitchY !== undefined) {
+        number('pitchY', 'Row pitch', 'mm', (n, ctx) => ctx.num((n as PF).pitchY ?? (n as PF).pitch), (n, v) => ({ ...(n as PF), pitchY: v }));
+      }
+      number('margin', 'Margin', 'mm', (n, ctx) => ctx.num((n as PF).margin ?? 0), (n, v) => ({ ...(n as PF), margin: v }));
+      number('bendMargin', 'Bend clearance', 'mm', (n, ctx) => ctx.num((n as PF).bendMargin ?? (n as PF).margin ?? 0), (n, v) => ({ ...(n as PF), bendMargin: v }));
+      number('angle', 'Angle', '°', n => (n as PF).angle ?? (n as PF).angleDegrees ?? 0, (n, v) => { const next = { ...(n as PF), angle: v }; delete next.angleDegrees; return next; });
       return out;
     }
     case 'tab-and-slot': {

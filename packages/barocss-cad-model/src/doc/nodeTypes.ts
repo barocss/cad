@@ -568,7 +568,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
-  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; angleDegrees?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' }; cornerOverlap?: 'butt' | 'partial' | 'full'; cornerGap?: Dim; gap?: Dim; overlapRatio?: number }
   | {
       kind: 'sheet-path-flange';
       parent?: BodyRef;
@@ -606,6 +606,24 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       filletRadius?: Dim;
       endCondition?: 'rounded' | 'lance' | 'flat';
       direction?: 'up' | 'down';
+    }
+  | {
+      kind: 'sheet-perforate';
+      parent: BodyRef;
+      face: string;
+      boundarySketch?: number;
+      sketch?: number;
+      profiles?: CadPartPathSegment[][];
+      plane?: DocPlane;
+      pattern: 'hex' | 'round' | 'square' | 'slotted';
+      holeSize: Dim;
+      slotLength?: Dim;
+      pitch: Dim;
+      pitchY?: Dim;
+      margin?: Dim;
+      bendMargin?: Dim;
+      angle?: number;
+      angleDegrees?: number;
     }
   | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
   | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }
