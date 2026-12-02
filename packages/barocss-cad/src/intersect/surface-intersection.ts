@@ -570,6 +570,83 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     }
     return null;
   };
+  /**
+   * Extends a boundary stop when the curve only grazed a side bound within machine/solver noise
+   * (e.g. a cubically osculating G2 blend edge) and continues cleanly along `tDir` to the true
+   * transverse exit or corner. Zero-effect on genuine transverse crossings.
+   */
+  const extendGrazingBoundary = (last: Hit, outside: Hit, tDir: Point): Hit | null => {
+    const grazeTol = Math.min(1e-8, tol * 1e-3);
+    const minTravel = 1e-6;
+    if (!(grazeTol > 0)) return null;
+    const clampUV = (P: Patch, q: XY): XY => [
+      Math.max(P.box[0][0], Math.min(P.box[1][0], q[0])),
+      Math.max(P.box[0][1], Math.min(P.box[1][1], q[1])),
+    ];
+    const fitsBox = (r: Hit, sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number): boolean => {
+      const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
+      if (r.pa[0] < au0 - sAu0 || r.pa[0] > au1 + sAu1 || r.pa[1] < av0 - sAv0 || r.pa[1] > av1 + sAv1) return false;
+      if (r.pb[0] < bu0 - sBu0 || r.pb[0] > bu1 + sBu1 || r.pb[1] < bv0 - sBv0 || r.pb[1] > bv1 + sBv1) return false;
+      const ca = clampUV(A, r.pa), cb = clampUV(B, r.pb);
+      const ax = A.at(ca), bx = B.at(cb);
+      return Math.hypot(ax[0] - bx[0], ax[1] - bx[1], ax[2] - bx[2]) <= grazeTol;
+    };
+    const withinAllGraze = (r: Hit) => fitsBox(r, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol);
+    // If the overshot sample itself barely grazed without leaving the corner/wall, probe ahead along tDir.
+    let farOut = outside;
+    if (withinAllGraze(farOut)) {
+      let cur = farOut, probeSteps = 0;
+      for (; probeSteps < 3; probeSteps++) {
+        let advanced: Hit | null = null;
+        for (let tries = 0, step = h; tries < 6 && !advanced; tries++, step /= 2) {
+          spend();
+          const guess = add(cur.x, scale(tDir, step));
+          const r = onBoth(A, B, project(A, guess, cur.pa), project(B, guess, cur.pb), { o: guess, n: tDir });
+          if (r && withinTolerance(r) && len(sub(r.x, guess)) < step && dot(sub(r.x, cur.x), tDir) > 0) advanced = r;
+        }
+        if (!advanced) break;
+        farOut = advanced;
+        if (!withinAllGraze(farOut)) break;
+        cur = farOut;
+      }
+    }
+    const bisectGrazing = (
+      aHit: Hit, bHit: Hit, loInit: number, hiInit: number,
+      sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number,
+    ): { hit: Hit; m: number; hi: number } => {
+      let lo = loInit, hi = hiInit, best = aHit;
+      for (let it = 0; it < 40; it++) {
+        spend();
+        const m = 0.5 * (lo + hi);
+        const g = add(aHit.x, scale(sub(bHit.x, aHit.x), m));
+        const r = onBoth(A, B, project(A, g, best.pa), project(B, g, best.pb), { o: g, n: tDir });
+        if (!r || !withinTolerance(r)) { hi = m; continue; }
+        if (fitsBox(r, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1)) { lo = m; best = r; }
+        else hi = m;
+      }
+      return { hit: best, m: lo, hi };
+    };
+    const pass1 = bisectGrazing(last, farOut, 0, 1, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol);
+    if (len(sub(pass1.hit.x, last.x)) <= minTravel) return null;
+    // Refine at exact zero slack on any transverse bound that stays strictly inside at the midpoint of [last, pass1].
+    const mMid = 0.5 * pass1.m;
+    const gMid = add(last.x, scale(sub(farOut.x, last.x), mMid));
+    const midHit = onBoth(A, B, project(A, gMid, last.pa), project(B, gMid, last.pb), { o: gMid, n: tDir });
+    let refined = pass1.hit;
+    if (midHit && withinTolerance(midHit)) {
+      const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
+      const sTol = 1e-7;
+      const sAu0 = midHit.pa[0] - au0 <= sTol ? grazeTol : 0, sAu1 = au1 - midHit.pa[0] <= sTol ? grazeTol : 0;
+      const sAv0 = midHit.pa[1] - av0 <= sTol ? grazeTol : 0, sAv1 = av1 - midHit.pa[1] <= sTol ? grazeTol : 0;
+      const sBu0 = midHit.pb[0] - bu0 <= sTol ? grazeTol : 0, sBu1 = bu1 - midHit.pb[0] <= sTol ? grazeTol : 0;
+      const sBv0 = midHit.pb[1] - bv0 <= sTol ? grazeTol : 0, sBv1 = bv1 - midHit.pb[1] <= sTol ? grazeTol : 0;
+      refined = bisectGrazing(last, farOut, mMid, pass1.hi, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1).hit;
+    }
+    const paC = clampUV(A, refined.pa), pbC = clampUV(B, refined.pb);
+    const out: Hit = { pa: paC, pb: pbC, x: scale(add(A.at(paC), B.at(pbC)), 0.5) };
+    if (!withinTolerance(out) || len(sub(out.x, last.x)) <= minTravel) return null;
+    return out;
+  };
 
   for (const P of [A, B]) {
     const [[u0, v0], [u1, v1]] = P.box;
@@ -878,6 +955,10 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           if (!endTan && len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-4) {
             const fEnd = finishTangentBoundary(A, B, last.pa, last.pb, last.x, t, h, tol);
             if (fEnd) { last = { pa: fEnd.pa, pb: fEnd.pb, x: fEnd.x }; endTan = fEnd.tan; }
+          }
+          if (!endTan) {
+            const ext = extendGrazingBoundary(last, next, t);
+            if (ext) last = ext;
           }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
           // normals' cross has no direction: resolve onto the shared tangent plane.)

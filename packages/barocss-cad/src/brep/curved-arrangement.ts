@@ -1416,9 +1416,12 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
     const xs = crossingsAt(activeRings, y).sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const hw = (xs[k + 1] - xs[k]) * 0.5;
+      // Only let a later scanline replace the current best if its clearance strictly exceeds
+      // floating-point tie noise, so constant-width strips keep their canonical center scanline (0.5).
+      const target = clearance < 0 ? clearance : clearance + 1e-9 * (1 + clearance);
       // The horizontal interval half-width bounds the true clearance from above (plus crossing tolerance slack).
       const bound = hw + (yAbove - y) + 1e-6 * (1 + Math.abs(y) + hw);
-      if (bound <= clearance) continue;
+      if (bound <= target) continue;
       const px = (xs[k] + xs[k + 1]) * 0.5;
       let p: XY | null = null;
       // (A candidate no farther from the boundary than the best so far is dropped at once; a ring or segment
@@ -1462,12 +1465,12 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
           }
           if (sd < d) {
             d = sd;
-            if (d <= clearance) break scan;
+            if (d <= target) break scan;
             if (d < lim) lim = d;
           }
         }
       }
-      if (d > clearance) { clearance = d; best = p ?? [px, y]; }
+      if (d > target) { clearance = d; best = p ?? [px, y]; }
     }
   }
   return best;
