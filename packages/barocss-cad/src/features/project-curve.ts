@@ -752,6 +752,30 @@ export function projectPointOntoFaces(
   return selectBestHit(hits, prevHit, mode);
 }
 
+/**
+ * Collect all intersections along ray `Q + s * dir` with `minS <= s <= maxS` across `faces`,
+ * ordered by increasing `paramS`.
+ */
+export function rayIntersectionsInRange(
+  faces: readonly TargetFace[],
+  Q: Point,
+  dir: Point,
+  basis: { readonly e1: Point; readonly e2: Point },
+  minS: number,
+  maxS: number,
+): SurfaceHit[] {
+  const out: SurfaceHit[] = [];
+  for (let i = 0; i < faces.length; i++) {
+    const faceHits = rayHitsFace(faces[i], Q, dir, basis.e1, basis.e2, null);
+    for (let j = 0; j < faceHits.length; j++) {
+      const h = faceHits[j];
+      if (h.paramS >= minS && h.paramS <= maxS) out.push(h);
+    }
+  }
+  out.sort((a, b) => a.paramS - b.paramS);
+  return out;
+}
+
 /** Split a NURBS curve into smooth spans at C0 corner knots (multiplicity >= degree with tangent jump). */
 export function smoothSpansOf(curve: Curve): { readonly t0: number; readonly t1: number }[] {
   const [dom0, dom1] = curveDomain(curve);

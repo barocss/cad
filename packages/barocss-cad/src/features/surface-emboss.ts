@@ -19,17 +19,19 @@ import {
 } from '../brep/analytic-boolean.js';
 import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
 import {
-  curveFaceRegions, locateInRegion, regionArea, regionInteriorPoint,
+  curveFaceRegions, locateInRegion, regionArea, regionBox, regionInteriorPoint,
   segAt as segAt2, type CurveRegion2, type CurveSegment2, type XY,
 } from '../brep/curved-arrangement.js';
+import { triangleBvh } from '../mesh/triangle-bvh.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import { surfaceD1Near } from '../nurbs/surfaces/surface-closest.js';
 import { booleanTolerancesMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import {
-  orthonormalBasis, projectPointOntoFaces, ProjectCurveError, resolveTargetFaces,
-  smoothSpansOf, surfaceNormalOutward,
+  orthonormalBasis, projectPointOntoFaces, ProjectCurveError, rayIntersectionsInRange,
+  resolveTargetFaces, smoothSpansOf, surfaceNormalOutward,
   type ProjectCurveMode, type SurfaceHit, type TargetFace,
 } from './project-curve.js';
 
@@ -812,14 +814,57 @@ function subdivideInteriorCell<T extends { readonly tfIdx: number; readonly brep
   return out;
 }
 
-/** Minimum eigenvalue of surface offset Jacobian (I + sigma * depth * dN) at interior UV samples + solid clearance screen. */
+function aabbOverlaps3(
+  aMin: readonly [number, number, number],
+  aMax: readonly [number, number, number],
+  bMinX: number, bMinY: number, bMinZ: number,
+  bMaxX: number, bMaxY: number, bMaxZ: number,
+  pad: number,
+): boolean {
+  return aMin[0] - pad <= bMaxX && aMax[0] + pad >= bMinX
+    && aMin[1] - pad <= bMaxY && aMax[1] + pad >= bMinY
+    && aMin[2] - pad <= bMaxZ && aMax[2] + pad >= bMinZ;
+}
+
+/** Collect dense boundary + interior 2D sample coordinates covering the entire trimmed footprint. */
+function collectClearanceSamples2D(region: CurveRegion2, baseTol: number): XY[] {
+  const samples: XY[] = [];
+  for (const ring of regionRings(region)) {
+    for (const seg of ring) {
+      const steps = seg.kind === 'line' ? 8 : 16;
+      for (let k = 0; k <= steps; k++) {
+        const pt = segAt2(seg, k / steps);
+        const prev = samples.length ? samples[samples.length - 1] : null;
+        if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) <= 1e-9) continue;
+        samples.push(pt);
+      }
+    }
+  }
+  const [x0, y0, x1, y1] = regionBox(region);
+  const gridM = 12;
+  for (let i = 1; i < gridM; i++) {
+    const x = x0 + ((x1 - x0) * i) / gridM;
+    for (let j = 1; j < gridM; j++) {
+      const y = y0 + ((y1 - y0) * j) / gridM;
+      if (locateInRegion([x, y], region, baseTol) === 'in') samples.push([x, y]);
+    }
+  }
+  const pin = regionInteriorPoint(region);
+  if (pin) samples.push(pin);
+  return samples;
+}
+
+/** Minimum eigenvalue of surface offset Jacobian (I + sigma * depth * dN) at interior UV samples + full-footprint solid clearance screen. */
 function checkOffsetCurvatureAndClearance(
   tf: TargetFace,
+  gf: GFace,
   region: CurveRegion2,
   origSurf: Surf,
   signedDepth: number,
-  allBaseFaces: readonly GFace[],
-  otherTargets: readonly TargetFace[],
+  allSolidTargets: readonly TargetFace[],
+  targetFaceIdSet: ReadonlySet<string>,
+  brepVertices: Brep['vertices'],
+  targetVertexIdSet: ReadonlySet<string>,
   scaleMM: number,
   baseTol: number,
 ): number {
@@ -829,7 +874,7 @@ function checkOffsetCurvatureAndClearance(
   const ku = origSurf.kind === 'nurbs' ? origSurf.ku : 1;
   const kv = origSurf.kind === 'nurbs' ? origSurf.kv : 1;
 
-  // Sample interior region grid + ring midpoints in UV (NURBS) or 2D (plane/cyl)
+  // Sample interior region grid in UV for NURBS offset curvature check
   const sampleUVs: [number, number][] = [];
   if (origSurf.kind === 'nurbs') {
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
@@ -900,20 +945,39 @@ function checkOffsetCurvatureAndClearance(
     }
   }
 
-  // Also check 3D solid clearance along signed normal from representative interior point (catches deboss through thin walls or concave self-collision)
-  const pin2 = regionInteriorPoint(region);
-  if (pin2) {
-    const p3 = to3({ surf: origSurf }, pin2);
-    const nVec = normalOut({ ...allBaseFaces[0], surf: origSurf, out: 1 }, p3);
-    const rayDir = signedDepth >= 0 ? nVec : scale(nVec, -1);
+  // Check 3D solid clearance along signed normal across the entire footprint (boundary + interior)
+  const clearance2Ds = collectClearanceSamples2D(region, baseTol);
+  if (clearance2Ds.length && allSolidTargets.length) {
     const absDepth = Math.abs(signedDepth);
-    const nonSelfTargets = otherTargets.filter(o => o.face.id !== tf.face.id);
-    if (nonSelfTargets.length) {
-      const clearBasis = orthonormalBasis(rayDir);
-      // Probe along the positive ray at shifted origin just past the source surface
-      const probeStart = add(p3, scale(rayDir, Math.max(1e-4, 2 * baseTol)));
-      const hit = projectPointOntoFaces(nonSelfTargets, probeStart, 'along-direction', rayDir, clearBasis, null);
-      if (hit && hit.paramS >= 0 && hit.paramS <= absDepth + baseTol) {
+    const aabbPad = Math.max(1e-2, 10 * baseTol);
+    const minS = Math.max(1e-4, 4 * baseTol);
+    const maxS = absDepth + baseTol;
+    const seamTol = Math.max(5e-4, 15 * baseTol);
+    const rays: { readonly p3: Point; readonly nVec: Point; readonly rayDir: Point; readonly pEnd: Point }[] = [];
+    let rMinX = Infinity, rMinY = Infinity, rMinZ = Infinity;
+    let rMaxX = -Infinity, rMaxY = -Infinity, rMaxZ = -Infinity;
+
+    for (const xy of clearance2Ds) {
+      const p3 = to3({ surf: origSurf }, xy);
+      const nVec = origSurf.kind === 'nurbs'
+        ? safeSurfaceNormalOutward(tf, xy[0] / ku, xy[1] / kv)
+        : normalOut(gf, p3);
+      const rayDir = signedDepth >= 0 ? nVec : scale(nVec, -1);
+      const pEnd = add(p3, scale(rayDir, absDepth));
+      rays.push({ p3, nVec, rayDir, pEnd });
+      rMinX = Math.min(rMinX, p3[0], pEnd[0]); rMinY = Math.min(rMinY, p3[1], pEnd[1]); rMinZ = Math.min(rMinZ, p3[2], pEnd[2]);
+      rMaxX = Math.max(rMaxX, p3[0], pEnd[0]); rMaxY = Math.max(rMaxY, p3[1], pEnd[1]); rMaxZ = Math.max(rMaxZ, p3[2], pEnd[2]);
+    }
+
+    const regionTargets: TargetFace[] = [];
+    for (const o of allSolidTargets) {
+      if (aabbOverlaps3(o.gface.min, o.gface.max, rMinX, rMinY, rMinZ, rMaxX, rMaxY, rMaxZ, aabbPad)) {
+        regionTargets.push(o);
+      }
+    }
+
+    if (regionTargets.length) {
+      const throwCollision = (): never => {
         throw new SurfaceEmbossError(
           'GEOMETRY',
           'SURFACE_EMBOSS_SELF_INTERSECT',
@@ -921,6 +985,45 @@ function checkOffsetCurvatureAndClearance(
             ? 'deboss depth penetrates through or collides with another face of the solid.'
             : 'emboss height collides with another face of the solid.',
         );
+      };
+
+      for (const ray of rays) {
+        const { p3, nVec, rayDir, pEnd } = ray;
+        const sMinX = Math.min(p3[0], pEnd[0]), sMinY = Math.min(p3[1], pEnd[1]), sMinZ = Math.min(p3[2], pEnd[2]);
+        const sMaxX = Math.max(p3[0], pEnd[0]), sMaxY = Math.max(p3[1], pEnd[1]), sMaxZ = Math.max(p3[2], pEnd[2]);
+        const rayTargets: TargetFace[] = [];
+        for (const o of regionTargets) {
+          if (aabbOverlaps3(o.gface.min, o.gface.max, sMinX, sMinY, sMinZ, sMaxX, sMaxY, sMaxZ, aabbPad)) {
+            rayTargets.push(o);
+          }
+        }
+        if (!rayTargets.length) continue;
+        const clearBasis = orthonormalBasis(rayDir);
+        const hits = rayIntersectionsInRange(rayTargets, p3, rayDir, clearBasis, minS, maxS);
+        for (const hit of hits) {
+          const hitTarget = allSolidTargets[hit.faceIndex];
+          const isSameSurfaceSeam = (hitTarget.face.id === tf.face.id || targetFaceIdSet.has(hitTarget.face.id))
+            && hit.paramS <= seamTol && dist(hit.point, p3) <= seamTol && dot(hit.normal, nVec) > 0.9;
+          if (!isSameSurfaceSeam) throwCollision();
+        }
+      }
+
+      // Check for pre-existing non-target vertices engulfed strictly inside the swept offset volume
+      for (const v of brepVertices) {
+        if (targetVertexIdSet.has(v.id)) continue;
+        const [vx, vy, vz] = v.point;
+        if (vx < rMinX - aabbPad || vx > rMaxX + aabbPad
+          || vy < rMinY - aabbPad || vy > rMaxY + aabbPad
+          || vz < rMinZ - aabbPad || vz > rMaxZ + aabbPad) continue;
+        const h = projectPointOntoFaces([tf], v.point, 'closest-point', null, null, null);
+        if (!h) continue;
+        const diff = sub(v.point, h.point);
+        const d = len(diff);
+        if (d < minS || d > maxS) continue;
+        const expectedDir = signedDepth >= 0 ? h.normal : scale(h.normal, -1);
+        if (dot(diff, expectedDir) / d <= 0.999) continue;
+        if (locateInRegion(to2(gf, h.point), region, baseTol) === 'out') continue;
+        throwCollision();
       }
     }
   }
@@ -1149,6 +1252,416 @@ function checkOffsetBoundarySelfIntersection(curves: readonly Curve[], tol: numb
               `offset boundary curves cross or collide at high curvature (a=${a},b=${b},i=${i},j=${j},d=${Math.sqrt(d2).toExponential(2)},ca=[${fP(ca[0])}->${fP(ca[16])}],cb=[${fP(cb[0])}->${fP(cb[16])}]).`,
             );
           }
+        }
+      }
+    }
+  }
+}
+
+function buildFaceAdjacency(brep: Brep): Map<string, Set<string>> {
+  const adj = new Map<string, Set<string>>();
+  const loopMap = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+  const facesByEdge = new Map<string, Set<string>>();
+  const facesByVertex = new Map<string, Set<string>>();
+
+  const addIncident = (map: Map<string, Set<string>>, key: string, faceId: string) => {
+    let set = map.get(key);
+    if (!set) { set = new Set(); map.set(key, set); }
+    set.add(faceId);
+  };
+
+  for (const f of brep.faces) {
+    adj.set(f.id, new Set());
+    for (const lid of f.loops) {
+      const lp = loopMap.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedgeMap.get(cid);
+        if (!ce) continue;
+        addIncident(facesByEdge, ce.edge, f.id);
+        const ed = edgeMap.get(ce.edge);
+        if (ed) {
+          addIncident(facesByVertex, ed.vertices[0], f.id);
+          addIncident(facesByVertex, ed.vertices[1], f.id);
+        }
+      }
+    }
+  }
+
+  const linkGroup = (group: Set<string>) => {
+    if (group.size < 2) return;
+    const arr = [...group];
+    for (let i = 0; i < arr.length; i++) {
+      const aSet = adj.get(arr[i])!;
+      for (let j = i + 1; j < arr.length; j++) {
+        aSet.add(arr[j]);
+        adj.get(arr[j])!.add(arr[i]);
+      }
+    }
+  };
+  for (const g of facesByEdge.values()) linkGroup(g);
+  for (const g of facesByVertex.values()) linkGroup(g);
+  return adj;
+}
+
+function pointInTri2D(
+  px: number, py: number,
+  ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
+  signedMargin: number,
+): boolean {
+  const area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (Math.abs(area2) <= 1e-24) return false;
+  const s = area2 > 0 ? 1 : -1;
+  const c0 = s * ((bx - ax) * (py - ay) - (by - ay) * (px - ax));
+  const c1 = s * ((cx - bx) * (py - by) - (cy - by) * (px - bx));
+  const c2 = s * ((ax - cx) * (py - cy) - (ay - cy) * (px - cx));
+  const l0 = Math.hypot(bx - ax, by - ay);
+  const l1 = Math.hypot(cx - bx, cy - by);
+  const l2 = Math.hypot(ax - cx, ay - cy);
+  if (signedMargin > 0) {
+    return c0 > signedMargin * l0 && c1 > signedMargin * l1 && c2 > signedMargin * l2;
+  }
+  return c0 >= signedMargin * l0 && c1 >= signedMargin * l1 && c2 >= signedMargin * l2;
+}
+
+function pointOnSeg2D(px: number, py: number, ax: number, ay: number, bx: number, by: number, eps: number): boolean {
+  const minX = Math.min(ax, bx) - eps, maxX = Math.max(ax, bx) + eps;
+  const minY = Math.min(ay, by) - eps, maxY = Math.max(ay, by) + eps;
+  if (px < minX || px > maxX || py < minY || py > maxY) return false;
+  const dx = bx - ax, dy = by - ay;
+  const l = Math.hypot(dx, dy);
+  if (l <= 1e-18) return Math.hypot(px - ax, py - ay) <= eps;
+  return Math.abs(dx * (py - ay) - dy * (px - ax)) <= eps * l;
+}
+
+function seg2DIntersect(
+  ax0: number, ay0: number, ax1: number, ay1: number,
+  bx0: number, by0: number, bx1: number, by1: number,
+  eps: number,
+): boolean {
+  if (Math.max(ax0, ax1) + eps < Math.min(bx0, bx1) || Math.max(bx0, bx1) + eps < Math.min(ax0, ax1)) return false;
+  if (Math.max(ay0, ay1) + eps < Math.min(by0, by1) || Math.max(by0, by1) + eps < Math.min(ay0, ay1)) return false;
+  const adx = ax1 - ax0, ady = ay1 - ay0, bdx = bx1 - bx0, bdy = by1 - by0;
+  const la = Math.hypot(adx, ady), lb = Math.hypot(bdx, bdy);
+  const o1 = adx * (by0 - ay0) - ady * (bx0 - ax0);
+  const o2 = adx * (by1 - ay0) - ady * (bx1 - ax0);
+  const o3 = bdx * (ay0 - by0) - bdy * (ax0 - bx0);
+  const o4 = bdx * (ay1 - by0) - bdy * (ax1 - bx0);
+  const e1 = eps * la, e2 = eps * lb;
+  if (((o1 > e1 && o2 < -e1) || (o1 < -e1 && o2 > e1)) && ((o3 > e2 && o4 < -e2) || (o3 < -e2 && o4 > e2))) return true;
+  if (Math.abs(o1) <= e1 && pointOnSeg2D(bx0, by0, ax0, ay0, ax1, ay1, eps)) return true;
+  if (Math.abs(o2) <= e1 && pointOnSeg2D(bx1, by1, ax0, ay0, ax1, ay1, eps)) return true;
+  if (Math.abs(o3) <= e2 && pointOnSeg2D(ax0, ay0, bx0, by0, bx1, by1, eps)) return true;
+  if (Math.abs(o4) <= e2 && pointOnSeg2D(ax1, ay1, bx0, by0, bx1, by1, eps)) return true;
+  return false;
+}
+
+function projectDropAxis(
+  p0: number, p1: number, p2: number, dropAxis: 0 | 1 | 2,
+): readonly [number, number] {
+  return dropAxis === 0 ? [p1, p2] : dropAxis === 1 ? [p0, p2] : [p0, p1];
+}
+
+function seg2DIntersectsTri2D(
+  px: number, py: number, qx: number, qy: number,
+  b0x: number, b0y: number, b1x: number, b1y: number, b2x: number, b2y: number,
+  eps: number,
+): boolean {
+  if (seg2DIntersect(px, py, qx, qy, b0x, b0y, b1x, b1y, eps)) return true;
+  if (seg2DIntersect(px, py, qx, qy, b1x, b1y, b2x, b2y, eps)) return true;
+  if (seg2DIntersect(px, py, qx, qy, b2x, b2y, b0x, b0y, eps)) return true;
+  if (pointInTri2D(px, py, b0x, b0y, b1x, b1y, b2x, b2y, -eps)) return true;
+  if (pointInTri2D(qx, qy, b0x, b0y, b1x, b1y, b2x, b2y, -eps)) return true;
+  return false;
+}
+
+function edgeCrossesTri3(
+  px: number, py: number, pz: number,
+  qx: number, qy: number, qz: number,
+  dp: number, dq: number,
+  b0x: number, b0y: number, b0z: number,
+  b1x: number, b1y: number, b1z: number,
+  b2x: number, b2y: number, b2z: number,
+  ux: number, uy: number, uz: number,
+  dropAxis: 0 | 1 | 2,
+  planeEps: number,
+  minT: number,
+  sharedBIdx: number,
+): boolean {
+  if ((dp > planeEps && dq > planeEps) || (dp < -planeEps && dq < -planeEps)) return false;
+  if (Math.abs(dp) <= planeEps && Math.abs(dq) <= planeEps) {
+    const [p2x, p2y] = projectDropAxis(px, py, pz, dropAxis);
+    const [q2x, q2y] = projectDropAxis(qx, qy, qz, dropAxis);
+    const [t0x, t0y] = projectDropAxis(b0x, b0y, b0z, dropAxis);
+    const [t1x, t1y] = projectDropAxis(b1x, b1y, b1z, dropAxis);
+    const [t2x, t2y] = projectDropAxis(b2x, b2y, b2z, dropAxis);
+    if (minT <= 0) return seg2DIntersectsTri2D(p2x, p2y, q2x, q2y, t0x, t0y, t1x, t1y, t2x, t2y, planeEps);
+    const sx = p2x + minT * (q2x - p2x), sy = p2y + minT * (q2y - p2y);
+    const mx = 0.5 * (sx + q2x), my = 0.5 * (sy + q2y);
+    if (pointInTri2D(mx, my, t0x, t0y, t1x, t1y, t2x, t2y, planeEps)) return true;
+    const oA = sharedBIdx === 0 ? 1 : 0;
+    const oB = sharedBIdx === 2 ? 1 : 2;
+    const ox0 = oA === 0 ? t0x : t1x;
+    const oy0 = oA === 0 ? t0y : t1y;
+    const ox1 = oB === 1 ? t1x : t2x;
+    const oy1 = oB === 1 ? t1y : t2y;
+    return seg2DIntersect(sx, sy, q2x, q2y, ox0, oy0, ox1, oy1, planeEps);
+  }
+  const denom = dp - dq;
+  if (Math.abs(denom) <= 1e-24) return false;
+  const t = Math.min(1, Math.max(0, dp / denom));
+  if (t < minT) return false;
+  const x = px + t * (qx - px), y = py + t * (qy - py), z = pz + t * (qz - pz);
+  const bx = [b0x, b1x, b2x], by = [b0y, b1y, b2y], bz = [b0z, b1z, b2z];
+  for (let k = 0; k < 3; k++) {
+    const k1 = (k + 1) % 3;
+    const ex = bx[k1] - bx[k], ey = by[k1] - by[k], ez = bz[k1] - bz[k];
+    const wx = x - bx[k], wy = y - by[k], wz = z - bz[k];
+    const side = (ey * wz - ez * wy) * ux + (ez * wx - ex * wz) * uy + (ex * wy - ey * wx) * uz;
+    if (side < -planeEps * Math.hypot(ex, ey, ez)) return false;
+  }
+  return true;
+}
+
+function shareOneCoplanarOverlap2D(
+  apx: readonly number[], apy: readonly number[], sa: number,
+  bpx: readonly number[], bpy: readonly number[], eps: number,
+): boolean {
+  const sa1 = (sa + 1) % 3, sa2 = (sa + 2) % 3;
+  const q0x = bpx[0], q0y = bpy[0], q1x = bpx[1], q1y = bpy[1], q2x = bpx[2], q2y = bpy[2];
+  return seg2DIntersectsTri2D(apx[sa1], apy[sa1], apx[sa2], apy[sa2], q0x, q0y, q1x, q1y, q2x, q2y, eps)
+    || pointInTri2D(0.5 * (apx[sa] + apx[sa1]), 0.5 * (apy[sa] + apy[sa1]), q0x, q0y, q1x, q1y, q2x, q2y, eps)
+    || pointInTri2D(0.5 * (apx[sa] + apx[sa2]), 0.5 * (apy[sa] + apy[sa2]), q0x, q0y, q1x, q1y, q2x, q2y, eps)
+    || pointInTri2D((apx[0] + apx[1] + apx[2]) / 3, (apy[0] + apy[1] + apy[2]) / 3, q0x, q0y, q1x, q1y, q2x, q2y, eps);
+}
+
+function trianglesImproperlyIntersect(
+  P: Float64Array,
+  I: Uint32Array,
+  ta: number,
+  tb: number,
+  isAdj: boolean,
+  scaleMM: number,
+): boolean {
+  const ia0 = 3 * I[3 * ta], ia1 = 3 * I[3 * ta + 1], ia2 = 3 * I[3 * ta + 2];
+  const ib0 = 3 * I[3 * tb], ib1 = 3 * I[3 * tb + 1], ib2 = 3 * I[3 * tb + 2];
+  const a0x = P[ia0], a0y = P[ia0 + 1], a0z = P[ia0 + 2];
+  const a1x = P[ia1], a1y = P[ia1 + 1], a1z = P[ia1 + 2];
+  const a2x = P[ia2], a2y = P[ia2 + 1], a2z = P[ia2 + 2];
+  const b0x = P[ib0], b0y = P[ib0 + 1], b0z = P[ib0 + 2];
+  const b1x = P[ib1], b1y = P[ib1 + 1], b1z = P[ib1 + 2];
+  const b2x = P[ib2], b2y = P[ib2 + 1], b2z = P[ib2 + 2];
+
+  const ae1x = a1x - a0x, ae1y = a1y - a0y, ae1z = a1z - a0z;
+  const ae2x = a2x - a0x, ae2y = a2y - a0y, ae2z = a2z - a0z;
+  const nAx = ae1y * ae2z - ae1z * ae2y, nAy = ae1z * ae2x - ae1x * ae2z, nAz = ae1x * ae2y - ae1y * ae2x;
+  const nALen = Math.hypot(nAx, nAy, nAz);
+
+  const be1x = b1x - b0x, be1y = b1y - b0y, be1z = b1z - b0z;
+  const be2x = b2x - b0x, be2y = b2y - b0y, be2z = b2z - b0z;
+  const nBx = be1y * be2z - be1z * be2y, nBy = be1z * be2x - be1x * be2z, nBz = be1x * be2y - be1y * be2x;
+  const nBLen = Math.hypot(nBx, nBy, nBz);
+
+  const minArea = 1e-11 * scaleMM * scaleMM;
+  if (nALen <= minArea || nBLen <= minArea) return false;
+
+  const uAx = nAx / nALen, uAy = nAy / nALen, uAz = nAz / nALen;
+  const uBx = nBx / nBLen, uBy = nBy / nBLen, uBz = nBz / nBLen;
+
+  let sharedCount = 0;
+  let matchA0 = -1, matchA1 = -1, matchA2 = -1;
+  let matchB0 = -1, matchB1 = -1, matchB2 = -1;
+  if (isAdj) {
+    const matchTolSq = Math.max(1e-22, 1e-18 * scaleMM * scaleMM);
+    const ax = [a0x, a1x, a2x], ay = [a0y, a1y, a2y], az = [a0z, a1z, a2z];
+    const bx = [b0x, b1x, b2x], by = [b0y, b1y, b2y], bz = [b0z, b1z, b2z];
+    const mA = [-1, -1, -1], mB = [-1, -1, -1];
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) {
+        if (mB[j] >= 0) continue;
+        const dx = ax[i] - bx[j], dy = ay[i] - by[j], dz = az[i] - bz[j];
+        if (dx * dx + dy * dy + dz * dz <= matchTolSq) {
+          mA[i] = j; mB[j] = i; sharedCount++;
+          break;
+        }
+      }
+    }
+    if (sharedCount === 3) return true;
+    matchA0 = mA[0]; matchA1 = mA[1]; matchA2 = mA[2];
+    matchB0 = mB[0]; matchB1 = mB[1]; matchB2 = mB[2];
+  }
+
+  const planeEps = Math.max(1e-8, 1e-8 * scaleMM);
+  const da0 = (a0x - b0x) * uBx + (a0y - b0y) * uBy + (a0z - b0z) * uBz;
+  const da1 = (a1x - b0x) * uBx + (a1y - b0y) * uBy + (a1z - b0z) * uBz;
+  const da2 = (a2x - b0x) * uBx + (a2y - b0y) * uBy + (a2z - b0z) * uBz;
+  if ((da0 > planeEps && da1 > planeEps && da2 > planeEps) || (da0 < -planeEps && da1 < -planeEps && da2 < -planeEps)) {
+    return false;
+  }
+
+  const db0 = (b0x - a0x) * uAx + (b0y - a0y) * uAy + (b0z - a0z) * uAz;
+  const db1 = (b1x - a0x) * uAx + (b1y - a0y) * uAy + (b1z - a0z) * uAz;
+  const db2 = (b2x - a0x) * uAx + (b2y - a0y) * uAy + (b2z - a0z) * uAz;
+  if ((db0 > planeEps && db1 > planeEps && db2 > planeEps) || (db0 < -planeEps && db1 < -planeEps && db2 < -planeEps)) {
+    return false;
+  }
+
+  const absUx = Math.abs(uBx), absUy = Math.abs(uBy), absUz = Math.abs(uBz);
+  const dropB: 0 | 1 | 2 = absUx >= absUy && absUx >= absUz ? 0 : absUy >= absUz ? 1 : 2;
+  const absAx = Math.abs(uAx), absAy = Math.abs(uAy), absAz = Math.abs(uAz);
+  const dropA: 0 | 1 | 2 = absAx >= absAy && absAx >= absAz ? 0 : absAy >= absAz ? 1 : 2;
+
+  const isCoplanar = Math.abs(da0) <= planeEps && Math.abs(da1) <= planeEps && Math.abs(da2) <= planeEps;
+  if (isCoplanar) {
+    const [p0x, p0y] = projectDropAxis(a0x, a0y, a0z, dropB);
+    const [p1x, p1y] = projectDropAxis(a1x, a1y, a1z, dropB);
+    const [p2x, p2y] = projectDropAxis(a2x, a2y, a2z, dropB);
+    const [q0x, q0y] = projectDropAxis(b0x, b0y, b0z, dropB);
+    const [q1x, q1y] = projectDropAxis(b1x, b1y, b1z, dropB);
+    const [q2x, q2y] = projectDropAxis(b2x, b2y, b2z, dropB);
+    if (sharedCount === 0) {
+      return seg2DIntersectsTri2D(p0x, p0y, p1x, p1y, q0x, q0y, q1x, q1y, q2x, q2y, planeEps)
+        || seg2DIntersectsTri2D(p1x, p1y, p2x, p2y, q0x, q0y, q1x, q1y, q2x, q2y, planeEps)
+        || seg2DIntersectsTri2D(p2x, p2y, p0x, p0y, q0x, q0y, q1x, q1y, q2x, q2y, planeEps)
+        || pointInTri2D(q0x, q0y, p0x, p0y, p1x, p1y, p2x, p2y, -planeEps);
+    }
+    const apx = [p0x, p1x, p2x], apy = [p0y, p1y, p2y];
+    const bpx = [q0x, q1x, q2x], bpy = [q0y, q1y, q2y];
+    const mA = [matchA0, matchA1, matchA2];
+    const mB = [matchB0, matchB1, matchB2];
+    if (sharedCount === 2) {
+      const aOpp = mA.indexOf(-1), bOpp = mB.indexOf(-1);
+      const s0 = aOpp === 0 ? 1 : 0, s1 = aOpp === 2 ? 1 : 2;
+      const vx = apx[s1] - apx[s0], vy = apy[s1] - apy[s0];
+      const eLen = Math.hypot(vx, vy);
+      const ca = vx * (apy[aOpp] - apy[s0]) - vy * (apx[aOpp] - apx[s0]);
+      const cb = vx * (bpy[bOpp] - apy[s0]) - vy * (bpx[bOpp] - apx[s0]);
+      return ca * cb > planeEps * planeEps * eLen * eLen;
+    }
+    const sa = mA[0] >= 0 ? 0 : mA[1] >= 0 ? 1 : 2;
+    const sb = mB[0] >= 0 ? 0 : mB[1] >= 0 ? 1 : 2;
+    return shareOneCoplanarOverlap2D(apx, apy, sa, bpx, bpy, planeEps)
+      || shareOneCoplanarOverlap2D(bpx, bpy, sb, apx, apy, planeEps);
+  }
+
+  if (sharedCount === 2) return false;
+
+  const ax = [a0x, a1x, a2x], ay = [a0y, a1y, a2y], az = [a0z, a1z, a2z], da = [da0, da1, da2];
+  const bx = [b0x, b1x, b2x], by = [b0y, b1y, b2y], bz = [b0z, b1z, b2z], db = [db0, db1, db2];
+
+  if (sharedCount === 0) {
+    for (let e = 0; e < 3; e++) {
+      const e1 = (e + 1) % 3;
+      if (edgeCrossesTri3(ax[e], ay[e], az[e], ax[e1], ay[e1], az[e1], da[e], da[e1], b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, uBx, uBy, uBz, dropB, planeEps, 0, -1)) return true;
+      if (edgeCrossesTri3(bx[e], by[e], bz[e], bx[e1], by[e1], bz[e1], db[e], db[e1], a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, uAx, uAy, uAz, dropA, planeEps, 0, -1)) return true;
+    }
+    return false;
+  }
+
+  const mA = [matchA0, matchA1, matchA2];
+  const mB = [matchB0, matchB1, matchB2];
+  const sa = mA[0] >= 0 ? 0 : mA[1] >= 0 ? 1 : 2;
+  const sb = mB[0] >= 0 ? 0 : mB[1] >= 0 ? 1 : 2;
+  const sa1 = (sa + 1) % 3, sa2 = (sa + 2) % 3;
+  const sb1 = (sb + 1) % 3, sb2 = (sb + 2) % 3;
+
+  if (edgeCrossesTri3(ax[sa1], ay[sa1], az[sa1], ax[sa2], ay[sa2], az[sa2], da[sa1], da[sa2], b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, uBx, uBy, uBz, dropB, planeEps, 0, sb)) return true;
+  if (edgeCrossesTri3(bx[sb1], by[sb1], bz[sb1], bx[sb2], by[sb2], bz[sb2], db[sb1], db[sb2], a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, uAx, uAy, uAz, dropA, planeEps, 0, sa)) return true;
+
+  const minIncT = 1e-5;
+  if (edgeCrossesTri3(ax[sa], ay[sa], az[sa], ax[sa1], ay[sa1], az[sa1], da[sa], da[sa1], b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, uBx, uBy, uBz, dropB, planeEps, minIncT, sb)) return true;
+  if (edgeCrossesTri3(ax[sa], ay[sa], az[sa], ax[sa2], ay[sa2], az[sa2], da[sa], da[sa2], b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z, uBx, uBy, uBz, dropB, planeEps, minIncT, sb)) return true;
+  if (edgeCrossesTri3(bx[sb], by[sb], bz[sb], bx[sb1], by[sb1], bz[sb1], db[sb], db[sb1], a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, uAx, uAy, uAz, dropA, planeEps, minIncT, sa)) return true;
+  if (edgeCrossesTri3(bx[sb], by[sb], bz[sb], bx[sb2], by[sb2], bz[sb2], db[sb], db[sb2], a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z, uAx, uAy, uAz, dropA, planeEps, minIncT, sa)) return true;
+  return false;
+}
+
+/** Verify no newly embossed cap or wall face improperly intersects any other face of the stitched solid. */
+function checkEmbossMeshSelfIntersection(
+  brep: Brep,
+  newFaceNames: ReadonlySet<string>,
+  scaleMM: number,
+): void {
+  const newFaceIds = new Set<string>();
+  for (const f of brep.faces) {
+    if (f.name !== undefined && newFaceNames.has(f.name)) newFaceIds.add(f.id);
+  }
+  if (!newFaceIds.size) return;
+
+  const adj = buildFaceAdjacency(brep);
+  const mesh = tessellateBrep(brep);
+  const nt = mesh.indices.length / 3;
+  if (!nt) return;
+
+  const triFaceIdx = new Int32Array(nt);
+  const newTriIndices: number[] = [];
+  for (let fi = 0; fi < mesh.faces.length; fi++) {
+    const mf = mesh.faces[fi];
+    const tStart = mf.indexOffset / 3;
+    const tEnd = (mf.indexOffset + mf.indexCount) / 3;
+    const isNew = newFaceIds.has(mf.faceId);
+    for (let t = tStart; t < tEnd; t++) {
+      triFaceIdx[t] = fi;
+      if (isNew) newTriIndices.push(t);
+    }
+  }
+  if (!newTriIndices.length) return;
+
+  const bvh = triangleBvh(mesh.positions, mesh.indices);
+  const P = bvh.positions, I = bvh.indices, B = bvh.box;
+  const pad = Math.max(1e-7, 1e-7 * scaleMM);
+  let stack = new Int32Array(256);
+
+  for (let idx = 0; idx < newTriIndices.length; idx++) {
+    const ta = newTriIndices[idx];
+    const faIdx = triFaceIdx[ta];
+    const faId = mesh.faces[faIdx].faceId;
+    const adjA = adj.get(faId);
+
+    const t3 = 3 * ta;
+    const p0 = 3 * I[t3], p1 = 3 * I[t3 + 1], p2 = 3 * I[t3 + 2];
+    const minX = Math.min(P[p0], P[p1], P[p2]) - pad;
+    const minY = Math.min(P[p0 + 1], P[p1 + 1], P[p2 + 1]) - pad;
+    const minZ = Math.min(P[p0 + 2], P[p1 + 2], P[p2 + 2]) - pad;
+    const maxX = Math.max(P[p0], P[p1], P[p2]) + pad;
+    const maxY = Math.max(P[p0 + 1], P[p1 + 1], P[p2 + 1]) + pad;
+    const maxZ = Math.max(P[p0 + 2], P[p1 + 2], P[p2 + 2]) + pad;
+
+    let top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+      const node = stack[--top];
+      const nb = 6 * node;
+      if (B[nb] > maxX || B[nb + 3] < minX || B[nb + 1] > maxY || B[nb + 4] < minY || B[nb + 2] > maxZ || B[nb + 5] < minZ) {
+        continue;
+      }
+      const left = bvh.left[node];
+      if (left >= 0) {
+        if (top + 2 > stack.length) {
+          const grown = new Int32Array(stack.length * 2);
+          grown.set(stack);
+          stack = grown;
+        }
+        stack[top++] = left;
+        stack[top++] = left + 1;
+        continue;
+      }
+      for (let i = bvh.start[node], e = i + bvh.count[node]; i < e; i++) {
+        const tb = bvh.order[i];
+        if (tb === ta) continue;
+        const fbIdx = triFaceIdx[tb];
+        if (fbIdx === faIdx) continue;
+        const fbId = mesh.faces[fbIdx].faceId;
+        if (newFaceIds.has(fbId) && tb < ta) continue;
+        const isAdj = adjA ? adjA.has(fbId) : false;
+        if (trianglesImproperlyIntersect(P, I, ta, tb, isAdj, scaleMM)) {
+          throw new SurfaceEmbossError(
+            'GEOMETRY',
+            'SURFACE_EMBOSS_SELF_INTERSECT',
+            'emboss/deboss cap or wall surface intersects existing solid geometry.',
+          );
         }
       }
     }
@@ -1745,7 +2258,28 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const targetFaceIndices = targets.map(tf => brep.faces.indexOf(tf.face));
   const targetFaceIndexSet = new Set(targetFaceIndices);
   const allBaseFaces = facesOf(brep, 0, baseTol);
-  const allSolidTargets = resolveTargetFaces(brep, brep.faces.map(f => f.name ?? f.id));
+  const allSolidTargets = resolveTargetFaces(brep, brep.faces.map(f => f.id));
+  const targetFaceIdSet = new Set(targets.map(t => t.face.id));
+  const targetVertexIdSet = new Set<string>();
+  {
+    const loopMap = new Map(brep.loops.map(l => [l.id, l]));
+    const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
+    const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+    for (const tf of targets) {
+      for (const lid of tf.face.loops) {
+        const lp = loopMap.get(lid);
+        if (!lp) continue;
+        for (const cid of lp.coedges) {
+          const ce = coedgeMap.get(cid);
+          const ed = ce ? edgeMap.get(ce.edge) : undefined;
+          if (ed) {
+            targetVertexIdSet.add(ed.vertices[0]);
+            targetVertexIdSet.add(ed.vertices[1]);
+          }
+        }
+      }
+    }
+  }
 
   const { perFaceCuts } = projectAndFitRings(
     brep, rings, targets, projection, dir, basisFrame, signedDepth, wantsOffset,
@@ -2035,7 +2569,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
     const gf = allBaseFaces[item.brepIdx];
 
     const ratio = checkOffsetCurvatureAndClearance(
-      tf, item.region, gf.surf, signedDepth, allBaseFaces, allSolidTargets, scaleMM, baseTol,
+      tf, gf, item.region, gf.surf, signedDepth, allSolidTargets, targetFaceIdSet, brep.vertices, targetVertexIdSet, scaleMM, baseTol,
     );
     minCurvatureRatio = Math.min(minCurvatureRatio, ratio);
 
@@ -2218,6 +2752,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
       check.issues[0] ?? 'stitched emboss/deboss solid failed strict B-rep validation.',
     );
   }
+  checkEmbossMeshSelfIntersection(outBrep, new Set([...embossedFaceNames, ...wallFaceNames]), scaleMM);
 
   return {
     brep: outBrep,
