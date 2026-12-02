@@ -14,8 +14,6 @@ import { weldVertices } from '../mesh/facet-brep.js';
 export const STEP_BASE_ACCURACY_MM = 1e-6;
 export const AP214 = 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }';
 export const AP242 = 'AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }';
-export const MESH_PLANAR_TRIANGLES = 5000;
-export const MESH_PLANAR_LIMIT = 250_000;
 
 export const real = (x: number): string => {
   if (!Number.isFinite(x)) throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
@@ -170,8 +168,13 @@ export function planarFacets(brep: Brep): Brep {
   return planar(brep.faces, brep.bodies[0]?.id ?? brep.source.id);
 }
 
-/** Validate and classify a list of B-reps into exact B-rep solids and AP242 tessellated meshes. */
-export function prepareStepBreps(originals: readonly Brep[], mode: 'auto' | 'tessellated' | 'planar'): {
+/** Validate and classify a list of B-reps into exact B-rep solids/sheets and AP242 tessellated meshes. */
+export function prepareStepBreps(
+  originals: readonly Brep[],
+  mode: 'auto' | 'tessellated' | 'planar',
+  planarTriangles = 5000,
+  planarLimit = 250_000,
+): {
   given: Brep[];
   breps: Brep[];
   meshes: Brep[];
@@ -190,11 +193,16 @@ export function prepareStepBreps(originals: readonly Brep[], mode: 'auto' | 'tes
     if (mode === 'planar') throw new BrepError('INPUT', 'STEP: a body with mesh and exact faces goes out tessellated (AP242) only');
     const copy = facetedCopy(b, 64); mixed.add(copy); return copy;
   });
-  const tessellate = (b: Brep) => facetOnly(b) && (mode === 'tessellated' || mixed.has(b) || b.bodies.some(x => x.kind === 'sheet') || (mode === 'auto' && facetTriangles(b) > MESH_PLANAR_TRIANGLES));
+  const tessellate = (b: Brep) => facetOnly(b) && (mode === 'tessellated' || mixed.has(b) || b.bodies.some(x => x.kind === 'sheet') || (mode === 'auto' && facetTriangles(b) > planarTriangles));
   const meshes = given.filter(tessellate);
-  for (const b of given) if (!tessellate(b) && facetOnly(b) && facetTriangles(b) > MESH_PLANAR_LIMIT) throw new BrepError('INPUT', `STEP: a mesh body of ${facetTriangles(b)} triangles is too large for planar faces (at most ${MESH_PLANAR_LIMIT}); write it tessellated (AP242)`);
+  for (const b of given) if (!tessellate(b) && facetOnly(b) && facetTriangles(b) > planarLimit) throw new BrepError('INPUT', `STEP: a mesh body of ${facetTriangles(b)} triangles is too large for planar faces (at most ${planarLimit}); write it tessellated (AP242)`);
   const breps = given.filter(b => !tessellate(b)).map(planarFacets);
   return { given, breps, meshes };
+}
+
+export interface StepShapes {
+  readonly solids: string[];
+  readonly surfaces: string[];
 }
 
 export interface StepEntityBuilder {
@@ -203,15 +211,16 @@ export interface StepEntityBuilder {
   point(p: readonly number[]): string;
   direction(d: readonly number[]): string;
   placement(o: Point, z: Point, x: Point, label?: string): string;
+  shapesOf(brep: Brep): StepShapes;
   solidsOf(brep: Brep): string[];
   tessellatedOf(b: Brep): string[];
 }
 
-export function createStepEntityBuilder(): StepEntityBuilder {
+export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
   const lines: string[] = [];
   let next = 1;
   const add_ = (entity: string): string => { const id = `#${next++}`; lines.push(`${id}=${entity};`); return id; };
-  const point = createVec3EntityCache("CARTESIAN_POINT('',", add_, 256);
+  const point = createVec3EntityCache("CARTESIAN_POINT('',", add_, pointCap);
   const direction = createVec3EntityCache("DIRECTION('',", add_, 64);
   const placement = (o: Point, z: Point, x: Point, label = '') => add_(`AXIS2_PLACEMENT_3D(${label ? unicodeNameText(label) : "''"},${point(o)},${direction(z)},${direction(x)})`);
 
@@ -274,7 +283,7 @@ export function createStepEntityBuilder(): StepEntityBuilder {
     });
   }
 
-  function solidsOf(brep: Brep): string[] {
+  function shapesOf(brep: Brep): StepShapes {
     const vertexId = new Map<string, string>();
     for (const v of brep.vertices) vertexId.set(v.id, add_(`VERTEX_POINT('',${point(v.point)})`));
     const edgeId = new Map<string, string>();
@@ -306,32 +315,66 @@ export function createStepEntityBuilder(): StepEntityBuilder {
       faceId.set(f.id, add_(`ADVANCED_FACE(${unicodeNameText(f.name ?? '')},(${bounds.join(',')}),${surface},${sameSense !== voidShell ? '.T.' : '.F.'})`));
     }
     const shellOf = new Map(brep.shells.map(s => [s.id, s]));
-    return brep.bodies.filter(b => b.kind === 'solid').map(b => {
-      const shells = b.shells.map(sid => add_(`CLOSED_SHELL('',(${shellOf.get(sid)!.faces.map(fid => faceId.get(fid)).join(',')}))`));
-      if (shells.length === 1) return add_(`MANIFOLD_SOLID_BREP(${text(b.id)},${shells[0]})`);
-      const voids = shells.slice(1).map(s => add_(`ORIENTED_CLOSED_SHELL('',*,${s},.F.)`));
-      return add_(`BREP_WITH_VOIDS(${text(b.id)},${shells[0]},(${voids.join(',')}))`);
-    });
+    const solids: string[] = [];
+    const surfaces: string[] = [];
+    for (const b of brep.bodies) {
+      if (b.kind === 'solid') {
+        const shells = b.shells.map(sid => add_(`CLOSED_SHELL('',(${shellOf.get(sid)!.faces.map(fid => faceId.get(fid)).join(',')}))`));
+        if (shells.length === 1) solids.push(add_(`MANIFOLD_SOLID_BREP(${text(b.id)},${shells[0]})`));
+        else {
+          const voids = shells.slice(1).map(s => add_(`ORIENTED_CLOSED_SHELL('',*,${s},.F.)`));
+          solids.push(add_(`BREP_WITH_VOIDS(${text(b.id)},${shells[0]},(${voids.join(',')}))`));
+        }
+      } else if (b.kind === 'sheet') {
+        const shells = b.shells.map(sid => {
+          const sh = shellOf.get(sid)!;
+          return add_(`${sh.closed ? 'CLOSED_SHELL' : 'OPEN_SHELL'}('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
+        });
+        surfaces.push(add_(`SHELL_BASED_SURFACE_MODEL(${text(b.id)},(${shells.join(',')}))`));
+      }
+    }
+    return { solids, surfaces };
   }
 
-  return { lines, add_, point, direction, placement, solidsOf, tessellatedOf };
+  return { lines, add_, point, direction, placement, shapesOf, solidsOf: brep => shapesOf(brep).solids, tessellatedOf };
 }
 
-/** Write CAx-IF geometric validation properties (volume, surface area, centroid, and optional bounding box). */
+/** Extract only solid bodies/shells/faces from a mixed Brep so divergence-theorem mass ignores open sheets. */
+export function solidMassSubset(brep: Brep): Brep | null {
+  const solidBodies = brep.bodies.filter(body => body.kind === 'solid');
+  if (!solidBodies.length) return null;
+  if (solidBodies.length === brep.bodies.length) return brep;
+  const solidShellIds = new Set(solidBodies.flatMap(body => body.shells));
+  return {
+    ...brep,
+    bodies: solidBodies,
+    shells: brep.shells.filter(shell => solidShellIds.has(shell.id)),
+    faces: brep.faces.filter(face => solidShellIds.has(face.shell)),
+  };
+}
+
+/** Write CAx-IF geometric validation properties (volume/centroid for solids; surface area and bounding box for solids and sheets). */
 export function writeValidationPropertyValues(
-  values: { volume: number; area: number; centroid: Point; box?: { min: Point; max: Point } },
+  values: { volume?: number; area: number; centroid?: Point; box?: { min: Point; max: Point } },
   add_: (e: string) => string,
   shape: string,
   context: string,
   mm: string,
   name: string,
 ): void {
-  if (!(values.volume > 0)) return;
+  const hasVolume = values.volume !== undefined && values.volume > 0;
+  if (!hasVolume && !(values.area > 0)) return;
   const property = (what: string, representation: string) => { const def = add_(`PROPERTY_DEFINITION('geometric validation property',${unicodeNameText(`${what} of ${name}`)},${shape})`); add_(`PROPERTY_DEFINITION_REPRESENTATION(${def},${representation})`); };
-  const volumeUnit = add_(`DERIVED_UNIT((${add_(`DERIVED_UNIT_ELEMENT(${mm},3.)`)}))`), areaUnit = add_(`DERIVED_UNIT((${add_(`DERIVED_UNIT_ELEMENT(${mm},2.)`)}))`);
-  property('volume', add_(`REPRESENTATION('volume',(${add_(`MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(${real(values.volume)}),${volumeUnit})`)}),${context})`));
-  property('surface area', add_(`REPRESENTATION('surface area',(${add_(`MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(${real(values.area)}),${areaUnit})`)}),${context})`));
-  property('centroid', add_(`REPRESENTATION('centroid',(${add_(`CARTESIAN_POINT('centre point',(${values.centroid.map(real).join(',')}))`)}),${context})`));
+  if (hasVolume) {
+    // Plain derived units keep the mm powers readable by the declared AP214 profile and OCCT's unit select.
+    const volumeUnit = add_(`DERIVED_UNIT((${add_(`DERIVED_UNIT_ELEMENT(${mm},3.)`)}))`), areaUnit = add_(`DERIVED_UNIT((${add_(`DERIVED_UNIT_ELEMENT(${mm},2.)`)}))`);
+    property('volume', add_(`REPRESENTATION('volume',(${add_(`MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(${real(values.volume!)}),${volumeUnit})`)}),${context})`));
+    property('surface area', add_(`REPRESENTATION('surface area',(${add_(`MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(${real(values.area)}),${areaUnit})`)}),${context})`));
+    property('centroid', add_(`REPRESENTATION('centroid',(${add_(`CARTESIAN_POINT('centre point',(${values.centroid!.map(real).join(',')}))`)}),${context})`));
+  } else {
+    const areaUnit = add_(`DERIVED_UNIT((${add_(`DERIVED_UNIT_ELEMENT(${mm},2.)`)}))`);
+    property('surface area', add_(`REPRESENTATION('surface area',(${add_(`MEASURE_REPRESENTATION_ITEM('surface area measure',AREA_MEASURE(${real(values.area)}),${areaUnit})`)}),${context})`));
+  }
   if (values.box) property('bounding box', add_(`REPRESENTATION('bounding box',(${add_(`CARTESIAN_POINT('minimum point',(${values.box.min.map(real).join(',')}))`)},${add_(`CARTESIAN_POINT('maximum point',(${values.box.max.map(real).join(',')}))`)}),${context})`));
 }
 
@@ -339,15 +382,20 @@ export function writeValidationProperties(breps: readonly Brep[], add_: (e: stri
   let volume = 0, area = 0; const moment = [0, 0, 0], lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
   let qualifiedBox = true;
   for (const b of breps) {
-    if (!b.bodies.some(x => x.kind === 'solid')) continue;
-    const m = brepMassProperties(b, 1); volume += m.volume; for (let k = 0; k < 3; k++) moment[k] += m.volume * m.centroid[k];
+    const solidSubset = solidMassSubset(b);
+    const hasSheet = b.bodies.some(x => x.kind === 'sheet');
+    if (!solidSubset && !hasSheet) continue;
+    if (solidSubset) {
+      const m = brepMassProperties(solidSubset, 1); volume += m.volume; for (let k = 0; k < 3; k++) moment[k] += m.volume * m.centroid[k];
+    }
     area += brepSurfaceArea(b);
+    // (The box without a mesh, D151: a tessellation at 16 a quarter took 14 s of the 724-face wheel's 20 s export.)
     const box = stepValidationBounds(b);
     if (box) {
       for (let k = 0; k < 3; k++) { if (box.min[k] < lo[k]) lo[k] = box.min[k]; if (box.max[k] > hi[k]) hi[k] = box.max[k]; }
     } else qualifiedBox = false;
   }
-  if (!(volume > 0)) return;
-  const centroid: Point = [moment[0] / volume, moment[1] / volume, moment[2] / volume];
-  writeValidationPropertyValues({ volume, area, centroid, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) }, add_, shape, context, mm, name);
+  if (!(volume > 0) && !(area > 0)) return;
+  const centroid: Point | undefined = volume > 0 ? [moment[0] / volume, moment[1] / volume, moment[2] / volume] : undefined;
+  writeValidationPropertyValues({ ...(volume > 0 ? { volume, centroid } : {}), area, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) }, add_, shape, context, mm, name);
 }

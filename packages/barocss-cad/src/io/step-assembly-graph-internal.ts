@@ -282,7 +282,7 @@ export function resolveStepAssemblyGraph(
         if (ref === undefined) continue;
         const target = data.get(ref);
         if (!target) continue;
-        if (target.type === 'MANIFOLD_SOLID_BREP' || target.type === 'BREP_WITH_VOIDS') {
+        if (target.type === 'MANIFOLD_SOLID_BREP' || target.type === 'BREP_WITH_VOIDS' || target.type === 'SHELL_BASED_SURFACE_MODEL') {
           if (!seenSolid.has(ref)) { seenSolid.add(ref); node.solidRefs.push(ref); }
         } else if (target.type === 'TESSELLATED_SOLID' || target.type === 'TESSELLATED_SHELL') {
           if (!seenMesh.has(ref)) { seenMesh.add(ref); node.meshRefs.push(ref); }
@@ -347,7 +347,7 @@ export function resolveStepAssemblyGraph(
       if (ref === undefined) continue;
       const target = data.get(ref);
       if (!target) continue;
-      if (target.type === 'MANIFOLD_SOLID_BREP' || target.type === 'BREP_WITH_VOIDS') solidRefs.push(ref);
+      if (target.type === 'MANIFOLD_SOLID_BREP' || target.type === 'BREP_WITH_VOIDS' || target.type === 'SHELL_BASED_SURFACE_MODEL') solidRefs.push(ref);
       else if (target.type === 'TESSELLATED_SOLID' || target.type === 'TESSELLATED_SHELL') meshRefs.push(ref);
     }
     nodes.set(key, { key, rawId: label, name: label, ownReps: new Set([repRef]), solidRefs, meshRefs, occurrences: [] });

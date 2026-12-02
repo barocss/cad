@@ -53,14 +53,20 @@ test('an excluded hidden mesh cannot change or block the visible B-rep export', 
   assert.match(defaultFile.text, /AP242_/);
 });
 
-test('a hidden exact sheet that stops default STEP is outside visible-root geometry admission', () => {
+test('a hidden exact sheet exports under default STEP scope and stays excluded under visible-root scope', () => {
   const doc: StudioDoc = { ...withNode(box(), { kind: 'subd', name: 'Open quad', cage: {
     positions: [20, 0, 0, 30, 0, 0, 30, 10, 0, 20, 10, 0], faces: [[0, 1, 2, 3]],
   } }), bodies: { b2: { hidden: true } } };
-  assert.throws(() => exportStudioStep(doc, options), /contains an exact surface that STEP export does not support/);
+  const all = exportStudioStep(doc, options);
+  assert.equal(all.scope.rootBodies, 2);
+  assert.equal(all.scope.hiddenRootBodies, 1);
+  assert.equal((all.text.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length, 1);
+  assert.equal((all.text.match(/=SHELL_BASED_SURFACE_MODEL\(/g) ?? []).length, 1);
+  assert.equal((all.text.match(/=OPEN_SHELL\(/g) ?? []).length, 1);
   const visible = exportStudioStep(doc, { ...options, rootScope: 'visible' });
   assert.equal(visible.scope.excludedHiddenRootBodies, 1);
   assert.equal(visible.scope.nativeBodies, 1);
+  assert.equal((visible.text.match(/=SHELL_BASED_SURFACE_MODEL\(/g) ?? []).length, 0);
 });
 test('counts use actual infill and hidden-occurrence filtering, not candidate lengths', () => {
   const doc = { ...infill(box()), instances: [occurrence('visible', two()), { ...occurrence('hidden', two()), hidden: true }, occurrence('only-infill', infill(emptyDoc()))] };

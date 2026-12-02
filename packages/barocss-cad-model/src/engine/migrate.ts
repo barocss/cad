@@ -139,6 +139,9 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) return { error: problem };
     }
+    if (record(node) && node.kind === 'subd' && Object.hasOwn(node, 'steps') && node.steps !== undefined && node.steps !== 1 && node.steps !== 2) {
+      return { error: 'SubD refinement steps must be 1 or 2.' };
+    }
   }
   const perpendicularProblem = savedPerpendicularProblem(o.nodes);
   if (perpendicularProblem) return { error: refusal('BAD_REFERENCE', perpendicularProblem).message };

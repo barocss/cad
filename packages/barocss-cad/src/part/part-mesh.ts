@@ -46,9 +46,14 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       if (positions.length > 3 * CadPartLimits.subdVertices || faces.length > CadPartLimits.subdVertices) fail('INPUT', `a cage has at most ${CadPartLimits.subdVertices} vertices and faces`);
       if (!faces.every(x => Array.isArray(x) && x.every(v => Number.isInteger(v)))) fail('INPUT', 'cage faces must list vertex numbers');
       if (creases !== undefined && !(Array.isArray(creases) && creases.every(c => Array.isArray(c) && c.length === 2 && c.every(v => Number.isInteger(v))))) fail('INPUT', 'cage creases must be pairs of vertex numbers');
+      const steps = f.steps;
+      if (steps !== undefined && steps !== 1 && steps !== 2) fail('INPUT', 'steps must be 1 or 2');
       return () => {
         try {
-          const built = buildSubd({ positions, faces: faces as number[][], ...(creases ? { creases: creases as [number, number][] } : {}) }, { id: at });
+          const built = buildSubd(
+            { positions, faces: faces as number[][], ...(creases ? { creases: creases as [number, number][] } : {}) },
+            { id: at, ...(steps !== undefined ? { steps } : {}) },
+          );
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, subd: subdSummary(built) }] };
         }
         catch (cause) { if (cause instanceof SubdError) fail(cause.code, cause.message.replace(/^SubD: /, '')); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, '')); throw cause; }
