@@ -1,6 +1,6 @@
 // Pure AST / feature-node schema types for barocss-cad-model documents.
 import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
-import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, CadPartPathSegment, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type { BendTable, Brep, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, CadPartPathSegment, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -546,6 +546,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; pathNode?: number; pathPiece?: number; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'import'; name: string; step: string; solids?: number }
+  | { kind: 'base-feature'; name: string; brep: Brep; units?: 'mm' }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }

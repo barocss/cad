@@ -359,6 +359,11 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'import'; readonly step: string; readonly each?: boolean }
   /**
+   * A frozen direct-edit base body (`Remove History`): preserves an exact evaluated B-rep (topology, surfaces,
+   * curves, persistent face/edge names, analytic descriptors, lineage, and units) without upstream history.
+   */
+  | { readonly kind: 'base-feature'; readonly name?: string; readonly brep: Brep; readonly units?: 'mm' }
+  /**
    * A closed triangle mesh (an STL or OBJ file's, in mm): `positions` x, y, z per vertex, `indices` three a
    * triangle. `representation: 'facets'` (new imports, F0): facet faces, the mesh grouped into regions named
    * `${id}.region${k}`. Absent (or 'planar', documents made before F0): a planar solid, triangles flat against

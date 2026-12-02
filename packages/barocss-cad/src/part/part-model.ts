@@ -97,6 +97,7 @@ import { joineryOperation } from './part-joinery.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
+import { transformFaceBrep } from '../features/transform-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
 import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } from './part-frame.js';
 import type { EndpointBead } from './part-frame.js';
@@ -1417,6 +1418,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         return fail('PARAMETER', 'Offset face needs a nonzero signed distance within the modeling range.');
       // Register authored dependencies before the evaluator captures cache inputs.
       const hole = ref(f.target, 'target').author;
+      let baseCursor = hole;
+      const baseSeen = new Set<string>();
+      while (baseCursor?.kind === 'offset-face' && !baseSeen.has(baseCursor.id)) {
+        baseSeen.add(baseCursor.id);
+        baseCursor = ref(baseCursor.target, 'base-feature offset parent').author;
+      }
+      const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
         && originalPolygonPrism(f.target, target[0], t, 'Offset polygon stock');
@@ -1507,12 +1515,40 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const offset = offsetBoxWallAfterOffsetIfAdmitted(brep, source, face, firstOffset.distance, distance);
           if (offset) return one({ kind: 'brep', brep: offset });
         }
-        const offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
+        let offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
           ?? offsetCircularWallIfAdmitted(brep, face, distance)
           ?? offsetBoreWallIfAdmitted(brep, face, distance)
           ?? offsetPrismWallIfAdmitted(brep, face, distance, polygonOffset)
-          ?? (boxWallOffset ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
-          ?? offsetBoxCapIfAdmitted(brep, face, distance) ?? offsetDraftedFace(brep, face, distance);
+          ?? (boxWallOffset || baseFeatureBacked ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
+          ?? offsetBoxCapIfAdmitted(brep, face, distance);
+        if (!offset && baseFeatureBacked) {
+          try {
+            offset = offsetDraftedFace(brep, face, distance);
+          } catch {
+            offset = undefined;
+          }
+          if (!offset) {
+            const matches = brep.faces.filter(candidate => candidate.name === face);
+            if (matches.length !== 1) return fail('REFERENCE', `Offset face: face ${face} is missing or ambiguous on the base feature.`);
+            const geo = faceGeometry(matches[0]);
+            if (geo.kind !== 'plane') return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
+            try {
+              offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
+            } catch (cause) {
+              if (cause instanceof BrepError) {
+                const msg = cause.message.replace(/^B-rep: /, '');
+                const code = cause.code === 'INPUT' ? 'INPUT'
+                  : msg.startsWith('SELECTION:') ? 'SELECTION'
+                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                  : 'GEOMETRY';
+                return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+              }
+              throw cause;
+            }
+          }
+        } else if (!offset) {
+          offset = offsetDraftedFace(brep, face, distance);
+        }
         return one({ kind: 'brep', brep: offset });
       };
     }
@@ -1759,7 +1795,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
     case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-path-flange': case 'sheet-bead': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
-    case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
+    case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
       const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, projRef = f.projectedCurve as unknown, names = f.names as unknown;

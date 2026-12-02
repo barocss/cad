@@ -858,9 +858,19 @@ export function useStudioSessionController() {
         measureReady: () => measureNativeReady.current,
         measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
         immediate: candidate => {
+          const open = openIntent.current, ownerDoc = docNow.current;
+          const prevNodes = new Set(ownerDoc.nodes);
+          const newBaseIdx = candidate.nodes.findIndex(n => n.kind === 'base-feature' && !prevNodes.has(n));
           engine.evaluate(candidate, revision.current++).then(result => {
-            if (!result) return;
-            if (result.ok) commit(candidate); else setToast(result.error);
+            if (!result || openIntent.current !== open || docNow.current !== ownerDoc) return;
+            if (result.ok) {
+              if (!commit(candidate)) return;
+              if (newBaseIdx >= 0) {
+                const bodyIdx = result.bodies.findIndex(b => b.ref?.node === newBaseIdx);
+                setSelection(bodyIdx >= 0 ? { faces: [], edges: [], bodies: [bodyIdx] } : emptySel);
+                setEditNode(null);
+              }
+            } else setToast(result.error);
           });
         },
         feature: ({ command, cutSource }) => ({
@@ -1073,14 +1083,14 @@ export function useStudioSessionController() {
       },
     },
     changes: {
-      canChangeDocument, commit, setSelection, captureOwner: () => {
+      canChangeDocument, commit, setSelection, setEditNode, captureOwner: () => {
         const open = openIntent.current;
         return () => openIntent.current === open && ownsEvaluatedSource() && shownDocNow.current === shownDoc;
       },
     },
     onNotice: (message, options) => setToast(options?.acceptedDocument ? { ...message, documentSource: { doc: docNow.current } } : message),
   });
-  const { deleteNode, separate, reorder, toggleSuppress, cascade, setCascade, deleteCascade, deleteSelection } = featureHistory;
+  const { deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection } = featureHistory;
   const sketchSection = sectionSketchAction({
     section: { current: sectionRef, live: sectionLive, value: section, exact: sectionExact, exactShown: sectionExactShown, hasExclusions: !!excludedSectionInstances.length },
     model: { doc, evaluated, bodies, ready: fresh && !busy, ownsEvaluation: ownsEvaluatedSource, canChangeDocument },
@@ -2475,7 +2485,7 @@ export function useStudioSessionController() {
     sketchSession, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
     editNode, setEditNode, nodeEditorDraft, reportNodeEditorDraft, openFromHistory, closeHistoryEditor,
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,
-    deleteNode, separate, reorder, toggleSuppress, cascade, setCascade, deleteCascade, deleteSelection,
+    deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection,
     workspaceModeExit, requestWorkspace, requestSketchWorkspace,
     project, versionsVisible, compareBase, setCompareBase, compareOverlay, evaluateVersion, checkpointReview,
     versionActions, candidateReview, candidateAvailable, hideCandidatePreview, toggleCandidatePreview,

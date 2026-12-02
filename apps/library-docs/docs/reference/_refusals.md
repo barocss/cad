@@ -538,7 +538,7 @@
 | `[NOT_PLANAR]` | `robot` | … is not a turn about the pin's axis direction |
 | `[NOT_READ]` | `chat`, `engine` | … could not be read: … |
 | `[NO_BASELINE]` | `team` | no baseline …; baselines: … |
-| `[NO_BODY]` | `engine` | There are no visible root or placed bodies to export. |
+| `[NO_BODY]` | `app`, `engine` | Select one body to remove its history. |
 | `[NO_CHANGE]` | `app`, `team` | It is already there. |
 | `[NO_CLOSURE]` | `robot` | … at … rad: the loop does not close (its pin … mm apart after … steps) |
 | `[NO_CUT]` | `assembly` | No cut "…"; cuts: …. |
@@ -584,6 +584,9 @@
 | `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
 | `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
 | `[REFUSED]` | `sketch` | Driven sketch: the edit changes a hole, region or side identity/order |
+| `[REMOVE_HISTORY_DEPENDENCY]` | `app` | Internal error: surviving feature references removed node …. |
+| `[REMOVE_HISTORY_INVALID]` | `app` | Cannot freeze body …: current B-rep is invalid (…). |
+| `[REMOVE_HISTORY_UNSUPPORTED]` | `app` | Remove History requires an exact B-rep body. Convert faceted mesh bodies to B-Rep first. |
 | `[RESULT_NOT_OK]` | `team` | … cites …, which is ……: not a result to approve on |
 | `[RING_ROW]` | `engine` | a ring row is an object { id, shaftDiameterMM, grooveDiameterMM, grooveWidthMM, source \| estimate: true } |
 | `[RING_ROW_UNKNOWN]` | `engine` | a retaining ring names the row "…", which the document's ring rows do not hold (rows: …) |

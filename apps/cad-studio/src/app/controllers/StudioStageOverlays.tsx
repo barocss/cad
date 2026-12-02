@@ -70,7 +70,7 @@ export function StudioStageOverlays({
     palette, setPalette, ctx, start, help, setHelp,
     navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
-    toggleSuppress, reorder, deleteNode,
+    toggleSuppress, reorder, deleteNode, removeHistory,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
     shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection,
     selectOther, setSelectOther, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate,
@@ -432,7 +432,7 @@ export function StudioStageOverlays({
           beginSkeleton: skel.begin,
           setSelection,
         }}
-        history={{ toggleSuppress, reorder, setMarker, deleteNode }}
+        history={{ toggleSuppress, reorder, setMarker, deleteNode, removeHistory }}
       />
       <ViewContextMenu
         model={{

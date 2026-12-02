@@ -712,8 +712,28 @@ export const VentNodeSchema = NodeExtrasSchema.extend({
   spokeCount: NonNegativeIntSchema.optional(),
 });
 
+export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('base-feature'),
+  name: z.string(),
+  brep: z.object({
+    format: z.literal('barocss-brep'),
+    version: z.literal(0),
+    lengthUnit: z.literal('mm'),
+    source: z.object({ family: z.string(), id: z.string() }),
+    bodies: z.array(z.unknown()).min(1),
+    shells: z.array(z.unknown()).min(1),
+    faces: z.array(z.unknown()).min(1),
+    loops: z.array(z.unknown()),
+    coedges: z.array(z.unknown()),
+    edges: z.array(z.unknown()),
+    vertices: z.array(z.unknown()),
+  }).passthrough(),
+  units: z.literal('mm').optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
+  BaseFeatureNodeSchema,
   ExtrudeNodeSchema,
   ThinExtrudeNodeSchema,
   RevolveNodeSchema,

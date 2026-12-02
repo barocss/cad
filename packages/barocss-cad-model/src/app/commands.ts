@@ -13,6 +13,7 @@ import { deleteFaceCommand } from './deleteFaceCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
+import { removeHistoryCommand } from './removeHistoryCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
@@ -1304,6 +1305,7 @@ const allCommands: Command[] = [
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,
+  removeHistoryCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {
