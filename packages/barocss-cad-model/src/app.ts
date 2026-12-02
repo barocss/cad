@@ -51,3 +51,4 @@ export {
   type FaceProvenanceRef,
   type ResolvedFaceSource,
 } from './app/faceProvenance';
+export * from './app/unitProvenance';

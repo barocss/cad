@@ -12,9 +12,10 @@ import {
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { selectedBodies, refOf, type Selection } from '@barocss/cad-model/app/commands';
 import { BODY_COLOURS, bodyMaterialOf, bodyName, lookOf, withLook } from '@barocss/cad-model/app/bodies';
+import { bodyIdentityProvenance, bodyUnitProvenance, inertiaGmm2ToKgM2, massGToKg } from '@barocss/cad-model/app';
 import { inertiaAbout, sig3 } from '@barocss/cad-model/app/mass';
 import { measureItem } from '@barocss/cad-model/app/measure';
-import { boundsOf } from '@barocss/cad-model/engine/bounds';
+import { bodyBounds, boundsOf, nativeBoundsOf } from '@barocss/cad-model/engine/bounds';
 import { MATERIALS } from '@barocss/cad-model/library/materials';
 import { briefMaterial } from '@barocss/cad-model/chat/brief';
 import { fastenerName, fastenerThread } from '@barocss/cad-model/app/fasteners';
@@ -162,7 +163,11 @@ export function SelectionInspector({ model, selection, materialSettings, display
           <div id={faceScopeId} className="muted small" style={{ overflowWrap: 'anywhere' }} aria-label="Face property and colour target">Target: {bodyName(doc, sel1.body)} ({sel1.body.key}) · {sel1.face.nativePlaneName ?? sel1.face.name}{faces > 1 ? ' — first selected face only' : ''}</div>
           <div className="kv">Type <b>{faceGeometry?.label}</b></div>
           {faceGeometry?.normal && <div className="kv">Normal <b>{faceGeometry.normal.map(v => String(Math.round(v * 1000) / 1000)).join(', ')}</b></div>}
-          <div className="kv">Area <b>{fmt(Math.round(sel1.face.area * 100) / 100)} mm²</b></div>
+          {(() => {
+            const faceMeasured = measureItem(sel1.body.mesh, { body: selection.faces[0].body, face: selection.faces[0].face });
+            const faceArea = faceMeasured.area ?? sel1.face.area;
+            return <div className="kv" aria-label="Face area" title={faceMeasured.areaBasis === 'display mesh' ? 'Curved display mesh triangle sum' : faceMeasured.areaBasis === 'native' ? 'Exact native B-rep surface area' : undefined}>Area <b>{quantityText(faceArea, fmt(Math.round(faceArea * 100) / 100))} mm²{faceMeasured.areaBasis === 'display mesh' ? ' (mesh)' : ''}</b></div>;
+          })()}
           {sel1.face.radius !== undefined && <div className="kv">Radius <b>{fmt(Math.round(sel1.face.radius * 1000) / 1000)} mm</b></div>}
           {(() => { const b = bodies[selection.faces[0]?.body], name = sel1.face.name, faces = b ? lookOf(doc, b).faces ?? {} : {}, cur = faces[name];
             const set = (c?: string) => { if (!b) return; const next = { ...faces }; if (c) next[name] = c; else delete next[name]; commit(withLook(doc, b, { faces: Object.keys(next).length ? next : undefined })); };
@@ -215,8 +220,8 @@ export function SelectionInspector({ model, selection, materialSettings, display
           {(() => { const it = measureItem(sel1.body.mesh, { body: selection.edges[0].body, edge: selection.edges[0].edge }); return <>
             <div className="kv">Type <b>{it.label}</b></div>
             {it.label === 'Arc' && <div className="hint">Selected arc segment · values describe this edge, not the whole source curve.</div>}
-            {it.length !== undefined && <div className="kv">Length <b>{fmt(Math.round(it.length * 100) / 100)} mm</b></div>}
-            {it.radius !== undefined && <div className="kv">Radius <b>{fmt(Math.round(it.radius * 1000) / 1000)} mm</b></div>}
+            {it.length !== undefined && <div className="kv" aria-label="Edge length" title={it.lengthBasis === 'display mesh' ? 'Display polyline chord sum' : it.lengthBasis === 'native' ? 'Exact native B-rep curve length' : undefined}>Length <b>{quantityText(it.length, fmt(Math.round(it.length * 100) / 100))} mm{it.lengthBasis === 'display mesh' ? ' (mesh)' : ''}</b></div>}
+            {it.radius !== undefined && <div className="kv">Radius <b>{quantityText(it.radius, fmt(Math.round(it.radius * 1000) / 1000))} mm</b></div>}
           </>; })()}
           {sel1.edge.axis && <div className="kv">Direction <b>{sel1.edge.axis.toUpperCase()}</b></div>}
           <div className="kv">
@@ -251,16 +256,17 @@ export function SelectionInspector({ model, selection, materialSettings, display
             {selBadge && <span className={`mass-badge ${selBadge.tone}`}>{selBadge.label}</span>}
           </div>
           {selMass && (() => {
-            const box = boundsOf(selBodies);
+            const box = nativeBoundsOf(selBodies);
             return <div className="selection-mass-summary">
               <MassSummarySection scope="selection" summary={selMass} bodies={bodies} onSelectBody={selectBodyIndex} />
-              {selMass.kind !== 'pending' && <div className="kv">Bounds <b>{[0, 1, 2].map(k => quantityText(box.max[k] - box.min[k], fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100))).join(' × ')}</b></div>}
+              {selMass.kind !== 'pending' && <div className="kv" title={box.basis === 'native' ? 'Exact native B-rep enclosing bounds' : 'Display mesh bounding box'}>Bounds <b>{[0, 1, 2].map(k => quantityText(box.max[k] - box.min[k], fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100))).join(' × ')} mm{box.basis === 'display mesh' ? ' (mesh)' : ''}</b></div>}
             </div>;
           })()}
           {selBodies.slice(0, 1).map(b => {
-            const { min, max } = b.mesh.bounds, look = lookOf(doc, b), area = b.area ?? b.mesh.faces.reduce((t, f) => t + f.area, 0);
+            const bb = bodyBounds(b), { min, max } = bb, look = lookOf(doc, b), area = b.area ?? b.mesh.faces.reduce((t, f) => t + f.area, 0);
             if (b.family === 'point-cloud') {
               const opacityPct = Math.round((look.opacity ?? 1) * 100);
+              const pcUnits = bodyUnitProvenance(doc, b), pcRef = b.ref ? `n${b.ref.node}.${b.ref.side}` : b.key;
               return <div key={b.key}>
                 <label className="kv">Name <input className="kv-input" aria-label="Name" key={b.key + bodyName(doc, b)} defaultValue={bodyName(doc, b)}
                   onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }}
@@ -272,14 +278,17 @@ export function SelectionInspector({ model, selection, materialSettings, display
                     onChange={e => { const pct = Number(e.currentTarget.value); commit(withLook(doc, b, { opacity: pct >= 100 ? undefined : pct / 100 })); }} />
                   <span className="mono">{opacityPct}%</span>
                 </span></label>
-                <label className="kv"><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
+                <label className="kv"><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])} mm{bb.basis === 'display mesh' ? ' (mesh)' : ''}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
                 <div className="kv" aria-label="Body topology">Type <b>{bodyTopologyLabel(b)}</b></div>
+                <div className="kv" aria-label="Body identity">Identity <b>{b.key} · {pcRef}</b></div>
+                <div className="kv" aria-label="Body units">Units <b>{pcUnits.summary}</b></div>
                 <PointCloudInspector doc={doc} body={b} commit={commit} onFit={fitBounds} />
               </div>;
             }
             const mat = bodyMaterialOf(doc, b), own = mat.assumed ? density : mat.material;
             const unresolved = mat.unresolved !== undefined || mat.invalid;
             const massState = classifyBodyMass(doc, b, density.density);
+            const idProv = bodyIdentityProvenance(doc, b, material);
             return <div key={b.key}>
             <label className="kv">Name <input className="kv-input" aria-label="Name" key={b.key + bodyName(doc, b)} defaultValue={bodyName(doc, b)}
               onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }}
@@ -300,8 +309,10 @@ export function SelectionInspector({ model, selection, materialSettings, display
                 <span className="mono">{opacityPct}%</span>
               </span></label>;
             })()}
-            <label className="kv"><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
+            <label className="kv" title={bb.basis === 'native' ? 'Exact native B-rep enclosing bounds (mm)' : 'Display mesh bounding box (mm)'}><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])} mm{bb.basis === 'display mesh' ? ' (mesh)' : ''}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
             <div className="kv" aria-label="Body topology">Type <b>{bodyTopologyLabel(b)}</b></div>
+            <div className="kv" aria-label="Body identity" title={`Body key ${idProv.bodyKey}, feature ref ${idProv.featureRef}, look key ${idProv.lookKey}`}>Identity <b>{idProv.bodyKey} · {idProv.featureRef}</b></div>
+            <div className="kv" aria-label="Body units" title={`Applied system: ${idProv.units.appliedSystem}; source unit: ${idProv.units.sourceUnit}`}>Units <b>{idProv.units.summary}</b></div>
             <div className="kv muted" aria-label="Native boundaries">{nativeBoundaryLabel(b)}</div>
             {b.sweepFit && <div className="kv" aria-label="Sweep sampled deviation">Sweep fit · sampled <b>{sig3(b.sweepFit.sampledDeviationMM)} / {sig3(b.sweepFit.fitTargetMM)} mm</b></div>}
             {/* (O18: a mass still being worked out reads "…", never 0 or the last revision's.) */}
@@ -323,16 +334,25 @@ export function SelectionInspector({ model, selection, materialSettings, display
                   commit(withLook(doc, b, { material: id }));
                 }}>{unresolved && <option disabled value={mat.unresolved ?? ''}>Unresolved · {mat.unresolved ?? 'Invalid ID'}</option>}{MATERIALS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
               {!unresolved && own.id !== material && <div className="kv"><span /><button className="ghost small" onClick={() => setMaterial(own.id)} data-tip="Default material" data-tip-desc="Bodies without a material of their own use it">Use as default</button></div>}
+              <div className="kv" aria-label="Material density" title={idProv.material.densitySource ? `Source: ${idProv.material.densitySource}${idProv.material.estimate ? ' (catalog estimate)' : ''}` : undefined}>
+                <span>Density{idProv.material.id ? <span className="muted"> · {idProv.material.id}</span> : null}</span>
+                <b>{idProv.material.densityGPerCm3 !== null ? `${idProv.material.densityGPerCm3} g/cm³` : 'Unknown'}</b>
+              </div>
             {(() => { const top = evaluated.nodes[refOf(b).node], made = top && 'made' in top ? top.made : undefined, sizes = fastenerSizesOf(doc), t = made?.command === 'fastener' ? fastenerThread(made.values, sizes) : null;
               return t ? <><div className="kv">Part <b>{fastenerName(made!.values, sizes)}</b></div><div className="kv">Thread <b>M{t.d}×{t.pitch} {t.hand} · {t.internal ? 'internal' : 'external'}</b></div><div className="kv muted cad-scope-row"><span>Cosmetic thread</span><InfoTip title="Cosmetic thread" desc="No helical geometry; nominal sizes only. Verify before manufacture." auditId="cosmetic-thread-note" auditKind="disclaimer" /></div></> : null; })()}
             {b.centroid ? <div className="kv">Centre of mass <b>{b.centroid.map(v => fmt(Math.round(v * 100) / 100)).join(', ')}</b></div> : b.massRef !== undefined ? <div className="kv">Centre of mass <b>…</b></div> : null}
             {massState.status === 'included' && (() => {
               const mp = massState.properties;
               const I = inertiaAt === 'origin' ? inertiaAbout(mp.inertia, mp.mass, mp.centroid, [0, 0, 0]) : mp.inertia;
+              const Isi = inertiaGmm2ToKgM2(I);
               return <details className="body-inertia" onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}><summary>Inertia details</summary>
+                {b.massMethod && <div className="kv" aria-label="Mass method">Mass method <b>{b.massMethod}</b></div>}
+                {idProv.material.densityKgPerM3 !== null && <div className="kv muted" aria-label="Density SI">Density SI <b>{idProv.material.densityKgPerM3} kg/m³</b></div>}
                 <label className="kv"><span>Inertia</span><select aria-label="Inertia about" value={inertiaAt} onChange={e => setInertiaAt(e.target.value as 'centre' | 'origin')}><option value="centre">about the centre of mass</option><option value="origin">about the origin</option></select></label>
                 <div className="kv inertia" aria-label="Moments of inertia">Ixx Iyy Izz <b>{[0, 1, 2].map(k => sig3(I[k][k])).join(' · ')} g·mm²</b></div>
                 <div className="kv inertia muted">Ixy Iyz Ixz <b>{[[0, 1], [1, 2], [0, 2]].map(([i, j]) => sig3(I[i][j], Math.max(I[0][0], I[1][1], I[2][2]))).join(' · ')}</b></div>
+                <div className="kv inertia muted" aria-label="Mass in SI">Mass SI <b>{sig3(massGToKg(mp.mass))} kg</b></div>
+                <div className="kv inertia muted" aria-label="Inertia in SI">Ixx..Izz SI <b>{[0, 1, 2].map(k => Isi[k][k].toExponential(2)).join(' · ')} kg·m²</b></div>
               </details>; })()}
             {/* (The kernel's area over the exact surfaces, as mass properties; the display mesh's only where it cannot, said.) */}
             <div className="kv" title={b.areaBasis === 'display mesh' ? 'From the display mesh: the kernel could not integrate this body' : 'Over the exact surfaces'}>Surface area <b>{quantityText(area, fmt(Math.round(area)))} mm²{b.areaBasis === 'display mesh' ? ' (mesh)' : ''}</b></div>
@@ -376,7 +396,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
           <PointCloudInspector doc={doc} body={singlePointCloud} commit={commit} onFit={fitBounds} />
         )}
         {!sel1 && !selBodies.length && bodies.length > 0 && fresh && partMass && !singlePointCloud && (() => {
-          const box = boundsOf(bodies);
+          const box = nativeBoundsOf(bodies);
           return <div className="part-summary">
             <div className="card-title">
               <span>PART · {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'}</span>
@@ -384,7 +404,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
             </div>
             <MassSummarySection scope="part" summary={partMass} bodies={bodies} onSelectBody={selectBodyIndex} />
             {partMass.kind !== 'pending' && (
-              <label className="kv"><span>Bounds <b>{[0, 1, 2].map(k => quantityText(box.max[k] - box.min[k], fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100))).join(' × ')}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
+              <label className="kv" title={box.basis === 'native' ? 'Exact native B-rep enclosing bounds' : 'Display mesh bounding box'}><span>Bounds <b>{[0, 1, 2].map(k => quantityText(box.max[k] - box.min[k], fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100))).join(' × ')} mm{box.basis === 'display mesh' ? ' (mesh)' : ''}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
             )}
           </div>;
         })()}

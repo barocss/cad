@@ -55,7 +55,8 @@ export function InstanceLooksControls({ rows, held = [], readOnly = false, detai
               <select aria-label={`${label}Material`} className={`${CONTROL} min-w-0 truncate`} disabled={readOnly} value={look.material ?? ''} onChange={e => onSet(key, { material: e.target.value || null })}>
                 <option value="">as the part has it</option>
                 {MATERIALS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-              </select></label>
+              </select>
+              {look.material && (() => { const m = MATERIALS.find(x => x.id === look.material); return m ? <span className="muted small">{m.density} g/cm³</span> : null; })()}</label>
           </div>);
       })}
       <Collapsible defaultOpen={detailsOpen}>
