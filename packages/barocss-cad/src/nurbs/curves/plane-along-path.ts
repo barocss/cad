@@ -2,7 +2,7 @@
 // Supports normalized arc-length ratio t in [0, 1] or exact arc-length distanceMm (with fromEnd & flip).
 import { KernelError } from '../../core/barocss-error.js';
 import { curveD1Evaluator } from '../../core/derivatives.js';
-import { curveDomain, curveEvaluator, validateCurve } from '../../core/math.js';
+import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
 import type { Curve, Point } from '../../types.js';
 
@@ -89,6 +89,87 @@ function fail(code: PlaneAlongPathDiagnosticCode, detail: string, cause?: unknow
   throw new PlaneAlongPathError(code, detail, cause);
 }
 
+interface NormalizedCurveDomain {
+  readonly origCurve: Curve;
+  readonly normCurve: Curve;
+  readonly uMin: number;
+  readonly uMax: number;
+  readonly isIdentity: boolean;
+  readonly fromNorm: (tau: number) => number;
+}
+
+/** Affinely map an arbitrary validated NURBS knot domain [uMin, uMax] onto [0, 1] without losing span separation. */
+function normalizeCurveDomain(curve: Curve): NormalizedCurveDomain {
+  const p = curve.degree;
+  const n = curve.controlPoints.length;
+  const uMin = curve.knots[p];
+  const uMax = curve.knots[n];
+  if (uMin === 0 && uMax === 1) {
+    return {
+      origCurve: curve,
+      normCurve: curve,
+      uMin,
+      uMax,
+      isIdentity: true,
+      fromNorm: tau => tau,
+    };
+  }
+
+  const uSpan = uMax - uMin;
+  let toNorm: (u: number) => number;
+  let fromNorm: (tau: number) => number;
+  if (Number.isFinite(uSpan) && uSpan > 0) {
+    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : Math.min(1, Math.max(0, (u - uMin) / uSpan)));
+    fromNorm = tau => {
+      if (tau <= 0) return uMin;
+      if (tau >= 1) return uMax;
+      const raw = tau <= 0.5 ? uMin + tau * uSpan : uMax - (1 - tau) * uSpan;
+      return Math.min(uMax, Math.max(uMin, raw));
+    };
+  } else {
+    const scaleFactor = Math.max(Math.abs(uMin), Math.abs(uMax));
+    const u0s = uMin / scaleFactor;
+    const u1s = uMax / scaleFactor;
+    const spanS = u1s - u0s;
+    toNorm = u => (u <= uMin ? 0 : u >= uMax ? 1 : Math.min(1, Math.max(0, (u / scaleFactor - u0s) / spanS)));
+    fromNorm = tau => {
+      if (tau <= 0) return uMin;
+      if (tau >= 1) return uMax;
+      const s = tau <= 0.5 ? u0s + tau * spanS : u1s - (1 - tau) * spanS;
+      return Math.min(uMax, Math.max(uMin, s * scaleFactor));
+    };
+  }
+
+  const normKnots = new Array<number>(curve.knots.length);
+  for (let i = 0; i < curve.knots.length; i++) {
+    if (i <= p) {
+      normKnots[i] = 0;
+    } else if (i >= n) {
+      normKnots[i] = 1;
+    } else {
+      const k = curve.knots[i];
+      const prevK = curve.knots[i - 1];
+      const nk = k === prevK ? normKnots[i - 1] : toNorm(k);
+      if (!Number.isFinite(nk) || (k > prevK && !(nk > normKnots[i - 1])) || !(nk > 0 && nk < 1)) {
+        fail('DEGENERATE', 'Curve knot domain lacks floating-point precision to preserve distinct knot spans.');
+      }
+      normKnots[i] = nk;
+    }
+  }
+  if (curve.knots[n] > curve.knots[n - 1] && !(normKnots[n] > normKnots[n - 1])) {
+    fail('DEGENERATE', 'Curve knot domain lacks floating-point precision to preserve distinct knot spans.');
+  }
+
+  return {
+    origCurve: curve,
+    normCurve: { ...curve, knots: normKnots },
+    uMin,
+    uMax,
+    isIdentity: false,
+    fromNorm,
+  };
+}
+
 function distinctBreaks(curve: Curve): number[] {
   const [u0, u1] = curveDomain(curve);
   const breaks = [u0];
@@ -110,15 +191,20 @@ function spanSpeed(
 }
 
 function integrateG5(
+  evalPt: (u: number) => Point,
   evalD1: (u: number) => { point: Point; derivative: Point },
   a: number,
   b: number,
 ): number {
   const width = b - a;
-  const minWidth = 1e-13 * Math.max(1, Math.abs(a), Math.abs(b));
-  if (!(width > minWidth)) return 0;
+  if (!(width > 0)) return 0;
   const half = 0.5 * width;
   const mid = a + half;
+  if (!(mid > a && mid < b)) {
+    const chord = len(sub(evalPt(b), evalPt(a)));
+    if (!Number.isFinite(chord)) fail('DEGENERATE', 'Curve segment length is not finite.');
+    return chord;
+  }
   let sum = 0;
   for (let i = 0; i < 5; i++) {
     const u = i === 2 ? mid : mid + half * G5_NODES[i];
@@ -128,15 +214,20 @@ function integrateG5(
 }
 
 function integratePair(
+  evalPt: (u: number) => Point,
   evalD1: (u: number) => { point: Point; derivative: Point },
   a: number,
   b: number,
 ): { q3: number; q5: number; err: number } {
   const width = b - a;
-  const minWidth = 1e-13 * Math.max(1, Math.abs(a), Math.abs(b));
-  if (!(width > minWidth)) return { q3: 0, q5: 0, err: 0 };
+  if (!(width > 0)) return { q3: 0, q5: 0, err: 0 };
   const half = 0.5 * width;
   const mid = a + half;
+  if (!(mid > a && mid < b)) {
+    const chord = len(sub(evalPt(b), evalPt(a)));
+    if (!Number.isFinite(chord)) fail('DEGENERATE', 'Curve segment length is not finite.');
+    return { q3: chord, q5: chord, err: 0 };
+  }
   const speeds = GL7_NODES.map((node, idx) => {
     const u = idx === 3 ? mid : mid + half * node;
     return spanSpeed(evalD1, u > a && u < b ? u : mid);
@@ -152,16 +243,10 @@ function integratePair(
   return { q3, q5, err: Math.abs(q5 - q3) };
 }
 
-/** Measure exact arc length of any valid degree 1..5 NURBS curve via adaptive Gauss-Legendre quadrature. */
-export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveArcLengthTable {
-  try {
-    validateCurve(curve);
-  } catch (cause) {
-    fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
-  }
-  const tol = Number.isFinite(toleranceMm) ? Math.min(1e-4, Math.max(1e-11, toleranceMm)) : 1e-8;
-  const breaks = distinctBreaks(curve);
-  const evalD1 = curveD1Evaluator(curve);
+function measureNormalizedArcLength(normCurve: Curve, tol: number): CurveArcLengthTable {
+  const breaks = distinctBreaks(normCurve);
+  const evalPt = curveEvaluator(normCurve);
+  const evalD1 = curveD1Evaluator(normCurve);
 
   interface RawPanel {
     u0: number;
@@ -179,7 +264,7 @@ export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveAr
   for (let s = 0; s < initialCount; s++) {
     const u0 = breaks[s];
     const u1 = breaks[s + 1];
-    const { q5, err } = integratePair(evalD1, u0, u1);
+    const { q5, err } = integratePair(evalPt, evalD1, u0, u1);
     stack.push({ u0, u1, length: q5, err, depth: 0, spanIndex: s });
   }
 
@@ -191,7 +276,11 @@ export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveAr
     const work: RawPanel[] = [stack[i]];
     while (work.length > 0) {
       const p = work.pop()!;
-      const localTol = Math.max(panelTol * (p.u1 - p.u0) / Math.max(1e-15, breaks[p.spanIndex + 1] - breaks[p.spanIndex]), 1e-12 * Math.max(1, p.length));
+      const spanWidth = breaks[p.spanIndex + 1] - breaks[p.spanIndex];
+      const localTol = Math.max(
+        spanWidth > 0 ? panelTol * ((p.u1 - p.u0) / spanWidth) : 0,
+        1e-12 * Math.max(1, p.length),
+      );
       if (p.err <= localTol || p.depth >= MAX_DEPTH || totalPanels >= MAX_PANELS) {
         refined.push(p);
         continue;
@@ -201,8 +290,8 @@ export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveAr
         refined.push(p);
         continue;
       }
-      const left = integratePair(evalD1, p.u0, mid);
-      const right = integratePair(evalD1, mid, p.u1);
+      const left = integratePair(evalPt, evalD1, p.u0, mid);
+      const right = integratePair(evalPt, evalD1, mid, p.u1);
       totalPanels++;
       work.push(
         { u0: mid, u1: p.u1, length: right.q5, err: right.err, depth: p.depth + 1, spanIndex: p.spanIndex },
@@ -221,10 +310,57 @@ export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveAr
   return { totalLength: acc, breaks, panels };
 }
 
+/** Measure exact arc length of any valid degree 1..5 NURBS curve via adaptive Gauss-Legendre quadrature. */
+export function measureCurveArcLength(curve: Curve, toleranceMm = 1e-8): CurveArcLengthTable {
+  try {
+    validateCurve(curve);
+  } catch (cause) {
+    fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
+  }
+  const tol = Number.isFinite(toleranceMm) ? Math.min(1e-4, Math.max(1e-11, toleranceMm)) : 1e-8;
+  const norm = normalizeCurveDomain(curve);
+  const normTable = measureNormalizedArcLength(norm.normCurve, tol);
+  if (norm.isIdentity) return normTable;
+
+  const breaks = distinctBreaks(curve);
+  const panels: CurveArcLengthPanel[] = [];
+  let carryLength = 0;
+  for (const np of normTable.panels) {
+    const u0 = norm.fromNorm(np.u0);
+    const u1 = norm.fromNorm(np.u1);
+    const lenWithCarry = carryLength + np.length;
+    if (u1 > u0) {
+      const s0 = panels.length > 0 ? panels[panels.length - 1].s1 : 0;
+      const s1 = s0 + lenWithCarry;
+      panels.push({ u0, u1, s0, s1, length: lenWithCarry, spanIndex: np.spanIndex });
+      carryLength = 0;
+    } else if (panels.length > 0) {
+      const prev = panels[panels.length - 1];
+      const length = prev.length + lenWithCarry;
+      panels[panels.length - 1] = { ...prev, s1: prev.s0 + length, length };
+      carryLength = 0;
+    } else {
+      carryLength = lenWithCarry;
+    }
+  }
+  if (panels.length === 0) {
+    panels.push({
+      u0: norm.uMin,
+      u1: norm.uMax,
+      s0: 0,
+      s1: normTable.totalLength,
+      length: normTable.totalLength,
+      spanIndex: 0,
+    });
+  }
+  return { totalLength: normTable.totalLength, breaks, panels };
+}
+
 /** Invert arc length s in [0, totalLength] to curve parameter u via safeguarded Newton-Raphson. */
 function invertArcLength(
   curve: Curve,
   table: CurveArcLengthTable,
+  evalPt: (u: number) => Point,
   evalD1: (u: number) => { point: Point; derivative: Point },
   sTarget: number,
   tolMm: number,
@@ -247,34 +383,52 @@ function invertArcLength(
   if (localTarget >= panel.length) return panel.u1;
 
   const invTol = Math.min(1e-10, tolMm * 0.01);
-  if (localTarget <= invTol) return panel.u0;
-  if (localTarget >= panel.length - invTol) return panel.u1;
 
   let lo = panel.u0;
   let hi = panel.u1;
   let u = lo + (hi - lo) * (localTarget / panel.length);
+  if (!(u > lo && u < hi)) u = 0.5 * (lo + hi);
 
-  for (let iter = 0; iter < 48; iter++) {
-    if (u - panel.u0 <= 1e-13 * Math.max(1, Math.abs(panel.u0), Math.abs(panel.u1))) return panel.u0;
-    if (panel.u1 - u <= 1e-13 * Math.max(1, Math.abs(panel.u0), Math.abs(panel.u1))) return panel.u1;
-    const sCur = integrateG5(evalD1, panel.u0, u);
-    const res = sCur - localTarget;
-    if (Math.abs(res) <= invTol || hi - lo <= 1e-13 * Math.max(1, Math.abs(u))) break;
-    if (res < 0) lo = u;
-    else hi = u;
+  let bestU = localTarget <= 0.5 * panel.length ? lo : hi;
+  let bestAbsErr = Math.min(localTarget, panel.length - localTarget);
 
-    // Safeguarded Newton step using analytic curve speed at interior parameter u.
-    let next = 0.5 * (lo + hi);
-    if (u > panel.u0 && u < panel.u1) {
-      const speed = spanSpeed(evalD1, u);
-      if (speed > 1e-12) {
-        const candidate = u - res / speed;
-        if (candidate > lo && candidate < hi) next = candidate;
+  if (u > lo && u < hi) {
+    for (let iter = 0; iter < 64; iter++) {
+      const sCur = integrateG5(evalPt, evalD1, panel.u0, u);
+      const res = sCur - localTarget;
+      const absRes = Math.abs(res);
+      if (absRes < bestAbsErr) {
+        bestAbsErr = absRes;
+        bestU = u;
       }
+      if (absRes <= invTol) break;
+
+      if (res < 0) lo = u;
+      else hi = u;
+
+      const mid = 0.5 * (lo + hi);
+      if (!(mid > lo && mid < hi)) break;
+
+      // Safeguarded Newton step using analytic curve speed at interior parameter u.
+      let next = mid;
+      if (u > panel.u0 && u < panel.u1) {
+        const speed = spanSpeed(evalD1, u);
+        if (speed > 1e-12) {
+          const candidate = u - res / speed;
+          if (candidate > lo && candidate < hi && candidate !== u) next = candidate;
+        }
+      }
+      u = next;
     }
-    u = next;
   }
-  return u;
+
+  if (bestAbsErr > tolMm) {
+    fail(
+      'BUDGET',
+      `Arc-length inversion could not meet tolerance (${tolMm} mm; remaining error ${bestAbsErr.toExponential(3)} mm).`,
+    );
+  }
+  return bestU;
 }
 
 /** Evaluate point and unit tangent safely inside a smooth span [spanLo, spanHi], handling C0 knots and degenerate endpoints. */
@@ -306,14 +460,14 @@ function evalSpanState(
   }
 
   // At span boundary (possibly C0 knot or endpoint): try direct first if endpoint, else step strictly inward.
-  const epsSteps = [1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3];
+  const epsSteps = [1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 0.1, 0.5];
   const dir = side === 'right' ? 1 : -1;
   // Direct evaluation works at curve endpoints and C1+ interior knots, but for C0 interior knots it throws.
   const direct = tryTangent(u);
   if (direct) return { point, tangent: direct };
 
   for (const frac of epsSteps) {
-    const shifted = Math.min(spanHi - 1e-15 * width, Math.max(spanLo + 1e-15 * width, u + dir * frac * width));
+    const shifted = Math.min(spanHi, Math.max(spanLo, u + dir * frac * width));
     if (shifted > spanLo && shifted < spanHi) {
       const t = tryTangent(shifted);
       if (t) return { point, tangent: t };
@@ -411,10 +565,16 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
     fail('INPUT', 'flip must be a boolean.');
   }
 
+  try {
+    validateCurve(curve);
+  } catch (cause) {
+    fail('INPUT', cause instanceof Error ? cause.message : 'Invalid NURBS curve.', cause);
+  }
   const tolMm = options.toleranceMm !== undefined && Number.isFinite(options.toleranceMm)
     ? Math.min(1e-4, Math.max(1e-11, options.toleranceMm))
     : 1e-8;
-  const table = measureCurveArcLength(curve, tolMm);
+  const norm = normalizeCurveDomain(curve);
+  const table = measureNormalizedArcLength(norm.normCurve, tolMm);
   if (!(table.totalLength > 1e-12)) {
     fail('DEGENERATE', 'Path curve has zero arc length.');
   }
@@ -435,9 +595,14 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
   }
   sTarget = Math.min(table.totalLength, Math.max(0, sTarget));
 
-  const evalPt = curveEvaluator(curve);
-  const evalD1 = curveD1Evaluator(curve);
-  const uTarget = invertArcLength(curve, table, evalD1, sTarget, tolMm);
+  const evalPt = curveEvaluator(norm.normCurve);
+  const evalD1 = curveD1Evaluator(norm.normCurve);
+  const tauTarget = invertArcLength(norm.normCurve, table, evalPt, evalD1, sTarget, tolMm);
+  const uTarget = sTarget <= 0
+    ? norm.uMin
+    : sTarget >= table.totalLength
+      ? norm.uMax
+      : norm.fromNorm(tauTarget);
 
   const breaks = table.breaks;
   const spanCount = breaks.length - 1;
@@ -447,12 +612,13 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
   let curX = initialRmfX(curState.tangent, options.referenceDirection);
   let stepCount = 0;
 
-  if (uTarget > breaks[0]) {
+  if (tauTarget > breaks[0]) {
+    const totalDomainSpan = breaks[spanCount] - breaks[0];
     for (let s = 0; s < spanCount; s++) {
       const a = breaks[s];
       const b = breaks[s + 1];
-      if (uTarget <= a) break;
-      const segEnd = Math.min(b, uTarget);
+      if (tauTarget <= a) break;
+      const segEnd = Math.min(b, tauTarget);
       if (!(segEnd > a)) break;
 
       // Cross C0 corner from previous span into this span if tangent jumps.
@@ -463,15 +629,16 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
       }
 
       // Build adaptive RMF stations across [a, segEnd] inside smooth span [a, b].
-      const spanSteps = Math.max(MIN_RMF_STEPS_PER_SPAN, Math.ceil(64 * (segEnd - a) / Math.max(1e-15, breaks[spanCount] - breaks[0])));
+      const spanSteps = Math.max(MIN_RMF_STEPS_PER_SPAN, Math.ceil(64 * (segEnd - a) / totalDomainSpan));
       const uStack: number[] = [];
       for (let k = spanSteps; k >= 1; k--) {
-        uStack.push(a + ((segEnd - a) * k) / spanSteps);
+        uStack.push(k === spanSteps ? segEnd : a + ((segEnd - a) * k) / spanSteps);
       }
 
       let curU = a;
       while (uStack.length > 0) {
         const nextU = uStack.pop()!;
+        if (nextU <= curU) continue;
         const isSpanEnd = nextU === segEnd;
         const nextState = evalSpanState(evalPt, evalD1, nextU, a, b, isSpanEnd ? 'left' : 'right');
         const cosAngle = Math.max(-1, Math.min(1, dot(curState.tangent, nextState.tangent)));
@@ -489,7 +656,35 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
         stepCount++;
       }
 
-      if (uTarget <= b) break;
+      if (tauTarget <= b) break;
+    }
+  }
+
+  const origin: Point = [curState.point[0], curState.point[1], curState.point[2]];
+  if (sTarget > 0 && sTarget < table.totalLength && !norm.isIdentity) {
+    if ((uTarget <= norm.uMin || uTarget >= norm.uMax) && Math.min(sTarget, table.totalLength - sTarget) > tolMm) {
+      fail(
+        'DEGENERATE',
+        'Path knot parameterization lacks floating-point precision to distinguish interior station from endpoint.',
+      );
+    }
+    let origPoint: Point;
+    try {
+      origPoint = evaluateCurve(curve, uTarget);
+    } catch (cause) {
+      fail(
+        'DEGENERATE',
+        cause instanceof Error ? cause.message : 'Curve evaluation failed at mapped knot parameter.',
+        cause,
+      );
+    }
+    const paramErrMm = len(sub(origin, origPoint));
+    const paramTolMm = Math.min(1e-3, Math.max(1e-6, 0.25 * Math.min(sTarget, table.totalLength - sTarget)));
+    if (!Number.isFinite(paramErrMm) || paramErrMm > paramTolMm) {
+      fail(
+        'DEGENERATE',
+        `Path knot parameterization cannot resolve station within tolerance (parameter quantization error ${paramErrMm.toExponential(3)} mm).`,
+      );
     }
   }
 
@@ -519,7 +714,7 @@ export function evaluatePlaneAlongPath(curve: Curve, options: PlaneAlongPathOpti
 
   const ratio = table.totalLength > 0 ? sTarget / table.totalLength : 0;
   return {
-    origin: [curState.point[0], curState.point[1], curState.point[2]],
+    origin,
     normal,
     xAxis,
     yAxis,

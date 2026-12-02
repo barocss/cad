@@ -331,3 +331,178 @@ test('refusal cases: out-of-range t, distanceMm, missing/both modes, degenerate 
     features: [{ id: 'p1', kind: 'plane-along-path', path: { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [10, 0, 0]], weights: [1, 1] }, t: 1.5 }],
   }), e => e instanceof CadPartError && e.code === 'PARAMETER');
 });
+
+test('issue #1243: translated and scaled knot domains match K=0 world origins across distance, ratio, and fromEnd', () => {
+  const makeLine = (id, K, S = 1) => ({
+    kind: 'curve',
+    id,
+    degree: 1,
+    knots: [K, K, K + S, K + S],
+    controlPoints: [[0, 0, 0], [6000, 0, 0]],
+    weights: [1, 1],
+  });
+  const baseLine = makeLine('line_k0', 0, 1);
+
+  const translatedVariants = [
+    ['K=1e9', makeLine('line_1e9', 1e9, 1)],
+    ['K=-1e9', makeLine('line_neg1e9', -1e9, 1)],
+    ['K=1e9,S=1000', makeLine('line_1e9_s1000', 1e9, 1000)],
+    ['K=0,S=1e-6', makeLine('line_0_s1e_6', 0, 1e-6)],
+  ];
+
+  // Near-start (0.5 mm), middle (3000 mm), near-end (5999.5 mm), and ratio (0.2) across all modes.
+  const stationCases = [
+    { label: 'near-start distanceMm=0.5', opts: { distanceMm: 0.5 }, expectedX: 0.5 },
+    { label: 'middle distanceMm=3000', opts: { distanceMm: 3000 }, expectedX: 3000 },
+    { label: 'near-end distanceMm=5999.5', opts: { distanceMm: 5999.5 }, expectedX: 5999.5 },
+    { label: 'near-start ratio t=0.5/6000', opts: { t: 0.5 / 6000 }, expectedX: 0.5 },
+    { label: 'ratio t=0.2', opts: { t: 0.2 }, expectedX: 1200 },
+    { label: 'middle ratio t=0.5', opts: { t: 0.5 }, expectedX: 3000 },
+    { label: 'near-end ratio t=5999.5/6000', opts: { t: 5999.5 / 6000 }, expectedX: 5999.5 },
+    { label: 'near-start fromEnd distanceMm=5999.5', opts: { distanceMm: 5999.5, fromEnd: true }, expectedX: 0.5 },
+    { label: 'near-end fromEnd distanceMm=0.5', opts: { distanceMm: 0.5, fromEnd: true }, expectedX: 5999.5 },
+    { label: 'near-start fromEnd t=5999.5/6000', opts: { t: 5999.5 / 6000, fromEnd: true }, expectedX: 0.5 },
+    { label: 'near-end fromEnd t=0.5/6000', opts: { t: 0.5 / 6000, fromEnd: true }, expectedX: 5999.5 },
+  ];
+
+  for (const { label, opts, expectedX } of stationCases) {
+    const ref = evaluatePlaneAlongPath(baseLine, opts);
+    assert.ok(Math.abs(ref.origin[0] - expectedX) <= 1e-9, `K=0 ${label}: originX=${ref.origin[0]}`);
+    for (const [tag, curve] of translatedVariants) {
+      const got = evaluatePlaneAlongPath(curve, opts);
+      assertOrthonormalRightHanded(got, `${tag} ${label}`);
+      assert.ok(dist(got.origin, ref.origin) <= 1e-9, `${tag} ${label} origin=${got.origin} vs ref=${ref.origin}`);
+      assert.ok(dist(got.normal, ref.normal) <= 1e-12, `${tag} ${label} normal mismatch`);
+      assert.ok(dist(got.xAxis, ref.xAxis) <= 1e-12, `${tag} ${label} xAxis mismatch`);
+      assert.ok(dist(got.yAxis, ref.yAxis) <= 1e-12, `${tag} ${label} yAxis mismatch`);
+      assert.ok(Math.abs(got.arcLength - expectedX) <= 1e-9, `${tag} ${label} arcLength=${got.arcLength}`);
+      const uMin = curve.knots[curve.degree];
+      const uMax = curve.knots[curve.controlPoints.length];
+      assert.ok(got.parameter > uMin && got.parameter < uMax, `${tag} ${label} parameter must stay interior`);
+    }
+  }
+
+  // Curved multi-span semicircle arc translated & scaled (K=1e9, S=10) preserves world RMF frames.
+  const baseArc = quarterArcCurve(50, true);
+  const shiftedArc = { ...baseArc, id: 'arc_1e9_s10', knots: baseArc.knots.map(k => 1e9 + k * 10) };
+  const totalArcLen = measureCurveArcLength(baseArc).totalLength;
+  for (const opts of [
+    { distanceMm: 0.5 },
+    { t: 0.5 },
+    { distanceMm: 0.5, fromEnd: true },
+    { distanceMm: totalArcLen - 0.5 },
+  ]) {
+    const ref = evaluatePlaneAlongPath(baseArc, opts);
+    const got = evaluatePlaneAlongPath(shiftedArc, opts);
+    assert.ok(dist(got.origin, ref.origin) <= 1e-9, `shiftedArc origin diff: ${dist(got.origin, ref.origin)}`);
+    assert.ok(dist(got.normal, ref.normal) <= 1e-12);
+    assert.ok(dist(got.xAxis, ref.xAxis) <= 1e-12);
+    assert.ok(dist(got.yAxis, ref.yAxis) <= 1e-12);
+  }
+});
+
+test('issue #1243: exact endpoint preservation and refusal on unrepresentable knot domains', () => {
+  const lineWith = (K, S = 1) => ({
+    kind: 'curve',
+    id: `line_${K}_${String(S).replace(/[^A-Za-z0-9_-]/g, '_')}`,
+    degree: 1,
+    knots: [K, K, K + S, K + S],
+    controlPoints: [[0, 0, 0], [6000, 0, 0]],
+    weights: [1, 1],
+  });
+
+  // Truly exact endpoint behavior preserved across K=0, K=1e9, and coarse K=1e15.
+  for (const curve of [lineWith(0, 1), lineWith(1e9, 1), lineWith(1e15, 1)]) {
+    const uMin = curve.knots[curve.degree];
+    const uMax = curve.knots[curve.controlPoints.length];
+    for (const startOpts of [{ t: 0 }, { distanceMm: 0 }, { t: 1, fromEnd: true }, { distanceMm: 6000, fromEnd: true }]) {
+      const res = evaluatePlaneAlongPath(curve, startOpts);
+      assert.equal(res.parameter, uMin);
+      assert.ok(dist(res.origin, [0, 0, 0]) <= 1e-12);
+    }
+    for (const endOpts of [{ t: 1 }, { distanceMm: 6000 }, { t: 0, fromEnd: true }, { distanceMm: 0, fromEnd: true }]) {
+      const res = evaluatePlaneAlongPath(curve, endOpts);
+      assert.equal(res.parameter, uMax);
+      assert.ok(dist(res.origin, [6000, 0, 0]) <= 1e-12);
+    }
+  }
+
+  // Unrepresentable interior stations refuse explicitly with DEGENERATE diagnostic instead of snapping to 0 or 6000.
+  for (const badCurve of [
+    lineWith(1e10, 1),
+    lineWith(1e12, 1),
+    lineWith(1e15, 1),
+    lineWith(1e9, 1e-4),
+  ]) {
+    for (const badOpts of [{ distanceMm: 0.5 }, { distanceMm: 5999.5 }, { distanceMm: 0.5, fromEnd: true }, { t: 0.2 }]) {
+      assert.throws(
+        () => evaluatePlaneAlongPath(badCurve, badOpts),
+        e => e instanceof PlaneAlongPathError && e.code === 'DEGENERATE',
+        `expected DEGENERATE refusal for ${badCurve.id} ${JSON.stringify(badOpts)}`,
+      );
+    }
+  }
+
+  // Interior knot collapsing during affine domain normalization refuses cleanly.
+  const collapsedSpan = {
+    kind: 'curve',
+    id: 'collapsed_span',
+    degree: 1,
+    knots: [-1e16, -1e16, 0, 1, 1],
+    controlPoints: [[0, 0, 0], [3000, 0, 0], [6000, 0, 0]],
+    weights: [1, 1, 1],
+  };
+  assert.throws(
+    () => evaluatePlaneAlongPath(collapsedSpan, { distanceMm: 0.5 }),
+    e => e instanceof PlaneAlongPathError && e.code === 'DEGENERATE',
+  );
+
+  // evaluateCadPart surfaces refusal cleanly as CadPartError GEOMETRY instead of silent bad placement.
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'pBad', kind: 'plane-along-path', path: { degree: 1, knots: [1e15, 1e15, 1e15 + 1, 1e15 + 1], controlPoints: [[0, 0, 0], [6000, 0, 0]], weights: [1, 1] }, distanceMm: 0.5 },
+    ],
+  }), e => e instanceof CadPartError && e.code === 'GEOMETRY');
+});
+
+test('issue #1243: evaluateCadPart Sketch -> Extrude on K=1e9 near-start (0.5 mm) and near-end (5999.5 mm) planes', () => {
+  const path1e9 = {
+    degree: 1,
+    knots: [1e9, 1e9, 1e9 + 1, 1e9 + 1],
+    controlPoints: [[0, 0, 0], [6000, 0, 0]],
+    weights: [1, 1],
+  };
+  const snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'pStart', kind: 'plane-along-path', path: path1e9, distanceMm: 0.5 },
+      { id: 'skStart', kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 'pStart' },
+      { id: 'boxStart', kind: 'extrude', sketch: 'skStart', height: 4 },
+      { id: 'pEnd', kind: 'plane-along-path', path: path1e9, distanceMm: 0.5, fromEnd: true },
+      { id: 'skEnd', kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2], planeRef: 'pEnd' },
+      { id: 'boxEnd', kind: 'extrude', sketch: 'skEnd', height: 4 },
+    ],
+  });
+  assert.equal(snap.outputs.length, 2);
+
+  const boxStart = snap.outputs.find(o => o.id === 'boxStart');
+  const boxEnd = snap.outputs.find(o => o.id === 'boxEnd');
+  assert.ok(boxStart && boxEnd);
+
+  const xsStart = boxStart.brep.vertices.map(v => v.point[0]);
+  assert.ok(Math.abs(Math.min(...xsStart) - 0.5) <= 1e-6, `boxStart minX=${Math.min(...xsStart)}`);
+  assert.ok(Math.abs(Math.max(...xsStart) - 4.5) <= 1e-6, `boxStart maxX=${Math.max(...xsStart)}`);
+  assert.ok(Math.abs(massPropertiesOf(boxStart, 1).volume - 64) <= 1e-4);
+
+  const xsEnd = boxEnd.brep.vertices.map(v => v.point[0]);
+  assert.ok(Math.abs(Math.min(...xsEnd) - 5999.5) <= 1e-6, `boxEnd minX=${Math.min(...xsEnd)}`);
+  assert.ok(Math.abs(Math.max(...xsEnd) - 6003.5) <= 1e-6, `boxEnd maxX=${Math.max(...xsEnd)}`);
+  assert.ok(Math.abs(massPropertiesOf(boxEnd, 1).volume - 64) <= 1e-4);
+});
