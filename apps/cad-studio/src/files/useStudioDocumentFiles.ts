@@ -6,7 +6,6 @@ import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import { encodeStudioFile, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
 import { placedDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { placementOf } from '@barocss/cad-model/engine/placement';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import { digestOf, sha256Hex } from '@barocss/cad-model/util/digest';
@@ -14,6 +13,7 @@ import { revisionOf } from '@barocss/cad-model/util/revision';
 import { isObj } from '@barocss/cad-model/util/guards';
 import { readRender } from '@barocss/cad-model/engine/render';
 import { clearRecovery } from '../app/recovery';
+import { retireDocumentOpenNotice, type StudioNotice } from '../app/studioNotice';
 import type { EngineClient } from '../engine/client';
 import type { OpenScope } from '../state/openOwnership';
 import { currentDocumentSave } from '../state/saveOwnership';
@@ -82,7 +82,7 @@ interface StudioDocumentFileOptions {
   getUnappliedSaveHint?(): string | null;
   onUnconfirmedSave?(): void;
   fit(): void;
-  onNotice: Dispatch<SetStateAction<FriendlyError | null>>;
+  onNotice: Dispatch<SetStateAction<StudioNotice | null>>;
 }
 
 /** What Open reads, said when it is given another kind of file. */
@@ -322,7 +322,8 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   };
   const openedImport = (next: StudioDoc, name: string) => {
     if (!canOpenImport()) { sessionBlocked('opening an import'); return false; }
-    replaceDoc(next); if (docNow.current !== next) return false;
+    if (!replaceDoc(next) || docNow.current !== next) return false;
+    setToast(retireDocumentOpenNotice);
     setFileName(name); setDirty(true); fitImportedLater(); return true;
   };
   const meshImport = useMeshImport({ doc, engine, captureOwner: captureImportOwner,
@@ -367,8 +368,8 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
 
   const adoptExactWorkerDocument = (next: StudioDoc, name: string) => {
     // The standard native Open may repair references after adoption. The run needs the exact model.
-    replaceDoc(next);
-    if (docNow.current !== next) return false;
+    if (!replaceDoc(next) || docNow.current !== next) return false;
+    setToast(retireDocumentOpenNotice);
     setFileName(name);
     setDirty(false);
     fitImportedLater();
@@ -381,7 +382,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     const { receipt } = verified;
     setToast({ title: 'Worker checkpoint opened',
       hint: `Task ${receipt.taskId} · Revision ${receipt.revision} · ${verified.checks} required checks passed`,
-      detail: `Accepted model SHA-256 ${receipt.accepted.sha256}` });
+      detail: `Accepted model SHA-256 ${receipt.accepted.sha256}`, documentOpen: true });
   };
 
   const openCheckpoint = async (file: File, current: () => boolean) => {
@@ -500,7 +501,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       if (adoptExactWorkerDocument(baseline, 'worker-baseline')) {
         const phase = seen && seen.revision >= latest.revision ? seen.phase : latest.phase;
         const hint = phase === 'active' ? 'The exact local run model is ready for candidate review.' : 'The exact local run model is open.';
-        setToast({ title: 'Worker baseline opened', hint, detail: '' });
+        setToast({ title: 'Worker baseline opened', hint, detail: '', documentOpen: true });
       }
     });
   };
@@ -684,7 +685,11 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
         setDirty(read.notes.length > 0 || prepared !== undefined);
         if (prepared) rememberRefProblems(acceptedDoc, prepared.problems);
         const accepted = currentOpenScope(), dispatch = saveDocumentToken.current;
-        if (read.notes.length) setToast({ title: 'Opened an older model', hint: `${read.notes.join('; ')}. Save to keep it in the current form (the file is unchanged until then).`, detail: '' });
+        if (read.notes.length) {
+          setToast({ title: 'Opened an older model', hint: `${read.notes.join('; ')}. Save to keep it in the current form (the file is unchanged until then).`, detail: '', documentOpen: true });
+        } else {
+          setToast(retireDocumentOpenNotice);
+        }
         setTimeout(() => { if (isOpenCurrent(accepted)) fit(); }, 300);
         if (!prepared) void verifyOpened(acceptedDoc, accepted, dispatch);
       }, focus);

@@ -1,5 +1,5 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { FriendlyError } from '@barocss/cad-model/engine/errors';
+import type { StudioNotice } from './studioNotice';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { Problem } from '@barocss/cad-model/engine/references';
 import type { EngineClient } from '../engine/client';
@@ -27,7 +27,7 @@ interface StudioProjectOptions {
   };
   switchWhenReady: ReturnType<typeof useWorkspaceModeExit>['switchWhenReady'];
   fit(): void;
-  notice(error: FriendlyError): void;
+  notice(error: StudioNotice): void;
 }
 
 /** Apply project reads and named-version admission through the current Studio document owner. */
@@ -73,7 +73,7 @@ export function createStudioProjectCallbacks({ owner, evaluation, document, swit
       const title = offered.length
         ? `Newer files for ${offered.length} placed part${offered.length > 1 ? 's' : ''}`
         : 'Placed parts without their files';
-      notice({ title, hint, detail: '' });
+      notice({ title, hint, detail: '', documentOpen: true });
       return scope;
     },
   };

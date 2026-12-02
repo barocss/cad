@@ -1,7 +1,7 @@
 import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError } from '@barocss/cad';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
-import type { FriendlyError } from '@barocss/cad-model/engine/errors';
+import type { StudioNotice } from '../app/studioNotice';
 import { loadDirect } from '@barocss/cad-model/engine/directModule';
 import { stepLengthUnit } from '@barocss/cad-model/engine/stepUnits';
 import { readMeshFile } from '@barocss/cad-model/engine/meshImport';
@@ -18,7 +18,7 @@ interface ImportedFileOptions {
   worker: { engine: EngineClient; nextRevision(): number };
   mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
   changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
-  onNotice(notice: FriendlyError): void;
+  onNotice(notice: StudioNotice): void;
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
 export async function openImportedFile(file: File, { doc, ownership, worker, mesh, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
@@ -72,6 +72,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
               title: 'STEP assembly opened',
               hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted.`,
               detail: '',
+              documentOpen: true,
             });
           });
           return;
@@ -89,7 +90,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         if (unit.to !== 1) for (let k = 0; k < n; k++) next = withNode(next, { kind: 'scale', parent: { node: 0, side: n > 1 ? `part${k}` as Side : 'solid' }, factor: unit.to, pivot: [0, 0, 0] });
         onOpened(next, name, () => {
           const vol = read.bodies.reduce((t, b) => t + (b.volume ?? 0), 0) * unit.to ** 3;
-          setToast({ title: 'STEP opened', hint: `${n} solid${n === 1 ? '' : 's'}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. Product and body labels, colours and assembly structure are omitted.`, detail: '' });
+          setToast({ title: 'STEP opened', hint: `${n} solid${n === 1 ? '' : 's'}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. Product and body labels, colours and assembly structure are omitted.`, detail: '', documentOpen: true });
         });
         return;
       }
@@ -119,7 +120,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         const source = await file.text(); if (!ownership.isCurrent()) return;
         const r = module.importIGESFile(doc.direct ?? emptyDirect(), source, file.name.replace(/\.(igs|iges)$/i, ''));
         if (!commitDirect(r.direct, r.direct.objects.slice((doc.direct?.objects.length ?? 0)).map(o => o.id))) return;
-        setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '' });
+        setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '', documentOpen: true });
         fitLater();
         return;
       }
