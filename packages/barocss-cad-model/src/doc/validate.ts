@@ -168,6 +168,35 @@ export function textDocumentProblem(input: unknown): string | null {
   return null;
 }
 
+export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
+  'difference',
+  'union',
+  'hole',
+  'blind-drill-hole',
+  'rib',
+  'rectangular-relief',
+  'mounting-boss',
+  'lip-groove',
+  'snap-fit',
+  'vent',
+]);
+
+export function isFeaturePatternTargetKind(kind: string): boolean {
+  return FEATURE_PATTERN_TARGET_KINDS.has(kind as ModelNode['kind']);
+}
+
+/** Shared target-admission check for feature patterns accepting cuts, holes, union bosses, or detail features. */
+export function featurePatternTargetProblem(parent: unknown, nodes: readonly ModelNode[], label: string): string | null {
+  if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) {
+    return `[BAD_REFERENCE] ${label} needs one current solid feature reference.`;
+  }
+  const source = nodes[parent.node as number];
+  if (!source || !isFeaturePatternTargetKind(source.kind) || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) {
+    return `[BAD_REFERENCE] ${label} needs a current unsuppressed cut, hole, union boss, or detail feature body.`;
+  }
+  return null;
+}
+
 /** Validate the public rectangular cut recipe before command, saved-file or evaluation admission. */
 export function rectangularFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>): string | null {
   const allowed = new Set(['kind', 'parent', 'source', 'axis', 'spacing', 'count', 'axis2', 'spacing2', 'count2', ...NODE_EXTRA_FIELDS]);
@@ -179,10 +208,9 @@ export function rectangularFeaturePatternProblem(node: Record<string, unknown>, 
     const value = resolveDim(node[key], parameters);
     if (value === null || value <= 0 || value > 10000) return `[VALUE] Rectangular cut pattern ${key} must be positive and at most 10000.`;
   }
-  const parent = node.parent;
-  if (!textRecord(parent) || !Number.isInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return '[BAD_REFERENCE] Rectangular cut pattern needs a solid difference reference.';
-  const source = nodes[parent.node as number];
-  if (source?.kind !== 'difference' || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return '[BAD_REFERENCE] Rectangular cut pattern needs a current unsuppressed difference body.';
+  const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Rectangular cut pattern');
+  if (parentProblem) return parentProblem;
+  const parent = node.parent as unknown as BodyRef;
   const problem = rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes);
   if (problem) return problem;
   if (node.source !== undefined && (node.axis === 'z' || node.axis2 === 'z'))

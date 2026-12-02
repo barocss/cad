@@ -18,7 +18,7 @@ import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '
 import { resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
-  cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
+  featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
   surfacePatchNodeProblem, ruledSurfaceNodeProblem, trimSurfaceNodeProblem,
   extendSurfaceNodeProblem, boundaryFillNodeProblem,
   textNodeProblem, textReliefNodeProblem,
@@ -268,8 +268,8 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'rectangular-feature-pattern') return rectangularFeaturePatternProblem(node, nodes, parameters);
   if (kind === 'linear-feature-pattern') {
     if (node.source !== undefined) return priorLinearFeaturePatternProblem(node, nodes, parameters);
-    const parent = node.parent as unknown as BodyRef, source = nodes[parent.node];
-    if (parent.side !== 'solid' || source?.kind !== 'difference' || source.suppressed === true) return '[BAD_REFERENCE] A linear feature pattern needs a current unsuppressed difference body.';
+    const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Linear feature pattern');
+    if (parentProblem) return parentProblem;
     if ((node.count as number) > 64) return 'linear-feature-pattern.count: a whole number from 2 to 64';
   }
   // (FRf, O121: a frame follows a skeleton or a sketch, or has its own points and segments; a skeleton's segments name its points.)

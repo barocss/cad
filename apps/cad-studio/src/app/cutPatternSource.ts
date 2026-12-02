@@ -1,5 +1,5 @@
 import { refOf, selectedBodies, type Ctx } from '@barocss/cad-model/app/commands';
-import { rectangularFeaturePatternSourceProblem, type BodyRef, type ModelNode } from '@barocss/cad-model/engine/doc';
+import { featureLabel, isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem, type BodyRef, type ModelNode } from '@barocss/cad-model/engine/doc';
 import { featureId } from '@barocss/cad-model/engine/ids';
 
 export function isCutPattern(kind: string): boolean {
@@ -35,7 +35,12 @@ export function savedCutPatternSource(node: ModelNode, nodes: readonly ModelNode
 }
 
 export function cutPatternSourceLabel(nodes: readonly ModelNode[], index: number | null): string | null {
-  if (index === null || nodes[index]?.kind !== 'difference') return null;
-  const ordinal = nodes.slice(0, index + 1).filter(node => node.kind === 'difference').length;
-  return `Subtract ${ordinal} (${featureId(nodes, index)})`;
+  if (index === null) return null;
+  const target = nodes[index];
+  if (!target || !isFeaturePatternTargetKind(target.kind)) return null;
+  if (target.kind === 'difference') {
+    const ordinal = nodes.slice(0, index + 1).filter(node => node.kind === 'difference').length;
+    return `Subtract ${ordinal} (${featureId(nodes, index)})`;
+  }
+  return `${featureLabel(target, index, nodes)} (${featureId(nodes, index)})`;
 }

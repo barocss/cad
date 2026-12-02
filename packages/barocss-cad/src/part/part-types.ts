@@ -815,6 +815,26 @@ export interface CadPartBeadSharing {
   /** Complete active endpoint manifest for this frame; membership is not a geometric component. */
   readonly joints: readonly (BeadJointRef & { readonly leg: CadPartDim })[];
 }
+export interface CadPartOutputDiagnostic {
+  readonly code: 'FEATURE_PATTERN_NO_EFFECT' | 'FEATURE_PATTERN_DISJOINT_COPIES';
+  readonly message: string;
+  readonly warning: true;
+}
+export interface PatternStep {
+  readonly op: 'union' | 'difference';
+  readonly solid: Solid;
+}
+export interface HoleAxisSpec {
+  readonly origin: Point;
+  readonly dir: Point;
+}
+export interface PatternAudit {
+  readonly featureId: string;
+  readonly volumeBefore: number;
+  readonly bodiesBefore: number;
+  readonly copyCount: number;
+  readonly hasUnion: boolean;
+}
 export interface CadPartOutput {
   /** The feature id, or `id/k` for one part of a multi-part feature. */
   readonly id: string; readonly feature: string;
@@ -897,6 +917,8 @@ export interface CadPartOutput {
   readonly bead?: BeadReport;
   /** Thread form, start offset, and optional ISO tolerance class metadata on threaded parts/faces. */
   readonly thread?: CadPartThreadMetadata;
+  /** Non-fatal modeling diagnostics (e.g. a feature pattern whose copies miss the target solid). */
+  readonly diagnostics?: readonly CadPartOutputDiagnostic[];
 }
 export interface CadPartThreadMetadata {
   readonly diameter: number;
@@ -989,6 +1011,14 @@ export interface Part {
   readonly gussetPlace?: GussetPlaced;
   readonly bead?: BeadReport;
   readonly thread?: CadPartThreadMetadata;
+  /** Internal patternable steps extracted by feature builders (holes, blind drills, ribs, reliefs, enclosure features). */
+  readonly patternSteps?: readonly PatternStep[];
+  /** Internal coaxial drill axis used to bundle coaxial counterbores into hole pattern steps. */
+  readonly holeAxis?: HoleAxisSpec;
+  /** Internal non-fatal diagnostics surfaced on CadPartOutput. */
+  readonly diagnostics?: readonly CadPartOutputDiagnostic[];
+  /** Internal deferred pattern volume/topology audit evaluated when the output B-rep materializes. */
+  readonly patternAudit?: PatternAudit;
 }
 /** A rack as placed: its pitch line from `origin` along `angle` (radians); the gear it meshes with, if any. */
 export interface RackPlacement { readonly spec: SpurRackSpec; readonly origin: XY; readonly angle: number; readonly from: number; readonly meshesWith?: string; readonly driver?: GearPlacement }

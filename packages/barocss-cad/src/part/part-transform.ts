@@ -19,7 +19,7 @@ import type { BrepAffine } from '../brep/brep-transform.js';
 import { add } from '../core/vec3.js';
 import type { SheetReport } from '../frame-sheet/sheet-metal.js';
 import type { Point } from '../types.js';
-import type { CadPartAxis, CadPartDim, CadPartFeature, CadPartPoint3, Part, Result, Solid } from './part-types.js';
+import type { CadPartAxis, CadPartDim, CadPartFeature, CadPartPoint3, Part, PatternStep, Result, Solid } from './part-types.js';
 import type { Tools } from './part-model.js';
 
 // Private structural dependency contract; the evaluator passes one module-level frozen bag.
@@ -31,9 +31,10 @@ interface TransformHelpers {
   readonly brepOf: (part: Part, id: string) => Brep;
   readonly unionAll: (list: Solid[], at: string) => Solid;
   readonly rotate: (s: Solid, axis: CadPartAxis, deg: number, pivot: Point, rename?: (n: string) => string) => Solid;
+  readonly empty: (s: Solid) => boolean;
+  readonly exactVolume: (s: Solid) => number;
   readonly CadPartLimits: { readonly copies: number; readonly length: number };
 }
-const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
 const identity: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
@@ -61,10 +62,14 @@ function solidNames(s: Solid): Set<string> {
  * names on `seed` or another copy; otherwise scopes suffixes by the stable feature id (`@${at}_...`)
  * so multi-axis or chained patterns/mirrors never collapse into `#1`/`#2` spatial tie-breakers.
  */
-function copySuffixes(seed: Solid, source: Solid, at: string, rawSuffixes: readonly string[]): readonly string[] {
+function copySuffixes(seed: Solid, source: Solid | readonly Solid[], at: string, rawSuffixes: readonly string[]): readonly string[] {
   if (!rawSuffixes.length) return rawSuffixes;
   const existing = solidNames(seed);
-  const sourceNames = source === seed ? existing : solidNames(source);
+  const sources = Array.isArray(source) ? source : [source];
+  const sourceNames = new Set<string>();
+  for (const s of sources) {
+    for (const name of s === seed ? existing : solidNames(s)) sourceNames.add(name);
+  }
   const collides = (candidate: readonly string[]): boolean => {
     const used = new Set(existing);
     for (const suffix of candidate) {
@@ -85,6 +90,59 @@ function copySuffixes(seed: Solid, source: Solid, at: string, rawSuffixes: reado
     scoped = rawSuffixes.map(raw => `${prefix}${raw}`);
   }
   return scoped;
+}
+
+/**
+ * Apply patterned feature steps (difference/union/hole/detail) across copy offsets and emit
+ * a non-fatal diagnostic when copies produce zero volume change or detached bodies.
+ */
+function applyFeaturePatternSteps(
+  seed: Part,
+  steps: readonly PatternStep[],
+  copies: readonly { readonly offset: Point; readonly rawSuffix: string }[],
+  requestedMultiple: boolean,
+  at: string,
+  k: TransformHelpers,
+): Result {
+  const { boolean, affine, brepOf, empty, exactVolume } = k;
+  if (!steps.length) return { kind: 'solid', parts: [seed] };
+  if (!copies.length) {
+    if (!requestedMultiple) return { kind: 'solid', parts: [seed] };
+    return {
+      kind: 'solid',
+      parts: [{
+        ...seed,
+        diagnostics: [{
+          code: 'FEATURE_PATTERN_NO_EFFECT',
+          message: `Feature pattern (${at}) produced 0 copies inside its mask or path; the target solid is unchanged.`,
+          warning: true,
+        }],
+      }],
+    };
+  }
+  const volumeBefore = empty(seed.solid) ? 0 : exactVolume(seed.solid);
+  const bodiesBefore = brepOf(seed, at).bodies.length;
+  const suffixes = copySuffixes(seed.solid, steps.map(s => s.solid), at, copies.map(c => c.rawSuffix));
+  let current = seed.solid;
+  for (let idx = 0; idx < copies.length; idx++) {
+    const offset = copies[idx].offset, suffix = suffixes[idx];
+    for (const step of steps) {
+      current = boolean(current, affine(step.solid, identity, offset, n => `${n}${suffix}`), step.op, at);
+    }
+  }
+  return {
+    kind: 'solid',
+    parts: [{
+      solid: current,
+      patternAudit: {
+        featureId: at,
+        volumeBefore,
+        bodiesBefore,
+        copyCount: copies.length,
+        hasUnion: steps.some(s => s.op === 'union'),
+      },
+    }],
+  };
 }
 
 /** Resolve each sheet face uniquely using the same piece suffix convention as the unfolder. */
@@ -200,23 +258,23 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       }));
     }
     case 'linear-feature-pattern': {
-      const { seed, tool, prior, priorCircular } = t.cutSource(f.target, f.source, 'linear'), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
+      const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source, 'linear'), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
       if (spacing === 0) fail('PARAMETER', 'spacing must not be zero');
       // One member in the unused direction reuses the exact same native interior/disjointness proof.
       if (prior) certifyPriorRectangularCut(prior, 'xyz'.indexOf(axis), spacing, count, axis === 'x' ? 1 : 0, 0, 1, fail, 'linear');
       if (priorCircular) certifyPriorCircularCut(priorCircular, 'xyz'.indexOf(axis), spacing, count, fail);
-      return () => {
-        if (count === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
-        const joined = tool.slice(1).reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), tool[0].solid);
-        const suffixes = copySuffixes(seed.solid, joined, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
-        // The seed already contains the original cut. Translate only its tool for the remaining cuts.
-        let cut = seed.solid;
-        for (let k = 1; k < count; k++) {
-          const offset: Point = [0, 0, 0]; offset['xyz'.indexOf(axis)] = spacing * k;
-          cut = boolean(cut, affine(joined, [1, 0, 0, 0, 1, 0, 0, 0, 1], offset, n => `${n}${suffixes[k - 1]}`), 'difference', at);
-        }
-        return one(cut);
-      };
+      return () => applyFeaturePatternSteps(
+        seed,
+        resolveSteps(at),
+        Array.from({ length: count - 1 }, (_, i) => {
+          const offset: Point = [0, 0, 0];
+          offset['xyz'.indexOf(axis)] = spacing * (i + 1);
+          return { offset, rawSuffix: String(i + 1) };
+        }),
+        count > 1,
+        at,
+        k,
+      );
     }
     case 'rectangular-feature-pattern': {
       const axis = axisOf(f.axis), axis2 = axisOf(f.axis2);
@@ -226,23 +284,21 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       const count = integer(f.count, 'count', 1, CadPartLimits.copies), count2 = integer(f.count2, 'count2', 1, CadPartLimits.copies);
       const cells = count * count2;
       if (!Number.isSafeInteger(cells) || cells > CadPartLimits.copies) fail('INPUT', `rectangular feature pattern must have at most ${CadPartLimits.copies} cells`);
-      const { seed, tool, prior, priorCircular } = t.cutSource(f.target, f.source), first = 'xyz'.indexOf(axis), second = 'xyz'.indexOf(axis2);
+      const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source), first = 'xyz'.indexOf(axis), second = 'xyz'.indexOf(axis2);
       if (prior) certifyPriorRectangularCut(prior, first, spacing, count, second, spacing2, count2, fail);
       if (priorCircular) certifyPriorCircularGrid(priorCircular, first, spacing, count, second, spacing2, count2, fail);
-      const matrix: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
       return () => {
-        if (cells === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
-        const joined = unionAll(tool.map(p => p.solid), at);
-        const grid: { i: number; j: number }[] = [];
-        for (let j = 0; j < count2; j++) for (let i = 0; i < count; i++) if (i !== 0 || j !== 0) grid.push({ i, j });
-        const suffixes = copySuffixes(seed.solid, joined, at, grid.map(({ i, j }) => `${i},${j}`));
-        let cut = seed.solid;
-        for (let idx = 0; idx < grid.length; idx++) {
-          const { i, j } = grid[idx];
-          const offset: Point = [0, 0, 0]; offset[first] = spacing * i; offset[second] = spacing2 * j;
-          cut = boolean(cut, affine(joined, matrix, offset, suffixes[idx]), 'difference', at);
+        const copies: { offset: Point; rawSuffix: string }[] = [];
+        for (let j = 0; j < count2; j++) {
+          for (let i = 0; i < count; i++) {
+            if (i === 0 && j === 0) continue;
+            const offset: Point = [0, 0, 0];
+            offset[first] = spacing * i;
+            offset[second] = spacing2 * j;
+            copies.push({ offset, rawSuffix: `${i},${j}` });
+          }
         }
-        return one(cut);
+        return applyFeaturePatternSteps(seed, resolveSteps(at), copies, cells > 1, at, k);
       };
     }
     case 'fill-feature-pattern': {
@@ -252,39 +308,37 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       if (count * count2 > CadPartLimits.copies) fail('INPUT', `fill feature pattern must have at most ${CadPartLimits.copies} candidate cells`);
       const snapshot = fillCutSnapshot(f.region, f.anchor, fail);
       const placements = fillCutPlacements(snapshot.region, snapshot.anchor, spacing, count, spacing2, count2);
-      const { seed, tool, prior, priorCircular } = t.cutSource(f.target, f.source, 'fill');
+      const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source, 'fill');
       if (prior) certifyPriorCutPlacements(prior, placements.map(placement => placement.offset), fail);
       if (priorCircular) certifyPriorCircularPlacements(priorCircular, placements.map(placement => placement.offset), fail, 'fill');
-      const matrix: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-      return () => {
-        if (!placements.length || !tool.length) return { kind: 'solid', parts: [seed] };
-        const joined = unionAll(tool.map(p => p.solid), at);
-        const suffixes = copySuffixes(seed.solid, joined, at, placements.map(placement => placement.suffix.replace(/^@/, '')));
-        let cut = seed.solid;
-        for (let idx = 0; idx < placements.length; idx++) cut = boolean(cut, affine(joined, matrix, placements[idx].offset, suffixes[idx]), 'difference', at);
-        return one(cut);
-      };
+      return () => applyFeaturePatternSteps(
+        seed,
+        resolveSteps(at),
+        placements.map(placement => ({ offset: placement.offset, rawSuffix: placement.suffix.replace(/^@/, '') })),
+        count * count2 > 1,
+        at,
+        k,
+      );
     }
     case 'curve-feature-pattern': {
       const spacing = dim(f.spacing as CadPartDim, 'spacing', true), count = integer(f.count, 'count', 1, CadPartLimits.copies);
       const source = f.source;
       const priorPlan = source === undefined ? undefined : priorCurveCutPlan(f.path, spacing, count, CadPartLimits.length, fail);
       const offsets = priorPlan ? priorPlan.offsets : curveCutOffsets(f.path, spacing, count, CadPartLimits.length, fail);
-      const { seed, tool, prior, priorCircular } = t.cutSource(f.target, source, 'path');
+      const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, source, 'path');
       if (prior) certifyPriorCutPlacements(prior, offsets.slice(1), fail, 'path');
       if (priorCircular) {
         if (!priorPlan) fail('CAPABILITY', 'path feature pattern source with an original circular cut needs an admitted XY path');
         certifyPriorCircularPlacements(priorCircular, offsets.slice(1), fail, 'path');
       }
-      const matrix: BrepAffine['matrix'] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-      return () => {
-        if (count === 1 || !tool.length) return { kind: 'solid', parts: [seed] };
-        const joined = unionAll(tool.map(p => p.solid), at);
-        const suffixes = copySuffixes(seed.solid, joined, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
-        let cut = seed.solid;
-        for (let k = 1; k < count; k++) cut = boolean(cut, affine(joined, matrix, offsets[k], suffixes[k - 1]), 'difference', at);
-        return one(cut);
-      };
+      return () => applyFeaturePatternSteps(
+        seed,
+        resolveSteps(at),
+        Array.from({ length: count - 1 }, (_, i) => ({ offset: offsets[i + 1], rawSuffix: String(i + 1) })),
+        count > 1,
+        at,
+        k,
+      );
     }
     case 'curve-body-pattern': {
       const target = solids(f.target, 'target', true);

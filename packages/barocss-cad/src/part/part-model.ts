@@ -93,7 +93,7 @@ import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } fr
 import type { EndpointBead } from './part-frame.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
-import { isAbortError, reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
+import { isAbortError, reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel } from '../core/cancel.js';
 import { boxFaceReplacementFrame, offsetBoxCapIfAdmitted, offsetBoxWallIfAdmitted, offsetBoxWallAfterOffsetIfAdmitted, offsetDraftedFace, replaceRectangularSolidFace } from '../features/drafted-cap-offset.js';
 import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmitted, offsetExactSemicylinderSecondWallIfAdmitted, offsetExactSemicylinderMixedOffsetIfAdmitted, offsetExactSemicylinderWallAfterReplacementIfAdmitted, replaceExactSemicylinderCapIfAdmitted, replaceExactSemicylinderCapAfterWallIfAdmitted } from '../features/exact-cylinder-cap-offset.js';
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
@@ -114,8 +114,8 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartCurveOutput, CadPartSnapshot, Solid, Part, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -425,8 +425,10 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
-      if (author?.kind !== 'difference') return fail('REFERENCE', 'feature pattern target must be a direct difference result');
-      if ('suppressed' in author && author.suppressed) return fail('REFERENCE', 'feature pattern target must be an unsuppressed difference');
+      if (!author || !ADMITTED_PATTERN_TARGET_KINDS.has(author.kind)) return fail('REFERENCE', 'feature pattern target must be a difference, union, hole, or detail feature');
+      if ('suppressed' in author && author.suppressed) {
+        return fail('REFERENCE', author.kind === 'difference' ? 'feature pattern target must be an unsuppressed difference' : `feature pattern target must be an unsuppressed ${author.kind}`);
+      }
       const used = consumed.get(selected.id);
       if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
       if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
@@ -438,7 +440,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
         const previous = ref(source, label), prototype = previous.author;
         const invalidChain = () => fail('REFERENCE', `${label} must be an earlier unsuppressed difference in the current target's direct Difference chain`);
         if (selected.part !== null || previous.part !== null || source !== previous.id || selected.id === previous.id
-          || prototype?.kind !== 'difference' || ('suppressed' in prototype && prototype.suppressed)) return invalidChain();
+          || author.kind !== 'difference' || prototype?.kind !== 'difference' || ('suppressed' in prototype && prototype.suppressed)) return invalidChain();
         const original = (reference: unknown, what: string): Part => {
           const producer = ref(reference, what);
           if (producer.part !== null || producer.author?.kind !== 'extrude' || ('suppressed' in producer.author && producer.author.suppressed))
@@ -483,17 +485,27 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             const stock = exactOriginal(prototype.target, ['rectangle'], 'source stock');
             const first = { result: links[0].result, cutter: exactOriginal(links[0].cutterRef, ['circle'], 'source circular cutter') };
             const later = links.slice(1).map((link, i) => ({ result: link.result, cutter: exactOriginal(link.cutterRef, ['rectangle', 'circle'], `source later cutter ${i + 1}`) }));
-            return { seed: solids(r, 'target')[0], tool: [first.cutter], priorCircular: { stock, first, later } };
+            return { seed: solids(r, 'target')[0], resolveSteps: () => [{ op: 'difference', solid: first.cutter.solid }], priorCircular: { stock, first, later } };
           }
         }
         const stock = original(prototype.target, 'source stock');
         const stages = links.map((link, i) => ({ result: link.result, cutter: original(link.cutterRef, `source chain cutter ${i + 1}`) }));
-        return { seed: solids(r, 'target')[0], tool: [stages[0].cutter], prior: { stock, stages } };
+        return { seed: solids(r, 'target')[0], resolveSteps: () => [{ op: 'difference', solid: stages[0].cutter.solid }], prior: { stock, stages } };
       }
-      // Resolve the original operands as dependencies; never replace or truncate their history.
-      const base = solids(author.target, 'difference target', true), tool = solids(author.tool, 'difference tool', true);
-      if (base.length !== 1) return fail('REFERENCE', 'feature pattern difference must have one base solid');
-      return { seed: solids(r, 'target')[0], tool };
+      if (author.kind === 'difference' || author.kind === 'union') {
+        // Resolve the original operands as dependencies; never replace or truncate their history.
+        const base = solids(author.target, `${author.kind} target`, true), tool = solids(author.tool, `${author.kind} tool`, true);
+        if (base.length !== 1) return fail('REFERENCE', `feature pattern ${author.kind} must have one base solid`);
+        const op: PatternStep['op'] = author.kind === 'union' ? 'union' : 'difference';
+        return {
+          seed: solids(r, 'target')[0],
+          resolveSteps: (id: string) => tool.length ? [{ op, solid: unionAll(tool.map(p => p.solid), id) }] : [],
+        };
+      }
+      const seed = solids(r, 'target')[0];
+      if (!seed.patternSteps) return fail('REFERENCE', `feature pattern target ${author.kind} has no patternable feature operation`);
+      const steps = seed.patternSteps;
+      return { seed, resolveSteps: () => steps };
     };
 
     let result: Result;
@@ -958,7 +970,7 @@ export type Tools = {
   integer: (v: unknown, what: string, lo: number, hi: number) => number; axisOf: (v: unknown) => CadPartAxis; solids: (r: unknown, what: string, allowEmpty?: boolean) => Part[];
   ref: (r: unknown, what: string) => { id: string; part: number | null; result: Result; author?: CadPartFeature };
   featureKind: (id: string) => CadPartFeature['kind'] | undefined;
-  cutSource: (r: unknown, source?: unknown, pattern?: PriorCircularPattern) => { seed: Part; tool: Part[]; prior?: PriorRectangularCut; priorCircular?: PriorCircularCut };
+  cutSource: (r: unknown, source?: unknown, pattern?: PriorCircularPattern) => { seed: Part; resolveSteps: (at: string) => readonly PatternStep[]; prior?: PriorRectangularCut; priorCircular?: PriorCircularCut };
   fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never; at: string;
   endpointBead: (f: EndpointBead, byMember: ReadonlyMap<number, Part>, frame: string) => Result;
 };
@@ -984,6 +996,36 @@ function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail
 }
 /** A point of a sketch's own XYZ in the part. */
 const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
+const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
+  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent',
+]);
+
+function coaxialHoleAxes(a: HoleAxisSpec | undefined, b: HoleAxisSpec): boolean {
+  if (!a) return false;
+  const d = dot(a.dir, b.dir);
+  if (Math.abs(Math.abs(d) - 1) > 1e-6) return false;
+  const delta = sub(b.origin, a.origin);
+  const proj = dot(delta, b.dir);
+  return dot(delta, delta) - proj * proj <= 1e-10;
+}
+
+function buildHolePart(
+  parent: Part,
+  solid: Solid,
+  ownSteps: readonly PatternStep[],
+  holeAxis: HoleAxisSpec,
+  at: string,
+  parentMeta: { id: string; author?: CadPartFeature } | null,
+): Part {
+  const baseAt = at.replace(/_p\d+$/, '');
+  const sameInlineHolePattern = parentMeta !== null && parentMeta.id.startsWith(`${baseAt}_p`);
+  const coaxialCounterbore = parentMeta !== null
+    && (parentMeta.author?.kind === 'hole' || parentMeta.author?.kind === 'blind-drill-hole')
+    && coaxialHoleAxes(parent.holeAxis, holeAxis);
+  const inherited = (sameInlineHolePattern || coaxialCounterbore) && parent.patternSteps?.length ? parent.patternSteps : [];
+  return { solid, patternSteps: [...inherited, ...ownSteps], holeAxis };
+}
+
 /** Parts made from sheets or gears (holes, cuts, single-gear unions) carrying their sheet/gear metadata forward (#1066). */
 const carryMetadataFrom = (q: Part, from: Part | undefined): Part => {
   if (!from) return q;
@@ -1390,6 +1432,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean, bounds, clearanceAbove });
     case 'hole': {
       const target = solids(f.target, 'target'), c = xy(f.center as CadPartPoint2, 'center'), r = dim(f.radius as CadPartDim, 'radius', true);
+      const targetMeta = target.length === 1 ? ref(f.target, 'target') : null;
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
       const explicitAxis = f.axis === undefined ? null : axisOf(f.axis);
       const named = f.face === undefined ? null : f.face;
@@ -1411,9 +1454,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       }
       if (holePlaneFrame) {
         const pf = holePlaneFrame;
-        const n: Point = [pf.m[2], pf.m[5], pf.m[8]];
+        const n = unit([pf.m[2], pf.m[5], pf.m[8]] as Point);
         const o = pf.o;
-        return () => carrySheet(many(target.map(p => {
+        return () => carrySheet({ kind: 'solid', parts: target.map(p => {
           const targetBrep = brepOf(p, at);
           let lo = Infinity, hi = -Infinity;
           const takePt = (pt: readonly number[]) => {
@@ -1441,27 +1484,29 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const [h0, h1] = depth === null ? [lo - 1, hi + 1] : side === 'max' ? [face - depth, face + over] : [face - over, face + depth];
           const cylinder = prismaticFromProfile({ outer: [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }], height: h1 - h0, from: h0, tag: at });
           const toolBrep = transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: pf.m, offset: o });
-          const out = boolean(p.solid, { kind: 'brep', brep: toolBrep }, 'difference', at);
+          const toolSolid: Solid = { kind: 'brep', brep: toolBrep };
+          const out = boolean(p.solid, toolSolid, 'difference', at);
           const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
           if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) on plane misses the target`);
-          if (csk === null) return out;
-          const R = csk / 2, e = Math.min(0.5, R), tVal = R - r, down = side === 'max' ? -1 : 1;
-          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-          const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
           const P = pf.m as unknown as number[];
-          const mul = (A: readonly number[], B: readonly number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
           const localCenter: Point = [c[0], c[1], face];
           const worldOffset: Point = [
             P[0] * localCenter[0] + P[1] * localCenter[1] + P[2] * localCenter[2] + o[0],
             P[3] * localCenter[0] + P[4] * localCenter[1] + P[5] * localCenter[2] + o[1],
             P[6] * localCenter[0] + P[7] * localCenter[1] + P[8] * localCenter[2] + o[2],
           ];
+          const holeAxis: HoleAxisSpec = { origin: worldOffset, dir: side === 'max' ? scale(n, -1) : n };
+          if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: toolSolid }], holeAxis, at, targetMeta);
+          const R = csk / 2, e = Math.min(0.5, R), tVal = R - r, down = side === 'max' ? -1 : 1;
+          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
+          const mul = (A: readonly number[], B: readonly number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
           const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset: worldOffset }, name => name.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-          return boolean(out, { kind: 'brep', brep: placedCone }, 'difference', at);
-        })), target);
+          const coneSolid: Solid = { kind: 'brep', brep: placedCone };
+          return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: toolSolid }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
+        }) }, target);
       }
-      const axis = f.axis === undefined ? 'z' : axisOf(f.axis);
-      return () => carrySheet(many(target.map(p => {
+      return () => carrySheet({ kind: 'solid', parts: target.map(p => {
         const box = bounds(p.solid);
         // (The face drilled into: when `face` is named and `axis` is omitted, derive the drilling direction from the
         // face's outward normal — cardinal ±X/±Y/±Z or any oblique planar face (#1168). From a named face the tool
@@ -1497,7 +1542,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const out = boolean(p.solid, tool, 'difference', at);
           const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
           if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) normal to ${named} misses the target`);
-          if (csk === null) return out;
+          const coneOffset: Point = [
+            origin[0] + uAxis[0] * c[0] + vAxis[0] * c[1],
+            origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
+            origin[2] + uAxis[2] * c[0] + vAxis[2] * c[1],
+          ];
+          const holeAxis: HoleAxisSpec = { origin: coneOffset, dir: scale(normal, -1) };
+          if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
           // 90° countersink cone aligned to the oblique face: cone local (x, y, z) -> (uAxis, -normal, vAxis), det = +1.
           const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r;
           const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
@@ -1506,13 +1557,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             uAxis[1], -normal[1], vAxis[1],
             uAxis[2], -normal[2], vAxis[2],
           ];
-          const coneOffset: Point = [
-            origin[0] + uAxis[0] * c[0] + vAxis[0] * c[1],
-            origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
-            origin[2] + uAxis[2] * c[0] + vAxis[2] * c[1],
-          ];
           const placedCone = transformBrep(cone, { matrix: coneMatrix, offset: coneOffset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-          return boolean(out, { kind: 'brep', brep: placedCone }, 'difference', at);
+          const coneSolid: Solid = { kind: 'brep', brep: placedCone };
+          return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: tool }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
         }
         // The tool: a cylinder along local z over [h0, h1], centred at local (c1, c2), turned onto the axis
         // by a cyclic permutation (x: local x, y, z → world y, z, x; y: → world z, x, y).
@@ -1539,10 +1586,14 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         // already there) the volumes decide, as before.
         const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
         if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) along ${axis} misses the target`);
+        const P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
+        const o: Point = [local[0], local[1], face], offset = [0, 1, 2].map(i => P[3 * i] * o[0] + P[3 * i + 1] * o[1] + P[3 * i + 2] * o[2]) as Point;
+        const drillDir: Point = [0, 0, 0]; drillDir[k] = side === 'max' ? -1 : 1;
+        const holeAxis: HoleAxisSpec = { origin: offset, dir: drillDir };
         if (csk === null) {
           if (depth === null && axis === 'z' && target.length === 1 && p.solid.kind === 'upright' && out.kind === 'upright')
             bindAuthoredPrismaticHole(p.solid.solid, out.solid, { center: c, radius: r });
-          return out;
+          return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
         }
         // The countersink: a 90° cone from Ø csk at the face down to the hole, its rim a little above the
         // face (so no face of it lies on the face). Revolved about its profile's Y (depth into the
@@ -1550,12 +1601,12 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         // revolve's z along ±local y (the map turning, not mirroring), then the hole's axis permutation.
         const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = R - r, down = side === 'max' ? -1 : 1;
         const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-        const M = [1, 0, 0, 0, 0, -down, 0, down, 0], P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
+        const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
         const mul = (A: number[], B: number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
-        const o: Point = [local[0], local[1], face], offset = [0, 1, 2].map(i => P[3 * i] * o[0] + P[3 * i + 1] * o[1] + P[3 * i + 2] * o[2]) as Point;
         const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-        return boolean(out, { kind: 'brep', brep: placedCone }, 'difference', at);
-      })), target);
+        const coneSolid: Solid = { kind: 'brep', brep: placedCone };
+        return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: tool }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
+      }) }, target);
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
@@ -1767,12 +1818,39 @@ setBooleanDispatcher(boolean);
 /** What an output's functions need beyond its data: the part it was made from, and its worked-out values. */
 interface OutputState { readonly part: Part; validated?: BrepCheckReport; area?: number; readonly flats: Map<string, FlatPattern> }
 const outputState = new WeakMap<CadPartOutput, OutputState>();
+function patternDiagnosticsFor(source: CadPartFeature, part: Part, brep: Brep): readonly CadPartOutputDiagnostic[] | undefined {
+  const existing = part.diagnostics ? [...part.diagnostics] : [];
+  const audit = part.patternAudit;
+  if (audit && audit.featureId === source.id) {
+    const bodiesAfter = brep.bodies.length;
+    const isEmpty = empty(part.solid) || bodiesAfter === 0;
+    const volumeAfter = isEmpty ? 0 : exactVolume(part.solid);
+    const tol = 1e-6 * Math.max(1, Math.abs(audit.volumeBefore));
+    if (!isEmpty && bodiesAfter === audit.bodiesBefore && Math.abs(volumeAfter - audit.volumeBefore) <= tol) {
+      existing.push({
+        code: 'FEATURE_PATTERN_NO_EFFECT',
+        message: `Feature pattern (${audit.featureId}) added ${audit.copyCount} ${audit.copyCount === 1 ? 'copy' : 'copies'} with zero volume change (${+audit.volumeBefore.toPrecision(6)} mm³); copies miss or do not modify the target solid.`,
+        warning: true,
+      });
+    } else if (bodiesAfter > audit.bodiesBefore && audit.hasUnion) {
+      existing.push({
+        code: 'FEATURE_PATTERN_DISJOINT_COPIES',
+        message: `Additive feature pattern (${audit.featureId}) produced ${bodiesAfter} disconnected bodies instead of ${audit.bodiesBefore}; check the pattern axis and spacing against the target body.`,
+        warning: true,
+      });
+    }
+  }
+  return existing.length ? Object.freeze(existing) : undefined;
+}
+
 function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutput {
   const brep = brepOf(part, id.replace('/', '_'));
+  const diagnostics = patternDiagnosticsFor(source, part, brep);
   const output: CadPartOutput = Object.freeze({
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,
     ...(brep.lineage ? { lineage: brep.lineage } : {}),
-    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.surfaceEmboss ? { surfaceEmboss: part.surfaceEmboss } : {}), ...(part.surfacePatch ? { surfacePatch: part.surfacePatch } : {}), ...(part.ruledSurface ? { ruledSurface: part.ruledSurface } : {}), ...(part.trimSurface ? { trimSurface: part.trimSurface } : {}), ...(part.extendSurface ? { extendSurface: part.extendSurface } : {}), ...(part.boundaryFill ? { boundaryFill: part.boundaryFill } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {}), ...(part.thread ? { thread: Object.freeze({ ...part.thread }) } : {})
+    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.surfaceEmboss ? { surfaceEmboss: part.surfaceEmboss } : {}), ...(part.surfacePatch ? { surfacePatch: part.surfacePatch } : {}), ...(part.ruledSurface ? { ruledSurface: part.ruledSurface } : {}), ...(part.trimSurface ? { trimSurface: part.trimSurface } : {}), ...(part.extendSurface ? { extendSurface: part.extendSurface } : {}), ...(part.boundaryFill ? { boundaryFill: part.boundaryFill } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {}), ...(part.thread ? { thread: Object.freeze({ ...part.thread }) } : {}),
+    ...(diagnostics ? { diagnostics } : {}),
   });
   outputState.set(output, { part, flats: new Map() });
   return output;
@@ -1826,7 +1904,7 @@ const HELPERS = Object.freeze({ isRecord, brepOf, CadPartLimits, stepSizeProblem
 export type PartHelpers = typeof HELPERS;
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
-const TRANSFORM_HELPERS = Object.freeze({ boolean, affine, rotation, moveAll, brepOf, unionAll, rotate, CadPartLimits });
+const TRANSFORM_HELPERS = Object.freeze({ boolean, affine, rotation, moveAll, brepOf, unionAll, rotate, empty, exactVolume, CadPartLimits });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const PRISMATIC_DETAIL_HELPERS = Object.freeze({ CadPartLimits, lineOnly, brepOf, boxSolid, boolean, empty, exactVolume });

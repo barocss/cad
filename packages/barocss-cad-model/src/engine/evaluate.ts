@@ -359,6 +359,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     ...(o.decimate ? decimateNotes(o.decimate) : []),
     ...(o.recognition ? recognitionNotes(o.recognition) : []),
     ...(node?.kind === 'circular-pattern' ? (() => { const diag = circularPatternOverlapDiagnostic(node); return diag ? [{ text: diag.text, warning: true }] : []; })() : []),
+    ...(o.diagnostics?.length ? o.diagnostics.map(d => ({ text: d.message, warning: d.warning })) : []),
     ...(sheet?.notes ?? []),
     ...(o.member ? memberNotes(o.member, lib ?? node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
   ];

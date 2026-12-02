@@ -1,9 +1,8 @@
 import { planCurveFeaturePatternPath, type CurveFeaturePatternPath, type RawNurbsPath } from '@barocss/cad/api';
 import { modelOf } from './directModel';
 import { finiteBinary64Integer } from './binary64';
-import { leafBodies } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
-import { rectangularFeaturePatternSourceProblem } from '../doc/validate';
+import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { BarocssError, refusal } from './refusal';
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -194,11 +193,10 @@ export function curveFeaturePatternProblem(node: Record<string, unknown>, nodes:
     const spacing = typeof node.spacing === 'number' ? node.spacing : record(node.spacing) && Object.keys(node.spacing).length === 1 && typeof node.spacing.parameter === 'string' ? parameters[node.spacing.parameter] : undefined;
     if (typeof spacing !== 'number' || !Number.isFinite(spacing) || spacing <= 0 || spacing > 10000) return fail('spacing must be positive and at most 10000 mm.');
     if (typeof node.count !== 'number' || !Number.isInteger(node.count) || node.count < 1 || node.count > 64) return fail('count must be a whole number from 1 to 64, including the original cut.');
-    const parent = node.parent;
-    if (!record(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || !Number.isInteger(parent.node) || parent.side !== 'solid') return '[BAD_REFERENCE] Path cut pattern needs one solid difference body.';
-    const source = nodes[parent.node as number];
-    if (source?.kind !== 'difference' || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return '[BAD_REFERENCE] Path cut pattern needs a current unsuppressed difference body.';
-    const prototypeProblem = rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes, 'Path cut pattern');
+    const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Path cut pattern');
+    if (parentProblem) return parentProblem;
+    const parent = node.parent as unknown as BodyRef;
+    const prototypeProblem = rectangularFeaturePatternSourceProblem(node.source, parent, nodes, 'Path cut pattern');
     if (prototypeProblem) return prototypeProblem;
     if (record(node.path) && 'objectId' in node.path && !doc) {
       ownObjectId(node.path);

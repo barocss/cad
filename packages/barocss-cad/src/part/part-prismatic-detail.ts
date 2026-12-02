@@ -41,7 +41,7 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         const volume = empty(joined) ? 0 : exactVolume(joined);
         if (joinedBrep.bodies.length !== 1 || joinedBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0) || !checkBrep(joinedBrep, { strict: true }).valid)
           fail('GEOMETRY', 'rib union must be one nonempty solid');
-        return one(joined);
+        return { kind: 'solid', parts: [{ solid: joined, patternSteps: [{ op: 'union', solid: rib }] }] };
       };
     }
     case 'profile-relief': {
@@ -92,7 +92,7 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         if (resultBrep.bodies.length !== 1 || resultBrep.bodies[0].kind !== 'solid' || !(Number.isFinite(volume) && volume > 0)) fail('GEOMETRY', 'rectangular relief result must be one nonempty solid');
         const sourceVolume = exactVolume(source), change = mode === 'emboss' ? volume - sourceVolume : sourceVolume - volume;
         if (!(Number.isFinite(change) && change > 0)) fail('GEOMETRY', 'rectangular relief must change positive target volume');
-        return one(result);
+        return { kind: 'solid', parts: [{ solid: result, patternSteps: [{ op: mode === 'emboss' ? 'union' : 'difference', solid: tool }] }] };
       };
     }
     default: return fail('INPUT', `unknown prismatic detail kind ${f.kind}`);
