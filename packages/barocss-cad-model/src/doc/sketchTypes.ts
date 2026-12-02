@@ -1,4 +1,6 @@
-// Pure document-level 2D sketch rule, linear pattern, and reference dimension types.
+// Pure document-level 2D sketch rule, linear pattern, offset, and reference dimension types.
+import type { Dim } from './dim';
+
 type P2 = [number, number];
 
 export type SketchRevolutionAxis = 'x' | 'y';
@@ -71,4 +73,30 @@ export interface SketchReferenceDimension {
   bId: string;
   /** Optional parameter name exposing this driven dimension to downstream feature expressions. */
   name?: string;
+}
+
+/** Offset direction relative to a source sketch loop or open chain. */
+export type SketchOffsetSide = 'out' | 'in';
+
+/** Corner treatment at non-tangent vertices when offsetting a sketch outline or open chain. */
+export type SketchOffsetCornerStyle = 'miter' | 'round' | 'bevel';
+
+/** Associative parametric offset recipe attached to a sketch outline/chain. */
+export interface SketchOffsetSpec {
+  /** Stable offset relation ID within the sketch (e.g. `'off1'`). */
+  id: string;
+  /** Stable identifier of the source shape (its first side/segment ID `ids[0]`, or `'outline:<i>'`). */
+  source: string;
+  /** Distance between adjacent offset instances in mm (numeric literal or parameter/expression `Dim`). */
+  distance: Dim;
+  /** Number of offset instances per side (`>= 1`, numeric literal or parameter/expression `Dim`, default `1`). */
+  instances?: Dim;
+  /** Side of the source contour (`'out'` or `'in'`). */
+  side: SketchOffsetSide;
+  /** Corner join style (`'miter'` default, `'round'`, or `'bevel'`). */
+  cornerStyle?: SketchOffsetCornerStyle;
+  /** When true, generates `instances` offset contours on both sides (`+k * distance` and `-k * distance`). */
+  symmetric?: boolean;
+  /** Persistent per-instance side tag lists (`tags[copyIndex][segIndex]`) kept across associative updates. */
+  tags?: string[][];
 }

@@ -174,7 +174,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         } as CadPartFeature;
       }
       const profile: Record<string, unknown> = { ...node };
-      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references; delete profile.texts;
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references; delete profile.texts; delete profile.offsets; delete profile.offsetSeq;
       if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
@@ -1300,7 +1300,24 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
         return;
       }
-      if (node.profile === 'band') { features.push(...featuresOf(bandProfile(node, params, i), i, CadPartLimits.features - features.length)); return; }
+      if (node.profile === 'band') {
+        const banded = bandProfile(node, params, i);
+        features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
+        return;
+      }
+      if (node.offsets?.length) {
+        let offsetResolved: SketchNode;
+        try {
+          offsetResolved = resolveSketchDims(node, params);
+        } catch (err) {
+          if (isRefusal(err, 'PARAMETER_UNKNOWN')) {
+            throw refusal('PARAMETER_UNKNOWN', err.message.replace(/^\[\w+\] the sketch/, `Sketch ${i + 1}`));
+          }
+          throw err;
+        }
+        features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
+        return;
+      }
       if (node.association !== undefined) {
         const source = associationSource(doc, i), end = prefixEnds.get(source + 1);
         if (gone.has(source) || end === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');

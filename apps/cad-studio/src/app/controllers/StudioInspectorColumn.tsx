@@ -165,6 +165,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               recoverDimension: sketchSession.sketchViewportActions.recoverPanelDimension,
               recoverCoordinate: sketchSession.sketchViewportActions.recoverPanelCoordinate,
               onOffset: sketchSession.sketchActions.offsetSketch,
+              onEditOffset: sketchSession.sketchActions.editSketchOffset,
+              onRemoveOffset: sketchSession.sketchActions.removeSketchOffsetRelation,
               onLinkedInset: sketchSession.sketchActions.linkSketchInset,
               onToCurves: sketchSession.sketchActions.sketchToCurves,
               onExplodeText: sketchSession.sketchActions.explodeSketchText,

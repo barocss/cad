@@ -132,12 +132,12 @@ export function editFields(
         if (where === 'many') return null;
 
         const probe1 = f.set(n, p1 * optionScale, createDimContext(params));
-        const at1 = changedLeaf(n, probe1);
+        const at1 = changedLeaf(next, probe1);
         if (!at1 || at1 === 'many') return null;
         if (where !== null && !samePath(where, at1)) return null;
 
         const probe2 = f.set(n, p2 * optionScale, createDimContext(params));
-        const at2 = changedLeaf(n, probe2);
+        const at2 = changedLeaf(next, probe2);
         if (!at2 || at2 === 'many' || !samePath(at1, at2)) return null;
 
         const y0 = getAt(next, at1);

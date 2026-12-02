@@ -25,7 +25,7 @@ import { documentConnectorError } from '../assembly/connectors';
 // Reading a saved .bcad file: its format and schema checked, what was filled in said, one from an older
 // or newer studio or with unknown features refused — the file itself is left as it is until it is saved again.
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
-import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
+import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, sketchOffsetsDocumentProblem, textDocumentProblem } from '../doc/validate';
 import { prefixDoc } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
 import { withIds } from '../doc/ids';
@@ -213,6 +213,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (linearSpanProblem) return { error: refusal(linearSpanProblem.code, linearSpanProblem.message).message };
   const textProblem = textDocumentProblem({ ...o, parameters });
   if (textProblem) return { error: textProblem };
+  const sketchOffsetProblem = sketchOffsetsDocumentProblem({ ...o, parameters });
+  if (sketchOffsetProblem) return { error: refusal('VALUE', sketchOffsetProblem).message };
   const reliefOrBeadProblem = profileReliefAndWeldBeadDocumentProblem({ ...o, parameters });
   if (reliefOrBeadProblem) return { error: reliefOrBeadProblem };
   const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);

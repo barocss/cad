@@ -355,5 +355,90 @@ export function sketchFields(nodes: Nodes, s: number, prefix: string, params: Re
     }
   } else if (sk.profile === 'band') out.push(...bandFields(nodes, s, prefix));
   out.push(...outlineFields(nodes, s, prefix, params));
+  if (sk.offsets?.length) {
+    const offsets = sk.offsets;
+    for (let k = 0; k < offsets.length; k++) {
+      const multi = offsets.length > 1;
+      const tagPrefix = multi ? `offset${k}` : 'offset';
+      const labelPrefix = multi ? `Offset ${k + 1} ` : 'Offset ';
+      const patchOffset = (n: Nodes, updater: (cur: NonNullable<SketchNode['offsets']>[number]) => NonNullable<SketchNode['offsets']>[number] | null) => {
+        const sketch = at(n), list = sketch.offsets;
+        if (!list?.[k]) return [...n];
+        const nextSpec = updater(list[k]);
+        if (!nextSpec) return [...n];
+        return replace(n, s, {
+          ...sketch,
+          offsets: list.map((item, idx) => (idx === k ? nextSpec : item)),
+        });
+      };
+      out.push(
+        {
+          kind: 'number',
+          key: `${prefix}${tagPrefix}Distance`,
+          label: `${prefix}${labelPrefix}distance`,
+          unit: 'mm',
+          get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+            const d = at(n).offsets?.[k]?.distance;
+            return d === undefined ? NaN : ctx.num(d);
+          },
+          set: (n, v) => patchOffset(n, cur => (Number.isFinite(v) && v > 0 ? { ...cur, distance: v } : null)),
+        },
+        {
+          kind: 'number',
+          key: `${prefix}${tagPrefix}Instances`,
+          label: `${prefix}${labelPrefix}instances`,
+          integerRange: { min: 1, max: 64 },
+          get: (n, ctx = EMPTY_DIM_CONTEXT) => {
+            const c = at(n).offsets?.[k]?.instances;
+            return c === undefined ? 1 : ctx.num(c);
+          },
+          set: (n, v) => patchOffset(n, cur => {
+            if (!Number.isFinite(v)) return null;
+            const rounded = Math.round(v);
+            if (Math.abs(v - rounded) > 1e-9 || rounded < 1 || rounded > 64) return null;
+            return { ...cur, instances: rounded };
+          }),
+        },
+        {
+          kind: 'choice',
+          key: `${prefix}${tagPrefix}Side`,
+          label: `${prefix}${labelPrefix}direction`,
+          options: [{ value: 'out', label: 'Outward' }, { value: 'in', label: 'Inward' }],
+          get: n => at(n).offsets?.[k]?.side ?? 'out',
+          set: (n, value) => patchOffset(n, cur => (value === 'out' || value === 'in' ? { ...cur, side: value } : null)),
+        },
+        {
+          kind: 'choice',
+          key: `${prefix}${tagPrefix}CornerStyle`,
+          label: `${prefix}${labelPrefix}corners`,
+          options: [{ value: 'miter', label: 'Miter' }, { value: 'round', label: 'Round' }, { value: 'bevel', label: 'Bevel' }],
+          get: n => at(n).offsets?.[k]?.cornerStyle ?? 'miter',
+          set: (n, value) => patchOffset(n, cur => {
+            if (value !== 'miter' && value !== 'round' && value !== 'bevel') return null;
+            if (value === 'miter') {
+              const { cornerStyle: _drop, ...rest } = cur;
+              return rest;
+            }
+            return { ...cur, cornerStyle: value };
+          }),
+        },
+        {
+          kind: 'choice',
+          key: `${prefix}${tagPrefix}Symmetric`,
+          label: `${prefix}${labelPrefix}symmetric`,
+          options: [{ value: 'no', label: 'One side' }, { value: 'yes', label: 'Symmetric (both sides)' }],
+          get: n => (at(n).offsets?.[k]?.symmetric ? 'yes' : 'no'),
+          set: (n, value) => patchOffset(n, cur => {
+            if (value === 'yes') return { ...cur, symmetric: true };
+            if (value === 'no') {
+              const { symmetric: _drop, ...rest } = cur;
+              return rest;
+            }
+            return null;
+          }),
+        },
+      );
+    }
+  }
   return out;
 }

@@ -1,6 +1,6 @@
 // A finished sketch node back as sketcher shapes, to edit it in place: the main profile as the current
 // shape (its kept outline with all constraints when it has one), more regions and holes beside it.
-import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOutline } from '../doc/types';
+import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOffsetSpec, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
 import { slotSegments, type P2 } from './profile';
 import { toLocal, xyPlane } from './plane';
@@ -16,6 +16,7 @@ import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem, patternsWithoutCircle } from './linearPattern';
 import { sketchTextsToShapes } from './explodeText';
+import { rebuildSketchNodeWithOffsets, tagReopenedOffsetShapes } from './offsets';
 
 type Params = Readonly<Record<string, number>>;
 
@@ -41,8 +42,8 @@ function withoutOutlineHints(node: SketchNode): SketchNode {
   return geometry;
 }
 
-/** The sketch node with every parameterized `Dim` reference/expression replaced by its value now; a missing or non-finite parameter is refused. */
-export function resolveSketchDims(node: SketchNode, params: Params = {}): SketchNode {
+/** Resolve every parameterized `Dim` on a sketch node without re-evaluating associative offsets. */
+function resolveBaseSketchDims(node: SketchNode, params: Params = {}): SketchNode {
   const walk = (v: unknown): unknown => {
     if (isRef(v)) {
       const resolved = resolveDim(v, params);
@@ -68,6 +69,15 @@ export function resolveSketchDims(node: SketchNode, params: Params = {}): Sketch
   if (Object.hasOwn(node, 'regionLengths')) resolved.regionLengths = node.regionLengths;
   if (Object.hasOwn(node, 'holeOutlines')) resolved.holeOutlines = node.holeOutlines;
   return resolved;
+}
+
+/** The sketch node with every parameterized `Dim` reference/expression replaced by its value now and associative offsets recomputed. */
+export function resolveSketchDims(node: SketchNode, params: Params = {}): SketchNode {
+  const resolved = resolveBaseSketchDims(node, params);
+  if (!resolved.offsets?.length) return resolved;
+  const extracted = extractSketchShapes(resolved, resolved, params);
+  const all = [...(extracted.shape ? [extracted.shape] : []), ...extracted.done];
+  return rebuildSketchNodeWithOffsets(resolved, all, resolved.offsets, params);
 }
 
 const sameIds = (a: readonly string[] | undefined, b: readonly string[]) => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
@@ -374,8 +384,11 @@ function holeShape(stored: SketchNode, index: number, loop: LoopSegment[], ids: 
  * D86): the node's `sideTags`, or, for a node from before them, new ones in the order its loops run, with `positional`
  * saying which positional wall name (`side<k>`, `region<r>.side<k>`, `hole<h>.side<k>`) each id takes over.
  */
-export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: SketchShape | null; done: SketchShape[]; positional?: Record<string, string>; band?: SketchBand } {
-  const node = resolveSketchDims(stored, params);
+function extractSketchShapes(
+  node: SketchNode,
+  stored: SketchNode,
+  params: Params,
+): { shape: SketchShape | null; done: SketchShape[]; positional?: Record<string, string>; band?: SketchBand } {
   // A band sketch (B1) holds only its construction sources; the band comes back resolved, its ids seed the fresh ones.
   if (node.profile === 'band') return { shape: null, done: constructionOf(node), band: node.band };
   if (node.profile === 'text') return { shape: null, done: [...sketchTextsToShapes(node.texts, params), ...constructionOf(node)] };
@@ -421,4 +434,34 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
     && !attached.some(c => sameCircle(x.s, c))
     && !derived.some(d => d.sideId === x.ids[0] || sameCircle(x.s, d))).map(x => ({ ...x.s!, ids: x.ids }) as SketchShape);
   return { shape, done: [...done, ...sketchTextsToShapes(node.texts, params), ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
+}
+
+export function sketchShapes(stored: SketchNode, params: Params = {}): {
+  shape: SketchShape | null;
+  done: SketchShape[];
+  positional?: Record<string, string>;
+  band?: SketchBand;
+  offsets?: SketchOffsetSpec[];
+  offsetSeq?: number;
+} {
+  const node = resolveSketchDims(stored, params);
+  const extracted = extractSketchShapes(node, stored.offsets?.length ? node : stored, params);
+  if (!stored.offsets?.length) return extracted;
+  const taggedAll = tagReopenedOffsetShapes(
+    [...(extracted.shape ? [extracted.shape] : []), ...extracted.done],
+    node.offsets ?? stored.offsets,
+  );
+  const shape = extracted.shape ? taggedAll[0] : null;
+  const done = extracted.shape ? taggedAll.slice(1) : taggedAll;
+  const preservedOffsets = stored.offsets.map((o, idx) => ({
+    ...o,
+    ...(node.offsets?.[idx]?.tags ? { tags: node.offsets[idx].tags } : {}),
+  }));
+  return {
+    ...extracted,
+    shape,
+    done,
+    offsets: preservedOffsets,
+    ...(stored.offsetSeq !== undefined ? { offsetSeq: stored.offsetSeq } : {}),
+  };
 }

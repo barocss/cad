@@ -117,7 +117,7 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
       onAddAnother: current => edit.onAddAnotherText?.(current),
       onExplodeText: edit.onExplodeText,
     } : undefined}
-    outlineTools={<SketchOutlineTools sketch={sketch} onOffset={edit.onOffset} onToCurves={edit.onToCurves} onExplodeText={edit.onExplodeText}
+    outlineTools={<SketchOutlineTools sketch={sketch} parameters={doc.parameters} onOffset={edit.onOffset} onEditOffset={edit.onEditOffset} onRemoveOffset={edit.onRemoveOffset} onToCurves={edit.onToCurves} onExplodeText={edit.onExplodeText}
       onLinkedInset={face?.linkSource ? edit.onLinkedInset : undefined} onUseOutline={face?.outline?.length ? edit.onUseOutline : undefined} />}
   />;
 }

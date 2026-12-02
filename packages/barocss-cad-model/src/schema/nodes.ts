@@ -42,6 +42,17 @@ export const SketchTextItemSchema = z.object({
   id: z.string().optional(),
 }).strict();
 
+export const SketchOffsetSpecSchema = z.object({
+  id: z.string().min(1),
+  source: z.string().min(1),
+  distance: DimSchema,
+  instances: DimSchema.optional(),
+  side: z.enum(['out', 'in']),
+  cornerStyle: z.enum(['miter', 'round', 'bevel']).optional(),
+  symmetric: z.boolean().optional(),
+  tags: z.array(z.array(z.string().min(1))).optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
@@ -49,6 +60,8 @@ const OnPlaneFields = {
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
   texts: z.array(SketchTextItemSchema).optional(),
+  offsets: z.array(SketchOffsetSpecSchema).max(64).optional(),
+  offsetSeq: NonNegativeIntSchema.optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),
