@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, assertValidBrep, evaluateCadPart, lineCurve } from '@barocss/cad';
+import { checkBrep, assertValidBrep, evaluateCadPart, brepMassProperties, importStep, lineCurve } from '@barocss/cad';
 import { commandById, type Ctx, type Values } from '../src/app/commands';
 import { ruledSurfaceCommand } from '../src/app/freeformSurfaceCommands';
 import { CHAT_COMMANDS } from '../src/chat/part/features';
 import { checkNode } from '../src/chat/features';
 import { dispatchTool, type ChatState } from '../src/chat/tools';
-import { encodeStudioFile, readStudioFile } from '../src/engine/container';
+import { encodeStudioFile, readStudioFile, readStudioFileWithCache } from '../src/engine/container';
 import { emptyDoc, featureLabel, leafBodies, parentsOf, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
-import { evaluateDoc, exportStudioStep, type BodyResult } from '../src/engine/evaluate';
+import { evaluateDoc, exportStudioStep, snapshotOf, type BodyResult } from '../src/engine/evaluate';
 import { inspectStudioBoundaryFillCells } from '../src/engine/freeformSurface';
 import { readStudioDoc } from '../src/engine/migrate';
 import { toPartDocument } from '../src/engine/part';
@@ -316,4 +316,171 @@ test('#1293: 7-plane boundary-fill partition cells, .bcad roundtrip, controls, a
   assert.equal(badOutcome.state.doc.nodes.length, 1);
   assert.equal(badOutcome.state.bodies.length, 1);
   assert.ok(Math.abs((badOutcome.state.bodies[0].volume ?? 0) - 2400) < 1e-4);
+});
+
+test('#1318: concave U-shape boundary-fill outer-added refusal, positive controls, Studio cache roundtrip & STEP parity', async () => {
+  const uPts: [number, number][] = [[0, 0], [60, 0], [60, 60], [50, 60], [50, 10], [10, 10], [10, 60], [0, 60]];
+  let uDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'polygon', points: uPts });
+  uDoc = withNode(uDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  const uBodies = evalBodies(uDoc);
+  assert.equal(uBodies.length, 1);
+  assert.ok(Math.abs((uBodies[0].volume ?? 0) - 16000) < 1e-4);
+
+  const splitTools = [
+    { kind: 'body' as const, target: solid(1) },
+    { kind: 'plane' as const, id: 'cut_x5', origin: [5, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] },
+  ];
+
+  // 1. Cell inspection classifies BOTH 13,000 and 3,000 mm^3 cells inside input solid [0], keeping geometric centroid.
+  const inspected = inspectStudioBoundaryFillCells(uDoc, splitTools);
+  assert.equal(inspected.length, 2);
+  assert.ok(Math.abs(inspected[0].volume - 13000) < 1e-3);
+  assert.ok(Math.abs(inspected[1].volume - 3000) < 1e-3);
+  assert.ok(inspected[0].centroid[0] > 35 && inspected[0].centroid[0] < 38);
+  assert.ok(inspected[0].centroid[1] > 20 && inspected[0].centroid[1] < 25);
+  assert.deepEqual(inspected[0].insideInputSolids, [0]);
+  assert.deepEqual(inspected[1].insideInputSolids, [0]);
+
+  // 2. outer-added (both consume:true and consume:false) refuses cleanly across evaluateDoc, .bcad reopen, snapshotOf, and add_features.
+  const evaluate = async (d: StudioDoc) => evaluateDoc(d, 1);
+  for (const consume of [true, false]) {
+    const badDoc = withNode(uDoc, {
+      kind: 'boundary-fill',
+      version: 1,
+      tools: splitTools,
+      select: 'outer-added',
+      consume,
+    });
+    const evBad = evaluateDoc(badDoc, 2);
+    assert.equal(evBad.ok, false);
+    assert.match(evBad.error.detail, /no newly added enclosed cells/);
+
+    const badBytes = encodeStudioFile(badDoc);
+    const badOpened = await readStudioFileWithCache(badBytes);
+    assert.ok('doc' in badOpened);
+    assert.throws(() => snapshotOf(badOpened.doc), /no newly added enclosed cells/);
+
+    const state: ChatState = { doc: uDoc, bodies: uBodies };
+    const outcome = await dispatchTool(state, 'add_features', {
+      features: [{
+        kind: 'boundary-fill',
+        version: 1,
+        tools: splitTools,
+        select: 'outer-added',
+        consume,
+      }],
+    }, evaluate);
+    assert.equal(outcome.isError, true);
+    assert.equal(outcome.changed, false);
+    assert.equal(outcome.state.doc.nodes.length, 2);
+    assert.equal(outcome.state.bodies.length, 1);
+    assert.ok(Math.abs((outcome.state.bodies[0].volume ?? 0) - 16000) < 1e-4);
+
+    // Preserved StudioDoc round-trips through encodeStudioFile -> readStudioFileWithCache -> snapshotOf -> STEP cleanly.
+    const preservedBytes = encodeStudioFile(outcome.state.doc, { cachedBodies: outcome.state.bodies });
+    const preservedOpened = await readStudioFileWithCache(preservedBytes);
+    assert.ok('doc' in preservedOpened && preservedOpened.cachedBodies?.length === 1);
+    const preservedSnap = snapshotOf(preservedOpened.doc);
+    assert.equal(preservedSnap.outputs.length, 1);
+    assert.equal(checkBrep(preservedSnap.outputs[0].brep, { strict: true }).valid, true);
+    assert.ok(Math.abs(brepMassProperties(preservedSnap.outputs[0].brep, 1).volume - 16000) < 1e-4);
+    const preservedStep = exportStudioStep(preservedOpened.doc, { name: 'u_preserved' });
+    const preservedStepBack = importStep(preservedStep.text, { id: 'u_preserved_rt' });
+    assert.equal(checkBrep(preservedStepBack, { strict: true }).valid, true);
+    assert.ok(Math.abs(brepMassProperties(preservedStepBack, 1).volume - 16000) < 1e-4);
+  }
+
+  // 3. Control: all-enclosed ('all') preserves 16,000 mm^3 through Studio cache & STEP round-trip.
+  const allDoc = withNode(uDoc, {
+    kind: 'boundary-fill',
+    version: 1,
+    tools: splitTools,
+    select: 'all',
+    consume: true,
+  });
+  const allBodies = evalBodies(allDoc);
+  assert.equal(allBodies.length, 1);
+  assert.ok(Math.abs((allBodies[0].volume ?? 0) - 16000) < 1e-3);
+  const allBytes = encodeStudioFile(allDoc, { cachedBodies: allBodies });
+  const allOpened = await readStudioFileWithCache(allBytes);
+  assert.ok('doc' in allOpened && allOpened.cachedBodies?.length === 1);
+  const allSnap = snapshotOf(allOpened.doc);
+  assert.equal(allSnap.outputs.length, 1);
+  assert.equal(checkBrep(allSnap.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(allSnap.outputs[0].brep, 1).volume - 16000) < 1e-3);
+  const allStep = exportStudioStep(allOpened.doc, { name: 'u_all_enclosed' });
+  const allStepBack = importStep(allStep.text, { id: 'u_all_rt' });
+  assert.equal(checkBrep(allStepBack, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(allStepBack, 1).volume - 16000) < 1e-3);
+
+  // 4. Control: convex box partitioned by x=5 refuses cleanly with outer-added.
+  let boxDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] });
+  boxDoc = withNode(boxDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  const boxBodies = evalBodies(boxDoc);
+  const boxSplitDoc = withNode(boxDoc, {
+    kind: 'boundary-fill',
+    version: 1,
+    tools: splitTools,
+    select: 'outer-added',
+    consume: true,
+  });
+  assert.equal(evaluateDoc(boxSplitDoc, 3).ok, false);
+  const boxOutcome = await dispatchTool({ doc: boxDoc, bodies: boxBodies }, 'add_features', {
+    features: [{ kind: 'boundary-fill', version: 1, tools: splitTools, select: 'outer-added', consume: true }],
+  }, evaluate);
+  assert.equal(boxOutcome.isError, true);
+  assert.equal(boxOutcome.changed, false);
+  assert.ok(Math.abs((boxOutcome.state.bodies[0].volume ?? 0) - 4000) < 1e-4);
+
+  // 5. Positive control (concave-adjacent): U-shape + bridging planes z=0, z=10, y=50 encloses ONLY the 16,000 mm^3 pocket.
+  const bridgeTools = [
+    { kind: 'body' as const, target: solid(1) },
+    { kind: 'plane' as const, id: 'zmin', origin: [0, 0, 0] as [number, number, number], normal: [0, 0, -1] as [number, number, number] },
+    { kind: 'plane' as const, id: 'zmax', origin: [0, 0, 10] as [number, number, number], normal: [0, 0, 1] as [number, number, number] },
+    { kind: 'plane' as const, id: 'bridge_y50', origin: [0, 50, 0] as [number, number, number], normal: [0, 1, 0] as [number, number, number] },
+  ];
+  const posConsumeDoc = withNode(uDoc, {
+    kind: 'boundary-fill',
+    version: 1,
+    tools: bridgeTools,
+    select: 'outer-added',
+    consume: true,
+  });
+  const posConsumeBodies = evalBodies(posConsumeDoc);
+  assert.equal(posConsumeBodies.length, 1);
+  assert.ok(Math.abs((posConsumeBodies[0].volume ?? 0) - 16000) < 1e-3);
+  assert.ok(Math.abs((posConsumeBodies[0].centroid?.[1] ?? 0) - 30) < 1e-3);
+
+  const posBytes = encodeStudioFile(posConsumeDoc, { cachedBodies: posConsumeBodies });
+  const posOpened = await readStudioFileWithCache(posBytes);
+  assert.ok('doc' in posOpened && posOpened.cachedBodies?.length === 1);
+  const posSnap = snapshotOf(posOpened.doc);
+  assert.equal(posSnap.outputs.length, 1);
+  assert.equal(checkBrep(posSnap.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(posSnap.outputs[0].brep, 1).volume - 16000) < 1e-3);
+  const posStep = exportStudioStep(posOpened.doc, { name: 'u_pocket_added' });
+  const posStepBack = importStep(posStep.text, { id: 'u_pocket_rt' });
+  assert.equal(checkBrep(posStepBack, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(posStepBack, 1).volume - 16000) < 1e-3);
+
+  // consume:false keeps original 16,000 mm^3 U-shape alongside the truly added 16,000 mm^3 pocket (32,000 mm^3 total).
+  const posKeepDoc = withNode(uDoc, {
+    kind: 'boundary-fill',
+    version: 1,
+    tools: bridgeTools,
+    select: 'outer-added',
+    consume: false,
+  });
+  const posKeepBodies = evalBodies(posKeepDoc);
+  assert.equal(posKeepBodies.length, 2);
+  const posKeepBytes = encodeStudioFile(posKeepDoc, { cachedBodies: posKeepBodies });
+  const posKeepOpened = await readStudioFileWithCache(posKeepBytes);
+  assert.ok('doc' in posKeepOpened && posKeepOpened.cachedBodies?.length === 2);
+  const posKeepSnap = snapshotOf(posKeepOpened.doc);
+  assert.equal(posKeepSnap.outputs.length, 2);
+  for (const out of posKeepSnap.outputs) assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  const keepStep = exportStudioStep(posKeepOpened.doc, { name: 'u_pocket_keep' });
+  const keepStepBack = importStep(keepStep.text, { id: 'u_pocket_keep_rt' });
+  assert.equal(checkBrep(keepStepBack, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(keepStepBack, 1).volume - 32000) < 1e-3);
 });

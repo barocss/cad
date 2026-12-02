@@ -238,6 +238,25 @@ test('authored freeform surface tools (#1194) project cleanly to SVG and PNG', a
   ]));
 });
 
+test('authored boundary-fill #1318 outer-added concave pocket projects cleanly to SVG and PNG', async () => {
+  await assertProjected('boundary-fill-1318-outer-added', doc([
+    { id: 'uSk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [60, 0], [60, 60], [50, 60], [50, 10], [10, 10], [10, 60], [0, 60]] },
+    { id: 'uBody', kind: 'extrude', sketch: 'uSk', height: 10 },
+    {
+      id: 'bfPocket',
+      kind: 'boundary-fill',
+      tools: [
+        { kind: 'target', target: 'uBody' },
+        { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, -1] },
+        { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+        { kind: 'plane', origin: [0, 50, 0], normal: [0, 1, 0] },
+      ],
+      select: 'outer-added',
+      consume: true,
+    },
+  ]));
+});
+
 test('authored profile-relief projects cleanly to SVG and PNG', async () => {
   await assertProjected('profile-relief', doc([
     { id: 'baseSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
