@@ -86,7 +86,7 @@ interface StudioDocumentFileOptions {
 }
 
 /** What Open reads, said when it is given another kind of file. */
-const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges) and .barocad curve and surface sources. Your part is unchanged.';
+const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges), KiCad PCB (.kicad_pcb) and .barocad curve and surface sources. Your part is unchanged.';
 const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 

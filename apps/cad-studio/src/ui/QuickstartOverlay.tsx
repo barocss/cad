@@ -136,7 +136,7 @@ export function QuickstartOverlay({
         <input
           ref={importInputRef}
           type="file"
-          accept=".bcad,.step,.stp,.stl,.3mf,.obj,.igs,.iges,.dxf,image/*"
+          accept=".bcad,.step,.stp,.stl,.3mf,.obj,.igs,.iges,.dxf,.kicad_pcb,image/*"
           hidden
           aria-label="Quickstart import file"
           onChange={e => {

@@ -286,6 +286,7 @@ export class Renderer implements ViewRenderer {
   private retainedPrint: PrintDisplay | null = null;
   private retainedCam: CamDisplay | null = null;
   private retainedAnnotations: readonly OverlayDrawing[] | null = null;
+  private retainedPcb: readonly OverlayDrawing[] | null = null;
   private recoveryHost: ((notice: ViewportRecoveryNotice) => void) | null = null;
   private latestNotice: ViewportRecoveryNotice | null = null;
   private contextLost = false;
@@ -308,6 +309,7 @@ export class Renderer implements ViewRenderer {
   private print: PrintOverlayGL | null = null;
   private cam: { geometry: CamOverlayGeometry; overlay: OverlayGL } | null = null;
   private pmi: OverlayGL | null = null;
+  private pcbOverlay: OverlayGL | null = null;
   private gridVao!: WebGLVertexArrayObject; private gridCount = 0;
   private quadVao!: WebGLVertexArrayObject; private corner!: WebGLBuffer; private emptyVao!: WebGLVertexArrayObject;
   private pickFbo: WebGLFramebuffer | null = null; private pickTex: WebGLTexture | null = null; private pickDepthTex: WebGLTexture | null = null; private pickDepth: WebGLRenderbuffer | null = null;
@@ -396,6 +398,7 @@ export class Renderer implements ViewRenderer {
     this.print = null;
     this.cam = null;
     this.pmi = null;
+    this.pcbOverlay = null;
     this.pickFbo = null; this.pickTex = null; this.pickDepthTex = null; this.pickDepth = null; this.pickSize = [0, 0];
     this.msFbo = null; this.msColor = null; this.msDepth = null;
     this.rsFbo = null; this.rsColor = null; this.rsDepth = null;
@@ -412,6 +415,7 @@ export class Renderer implements ViewRenderer {
       if (this.retainedPrint !== null) this.setPrintDisplay(this.retainedPrint);
       if (this.retainedCam !== null) this.setCamDisplay(this.retainedCam);
       if (this.retainedAnnotations !== null) this.setAnnotationDrawings(this.retainedAnnotations);
+      if (this.retainedPcb !== null) this.setPcbDrawings(this.retainedPcb);
       if (this.view) this.setState(this.view);
       this.drawNow();
       this.publishNotice({
@@ -467,6 +471,15 @@ export class Renderer implements ViewRenderer {
     if (!drawings?.length) { pmi.dispose(); this.pmi = null; }
   }
 
+  setPcbDrawings(drawings: readonly OverlayDrawing[] | null): void {
+    this.retainedPcb = drawings;
+    if (this.isLost()) return;
+    if (!this.pcbOverlay && !drawings?.length) return;
+    const overlay = this.pcbOverlay ??= new OverlayGL(this.gl, 'PCB');
+    overlay.setDrawings(drawings ?? []);
+    if (!drawings?.length) { overlay.dispose(); this.pcbOverlay = null; }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -475,6 +488,7 @@ export class Renderer implements ViewRenderer {
       this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     }
     this.pmi?.dispose(); this.pmi = null;
+    this.pcbOverlay?.dispose(); this.pcbOverlay = null;
     this.clearance?.dispose(); this.clearance = null;
     this.print?.dispose(); this.print = null;
     this.cam?.overlay.dispose(); this.cam = null;
@@ -1123,6 +1137,7 @@ export class Renderer implements ViewRenderer {
     this.print?.render(vp, w, h, dpr);
     if (this.cam) { const f = camera.basis().forward; this.cam.overlay.render(vp, w, h, dpr, [-f[0], -f[1], -f[2]]); }
     this.pmi?.render(vp, w, h, dpr);
+    this.pcbOverlay?.render(vp, w, h, dpr);
     gl.disable(gl.BLEND);
     // Resolve MSAA colour + depth, then composite with ambient occlusion.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.msFbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.rsFbo);

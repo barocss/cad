@@ -10,3 +10,18 @@ export * from './assembly/steps';
 export * from './assembly/flexible';
 export * from './assembly/drag';
 export * from './assembly/explode';
+export {
+  importKicadPcbDocument,
+  importKicadPcbDocumentAsync,
+  reloadKicadPcbDocument,
+  reloadKicadPcbDocumentAsync,
+  reloadKicadPcbInstance,
+  setKicadPcbLayerVisibility,
+  setKicadPcbXRay,
+  updateKicadPcbDrills,
+  kicadPcbLayerOverlays,
+  type KicadPcbDocumentOptions,
+  type KicadPcbDocumentBuildResult,
+  type KicadPcbReloadReport,
+  type KicadPcbInstanceReloadReport,
+} from './io/kicadPcb';

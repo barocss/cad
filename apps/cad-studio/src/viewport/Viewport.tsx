@@ -23,6 +23,7 @@ import type { ClearanceDisplay } from './clearanceDisplay';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, forwardRef } from 'react';
 import { countRender } from '../devRenders';
 import type { CamDisplay } from './camDisplay';
+import type { OverlayDrawing } from './overlayDrawing';
 import { camStockBounds } from './camOverlayGeometry';
 import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
 import { pmiDrawings, pmiFacingKey, pmiLabels } from './pmiGeometry';
@@ -147,6 +148,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   openEnds?: readonly SketchOpenEnd[];
   /** G23 CNC: the preview's stock, paths, remaining stock and tool (world coordinates), beside the native bodies. */
   camDisplay?: CamDisplay | null;
+  pcbDrawings?: readonly OverlayDrawing[] | null;
   annotationSelected?: string | null;
   /** Appearance only, on ordinary modelling solids; no document or selection store is created. */
   displayMode?: DisplayMode;
@@ -822,6 +824,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // (G24: the annotations' lines and heads on either renderer; their texts as WebGPU's planar labels, facing the eye when a
   // plane is nearly edge-on — rebuilt only when which ones face it changes. WebGL2 draws the texts in the SVG overlay.)
   useEffect(() => { renderer.current?.setAnnotationDrawings?.(props.annotations?.length ? pmiDrawings(props.annotations, props.annotationSelected ?? null) : null); request(); }, [props.annotations, props.annotationSelected, backend]);
+  useEffect(() => { renderer.current?.setPcbDrawings?.(props.pcbDrawings?.length ? props.pcbDrawings : null); request(); }, [props.pcbDrawings, backend]);
   // (R1: which texts face the eye is checked in each frame — it was in each render, the viewport rendering every frame.)
   const pmiFacing = useRef('');
   const applyPmiLabels = () => {

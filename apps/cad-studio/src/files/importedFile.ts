@@ -1,4 +1,5 @@
 import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError } from '@barocss/cad';
+import { importKicadPcbDocumentAsync } from '@barocss/cad-model/assembly';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { StudioNotice } from '../app/studioNotice';
@@ -13,7 +14,7 @@ import type { EngineClient } from '../engine/client';
 import type { MeshImportController } from './useMeshImport';
 export interface ImportOwner { isCurrent(): boolean }
 export const isPointCloudFile = (name: string) => /\.(ply|xyz|csv|pts|e57)$/i.test(name);
-export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad|ply|xyz|csv|pts|e57)$/i.test(name);
+export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad|ply|xyz|csv|pts|e57|kicad_pcb)$/i.test(name);
 interface ImportedFileOptions {
   doc: StudioDoc;
   ownership: ImportOwner;
@@ -32,6 +33,27 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
   try {
       // A DWG is not read (O61): its routes named, the part unchanged.
       if (/\.dwg$/i.test(file.name)) { const bytes = await file.slice(0, 6).arrayBuffer(); if (!ownership.isCurrent()) return; const e = dwgRefusal(new TextDecoder('latin1').decode(new Uint8Array(bytes)));  setToast({ title: 'DWG files are not read', hint: e ? e.message.replace(/^\[[A-Z_]+\] /, '') : `This is not a DWG file the studio knows. ${DWG_ROUTES}`, detail: '' }); return; }
+      // A KiCad PCB file builds a linked parametric board substrate with copper layers, castellations, and 3D components.
+      if (/\.kicad_pcb$/i.test(file.name)) {
+        const source = await file.text();
+        if (!ownership.isCurrent()) return;
+        const name = file.name.replace(/\.kicad_pcb$/i, '');
+        setStage('importing KiCad PCB');
+        const built = await importKicadPcbDocumentAsync(source, { fileName: file.name });
+        if (!ownership.isCurrent()) return;
+        setStage(null);
+        const pcb = built.doc.pcb!;
+        const castCount = pcb.holes.filter(h => h.castellated).length;
+        onOpened(built.doc, pcb.titleBlock.title || name, () => {
+          setToast({
+            title: 'KiCad PCB imported',
+            hint: `${pcb.thicknessMM} mm board · ${pcb.layers.length} layers · ${pcb.holes.filter(h => h.selected).length} drills (${castCount} castellated) · ${pcb.components.length} components`,
+            detail: '',
+            documentOpen: true,
+          });
+        });
+        return;
+      }
       // A STEP file starts a new part from its solids.
       if (/\.(step|stp)$/i.test(file.name)) {
         const name = file.name.replace(/\.(step|stp)$/i, ''), step = await file.text();

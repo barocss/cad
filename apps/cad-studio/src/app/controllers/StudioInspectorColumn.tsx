@@ -17,6 +17,7 @@ import { GravityExperimentPanel } from '../../ui/GravityExperimentPanel';
 import { HistoryFeatureEditor } from '../../ui/HistoryFeatureEditor';
 import { InsetSourceReview } from '../../ui/InsetSourceReview';
 import { InstanceInspector } from '../../ui/InstanceInspector';
+import { KicadPcbPanel } from '../../ui/KicadPcbPanel';
 import { LibraryPanel } from '../../ui/LibraryPanel';
 import { ManufactureWorkspacePanel } from '../../ui/ManufactureWorkspacePanel';
 import { MatePanel } from '../../ui/MatePanel';
@@ -478,6 +479,15 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         {surface === 'selection' && (
           <>
           <ReferenceCanvasPanel controller={referenceCanvases} />
+          {(doc.pcb || doc.instances?.some(i => !!i.doc.pcb)) && (
+            <KicadPcbPanel
+              doc={doc}
+              selectedInstanceIds={instanceSel}
+              onVisualChange={next => { void setDoc(next); }}
+              onModelCommit={next => { commit(next, true, true, true); }}
+              onNotice={setToast}
+            />
+          )}
           <SelectionInspector
             model={{ doc, evaluated, bodies, fresh, busy, massReady }}
             selection={selection}
