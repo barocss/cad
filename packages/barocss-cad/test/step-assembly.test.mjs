@@ -17,6 +17,8 @@ import {
   checkBrep,
   brepMassProperties,
   transformBrep,
+  tessellateBrep,
+  facetBrepFromTriangles,
   BrepError,
 } from '../dist/index.js';
 
@@ -275,6 +277,68 @@ test('two-level, three-bolt shared-definition STEP assembly round-trips through 
   }
 });
 
+function occurrencePrefixOf(id) {
+  const m = /^(i\d+_)/.exec(id);
+  return m ? m[1] : '';
+}
+
+function assertOccurrenceTwinIntegrity(brep, expectedPrefixes) {
+  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const loops = new Map(brep.loops.map(l => [l.id, l]));
+  const faces = new Map(brep.faces.map(f => [f.id, f]));
+  const shells = new Map(brep.shells.map(s => [s.id, s]));
+  const seenPrefixes = new Set();
+
+  for (const f of brep.faces) {
+    const prefix = occurrencePrefixOf(f.id);
+    assert.equal(occurrencePrefixOf(f.shell), prefix, `face ${f.id} shell ${f.shell} prefix mismatch`);
+    assert.equal(occurrencePrefixOf(f.surface.id), prefix, `face ${f.id} surface ${f.surface.id} prefix mismatch`);
+  }
+
+  for (const c of brep.coedges) {
+    const prefix = occurrencePrefixOf(c.id);
+    seenPrefixes.add(prefix);
+    assert.equal(occurrencePrefixOf(c.loop), prefix, `coedge ${c.id} loop ${c.loop} prefix mismatch`);
+    assert.equal(occurrencePrefixOf(c.edge), prefix, `coedge ${c.id} edge ${c.edge} prefix mismatch`);
+    assert.equal(occurrencePrefixOf(c.next), prefix, `coedge ${c.id} next ${c.next} prefix mismatch`);
+    assert.equal(occurrencePrefixOf(c.prev), prefix, `coedge ${c.id} prev ${c.prev} prefix mismatch`);
+    if (c.pcurve !== null) {
+      assert.equal(occurrencePrefixOf(c.pcurve.id), prefix, `coedge ${c.id} pcurve ${c.pcurve.id} prefix mismatch`);
+    }
+
+    const edge = edges.get(c.edge);
+    assert.ok(edge, `coedge ${c.id} missing edge ${c.edge}`);
+    assert.equal(occurrencePrefixOf(edge.curve.id), prefix, `edge ${edge.id} curve ${edge.curve.id} prefix mismatch`);
+    assert.equal(occurrencePrefixOf(edge.vertices[0]), prefix, `edge ${edge.id} v0 prefix mismatch`);
+    assert.equal(occurrencePrefixOf(edge.vertices[1]), prefix, `edge ${edge.id} v1 prefix mismatch`);
+
+    const loop = loops.get(c.loop);
+    const face = loop && faces.get(loop.face);
+    const shell = face && shells.get(face.shell);
+    assert.ok(shell, `coedge ${c.id} missing owning shell`);
+    assert.equal(occurrencePrefixOf(shell.body), prefix, `coedge ${c.id} body ${shell.body} prefix mismatch`);
+
+    if (shell.closed) {
+      assert.notEqual(c.twin, null, `closed-shell coedge ${c.id} must have a twin`);
+    }
+    if (c.twin !== null) {
+      assert.equal(occurrencePrefixOf(c.twin), prefix, `coedge ${c.id} twin ${c.twin} leaves occurrence '${prefix}'`);
+      const twin = coedges.get(c.twin);
+      assert.ok(twin, `coedge ${c.id} missing twin ${c.twin}`);
+      assert.equal(twin.twin, c.id, `coedge ${c.id} twin ${c.twin} is not reciprocal`);
+      assert.equal(twin.edge, c.edge, `coedge ${c.id} twin ${c.twin} edge ${twin.edge} !== ${c.edge}`);
+      assert.notEqual(twin.sense, c.sense, `coedge ${c.id} twin ${c.twin} sense must be opposite`);
+      const twinShell = shells.get(faces.get(loops.get(twin.loop).face).shell);
+      assert.equal(twinShell.body, shell.body, `coedge ${c.id} twin ${c.twin} crosses body boundary`);
+    }
+  }
+
+  if (expectedPrefixes) {
+    assert.deepEqual([...seenPrefixes].sort(), [...expectedPrefixes].sort());
+  }
+}
+
 test('hybrid assembly (root own solid + nested shared bolts) preserves hierarchy and flat importStep places all solids', () => {
   const boltBrep = buildBoltBrep();
   const plateBrep = evaluateCadPart({
@@ -306,6 +370,9 @@ test('hybrid assembly (root own solid + nested shared bolts) preserves hierarchy
   const expectedTotal = brepMassProperties(plateBrep, 1).volume + 3 * brepMassProperties(boltBrep, 1).volume;
   const flatVol = brepMassProperties(flat, 1).volume;
   assert.ok(Math.abs(flatVol - expectedTotal) / expectedTotal <= 1e-9, `flat volume ${flatVol} vs ${expectedTotal}`);
+  const flatReport = checkBrep(flat, { strict: true });
+  assert.equal(flatReport.valid, true, flatReport.issues.join('\n'));
+  assertOccurrenceTwinIntegrity(flat, ['', 'i1_', 'i2_', 'i3_']);
 });
 
 test('importStepAssembly handles reversed REPRESENTATION_RELATIONSHIP order and MAPPED_ITEM / REPRESENTATION_MAP', () => {
@@ -372,8 +439,204 @@ test('importStepAssembly handles reversed REPRESENTATION_RELATIONSHIP order and 
   assert.equal(mappedRoot.occurrences[1].definitionId, 'Cube');
   assertPlacementClose(mappedRoot.occurrences[0].placement, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [10, 0, 0] }, 1e-9, 'mapped cube_a');
   assertPlacementClose(mappedRoot.occurrences[1].placement, { matrix: [0, -1, 0, 1, 0, 0, 0, 0, 1], offset: [25, 5, -3] }, 1e-9, 'mapped cube_b');
-  assert.ok(Math.abs(brepMassProperties(importStep(mappedStep), 1).volume - 128) <= 1e-9);
+  const mappedFlat = importStep(mappedStep);
+  assert.ok(Math.abs(brepMassProperties(mappedFlat, 1).volume - 128) <= 1e-9);
+  assert.equal(checkBrep(mappedFlat, { strict: true }).valid, true);
+  assertOccurrenceTwinIntegrity(mappedFlat, ['', 'i1_']);
   assert.ok(boltVol > 0);
+});
+
+test('flattened shared-definition STEP assembly keeps reciprocal occurrence coedge twins, strict validity, and single-definition controls', () => {
+  const box = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 10 },
+    ],
+  }).outputs[0].brep;
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+  // Single-definition & single-occurrence controls keep unprefixed IDs and original persistent names.
+  const singleStep = exportStepAssembly({
+    rootId: 'single',
+    definitions: [
+      {
+        id: 'single',
+        name: 'Single',
+        breps: [],
+        occurrences: [{ id: 'only', name: 'Only', definitionId: 'plate', placement: { matrix: I, offset: [0, 0, 5] } }],
+      },
+      { id: 'plate', name: 'Plate', breps: [box], occurrences: [] },
+    ],
+  }, { name: 'Single', timestamp: '2026-10-31T00:00:00' });
+  const singleFlat = importStep(singleStep, { id: 'single_flat' });
+  assert.equal(checkBrep(singleFlat, { strict: true }).valid, true);
+  assert.ok(singleFlat.coedges.every(c => !c.id.startsWith('i')));
+  assert.deepEqual(singleFlat.faces.map(f => f.name).sort(), box.faces.map(f => f.name).sort());
+
+  // Shared two-plate stack from issue #1315.
+  const stackStep = exportStepAssembly({
+    rootId: 'stack',
+    definitions: [
+      {
+        id: 'stack',
+        name: 'Stack',
+        breps: [],
+        occurrences: [
+          { id: 'p1', name: 'Plate1', definitionId: 'plate', placement: { matrix: I, offset: [0, 0, 0] } },
+          { id: 'p2', name: 'Plate2', definitionId: 'plate', placement: { matrix: I, offset: [0, 0, 10] } },
+        ],
+      },
+      { id: 'plate', name: 'Plate', breps: [box], occurrences: [] },
+    ],
+  }, { name: 'Stack', timestamp: '2026-10-31T00:00:00' });
+
+  const graph = importStepAssembly(stackStep);
+  assert.deepEqual(graph.definitions.flatMap(d => d.breps.map(b => checkBrep(b, { strict: true }).valid)), [true]);
+
+  const flat = importStep(stackStep, { id: 'flat' });
+  assert.deepEqual(
+    {
+      bodies: flat.bodies.length,
+      faces: flat.faces.length,
+      coedges: flat.coedges.length,
+      edges: flat.edges.length,
+      vertices: flat.vertices.length,
+    },
+    { bodies: 2, faces: 12, coedges: 48, edges: 24, vertices: 16 },
+  );
+  assert.ok(Math.abs(brepMassProperties(flat, 1).volume - 32000) <= 1e-9);
+  const zs = flat.vertices.map(v => v.point[2]);
+  assert.deepEqual([Math.min(...zs), Math.max(...zs)], [0, 20]);
+
+  const report = checkBrep(flat, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('\n'));
+  assert.deepEqual(report.issues, []);
+  assertOccurrenceTwinIntegrity(flat, ['', 'i1_']);
+
+  // Second STEP round-trip of the flattened B-rep also passes strict checks.
+  const rt = importStep(exportStep(flat, { name: 'flat_rt', timestamp: '2026-10-31T00:00:00' }));
+  assert.equal(checkBrep(rt, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(rt, 1).volume - 32000) <= 1e-9);
+
+  // Reconciled occurrence naming must not hide topology errors if a coedge twin breaks.
+  const corrupted = structuredClone(flat);
+  const prefixed = corrupted.coedges.find(c => c.id.startsWith('i1_'));
+  const unprefixed = corrupted.coedges.find(c => !c.id.startsWith('i1_'));
+  assert.ok(prefixed && unprefixed);
+  prefixed.twin = unprefixed.id;
+  const badReport = checkBrep(corrupted, { strict: true });
+  assert.equal(badReport.valid, false);
+  assert.ok(
+    badReport.issues.some(issue => issue.startsWith('topology:') && issue.includes('not opposite uses of one edge')),
+    badReport.issues.join('\n'),
+  );
+});
+
+test('flattened distinct-definition STEP assembly (including cut vs uncut and tessellated) passes strict checks', () => {
+  const basePlate = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-10, -20], max: [80, 60] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: -4 },
+    ],
+  }).outputs[0].brep;
+  const uncutPlate = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 5 },
+    ],
+  }).outputs[0].brep;
+  // Distinct second plate definition with an applied Ø8 through hole (36 coedges, split/holed faces).
+  const cutPlate = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 5 },
+      { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [30, 20], radius: 4 },
+      { id: 'c_tool', kind: 'extrude', sketch: 'c_sk', height: 7, from: -1 },
+      { id: 'cut', kind: 'difference', target: 'e', tool: 'c_tool' },
+    ],
+  }).outputs[0].brep;
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+  const stepText = exportStepAssembly({
+    rootId: 'asm_cut',
+    definitions: [
+      {
+        id: 'asm_cut',
+        name: 'Assembly Cut Scene',
+        breps: [basePlate],
+        occurrences: [
+          { id: 'p1', name: 'Plate 1', definitionId: 'plate', placement: { matrix: I, offset: [0, 0, 0] } },
+          { id: 'p2', name: 'Plate 2', definitionId: 'plate_cut', placement: { matrix: rotZ(90), offset: [50, -10, 5] } },
+        ],
+      },
+      { id: 'plate', name: 'Plate', breps: [uncutPlate], occurrences: [] },
+      { id: 'plate_cut', name: 'Plate Cut', breps: [cutPlate], occurrences: [] },
+    ],
+  }, { name: 'Assembly Cut Scene', timestamp: '2026-10-31T00:00:00' });
+
+  assert.equal((stepText.match(/=MANIFOLD_SOLID_BREP\(/g) ?? []).length, 3, '3 distinct solid definitions');
+  const asm = importStepAssembly(stepText);
+  for (const def of asm.definitions) {
+    for (const b of def.breps) {
+      assert.equal(checkBrep(b, { strict: true }).valid, true, `definition ${def.id} strict valid`);
+    }
+  }
+
+  const flat = importStep(stepText, { id: 'asm_cut_flat' });
+  assert.equal(flat.bodies.length, 3);
+  assert.equal(flat.faces.length, 6 + 6 + cutPlate.faces.length);
+  assert.equal(flat.coedges.length, 24 + 24 + cutPlate.coedges.length);
+
+  const expectedVolume = 28800 + 12000 + (12000 - 80 * Math.PI);
+  const flatVol = brepMassProperties(flat, 1).volume;
+  assert.ok(Math.abs(flatVol - expectedVolume) <= 1e-6, `distinct volume ${flatVol} vs ${expectedVolume}`);
+
+  const flatReport = checkBrep(flat, { strict: true });
+  assert.equal(flatReport.valid, true, flatReport.issues.join('\n'));
+  assert.deepEqual(flatReport.issues, []);
+  assertOccurrenceTwinIntegrity(flat, ['', 'i1_', 'i2_']);
+
+  // AP242 tessellated shared-definition control also preserves prefixed twins, FacetPatch surface IDs, and unique names.
+  const tessMesh = tessellateBrep(uncutPlate);
+  const tessBrep = facetBrepFromTriangles(tessMesh.positions, tessMesh.indices, { id: 'tpart' });
+  const tessStep = exportStepAssembly({
+    rootId: 'tess_stack',
+    definitions: [
+      {
+        id: 'tess_stack',
+        name: 'Tess Stack',
+        breps: [],
+        occurrences: [
+          { id: 't1', name: 'T1', definitionId: 'tpart', placement: { matrix: I, offset: [0, 0, 0] } },
+          { id: 't2', name: 'T2', definitionId: 'tpart', placement: { matrix: I, offset: [0, 0, 20] } },
+        ],
+      },
+      { id: 'tpart', name: 'TPart', breps: [tessBrep], occurrences: [] },
+    ],
+  }, { name: 'Tess Stack', schema: 'AP242', meshes: 'tessellated', timestamp: '2026-10-31T00:00:00' });
+  assert.match(tessStep, /=TESSELLATED_SOLID\(/);
+  const tessFlat = importStep(tessStep, { id: 'tess_flat' });
+  assert.equal(tessFlat.bodies.length, 2);
+  assert.ok(tessFlat.faces.every(f => f.surface.kind === 'facets'));
+  const tessReport = checkBrep(tessFlat, { strict: true });
+  assert.equal(tessReport.valid, true, tessReport.issues.join('\n'));
+  assertOccurrenceTwinIntegrity(tessFlat, ['', 'i1_']);
 });
 
 test('negative controls: cycles, non-orthonormal placements, missing definitions, and plain single-part detection', () => {
