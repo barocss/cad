@@ -1034,7 +1034,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     },
     setTheme(name) { theme.current = name; setThemeName(name); renderer.current?.setTheme(name); request(); },
     setAo(on) { ao.current = on; if (renderer.current) renderer.current.aoEnabled = on; request(); },
-    capture() { return renderer.current?.capture ? renderer.current.capture() : Promise.resolve(null); },
+    capture() {
+      const r = renderer.current;
+      if (!r?.capture) return Promise.resolve(null);
+      r.render(camera.current, viewState());
+      return r.capture();
+    },
     async createRenderPathTrace() {
       const r = renderer.current, c = canvas.current;
       if (!propsRef.current.render || !r?.createPathTrace || !c) throw new Error('Path tracing needs the Render workspace and WebGPU.');
