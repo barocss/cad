@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertValidBrep,
+  BoundaryFillError,
   boundaryFillSolid,
   brepMassProperties,
+  CadPartError,
   checkBrep,
   evaluateCadPart,
+  exportStep,
   extendSurfaceSheet,
+  importStep,
   inspectBoundaryFillCells,
   lineCurve,
   ruledSurface,
@@ -684,4 +688,202 @@ test('boundaryFillSolid multi-divider, tilted divider, shifted planes, and diago
   const shiftedLeft = boundaryFillSolid(shifted7, { seedPoints: [[1002, 2010, 3015]] }, { id: 'bf_shifted' });
   assertValidBrep(shiftedLeft.brep, { strict: true });
   assert.ok(Math.abs(shiftedLeft.volume - 2400) < 1e-3);
+});
+
+test('boundaryFillSolid #1318: outer-added classifies concave cells via verified interior point and refuses internal partitions', () => {
+  const uPoints = [[0, 0], [60, 0], [60, 60], [50, 60], [50, 10], [10, 10], [10, 60], [0, 60]];
+  const uPart = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'polygon', points: uPoints },
+      { id: 'u', kind: 'extrude', sketch: 'sk', height: 10 },
+    ],
+  });
+  const uBrep = uPart.outputs[0].brep;
+  assert.ok(Math.abs(brepMassProperties(uBrep, 1).volume - 16000) < 1e-4);
+
+  const splitPlane = { kind: 'plane', id: 'cut_x5', origin: [5, 0, 0], normal: [1, 0, 0] };
+
+  // 1. U-shape partitioned by x=5: 13,000 mm^3 cell has centroid in empty U-void, yet BOTH cells are inside input solid [0].
+  const uCells = inspectBoundaryFillCells([{ kind: 'brep', brep: uBrep }, splitPlane]);
+  assert.equal(uCells.length, 2);
+  assert.ok(Math.abs(uCells[0].volume - 13000) < 1e-3);
+  assert.ok(Math.abs(uCells[1].volume - 3000) < 1e-3);
+  // Centroid remains the geometric measurement field (which sits inside the U-void [10..50] x [10..60]).
+  assert.ok(uCells[0].centroid[0] > 35 && uCells[0].centroid[0] < 38);
+  assert.ok(uCells[0].centroid[1] > 20 && uCells[0].centroid[1] < 25);
+  assert.deepEqual(uCells[0].insideInputSolids, [0]);
+  assert.deepEqual(uCells[1].insideInputSolids, [0]);
+
+  assert.throws(
+    () => boundaryFillSolid([{ kind: 'brep', brep: uBrep }, splitPlane], 'outer-added'),
+    err => err instanceof BoundaryFillError && err.code === 'GEOMETRY' && /no newly added enclosed cells outside input solids/.test(err.message),
+  );
+
+  // Part-level evaluation with consume:true and consume:false both refuse cleanly.
+  for (const consume of [true, false]) {
+    assert.throws(
+      () => evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [
+          { id: 'sk', kind: 'sketch', profile: 'polygon', points: uPoints },
+          { id: 'u', kind: 'extrude', sketch: 'sk', height: 10 },
+          {
+            id: 'bf',
+            kind: 'boundary-fill',
+            tools: [{ kind: 'target', target: 'u' }, { kind: 'plane', origin: [5, 0, 0], normal: [1, 0, 0] }],
+            select: 'outer-added',
+            consume,
+          },
+        ],
+      }),
+      err => err instanceof CadPartError && err.code === 'GEOMETRY' && /no newly added enclosed cells/.test(err.message),
+    );
+  }
+
+  // All-enclosed preserves the full 16,000 mm^3 U-shape solid.
+  const uAll = boundaryFillSolid([{ kind: 'brep', brep: uBrep }, splitPlane], 'all', { id: 'u_all' });
+  assert.equal(uAll.strictValid, true);
+  assertValidBrep(uAll.brep, { strict: true });
+  assert.ok(Math.abs(uAll.volume - 16000) < 1e-3);
+
+  // 2. Hollow square frame (centroid inside central through-hole) & hollow cylindrical tube controls.
+  const frameBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 60] },
+      { id: 'b1', kind: 'extrude', sketch: 's1', height: 10 },
+      { id: 's2', kind: 'sketch', profile: 'rectangle', min: [15, 15], max: [45, 45] },
+      { id: 'b2', kind: 'extrude', sketch: 's2', height: 10 },
+      { id: 'frame', kind: 'difference', target: 'b1', tool: 'b2' },
+    ],
+  }).outputs[0].brep;
+  const frameCells = inspectBoundaryFillCells([{ kind: 'brep', brep: frameBrep }, splitPlane]);
+  assert.equal(frameCells.length, 2);
+  assert.deepEqual(frameCells[0].insideInputSolids, [0]);
+  assert.deepEqual(frameCells[1].insideInputSolids, [0]);
+  assert.throws(
+    () => boundaryFillSolid([{ kind: 'brep', brep: frameBrep }, splitPlane], 'outer-added'),
+    err => err instanceof BoundaryFillError && err.code === 'GEOMETRY',
+  );
+
+  const tubeBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
+      { id: 'b1', kind: 'extrude', sketch: 'c1', height: 10 },
+      { id: 'c2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+      { id: 'b2', kind: 'extrude', sketch: 'c2', height: 10 },
+      { id: 'tube', kind: 'difference', target: 'b1', tool: 'b2' },
+    ],
+  }).outputs[0].brep;
+  const tubeCells = inspectBoundaryFillCells([
+    { kind: 'brep', brep: tubeBrep },
+    { kind: 'plane', origin: [15, 0, 0], normal: [1, 0, 0] },
+  ]);
+  assert.equal(tubeCells.length, 2);
+  assert.deepEqual(tubeCells[0].insideInputSolids, [0]);
+  assert.deepEqual(tubeCells[1].insideInputSolids, [0]);
+  assert.throws(
+    () => boundaryFillSolid([{ kind: 'brep', brep: tubeBrep }, { kind: 'plane', origin: [15, 0, 0], normal: [1, 0, 0] }], 'outer-added'),
+    err => err instanceof BoundaryFillError && err.code === 'GEOMETRY',
+  );
+
+  // 3. Convex box control: outer-added refuses cleanly.
+  const convexBox = makeBoxBrep(20, 20, 10);
+  const boxCells = inspectBoundaryFillCells([{ kind: 'brep', brep: convexBox }, splitPlane]);
+  assert.equal(boxCells.length, 2);
+  assert.deepEqual(boxCells[0].insideInputSolids, [0]);
+  assert.deepEqual(boxCells[1].insideInputSolids, [0]);
+  assert.throws(
+    () => boundaryFillSolid([{ kind: 'brep', brep: convexBox }, splitPlane], 'outer-added'),
+    err => err instanceof BoundaryFillError && err.code === 'GEOMETRY' && /no newly added enclosed cells/.test(err.message),
+  );
+
+  // 4. Positive control A (convex-adjacent): box [0..20]x[0..20]x[0..10] + 5 planes enclosing adjacent [20..35]x[0..20]x[0..10].
+  const convexPosInputs = [
+    { kind: 'brep', brep: convexBox },
+    { kind: 'plane', origin: [35, 0, 0], normal: [1, 0, 0] },
+    { kind: 'plane', origin: [0, 0, 0], normal: [0, -1, 0] },
+    { kind: 'plane', origin: [0, 20, 0], normal: [0, 1, 0] },
+    { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, -1] },
+    { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+  ];
+  const convexPosCells = inspectBoundaryFillCells(convexPosInputs);
+  assert.equal(convexPosCells.length, 2);
+  assert.deepEqual(convexPosCells.find(c => Math.abs(c.volume - 4000) < 1e-2)?.insideInputSolids, [0]);
+  assert.deepEqual(convexPosCells.find(c => Math.abs(c.volume - 3000) < 1e-2)?.insideInputSolids, []);
+  const convexAdded = boundaryFillSolid(convexPosInputs, 'outer-added', { id: 'bf_convex_added' });
+  assert.equal(convexAdded.strictValid, true);
+  assertValidBrep(convexAdded.brep, { strict: true });
+  assert.ok(Math.abs(convexAdded.volume - 3000) < 1e-3);
+  assert.ok(Math.abs(brepMassProperties(convexAdded.brep, 1).centroid[0] - 27.5) < 1e-3);
+
+  // 5. Positive control B (concave-adjacent): U-shape + z=0, z=10, y=50 encloses [10..50]x[10..50]x[0..10] (16,000 mm^3)
+  //    adjacent to the concave 14,000 mm^3 U-body whose centroid sits inside that new pocket!
+  const uPosInputs = [
+    { kind: 'brep', brep: uBrep },
+    { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, -1] },
+    { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+    { kind: 'plane', origin: [0, 50, 0], normal: [0, 1, 0] },
+  ];
+  const uPosCells = inspectBoundaryFillCells(uPosInputs);
+  assert.equal(uPosCells.length, 4);
+  const pocketCell = uPosCells.find(c => Math.abs(c.volume - 16000) < 1e-2);
+  const concaveBodyCell = uPosCells.find(c => Math.abs(c.volume - 14000) < 1e-2);
+  assert.ok(pocketCell && concaveBodyCell);
+  assert.deepEqual(pocketCell.insideInputSolids, []);
+  assert.deepEqual(concaveBodyCell.insideInputSolids, [0]);
+
+  const uAdded = boundaryFillSolid(uPosInputs, 'outer-added', { id: 'bf_u_pocket' });
+  assert.equal(uAdded.strictValid, true);
+  assertValidBrep(uAdded.brep, { strict: true });
+  assert.deepEqual(uAdded.selectedCellIndices, [pocketCell.index]);
+  assert.ok(Math.abs(uAdded.volume - 16000) < 1e-3);
+  const uAddedMass = brepMassProperties(uAdded.brep, 1);
+  assert.ok(Math.abs(uAddedMass.centroid[0] - 30) < 1e-3);
+  assert.ok(Math.abs(uAddedMass.centroid[1] - 30) < 1e-3);
+  assert.ok(Math.abs(uAddedMass.centroid[2] - 5) < 1e-3);
+
+  // STEP round-trip contract parity for the truly added exterior cell.
+  const stepText = exportStep(uAdded.brep, { name: 'u_added_pocket' });
+  const stepBack = importStep(stepText, { id: 'u_added_pocket_rt' });
+  assertValidBrep(stepBack, { strict: true });
+  assert.ok(Math.abs(brepMassProperties(stepBack, 1).volume - 16000) < 1e-3);
+
+  // 6. Multi-solid concave-adjacent: U-shape + bridging solid bar [0..60]x[45..55]x[0..10] + z=0,10.
+  const barBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 45], max: [60, 55] },
+      { id: 'bar', kind: 'extrude', sketch: 'skB', height: 10 },
+    ],
+  }).outputs[0].brep;
+  const multiInputs = [
+    { kind: 'brep', brep: uBrep },
+    { kind: 'brep', brep: barBrep },
+    { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, -1] },
+    { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+  ];
+  const multiCells = inspectBoundaryFillCells(multiInputs);
+  assert.equal(multiCells.filter(c => c.insideInputSolids.length === 0).length, 1);
+  const multiAdded = boundaryFillSolid(multiInputs, 'outer-added', { id: 'bf_u_bar_pocket' });
+  assert.equal(multiAdded.strictValid, true);
+  assertValidBrep(multiAdded.brep, { strict: true });
+  assert.ok(Math.abs(multiAdded.volume - 14000) < 1e-3);
 });
