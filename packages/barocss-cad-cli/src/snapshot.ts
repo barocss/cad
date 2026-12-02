@@ -1,4 +1,4 @@
-import { checkOutput } from '@barocss/cad';
+import { brepEnclosingBounds, checkOutput, type Brep } from '@barocss/cad';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, snapshotOf, type BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -78,6 +78,7 @@ function serializeBodySnapshot(
   doc: StudioDoc,
   body: BodyResult,
   rootChecks: ReadonlyMap<string, ReturnType<typeof checkOutput>>,
+  rootBreps: ReadonlyMap<string, Brep>,
 ): BodySnapshot {
   const check = rootChecks.get(body.key);
   const topo = body.topology;
@@ -97,9 +98,32 @@ function serializeBodySnapshot(
   const surfaceAreaMm2 = typeof body.area === 'number' && Number.isFinite(body.area) ? roundNum(body.area, 6) : null;
   const massG = typeof body.mass === 'number' && Number.isFinite(body.mass) ? roundNum(body.mass, 6) : null;
   const centroidMm = body.centroid ? roundVec3(body.centroid, 6) : null;
+  const brep = rootBreps.get(body.key);
+  let bboxMin: [number, number, number] = [...body.mesh.bounds.min];
+  let bboxMax: [number, number, number] = [...body.mesh.bounds.max];
+  if (brep) {
+    const brepBbox = brepEnclosingBounds(brep);
+    if (brepBbox.min.every(Number.isFinite) && brepBbox.max.every(Number.isFinite)) {
+      const meshValid = bboxMin.every(Number.isFinite) && bboxMax.every(Number.isFinite);
+      bboxMin = meshValid
+        ? [
+            Math.min(bboxMin[0], brepBbox.min[0]),
+            Math.min(bboxMin[1], brepBbox.min[1]),
+            Math.min(bboxMin[2], brepBbox.min[2]),
+          ]
+        : [...brepBbox.min];
+      bboxMax = meshValid
+        ? [
+            Math.max(bboxMax[0], brepBbox.max[0]),
+            Math.max(bboxMax[1], brepBbox.max[1]),
+            Math.max(bboxMax[2], brepBbox.max[2]),
+          ]
+        : [...brepBbox.max];
+    }
+  }
   const bboxMm = {
-    min: roundVec3(body.mesh.bounds.min, 6),
-    max: roundVec3(body.mesh.bounds.max, 6),
+    min: roundVec3(bboxMin, 6),
+    max: roundVec3(bboxMax, 6),
   };
 
   const topologySection: BodySnapshot['topology'] = {
@@ -178,13 +202,17 @@ export function buildDocSnapshot(doc: StudioDoc, file?: string): DocSnapshot {
   }
 
   const rootChecks = new Map<string, ReturnType<typeof checkOutput>>();
+  const rootBreps = new Map<string, Brep>();
   if (doc.nodes.length > 0) {
     try {
       const snap = snapshotOf(doc);
       snap.outputs.forEach((output, i) => {
         const body = evaluated.bodies[i];
         const check = checkOutput(output);
-        if (body) rootChecks.set(body.key, check);
+        if (body) {
+          rootChecks.set(body.key, check);
+          if (output.brep) rootBreps.set(body.key, output.brep);
+        }
         if (!check.valid) {
           refusals.push({
             code: 'BREP_INVALID',
@@ -211,7 +239,7 @@ export function buildDocSnapshot(doc: StudioDoc, file?: string): DocSnapshot {
 
   const bodies = [...evaluated.bodies]
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-    .map(b => serializeBodySnapshot(doc, b, rootChecks));
+    .map(b => serializeBodySnapshot(doc, b, rootChecks, rootBreps));
 
   let totalVol = 0;
   let totalArea = 0;

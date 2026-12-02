@@ -674,3 +674,9 @@ export type {
   SurfaceEmbossReport,
   SurfaceEmbossResult,
 } from './features/surface-emboss.js';
+export {
+  curveBounds,
+  surfaceBounds,
+  brepEnclosingBounds,
+  type EnclosingBounds3,
+} from './brep/brep-enclosing-bounds.js';
