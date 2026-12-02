@@ -1,4 +1,4 @@
-import { CadNumericPolicy } from '../numeric-policy.js';
+import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
@@ -54,7 +54,7 @@ export interface CurvePlaneCoincidentClipReport {
   originalCurveId:string;planeId:string;parentEvaluationId:string;coincidentSpanCount:number;pieceCount:number;contactCount:number;
   boundaryContributionCount:number;isolatedContactIds:string[];referencedEventIds:string[];outsideIntervalCount:number;
   authority:'original-complete-curve-coefficients';geometricValidity:'not-certified';topologyCertified:false;solid:false;
-  numericPolicy:{parameterWidthTarget:1e-12;maximumRootSteps:64;pointBindingComparisonMM:1e-7;exactParameterDedupOnly:true;
+  numericPolicy:{parameterWidthTarget:1e-12;maximumRootSteps:64;pointBindingComparisonMM:number;exactParameterDedupOnly:true;
     intervalClassification:'all-native-boundary-roots-and-original-midpoint';uvBindingUnits:'dimensionless-not-mm-source';uvNumericBounds:'inherited-native-curve-coefficient-split-bounds'};
   limits:{maximumPieces:32;maximumBoundaryContributions:64;maximumSpans:8;maximumTemporaryPoles:16;snapshotValues:131072;snapshotDepth:24;resultRecordFields:32};
 }
@@ -63,7 +63,7 @@ export interface CurvePlaneCoincidentClipResult {
   parent:CurveAffinePlaneIntersectionResult;options:CurvePlaneCoincidentClipOptions;source:string;sourceVersion:0;model:Model;
   spans:PlaneClipSpan[];contacts:PlaneClipContact[];pieces:PlaneClipPiece[];referencedEvents:CurvePlanePointEvent[];report:CurvePlaneCoincidentClipReport;
 }
-const LABEL='Own coincident Curve-plane interval clip',TOL=CadNumericPolicy.linearTolerance,WIDTH=1e-12;
+const LABEL='Own coincident Curve-plane interval clip',UV_TOL=CadNumericPolicy.uvBindingTolerance,WIDTH=1e-12;
 function check(c:boolean,detail:string):asserts c {if(!c)throw new Error((LABEL+': '+detail).slice(0,1024));}
 function finite(n:number):number {check(Number.isFinite(n),'finite native homogeneous/Gram arithmetic required');return n;}
 function snapshot(input:unknown,results=false):unknown {
@@ -110,6 +110,7 @@ export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIn
   const parentData=snapshot(parentInput,true),optionData=snapshot(inputOptions),parent=parentData as CurveAffinePlaneIntersectionResult;
   validateCurveAffinePlaneIntersection(parent); // Original640 rebuild checks all coefficients, extraction, sources and events.
   const original=parent.curve,plane=parent.plane,axes=parent.report.planeAxes,coincident=parent.spans.filter(span=>span.intersection.report.coincident.support);
+  const tol=linearToleranceMM(geometryScaleMM(original.controlPoints,plane.controlPoints.flat()));
   const o=record(optionData,['evaluationId','pieceIds','contactIds','spanBindingIds','pieceBindingIds']);
   check(Array.isArray(o.pieceIds)&&o.pieceIds.length>=1&&o.pieceIds.length<=32,'1..32 explicit piece IDs required');
   check(Array.isArray(o.contactIds)&&o.contactIds.length>=1&&o.contactIds.length<=64,'1..64 explicit contact IDs required');
@@ -135,9 +136,9 @@ export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIn
         const parameter=mapParameter(domain,root.t),bracket:[number,number]=[mapParameter(domain,root.bracket[0]),mapParameter(domain,root.bracket[1])];
         check(root.t===0||root.t===1||parameter>domain[0]&&parameter<domain[1],'boundary root rounded to a span endpoint');
         check(root.bracket[0]===root.bracket[1]||bracket[0]<bracket[1],'boundary root bracket not represented');check(bracket[1]-bracket[0]<=WIDTH,'original boundary-root bracket unresolved');
-        const uv=evaluateCurve(uvCurve,parameter),residual=boundaryResidual(uv,boundary,axes);check(residual<=TOL,'dimensionless boundary-root residual exceeds local policy');
+        const uv=evaluateCurve(uvCurve,parameter),residual=boundaryResidual(uv,boundary,axes);check(residual<=UV_TOL,'dimensionless boundary-root residual exceeds local policy');
         const spanPointMM=evaluateCurve(span.curve,parameter),originalPointMM=evaluateCurve(original,parameter),originalPlaneUV=uvOf(originalPointMM,axes),originalSpanDifferenceMM=finite(Math.hypot(...delta(originalPointMM,spanPointMM))),dimensionlessBindingDifference=finite(Math.hypot(...delta(originalPlaneUV,uv)));
-        check(originalSpanDifferenceMM<=TOL&&dimensionlessBindingDifference<=TOL,'actual original/span boundary contact binding exceeds local policy');
+        check(originalSpanDifferenceMM<=tol&&dimensionlessBindingDifference<=UV_TOL,'actual original/span boundary contact binding exceeds local policy');
         const contribution:PlaneClipBoundaryContribution={spanId:span.spanId,boundary,parameter,normalizedParameter:root.t,bracket,normalizedBracket:root.bracket,iterations:root.iterations,touch:root.touch,dimensionlessBoundaryResidual:residual,spanPointMM,originalPointMM,originalSpanDifferenceMM,spanPlaneUV:uv,originalPlaneUV,dimensionlessBindingDifference,spanCurveD1:d1(span.curve,parameter)};roots.push(contribution);
         let contact=contactGroups.find(item=>item.parameter===parameter);if(!contact){contact={parameter,contributions:[]};contactGroups.push(contact);}contact.contributions.push(contribution);
       }
@@ -154,7 +155,7 @@ export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIn
     for(let i=1;i<partitions.length;i++){
       const left=partitions[i-1],right=partitions[i],mid=finite(left.parameter+finite(right.parameter-left.parameter)/2);check(mid>left.parameter&&mid<right.parameter,'native partition midpoint not represented');
       const originalMid=evaluateCurve(original,mid),midUV=uvOf(originalMid,axes),boundMid=evaluateCurve(uvCurve,mid);
-      check(finite(Math.hypot(...delta(midUV,boundMid)))<=TOL,'original/dimensionless UV span binding difference exceeds local policy');
+      check(finite(Math.hypot(...delta(midUV,boundMid)))<=UV_TOL,'original/dimensionless UV span binding difference exceeds local policy');
       if(!inRectangle(midUV,axes)){outsideIntervals.push([left.parameter,right.parameter]);continue;}
       const low=left.contributions.length?Math.max(...left.contributions.map(c=>c.bracket[1])):left.parameter;
       const high=right.contributions.length?Math.min(...right.contributions.map(c=>c.bracket[0])):right.parameter;
@@ -167,7 +168,7 @@ export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIn
         const originalPointMM=evaluateCurve(original,t),piecePointMM=evaluateCurve(xyz.curve,t),planeUV=evaluateCurve(uv.curve,t),originalPlaneUV=uvOf(originalPointMM,axes);
         check(inRectangle(planeUV,axes)&&inRectangle(originalPlaneUV,axes),'actual restricted UV binding outside finite native Plane domain');const planePointMM=evaluateSurface(plane,planeUV[0],planeUV[1]);
         const originalPieceDifferenceMM=finite(Math.hypot(...delta(originalPointMM,piecePointMM))),surfaceBindingDifferenceMM=finite(Math.hypot(...delta(originalPointMM,planePointMM))),dimensionlessBindingDifference=finite(Math.hypot(...delta(originalPlaneUV,planeUV)));
-        check(originalPieceDifferenceMM<=TOL&&surfaceBindingDifferenceMM<=TOL&&dimensionlessBindingDifference<=TOL,'actual original/restricted Curve/Plane UV binding exceeds local policy');
+        check(originalPieceDifferenceMM<=tol&&surfaceBindingDifferenceMM<=tol&&dimensionlessBindingDifference<=UV_TOL,'actual original/restricted Curve/Plane UV binding exceeds local policy');
         return{parameter:t,originalPointMM,piecePointMM,planeUV,planePointMM,originalPieceDifferenceMM,surfaceBindingDifferenceMM,originalPlaneUV,dimensionlessBindingDifference,originalCurveD1:d1(original,t),pieceCurveD1:d1(xyz.curve,t)};
       });
       const file=adopt(xyz.curve,plane,temporary());pieces.push({pieceId:xyz.curve.id,spanId:span.spanId,domain:pieceDomain,curve:file.model.objects[0] as Curve,uvCurve:uv.curve,coordinateSystem:'uv',bindings,endpointApproximations:[approximation(left,low),approximation(right,high)],provenance:{xyz:xyz.provenance,uv:uvProvenance(uv.provenance)},overlapBoundaries:copyCadData(overlapBoundaries),...file,sourceVersion:0});
@@ -176,14 +177,14 @@ export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIn
   contactGroups.sort((a,b)=>a.parameter<b.parameter?-1:a.parameter>b.parameter?1:0);check(contactGroups.length<=options.contactIds.length,'explicit contact capacity exceeded');
   const contacts:PlaneClipContact[]=contactGroups.map((group,index)=>{
     const pointMM=evaluateCurve(original,group.parameter),planeUV=uvOf(pointMM,axes),finiteDomainAdmitted=inRectangle(planeUV,axes),planePointMM=finiteDomainAdmitted?evaluateSurface(plane,planeUV[0],planeUV[1]):null;
-    if(planePointMM!==null)check(finite(Math.hypot(...delta(pointMM,planePointMM)))<=TOL,'actual original contact/Plane binding exceeds local policy');
-    const supportResidualMM=Math.abs(dot(axes.unitNormal,delta(pointMM,axes.originMM)));check(supportResidualMM<=TOL,'actual original contact support residual exceeds local policy');
+    if(planePointMM!==null)check(finite(Math.hypot(...delta(pointMM,planePointMM)))<=tol,'actual original contact/Plane binding exceeds local policy');
+    const supportResidualMM=Math.abs(dot(axes.unitNormal,delta(pointMM,axes.originMM)));check(supportResidualMM<=tol,'actual original contact support residual exceeds local policy');
     return{contactId:options.contactIds[index],parameter:group.parameter,pointMM,planeUV,finiteDomainAdmitted,planePointMM,originalCurveD1:d1(original,group.parameter),supportResidualMM,contributions:group.contributions};
   });
   const isolatedContactIds=contacts.filter(contact=>contact.finiteDomainAdmitted&&!pieces.some(piece=>contact.contributions.some(c=>c.spanId===piece.spanId)&&contact.parameter>=Math.min(piece.domain[0],...(piece.endpointApproximations[0]?[piece.endpointApproximations[0].rootEstimate]:[]))&&contact.parameter<=Math.max(piece.domain[1],...(piece.endpointApproximations[1]?[piece.endpointApproximations[1].rootEstimate]:[])))).map(contact=>contact.contactId);
   const overlap=pieces.some(piece=>piece.overlapBoundaries.length>0),outsideIntervalCount=spans.reduce((n,span)=>n+span.outsideIntervals.length,0),kind:CurvePlaneCoincidentClipResult['kind']=!coincident.length?'no-coincident-spans':pieces.length?outsideIntervalCount||isolatedContactIds.length?'mixed':overlap?'overlap-boundary':'pieces':isolatedContactIds.length?'isolated-contacts':'finite-disjoint';
   const file=adopt(original,plane,options.evaluationId);
-  const result:CurvePlaneCoincidentClipResult=copyCadData({kind,parent,options,...file,sourceVersion:0,spans,contacts,pieces,referencedEvents:parent.events,report:{family:'own-coincident-curve-finite-affine-plane-clip',kind,evaluationId:options.evaluationId,originalCurveId:original.id,planeId:plane.id,parentEvaluationId:parent.options.evaluationId,coincidentSpanCount:spans.length,pieceCount:pieces.length,contactCount:contacts.length,boundaryContributionCount,isolatedContactIds,referencedEventIds:parent.events.map(event=>event.eventId),outsideIntervalCount,authority:'original-complete-curve-coefficients',geometricValidity:'not-certified',topologyCertified:false,solid:false,numericPolicy:{parameterWidthTarget:WIDTH,maximumRootSteps:64,pointBindingComparisonMM:TOL,exactParameterDedupOnly:true,intervalClassification:'all-native-boundary-roots-and-original-midpoint',uvBindingUnits:'dimensionless-not-mm-source',uvNumericBounds:'inherited-native-curve-coefficient-split-bounds'},limits:{maximumPieces:32,maximumBoundaryContributions:64,maximumSpans:8,maximumTemporaryPoles:16,snapshotValues:131072,snapshotDepth:24,resultRecordFields:32}}});
+  const result:CurvePlaneCoincidentClipResult=copyCadData({kind,parent,options,...file,sourceVersion:0,spans,contacts,pieces,referencedEvents:parent.events,report:{family:'own-coincident-curve-finite-affine-plane-clip',kind,evaluationId:options.evaluationId,originalCurveId:original.id,planeId:plane.id,parentEvaluationId:parent.options.evaluationId,coincidentSpanCount:spans.length,pieceCount:pieces.length,contactCount:contacts.length,boundaryContributionCount,isolatedContactIds,referencedEventIds:parent.events.map(event=>event.eventId),outsideIntervalCount,authority:'original-complete-curve-coefficients',geometricValidity:'not-certified',topologyCertified:false,solid:false,numericPolicy:{parameterWidthTarget:WIDTH,maximumRootSteps:64,pointBindingComparisonMM:tol,exactParameterDedupOnly:true,intervalClassification:'all-native-boundary-roots-and-original-midpoint',uvBindingUnits:'dimensionless-not-mm-source',uvNumericBounds:'inherited-native-curve-coefficient-split-bounds'},limits:{maximumPieces:32,maximumBoundaryContributions:64,maximumSpans:8,maximumTemporaryPoles:16,snapshotValues:131072,snapshotDepth:24,resultRecordFields:32}}});
   return snapshot(result,true) as CurvePlaneCoincidentClipResult;
 }
 /** Rebuild the actual parent and every accepted interval/UV/contact/source binding. */
