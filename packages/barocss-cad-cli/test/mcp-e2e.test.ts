@@ -677,3 +677,93 @@ test('Structured MCP E2E (#1289): feature_add honors expectedRevision across com
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Structured MCP E2E #1293: 7-plane boundary-fill partition cells, .bcad reopen, and open-box refusal body preservation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cad-mcp-1293-'));
+  const client = new StdioMcpClient([]);
+  try {
+    const bcadPath = join(dir, 'partition.bcad');
+    await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1293-test', version: '1.0.0' },
+    });
+    client.notify('notifications/initialized');
+
+    const created = await client.callTool('doc_create', { path: bcadPath, units: 'mm' });
+    assert.equal(created.isError, false);
+
+    const box6Tools = [
+      { kind: 'plane', id: 'xmin', origin: [0, 0, 0], normal: [-1, 0, 0] },
+      { kind: 'plane', id: 'ymin', origin: [0, 0, 0], normal: [0, -1, 0] },
+      { kind: 'plane', id: 'zmin', origin: [0, 0, 0], normal: [0, 0, -1] },
+      { kind: 'plane', id: 'xmax', origin: [10, 0, 0], normal: [1, 0, 0] },
+      { kind: 'plane', id: 'ymax', origin: [0, 20, 0], normal: [0, 1, 0] },
+      { kind: 'plane', id: 'zmax', origin: [0, 0, 30], normal: [0, 0, 1] },
+    ];
+    const box7Tools = [...box6Tools, { kind: 'plane', id: 'divide', origin: [4, 0, 0], normal: [1, 0, 0] }];
+
+    // Left cell via seedPoints [[2, 10, 15]] -> 2400 mm^3
+    const addLeft = await client.callTool('feature_add', {
+      feature: {
+        kind: 'boundary-fill',
+        version: 1,
+        tools: box7Tools,
+        select: { seedPoints: [[2, 10, 15]] },
+      },
+    });
+    assert.equal(addLeft.isError, false);
+    assert.equal(addLeft.structuredContent.featureCount, 1);
+
+    const snapLeft = await client.callTool('export_snapshot');
+    assert.equal(snapLeft.isError, false);
+    assert.ok(Math.abs(((snapLeft.structuredContent.totals as { volumeMm3: number }).volumeMm3) - 2400) < 1e-3);
+
+    const checkLeft = await client.callTool('check');
+    assert.equal(checkLeft.isError, false);
+    assert.equal((checkLeft.structuredContent.brep as { valid: boolean }).valid, true);
+
+    // Unenclosed 5-plane boundary-fill refuses with FEATURE_REFUSED and preserves existing body cleanly
+    const badOpen = await client.callTool('feature_add', {
+      feature: {
+        kind: 'boundary-fill',
+        version: 1,
+        tools: box6Tools.slice(0, 5),
+        select: 'largest',
+      },
+    });
+    assert.equal(badOpen.isError, true);
+    assert.equal((badOpen.structuredContent.refusal as { code: string }).code, 'FEATURE_REFUSED');
+
+    const afterBadSnap = await client.callTool('export_snapshot');
+    assert.equal(afterBadSnap.isError, false);
+    assert.ok(Math.abs(((afterBadSnap.structuredContent.totals as { volumeMm3: number }).volumeMm3) - 2400) < 1e-3);
+
+    // Save and reopen .bcad in a fresh client
+    const saved = await client.callTool('doc_save');
+    assert.equal(saved.isError, false);
+
+    const reopenClient = new StdioMcpClient([]);
+    try {
+      await reopenClient.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-1293-reopen', version: '1.0.0' } });
+      reopenClient.notify('notifications/initialized');
+
+      const opened = await reopenClient.callTool('doc_open', { path: bcadPath });
+      assert.equal(opened.isError, false);
+      assert.equal(opened.structuredContent.featureCount, 1);
+
+      const reopenSnap = await reopenClient.callTool('export_snapshot');
+      assert.equal(reopenSnap.isError, false);
+      assert.ok(Math.abs(((reopenSnap.structuredContent.totals as { volumeMm3: number }).volumeMm3) - 2400) < 1e-3);
+
+      const reopenCheck = await reopenClient.callTool('check');
+      assert.equal(reopenCheck.isError, false);
+      assert.equal((reopenCheck.structuredContent.brep as { valid: boolean }).valid, true);
+    } finally {
+      await reopenClient.close();
+    }
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

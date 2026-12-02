@@ -196,5 +196,31 @@ export function boundaryFillNodeProblem(
       return `Boundary fill: unsupported tool kind "${t.kind}".`;
     }
   }
+  if (input.consume !== undefined && typeof input.consume !== 'boolean') {
+    return 'Boundary fill: consume must be a boolean.';
+  }
+  if (input.select !== undefined) {
+    const sel = input.select;
+    if (typeof sel === 'string') {
+      if (sel !== 'largest' && sel !== 'all' && sel !== 'outer-added') {
+        return 'Boundary fill: select must be "largest", "all", "outer-added", { indices }, or { seedPoints }.';
+      }
+    } else if (textRecord(sel)) {
+      const keys = Object.keys(sel);
+      if (keys.length === 1 && keys[0] === 'indices') {
+        if (!Array.isArray(sel.indices) || !sel.indices.length || !sel.indices.every(idx => Number.isInteger(idx) && (idx as number) >= 0)) {
+          return 'Boundary fill: select.indices must be a non-empty array of non-negative integers.';
+        }
+      } else if (keys.length === 1 && keys[0] === 'seedPoints') {
+        if (!Array.isArray(sel.seedPoints) || !sel.seedPoints.length || !sel.seedPoints.every(pt => textVector(pt, false))) {
+          return 'Boundary fill: select.seedPoints must be a non-empty array of finite [x, y, z] points.';
+        }
+      } else {
+        return 'Boundary fill: select must be "largest", "all", "outer-added", { indices }, or { seedPoints }.';
+      }
+    } else {
+      return 'Boundary fill: select must be "largest", "all", "outer-added", { indices }, or { seedPoints }.';
+    }
+  }
   return null;
 }

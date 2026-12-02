@@ -6,7 +6,6 @@ import {
   brepMassProperties,
   checkBrep,
   evaluateCadPart,
-  evaluateCurve,
   extendSurfaceSheet,
   inspectBoundaryFillCells,
   lineCurve,
@@ -536,4 +535,153 @@ test('edge cases & typed refusals for surfacePatch, ruledSurface, trimSurfaceShe
     ], { seedPoints: [[500, 500, 500]] }),
     /does not lie inside any enclosed cell/,
   );
+  assert.throws(
+    () => boundaryFillSolid([
+      { kind: 'brep', brep: makeBoxBrep(20, 20, 20) },
+      { kind: 'plane', origin: [10, 0, 0], normal: [1, 0, 0] },
+    ], { seedPoints: [[5, 10, 10], [500, 500, 500]] }),
+    /does not lie inside any enclosed cell/,
+  );
+});
+
+test('boundaryFillSolid #1293: 7-plane partitioned box extracts both cells across all selection modes and reversed normals', () => {
+  const box6 = [
+    { kind: 'plane', id: 'xmin', origin: [0, 0, 0], normal: [-1, 0, 0] },
+    { kind: 'plane', id: 'ymin', origin: [0, 0, 0], normal: [0, -1, 0] },
+    { kind: 'plane', id: 'zmin', origin: [0, 0, 0], normal: [0, 0, -1] },
+    { kind: 'plane', id: 'xmax', origin: [10, 0, 0], normal: [1, 0, 0] },
+    { kind: 'plane', id: 'ymax', origin: [0, 20, 0], normal: [0, 1, 0] },
+    { kind: 'plane', id: 'zmax', origin: [0, 0, 30], normal: [0, 0, 1] },
+  ];
+
+  // Control 1: 6-plane box -> single 6000 mm^3 solid, area 2200 mm^2, centroid [5, 10, 15].
+  const control6 = boundaryFillSolid(box6, 'largest', { id: 'bf6_ctrl' });
+  assert.equal(control6.cells.length, 1);
+  assert.equal(control6.strictValid, true);
+  assertValidBrep(control6.brep, { strict: true });
+  assert.ok(Math.abs(control6.volume - 6000) < 1e-4);
+  assert.ok(Math.abs(control6.surfaceArea - 2200) < 1e-4);
+  const ctrlMass = brepMassProperties(control6.brep, 1);
+  assert.ok(Math.abs(ctrlMass.centroid[0] - 5) < 1e-4);
+  assert.ok(Math.abs(ctrlMass.centroid[1] - 10) < 1e-4);
+  assert.ok(Math.abs(ctrlMass.centroid[2] - 15) < 1e-4);
+
+  // Control 2: 5-plane open box (missing zmax) -> refuses cleanly.
+  assert.throws(
+    () => boundaryFillSolid(box6.slice(0, 5), 'largest'),
+    /do not enclose/,
+  );
+
+  // Exact #1293 reproduction: 7th divider plane x = 4 partitions [0..10]x[0..20]x[0..30] into 2400 & 3600 mm^3 cells.
+  const box7 = [...box6, { kind: 'plane', id: 'divide', origin: [4, 0, 0], normal: [1, 0, 0] }];
+  const cells7 = inspectBoundaryFillCells(box7);
+  assert.equal(cells7.length, 2);
+  assert.ok(Math.abs(cells7[0].volume - 3600) < 1e-4);
+  assert.ok(Math.abs(cells7[1].volume - 2400) < 1e-4);
+
+  const left = boundaryFillSolid(box7, { seedPoints: [[2, 10, 15]] }, { id: 'bf7_left' });
+  assertValidBrep(left.brep, { strict: true });
+  assert.equal(left.strictValid, true);
+  assert.ok(Math.abs(left.volume - 2400) < 1e-4);
+  assert.ok(Math.abs(brepMassProperties(left.brep, 1).centroid[0] - 2) < 1e-4);
+
+  const right = boundaryFillSolid(box7, { seedPoints: [[7, 10, 15]] }, { id: 'bf7_right' });
+  assertValidBrep(right.brep, { strict: true });
+  assert.equal(right.strictValid, true);
+  assert.ok(Math.abs(right.volume - 3600) < 1e-4);
+  assert.ok(Math.abs(brepMassProperties(right.brep, 1).centroid[0] - 7) < 1e-4);
+
+  const largest = boundaryFillSolid(box7, 'largest', { id: 'bf7_largest' });
+  assertValidBrep(largest.brep, { strict: true });
+  assert.ok(Math.abs(largest.volume - 3600) < 1e-4);
+
+  const idx0 = boundaryFillSolid(box7, { indices: [0] }, { id: 'bf7_idx0' });
+  const idx1 = boundaryFillSolid(box7, { indices: [1] }, { id: 'bf7_idx1' });
+  assertValidBrep(idx0.brep, { strict: true });
+  assertValidBrep(idx1.brep, { strict: true });
+  assert.ok(Math.abs(idx0.volume + idx1.volume - 6000) < 1e-4);
+  assert.ok(Math.abs(idx0.volume - idx1.volume) > 1000);
+
+  const merged = boundaryFillSolid(box7, { indices: [0, 1] }, { id: 'bf7_merged' });
+  assertValidBrep(merged.brep, { strict: true });
+  assert.ok(Math.abs(merged.volume - 6000) < 1e-4);
+
+  const all7 = boundaryFillSolid(box7, 'all', { id: 'bf7_all' });
+  assertValidBrep(all7.brep, { strict: true });
+  assert.ok(Math.abs(all7.volume - 6000) < 1e-4);
+
+  // Reversed divider normal [-1, 0, 0] produces identical two cells.
+  const box7Rev = [...box6, { kind: 'plane', id: 'divide', origin: [4, 0, 0], normal: [-1, 0, 0] }];
+  const cells7Rev = inspectBoundaryFillCells(box7Rev);
+  assert.equal(cells7Rev.length, 2);
+  assert.ok(Math.abs(cells7Rev[0].volume - 3600) < 1e-4);
+  assert.ok(Math.abs(cells7Rev[1].volume - 2400) < 1e-4);
+  const leftRev = boundaryFillSolid(box7Rev, { seedPoints: [[2, 10, 15]] }, { id: 'bf7_rev_left' });
+  assertValidBrep(leftRev.brep, { strict: true });
+  assert.ok(Math.abs(leftRev.volume - 2400) < 1e-4);
+});
+
+test('boundaryFillSolid multi-divider, tilted divider, shifted planes, and diagonal multi-cell selections', () => {
+  const box6 = [
+    { kind: 'plane', id: 'xmin', origin: [0, 0, 0], normal: [-1, 0, 0] },
+    { kind: 'plane', id: 'ymin', origin: [0, 0, 0], normal: [0, -1, 0] },
+    { kind: 'plane', id: 'zmin', origin: [0, 0, 0], normal: [0, 0, -1] },
+    { kind: 'plane', id: 'xmax', origin: [10, 0, 0], normal: [1, 0, 0] },
+    { kind: 'plane', id: 'ymax', origin: [0, 20, 0], normal: [0, 1, 0] },
+    { kind: 'plane', id: 'zmax', origin: [0, 0, 30], normal: [0, 0, 1] },
+  ];
+
+  // 8-plane 2-divider case -> 4 quadrant cells (2160, 1440, 1440, 960 summing to 6000).
+  const box8 = [
+    ...box6,
+    { kind: 'plane', id: 'divX', origin: [4, 0, 0], normal: [1, 0, 0] },
+    { kind: 'plane', id: 'divY', origin: [0, 8, 0], normal: [0, 1, 0] },
+  ];
+  const cells8 = inspectBoundaryFillCells(box8);
+  assert.equal(cells8.length, 4);
+  assert.ok(Math.abs(cells8.reduce((s, c) => s + c.volume, 0) - 6000) < 1e-4);
+  for (let ci = 0; ci < 4; ci++) {
+    const single = boundaryFillSolid(box8, { indices: [ci] }, { id: `bf8_${ci}` });
+    assertValidBrep(single.brep, { strict: true });
+  }
+  const lShape = boundaryFillSolid(box8, { indices: [0, 1, 2] }, { id: 'bf8_L' });
+  assertValidBrep(lShape.brep, { strict: true });
+  assert.ok(Math.abs(lShape.volume - (2160 + 1440 + 1440)) < 1e-4);
+
+  // Diagonal checkerboard cells touching only along interior vertical edge (x=4, y=8) remain strict manifold solids.
+  const checkerboard = boundaryFillSolid(box8, { seedPoints: [[7, 14, 15], [2, 4, 15]] }, { id: 'bf8_diag' });
+  assertValidBrep(checkerboard.brep, { strict: true });
+  assert.equal(checkerboard.brep.bodies.length, 2);
+  assert.ok(Math.abs(checkerboard.volume - (2160 + 960)) < 1e-4);
+
+  const all8 = boundaryFillSolid(box8, 'all', { id: 'bf8_all' });
+  assertValidBrep(all8.brep, { strict: true });
+  assert.ok(Math.abs(all8.volume - 6000) < 1e-4);
+
+  // Diagonal tilted divider plane (3x + z = 30) splitting box into two 3000 mm^3 triangular prisms, either normal sign.
+  for (const sign of [1, -1]) {
+    const tilted = [...box6, { kind: 'plane', id: 'tilt', origin: [10, 0, 0], normal: [3 * sign, 0, sign] }];
+    const tCells = inspectBoundaryFillCells(tilted);
+    assert.equal(tCells.length, 2);
+    assert.ok(Math.abs(tCells[0].volume - 3000) < 1e-3);
+    assert.ok(Math.abs(tCells[1].volume - 3000) < 1e-3);
+    const lowPrism = boundaryFillSolid(tilted, { seedPoints: [[2, 10, 5]] }, { id: `bf_tilt_low_${sign}` });
+    const highPrism = boundaryFillSolid(tilted, { seedPoints: [[8, 10, 25]] }, { id: `bf_tilt_high_${sign}` });
+    assertValidBrep(lowPrism.brep, { strict: true });
+    assertValidBrep(highPrism.brep, { strict: true });
+  }
+
+  // Far-offset box at [1000, 2000, 3000] with arbitrary in-plane origins.
+  const shifted7 = [
+    { kind: 'plane', origin: [1000, 2500, 3900], normal: [-1, 0, 0] },
+    { kind: 'plane', origin: [1900, 2000, 3500], normal: [0, -1, 0] },
+    { kind: 'plane', origin: [1200, 2200, 3000], normal: [0, 0, -1] },
+    { kind: 'plane', origin: [1010, 2000, 3000], normal: [1, 0, 0] },
+    { kind: 'plane', origin: [1000, 2020, 3000], normal: [0, 1, 0] },
+    { kind: 'plane', origin: [1000, 2000, 3030], normal: [0, 0, 1] },
+    { kind: 'plane', origin: [1004, 2999, 2111], normal: [1, 0, 0] },
+  ];
+  const shiftedLeft = boundaryFillSolid(shifted7, { seedPoints: [[1002, 2010, 3015]] }, { id: 'bf_shifted' });
+  assertValidBrep(shiftedLeft.brep, { strict: true });
+  assert.ok(Math.abs(shiftedLeft.volume - 2400) < 1e-3);
 });
