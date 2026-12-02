@@ -21,6 +21,8 @@ import { Palette } from '../../ui/Palette';
 import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
 import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
+import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
+import { presetDefinitionOf } from '../../viewport/navigationPreferences';
 import { SpatialPinPrompt } from '../../ui/SpatialPinPrompt';
 import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
@@ -62,6 +64,7 @@ export function StudioStageOverlays({
     mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
     pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
+    navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
     toggleSuppress, reorder, deleteNode,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
@@ -252,6 +255,11 @@ export function StudioStageOverlays({
         quickMeasurementEnabled={quickMeasurement.enabled}
         hideQuickMeasurement={Boolean(sketch || rendering || drawing)}
         cursorSink={cursorSink}
+        navigationControls={{
+          navigation: navigationPreferences,
+          spacePanActive,
+          onOpenPreferences: () => setNavPrefsOpen(true),
+        }}
       />
 
       <ViewDisplayControls
@@ -279,6 +287,10 @@ export function StudioStageOverlays({
           wheelZoom: modelWheelZoom,
           sketchReopenCamera: sketchSession.sketchReopenCamera,
           quickMeasurement,
+          navigationPreferences: {
+            presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,
+            open: () => setNavPrefsOpen(true),
+          },
           fitActiveSketch: sketchSession.sketchActions.fitActiveSketch,
           ao,
           setAo,
@@ -348,6 +360,15 @@ export function StudioStageOverlays({
         />
       )}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {navPrefsOpen && (
+        <NavigationPreferencesDialog
+          open={navPrefsOpen}
+          onClose={() => setNavPrefsOpen(false)}
+          navigation={navigationPreferences}
+          reverseWheelZoom={modelWheelZoom?.enabled}
+          onReverseWheelZoomChange={modelWheelZoom ? (next => modelWheelZoom.set(next)) : undefined}
+        />
+      )}
       <FeatureHistoryMenu
         doc={doc}
         ctx={ctx}

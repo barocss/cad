@@ -35,7 +35,7 @@ interface KeyboardModel {
   notice: (notice: StudioNotice) => void;
 }
 
-interface KeyboardBindings {
+export interface KeyboardBindings {
   dialog: {
     blocked: boolean;
     paletteOpen: boolean;
@@ -79,6 +79,31 @@ interface KeyboardBindings {
     cancelAssembly?: () => void;
     cancelSectionFacePick: (repeat: boolean) => boolean;
   };
+  spacePan?: {
+    enabled: boolean;
+    heldRef: { current: boolean };
+    usedRef: { current: boolean };
+    downAtRef: { current: number };
+    onHoldChange?: (held: boolean) => void;
+  };
+}
+
+export function releaseSpacePan(
+  bindings: Pick<KeyboardBindings, 'dialog' | 'spacePan'>,
+  opts: { openPaletteOnTap?: boolean; now?: number } = {},
+): boolean {
+  const sp = bindings.spacePan;
+  if (!sp?.heldRef.current) return false;
+  const used = sp.usedRef.current;
+  const elapsed = (opts.now ?? Date.now()) - sp.downAtRef.current;
+  sp.heldRef.current = false;
+  sp.usedRef.current = false;
+  sp.onHoldChange?.(false);
+  if (opts.openPaletteOnTap && !used && elapsed < 350 && !bindings.dialog.paletteOpen && !bindings.dialog.blocked) {
+    bindings.dialog.openPalette();
+    return true;
+  }
+  return false;
 }
 
 /** A run of arrow keys grows the selected body's latest move in the same history step. */
@@ -97,7 +122,7 @@ function nudge(model: KeyboardModel, index: number, key: string, step: number): 
   commit(next);
 }
 
-function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
+export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   const { dialog, model, drawing, command, sketch, measurement, escape } = bindings;
   if (event.defaultPrevented || event.isComposing || dialog.blocked) return;
   const { active } = command;
@@ -105,8 +130,10 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   const { doc, evaluated, bodies, selection, clipboard, chatSelection } = model;
   const { target, key } = event;
   const lower = key.toLowerCase(), modifier = event.metaKey || event.ctrlKey;
-  const typing = target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement
-    || (target instanceof HTMLElement && target.isContentEditable);
+  const typing = (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement)
+    || (typeof HTMLSelectElement !== 'undefined' && target instanceof HTMLSelectElement)
+    || (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement)
+    || (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable);
   const undoKey = modifier && lower === 'z';
   // Leave text history and focused control activation to the browser.
   if (undoKey && typing) return;
@@ -125,7 +152,9 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     }
     return;
   }
-  const control = target instanceof Element && target.closest('button, summary, select, [role="button"], [role="menuitem"]');
+  const control = typeof Element !== 'undefined' && target instanceof Element
+    ? target.closest('button, summary, select, [role="button"], [role="menuitem"]')
+    : null;
   if ((key === 'Enter' || key === ' ') && control) return;
   if (key === 'Tab' && (control || typing || (target instanceof HTMLElement && target.tabIndex >= 0))) return;
   if (key === 'Escape') {
@@ -202,9 +231,24 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     return;
   }
   // A sketch tool letter can leave a number box. Other text input stays with the focused field.
-  const numberBox = target instanceof HTMLInputElement && target.type === 'number' && !target.classList.contains('dim-edit');
+  const numberBox = typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement && target.type === 'number' && !target.classList.contains('dim-edit');
   if (dialog.paletteOpen || (typing && !(draft && numberBox && !modifier && !event.altKey && /^[a-z]$/i.test(key)))) return;
-  if (key === ' ') { event.preventDefault(); dialog.openPalette(); return; }
+  if ((key === ' ' || event.code === 'Space') && !modifier && !event.altKey && !event.shiftKey) {
+    if (dialog.blocked) return;
+    event.preventDefault();
+    const sp = bindings.spacePan;
+    if (sp?.enabled) {
+      if (!event.repeat) {
+        sp.heldRef.current = true;
+        sp.downAtRef.current = Date.now();
+        sp.usedRef.current = false;
+        sp.onHoldChange?.(true);
+      }
+      return;
+    }
+    dialog.openPalette();
+    return;
+  }
   if (/^(Arrow(Left|Right|Up|Down)|PageUp|PageDown)$/.test(key) && !active && !draft && !measurement.active) {
     const picked = selectedBodies(selection);
     if (picked.length === 1 && bodies[picked[0]]) { event.preventDefault(); nudge(model, picked[0], key, event.shiftKey ? 10 : 1); return; }
@@ -275,11 +319,17 @@ export function useStudioKeyboard(bindings: KeyboardBindings): void {
     window.addEventListener('keydown', capture, true);
     window.addEventListener('keydown', listen);
     const up = (event: KeyboardEvent) => {
+      if (event.code === 'Space' || event.key === ' ') {
+        if (releaseSpacePan(current.current, { openPaletteOnTap: true })) event.preventDefault();
+      }
       if (event.code === 'KeyH' || event.key === 'Shift' || event.key.toLowerCase() === 'h') {
         current.current.hiddenUnderCursor?.peek(false);
       }
     };
-    const blur = () => current.current.hiddenUnderCursor?.peek(false);
+    const blur = () => {
+      releaseSpacePan(current.current, { openPaletteOnTap: false });
+      current.current.hiddenUnderCursor?.peek(false);
+    };
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
     return () => {
