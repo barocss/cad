@@ -48,6 +48,7 @@ import {
   bodyHighlightLevel,
   bodySurfaceOpacity,
   captureBodyState,
+  captureCanvasGeometry,
   composeInstanceMatrix,
   displayModeStatus,
   growBounds,
@@ -62,6 +63,7 @@ import {
   proposalChips,
   resolveInstanceMotion,
   sameBodyState,
+  sameCanvasGeometry,
   sameColorMap,
   sameMatrix4,
   sameNumberSet,
@@ -71,6 +73,7 @@ import {
   vec3Key,
   viewportPixelRatio,
   type BodyStateSnapshot,
+  type CanvasGeometrySnapshot,
   type CanvasVisual,
   type DisplayModeStatus,
   type EdgeRef,
@@ -245,7 +248,7 @@ export class GpuRenderer implements ViewRenderer {
   /** Colour maps by image (null while one loads), and the tiling each instance surface has. */
   private maps = new Map<string, ImageTexture | null>();
   private canvasTextures = new Map<string, ImageTexture | null>();
-  private canvasEntries: { id: string; geomKey: string; texKey: string; opacity: number; mesh: Mesh; outline: Mesh }[] = [];
+  private canvasEntries: { id: string; geom: CanvasGeometrySnapshot; texKey: string; opacity: number; mesh: Mesh; outline: Mesh }[] = [];
   private disposed = false;
   private instanceTiles = new WeakMap<Mesh, { tile?: number }>();
   /** What each instance surface's vertex colours show (the display mesh and its structural paint snapshot). */
@@ -1434,15 +1437,13 @@ export class GpuRenderer implements ViewRenderer {
   /** Render parametric Reference Canvases as textured quads in world plane coordinates. */
   setCanvases(canvases: readonly CanvasVisual[] | null): void {
     const nextList = canvases ?? [];
+    if (nextList.length === 0 && this.canvasEntries.length === 0) return;
     const oldById = new Map<string, (typeof this.canvasEntries)[number]>();
     for (const e of this.canvasEntries) oldById.set(e.id, e);
     const kept: (typeof this.canvasEntries) = [];
 
     for (const c of nextList) {
       const texKey = `${c.blob}:${c.mimeType}`;
-      const geomKey = JSON.stringify([
-        c.resolvedPlane, c.widthPx, c.heightPx, c.offsetX, c.offsetY, c.rotationDeg, c.scale, !!c.flipX, !!c.flipY,
-      ]);
       // Opacity stays strictly < 1 so unlit surface rendering enters the blended transparency pass (supports PNG/SVG alpha).
       const effOpacity = Math.min(0.999, Math.max(0.01, c.opacity));
       const tex = this.canvasTextureFor(c, texKey);
@@ -1451,7 +1452,7 @@ export class GpuRenderer implements ViewRenderer {
       const borderWidth = c.selected ? 1.8 : 1.0;
 
       const existing = oldById.get(c.id);
-      if (existing && existing.geomKey === geomKey) {
+      if (existing && sameCanvasGeometry(existing.geom, c)) {
         oldById.delete(c.id);
         existing.texKey = texKey;
         existing.opacity = effOpacity;
@@ -1519,7 +1520,7 @@ export class GpuRenderer implements ViewRenderer {
         { ...opts, name: `ref-canvas-border-${c.id}`, material: { color: borderColor, unlit: true, lineWidth: borderWidth, opacity: borderOpacity } },
       );
       outline.pickTransparent = true;
-      kept.push({ id: c.id, geomKey, texKey, opacity: effOpacity, mesh, outline });
+      kept.push({ id: c.id, geom: captureCanvasGeometry(c), texKey, opacity: effOpacity, mesh, outline });
     }
 
     for (const stale of oldById.values()) {

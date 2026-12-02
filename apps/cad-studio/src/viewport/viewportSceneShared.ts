@@ -547,6 +547,75 @@ export function captureBodyState(
   };
 }
 
+/** Flat scalar snapshot of a Reference Canvas's quad geometry so setCanvases avoids JSON.stringify and array copies. */
+export interface CanvasGeometrySnapshot {
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly normalX: number;
+  readonly normalY: number;
+  readonly normalZ: number;
+  readonly xAxisX: number;
+  readonly xAxisY: number;
+  readonly xAxisZ: number;
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly rotationDeg: number;
+  readonly scale: number;
+  readonly flipX: boolean;
+  readonly flipY: boolean;
+}
+
+/** Capture scalar geometry fields of a CanvasVisual without sharing mutable plane tuple references. */
+export function captureCanvasGeometry(canvas: CanvasVisual): CanvasGeometrySnapshot {
+  const { origin, normal, xAxis } = canvas.resolvedPlane;
+  return {
+    originX: origin[0],
+    originY: origin[1],
+    originZ: origin[2],
+    normalX: normal[0],
+    normalY: normal[1],
+    normalZ: normal[2],
+    xAxisX: xAxis[0],
+    xAxisY: xAxis[1],
+    xAxisZ: xAxis[2],
+    widthPx: canvas.widthPx,
+    heightPx: canvas.heightPx,
+    offsetX: canvas.offsetX,
+    offsetY: canvas.offsetY,
+    rotationDeg: canvas.rotationDeg,
+    scale: canvas.scale,
+    flipX: !!canvas.flipX,
+    flipY: !!canvas.flipY,
+  };
+}
+
+/** Zero-allocation scalar comparison of cached canvas quad geometry against an incoming CanvasVisual. */
+export function sameCanvasGeometry(prev: CanvasGeometrySnapshot, next: CanvasVisual): boolean {
+  const { origin, normal, xAxis } = next.resolvedPlane;
+  return (
+    prev.widthPx === next.widthPx
+    && prev.heightPx === next.heightPx
+    && prev.offsetX === next.offsetX
+    && prev.offsetY === next.offsetY
+    && prev.rotationDeg === next.rotationDeg
+    && prev.scale === next.scale
+    && prev.flipX === !!next.flipX
+    && prev.flipY === !!next.flipY
+    && prev.originX === origin[0]
+    && prev.originY === origin[1]
+    && prev.originZ === origin[2]
+    && prev.normalX === normal[0]
+    && prev.normalY === normal[1]
+    && prev.normalZ === normal[2]
+    && prev.xAxisX === xAxis[0]
+    && prev.xAxisY === xAxis[1]
+    && prev.xAxisZ === xAxis[2]
+  );
+}
+
 /** Body highlight level (0 = plain, 1 = hovered, 2 = selected) when not isolated, ghosted, or in contact. */
 export function bodyHighlightLevel(view: ViewState, bodyIndex: number, contactLinks: ReadonlySet<string>): 0 | 1 | 2 {
   if (isBodyIsolatedOut(view, bodyIndex) || view.ghostBodies.has(bodyIndex) || contactLinks.has(BASE)) return 0;
