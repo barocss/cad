@@ -919,9 +919,15 @@ export function resolveFitMeshSectionSketch(doc: StudioDoc, index: number): Sket
   const prefix = prefixDoc(doc, index);
   const snap = partSnapshot(prefix);
   const targetId = featureId(doc.nodes, node.target.node);
-  const suffix = node.target.side === 'negative' ? '/0' : node.target.side === 'positive' ? '/1' : '';
+  const suffix = node.target.side === 'negative'
+    ? '/0'
+    : node.target.side === 'positive'
+      ? '/1'
+      : node.target.side.startsWith('part')
+        ? `/${node.target.side.slice(4)}`
+        : '';
   const targetOut = snap.outputs.find(o => o.id === `${targetId}${suffix}`)
-    ?? snap.outputs.find(o => o.id === targetId);
+    ?? (suffix ? undefined : snap.outputs.find(o => o.id === targetId));
   if (!targetOut) throw refusal('BAD_REFERENCE', 'Section target solid is not available in the evaluated prefix.');
   let planeInput: MeshSectionPlaneInput | undefined = node.plane;
   if (node.planeRef !== undefined) {

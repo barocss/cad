@@ -15,7 +15,8 @@ import {
   type Brep, type BrepFaceInput, type BrepLoopInput,
 } from '../brep/brep-core.js';
 import { facetVectorArea, boundsOf } from './facet-patch.js';
-import { meshBrepError, readObj, readStl } from './mesh-brep.js';
+import { meshBrepError } from './mesh-brep.js';
+import { extractMeshTriangles } from './mesh-input-internal.js';
 
 export type MeshToCadInput =
   | Uint8Array
@@ -153,43 +154,7 @@ const normalizeAngle = (a: number) => {
 
 /** Extract flat triangle vertex soup + welded vertex graph from any supported input. */
 function extractInputSoup(input: MeshToCadInput): { positions: Float64Array; indices: Uint32Array | null } {
-  if (input instanceof Uint8Array) {
-    const positions = readStl(input);
-    return { positions, indices: null };
-  }
-  if (typeof input === 'string') {
-    const trimmed = input.trimStart();
-    if (/^(#|v\s|vt\s|vn\s|f\s|o\s|g\s|mtllib\s|usemtl\s)/m.test(trimmed) && !/^solid\b/i.test(trimmed)) {
-      const obj = readObj(input);
-      return { positions: Float64Array.from(obj.positions), indices: Uint32Array.from(obj.indices) };
-    }
-    const bytes = new TextEncoder().encode(input);
-    return { positions: readStl(bytes), indices: null };
-  }
-  const rawBrep = 'faces' in input && Array.isArray((input as Brep).faces)
-    ? (input as Brep)
-    : 'kind' in input && (input as { kind?: unknown }).kind === 'brep' && 'brep' in input
-      ? (input as unknown as { brep: Brep }).brep
-      : null;
-  if (rawBrep) {
-    const pos: number[] = [];
-    for (const f of rawBrep.faces) {
-      if (f.surface.kind === 'facets') {
-        const P = f.surface.positions, I = f.surface.indices;
-        const flip = f.sense === 'reversed';
-        for (let k = 0; k < I.length; k += 3) {
-          const a = 3 * I[k], b = 3 * (flip ? I[k + 2] : I[k + 1]), c = 3 * (flip ? I[k + 1] : I[k + 2]);
-          pos.push(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2]);
-        }
-      }
-    }
-    if (!pos.length) throw meshBrepError('convertMeshToCad: input B-rep contains no facet triangles');
-    return { positions: Float64Array.from(pos), indices: null };
-  }
-  const tri = input as { readonly positions: ArrayLike<number>; readonly indices?: ArrayLike<number> | null };
-  const positions = Float64Array.from(tri.positions);
-  const indices = tri.indices ? Uint32Array.from(tri.indices) : null;
-  return { positions, indices };
+  return extractMeshTriangles(input, 'convertMeshToCad', { tessellateAnalytic: false });
 }
 
 /** Weld coincident vertices, remove degenerate triangles, and orient closed shells consistently outward. */
