@@ -1362,7 +1362,7 @@ export function useStudioSessionController() {
     onNotice: setToast,
   });
   const { sessionBlocked, startInPlace, finishInPlaceSession, cancelInPlaceSession } = editInPlaceActions({
-    model: { doc, bodies, instanceBodies, fresh },
+    model: { doc, bodies, instanceBodies, instanceSources: shownDoc === doc ? instanceSources : undefined, fresh },
     document: { read: () => docNow.current, beginOpen: beginOpenIntent, replace: next => replaceDoc(next, 'in-place') },
     session: { current: inPlace, read: () => inPlaceNow.current, set: setInPlace, askDiscard, setAskDiscard },
     history: { current: { undo, redo, marker, dirty }, setStacks: stacks => { setUndo(stacks.undo); setRedo(stacks.redo); }, setStatus: (m, d) => { setMarker(m); setDirty(d); } },
