@@ -131,7 +131,7 @@ export class MeshReceiver {
   }
 }
 function copyPointCloudBodyData(pc: PointCloudBodyData): PointCloudBodyData {
-  const rawScalars: Record<string, Float32Array> | undefined = pc.rawScalars
+  const rawScalars: Record<string, Float32Array | Float64Array> | undefined = pc.rawScalars
     ? Object.fromEntries(Object.entries(pc.rawScalars).map(([k, v]) => [k, v.slice()]))
     : undefined;
   return {

@@ -239,3 +239,105 @@ test('Spatial octree picking, LOD downsampling, filtering, and property colormap
   assert.deepEqual(display.valueRange, [0, 9]);
   assert.equal(display.effectiveColorMode, 'scalar');
 });
+
+test('#1411 preserves double-precision offset scan distances across PLY, XYZ, PTS, E57, octree snap, and display buffers', () => {
+  const buildAsciiPly = (offsetX) => [
+    'ply',
+    'format ascii 1.0',
+    'element vertex 3',
+    'property double x',
+    'property double y',
+    'property double z',
+    'end_header',
+    `${offsetX} 0 0`,
+    `${offsetX + 2} 1 0`,
+    `${offsetX + 20} 0 0`,
+  ].join('\n');
+
+  const controls = [0, 1_000_000, 100_000_000];
+  for (const offsetX of controls) {
+    const parsed = parsePlyPointCloud(buildAsciiPly(offsetX), { unit: 'mm' });
+    assert.equal(parsed.pointCount, 3);
+    assert.equal(parsed.positions[0], offsetX);
+    assert.equal(parsed.positions[1], 0);
+    assert.equal(parsed.positions[2], 0);
+    assert.equal(parsed.positions[3], offsetX + 2);
+    assert.equal(parsed.positions[4], 1);
+    assert.equal(parsed.positions[5], 0);
+    assert.equal(parsed.positions[6], offsetX + 20);
+
+    const d = Math.hypot(
+      parsed.positions[3] - parsed.positions[0],
+      parsed.positions[4] - parsed.positions[1],
+      parsed.positions[5] - parsed.positions[2],
+    );
+    assert.ok(Math.abs(d - Math.sqrt(5)) < 1e-12, `offset=${offsetX} d=${d}`);
+
+    // Both standard positive NDC and translated orthographic OpenGL NDC (z ≈ -0.97) snap vertex 1 accurately.
+    const tree = buildPointCloudOctree(parsed.positions);
+    for (const ndcZ of [0.5, -0.97]) {
+      const proj = (p) => [(p[0] - offsetX) * 20 + 200, 300 - p[1] * 20, ndcZ];
+      const hit1 = queryScreenPointCloud(tree, parsed.positions, proj, 240, 280, 6);
+      assert.ok(hit1, `expected screen snap hit for offset=${offsetX} ndcZ=${ndcZ}`);
+      assert.equal(hit1.index, 1);
+      assert.equal(hit1.point[0], offsetX + 2);
+      assert.equal(hit1.point[1], 1);
+    }
+
+    const display = buildPointCloudDisplayBuffers(parsed, {
+      colorMode: 'elevation',
+      elevationAxis: 'x',
+      filterProperty: 'x',
+      filterMin: offsetX + 1,
+      filterMax: offsetX + 10,
+    });
+    assert.equal(display.activeCount, 1);
+    assert.equal(display.positions[0], offsetX + 2);
+    assert.equal(display.positions[1], 1);
+  }
+
+  // Origin control stays compact Float32 when exact; 1e8 offset promotes cleanly to Float64.
+  assert.ok(parsePlyPointCloud(buildAsciiPly(0), { unit: 'mm' }).positions instanceof Float32Array);
+  const offsetParsed = parsePlyPointCloud(buildAsciiPly(100_000_000), { unit: 'mm' });
+  assert.ok(offsetParsed.positions instanceof Float64Array);
+
+  // Binary double PLY (LE & BE), XYZ, PTS, and E57 double precision round-trip at X=100_000_000.
+  for (const littleEndian of [true, false]) {
+    const header = [
+      'ply',
+      `format ${littleEndian ? 'binary_little_endian' : 'binary_big_endian'} 1.0`,
+      'element vertex 3',
+      'property double x',
+      'property double y',
+      'property double z',
+      'end_header\n',
+    ].join('\n');
+    const hb = new TextEncoder().encode(header);
+    const bytes = new Uint8Array(hb.byteLength + 3 * 24);
+    bytes.set(hb, 0);
+    const dv = new DataView(bytes.buffer);
+    const pts = [[100_000_000, 0, 0], [100_000_002, 1, 0], [100_000_020, 0, 0]];
+    for (let i = 0; i < pts.length; i++) {
+      dv.setFloat64(hb.byteLength + i * 24, pts[i][0], littleEndian);
+      dv.setFloat64(hb.byteLength + i * 24 + 8, pts[i][1], littleEndian);
+      dv.setFloat64(hb.byteLength + i * 24 + 16, pts[i][2], littleEndian);
+    }
+    const binParsed = parsePlyPointCloud(bytes, { unit: 'mm' });
+    assert.equal(binParsed.positions[3], 100_000_002);
+    assert.equal(binParsed.positions[6], 100_000_020);
+  }
+
+  const xyz = parseXyzPointCloud('100000000 0 0\n100000002 1 0\n100000020 0 0\n', { unit: 'mm' });
+  assert.equal(xyz.positions[3], 100_000_002);
+  const ptsParsed = parsePtsPointCloud('3\n100000000 0 0 100\n100000002 1 0 150\n100000020 0 0 200\n', { unit: 'mm' });
+  assert.equal(ptsParsed.positions[3], 100_000_002);
+
+  const e57Bytes = encodeBinaryE57({
+    positions: new Float64Array([100_000_000, 0, 0, 100_000_002, 1, 0, 100_000_020, 0, 0]),
+    unit: 'mm',
+  });
+  const e57Parsed = readPointCloud(e57Bytes, { filename: 'offset.e57', unit: 'mm' });
+  assert.ok(e57Parsed.positions instanceof Float64Array);
+  assert.equal(e57Parsed.positions[3], 100_000_002);
+  assert.equal(e57Parsed.positions[6], 100_000_020);
+});

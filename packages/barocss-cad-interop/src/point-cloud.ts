@@ -86,7 +86,7 @@ export interface CadPointCloudInterchangePacket {
   readonly lengthUnit: 'mm';
   readonly pointCount: number;
   readonly displayedCount: number;
-  readonly positions: Float32Array;
+  readonly positions: Float32Array | Float64Array;
   readonly colors: Float32Array;
   readonly bounds: PointCloudBounds;
   readonly colorMode: PointCloudColorMode;

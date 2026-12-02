@@ -335,15 +335,16 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (p.hiddenBodies?.has(bi) || view.ghostBodies.has(bi) || skipBodies?.has(bi)) return;
       const off = view.offsets.get(bi);
       const tr = view.transforms?.get(bi);
+      const clampProj = (q: Vec3): Vec3 => (q[2] < -1 || q[2] > 1 ? [Number.NaN, Number.NaN, Number.NaN] : q);
       const project = tr
-        ? (pt: readonly [number, number, number]) => camera.current.project([
+        ? (pt: readonly [number, number, number]) => clampProj(camera.current.project([
             tr[0] * pt[0] + tr[4] * pt[1] + tr[8] * pt[2] + tr[12],
             tr[1] * pt[0] + tr[5] * pt[1] + tr[9] * pt[2] + tr[13],
             tr[2] * pt[0] + tr[6] * pt[1] + tr[10] * pt[2] + tr[14],
-          ], w, h)
+          ], w, h))
         : off
-          ? (pt: readonly [number, number, number]) => camera.current.project([pt[0] + off[0], pt[1] + off[1], pt[2] + off[2]], w, h)
-          : (pt: readonly [number, number, number]) => camera.current.project(pt as Vec3, w, h);
+          ? (pt: readonly [number, number, number]) => clampProj(camera.current.project([pt[0] + off[0], pt[1] + off[1], pt[2] + off[2]], w, h))
+          : (pt: readonly [number, number, number]) => clampProj(camera.current.project(pt as Vec3, w, h));
       const hit = snapPointCloudScreen(pc, project, x, y, pixelRadius, {
         clipPlane: clip,
         displayedOnly: pc.displayedCount < pc.activeCount,

@@ -6,6 +6,7 @@ import {
   encodeStudioFile,
   missingBlobs,
   readStudioFile,
+  type StudioDoc,
 } from '../src/doc';
 import {
   evaluateDoc,
@@ -184,4 +185,93 @@ test('E57 binary import + scan-point snapping in Measure, 3-point plane, Constru
   const axDoc = describeTool({ command: 'construct-axis' });
   assert.equal('command' in ptDoc && ptDoc.command, 'construct-point');
   assert.equal('command' in axDoc && axDoc.command, 'construct-axis');
+});
+
+test('#1411 preserves double-precision offset PLY vertices, screen snap, measureBetween sqrt(5), and .bcad round-trip', async () => {
+  const controls = [0, 1_000_000, 100_000_000];
+  for (const offsetX of controls) {
+    const ply = [
+      'ply',
+      'format ascii 1.0',
+      'element vertex 3',
+      'property double x',
+      'property double y',
+      'property double z',
+      'end_header',
+      `${offsetX} 0 0`,
+      `${offsetX + 2} 1 0`,
+      `${offsetX + 20} 0 0`,
+    ].join('\n');
+
+    const imported = await importPointCloudFile(ply, { filename: `offset-${offsetX}.ply`, unit: 'mm' });
+    assert.deepEqual(imported.warnings, []);
+    const doc: StudioDoc = { ...emptyDoc(), nodes: [imported.node] };
+
+    const checkRound = (evaluatedDoc: typeof doc, rev: number) => {
+      const ev = evaluateDoc(evaluatedDoc, rev);
+      assert.equal(ev.ok, true);
+      if (!ev.ok) throw new Error('evaluateDoc failed');
+      const body = ev.bodies[0];
+      const pc = body.pointCloud!;
+      assert.equal(pc.rawPositions[0], offsetX);
+      assert.equal(pc.rawPositions[3], offsetX + 2);
+      assert.equal(pc.rawPositions[4], 1);
+      assert.equal(pc.rawPositions[6], offsetX + 20);
+
+      // Translated orthographic projection (matching OrbitCamera OpenGL NDC z in [-1, 1]).
+      const proj = (p: readonly number[]): [number, number, number] => [
+        (p[0] - offsetX) * 20 + 200,
+        300 - p[1] * 20,
+        -0.97,
+      ];
+      const hit0 = snapPointCloudScreen(pc, proj, 200, 300, 8);
+      const hit1 = snapPointCloudScreen(pc, proj, 240, 280, 8);
+      assert.ok(hit0 && hit1, `expected snapped hits at offset=${offsetX}`);
+      assert.equal(hit0.index, 0);
+      assert.equal(hit1.index, 1);
+      assert.deepEqual(hit0.point, [offsetX, 0, 0]);
+      assert.deepEqual(hit1.point, [offsetX + 2, 1, 0]);
+
+      const measured = measureBetween(
+        body.mesh,
+        { body: 0, vertex: hit0.point },
+        body.mesh,
+        { body: 0, vertex: hit1.point },
+      );
+      assert.ok(
+        Math.abs(measured.distance - Math.sqrt(5)) < 1e-9,
+        `expected sqrt(5) mm for offset=${offsetX}, got ${measured.distance}`,
+      );
+      assert.deepEqual([measured.b[0] - measured.a[0], measured.b[1] - measured.a[1], measured.b[2] - measured.a[2]], [2, 1, 0]);
+    };
+
+    checkRound(doc, 1);
+
+    // Native .bcad Save/Open round-trip (including cachedBodies snapshot) must preserve full float64 precision.
+    const evalBeforeSave = evaluateDoc(doc, 10);
+    assert.equal(evalBeforeSave.ok, true);
+    if (!evalBeforeSave.ok) throw new Error('evalBeforeSave failed');
+    const bcadBytes = await encodeStudioFile(doc, { cachedBodies: evalBeforeSave.bodies });
+    const reopened = await readStudioFile(bcadBytes);
+    assert.ok(!('error' in reopened));
+    if ('error' in reopened) throw new Error(String(reopened.error));
+    assert.equal(missingBlobs(reopened.doc).length, 0);
+    checkRound(reopened.doc, 2);
+
+    // Worker wire transport must also preserve full float64 precision.
+    const wireSender = new WireSender();
+    const wireReceiver = new WireReceiver();
+    const wireDoc = wireReceiver.unpack(wireSender.pack(reopened.doc));
+    const meshSender = new MeshSender();
+    const meshReceiver = new MeshReceiver();
+    const wireEval = evaluateDoc(wireDoc, 3);
+    assert.equal(wireEval.ok, true);
+    if (!wireEval.ok) throw new Error('wireEval failed');
+    const clientEval = meshReceiver.unpack('main', meshSender.pack('main', wireEval).result);
+    assert.equal(clientEval.ok, true);
+    if (!clientEval.ok) throw new Error('clientEval failed');
+    assert.equal(clientEval.bodies[0].pointCloud!.rawPositions[3], offsetX + 2);
+    assert.equal(clientEval.bodies[0].pointCloud!.rawPositions[6], offsetX + 20);
+    wireSender.dispose();
+  }
 });
