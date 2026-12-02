@@ -40,7 +40,7 @@ import { threadMarks } from './threads';
 import {
   ALL_VIEW_IDS, isPictorialView, isSectionRef, isViewId, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
   type DrawingSection, type DrawingSettings, type DrawingTable, type DrawingViews,
-  type SectionRef, type ViewId, type XY,
+  type SectionRef, type SheetViewId, type ViewId, type XY,
 } from './types';
 import { allViewsFor, toSheet, VIEWS, type SectionPlacement, type SheetLayout } from './views';
 import { resolveVirtualSharp, VIRTUAL_SHARP_OVERSHOOT_MM, type ResolvedVirtualSharp } from './virtualSharp';
@@ -91,8 +91,8 @@ export function buildSheet(
     const projected = v.breaks ? clipProjectionOutside(pr, v.breaks) : pr;
     const pictorial = isPictorialView(id);
     const showHidden = settings.hidden && !pictorial;
-    for (const visible of [false, true]) for (const e of projected.edges) for (const piece of e.pieces) {
-      if (piece.ink === false || piece.visible !== visible || (!visible && !showHidden)) continue;
+    for (const visible of showHidden ? [false, true] : [true]) for (const e of projected.edges) for (const piece of e.pieces) {
+      if (piece.ink === false || piece.visible !== visible) continue;
       marks.push(curveMark(v, piece.curve, !visible ? 'hidden' : e.tangent ? 'thin' : 'visible'));
     }
     if (!pictorial && settings.centers !== false) marks.push(...centreMarks(v, projected));
@@ -252,13 +252,31 @@ export function buildSheet(
     if (g) cutting.set(sec.id, g);
   }
   const labelDefs = allViewsFor();
+  const viewBelows: Partial<Record<SheetViewId, number>> = {};
+  const viewSpans: Partial<Record<SheetViewId, [number, number]>> = {};
   for (const id of ALL_VIEW_IDS) {
     const v = layout.views[id];
     if (!v || v.hidden) continue;
-    const [x0, , x1, y1] = v.box;
-    let below = y1;
-    for (const g of [...groups, ...cutting.values()]) if ((g.role === 'dimension' || g.role === 'datum' || g.role === 'control' || g.role === 'section') && g.view === id) for (const m of g.marks) for (const pt of markPoints(m)) if (pt[0] >= x0 - 2 && pt[0] <= x1 + 2 && pt[1] > below) below = pt[1];
-    groups.push({ role: 'label', view: id, marks: [{ kind: 'text', at: [(x0 + x1) / 2, below + 7], text: labelDefs[id].label, size: ordinaryTextHeight(p), anchor: 'middle' }] });
+    viewBelows[id] = v.box[3];
+    viewSpans[id] = [v.box[0] - 2, v.box[2] + 2];
+  }
+  const scanLabelGroups = (list: Iterable<MarkGroup>) => {
+    for (const g of list) {
+      if ((g.role !== 'dimension' && g.role !== 'datum' && g.role !== 'control' && g.role !== 'section') || !g.view) continue;
+      const span = viewSpans[g.view as SheetViewId];
+      if (!span) continue;
+      let below = viewBelows[g.view as SheetViewId]!;
+      const [lo, hi] = span;
+      for (const m of g.marks) for (const pt of markPoints(m)) if (pt[0] >= lo && pt[0] <= hi && pt[1] > below) below = pt[1];
+      viewBelows[g.view as SheetViewId] = below;
+    }
+  };
+  scanLabelGroups(groups);
+  scanLabelGroups(cutting.values());
+  for (const id of ALL_VIEW_IDS) {
+    const v = layout.views[id];
+    if (!v || v.hidden) continue;
+    groups.push({ role: 'label', view: id, marks: [{ kind: 'text', at: [(v.box[0] + v.box[2]) / 2, viewBelows[id]! + 7], text: labelDefs[id].label, size: ordinaryTextHeight(p), anchor: 'middle' }] });
   }
   const onSheet: SheetSectionPlaced[] = [], inSections = new Map<string, Resolved>();
   for (const lp of layout.sections ?? []) {
@@ -300,7 +318,9 @@ export function buildSheet(
     if (!placement || placement.hidden || !projectionOf(views, placedViews, f.view)) continue;
     groups.push({ role: 'control', standaloneFrame: true, id: f.id, view: f.view, marks: frameMarksAt(toSheet(placement, f.place), f, p) });
   }
-  const dimensions: Resolved[] = settings.dimensions.map(d => inSections.get(d.id) ?? inViews.find(r => r.dim === d)!);
+  const inViewsByDim = new Map<typeof settings.dimensions[number], Resolved>();
+  for (const r of inViews) inViewsByDim.set(r.dim, r);
+  const dimensions: Resolved[] = settings.dimensions.map(d => inSections.get(d.id) ?? inViewsByDim.get(d)!);
   const allInspectionResolved = resolveAllInspectionItems(views, settings, dimensions, p);
   const currentTableContent = (t: DrawingTable): TableContent | { error: string } => {
     if (t.from === 'inspection') return inspectionTableContent(allInspectionResolved, p, t.title);

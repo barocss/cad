@@ -26,26 +26,63 @@ export const inView = (pr: BrepProjection, p: readonly number[]): XY => [dot(p, 
 /** A point a dimension can start or end at, in view coordinates. */
 export interface SnapPoint { at: XY; ref: DimPoint }
 
+const EMPTY_EDGES: readonly ProjectedEdge[] = [];
+const edgeIndexCache = new WeakMap<BrepProjection, { edges: readonly ProjectedEdge[]; length: number; byName: Map<string, ProjectedEdge[]> }>();
+function edgesByName(pr: BrepProjection, name: string): readonly ProjectedEdge[] {
+  let entry = edgeIndexCache.get(pr);
+  if (!entry || entry.edges !== pr.edges || entry.length !== pr.edges.length) {
+    const byName = new Map<string, ProjectedEdge[]>();
+    for (const e of pr.edges) {
+      let list = byName.get(e.name);
+      if (!list) { list = []; byName.set(e.name, list); }
+      list.push(e);
+    }
+    entry = { edges: pr.edges, length: pr.edges.length, byName };
+    edgeIndexCache.set(pr, entry);
+  }
+  return entry.byName.get(name) ?? EMPTY_EDGES;
+}
+
+const snapCellKey = (x: number, y: number) => ((x + 32768) & 0xffff) * 65536 + ((y + 32768) & 0xffff);
+const snapPointsCache = new WeakMap<BrepProjection, { edgesRef: BrepProjection['edges']; edgesLen: number; snaps: SnapPoint[] }>();
+
 /** Edge ends and circle centres of a view (one per position). */
 export function snapPoints(pr: BrepProjection): SnapPoint[] {
+  const cached = snapPointsCache.get(pr);
+  if (cached && cached.edgesRef === pr.edges && cached.edgesLen === pr.edges.length) {
+    return cached.snaps.slice();
+  }
   // (O172, F8: where edges coincide on the view — a shaft's two Ø25 shoulders seen end on, a key's top on the step's
   // outline — the point is a visible edge's when one is: the first one found could be the hidden one, and a dimension to
   // it measured to a hidden line though the same line shows.)
-  const out: SnapPoint[] = [], shown: boolean[] = [];
+  const out: SnapPoint[] = [], shown: boolean[] = [], grid = new Map<number, number[]>();
   for (const e of pr.edges) {
     const pieceVisible = e.pieces.some(p => p.visible), visible = !e.pieces.length || pieceVisible;
-    if (e.ends) for (const p of e.ends) addSnap(pr, out, shown, e, 'end', p, visible);
-    if (e.circle) addSnap(pr, out, shown, e, 'center', e.circle.center, roundIn(pr, e) ? pieceVisible : visible);
+    if (e.ends) for (const p of e.ends) addSnap(pr, out, shown, grid, e, 'end', p, visible);
+    if (e.circle) addSnap(pr, out, shown, grid, e, 'center', e.circle.center, roundIn(pr, e) ? pieceVisible : visible);
   }
-  return out;
+  snapPointsCache.set(pr, { edgesRef: pr.edges, edgesLen: pr.edges.length, snaps: out });
+  return out.slice();
 }
-function addSnap(pr: BrepProjection, out: SnapPoint[], shown: boolean[], edge: ProjectedEdge, at: DimPoint['at'], p: readonly number[], visible: boolean): void {
+function addSnap(pr: BrepProjection, out: SnapPoint[], shown: boolean[], grid: Map<number, number[]>, edge: ProjectedEdge, at: DimPoint['at'], p: readonly number[], visible: boolean): void {
   const q = inView(pr, p), ref: DimPoint = { edge: edge.name, at, near: [p[0], p[1], p[2]] };
-  for (let k = 0; k < out.length; k++) if (Math.hypot(out[k].at[0] - q[0], out[k].at[1] - q[1]) < 1e-6) {
-    if (visible && !shown[k]) { out[k] = { at: q, ref }; shown[k] = true; }
+  const cx = Math.floor(q[0] * 10), cy = Math.floor(q[1] * 10);
+  let match = -1;
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const bucket = grid.get(snapCellKey(cx + dx, cy + dy));
+    if (!bucket) continue;
+    for (const k of bucket) {
+      if ((match < 0 || k < match) && Math.hypot(out[k].at[0] - q[0], out[k].at[1] - q[1]) < 1e-6) match = k;
+    }
+  }
+  if (match >= 0) {
+    if (visible && !shown[match]) { out[match] = { at: q, ref }; shown[match] = true; }
     return;
   }
+  const idx = out.length;
   out.push({ at: q, ref }); shown.push(visible);
+  const key = snapCellKey(cx, cy), list = grid.get(key);
+  if (list) list.push(idx); else grid.set(key, [idx]);
 }
 
 /** Whether a circle shows true (round) in the view: its plane faces the viewer. */
@@ -86,7 +123,7 @@ export function resolvePoint(pr: BrepProjection, ref: DimPoint, comSources?: Rea
     const vs = resolveVirtualSharpInProjection(pr, { edge: ref.edge, near: ref.near }, ref.second);
     return vs.ok ? vs.geometry.point3 : null;
   }
-  const edges = pr.edges.filter(e => e.name === ref.edge);
+  const edges = edgesByName(pr, ref.edge);
   let best: Vec3 | null = null, bestD = Infinity;
   for (const e of edges) {
     const cands = ref.at === 'center' ? (e.circle ? [e.circle.center] : []) : (e.ends ?? []);
@@ -249,8 +286,8 @@ export function linearValue(pr: BrepProjection, a: readonly number[], b: readonl
 /** A straight edge on the current model: its two ends in view coordinates (null: gone, or not straight). */
 export function resolveLine(pr: BrepProjection, ref: EdgeRef): [XY, XY] | null {
   let best: [XY, XY] | null = null, bestD = Infinity;
-  for (const e of pr.edges) {
-    if (e.name !== ref.edge || !e.ends || (e.kind !== 'line' && e.kind !== 'silhouette') || e.circle) continue;
+  for (const e of edgesByName(pr, ref.edge)) {
+    if (!e.ends || (e.kind !== 'line' && e.kind !== 'silhouette') || e.circle) continue;
     const [p, q] = e.ends, m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2], d = dist3(m, ref.near);
     if (d < bestD) { bestD = d; best = [inView(pr, p), inView(pr, q)]; }
   }
@@ -281,7 +318,7 @@ type CircularArc = Extract<ProjectedCurve, { kind: 'arc' }>;
 const noDrawableDetailArc = 'No drawable circular arc of the referenced edge remains in this detail.';
 function closestCircleEdge(pr: BrepProjection, dim: Pick<Extract<DrawingDimension, { kind: 'diameter' | 'radius' }>, 'edge' | 'near'>): ProjectedEdge | undefined {
   let closest: ProjectedEdge | undefined, distance = Infinity;
-  for (const edge of pr.edges) if (edge.name === dim.edge && edge.circle) {
+  for (const edge of edgesByName(pr, dim.edge)) if (edge.circle) {
     const next = dist3(edge.circle.center, dim.near);
     if (next < distance) { distance = next; closest = edge; }
   }

@@ -2,15 +2,15 @@
 import type { BrepProjection } from '@barocss/cad';
 import { autoDimensions } from './auto';
 import {
-  betterScore, fixScore, linearMarkPolygon, linearPolygonsOverlap, MOVE_ROWS, onOtherView,
+  betterScore, CLEAR, fixScore, linearMarkPolygon, linearPolygonsOverlap, MOVE_ROWS, onOtherView,
   otherViewAreas, placedOf, quadsOverlap, ROW, same, segmentHitsQuad, SegmentGrid, segments,
-  TABLE_CLASH, type DrawingFix, type DrawingIssue, type IssueContext, type Placed, type Quad,
+  TABLE_CLASH, textBox, type DrawingFix, type DrawingIssue, type IssueContext, type Placed, type Quad,
 } from './collision2d';
 import { fmtMM, type Resolved } from './dimensions';
 import { frameMarks } from './sheetAnnotations';
 import { dimensionMarks } from './sheetDimensions';
 import { tableRoom } from './sheetPacking';
-import { basicBox, PENS, placementOf, projectionOf, unit, type Mark, type MarkGroup, type Sheet } from './sheetTypes';
+import { add, basicBox, dot2, PENS, placementOf, projectionOf, sub, unit, type Mark, type MarkGroup, type Sheet } from './sheetTypes';
 import { presetFor } from './standard';
 import {
   ALL_VIEW_IDS, nextSectionId, reservedSectionLetters, SECTION_VIEWS, sectionsOf, VIEW_IDS, withSections,
@@ -22,42 +22,320 @@ import { SCALES, sectionDepth, toSheet } from './views';
 export type IssueEvaluator = (ctx: IssueContext) => DrawingIssue[];
 
 const AUTO_LINEAR_MOVE_TRIES = 64;
+const SHEET_GRID_CELL = 10;
+const SHEET_GRID_MAX_CELLS = 64;
+
+const gridKey = (x: number, y: number) => ((x + 32768) & 0xffff) * 65536 + ((y + 32768) & 0xffff);
+
+function polyBounds(poly: readonly XY[]): [number, number, number, number] {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+    if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+  }
+  return [x0, y0, x1, y1];
+}
+
+interface NonTextEntry {
+  group: MarkGroup;
+  mark: Mark;
+  poly: readonly XY[] | null;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function pushNonTextEntry(entries: NonTextEntry[], group: MarkGroup, m: Mark): void {
+  if (m.kind === 'line') {
+    const dx = m.b[0] - m.a[0], dy = m.b[1] - m.a[1], length = Math.hypot(dx, dy), half = PENS[m.pen].width / 2;
+    const pad = length > 1e-8 ? (Math.abs(dx) + Math.abs(dy)) * half / length : half;
+    const x0 = m.a[0] < m.b[0] ? m.a[0] : m.b[0], x1 = m.a[0] > m.b[0] ? m.a[0] : m.b[0];
+    const y0 = m.a[1] < m.b[1] ? m.a[1] : m.b[1], y1 = m.a[1] > m.b[1] ? m.a[1] : m.b[1];
+    entries.push({ group, mark: m, poly: null, x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad });
+    return;
+  }
+  if (m.kind === 'arc') {
+    const rx = Math.hypot(m.u[0], m.v[0]), ry = Math.hypot(m.u[1], m.v[1]), pad = PENS[m.pen].width / 2;
+    entries.push({ group, mark: m, poly: null, x0: m.center[0] - rx - pad, y0: m.center[1] - ry - pad, x1: m.center[0] + rx + pad, y1: m.center[1] + ry + pad });
+    return;
+  }
+  if (m.kind === 'fill') {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < m.points.length; i++) {
+      const pt = m.points[i];
+      if (pt[0] < x0) x0 = pt[0]; if (pt[0] > x1) x1 = pt[0];
+      if (pt[1] < y0) y0 = pt[1]; if (pt[1] > y1) y1 = pt[1];
+    }
+    entries.push({ group, mark: m, poly: null, x0, y0, x1, y1 });
+    return;
+  }
+  if (m.kind === 'polyline') {
+    const half = PENS[m.pen].width / 2;
+    const pad = m.role === 'frame' ? half * 1.5 : half;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < m.points.length; i++) {
+      const pt = m.points[i];
+      if (pt[0] < x0) x0 = pt[0]; if (pt[0] > x1) x1 = pt[0];
+      if (pt[1] < y0) y0 = pt[1]; if (pt[1] > y1) y1 = pt[1];
+    }
+    entries.push({ group, mark: m, poly: null, x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad });
+    return;
+  }
+  const poly = linearMarkPolygon(m);
+  const [x0, y0, x1, y1] = polyBounds(poly);
+  entries.push({ group, mark: m, poly, x0, y0, x1, y1 });
+}
+
+interface TextGroupEntry {
+  group: MarkGroup;
+  boxes: Quad[];
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+class SpatialBoxIndex {
+  private readonly cells = new Map<number, number[]>();
+  private readonly globals: number[] = [];
+  private seen: Uint32Array;
+  private stamp = 0;
+
+  constructor(private readonly boxes: readonly { x0: number; y0: number; x1: number; y1: number }[], private readonly cellSize = SHEET_GRID_CELL) {
+    this.seen = new Uint32Array(boxes.length);
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (!Number.isFinite(b.x0)) continue;
+      const x0 = Math.floor(b.x0 / cellSize), x1 = Math.floor(b.x1 / cellSize);
+      const y0 = Math.floor(b.y0 / cellSize), y1 = Math.floor(b.y1 / cellSize);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > SHEET_GRID_MAX_CELLS) {
+        this.globals.push(i);
+      } else {
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+          const k = gridKey(x, y), list = this.cells.get(k);
+          if (list) list.push(i); else this.cells.set(k, [i]);
+        }
+      }
+    }
+  }
+
+  private nextStamp(): number {
+    this.stamp++;
+    if (this.stamp >= 0xfffffff0) { this.seen.fill(0); this.stamp = 1; }
+    return this.stamp;
+  }
+
+  findHit(x0: number, y0: number, x1: number, y1: number, pad: number, pred: (index: number) => boolean): boolean {
+    const st = this.nextStamp();
+    const qx0 = x0 - pad, qy0 = y0 - pad, qx1 = x1 + pad, qy1 = y1 + pad;
+    for (let i = 0; i < this.globals.length; i++) {
+      const idx = this.globals[i];
+      if (this.seen[idx] === st) continue;
+      this.seen[idx] = st;
+      const b = this.boxes[idx];
+      if (b.x1 < qx0 || b.x0 > qx1 || b.y1 < qy0 || b.y0 > qy1) continue;
+      if (pred(idx)) return true;
+    }
+    const cx0 = Math.floor(qx0 / this.cellSize), cx1 = Math.floor(qx1 / this.cellSize);
+    const cy0 = Math.floor(qy0 / this.cellSize), cy1 = Math.floor(qy1 / this.cellSize);
+    for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) {
+      const bucket = this.cells.get(gridKey(cx, cy));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const idx = bucket[i];
+        if (this.seen[idx] === st) continue;
+        this.seen[idx] = st;
+        const b = this.boxes[idx];
+        if (b.x1 < qx0 || b.x0 > qx1 || b.y1 < qy0 || b.y0 > qy1) continue;
+        if (pred(idx)) return true;
+      }
+    }
+    return false;
+  }
+}
+
+interface SheetAutoFixCache {
+  groupCount: number;
+  marksRefs: readonly (readonly Mark[])[];
+  marksLens: readonly number[];
+  nonViewMarks: { index: number; snapshot: readonly Mark[] }[];
+  dimGroups: Map<string, MarkGroup>;
+  controlById: Map<string, MarkGroup[]>;
+  nonTextEntries: NonTextEntry[];
+  nonTextIndex: SpatialBoxIndex;
+  textEntries: TextGroupEntry[];
+  textIndex: SpatialBoxIndex;
+  viewGrid?: SegmentGrid;
+  immutableBuilt?: {
+    texts: TextGroupEntry[];
+    textIndex: SpatialBoxIndex;
+    linesGrid: SegmentGrid;
+    otherAreas: Map<string, readonly [number, number, number, number][]>;
+  };
+}
+
+const sheetAutoFixCache = new WeakMap<Sheet, SheetAutoFixCache>();
+
+function getSheetCache(sheet: Sheet): SheetAutoFixCache {
+  const groups = sheet.groups;
+  const cached = sheetAutoFixCache.get(sheet);
+  if (cached && cached.groupCount === groups.length) {
+    let valid = true;
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].marks !== cached.marksRefs[i] || groups[i].marks.length !== cached.marksLens[i]) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) {
+      for (let i = 0; i < cached.nonViewMarks.length; i++) {
+        const entry = cached.nonViewMarks[i];
+        const m = groups[entry.index].marks;
+        const snap = entry.snapshot;
+        for (let j = 0; j < m.length; j++) {
+          if (m[j] !== snap[j]) { valid = false; break; }
+        }
+        if (!valid) break;
+      }
+    }
+    if (valid) return cached;
+  }
+  const marksRefs: (readonly Mark[])[] = new Array(groups.length);
+  const marksLens: number[] = new Array(groups.length);
+  const nonViewMarks: { index: number; snapshot: readonly Mark[] }[] = [];
+  const dimGroups = new Map<string, MarkGroup>();
+  const controlById = new Map<string, MarkGroup[]>();
+  const nonTextEntries: NonTextEntry[] = [];
+  const textEntries: TextGroupEntry[] = [];
+
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    marksRefs[i] = g.marks;
+    marksLens[i] = g.marks.length;
+    if (g.role !== 'view' && g.role !== 'frame' && g.role !== 'title') {
+      nonViewMarks.push({ index: i, snapshot: g.marks.slice() });
+    }
+    if (g.role === 'dimension' && g.id !== undefined && g.view !== undefined) {
+      const key = `${g.view}\0${g.id}`;
+      if (!dimGroups.has(key)) dimGroups.set(key, g);
+    } else if (g.role === 'control' && !g.standaloneFrame && g.id !== undefined) {
+      const list = controlById.get(g.id);
+      if (list) list.push(g); else controlById.set(g.id, [g]);
+    }
+    if (g.role !== 'frame' && g.role !== 'title') {
+      for (let j = 0; j < g.marks.length; j++) {
+        const m = g.marks[j];
+        if (m.kind !== 'text') pushNonTextEntry(nonTextEntries, g, m);
+      }
+    }
+    if (g.standaloneFrame || g.role === 'dimension' || g.role === 'note' || g.role === 'label' || g.role === 'datum' || g.role === 'control' || g.role === 'table' || g.role === 'weld' || g.role === 'balloon') {
+      const boxes: Quad[] = [];
+      let tx0 = Infinity, ty0 = Infinity, tx1 = -Infinity, ty1 = -Infinity;
+      if (g.role === 'table') {
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+        for (const m of g.marks) for (const [x, y] of m.kind === 'text' ? textBox(m) : m.kind === 'line' ? [m.a, m.b] : []) {
+          if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+        }
+        if (Number.isFinite(bx0)) {
+          boxes.push([[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]]);
+          tx0 = bx0; ty0 = by0; tx1 = bx1; ty1 = by1;
+        }
+      } else {
+        for (const m of g.marks) if (m.kind === 'text') {
+          const b = textBox(m);
+          boxes.push(b);
+          for (let k = 0; k < 4; k++) {
+            const pt = b[k];
+            if (pt[0] < tx0) tx0 = pt[0]; if (pt[0] > tx1) tx1 = pt[0];
+            if (pt[1] < ty0) ty0 = pt[1]; if (pt[1] > ty1) ty1 = pt[1];
+          }
+        }
+      }
+      if (boxes.length) textEntries.push({ group: g, boxes, x0: tx0, y0: ty0, x1: tx1, y1: ty1 });
+    }
+  }
+  const entry: SheetAutoFixCache = {
+    groupCount: groups.length,
+    marksRefs,
+    marksLens,
+    nonViewMarks,
+    dimGroups,
+    controlById,
+    nonTextEntries,
+    nonTextIndex: new SpatialBoxIndex(nonTextEntries),
+    textEntries,
+    textIndex: new SpatialBoxIndex(textEntries),
+  };
+  sheetAutoFixCache.set(sheet, entry);
+  return entry;
+}
 
 export function linearPayloadGeometryClash(ctx: IssueContext, id: string | undefined, view: DimView | PictorialViewId | undefined): boolean {
   let r: Resolved | undefined; for (const d of ctx.sheet.dimensions) if (d.ok && d.kind === 'linear' && d.dim.id === id && d.dim.view === view) { r = d; break; }
   if (!r?.ok || r.kind !== 'linear') return false;
-  let group: MarkGroup | undefined; for (const g of ctx.sheet.groups) if (g.role === 'dimension' && g.id === id && g.view === view) { group = g; break; }
+  const cache = getSheetCache(ctx.sheet);
+  const group = id !== undefined && view !== undefined ? cache.dimGroups.get(`${view}\0${id}`) : undefined;
   if (!group) return false;
-  const moving: Mark[] = [], fixed: Mark[] = [];
+  const moving: Mark[] = [];
   for (const m of group.marks) {
     if (m.kind === 'text' || (m.kind === 'polyline' && m.role === 'frame')) moving.push(m);
-    else if ((m.kind === 'line' && (m.role === 'dimension' || m.role === 'extension' || m.role === 'leader')) || (m.kind === 'fill' && m.head)) fixed.push(m);
   }
-  const attached = new Set<MarkGroup>();
-  for (const f of ctx.settings.frames ?? []) if (f.dim === id) for (const g of ctx.sheet.groups) if (g.role === 'control' && !g.standaloneFrame && g.id === f.id) { attached.add(g); moving.push(...g.marks); }
-  for (const g of ctx.sheet.groups) {
-    if (g === group || attached.has(g) || g.role === 'frame' || g.role === 'title') continue;
-    for (const m of g.marks) if (m.kind !== 'text') fixed.push(m);
+  for (const f of ctx.settings.frames ?? []) if (f.dim === id) {
+    const matches = cache.controlById.get(f.id);
+    if (matches) for (const g of matches) moving.push(...g.marks);
   }
-  const polygons: (readonly XY[])[] = []; for (const m of moving) polygons.push(linearMarkPolygon(m));
-  for (const f of fixed) { const polygon = linearMarkPolygon(f); for (const poly of polygons) if (linearPolygonsOverlap(poly, polygon)) return true; }
+  const movingSet = new Set<Mark>(moving);
+  const polys: { poly: readonly XY[]; x0: number; y0: number; x1: number; y1: number }[] = [];
+  for (const m of moving) {
+    const poly = linearMarkPolygon(m);
+    const [x0, y0, x1, y1] = polyBounds(poly);
+    polys.push({ poly, x0, y0, x1, y1 });
+  }
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i];
+    const hit = cache.nonTextIndex.findHit(p.x0, p.y0, p.x1, p.y1, 1e-4, idx => {
+      const e = cache.nonTextEntries[idx];
+      if (movingSet.has(e.mark)) return false;
+      return linearPolygonsOverlap(p.poly, e.poly ??= linearMarkPolygon(e.mark));
+    });
+    if (hit) return true;
+  }
   return false;
 }
 
 function rulerClearOfOtherText(sheet: Sheet, id: string, view: DimView): boolean {
-  let own: MarkGroup | undefined;
-  for (const group of sheet.groups) if (group.role === 'dimension' && group.id === id && group.view === view) { own = group; break; }
+  const cache = getSheetCache(sheet);
+  const own = cache.dimGroups.get(`${view}\0${id}`);
   if (!own) return false;
   const placed = placedOf(own);
-  for (const group of sheet.groups) {
-    if (group === own || !(group.standaloneFrame || group.role === 'dimension' || group.role === 'note' || group.role === 'label' || group.role === 'datum' || group.role === 'control' || group.role === 'table' || group.role === 'weld' || group.role === 'balloon')) continue;
-    const other = placedOf(group);
-    for (const box of other.boxes) {
-      for (const [a, b] of placed.lines) if (segmentHitsQuad(a, b, box)) return false;
-      for (const mark of own.marks) if (mark.kind !== 'text' && linearPolygonsOverlap(linearMarkPolygon(mark), box)) return false;
-    }
+  let ownX0 = Infinity, ownY0 = Infinity, ownX1 = -Infinity, ownY1 = -Infinity;
+  const markPolys: { poly: readonly XY[]; x0: number; y0: number; x1: number; y1: number }[] = [];
+  for (const mark of own.marks) if (mark.kind !== 'text') {
+    const poly = linearMarkPolygon(mark);
+    const [x0, y0, x1, y1] = polyBounds(poly);
+    markPolys.push({ poly, x0, y0, x1, y1 });
+    if (x0 < ownX0) ownX0 = x0; if (x1 > ownX1) ownX1 = x1;
+    if (y0 < ownY0) ownY0 = y0; if (y1 > ownY1) ownY1 = y1;
   }
-  return true;
+  if (!Number.isFinite(ownX0)) return true;
+  const blocked = cache.textIndex.findHit(ownX0, ownY0, ownX1, ownY1, CLEAR + 1e-4, idx => {
+    const other = cache.textEntries[idx];
+    if (other.group === own) return false;
+    for (let b = 0; b < other.boxes.length; b++) {
+      const box = other.boxes[b];
+      for (let l = 0; l < placed.lines.length; l++) {
+        const [pa, pb] = placed.lines[l];
+        if (segmentHitsQuad(pa, pb, box)) return true;
+      }
+      for (let m = 0; m < markPolys.length; m++) {
+        if (linearPolygonsOverlap(markPolys[m].poly, box)) return true;
+      }
+    }
+    return false;
+  });
+  return !blocked;
 }
 
 function issueIdentity(issue: DrawingIssue): string {
@@ -98,6 +376,273 @@ function boxedRightRulerClear(ctx: IssueContext, id: string): boolean {
   });
 }
 
+interface ImmutablePreFilter {
+  viewGrid: SegmentGrid;
+  immutableTexts: TextGroupEntry[];
+  immutableTextIndex: SpatialBoxIndex;
+  immutableLinesGrid: SegmentGrid;
+  otherViewQuads: Map<string, readonly Quad[]>;
+  otherViewAreasMap: Map<string, readonly [number, number, number, number][]>;
+}
+
+const preFilterCache = new WeakMap<Sheet, { groupCount: number; marksRefs: readonly (readonly Mark[])[]; marksLens: readonly number[]; data: ImmutablePreFilter }>();
+
+function getPreFilter(ctx: IssueContext): ImmutablePreFilter {
+  const sheet = ctx.sheet, groups = sheet.groups;
+  const cached = preFilterCache.get(sheet);
+  if (cached && cached.groupCount === groups.length) {
+    let valid = true;
+    for (let i = 0; i < groups.length; i++) {
+      if (groups[i].marks !== cached.marksRefs[i] || groups[i].marks.length !== cached.marksLens[i]) { valid = false; break; }
+    }
+    if (valid) return cached.data;
+  }
+  const cache = getSheetCache(sheet);
+  const preset = presetFor(ctx.settings);
+  const dimByKey = new Map<string, Extract<Resolved, { ok: true }>>();
+  for (const r of sheet.dimensions) if (r.ok) dimByKey.set(`${r.dim.view}\0${r.dim.id}`, r);
+  const attachedDimIds = new Set<string>();
+  for (const f of ctx.settings.frames ?? []) if (f.dim !== undefined) attachedDimIds.add(f.dim);
+
+  // Determine which linear dimensions are guaranteed not to move in placeShortLinearText (line 228).
+  const fixedLinearGroups = new Set<MarkGroup>();
+  const allowManualArrows = ctx.settings.scope?.kind !== 'assembly';
+  for (const r of sheet.dimensions) {
+    if (!r.ok || r.kind !== 'linear') continue;
+    const g = cache.dimGroups.get(`${r.dim.view}\0${r.dim.id}`);
+    const v = placementOf(ctx.layout, sheet, r.dim.view);
+    if (!g || !v || v.hidden || r.dim.basic || attachedDimIds.has(r.dim.id) || r.dim.tol !== undefined || r.dim.arrowPlacement) continue;
+    const rawMarks = dimensionMarks(v, r, preset, allowManualArrows);
+    const moving: Mark[] = [], fixed: Mark[] = [];
+    let dimLines = 0, heads = 0, ok = true;
+    for (const m of rawMarks) {
+      if (m.kind === 'text') moving.push(m);
+      else if (m.kind === 'line' && (m.role === 'extension' || m.role === 'dimension')) { fixed.push(m); if (m.role === 'dimension') dimLines++; }
+      else if (m.kind === 'fill' && m.head) { fixed.push(m); heads++; }
+      else { ok = false; break; }
+    }
+    if (!ok || dimLines !== 1 || heads !== 2 || !moving.length) continue;
+    let tip0: XY | undefined, tip1: XY | undefined;
+    for (const m of fixed) if (m.kind === 'fill' && m.head) { if (!tip0) tip0 = m.head.tip; else tip1 = m.head.tip; }
+    if (!tip0 || !tip1) continue;
+    const span = sub(tip1, tip0), length = Math.hypot(span[0], span[1]);
+    if (length < 1e-8) continue;
+    const axis: XY = [span[0] / length, span[1] / length], middle = add(tip0, span, 0.5), origin = dot2(middle, axis);
+    let boxX0 = Infinity, boxY0 = Infinity, boxX1 = -Infinity, boxY1 = -Infinity;
+    const movingPolys: Quad[] = [];
+    for (const m of moving) {
+      if (m.kind !== 'text') continue;
+      const b = textBox(m);
+      movingPolys.push(b);
+      for (let k = 0; k < 4; k++) {
+        if (b[k][0] < boxX0) boxX0 = b[k][0]; if (b[k][0] > boxX1) boxX1 = b[k][0];
+        if (b[k][1] < boxY0) boxY0 = b[k][1]; if (b[k][1] > boxY1) boxY1 = b[k][1];
+      }
+    }
+    const [fx0, fy0, fx1, fy1] = ctx.layout.frame;
+    if (boxX0 < fx0 - 1e-8 || boxY0 < fy0 - 1e-8 || boxX1 > fx1 + 1e-8 || boxY1 > fy1 + 1e-8) continue;
+    const ax0 = boxX0 * axis[0], ax1 = boxX1 * axis[0], ay0 = boxY0 * axis[1], ay1 = boxY1 * axis[1];
+    const along0 = Math.min(ax0, ax1) + Math.min(ay0, ay1), along1 = Math.max(ax0, ax1) + Math.max(ay0, ay1);
+    const inside = length >= 2 * preset.arrowLength + 1, free = inside ? length / 2 - preset.arrowLength : length / 2;
+    if (along0 < origin - free || along1 > origin + free) continue;
+    let blocked = false;
+    for (const fm of fixed) {
+      const fPoly = linearMarkPolygon(fm);
+      for (const mp of movingPolys) if (linearPolygonsOverlap(mp, fPoly)) { blocked = true; break; }
+      if (blocked) break;
+    }
+    if (!blocked) fixedLinearGroups.add(g);
+  }
+
+  const viewLines: [XY, XY][] = [];
+  const immutableLines: [XY, XY][] = [];
+  const immutableTexts: TextGroupEntry[] = [];
+  const textEntryByGroup = new Map<MarkGroup, TextGroupEntry>();
+  for (const te of cache.textEntries) textEntryByGroup.set(te.group, te);
+
+  for (const g of groups) {
+    if (g.role === 'view' || g.role === 'section' || g.role === 'detail') {
+      for (const m of g.marks) segments(m, viewLines);
+      continue;
+    }
+    // View labels on a view can shift vertically if a dimension in that view moves below the view.
+    if (g.role === 'label') continue;
+    if (g.role === 'dimension') {
+      const r = g.id !== undefined && g.view !== undefined ? dimByKey.get(`${g.view}\0${g.id}`) : undefined;
+      if (!r) continue;
+      if (r.kind !== 'linear' || fixedLinearGroups.has(g)) {
+        const te = textEntryByGroup.get(g);
+        if (te) immutableTexts.push(te);
+        for (const m of g.marks) segments(m, immutableLines);
+      }
+      continue;
+    }
+    if (g.standaloneFrame || g.role === 'note' || g.role === 'table' || g.role === 'datum' || g.role === 'weld' || g.role === 'balloon') {
+      const te = textEntryByGroup.get(g);
+      if (te) immutableTexts.push(te);
+      if (g.role === 'weld' || g.role === 'balloon') for (const m of g.marks) segments(m, immutableLines);
+    }
+  }
+
+  const data: ImmutablePreFilter = {
+    viewGrid: new SegmentGrid(viewLines),
+    immutableTexts,
+    immutableTextIndex: new SpatialBoxIndex(immutableTexts),
+    immutableLinesGrid: new SegmentGrid(immutableLines),
+    otherViewQuads: new Map(),
+    otherViewAreasMap: new Map(),
+  };
+  preFilterCache.set(sheet, { groupCount: groups.length, marksRefs: cache.marksRefs, marksLens: cache.marksLens, data });
+  return data;
+}
+
+function getOtherViewQuads(pf: ImmutablePreFilter, ctx: IssueContext, view: DimView | PictorialViewId | undefined): readonly Quad[] {
+  const key = view ?? '';
+  let list = pf.otherViewQuads.get(key);
+  if (!list) {
+    const areas = otherViewAreas(ctx.layout, ctx.sheet, view);
+    pf.otherViewAreasMap.set(key, areas);
+    list = areas.map(([x0, y0, x1, y1]): Quad => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    pf.otherViewQuads.set(key, list);
+  }
+  return list;
+}
+
+function candidatePassesPreFilter(
+  ctx: IssueContext,
+  pf: ImmutablePreFilter,
+  id: string,
+  view: ViewId,
+  placement: NonNullable<ReturnType<typeof placementOf>>,
+  r: Extract<Resolved, { ok: true; kind: 'linear' }>,
+  place: XY,
+  preset: ReturnType<typeof presetFor>,
+  allowManualArrows: boolean,
+  boxedRight: boolean,
+  ownGroup: MarkGroup | undefined,
+): boolean {
+  const moved = { ...r, dim: { ...r.dim, place } } as Extract<Resolved, { ok: true; kind: 'linear' }>;
+  const marks = dimensionMarks(placement, moved, preset, allowManualArrows);
+  if (r.dim.basic) marks.push(...basicBox(marks));
+  const [fx0, fy0, fx1, fy1] = ctx.layout.frame;
+  const [tx0, ty0, tx1, ty1] = ctx.layout.title;
+  const fixedMarks: Mark[] = [];
+  const fixedLines: [XY, XY][] = [];
+  const movingBoxes: Quad[] = [];
+  const movingPolys: (readonly XY[])[] = [];
+  let fixedX0 = Infinity, fixedY0 = Infinity, fixedX1 = -Infinity, fixedY1 = -Infinity;
+  let boxX0 = Infinity, boxY0 = Infinity, boxX1 = -Infinity, boxY1 = -Infinity;
+  let tip0: XY | undefined, tip1: XY | undefined;
+
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i];
+    if (m.kind === 'text') {
+      const b = textBox(m);
+      movingBoxes.push(b);
+      movingPolys.push(b);
+      for (let k = 0; k < 4; k++) {
+        const pt = b[k];
+        if (pt[0] < boxX0) boxX0 = pt[0]; if (pt[0] > boxX1) boxX1 = pt[0];
+        if (pt[1] < boxY0) boxY0 = pt[1]; if (pt[1] > boxY1) boxY1 = pt[1];
+      }
+      continue;
+    }
+    if (m.kind === 'polyline' && m.role === 'frame') {
+      movingPolys.push(linearMarkPolygon(m));
+      for (const [x, y] of m.points) {
+        if (x < boxX0) boxX0 = x; if (x > boxX1) boxX1 = x;
+        if (y < boxY0) boxY0 = y; if (y > boxY1) boxY1 = y;
+      }
+      continue;
+    }
+    fixedMarks.push(m);
+    if (m.kind === 'line') {
+      fixedLines.push([m.a, m.b]);
+      for (const pt of [m.a, m.b]) {
+        const x = pt[0], y = pt[1];
+        if (x < fx0 || x > fx1 || y < fy0 || y > fy1 || (x > tx0 && x < tx1 && y > ty0 && y < ty1)) return false;
+        if (x < fixedX0) fixedX0 = x; if (x > fixedX1) fixedX1 = x;
+        if (y < fixedY0) fixedY0 = y; if (y > fixedY1) fixedY1 = y;
+      }
+    } else if (m.kind === 'fill') {
+      if (m.head) { if (!tip0) tip0 = m.head.tip; else tip1 = m.head.tip; }
+      for (const [x, y] of m.points) {
+        if (x < fx0 || x > fx1 || y < fy0 || y > fy1 || (x > tx0 && x < tx1 && y > ty0 && y < ty1)) return false;
+        if (x < fixedX0) fixedX0 = x; if (x > fixedX1) fixedX1 = x;
+        if (y < fixedY0) fixedY0 = y; if (y > fixedY1) fixedY1 = y;
+      }
+    }
+  }
+
+  const fixedPolys: (readonly XY[])[] = fixedMarks.map(linearMarkPolygon);
+  if (boxedRight) {
+    const right = ctx.layout.views.right;
+    const pad = PENS.visible.width / 2;
+    const areas = pf.otherViewAreasMap.get('right') ?? (() => { getOtherViewQuads(pf, ctx, 'right'); return pf.otherViewAreasMap.get('right')!; })();
+    const areaQuads = areas.map(([x0, y0, x1, y1]): Quad => [[x0 - pad, y0 - pad], [x1 + pad, y0 - pad], [x1 + pad, y1 + pad], [x0 - pad, y1 + pad]]);
+    for (let i = 0; i < fixedMarks.length; i++) {
+      const m = fixedMarks[i], ink = fixedPolys[i];
+      const ruler = m.kind === 'fill' || (m.kind === 'line' && m.role === 'dimension');
+      if (ruler) for (let j = 0; j < ink.length; j++) if (ink[j][1] >= right.box[1] - pad) return false;
+      for (let a = 0; a < areaQuads.length; a++) if (linearPolygonsOverlap(ink, areaQuads[a])) return false;
+    }
+  }
+
+  // F3: fixed marks must not hit immutable texts on the sheet.
+  if (Number.isFinite(fixedX0)) {
+    const pad = PENS.visible.width / 2 + CLEAR + 1e-4;
+    const hitsImmutableText = pf.immutableTextIndex.findHit(fixedX0, fixedY0, fixedX1, fixedY1, pad, idx => {
+      const other = pf.immutableTexts[idx];
+      if (other.group === ownGroup) return false;
+      for (let b = 0; b < other.boxes.length; b++) {
+        const box = other.boxes[b];
+        for (let l = 0; l < fixedLines.length; l++) if (segmentHitsQuad(fixedLines[l][0], fixedLines[l][1], box)) return true;
+        for (let f = 0; f < fixedPolys.length; f++) if (linearPolygonsOverlap(fixedPolys[f], box)) return true;
+      }
+      return false;
+    });
+    if (hitsImmutableText) return false;
+  }
+
+  // F4: if the candidate will NOT be moved by placeShortLinearText, test its text/frame boxes directly.
+  if (!r.dim.basic && tip0 && tip1 && movingBoxes.length) {
+    const span = sub(tip1, tip0), length = Math.hypot(span[0], span[1]);
+    if (length >= 1e-8 && boxX0 >= fx0 - 1e-8 && boxY0 >= fy0 - 1e-8 && boxX1 <= fx1 + 1e-8 && boxY1 <= fy1 + 1e-8) {
+      const axis: XY = [span[0] / length, span[1] / length], middle = add(tip0, span, 0.5), origin = dot2(middle, axis);
+      const ax0 = boxX0 * axis[0], ax1 = boxX1 * axis[0], ay0 = boxY0 * axis[1], ay1 = boxY1 * axis[1];
+      const along0 = Math.min(ax0, ax1) + Math.min(ay0, ay1), along1 = Math.max(ax0, ax1) + Math.max(ay0, ay1);
+      const inside = length >= 2 * preset.arrowLength + 1, free = inside ? length / 2 - preset.arrowLength : length / 2;
+      if (along0 >= origin - free && along1 <= origin + free) {
+        let ownBlocked = false;
+        for (let f = 0; f < fixedPolys.length && !ownBlocked; f++) {
+          for (let mp = 0; mp < movingPolys.length; mp++) if (linearPolygonsOverlap(movingPolys[mp], fixedPolys[f])) { ownBlocked = true; break; }
+        }
+        if (!ownBlocked) {
+          if (boxX0 < fx0 || boxX1 > fx1 || boxY0 < fy0 || boxY1 > fy1) return false;
+          for (let b = 0; b < movingBoxes.length; b++) {
+            const box = movingBoxes[b];
+            for (let k = 0; k < 4; k++) {
+              const x = box[k][0], y = box[k][1];
+              if (x < fx0 || x > fx1 || y < fy0 || y > fy1 || (x > tx0 && x < tx1 && y > ty0 && y < ty1)) return false;
+            }
+            if (pf.viewGrid.hits(box) || pf.immutableLinesGrid.hits(box)) return false;
+            const otherViews = getOtherViewQuads(pf, ctx, view);
+            for (let ov = 0; ov < otherViews.length; ov++) if (quadsOverlap(box, otherViews[ov])) return false;
+            const hitsText = pf.immutableTextIndex.findHit(boxX0, boxY0, boxX1, boxY1, CLEAR + 1e-4, idx => {
+              const other = pf.immutableTexts[idx];
+              if (other.group === ownGroup) return false;
+              for (let ob = 0; ob < other.boxes.length; ob++) if (quadsOverlap(box, other.boxes[ob])) return true;
+              return false;
+            });
+            if (hitsText) return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined, view: DimView | PictorialViewId | undefined, evaluateIssues: IssueEvaluator): { fix?: DrawingFix } {
   if (!ctx.rebuild || !id || !view || ctx.settings.tables?.length || ctx.settings.standard !== undefined || ctx.settings.units !== undefined || ctx.settings.dual !== undefined || ctx.settings.precision !== undefined || ctx.settings.inchFraction !== undefined) return {};
   let r: Extract<Resolved, { ok: true; kind: 'linear' }> | undefined;
@@ -111,6 +656,8 @@ export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined
   if (boxedRight && (ctx.settings.breaks?.length || r.dim.place[1] <= projection.min[1] || r.dim.place[1] >= projection.max[1] || !boxedRightRulerClash(ctx.sheet, id))) return {};
   const before = evaluateIssues({ ...ctx, rebuild: undefined }), score = fixScore(before);
   const [x0, y0, x1, y1] = ctx.layout.frame, places = candidates(r, placement.scale, projection, Math.hypot(x1 - x0, y1 - y0));
+  const pf = getPreFilter(ctx), preset = presetFor(ctx.settings), allowManualArrows = ctx.settings.scope?.kind !== 'assembly';
+  const ownGroup = getSheetCache(ctx.sheet).dimGroups.get(`${view}\0${id}`);
   let tries = 0;
   for (let k = 0; k < places.length && tries < AUTO_LINEAR_MOVE_TRIES; k++) {
     const place = places[k], dimensions: DrawingDimension[] = [];
@@ -118,6 +665,7 @@ export function verifiedAutoLinearMove(ctx: IssueContext, id: string | undefined
     const [sx, sy] = toSheet(placement, place);
     if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
     tries++;
+    if (!candidatePassesPreFilter(ctx, pf, id, view, placement, r, place, preset, allowManualArrows, boxedRight, ownGroup)) continue;
     for (const dim of ctx.settings.dimensions) dimensions.push(dim.id === id ? { ...dim, place } : dim);
     const rebuilt = ctx.rebuild({ ...ctx.settings, dimensions }), verification = { ...rebuilt, rebuild: undefined };
     let moved: Resolved | undefined;
@@ -216,17 +764,50 @@ function searchElsewhere(ctx: IssueContext, table: string, evaluateIssues: Issue
 
 export function fixFor(ctx: IssueContext, p: Placed, placed: readonly Placed[], viewGrid: SegmentGrid, evaluateIssues: IssueEvaluator): { fix?: DrawingFix } {
   if (p.owner.kind === 'frame' || p.owner.kind === 'label' || p.owner.kind === 'datum' || p.owner.kind === 'weld' || p.owner.kind === 'balloon') return {};
-  const others = placed.filter(q => !same(q.owner, p.owner)), boxes = others.flatMap(q => q.boxes), lines = others.filter(q => q.owner.kind === 'dimension' || q.owner.kind === 'weld' || q.owner.kind === 'balloon').flatMap(q => q.lines);
-  const [fx0, fy0, fx1, fy1] = ctx.layout.frame, [tx0, ty0, tx1, ty1] = ctx.layout.title;
-  const clear = (q: Placed) => q.boxes.every(b => !boxes.some(o => quadsOverlap(b, o)) && !viewGrid.hits(b) && !lines.some(([s, t]) => segmentHitsQuad(s, t, b)) && !onOtherView(ctx.layout, ctx.sheet, b, p.owner.view))
-    && (q.owner.kind !== 'dimension' || q.lines.every(([s, t]) => !boxes.some(b => segmentHitsQuad(s, t, b))))
-    && q.points.every(([x, y]) => x >= fx0 && x <= fx1 && y >= fy0 && y <= fy1 && !(x > tx0 && x < tx1 && y > ty0 && y < ty1));
   if (p.owner.kind === 'table') {
     const at = tableRoom(ctx.layout, ctx.sheet, p.owner.id!);
     if (at) return { fix: { kind: 'move-table', table: p.owner.id!, at } };
     const other = tableElsewhere(ctx, p.owner.id!, evaluateIssues);
     return other ? { fix: other } : {};
   }
+  const [fx0, fy0, fx1, fy1] = ctx.layout.frame, [tx0, ty0, tx1, ty1] = ctx.layout.title;
+  const others = placed.filter(q => !same(q.owner, p.owner));
+  const otherBoxes: { box: Quad; x0: number; y0: number; x1: number; y1: number }[] = [];
+  const otherLines: [XY, XY][] = [];
+  for (const q of others) {
+    for (const b of q.boxes) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < 4; i++) { const pt = b[i]; if (pt[0] < x0) x0 = pt[0]; if (pt[0] > x1) x1 = pt[0]; if (pt[1] < y0) y0 = pt[1]; if (pt[1] > y1) y1 = pt[1]; }
+      otherBoxes.push({ box: b, x0, y0, x1, y1 });
+    }
+    if (q.owner.kind === 'dimension' || q.owner.kind === 'weld' || q.owner.kind === 'balloon') {
+      for (const l of q.lines) otherLines.push(l);
+    }
+  }
+  const boxIndex = new SpatialBoxIndex(otherBoxes);
+  const lineGrid = new SegmentGrid(otherLines);
+  const viewQuads = otherViewAreas(ctx.layout, ctx.sheet, p.owner.view).map(([x0, y0, x1, y1]): Quad => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+  const clear = (q: Placed) => {
+    for (const pt of q.points) {
+      const x = pt[0], y = pt[1];
+      if (x < fx0 || x > fx1 || y < fy0 || y > fy1 || (x > tx0 && x < tx1 && y > ty0 && y < ty1)) return false;
+    }
+    for (const b of q.boxes) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < 4; i++) { const pt = b[i]; if (pt[0] < x0) x0 = pt[0]; if (pt[0] > x1) x1 = pt[0]; if (pt[1] < y0) y0 = pt[1]; if (pt[1] > y1) y1 = pt[1]; }
+      if (boxIndex.findHit(x0, y0, x1, y1, CLEAR + 1e-4, idx => quadsOverlap(b, otherBoxes[idx].box))) return false;
+      if (viewGrid.hits(b) || lineGrid.hits(b)) return false;
+      for (let v = 0; v < viewQuads.length; v++) if (quadsOverlap(b, viewQuads[v])) return false;
+    }
+    if (q.owner.kind === 'dimension') {
+      for (const [s, t] of q.lines) {
+        const lx0 = s[0] < t[0] ? s[0] : t[0], lx1 = s[0] > t[0] ? s[0] : t[0];
+        const ly0 = s[1] < t[1] ? s[1] : t[1], ly1 = s[1] > t[1] ? s[1] : t[1];
+        if (boxIndex.findHit(lx0, ly0, lx1, ly1, CLEAR + 1e-4, idx => segmentHitsQuad(s, t, otherBoxes[idx].box))) return false;
+      }
+    }
+    return true;
+  };
   if (p.owner.kind === 'note') {
     const n = ctx.settings.notes?.find(x => x.id === p.owner.id); if (!n) return {};
     for (let k = 1; k <= MOVE_ROWS; k++) for (const [dx, dy] of [[0, ROW * k], [0, -ROW * k], [ROW * k, 0], [-ROW * k, 0]]) {
@@ -239,11 +820,13 @@ export function fixFor(ctx: IssueContext, p: Placed, placed: readonly Placed[], 
   if (!r) return {};
   const v = placementOf(ctx.layout, ctx.sheet, r.dim.view), pr = projectionOf(ctx.views, ctx.sheet, r.dim.view);
   if (!v || !pr) return {};
+  const preset = presetFor(ctx.settings);
+  const frame = ctx.settings.frames?.find(f => f.dim === r.dim.id);
   for (const place of candidates(r, v.scale, pr, Math.hypot(fx1 - fx0, fy1 - fy0))) {
     const moved = { ...r, dim: { ...r.dim, place } } as Extract<Resolved, { ok: true }>;
-    const marks = dimensionMarks(v, moved, presetFor(ctx.settings)); if (r.dim.basic) marks.push(...basicBox(marks));
-    const frame = ctx.settings.frames?.find(f => f.dim === r.dim.id), main = marks.find((m): m is Extract<Mark, { kind: 'text' }> => m.kind === 'text');
-    if (frame && main) marks.push(...frameMarks(main, frame, presetFor(ctx.settings)));
+    const marks = dimensionMarks(v, moved, preset); if (r.dim.basic) marks.push(...basicBox(marks));
+    const main = frame ? marks.find((m): m is Extract<Mark, { kind: 'text' }> => m.kind === 'text') : undefined;
+    if (frame && main) marks.push(...frameMarks(main, frame, preset));
     if (clear(placedOf({ role: 'dimension', id: r.dim.id, view: r.dim.view, marks }))) return { fix: { kind: 'move', dim: r.dim.id, place } };
   }
   return {};
