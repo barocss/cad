@@ -1,6 +1,7 @@
 import { captureScalarHandleDrag, historyFilletPendingPress, scalarHandleDragValue, type ScalarHandleDrag } from './scalarHandleDrag';
 import { beginWorldAngleDrag, ownsWorldAngleDrag, turnPlaneRadial, turnPlaneStep, worldAngleDragValue, type WorldAngleDrag } from './localTurnDrag';
 import { wheelZoomFactor } from './wheelZoomPreference';
+import { DEFAULT_NAVIGATION_PREFERENCES, resolvePointerNavigationAction, type NavigationPreferences } from './navigationPreferences';
 import { useCallback, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type WheelEvent } from 'react';
 import { CadPartLimits, ExtrudedProfileLimits } from '@barocss/cad';
 import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
@@ -55,6 +56,11 @@ import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 
 export interface ViewportPointerProps {
   reverseWheelZoom?: boolean;
+  navigationPreferences?: NavigationPreferences;
+  spacePan?: {
+    heldRef: { current: boolean };
+    usedRef: { current: boolean };
+  };
   /** Bed-frame print display, separate from the authored/native document. */
   printDisplay?: PrintDisplay | null;
   printActive?: boolean;
@@ -172,13 +178,15 @@ export interface ViewportHover {
 }
 
 interface PointerDrag {
-  mode: 'orbit' | 'pan' | 'gizmo' | 'box' | 'tool' | 'spline' | null;
+  mode: 'orbit' | 'pan' | 'zoom' | 'gizmo' | 'box' | 'tool' | 'spline' | null;
   x: number;
   y: number;
   moved: boolean;
   x0?: number;
   y0?: number;
   pointerId?: number;
+  pivot?: Vec3;
+  viaSpace?: boolean;
 
   circleChord?: { pointer: number; draft: CircleChordDraft; frame: string };
   splineArm?: { hit: SplineHandleHit; pointerId: number };
@@ -970,6 +978,48 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     carc.current = null;
   };
 
+  const resolveOrbitPivot = (x: number, y: number, w: number, h: number): Vec3 | undefined => {
+    const mode = propsRef.current.navigationPreferences?.orbitAround ?? 'view-center';
+    if (mode === 'view-center') return undefined;
+    if (mode === 'origin') return [0, 0, 0];
+    const r = renderer.current;
+    if (r && !propsRef.current.sketch) {
+      const surfaceHit = r.pickSurfacePoint?.(x, y, camera.current);
+      if (surfaceHit) return surfaceHit;
+      const { face } = pickAt(r, x, y);
+      const planeHit = surfacePoint(x, y, w, h, face);
+      if (planeHit) return planeHit;
+    }
+    const cam = camera.current;
+    cam.aspect = w / Math.max(1, h);
+    const { origin, dir } = cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+    const forward = cam.basis().forward;
+    const denom = dir[0] * forward[0] + dir[1] * forward[1] + dir[2] * forward[2];
+    if (Math.abs(denom) > 1e-6) {
+      const t = ((cam.target[0] - origin[0]) * forward[0] + (cam.target[1] - origin[1]) * forward[1] + (cam.target[2] - origin[2]) * forward[2]) / denom;
+      if (Number.isFinite(t) && t > 0) {
+        return [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
+      }
+    }
+    return undefined;
+  };
+
+  const beginCameraDrag = (
+    mode: 'orbit' | 'pan' | 'zoom',
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    viaSpace = false,
+  ) => {
+    const pivot = mode === 'orbit' ? resolveOrbitPivot(x, y, w, h) : undefined;
+    drag.current = { mode, x, y, x0: x, y0: y, moved: false, pivot, viaSpace };
+    if (viaSpace) {
+      if (propsRef.current.spacePan) propsRef.current.spacePan.usedRef.current = true;
+      if (canvas.current) canvas.current.style.cursor = 'grabbing';
+    }
+  };
+
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     propsRef.current.onHoverScalar?.(null);
     sketchHoverPointer.current = null;
@@ -980,6 +1030,28 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (pointPress.current || held.splineArm || held.mode === 'spline') return;
     canvas.current!.setPointerCapture(e.pointerId);
     const { x, y, w, h } = local(e);
+    const navPrefs = propsRef.current.navigationPreferences ?? DEFAULT_NAVIGATION_PREFERENCES;
+    const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && navPrefs.spaceToPan);
+    if (spaceHeld && e.button === 0) {
+      beginCameraDrag('pan', x, y, w, h, true);
+      return;
+    }
+    const navAction = resolvePointerNavigationAction(navPrefs, {
+      button: e.button,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      spaceHeld: false,
+    });
+    if (e.button === 0 && (e.altKey || e.ctrlKey) && navAction !== 'nothing') {
+      beginCameraDrag(navAction, x, y, w, h);
+      return;
+    }
+    if (e.button === 1 || e.button === 2) {
+      if (navAction !== 'nothing') beginCameraDrag(navAction, x, y, w, h);
+      else drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
+      return;
+    }
     if (focusPick.current && e.button === 0 && !e.altKey) { drag.current = { mode: null, x, y, moved: false }; return; }
     const tool = propsRef.current.tool;
     if (tool && e.button === 0 && !e.altKey && tool.down(x, y, toolView(), e)) { drag.current = { mode: 'tool', x, y, moved: false }; request(); return; }
@@ -1053,10 +1125,11 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       g?.onStart?.(e.pointerId, e.shiftKey);
       return;
     }
-    if (e.button === 2 && !e.shiftKey) drag.current = { mode: 'orbit', x, y, moved: false };
-    else if (e.button === 1 || (e.button === 2 && e.shiftKey)) drag.current = { mode: 'pan', x, y, moved: false };
-    else if (e.button === 0 && e.altKey) drag.current = { mode: 'orbit', x, y, moved: false };
-    else drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
+    if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey && navAction !== 'nothing') {
+      beginCameraDrag(navAction, x, y, w, h);
+      return;
+    }
+    drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
   };
 
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -1096,8 +1169,32 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       splineDragTo(drag.current, x, y, w, h, e.shiftKey); return;
     }
-    if (d.mode === 'orbit') { camera.current.orbit(x - d.x, y - d.y); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return; }
-    if (d.mode === 'pan') { camera.current.pan(x - d.x, y - d.y, h); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return; }
+    if (d.mode === 'orbit') {
+      if (x === d.x && y === d.y) return;
+      const nav = propsRef.current.navigationPreferences;
+      camera.current.orbit(x - d.x, y - d.y, {
+        pivot: d.pivot,
+        freeOrbit: nav?.freeOrbit,
+        lock: nav?.viewAngleLock,
+      });
+      d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
+    if (d.mode === 'pan') {
+      if (x === d.x && y === d.y) return;
+      camera.current.pan(x - d.x, y - d.y, h); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
+    if (d.mode === 'zoom') {
+      const dy = y - d.y;
+      if (dy === 0 && x === d.x) return;
+      if (dy !== 0) {
+        const dirSign = propsRef.current.reverseWheelZoom ? -1 : 1;
+        const factor = Math.pow(1.01, dy * dirSign);
+        const nx = ((d.x0 ?? x) / Math.max(1, w)) * 2 - 1;
+        const ny = 1 - ((d.y0 ?? y) / Math.max(1, h)) * 2;
+        camera.current.zoom(factor, nx, ny);
+      }
+      d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
     if (d.mode === 'gizmo') {
       if (d.worldAngleDrag && !(e.buttons & 1)) { cancelGizmo('lostpointercapture', e.pointerId); return; }
       if (d.shiftPickHandle && !d.moved && Math.hypot(x - d.x, y - d.y) <= 5) return;
@@ -1110,6 +1207,10 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (d.mode === 'tool') { propsRef.current.tool?.move(x, y, toolView(), e); d.moved = true; request(); return; }
     if (focusPick.current && !d.mode) { if (e.buttons === 1 && Math.hypot(x - d.x, y - d.y) > 5) d.moved = true; canvas.current!.style.cursor = 'crosshair'; return; }
     if (!d.mode && propsRef.current.tool?.move(x, y, toolView(), e)) { request(); return; }
+    if (!d.mode && propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true)) {
+      if (canvas.current) canvas.current.style.cursor = 'grab';
+      return;
+    }
     if (!d.mode && !propsRef.current.sketch) {
       const hot = gizmoHit(x, y);
       if (!sameGizmoHit(hot, gizmoHot.current)) { gizmoHot.current = hot; request(); }
@@ -1286,8 +1387,14 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       propsRef.current.onSketchDragChange?.(false);
       request(); return;
     }
+    if (d.mode === 'orbit' || d.mode === 'pan' || d.mode === 'zoom') {
+      if (canvas.current) {
+        const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true));
+        canvas.current.style.cursor = spaceHeld ? 'grab' : '';
+      }
+    }
     if (d.mode === 'box') { boxSelect(d.x0!, d.y0!, x, y, e.shiftKey, e.pointerType === 'mouse'); request(); return; }
-    if (e.button === 2 && d.mode === 'orbit' && !d.moved && !propsRef.current.sketch) {
+    if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && !propsRef.current.sketch) {
       const r = renderer.current;
       if (!r) return;
       syncDirect(r);
@@ -1570,8 +1677,17 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (pointPress.current?.pointer === pointer) pointCancelRef.current();
     if (drag.current.circleChord?.pointer === pointer) drag.current.moved = true;
   };
-  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
-  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
+  const cancelCameraDrag = () => {
+    if (drag.current.mode === 'orbit' || drag.current.mode === 'pan' || drag.current.mode === 'zoom') {
+      drag.current = { mode: null, x: 0, y: 0, moved: false };
+      if (canvas.current) {
+        const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true));
+        canvas.current.style.cursor = spaceHeld ? 'grab' : '';
+      }
+    }
+  };
+  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
+  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
   const onDoubleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     const p = propsRef.current, r = renderer.current; if (!r || p.sketch || p.placing) return;
     if (p.cage) {

@@ -57,7 +57,7 @@ function StudioShell() {
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
-    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, setOrtho, setToast,
+    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, navigationPreferences, spacePanActive, spacePanProps, setOrtho, setToast,
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
@@ -116,6 +116,9 @@ function StudioShell() {
       inspectionTransaction={inspection.transaction}
       onInspectionCamera={inspection.observeCamera}
       reverseWheelZoom={modelWheelZoom?.enabled}
+      navigationPreferences={navigationPreferences.preferences}
+      spacePan={spacePanProps}
+      spacePanActive={spacePanActive}
       ref={viewport}
       onProjectionChange={setOrtho}
       onRecoveryNotice={next => setToast(current => viewportRecoveryToast(current, next))}

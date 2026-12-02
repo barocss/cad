@@ -113,6 +113,7 @@ import { useClearancePreview, useManufacturingPreviews, usePmiPreview } from '..
 import { currentSolidMoveVertices, currentSolidVertexPick } from '../../viewport/vertexPick';
 import { snapshotInstanceIsolation, type ViewportHandle } from '../../viewport/Viewport';
 import { modelWheelZoomAvailable, useWheelZoomPreference } from '../../viewport/wheelZoomPreference';
+import { useNavigationPreferences } from '../../viewport/navigationPreferences';
 import { shownSelection as litSelection } from '../assemblySteps';
 import { bearingFaceInput } from '../bearingEdit';
 import { sameMeshes, samePlacement, withMasses } from '../bodyResults';
@@ -904,6 +905,19 @@ export function useStudioSessionController() {
 
   const wheelZoom = useWheelZoomPreference();
   const modelWheelZoom = modelWheelZoomAvailable(rendering, !!printing, printEnabled, camEnabled) ? wheelZoom : undefined;
+  const navigationPreferences = useNavigationPreferences();
+  const [navPrefsOpen, setNavPrefsOpen] = useState(false);
+  const [spacePanActive, setSpacePanActive] = useState(false);
+  const spaceHeldRef = useRef(false);
+  const spaceUsedRef = useRef(false);
+  const spaceDownAtRef = useRef(0);
+  useEffect(() => {
+    if (!navigationPreferences.preferences.spaceToPan || navPrefsOpen) {
+      spaceHeldRef.current = false;
+      spaceUsedRef.current = false;
+      setSpacePanActive(false);
+    }
+  }, [navigationPreferences.preferences.spaceToPan, navPrefsOpen]);
   const quickMeasurement = useQuickMeasurementPreference();
   const sketchSession = useStudioSketchSession({
     doc, docNow, evaluated, fresh, busy, bodies, selection, marker,
@@ -1353,9 +1367,9 @@ export function useStudioSessionController() {
   });
   useStudioKeyboard({
     dialog: {
-      blocked: help || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
+      blocked: help || navPrefsOpen || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
       openPalette: () => setPalette(true), closePalette: () => setPalette(false), openHelp: () => setHelp(true),
-      dismissInspection: () => !help && !palette && !stepAsk && !workspaceModeExit.pending && (cancelNativeReview(true) || clearConstraintInspection(constraintInspection, sketch)),
+      dismissInspection: () => !help && !navPrefsOpen && !palette && !stepAsk && !workspaceModeExit.pending && (cancelNativeReview(true) || clearConstraintInspection(constraintInspection, sketch)),
       heldDraftFace: heldDraftFace.view ? heldDraftFace.cancel : undefined,
       heldShellFace: shellFaceEditor.current ? shellFaceEditor.cancel : undefined,
       finishEdge: finishEdgeEditor.current ? finishEdgeEditor.cancel : undefined,
@@ -1366,6 +1380,13 @@ export function useStudioSessionController() {
       openPrompt: spatialPinPrompt.openFromKeyboard,
       closePrompt: spatialPinPrompt.close,
     } : undefined,
+    spacePan: {
+      enabled: navigationPreferences.preferences.spaceToPan,
+      heldRef: spaceHeldRef,
+      usedRef: spaceUsedRef,
+      downAtRef: spaceDownAtRef,
+      onHoldChange: setSpacePanActive,
+    },
     toggleAiCopilot: () => setChat(v => !v),
     model: {
       doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel, skeletonSelection: evaluatedSkeletonSel,
@@ -2381,7 +2402,9 @@ export function useStudioSessionController() {
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
-    modelWheelZoom, quickMeasurement, cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
+    modelWheelZoom, quickMeasurement, navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
+    spacePanProps: { heldRef: spaceHeldRef, usedRef: spaceUsedRef },
+    cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
     browserPlacement, browserActions, referenceBrowser,
     refLocal, refErrors, refPending, keepoutVerdicts, spec, specRunning, specStale,
     setRequirement, answerQuestions, acceptAll, refTool, addDrawingFile, addReferenceFile,

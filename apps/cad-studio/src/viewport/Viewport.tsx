@@ -229,6 +229,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   sketchParameters?: Readonly<Record<string, number>>;
   /** Resolved axis-aligned bounds of currently visible skeletons so standalone/extending skeletons frame on Fit-to-View. */
   skeletonBounds?: { min: Vec3; max: Vec3 } | null;
+  /** True while Space-hold Pan is active for viewport cursor feedback. */
+  spacePanActive?: boolean;
 }
 export type ViewportProps = Props;
 
@@ -564,11 +566,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const c = camera.current, y0 = c.yaw, p0 = c.pitch, lim = Math.PI / 2 - 0.0002;
     const pitch = Math.max(-lim, Math.min(lim, Math.asin(Math.max(-1, Math.min(1, from[2]))))), flat = Math.hypot(from[0], from[1]);
     let dy = (flat > 1e-6 ? Math.atan2(from[1], from[0]) : y0) - y0; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    const t0 = performance.now(), id = ++turning.current;
+    const t0 = performance.now(), id = ++turning.current, r0 = c.roll;
     const step = () => {
       if (id !== turning.current) return;
       const t = Math.min(1, (performance.now() - t0) / 260), e = 1 - (1 - t) ** 3;
-      c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; request();
+      c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; c.roll = r0 * (1 - e); request();
       if (t < 1) requestAnimationFrame(step);
     };
     step();
@@ -650,6 +652,28 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     input.checkWorldAngleSource();
   }, [gizmoPresent, gizmoSessionKey, props.handles]);
   useEffect(() => () => cancelGizmo('unmount'), []);
+  useEffect(() => {
+    const cam = camera.current;
+    const nav = props.navigationPreferences;
+    const nextFree = Boolean(nav?.freeOrbit);
+    const prevFree = cam.freeOrbit;
+    cam.freeOrbit = nextFree;
+    cam.viewAngleLock = nav?.viewAngleLock ? { ...nav.viewAngleLock } : { yaw: false, pitch: false, roll: false };
+    if (prevFree && !nextFree) {
+      cam.roll = 0;
+      cam.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, cam.pitch));
+    }
+    request();
+  }, [props.navigationPreferences?.freeOrbit, props.navigationPreferences?.viewAngleLock]);
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    if (props.spacePanActive) {
+      if (drag.current.mode !== 'pan') c.style.cursor = 'grab';
+    } else if (c.style.cursor === 'grab' || c.style.cursor === 'grabbing') {
+      c.style.cursor = '';
+    }
+  }, [props.spacePanActive]);
   const renderActive = !!props.render && !props.sketch;
   useEffect(() => { if (!renderActive) { const done = focusPick.current; focusPick.current = null; setPickingFocus(false); if (canvas.current) canvas.current.style.cursor = ''; done?.(null); } }, [renderActive]);
   useEffect(() => () => { const done = focusPick.current; focusPick.current = null; done?.(null); }, []);
@@ -865,6 +889,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     };
     w.__studioEye = () => camera.current.eye();
     w.__studioCamera = () => { const c = camera.current; return { target: [...c.target], distance: c.distance, yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho }; };
+    w.__studioCameraBasis = () => { const c = camera.current, b = c.basis(); return { ...b, roll: c.roll, freeOrbit: c.freeOrbit, viewAngleLock: { ...c.viewAngleLock } }; };
     // (O10, for the flow: tracking on or off, and the last frame tracked in each display mode.)
     w.__studioFrameCost = (on?: boolean) => { if (on !== undefined) { frameCostOn.current = on; renderer.current?.trackFrameCost(on); requestRef.current(); } return renderer.current?.frameCosts() ?? {}; };
     w.__studioDirectAt = (p: Vec3) => { const q = screen(p); return renderer.current?.pickDirect?.(q[0], q[1], camera.current) ?? null; };

@@ -60,6 +60,7 @@ export interface ViewCameraControls {
   wheelZoom?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   sketchReopenCamera?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   quickMeasurement?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
+  navigationPreferences?: { presetLabel: string; open(): void };
   fitActiveSketch?(): void;
   ao: boolean;
   setAo: StateSetter<boolean>;
@@ -138,7 +139,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       setIsolatedBodyKeys?.(() => isolationBodySelection);
     }
   };
-  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, quickMeasurement, fitActiveSketch } = view;
+  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, quickMeasurement, navigationPreferences, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
@@ -181,6 +182,10 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => sketchCameraAction(() => wheelZoom.set(!wheelZoom.enabled))}>Reverse wheel zoom</Button>}
           {wheelZoom && !wheelZoom.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Wheel zoom preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="wheel-zoom-session-only" /></span>}
+          {navigationPreferences && <Button size="sm" variant="ghost" aria-label="Navigation preferences"
+            title="CAD mouse presets, Space pan, Free Orbit"
+            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+            onClick={() => navigationPreferences.open()}>Navigation: {navigationPreferences.presetLabel}…</Button>}
           {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
             title="Face and fit existing sketches when reopened"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}

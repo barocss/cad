@@ -11,6 +11,25 @@ import {
   type EvaluatedInstanceTiming,
   type RenderedInstanceBodies,
 } from './studioBodyReadout';
+import {
+  NAVIGATION_PRESETS,
+  type NavigationPresetId,
+  type NavigationPreferencesState,
+  type OrbitAroundMode,
+} from '../viewport/navigationPreferences';
+
+export interface StatusBarNavigationControls {
+  navigation: NavigationPreferencesState;
+  spacePanActive?: boolean;
+  onOpenPreferences?: () => void;
+}
+
+const ORBIT_PIVOT_ORDER: readonly OrbitAroundMode[] = ['view-center', 'cursor-point', 'origin'];
+const ORBIT_PIVOT_LABEL: Record<OrbitAroundMode, string> = {
+  'view-center': 'Center',
+  'cursor-point': 'Cursor',
+  origin: 'Origin',
+};
 
 export interface ViewportStatusBarProps {
   readonly ortho: boolean;
@@ -30,6 +49,7 @@ export interface ViewportStatusBarProps {
   readonly quickMeasurementEnabled: boolean;
   readonly hideQuickMeasurement?: boolean;
   readonly cursorSink: MutableRefObject<((p: Vec3 | null) => void) | null>;
+  readonly navigationControls?: StatusBarNavigationControls;
 }
 
 /** Bottom-left viewport status bar showing live Quick Measurement above projection/body/timing readout. */
@@ -51,6 +71,7 @@ export function ViewportStatusBar({
   quickMeasurementEnabled,
   hideQuickMeasurement = false,
   cursorSink,
+  navigationControls,
 }: ViewportStatusBarProps) {
   const quickReadout = useMemo(() => {
     if (!quickMeasurementEnabled || hideQuickMeasurement || modelUnavailable || !fresh || busy) {
@@ -73,6 +94,12 @@ export function ViewportStatusBar({
     placedBusy,
   });
 
+  const nav = navigationControls?.navigation;
+  const navPrefs = nav?.preferences;
+  const lockedAxes = navPrefs
+    ? (['yaw', 'pitch', 'roll'] as const).filter(axis => navPrefs.viewAngleLock[axis])
+    : [];
+
   return (
     <div className="corner-left">
       {quickReadout && (
@@ -94,6 +121,65 @@ export function ViewportStatusBar({
         {statusText}
         {!modelUnavailable && <CursorReadout sink={cursorSink} />}
       </span>
+      {nav && navPrefs && (
+        <div className="nav-status-bar" role="group" aria-label="Viewport navigation controls">
+          <select
+            className="nav-status-select"
+            aria-label="Navigation preset"
+            title="Switch CAD navigation preset"
+            value={navPrefs.preset}
+            onChange={e => nav.setPreset(e.target.value as NavigationPresetId)}
+          >
+            {NAVIGATION_PRESETS.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.label}{p.id === navPrefs.preset && navPrefs.overrides.length > 0 ? ' *' : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={navPrefs.freeOrbit ? 'nav-status-btn on' : 'nav-status-btn'}
+            aria-pressed={navPrefs.freeOrbit}
+            title="Toggle Free Orbit trackball mode"
+            onClick={() => nav.setFreeOrbit(!navPrefs.freeOrbit)}
+          >
+            {navPrefs.freeOrbit ? 'Free Orbit' : 'Turntable'}
+          </button>
+          <button
+            type="button"
+            className={navPrefs.orbitAround !== 'view-center' ? 'nav-status-btn on' : 'nav-status-btn'}
+            title="Cycle orbit pivot target"
+            aria-label={`Orbit around ${ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}`}
+            onClick={() => {
+              const idx = ORBIT_PIVOT_ORDER.indexOf(navPrefs.orbitAround);
+              nav.setOrbitAround(ORBIT_PIVOT_ORDER[(idx + 1) % ORBIT_PIVOT_ORDER.length]);
+            }}
+          >
+            Pivot: {ORBIT_PIVOT_LABEL[navPrefs.orbitAround]}
+          </button>
+          {lockedAxes.length > 0 && (
+            <span className="nav-status-tag" title="Active view angle locks">
+              Lock: {lockedAxes.map(a => a[0].toUpperCase()).join('')}
+            </span>
+          )}
+          {navigationControls?.spacePanActive && (
+            <span className="nav-status-tag on" role="status">
+              Space Pan
+            </span>
+          )}
+          {navigationControls?.onOpenPreferences && (
+            <button
+              type="button"
+              className="nav-status-btn"
+              aria-label="Navigation preferences"
+              title="Open navigation preferences"
+              onClick={navigationControls.onOpenPreferences}
+            >
+              <Icon name="tune" small />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
