@@ -38,7 +38,8 @@ Modern browser and AI-native CAD tools solve very different parts of the hardwar
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Geometry Kernel** | **Pure TypeScript B-Rep & NURBS** (zero WASM) | Pure Rust (`SolidCore` B-Rep, WASM in browser) | Proprietary cloud/native B-Rep + KCL | OpenSCAD (CSG via WASM) + CAD plugins | Multi-kernel WASM (Replicad, Manifold, build123d) | Parasolid (cloud) / OCCT (desktop C++) |
 | **Browser Startup** | **0 ms WASM** — instant JS/TS module load | WASM download + init (or native desktop app) | Cloud engine session / desktop app | OpenSCAD WASM worker | Kernel WASM workers | Cloud streaming / desktop install |
-| **2D Engineering Drawings** | **Built-in exact 2D HLR** (4-view, auto-dim, GD&T, SVG/PDF/DXF) | Roadmap / basic export | Basic views / API focus | Plugin sync to host CAD | Basic / STL-3MF focus | Mature full drafting |
+| **Modeling & Surfacing** | **Parametric B-Rep + Freeform Surfacing** (Patch, Ruled, Boundary Fill, Emboss) + **Mesh → Analytic B-Rep** + Enclosure/Joinery | Parametric B-Rep + timeline | B-Rep + KCL scripting | OpenSCAD CSG | Code-first parametric | Full commercial / OCCT B-Rep |
+| **2D Engineering Drawings** | **Built-in exact 2D HLR** (4-view, Detail, Dimetric/Trimetric, Baseline/Ordinate, GD&T, Vector PDF/SVG/DXF) | Roadmap / basic export | Basic views / API focus | Plugin sync to host CAD | Basic / STL-3MF focus | Mature full drafting |
 | **AI Editing Pattern** | **⌘K 3D Spatial Pin** + Floating Proposals + Parallel Variants + Visual Self-Check | MCP (`solidcraft-cli mcp`) + assistant panel | Zookeeper AI + KCL code-GUI sync | Text → OpenSCAD + deterministic sliders | Text → multi-kernel code | Third-party copilots (e.g., MecAgent) |
 | **MCP / Agent Surface** | **132 typed actions** (`cad-mcp`, `cad-cli`, WebMCP) + L1–L4 guardrails | Built-in `solidcraft-cli mcp` | API + MCP paths | Web / Slack / IDE triggers | CLI / OwlCAD MCP | REST API / Python macros |
 | **DFM & Manufacturing** | **Manufacture workspace** (WebGPU thickness/draft, Print, Sheet, Frame, Mould, CAM Beta) | STEP / IGES / STL / 3MF export | Mass properties + STEP/glTF | STEP / STL / BOM graph | 3D print checks (overhangs, watertight) | Full commercial / plugin CAM |
@@ -331,7 +332,8 @@ BaroCSS CAD runs **100% client-side in pure TypeScript** (zero WebAssembly). Gra
 ## Local-First Storage & Privacy
 
 - **Zero mandatory cloud account.** You can design, run 2D HLR drawings, inspect DFM maps, and export STEP/3MF/STL/DXF/URDF/MJCF without signing up.
-- **OPFS WAL persistence.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL) and crash recovery. See [Projects, Versions & Release Evidence](/studio/projects).
+- **OPFS WAL persistence & save round-trip guard.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL), save round-trip verification, and dirty-state preservation if a local save is cancelled or unconfirmed. See [Projects, Versions & Release Evidence](/studio/projects).
+- **Resilient long operations & GPU recovery.** Heavy evaluations run on a cancelable progress pipeline (`CadOperationAbortError` extends `BarocssError`), WebGPU/WebGL lost-device recovery restores the scene automatically without losing document edits, and large models benefit from virtualized outliner trees and optimized tessellation/BVH picking.
 - **Ephemeral embeds.** Embedded previews (`?embed=1`) run in an ephemeral session so experimenting on a docs page or partner site never touches your local Studio documents.
 - **Bring your own AI key or local MCP.** The Browser AI Runner supports provider-agnostic API endpoints, and `cad-mcp` connects directly to local Claude Code / Cursor / Codex sessions over stdio without uploading proprietary `.bcad` files to third-party CAD servers.
 
@@ -1701,8 +1703,8 @@ This sample runs directly in CI via `pnpm --filter @barocss/library-docs test:sa
 
 - **`renderSvg(doc, options?)`**: Preserves exact lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation). Also powers semantic SVG hit metadata in [`@barocss/cad-react/sdk`](/packages/cad-react/sdk) ``.
 - **`renderPng(doc, options?)`**: Deterministic RGB PNG (`Promise<Uint8Array>`) rasterized on CPU using standard `CompressionStream`.
-- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds). Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
-- **Scope separation**: ISO/ASME title blocks, GD&T callouts, and DXF/PDF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
+- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds), supporting standard orthographic, isometric, dimetric, trimetric, and magnified detail views. Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
+- **Scope separation**: ISO/ASME title blocks, baseline/ordinate dimensions, GD&T callouts, and vector PDF/DXF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
 
 ---
 
@@ -7004,6 +7006,8 @@ When editing an existing parameter, submit its value with Enter or by leaving it
 Typing alone changes the draft.
 Numeric fields in the HUD and feature editors also evaluate inline math expressions (for example `48 / 2`, `plate_width - 12`, or `wall * 2`) and offer a HUD parameter picker for direct binding.
 In the viewport, single-click a command handle value box to type an exact dimension directly on the 3D gizmo, and check the mass summary for any excluded or unavailable bodies before signing off on mass properties.
+Precision placement tools include arbitrary-normal face align (with in-plane spin and gap), point/edge snap move, normal-aligned place-on-face / drag-on-surface attachment, multi-body align (min/center/max) and distribute (X/Y/Z), center between two faces, multi-target snap copy, smart selection, and collision-aware contact stop during gizmo dragging.
+Named driven dimensions measure exact native edge curve lengths and stay readable across feature edits, and auto-finish sketch lets you jump straight from a closed profile into a solid command.
 Check the accepted result. A refused change keeps the accepted parameters, part and references.
 Use Configurations to save and apply sets of parameter values.
 A configuration does not change suppression or replace assembly components.
@@ -7432,14 +7436,30 @@ output alone does not carry that provider.
 ### Qualified solid profiles, draft, loft and split boundaries
 
 - Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
-- Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces.
-- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets.
-- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces.
-- Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history.
+- Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces, and planar B-spline SubD/NURBS faces are recognized directly by Hole.
+- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including fillet rollover, `keepTopEdge`, L-shape closed top-loop miters, and custom 90° threads).
+- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces; Shell after Fillet is also supported on drafted extrusions.
+- Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history; both Sweep and Loft accept multi-loop (holed) sketches, and Loft also accepts flat solid faces directly.
 - Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains, with minimum-twist seam alignment on mixed-profile circular lofts.
-- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips.
-- Feature patterns and transformed copies are qualified across accepted solid profiles, with explicit overlap warnings on 360° circular patterns.
-- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips and assembly flattening.
+- Feature patterns and transformed copies generalize beyond difference cuts with zero-effect diagnostics and 360° circular-pattern overlap warnings; curve-driven body patterns support RMF follow-tangent, surface-normal, and bank twist.
+- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, and profile-relief and weld-bead nodes are wired directly into `.bcad` documents and Studio.
+
+### Extended construction planes
+
+Beyond the default XY/XZ/YZ planes and flat face sketches, Studio supports five extended construction planes: tangent plane, plane at angle, 3-point plane, midplane (preserving shallow nonparallel tilts), and plane along path (handling translated and scaled NURBS knot domains).
+
+### Freeform surfacing, direct editing and reverse engineering
+
+- Freeform surfacing tools build and edit open B-Rep sheets with surface patch, ruled surface, trim/extend surface, boundary fill (preserving right-handed plane frames), and STEP `OPEN_SHELL` round-trip support.
+- Project curve onto surface creates exact 3D wall-riding curves, while conformal surface emboss, deboss, and split-face project features cleanly onto curved faces (refusing partial solid intersections).
+- Direct `transform-face` edits move or rotate faces with translation-invariant loop checks, and SubD surfaces expose a configurable `steps` refinement option.
+- Reverse engineering converts imported triangle meshes into analytic B-Rep solids and fits exact section curves directly in the browser.
+
+### Injection-molded enclosure features and CNC joinery
+
+- Enclosure design tools generate parametric mounting bosses, lip-and-groove joints, snap-fit hooks, and vent/grill arrays directly on solid shells.
+- Fabrication joinery tools build tab-and-slot, finger-joint, and CNC dogbone corner reliefs with clearance validation that refuses overlapping clearance-expanded slots.
 
 ## Patterns and Booleans
 
@@ -7902,6 +7922,9 @@ two fixed parts cannot be mated. Typed placement is solved against the existing 
 | **Ball** | Connector origins together; three rotations remain free |
 | **Universal** | Connector origins together, with the fixed connector's Z perpendicular to the moving connector's X; two rotations remain free |
 | **Cam** | A follower's flat face riding a cam's lobe, from a face of the cam: see [Robots](/studio/robots#the-joint-tree) |
+| Path mate | A moving part constrained to follow a 3D curve or edge path |
+| Slot mate | A pin or face constrained to translate along a bounded slot |
+| Gear / Rack-and-Pinion / Screw | Mechanical motion link mates coupling rotation-to-rotation or rotation-to-translation ratios |
 
 Distance inputs use mm; angle inputs run from 0° to 180°, inclusive. Both must be finite numbers.
 
@@ -8817,8 +8840,9 @@ so it follows every change; the dimensions and notes you add are kept with it.
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
 - **Sheet size** is **A4 landscape** or **A3 landscape**. **Scale** is **Auto** or a fixed scale. **Projection** is
   **Third angle** or **First angle**.
-- The views are front, top, right and an isometric view, drawn as hidden-line projections. **Hidden lines**,
+- The views are front, top, right, isometric, dimetric, trimetric, and magnified detail views, drawn as exact hidden-line projections. **Hidden lines**,
   **Tangent edges** and **Centre lines** toggle what they show.
+- Dimension styles include standard linear/radial/angular callouts as well as baseline and ordinate dimension chains, and PDF export writes crisp vector PDF text alongside SVG and DXF sheets.
 - The title block carries the drawing's title and revision. **Next revision** steps it (A, B, …). When the model has
   changed since that revision, **Revision out of date** says so.
 - Beside your REV, the title block's **SRC** line names the document revision the sheet was drawn from, in every
@@ -9691,6 +9715,7 @@ Everything on this page changes how the model is shown, never the model itself. 
 | X-ray | See-through surfaces, so you can see inside an assembly |
 
 In an assembly, **Isolate selection** fades everything but the picked parts. **Restore view** brings the rest back.
+You can also set per-body opacity, mark pass-through ghost parts so pointer picks reach geometry behind them, isolate context around a target component, and peek/restore hidden or ghosted occurrence bodies directly under the cursor.
 
 Other view settings:
 
@@ -9764,7 +9789,7 @@ They show only in the Model workspace, and not while an edit is under way, such 
 
 ### Persistent named inspection views
 
-Named inspection views (including saved camera framing, display mode, section planes, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry.
+Named inspection views (including saved camera framing, display mode, named section views, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry. Surface shaders and analysis maps are decoupled so you can inspect Zebra/Curvature shading independently of thickness or draft overlays.
 
 ## Frame cost
 
@@ -11342,9 +11367,9 @@ barocss-cad mcp --structured [--doc <file.bcad>]
 
 - `check <file.bcad>` runs strict B-rep validity checks (`checkOutput`), drawing diagnostics, assembly solve and interference checks, and specification requirements (exit `0` ok, `1` refused/invalid, `2` usage, `3` hard requirement failure).
 - `export <file.bcad> --format <fmt> --out <path>` deterministically exports `step`, `stl`, `glb`, `svg`, `dxf`, or `pdf`.
-- `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
+- `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, exact enclosing B-rep `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
 - `commands --schemas` emits machine-readable JSON Schemas across modeling, assembly, inspection, and MCP commands.
-- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save`), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`), and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema` and deterministic refusals.
+- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save`), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`), and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema`, `expectedRevision` enforcement across all `feature_add` forms, session preservation on failed `doc_create`/`doc_open`, and deterministic refusals.
 
 ---
 

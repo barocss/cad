@@ -1,6 +1,6 @@
 # BaroCSS CAD
 
-> Cursor for Hardware — a pure-TypeScript B-rep & NURBS CAD Studio, AI Copilot with Cmd+K 3D Spatial Pin, Generative Variant Explorer, BaroCSS Review, WebGPU renderer, and 132-action MCP server. Zero WASM.
+> The AI-Native Browser CAD — a pure-TypeScript B-rep & NURBS CAD Studio, AI Copilot with Cmd+K 3D Spatial Pin, Generative Variant Explorer, BaroCSS Review, WebGPU renderer, and structured MCP server. Zero WASM.
 
 ## Quick AI Context Endpoints
 - [SDK Reference & Runnable Samples](/llms-sdk.txt): `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-react/sdk`, `@barocss/gpu`, `@barocss/viewer`

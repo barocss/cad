@@ -21,7 +21,8 @@ BaroCSS CAD runs **100% client-side in pure TypeScript** (zero WebAssembly). Gra
 ## Local-First Storage & Privacy
 
 - **Zero mandatory cloud account.** You can design, run 2D HLR drawings, inspect DFM maps, and export STEP/3MF/STL/DXF/URDF/MJCF without signing up.
-- **OPFS WAL persistence.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL) and crash recovery. See [Projects, Versions & Release Evidence](/studio/projects).
+- **OPFS WAL persistence & save round-trip guard.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL), save round-trip verification, and dirty-state preservation if a local save is cancelled or unconfirmed. See [Projects, Versions & Release Evidence](/studio/projects).
+- **Resilient long operations & GPU recovery.** Heavy evaluations run on a cancelable progress pipeline (`CadOperationAbortError` extends `BarocssError`), WebGPU/WebGL lost-device recovery restores the scene automatically without losing document edits, and large models benefit from virtualized outliner trees and optimized tessellation/BVH picking.
 - **Ephemeral embeds.** Embedded previews (`?embed=1`) run in an ephemeral session so experimenting on a docs page or partner site never touches your local Studio documents.
 - **Bring your own AI key or local MCP.** The Browser AI Runner supports provider-agnostic API endpoints, and `cad-mcp` connects directly to local Claude Code / Cursor / Codex sessions over stdio without uploading proprietary `.bcad` files to third-party CAD servers.
 

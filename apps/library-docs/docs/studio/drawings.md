@@ -8,8 +8,9 @@ so it follows every change; the dimensions and notes you add are kept with it.
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
 - **Sheet size** is **A4 landscape** or **A3 landscape**. **Scale** is **Auto** or a fixed scale. **Projection** is
   **Third angle** or **First angle**.
-- The views are front, top, right and an isometric view, drawn as hidden-line projections. **Hidden lines**,
+- The views are front, top, right, isometric, dimetric, trimetric, and magnified detail views, drawn as exact hidden-line projections. **Hidden lines**,
   **Tangent edges** and **Centre lines** toggle what they show.
+- Dimension styles include standard linear/radial/angular callouts as well as baseline and ordinate dimension chains, and PDF export writes crisp vector PDF text alongside SVG and DXF sheets.
 - The title block carries the drawing's title and revision. **Next revision** steps it (A, B, …). When the model has
   changed since that revision, **Revision out of date** says so.
 - Beside your REV, the title block's **SRC** line names the document revision the sheet was drawn from, in every

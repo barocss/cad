@@ -70,37 +70,37 @@ const WORKSPACES = [
   {
     id: 'Design',
     label: 'Design',
-    tagline: 'Parametric B-Rep sketching, solid features, Quick-Fit sliders & SubD',
+    tagline: 'Parametric B-Rep, freeform surfacing, Mesh-to-B-Rep & enclosure joinery',
     shot: '/shots/home/studio.jpg',
     link: '/studio/modeling',
     bullets: [
-      'Exact analytic & NURBS B-Rep kernel in pure TypeScript — zero WASM startup',
-      'Persistent topology naming (TNP v2) keeps fillets and holes intact across edits',
-      'Quick-Fit mode & floating parameter sliders for instant dimensional iteration',
+      'Exact analytic & NURBS B-Rep in pure TypeScript — zero WASM startup',
+      'Freeform surfacing (Patch, Ruled, Boundary Fill), Mesh → Analytic B-Rep, Enclosure & CNC Joinery',
+      'Extended construction planes, direct transform-face, Quick-Fit sliders & SubD',
     ],
   },
   {
     id: 'Assemble',
     label: 'Assemble',
-    tagline: 'Multi-part mates, clearance checks, kinematic joints & robotics',
+    tagline: 'Multi-part mates, motion links, collision contact-stop & robotics',
     shot: '/shots/studio/robots/arm-6r-motion.jpg',
     link: '/studio/assembly-workflows',
     bullets: [
-      'Rigid, revolute, prismatic, gear, and cam mates with interference inspection',
-      'Automatic joint-tree decomposition with live gravity holding torque readouts',
+      'Rigid, revolute, path, slot, gear, rack-and-pinion, screw & cam mates with coupled DOF checks',
+      'Collision-aware contact stop during drag, ghost pass-through & gravity holding torque readouts',
       'One-click URDF, MJCF, SDF & USD robot export with `.source.json` provenance',
     ],
   },
   {
     id: 'Draw',
     label: 'Draw',
-    tagline: 'Exact 2D HLR engineering drawings, auto-dimensions & GD&T',
+    tagline: 'Exact 2D HLR sheets, Detail/Dimetric views, Baseline/Ordinate & GD&T',
     shot: '/shots/studio/drawings/auto-dimension.jpg',
     link: '/studio/drawing-workflows',
     bullets: [
-      'Streamlined 6-flyout drawing toolbar, 4 inspector tabs & inline AI drawing bar',
-      'Exact hidden-line removal (HLR), section views, detail views & broken views',
-      'Export SVG (with semantic hit metadata), PDF, and DXF with revision SRC stamps',
+      'Orthographic, isometric, dimetric, trimetric, section & magnified detail views with 6-flyout toolbar',
+      'Auto-dimensioning, baseline & ordinate chains, ISO/ASME presets, GD&T & inline AI drawing bar',
+      'Export SVG (with semantic hit metadata), crisp vector PDF text, and DXF with revision SRC stamps',
     ],
   },
   {
@@ -144,7 +144,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             Pure TypeScript · Zero WASM · Native WebGPU
           </div>
           <h1 class="bc-hero-title">
-            Cursor for <span class="bc-accent">Hardware.</span>
+            The AI-Native <span class="bc-accent">Browser CAD.</span>
           </h1>
           <p class="bc-hero-lead">
             Design, prompt, verify, and ship manufacturable B-Rep CAD right in your browser —

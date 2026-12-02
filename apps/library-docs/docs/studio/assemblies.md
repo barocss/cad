@@ -39,6 +39,9 @@ two fixed parts cannot be mated. Typed placement is solved against the existing 
 | **Ball** | Connector origins together; three rotations remain free |
 | **Universal** | Connector origins together, with the fixed connector's Z perpendicular to the moving connector's X; two rotations remain free |
 | **Cam** | A follower's flat face riding a cam's lobe, from a face of the cam: see [Robots](/studio/robots#the-joint-tree) |
+| Path mate | A moving part constrained to follow a 3D curve or edge path |
+| Slot mate | A pin or face constrained to translate along a bounded slot |
+| Gear / Rack-and-Pinion / Screw | Mechanical motion link mates coupling rotation-to-rotation or rotation-to-translation ratios |
 
 Distance inputs use mm; angle inputs run from 0° to 180°, inclusive. Both must be finite numbers.
 
