@@ -176,7 +176,13 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'cylindrical-wrap': case 'text-relief': case 'delete-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
     case 'face-thread': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
-    case 'split-face': return { ...node, parent: ref(node.parent), face: name(node.face), ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}) };
+    case 'split-face': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+      ...(node.names !== undefined ? { names: node.names.map(name) } : {}),
+      ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}),
+    };
     case 'shell': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
     case 'shell-walls': return { ...node, parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
       ...(node.secondOpening === undefined ? {} : { secondOpening: name(node.secondOpening) }),
