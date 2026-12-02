@@ -413,17 +413,19 @@ function sumBodyVolume(bodies: readonly BodyResult[]): number | null {
   return total;
 }
 
-function isCylinderFaceInward(
+function isCylinderFaceDirection(
   mesh: BodyResult['mesh'],
   face: BodyResult['mesh']['faces'][number],
   center: readonly [number, number, number],
   radius: number,
+  direction: 'inward' | 'outward',
 ): boolean {
+  const wantOut = direction === 'outward';
   if (face.exact?.kind === 'cylinder' && face.exact.out !== undefined) {
-    return face.exact.out === -1;
+    return wantOut ? face.exact.out === 1 : face.exact.out === -1;
   }
-  if (face.nativeBoreDiameter !== undefined) return true;
-  // Merged 360° bores have their centroid on the axis, so inspect wall vertex normals vs radial offset.
+  if (!wantOut && face.nativeBoreDiameter !== undefined) return true;
+  // Merged 360° bores/bosses have their centroid on the axis, so inspect wall vertex normals vs radial offset.
   const { positions, normals, faceOfVertex } = mesh;
   let radialSum = 0;
   let count = 0;
@@ -436,24 +438,29 @@ function isCylinderFaceInward(
     radialSum += rx * normals[v * 3] + ry * normals[v * 3 + 1];
     count++;
   }
-  if (count > 0) return radialSum / count < -1e-6;
+  if (count > 0) {
+    const avg = radialSum / count;
+    return wantOut ? avg > 1e-6 : avg < -1e-6;
+  }
   const rx = face.centroid[0] - center[0];
   const ry = face.centroid[1] - center[1];
-  return Math.hypot(rx, ry) > 1e-4 && rx * face.normal[0] + ry * face.normal[1] < -1e-6;
+  if (Math.hypot(rx, ry) <= 1e-4) return false;
+  const dot = rx * face.normal[0] + ry * face.normal[1];
+  return wantOut ? dot > 1e-6 : dot < -1e-6;
 }
 
-/**
- * Extract vertical internal circular cylindrical bores (mounting holes / through-holes)
- * from evaluated world-space `BodyResult`s.
- */
-export function extractVerticalCircularBores(bodies: readonly BodyResult[], mergeTolMM = 1e-3): ExtractedCircularBore[] {
+function extractVerticalCircularCylinders(
+  bodies: readonly BodyResult[],
+  direction: 'inward' | 'outward',
+  mergeTolMM = 1e-3,
+): ExtractedCircularBore[] {
   const clusters: { sx: number; sy: number; sr: number; count: number; cx: number; cy: number; r: number }[] = [];
   for (const body of bodies) {
     for (const face of body.mesh.faces) {
       const ex = face.exact;
       if (!ex || ex.kind !== 'cylinder') continue;
       if (Math.abs(ex.a[2]) < 0.999) continue;
-      if (!isCylinderFaceInward(body.mesh, face, ex.c, ex.r)) continue;
+      if (!isCylinderFaceDirection(body.mesh, face, ex.c, ex.r, direction)) continue;
       const cx = ex.c[0];
       const cy = ex.c[1];
       const r = ex.r;
@@ -483,11 +490,34 @@ export function extractVerticalCircularBores(bodies: readonly BodyResult[], merg
     .sort((a, b) => a.centerMM[0] - b.centerMM[0] || a.centerMM[1] - b.centerMM[1]);
 }
 
-function collectOccurrences(
+/**
+ * Extract vertical internal circular cylindrical bores (mounting holes / through-holes)
+ * from evaluated world-space `BodyResult`s.
+ */
+export function extractVerticalCircularBores(bodies: readonly BodyResult[], mergeTolMM = 1e-3): ExtractedCircularBore[] {
+  return extractVerticalCircularCylinders(bodies, 'inward', mergeTolMM);
+}
+
+/**
+ * Extract vertical external circular cylindrical bosses (standoffs / mounting posts)
+ * from evaluated world-space `BodyResult`s.
+ */
+export function extractVerticalCircularBosses(bodies: readonly BodyResult[], mergeTolMM = 1e-3): ExtractedCircularBore[] {
+  return extractVerticalCircularCylinders(bodies, 'outward', mergeTolMM);
+}
+
+export interface StepOccurrenceDetail {
+  readonly occurrence: InspectedStepOccurrence;
+  readonly bodies: readonly BodyResult[];
+  readonly topInstanceId?: string;
+}
+
+export function collectStepOccurrenceDetails(
   doc: StudioDoc,
   rootBodies: readonly BodyResult[],
   instanceBodies: ReadonlyMap<string, readonly BodyResult[]>,
-): InspectedStepOccurrence[] {
+  options: { readonly includeRootWithInstances?: boolean } = {},
+): StepOccurrenceDetail[] {
   const instances = (doc.instances ?? []).filter(i => !i.hidden);
   const rawItems: {
     id: string;
@@ -498,6 +528,7 @@ function collectOccurrences(
     productIds: string[];
     bodies: readonly BodyResult[];
     leafDoc: StudioDoc | null;
+    topInstanceId?: string;
   }[] = [];
 
   if (instances.length === 0 && rootBodies.length > 0) {
@@ -510,6 +541,23 @@ function collectOccurrences(
       leafDoc: doc,
     });
   } else {
+    if (options.includeRootWithInstances && rootBodies.length > 0) {
+      for (const b of rootBodies) {
+        const refNode = b.ref?.node;
+        const bodyMetaName = doc.bodies?.[b.key]?.name;
+        const nodeName = refNode !== undefined && 'name' in (doc.nodes[refNode] ?? {})
+          ? (doc.nodes[refNode] as { name?: string }).name
+          : undefined;
+        rawItems.push({
+          id: b.key,
+          path: `root/${b.key}`,
+          name: bodyMetaName || nodeName || b.key,
+          productIds: [],
+          bodies: [b],
+          leafDoc: doc,
+        });
+      }
+    }
     for (const inst of instances) {
       const bodies = instanceBodies.get(inst.id) ?? [];
       const shownChildren = (inst.doc.instances ?? []).filter(c => !c.hidden);
@@ -532,6 +580,7 @@ function collectOccurrences(
               productIds: collectProductIds(child),
               bodies: childBodies,
               leafDoc: leafPartDoc(child),
+              topInstanceId: inst.id,
             });
           } catch {
             splitOk = false;
@@ -552,6 +601,7 @@ function collectOccurrences(
         productIds: collectProductIds(inst),
         bodies,
         leafDoc: leafPartDoc(inst),
+        topInstanceId: inst.id,
       });
     }
   }
@@ -565,20 +615,32 @@ function collectOccurrences(
       ))
       .map(other => other.path);
     return {
-      id: item.id,
-      path: item.path,
-      name: item.name,
-      ...(item.partId ? { partId: item.partId } : {}),
-      ...(item.partSource ? { partSource: item.partSource } : {}),
-      productIds: item.productIds,
-      bodyCount: item.bodies.length,
-      worldBoundsMM: worldBounds ? { min: [...worldBounds.min], max: [...worldBounds.max] } : null,
-      sizeMM: sizeOfBounds(worldBounds),
-      volumeMM3: sumBodyVolume(item.bodies),
-      bores: extractVerticalCircularBores(item.bodies),
-      sharesDefinitionWithIds: shares,
+      occurrence: {
+        id: item.id,
+        path: item.path,
+        name: item.name,
+        ...(item.partId ? { partId: item.partId } : {}),
+        ...(item.partSource ? { partSource: item.partSource } : {}),
+        productIds: item.productIds,
+        bodyCount: item.bodies.length,
+        worldBoundsMM: worldBounds ? { min: [...worldBounds.min], max: [...worldBounds.max] } : null,
+        sizeMM: sizeOfBounds(worldBounds),
+        volumeMM3: sumBodyVolume(item.bodies),
+        bores: extractVerticalCircularBores(item.bodies),
+        sharesDefinitionWithIds: shares,
+      },
+      bodies: item.bodies,
+      ...(item.topInstanceId ? { topInstanceId: item.topInstanceId } : {}),
     };
   });
+}
+
+export function collectStepOccurrences(
+  doc: StudioDoc,
+  rootBodies: readonly BodyResult[],
+  instanceBodies: ReadonlyMap<string, readonly BodyResult[]>,
+): InspectedStepOccurrence[] {
+  return collectStepOccurrenceDetails(doc, rootBodies, instanceBodies).map(d => d.occurrence);
 }
 
 function matchBoardOccurrence(
@@ -646,7 +708,7 @@ export function verifyPcbStepAssembly(
 ): PcbStepVerificationReport {
   const rootBodies = evaluated.rootBodies ?? [];
   const instanceBodies = evaluated.instanceBodies ?? new Map<string, readonly BodyResult[]>();
-  const occurrences = collectOccurrences(doc, rootBodies, instanceBodies);
+  const occurrences = collectStepOccurrences(doc, rootBodies, instanceBodies);
   const assemblyBoundsMM = unionBounds(occurrences.map(o => o.worldBoundsMM));
   const volumes = occurrences.map(o => o.volumeMM3);
   const totalVolumeMM3 = volumes.length > 0 && volumes.every((v): v is number => v !== null)
@@ -1039,4 +1101,47 @@ export function evaluateAndVerifyPcbStepAssembly(
   manifest?: PcbStepManifest | null,
 ): PcbStepVerificationReport {
   return verifyPcbStepAssembly(doc, evaluateStepAssemblyBodies(doc), manifest);
+}
+
+/**
+ * Verify `doc` against `manifest`, scoping into a nested PCB sub-assembly `PartInstance`
+ * when the outer document is an enclosure assembly holding the board as a placed sub-assembly.
+ */
+export function verifyPcbStepAssemblyForManifest(
+  doc: StudioDoc,
+  evaluated: {
+    readonly rootBodies?: readonly BodyResult[];
+    readonly instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>;
+  },
+  manifest?: PcbStepManifest | null,
+): PcbStepVerificationReport {
+  if (!manifest) {
+    return verifyPcbStepAssembly(doc, evaluated, null);
+  }
+  const boardCandidates = [manifest.board.id, manifest.board.name, manifest.board.productId]
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .map(s => s.trim().toLowerCase());
+  const topMatches = (doc.instances ?? []).some(inst => {
+    if (inst.hidden) return false;
+    const names = [inst.id, inst.name, inst.part?.id, inst.part?.source]
+      .filter((s): s is string => typeof s === 'string')
+      .map(s => s.trim().toLowerCase());
+    return boardCandidates.some(c => names.includes(c));
+  });
+  if (!topMatches) {
+    for (const inst of doc.instances ?? []) {
+      if (inst.hidden || !inst.doc.instances?.length) continue;
+      const hasChildBoard = inst.doc.instances.some(c => {
+        if (c.hidden) return false;
+        const names = [c.id, c.name, c.part?.id, c.part?.source]
+          .filter((s): s is string => typeof s === 'string')
+          .map(s => s.trim().toLowerCase());
+        return boardCandidates.some(x => names.includes(x));
+      });
+      if (hasChildBoard) {
+        return evaluateAndVerifyPcbStepAssembly(inst.doc, manifest);
+      }
+    }
+  }
+  return verifyPcbStepAssembly(doc, evaluated, manifest);
 }

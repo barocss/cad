@@ -32,6 +32,7 @@ import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
 import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
+import { buildPcbEnclosureFitOverlayDrawings, buildPcbEnclosureFitOverlayLabels } from './viewport/pcbFitOverlay';
 import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
@@ -114,7 +115,18 @@ function StudioShell() {
     [evaluated, active, editNode],
   );
 
-  const pcbDrawings = useMemo(() => buildKicadPcbOverlayDrawings(doc), [doc]);
+  const activeFitReport = c.pcbFitOverlayEnabled ? c.pcbEnclosureFitReport : null;
+  const pcbDrawings = useMemo(
+    () => [
+      ...buildKicadPcbOverlayDrawings(doc),
+      ...buildPcbEnclosureFitOverlayDrawings(activeFitReport),
+    ],
+    [doc, activeFitReport],
+  );
+  const pcbFitLabels = useMemo(
+    () => buildPcbEnclosureFitOverlayLabels(activeFitReport),
+    [activeFitReport],
+  );
   const viewportElement = (
     <ViewportErrorBoundary>
       <SceneViewport
@@ -184,6 +196,7 @@ function StudioShell() {
       camDisplay={camDisplay}
       camActive={camEnabled && !camReason}
       pcbDrawings={pcbDrawings}
+      pcbFitLabels={pcbFitLabels}
       annotations={pmiItems}
       annotationSelected={pmiSelected}
       onPickAnnotation={pickAnnotation}
