@@ -55,6 +55,8 @@ import { gizmoMarks } from './GizmoMarks';
 import { contactStopMarks } from './ContactStopMarks';
 import type { ContactStopFeedback } from './gizmoContactStop';
 import { HandleValueBox } from './HandleValueBox';
+import { InlineModelDimension } from '../ui/InlineModelDimension';
+import type { ModelSketchDimCallout } from './modelSketchDimensions';
 import { SketchCornerSizeHandle } from './SketchCornerSizeHandle';
 import { ViewCube } from './ViewCube';
 import { CAGE_LINE_KEYS, CageMarks, cageLines, cagePoints } from './CageMarks';
@@ -242,6 +244,13 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   skeletonBounds?: { min: Vec3; max: Vec3 } | null;
   /** True while Space-hold Pan is active for viewport cursor feedback. */
   spacePanActive?: boolean;
+  /** Driving sketch dimensions projected into 3D model view for direct inline editing (#1329). */
+  modelDims?: readonly ModelSketchDimCallout[];
+  modelDimEdit?: { sketchIndex: number; key: string; error?: string | null } | null;
+  modelDimParams?: Readonly<Record<string, number>>;
+  onOpenModelDim?(callout: ModelSketchDimCallout): void;
+  onCommitModelDim?(callout: ModelSketchDimCallout, raw: string): boolean | void | Promise<boolean | void>;
+  onCancelModelDim?(): void;
 }
 export type ViewportProps = Props;
 
@@ -1393,6 +1402,58 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         {p.picked && <path d={fills.map(r => 'M' + r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join('L') + 'Z').join('')} fillRule="evenodd" className="profile-fill" />}
         {rings.map((r, k) => <polygon key={k} points={r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ')} className="profile-line" />)}</g>);
     }
+    // Selected feature / sketch driving dimensions projected in 3D model view (#1329).
+    if (!sk && props.modelDims?.length) for (const d of props.modelDims) {
+      const p0 = cam.project(d.line[0], w, h), p1 = cam.project(d.line[1], w, h), anchor = cam.project(d.anchor, w, h);
+      if (![p0[0], p0[1], p1[0], p1[1], anchor[0], anchor[1]].every(Number.isFinite)) continue;
+      const chipW = Math.max(40, d.text.length * 7.6 + 16), chipH = 22;
+      const editingThis = !!props.modelDimEdit && props.modelDimEdit.sketchIndex === d.sketchIndex && props.modelDimEdit.key === d.key;
+      items.push(
+        <g key={'mdl-' + d.id} style={{ pointerEvents: 'none' }}>
+          {d.extensions.map(([ea, eb], k) => {
+            const q0 = cam.project(ea, w, h), q1 = cam.project(eb, w, h);
+            if (![q0[0], q0[1], q1[0], q1[1]].every(Number.isFinite)) return null;
+            return <line key={k} x1={q0[0]} y1={q0[1]} x2={q1[0]} y2={q1[1]} className="dim-ext" />;
+          })}
+          {Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 4 && (
+            <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} className="dim-line" />
+          )}
+        </g>,
+      );
+      items.push(
+        <g
+          key={'md-' + d.id}
+          className={'dim driving model-dim' + (editingThis ? ' editing' : '')}
+          data-model-dim={d.id}
+          data-model-dim-key={d.key}
+          data-model-dim-sketch={String(d.sketchIndex)}
+          data-model-dim-label={d.label}
+          onPointerDown={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); e.preventDefault(); props.onOpenModelDim?.(d); }}
+          onDoubleClick={e => { e.stopPropagation(); e.preventDefault(); props.onOpenModelDim?.(d); }}
+        >
+          <rect
+            className="dim-chip"
+            x={anchor[0] - chipW / 2}
+            y={anchor[1] - chipH / 2}
+            width={chipW}
+            height={chipH}
+            rx={5}
+            strokeWidth={1.3}
+          />
+          <text
+            className="dim-text"
+            x={anchor[0]}
+            y={anchor[1] + 4}
+            fontSize={12}
+            textAnchor="middle"
+          >
+            {d.text}
+          </text>
+        </g>,
+      );
+    }
     // Collision-aware Contact Stop highlight and `0.00 mm Contact` badge (#1186).
     if (props.contactStopFeedback && !sk) {
       items.push(...contactStopMarks(props.contactStopFeedback, projector(), w, h));
@@ -1425,7 +1486,32 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       items.push(<g key={'t' + k}><line x1={tx} y1={ty} x2={tx + x * 20} y2={ty + y * 20} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
         <text x={tx + x * 27} y={ty + y * 27 + 3} fontSize={9} textAnchor="middle" fill={color} fontFamily="IBM Plex Mono">{'XYZ'[k]}</text></g>);
     });
-    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{cornerHandle}{errorCallout}
+    const editingModelDim = !sk && props.modelDimEdit && props.modelDims
+      ? props.modelDims.find(d => d.sketchIndex === props.modelDimEdit!.sketchIndex && d.key === props.modelDimEdit!.key)
+      : undefined;
+    const modelDimPoint = editingModelDim ? cam.project(editingModelDim.anchor, w, h) : null;
+    const modelFitBox = editingModelDim ? modelFitArea(c) : null;
+    const modelDimArea = modelFitBox
+      ? {
+          x: Math.max(8, modelFitBox.left * w),
+          y: Math.max(8, modelFitBox.top * h),
+          width: Math.max(120, (modelFitBox.right - modelFitBox.left) * w),
+          height: Math.max(80, (modelFitBox.bottom - modelFitBox.top) * h),
+        }
+      : { x: 8, y: 8, width: Math.max(120, w - 16), height: Math.max(80, h - 16) };
+    const modelDimEditor = editingModelDim && modelDimPoint && modelDimPoint.every(Number.isFinite) ? (
+      <InlineModelDimension
+        key={editingModelDim.id}
+        callout={editingModelDim}
+        at={[modelDimPoint[0], modelDimPoint[1]]}
+        area={modelDimArea}
+        parameters={props.modelDimParams}
+        error={props.modelDimEdit?.error ?? null}
+        onCommit={raw => props.onCommitModelDim?.(editingModelDim, raw)}
+        onCancel={() => props.onCancelModelDim?.()}
+      />
+    ) : null;
+    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{modelDimEditor}{cornerHandle}{errorCallout}
       {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { camera.current.orbit(dx, dy); request(); }} />}</>;
   };
 

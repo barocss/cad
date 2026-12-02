@@ -14,6 +14,8 @@ import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import type { SelectOtherCandidate } from '../../viewport/selectOther';
 import type { SelectOtherMenuState } from '../../ui/SelectOtherMenu';
+import { resolveFaceSourceFeature } from '@barocss/cad-model/app';
+import { applyModelSketchDimensionEdit, extractModelSketchDimensions, type ModelSketchDimCallout } from '../../viewport/modelSketchDimensions';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -1249,8 +1251,16 @@ export function useStudioSessionController() {
   }, [setMenu]);
 
   const startInPlaceRef = useRef<(owner: string) => void>(() => undefined);
+  const dockDockedRef = useRef(true);
+  const doubleClickFaceEdit = (face: { body: number; face: number }) => {
+    if (variants.showing || inPlace) return;
+    const resolved = resolveFaceSourceFeature(face, bodies, doc, marker ?? undefined);
+    if (!resolved) return;
+    openHistoryFeatureAt(resolved.nodeIndex);
+    if (!dockDockedRef.current) layout.setDockSheet(true);
+  };
   const { onPick, picking } = useViewportPicking({
-    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: id => startInPlaceRef.current(id), retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
+    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: id => startInPlaceRef.current(id), onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
     scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
@@ -2016,6 +2026,7 @@ export function useStudioSessionController() {
   const leftPanelWidth = leftPanelHidden ? 0 : (browserOpen ? LEFT_PANEL_WIDTH : LEFT_STRIP);
   const dockHidden = drawing && !stepAsk && !routePanelOpen;
   const dockDocked = !dockHidden && layout.dockDocked(chatColumnShown ? layout.chatShown : 0, leftPanelWidth);
+  dockDockedRef.current = dockDocked;
   useEffect(() => {
     if (!measurementFocus) return;
     const panel = document.querySelector<HTMLElement>('aside[aria-label="Measurement"], aside[aria-label="Pinned measurement"]');
@@ -2782,6 +2793,43 @@ export function useStudioSessionController() {
     });
   }, [workspaceModeExit, cancel, skel, setSelection, setInstanceSel, setDirectSel, setSkeletonSel, setEditNode]);
 
+  const [editingModelDim, setEditingModelDim] = useState<{ sketchIndex: number; key: string; error?: string | null } | null>(null);
+  const modelDims = useMemo(() => {
+    if (sketch || active || drawing || rendering || (printEnabled && !printReason) || (camEnabled && !camReason)
+      || cageInputActive || section || measure || skel.tool || modelUnavailable || variants.showing || inPlace) {
+      return [] as ModelSketchDimCallout[];
+    }
+    return extractModelSketchDimensions(shownDoc, bodies, selection, editNode, marker, evaluated.nodes);
+  }, [sketch, active, drawing, rendering, printEnabled, printReason, camEnabled, camReason, cageInputActive, section, measure, skel.tool, modelUnavailable, variants.showing, inPlace, shownDoc, bodies, selection, editNode, marker, evaluated.nodes]);
+  useEffect(() => {
+    if (!editingModelDim) return;
+    if (!modelDims.some(d => d.sketchIndex === editingModelDim.sketchIndex && d.key === editingModelDim.key)) {
+      setEditingModelDim(null);
+    }
+  }, [editingModelDim, modelDims]);
+  const openModelDim = useCallback((callout: ModelSketchDimCallout) => {
+    setEditingModelDim({ sketchIndex: callout.sketchIndex, key: callout.key, error: null });
+  }, []);
+  const cancelModelDim = useCallback(() => {
+    setEditingModelDim(null);
+  }, []);
+  const commitModelDim = useCallback((callout: ModelSketchDimCallout, raw: string) => {
+    const res = applyModelSketchDimensionEdit({
+      doc,
+      bodies,
+      sketchIndex: callout.sketchIndex,
+      dimKey: callout.key,
+      rawInput: raw,
+    });
+    if (!res.ok) {
+      setEditingModelDim({ sketchIndex: callout.sketchIndex, key: callout.key, error: res.error });
+      return false;
+    }
+    commit(res.doc);
+    setEditingModelDim(null);
+    return true;
+  }, [doc, bodies, commit]);
+
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
   return {
@@ -2871,7 +2919,9 @@ export function useStudioSessionController() {
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,
-    viewportSelection, modelSelection, regions, threads, profiles, gizmo, handles, dragTransforms,
+    viewportSelection, modelSelection, regions, threads, profiles,
+    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim,
+    gizmo, handles, dragTransforms,
     viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,

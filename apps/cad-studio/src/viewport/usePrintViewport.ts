@@ -34,6 +34,7 @@ export function printViewportProps(source: Props, projection: ReturnType<typeof 
       source.onPick({ ...hit, face: nativeFace, edge: nativeEdge, point: point(hit.point), ...(hit.vertex ? { vertex: { ...hit.vertex, at: point(hit.vertex.at)! } } : {}) }, additive);
     },
     onPickChain: (body, shown) => { const ref = edge({ body, edge: shown }); if (ref) source.onPickChain?.(ref.body, ref.edge); },
+    onDoubleClickFace: (shown) => { const ref = face(shown); source.onPickBody?.(ref ? ref.body : shown.body); },
     onCursor: p => source.onCursor(point(p)),
     onContextMenu: (at, hit) => {
       const nativeFace = face(hit.face);

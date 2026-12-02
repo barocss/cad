@@ -121,9 +121,10 @@ export interface ViewportPointerProps {
   onDropFiles?(files: readonly File[], spot: Spot | null): void;
   /** Place on Face / Drag-on-Surface real-time surface raycast controller (#1185). */
   placeOnFace?: PlaceOnFaceViewportInput | null;
-  /** A double-click on a placed instance enters Edit in Place; on a body's face: pick the whole body; on an edge: its chain (`onPickChain`). */
+  /** A double-click on a placed instance enters Edit in Place; on a body's face: edit its originating feature (falling back to picking the body); on an edge: its chain (`onPickChain`). */
   onDoubleClickInstance?(id: string): void;
   onPickBody?(body: number): void;
+  onDoubleClickFace?(face: FaceRef): void;
   onPickChain?(body: number, edge: number): void;
   onPick(hit: { face: FaceRef | null; edge: EdgeRef | null; edgeMesh?: BodyResult['mesh']; faceMesh?: BodyResult['mesh']; point: Vec3 | null; endpointHint?: Vec3; direct?: string; instance?: string; instanceFace?: FaceRef; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean): void;
   /** `fresh`: a new shape starts (the current one, if closed, is kept beside it). */
@@ -1962,7 +1963,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     }
     const { face, edge } = pickAt(r, x, y);
     if (isBandRail(edge)) return;
-    if (edge && p.onPickChain) p.onPickChain(edge.body, edge.edge); else if (face) p.onPickBody?.(face.body);
+    if (edge && p.onPickChain) p.onPickChain(edge.body, edge.edge);
+    else if (face) (p.onDoubleClickFace ?? (f => p.onPickBody?.(f.body)))(face);
   };
   const onContextMenu = (e: MouseEvent<HTMLCanvasElement>) => e.preventDefault();
 

@@ -324,6 +324,7 @@ export function useStudioKeyboard(bindings: KeyboardBindings): void {
     const capture = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === 'Escape') {
+        if (event.target instanceof Element && event.target.closest('.model-dim-editor')) return;
         if (!event.repeat) dismissed = current.current.dialog.dismissInspection();
         if (!dismissed) return;
       } else if (event.key === 'Enter') {

@@ -36,13 +36,14 @@ export interface ViewportMenu {
 
 export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState, sectionPickRef, sectionVertexPick, activeStore, setActive, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
   sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection,
-  directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, onDoubleClickInstance, retargetSweep, scene }: {
+  directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, onDoubleClickInstance, onDoubleClickFaceEdit, retargetSweep, scene }: {
   meshCirclePick?: RefObject<((hit: MeshCircleHit) => boolean) | null>;
   retargetSweep(input: { profile: number } | { path: string }): boolean;
   onReferenceFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
   onRevolveAxisPick(hit: RevolveAxisHit, blocked: boolean): boolean;
   onTransformFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
   onDoubleClickInstance?(id: string): void;
+  onDoubleClickFaceEdit?(face: { body: number; face: number }): void;
   onFilletPick?(hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; instance?: string }, additive: boolean): boolean;
   sectionPickRef: RefObject<SectionPick>;
   sectionVertexPick: RefObject<{ pick(hit: { vertex?: { body: number; at: Vec3 } }): boolean }>;
@@ -217,6 +218,14 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
       setDirectSel([]);
       setInstanceSel([]);
       setSelection({ faces: [], edges: [], bodies: [body] });
+    },
+    onDoubleClickFace(face) {
+      if (meshCirclePick?.current?.({})) return;
+      if (modelUnavailable || scene.active || scene.section || scene.sketch || !scene.bodies[face.body]) return;
+      setDirectSel([]);
+      setInstanceSel([]);
+      setSelection({ faces: [], edges: [], bodies: [face.body] });
+      onDoubleClickFaceEdit?.(face);
     },
     onPickChain(body, edge) {
       if (meshCirclePick?.current?.({})) return;

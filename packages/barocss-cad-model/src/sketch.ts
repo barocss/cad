@@ -13,3 +13,4 @@ export * from './sketch/dxfRead';
 export * from './sketch/equationCurve';
 export * from './sketch/explodeText';
 export * from './sketch/traceImage';
+export { drivingDimensions, drivingValue } from './sketch/outlineFields';
