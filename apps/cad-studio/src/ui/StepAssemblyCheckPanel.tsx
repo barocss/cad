@@ -1,9 +1,14 @@
 import { useMemo, useRef, type ChangeEvent } from 'react';
 import {
+  checkPcbEnclosureFit,
   hasImportedStepAssembly,
+  parsePcbEnclosureFitSpec,
   parsePcbStepManifest,
-  verifyPcbStepAssembly,
+  verifyPcbStepAssemblyForManifest,
   type PcbComponentVerificationStatus,
+  type PcbEnclosureFitReport,
+  type PcbEnclosureFitSpec,
+  type PcbFitCheckStatus,
   type PcbStepBoundsMM,
   type PcbStepManifest,
   type PcbStepVerificationReport,
@@ -19,13 +24,35 @@ interface Props {
   placedBusy?: boolean;
   manifest: PcbStepManifest | null;
   onManifestChange(next: PcbStepManifest | null): void;
+  fitSpec?: PcbEnclosureFitSpec | null;
+  onFitSpecChange?(next: PcbEnclosureFitSpec | null): void;
+  fitReport?: PcbEnclosureFitReport | null;
+  fitOverlayEnabled?: boolean;
+  onFitOverlayToggle?(enabled: boolean): void;
   onSelectInstance?(id: string): void;
   onNotice(notice: StudioNotice): void;
 }
 
 const r2 = (v: number) => fmt(Math.round(v * 100) / 100);
+const r2Signed = (v: number) => `${v >= 0 ? '+' : ''}${r2(v)}`;
 const formatBounds = (b: PcbStepBoundsMM) =>
   `X ${r2(b.min[0])}..${r2(b.max[0])} · Y ${r2(b.min[1])}..${r2(b.max[1])} · Z ${r2(b.min[2])}..${r2(b.max[2])} mm`;
+
+function fitStatusColor(status: PcbFitCheckStatus): string {
+  switch (status) {
+    case 'pass': return 'var(--accent, #5fa8ff)';
+    case 'fail': return 'var(--warn, #f08a3c)';
+    case 'untested': return 'var(--muted, #8e9299)';
+  }
+}
+
+function fitStatusWord(status: PcbFitCheckStatus): string {
+  switch (status) {
+    case 'pass': return 'PASS';
+    case 'fail': return 'FAIL';
+    case 'untested': return 'UNTESTED · 미검사';
+  }
+}
 
 function componentStatusLabel(status: PcbComponentVerificationStatus): string {
   switch (status) {
@@ -49,10 +76,8 @@ function componentStatusColor(status: PcbComponentVerificationStatus): string {
 }
 
 /**
- * Inspector card for STEP assembly / KiCad reference PCB verification:
- * reports units, world bounds, mounting holes, axis/side flips, shared definitions,
- * and distinguishes intentionally DNP parts from populated parts missing a STEP model.
- * Without a manifest, reports completeness as Unknown (미확인) rather than inferring completeness from STEP alone.
+ * Inspector card for STEP assembly / KiCad reference PCB verification (#757)
+ * and read-only PCB–Enclosure mechanical fit inspection (#758).
  */
 export function StepAssemblyCheckPanel({
   doc,
@@ -61,18 +86,34 @@ export function StepAssemblyCheckPanel({
   placedBusy = false,
   manifest,
   onManifestChange,
+  fitSpec = null,
+  onFitSpecChange,
+  fitReport: externalFitReport = null,
+  fitOverlayEnabled = true,
+  onFitOverlayToggle,
   onSelectInstance,
   onNotice,
 }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
-  const visible = hasImportedStepAssembly(doc) || manifest !== null;
+  const fitFileInput = useRef<HTMLInputElement>(null);
+  const visible = hasImportedStepAssembly(doc) || manifest !== null || fitSpec !== null;
+
+  const flatBodies = useMemo(() => {
+    const map = new Map<string, readonly BodyResult[]>();
+    for (const [id, entry] of instanceBodies) map.set(id, entry.bodies);
+    return map;
+  }, [instanceBodies]);
 
   const report: PcbStepVerificationReport | null = useMemo(() => {
     if (!visible) return null;
-    const flatBodies = new Map<string, readonly BodyResult[]>();
-    for (const [id, entry] of instanceBodies) flatBodies.set(id, entry.bodies);
-    return verifyPcbStepAssembly(doc, { rootBodies, instanceBodies: flatBodies }, manifest);
-  }, [visible, doc, rootBodies, instanceBodies, manifest]);
+    return verifyPcbStepAssemblyForManifest(doc, { rootBodies, instanceBodies: flatBodies }, manifest);
+  }, [visible, doc, rootBodies, flatBodies, manifest]);
+
+  const fitReport: PcbEnclosureFitReport | null = useMemo(() => {
+    if (externalFitReport) return externalFitReport;
+    if (!fitSpec || placedBusy) return null;
+    return checkPcbEnclosureFit(doc, { rootBodies, instanceBodies: flatBodies }, fitSpec, manifest);
+  }, [externalFitReport, fitSpec, placedBusy, doc, rootBodies, flatBodies, manifest]);
 
   if (!visible || !report) return null;
 
@@ -92,6 +133,28 @@ export function StepAssemblyCheckPanel({
     } catch (err) {
       onNotice({
         title: 'Could not read PCB STEP manifest',
+        hint: err instanceof Error ? err.message : String(err),
+        detail: '',
+      });
+    }
+  };
+
+  const handleLoadFitSpec = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onFitSpecChange) return;
+    try {
+      const text = await file.text();
+      const parsed = parsePcbEnclosureFitSpec(text);
+      onFitSpecChange(parsed);
+      onNotice({
+        title: 'Enclosure fit spec loaded',
+        hint: `${parsed.specimen.name} · ${parsed.mountingHoles.length} mounting holes · ${parsed.connectorPorts.length} port check(s)`,
+        detail: '',
+      });
+    } catch (err) {
+      onNotice({
+        title: 'Could not read enclosure fit spec',
         hint: err instanceof Error ? err.message : String(err),
         detail: '',
       });
@@ -167,6 +230,37 @@ export function StepAssemblyCheckPanel({
           hidden
           onChange={e => { void handleLoadManifest(e); }}
         />
+        {onFitSpecChange && (
+          <>
+            <button
+              type="button"
+              className="ghost small"
+              data-testid="pcb-fit-load-spec"
+              onClick={() => fitFileInput.current?.click()}
+            >
+              {fitSpec ? 'Replace fit spec…' : 'Load fit spec…'}
+            </button>
+            {fitSpec && (
+              <button
+                type="button"
+                className="ghost small"
+                data-testid="pcb-fit-clear-spec"
+                onClick={() => onFitSpecChange(null)}
+              >
+                Clear fit spec
+              </button>
+            )}
+            <input
+              ref={fitFileInput}
+              type="file"
+              accept=".json,application/json"
+              aria-label="Load PCB enclosure fit spec"
+              data-testid="pcb-fit-spec-input"
+              hidden
+              onChange={e => { void handleLoadFitSpec(e); }}
+            />
+          </>
+        )}
       </div>
 
       {!report.manifestApplied && (
@@ -293,6 +387,149 @@ export function StepAssemblyCheckPanel({
             </div>
           )}
         </>
+      )}
+      {fitReport && (
+        <div
+          data-testid="pcb-enclosure-fit-section"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr)',
+            gap: 6,
+            paddingTop: 8,
+            marginTop: 4,
+            borderTop: '1px solid var(--border, rgba(128,128,128,0.25))',
+          }}
+        >
+          <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span>ENCLOSURE FIT CHECK</span>
+            <span
+              className="pill"
+              data-testid="pcb-fit-status"
+              style={{ whiteSpace: 'nowrap', color: fitStatusColor(fitReport.fitStatus) }}
+            >
+              {placedBusy ? 'CHECKING…' : fitReport.fitLabel}
+            </span>
+          </div>
+
+          <div className="muted small" data-testid="pcb-fit-scope-audit">
+            Read-only · {fitReport.scopeAudit.rootBodyCount} base + {fitReport.scopeAudit.placedInstanceCount} placed ({fitReport.scopeAudit.resolvedOccurrenceCount} occurrences) · existing Interference covers base only
+          </div>
+
+          {onFitOverlayToggle && (
+            <label className="kv small">
+              <span>3D fit overlay</span>
+              <input
+                type="checkbox"
+                data-testid="pcb-fit-overlay-toggle"
+                checked={fitOverlayEnabled}
+                onChange={e => onFitOverlayToggle(e.target.checked)}
+              />
+            </label>
+          )}
+
+          <div className="kv" data-testid="pcb-fit-datum">
+            <span>Datum seating</span>
+            <b style={{ color: fitStatusColor(fitReport.datumCheck.status) }}>
+              {fitReport.datumCheck.seatingGapMM !== undefined
+                ? `Z ${r2(fitReport.datumCheck.boardBottomZMM!)} mm (${r2Signed(fitReport.datumCheck.seatingGapMM)} mm)`
+                : fitStatusWord(fitReport.datumCheck.status)}
+            </b>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 3 }}>
+            <div className="kv">
+              <span>Mounting holes</span>
+              <b style={{ color: fitStatusColor(fitReport.summary.holesFail > 0 ? 'fail' : fitReport.summary.holesUntested > 0 ? 'untested' : 'pass') }}>
+                {fitReport.summary.holesPass}/{fitReport.summary.holesExpected} aligned
+              </b>
+            </div>
+            {fitReport.mountingHoles.map(h => (
+              <div
+                key={h.id}
+                data-testid={`pcb-fit-hole-${h.id}`}
+                style={{ display: 'grid', gap: 1, padding: '3px 6px', borderRadius: 4, border: '1px solid var(--border, rgba(128,128,128,0.22))' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="small"><b>{h.id}</b> · Ø{r2(h.pcbDiameterMM ?? h.expectedBoardDiameterMM)} mm</span>
+                  <span style={{ color: fitStatusColor(h.status), fontSize: 11, fontWeight: 600 }}>
+                    {fitStatusWord(h.status)}
+                  </span>
+                </div>
+                <div className="muted small">
+                  {h.pcbCenterMM
+                    ? `PCB (${r2(h.pcbCenterMM[0])}, ${r2(h.pcbCenterMM[1])}) vs Datum (${r2(h.enclosureDatumCenterMM[0])}, ${r2(h.enclosureDatumCenterMM[1])}) · Δ ${r2(h.centerOffsetMM ?? 0)} mm`
+                    : h.reason}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div
+            data-testid="pcb-fit-lid-clearance"
+            style={{ display: 'grid', gap: 2, padding: '4px 6px', borderRadius: 4, border: '1px solid var(--border, rgba(128,128,128,0.22))' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span className="small"><b>Lid clearance</b>{fitReport.lidClearance.tallestRefdes ? ` · ${fitReport.lidClearance.tallestRefdes}` : ''}</span>
+              <span style={{ color: fitStatusColor(fitReport.lidClearance.status), fontSize: 11, fontWeight: 600 }}>
+                {fitReport.lidClearance.clearanceMM !== undefined
+                  ? `${r2Signed(fitReport.lidClearance.clearanceMM)} mm · ${fitStatusWord(fitReport.lidClearance.status)}`
+                  : fitStatusWord(fitReport.lidClearance.status)}
+              </span>
+            </div>
+            <div className="muted small">{fitReport.lidClearance.reason}</div>
+          </div>
+
+          {fitReport.connectorPorts.map(port => (
+            <div key={port.id} style={{ display: 'grid', gap: 4 }}>
+              <div
+                data-testid={`pcb-fit-port-${port.id}`}
+                style={{ display: 'grid', gap: 2, padding: '4px 6px', borderRadius: 4, border: '1px solid var(--border, rgba(128,128,128,0.22))' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="small"><b>{port.connectorRefdes}</b> · Panel opening</span>
+                  <span style={{ color: fitStatusColor(port.status), fontSize: 11, fontWeight: 600 }}>
+                    {port.occluded ? 'OCCLUDED · FAIL' : fitStatusWord(port.status)}
+                  </span>
+                </div>
+                <div className="muted small">
+                  {port.actualOpeningSizeUVMM && port.actualOpeningCenterUVMM
+                    ? `Open ${r2(port.actualOpeningSizeUVMM[0])}×${r2(port.actualOpeningSizeUVMM[1])} mm at (${r2(port.actualOpeningCenterUVMM[0])}, ${r2(port.actualOpeningCenterUVMM[1])}) · wall ${r2(port.wallSpanMM[0])}..${r2(port.wallSpanMM[1])} mm`
+                    : port.reason}
+                </div>
+                {port.status !== 'pass' && port.actualOpeningSizeUVMM && (
+                  <div className="small" style={{ color: fitStatusColor(port.status) }}>{port.reason}</div>
+                )}
+              </div>
+
+              <div
+                data-testid={`pcb-fit-plug-${port.id}`}
+                style={{ display: 'grid', gap: 2, padding: '4px 6px', borderRadius: 4, border: '1px solid var(--border, rgba(128,128,128,0.22))' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="small"><b>Cable plug</b> · {port.cablePlug.evaluated ? `${r2(port.cablePlug.noseLengthMM ?? 0)} mm nose` : 'Envelope'}</span>
+                  <span style={{ color: fitStatusColor(port.cablePlug.status), fontSize: 11, fontWeight: 600 }}>
+                    {fitStatusWord(port.cablePlug.status)}
+                  </span>
+                </div>
+                <div className="muted small">{port.cablePlug.reason}</div>
+              </div>
+            </div>
+          ))}
+
+          {(fitReport.untestedReasons.length > 0 || fitReport.summary.clashes > 0 || fitReport.summary.touching > 0) && (
+            <div style={{ display: 'grid', gap: 2 }} data-testid="pcb-fit-summary-notes">
+              <div className="kv small">
+                <span>Assembly pairs</span>
+                <b>
+                  {fitReport.summary.clashes} clash · {fitReport.summary.touching} touching · {fitReport.summary.untestedPairs} untested
+                </b>
+              </div>
+              {fitReport.untestedReasons.map((msg, idx) => (
+                <div key={idx} className="muted small" data-testid="pcb-fit-untested-reason">{msg}</div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </section>
   );

@@ -150,6 +150,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   /** G23 CNC: the preview's stock, paths, remaining stock and tool (world coordinates), beside the native bodies. */
   camDisplay?: CamDisplay | null;
   pcbDrawings?: readonly OverlayDrawing[] | null;
+  pcbFitLabels?: readonly { text: string; at: readonly [number, number, number] }[] | null;
   annotationSelected?: string | null;
   /** Appearance only, on ordinary modelling solids; no document or selection store is created. */
   displayMode?: DisplayMode;
@@ -981,6 +982,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const m = mlKey ? mlKey.split(',').map(Number) : null;
     r.setOverlayLabels('measure:label', m && !isFarOverlay(m) ? { labels: [{ text: mlLabel, at: [(m[0] + m[3]) / 2, (m[1] + m[4]) / 2, (m[2] + m[5]) / 2], size: 12, align: [0.5, 1], offset: [0, -8] }], ...chipLook(themeName), over: true } : null); request();
   }, [mlKey, mlLabel, themeName, backend]);
+  const pcbFitLabelsKey = props.pcbFitLabels?.length && !sketching ? JSON.stringify(props.pcbFitLabels) : '';
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayLabels) return;
+    const list = pcbFitLabelsKey ? JSON.parse(pcbFitLabelsKey) as { text: string; at: [number, number, number] }[] : [];
+    r.setOverlayLabels('pcb:fit', list.length
+      ? { labels: list.map(item => ({ text: item.text, at: item.at, size: 11, align: [0.5, 1] as const, offset: [0, -6] as const })), ...chipLook(themeName), over: true }
+      : null);
+    request();
+  }, [pcbFitLabelsKey, themeName, backend]);
   // G13: the frames' triads and names as engine lines and labels on WebGPU, over the scene; made when the pose moves them
   // (keyed by their content).
   const frames = props.frames, frameSize = props.frameSize ?? 25;

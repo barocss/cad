@@ -1,5 +1,4 @@
-import { Profiler, Suspense, lazy, useState } from 'react';
-import { type PcbStepManifest } from '@barocss/cad-model/assembly';
+import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
@@ -85,6 +84,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
     stepAsk, routePanelOpen, sectionViews, referenceCanvases,
+    pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
+    pcbFitOverlayEnabled, setPcbFitOverlayEnabled, pcbEnclosureFitReport,
   } = c;
 
   const surface = resolveInspectorSurface({
@@ -118,11 +119,6 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
 
   const firstSheetBody = bodies.find(b => b.sheet);
   const hasFrameBody = doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
-  const [pcbStepManifestState, setPcbStepManifestState] = useState<{ gen: number; manifest: PcbStepManifest | null }>({
-    gen: docGeneration,
-    manifest: null,
-  });
-  const activePcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
 
   return (
     <Profiler id="right-col" onRender={onBlockRender}>
@@ -506,8 +502,13 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               rootBodies={bodies}
               instanceBodies={instanceBodies}
               placedBusy={placedBusy}
-              manifest={activePcbStepManifest}
-              onManifestChange={manifest => setPcbStepManifestState({ gen: docGeneration, manifest })}
+              manifest={pcbStepManifest}
+              onManifestChange={setPcbStepManifest}
+              fitSpec={pcbFitSpec}
+              onFitSpecChange={setPcbFitSpec}
+              fitReport={pcbEnclosureFitReport}
+              fitOverlayEnabled={pcbFitOverlayEnabled}
+              onFitOverlayToggle={setPcbFitOverlayEnabled}
               onSelectInstance={id => pickInstanceRow(id, false)}
               onNotice={setToast}
             />

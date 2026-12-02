@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
 import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
+import {
+  checkPcbEnclosureFit,
+  type PcbEnclosureFitSpec,
+  type PcbStepManifest,
+} from '@barocss/cad-model/assembly';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
@@ -2960,6 +2965,32 @@ export function useStudioSessionController() {
     return true;
   }, [doc, bodies, effectiveParameters, commit]);
 
+  const [pcbStepManifestState, setPcbStepManifestState] = useState<{ gen: number; manifest: PcbStepManifest | null }>({
+    gen: docGeneration,
+    manifest: null,
+  });
+  const [pcbFitSpecState, setPcbFitSpecState] = useState<{ gen: number; spec: PcbEnclosureFitSpec | null }>({
+    gen: docGeneration,
+    spec: null,
+  });
+  const [pcbFitOverlayEnabled, setPcbFitOverlayEnabled] = useState(true);
+  const pcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
+  const pcbFitSpec = pcbFitSpecState.gen === docGeneration ? pcbFitSpecState.spec : null;
+  const setPcbStepManifest = useCallback(
+    (manifest: PcbStepManifest | null) => setPcbStepManifestState({ gen: docGeneration, manifest }),
+    [docGeneration],
+  );
+  const setPcbFitSpec = useCallback(
+    (spec: PcbEnclosureFitSpec | null) => setPcbFitSpecState({ gen: docGeneration, spec }),
+    [docGeneration],
+  );
+  const pcbEnclosureFitReport = useMemo(() => {
+    if (!pcbFitSpec || placedBusy) return null;
+    const flatBodies = new Map<string, readonly BodyResult[]>();
+    for (const [id, entry] of instanceBodies) flatBodies.set(id, entry.bodies);
+    return checkPcbEnclosureFit(doc, { rootBodies: bodies, instanceBodies: flatBodies }, pcbFitSpec, pcbStepManifest);
+  }, [pcbFitSpec, placedBusy, doc, bodies, instanceBodies, pcbStepManifest]);
+
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
   return {
@@ -3087,6 +3118,13 @@ export function useStudioSessionController() {
     activeSurfacedParams,
     setSurfacedParams,
     handleQuickParameterChange,
+    pcbStepManifest,
+    setPcbStepManifest,
+    pcbFitSpec,
+    setPcbFitSpec,
+    pcbFitOverlayEnabled,
+    setPcbFitOverlayEnabled,
+    pcbEnclosureFitReport,
     embedConfig,
     hud,
   };
