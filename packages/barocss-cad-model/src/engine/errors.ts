@@ -254,7 +254,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Reduce tab length, reduce clearance, or increase pitch to leave a positive web between adjacent slots.' },
   { code: ['SLOT_OUTSIDE_FACE', 'SLOT_TOO_DEEP', 'TAB_EXCEEDS_SLOT'],
     title: 'Mating slot does not fit inside Plate B',
-    hint: 'Ensure all tabs land inside Plate B’s face and blind slot depth exceeds tab height while staying below thickness.' },
+    hint: 'Keep every expanded slot strictly inside Plate B’s face, with blind slotDepth between tab height and plate thickness.' },
   { code: ['PLATES_DO_NOT_INTERSECT', 'PLATES_PARALLEL', 'AMBIGUOUS_INTERSECTION', 'CLEARANCE_TOO_LARGE'],
     title: 'Finger joint requires two cleanly crossing plates',
     hint: 'Place two non-parallel plates intersecting along a single seam wider than the kerf clearance.' },

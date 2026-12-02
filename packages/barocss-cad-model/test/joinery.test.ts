@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { booleanAnalytic, checkOutput, exportStep, flatPatternDxf, flatPatternOf, outputOf } from '@barocss/cad';
+import { booleanAnalytic, brepMassProperties, checkBrep, checkOutput, exportStep, flatPatternDxf, flatPatternOf, importStep, outputOf } from '@barocss/cad';
 import { leafBodies, parentsOf, withNode } from '../src/doc/graph';
 import { lookKey } from '../src/doc/lookKey';
 import { emptyDoc, type StudioDoc } from '../src/doc/types';
@@ -177,6 +177,126 @@ test('#1281: tab-and-slot refuses clearance-expanded slot merge atomically witho
   const snap = assertDocStrictValid(accepted.state.doc, 2);
   const repB = checkOutput(outputOf(snap, 'n4/1'));
   assert.equal(repB.topology[0].genus, 3);
+});
+
+test('#1324: tab-and-slot refuses receiver outer/inner boundary touches and crossings atomically without history mutation', async () => {
+  const buildBaseDoc = (Y: number) => {
+    let doc: StudioDoc = emptyDoc();
+    doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] });
+    doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 2 });
+    doc = withNode(doc, { kind: 'sketch', plane: { origin: [0, Y, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] });
+    doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 2 });
+    return doc;
+  };
+  const evalFn = async (d: StudioDoc) => evaluatePart(d, 1);
+
+  for (const Y of [59.90, 59.95, 61.10]) {
+    const doc = buildBaseDoc(Y);
+    const baseBodies = await evalOk(doc);
+    const baseState = { doc, bodies: baseBodies };
+    const beforeNodes = structuredClone(doc.nodes);
+
+    const refusedCmd = await runTool(baseState, 'run_command', {
+      command: 'tab-and-slot',
+      edges: ['n3.bottom|n3.side0'],
+      faces: ['n1.top'],
+      values: { length: 8, height: 2, spacingMode: 'count', count: 3, edgeOffset: 5, clearance: 0.1, slotType: 'through' },
+    }, evalFn);
+    // Note: run_command only exposes count or pitch separately; count=3 spans usable=70 -> pitch=31, still tests Y=59.90/59.95/61.10!
+    assert.equal(refusedCmd.isError, true, `run_command Y=${Y} must be refused`);
+    assert.equal(refusedCmd.changed, false);
+    assert.equal(refusedCmd.state, baseState);
+    assert.deepEqual(refusedCmd.state.doc.nodes, beforeNodes);
+    assert.match(refusedCmd.content, /SLOT_OUTSIDE_FACE/);
+
+    const refusedExplicit = await runTool(baseState, 'add_features', {
+      features: [{
+        kind: 'tab-and-slot',
+        plateA: { node: 3, side: 'solid' },
+        edges: ['n3.bottom|n3.side0'],
+        plateB: { node: 1, side: 'solid' },
+        faces: ['n1.top'],
+        length: 8,
+        height: 2,
+        count: 3,
+        pitch: 9.1,
+        edgeOffset: 5,
+        clearance: 0.1,
+        through: true,
+      }],
+    }, evalFn);
+    assert.equal(refusedExplicit.isError, true, `add_features Y=${Y} must be refused`);
+    assert.equal(refusedExplicit.changed, false);
+    assert.equal(refusedExplicit.state, baseState);
+    assert.deepEqual(refusedExplicit.state.doc.nodes, beforeNodes);
+    assert.match(refusedExplicit.content, /SLOT_OUTSIDE_FACE/);
+    assert.match(refusedExplicit.content, /Mating slot does not fit inside Plate B/);
+  }
+
+  // Positive control Y=59.89 (0.01 mm inside margin): succeeds with genus 3, 11891.76 mm³ receiver volume, .bcad & STEP roundtrip
+  const okDoc = buildBaseDoc(59.89);
+  const okState = { doc: okDoc, bodies: await evalOk(okDoc) };
+  const accepted = await runTool(okState, 'add_features', {
+    features: [{
+      kind: 'tab-and-slot',
+      plateA: { node: 3, side: 'solid' },
+      edges: ['n3.bottom|n3.side0'],
+      plateB: { node: 1, side: 'solid' },
+      faces: ['n1.top'],
+      length: 8,
+      height: 2,
+      count: 3,
+      pitch: 9.1,
+      edgeOffset: 5,
+      clearance: 0.1,
+      through: true,
+    }],
+  }, evalFn);
+  assert.equal(accepted.isError, false, accepted.content);
+  assert.equal(accepted.changed, true);
+
+  const parsed = readStudioDoc(JSON.stringify(accepted.state.doc));
+  assert.ok('doc' in parsed);
+  const snap = assertDocStrictValid(parsed.doc, 2);
+  const outB = outputOf(snap, 'n4/1');
+  const repB = checkOutput(outB);
+  assert.equal(repB.topology[0].genus, 3);
+  assert.ok(Math.abs((accepted.state.bodies[1].volume ?? 0) - 11891.76) < 1e-2);
+
+  const stepBrep = importStep(exportStep(outB.brep, { name: 'receiver' }));
+  const stepRep = checkBrep(stepBrep, { strict: true });
+  assert.equal(stepRep.valid, true, stepRep.issues.join('; '));
+  assert.equal(stepRep.topology[0].genus, 3);
+  assert.ok(Math.abs(brepMassProperties(stepBrep, 1).volume - 11891.76) < 1e-2);
+
+  // Inner hole refusal via cad-model leaves doc unchanged
+  let holedDoc: StudioDoc = emptyDoc();
+  holedDoc = withNode(holedDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] });
+  holedDoc = withNode(holedDoc, { kind: 'extrude', sketch: 0, height: 2 });
+  holedDoc = withNode(holedDoc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [50, 52], radius: 5 });
+  holedDoc = withNode(holedDoc, { kind: 'sketch', plane: { origin: [0, 46.90, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] });
+  holedDoc = withNode(holedDoc, { kind: 'extrude', sketch: 3, height: 2 });
+  const holedState = { doc: holedDoc, bodies: await evalOk(holedDoc) };
+  const holedNodesBefore = structuredClone(holedDoc.nodes);
+  const refusedHole = await runTool(holedState, 'add_features', {
+    features: [{
+      kind: 'tab-and-slot',
+      plateA: { node: 4, side: 'solid' },
+      edges: ['n4.bottom|n4.side0'],
+      plateB: { node: 2, side: 'solid' },
+      faces: ['n1.top'],
+      length: 10,
+      height: 2,
+      count: 3,
+      edgeOffset: 5,
+      clearance: 0.1,
+      through: true,
+    }],
+  }, evalFn);
+  assert.equal(refusedHole.isError, true);
+  assert.equal(refusedHole.changed, false);
+  assert.deepEqual(refusedHole.state.doc.nodes, holedNodesBefore);
+  assert.match(refusedHole.content, /SLOT_OUTSIDE_FACE/);
 });
 
 test('finger-joint + dogbone: commands, History edit, AI run_command & add_features, zero interference, and .bcad roundtrip', async () => {

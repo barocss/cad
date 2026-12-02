@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CadPartError,
+  brepMassProperties,
+  checkBrep,
   checkOutput,
   emptyCadPart,
   evaluateCadPart,
   exportStep,
   flatPatternDxf,
   flatPatternOf,
+  importStep,
   loadCadPart,
   massPropertiesOf,
   outputOf,
@@ -356,6 +359,240 @@ test('#1281: tab-and-slot refuses clearance-expanded slot touches/overlaps while
       err.message.includes('clearance 2 mm') &&
       err.message.includes('remaining web 0 mm'),
   );
+});
+
+test('#1324: tab-and-slot refuses receiver outer/inner boundary touches and crossings while preserving positive-rim openings', () => {
+  const assertReceiverTopologies = (snap, expectedGenus, expectedReceiverVol, expectedTopLoops, label) => {
+    const outA = assertStrictValid(snap, 'ts/0');
+    const outB = assertStrictValid(snap, 'ts/1');
+
+    const reloaded = loadCadPart(saveCadPart(snap));
+    assertStrictValid(reloaded, 'ts/0');
+    const relB = assertStrictValid(reloaded, 'ts/1');
+    const repB = checkOutput(relB);
+    assert.equal(repB.topology.length, 1, `${label}: expected single body topology`);
+    assert.equal(repB.topology[0].genus, expectedGenus, `${label}: native save/load genus mismatch`);
+    const volRelB = massPropertiesOf(relB).volume;
+    assert.ok(
+      Math.abs(volRelB - expectedReceiverVol) < 1e-2,
+      `${label}: native volume expected ${expectedReceiverVol}, got ${volRelB}`,
+    );
+    const topFaceRel = relB.brep.faces.find(f => f.name?.includes('.top'));
+    assert.ok(topFaceRel, `${label}: missing top face after native reload`);
+    assert.equal(
+      relB.brep.loops.filter(l => l.face === topFaceRel.id).length,
+      expectedTopLoops,
+      `${label}: top face loop count mismatch after native reload`,
+    );
+
+    const stepBrep = importStep(exportStep(outB.brep, { schema: 'AP242', modelName: 'receiver' }));
+    const stepRep = checkBrep(stepBrep, { strict: true });
+    assert.equal(stepRep.valid, true, `${label}: STEP reimport strict B-rep failed: ${stepRep.issues.join('; ')}`);
+    assert.equal(stepRep.topology[0].genus, expectedGenus, `${label}: STEP reimport genus mismatch`);
+    const stepVol = brepMassProperties(stepBrep, 1).volume;
+    assert.ok(
+      Math.abs(stepVol - expectedReceiverVol) < 1e-2,
+      `${label}: STEP volume expected ${expectedReceiverVol}, got ${stepVol}`,
+    );
+    const stepTop = stepBrep.faces.find(f => f.name?.includes('.top'));
+    assert.ok(stepTop, `${label}: missing top face after STEP reimport`);
+    assert.equal(
+      stepBrep.loops.filter(l => l.face === stepTop.id).length,
+      expectedTopLoops,
+      `${label}: top face loop count mismatch after STEP reimport`,
+    );
+    return { outA, outB };
+  };
+
+  const makeIssueBase = Y => [
+    { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 2 },
+    {
+      id: 'skA',
+      kind: 'sketch',
+      plane: { origin: [0, Y, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      profile: 'rectangle',
+      min: [10, 0],
+      max: [90, 30],
+    },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+  ];
+  const makeIssueFeatures = (Y, extra = {}) => [
+    ...makeIssueBase(Y),
+    {
+      id: 'ts',
+      kind: 'tab-and-slot',
+      plateA: 'plateA',
+      edge: 'plateA.bottom|plateA.side0',
+      plateB: 'plateB',
+      face: 'plateB.top',
+      length: 8,
+      height: 2,
+      count: 3,
+      pitch: 9.1,
+      edgeOffset: 5,
+      clearance: 0.1,
+      through: true,
+      ...extra,
+    },
+  ];
+
+  // 1. Exact #1324 table: Y=59.89 (0.01 mm inside) passes native & STEP with genus 3 and volume 11891.76 mm³
+  const expectedIssueVol = 100 * 60 * 2 - 3 * (8 + 0.2) * (2 + 0.2) * 2; // 11891.76 mm³
+  const pass5989 = evalDoc(makeIssueFeatures(59.89));
+  assertReceiverTopologies(pass5989, 3, expectedIssueVol, 4, 'issue Y=59.89');
+  assert.equal(measureOverlap('ts/0', 'ts/1', makeIssueFeatures(59.89)), 0);
+
+  // Opposite boundary positive rim: Y=2.11 (0.01 mm inside Y=0) also passes cleanly
+  const pass211 = evalDoc(makeIssueFeatures(2.11));
+  assertReceiverTopologies(pass211, 3, expectedIssueVol, 4, 'opposite Y=2.11');
+
+  // 2. Exact #1324 rejection cases: Y=59.90 (touches), Y=59.95 (crosses by 0.05 mm), Y=61.10 (center outside),
+  //    plus opposite edge Y=2.10 / 2.05 and blind mode Y=59.90 — refuse before mutating either solid!
+  for (const [Y, extra] of [
+    [59.90, {}],
+    [59.95, {}],
+    [61.10, {}],
+    [2.10, {}],
+    [2.05, {}],
+    [59.90, { through: false, slotDepth: 1.5 }],
+  ]) {
+    const baseSnap = evalDoc(makeIssueBase(Y));
+    const baseDocBefore = JSON.stringify(baseSnap.document);
+    const badDoc = { ...emptyCadPart(), features: makeIssueFeatures(Y, extra) };
+    assert.throws(
+      () => reevaluate(baseSnap, { document: badDoc }),
+      err =>
+        err instanceof CadPartError &&
+        err.code === 'SLOT_OUTSIDE_FACE' &&
+        err.details.category === 'GEOMETRY' &&
+        err.message.includes('slot 1') &&
+        err.message.includes('outer boundary'),
+      `expected SLOT_OUTSIDE_FACE refusal at Y=${Y} (${JSON.stringify(extra)})`,
+    );
+    assert.equal(JSON.stringify(baseSnap.document), baseDocBefore);
+    assert.equal(baseSnap.outputs.length, 2);
+    assertStrictValid(baseSnap, 'plateA');
+    assertStrictValid(baseSnap, 'plateB');
+  }
+
+  // Last slot crossing X=100 while slots 1 & 2 stay inside reports slot 3
+  assert.throws(
+    () => evalDoc([
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+      { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 2 },
+      { id: 'skA', kind: 'sketch', plane: { origin: [0, 30, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [105, 30] },
+      { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+      { id: 'ts', kind: 'tab-and-slot', plateA: 'plateA', edge: 'plateA.bottom|plateA.side0', plateB: 'plateB', face: 'plateB.top', length: 8, height: 2, count: 3, edgeOffset: 4, clearance: 0.1, through: true },
+    ]),
+    err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 3') && err.message.includes('outer boundary'),
+  );
+
+  // 3. Concave outer boundary (U-notch floor at y=45 over x=[35..65]): slot 2 faces notch while slots 1 & 3 sit below y=60
+  const concaveBase = Y => [
+    { id: 'skB', kind: 'sketch', profile: 'polygon', points: [[0, 0], [100, 0], [100, 60], [65, 60], [65, 45], [35, 45], [35, 60], [0, 60]] },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 2 },
+    { id: 'skA', kind: 'sketch', plane: { origin: [0, Y, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+  ];
+  const makeConcaveFeatures = Y => [
+    ...concaveBase(Y),
+    { id: 'ts', kind: 'tab-and-slot', plateA: 'plateA', edge: 'plateA.bottom|plateA.side0', plateB: 'plateB', face: 'plateB.top', length: 10, height: 2, count: 3, edgeOffset: 5, clearance: 0.1, through: true },
+  ];
+  const concaveVol = (100 * 60 - 30 * 15) * 2 - 3 * 10.2 * 2.2 * 2;
+  assertReceiverTopologies(evalDoc(makeConcaveFeatures(44.89)), 3, concaveVol, 4, 'concave Y=44.89');
+  for (const Y of [44.90, 44.95]) {
+    assert.throws(
+      () => evalDoc(makeConcaveFeatures(Y)),
+      err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 2') && err.message.includes('outer boundary'),
+      `concave notch Y=${Y} must refuse slot 2`,
+    );
+  }
+
+  // 4. Inner circular hole boundary: tangency, crossing, enclosed tiny hole, and slot-inside-hole vs positive rim
+  const holedFeatures = (Y, center, radius, count = 3) => [
+    { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'baseB', kind: 'extrude', sketch: 'skB', height: 2 },
+    { id: 'plateB', kind: 'hole', target: 'baseB', center, radius },
+    { id: 'skA', kind: 'sketch', plane: { origin: [0, Y, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+    { id: 'ts', kind: 'tab-and-slot', plateA: 'plateA', edge: 'plateA.bottom|plateA.side0', plateB: 'plateB', face: 'baseB.top', length: 10, height: 2, count, edgeOffset: 5, clearance: 0.1, through: true },
+  ];
+  const holedVol = (100 * 60 - Math.PI * 25) * 2 - 3 * 10.2 * 2.2 * 2;
+  assertReceiverTopologies(evalDoc(holedFeatures(46.89, [50, 52], 5)), 4, holedVol, 5, 'inner hole Y=46.89');
+  for (const Y of [46.90, 46.95]) {
+    assert.throws(
+      () => evalDoc(holedFeatures(Y, [50, 52], 5)),
+      err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 2') && err.message.includes('inner boundary'),
+      `inner hole Y=${Y} must refuse slot 2`,
+    );
+  }
+  assert.throws(
+    () => evalDoc(holedFeatures(41, [50, 40], 0.4)),
+    err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 2') && err.message.includes('inner boundary'),
+    'tiny inner hole enclosed inside slot 2 must be refused',
+  );
+  assert.throws(
+    () => evalDoc(holedFeatures(41, [50, 40], 15, 1)),
+    err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 1') && err.message.includes('inner boundary'),
+    'slot completely inside inner hole must be refused',
+  );
+
+  // 5. Curved outer arc boundary (circle radius 30 at [50,30]): positive rim vs tangency/crossing
+  const circFeatures = Y => [
+    { id: 'skB', kind: 'sketch', profile: 'circle', center: [50, 30], radius: 30 },
+    { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 2 },
+    { id: 'skA', kind: 'sketch', plane: { origin: [0, Y, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+    { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 2 },
+    { id: 'ts', kind: 'tab-and-slot', plateA: 'plateA', edge: 'plateA.bottom|plateA.side0', plateB: 'plateB', face: 'plateB.top', length: 10, height: 2, count: 1, edgeOffset: 5, clearance: 0.1, through: true },
+  ];
+  const circVol = Math.PI * 900 * 2 - 10.2 * 2.2 * 2;
+  assertReceiverTopologies(evalDoc(circFeatures(59.45)), 1, circVol, 2, 'circular outer rim Y=59.45');
+  for (const Y of [30 + Math.sqrt(900 - 5.1 * 5.1) - 0.1, 59.47]) {
+    assert.throws(
+      () => evalDoc(circFeatures(Y)),
+      err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 1') && err.message.includes('outer boundary'),
+      `circular outer boundary Y=${Y} must refuse`,
+    );
+  }
+
+  // 6. Angled (60°) plateA near receiver outer boundary: positive rim vs touching/crossing
+  const rad60 = Math.PI / 3;
+  const n60 = [0, -Math.sin(rad60), Math.cos(rad60)];
+  const x60 = [1, 0, 0];
+  const makeAngledFeatures = Y => {
+    const base = [
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+      { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 4 },
+      { id: 'skA', kind: 'sketch', plane: { origin: [0, Y, 4], normal: n60, xAxis: x60 }, profile: 'rectangle', min: [10, 0], max: [90, 30] },
+      { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 3 },
+    ];
+    const edgeAng = outputOf(evalDoc(base), 'plateA').brep.edges.find(e => {
+      const p = e.curve.controlPoints;
+      return p.length === 2 && Math.abs(p[0][2] - 4) < 1e-5 && Math.abs(p[1][2] - 4) < 1e-5 && Math.abs(Math.abs(p[1][0] - p[0][0]) - 80) < 1e-5;
+    });
+    assert.ok(edgeAng);
+    return [
+      ...base,
+      { id: 'ts', kind: 'tab-and-slot', plateA: 'plateA', edge: edgeAng.name ?? edgeAng.id, plateB: 'plateB', face: 'plateB.top', length: 12, height: 3, count: 3, edgeOffset: 8, clearance: 0.1, through: true },
+    ];
+  };
+  const angledSnap = evalDoc(makeAngledFeatures(59.89));
+  assertStrictValid(angledSnap, 'ts/0');
+  const angledB = assertStrictValid(angledSnap, 'ts/1');
+  assert.equal(checkOutput(angledB).topology[0].genus, 3);
+  const angledStep = importStep(exportStep(angledB.brep, { schema: 'AP242', modelName: 'angledB' }));
+  const angledStepRep = checkBrep(angledStep, { strict: true });
+  assert.equal(angledStepRep.valid, true);
+  assert.equal(angledStepRep.topology[0].genus, 3);
+  assert.equal(measureOverlap('ts/0', 'ts/1', makeAngledFeatures(59.89)), 0);
+  for (const Y of [59.90, 59.95]) {
+    assert.throws(
+      () => evalDoc(makeAngledFeatures(Y)),
+      err => err instanceof CadPartError && err.code === 'SLOT_OUTSIDE_FACE' && err.message.includes('slot 1') && err.message.includes('outer boundary'),
+      `angled 60° Y=${Y} must refuse`,
+    );
+  }
 });
 
 test('finger-joint: orthogonal corner & angled (60°) interlocking joints with clearance and bypass', () => {
