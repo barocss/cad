@@ -4,7 +4,8 @@ import type { BendTable, Brep, CadLibraryInterface, CadLibraryOrigin, CadPartFea
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
-import type { SketchLinearPattern, SketchReferenceDimension, SketchRule } from './sketchTypes';
+import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchReferenceDimension, SketchRule } from './sketchTypes';
+export type { SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec };
 
 import type { Dim } from './dim';
 
@@ -225,7 +226,7 @@ export interface SketchTextItem {
   construction?: true;
   id?: string;
 }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];

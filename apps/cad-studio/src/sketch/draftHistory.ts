@@ -9,7 +9,7 @@ import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { detachSketchLink, sketchCutInputs } from '../app/sketchControls';
 
 type OutlineStep = { kind: 'outline'; shape: SketchShape };
-type DraftStep = Pick<SketchState, 'shape' | 'done' | 'association' | 'associationDetached' | 'plane' | 'anchor' | 'base' | 'editNode' | 'mainIds' | 'clearedSideIds' | 'positional' | 'activeOutlineIndex' | 'tool' | 'band' | 'bandPicks'> & {
+type DraftStep = Pick<SketchState, 'shape' | 'done' | 'association' | 'associationDetached' | 'plane' | 'anchor' | 'base' | 'editNode' | 'mainIds' | 'clearedSideIds' | 'positional' | 'activeOutlineIndex' | 'tool' | 'band' | 'bandPicks' | 'offsets' | 'offsetSeq'> & {
   kind: 'draft';
   doc: StudioDoc;
 };
@@ -22,7 +22,7 @@ export function outlineHistoryState(shape: SketchShape): OutlineStep {
 
 export function draftHistoryState(doc: StudioDoc, sketch: SketchState, shape = sketch.shape): DraftStep {
   return { kind: 'draft', doc, shape, done: sketch.done, plane: sketch.plane, anchor: sketch.anchor, base: sketch.base, editNode: sketch.editNode,
-    mainIds: sketch.mainIds, clearedSideIds: sketch.clearedSideIds, positional: sketch.positional, activeOutlineIndex: sketch.activeOutlineIndex, tool: sketch.tool, band: sketch.band, bandPicks: sketch.bandPicks, association: sketch.association, associationDetached: sketch.associationDetached };
+    mainIds: sketch.mainIds, clearedSideIds: sketch.clearedSideIds, positional: sketch.positional, activeOutlineIndex: sketch.activeOutlineIndex, tool: sketch.tool, band: sketch.band, bandPicks: sketch.bandPicks, offsets: sketch.offsets, offsetSeq: sketch.offsetSeq, association: sketch.association, associationDetached: sketch.associationDetached };
 }
 
 function orderedMainDraft(step: Omit<DraftStep, 'kind' | 'doc'>): SketchShape[] | null {
@@ -245,7 +245,7 @@ export function restoreDraftHistory(sketch: SketchState, step: RestoredStep): Sk
     return main ? { ...restored, shape: null, done: sketch.done?.map(shape => shape === main ? step.shape : shape) } : restored;
   }
   const restored = { ...sketch, shape: step.shape, done: step.done, mainIds: step.mainIds, clearedSideIds: step.clearedSideIds, positional: step.positional, activeOutlineIndex: step.activeOutlineIndex, plane: step.plane, anchor: step.anchor, base: step.base, band: step.band,
-    bandPicks: sketch.tool === 'band' ? step.bandPicks : undefined, association: step.association,
+    bandPicks: sketch.tool === 'band' ? step.bandPicks : undefined, offsets: step.offsets, offsetSeq: step.offsetSeq, association: step.association,
     associationDetached: step.associationDetached, picked: [], editDim: null };
   if (step.tool === sketch.tool || (sketch.tool !== 'select' && sketch.tool !== 'dimension')) return restored;
   const active = activateNewRectangle(step, sketch.tool);

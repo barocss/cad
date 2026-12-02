@@ -10,6 +10,7 @@ import { bandProfile } from './band';
 import { bezierError } from './bezier';
 import { evaluateEquationCurveShape } from './equationCurve';
 import { loopOf } from './loops';
+import { resolveSketchDims } from './reopen';
 import { explodeSketchTextItemsToLoops } from '../engine/font/explode';
 import { explodeSketchTextShape } from './explodeText';
 
@@ -136,7 +137,10 @@ export function sketchDxfDocument(sketch: SketchNode, parameters: Readonly<Recor
     for (const c of (sketch.construction ?? []) as SketchShape[]) if (c && typeof c === 'object' && 'kind' in c) constructionEntities(c, entities);
     return { units: 'mm', linetypes: LINETYPES, layers: LAYERS, entities };
   }
-  const node = bandProfile(sketch, parameters) as Exclude<SketchNode, { profile: 'band' | 'text' }>;
+  const banded = bandProfile(sketch, parameters);
+  const node = (banded.profile !== 'text' && banded.offsets?.length
+    ? resolveSketchDims(banded, parameters)
+    : banded) as Exclude<SketchNode, { profile: 'band' | 'text' }>;
   if (node.profile === 'rectangle') {
     const [x0, y0] = point(node.min, parameters), [x1, y1] = point(node.max, parameters);
     entities.push({ type: 'lwpolyline', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true, layer: 'PROFILE' });

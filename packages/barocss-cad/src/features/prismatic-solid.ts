@@ -21,7 +21,7 @@
 // the names of their two faces.
 import { authoredPrismaticCircles, authoredBrepEdgeRadii } from '../brep/authored-circle-nominal.js';
 import {
-  booleanCurveRegions, curveArrangementVertices, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart,
+  booleanCurveRegions, curveArrangementVertices, locateInRegion, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart,
   type CurveRegion2, type CurveSegment2, type XY,
 } from '../brep/curved-arrangement.js';
 import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
@@ -110,9 +110,69 @@ export function prismaticFromProfile(input: { readonly outer: readonly ProfileSe
   const outers = [loop(input.outer, String(tag), tags?.outer, names?.outer), ...(input.regions ?? []).map((r, i) => loop(r, tags ? String(tag) : `${tag}.region${i}`, tags?.regions?.[i]))];
   const holes = (input.holes ?? []).map((h, i) => loop(h, tags ? String(tag) : `${tag}.hole${i}`, tags?.holes?.[i], names?.holes?.[i]));
   // The outer boundaries minus the holes (holes may touch or cross them; the difference is exact either way).
-  const tol = curveTolerance([...outers, ...holes]), regions = booleanCurveRegions(outers, holes, 'difference', tol);
+  // When nested islands sit inside holes (e.g. concentric multi-instance sketch offsets), pair each nesting depth
+  // with only the holes directly inside that outer level so inner islands survive as separate shells/regions.
+  const tol = curveTolerance([...outers, ...holes]);
+  const regions = differenceCurveLoopsByNesting(outers, holes, tol);
   const caps = names ? [{ z: z0, regions, tag: names.bottom }, { z: z1, regions, tag: names.top }] : tag === undefined ? [] : [{ z: z0, regions, tag: tag + '.bottom' }, { z: z1, regions, tag: tag + '.top' }];
   return normalize([{ z0, z1, regions }], tol, caps);
+}
+
+function ringContains(
+  container: readonly CurveSegment2[],
+  candidate: readonly CurveSegment2[],
+  containerArea: number,
+  candidateArea: number,
+  tol: number,
+): boolean {
+  if (!(containerArea > candidateArea)) return false;
+  const region = { outer: container, holes: [] };
+  for (const seg of candidate) {
+    for (const u of [0.5, 0.25, 0.75]) {
+      const where = locateInRegion(segAt(seg, u), region, tol);
+      if (where === 'in') return true;
+      if (where === 'out') return false;
+    }
+  }
+  const interior = regionInteriorPoint({ outer: candidate, holes: [] });
+  return interior ? locateInRegion(interior, region, tol) === 'in' : false;
+}
+
+function differenceCurveLoopsByNesting(
+  outers: readonly (readonly CurveSegment2[])[],
+  holes: readonly (readonly CurveSegment2[])[],
+  tol: number,
+): CurveRegion2[] {
+  if (outers.length <= 1 || !holes.length) return booleanCurveRegions(outers, holes, 'difference', tol);
+  const outerAreas = outers.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
+  const outerDepth = outers.map((candidate, i) => {
+    let d = 0;
+    for (let j = 0; j < outers.length; j++) {
+      if (j !== i && ringContains(outers[j], candidate, outerAreas[j], outerAreas[i], tol)) d++;
+    }
+    return d;
+  });
+  const maxDepth = Math.max(...outerDepth);
+  if (maxDepth === 0) return booleanCurveRegions(outers, holes, 'difference', tol);
+  const holesByDepth = new Map<number, (readonly CurveSegment2[])[]>();
+  for (const h of holes) {
+    const hArea = Math.abs(regionArea({ outer: h, holes: [] }));
+    let assigned = 0;
+    for (let j = 0; j < outers.length; j++) {
+      if (outerDepth[j] > assigned && ringContains(outers[j], h, outerAreas[j], hArea, tol)) assigned = outerDepth[j];
+    }
+    let list = holesByDepth.get(assigned);
+    if (!list) holesByDepth.set(assigned, list = []);
+    list.push(h);
+  }
+  const combined: CurveRegion2[] = [];
+  for (let d = 0; d <= maxDepth; d++) {
+    const levelOuters = outers.filter((_, i) => outerDepth[i] === d);
+    if (!levelOuters.length) continue;
+    const levelHoles = holesByDepth.get(d) ?? [];
+    combined.push(...booleanCurveRegions(levelOuters, levelHoles, 'difference', tol));
+  }
+  return combined;
 }
 
 /**

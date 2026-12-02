@@ -4,7 +4,7 @@ import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { ellipseError } from '@barocss/cad-model/sketch/ellipse';
 import { shapeNode } from '@barocss/cad-model/sketch/loops';
 import { isSettled, type EditRefusalClassification } from '@barocss/cad-model/sketch/rules';
-import { autoScalePendingFirstDimension } from '@barocss/cad-model/sketch';
+import { autoScalePendingFirstDimension, syncSketchOffsets } from '@barocss/cad-model/sketch';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
 import { joinOpen } from '@barocss/cad-model/sketch/trim';
 import { bezierEdit, detachSketchLink, draftShapeOrder, equationCurveEdit } from '../app/sketchControls';
@@ -27,6 +27,39 @@ interface SketchDraftHistoryOptions {
 type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'
   | 'line-point' | 'chord-circle' | 'ellipse-finish' | 'centre-arc-finish' | 'text-anchor'
   | `${'rectangle' | 'circle' | 'slot' | 'arc'}-${'start' | 'preview' | 'finish'}`;
+
+function syncActiveDraftOffsets(
+  draft: SketchState,
+  nextShape: SketchShape | null,
+  nextDone: SketchShape[] | undefined,
+  nextActiveIndex: number | undefined,
+  parameters: Readonly<Record<string, number>>,
+): { ok: true; shape: SketchShape | null; done: SketchShape[] | undefined; offsets: SketchState['offsets'] } | { ok: false; error: string } {
+  if (!draft.offsets?.length || draft.band) {
+    return { ok: true, shape: nextShape, done: nextDone, offsets: draft.offsets };
+  }
+  const done = [...(nextDone ?? [])];
+  const insertAt = nextShape ? Math.min(nextActiveIndex ?? done.length, done.length) : -1;
+  const flat = [...done];
+  if (nextShape) flat.splice(insertAt, 0, nextShape);
+  const synced = syncSketchOffsets(flat, draft.offsets, parameters, { pruneMissingSources: true, skipProfileCheck: true });
+  if (!synced.ok) return { ok: false, error: synced.error };
+  if (!nextShape) return { ok: true, shape: null, done: synced.shapes, offsets: synced.offsets };
+  const activeId0 = nextShape.ids?.[0];
+  let idx = activeId0 ? synced.shapes.findIndex(x => x.ids?.[0] === activeId0) : -1;
+  if (idx < 0) {
+    const baseBefore = flat.slice(0, insertAt).filter(x => !x.offsetOf).length;
+    let seen = 0;
+    idx = synced.shapes.findIndex(x => !x.offsetOf && seen++ === baseBefore);
+  }
+  if (idx < 0) idx = Math.min(insertAt, synced.shapes.length - 1);
+  return {
+    ok: true,
+    shape: idx >= 0 ? synced.shapes[idx] : null,
+    done: synced.shapes.filter((_, k) => k !== idx),
+    offsets: synced.offsets,
+  };
+}
 
 /** Draft shape changes and their history belong to the current document and sketch session. */
 export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration, autoScaleOnFirstDimension = true }: SketchDraftHistoryOptions) {
@@ -131,9 +164,22 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
     const recordEdit = !keep && ((isSettled(prev) && isSettled(r.shape)) || resizedRectangle || changedCircle || changedSlot || changedBezier || changedEquation);
     const geometryChanged = prev !== r.shape && JSON.stringify(prev) !== JSON.stringify(r.shape);
     const confirmedPlacement = origin === 'open-spline-fit-point' || origin === 'open-arc-radius' || origin === 'open-line-length' || origin === 'line-point' || origin === 'chord-circle' || origin === 'ellipse-finish' || origin === 'centre-arc-finish';
-    if (draft && (confirmedPlacement || (recordEdit && (draft.association || draft.associationDetached))) && (geometryChanged || keep)) {
-      const next = { ...detachSketchLink(draft), editDim: null, shape: r.shape,
-        ...(keep ? { done: joinOpen(draftShapeOrder({ ...draft, shape: keep })), activeOutlineIndex: undefined } : {}) };
+    if (draft && (confirmedPlacement || (recordEdit && (draft.association || draft.associationDetached || draft.offsets?.length))) && (geometryChanged || keep)) {
+      const nextDone = keep ? joinOpen(draftShapeOrder({ ...draft, shape: keep })) : draft.done;
+      const nextActiveIndex = keep ? undefined : draft.activeOutlineIndex;
+      const synced = syncActiveDraftOffsets(draft, r.shape, nextDone, nextActiveIndex, draftDoc.parameters);
+      if (!synced.ok) {
+        setSketchError(synced.error, 'invalid');
+        return;
+      }
+      const next = {
+        ...detachSketchLink(draft),
+        editDim: null,
+        shape: synced.shape,
+        done: synced.done,
+        activeOutlineIndex: nextActiveIndex,
+        offsets: synced.offsets,
+      };
       sketchHistory.push(draftHistoryState(draftDoc, draft, prev), draftHistoryState(draftDoc, next));
       setSketch(next);
       queuedSketchHistory.current = { doc: draftDoc, generation: sketchGeneration.current, draft: next };
@@ -147,10 +193,14 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
     setSketch(s => {
       if (!s) return s;
       const changed = keep || JSON.stringify(s.shape) !== JSON.stringify(r.shape);
+      const nextDone = keep ? joinOpen(draftShapeOrder({ ...s, shape: keep })) : s.done;
+      const nextActiveIndex = keep ? undefined : s.activeOutlineIndex;
+      const synced = changed ? syncActiveDraftOffsets(s, r.shape, nextDone, nextActiveIndex, docNow.current.parameters) : null;
       return {
         ...(changed ? { ...detachSketchLink(s), editDim: null } : s),
-        shape: r.shape,
-        ...(keep ? { done: joinOpen(draftShapeOrder({ ...s, shape: keep })), activeOutlineIndex: undefined } : {}),
+        shape: synced?.ok ? synced.shape : r.shape,
+        ...(synced?.ok ? { done: synced.done, offsets: synced.offsets } : keep ? { done: nextDone } : {}),
+        ...(keep ? { activeOutlineIndex: undefined } : {}),
       };
     });
   }, [docNow, setSketchError, setSketch, sketchGeneration, sketchHistory]);

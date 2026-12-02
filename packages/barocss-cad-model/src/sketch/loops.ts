@@ -345,9 +345,13 @@ export function openProfileOf(
 
 /**
  * One sketch node of the closed shapes: a shape inside another is a hole of it, the others are regions;
- * the first region is the main profile. A shape inside a hole (an island) is refused for now.
+ * the first region is the main profile. With `allowNested`, even/odd nesting depth allows concentric islands/walls.
  */
-export function profileOf(all: SketchShape[], parameters: Readonly<Record<string, number>> = {}): { node: SketchNode } | { error: string } {
+export function profileOf(
+  all: SketchShape[],
+  parameters: Readonly<Record<string, number>> = {},
+  options?: { allowNested?: boolean },
+): { node: SketchNode } | { error: string } {
   // (Construction shapes, Bézier curves, and unexploded text entities make no profile geometry until exploded. Every side has its id, R10a.)
   let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text');
   for (const s of shapes) {
@@ -386,8 +390,10 @@ export function profileOf(all: SketchShape[], parameters: Readonly<Record<string
   // has its first sample on that edge.)
   const within = (ring: P2[], other: P2[]) => inside(ring.find(p => ringDistance(p, other) > 1e-6) ?? ring[0], other);
   const depth = rings.map((ring, i) => rings.filter((other, j) => j !== i && within(ring, other)).length);
-  if (depth.some(d => d > 1)) return { error: 'A shape inside a hole is not supported yet: draw it as its own sketch.' };
-  const outers = closed.filter((_, i) => depth[i] === 0), holes = closed.filter((_, i) => depth[i] === 1);
+  if (!options?.allowNested && depth.some(d => d > 1)) return { error: 'A shape inside a hole is not supported yet: draw it as its own sketch.' };
+  const ordered = closed.map((item, idx) => ({ item, depth: depth[idx], idx })).sort((a, b) => a.depth - b.depth || a.idx - b.idx);
+  const outers = ordered.filter(x => x.depth % 2 === 0).map(x => x.item);
+  const holes = ordered.filter(x => x.depth % 2 === 1).map(x => x.item);
   if (!outers.length) return { error: 'Every shape lies inside another: draw the outer shape so it encloses the others.' };
   const [main, ...rest] = outers;
   const node = { ...main.node, ...(rest.length ? { regions: rest.map(x => loopOf(x.node, parameters)) } : {}), ...(holes.length ? { holes: holes.map(x => loopOf(x.node, parameters)) } : {}) } as SketchNode;

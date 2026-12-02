@@ -2,7 +2,7 @@ import type { PocketFloorBinding } from '../engine/pocketFloor';
 // The sketch's state types (PKG-b, B1): the shapes a sketch is drawn with, the tool, the anchor and the state — the
 // model's (sketch/*), not the viewport's. viewport/Viewport.tsx re-exports them for the UI.
 import type { FontSource } from '../doc/fontSource';
-import type { PlanarFaceOutlineInsetAssociation, SketchBand } from '../doc/types';
+import type { PlanarFaceOutlineInsetAssociation, SketchBand, SketchOffsetSpec } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
 import type { SketchLinearPattern } from './linearPattern';
@@ -71,6 +71,8 @@ export type SketchShape = (
    * node's loop runs them, a circle's one, a polygon's one a point (point i's is segment i's).
    */
   ids?: string[];
+  /** When derived by a parametric sketch offset relation, references `SketchOffsetSpec.id`. */
+  offsetOf?: string;
 };
 
 /** What a sketch plane is placed from: the face it was started on or a coordinate plane, moved by `offset` along its normal. */
@@ -101,5 +103,9 @@ export interface SketchState { plane: SketchPlane; anchor?: SketchAnchor; /** Cl
   /** New shapes are drawn as construction (references) while this is on (X). */
   construct?: boolean;
   /** Construction shapes hidden (not drawn, not snapped to); they stay with the sketch. */
-  hideConstruction?: boolean }
+  hideConstruction?: boolean;
+  /** Associative parametric sketch offset relations active in this draft. */
+  offsets?: SketchOffsetSpec[];
+  /** Monotonic offset ID counter so removed offset relation IDs are never reused. */
+  offsetSeq?: number }
 export type Make = 'extrude' | 'revolve-y' | 'revolve-x' | 'pipe' | 'loft';
