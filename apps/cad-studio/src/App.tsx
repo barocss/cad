@@ -217,6 +217,7 @@ function StudioShell() {
       faceColors={faceColors}
       hiddenBodies={hiddenBodies}
       snapStep={snapStep}
+      sketchAlignmentGuides={sketchSession.sketchAlignmentGuides.enabled}
       sketchActions={sketchSession.sketchViewportActions}
       sketchSnaps={{ twoPoint: sketchSession.twoPointSnap.input, extension: sketchSession.arcExtensionSnap.input, crossingBodies, placed: placedSketchSnaps, objectKinds: objectSnapKinds }}
       onCursor={onCursor}

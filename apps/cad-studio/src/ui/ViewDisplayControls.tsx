@@ -62,6 +62,7 @@ export interface ViewCameraControls {
   wheelZoom?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   sketchReopenCamera?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   autoScaleSketchOnFirstDimension?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
+  sketchAlignmentGuides?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   quickMeasurement?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   navigationPreferences?: { presetLabel: string; open(): void };
   mouseGesturePreferences?: { label: string; open(): void };
@@ -151,7 +152,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       setIsolatedBodyKeys?.(() => isolationBodySelection);
     }
   };
-  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, quickMeasurement, navigationPreferences, mouseGesturePreferences, fitActiveSketch } = view;
+  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, sketchAlignmentGuides, quickMeasurement, navigationPreferences, mouseGesturePreferences, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
@@ -236,7 +237,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             title="Customize Mouse Gesture Ring & repeat shortcut"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => mouseGesturePreferences.open()}>Mouse Gestures: {mouseGesturePreferences.label}…</Button>}
-          {(sketchReopenCamera || autoScaleSketchOnFirstDimension) && <div className="cad-scope-row muted small" role="group" aria-label="Sketch">Sketch</div>}
+          {(sketchReopenCamera || autoScaleSketchOnFirstDimension || sketchAlignmentGuides) && <div className="cad-scope-row muted small" role="group" aria-label="Sketch">Sketch</div>}
           {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
             title="Face and fit existing sketches when reopened"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
@@ -247,6 +248,11 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => autoScaleSketchOnFirstDimension.set(!autoScaleSketchOnFirstDimension.enabled)}>Auto-scale sketch on first dimension</Button>}
           {autoScaleSketchOnFirstDimension && !autoScaleSketchOnFirstDimension.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch first-dimension scale preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-first-dim-autoscale-session-only" /></span>}
+          {sketchAlignmentGuides && <Button size="sm" variant={sketchAlignmentGuides.enabled ? 'default' : 'ghost'} aria-label="Sketch alignment guides" aria-pressed={sketchAlignmentGuides.enabled}
+            title="Infer H/V alignment guides from sketch points"
+            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+            onClick={() => sketchAlignmentGuides.set(!sketchAlignmentGuides.enabled)}>Alignment guides</Button>}
+          {sketchAlignmentGuides && !sketchAlignmentGuides.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch alignment guides preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-alignment-guides-session-only" /></span>}
           {quickMeasurement && <Button size="sm" variant={quickMeasurement.enabled ? 'default' : 'ghost'} aria-label="Quick measurement" aria-pressed={quickMeasurement.enabled}
             title="Live selection metrics in viewport status bar"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
