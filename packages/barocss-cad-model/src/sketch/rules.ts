@@ -7,7 +7,7 @@ import { arcOf, canBeTangent, inferredHV, samePair, solveOutline, type ArcPair, 
 import { edgeAngle, type SketchRule } from './terms';
 import { circleRelation } from './loops';
 import { fixedTriangleLengthSeed } from './fixedTriangleLength';
-import { matchesPinnedRound, planPinnedLineArcRadiusEdit } from './internal/pinnedLineArcRound';
+import { isPinnedLineArcRadiusEdit, matchesPinnedRound, planPinnedLineArcRadiusEdit } from './internal/pinnedLineArcRound';
 import { endpointPerpendicular } from './endpointPerpendicular';
 import { EDGE_CIRCLE_GAP_MIN_MM, edgeCircleGapEndpoints, edgeCircleGapGeometry, edgeCircleGapProblem, type EdgeCircleGapEndpoints, type EdgeCircleGapGeometry } from './edgeCircleGap';
 import {
@@ -20,6 +20,10 @@ import {
   patternsWithoutCircle, SKETCH_PATTERN_MAX_COUNT, SKETCH_PATTERN_MIN_COUNT, SKETCH_PATTERN_MIN_SPACING,
   type DerivedPatternCircle, type ParsedPatternCopyKey, type SketchLinearPattern, type SketchPatternAxis,
 } from './linearPattern';
+import {
+  autoScaleSketchByRatio, findSingleFirstDrivingDimension, hasDrivingDimensionalConstraint, sketchScaleAnchor,
+} from './autoScale';
+export { hasDrivingDimensionalConstraint, sketchScaleAnchor };
 export {
   edgeCircleGapEndpoints, edgeCircleGapGeometry, type EdgeCircleGapEndpoints, type EdgeCircleGapGeometry,
   AXIS_DIAMETER_MIN_MM, axisDiameterEndpoints, axisDiameterGeometry, axisDiameterKey, parseAxisDiameterKey,
@@ -428,14 +432,19 @@ export function dimensionLabel(s: Polygon, key: string): string {
   return 'a' in d ? `${pointDimName[d.kind]} point ${d.a + 1} – point ${d.b + 1}` : d.kind === 'rad' ? `Radius of arc ${d.i + 1}` : `Length of edge ${d.i + 1}`;
 }
 
+export interface CommitDimensionOptions {
+  /** Proportionally scale an unconstrained sketch around its anchor on the first driving dimension. Default `true`. */
+  autoScale?: boolean;
+}
+
 /** Sets a driving dimension to `value` mm (adding it if new): the solved outline, or why it is refused. */
-export function commitDimension(s: Polygon, key: string, value: number): EditResult {
-  return editDimension(s, key, value, false);
+export function commitDimension(s: Polygon, key: string, value: number, options?: CommitDimensionOptions): EditResult {
+  return editDimension(s, key, value, false, options);
 }
 
 /** The inline editor can recover a verified existing fixed-vertex triangle's third edge. */
-export function commitInlineDimension(s: Polygon, key: string, value: number): EditResult {
-  return editDimension(s, key, value, true);
+export function commitInlineDimension(s: Polygon, key: string, value: number, options?: CommitDimensionOptions): EditResult {
+  return editDimension(s, key, value, true, options);
 }
 
 /** Replace a matching rule in place so existing `rule:<k>` constraint IDs never shift on edit. */
@@ -446,7 +455,42 @@ function upsertRule(rules: readonly SketchRule[] | undefined, match: (r: SketchR
   return current.map((r, i) => (i === idx ? next : r)).filter((r, i) => i === idx || !match(r));
 }
 
-function editDimension(s: Polygon, key: string, value: number, recoverTriangle: boolean): EditResult {
+function maybeScaleFirstDimension(s: Polygon, key: string, value: number, autoScale: boolean): Polygon {
+  if (!autoScale || hasDrivingDimensionalConstraint(s)) return s;
+  const d = parseKey(key);
+  if (!d || d.kind === 'ang') return s;
+  if ('i' in d && !s.closed && d.i >= s.points.length - 1) return s;
+  if (d.kind === 'rad' && isPinnedLineArcRadiusEdit({ ...s, radii: { ...(s.radii ?? {}), [d.i]: value } }, s)) {
+    return s;
+  }
+  return autoScaleSketchByRatio(s, dimensionValue(s, key), value);
+}
+
+/** Applies proportional first-dimension auto-scaling to a pending constraint addition before settling. */
+export function autoScalePendingFirstDimension(prev: SketchShape | null, next: SketchShape): SketchShape {
+  if (!prev || prev.kind !== 'polygon' || next.kind !== 'polygon') return next;
+  const first = findSingleFirstDrivingDimension(prev, next);
+  if (!first) return next;
+  const scaled = maybeScaleFirstDimension(prev, first.key, first.value, true);
+  if (scaled === prev) return next;
+  return {
+    ...next,
+    points: scaled.points,
+    ...(scaled.circles !== undefined ? { circles: scaled.circles } : {}),
+    ...(scaled.patterns !== undefined ? { patterns: scaled.patterns } : {}),
+    ...(scaled.spline !== undefined ? { spline: scaled.spline } : {}),
+    ...(scaled.ellipse !== undefined ? { ellipse: scaled.ellipse } : {}),
+  };
+}
+
+function editDimension(
+  originalS: Polygon,
+  key: string,
+  value: number,
+  recoverTriangle: boolean,
+  options?: CommitDimensionOptions,
+): EditResult {
+  const s = maybeScaleFirstDimension(originalS, key, value, options?.autoScale !== false);
   const pk = parsePatternCopyKey(key);
   if (pk) {
     if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
@@ -460,7 +504,7 @@ function editDimension(s: Polygon, key: string, value: number, recoverTriangle: 
       ? existing.side
       : dc.c[axis] >= a[axis] ? 1 : -1;
     const rules = upsertRule(s.rules, match, { kind: pk.kind, a: pk.a, pattern: pk.pattern, ordinal: pk.ordinal, side, value });
-    return checkEdit({ ...base, rules }, s, what);
+    return checkEdit({ ...base, rules }, originalS, what);
   }
   const ad = parseAxisDiameterKey(key);
   if (ad) {
@@ -472,7 +516,7 @@ function editDimension(s: Polygon, key: string, value: number, recoverTriangle: 
     const existing = (s.rules ?? []).find(match);
     const side = existing && existing.kind === 'adia' ? existing.side : geom.side;
     const rules = upsertRule(s.rules, match, { kind: 'adia', point: ad.point, axis: ad.axis, side, value });
-    return checkEdit({ ...base, rules }, s, what);
+    return checkEdit({ ...base, rules }, originalS, what);
   }
   const l = parseLinkKey(key);
   if (l) {
@@ -488,7 +532,7 @@ function editDimension(s: Polygon, key: string, value: number, recoverTriangle: 
       const existing = (s.rules ?? []).find(match);
       const side = existing && existing.kind === 'cgap' ? existing.side : geom.side;
       const rules = upsertRule(s.rules, match, { kind: 'cgap', edge: l.edge, circle: l.j, axis: geom.axis, side, value });
-      return checkEdit({ ...base, rules }, s, what);
+      return checkEdit({ ...base, rules }, originalS, what);
     }
     if (dimensionValue(s, key) === null) return { ok: false, reason: l.kind === 'cedge' ? 'Measure a circle from a horizontal or vertical edge (or from a point)' : 'Unknown dimension', classification: 'invalid' };
     if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
@@ -498,26 +542,26 @@ function editDimension(s: Polygon, key: string, value: number, recoverTriangle: 
         return { ok: false, reason: `Edge ${l.edge + 1} – circle ${l.j + 1} already has a circumference gap constraint — remove it before adding a centre distance`, classification: 'inconsistent' };
       }
       const rules = upsertRule(s.rules, r => r.kind === 'cedge' && r.edge === l.edge && r.circle === l.j, { kind: 'cedge', edge: l.edge, circle: l.j, axis: edgeAxis(s, l.edge), value });
-      return checkEdit({ ...base, rules }, s, what);
+      return checkEdit({ ...base, rules }, originalS, what);
     }
     const rules = upsertRule(s.rules, r => r.kind === l.kind && r.a === l.a && r.b === l.b, { kind: l.kind, a: l.a, b: l.b, value });
-    return checkEdit({ ...base, rules }, s, what);
+    return checkEdit({ ...base, rules }, originalS, what);
   }
   const c = parseCircleKey(key);
   if (c) {
     if (!s.circles?.[c.j] || (c.kind !== 'cdia' && !s.points[c.a])) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
     if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
     const what = `${dimensionLabel(s, key)} = ${round(value)}`, base = { ...s, hv: hvOf(s) };
-    if (c.kind === 'cdia') return checkEdit({ ...base, circles: s.circles.map((x, j) => j === c.j ? { ...x, r: value / 2 } : x) }, s, what);
+    if (c.kind === 'cdia') return checkEdit({ ...base, circles: s.circles.map((x, j) => j === c.j ? { ...x, r: value / 2 } : x) }, originalS, what);
     const rules = upsertRule(s.rules, r => r.kind === c.kind && r.a === c.a && r.circle === c.j, { kind: c.kind, a: c.a, circle: c.j, value });
-    return checkEdit({ ...base, rules }, s, what);
+    return checkEdit({ ...base, rules }, originalS, what);
   }
   const d = parseKey(key); if (!d) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
   if (d.kind === 'ang') {
     if (!isLine(s, d.a) || !isLine(s, d.b) || d.a === d.b) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
     if (!Number.isFinite(value) || value <= 0 || value >= 180) return { ok: false, reason: 'An angle must be between 0° and 180° (use Parallel for 0° or 180°)', classification: 'invalid' };
     const rules = upsertRule(s.rules, r => r.kind === 'angle' && r.a === d.a && r.b === d.b, { kind: 'angle', a: d.a, b: d.b, value });
-    return checkEdit({ ...s, hv: hvOf(s), rules }, s, `${dimensionLabel(s, key)} = ${round(value)}°`);
+    return checkEdit({ ...s, hv: hvOf(s), rules }, originalS, `${dimensionLabel(s, key)} = ${round(value)}°`);
   }
   if (!Number.isFinite(value) || value < 0.001) return { ok: false, reason: 'A dimension must be greater than 0', classification: 'invalid' };
   if ('a' in d && (!s.points[d.a] || !s.points[d.b] || d.a === d.b)) return { ok: false, reason: 'Unknown dimension', classification: 'invalid' };
@@ -526,17 +570,17 @@ function editDimension(s: Polygon, key: string, value: number, recoverTriangle: 
   if ('a' in d) {
     const kind = ruleKind[d.kind];
     const rules = upsertRule(s.rules, r => r.kind === kind && 'b' in r && r.a === d.a && r.b === d.b, { kind, a: d.a, b: d.b, value });
-    return checkEdit({ ...base, rules }, s, what);
+    return checkEdit({ ...base, rules }, originalS, what);
   }
   const field = d.kind === 'rad' ? 'radii' : 'lengths';
   const candidate = { ...base, [field]: { ...(s[field] ?? {}), [d.i]: value } };
   if (recoverTriangle && key === 'len2') {
-    const report = solveOutline(candidate.points, constraintsOf(candidate), candidate.bulges, () => fixedTriangleLengthSeed(s, value));
-    const edit = checkedEdit(candidate, s, what, report);
-    if (edit.ok && edit.report.recoveredFixedTriangle) fixedTriangleSources.set(edit.shape, s);
+    const report = solveOutline(candidate.points, constraintsOf(candidate), candidate.bulges, () => fixedTriangleLengthSeed(originalS, value));
+    const edit = checkedEdit(candidate, originalS, what, report);
+    if (edit.ok && edit.report.recoveredFixedTriangle) fixedTriangleSources.set(edit.shape, originalS);
     return edit;
   }
-  return checkEdit(candidate, s, what);
+  return checkEdit(candidate, originalS, what);
 }
 
 export interface ConstraintEntry { id: string; label: string; detail: string; removable: boolean; involves: SketchPick[] }

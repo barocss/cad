@@ -183,7 +183,7 @@ function roundRecipe(s: Polygon, reverse: boolean, unlockedIndices: readonly num
 }
 
 /** Recognize the persisted pinned geometry before guarding a radius-only edit. */
-export function planPinnedLineArcRadiusEdit(candidate: Polygon, prev: Polygon): { plan: Plan } | { error: string } | null {
+function matchPinnedRoundEdit(candidate: Polygon, prev: Polygon) {
   const reverse = !!prev.bulges?.[3], filletIndex = reverse ? 3 : 1;
   const filletChanged = candidate.radii?.[filletIndex] !== prev.radii?.[filletIndex];
   const sourceChanged = candidate.radii?.[2] !== prev.radii?.[2];
@@ -201,7 +201,19 @@ export function planPinnedLineArcRadiusEdit(candidate: Polygon, prev: Polygon): 
   const current = carrier && planRound(carrier, old.radius);
   if (!current || !matchesPinnedRound(prev, current)
     || soleLock && !matchesPinnedRound(candidate, current)) return null;
-  if (next.direction !== old.direction) return { error: 'The radius edit must keep both arcs in their original direction.' };
+  return { reverse, sourceChanged, soleLock, old, direction: old.direction, next, current };
+}
+
+/** True when editing this arc radius belongs to an explicitly pinned line-arc corner round carrier. */
+export function isPinnedLineArcRadiusEdit(candidate: Polygon, prev: Polygon): boolean {
+  return matchPinnedRoundEdit(candidate, prev) !== null;
+}
+
+export function planPinnedLineArcRadiusEdit(candidate: Polygon, prev: Polygon): { plan: Plan } | { error: string } | null {
+  const matched = matchPinnedRoundEdit(candidate, prev);
+  if (!matched) return null;
+  const { reverse, sourceChanged, soleLock, old, direction, next, current } = matched;
+  if (next.direction !== direction) return { error: 'The radius edit must keep both arcs in their original direction.' };
   const changedRadius = sourceChanged ? next.sourceRadius : next.radius;
   if (!validRadius(changedRadius)) return { error: badRadius };
   if (soleLock) {
@@ -213,7 +225,7 @@ export function planPinnedLineArcRadiusEdit(candidate: Polygon, prev: Polygon): 
     return margin <= tolerance ? { error: noFit(changedRadius) } : null;
   }
   // The source radius moves its center along the perpendicular through the fixed end.
-  const target = sourceChanged ? carrierOf(prev.points[0], old.end, next.sourceRadius, old.direction, reverse) : current.carrier;
+  const target = sourceChanged ? carrierOf(prev.points[0], old.end, next.sourceRadius, direction, reverse) : current.carrier;
   const plan = target && planRound(target, next.radius);
   if (!plan) return { error: noFit(changedRadius) };
   // The panel supplies the current coefficients. The inline path can have already applied this plan.

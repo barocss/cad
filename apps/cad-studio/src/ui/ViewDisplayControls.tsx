@@ -61,6 +61,7 @@ export interface ViewCameraControls {
   sketching: boolean;
   wheelZoom?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   sketchReopenCamera?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
+  autoScaleSketchOnFirstDimension?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   quickMeasurement?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   navigationPreferences?: { presetLabel: string; open(): void };
   fitActiveSketch?(): void;
@@ -149,7 +150,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       setIsolatedBodyKeys?.(() => isolationBodySelection);
     }
   };
-  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, quickMeasurement, navigationPreferences, fitActiveSketch } = view;
+  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, quickMeasurement, navigationPreferences, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
@@ -230,11 +231,17 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             title="CAD mouse presets, Space pan, Free Orbit"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => navigationPreferences.open()}>Navigation: {navigationPreferences.presetLabel}…</Button>}
+          {(sketchReopenCamera || autoScaleSketchOnFirstDimension) && <div className="cad-scope-row muted small" role="group" aria-label="Sketch">Sketch</div>}
           {sketchReopenCamera && <Button size="sm" variant={sketchReopenCamera.enabled ? 'default' : 'ghost'} aria-label="Auto-frame reopened sketches" aria-pressed={sketchReopenCamera.enabled}
             title="Face and fit existing sketches when reopened"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => sketchCameraAction(() => sketchReopenCamera.set(!sketchReopenCamera.enabled))}>Auto-frame reopened sketches</Button>}
           {sketchReopenCamera && !sketchReopenCamera.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch camera preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-camera-session-only" /></span>}
+          {autoScaleSketchOnFirstDimension && <Button size="sm" variant={autoScaleSketchOnFirstDimension.enabled ? 'default' : 'ghost'} aria-label="Auto-scale sketch on first dimension" aria-pressed={autoScaleSketchOnFirstDimension.enabled}
+            title="Scale sketch proportionally on its first dimension."
+            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+            onClick={() => autoScaleSketchOnFirstDimension.set(!autoScaleSketchOnFirstDimension.enabled)}>Auto-scale sketch on first dimension</Button>}
+          {autoScaleSketchOnFirstDimension && !autoScaleSketchOnFirstDimension.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch first-dimension scale preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-first-dim-autoscale-session-only" /></span>}
           {quickMeasurement && <Button size="sm" variant={quickMeasurement.enabled ? 'default' : 'ghost'} aria-label="Quick measurement" aria-pressed={quickMeasurement.enabled}
             title="Live selection metrics in viewport status bar"
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}

@@ -40,6 +40,7 @@ interface SketchViewportInputs {
   setConstraintConflict(reason: string, source: Polygon, ids: readonly string[]): void;
   updateShape: SceneSketchActions['onSketchShape'];
   trimSketch: NonNullable<SceneSketchActions['onSketchTrim']>;
+  autoScaleOnFirstDimension?: boolean;
 }
 
 /** Authoring may recover only the stored, literal main outline of a single XY sketch. */
@@ -56,7 +57,7 @@ function canRecoverLength(sketch: SketchState | null, opened: ReopenedSketchSour
 }
 
 /** Viewport gestures use Studio's existing sketch state and shape history. */
-export function studioSketchViewportActions({ liveShape, sketch, currentSketchSource, setSketch, setSketchError, offerEllipseAxes, clearOutlinePickIssue, updateCircleDiameter, setConstraintConflict, updateShape, trimSketch }: SketchViewportInputs): SceneSketchActions & {
+export function studioSketchViewportActions({ liveShape, sketch, currentSketchSource, setSketch, setSketchError, offerEllipseAxes, clearOutlinePickIssue, updateCircleDiameter, setConstraintConflict, updateShape, trimSketch, autoScaleOnFirstDimension = true }: SketchViewportInputs): SceneSketchActions & {
   recoverPanelDimension(source: Polygon, field: 'lengths' | 'radii', edge: number, value: number): boolean;
   recoverPanelCoordinate(intent: CoordinateIntent): boolean;
 } {
@@ -69,7 +70,9 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
     setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with equal-radius arc ${conflict.otherArc + 1} locked at R${conflict.radius} mm.`, source, conflict.ids);
   };
   const applyDimension = (opened: ReopenedSketchSource | undefined, source: Polygon, key: string, value: number) => {
-    const result = opened ? commitInlineDimension(source, key, value) : commitDimension(source, key, value);
+    const result = opened
+      ? commitInlineDimension(source, key, value, { autoScale: autoScaleOnFirstDimension })
+      : commitDimension(source, key, value, { autoScale: autoScaleOnFirstDimension });
     if (!result.ok) {
       const arc = fixedArcRadiusConflict(source, key, value);
       if (arc) {
@@ -160,7 +163,7 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       // the existing apply, history, or already-driving edge routes.
       if (isSettled(source) && source.lengths?.[edge] === undefined && !source.bulges?.some(Boolean)
         && !source.circles?.length && !source.spline && !source.ellipse && Number.isFinite(value) && value >= 0.001) {
-        const result = commitDimension(source, key, value);
+        const result = commitDimension(source, key, value, { autoScale: autoScaleOnFirstDimension });
         if (!result.ok) {
           setSketchError(result.reason, result.classification);
           return true;
