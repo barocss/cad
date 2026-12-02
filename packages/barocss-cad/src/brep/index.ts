@@ -95,3 +95,9 @@ export type {
   BrepDisplayMetadata,
   EdgeFilletCapability,
 } from './display-metadata.js';
+export {
+  curveBounds,
+  surfaceBounds,
+  brepEnclosingBounds,
+  type EnclosingBounds3,
+} from './brep-enclosing-bounds.js';
