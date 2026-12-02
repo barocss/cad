@@ -2,6 +2,17 @@ import { captureScalarHandleDrag, historyFilletPendingPress, scalarHandleDragVal
 import { beginWorldAngleDrag, ownsWorldAngleDrag, turnPlaneRadial, turnPlaneStep, worldAngleDragValue, type WorldAngleDrag } from './localTurnDrag';
 import { wheelZoomFactor } from './wheelZoomPreference';
 import { DEFAULT_NAVIGATION_PREFERENCES, resolvePointerNavigationAction, type NavigationPreferences } from './navigationPreferences';
+import {
+  DEFAULT_MOUSE_GESTURE_PREFERENCES,
+  activeGestureSlots,
+  canTriggerMouseGestureRing,
+  computeGestureSectorIndex,
+  shouldOpenGestureRing,
+  type GestureActionId,
+  type GestureContextMode,
+  type MouseGesturePreferences,
+} from './mouseGestureRing';
+import type { GestureRingOverlayState } from './MouseGestureRingOverlay';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type WheelEvent } from 'react';
 import { CadPartLimits, ExtrudedProfileLimits } from '@barocss/cad';
 import type { Selection } from '@barocss/cad-model/app/commands';
@@ -60,6 +71,10 @@ import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 export interface ViewportPointerProps {
   reverseWheelZoom?: boolean;
   navigationPreferences?: NavigationPreferences;
+  mouseGesturePreferences?: MouseGesturePreferences;
+  onInvokeGestureCommand?(actionId: GestureActionId): void;
+  gestureSlotAvailability?(actionId: GestureActionId): { ok: boolean; reason?: string };
+  gestureLastCommandLabel?: string | null;
   spacePan?: {
     heldRef: { current: boolean };
     usedRef: { current: boolean };
@@ -128,6 +143,10 @@ export interface ViewportPointerProps {
   onLassoSelect?(result: LassoEnclosedResult, mode: LassoSelectionMode, subHits: { faces: FaceRef[]; edges: EdgeRef[] }): void;
   onSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive: boolean): void;
   onContextMenu(at: { x: number; y: number }, hit: { face: FaceRef | null; edge: EdgeRef | null; point: Vec3 | null; instance?: string; instanceFace?: FaceRef; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; selectOtherCandidates?: SelectOtherCandidate[] }): void;
+  /** Right-click in sketch mode: opens the sketch context menu with anchor coordinates on the sketch plane. */
+  onSketchContextMenu?(at: { x: number; y: number }, point: [number, number] | null): void;
+  /** Text tool click on the sketch plane at snapped `at` (plane mm). */
+  onSketchTextPlace?(at: [number, number]): void;
   /** Select / Dimension tool clicks on the outline (null: empty space); opening and committing the dimension editor. */
   onSketchPick?(hit: SketchViewportPick | null, additive: boolean): void;
   /** Band tool clicks: the index (in done, then the current shape) of the closed shape under the pointer, or null. */
@@ -192,7 +211,7 @@ export interface ViewportHover {
 }
 
 interface PointerDrag {
-  mode: 'orbit' | 'pan' | 'zoom' | 'gizmo' | 'box' | 'lasso' | 'tool' | 'spline' | null;
+  mode: 'orbit' | 'pan' | 'zoom' | 'gizmo' | 'box' | 'lasso' | 'tool' | 'spline' | 'gesture-arm' | 'gesture-ring' | null;
   x: number;
   y: number;
   moved: boolean;
@@ -307,6 +326,29 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     return pickVertex(f, bi, mesh.edges, x, y, p => camera.current.project(p as Vec3, w, h), print?.printed ? print.top : undefined, source, camera.current.ortho);
   };
   const drag = useRef<PointerDrag>({ mode: null, x: 0, y: 0, moved: false });
+  const [gestureRing, setGestureRing] = useState<GestureRingOverlayState | null>(null);
+  const cancelGestureRing = useCallback(() => {
+    if (drag.current.mode === 'gesture-arm' || drag.current.mode === 'gesture-ring') {
+      drag.current = { mode: null, x: 0, y: 0, moved: drag.current.mode === 'gesture-ring' };
+    }
+    setGestureRing(null);
+  }, []);
+  useEffect(() => {
+    if (!gestureRing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelGestureRing();
+    };
+    const onBlur = () => cancelGestureRing();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [gestureRing, cancelGestureRing]);
   const holdSelect = useRef<{ pointerId: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const clearHoldSelect = useCallback(() => {
     if (!holdSelect.current) return;
@@ -1108,6 +1150,24 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     }
     if (e.button === 1 || e.button === 2) {
       clearHoldSelect();
+      if (e.button === 2) {
+        const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+        const armed = canTriggerMouseGestureRing(
+          gesturePrefs,
+          navPrefs,
+          { button: e.button, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, spaceHeld: false },
+          {
+            placing: Boolean(propsRef.current.placing || propsRef.current.placeOnFace?.active),
+            cage: Boolean(propsRef.current.cage),
+            focusPick: Boolean(focusPick.current),
+            disabled: Boolean(propsRef.current.render && !propsRef.current.sketch),
+          },
+        );
+        if (armed) {
+          drag.current = { mode: 'gesture-arm', x, y, moved: false, x0: x, y0: y, pointerId: e.pointerId };
+          return;
+        }
+      }
       if (navAction !== 'nothing') beginCameraDrag(navAction, x, y, w, h);
       else drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
       return;
@@ -1223,6 +1283,28 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (e.buttons !== 1 || Math.hypot(x - holdSelect.current.x, y - holdSelect.current.y) > 5) clearHoldSelect();
     }
     lastPointerRef.current = { x, y, w, h };
+    if (d.mode === 'gesture-arm' || d.mode === 'gesture-ring') {
+      if (d.pointerId !== undefined && d.pointerId !== e.pointerId) return;
+      const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+      const dx = x - d.x0!;
+      const dy = y - d.y0!;
+      if (d.mode === 'gesture-arm' && !shouldOpenGestureRing(dx, dy)) return;
+      d.mode = 'gesture-ring';
+      d.x = x;
+      d.y = y;
+      d.moved = true;
+      const context: GestureContextMode = propsRef.current.sketch ? 'sketch' : 'model';
+      const activeSector = computeGestureSectorIndex(dx, dy, gesturePrefs.sectorCount);
+      setGestureRing({
+        cx: d.x0!,
+        cy: d.y0!,
+        pointerX: x,
+        pointerY: y,
+        activeSector,
+        context,
+      });
+      return;
+    }
     const r = renderer.current; if (!r) return;
     const press = pointPress.current;
     if (press) {
@@ -1454,6 +1536,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
     }
     const d = drag.current; if (d.mode === 'gizmo' && d.pointerId !== e.pointerId) return;
+    if ((d.mode === 'gesture-arm' || d.mode === 'gesture-ring') && ((d.pointerId !== undefined && d.pointerId !== e.pointerId) || e.button !== 2)) return;
     if ((d.splineArm || d.mode === 'spline') && (d.splineArm?.pointerId ?? d.pointerId) !== e.pointerId) return;
     if (d.circleChord && d.circleChord.pointer !== e.pointerId) return;
     drag.current = { mode: null, x: 0, y: 0, moved: false };
@@ -1496,6 +1579,24 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       const mode: LassoSelectionMode = e.altKey ? 'remove' : e.shiftKey ? 'add' : (d.lassoMode ?? 'replace');
       lassoSelect(d.lassoPoints, mode);
       request(); return;
+    }
+    if (d.mode === 'gesture-ring') {
+      const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+      const context: GestureContextMode = propsRef.current.sketch ? 'sketch' : 'model';
+      const sector = computeGestureSectorIndex(x - d.x0!, y - d.y0!, gesturePrefs.sectorCount);
+      setGestureRing(null);
+      if (sector !== null) {
+        const slots = activeGestureSlots(gesturePrefs, context);
+        const actionId = slots[sector];
+        if (actionId) propsRef.current.onInvokeGestureCommand?.(actionId);
+      }
+      return;
+    }
+    if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && propsRef.current.sketch) {
+      const sk = propsRef.current.sketch;
+      const p = sketchPoint(x, y, w, h, sk.plane);
+      propsRef.current.onSketchContextMenu?.({ x: e.clientX, y: e.clientY }, p ? [snap(p[0]), snap(p[1])] : null);
+      return;
     }
     if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && !propsRef.current.sketch) {
       const r = renderer.current;
@@ -1578,6 +1679,11 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         if (input && gap) input.apply(sk, gap, pathGapAt(gap, sk, [p[0], p[1]], x, y));
         else propsRef.current.onSketchTrim?.(sk.tool as 'trim' | 'extend' | 'split', [p[0], p[1]], trimReach(x, y, w, h, sk));
         sketchDraft.current.trim = null;
+        request();
+        return;
+      }
+      if (sk.tool === 'text') {
+        propsRef.current.onSketchTextPlace?.(c);
         request();
         return;
       }
@@ -1838,8 +1944,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
     }
   };
-  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
-  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
+  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelGestureRing(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
+  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelGestureRing(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
   const onDoubleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     const p = propsRef.current, r = renderer.current; if (!r || p.sketch || p.placing) return;
     if (p.cage) {
@@ -1874,7 +1980,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     canvasHandlers: { onPointerDown, onPointerMove, onPointerLeave, onPointerUp, onPointerCancel, onLostPointerCapture, onDoubleClick, onWheel, onContextMenu },
     placementHandlers: { onDragOver, onDrop },
     overlay: { drag, gizmoHot, valueBox, sketchDraft, twoPointHover, bezierDraft, ellipseDraft, carc, liveShape, toolView, projector },
-    cancelGizmo, checkWorldAngleSource, listenForSketchKeys, resetSketchTool, startSketchPrimitiveAt,
+    gestureRing, cancelGestureRing, cancelGizmo, checkWorldAngleSource, listenForSketchKeys, resetSketchTool, startSketchPrimitiveAt,
     sketchPointFromClient: (event: { clientX: number; clientY: number }, plane: SketchPlane) => {
       const { x, y, w, h } = local(event);
       return sketchPoint(x, y, w, h, plane);

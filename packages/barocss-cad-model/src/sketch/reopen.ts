@@ -15,6 +15,7 @@ import { refusal } from '../engine/refusal';
 import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem, patternsWithoutCircle } from './linearPattern';
+import { sketchTextsToShapes } from './explodeText';
 
 type Params = Readonly<Record<string, number>>;
 
@@ -121,7 +122,7 @@ function bandSlots(node: Extract<SketchNode, { profile: 'band' }>): Slot[] {
 }
 function slotsOf(node: SketchNode): Slot[] {
   if (node.profile === 'band') return bandSlots(node);
-  if (node.profile === 'curve') return [];
+  if (node.profile === 'curve' || node.profile === 'text') return [];
   const into = (out: Record<string, unknown>, v: unknown) => Object.assign(out, v);
   const main: Slot = node.profile === 'rectangle' ? { slot: 'main', sig: 'rectangle', value: { min: node.min, max: node.max }, leaves: [...node.min, ...node.max], put: into }
     : node.profile === 'circle' ? { slot: 'main', sig: 'circle', value: { center: node.center, radius: node.radius }, leaves: [...node.center, node.radius], put: into }
@@ -338,7 +339,9 @@ export function mainShape(node: SketchNode): SketchShape | null {
       ...(node.samples !== undefined ? { samples: node.samples } : {}),
       ...(node.close !== undefined ? { close: node.close } : {}),
     };
-    case 'band': return null;
+    case 'band':
+    case 'text':
+      return null;
   }
 }
 
@@ -375,6 +378,7 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
   const node = resolveSketchDims(stored, params);
   // A band sketch (B1) holds only its construction sources; the band comes back resolved, its ids seed the fresh ones.
   if (node.profile === 'band') return { shape: null, done: constructionOf(node), band: node.band };
+  if (node.profile === 'text') return { shape: null, done: [...sketchTextsToShapes(node.texts, params), ...constructionOf(node)] };
   // Circles the outline keeps (and derived linear pattern copies) come back on it, not beside it.
   if (node.outline && (node.outline.patterns?.length || node.outline.rules?.some(r => r.kind === 'pcdx' || r.kind === 'pcdy'))) {
     const patErr = linearPatternsProblem(node.outline);
@@ -416,5 +420,5 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
   const done = loops.filter(x => !!x.s
     && !attached.some(c => sameCircle(x.s, c))
     && !derived.some(d => d.sideId === x.ids[0] || sameCircle(x.s, d))).map(x => ({ ...x.s!, ids: x.ids }) as SketchShape);
-  return { shape, done: [...done, ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
+  return { shape, done: [...done, ...sketchTextsToShapes(node.texts, params), ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
 }

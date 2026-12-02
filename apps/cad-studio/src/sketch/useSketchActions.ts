@@ -29,7 +29,16 @@ import { canonical } from '@barocss/cad-model/util/revision';
 import type { SketchShape } from '@barocss/cad-model/sketch/types';
 import type { Polygon } from '@barocss/cad-model/sketch/rules';
 import { bezierCurve, bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
-import { equationCurveError, equationCurveTo3D, evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
+import {
+  equationCurveError,
+  equationCurveTo3D,
+  evaluateEquationCurveShape,
+  explodeSketchDraftText,
+  explodeSketchTextShape,
+  sketchShapesToTexts,
+  sketchTextShapeError,
+  wellFormedEquationCurve,
+} from '@barocss/cad-model/sketch';
 import { circleCurve, curvesSource, edgeCurve, ellipseCurve, outlineCurve, type NurbsCurve } from '@barocss/cad-model/engine/curveSource';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { isDefaultPlane, offsetPlane, standardPlane, tiltPlane, xyPlane, type SketchPlane } from '@barocss/cad-model/sketch/plane';
@@ -91,13 +100,14 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
   const sketchToCurves = async () => {
     if (!sketch) return;
     const shapes = [...(sketch.done ?? []), ...(sketch.shape ? [sketch.shape] : [])], P = sketch.plane;
-    // (A Bézier or Equation Curve that makes no curve is refused here, not handed on to the direct geometry.)
+    // (A Bézier, Equation Curve, or unexploded Text that makes no curve is refused here, not handed on to direct geometry.)
     const refused = shapes.map(s => {
       if (s.kind === 'bezier') return bezierError(s.poles);
       if (s.kind === 'equation-curve') {
         if (!wellFormedEquationCurve(s)) return 'Equation curve has incomplete formulas or bounds.';
         return equationCurveError(s, doc.parameters);
       }
+      if (s.kind === 'text') return sketchTextShapeError(s);
       return null;
     }).find(Boolean);
     if (refused) { setToast({ title: 'Cannot make curves', hint: refused, detail: '' }); return; }
@@ -116,11 +126,12 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
               return [nurbs];
             })()
           : [])
+        : s.kind === 'text' ? explodeSketchTextShape(s).shapes.map(poly => outlineCurve(P, poly.points, poly.bulges, true))
         : s.kind === 'polygon' && s.ellipse && s.closed && ellipseMatches(s) ? [ellipseCurve(P, s.ellipse)]
         : s.kind === 'slot' ? (() => { const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1, n: [number, number] = [-(s.b[1] - s.a[1]) / l * s.r, (s.b[0] - s.a[0]) / l * s.r]; return [outlineCurve(P, [[s.a[0] - n[0], s.a[1] - n[1]], [s.b[0] - n[0], s.b[1] - n[1]], [s.b[0] + n[0], s.b[1] + n[1]], [s.a[0] + n[0], s.a[1] + n[1]]], [0, 1, 0, 1], true)]; })()
           : s.points.length >= 2 ? [outlineCurve(P, s.points, s.bulges, s.closed)] : []);
     if (!curves.length) { setToast({ title: 'Nothing to make curves of', hint: 'Draw lines, arcs, circles or Bézier curves in the sketch first.', detail: '' }); return; }
-    if (curves.length > 16) { setToast({ title: 'Too many shapes', hint: 'Make curves of at most 16 shapes at a time.', detail: '' }); return; }
+    if (curves.length > 64) { setToast({ title: 'Too many shapes', hint: 'Make curves of at most 64 outlines at a time.', detail: '' }); return; }
     const { importSource } = await loadDirect();
     const made = (doc.direct?.objects ?? []).filter(o => o.name.startsWith('Sketch curve')).length;
     // (The source refuses what it cannot hold, e.g. coordinates beyond 1e6 mm: a message, not an unhandled rejection.)
@@ -129,6 +140,17 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     catch (error) { setToast({ title: 'Cannot make curves', hint: error instanceof Error ? error.message : String(error), detail: '' }); return; }
     if (!commitDirect(next, next.objects.slice(doc.direct?.objects.length ?? 0).map(o => o.id))) return;
     setSketch(null);
+  };
+  /** Convert active or all sketch text entities into ordinary editable closed contours (single draft undo step). */
+  const explodeSketchText = (): boolean => {
+    if (!sketch || !ownsSketch()) return false;
+    const result = explodeSketchDraftText(sketch);
+    if ('error' in result) {
+      setToast({ title: 'Cannot explode text', hint: result.error, detail: '' });
+      return false;
+    }
+    commitDraft(sketch, { ...detachSketchLink(result.state), tool: 'select', picked: [], editDim: null });
+    return true;
   };
   /** Native coefficients when owned; existing line/circle display fallback is explicitly disclosed. */
   const edgesToCurves = async () => {
@@ -461,17 +483,34 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     // A band sketch holds the band and its construction sources only (the model refuses anything else, and a band that cannot be made).
     const banded = sketch.band ? bandSketchNode(shapes, sketch.band) : null;
     if (banded && 'error' in banded) { publishRefusal({ title: 'Cannot finish the band', hint: banded.error, detail: '' }); return; }
-    const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters));
-    if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
+    const textItems = banded ? [] : sketchShapesToTexts(shapes);
+    for (const shapeItem of shapes) {
+      if (shapeItem.kind === 'text') {
+        const err = sketchTextShapeError(shapeItem);
+        if (err) { publishRefusal({ title: 'Finish text first', hint: err, detail: '' }); return; }
+      }
+    }
+    const hasGeometry = shapes.some(x => !x.construction && x.kind !== 'bezier' && x.kind !== 'text');
+    let baseProfileNode: SketchNode;
+    let joinedEquationCurveUsed = false;
+    let profileKindForBezier: SketchNode['profile'] = 'text';
+    if (!banded && !hasGeometry && textItems.length > 0) {
+      baseProfileNode = { kind: 'sketch', profile: 'text', texts: textItems } as SketchNode;
+    } else {
+      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters));
+      if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
+      profileKindForBezier = profile.node.profile;
+      joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
+      baseProfileNode = textItems.length > 0 ? { ...profile.node, texts: textItems } as SketchNode : profile.node;
+    }
     // Construction shapes, Béziers, and standalone open Equation Curves are kept with the sketch. A joined open Equation Curve consumed by profile: 'loop' is not duplicated into construction.
-    const joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
     let refs = banded ? [] : shapes
-      .filter(x => x.construction || (x.kind === 'bezier' && profile.node.profile !== 'curve')
+      .filter(x => (x.construction && x.kind !== 'text') || (x.kind === 'bezier' && profileKindForBezier !== 'curve')
         || (x.kind === 'equation-curve' && !shapeNode(x, doc.parameters) && !joinedEquationCurveUsed))
       .map(x => x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x);
     const storedSketch = sketch.editNode === undefined ? undefined : doc.nodes[sketch.editNode];
     if (!banded && storedSketch?.kind === 'sketch') refs = preserveConstruction((storedSketch.construction ?? []) as SketchShape[], authored, refs);
-    const node = refs.length ? { ...profile.node, construction: refs } as SketchNode : profile.node;
+    const node = refs.length ? { ...baseProfileNode, construction: refs } as SketchNode : baseProfileNode;
     const face = sketch.anchor;
     const pocketFloor = !sketch.association && node.profile === 'rectangle' && !node.regions?.length && !node.holes?.length
       && face?.kind === 'face' && !face.offset && !face.angle
@@ -536,5 +575,5 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
 
   const finishError = sketch && finishRefusal?.generation === sketchGeneration.current ? finishRefusal.message : null;
   const finishOpenChainToken = sketch && finishRefusal?.generation === sketchGeneration.current ? (finishRefusal.openChainToken ?? null) : null;
-  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, edgesToCurves, offsetSketch, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
+  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, explodeSketchText, edgesToCurves, offsetSketch, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
 }

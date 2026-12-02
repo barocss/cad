@@ -11,7 +11,15 @@ export { stepGeometryRecipeKey } from './step-import.js';
 export { exportIGES, type IGESObjectReport, type IGESExportReport } from './iges.js';
 export { importIGES, validateIGESImport, IGESImportError, IGESImportDiagnosticCode } from './iges-import.js';
 export type { IGESImportOptions, IGESImportEntity, IGESImportReport, IGESImportResult } from './iges-import.js';
-export { encodeBinaryStl } from './stl.js';
+export {
+  encodeBinaryStl,
+  encodeAsciiStl,
+  encodeNamedFaceAsciiStl,
+  sanitizeStlSolidName,
+  transformStlPositions,
+  type AsciiStlFaceGroup,
+  type AsciiStlOptions,
+} from './stl.js';
 export { stlToStep, type StlToStepOptions } from './stl-to-step.js';
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './dxf-writer.js';
 export type {

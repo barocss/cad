@@ -384,6 +384,18 @@ export function offsetFaceDescription(ctx: Ctx, fallback = ''): string {
   return `${end ? end + ' · ' : ''}${face.name} · Outward ${direction}`;
 }
 
+function isBaseFeatureOffsetChain(nodes: readonly { kind?: string; parent?: { node: number } }[], index: number): boolean {
+  let cursor = nodes[index];
+  const seen = new Set<number>();
+  let idx = index;
+  while (cursor?.kind === 'offset-face' && cursor.parent && !seen.has(idx)) {
+    seen.add(idx);
+    idx = cursor.parent.node;
+    cursor = nodes[idx];
+  }
+  return cursor?.kind === 'base-feature';
+}
+
 /** Move an admitted native face along its signed normal. */
 export const offsetFaceCommand: Command = {
   id: 'offset-face', label: 'Offset face', icon: 'cad-extrude', group: 'modify', keywords: 'move face push pull offset direct edit press',
@@ -413,9 +425,10 @@ export const offsetFaceCommand: Command = {
         return no('Pick the other original wall, or pair an original wall with the upper cap.');
       exactWall = expected === 'cylinder';
     }
+    const baseFeatureBacked = ref?.side === 'solid' && isBaseFeatureOffsetChain(ctx.doc.nodes, ref.node);
     const cylinder = face.exact?.kind === 'cylinder' && body.ref?.side === 'solid'
       && (exactWall || isCylinderReplacementSource(ctx.doc.nodes, body.ref.node) || isBoredPlateHole(ctx.doc.nodes, body.ref.node)
-        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node));
+        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node) || baseFeatureBacked);
     if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return no(unsupportedFace);
     let matches = 0;
     for (const candidate of ctx.bodies) if (candidate.key === body.key) matches++;

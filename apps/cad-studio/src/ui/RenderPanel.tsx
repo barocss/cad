@@ -16,13 +16,23 @@ export function changeRenderLights(render: RenderSettings, lights: readonly Rend
   onChange({ ...render, lights: [...lights] });
 }
 
+export interface RenderPanelShotsActions {
+  count: number;
+  max: number;
+  capturing: boolean;
+  compareActive: boolean;
+  onCapture(): void;
+  onRecordShot(blob: Blob, options: { method: 'raster' | 'path-tracing'; width?: number; height?: number; samples?: number; denoised?: boolean }): Promise<unknown> | void;
+  onToggleCompare(): void;
+}
+
 /**
  * The Render workspace's panel: the appearance of the selected bodies (or of every body without one),
  * the lights, the environment and the saved camera. Every change is one undoable edit of the settings. O16: the
  * contents on shadcn (Button, Input, NativeSelect, FIELD / NUM / SLIDER rows); the shell (its title and Export image),
  * the tabs, the colour and range inputs and the source editors are the studio's.
  */
-export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, imageName, onError }: {
+export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, imageName, onError, shots }: {
   render: RenderSettings;
   /** Body keys the appearance edits apply to; empty: the default appearance. */
   selectedKeys: string[];
@@ -44,6 +54,7 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   onCreatePathTrace(): Promise<RenderPathTraceSession>;
   imageName: string;
   onError?(message: string): void;
+  shots?: RenderPanelShotsActions;
 }) {
   const [method, setMethod] = useState<'raster' | 'path-tracing'>('raster');
   const [traceSamples, setTraceSamples] = useState(0), [tracePreviewSamples, setTracePreviewSamples] = useState(0), [traceRunning, setTraceRunning] = useState(false), [traceBusy, setTraceBusy] = useState(false);
@@ -51,9 +62,11 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   const trace = useRef<RenderPathTraceSession | null>(null), traceEpoch = useRef(0), tracePreview = useRef<HTMLCanvasElement | null>(null);
   const queuedCapture = useRef<RenderPathTraceSession | null>(null);
   const denoiseRef = useRef(true), captureInFlight = useRef<RenderPathTraceSession | null>(null), lastPreview = useRef(0);
+  const lastRecordedTrace = useRef<{ session: RenderPathTraceSession; samples: number } | null>(null);
   const disposeTrace = () => {
     traceEpoch.current++;
     const session = trace.current; trace.current = null;
+    lastRecordedTrace.current = null;
     if (session) { session.stop(); session.dispose(); }
   };
   useEffect(() => () => { disposeTrace(); }, []);
@@ -76,6 +89,25 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
       }
     }
   };
+  const saveTraceShot = async (dedupeStop = false) => {
+    const session = trace.current, epoch = traceEpoch.current;
+    if (!session || !session.samples || !shots?.onRecordShot) return;
+    if (dedupeStop && lastRecordedTrace.current?.session === session && lastRecordedTrace.current.samples === session.samples) return;
+    try {
+      const captured = await captureTracePng(session, denoiseRef.current);
+      if (traceEpoch.current !== epoch || trace.current !== session) return;
+      lastRecordedTrace.current = { session, samples: captured.samples };
+      await shots.onRecordShot(captured.blob, {
+        method: 'path-tracing',
+        width: captured.width,
+        height: captured.height,
+        samples: captured.samples,
+        denoised: denoiseRef.current,
+      });
+    } catch (error) {
+      if (traceEpoch.current === epoch && trace.current === session) setTraceError(error instanceof Error ? error.message : String(error));
+    }
+  };
   const startTrace = async () => {
     disposeTrace(); const epoch = traceEpoch.current;
     setTraceSamples(0); setTracePreviewSamples(0); setTraceError(null); setTraceBusy(true); setTraceRunning(false);
@@ -96,20 +128,19 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   };
   const stopTrace = () => {
     if (!trace.current) { disposeTrace(); setTraceBusy(false); }
-    else trace.current.stop();
+    else {
+      trace.current.stop();
+      if (trace.current.samples > 0) void saveTraceShot(true);
+    }
     setTraceRunning(false);
   };
   const exportStill = async () => {
     const session = trace.current, epoch = traceEpoch.current;
     if (!session || !session.samples) return;
     try {
-      const frame = await session.capture(denoiseRef.current);
+      const captured = await captureTracePng(session, denoiseRef.current);
       if (traceEpoch.current !== epoch || trace.current !== session) return;
-      const canvas = new OffscreenCanvas(frame.width, frame.height);
-      canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(frame.data), frame.width, frame.height), 0, 0);
-      const blob = await canvas.convertToBlob({ type: 'image/png' });
-      if (traceEpoch.current !== epoch || trace.current !== session) return;
-      const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = imageName; link.click();
+      const url = URL.createObjectURL(captured.blob), link = document.createElement('a'); link.href = url; link.download = imageName; link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) { if (traceEpoch.current === epoch) setTraceError(error instanceof Error ? error.message : String(error)); }
   };
@@ -198,7 +229,14 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   return (
     <aside className="card props render-panel" aria-label="Render">
       <div className="card-title">RENDER
-        <button className="tool tiny" aria-label="Export image" title="Export the view as a PNG" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void exportStill(); else onExport(); }}><Icon name="photo_camera" small /></button></div>
+        <span className="flex items-center gap-1">
+          {shots && <>
+            <button type="button" className="tool tiny" aria-label="Save render shot" title="Capture shot into session history" disabled={!available || !geometryReady || shots.capturing || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void saveTraceShot(false); else shots.onCapture(); }}><Icon name="add_to_photos" small /></button>
+            <button type="button" className={'tool tiny' + (shots.compareActive ? ' on' : '')} aria-label="Toggle render compare" aria-pressed={shots.compareActive} title="Compare shots with wipe slider" disabled={shots.count === 0 && !shots.compareActive} onClick={shots.onToggleCompare}><Icon name="compare" small /></button>
+          </>}
+          <button className="tool tiny" aria-label="Export image" title="Export the view as a PNG" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || (method === 'path-tracing' && !traceSamples)} onClick={() => { if (method === 'path-tracing') void exportStill(); else onExport(); }}><Icon name="photo_camera" small /></button>
+        </span>
+      </div>
       {!available && <div id={unavailableId} tabIndex={0} role="status" className="empty">Rendering, image export and picking focus need WebGPU. The modelling viewport stays interactive. You can still edit and save render settings.</div>}
       <label className={FIELD}><span>Render method</span><NativeSelect className={CONTROL} aria-label="Render method" value={method} onChange={event => {
         disposeTrace(); setTraceRunning(false); setTraceBusy(false); setTraceSamples(0); setTracePreviewSamples(0); setTraceError(null); setMethod(event.target.value as typeof method);
@@ -209,6 +247,7 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
         <div className="flex flex-wrap gap-1">
           <Button variant="ghost" aria-label="Start path tracing" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || traceRunning || traceBusy} onClick={() => { void startTrace(); }}>Start</Button>
           <Button variant="ghost" aria-label="Stop path tracing" disabled={!traceRunning && !traceBusy} onClick={stopTrace}>Stop</Button>
+          {shots && available && <Button variant="ghost" aria-label="Save path trace shot" disabled={!geometryReady || !traceSamples} onClick={() => { void saveTraceShot(false); }}>Save shot</Button>}
         </div>
         {available && <output aria-label="Path trace samples">{traceBusy ? 'Preparing still…' : `${traceSamples} samples`}</output>}
         {available && <label className={FIELD}><span>Denoise still</span><input type="checkbox" className={TICK} aria-label="Denoise still" checked={denoise} onChange={event => {
@@ -454,6 +493,23 @@ function SourceTab({ render, onChange }: { render: RenderSettings; onChange(next
     </div>)}
     <Button variant="ghost" onClick={addMaterial}>Add material</Button>
   </div>;
+}
+
+/** Capture a PNG blob from an active PathTraceSession and immediately zero out its temporary canvas. */
+async function captureTracePng(
+  session: RenderPathTraceSession,
+  denoise: boolean,
+): Promise<{ blob: Blob; width: number; height: number; samples: number }> {
+  const frame = await session.capture(denoise);
+  const canvas = new OffscreenCanvas(frame.width, frame.height);
+  try {
+    canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(frame.data), frame.width, frame.height), 0, 0);
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    return { blob, width: frame.width, height: frame.height, samples: frame.samples };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /** An image file as a data URL for a texture, at most `most` (1024) pixels across (PNG keeps transparency; others JPEG). */

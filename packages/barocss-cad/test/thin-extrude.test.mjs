@@ -11,6 +11,15 @@ import {
   outputOf,
   saveCadPart,
   loadCadPart,
+  exportStep,
+  importStep,
+  faceGeometry,
+  evaluateCurve,
+  evaluateSurface,
+  curveDomain,
+  surfaceDomain,
+  CadPartError,
+  CAD_ERROR_CODES,
   CAD_REFUSAL_CODES,
 } from '../dist/index.js';
 import {
@@ -362,4 +371,302 @@ test('facade API: part().thinExtrude with openPolygon, open SketchPath, and clos
     () => part().thinExtrude(sketch(Plane.XY).openPolygon([[0, 0], [10, 0]]), { h: 8, wallThickness: -1 }),
     err => err instanceof BarocssError,
   );
+});
+
+function unitVec3(v) {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function planeResidual(p, origin, unitNormal) {
+  return Math.abs(
+    (p[0] - origin[0]) * unitNormal[0]
+    + (p[1] - origin[1]) * unitNormal[1]
+    + (p[2] - origin[2]) * unitNormal[2],
+  );
+}
+
+function faceBoundaryEdges(brep, face) {
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const edges = [];
+  for (const lid of face.loops) {
+    const loop = loopById.get(lid);
+    for (const cid of loop.coedges) {
+      edges.push(edgeById.get(ceById.get(cid).edge));
+    }
+  }
+  return edges;
+}
+
+function assertObliqueTargetCap(brep, planeOrigin, planeNormal, startZ, expectedExtremeZ, expectedFaceCount, label) {
+  assertStrictValid(brep, label);
+  assert.equal(brep.faces.length, expectedFaceCount, `${label}: expected ${expectedFaceCount} faces (no surviving raw horizontal cap)`);
+
+  const nTarget = unitVec3(planeNormal);
+  const startFaces = [];
+  const targetFaces = [];
+  const rawHorizCapFaces = [];
+
+  for (const face of brep.faces) {
+    const geom = faceGeometry(face);
+    if (geom.kind !== 'plane') continue;
+    const fn = unitVec3(geom.n);
+    const isHoriz = Math.abs(Math.abs(fn[2]) - 1) <= 1e-6;
+    if (isHoriz && Math.abs(geom.o[2] - startZ) <= 1e-5) {
+      startFaces.push(face);
+    } else if (isHoriz) {
+      rawHorizCapFaces.push(face);
+    } else if (Math.abs(fn[0] * nTarget[0] + fn[1] * nTarget[1] + fn[2] * nTarget[2]) >= 1 - 1e-6) {
+      targetFaces.push(face);
+    }
+  }
+
+  assert.equal(rawHorizCapFaces.length, 0, `${label}: found unexpected horizontal non-start cap(s): ${rawHorizCapFaces.map(f => f.name ?? f.id).join(', ')}`);
+  assert.equal(startFaces.length, 1, `${label}: expected 1 start cap at z=${startZ}`);
+  assert.equal(targetFaces.length, 1, `${label}: expected 1 oblique target cap face`);
+
+  const targetFace = targetFaces[0];
+  assert.notEqual(targetFace.surface.kind, 'facets', `${label}: target cap must be analytic plane`);
+  const { u, v } = surfaceDomain(targetFace.surface);
+  const midPt = evaluateSurface(targetFace.surface, 0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1]));
+  assert.ok(planeResidual(midPt, planeOrigin, nTarget) < 1e-6, `${label}: target face surface midpoint residual`);
+
+  for (const edge of faceBoundaryEdges(brep, targetFace)) {
+    const [t0, t1] = curveDomain(edge.curve);
+    for (let k = 0; k <= 8; k++) {
+      const pt = evaluateCurve(edge.curve, t0 + ((t1 - t0) * k) / 8);
+      const res = planeResidual(pt, planeOrigin, nTarget);
+      assert.ok(res < 1e-5, `${label}: target cap edge ${edge.id} residual ${res}`);
+    }
+  }
+
+  const nonStartVerts = brep.vertices.filter(vt => Math.abs(vt.point[2] - startZ) > 1e-4);
+  assert.ok(nonStartVerts.length > 0, `${label}: expected non-start vertices`);
+  for (const vt of nonStartVerts) {
+    const res = planeResidual(vt.point, planeOrigin, nTarget);
+    assert.ok(res < 1e-6, `${label}: non-start vertex (${vt.point.join(',')}) residual ${res}`);
+  }
+
+  const box = bboxOf(brep);
+  const actualExtreme = expectedExtremeZ >= startZ ? box.max[2] : box.min[2];
+  assert.ok(
+    Math.abs(actualExtreme - expectedExtremeZ) < 1e-4,
+    `${label}: expected extreme Z ${expectedExtremeZ}, got ${actualExtreme}`,
+  );
+}
+
+test('thinExtrude to-object (#1378): outward draft 0/-2/-10/-25 deg to oblique plane + horizontal control + native & STEP round-trip', () => {
+  const obliquePlane = { origin: [0, 0, 10], normal: [0, -1, 1], xAxis: [1, 0, 0] };
+
+  for (const draft of [0, -2, -10, -25]) {
+    const doc = {
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [20, 0]], closed: false },
+        {
+          id: 'wall',
+          kind: 'thin-extrude',
+          sketch: 'sk',
+          extent: 'to-object',
+          wallThickness: 2,
+          wallSide: 'symmetric',
+          endCap: 'miter',
+          draft,
+          toObject: { plane: obliquePlane },
+        },
+      ],
+    };
+
+    const k = Math.tan((-draft * Math.PI) / 180);
+    const expectedMaxZ = 11 / (1 - k);
+    if (draft === -25) {
+      assert.ok(Math.abs(expectedMaxZ - 20.6111258111) < 1e-6);
+    }
+
+    const snap = evaluateCadPart(doc);
+    const out = outputOf(snap, 'wall');
+    const nativeRt = outputOf(loadCadPart(saveCadPart(snap)), 'wall');
+    const stepRt = importStep(exportStep(out));
+
+    assertObliqueTargetCap(out.brep, obliquePlane.origin, obliquePlane.normal, 0, expectedMaxZ, 6, `draft=${draft} direct`);
+    assertObliqueTargetCap(nativeRt.brep, obliquePlane.origin, obliquePlane.normal, 0, expectedMaxZ, 6, `draft=${draft} native-rt`);
+    assertObliqueTargetCap(stepRt, obliquePlane.origin, obliquePlane.normal, 0, expectedMaxZ, 6, `draft=${draft} step-rt`);
+  }
+
+  // Horizontal plane control: draft -25 deg to flat Z = 10
+  const flatDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [20, 0]], closed: false },
+      {
+        id: 'wall',
+        kind: 'thin-extrude',
+        sketch: 'sk',
+        extent: 'to-object',
+        wallThickness: 2,
+        wallSide: 'symmetric',
+        endCap: 'miter',
+        draft: -25,
+        toObject: { plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      },
+    ],
+  };
+  const flatSnap = evaluateCadPart(flatDoc);
+  const flatOut = outputOf(flatSnap, 'wall');
+  const flatNative = outputOf(loadCadPart(saveCadPart(flatSnap)), 'wall');
+  const flatStep = importStep(exportStep(flatOut));
+  const expectedExpand = 10 * Math.tan((25 * Math.PI) / 180);
+  for (const [tag, brep] of [['flat-direct', flatOut.brep], ['flat-native', flatNative.brep], ['flat-step', flatStep]]) {
+    assertStrictValid(brep, tag);
+    assert.equal(brep.faces.length, 6, `${tag}: expected 6 faces`);
+    const b = bboxOf(brep);
+    assert.ok(Math.abs(b.min[2] - 0) < 1e-6 && Math.abs(b.max[2] - 10) < 1e-6, `${tag}: z bounds`);
+    assert.ok(Math.abs(b.max[1] - (1 + expectedExpand)) < 1e-5, `${tag}: outward Y expansion`);
+    assert.ok(Math.abs(b.min[1] + (1 + expectedExpand)) < 1e-5, `${tag}: outward -Y expansion`);
+    for (const vt of brep.vertices) {
+      assert.ok(Math.abs(vt.point[2]) < 1e-6 || Math.abs(vt.point[2] - 10) < 1e-6, `${tag}: vertex z=${vt.point[2]}`);
+    }
+  }
+});
+
+test('thinExtrude to-object (#1378): diverging outward draft refusals, negative dir, curved arc, and solid target', () => {
+  const makeObliquePart = (draft, plane = { origin: [0, 0, 10], normal: [0, -1, 1], xAxis: [1, 0, 0] }) => ({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [20, 0]], closed: false },
+      {
+        id: 'wall',
+        kind: 'thin-extrude',
+        sketch: 'sk',
+        extent: 'to-object',
+        wallThickness: 2,
+        wallSide: 'symmetric',
+        endCap: 'miter',
+        draft,
+        toObject: { plane },
+      },
+    ],
+  });
+
+  // Parallel (-45 deg vs 45 deg plane) and steeper (-50 deg) outward draft must refuse cleanly.
+  for (const draft of [-45, -50]) {
+    assert.throws(
+      () => evaluateCadPart(makeObliquePart(draft)),
+      err => err instanceof CadPartError && err.code === 'GEOMETRY' && err.details.category === 'GEOMETRY',
+    );
+    assert.throws(
+      () => thinExtrude({
+        segments: [{ kind: 'line', start: [0, 0], end: [20, 0] }],
+        closed: false,
+        wallThickness: 2,
+        wallSide: 'symmetric',
+        endCap: 'miter',
+        extent: 'to-object',
+        draft,
+        toObject: { plane: { point: [0, 0, 10], normal: [0, -1, 1] } },
+      }),
+      err => isThinExtrudeError(err) && err.refusal === 'GEOMETRY' && CAD_ERROR_CODES.includes(err.code),
+    );
+  }
+
+  // Corner-driven diagonal divergence: face slope tan(40°) * ||h|| < 1, but miter corner velocity (k, k) · h > 1.
+  assert.throws(
+    () => evaluateCadPart(makeObliquePart(-40, { origin: [0, 0, 10], normal: [-0.7, -0.7, 1], xAxis: [1, 0, 0.7] })),
+    err => err instanceof CadPartError && err.code === 'GEOMETRY' && err.details.category === 'GEOMETRY',
+  );
+
+  // Negative extrusion direction (-Z) with -25 deg outward draft to oblique plane z = -10 - y
+  const negSnap = evaluateCadPart(makeObliquePart(-25, { origin: [0, 0, -10], normal: [0, -1, -1], xAxis: [1, 0, 0] }));
+  const negOut = outputOf(negSnap, 'wall');
+  const expectedNegMinZ = -(11 / (1 - Math.tan((25 * Math.PI) / 180)));
+  assertObliqueTargetCap(negOut.brep, [0, 0, -10], [0, -1, -1], 0, expectedNegMinZ, 6, 'neg-dir-direct');
+  assertObliqueTargetCap(importStep(exportStep(negOut)), [0, 0, -10], [0, -1, -1], 0, expectedNegMinZ, 6, 'neg-dir-step');
+
+  // Curved open arc with round caps and -20 deg outward draft to oblique plane z = 20 + 0.4 y
+  const arcDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'sk',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [{ kind: 'arc', start: [20, 0], end: [0, 20], center: [0, 0], direction: 'ccw' }],
+        closed: false,
+      },
+      {
+        id: 'wall',
+        kind: 'thin-extrude',
+        sketch: 'sk',
+        extent: 'to-object',
+        wallThickness: 2,
+        wallSide: 'symmetric',
+        endCap: 'round',
+        draft: -20,
+        toObject: { plane: { origin: [0, 0, 20], normal: [0, -0.4, 1], xAxis: [1, 0, 0] } },
+      },
+    ],
+  };
+  const arcSnap = evaluateCadPart(arcDoc);
+  const arcOut = outputOf(arcSnap, 'wall');
+  const arcRt = outputOf(loadCadPart(saveCadPart(arcSnap)), 'wall');
+  const arcStep = importStep(exportStep(arcOut));
+  const arcPlaneNorm = unitVec3([0, -0.4, 1]);
+  for (const [label, brep] of [['arc-direct', arcOut.brep], ['arc-native', arcRt.brep], ['arc-step', arcStep]]) {
+    assertStrictValid(brep, label);
+    const nonStart = brep.vertices.filter(vt => Math.abs(vt.point[2]) > 1e-4);
+    assert.ok(nonStart.length > 0, `${label}: non-start vertices`);
+    for (const vt of nonStart) {
+      assert.ok(planeResidual(vt.point, [0, 0, 20], arcPlaneNorm) < 1e-5, `${label}: vertex residual`);
+    }
+  }
+
+  // Tilted solid body target (both face selection and solid target) with -25 deg draft
+  const slabDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'slab_sk',
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [-30, -30],
+        max: [50, 30],
+        plane: { origin: [0, 0, 10], normal: [0, -1, 1], xAxis: [1, 0, 0] },
+      },
+      { id: 'slab', kind: 'extrude', sketch: 'slab_sk', height: 4 },
+      { id: 'sk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [20, 0]], closed: false },
+      {
+        id: 'wall',
+        kind: 'thin-extrude',
+        sketch: 'sk',
+        extent: 'to-object',
+        wallThickness: 2,
+        wallSide: 'symmetric',
+        endCap: 'miter',
+        draft: -25,
+        toObject: 'slab',
+      },
+    ],
+  };
+  const slabSnap = evaluateCadPart(slabDoc);
+  const slabOut = outputOf(slabSnap, 'wall');
+  const expectedSlabMaxZ = 11 / (1 - Math.tan((25 * Math.PI) / 180));
+  assertObliqueTargetCap(slabOut.brep, [0, 0, 10], [0, -1, 1], 0, expectedSlabMaxZ, 6, 'solid-target-direct');
+  assertObliqueTargetCap(importStep(exportStep(slabOut)), [0, 0, 10], [0, -1, 1], 0, expectedSlabMaxZ, 6, 'solid-target-step');
 });

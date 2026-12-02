@@ -1,6 +1,6 @@
 // Pure AST / feature-node schema types for barocss-cad-model documents.
 import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
-import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type { BendTable, Brep, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, CadPartPathSegment, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -202,7 +202,8 @@ export interface SketchOutline {
   /** An ellipse outline's definition (centre, semi-axes in mm, the first axis's angle in degrees), kept while the points still are what it makes. */
   ellipse?: { center: [number, number]; rx: number; ry: number; angle: number };
 }
-export interface BodyLook { name?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string> }
+export interface PrintFaceRef { readonly face: string; readonly normal: readonly [number, number, number] }
+export interface BodyLook { name?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef }
 export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden' | 'ghost' | 'opacity'>;
 export interface Made { command: string; values: Record<string, number | string>; nodes?: number }
 /** One explicit same-document planar face outline and its inward offset. */
@@ -213,7 +214,18 @@ export interface SketchBand { version: 1; id: string; sources: string[]; offset?
 /** Driving lengths and axis locks for a secondary material loop, in its native side order. */
 export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
 export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+export interface SketchTextItem {
+  text: string;
+  font: FontSource;
+  size: Dim;
+  at: [Dim, Dim];
+  angle?: number;
+  tracking?: Dim;
+  tolerance: number;
+  construction?: true;
+  id?: string;
+}
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];
@@ -246,7 +258,8 @@ export type SketchNode =
       samples?: number;
       close?: EquationCurveCloseMode;
     } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane);
+  | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'text'; texts: SketchTextItem[] } & OnPlane);
 
 /** Numeric authored geometry for the one-line named driving-length contract. */
 type NumericSketchValue<T> = T extends Dim ? number : T extends readonly unknown[] ? { [K in keyof T]: NumericSketchValue<T[K]> } : T extends object ? { [K in keyof T]: NumericSketchValue<T[K]> } : T;
@@ -546,6 +559,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; pathNode?: number; pathPiece?: number; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'import'; name: string; step: string; solids?: number }
+  | { kind: 'base-feature'; name: string; brep: Brep; units?: 'mm' }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
@@ -555,6 +569,44 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
   | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | {
+      kind: 'sheet-path-flange';
+      parent?: BodyRef;
+      edges?: string[];
+      sketch?: number;
+      segments?: CadPartPathSegment[];
+      path?: [Dim, Dim][];
+      closed?: boolean;
+      plane?: DocPlane;
+      side?: 'left' | 'right';
+      direction?: 'up' | 'down';
+      width?: Dim;
+      height?: Dim;
+      length?: Dim;
+      angle?: number;
+      angleDegrees?: number;
+      thickness?: Dim;
+      bendRadius?: Dim;
+      kFactor?: number;
+      bendTable?: BendTable;
+      measure?: 'outer' | 'inner' | 'tangent';
+      position?: 'material-inside' | 'material-outside' | 'bend-outside';
+    }
+  | {
+      kind: 'sheet-bead';
+      parent: BodyRef;
+      face: string;
+      sketch?: number;
+      segments?: CadPartPathSegment[];
+      path?: [Dim, Dim][];
+      closed?: boolean;
+      width: Dim;
+      depth: Dim;
+      draftAngle?: number;
+      filletRadius?: Dim;
+      endCondition?: 'rounded' | 'lance' | 'flat';
+      direction?: 'up' | 'down';
+    }
   | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
   | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }
   | { kind: 'dogbone'; parent: BodyRef; edges?: string[]; faces?: string[]; bitDiameter: Dim; style?: 'classic-dogbone' | 't-bone' | 'minimal'; flip?: boolean }

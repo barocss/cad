@@ -51,7 +51,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     libraryOpen, setLibraryOpen, paramsOpen,
     stepsShown, stepsPanel,
-    render, renderGeometryReady, commitRender, exportImage, fov, setFov,
+    render, renderGeometryReady, renderShots, commitRender, exportImage, fov, setFov,
     measurementReadouts, cutDraft, cutEditor, nestedPartPanel, groupMoveBlocked,
     canChangeDocument, commit, commitInstances, commitParts, commitAssembly, commitDirect,
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
@@ -76,6 +76,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
     activeDomainPacks, manufactureTab, selectManufactureTab,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
+    applyPrintFace, resetBodyPrintFace, printFaceControls,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
@@ -154,6 +155,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               gap: sketchSession.pathGap,
               scan: sketchSession.overlaidLines,
               openEnds: sketchSession.openEnds,
+              textAnchorHint: sketchSession.textAnchor,
             }}
             edit={{
               place: sketchSession.sketchActions.placeSketch,
@@ -162,6 +164,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onOffset: sketchSession.sketchActions.offsetSketch,
               onLinkedInset: sketchSession.sketchActions.linkSketchInset,
               onToCurves: sketchSession.sketchActions.sketchToCurves,
+              onExplodeText: sketchSession.sketchActions.explodeSketchText,
+              onAddAnotherText: sketchSession.addAnotherText,
               onUseOutline: sketchSession.sketchActions.useFaceOutline,
               onFinishOpenPath: () => sketchSession.finishSketch({ allowOpen: true }),
               band: {
@@ -176,6 +180,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         {surface === 'render' && (
           <Suspense fallback={null}>
             <RenderPanel
+              key={docGeneration}
               render={render}
               lookDisabled={renderKeysOf(instanceSel).mode === 'disabled' && !selectedBodies(selection).length}
               note={renderKeysOf(instanceSel).nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined}
@@ -187,6 +192,15 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               selectedKeys={[...selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k), ...renderKeysOf(instanceSel).keys]}
               onChange={commitRender}
               onExport={exportImage}
+              shots={{
+                count: renderShots.shots.length,
+                max: renderShots.maxShots,
+                capturing: renderShots.capturing,
+                compareActive: renderShots.compare.active,
+                onCapture: () => { void renderShots.captureLiveShot(); },
+                onRecordShot: (blob, options) => renderShots.recordRenderedShot(blob, options),
+                onToggleCompare: () => renderShots.toggleCompare(),
+              }}
               fov={fov}
               onPickFocus={done => viewport.current?.pickRenderFocus(done)}
               onCreatePathTrace={() => viewport.current?.createRenderPathTrace() ?? Promise.reject(new Error('The viewport is not ready.'))}
@@ -215,6 +229,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               reason: printReason,
               warnings: printWarnings,
               scopeHint: printScopeHint,
+              printFace: printFaceControls,
             }}
             cam={{
               options: camOptions,
@@ -225,6 +240,18 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             exports={{
               threeMf: () => void exportThreeMf(),
               stl: askStlExport,
+              threeMfObjectsMode: modelExports.threeMfObjectsMode,
+              onThreeMfObjectsMode: modelExports.setThreeMfObjectsMode,
+              threeMfEmbedThumbnail: modelExports.threeMfEmbedThumbnail,
+              onThreeMfEmbedThumbnail: modelExports.setThreeMfEmbedThumbnail,
+              slicer: {
+                config: modelExports.slicerConfig,
+                busy: modelExports.slicerBusy,
+                lastHandoff: modelExports.lastSlicerHandoff,
+                fileName,
+                onConfig: modelExports.updateSlicerConfig,
+                onSend: () => { void modelExports.sendToSlicer(); },
+              },
             }}
             sheet={{
               hasSheetBody: !!firstSheetBody,
@@ -456,6 +483,10 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               setFlatView,
               setCutListView,
               separate,
+              printFace: {
+                apply: (body, faceIndex) => { void applyPrintFace(body, faceIndex); },
+                reset: body => { void resetBodyPrintFace(body); },
+              },
               vertexExtrude,
               matchBoxDimensions,
             }}

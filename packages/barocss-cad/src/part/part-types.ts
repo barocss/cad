@@ -74,6 +74,9 @@ export type CadPartLoopSegment =
       readonly controlPoints: readonly CadPartPoint2[];
       readonly weights?: readonly number[];
     };
+export type CadPartPathSegment =
+  | { readonly kind: 'line'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2 }
+  | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' };
 type Base = { readonly id: string };
 /**
  * Where a sketch lies: its X runs along `xAxis` and its Y along normal × xAxis from `origin`, and its
@@ -355,6 +358,11 @@ export type CadPartFeature = Base & (
    * solid of the file is its own part (`id/k`, in file order) instead of one body holding them all.
    */
   | { readonly kind: 'import'; readonly step: string; readonly each?: boolean }
+  /**
+   * A frozen direct-edit base body (`Remove History`): preserves an exact evaluated B-rep (topology, surfaces,
+   * curves, persistent face/edge names, analytic descriptors, lineage, and units) without upstream history.
+   */
+  | { readonly kind: 'base-feature'; readonly name?: string; readonly brep: Brep; readonly units?: 'mm' }
   /**
    * A closed triangle mesh (an STL or OBJ file's, in mm): `positions` x, y, z per vertex, `indices` three a
    * triangle. `representation: 'facets'` (new imports, F0): facet faces, the mesh grouped into regions named
@@ -784,6 +792,10 @@ export type CadPartFeature = Base & (
    */
   | { readonly kind: 'sheet-corner-relief'; readonly target: string; readonly corner: string; readonly shape: 'square' | 'round'; readonly size: CadPartDim }
   | { readonly kind: 'sheet-flange'; readonly target: string; readonly edge: string; readonly length: CadPartDim; readonly angle?: number; readonly bendRadius?: CadPartDim; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside'; readonly offsets?: readonly [CadPartDim, CadPartDim]; readonly relief?: { readonly kind: 'rectangular' | 'obround'; readonly width: CadPartDim; readonly depth: CadPartDim } | { readonly kind: 'none' } }
+  /** Sheet Metal Path Flange (#1335): sweeps a sheet-metal flange profile along a connected G1 path of lines and tangent arcs (sketch, segments, polyline path, or connected sheet edges), producing exact planes/cylinders/tori and unfolding cleanly into flat patterns and DXF. */
+  | { readonly kind: 'sheet-path-flange'; readonly target?: string; readonly edges?: readonly string[]; readonly sketch?: string; readonly segments?: readonly CadPartPathSegment[]; readonly path?: readonly CadPartPoint2[]; readonly closed?: boolean; readonly plane?: CadPartSketchPlane; readonly side?: 'left' | 'right'; readonly direction?: 'up' | 'down'; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly length?: CadPartDim; readonly angle?: number; readonly thickness?: CadPartDim; readonly bendRadius?: CadPartDim; readonly kFactor?: number; readonly bendTable?: BendTable; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside' }
+  /** Formed stiffening bead (#1335) pressed along open or closed lines/arcs on a planar sheet face with `rounded`, `lance`, or `flat` end condition and flat-pattern form annotations. */
+  | { readonly kind: 'sheet-bead'; readonly target: string; readonly face: string; readonly sketch?: string; readonly segments?: readonly CadPartPathSegment[]; readonly path?: readonly CadPartPoint2[]; readonly closed?: boolean; readonly width: CadPartDim; readonly depth: CadPartDim; readonly draftAngle?: number; readonly filletRadius?: CadPartDim; readonly endCondition?: 'rounded' | 'lance' | 'flat'; readonly direction?: 'up' | 'down' }
   /** Tab & Slot joinery: extrudes evenly spaced rectangular tabs on `plateA`'s straight `edge` and cuts matching clearance slots into `plateB`'s planar `face` (`<id>/0` for plateA, `<id>/1` for plateB). */
   | { readonly kind: 'tab-and-slot'; readonly plateA: string; readonly edge: string; readonly plateB: string; readonly face: string; readonly length: CadPartDim; readonly height: CadPartDim; readonly count?: number; readonly pitch?: CadPartDim; readonly edgeOffset?: CadPartDim; readonly clearance?: CadPartDim; readonly through?: boolean; readonly slotDepth?: CadPartDim; readonly bypass?: boolean }
   /** Interlocking alternating Finger Joints between two crossing planar plates (`<id>/0` for plateA, `<id>/1` for plateB). */

@@ -248,6 +248,10 @@ export const CAD_ICONS: Record<string, ReactNode> = {
     const pts: XY[] = [[0, 0], ...arc(c, r + t, 270, 360, 6), [1, 0.95], [1 - t, 0.95], ...arc(c, r, 0, -90, 6), [0, t]];
     return prism(pts, 0, 1, { accent: i => i >= 1 && i < 10 });
   })()}</>,
+  // Swept path flange along connected line and tangent arc edges.
+  'cad-sheet-path-flange': <>{face(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]), TONE.top)}{line(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]))}{face(isoPath([[0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.45, 0.72], [0.65, 0.1, 0.72]]), 0, true)}{face(isoPath([[0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.95, 0.95, 0.72], [0.95, 0.45, 0.72]]), 0, true)}{ac(isoPath([[0.65, 0.1, 0.15], [0.65, 0.1, 0.72], [0.95, 0.45, 0.72], [0.95, 0.95, 0.72], [0.95, 0.95, 0.15]], false))}</>,
+  // Formed stiffening bead raised on a sheet metal plate.
+  'cad-sheet-bead': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.36, 0.34], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.22, 0.64, 0.34]]), TONE.right)}{face(isoPath([[0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.72, 0.58, 0.56], [0.28, 0.58, 0.56]]), 0, true)}{ac(isoPath([[0.22, 0.36, 0.34], [0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.72, 0.58, 0.56], [0.72, 0.42, 0.56]], false))}</>,
   // A plate with its corner cut away in the accent colour.
   'cad-sheet-corner': <>{prism([[0, 0.3], [0.62, 0.3], [0.62, 0.44], [0, 0.44]], 0, 1)}{prism([[0.62, 0.3], [1, 0.3], [1, 0.44], [0.62, 0.44]], 0.38, 1)}{face(isoPath([[0.62, 0, 0.44], [1, 0, 0.44], [1, 0.38, 0.44], [0.62, 0.38, 0.44]]), 0, true)}</>,
   // Tab & Slot joinery: base plate with two accent slots and mating vertical wall with tabs above.
@@ -319,6 +323,10 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sk-bezier': <>{ghost('M4 18L7.5 6M20 16L16.5 5')}{line('M4 18C7.5 6 16.5 5 20 16')}{dots([[4, 18], [20, 16]])}<rect x="5.9" y="4.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /><rect x="14.9" y="3.4" width="3.2" height="3.2" rx="0.6" className="ac" style={{ fill: BG }} /></>,
   // Equation curve: coordinate axes with a parametric trigonometric wave between accent endpoints.
   'cad-sk-equation': <>{ghost('M3.5 12h17M12 4.5v15')}{line('M4 15.5C6.5 6.5 9.5 6.5 12 12s5.5 5.5 8-3.5')}{dots([[4, 15.5], [20, 8.5]])}</>,
+  // Sketch text: an outlined glyph on its baseline anchored at a sketch point.
+  'cad-sk-text': <>{ghost('M3.5 18.5h17')}{line('M5.5 18L10.8 5.5h2.4L18.5 18M8.7 13.4h6.6')}{dots([[5.5, 18]])}</>,
+  // Explode text: a text glyph broken into independent editable sketch curve segments with vertices.
+  'cad-explode-text': <>{ghost('M3.5 19h17')}{line('M5 17.5L9.8 6M14.2 6L19 17.5')}{ac('M8 12.8c2.2-1.8 5.8-1.8 8 0M10.5 5.2c1-.4 2-.4 3 0')}{dots([[5, 17.5], [9.8, 6], [14.2, 6], [19, 17.5]])}</>,
   'cad-sk-slot': <><path d="M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z" style={tone(0.12)} />{line('M8 8h8a4 4 0 0 1 0 8H8a4 4 0 0 1 0-8z')}{ghost('M8 12h8')}{dots([[8, 12], [16, 12]])}</>,
   // Trim: a line across two others, the piece between them cut away (dashed), its new ends lit.
   'cad-sk-trim': <>{line('M7.5 4.5v15M16.5 4.5v15')}{line('M3 12h4.5M16.5 12h4.5')}<path d="M9.6 12h4.8" className="ac" strokeDasharray="1.4 1.7" />{dots([[7.5, 12], [16.5, 12]])}</>,
@@ -378,6 +386,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-invert-selection': <>{face('M3.5 4.5h7.5v15H3.5z', TONE.left)}{line('M3.5 4.5h7.5v15H3.5z')}{face('M13 4.5h7.5v15H13z', 0, true)}{ac('M13 4.5h7.5v15H13z')}{arrow([9, 9.5], [15, 9.5])}{arrow([15, 14.5], [9, 14.5])}</>,
   // Select sharp edges: sharp dihedral crease edges highlighted across a faceted block corner.
   'cad-sharp-edges': <>{block(0.08, 0.08, 0.08, 0.92, 0.92, 0.85)}{ac(isoPath([[0.08, 0.08, 0.85], [0.92, 0.08, 0.85], [0.92, 0.92, 0.85]]))}{dots([iso([0.92, 0.08, 0.85])])}</>,
+  // Remove history: collapsing upstream feature steps into one standalone base solid.
+  'cad-remove-history': <>{ghost('M3 6.5h4.2M3 10.5h4.2M3 14.5h3.5')}{arrow([7.2, 11.5], [10.8, 11.5])}<g transform="translate(7.4 4.2) scale(0.64)">{block(0, 0, 0, 1, 1, 1, { accent: () => true })}</g></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

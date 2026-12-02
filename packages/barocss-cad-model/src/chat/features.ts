@@ -27,6 +27,7 @@ import {
 import { BASE, mateLabel } from '../assembly/mates';
 import type { CentreRef, DimPoint, DrawingDimension } from '../doc/drawingTypes';
 import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatureIds, serialOf } from '../doc/ids';
+import { renumber } from '../doc/renumber';
 import { checkBearingHousingRef } from '../engine/bearingContext';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
@@ -125,6 +126,7 @@ const SPECS: Record<string, Spec> = {
   // (R9, D85: a mesh body simplified; its keep and bounds are values.)
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
   'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
+  'base-feature': { name: 'text', brep: 'any', 'units?': 'enum:mm' },
   'fit-mesh-section': { target: 'ref', 'plane?': 'any', 'planeRef?': 'any', 'offset?': 'dim', 'lineTolerance?': 'num', 'arcTolerance?': 'num', 'minCircleVertices?': 'count' },
   chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool' },
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
@@ -135,6 +137,8 @@ const SPECS: Record<string, Spec> = {
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
   'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
   'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any' },
+  'sheet-path-flange': { 'parent?': 'ref', 'edges?': 'names1', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', 'plane?': 'plane', 'side?': 'enum:left|right', 'direction?': 'enum:up|down', 'width?': 'dim', 'height?': 'dim', 'length?': 'dim', 'angle?': 'num', 'angleDegrees?': 'num', 'thickness?': 'dim', 'bendRadius?': 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside' },
+  'sheet-bead': { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', width: 'dim', depth: 'dim', 'draftAngle?': 'num', 'filletRadius?': 'dim', 'endCondition?': 'enum:rounded|lance|flat', 'direction?': 'enum:up|down' },
   'tab-and-slot': { plateA: 'ref', edges: 'names1', plateB: 'ref', faces: 'names1', length: 'dim', height: 'dim', 'count?': 'count', 'pitch?': 'dim', 'edgeOffset?': 'num', 'clearance?': 'num', 'through?': 'bool', 'slotDepth?': 'dim' },
   'finger-joint': { plateA: 'ref', plateB: 'ref', 'fingerCount?': 'count', 'fingerWidth?': 'dim', 'clearance?': 'num', 'startWithTab?': 'bool' },
   dogbone: { parent: 'ref', 'edges?': 'names', 'faces?': 'names', bitDiameter: 'dim', 'style?': 'enum:classic-dogbone|t-bone|minimal', 'flip?': 'bool' },
@@ -184,8 +188,9 @@ const PROFILE: Record<string, Spec> = {
     'samples?': 'num',
     'close?': 'enum:none|chord|x-axis|y-axis',
   },
+  text: { texts: 'any' },
 };
-const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'sideTags?': 'any' };
+const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'texts?': 'any', 'sideTags?': 'any' };
 
 /** A body reference as the agent writes it (`node` an index), with the body's key (by its stable id). */
 const refText = (r: BodyRef, nodes: readonly ModelNode[]) => `{node ${r.node}, side ${r.side}} (body ${bodyKeyFor(nodes, r.node, r.side)})`;
@@ -295,6 +300,19 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'fillet' && node.radius === undefined && node.radii === undefined) return 'fillet: "radius" or "radii" is required.';
   if (kind === 'finger-joint' && node.fingerCount === undefined && node.fingerWidth === undefined) return 'finger-joint: "fingerCount" or "fingerWidth" is required.';
   if (kind === 'dogbone' && (!Array.isArray(node.edges) || !node.edges.length) && (!Array.isArray(node.faces) || !node.faces.length)) return 'dogbone: give at least one edge or pocket face.';
+  if (kind === 'sheet-path-flange') {
+    if (node.height === undefined && node.length === undefined) return 'sheet-path-flange: "height" or "length" is required.';
+    if (node.parent !== undefined && (!Array.isArray(node.edges) || !node.edges.length)) return 'sheet-path-flange: attached mode requires "edges".';
+    if (node.parent === undefined && node.sketch === undefined && node.segments === undefined && node.path === undefined) {
+      return 'sheet-path-flange: give "parent" + "edges", or a standalone "sketch", "segments", or "path".';
+    }
+    if (node.parent === undefined && (node.thickness === undefined || node.bendRadius === undefined || (node.kFactor === undefined && node.bendTable === undefined))) {
+      return 'sheet-path-flange: standalone mode requires thickness, bendRadius, and kFactor or bendTable.';
+    }
+  }
+  if (kind === 'sheet-bead' && node.sketch === undefined && node.segments === undefined && node.path === undefined) {
+    return 'sheet-bead: give "sketch", "segments", or "path".';
+  }
   if (kind === 'tab-and-slot' && node.through === false && node.slotDepth === undefined) return 'tab-and-slot: "slotDepth" is required when "through" is false.';
   if (kind === 'thin-extrude') {
     const srcCount = (node.sketch !== undefined ? 1 : 0) + (node.curves !== undefined ? 1 : 0) + (node.path !== undefined ? 1 : 0);
@@ -418,6 +436,16 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'points2': return Array.isArray(v) && v.length >= 2 && v.length <= 64 && v.every(pair) ? null : '2 to 64 [x, y] points';
     case 'loop': return loop(v, 2);
     case 'open-loop': return loop(v, 1);
+    case 'path-segments': {
+      if (!Array.isArray(v) || v.length < 1 || v.length > 256) return '1 to 256 path segments ({kind:"line", start, end?} or {kind:"arc", start, end?, center, direction:"ccw"|"cw"})';
+      for (const g of v) {
+        if (!isObj(g) || !pair(g.start) || (g.end !== undefined && !pair(g.end))) return 'each segment needs start [x, y] (and optional end [x, y])';
+        if (g.kind === 'line') { if (Object.keys(g).some(k => k !== 'kind' && k !== 'start' && k !== 'end')) return 'a line segment has only kind, start and optional end'; }
+        else if (g.kind === 'arc') { if (!pair(g.center) || (g.direction !== 'ccw' && g.direction !== 'cw') || Object.keys(g).some(k => k !== 'kind' && k !== 'start' && k !== 'end' && k !== 'center' && k !== 'direction')) return 'an arc segment has start, optional end, center [x, y] and direction "ccw" or "cw"'; }
+        else return 'a segment kind is "line" or "arc"';
+      }
+      return null;
+    }
     case 'loops': { if (!Array.isArray(v)) return 'a list of loops'; for (const l of v) { const w = loop(l); if (w) return w; } return null; }
     case 'plane': {
       return DocPlaneSchema.safeParse(v).success ? null : 'a plane {origin, normal, xAxis}, each [x, y, z]';
@@ -593,101 +621,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
   return `unchecked type ${type}`;
 }
 
-/**
- * A node's references to other nodes by index renumbered. (Names need nothing: they carry the features' stable
- * ids, engine/ids.ts.)
- */
-export function renumber(node: ModelNode, map: (i: number) => number): ModelNode {
-  const ref = (r: BodyRef): BodyRef => ({ ...r, node: map(r.node) });
-  const n = { ...node } as Record<string, unknown> & ModelNode;
-  if ('sketch' in n && typeof n.sketch === 'number') n.sketch = map(n.sketch);
-  if (n.kind === 'rounded-rectangle-inset') n.sourceSketch = map(n.sourceSketch);
-  if (n.kind === 'loft') { (n as Extract<ModelNode, { kind: 'loft' }>).sections = n.sections.map(s => ({ ...s, sketch: map(s.sketch) })); if (n.from) (n as { from: number[] }).from = n.from.map(map); }
-  if ((n.kind === 'sketch' || n.kind === 'driven-sketch') && n.on) (n as { on: BodyRef }).on = ref(n.on);
-  if (n.kind === 'sketch' && n.association !== undefined) { parentsOf(n); n.association = { ...n.association, source: ref(n.association.source) }; }
-  if (n.kind === 'plane-along-path') {
-    const src = n.source;
-    if (src.kind === 'sketch') n.source = { ...src, sketch: map(src.sketch) };
-    else if (src.kind === 'skeleton') n.source = { ...src, skeleton: map(src.skeleton) };
-    else if (src.kind === 'edge') n.source = { ...src, parent: ref(src.parent) };
-  }
-  if (n.kind === 'tangent-plane' || n.kind === 'plane-at-angle' || n.kind === 'three-point-plane' || n.kind === 'midplane') {
-    const mapPlanar = (s: Extract<ModelNode, { kind: 'midplane' }>['a']): typeof s =>
-      s.kind === 'face' ? { ...s, parent: ref(s.parent) }
-        : s.kind === 'plane-ref' ? { ...s, planeRef: map(s.planeRef) }
-          : s;
-    const mapPt = (p: Extract<ModelNode, { kind: 'three-point-plane' }>['points'][number]): typeof p =>
-      p.kind === 'vertex' || p.kind === 'edge-end' ? { ...p, parent: ref(p.parent) }
-        : p.kind === 'sketch-point' ? { ...p, sketch: map(p.sketch) }
-          : p.kind === 'skeleton-point' ? { ...p, skeleton: map(p.skeleton) }
-            : p;
-    if (n.kind === 'tangent-plane') {
-      n.source = { ...n.source, parent: ref(n.source.parent) };
-      if (n.referencePoint) n.referencePoint = mapPt(n.referencePoint);
-      if (n.parallelPlane) n.parallelPlane = mapPlanar(n.parallelPlane);
-    } else if (n.kind === 'plane-at-angle') {
-      const ax = n.axis;
-      if (ax.kind === 'edge') n.axis = { ...ax, parent: ref(ax.parent) };
-      else if (ax.kind === 'sketch') n.axis = { ...ax, sketch: map(ax.sketch) };
-      else if (ax.kind === 'skeleton') n.axis = { ...ax, skeleton: map(ax.skeleton) };
-      if (n.referencePlane) n.referencePlane = mapPlanar(n.referencePlane);
-    } else if (n.kind === 'three-point-plane') {
-      n.points = [mapPt(n.points[0]), mapPt(n.points[1]), mapPt(n.points[2])];
-    } else {
-      n.a = mapPlanar(n.a);
-      n.b = mapPlanar(n.b);
-    }
-  }
-  if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  if (n.kind === 'thin-extrude') {
-    if (n.sketch !== undefined) (n as { sketch: number }).sketch = map(n.sketch);
-    if (n.planeRef !== undefined) (n as { planeRef: number }).planeRef = map(n.planeRef);
-    if (n.target !== undefined) (n as { target: BodyRef }).target = ref(n.target);
-    if (n.toObject) {
-      if (n.toObject.kind === 'body') n.toObject = { ...n.toObject, target: ref(n.toObject.target) };
-      else if (n.toObject.kind === 'plane') n.toObject = { kind: 'plane', planeRef: map(n.toObject.planeRef) };
-    }
-    return n;
-  }
-  if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  if (n.kind === 'fit-mesh-section') {
-    (n as { target: BodyRef }).target = ref(n.target);
-    if (n.planeRef !== undefined) n.planeRef = map(n.planeRef);
-  }
-  if (n.kind === 'align') n.target = 'plane' in n.target ? { plane: map(n.target.plane) } : { ...n.target, body: ref(n.target.body) };
-  if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source)
-    n.source = ref(n.source);
-  if (n.kind === 'replace-face' || n.kind === 'face-end-extrude' || (n.kind === 'offset-face' && n.target)) n.target = { ...n.target, body: ref(n.target.body) };
-  if ((n.kind === 'gear' || n.kind === 'rack' || n.kind === 'bevel-gear' || n.kind === 'worm') && n.mesh) (n as { mesh: GearMesh }).mesh = { ...n.mesh, gear: map(n.mesh.gear) };
-  // (R12c.3b, D157: the shaft a key, ring or pin goes on, and a key's hub keyway.)
-  if (n.kind === 'oring') (n as { gland: number }).gland = map(n.gland);
-  // (R12c.6b, D161: the wheels a belt or chain runs on.)
-  if (n.kind === 'belt') (n as { wheels: [number, number] }).wheels = [map(n.wheels[0]), map(n.wheels[1])];
-  if (n.kind === 'connector-body') (n as { opening: number }).opening = map(n.opening);
-  if (n.kind === 'gusset' || n.kind === 'end-cap') (n as { frame: number }).frame = map(n.frame);
-  if (n.kind === 'weld-bead') {
-    (n as { frame: number }).frame = map(n.frame);
-    n.on = 'member' in n.on ? n.on : 'gusset' in n.on ? { gusset: map(n.on.gusset) } : { cap: map(n.on.cap) };
-  }
-  if (n.kind === 'profile-relief') (n as { sketches: number[] }).sketches = n.sketches.map(map);
-  if (n.kind === 'bearing') { (n as { shaft: number }).shaft = map(n.shaft); if (n.housing !== undefined) (n as { housing: number }).housing = map(n.housing); }
-  if (n.kind === 'key' || n.kind === 'retaining-ring' || n.kind === 'pin') { (n as { shaft: number }).shaft = map(n.shaft); if (n.kind === 'key' && n.hub !== undefined) (n as { hub: number }).hub = map(n.hub); }
-  if (n.kind === 'band-surface') { (n as { a: unknown }).a = { ...n.a, parent: ref(n.a.parent) }; (n as { b: unknown }).b = { ...n.b, parent: ref(n.b.parent) }; }
-  if (n.kind === 'surface-patch' && n.sides) n.sides = n.sides.map(s => ({ ...s, parent: ref(s.parent) }));
-  if (n.kind === 'trim-surface') {
-    n.parent = ref(n.parent);
-    if (n.tool.kind === 'body') n.tool = { ...n.tool, target: ref(n.tool.target) };
-    return n;
-  }
-  if (n.kind === 'boundary-fill') {
-    n.tools = n.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t);
-    return n;
-  }
-  for (const key of ['parent', 'left', 'right', 'tool', 'addTo'] as const) if (isObj(n[key])) (n as Record<string, unknown>)[key] = ref(n[key] as unknown as BodyRef);
-  // (FRf: the skeleton or sketch a frame follows.)
-  if (n.kind === 'frame' && n.follows && !('part' in n.follows)) (n as { follows: unknown }).follows = 'skeleton' in n.follows ? { skeleton: map(n.follows.skeleton) } : { sketch: map(n.follows.sketch) };
-  return n;
-}
+export { renumber };
 /** A node's names (fillet and chamfer edges, shell openings, draft faces, holes, sigs) with feature ids replaced. */
 export function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode {
   const r = (name: string) => renameFeatureIds(name, rename);
@@ -745,6 +679,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   }
   if (node.kind === 'fillet' || node.kind === 'chamfer') return withExtras({ ...node, edges: node.edges.map(r) });
   if (node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief') return withExtras({ ...node, edges: [r(node.edges[0])] });
+  if (node.kind === 'sheet-path-flange' && node.edges) return withExtras({ ...node, edges: node.edges.map(r) });
   if (node.kind === 'tab-and-slot') return withExtras({ ...node, edges: [r(node.edges[0])], faces: [r(node.faces[0])] });
   if (node.kind === 'dogbone') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}), ...(node.faces ? { faces: node.faces.map(r) } : {}) });
   if (node.kind === 'shell') return withExtras({ ...node, open: node.open.map(r) });
@@ -778,7 +713,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'ruled-surface') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}), ...(node.referenceFace ? { referenceFace: r(node.referenceFace) } : {}) });
   if (node.kind === 'extend-surface') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}) });
   if (node.kind === 'hole' && node.face !== undefined) return withExtras({ ...node, face: r(node.face) });
-  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face') return withExtras({ ...node, face: r(node.face) });
+  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face' || node.kind === 'sheet-bead') return withExtras({ ...node, face: r(node.face) });
   return withExtras(node);
 }
 /** The persistent names a node is built on. */
@@ -788,7 +723,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {

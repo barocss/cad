@@ -343,7 +343,7 @@ export function liveBand(s: SketchState): { outer: Segs; hole?: Segs } | { error
  */
 export function bandSketchNode(shapes: readonly SketchShape[], band: SketchBand): { node: SketchNode } | { error: string } {
   const all = withIds(shapes);
-  if (all.some(s => !s.construction && s.kind !== 'bezier' && shapeNode(s))) return { error: ONLY };
+  if (all.some(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text' && shapeNode(s))) return { error: ONLY };
   const r = bandLoops(all, band);
   if ('error' in r) return { error: r.error };
   return { node: { kind: 'sketch', profile: 'band', band: structuredClone(band), construction: all.filter(s => s.construction || s.kind === 'bezier') } };

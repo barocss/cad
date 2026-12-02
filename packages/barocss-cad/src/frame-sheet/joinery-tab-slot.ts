@@ -1,7 +1,21 @@
 import type { Point } from '../types.js';
 import type { XY } from '../features/extruded-profile-solid.js';
+import type { Brep, BrepFace } from '../brep/brep-core.js';
+import { curve2, curve3 } from '../brep/analytic-boolean.js';
+import {
+  intersectSegments,
+  locateInRegion,
+  paramOf,
+  segAt,
+  segDistance,
+  segEnd,
+  segStart,
+  type CurveRegion2,
+  type CurveSegment2,
+} from '../brep/curved-arrangement.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
+import { booleanTolerancesMM, geometryScaleMM } from '../numeric-policy.js';
 import {
   JOINERY_OVERSHOOT,
   add,
@@ -24,6 +38,343 @@ import {
   type JoineryOps,
   type JoineryPart,
 } from './joinery.js';
+
+interface TaggedFaceSegment {
+  readonly seg: CurveSegment2;
+  readonly loopKind: 'outer' | 'inner';
+  readonly edgeName: string;
+}
+
+interface PlanarFaceBoundary {
+  readonly region: CurveRegion2;
+  readonly segments: readonly TaggedFaceSegment[];
+  readonly boundaryTol: number;
+}
+
+function rectDistSq(x: number, y: number, u0: number, u1: number, v0: number, v1: number): number {
+  const dx = x < u0 ? u0 - x : x > u1 ? x - u1 : 0;
+  const dy = y < v0 ? v0 - y : y > v1 ? y - v1 : 0;
+  return dx * dx + dy * dy;
+}
+
+function distSqPointToSegment2(p: XY, a: XY, b: XY): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1], lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2;
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  const qx = a[0] + t * dx, qy = a[1] + t * dy;
+  return (p[0] - qx) ** 2 + (p[1] - qy) ** 2;
+}
+
+function segmentHitsBox(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, ax - minX) && clip(dx, maxX - ax) && clip(-dy, ay - minY) && clip(dy, maxY - ay) && t0 <= t1;
+}
+
+function lineWithinRectTol(
+  a: XY,
+  b: XY,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+  corners: readonly XY[],
+  eps: number,
+): boolean {
+  const ax = a[0], ay = a[1], bx = b[0], by = b[1];
+  if (
+    Math.max(ax, bx) < u0 - eps || Math.min(ax, bx) > u1 + eps ||
+    Math.max(ay, by) < v0 - eps || Math.min(ay, by) > v1 + eps
+  ) {
+    return false;
+  }
+  const eps2 = eps * eps;
+  if (rectDistSq(ax, ay, u0, u1, v0, v1) <= eps2 || rectDistSq(bx, by, u0, u1, v0, v1) <= eps2) return true;
+  if (segmentHitsBox(ax, ay, bx, by, u0, u1, v0, v1)) return true;
+  for (let i = 0; i < corners.length; i++) {
+    if (distSqPointToSegment2(corners[i], a, b) <= eps2) return true;
+  }
+  return false;
+}
+
+function refineCurveRectDistSq(
+  seg: CurveSegment2,
+  lo: number,
+  hi: number,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+): number {
+  const phiInv = (Math.sqrt(5) - 1) / 2;
+  const distSqAt = (t: number): number => {
+    const p = segAt(seg, t);
+    return rectDistSq(p[0], p[1], u0, u1, v0, v1);
+  };
+  let a = lo, b = hi;
+  let c = b - phiInv * (b - a), d = a + phiInv * (b - a);
+  let fc = distSqAt(c), fd = distSqAt(d);
+  for (let iter = 0; iter < 24; iter++) {
+    if (fc < fd) {
+      b = d; d = c; fd = fc; c = b - phiInv * (b - a); fc = distSqAt(c);
+    } else {
+      a = c; c = d; fc = fd; d = a + phiInv * (b - a); fd = distSqAt(d);
+    }
+  }
+  return Math.min(fc, fd, distSqAt(0.5 * (a + b)));
+}
+
+function segmentWithinRectTol(
+  seg: CurveSegment2,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+  corners: readonly XY[],
+  rectEdges: readonly Extract<CurveSegment2, { kind: 'line' }>[],
+  eps: number,
+): boolean {
+  if (seg.kind === 'line') {
+    return lineWithinRectTol(seg.a, seg.b, u0, u1, v0, v1, corners, eps);
+  }
+  const eps2 = eps * eps;
+  if (seg.kind === 'arc') {
+    if (
+      seg.c[0] + seg.r < u0 - eps || seg.c[0] - seg.r > u1 + eps ||
+      seg.c[1] + seg.r < v0 - eps || seg.c[1] - seg.r > v1 + eps
+    ) {
+      return false;
+    }
+    const p0 = segStart(seg), p1 = segEnd(seg);
+    if (rectDistSq(p0[0], p0[1], u0, u1, v0, v1) <= eps2 || rectDistSq(p1[0], p1[1], u0, u1, v0, v1) <= eps2) {
+      return true;
+    }
+    for (let i = 0; i < corners.length; i++) {
+      if (segDistance(seg, corners[i]) <= eps) return true;
+    }
+    for (const [dx, dy] of [[seg.r, 0], [-seg.r, 0], [0, seg.r], [0, -seg.r]] as const) {
+      const card: XY = [seg.c[0] + dx, seg.c[1] + dy];
+      const u = Math.min(1, Math.max(0, paramOf(seg, card)));
+      const q = segAt(seg, u);
+      if (rectDistSq(q[0], q[1], u0, u1, v0, v1) <= eps2) return true;
+    }
+    for (let i = 0; i < rectEdges.length; i++) {
+      if (intersectSegments(rectEdges[i], seg, eps).length > 0) return true;
+    }
+    return false;
+  }
+
+  const N = 128;
+  const pts: XY[] = new Array(N + 1);
+  const d2: number[] = new Array(N + 1);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxChord = 0;
+  for (let i = 0; i <= N; i++) {
+    const p = segAt(seg, i / N);
+    pts[i] = p;
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+    d2[i] = rectDistSq(p[0], p[1], u0, u1, v0, v1);
+    if (d2[i] <= eps2) return true;
+    if (i > 0) {
+      const ch = Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+      if (ch > maxChord) maxChord = ch;
+    }
+  }
+  const pad = eps + 2 * maxChord;
+  if (maxX < u0 - pad || minX > u1 + pad || maxY < v0 - pad || minY > v1 + pad) {
+    return false;
+  }
+  for (let i = 0; i < N; i++) {
+    if (lineWithinRectTol(pts[i], pts[i + 1], u0, u1, v0, v1, corners, eps)) return true;
+  }
+  for (let i = 0; i <= N; i++) {
+    const prev = i > 0 ? d2[i - 1] : Infinity;
+    const next = i < N ? d2[i + 1] : Infinity;
+    if (d2[i] <= prev && d2[i] <= next) {
+      const lo = Math.max(0, (i - 1) / N);
+      const hi = Math.min(1, (i + 1) / N);
+      if (refineCurveRectDistSq(seg, lo, hi, u0, u1, v0, v1) <= eps2) return true;
+    }
+  }
+  for (let i = 0; i < rectEdges.length; i++) {
+    if (intersectSegments(rectEdges[i], seg, eps, true).length > 0) return true;
+  }
+  return false;
+}
+
+/** Extracts the trimmed 2D loops of planar `faceB` in `(origin, uB, vB, nB)`. */
+function extractPlanarFaceBoundary(
+  brepB: Brep,
+  faceB: BrepFace,
+  faceLabel: string,
+  origin: Point,
+  uB: Point,
+  vB: Point,
+  nB: Point,
+  fail: JoineryFail,
+): PlanarFaceBoundary {
+  const loopsById = new Map(brepB.loops.map(l => [l.id, l]));
+  const coedgesById = new Map(brepB.coedges.map(c => [c.id, c]));
+  const edgesById = new Map(brepB.edges.map(e => [e.id, e]));
+  const scalePts: Point[] = [origin];
+  for (const lid of faceB.loops) {
+    const loop = loopsById.get(lid);
+    if (!loop) continue;
+    for (const cid of loop.coedges) {
+      const edge = edgesById.get(coedgesById.get(cid)?.edge ?? '');
+      if (edge) scalePts.push(...edge.curve.controlPoints);
+    }
+  }
+  const tols = booleanTolerancesMM(geometryScaleMM(scalePts));
+  const planeSurf = { kind: 'plane' as const, o: origin, n: nB, e1: uB, e2: vB };
+  const proj2 = (p: Point): XY => {
+    const d = sub(p, origin);
+    return [dot(d, uB), dot(d, vB)];
+  };
+
+  let outer: CurveSegment2[] | null = null;
+  const holes: CurveSegment2[][] = [];
+  const segments: TaggedFaceSegment[] = [];
+
+  for (const lid of faceB.loops) {
+    const loop = loopsById.get(lid);
+    if (!loop || loop.coedges.length === 0) {
+      fail('GEOMETRY', `plate B face ${faceLabel} has a degenerate boundary loop`);
+    }
+    const ring: CurveSegment2[] = [];
+    for (const cid of loop.coedges) {
+      const coedge = coedgesById.get(cid);
+      const edge = coedge && edgesById.get(coedge.edge);
+      if (!coedge || !edge) {
+        fail('GEOMETRY', `plate B face ${faceLabel} has an incomplete boundary loop`);
+      }
+      const edgeName = edge.name ?? edge.id;
+      const curve = edge.curve;
+      const fwd = coedge.sense === 'forward';
+      if (curve.degree === 1 && curve.controlPoints.length >= 2) {
+        const cp = curve.controlPoints;
+        const count = cp.length - 1;
+        for (let k = 0; k < count; k++) {
+          const p0 = fwd ? cp[k] : cp[count - k];
+          const p1 = fwd ? cp[k + 1] : cp[count - 1 - k];
+          const a = proj2(p0), b = proj2(p1);
+          if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-12) continue;
+          const seg: CurveSegment2 = { kind: 'line', a, b };
+          ring.push(seg);
+          segments.push({ seg, loopKind: loop.kind, edgeName });
+        }
+      } else {
+        const k3 = curve3(curve, fwd);
+        const seg = curve2({ surf: planeSurf }, k3, tols.baseTol);
+        ring.push(seg);
+        segments.push({ seg, loopKind: loop.kind, edgeName });
+      }
+    }
+    if (ring.length === 0) {
+      fail('GEOMETRY', `plate B face ${faceLabel} has an empty boundary loop`);
+    }
+    if (loop.kind === 'outer') {
+      if (outer !== null) {
+        fail('GEOMETRY', `plate B face ${faceLabel} has multiple outer boundary loops`);
+      }
+      outer = ring;
+    } else {
+      holes.push(ring);
+    }
+  }
+
+  if (!outer) {
+    fail('GEOMETRY', `plate B face ${faceLabel} is missing an outer boundary loop`);
+  }
+  return {
+    region: { outer, holes },
+    segments,
+    boundaryTol: tols.vertexMergeTol,
+  };
+}
+
+/** Verifies the clearance-expanded slot footprint lies strictly inside the trimmed planar face (away from outer and inner loops). */
+function assertSlotInsideFaceBoundary(
+  slotNumber: number,
+  faceLabel: string,
+  slotU0: number,
+  slotU1: number,
+  slotV0: number,
+  slotV1: number,
+  boundary: PlanarFaceBoundary,
+  fail: JoineryFail,
+): void {
+  const { region, segments, boundaryTol } = boundary;
+  const corners: readonly XY[] = [
+    [slotU0, slotV0],
+    [slotU1, slotV0],
+    [slotU1, slotV1],
+    [slotU0, slotV1],
+  ];
+  const rectEdges: readonly Extract<CurveSegment2, { kind: 'line' }>[] = [
+    { kind: 'line', a: corners[0], b: corners[1] },
+    { kind: 'line', a: corners[1], b: corners[2] },
+    { kind: 'line', a: corners[2], b: corners[3] },
+    { kind: 'line', a: corners[3], b: corners[0] },
+  ];
+
+  for (let i = 0; i < segments.length; i++) {
+    const item = segments[i];
+    if (segmentWithinRectTol(item.seg, slotU0, slotU1, slotV0, slotV1, corners, rectEdges, boundaryTol)) {
+      if (item.loopKind === 'outer') {
+        fail(
+          'GEOMETRY',
+          `[SLOT_OUTSIDE_FACE] slot ${slotNumber} clearance-expanded footprint touches or crosses the outer boundary (${item.edgeName}) of plate B face ${faceLabel}`,
+        );
+      }
+      fail(
+        'GEOMETRY',
+        `[SLOT_OUTSIDE_FACE] slot ${slotNumber} clearance-expanded footprint touches or crosses an inner boundary (${item.edgeName}) of plate B face ${faceLabel}`,
+      );
+    }
+  }
+
+  const center: XY = [0.5 * (slotU0 + slotU1), 0.5 * (slotV0 + slotV1)];
+  const allInside =
+    locateInRegion(center, region, boundaryTol) === 'in' &&
+    corners.every(corner => locateInRegion(corner, region, boundaryTol) === 'in');
+  if (!allInside) {
+    const inOuter = locateInRegion(center, { outer: region.outer, holes: [] }, boundaryTol) === 'in';
+    if (inOuter) {
+      fail(
+        'GEOMETRY',
+        `[SLOT_OUTSIDE_FACE] slot ${slotNumber} clearance-expanded footprint lies inside an inner boundary of plate B face ${faceLabel}`,
+      );
+    }
+    fail(
+      'GEOMETRY',
+      `[SLOT_OUTSIDE_FACE] slot ${slotNumber} clearance-expanded footprint lies outside the outer boundary of plate B face ${faceLabel}`,
+    );
+  }
+}
 
 export interface TabAndSlotInput {
   readonly plateA: JoineryPart;
@@ -228,6 +579,20 @@ export function executeTabAndSlot(
         `[SLOTS_OVERLAP] clearance-expanded slots touch or overlap at pitch ${fmtMm(effectivePitch)} mm (tab length ${fmtMm(length)} mm, clearance ${fmtMm(clearance)} mm, remaining web ${fmtMm(reportedWeb)} mm): reduce tab length or clearance, or increase pitch`,
       );
     }
+  }
+
+  const faceBoundary = extractPlanarFaceBoundary(brepB, faceB, input.face, planeB.o, uB, vB, nB, fail);
+  for (const plan of plans) {
+    assertSlotInsideFaceBoundary(
+      plan.i + 1,
+      input.face,
+      plan.slotU0,
+      plan.slotU1,
+      plan.slotV0,
+      plan.slotV1,
+      faceBoundary,
+      fail,
+    );
   }
 
   const meshB = tessellateBrep(brepB, { segmentsPerQuarter: 4 });

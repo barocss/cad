@@ -4,11 +4,16 @@ import type { SolveResult } from '@barocss/cad-model/sketch/profile';
 import { wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
+import { sketchTextShapeError } from '@barocss/cad-model/sketch';
 import { redundancy } from '@barocss/cad-model/sketch/rules';
 
 export function sketchStatus(s: SketchShape | null, solved: SolveResult | null, tool?: string, parameters: Readonly<Record<string, number>> = {}): { text: string; warn: boolean } {
   if (!s) return { text: '', warn: false };
   if (s.kind === 'slot') return s.r > 0 ? { text: 'Slot', warn: false } : { text: 'Click the second centre, then the width', warn: true };
+  if (s.kind === 'text') {
+    const err = sketchTextShapeError(s);
+    return err ? { text: err, warn: true } : { text: `Text "${s.text.slice(0, 18)}" · Explode text to edit curves`, warn: false };
+  }
   if (s.kind === 'bezier') return !wellFormedBezier(s) ? { text: 'Invalid Bézier control points', warn: true }
     : s.poles.length === 3 ? { text: tool === 'bezier' ? 'Quadratic Bézier · click 4th point for cubic' : 'Quadratic Bézier', warn: tool === 'bezier' } : { text: 'Cubic Bézier', warn: false };
   if (s.kind === 'equation-curve') {

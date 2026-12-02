@@ -142,7 +142,19 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
     view.closePalette();
     return true;
   }
-  if (!cmd.fields) { entry.immediate(cmd.build!(ctx, {})); return true; }
+  if (!cmd.fields) {
+    if (cmd.id === 'remove-history' && !owner.canStartLinkedInset()) {
+      view.notice({ title: 'Remove History can’t run here', hint: 'Roll forward to the end of history and wait for evaluation to finish first.', detail: '' });
+      return false;
+    }
+    try {
+      entry.immediate(cmd.build!(ctx, {}));
+    } catch (error) {
+      view.notice({ title: `${cmd.label} refused`, hint: error instanceof Error ? error.message : String(error), detail: '' });
+      return false;
+    }
+    return true;
+  }
   const next = prepareStudioFeatureCommand({ ...entry.feature({ command: cmd, cutSource: cut.source }), initial, family });
   if (family) entry.select(next.ctx.selection);
   entry.activate(next);

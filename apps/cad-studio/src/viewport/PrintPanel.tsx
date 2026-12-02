@@ -7,9 +7,18 @@ const directions: { label: string; value: Vec3 }[] = [
   { label: '+Z', value: [0, 0, 1] }, { label: '+X', value: [1, 0, 0] }, { label: '+Y', value: [0, 1, 0] },
   { label: '−Z', value: [0, 0, -1] }, { label: '−X', value: [-1, 0, 0] }, { label: '−Y', value: [0, -1, 0] },
 ];
-export function PrintPanel({ options, onOptions, onDirection, state, reason, warnings = [], scopeHint, resetKey }: {
+export interface PrintFaceControls {
+  readonly activeFaces: readonly { readonly bodyKey: string; readonly bodyName: string; readonly face: string; readonly normal: readonly [number, number, number] }[];
+  readonly canApplySelection: boolean;
+  readonly selectedFaceLabel?: string;
+  onApplySelection(): void;
+  onReset(bodyKey?: string): void;
+}
+
+export function PrintPanel({ options, onOptions, onDirection, state, reason, warnings = [], scopeHint, resetKey, printFace }: {
   options: PrintOptions; resetKey?: unknown;
   onOptions(value: PrintPreviewPatch): void; onDirection(value: Vec3 | undefined): void; state: PrintState; reason?: string; warnings?: readonly string[]; scopeHint?: string;
+  printFace?: PrintFaceControls;
 }) {
   const d = !reason && state.stage === 'ready' ? state.display : null, max = Math.max(0, (state.count ?? d?.summary.count ?? 1) - 1), shown = Math.min(options.layer, max);
   const direction = options.direction ? directions.findIndex(x => x.value.every((v, i) => v === options.direction![i])) : -1;
@@ -26,6 +35,42 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
         : <span className="muted" aria-label="Auto print layer height">auto {estimatedHeight} mm</span>}
     </div>
     <div><label>Layer <input aria-label="Print layer" type="range" min={0} max={max} step={1} value={shown} disabled={!state.count || !!reason} onChange={e => onOptions({ layer: e.target.valueAsNumber })} /></label> {d && <span aria-label="Selected print layer">{d.layer.k + 1} of {d.summary.count}</span>}</div>
+    {printFace && (
+      <div className="print-face-controls" aria-label="Print Face" style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 0', borderTop: '1px solid var(--border, rgba(255,255,255,0.08))' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+          <span>Print Face (Z=0)</span>
+          <div style={{ display: 'inline-flex', gap: 4 }}>
+            <button
+              type="button"
+              className="ghost small"
+              aria-label="Set Print Face"
+              disabled={!printFace.canApplySelection}
+              title={printFace.canApplySelection ? 'Orient selected planar face onto the Z=0 build plate (Ctrl+B)' : 'Pick a planar face on a body first (Ctrl+B)'}
+              onClick={printFace.onApplySelection}
+            >
+              {printFace.selectedFaceLabel ? `Use ${printFace.selectedFaceLabel}` : 'Use selected face'}
+            </button>
+            {printFace.activeFaces.length > 0 && (
+              <button
+                type="button"
+                className="ghost small"
+                aria-label="Reset Print Face"
+                onClick={() => printFace.onReset()}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+        {printFace.activeFaces.length > 0 ? (
+          <div className="muted" aria-label="Active Print Faces" style={{ fontSize: 12 }}>
+            {printFace.activeFaces.map(f => `${f.bodyName}: ${f.face} → bed Z=0`).join(' · ')}
+          </div>
+        ) : (
+          <div className="muted" style={{ fontSize: 12 }}>Select a planar face and press Ctrl+B to rest flat on Z=0.</div>
+        )}
+      </div>
+    )}
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       <label><input type="checkbox" aria-label="Printed up to layer" checked={options.printed} onChange={e => onOptions({ printed: e.target.checked })} /> Printed up to layer</label>
       <label><input type="checkbox" aria-label="Print supports" checked={options.supports} onChange={e => onOptions({ supports: e.target.checked })} /> Supports</label>

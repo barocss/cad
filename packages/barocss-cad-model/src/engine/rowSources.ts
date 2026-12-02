@@ -19,7 +19,7 @@ export function rowEntries(doc: StudioDoc): { kind: RowKind; value: Row }[] {
   add('fits', doc.fits?.tables); add('bearings', doc.bearings?.rows); add('orings', doc.orings?.rows);
   add('rings', doc.rings?.rows); add('drives', doc.drives?.rows); add('connectors', doc.connectors?.rows); add('fasteners', doc.fasteners?.rows); add('fastener-sizes', doc.fastenerSizes?.rows); add('casting-rules', doc.castingRules?.rows); add('mounts', doc.mounts?.rows);
   add('sections', doc.frames?.sections); add('stock', doc.machining?.stock); add('frame-stock', doc.frames?.stock);
-  for (const n of doc.nodes) if ((n.kind === 'sheet-base' || n.kind === 'sheet-contour') && n.bendTable) rows.push({ kind: 'bend', value: n.bendTable });
+  for (const n of doc.nodes) if ((n.kind === 'sheet-base' || n.kind === 'sheet-contour' || n.kind === 'sheet-path-flange') && n.bendTable) rows.push({ kind: 'bend', value: n.bendTable });
   return rows;
 }
 export function rowSupplies(kind: RowKind, value: Row, file: RowFileSource): RowSupply[] {

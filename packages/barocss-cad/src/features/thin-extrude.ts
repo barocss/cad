@@ -7,17 +7,17 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
 import {
-  buildBrep, checkBrep, type Brep, type BrepBuildInput,
+  buildBrep, checkBrep, BrepError, type Brep, type BrepBuildInput,
 } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { curveTangentAt, fitBestPlane } from '../brep/freeform-surface-utils.js';
-import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { draftAnnularWallsIfAdmitted } from './bored-cap-offset.js';
 import { draftedExtrusion } from './drafted-extrusion.js';
 import {
-  buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput, type XY,
+  buildProfileLoop, ExtrudedProfileLimits, type ProfileSegment, type ProfileSegmentInput, type XY,
 } from './extruded-profile-solid.js';
 import {
   booleanPrismatic, brepFromPrismatic, prismaticFromProfile, type PrismaticSolid,
@@ -1344,11 +1344,11 @@ function halfSpaceForPlane(
   const cx = 0.5 * (boundsBox.min[0] + boundsBox.max[0]);
   const cy = 0.5 * (boundsBox.min[1] + boundsBox.max[1]);
   const cz = 0.5 * (boundsBox.min[2] + boundsBox.max[2]);
-  const R = Math.max(10, Math.hypot(
+  const diag = Math.hypot(
     boundsBox.max[0] - boundsBox.min[0],
     boundsBox.max[1] - boundsBox.min[1],
     boundsBox.max[2] - boundsBox.min[2],
-  )) * 2;
+  );
   const ref: Point = Math.abs(keepNormal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   const uAxis = unit([
     keepNormal[1] * ref[2] - keepNormal[2] * ref[1],
@@ -1362,10 +1362,32 @@ function halfSpaceForPlane(
   ];
   const dPlane = dot(sub([cx, cy, cz], point), keepNormal);
   const onPlane = sub([cx, cy, cz], scale(keepNormal, dPlane));
-  // Build a box in the plane's local frame covering [-2R, +2R] x [-2R, +2R] x [0, +4R] along keepNormal.
-  const ring: ProfileSegmentInput[] = [[-2 * R, -2 * R], [2 * R, -2 * R], [2 * R, 2 * R], [-2 * R, 2 * R]]
+  let minU = Infinity, maxU = -Infinity;
+  let minV = Infinity, maxV = -Infinity;
+  let maxW = 0;
+  for (const x of [boundsBox.min[0], boundsBox.max[0]]) {
+    for (const y of [boundsBox.min[1], boundsBox.max[1]]) {
+      for (const z of [boundsBox.min[2], boundsBox.max[2]]) {
+        const rel = sub([x, y, z], onPlane);
+        const u = dot(rel, uAxis);
+        const v = dot(rel, vAxis);
+        const w = dot(rel, keepNormal);
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        if (w > maxW) maxW = w;
+      }
+    }
+  }
+  const pad = Math.max(2, Math.min(50, diag * 0.1));
+  const u0 = Math.min(-pad, minU - pad), u1 = Math.max(pad, maxU + pad);
+  const v0 = Math.min(-pad, minV - pad), v1 = Math.max(pad, maxV + pad);
+  const h = Math.max(10, maxW + pad);
+  // Build a box in the plane's local frame covering [u0, u1] x [v0, v1] x [0, h] along keepNormal.
+  const ring: ProfileSegmentInput[] = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
     .map(start => ({ kind: 'line', start: start as XY }));
-  const localSolid = prismaticFromProfile({ outer: ring, height: 4 * R, from: 0, tag: `${tag}_half` });
+  const localSolid = prismaticFromProfile({ outer: ring, height: h, from: 0, tag: `${tag}_half` });
   const localBrep = brepFromPrismatic(localSolid, { id: `${tag}_half` });
   const m: BrepAffine['matrix'] = [
     uAxis[0], vAxis[0], keepNormal[0],
@@ -1459,19 +1481,434 @@ function unionSolidsList(solids: readonly ThinExtrudeSolid[], tag: string): Thin
   return acc;
 }
 
-function sampleSectionXY(section: ThinExtrudeSection): XY[] {
-  const pts: XY[] = [];
+function wrapPiSigned(angle: number): number {
+  let a = angle % TAU;
+  if (a <= -Math.PI) a += TAU;
+  if (a > Math.PI) a -= TAU;
+  return a;
+}
+
+function angleInSignedArcSweep(ang: number, startAngle: number, sweep: number, eps = 1e-9): boolean {
+  const absSweep = Math.abs(sweep);
+  if (absSweep >= TAU - eps) return true;
+  const rel = sweep >= 0
+    ? ((ang - startAngle) % TAU + TAU) % TAU
+    : ((startAngle - ang) % TAU + TAU) % TAU;
+  return rel <= absSweep + eps || rel >= TAU - eps;
+}
+
+type DraftProfileSeg = Extract<ProfileSegment, { kind: 'line' | 'arc' }>;
+
+/** Mirror `draftedExtrusion`'s full-circle split so every arc has well-defined endpoints. */
+function splitSingleCircleProfile(built: readonly DraftProfileSeg[]): DraftProfileSeg[] {
+  if (built.length > 1) return [...built];
+  const arc = built[0];
+  if (arc.kind !== 'arc') return [...built];
+  const half = arc.sweep / 2;
+  const mid = arc.startAngle + half;
+  const m: XY = [arc.center[0] + arc.radius * Math.cos(mid), arc.center[1] + arc.radius * Math.sin(mid)];
+  return [
+    { ...arc, end: m, sweep: half, length: arc.length / 2 },
+    { ...arc, start: m, startAngle: mid, sweep: half, length: arc.length / 2 },
+  ];
+}
+
+function profileLeftNormal(s: DraftProfileSeg, at: 'start' | 'end'): XY {
+  if (s.kind === 'line') {
+    return [-(s.end[1] - s.start[1]) / s.length, (s.end[0] - s.start[0]) / s.length];
+  }
+  const p = at === 'start' ? s.start : s.end;
+  const r: XY = [(p[0] - s.center[0]) / s.radius, (p[1] - s.center[1]) / s.radius];
+  return s.sweep > 0 ? [-r[0], -r[1]] : r;
+}
+
+function profileTangent(s: DraftProfileSeg, at: 'start' | 'end'): XY {
+  const l = profileLeftNormal(s, at);
+  return [l[1], -l[0]];
+}
+
+/** Compute exact min/max plane Z across the starting section, including directional arc extrema. */
+function sectionPlaneZBounds(
+  section: ThinExtrudeSection,
+  planeZ: (x: number, y: number) => number,
+  gx: number,
+  gy: number,
+): { readonly minZ: number; readonly maxZ: number } {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const track = (x: number, y: number) => {
+    const z = planeZ(x, y);
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  };
+  const hasTilt = Math.hypot(gx, gy) > 1e-12;
+  const phiPlus = hasTilt ? Math.atan2(gy, gx) : 0;
+  const phiMinus = hasTilt ? Math.atan2(-gy, -gx) : 0;
+
   for (const r of section.regions) {
     const built = buildProfileLoop(r.outer, { maximumSegments: 1024 });
     for (const seg of built.segments) {
-      pts.push(seg.start, seg.end);
-      if (seg.kind === 'arc') {
-        const mid = seg.startAngle + 0.5 * seg.sweep;
-        pts.push([seg.center[0] + seg.radius * Math.cos(mid), seg.center[1] + seg.radius * Math.sin(mid)]);
+      track(seg.start[0], seg.start[1]);
+      track(seg.end[0], seg.end[1]);
+      if (seg.kind === 'arc' && hasTilt) {
+        for (const ang of [phiPlus, phiMinus]) {
+          if (angleInSignedArcSweep(ang, seg.startAngle, seg.sweep)) {
+            track(seg.center[0] + seg.radius * Math.cos(ang), seg.center[1] + seg.radius * Math.sin(ang));
+          }
+        }
       }
     }
   }
-  return pts;
+  return { minZ, maxZ };
+}
+
+/** Solve exact crossing height `s` for a drafted non-tangent line-arc parabolic seam against `sPlane`. */
+function solveLineArcPlaneCrossing(
+  line: Extract<DraftProfileSeg, { kind: 'line' }>,
+  arc: Extract<DraftProfileSeg, { kind: 'arc' }>,
+  vertex: XY,
+  k: number,
+  hx: number,
+  hy: number,
+  sPlane: (x: number, y: number) => number,
+  slopeTol: number,
+): number {
+  const tx = (line.end[0] - line.start[0]) / line.length;
+  const ty = (line.end[1] - line.start[1]) / line.length;
+  const lx = -ty;
+  const ly = tx;
+  const sigma = Math.sign(arc.sweep);
+  const dvx = vertex[0] - arc.center[0];
+  const dvy = vertex[1] - arc.center[1];
+  const u0 = dvx * tx + dvy * ty;
+  const v0 = dvx * lx + dvy * ly;
+  if (!(Math.abs(u0) > 1e-9 * Math.max(1, arc.radius))) {
+    fail('GEOMETRY', 'line-arc joint is degenerate relative to drafted to-object plane');
+  }
+  const ht = hx * tx + hy * ty;
+  const hl = hx * lx + hy * ly;
+  const ac = sPlane(arc.center[0], arc.center[1]);
+  const alpha1 = 1 + k * hl;
+  const alpha0 = -(ac + hl * v0);
+  const beta = Math.sign(u0) * ht;
+  const m = 2 * k * (sigma * arc.radius + v0);
+  const fAt = (s: number) => alpha1 * s + alpha0 - beta * Math.sqrt(Math.max(0, u0 * u0 + m * s));
+
+  if (sigma * k > 0) {
+    if (alpha1 <= slopeTol) {
+      fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+    }
+  } else {
+    const sCapR = -arc.radius / (sigma * k);
+    const sCapA = (u0 * u0) / (-m);
+    const sCap = Math.min(sCapR, sCapA);
+    if (!(sCap > 0) || !(fAt(sCap) > 1e-9)) {
+      fail('GEOMETRY', 'draft closes line-arc joint before reaching oblique to-object plane');
+    }
+  }
+
+  const maxS = sigma * k > 0 ? Infinity : Math.min(-arc.radius / (sigma * k), (u0 * u0) / (-m));
+  const candidates: number[] = [];
+  if (Math.abs(beta) <= 1e-12) {
+    if (Math.abs(alpha1) > 1e-12) candidates.push(-alpha0 / alpha1);
+  } else if (Math.abs(alpha1) <= 1e-12) {
+    if (alpha0 * beta > 0 && Math.abs(m) > 1e-15) {
+      candidates.push(((alpha0 / beta) ** 2 - u0 * u0) / m);
+    }
+  } else {
+    const qa = alpha1 * alpha1;
+    const qb = 2 * alpha1 * alpha0 - beta * beta * m;
+    const qc = alpha0 * alpha0 - beta * beta * u0 * u0;
+    const disc = Math.max(0, qb * qb - 4 * qa * qc);
+    const sq = Math.sqrt(disc);
+    candidates.push((-qb - sq) / (2 * qa), (-qb + sq) / (2 * qa));
+  }
+
+  let best = -1;
+  for (const s of candidates) {
+    if (!(s > 0) || !(s < maxS) || !Number.isFinite(s)) continue;
+    const inside = u0 * u0 + m * s;
+    if (inside < -1e-9 * Math.max(1, u0 * u0)) continue;
+    const res = Math.abs(alpha1 * s + alpha0 - beta * Math.sqrt(Math.max(0, inside)));
+    if (res <= 1e-5 * Math.max(1, Math.abs(alpha1 * s), Math.abs(alpha0))) {
+      best = Math.max(best, s);
+    }
+  }
+  if (!(best > 0)) {
+    fail('GEOMETRY', 'drafted line-arc joint does not intersect oblique to-object plane finitely');
+  }
+  return best;
+}
+
+/**
+ * Compute a rigorous upper bound on the extrusion distance `s = dir * (z - from)` where the drafted
+ * cross-section meets the oblique target plane, refusing if outward draft is parallel to or steeper
+ * than the oblique plane (no complete finite intersection possible).
+ */
+function boundDraftedObliquePlaneIntersection(
+  section: ThinExtrudeSection,
+  draftDeg: number,
+  hx: number,
+  hy: number,
+  sPlane: (x: number, y: number) => number,
+  sMax0: number,
+): number {
+  if (draftDeg === 0) return sMax0;
+  const k = -Math.tan((draftDeg * Math.PI) / 180);
+  const hNorm = Math.hypot(hx, hy);
+  const SLOPE_TOL = 1e-7;
+  let sBound = sMax0;
+
+  for (const region of section.regions) {
+    if (
+      region.outer.length === 1
+      && region.holes.length === 1
+      && region.holes[0].length === 1
+      && region.outer[0].kind === 'arc'
+      && region.holes[0][0].kind === 'arc'
+    ) {
+      const built = buildProfileLoop(region.outer, { maximumSegments: 1024 });
+      const arc = built.segments[0] as Extract<ProfileSegment, { kind: 'arc' }>;
+      const rhoMax = k * hNorm;
+      if (rhoMax >= 1 - SLOPE_TOL) {
+        fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+      }
+      const sHit = (sPlane(arc.center[0], arc.center[1]) + arc.radius * hNorm) / (1 - rhoMax);
+      sBound = Math.max(sBound, sHit);
+      continue;
+    }
+
+    const rawBuilt = buildProfileLoop(region.outer, { maximumSegments: 1024 }).segments;
+    if (rawBuilt.some(s => s.kind === 'nurbs')) {
+      fail('CAPABILITY', 'drafted to-object thin extrude supports line and circular arc segments');
+    }
+    const segs = splitSingleCircleProfile(rawBuilt as readonly DraftProfileSeg[]);
+    const n = segs.length;
+
+    for (let i = 0; i < n; i++) {
+      const a = segs[(i - 1 + n) % n];
+      const b = segs[i];
+      const v = b.start;
+      const da = profileTangent(a, 'end');
+      const db = profileTangent(b, 'start');
+      const cross = da[0] * db[1] - da[1] * db[0];
+      const dotp = da[0] * db[0] + da[1] * db[1];
+      const sStart = sPlane(v[0], v[1]);
+
+      if (Math.abs(cross) <= 1e-9 && dotp > 0) {
+        const l = profileLeftNormal(b, 'start');
+        const rho = k * (-(hx * l[0] + hy * l[1]));
+        if (rho >= 1 - SLOPE_TOL) {
+          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+        }
+        sBound = Math.max(sBound, sStart / (1 - rho));
+      } else if (a.kind === 'line' && b.kind === 'line') {
+        if (Math.abs(cross) <= 1e-9) {
+          fail('GEOMETRY', 'draft meets antiparallel walls before reaching oblique to-object plane');
+        }
+        const la = profileLeftNormal(a, 'end');
+        const lb = profileLeftNormal(b, 'start');
+        const ra: XY = [-la[0], -la[1]];
+        const rb: XY = [-lb[0], -lb[1]];
+        const sAlong = ((rb[0] - ra[0]) * db[1] - (rb[1] - ra[1]) * db[0]) / cross;
+        const ux = ra[0] + da[0] * sAlong;
+        const uy = ra[1] + da[1] * sAlong;
+        const rho = k * (hx * ux + hy * uy);
+        if (rho >= 1 - SLOPE_TOL) {
+          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+        }
+        sBound = Math.max(sBound, sStart / (1 - rho));
+      } else if (a.kind === 'arc' && b.kind === 'arc') {
+        fail('CAPABILITY', 'non-tangent arc-arc joint is not supported with drafted to-object thin extrude');
+      } else {
+        const line = a.kind === 'line' ? a : (b as Extract<DraftProfileSeg, { kind: 'line' }>);
+        const arc = a.kind === 'arc' ? a : (b as Extract<DraftProfileSeg, { kind: 'arc' }>);
+        const sHit = solveLineArcPlaneCrossing(line, arc, v, k, hx, hy, sPlane, SLOPE_TOL);
+        sBound = Math.max(sBound, sHit);
+      }
+    }
+
+    const phiPlus = hNorm > 1e-12 ? Math.atan2(hy, hx) : 0;
+    const phiMinus = hNorm > 1e-12 ? Math.atan2(-hy, -hx) : 0;
+    for (let i = 0; i < n; i++) {
+      const seg = segs[i];
+      if (seg.kind !== 'arc') continue;
+      const sigma = Math.sign(seg.sweep);
+      const endAngle = seg.startAngle + seg.sweep;
+      const candAngles: number[] = [seg.startAngle, endAngle];
+      if (hNorm > 1e-12) {
+        for (const ang of [phiPlus, phiMinus]) {
+          if (angleInSignedArcSweep(ang, seg.startAngle, seg.sweep)) {
+            candAngles.push(ang);
+            continue;
+          }
+          if (sigma * k > 0) {
+            const prev = segs[(i - 1 + n) % n];
+            const next = segs[(i + 1) % n];
+            if (prev.kind === 'line') {
+              const l = profileLeftNormal(prev, 'end');
+              const limAng = Math.atan2(-l[1], -l[0]);
+              if (angleInSignedArcSweep(ang, seg.startAngle, wrapPiSigned(limAng - seg.startAngle))) {
+                candAngles.push(ang);
+                continue;
+              }
+            }
+            if (next.kind === 'line') {
+              const l = profileLeftNormal(next, 'start');
+              const limAng = Math.atan2(-l[1], -l[0]);
+              if (angleInSignedArcSweep(ang, endAngle, wrapPiSigned(limAng - endAngle))) {
+                candAngles.push(ang);
+              }
+            }
+          }
+        }
+      }
+      for (const ang of candAngles) {
+        const hPhi = hx * Math.cos(ang) + hy * Math.sin(ang);
+        const rho = sigma * k * hPhi;
+        if (rho >= 1 - SLOPE_TOL) {
+          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+        }
+        const s0Phi = sPlane(seg.center[0], seg.center[1]) + seg.radius * hPhi;
+        if (s0Phi > 0) {
+          sBound = Math.max(sBound, s0Phi / (1 - rho));
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(sBound) || !(sBound > 0)) {
+    fail('GEOMETRY', 'drafted intersection with oblique to-object plane does not terminate finitely');
+  }
+  return sBound;
+}
+
+/** Collect boundary edges and vertex coordinates for faces of a B-rep without re-indexing per face. */
+function brepFaceCollector(brep: Brep) {
+  const vtxById = new Map(brep.vertices.map(v => [v.id, v]));
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const ceById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  return (face: Brep['faces'][number]) => {
+    const edges: Brep['edges'][number][] = [];
+    const pts: Point[] = [];
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const ce = ceById.get(cid);
+        const edge = ce && edgeById.get(ce.edge);
+        if (!edge) continue;
+        edges.push(edge);
+        const v0 = vtxById.get(edge.vertices[0]);
+        const v1 = vtxById.get(edge.vertices[1]);
+        if (v0) pts.push(v0.point);
+        if (v1) pts.push(v1.point);
+      }
+    }
+    return { edges, pts };
+  };
+}
+
+/** Measure max target-plane intersection height across the raw top cap before trimming. */
+function collectRawTopCapInfo(
+  rawBrep: Brep,
+  zRawTop: number,
+  sPlane: (x: number, y: number) => number,
+): { readonly maxPlaneS: number; readonly rawTopNames: ReadonlySet<string> } {
+  const collect = brepFaceCollector(rawBrep);
+  const rawTopNames = new Set<string>();
+  let maxPlaneS = -Infinity;
+
+  const trackXY = (x: number, y: number) => {
+    const s = sPlane(x, y);
+    if (s > maxPlaneS) maxPlaneS = s;
+  };
+
+  for (const face of rawBrep.faces) {
+    const { edges, pts } = collect(face);
+    if (!pts.length || !pts.every(p => Math.abs(p[2] - zRawTop) <= 1e-4)) continue;
+    if (face.name) rawTopNames.add(face.name.split('#')[0]);
+    for (const edge of edges) {
+      const [t0, t1] = curveDomain(edge.curve);
+      for (let i = 0; i <= 16; i++) {
+        const p = evaluateCurve(edge.curve, t0 + ((t1 - t0) * i) / 16);
+        trackXY(p[0], p[1]);
+      }
+      const circ = circleOf(edge.curve);
+      if (circ) {
+        for (const p of edge.curve.controlPoints) trackXY(p[0], p[1]);
+      }
+    }
+  }
+  return { maxPlaneS, rawTopNames };
+}
+
+/** Return true if any face of `brep` lies completely on the horizontal plane `z = zTarget`. */
+function hasFaceAtZ(brep: Brep, zTarget: number, tol = 1e-4): boolean {
+  const collect = brepFaceCollector(brep);
+  for (const face of brep.faces) {
+    const { pts } = collect(face);
+    if (pts.length > 0 && pts.every(p => Math.abs(p[2] - zTarget) <= tol)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Verify no raw top cap survived the oblique Boolean trim and the non-start cap lies on the target plane. */
+function verifyTrimmedPlaneTermination(
+  resBrep: Brep,
+  from: number,
+  dir: 1 | -1,
+  span: number,
+  zRawTop: number,
+  rawTopNames: ReadonlySet<string>,
+  localPt: Point,
+  localNormal: Point,
+): void {
+  const box = brepBoxBounds(resBrep);
+  const scaleCoord = Math.max(
+    1,
+    Math.abs(box.min[0]), Math.abs(box.max[0]),
+    Math.abs(box.min[1]), Math.abs(box.max[1]),
+    Math.abs(box.min[2]), Math.abs(box.max[2]),
+  );
+  const tol = Math.max(1e-4, 1e-6 * scaleCoord);
+
+  if (hasFaceAtZ(resBrep, zRawTop, tol)) {
+    fail('GEOMETRY', 'drafted thin extrude retained a partial horizontal top cap after oblique trim');
+  }
+  for (const face of resBrep.faces) {
+    if (!face.name) continue;
+    const parts = face.name.split('+');
+    if (parts.some(part => rawTopNames.has(part.split('#')[0]))) {
+      fail('GEOMETRY', 'drafted thin extrude retained a raw top cap face after oblique trim');
+    }
+  }
+  for (const v of resBrep.vertices) {
+    if (dir * (v.point[2] - from) >= span - tol) {
+      fail('GEOMETRY', 'drafted thin extrude vertex reaches the raw top cap past the oblique to-object plane');
+    }
+    const onStartPlane = Math.abs(v.point[2] - from) <= tol;
+    const onTargetPlane = Math.abs(dot(sub(v.point, localPt), localNormal)) <= tol;
+    if (!onStartPlane && !onTargetPlane) {
+      fail('GEOMETRY', 'drafted thin extrude non-start vertex deviates from the oblique to-object plane');
+    }
+  }
+
+  const collect = brepFaceCollector(resBrep);
+  let hasTargetPlaneFace = false;
+  for (const face of resBrep.faces) {
+    const { pts } = collect(face);
+    if (pts.length > 0 && pts.every(p => Math.abs(dot(sub(p, localPt), localNormal)) <= tol)) {
+      hasTargetPlaneFace = true;
+      break;
+    }
+  }
+  if (!hasTargetPlaneFace) {
+    fail('GEOMETRY', 'drafted thin extrude produced no non-start cap lying on the oblique to-object plane');
+  }
 }
 
 export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
@@ -1569,9 +2006,11 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
       if (Math.abs(localNormal[2]) <= 1e-6) {
         return fail('PARAMETER', 'to-object planar face is parallel to extrusion direction');
       }
-      const samples = sampleSectionXY(section);
-      const hitsZ = samples.map(([u, v]) => localPt[2] - (localNormal[0] * (u - localPt[0]) + localNormal[1] * (v - localPt[1])) / localNormal[2]);
-      const minZ = Math.min(...hitsZ), maxZ = Math.max(...hitsZ);
+      const gx = -localNormal[0] / localNormal[2];
+      const gy = -localNormal[1] / localNormal[2];
+      const zAtOrigin = localPt[2] - gx * localPt[0] - gy * localPt[1];
+      const planeZ = (x: number, y: number) => zAtOrigin + gx * x + gy * y;
+      const { minZ, maxZ } = sectionPlaneZBounds(section, planeZ, gx, gy);
       const flat = Math.abs(localNormal[0]) <= 1e-9 && Math.abs(localNormal[1]) <= 1e-9;
 
       if (flat) {
@@ -1589,19 +2028,60 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
         if (!allAbove && !allBelow) {
           return fail('GEOMETRY', 'to-object plane crosses the sketch base plane inside the profile');
         }
-        const dir = allAbove ? 1 : -1;
-        const span = dir > 0 ? maxZ - from + 2 : from - minZ + 2;
-        z0 = dir > 0 ? from : from - span;
-        z1 = dir > 0 ? from + span : from;
-        const rawWall = dir > 0
-          ? unionSolidsList(section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_r${i}`)), tag)
-          : unionSolidsList(section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft, `${tag}_r${i}`)), tag);
-        const rawBrep = rawWall.kind === 'brep' ? rawWall.brep : brepFromPrismatic(rawWall.solid, { id: tag });
+        const dir: 1 | -1 = allAbove ? 1 : -1;
+        const hx = dir * gx;
+        const hy = dir * gy;
+        const s0 = dir * (zAtOrigin - from);
+        const sPlane = (x: number, y: number) => s0 + hx * x + hy * y;
+        const sMax0 = dir > 0 ? maxZ - from : from - minZ;
+        const sBound = boundDraftedObliquePlaneIntersection(section, draft, hx, hy, sPlane, sMax0);
+
+        const candidateMargins = draft === 0 ? [2, 0.5, 0.1] : [2, 0.5, 0.1, 0.02];
+        const validMargins = candidateMargins.filter(m => Math.abs(from + dir * (sBound + m)) <= ExtrudedProfileLimits.coordinateMM);
+        if (!validMargins.length) {
+          return fail('GEOMETRY', 'drafted intersection with oblique to-object plane exceeds modeling coordinate bounds');
+        }
+
+        let builtRaw: { rawWall: ThinExtrudeSolid; rawBrep: Brep; span: number; zRawTop: number } | null = null;
+        let lastBuildError: unknown;
+        for (const margin of validMargins) {
+          const spanTry = sBound + margin;
+          const z0Try = dir > 0 ? from : from - spanTry;
+          const z1Try = dir > 0 ? from + spanTry : from;
+          const zRawTopTry = dir > 0 ? z1Try : z0Try;
+          try {
+            const rawWallTry = dir > 0
+              ? unionSolidsList(section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1Try, draft, `${tag}_r${i}`)), tag)
+              : unionSolidsList(section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0Try, from, draft, `${tag}_r${i}`)), tag);
+            const rawBrepTry = rawWallTry.kind === 'brep' ? rawWallTry.brep : brepFromPrismatic(rawWallTry.solid, { id: tag });
+            builtRaw = { rawWall: rawWallTry, rawBrep: rawBrepTry, span: spanTry, zRawTop: zRawTopTry };
+            break;
+          } catch (cause) {
+            lastBuildError = cause;
+            if (cause instanceof BrepError && /before the top|modeling coordinate range|annular walls draft/.test(cause.message)) {
+              continue;
+            }
+            throw cause;
+          }
+        }
+        if (!builtRaw) {
+          if (lastBuildError instanceof BrepError) {
+            return fail('GEOMETRY', lastBuildError.message.replace(/^B-rep: /, ''));
+          }
+          throw lastBuildError;
+        }
+
+        const { rawWall, rawBrep, span, zRawTop } = builtRaw;
+        const { maxPlaneS, rawTopNames } = collectRawTopCapInfo(rawBrep, zRawTop, sPlane);
+        if (!(maxPlaneS < span - 1e-3)) {
+          return fail('GEOMETRY', 'drafted thin extrude raw cap fails to clear oblique to-object plane');
+        }
         const box = brepBoxBounds(rawBrep);
         const keepNeg = (localNormal[2] * dir) > 0;
         const cutter = halfSpaceForPlane(localPt, localNormal, box, keepNeg, tag);
         resultSolid = solidBoolean(rawWall, cutter, 'intersection', tag);
         const resBrep = resultSolid.kind === 'brep' ? resultSolid.brep : brepFromPrismatic(resultSolid.solid, { id: tag });
+        verifyTrimmedPlaneTermination(resBrep, from, dir, span, zRawTop, rawTopNames, localPt, localNormal);
         const finalBox = brepBoxBounds(resBrep);
         z0 = finalBox.min[2]; z1 = finalBox.max[2];
       }
@@ -1625,6 +2105,9 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
       const tCenterZ = 0.5 * (tBox.min[2] + tBox.max[2]);
       const dir = tBox.min[2] >= from - 1e-4 ? 1 : tBox.max[2] <= from + 1e-4 ? -1 : tCenterZ >= from ? 1 : -1;
       const farZ = dir > 0 ? Math.max(tBox.max[2] + 5, from + 5) : Math.min(tBox.min[2] - 5, from - 5);
+      if (Math.abs(farZ) > ExtrudedProfileLimits.coordinateMM) {
+        return fail('GEOMETRY', 'to-object target extrusion exceeds modeling coordinate bounds');
+      }
       z0 = dir > 0 ? from : farZ;
       z1 = dir > 0 ? farZ : from;
       if (!(z1 > z0 + 1e-4)) return fail('PARAMETER', 'to-object target lies in invalid direction relative to sketch plane');
@@ -1646,7 +2129,8 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
         const cb = brepBoxBounds(comp);
         const touchesStart = dir > 0 ? Math.abs(cb.min[2] - from) <= 1e-3 : Math.abs(cb.max[2] - from) <= 1e-3;
         if (!touchesStart) continue;
-        const reachesFar = dir > 0 ? Math.abs(cb.max[2] - farZ) <= 1e-2 : Math.abs(cb.min[2] - farZ) <= 1e-2;
+        const reachesFar = (dir > 0 ? Math.abs(cb.max[2] - farZ) <= 1e-2 : Math.abs(cb.min[2] - farZ) <= 1e-2)
+          || hasFaceAtZ(comp, farZ);
         if (reachesFar) {
           return fail('GEOMETRY', 'to-object target does not completely intercept the thin extrude wall');
         }

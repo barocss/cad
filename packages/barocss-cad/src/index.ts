@@ -386,7 +386,15 @@ export {
 } from './features/thin-extrude.js';
 export { ExtrudedProfileDiagnosticCode, isExtrudedProfileError, ExtrudedProfileLimits, buildProfileLoop, segmentCurve, extrudedSurface, capSurface, buildExtrudedProfileSolid, measureExtrudedProfileSolid, tessellateExtrudedProfileSolid, exportExtrudedProfileSolidStl } from './features/extruded-profile-solid.js';
 export type { XY, ProfileSegmentInput, ProfileSegment, ProfileLoop, ExtrudedProfileVertex, ExtrudedProfileEdge, ExtrudedProfileEdgeUse, ExtrudedProfileFace, ExtrudedProfileSolidResult, ExtrudedProfileSolidOptions, ExtrudedProfileMass, ExtrudedProfileMeshFace, ExtrudedProfileMesh } from './features/extruded-profile-solid.js';
-export { encodeBinaryStl } from './io/stl.js';
+export {
+  encodeBinaryStl,
+  encodeAsciiStl,
+  encodeNamedFaceAsciiStl,
+  sanitizeStlSolidName,
+  transformStlPositions,
+  type AsciiStlFaceGroup,
+  type AsciiStlOptions,
+} from './io/stl.js';
 export { brepFromTriangles, readObj, readStl, meshBrepError, isMeshBrepError, type MeshBrepOptions } from './mesh/mesh-brep.js';
 export { facetBrepFromTriangles, facetBrepsFromTriangles, facetPieces, type FacetBrepOptions } from './mesh/facet-brep.js';
 export { facetArea, facetPlane, facetVectorArea } from './mesh/facet-patch.js';
@@ -491,7 +499,7 @@ export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
 export type { MassInertiaAxis } from './brep/axis-inertia.js';
 export { evaluateCadPart, evaluateCadPartAsync, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, reevaluateAsync, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
 export { resolveCadPartDim, cadPartDimParameters, isCadPartDimLinear, isCadPartDimExpr, isCadPartDimObject, type CadPartDimLinear, type CadPartDimExpr } from './part/part-dim.js';
-export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
+export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartPathSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
 export type { CadPartThreadMetadata } from './part/part-types.js';
 export { transformFaceBrep, type TransformFaceSpec } from './features/transform-face.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
@@ -534,9 +542,9 @@ export type { FilletReport } from './blend/rolling-ball.js';
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
 export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock, DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY, DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode } from './io/dxf-writer.js';
 export { bendAllowance, outsideSetback, bendDeduction, contourFlangeSection, sheetMetalError, isSheetMetalError } from './frame-sheet/sheet-metal.js';
-export type { SheetReport, SheetBendReport, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
+export type { SheetReport, SheetBendReport, SheetCurvedBendReport, SheetFormFeature, SheetFormSegment, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
 export { flatPattern, flatPatternDxf, flatPatternError, includedBendAngle, isFlatPatternError } from './frame-sheet/sheet-flat.js';
-export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatPatternOptions, FlatPatternErrorCode, FlatPatternDxfProfile, FlatPatternDxfOptions } from './frame-sheet/sheet-flat.js';
+export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatFormFeature, FlatPatternOptions, FlatPatternErrorCode, FlatPatternDxfProfile, FlatPatternDxfOptions } from './frame-sheet/sheet-flat.js';
 export type { DogboneStyle } from './frame-sheet/joinery-dogbone.js';
 export { bendTableProblem, lookupBend, rowKFactor } from './frame-sheet/sheet-metal.js';
 export type { BendTable, BendTableRow, BendTableSource, BendTableUse } from './frame-sheet/sheet-metal.js';
@@ -741,3 +749,25 @@ export {
   type EquationCurveResult,
   type EquationCurveEvalOutcome,
 } from './sketch/equation-curve.js';
+export {
+  quadraticToCubicBezierCurve,
+  spansToCubicBSplineCurves,
+  expandTrueTypeContour,
+  quadraticToArcsOrLines,
+  explodeTextContour,
+  type ExplodeTextPoint,
+  type ExplodeTextCurveMode,
+  type ExplodedSpanSegment,
+  type ExplodedProfilePrimitive,
+  type ExplodedTextContourOptions,
+  type ExplodedTextContourResult,
+} from './sketch/explode-text.js';
+export {
+  explodeTextContours,
+  extrudeExplodedText,
+  type ExplodeTextContoursOptions,
+  type ExplodedTextComponent,
+  type ExplodedTextContoursResult,
+  type ExtrudeExplodedTextOptions,
+  type ExtrudedExplodedTextResult,
+} from './features/explode-text.js';

@@ -2,8 +2,17 @@ import type { ComponentProps } from 'react';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
+import type { ThreeMfObjectsMode } from '@barocss/cad-model/mfg';
 import { Button } from '@/components/ui/button';
 import { MANUFACTURE_TABS, type ManufactureTab } from '../app/workspaceIa';
+import {
+  SLICER_PRESETS,
+  buildSlicerHandoffUri,
+  type SlicerHandoffConfig,
+  type SlicerHandoffRecord,
+  type SlicerId,
+  type SlicerHandoffFormat,
+} from '../files/slicerHandoff';
 import { CamPanel } from '../viewport/CamPanel';
 import { PrintPanel } from '../viewport/PrintPanel';
 import type { MapKind } from '../viewport/scalarMaps';
@@ -22,6 +31,18 @@ export interface ManufactureWorkspacePanelProps {
   exports: {
     threeMf(): void;
     stl(): void;
+    threeMfObjectsMode?: ThreeMfObjectsMode;
+    onThreeMfObjectsMode?(mode: ThreeMfObjectsMode): void;
+    threeMfEmbedThumbnail?: boolean;
+    onThreeMfEmbedThumbnail?(embed: boolean): void;
+    slicer?: {
+      config: SlicerHandoffConfig;
+      busy: boolean;
+      lastHandoff: SlicerHandoffRecord | null;
+      fileName: string;
+      onConfig(patch: Partial<SlicerHandoffConfig>): void;
+      onSend(): void;
+    };
   };
   sheet: {
     openFlatPattern(): void;
@@ -128,6 +149,92 @@ export function ManufactureWorkspacePanel({
               <Icon name="download" small /> STL
             </Button>
           </div>
+          {(exports.onThreeMfObjectsMode || exports.onThreeMfEmbedThumbnail) && (
+            <div className="card" aria-label="3MF options" style={{ padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {exports.onThreeMfObjectsMode && (
+                <label className="kv">
+                  <span>3MF objects</span>
+                  <select
+                    aria-label="3MF object structure"
+                    value={exports.threeMfObjectsMode ?? 'body'}
+                    onChange={e => exports.onThreeMfObjectsMode!(e.target.value as ThreeMfObjectsMode)}
+                  >
+                    <option value="body">Per body</option>
+                    <option value="component">Component (multi-material)</option>
+                  </select>
+                </label>
+              )}
+              {exports.onThreeMfEmbedThumbnail && (
+                <label className="kv">
+                  <span>3MF thumbnail</span>
+                  <input
+                    type="checkbox"
+                    aria-label="Embed PNG thumbnail in 3MF"
+                    checked={exports.threeMfEmbedThumbnail ?? true}
+                    onChange={e => exports.onThreeMfEmbedThumbnail!(e.target.checked)}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+          {exports.slicer && (() => {
+            const { config, busy: slicerBusy, lastHandoff, fileName, onConfig, onSend } = exports.slicer!;
+            const uriPreview = buildSlicerHandoffUri(config, `${fileName}.${config.format}`);
+            return (
+              <div className="card" aria-label="Send to Slicer" style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="card-title" style={{ marginBottom: 0 }}>SEND TO SLICER</div>
+                <label className="kv">
+                  <span>Slicer app</span>
+                  <select
+                    aria-label="Slicer target"
+                    value={config.slicer}
+                    disabled={slicerBusy}
+                    onChange={e => onConfig({ slicer: e.target.value as SlicerId })}
+                  >
+                    {SLICER_PRESETS.map(preset => (
+                      <option key={preset.id} value={preset.id}>{preset.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="kv">
+                  <span>Package</span>
+                  <select
+                    aria-label="Slicer package format"
+                    value={config.format}
+                    disabled={slicerBusy}
+                    onChange={e => onConfig({ format: e.target.value as SlicerHandoffFormat })}
+                  >
+                    <option value="3mf">Multi-material component 3MF (.3mf)</option>
+                    <option value="stl">Oriented STL (.stl)</option>
+                  </select>
+                </label>
+                <label className="kv" title="Attempt custom protocol URI launch in addition to downloading the oriented file">
+                  <span>Auto-launch URI</span>
+                  <input
+                    type="checkbox"
+                    aria-label="Auto-launch external slicer URI"
+                    checked={config.autoLaunchUri}
+                    disabled={slicerBusy}
+                    onChange={e => onConfig({ autoLaunchUri: e.target.checked })}
+                  />
+                </label>
+                <div className="muted" style={{ fontSize: 11, overflowWrap: 'anywhere' }} aria-label="Slicer URI preview">
+                  {uriPreview}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Button size="sm" variant="default" disabled={slicerBusy} onClick={onSend}>
+                    <Icon name="print" small /> {slicerBusy ? 'Preparing…' : 'Send to Slicer'}
+                  </Button>
+                </div>
+                {lastHandoff && (
+                  <div className="muted" role="status" aria-label="Last slicer handoff" style={{ fontSize: 12 }}>
+                    Prepared {lastHandoff.fileName} for {lastHandoff.slicerLabel}
+                    {lastHandoff.orientedToBed ? ' · Z=0 oriented' : ''}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <PrintPanel {...print} />
         </div>
       )}
@@ -150,7 +257,7 @@ export function ManufactureWorkspacePanel({
             </Button>
           </div>
           <QuickCommandButtons
-            ids={['sheet-plate', 'sheet-profile', 'sheet-flange', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone']}
+            ids={['sheet-plate', 'sheet-profile', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone']}
             ctx={ctx}
             onStart={onStartCommand}
           />

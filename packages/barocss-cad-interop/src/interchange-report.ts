@@ -1,5 +1,6 @@
 import {
   encodeBinaryStl,
+  encodeNamedFaceAsciiStl,
   exportIGES,
   validateCadDocumentResult,
 } from '@barocss/cad';
@@ -84,6 +85,8 @@ export interface CadDocumentInterchangeOptions {
   readonly outputUnit?: InterchangeLengthUnit;
   readonly native?: BaroCadParseOptions;
   readonly basis?: 'authored-xyz-matches-rhyup';
+  /** Optional STL variant (`'binary'` default, or `'ascii-named-faces'` with one `solid <name>` block per surface entry). */
+  readonly stlVariant?: 'binary' | 'ascii-named-faces';
 }
 
 export type CadDocumentInterchangeResult =
@@ -380,8 +383,10 @@ export function exportCadDocumentInterchange(
       );
     }
 
+    const stlVariant = options.stlVariant ?? 'binary';
     const mergedPositions: number[] = [];
     const mergedIndices: number[] = [];
+    const namedGroups: { name: string; indices: number[] }[] = [];
     for (const entry of surfaceEntries) {
       const vertexOffset = mergedPositions.length / 3;
       const positions = entry.packet.positions;
@@ -389,26 +394,34 @@ export function exportCadDocumentInterchange(
         mergedPositions.push(positions[i] * scale);
       }
       const indices = entry.packet.indices;
+      const groupIndices: number[] = [];
       for (let i = 0; i < indices.length; i++) {
-        mergedIndices.push(indices[i] + vertexOffset);
+        const mapped = indices[i] + vertexOffset;
+        mergedIndices.push(mapped);
+        groupIndices.push(mapped);
       }
+      namedGroups.push({ name: `${entry.binding.bodyId}_${entry.binding.geometryId}`, indices: groupIndices });
     }
 
     const header = `barocss ${document.documentId} r${document.revision} (${outputUnit})`;
-    const bytes = encodeBinaryStl(mergedPositions, mergedIndices, header);
+    const bytes = stlVariant === 'ascii-named-faces'
+      ? encodeNamedFaceAsciiStl(mergedPositions, namedGroups)
+      : encodeBinaryStl(mergedPositions, mergedIndices, header);
 
     const omittedByKind = curveEntries.map(entry => entry.binding.bodyId);
     const allOmitted = [...omittedIds, ...omittedByKind];
-    const mappings: InterchangeIdentityMapping[] = surfaceEntries.map(entry => ({
+    const mappings: InterchangeIdentityMapping[] = surfaceEntries.map((entry, idx) => ({
       sourceId: `${entry.binding.bodyId}:${entry.binding.geometryId}`,
-      exportedId: header.slice(0, 80),
-      preserved: false,
-      reason: 'Binary STL merges triangles without per-body or per-face source IDs',
+      exportedId: stlVariant === 'ascii-named-faces' ? namedGroups[idx].name : header.slice(0, 80),
+      preserved: stlVariant === 'ascii-named-faces',
+      reason: stlVariant === 'ascii-named-faces'
+        ? 'ASCII STL writes one named solid block per surface body'
+        : 'Binary STL merges triangles without per-body or per-face source IDs',
     }));
 
     const losses = [
       'unit-metadata-not-embedded-in-stl',
-      'per-body-and-face-source-ids-not-embedded',
+      ...(stlVariant === 'ascii-named-faces' ? [] : ['per-body-and-face-source-ids-not-embedded']),
       'native-nurbs-knots-weights-control-points',
       'original-native-source-text',
       ...(omittedIds.length > 0 ? ['unselected-bodies-omitted'] : []),
@@ -418,7 +431,7 @@ export function exportCadDocumentInterchange(
     ];
 
     const warnings = [
-      `Binary STL carries no unit metadata; downstream readers must interpret coordinates as ${outputUnit}`,
+      `${stlVariant === 'ascii-named-faces' ? 'ASCII' : 'Binary'} STL carries no unit metadata; downstream readers must interpret coordinates as ${outputUnit}`,
       ...(omittedByKind.length > 0
         ? [`${omittedByKind.length} selected curve body/bodies (${omittedByKind.join(', ')}) omitted because STL stores triangles only`]
         : []),
@@ -441,17 +454,20 @@ export function exportCadDocumentInterchange(
         omittedIds: allOmitted,
         mappings,
       },
-      preserved: ['triangulated-surface-outer-geometry-scaled-to-requested-unit'],
+      preserved: [
+        'triangulated-surface-outer-geometry-scaled-to-requested-unit',
+        ...(stlVariant === 'ascii-named-faces' ? ['named-solid-per-surface'] : []),
+      ],
       approximated: [
         'surface-tessellated-triangles',
-        `positions-rounded-to-float32-${outputUnit}`,
+        ...(stlVariant === 'ascii-named-faces' ? [`ascii-decimal-coordinates-${outputUnit}`] : [`positions-rounded-to-float32-${outputUnit}`]),
       ],
       losses,
       warnings,
       unsupported: [
         'curves-and-wireframe-entities',
         'embedded-unit-declaration',
-        'per-body-source-identity',
+        ...(stlVariant === 'ascii-named-faces' ? [] : ['per-body-source-identity']),
         'colors-materials-and-topology',
         'editable-native-nurbs-roundtrip',
       ],

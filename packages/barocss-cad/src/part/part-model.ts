@@ -79,7 +79,7 @@ import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } fr
 
 import type { Curve, Point, Surface } from '../types.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { encodeBinaryStl } from '../io/stl.js';
+import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
@@ -97,6 +97,7 @@ import { joineryOperation } from './part-joinery.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
+import { transformFaceBrep } from '../features/transform-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
 import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } from './part-frame.js';
 import type { EndpointBead } from './part-frame.js';
@@ -123,8 +124,9 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+export type { Frame };
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -1187,7 +1189,7 @@ function equationCurveOuter(
     samples: typeof f.samples === 'number' ? f.samples : undefined,
     close: f.close as EquationCurveCloseMode | undefined,
   }, parameters);
-  if (!res.ok) fail('GEOMETRY', res.error);
+  if (!res.ok) fail('GEOMETRY', res.error, res.diagnostic);
   if (!res.result.closedProfile) {
     fail('INPUT', 'equation-curve sketch requires a closed profile (set close or matching endpoints)');
   }
@@ -1416,6 +1418,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         return fail('PARAMETER', 'Offset face needs a nonzero signed distance within the modeling range.');
       // Register authored dependencies before the evaluator captures cache inputs.
       const hole = ref(f.target, 'target').author;
+      let baseCursor = hole;
+      const baseSeen = new Set<string>();
+      while (baseCursor?.kind === 'offset-face' && !baseSeen.has(baseCursor.id)) {
+        baseSeen.add(baseCursor.id);
+        baseCursor = ref(baseCursor.target, 'base-feature offset parent').author;
+      }
+      const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
         && originalPolygonPrism(f.target, target[0], t, 'Offset polygon stock');
@@ -1506,12 +1515,40 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const offset = offsetBoxWallAfterOffsetIfAdmitted(brep, source, face, firstOffset.distance, distance);
           if (offset) return one({ kind: 'brep', brep: offset });
         }
-        const offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
+        let offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
           ?? offsetCircularWallIfAdmitted(brep, face, distance)
           ?? offsetBoreWallIfAdmitted(brep, face, distance)
           ?? offsetPrismWallIfAdmitted(brep, face, distance, polygonOffset)
-          ?? (boxWallOffset ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
-          ?? offsetBoxCapIfAdmitted(brep, face, distance) ?? offsetDraftedFace(brep, face, distance);
+          ?? (boxWallOffset || baseFeatureBacked ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
+          ?? offsetBoxCapIfAdmitted(brep, face, distance);
+        if (!offset && baseFeatureBacked) {
+          try {
+            offset = offsetDraftedFace(brep, face, distance);
+          } catch {
+            offset = undefined;
+          }
+          if (!offset) {
+            const matches = brep.faces.filter(candidate => candidate.name === face);
+            if (matches.length !== 1) return fail('REFERENCE', `Offset face: face ${face} is missing or ambiguous on the base feature.`);
+            const geo = faceGeometry(matches[0]);
+            if (geo.kind !== 'plane') return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
+            try {
+              offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
+            } catch (cause) {
+              if (cause instanceof BrepError) {
+                const msg = cause.message.replace(/^B-rep: /, '');
+                const code = cause.code === 'INPUT' ? 'INPUT'
+                  : msg.startsWith('SELECTION:') ? 'SELECTION'
+                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                  : 'GEOMETRY';
+                return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+              }
+              throw cause;
+            }
+          }
+        } else if (!offset) {
+          offset = offsetDraftedFace(brep, face, distance);
+        }
         return one({ kind: 'brep', brep: offset });
       };
     }
@@ -1756,9 +1793,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
-    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': return sheetOperation(f, t, HELPERS);
+    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-path-flange': case 'sheet-bead': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
-    case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
+    case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
       const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, projRef = f.projectedCurve as unknown, names = f.names as unknown;
@@ -2021,8 +2058,18 @@ export function surfaceAreaOf(output: CadPartOutput): number { const st = stateO
  * slivers, tolerances under the cap. Worked out once; an imported STEP body is reported here rather than refused.
  */
 export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrep(output.brep, { strict: true }); }
-/** Binary STL (little-endian, 80-byte header) of an output's display tessellation. */
-export function exportStl(output: CadPartOutput, options: { readonly segmentsPerQuarter?: number } = {}): Uint8Array { return stl(output.brep, options.segmentsPerQuarter ?? 16); }
+/** Binary or named-face ASCII STL of an output's display tessellation. */
+export function exportStl(
+  output: CadPartOutput,
+  options: {
+    readonly segmentsPerQuarter?: number;
+    readonly format?: 'binary' | 'ascii-named-faces';
+    readonly unitScale?: number;
+    readonly transform?: readonly number[];
+  } = {},
+): Uint8Array {
+  return stl(output.brep, options.segmentsPerQuarter ?? 16, options);
+}
 /** A sheet-metal output's flat pattern: its fixed face and K-factor as made unless given, else its bend table bend by bend. */
 export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFace?: string; readonly kFactor?: number } = {}): FlatPattern {
   const st = stateOf(output), s = st.part.sheet, id = output.id;
@@ -2030,16 +2077,39 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
   const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}`;
   const hit = st.flats.get(key); if (hit) return hit;
   try {
-    const flat = sheetFlatPattern(output.brep, { thickness: s.thickness, ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }), fixedFace: options.fixedFace ?? s.fixedFace, bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })) });
+    const flat = sheetFlatPattern(output.brep, {
+      thickness: s.thickness,
+      ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }),
+      fixedFace: options.fixedFace ?? s.fixedFace,
+      bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })),
+      bends: s.bends,
+      ...(s.curvedBends?.length ? { curvedBends: s.curvedBends } : {}),
+      ...(s.forms?.length ? { forms: s.forms } : {}),
+    });
     st.flats.set(key, flat); return flat;
   } catch (cause) {
     if (isFlatPatternError(cause)) throw new CadPartError(cause.code === 'CUT_ACROSS_BEND' ? 'CAPABILITY' : 'GEOMETRY', id, cause.message);
     throw cause;
   }
 }
-function stl(brep: Brep, segmentsPerQuarter: number): Uint8Array {
+function stl(
+  brep: Brep,
+  segmentsPerQuarter: number,
+  options: { readonly format?: 'binary' | 'ascii-named-faces'; readonly unitScale?: number; readonly transform?: readonly number[] } = {},
+): Uint8Array {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter });
-  return encodeBinaryStl(mesh.positions, mesh.indices, 'barocss part (mm)');
+  if (options.format === 'ascii-named-faces') {
+    const faceNames = new Map(brep.faces.map(f => [f.id, f.name ?? f.id]));
+    const groups = mesh.faces.map(f => ({
+      name: faceNames.get(f.faceId) ?? f.faceId,
+      indices: mesh.indices.subarray(f.indexOffset, f.indexOffset + f.indexCount),
+    }));
+    return encodeNamedFaceAsciiStl(mesh.positions, groups, { unitScale: options.unitScale, transform: options.transform });
+  }
+  const positions = options.transform || (options.unitScale !== undefined && options.unitScale !== 1)
+    ? transformStlPositions(mesh.positions, options.transform, options.unitScale ?? 1)
+    : mesh.positions;
+  return encodeBinaryStl(positions, mesh.indices, 'barocss part (mm)');
 }
 
 /**

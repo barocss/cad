@@ -10,10 +10,13 @@ export function paletteList(
   q: string,
   ctx: Ctx,
   commands: readonly Command[] = all,
-  autoFinishSketch?: { hasGeometry: boolean },
+  autoFinishSketch?: { hasGeometry: boolean; hasText?: boolean },
 ): { c: Command; a: ReturnType<Command['available']> }[] {
   const av = new Map(commands.map(c => {
     const base = c.available(ctx);
+    if (c.id === 'explode-text' && autoFinishSketch) {
+      return [c, autoFinishSketch.hasText ? { ok: true as const } : { ok: false as const, reason: 'Add sketch text first.' }] as const;
+    }
     if (base.ok || !autoFinishSketch || c.action === 'sketch' || c.id === 'sketch' || c.id === 'sketch3d') {
       return [c, base] as const;
     }

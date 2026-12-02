@@ -156,3 +156,35 @@ test('thin-extrude chat specs, StudioPart facade, two-sided taper, intersect, an
   assert.ok(boxPart.mass('al6061').volume > 0);
   assert.equal(createDimContext(twoSidedDoc.parameters).num(4), 4);
 });
+
+test('thin-extrude to-object with outward draft terminates cleanly on oblique plane-data and refuses diverging draft', () => {
+  const sk = { kind: 'sketch' as const, profile: 'polygon' as const, points: [[0, 0], [20, 0]] as [number, number][], closed: false as const };
+  const obliquePlane = { origin: [0, 0, 10] as [number, number, number], normal: [0, -1, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] };
+  const doc = {
+    ...emptyDoc(),
+    nodes: [
+      sk,
+      {
+        kind: 'thin-extrude' as const,
+        sketch: 0,
+        wallThickness: 2,
+        wallSide: 'symmetric' as const,
+        endCap: 'miter' as const,
+        extent: 'to-object' as const,
+        draft: -25,
+        toObject: { kind: 'plane-data' as const, plane: obliquePlane },
+      },
+    ],
+  };
+  assert.equal(ThinExtrudeNodeSchema.safeParse(doc.nodes[1]).success, true);
+  const res = bodiesOf(doc);
+  assert.equal(res.length, 1);
+  const expectedMaxZ = 11 / (1 - Math.tan((25 * Math.PI) / 180));
+  assert.ok(Math.abs(res[0].mesh.bounds.max[2] - expectedMaxZ) < 1e-4, `expected maxZ=${expectedMaxZ}, got ${res[0].mesh.bounds.max[2]}`);
+
+  const divergingDoc = {
+    ...doc,
+    nodes: [sk, { ...doc.nodes[1], draft: -45 }],
+  };
+  assert.throws(() => bodiesOf(divergingDoc), /outward draft|steeper|parallel/i);
+});

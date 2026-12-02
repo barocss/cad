@@ -3,6 +3,7 @@ import type { BodyResult } from '@barocss/cad-model/engine';
 import { MM_PER_INCH } from '@barocss/cad-model/util/units';
 
 export type StlQualityPreset = 'automatic' | '8' | '16' | '32';
+export type StlExportFormat = 'binary' | 'ascii-named-faces';
 export type StlExportUnit = 'mm' | 'm' | 'in';
 export type StlExportTargetScope = 'all' | 'visible' | `body:${string}`;
 
@@ -36,6 +37,7 @@ export interface StlApproximationBounds {
 
 export interface StlApproximationOptions {
   readonly unit?: StlExportUnit;
+  readonly stlFormat?: StlExportFormat;
   readonly targetScope?: StlExportTargetScope;
   readonly targetLabel?: string;
   readonly omittedHiddenCount?: number;
@@ -44,8 +46,8 @@ export interface StlApproximationOptions {
 }
 
 export interface StlApproximationReport {
-  readonly format: 'binary-stl';
-  readonly coordinateType: 'float32';
+  readonly format: 'binary-stl' | 'ascii-stl';
+  readonly coordinateType: 'float32' | 'ascii-decimal';
   readonly unit: StlExportUnit;
   readonly unitScaleFactor: number;
   readonly unitEmbedded: false;
@@ -188,15 +190,19 @@ export function computeStlApproximation(
           ? 'faceted mesh'
           : 'no bodies';
 
+  const stlFormat = options.stlFormat ?? 'binary';
+  const formatLabel = stlFormat === 'ascii-named-faces' ? 'ASCII Named-Face STL' : 'Binary STL';
   const compactSummary = [
-    `Binary STL (${unit}, unitless)`,
+    `${formatLabel} (${unit}, unitless)`,
     samplingText,
     chordShort,
     sizeText,
   ].filter(Boolean).join(' · ');
 
   const approximationLines: string[] = [
-    `Format & units: Binary STL, Float32 coordinates in ${unit} (unitless file — readers must select ${unit}${unit !== 'mm' ? `; scaled from native mm by ×${fmtTol(unitScaleFactor)}` : ''}).`,
+    stlFormat === 'ascii-named-faces'
+      ? `Format & units: ASCII STL with named \`solid <faceName>\` patches, coordinates in ${unit} (unitless file — readers must select ${unit}${unit !== 'mm' ? `; scaled from native mm by ×${fmtTol(unitScaleFactor)}` : ''}).`
+      : `Format & units: Binary STL, Float32 coordinates in ${unit} (unitless file — readers must select ${unit}${unit !== 'mm' ? `; scaled from native mm by ×${fmtTol(unitScaleFactor)}` : ''}).`,
     mayFallbackToDisplayMesh
       ? `Sampling: Automatic (kernel default ${segmentsPerQuarter} seg/90°, ${angularStepDeg}°/step; falls back to screen mesh if kernel tessellation refuses).`
       : `Sampling: ${segmentsPerQuarter} segments per 90° (${4 * segmentsPerQuarter} per circle, ${angularStepDeg}°/step).`,
@@ -241,8 +247,8 @@ export function computeStlApproximation(
   approximationLines.push('Approximation estimate for exported triangles; not a watertightness or manufacturing certificate.');
 
   return {
-    format: 'binary-stl',
-    coordinateType: 'float32',
+    format: stlFormat === 'ascii-named-faces' ? 'ascii-stl' : 'binary-stl',
+    coordinateType: stlFormat === 'ascii-named-faces' ? 'ascii-decimal' : 'float32',
     unit,
     unitScaleFactor,
     unitEmbedded: false,

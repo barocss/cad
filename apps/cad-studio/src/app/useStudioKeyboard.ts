@@ -8,8 +8,9 @@ import { withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { bodyKeyFor, featureId } from '@barocss/cad-model/engine/ids';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { SketchState, SketchTool } from '@barocss/cad-model/sketch/types';
 import type { Active } from './commandState';
+import { matchesShortcutEvent } from './repeatCommand';
 import { TOOLS, switchTool } from './sketchControls';
 import type { StudioNotice } from './studioNotice';
 import type { ViewportHandle } from '../viewport/Viewport';
@@ -59,9 +60,12 @@ export interface KeyboardBindings {
   save: () => void;
   replayHistory: (forward: boolean) => void;
   command: { active: Active | null; start: (cmd: Command) => void; apply: () => void; cancel: () => void; repeat: (cmd: Command) => void };
+  repeatCommand?: { shortcut: string; run: () => void };
   sketch: {
     current: SketchState | null;
     update: Dispatch<SetStateAction<SketchState | null>>;
+    switchTool?: (tool: SketchTool) => void;
+    toggleConstruct?: () => void;
     finish: () => void;
     cancelAction: (repeat: boolean) => boolean;
     applyAction: () => boolean;
@@ -70,6 +74,7 @@ export interface KeyboardBindings {
   skeletonKey?: (event: KeyboardEvent) => boolean;
   placeOnFaceKey?: (event: KeyboardEvent) => boolean;
   hiddenUnderCursor?: { peek(on: boolean): void; restore(): void };
+  printFace?: () => void;
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
     hasDirectCandidate: () => boolean;
@@ -171,6 +176,11 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     return;
   }
   if (modifier && lower === 'd' && !active && !draft) { event.preventDefault(); command.start(commands.find(cmd => cmd.id === 'duplicate')!); return; }
+  if (modifier && !event.altKey && !event.shiftKey && lower === 'b' && !active && !draft && !typing && bindings.printFace) {
+    event.preventDefault();
+    bindings.printFace();
+    return;
+  }
   if (modifier && lower === 'c' && !active && !draft && !typing) {
     const picked = selectedBodies(selection);
     const body = picked.length === 1 ? bodies[picked[0]] : undefined;
@@ -261,20 +271,31 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     } else model.deleteSelection();
     return;
   }
-  if (draft) {
-    if (lower === 'x' && !modifier) {
-      if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
-      sketch.update(s => s && { ...s, construct: !s.construct });
+  if (!draft && bindings.placeOnFaceKey?.(event)) return;
+  if (!typing && !event.repeat && bindings.repeatCommand && matchesShortcutEvent(event, bindings.repeatCommand.shortcut)) {
+    if (draft || !active) {
+      event.preventDefault();
+      bindings.repeatCommand.run();
       return;
     }
-    const tool = (TOOLS.find(x => x.key.toLowerCase() === lower) ?? TOOLS.find(x => x.tool === 'polygon' && lower === 'p'))?.tool;
-    if (tool) {
+  }
+  if (draft) {
+    if (lower === 'x' && !modifier && !event.shiftKey && !event.altKey) {
       if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
-      sketch.update(s => s && switchTool(s, tool));
+      if (sketch.toggleConstruct) sketch.toggleConstruct();
+      else sketch.update(s => s && { ...s, construct: !s.construct });
+      return;
+    }
+    if (!event.shiftKey && !modifier && !event.altKey) {
+      const tool = (TOOLS.find(x => x.key.toLowerCase() === lower) ?? TOOLS.find(x => x.tool === 'polygon' && lower === 'p'))?.tool;
+      if (tool) {
+        if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
+        if (sketch.switchTool) sketch.switchTool(tool);
+        else sketch.update(s => s && switchTool(s, tool));
+      }
     }
     return;
   }
-  if (bindings.placeOnFaceKey?.(event)) return;
   if (lower === 'f' && !event.shiftKey) {
     const picked = selectedBodies(selection).map(i => bodies[i]).filter(body => body && !lookOf(doc, body).hidden);
     const box = picked.length ? {

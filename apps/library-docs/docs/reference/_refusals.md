@@ -26,16 +26,18 @@
 | `[BASIS]` | `core/error-codes.ts (declared)` | — |
 | `[BEAD_ANGLE]` | `core/error-codes.ts (declared)`, `part` | … meets its face at …° from square: fillets on oblique ends are not modelled yet |
 | `[BEAD_KIND]` | `core/error-codes.ts (declared)`, `part` | … is mitred: a mitre takes a groove weld (its seam only), not a fillet |
+| `[BEAD_OUT_OF_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | formed bead exceeds … or its opposite sheet skin boundary |
 | `[BEAD_SEAM_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `part` | … is trimmed to an envelope or a body: its complete seam is not one plane's loop |
 | `[BEAD_SHARED_UNSUPPORTED]` | `core/error-codes.ts (declared)`, `part` | overlap failed without a proved boundary component: … |
 | `[BEAD_SIZE]` | `core/error-codes.ts (declared)`, `part` | …: a leg of … mm does not fit its … (a concave round or the bore's rounds under the leg) |
+| `[BEAD_TOO_NARROW]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead width … mm is too narrow for depth … mm at …° draft |
 | `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
 | `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path points … and … coincide |
 | `[BEND_NOT_CYLINDRICAL]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_RADIUS]` | `core/error-codes.ts (declared)`, `part` | an authored corner conflicts with a consumed bend point |
 | `[BEND_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
-| `[BEND_TABLE_MISS]` | `core/error-codes.ts (declared)`, `part` | …: … |
+| `[BEND_TABLE_MISS]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | … |
 | `[BINDING]` | `core/error-codes.ts (declared)` | — |
 | `[BLOCK_CYCLE]` | `core/error-codes.ts (declared)` | — |
 | `[BODY]` | `core/error-codes.ts (declared)` | — |
@@ -99,8 +101,9 @@
 | `[DOMAIN]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
-| `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `part` | … is not straight: a flange goes on a straight edge |
+| `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | edge name … is ambiguous |
 | `[EMBEDDING]` | `core/error-codes.ts (declared)` | — |
+| `[EQUATION_CURVE_ACCURACY]` | `core/error-codes.ts (declared)`, `sketch` | Equation curve aliased onto degenerate sample points at … samples. … |
 | `[EXPRESSION]` | `core/error-codes.ts (declared)` | — |
 | `[EXTRUSION]` | `core/error-codes.ts (declared)` | — |
 | `[FACE]` | `core/error-codes.ts (declared)` | — |
@@ -185,7 +188,7 @@
 | `[NOTCH_CUTTER]` | `core/error-codes.ts (declared)`, `part` | notch cutters on curved frames are not supported |
 | `[NOT_ANALYTIC_PAIR]` | `core/error-codes.ts (declared)` | — |
 | `[NOT_A_MEMBER]` | `core/error-codes.ts (declared)`, `frame-sheet` | … is not a frame member |
-| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `part` | the target is not sheet metal. Select a body with a retained sheet report. |
+| `[NOT_A_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | could not find opposing skin face … mm from … |
 | `[NOT_FINITE]` | `core/error-codes.ts (declared)` | — |
 | `[NUMBER]` | `core/error-codes.ts (declared)` | — |
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
@@ -204,6 +207,7 @@
 | `[PARAMETER]` | `core/error-codes.ts (declared)` | — |
 | `[PARENT]` | `core/error-codes.ts (declared)` | — |
 | `[PARTITION]` | `core/error-codes.ts (declared)` | — |
+| `[PATH_NOT_TANGENT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead arc segments must join tangentially; use tangent arcs or line polylines |
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
@@ -253,7 +257,7 @@
 | `[SELF_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
 | `[SEW]` | `brep`, `core/error-codes.ts (declared)` | … |
 | `[SHAFT_STEPS]` | `core/error-codes.ts (declared)` | — |
-| `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | the sheet's section meets itself: … and … near (…, …) |
+| `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead centerline folds over itself within its own width |
 | `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
 | `[SHELL]` | `core/error-codes.ts (declared)` | — |
 | `[SHELL_DISCONNECTED]` | `core/error-codes.ts (declared)`, `part` | Four-opening per-face Shell would leave two opposite retained walls disconnected. |
@@ -268,7 +272,7 @@
 | `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)`, `part` | segments … and … lie on one line and share … mm of it |
 | `[SLAB]` | `core/error-codes.ts (declared)` | — |
 | `[SLOTS_OVERLAP]` | `core/error-codes.ts (declared)`, `frame-sheet` | clearance-expanded slots touch or overlap at pitch … mm (tab length … mm, clearance … mm, remaining web … mm): reduce tab length or clearance, or increase pitch |
-| `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab … does not land inside plate B face … |
+| `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | slot … clearance-expanded footprint touches or crosses the outer boundary (…) of plate B face … |
 | `[SLOT_TOO_DEEP]` | `core/error-codes.ts (declared)`, `frame-sheet` | blind slotDepth (… mm) must be strictly less than plate B thickness (… mm) |
 | `[SOLID]` | `core/error-codes.ts (declared)` | — |
 | `[SOLID_MASS]` | `brep`, `core/error-codes.ts (declared)` | … |
@@ -372,7 +376,7 @@
 | `[BAD_KEEPOUT]` | `chat` | …'s solid could not be made |
 | `[BAD_REFERENCE]` | `app`, `assembly`, `chat`, `doc`, `engine`, `sketch/internal` | Snap Copy requires command initialization via commands.ts. |
 | `[BAD_TRANSITION]` | `team` | … is still …: a baseline follows a decided one |
-| `[BAD_VALUE]` | `app`, `chat`, `engine` | …: enter x, y, z coordinates separated by commas. |
+| `[BAD_VALUE]` | `app`, `chat`, `engine`, `sketch` | …: enter x, y, z coordinates separated by commas. |
 | `[BAD_VALUES]` | `chat`, `print`, `robot` | a wall t > 0, a voxel 0 < h ≤ t/2 and a drain Ø > 0 (t …, h …, drain …) |
 | `[BASELINE_FROZEN]` | `team` | … is …: it is never changed; draft a new baseline with … as its parent |
 | `[BEAD_ACCOUNTING_INCOMPLETE]` | `frames` | no complete welded-part quantity: … |
@@ -534,7 +538,7 @@
 | `[NOT_PLANAR]` | `robot` | … is not a turn about the pin's axis direction |
 | `[NOT_READ]` | `chat`, `engine` | … could not be read: … |
 | `[NO_BASELINE]` | `team` | no baseline …; baselines: … |
-| `[NO_BODY]` | `engine` | There are no visible root or placed bodies to export. |
+| `[NO_BODY]` | `app`, `engine` | Select one body to remove its history. |
 | `[NO_CHANGE]` | `app`, `team` | It is already there. |
 | `[NO_CLOSURE]` | `robot` | … at … rad: the loop does not close (its pin … mm apart after … steps) |
 | `[NO_CUT]` | `assembly` | No cut "…"; cuts: …. |
@@ -580,6 +584,9 @@
 | `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
 | `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
 | `[REFUSED]` | `sketch` | Driven sketch: the edit changes a hole, region or side identity/order |
+| `[REMOVE_HISTORY_DEPENDENCY]` | `app` | Internal error: surviving feature references removed node …. |
+| `[REMOVE_HISTORY_INVALID]` | `app` | Cannot freeze body …: current B-rep is invalid (…). |
+| `[REMOVE_HISTORY_UNSUPPORTED]` | `app` | Remove History requires an exact B-rep body. Convert faceted mesh bodies to B-Rep first. |
 | `[RESULT_NOT_OK]` | `team` | … cites …, which is ……: not a result to approve on |
 | `[RING_ROW]` | `engine` | a ring row is an object { id, shaftDiameterMM, grooveDiameterMM, grooveWidthMM, source \| estimate: true } |
 | `[RING_ROW_UNKNOWN]` | `engine` | a retaining ring names the row "…", which the document's ring rows do not hold (rows: …) |

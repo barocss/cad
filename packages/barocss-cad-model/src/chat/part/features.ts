@@ -210,6 +210,8 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   'sheet-plate': { selection: 'none: the newest finished sketch no feature uses yet', values: { t: 'sheet thickness', r: 'bend radius (inner)', k: 'K-factor 0–1 (the neutral layer at R + K·T; 0.5 is an estimate, not material data)', side: 'up | down: along the sketch normal or against it' } },
   'sheet-corner-relief': { selection: 'edges: [the edge of a sheet plate\u2019s square corner, between its two thickness faces] (before flanging its two edges)', values: { shape: 'square | round', size: 'side or radius (mm): at least the bend\u2019s setback R + T for square flanges on both edges (round: √2 that)' } },
   'sheet-flange': { selection: 'edges: [one straight edge on the skin of a sheet-metal body]', values: { length: 'flange length, to the outer virtual sharp by default', angle: 'bend angle, 1–179 (90: square)', position: 'material-inside | material-outside | bend-outside', measure: 'outer | inner | tangent: where the length is measured to', r: 'bend radius (0: the sheet\u2019s)', o0: 'offset from the edge\u2019s start (part width)', o1: 'offset from its end', relief: 'rectangular | obround | none (at an end inside the edge)', rw: 'relief width (0: T, an estimate)', rd: 'relief depth past the bend (0: T, an estimate)' } },
+  'sheet-path-flange': { selection: 'edges: [connected sheet edges (lines and tangent arcs)] — OR none with a finished sketch path', values: { height: 'flange leg height/length (mm)', angle: 'bend angle, 1–179 (90: square)', position: 'material-inside | material-outside | bend-outside (attached)', measure: 'outer | inner | tangent', direction: 'up | down', width: 'base strip width (standalone)', t: 'thickness (standalone)', r: 'bend radius (0: sheet default when attached)', k: 'K-factor 0–1 (standalone)', side: 'left | right (standalone)' } },
+  'sheet-bead': { selection: 'faces: [one planar sheet skin face] (plus optional finished sketch path)', values: { width: 'bead base width (mm)', depth: 'forming depth (mm)', draftAngle: 'side wall draft angle in degrees (0–84)', filletRadius: 'punch/die blend radius (mm)', endCondition: 'rounded | lance | flat', direction: 'up | down' } },
   'tab-and-slot': { selection: 'edges: [one straight tab edge on plate A], faces: [one planar mating face on plate B]', values: { length: 'tab length along the edge (mm)', height: 'tab protrusion depth into plate B (mm)', spacingMode: 'count | pitch', count: 'evenly spaced tab count (when spacingMode is count)', pitch: 'center-to-center spacing (when spacingMode is pitch)', edgeOffset: 'margin from each end of the edge (mm)', clearance: 'slot per-side clearance (mm)', slotType: 'through | blind', slotDepth: 'blind slot depth into plate B (mm, when slotType is blind)' } },
   'finger-joint': { selection: 'bodies: [plate A, plate B] (two crossing planar plates)', values: { mode: 'count | width', fingerCount: 'alternating finger count along seam (when mode is count)', fingerWidth: 'target finger width (mm, when mode is width)', clearance: 'kerf/fit clearance (mm)', startWithTab: 'tab | slot: whether plate A starts with a finger tab' } },
   dogbone: { selection: 'edges: [concave pocket corners] or faces: [pocket walls/floor] on one body', values: { bitDiameter: 'CNC router bit diameter (mm)', style: 'classic-dogbone | t-bone | minimal', flip: 'auto | flip: swap flush wall for t-bone reliefs' } },
@@ -273,6 +275,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   fillet: { selection: 'edges: [edges of one body]', values: { radius: 'fillet radius (with endRadius: at the chain\'s start)', endRadius: 'optional: the radius at the other end of one open chain (0: the same); the radius varies along it', stationMode: 'ends (default) | interior | two-interior. Interior controls need one original straight edge. Two interior controls need a convex edge outside a tangent chain.', stationAt: 'first interior position in percent from the authored start, strictly between 0 and 100', stationRadius: 'positive radius in mm at the first interior position', station2At: 'two-interior only: second position in percent, after stationAt and below 100', station2Radius: 'two-interior only: positive radius in mm at station2At', shape: 'optional section: circular (default) | conic | g2 (curving as the faces do at the contacts)', rho: 'conic: 0–1 exclusive (0.5 a parabola; smaller flatter, larger fuller)', tension: 'g2: 0–1 exclusive (default 0.5)', keepTopEdge: 'yes | no (default): keep the opposite cliff edge intact on a narrow/low wall', rollOver: 'yes | no (default): roll a fillet wider than a narrow step smoothly over its sharp edge' } },
   decimate: { selection: 'bodies: [one mesh body] (an imported STL, OBJ or scan: facet faces)', values: { keep: 'per cent of the triangles to keep (1–99)', maxError: 'mm: no collapse past it (0: none)', crease: 'degrees: also keep edges sharper than this (0: only the regions\u2019 boundaries and open edges)' } },
   'convert-mesh-to-cad': { selection: 'bodies: [one mesh body]', values: { planarAngle: 'planar merge deg (0.5–15)', smoothAngle: 'smooth edge deg (10–85)', keepUnrecognizedFacets: 'keep | planar' } },
+  'remove-history': { selection: 'bodies: [one exact B-rep body to freeze into a standalone base feature]', values: {} },
   'fit-mesh-section': { selection: 'bodies: [one mesh or solid body]', values: { plane: 'xy | xz | yz', offset: 'plane offset mm' } },
   shell: { selection: 'Choose distinct faces to open on one body, or choose one body for a closed hollow. For an original full capsule Revolve, use one or both complete hemisphere names from query.summary. Pass expectedRevision from query.rebuild for the reviewed part.', values: {
     t: 'uniform wall thickness in mm',
@@ -314,6 +317,14 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   union: { selection: 'bodies: [two bodies]', values: {} },
   difference: { selection: 'bodies: [body to cut, tool body]', values: {} },
   intersect: { selection: 'bodies: [two bodies]', values: {} },
+  'explode-text': {
+    selection: 'Select a text feature or a sketch containing unexploded text (or omit selection when target is given).',
+    values: {
+      target: 'node index (stringified integer) of a text node or text-bearing sketch node',
+      curveMode: 'arcs-and-lines (default smooth G1 circular arcs and lines) | lines (chord segments)',
+      tolerance: 'optional curve flatness tolerance override in mm (0 keeps existing tolerance)',
+    },
+  },
 };
 
 /**
@@ -444,7 +455,10 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   if (toPlane && (sel.names.faces.length !== 2 || selection.faces.length !== 2 ||
       sel.names.faces.some(name => state.bodies.flatMap(body => body.mesh.faces.filter(face => face.name === name && face.nativePlaneName === name)).length !== 1)))
     return fail(state, `${cmd.id === 'offset-face' ? 'Offset face to plane' : cmd.label} needs two unique native face names in source, reference order.`);
-  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: toPlane ? { ...selection, faces: [sourceFace] } : selection, ...(instanceTargets ? { instanceSelection: rawBodies as string[] } : {}), pick: point };
+  const rawSketches = Array.isArray(args.sketches)
+    ? args.sketches.filter((i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < state.doc.nodes.length)
+    : undefined;
+  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: { ...(toPlane ? { ...selection, faces: [sourceFace] } : selection), ...(rawSketches?.length ? { sketches: rawSketches } : {}) }, ...(instanceTargets ? { instanceSelection: rawBodies as string[] } : {}), pick: point };
   let cutSource: { source: string; target: string; body: string } | undefined;
   let rotatePivot: { edge: string; endpoint?: 'from' | 'to' } | undefined;
   let moveReferences: Values | undefined;
@@ -558,6 +572,17 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     const mount = { row: row.id, ...(row.designation ? { designation: row.designation } : {}), type: row.type, ...(row.source ? { source: row.source } : { estimate: true }), ...(row.unchecked?.length ? { unchecked: row.unchecked } : {}),
       axis: mountAxis(row, face, face.centroid[k], Number(values.x), Number(values.y), Number(values.turn ?? 0)), shaft: row.shaft };
     return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), mount, added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
+  }
+  if (cmd.id === 'remove-history') {
+    const prevNodes = new Set(state.doc.nodes);
+    const baseIndex = next.nodes.findIndex(n => n.kind === 'base-feature' && !prevNodes.has(n));
+    const collapsed = Math.max(0, state.doc.nodes.length - next.nodes.length + (baseIndex >= 0 ? 1 : 0));
+    const baseFeature = baseIndex >= 0 ? `${baseIndex}: ${featureLabel(next.nodes[baseIndex]!, baseIndex, next.nodes)}` : undefined;
+    return accept(state, next, evaluate, options, `${cmd.label}`, {
+      ...(sel.resolved.length ? { resolved: sel.resolved } : {}),
+      ...(baseFeature ? { baseFeature } : {}),
+      collapsed,
+    });
   }
   return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), ...(cutSource ? { cutSource } : {}), added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
 }

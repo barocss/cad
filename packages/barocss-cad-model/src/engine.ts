@@ -1,6 +1,7 @@
 // Curated domain entrypoint (`@barocss/cad-model/engine`): document evaluation, part/mesh outputs, references, direct edits, and refusals.
 export * from './engine/evaluate';
 export { evaluationKey } from './engine/evalMemo';
+export { meshToStl, meshToNamedFaceAsciiStl, lumpStls } from './engine/stl';
 export * from './engine/part';
 export * from './engine/mesh';
 export * from './engine/references';

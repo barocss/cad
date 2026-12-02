@@ -338,4 +338,174 @@ export const sheetCornerReliefCommand: Command = {
   },
 };
 
-export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetCornerReliefCommand];
+/** Selected connected edges on one sheet body, or null if not an attached edge selection. */
+function pathFlangeEdges(ctx: Parameters<Command['available']>[0]) {
+  const sel = ctx.selection.edges;
+  if (!sel.length) return null;
+  const body = ctx.bodies[sel[0].body];
+  if (!body?.sheet || sel.some(s => s.body !== sel[0].body)) return null;
+  const edges = sel.map(s => body.mesh.edges[s.edge]).filter(Boolean);
+  if (edges.length !== sel.length) return null;
+  return { body, edges, names: edges.map(e => e.names[0]).filter(Boolean) };
+}
+
+/** One selected planar face on a sheet-metal body (plus an optional single sketch path). */
+function sheetBeadPick(ctx: Parameters<Command['available']>[0]) {
+  const sel = ctx.selection.faces;
+  if (sel.length !== 1) return null;
+  const body = ctx.bodies[sel[0].body], face = body?.mesh.faces[sel[0].face];
+  if (!body?.sheet || !face || face.kind !== 'plane') return null;
+  const sketch = oneProfile(ctx);
+  return { body, face, faceIndex: sel[0].face, faceName: face.nativePlaneName ?? face.name.split('+')[0], sketch };
+}
+
+function defaultBeadPathOnFace(body: BodyResult, faceIndex: number, width: number): [[number, number], [number, number]] {
+  const face = body.mesh.faces[faceIndex];
+  const n = unitVec(face?.exact?.kind === 'plane' ? face.exact.n : face?.normal ?? [0, 0, 1]);
+  const origin: Vec3 = face?.exact?.kind === 'plane' ? face.exact.o : (face?.centroid ?? [0, 0, 0]);
+  const seed: Vec3 = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+  const uAxis = unitVec(sub(seed, scale(n, dot(seed, n))));
+  const vAxis = unitVec(cross(n, uAxis));
+  const { positions, faceOfVertex } = body.mesh;
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let i = 0; i < faceOfVertex.length; i++) {
+    if (faceOfVertex[i] !== faceIndex) continue;
+    const d = sub([positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]], origin);
+    const u = dot(d, uAxis), v = dot(d, vAxis);
+    if (u < minU) minU = u; if (u > maxU) maxU = u;
+    if (v < minV) minV = v; if (v > maxV) maxV = v;
+  }
+  const midU = (minU + maxU) / 2, midV = (minV + maxV) / 2;
+  const span = Math.max(4, Math.min(maxU - minU - width * 1.4, (maxU - minU) * 0.55));
+  return [[+(midU - span / 2).toFixed(3), +midV.toFixed(3)], [+(midU + span / 2).toFixed(3), +midV.toFixed(3)]];
+}
+
+function unitVec(v: Vec3): Vec3 {
+  const l = len(v);
+  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
+}
+
+/**
+ * Sheet Metal Path Flange (#1335): sweeps a sheet-metal flange profile along connected lines and tangent arcs —
+ * either attached along selected sheet skin edges or standalone from a sketch path.
+ */
+export const sheetPathFlangeCommand: Command = {
+  id: 'sheet-path-flange', label: 'Path flange', icon: 'cad-sheet-path-flange', group: 'modify', keywords: 'sheet metal path flange sweep contour curved rim bead',
+  hint: 'Sweep a sheet-metal flange along connected sheet edges (lines and tangent arcs) or a sketch path',
+  available: ctx => (pathFlangeEdges(ctx) || oneProfile(ctx)) ? ok : no('Pick connected edges on a sheet body, or pick a finished sketch path.'),
+  fields: () => [
+    { key: 'height', label: 'Flange height', kind: 'mm', min: 0.1 },
+    { key: 'angle', label: 'Bend angle', kind: 'deg', min: 1, max: 179, step: 5 },
+    { key: 'position', label: 'Position (attached)', kind: 'choice', options: POSITIONS },
+    { key: 'measure', label: 'Length to', kind: 'choice', options: MEASURES },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (normal)' }, { value: 'down', label: 'Down (reverse)' }] },
+    { key: 'width', label: 'Base width (standalone)', kind: 'mm', min: 0.5 },
+    { key: 't', label: 'Thickness (standalone)', kind: 'mm', min: 0.1 },
+    { key: 'r', label: 'Bend radius (0: sheet default)', kind: 'mm', min: 0 },
+    { key: 'k', label: 'K-factor (standalone)', kind: 'ratio', min: 0, max: 1, step: 0.01 },
+    { key: 'side', label: 'Side (standalone)', kind: 'choice', options: [{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }] },
+  ],
+  defaults: ctx => ({
+    height: 18,
+    angle: 90,
+    position: 'bend-outside',
+    measure: 'outer',
+    direction: 'up',
+    width: 24,
+    t: RULES.t,
+    r: pathFlangeEdges(ctx) ? 0 : RULES.r,
+    k: RULES.k,
+    side: 'left',
+  }),
+  steps: ctx => {
+    const ep = pathFlangeEdges(ctx);
+    if (ep) return [{ label: 'Edges', text: `${ep.names.length} connected edge${ep.names.length === 1 ? '' : 's'}`, done: true }];
+    const sk = oneProfile(ctx);
+    return [{ label: 'Path', text: sk ? `Sketch ${sk.index + 1}` : 'pick connected sheet edges or a sketch', done: !!sk }];
+  },
+  build: (ctx, v) => {
+    const height = Number(v.height), angle = Number(v.angle), r = Number(v.r);
+    if (!(height > 0) || !(angle > 0 && angle < 180)) throw refusal('SHEET_VALUE', 'Give the path flange a positive height and a bend angle between 0 and 180°.');
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const ep = pathFlangeEdges(ctx);
+    if (ep) {
+      if (r < 0) throw refusal('SHEET_VALUE', 'Bend radius cannot be negative.');
+      const node: ModelNode = {
+        kind: 'sheet-path-flange',
+        parent: refOf(ep.body),
+        edges: ep.names,
+        height,
+        ...(angle !== 90 ? { angle } : {}),
+        ...(r > 0 ? { bendRadius: r } : {}),
+        ...(v.measure && v.measure !== 'outer' ? { measure: v.measure as 'inner' | 'tangent' } : {}),
+        ...(v.position && v.position !== 'material-inside' ? { position: v.position as 'material-outside' | 'bend-outside' } : {}),
+        ...(direction !== 'up' ? { direction } : {}),
+      };
+      return withNode(ctx.doc, node);
+    }
+    const sk = oneProfile(ctx);
+    if (!sk) throw refusal('SHEET_PICK', 'Pick connected sheet edges or a finished sketch path.');
+    const width = Number(v.width);
+    if (!(width > 0)) throw refusal('SHEET_VALUE', 'Give a positive base width for a standalone path flange.');
+    const rules = rulesOf({ t: v.t, r: r > 0 ? r : RULES.r, k: v.k });
+    const node: ModelNode = {
+      kind: 'sheet-path-flange',
+      sketch: sk.index,
+      width,
+      height,
+      ...rules,
+      side: v.side === 'right' ? 'right' : 'left',
+      ...(angle !== 90 ? { angle } : {}),
+      ...(direction !== 'up' ? { direction } : {}),
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+/**
+ * Formed Stiffening Bead (#1335): embosses/forms a rib along an open or closed sketch or default path on a planar sheet face
+ * with selectable end condition (`rounded`, `lance`, `flat`), draft angle, and fillet radius.
+ */
+export const sheetBeadCommand: Command = {
+  id: 'sheet-bead', label: 'Bead', icon: 'cad-sheet-bead', group: 'modify', keywords: 'sheet metal bead rib stiffener form lance louver emboss',
+  hint: 'Form a stiffening bead along a sketch path (or centered across a picked sheet face)',
+  available: ctx => sheetBeadPick(ctx) ? ok : no('Pick one planar skin face of a sheet-metal body (and optionally one sketch path).'),
+  fields: () => [
+    { key: 'width', label: 'Width', kind: 'mm', min: 0.5 },
+    { key: 'depth', label: 'Depth', kind: 'mm', min: 0.2 },
+    { key: 'draftAngle', label: 'Draft angle', kind: 'deg', min: 0, max: 45, step: 1 },
+    { key: 'filletRadius', label: 'Fillet radius', kind: 'mm', min: 0 },
+    { key: 'endCondition', label: 'End condition', kind: 'choice', options: [{ value: 'rounded', label: 'Rounded' }, { value: 'lance', label: 'Lance' }, { value: 'flat', label: 'Flat' }] },
+    { key: 'direction', label: 'Direction', kind: 'choice', options: [{ value: 'up', label: 'Up (outward)' }, { value: 'down', label: 'Down (inward)' }] },
+  ],
+  defaults: () => ({ width: 8, depth: 2.5, draftAngle: 15, filletRadius: 0.5, endCondition: 'rounded', direction: 'up' }),
+  steps: ctx => {
+    const p = sheetBeadPick(ctx);
+    return [{ label: 'Face', text: p ? `${p.faceName}${p.sketch ? ` + Sketch ${p.sketch.index + 1}` : ''}` : 'pick a planar face of a sheet body', done: !!p }];
+  },
+  build: (ctx, v) => {
+    const p = sheetBeadPick(ctx);
+    if (!p) throw refusal('SHEET_PICK', 'Pick a planar skin face of a sheet-metal body.');
+    const width = Number(v.width), depth = Number(v.depth), draftAngle = Number(v.draftAngle), filletRadius = Number(v.filletRadius);
+    if (!(width > 0) || !(depth > 0) || draftAngle < 0 || draftAngle >= 85 || filletRadius < 0) {
+      throw refusal('SHEET_VALUE', 'Give positive bead width and depth, nonnegative fillet radius, and draft angle under 85°.');
+    }
+    const endCondition = v.endCondition === 'lance' || v.endCondition === 'flat' ? v.endCondition : 'rounded';
+    const direction = v.direction === 'down' ? 'down' : 'up';
+    const node: ModelNode = {
+      kind: 'sheet-bead',
+      parent: refOf(p.body),
+      face: p.faceName,
+      ...(p.sketch ? { sketch: p.sketch.index } : { path: defaultBeadPathOnFace(p.body, p.faceIndex, width) }),
+      width,
+      depth,
+      ...(draftAngle > 0 ? { draftAngle } : {}),
+      ...(filletRadius > 0 ? { filletRadius } : {}),
+      endCondition,
+      direction,
+    };
+    return withNode(ctx.doc, node);
+  },
+};
+
+export const sheetCommands = [sheetPlateCommand, sheetProfileCommand, sheetFlangeCommand, sheetPathFlangeCommand, sheetBeadCommand, sheetCornerReliefCommand];

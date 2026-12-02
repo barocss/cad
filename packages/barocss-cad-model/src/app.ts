@@ -7,6 +7,7 @@ export * from './app/bodyRef';
 export * from './app/profileCommands';
 export * from './app/editFields';
 export * from './app/editCommand';
+export * from './app/explodeTextCommand';
 export * from './app/measure';
 export * from './app/mass';
 export * from './app/fasteners';
@@ -36,3 +37,12 @@ export {
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
+export {
+  analyzeRemoveHistory,
+  applyRemoveHistory,
+  findBodyForFeatureNode,
+  REMOVE_HISTORY_ID,
+  removeHistoryCommand,
+  type RemoveHistoryAnalysis,
+  type RemoveHistoryBlocker,
+} from './app/removeHistoryCommand';

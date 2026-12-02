@@ -30,12 +30,25 @@ import {
   Vec3Schema,
 } from './primitives';
 
+export const SketchTextItemSchema = z.object({
+  text: z.string(),
+  font: FontSourceSchema,
+  size: DimSchema,
+  at: Dim2Schema,
+  angle: FiniteNumberSchema.optional(),
+  tracking: DimSchema.optional(),
+  tolerance: PositiveNumberSchema,
+  construction: z.literal(true).optional(),
+  id: z.string().optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
   regions: LoopsSchema.optional(),
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
+  texts: z.array(SketchTextItemSchema).optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),
@@ -124,6 +137,13 @@ export const SketchCurveNodeSchema = NodeExtrasSchema.extend({
   ...OnPlaneFields,
 });
 
+export const SketchTextNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('text'),
+  ...OnPlaneFields,
+  texts: z.array(SketchTextItemSchema).min(1),
+});
+
 export const SketchNodeSchema = z.union([
   SketchRectangleNodeSchema,
   SketchCircleNodeSchema,
@@ -131,6 +151,7 @@ export const SketchNodeSchema = z.union([
   SketchLoopNodeSchema,
   SketchEquationCurveNodeSchema,
   SketchCurveNodeSchema,
+  SketchTextNodeSchema,
 ]);
 
 const ExtrudeThinSchema = z.object({
@@ -511,6 +532,17 @@ export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
   reverse: z.boolean().optional(),
 });
 
+const PathSegmentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('line'), start: Dim2Schema, end: Dim2Schema.optional() }).strict(),
+  z.object({
+    kind: z.literal('arc'),
+    start: Dim2Schema,
+    end: Dim2Schema.optional(),
+    center: Dim2Schema,
+    direction: z.enum(['ccw', 'cw']),
+  }).strict(),
+]);
+
 export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-flange'),
   parent: BodyRefSchema,
@@ -523,6 +555,46 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
   offsets: Dim2Schema.optional(),
   relief: z.unknown().optional(),
+});
+
+export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-path-flange'),
+  parent: BodyRefSchema.optional(),
+  edges: z.array(z.string().min(1)).min(1).optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  plane: DocPlaneSchema.optional(),
+  side: z.enum(['left', 'right']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  length: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
+  thickness: DimSchema.optional(),
+  bendRadius: DimSchema.optional(),
+  kFactor: FiniteNumberSchema.optional(),
+  bendTable: z.unknown().optional(),
+  measure: z.enum(['outer', 'inner', 'tangent']).optional(),
+  position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
+});
+
+export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-bead'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  width: DimSchema,
+  depth: DimSchema,
+  draftAngle: FiniteNumberSchema.optional(),
+  filletRadius: DimSchema.optional(),
+  endCondition: z.enum(['rounded', 'lance', 'flat']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
 });
 
 export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
@@ -661,8 +733,28 @@ export const VentNodeSchema = NodeExtrasSchema.extend({
   spokeCount: NonNegativeIntSchema.optional(),
 });
 
+export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('base-feature'),
+  name: z.string(),
+  brep: z.object({
+    format: z.literal('barocss-brep'),
+    version: z.literal(0),
+    lengthUnit: z.literal('mm'),
+    source: z.object({ family: z.string(), id: z.string() }),
+    bodies: z.array(z.unknown()).min(1),
+    shells: z.array(z.unknown()).min(1),
+    faces: z.array(z.unknown()).min(1),
+    loops: z.array(z.unknown()),
+    coedges: z.array(z.unknown()),
+    edges: z.array(z.unknown()),
+    vertices: z.array(z.unknown()),
+  }).passthrough(),
+  units: z.literal('mm').optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
+  BaseFeatureNodeSchema,
   ExtrudeNodeSchema,
   ThinExtrudeNodeSchema,
   RevolveNodeSchema,
@@ -701,6 +793,8 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
+  SheetPathFlangeNodeSchema,
+  SheetBeadNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
   DogboneNodeSchema,

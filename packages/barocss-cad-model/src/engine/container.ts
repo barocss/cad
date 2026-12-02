@@ -502,8 +502,8 @@ async function decodeStudioContainer(bytes: Uint8Array): Promise<{ text: string;
     if (header.kind !== 'blob') continue;
     const width = header.dtype === 'f64' ? 8 : header.dtype === 'u32' || header.dtype === 'f32' || header.dtype === 'i32' ? 4 : header.dtype === 'u8' ? 1 : 0;
     if (!width || typeof header.count !== 'number' || !Number.isSafeInteger(header.count) || header.count < 0 || header.count * width !== pl || typeof header.sha256 !== 'string') throw refusal('CONTAINER_DAMAGED', 'a mesh chunk is malformed');
-    // (Copied into its own buffer: aligned, and not holding the whole file alive.)
-    const own = payload.slice(), array: BlobArray = arrayOf(header.dtype!, own.buffer);
+    // (Copied into its own owned buffer: aligned, safe for Node Buffer inputs, and not holding the whole file alive.)
+    const own = new Uint8Array(payload), array: BlobArray = arrayOf(header.dtype!, own.buffer);
     if (await sha256(array) !== header.sha256) throw refusal('CONTAINER_DAMAGED', `a mesh chunk does not match its hash (${header.sha256.slice(0, 12)}…): the file is damaged`);
     putKnownBlob(header.sha256, array); blobs++;
   }

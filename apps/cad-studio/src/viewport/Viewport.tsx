@@ -67,6 +67,8 @@ import { useStoreValue } from '../state/valueStore';
 import type { OverlaidLine } from '../sketch/overlaidLines';
 import type { SketchOpenEnd } from '../sketch/openEnds';
 import { banding, cutting, picking, useViewportPointerInput, type ViewportHover, type ViewportPointerProps } from './viewportPointerInput';
+import { DEFAULT_MOUSE_GESTURE_PREFERENCES } from './mouseGestureRing';
+import { MouseGestureRingOverlay } from './MouseGestureRingOverlay';
 import type { PlaceOnFaceIndicator } from './placeOnFaceSurface';
 import { projectSelectOtherPreview } from './selectOther';
 
@@ -1034,7 +1036,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     },
     setTheme(name) { theme.current = name; setThemeName(name); renderer.current?.setTheme(name); request(); },
     setAo(on) { ao.current = on; if (renderer.current) renderer.current.aoEnabled = on; request(); },
-    capture() { return renderer.current?.capture ? renderer.current.capture() : Promise.resolve(null); },
+    capture() {
+      const r = renderer.current;
+      if (!r?.capture) return Promise.resolve(null);
+      r.render(camera.current, viewState());
+      return r.capture();
+    },
     async createRenderPathTrace() {
       const r = renderer.current, c = canvas.current;
       if (!propsRef.current.render || !r?.createPathTrace || !c) throw new Error('Path tracing needs the Render workspace and WebGPU.');
@@ -1383,6 +1390,14 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       {...input.placementHandlers}>
       <canvas key={startupBackend} ref={canvas} className="vp-canvas" {...input.canvasHandlers} aria-label="3D viewport. Right-drag to orbit, middle-drag to pan, wheel to zoom." />
       <FrameOverlay ticker={ticker} draw={drawOverlay} />
+      {input.gestureRing && (
+        <MouseGestureRingOverlay
+          state={input.gestureRing}
+          preferences={props.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES}
+          availability={props.gestureSlotAvailability}
+          lastCommandLabel={props.gestureLastCommandLabel}
+        />
+      )}
       {error && <div className="vp-error" role="alert">{error}</div>}
       {printError && <div className="vp-error" role="alert">{printError}</div>}
       {camError && <div className="vp-error" role="alert">{camError}</div>}

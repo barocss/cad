@@ -27,6 +27,7 @@ import { ConstraintTools } from './ConstraintTools';
 import { SketchOutlineTranslation } from './SketchOutlineTranslation';
 import { SketchOutlineMirror } from './SketchOutlineMirror';
 import { SketchOutlineRotation } from './SketchOutlineRotation';
+import { SketchTextSection } from './SketchTextSection';
 import { SketchMobility } from './SketchMobility';
 import type { ConstraintInspectionStore } from '../sketch/constraintInspection';
 import { canActivateDraftOutline, sketchCutInputs } from '../app/sketchControls';
@@ -45,7 +46,7 @@ const NONE: SketchPick[] = [];
  * tangent joints stay tangent. The app settles every edit (see sketch/settle.ts) and reports `error`. O16: the contents
  * on shadcn (Input, NativeSelect, Button, FIELD); the shell (its title) and the chip toggles are the studio's.
  */
-export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, errorClassification, coordinateFeedback, finishError, onEditEllipseAxes, onFinishOpenPath, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; errorClassification?: EditRefusalClassification; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number, planeRef?: number): void;
+export function SketchPanel({ sketch, constraintInspection, constraintDocument, toolLabel, error, errorClassification, coordinateFeedback, finishError, onEditEllipseAxes, onFinishOpenPath, conflictIds, onActivateOutline, referencePicker, toolControls, onShape, onDrivingDimension, onPlace, onUi, outlineTools, onBand, onTransformOutline, textTools }: { sketch: SketchState; constraintInspection: ConstraintInspectionStore; constraintDocument: StudioDoc; toolLabel: string; error: string | null; errorClassification?: EditRefusalClassification; coordinateFeedback?: string | null; finishError?: string | null; conflictIds?: readonly string[]; onActivateOutline?(index: number): void; referencePicker?: ReactNode; toolControls?: ReactNode; onShape(shape: SketchShape | null, coordinate?: CoordinateIntent, origin?: { kind: 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'; source: SketchShape; doc: StudioDoc }): void; onPlace?(kind: SketchAnchor['kind'], offset: number, angle?: number, planeRef?: number): void;
   onTransformOutline?(owner: SketchState, doc: StudioDoc, candidate: SketchShape): boolean;
   onEditEllipseAxes?(): boolean;
   onFinishOpenPath?(): void;
@@ -55,7 +56,8 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   /** Independently owned outline/offset tools, composed without forwarding their actions. */
   outlineTools?: ReactNode;
   /** B1: Make band from the picked shapes (offset, width mm; no width: filled), edit the band's offset / width (`width: null`: filled), remove it (the sources stay construction). */
-  onBand?: { make(offset: number, width?: number): void; edit(patch: { offset?: number; width?: number | null }): void; remove(): void } }) {
+  onBand?: { make(offset: number, width?: number): void; edit(patch: { offset?: number; width?: number | null }): void; remove(): void };
+  textTools?: { anchorHint: readonly [number, number]; onAddAnother(current: Extract<SketchShape, { kind: 'text' }>): void; onExplodeText(): void } }) {
   const [splineError, setSplineError] = useState<string | null>(null);
   const s = sketch.shape;
   const [blankField, setBlankField] = useState<{ id: string; owner: SketchShape | SketchState } | null>(null);
@@ -322,6 +324,17 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
         {constraints.map((c, i) => <div className="kv" key={i}>{c.label}<b>{c.detail}</b></div>)}
       </>}
       {solved?.ok && <SketchSolverDiagnostics rank={solved.rank} dof={solved.dof} rows={solved.rows} diagnostics={solved.diagnostics} />}
+      {textTools && (sketch.tool === 'text' || s?.kind === 'text') && (
+        <SketchTextSection
+          sketch={sketch}
+          doc={constraintDocument}
+          anchorHint={textTools.anchorHint}
+          hasText={s?.kind === 'text' || (sketch.done ?? []).some(item => item.kind === 'text')}
+          onShape={onShape}
+          onAddAnother={textTools.onAddAnother}
+          onExplodeText={textTools.onExplodeText}
+        />
+      )}
       {onBand && (sketch.tool === 'band' || sketch.band) && <BandSection sketch={sketch} {...onBand} />}
       {onTransformOutline && <SketchOutlineTranslation sketch={sketch} doc={constraintDocument} onApply={onTransformOutline} />}
       {onTransformOutline && <SketchOutlineRotation sketch={sketch} doc={constraintDocument} onApply={onTransformOutline} />}
@@ -333,7 +346,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
 
 
 function inferred(s: SketchShape) {
-  if (s.kind === 'bezier') return [];
+  if (s.kind === 'bezier' || s.kind === 'text') return [];
   if (s.kind === 'equation-curve') {
     const domain = s.mode === 'parametric'
       ? `t in [${round(s.tMin ?? 0)}, ${round(s.tMax ?? 0)}] ${s.rangeUnit ?? 'rad'}`

@@ -1,3 +1,5 @@
+import { lookKey } from '../doc/lookKey';
+import { printBedTransformOf, printFaceDirection } from './printBed';
 import { bearingContextOf } from './bearingContext';
 import { checkDrawingBodyOwner } from './drawingScopeCheck';
 import type { DrawingBodySelector } from '../doc/drawingScopeTypes';
@@ -1218,7 +1220,7 @@ export const stepDirectGeometryLoss = 'Direct curves and surfaces are not includ
 function stepProfileLosses(doc: StudioDoc): string[] {
   let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
   const visit = (part: StudioDoc) => {
-    history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh');
+    history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh' && node.kind !== 'base-feature');
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
     directGeometry ||= !!part.direct?.objects.length;
     pmi ||= !!part.drawing;
@@ -1449,11 +1451,31 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
 }
 
 /** Return null for unavailable tessellation. A Float32 serialization refusal must stop export instead of triggering a fallback. */
-export function stlFor(doc: StudioDoc, key: string, options: NonNullable<Parameters<typeof exportStl>[1]> = {}): Uint8Array | null {
+export function stlFor(
+  doc: StudioDoc,
+  key: string,
+  options: NonNullable<Parameters<typeof exportStl>[1]> & { readonly orientToBed?: boolean; readonly direction?: readonly number[] } = {},
+): Uint8Array | null {
   try {
     if (options.segmentsPerQuarter !== undefined && !Number.isFinite(options.segmentsPerQuarter)) return null;
-    const output = snapshotOf(doc).outputs.find(o => bodyKeyOf(o.id, doc.nodes) === key);
-    return output ? exportStl(output, options) : null;
+    const snap = snapshotOf(doc);
+    const output = snap.outputs.find(o => bodyKeyOf(o.id, doc.nodes) === key);
+    if (!output) return null;
+    let transform = options.transform;
+    if (!transform && (options.orientToBed || options.direction)) {
+      const lKey = lookKey(doc.nodes, { key });
+      const look = doc.bodies?.[lKey] ?? doc.bodies?.[key];
+      const dir = options.direction ?? (look?.printFace ? printFaceDirection(look.printFace.normal) : doc.print?.direction);
+      if (dir) {
+        transform = printBedTransformOf([bodyMesh(output.brep, 0).positions], dir).affine12;
+      }
+    }
+    return exportStl(output, {
+      segmentsPerQuarter: options.segmentsPerQuarter,
+      format: options.format,
+      unitScale: options.unitScale,
+      transform,
+    });
   } catch (error) {
     if (error instanceof BarocssError && (error.code === 'STL_FLOAT32_COLLAPSE' || error.code === 'STL_FLOAT32_RANGE')) throw error;
     return null;

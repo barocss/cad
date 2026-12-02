@@ -122,7 +122,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
       ...(node.pocketFloor ? { pocketFloor: { ...node.pocketFloor, sourceFeature: id(node.pocketFloor.sourceFeature), face: name(node.pocketFloor.face) } } : {}),
     };
-    case 'text': case 'import': case 'mesh': case 'thread': case 'thicken': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'thread': case 'thicken': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
     case 'region-extrude': return { ...node, sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) };
     case 'revolve': return { ...node, sketch: node.sketch + k,
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}) };
@@ -184,6 +184,18 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     }
     case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
     case 'sheet-flange': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
+    case 'sheet-path-flange': return {
+      ...node,
+      ...(node.parent ? { parent: ref(node.parent) } : {}),
+      ...(node.edges ? { edges: node.edges.map(name) } : {}),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+    };
+    case 'sheet-bead': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+    };
     case 'tab-and-slot': return { ...node, plateA: ref(node.plateA), edges: [name(node.edges[0])], plateB: ref(node.plateB), faces: [name(node.faces[0])] };
     case 'finger-joint': return { ...node, plateA: ref(node.plateA), plateB: ref(node.plateB) };
     case 'dogbone': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.faces ? { faces: node.faces.map(name) } : {}) };

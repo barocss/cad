@@ -3061,10 +3061,32 @@ function onCylinderSeam(f: { surf: Surf }, x: P3, seamTol: number): boolean {
   const d = sub(x, s.c), th = Math.atan2(dot(d, s.e2), dot(d, s.e1));
   return (Math.PI - Math.abs(wrap(th - s.ref))) * s.r <= seamTol;
 }
-/** Points in order of x, then y, then z, a coordinate within eps of the other's counting as equal. */
-function keyOrder(a: P3, b: P3, eps: number): number {
-  for (let i = 0; i < 3; i++) if (Math.abs(a[i] - b[i]) > eps) return a[i] - b[i];
-  return 0;
+/**
+ * Hierarchically sorts indices by 3D coordinates (x, then y, then z) using transitive gap clustering
+ * within `eps` on each axis so tied groups advance strictly to the next axis without comparator non-transitivity.
+ */
+function clusterSortAxis(
+  indices: readonly number[],
+  coordsOf: (i: number) => P3,
+  axis: number,
+  eps: number,
+  fallback?: (group: readonly number[]) => number[],
+): number[] {
+  if (indices.length <= 1) return [...indices];
+  const sorted = [...indices].sort((a, b) => coordsOf(a)[axis] - coordsOf(b)[axis]);
+  if (axis >= 2 && !fallback) return sorted;
+  const out: number[] = [];
+  let start = 0;
+  for (let k = 1; k <= sorted.length; k++) {
+    if (k < sorted.length && coordsOf(sorted[k])[axis] - coordsOf(sorted[k - 1])[axis] <= eps) continue;
+    const group = sorted.slice(start, k);
+    if (group.length > 1) {
+      const resolved = axis < 2 ? clusterSortAxis(group, coordsOf, axis + 1, eps, fallback) : fallback!(group);
+      for (let j = 0; j < resolved.length; j++) out.push(resolved[j]);
+    } else out.push(group[0]);
+    start = k;
+  }
+  return out;
 }
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
 export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
@@ -3379,15 +3401,37 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (best < 0) throw new BrepError('TOPOLOGY', 'analytic Boolean: a cavity lies in no outer shell');
     bodies[best].cavities.push(c);
   }
-  // Names: the piece's face name (numbered by position when repeated); edges by their two faces.
+  // Names: the piece's face name (numbered canonically by edge bbox centre, falling back to key on ties); edges by their two faces.
+  const edgeCurves = edges.map(e => e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined));
+  const pieceCenters: (P3 | undefined)[] = new Array(pieces.length);
+  const centerAt = (pi: number): P3 => {
+    let c = pieceCenters[pi];
+    if (c) return c;
+    let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity, hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
+    const faceLoops = loops[pi];
+    for (let li = 0; li < faceLoops.length; li++) {
+      const ring = faceLoops[li];
+      for (let ui = 0; ui < ring.length; ui++) {
+        const cps = edgeCurves[ring[ui].index].controlPoints;
+        for (let ci = 0; ci < cps.length; ci++) {
+          const q = cps[ci];
+          if (q[0] < lo0) lo0 = q[0]; if (q[0] > hi0) hi0 = q[0];
+          if (q[1] < lo1) lo1 = q[1]; if (q[1] > hi1) hi1 = q[1];
+          if (q[2] < lo2) lo2 = q[2]; if (q[2] > hi2) hi2 = q[2];
+        }
+      }
+    }
+    c = lo0 <= hi0 ? [(lo0 + hi0) * 0.5, (lo1 + hi1) * 0.5, (lo2 + hi2) * 0.5] : pieces[pi].key;
+    pieceCenters[pi] = c;
+    return c;
+  };
+  const keyAt = (pi: number): P3 => pieces[pi].key;
+  const fallbackByKey = (group: readonly number[]) => clusterSortAxis(group, keyAt, 0, marchTol);
   const faceNames: string[] = [], byName = new Map<string, number[]>();
   pieces.forEach((p, i) => { const n = p.face.name ?? `${id}.face`, list = byName.get(n); if (list) list.push(i); else byName.set(n, [i]); });
   for (const [n, list] of byName) {
     if (list.length === 1) { faceNames[list[0]] = n; continue; }
-    // (By their points inside, a coordinate within marchTol counting as equal: a cylinder's two halves have one x
-    // to within rounding, and read exactly their order flipped from one Boolean to the next, the earlier boss's
-    // `side0#1` becoming `#2`; D282.)
-    [...list].sort((x, y) => keyOrder(pieces[x].key, pieces[y].key, marchTol)).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
+    clusterSortAxis(list, centerAt, 0, marchTol, fallbackByKey).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
   }
   if (names) names.forEach((n, i) => { if (n !== undefined) faceNames[i] = n; });
   const edgeList = edges.map((e, i) => {
@@ -3400,7 +3444,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
     return {
       id: e.id,
-      curve: e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined),
+      curve: edgeCurves[i],
       vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
       name: edgeName,
     };

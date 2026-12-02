@@ -13,6 +13,7 @@ import { deleteFaceCommand } from './deleteFaceCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
+import { removeHistoryCommand } from './removeHistoryCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
@@ -30,6 +31,7 @@ import type { SewSnapshot } from '../engine/sew';
 import { thickenCommand } from './thickenCommand';
 import type { ThickenSnapshot } from '../engine/thicken';
 import { textCommand } from './textCommand';
+import { explodeTextCommand } from './explodeTextCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
@@ -607,6 +609,7 @@ const allCommands: Command[] = [
   ...connectorCommands,
   ...weldmentCommands,
   textCommand,
+  explodeTextCommand,
   thickenCommand,
   sewCommand,
   textReliefCommand,
@@ -1304,6 +1307,7 @@ const allCommands: Command[] = [
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,
+  removeHistoryCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy } from 'react';
+import { Profiler, Suspense, lazy, useMemo, useState } from 'react';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
 import { partCutList } from '@barocss/cad-model/app/cutList';
@@ -11,6 +11,8 @@ import { ModelExportDialogs } from '../../files/ModelExportDialogs';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { ViewportStatusBar } from '../../ui/ViewportStatusBar';
 import { CutListDialog } from '../../ui/CutListDialog';
+import { ContextMenu } from '../../ui/ContextMenu';
+import { switchTool } from '../sketchControls';
 import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
 import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
 import { FeatureHistoryMenu } from '../../ui/FeatureHistoryMenu';
@@ -20,10 +22,15 @@ import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
 import { Palette } from '../../ui/Palette';
 import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
 import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
+import { RenderCompareOverlay } from '../../ui/RenderCompareOverlay';
+import { RenderShotsStrip } from '../../ui/RenderShotsStrip';
 import { SelectOtherMenu } from '../../ui/SelectOtherMenu';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
 import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
+import { Icon, Kbd } from '../../ui/atoms';
+import { describeActiveGestureTrigger } from '../../viewport/mouseGestureRing';
 import { presetDefinitionOf } from '../../viewport/navigationPreferences';
+import { createRepeatLastCommandEntry, formatShortcutKbd } from '../repeatCommand';
 import { SpatialPinPrompt } from '../../ui/SpatialPinPrompt';
 import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
@@ -45,11 +52,11 @@ export function StudioStageOverlays({
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
     viewportInstances, sceneInstanceBodies, placedBusy,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
-    drawing, rendering, sketch, activeStore, selection, setSelection,
+    drawing, rendering, sketch, setSketch, activeStore, selection, setSelection,
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
-    dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
+    dockDocked, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
     exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, startInPlace, finishInPlaceSession, cancelInPlaceSession,
@@ -66,11 +73,13 @@ export function StudioStageOverlays({
     pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
-    navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
-    historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
-    toggleSuppress, reorder, deleteNode,
+    navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
+    navPrefsOpen, setNavPrefsOpen, navPrefsTab, openPreferencesDialog, spacePanActive,
+    lastRepeatableTarget, repeatLastCommand, repeatFeedback,
+    historyMenu, readFeatureTransitionDraft, exportSketchDxf, explodeTextNode, cancel, skel,
+    toggleSuppress, reorder, deleteNode, removeHistory,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
-    shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection,
+    shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection, applyPrintFaceSelection,
     selectOther, setSelectOther, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate,
     cutListView, setCutListView, material, flatPattern, meshImport, modelExports,
     recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk,
@@ -83,8 +92,30 @@ export function StudioStageOverlays({
     requestSketchWorkspace,
   } = c;
 
+  const [shotsStripCollapsed, setShotsStripCollapsed] = useState(false);
+  const [shotsStripBottom, setShotsStripBottom] = useState(156);
+  const paletteExtra = useMemo(
+    () => [...PALETTE_EXTRA, createRepeatLastCommandEntry(lastRepeatableTarget, repeatShortcutPref.shortcut)],
+    [lastRepeatableTarget, repeatShortcutPref.shortcut],
+  );
+  const gestureTriggerSummary = useMemo(
+    () => describeActiveGestureTrigger(mouseGesturePreferences.preferences, navigationPreferences.preferences),
+    [mouseGesturePreferences.preferences, navigationPreferences.preferences],
+  );
+
   return (
     <>
+      {rendering && !sketch && renderShots.compare.active && (
+        <RenderCompareOverlay
+          compare={renderShots.compare}
+          shots={renderShots.shots}
+          stripCollapsed={shotsStripCollapsed}
+          labelsTop={shotsStripBottom + 10}
+          onSplitChange={renderShots.setCompareSplit}
+          onExit={() => renderShots.toggleCompare(false)}
+        />
+      )}
+
       {drawing && (
         <Suspense fallback={null}>
           <DrawingWorkspace
@@ -109,6 +140,17 @@ export function StudioStageOverlays({
       )}
 
       {!dockDocked && hud}
+
+      {rendering && !sketch && (
+        <RenderShotsStrip
+          controller={renderShots}
+          available={viewBackend === 'webgpu'}
+          geometryReady={renderGeometryReady}
+          collapsed={shotsStripCollapsed}
+          onCollapsedChange={setShotsStripCollapsed}
+          onBottomChange={setShotsStripBottom}
+        />
+      )}
 
       {rendering && !sketch && (() => {
         const i = selectedBodies(selection)[0], b = i !== undefined ? bodies[i] : undefined;
@@ -240,6 +282,21 @@ export function StudioStageOverlays({
         </div>
       )}
 
+      {repeatFeedback && (
+        <div
+          className="repeat-command-pill"
+          role="status"
+          aria-live="polite"
+          data-repeat-feedback={repeatFeedback.empty ? 'empty' : 'invoked'}
+        >
+          <Icon name="restart_alt" small />
+          <span>
+            {repeatFeedback.empty ? repeatFeedback.label : `Repeated: ${repeatFeedback.label}`}
+          </span>
+          <Kbd>{formatShortcutKbd(repeatFeedback.shortcut)}</Kbd>
+        </div>
+      )}
+
       <ViewportStatusBar
         ortho={ortho}
         busy={busy}
@@ -261,7 +318,14 @@ export function StudioStageOverlays({
         navigationControls={{
           navigation: navigationPreferences,
           spacePanActive,
-          onOpenPreferences: () => setNavPrefsOpen(true),
+          onOpenPreferences: () => openPreferencesDialog('navigation'),
+          onOpenGesturePreferences: () => openPreferencesDialog('gestures'),
+          mouseGesturesEnabled: mouseGesturePreferences.preferences.enabled,
+        }}
+        repeatCommand={{
+          target: lastRepeatableTarget,
+          shortcut: repeatShortcutPref.shortcut,
+          onRepeat: () => { repeatLastCommand(); },
         }}
       />
 
@@ -293,7 +357,11 @@ export function StudioStageOverlays({
           quickMeasurement,
           navigationPreferences: {
             presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,
-            open: () => setNavPrefsOpen(true),
+            open: () => openPreferencesDialog('navigation'),
+          },
+          mouseGesturePreferences: {
+            label: mouseGesturePreferences.preferences.enabled ? `${mouseGesturePreferences.preferences.sectorCount}-slot` : 'Off',
+            open: () => openPreferencesDialog('gestures'),
           },
           fitActiveSketch: sketchSession.sketchActions.fitActiveSketch,
           ao,
@@ -372,13 +440,22 @@ export function StudioStageOverlays({
           execution={{ showingVariant: variants.showing, fresh, busy }}
           onRun={start}
           onClose={() => setPalette(false)}
-          extra={PALETTE_EXTRA}
+          extra={paletteExtra}
           activeDomainPacks={activeDomainPacks}
           onActivateDomainPack={activateDomainPack}
-          autoFinishSketch={sketch ? { hasGeometry: Boolean(sketch.shape || sketch.done?.length) } : undefined}
+          autoFinishSketch={sketch ? {
+            hasGeometry: Boolean(sketch.shape || sketch.done?.length),
+            hasText: sketch.shape?.kind === 'text' || Boolean(sketch.done?.some(item => item.kind === 'text')),
+          } : undefined}
         />
       )}
-      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {help && (
+        <ShortcutHelp
+          onClose={() => setHelp(false)}
+          repeatShortcut={repeatShortcutPref.shortcut}
+          gestureTriggerLabel={gestureTriggerSummary.activeLabel}
+        />
+      )}
       {navPrefsOpen && (
         <NavigationPreferencesDialog
           open={navPrefsOpen}
@@ -386,6 +463,9 @@ export function StudioStageOverlays({
           navigation={navigationPreferences}
           reverseWheelZoom={modelWheelZoom?.enabled}
           onReverseWheelZoomChange={modelWheelZoom ? (next => modelWheelZoom.set(next)) : undefined}
+          mouseGestures={mouseGesturePreferences}
+          repeatShortcut={repeatShortcutPref}
+          initialTab={navPrefsTab}
         />
       )}
       <FeatureHistoryMenu
@@ -401,12 +481,60 @@ export function StudioStageOverlays({
           setDirectSel,
           editSketch: sketchSession.sketchActions.editSketch,
           exportSketchDxf,
+          explodeText: explodeTextNode,
           cancel,
           beginSkeleton: skel.begin,
           setSelection,
         }}
-        history={{ toggleSuppress, reorder, setMarker, deleteNode }}
+        history={{ toggleSuppress, reorder, setMarker, deleteNode, removeHistory }}
       />
+      {sketch && sketchSession.sketchMenu && (
+        <ContextMenu
+          at={sketchSession.sketchMenu.at}
+          title="SKETCH"
+          ctx={ctx}
+          commands={false}
+          onClose={() => sketchSession.setSketchMenu(null)}
+          onRun={() => {}}
+          actions={[
+            ...((sketch.shape?.kind === 'text' || (sketch.done ?? []).some(item => item.kind === 'text')) ? [{
+              label: 'Explode text',
+              icon: 'cad-explode-text',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                sketchSession.sketchActions.explodeSketchText();
+              },
+            }] : []),
+            ...(sketchSession.sketchMenu.point ? [{
+              label: 'Place text here',
+              icon: 'cad-sk-text',
+              run: () => {
+                const pt = sketchSession.sketchMenu!.point!;
+                sketchSession.setSketchMenu(null);
+                sketchSession.placeTextAt(pt);
+              },
+            }] : []),
+            {
+              label: 'Select',
+              icon: 'cad-sk-select',
+              shortcut: 'S',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                setSketch(current => (current ? switchTool(current, 'select') : current));
+              },
+            },
+            {
+              label: 'Finish sketch',
+              icon: 'check',
+              shortcut: 'Enter',
+              run: () => {
+                sketchSession.setSketchMenu(null);
+                sketchSession.finishSketch();
+              },
+            },
+          ]}
+        />
+      )}
       <ViewContextMenu
         model={{
           doc,
@@ -424,6 +552,7 @@ export function StudioStageOverlays({
         onShowHiddenUnderCursor={restoreHiddenUnderCursor}
         onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
         onEditInPlace={!inPlace ? startInPlace : undefined}
+        onPrintFace={() => { void applyPrintFaceSelection(); }}
         isolation={{
           canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
           active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
