@@ -187,8 +187,14 @@ export function draftBodyEnd(doc: StudioDoc, key: string, pull: DraftPullValue, 
       return Number.isFinite(coordinate) ? coordinate : undefined;
     }
     const axis = 'xyz'.indexOf(pull.slice(-1)), max = pull.startsWith('-');
-    if (target.edges.some(edge => edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2))
-      return wall && cylinderDraftBodyEnd(doc, target, wall, pull, axis);
+    if (target.edges.some(edge => edge.curve.degree !== 1 || edge.curve.controlPoints.length !== 2)) {
+      if (wall && ([0, 1, 2] as const).some(a => originalCylinderDraftSource(doc, wall.parent, a) !== undefined)) {
+        return cylinderDraftBodyEnd(doc, target, wall, pull, axis);
+      }
+      if (wall && !wall.faces.every(name => target.faces.some(f => f.name === name || (f.name ?? '').split('#')[0] === name))) {
+        return undefined;
+      }
+    }
     let coordinate = max ? -Infinity : Infinity;
     const include = (point: readonly number[]) => {
       coordinate = max ? Math.max(coordinate, point[axis]) : Math.min(coordinate, point[axis]);

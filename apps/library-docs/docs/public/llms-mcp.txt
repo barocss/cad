@@ -1009,7 +1009,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[ABORT_ERR]` | `core/error-codes.ts (declared)` | — |
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
 | `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates intersect in … disconnected regions instead of a single seam |
-| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
+| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `features` | a slab's two sheets do not settle on one grid of cells |
 | `[ARC]` | `core/error-codes.ts (declared)` | — |
 | `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
 | `[ARITHMETIC]` | `core/error-codes.ts (declared)` | — |
@@ -1203,7 +1203,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
 | `[OBSTRUCTED_ABOVE]` | `core/error-codes.ts (declared)`, `part` | material … mm above … over the blind drill hole at (…, …): a blind drill hole from that face would cut it |
-| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh`, `part` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
+| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `features`, `mesh`, `part` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
 | `[OPENING_AT_A_VERTEX]` | `blend`, `core/error-codes.ts (declared)` | the … … times round the vertex at (…): the wall's ends would touch there; … |
 | `[OPEN_SWEEP_BREP]` | `brep`, `core/error-codes.ts (declared)` | The two fitted walls do not share an exact section at the rail knot. |
 | `[OPEN_SWEEP_CLEARANCE]` | `brep`, `core/error-codes.ts (declared)` | Mixed sweep coefficients cannot preserve the certified affine chart. |
