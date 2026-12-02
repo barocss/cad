@@ -2,12 +2,13 @@
 // rest are separate regions of material (the first drawn is the main profile).
 import type { SketchShape } from './types';
 import type { LoopSegment as DocSegment, RegionLengths, SketchNode, SketchOutline } from '../doc/types';
-import { arcOf, outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
+import { arcOf, openOutlineSegments, outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
 import { segmentDistance as segDist, insideRing as inside } from '../engine/geom2';
 import { sideTagsFor, withIds } from './entityIds';
 import { splineMatches } from './spline';
 import { ellipseMatches } from './ellipse';
-import { bezierSamples, wellFormedBezier } from './bezier';
+import { bezierCurve, bezierSamples, wellFormedBezier } from './bezier';
+import { xyPlane, type SketchPlane } from './plane';
 import {
   equationCurveError,
   equationCurveProfileToLoopSegments,
@@ -178,13 +179,48 @@ export function shapeOutline(s: SketchShape, parameters: Readonly<Record<string,
   return sampleOutline(s.points as P2[], s.bulges, true);
 }
 
+export function openShapeNode(
+  s: SketchShape,
+  plane: SketchPlane = xyPlane(),
+  parameters: Readonly<Record<string, number>> = {},
+): SketchNode | null {
+  if (s.kind === 'bezier') {
+    if (!wellFormedBezier(s)) return null;
+    try {
+      const c = bezierCurve(plane, s.poles);
+      return {
+        kind: 'sketch',
+        profile: 'curve',
+        closed: false,
+        curves: [{ degree: c.degree, knots: c.knots, controlPoints: c.points, weights: c.weights }],
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (s.kind !== 'polygon' || s.closed || s.pending || s.points.length < 2) return shapeNode(s, parameters);
+  const hasSpan = s.points.some((p, i) => i > 0 && Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) > 1e-5);
+  if (!hasSpan) return null;
+  const node: SketchNode = !(s.bulges ?? []).some(Boolean)
+    ? { kind: 'sketch', profile: 'polygon', points: s.points, closed: false }
+    : {
+        kind: 'sketch',
+        profile: 'loop',
+        segments: openOutlineSegments(s.points as P2[], s.bulges),
+        end: s.points[s.points.length - 1],
+        closed: false,
+      };
+  const outline = outlineOf(s);
+  return outline ? { ...node, outline } : node;
+}
+
 /** A sketch node's outline as line, arc, and NURBS segments (a circle: one full arc). */
 export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number>> = {}): DocSegment[] {
   const num = (p: readonly unknown[]) => [Number(p[0]), Number(p[1])] as [number, number];
   switch (n.profile) {
     case 'rectangle': { const a = num(n.min), b = num(n.max); return [a, [b[0], a[1]], b, [a[0], b[1]]].map(start => ({ kind: 'line', start: start as [number, number] })); }
     case 'circle': { const c = num(n.center), r = Number(n.radius); return [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }]; }
-    case 'polygon': return n.points.map(p => ({ kind: 'line', start: num(p) }));
+    case 'polygon': return (n.closed === false ? n.points.slice(0, -1) : n.points).map(p => ({ kind: 'line', start: num(p) }));
     case 'loop': return n.segments;
     case 'equation-curve': {
       const input = resolveEquationCurveInput(n, parameters);
@@ -194,6 +230,7 @@ export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number
       if (!ev.result.closedProfile) throw new Error('Equation curve must form a closed profile.');
       return equationCurveProfileToLoopSegments(ev.result.segments);
     }
+    case 'curve': return [];
     case 'band': throw new Error('a band sketch must be resolved first (bandProfile)');
   }
 }
@@ -282,6 +319,26 @@ function joinOpenEquationChains(
     }
   }
   return joined;
+}
+
+/**
+ * Accepts closed profiles (delegating to `profileOf`) OR a single open chain / polyline / arc / spline / Bézier curve
+ * (closing nothing, for Thin Extrude). Keeps `profileOf` strict for closed solid commands.
+ */
+export function openProfileOf(
+  all: SketchShape[],
+  plane: SketchPlane = xyPlane(),
+  parameters: Readonly<Record<string, number>> = {},
+): { node: SketchNode } | { error: string } {
+  const shapes = withIds(all).filter(s => !s.construction);
+  const openShapes = shapes.filter(s => (s.kind === 'polygon' && !s.closed && !s.pending) || s.kind === 'bezier');
+  if (!openShapes.length) return profileOf(all, parameters);
+  if (shapes.length > 1) {
+    return { error: 'Open-path Thin Extrude requires one continuous open polyline, arc, spline, or curve in the sketch.' };
+  }
+  const node = openShapeNode(openShapes[0], plane, parameters);
+  if (!node) return { error: 'Draw a valid open line, arc, spline, or closed profile on the sketch plane.' };
+  return { node };
 }
 
 /**

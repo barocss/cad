@@ -46,6 +46,29 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       const sketch = nextId(doc, 'sketch'), { h, draft } = spec.values;
       return [{ id: sketch, kind: 'sketch', ...spec.sketch } as CadPartFeature, { id: nextId(doc, 'extrude'), kind: 'extrude', sketch, height: h, ...(draft ? { draft } : {}) }];
     }
+    case 'thin-extrude': {
+      const sketch = nextId(doc, 'sketch'), v = spec.values;
+      return [
+        { id: sketch, kind: 'sketch', ...spec.sketch } as CadPartFeature,
+        {
+          id: nextId(doc, 'thin_extrude'),
+          kind: 'thin-extrude',
+          sketch,
+          wallThickness: v.wallThickness,
+          wallSide: v.wallSide,
+          endCap: v.endCap,
+          extent: v.extent,
+          height: v.h,
+          ...(v.height2 !== undefined ? { height2: v.height2 } : {}),
+          ...(v.from !== undefined ? { from: v.from } : {}),
+          ...(v.draft !== undefined ? { draft: v.draft } : {}),
+          ...(v.draft2 !== undefined ? { draft2: v.draft2 } : {}),
+          ...(v.toObject !== undefined ? { toObject: v.toObject } : {}),
+          ...(v.op !== undefined ? { op: v.op } : {}),
+          ...(v.target !== undefined ? { target: v.target } : {}),
+        },
+      ];
+    }
     case 'sew':
       return [{ id: nextId(doc, 'sew'), kind: 'sew', surfaces: spec.surfaces, ...(spec.values.tol ? { tolerance: spec.values.tol } : {}) }];
     case 'thicken':
@@ -153,6 +176,7 @@ const BINDS: Record<string, Record<string, readonly [feature: number, path: read
   box: { w: [0, ['max', 0]], d: [0, ['max', 1]], h: [1, ['height']] },
   cylinder: { x: [0, ['center', 0]], y: [0, ['center', 1]], h: [1, ['height']] },
   extrude: { h: [1, ['height']] },
+  'thin-extrude': { h: [1, ['height']], wallThickness: [1, ['wallThickness']], height2: [1, ['height2']] },
   hole: { x: [0, ['center', 0]], y: [0, ['center', 1]] },
   fillet: { radius: [0, ['radius']] },
   chamfer: { distance: [0, ['distance']], distance2: [0, ['distance2']] },

@@ -16,7 +16,7 @@ import { Icon, Kbd } from './atoms';
 import { commandIconName } from './commandIcons';
 import { CommandButtons, ToolButton, commandStates } from './ToolButton';
 
-const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'revolve', 'loft', 'sweep-curve'] as const;
+const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve'] as const;
 const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
   .map(id => commands.find(c => c.id === id))
   .filter((c): c is Command => Boolean(c));

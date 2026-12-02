@@ -28,6 +28,9 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'box' && (key === 'w' || key === 'd')) return 'positive';
   if (command === 'extrude' && key === 'h' && operation === 'cut') return 'positive';
   if ((command === 'box' || command === 'extrude') && key === 'h') return 'nonzero';
+  if (command === 'thin-extrude' && key === 'wallThickness') return 'positive';
+  if (command === 'thin-extrude' && key === 'h') return 'nonzero';
+  if (command === 'thin-extrude' && key === 'height2') return 'nonnegative-mm';
   if (command === 'fillet' && key === 'endRadius') return 'nonnegative';
   if (command === 'chamfer' && (key === 'distance' || key === 'distance2')) return 'positive';
   if (command === 'chamfer' && key === 'angle') return 'chamfer-angle';
@@ -75,6 +78,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'hole' && node.depth !== undefined && key === 'depth') return 'positive';
   if (key.endsWith('linkedInsetMM')) return 'positive';
   if (node?.kind === 'extrude' && key === 'h') return isSketchAnchoredCut(nodes, index) ? 'positive' : commandNumberRule('extrude', key);
+  if (node?.kind === 'thin-extrude' && (key === 'wallThickness' || key === 'h' || key === 'height2')) return commandNumberRule('thin-extrude', key);
   if (node?.kind === 'extrude' && node.made?.command === 'box') return commandNumberRule('box', key);
   if (node?.kind === 'fillet' && !node.radii?.length && key === 'r') return commandNumberRule('fillet', 'radius');
 }

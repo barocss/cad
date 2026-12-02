@@ -33,7 +33,7 @@ import { equationCurveError, equationCurveTo3D, evaluateEquationCurveShape, well
 import { circleCurve, curvesSource, edgeCurve, ellipseCurve, outlineCurve, type NurbsCurve } from '@barocss/cad-model/engine/curveSource';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { isDefaultPlane, offsetPlane, standardPlane, tiltPlane, xyPlane, type SketchPlane } from '@barocss/cad-model/sketch/plane';
-import { profileOf, shapeNode } from '@barocss/cad-model/sketch/loops';
+import { openProfileOf, profileOf, shapeNode } from '@barocss/cad-model/sketch/loops';
 import { startPicking } from '@barocss/cad-model/sketch/select';
 import type { Dispatch, SetStateAction, RefObject } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -393,7 +393,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     return opened;
   }
 
-  const finishSketch = useCallback((options?: { onFinished?: (outcome: { empty: boolean; nextDoc: StudioDoc; sketchIndex?: number; nextSelection: Selection }) => void }) => {
+  const finishSketch = useCallback((options?: { allowOpen?: boolean; onFinished?: (outcome: { empty: boolean; nextDoc: StudioDoc; sketchIndex?: number; nextSelection: Selection }) => void }) => {
     if (!canChangeDocument()) return;
     if (sketch?.editNode !== undefined && (doc.nodes[sketch.editNode]?.kind === 'driven-sketch' || docNow.current.nodes[sketch.editNode]?.kind === 'driven-sketch')) {
       setToast({ title: 'Cannot edit sketch', hint: 'Unbind the line length before editing this sketch.', detail: '' }); return;
@@ -451,7 +451,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       catch (error) { setFinishRefusal({ generation: requestedGeneration, message: String(error instanceof Error ? error.message : error) }); return; }
     }
     const { authored, protectedShapes, joined } = sketchFinishInputs(finishing);
-    const openChain = sketch.band ? undefined : unfinishedChain(joined, doc.parameters);
+    const openChain = sketch.band || options?.allowOpen ? undefined : unfinishedChain(joined, doc.parameters);
     if (openChain) {
       openChainTokenRef.current += 1;
       setFinishRefusal({ generation: requestedGeneration, message: openChainFinishGuidance(joined), openChainToken: openChainTokenRef.current });
@@ -461,12 +461,12 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     // A band sketch holds the band and its construction sources only (the model refuses anything else, and a band that cannot be made).
     const banded = sketch.band ? bandSketchNode(shapes, sketch.band) : null;
     if (banded && 'error' in banded) { publishRefusal({ title: 'Cannot finish the band', hint: banded.error, detail: '' }); return; }
-    const profile = banded ?? profileOf(shapes, doc.parameters);
+    const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters));
     if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
     // Construction shapes, Béziers, and standalone open Equation Curves are kept with the sketch. A joined open Equation Curve consumed by profile: 'loop' is not duplicated into construction.
-    const joinedEquationCurveUsed = profile.node.profile === 'loop' && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
+    const joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
     let refs = banded ? [] : shapes
-      .filter(x => x.construction || x.kind === 'bezier'
+      .filter(x => x.construction || (x.kind === 'bezier' && profile.node.profile !== 'curve')
         || (x.kind === 'equation-curve' && !shapeNode(x, doc.parameters) && !joinedEquationCurveUsed))
       .map(x => x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x);
     const storedSketch = sketch.editNode === undefined ? undefined : doc.nodes[sketch.editNode];

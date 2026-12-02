@@ -50,6 +50,7 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
   : node.kind === 'split-face' && node.curveNode !== undefined ? [node.parent.node, node.curveNode]
   : (node.kind === 'offset-face' || node.kind === 'replace-face') && node.target ? [node.parent.node, node.target.body.node]
   : node.kind === 'trim-surface' && node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node]
+  : node.kind === 'thin-extrude' ? parentsOf(node)
   : node.kind === 'extrude' && node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
 
 function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?: readonly ModelNode[]): number[] {
@@ -92,6 +93,12 @@ export function parentsOf(node: ModelNode): number[] {
       return [...planeDeps, a.source.node];
     }
     case 'extrude': case 'region-extrude': case 'face-end-extrude': case 'revolve': case 'sweep': case 'sheet-base': return [node.sketch];
+    case 'thin-extrude': return [
+      ...(node.sketch !== undefined ? [node.sketch] : []),
+      ...(node.planeRef !== undefined ? [node.planeRef] : []),
+      ...(node.toObject?.kind === 'body' ? [node.toObject.target.node] : node.toObject?.kind === 'plane' ? [node.toObject.planeRef] : []),
+      ...(node.op && node.op !== 'new' && node.target ? [node.target.node] : []),
+    ];
     case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : [node.sketch];
     case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : [node.parent.node];
     case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
@@ -128,6 +135,12 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const consumed = new Set<string>();
   nodes.forEach(node => {
     if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
+    if (node.kind === 'thin-extrude') {
+      if (node.op && node.op !== 'new' && node.target) {
+        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
+      }
+      return;
+    }
     if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
     if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || (node.kind === 'boundary-fill' && !node.consume) || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame') return;
     const refs = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right]
@@ -205,7 +218,9 @@ export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectan
   if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
   const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])
     : sketch.profile === 'circle' ? [[Number(sketch.center[0]) - Number(sketch.radius), Number(sketch.center[1]) - Number(sketch.radius)], [Number(sketch.center[0]) + Number(sketch.radius), Number(sketch.center[1]) + Number(sketch.radius)]]
-      : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number]) : sketch.segments.map(g => g.start.map(Number) as [number, number]);
+      : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number])
+        : sketch.profile === 'curve' ? sketch.curves.flatMap(cur => cur.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]))
+          : sketch.segments.map(g => g.start.map(Number) as [number, number]);
   const lo = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1]))], hi = [Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
   const c: [number, number] = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2], at = (p: readonly Dim[]): [number, number] => [c[0] + (Number(p[0]) - c[0]) * scale, c[1] + (Number(p[1]) - c[1]) * scale];
   const on = sketch.plane ? { plane: sketch.plane } : {};
@@ -223,6 +238,7 @@ export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectan
           ? { ...g, start: at(g.start), center: at(g.center) }
           : { ...g, start: at(g.start), controlPoints: g.controlPoints.map(at) }),
     };
+    case 'curve': return { ...sketch, curves: sketch.curves.map(cur => ({ ...cur, controlPoints: cur.controlPoints.map(([x, y, z]) => [...at([x, y]), Number(z)] as [number, number, number]) })) };
   }
 }
 
@@ -244,7 +260,7 @@ export function dropStaleMade(before: readonly ModelNode[], after: ModelNode[]):
     if (!('made' in n) || !n.made) return false;
     const from = i - (n.made.nodes ?? 2) + 1;
     for (let k = Math.max(0, from); k <= i; k++) if (!same(k)) return true;
-    return n.kind !== 'union' && 'sketch' in n && !same(n.sketch);
+    return n.kind !== 'union' && 'sketch' in n && typeof n.sketch === 'number' && !same(n.sketch);
   };
   return after.map((n, i) => 'made' in n && stale(n, i) ? (({ made: _made, ...rest }) => rest as ModelNode)(n as ModelNode & { made?: Made }) : n);
 }

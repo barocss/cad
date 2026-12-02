@@ -3,6 +3,7 @@
 import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
 import { slotSegments, type P2 } from './profile';
+import { toLocal, xyPlane } from './plane';
 import { rulesWithoutCircle, type Polygon } from './rules';
 import { loopOf } from './loops';
 import { nextIdOf, tagsOf } from './entityIds';
@@ -120,6 +121,7 @@ function bandSlots(node: Extract<SketchNode, { profile: 'band' }>): Slot[] {
 }
 function slotsOf(node: SketchNode): Slot[] {
   if (node.profile === 'band') return bandSlots(node);
+  if (node.profile === 'curve') return [];
   const into = (out: Record<string, unknown>, v: unknown) => Object.assign(out, v);
   const main: Slot = node.profile === 'rectangle' ? { slot: 'main', sig: 'rectangle', value: { min: node.min, max: node.max }, leaves: [...node.min, ...node.max], put: into }
     : node.profile === 'circle' ? { slot: 'main', sig: 'circle', value: { center: node.center, radius: node.radius }, leaves: [...node.center, node.radius], put: into }
@@ -200,10 +202,10 @@ function wellFormedSpline(x: unknown): SplineDef | null {
   if (d.handles !== undefined && !(Array.isArray(d.handles) && d.handles.length === d.fit.length && d.handles.every(h => h === null || num(h)))) return null;
   return { fit: d.fit.map(p => [p[0], p[1]] as [number, number]), closed: d.closed, ...(d.handles ? { handles: [...d.handles] } : {}) };
 }
-/** A kept outline as the sketcher's closed polygon (a stored ellipse definition comes back only when well-formed and still what the points make). */
-export const outlinePolygon = (o: SketchOutline): Polygon => {
+/** A kept outline as the sketcher's polygon (a stored ellipse definition comes back only when well-formed and still what the points make). */
+export const outlinePolygon = (o: SketchOutline, closed = true): Polygon => {
   const poly: Polygon = {
-    kind: 'polygon', closed: true, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
+    kind: 'polygon', closed, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
     ...(o.lengths ? { lengths: o.lengths } : {}), ...(o.radii ? { radii: o.radii } : {}), ...(o.tangents ? { tangents: o.tangents } : {}),
     ...(o.equalRadii ? { equalRadii: o.equalRadii } : {}), ...(o.concentric ? { concentric: o.concentric } : {}), ...(o.hv ? { hv: o.hv } : {}), ...(o.rules ? { rules: o.rules } : {}),
     ...(o.references?.length ? { references: o.references.map(r => ({ ...r })) } : {}),
@@ -215,6 +217,27 @@ export const outlinePolygon = (o: SketchOutline): Polygon => {
   const ellipse = wellFormedEllipse(o.ellipse);
   return ellipse && ellipseMatches({ ...poly, ellipse }) ? { ...poly, ellipse, fromEllipse: true } : poly;
 };
+
+/** An open line + arc loop as an open sketcher polygon. */
+export function openLoopShape(segments: readonly LoopSegment[], end?: readonly [unknown, unknown]): SketchShape | null {
+  if (!segments.length || segments.some(s => s.kind === 'nurbs')) return null;
+  const last = segments[segments.length - 1];
+  const endPt = end ? pt(end) : last.kind !== 'nurbs' && last.end ? pt(last.end) : null;
+  if (!endPt) return null;
+  const starts = segments.map(s => pt(s.start));
+  const points = [...starts, endPt];
+  const bulges = segments.map((s, i) => {
+    if (s.kind !== 'arc') return 0;
+    const c = pt(s.center), a = points[i], b = points[i + 1];
+    const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
+    let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
+    if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
+    if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
+    return Math.tan(sweep / 4);
+  });
+  bulges.push(0);
+  return { kind: 'polygon', points, closed: false, bulges };
+}
 
 /** A line + arc loop as a closed outline (bulges from each arc's centre and turning direction); one full arc is a circle. */
 export function loopShape(segments: readonly LoopSegment[]): SketchShape | null {
@@ -261,7 +284,8 @@ function authoredSlot(node: SketchNode): Extract<SketchShape, { kind: 'slot' }> 
 /** The node's main profile as a shape. */
 export function mainShape(node: SketchNode): SketchShape | null {
   if (node.outline) {
-    const shape = outlinePolygon(node.outline);
+    const isClosed = (node.profile === 'polygon' || node.profile === 'loop') ? node.closed !== false : true;
+    const shape = outlinePolygon(node.outline, isClosed);
     if (node.profile !== 'rectangle') return shape;
     // The compact profile owns the geometry. Field edits and parameter changes move its
     // authored metadata to the current bounds without adding any new driving dimensions.
@@ -289,8 +313,18 @@ export function mainShape(node: SketchNode): SketchShape | null {
   switch (node.profile) {
     case 'rectangle': return { kind: 'rectangle', a: pt(node.min), b: pt(node.max) };
     case 'circle': return { kind: 'circle', c: pt(node.center), r: Number(node.radius) };
-    case 'polygon': return { kind: 'polygon', points: node.points.map(pt), closed: true, bulges: node.points.map(() => 0) };
-    case 'loop': return loopShape(node.segments);
+    case 'polygon': return { kind: 'polygon', points: node.points.map(pt), closed: node.closed !== false, bulges: node.points.map(() => 0) };
+    case 'loop': return node.closed === false ? openLoopShape(node.segments, node.end) : loopShape(node.segments);
+    case 'curve': {
+      if (node.curves.length === 1 && !node.closed) {
+        const cur = node.curves[0];
+        if (cur.degree === cur.controlPoints.length - 1 && cur.weights.every(w => w === 1)) {
+          const plane = node.plane ? { origin: node.plane.origin, normal: node.plane.normal, xAxis: node.plane.xAxis } : xyPlane();
+          return { kind: 'bezier', poles: cur.controlPoints.map(([x, y, z]) => toLocal(plane, [Number(x), Number(y), Number(z)])) };
+        }
+      }
+      return null;
+    }
     case 'equation-curve': return {
       kind: 'equation-curve',
       mode: node.mode,

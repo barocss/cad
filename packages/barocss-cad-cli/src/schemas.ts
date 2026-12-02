@@ -116,7 +116,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Modeling command id from commands --schemas (e.g. box, cylinder, sphere, extrude, fillet, chamfer, hole, shell).' },
+        command: { type: 'string', description: 'Modeling command id from commands --schemas (e.g. box, cylinder, sphere, extrude, thin-extrude, fillet, chamfer, hole, shell).' },
         values: { type: 'object', description: 'Named command field values.' },
         selection: {
           type: 'object',

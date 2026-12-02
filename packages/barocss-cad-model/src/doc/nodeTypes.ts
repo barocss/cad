@@ -179,8 +179,8 @@ export type { EquationCurveCloseMode, EquationCurveRangeUnit };
 /** A sheet's K (R12.4, D120): one K-factor, or a bend table (the shop's, loaded from a file) giving each bend's. */
 export type SheetK = { kFactor: number; bendTable?: undefined } | { bendTable: BendTable; kFactor?: undefined };
 export type LoopSegment =
-  | { kind: 'line'; start: [Dim, Dim] }
-  | { kind: 'arc'; start: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' }
+  | { kind: 'line'; start: [Dim, Dim]; end?: [Dim, Dim] }
+  | { kind: 'arc'; start: [Dim, Dim]; end?: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' }
   | { kind: 'nurbs'; start: [Dim, Dim]; degree: number; knots: number[]; controlPoints: [Dim, Dim][]; weights?: number[] };
 /**
  * The closed outline a polygon / loop profile was drawn from, with its constraints and driving dimensions
@@ -214,11 +214,24 @@ export interface SketchBand { version: 1; id: string; sources: string[]; offset?
 export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
 export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
 type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+export interface ThinExtrudeCurveInput {
+  degree: number;
+  knots: number[];
+  controlPoints: [Dim, Dim, Dim][];
+  weights: number[];
+}
+
+export type ThinExtrudeToObjectNode =
+  | { kind: 'body'; target: BodyRef; faces?: string[]; expected?: number }
+  | { kind: 'plane'; planeRef: number }
+  | { kind: 'plane-data'; plane: DocPlane };
+
 export type SketchNode =
   | ({ kind: 'sketch'; profile: 'rectangle'; min: [Dim, Dim]; max: [Dim, Dim] } & OnPlane)
   | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][] } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][]; closed?: false } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; end?: [Dim, Dim]; closed?: false; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'curve'; curves: ThinExtrudeCurveInput[]; closed?: boolean } & OnPlane)
   | ({
       kind: 'sketch';
       profile: 'equation-curve';
@@ -475,7 +488,38 @@ export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_F
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
-  | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }
+  | {
+      kind: 'extrude';
+      sketch: number;
+      height: Dim;
+      from?: Dim;
+      draft?: number;
+      thin?: { wallThickness: Dim; wallSide?: 'one-side' | 'other-side' | 'symmetric'; endCap?: 'miter' | 'round' | 'square' };
+      made?: Made;
+      cutDepth?: 'through';
+    }
+  | {
+      kind: 'thin-extrude';
+      sketch?: number;
+      curves?: ThinExtrudeCurveInput[];
+      path?: [Dim, Dim][];
+      plane?: DocPlane;
+      planeRef?: number;
+      closed?: boolean;
+      wallThickness: Dim;
+      wallSide?: 'one-side' | 'other-side' | 'symmetric';
+      endCap?: 'miter' | 'round' | 'square';
+      extent?: 'blind' | 'symmetric' | 'two-sided' | 'to-object';
+      height?: Dim;
+      height2?: Dim;
+      from?: Dim;
+      draft?: number;
+      draft2?: number;
+      toObject?: ThinExtrudeToObjectNode;
+      op?: 'new' | 'join' | 'cut' | 'intersect';
+      target?: BodyRef;
+      made?: Made;
+    }
   | FaceEndExtrudeNode
   | { kind: 'revolve'; sketch: number; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle: number; dir?: [number, number]; axisRef?: RevolveAxisRef; made?: Made }
   | { kind: 'translate'; parent: BodyRef; offset: [Dim, Dim, Dim]; made?: Made }

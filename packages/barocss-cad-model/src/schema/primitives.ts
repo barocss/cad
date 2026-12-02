@@ -69,11 +69,13 @@ export const DocPlaneSchema = z.object({
 export const LineLoopSegmentSchema = z.object({
   kind: z.literal('line'),
   start: Dim2Schema,
+  end: Dim2Schema.optional(),
 }).strict();
 
 export const ArcLoopSegmentSchema = z.object({
   kind: z.literal('arc'),
   start: Dim2Schema,
+  end: Dim2Schema.optional(),
   center: Dim2Schema,
   direction: z.enum(['ccw', 'cw']),
 }).strict();
@@ -97,6 +99,7 @@ export const LoopSegmentSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const LoopSchema = z.array(LoopSegmentSchema).min(2);
+export const OpenCapableLoopSchema = z.array(LoopSegmentSchema).min(1);
 export const LoopsSchema = z.array(LoopSchema);
 
 const OpenUnitFractionSchema = z.number().finite().gt(0).lt(1);

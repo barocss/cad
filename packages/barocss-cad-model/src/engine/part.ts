@@ -164,7 +164,45 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     }
     case 'extrude':
       if (node.cutDepth !== undefined) throw coded('BAD_REFERENCE', 'Through all requires the current native document prefix.');
-      return { ...at, kind: 'extrude', sketch: id(node.sketch), height: node.height, ...(node.from === undefined ? {} : { from: node.from }), ...(node.draft ? { draft: node.draft } : {}) };
+      return {
+        ...at,
+        kind: 'extrude',
+        sketch: id(node.sketch),
+        height: node.height,
+        ...(node.from === undefined ? {} : { from: node.from }),
+        ...(node.draft ? { draft: node.draft } : {}),
+        ...(node.thin ? { thin: structuredClone(node.thin) } : {}),
+      };
+    case 'thin-extrude': return {
+      ...at,
+      kind: 'thin-extrude',
+      ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+      ...(node.curves !== undefined ? { curves: structuredClone(node.curves) } : {}),
+      ...(node.path !== undefined ? { path: structuredClone(node.path) } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane !== undefined ? { plane: node.plane } : {}),
+      ...(node.closed !== undefined ? { closed: node.closed } : {}),
+      wallThickness: node.wallThickness,
+      ...(node.wallSide !== undefined ? { wallSide: node.wallSide } : {}),
+      ...(node.endCap !== undefined ? { endCap: node.endCap } : {}),
+      ...(node.extent !== undefined ? { extent: node.extent } : {}),
+      ...(node.height !== undefined ? { height: node.height } : {}),
+      ...(node.height2 !== undefined ? { height2: node.height2 } : {}),
+      ...(node.from !== undefined ? { from: node.from } : {}),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.draft2 !== undefined ? { draft2: node.draft2 } : {}),
+      ...(node.op !== undefined ? { op: node.op } : {}),
+      ...(node.target !== undefined ? { target: ref(node.target) } : {}),
+      ...(node.toObject ? {
+        toObject: node.toObject.kind === 'body'
+          ? (node.toObject.faces?.length
+            ? { target: ref(node.toObject.target), faces: [...node.toObject.faces] }
+            : ref(node.toObject.target))
+          : node.toObject.kind === 'plane'
+            ? { planeRef: id(node.toObject.planeRef) }
+            : { plane: node.toObject.plane },
+        ...(node.toObject.kind === 'body' && node.toObject.faces?.length ? expectOf(node, node.toObject.faces) : {}),
+      } : {}),
+    } as unknown as CadPartFeature;
     case 'region-extrude': throw coded('BAD_REFERENCE', 'Extrude region requires the current source sketch.');
     case 'align': throw coded('BAD_REFERENCE', 'Align requires the current native document prefix.');
     case 'place-on-face': throw coded('BAD_REFERENCE', 'Place on face requires the current native document prefix.');
@@ -1195,7 +1233,21 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
+    if (node.kind === 'thin-extrude') {
+      const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
+        || (node.planeRef !== undefined && gone.has(node.planeRef))
+        || (node.toObject?.kind === 'plane' && gone.has(node.toObject.planeRef))
+        || (node.toObject?.kind === 'body' && gone.has(node.toObject.target.node));
+      if (node.suppressed || missingRef) {
+        if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
+        else gone.add(i);
+        return;
+      }
+      if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+      features.push(...convert(node, i));
+      return;
+    }
     if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
     if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
       const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);

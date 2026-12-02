@@ -22,6 +22,7 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || (node?.kind === 'fillet' && (f.key === 'stationAt' || f.key === 'station2At'))
     || (node?.kind === 'fillet' && (f.key === 'rho' || f.key === 'tension'))
     || (node?.kind === 'extrude' && f.key === 'draft')
+    || (node?.kind === 'thin-extrude' && (f.key === 'draft' || f.key === 'draft2'))
     || ((node?.kind === 'revolve' || node?.kind === 'rotate' || node?.kind === 'draft') && f.key === 'deg')
     || (node?.kind === 'sheet-flange' && f.key === 'ownBendRadius')
     || (node?.kind === 'revolve' && f.key === 'fixedAxisPosition')

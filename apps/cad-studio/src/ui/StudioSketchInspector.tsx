@@ -42,6 +42,7 @@ interface Props {
   edit: Omit<ComponentProps<typeof SketchOutlineTools>, 'sketch'> & {
     place: Panel['onPlace'];
     band: Panel['onBand'];
+    onFinishOpenPath?: Panel['onFinishOpenPath'];
     recoverDimension: NonNullable<Panel['onDrivingDimension']>;
     recoverCoordinate(intent: CoordinateIntent): boolean;
   };
@@ -82,6 +83,7 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
     errorClassification={ellipse && !canEditAxes ? undefined : sketchIssue?.classification}
     onEditEllipseAxes={canEditAxes ? () => ownsEllipseAxesRecovery(ellipse, document.live.current, renderedSketch.current.draft) &&
       renderedSketch.current.generation === generation.current : undefined}
+    onFinishOpenPath={edit.onFinishOpenPath}
     conflictIds={!finishError && conflict?.doc === doc && conflict.source === sketch.shape ? conflict.ids : undefined}
     coordinateFeedback={currentCoordinateFeedback(coordinateFeedback, doc, sketch.shape, generation.current)}
     toolControls={<>

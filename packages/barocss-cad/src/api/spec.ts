@@ -6,6 +6,7 @@
 // backend's argument beside it.
 import { refuse } from './refusal.js';
 import { surfaceSnapshot, surfaceSnapshots } from './surface-snapshot.js';
+import type { ThinEndCap, ThinExtrudeBooleanOp, ThinExtrudeExtent, ThinWallSide } from '../features/thin-extrude.js';
 import type { ThickenMode } from '../part/part-types.js';
 import { fillCutSnapshot, type FillFeaturePatternRegion } from '../features/fill-cut-pattern.js';
 export type { FillFeaturePatternRegion } from '../features/fill-cut-pattern.js';
@@ -36,6 +37,24 @@ type BaseSpec =
   | { readonly command: 'sew'; readonly surfaces: readonly RawNurbsSurface[]; readonly values: { readonly tol: number } }
   | { readonly command: 'thicken'; readonly surface: RawNurbsSurface; readonly values: { readonly t: number; readonly side?: 'normal' | 'reverse' | 'both'; readonly mode?: Exclude<ThickenMode, 'sampled'> } }
   | { readonly command: 'extrude'; readonly sketch: SketchData; readonly values: { readonly h: number; readonly draft: number } }
+  | {
+      readonly command: 'thin-extrude';
+      readonly sketch: SketchData;
+      readonly values: {
+        readonly wallThickness: number;
+        readonly wallSide: ThinWallSide;
+        readonly endCap: ThinEndCap;
+        readonly extent: ThinExtrudeExtent;
+        readonly h: number;
+        readonly height2?: number;
+        readonly from?: number;
+        readonly draft?: number;
+        readonly draft2?: number;
+        readonly op?: ThinExtrudeBooleanOp;
+        readonly target?: string;
+        readonly toObject?: string | { readonly target: string; readonly faces?: readonly string[] };
+      };
+    }
   | { readonly command: 'revolve'; readonly sketch: SketchData; readonly values: { readonly axis: 'x' | 'y'; readonly deg: number } }
   | { readonly command: 'hole'; readonly face: string; readonly values: { readonly type: 'through' | 'blind'; readonly d: number; readonly x: number; readonly y: number; readonly depth?: number } }
   | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number; readonly keepTopEdge?: boolean; readonly rollOver?: boolean } }
@@ -71,6 +90,21 @@ export interface CylindricalWrapOptions { u0: number; u1: number; v0: number; v1
 export interface CylinderOptions { r: Dim; h: Dim; x?: Dim; y?: Dim; z?: Dim }
 /** `extrude`: the sketch pulled h along its plane's normal; `draft` leans its walls in (0: straight). */
 export interface ExtrudeOptions { h: Dim; draft?: Dim }
+/** `thinExtrude`: constant-thickness wall extruded from an open or closed sketch curve. */
+export interface ThinExtrudeOptions {
+  wallThickness: Dim;
+  h: Dim;
+  height2?: Dim;
+  from?: Dim;
+  draft?: number;
+  draft2?: number;
+  wallSide?: ThinWallSide;
+  endCap?: ThinEndCap;
+  extent?: ThinExtrudeExtent;
+  op?: ThinExtrudeBooleanOp;
+  target?: string;
+  toObject?: string | { readonly target: string; readonly faces?: readonly string[] };
+}
 /** `revolve`: the sketch turned about its plane's Y axis (or X), `deg` degrees (default 360). */
 export interface RevolveOptions { axis?: 'x' | 'y'; deg?: Dim }
 /** `hole`: into the face a selector picks; `x`, `y` on that face's plane (a Z face: X and Y), as the command takes them. */
@@ -149,6 +183,33 @@ export function cylinderSpec(o: Resolved<CylinderOptions>): FeatureSpec {
 
 export function extrudeSpec(s: Sketch, o: Resolved<ExtrudeOptions>): FeatureSpec {
   return { command: 'extrude', sketch: sketchData(s), values: { h: positive('h', o.h), draft: degrees('draft', o.draft ?? 0) } };
+}
+
+export function thinExtrudeSpec(s: Sketch, o: Resolved<ThinExtrudeOptions>): FeatureSpec {
+  const wallSide: ThinWallSide = o.wallSide ?? 'one-side';
+  const endCap: ThinEndCap = o.endCap ?? 'miter';
+  const extent: ThinExtrudeExtent = o.extent ?? 'blind';
+  if (wallSide !== 'one-side' && wallSide !== 'other-side' && wallSide !== 'symmetric') throw refuse('VALUE', `wallSide must be one-side, other-side or symmetric, not ${String(wallSide)}`);
+  if (endCap !== 'miter' && endCap !== 'round' && endCap !== 'square') throw refuse('VALUE', `endCap must be miter, round or square, not ${String(endCap)}`);
+  if (extent !== 'blind' && extent !== 'symmetric' && extent !== 'two-sided' && extent !== 'to-object') throw refuse('VALUE', `extent must be blind, symmetric, two-sided or to-object, not ${String(extent)}`);
+  return {
+    command: 'thin-extrude',
+    sketch: sketchData(s),
+    values: {
+      wallThickness: positive('wallThickness', o.wallThickness),
+      wallSide,
+      endCap,
+      extent,
+      h: finite('h', o.h),
+      ...(o.height2 !== undefined ? { height2: finite('height2', o.height2) } : {}),
+      ...(o.from !== undefined ? { from: finite('from', o.from) } : {}),
+      ...(o.draft !== undefined ? { draft: degrees('draft', o.draft) } : {}),
+      ...(o.draft2 !== undefined ? { draft2: degrees('draft2', o.draft2) } : {}),
+      ...(o.op !== undefined ? { op: o.op } : {}),
+      ...(o.target !== undefined ? { target: o.target } : {}),
+      ...(o.toObject !== undefined ? { toObject: o.toObject } : {}),
+    },
+  };
 }
 
 export function revolveSpec(s: Sketch, o: Resolved<RevolveOptions> = {}): FeatureSpec {

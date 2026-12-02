@@ -2018,6 +2018,7 @@ export function useStudioSessionController() {
     }
     setPalette(false);
     sketchSession.finishSketch({
+      ...(cmd.id === 'thin-extrude' ? { allowOpen: true } : {}),
       onFinished: outcome => {
         setPendingSketchLaunch({
           cmd,

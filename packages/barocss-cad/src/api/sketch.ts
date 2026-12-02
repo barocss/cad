@@ -126,8 +126,8 @@ export type LoopSegment =
 export type SketchData = (
   | { readonly profile: 'rectangle'; readonly min: Vec2; readonly max: Vec2 }
   | { readonly profile: 'circle'; readonly center: Vec2; readonly radius: number }
-  | { readonly profile: 'polygon'; readonly points: readonly Vec2[] }
-  | { readonly profile: 'loop'; readonly segments: readonly LoopSegment[] }
+  | { readonly profile: 'polygon'; readonly points: readonly Vec2[]; readonly closed?: false }
+  | { readonly profile: 'loop'; readonly segments: readonly LoopSegment[]; readonly end?: Vec2; readonly closed?: false }
   | {
       readonly profile: 'equation-curve';
       readonly mode: 'parametric' | 'explicit';
@@ -210,11 +210,16 @@ export class SketchStart {
       ...(o.close !== undefined ? { close: o.close } : {}),
     }, res.result.segments.length);
   }
-  /** A path of lines and arcs from a point; `close()` finishes it. */
+  /** An open polyline through two or more points (mm, in the plane) for `thinExtrude`. */
+  openPolygon(points: readonly Vec2[]): Sketch {
+    if (!Array.isArray(points) || points.length < 2) throw refuse('VALUE', 'an open polyline needs at least two points');
+    return onPlane(this.plane, { profile: 'polygon', points: Array.from(points, (p, k) => vec2(`point ${k + 1}`, p)), closed: false }, points.length - 1);
+  }
+  /** A path of lines and arcs from a point; `close()` or `open()` finishes it. */
   moveTo(point: Vec2): SketchPath { return new SketchPath(this.plane, vec2('moveTo', point), [], vec2('moveTo', point)); }
 }
 
-/** A path being drawn: each step returns a new path; `close()` returns the sketch. */
+/** A path being drawn: each step returns a new path; `close()` or `open()` returns the sketch. */
 export class SketchPath {
   readonly #plane: Plane; readonly #first: Vec2; readonly #segments: readonly LoopSegment[]; readonly #at: Vec2;
   constructor(plane: Plane, first: Vec2, segments: readonly LoopSegment[], at: Vec2) { this.#plane = plane; this.#first = first; this.#segments = segments; this.#at = at; }
@@ -227,6 +232,11 @@ export class SketchPath {
     const direction = o.direction ?? 'ccw';
     if (direction !== 'ccw' && direction !== 'cw') throw refuse('VALUE', `an arc's direction is ccw or cw, not ${String(direction)}`);
     return new SketchPath(this.#plane, this.#first, [...this.#segments, { kind: 'arc', start: this.#at, center: vec2('center', o.center), direction }], vec2('arcTo', point));
+  }
+  /** Finish as an open chain without closing back to the first point (for `thinExtrude`). */
+  open(): Sketch {
+    if (this.#segments.length < 1) throw refuse('VALUE', 'an open path needs at least one segment');
+    return onPlane(this.#plane, { profile: 'loop', segments: this.#segments, end: this.#at, closed: false }, this.#segments.length);
   }
   /** The loop closed with a straight line back to its first point (none when it is already there). */
   close(): Sketch {

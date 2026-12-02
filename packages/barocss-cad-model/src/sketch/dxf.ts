@@ -127,8 +127,11 @@ export function sketchDxfDocument(sketch: SketchNode, parameters: Readonly<Recor
     const [x0, y0] = point(node.min, parameters), [x1, y1] = point(node.max, parameters);
     entities.push({ type: 'lwpolyline', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true, layer: 'PROFILE' });
   } else if (node.profile === 'circle') entities.push({ type: 'circle', center: point(node.center, parameters), radius: value(node.radius, parameters), layer: 'PROFILE' });
-  else if (node.profile === 'polygon') entities.push({ type: 'lwpolyline', points: node.points.map(p => point(p, parameters)), closed: true, layer: 'PROFILE' });
-  else entities.push(...docLoopEntities(loopOf(node, parameters), parameters, 'PROFILE'));
+  else if (node.profile === 'polygon') entities.push({ type: 'lwpolyline', points: node.points.map(p => point(p, parameters)), closed: node.closed !== false, layer: 'PROFILE' });
+  else if (node.profile === 'curve') {
+    const ctrl = node.curves.flatMap(cur => cur.controlPoints.map(([x, y]) => point([x, y], parameters)));
+    if (ctrl.length >= 2) entities.push({ type: 'lwpolyline', points: ctrl, closed: node.closed === true, layer: 'PROFILE' });
+  } else entities.push(...docLoopEntities(loopOf(node, parameters), parameters, 'PROFILE'));
   for (const r of node.regions ?? []) entities.push(...docLoopEntities(r, parameters, 'PROFILE'));
   for (const h of node.holes ?? []) entities.push(...docLoopEntities(h, parameters, 'HOLES'));
   for (const c of (node.construction ?? []) as SketchShape[]) if (c && typeof c === 'object' && 'kind' in c) constructionEntities(c, entities);

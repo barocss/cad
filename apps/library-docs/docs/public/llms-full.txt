@@ -7311,10 +7311,15 @@ must fit inside the selected face with positive web thickness remaining under cu
 | Command | What it makes |
 |---|---|
 | **Extrude** (<kbd>E</kbd>) | Pulls a flat face or a finished sketch along its normal: join, a new body, or a cut to a distance or through all |
+| **Thin extrude** | Pulls a constant-thickness wall from an open curve (line, arc, polyline, spline) or closed outer loop, with side, end-cap, extent (`blind`, `symmetric`, `two-sided`, `to-object`), draft and boolean options |
 | **Revolve** | Turns a finished sketch about an axis: a sketch axis or a straight edge you click |
 | **Sweep** | Carries a finished sketch along a curve, square to it as it goes |
 | **Pipe** | Carries a finished sketch along a run, a bend and a run |
 | **Loft** | A solid through two or more sketches on parallel planes (<kbd>Shift</kbd>-click to pick them) |
+
+### Thin extrude
+
+**Thin extrude** creates constant-thickness walls from either open sketch chains (lines, circular arcs, polylines, splines, or direct NURBS curves) or closed outer sketch loops without holes. Set positive **Thickness** (`wallThickness`), **Side** (**One side**, **Other side**, or **Symmetric**), open **End cap** (**Miter**, **Round**, or **Square**), **Extent** (**Distance**, **Symmetric**, **Two sides**, or **To object**), optional **Start offset** and **Draft** angles, and **Operation** (**New body**, **Join**, **Cut**, or **Intersect**). An open chain stays open without closing back onto its start point, and existing `thin` mode on `extrude` follows the same offset and validation rules.
 
 In **Loft**, **Guide (copied)** selects one polynomial direct curve. A general B-spline guide (degree 1–5) takes
 2–8 ruled sections on parallel planes and must pass through a vertex of each section. The guide is copied; later
@@ -11759,7 +11764,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
 | `[OBSTRUCTED_ABOVE]` | `core/error-codes.ts (declared)`, `part` | material … mm above … over the blind drill hole at (…, …): a blind drill hole from that face would cut it |
-| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
+| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh`, `part` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
 | `[OPENING_AT_A_VERTEX]` | `blend`, `core/error-codes.ts (declared)` | the … … times round the vertex at (…): the wall's ends would touch there; … |
 | `[OPEN_SWEEP_BREP]` | `brep`, `core/error-codes.ts (declared)` | The two fitted walls do not share an exact section at the rail knot. |
 | `[OPEN_SWEEP_CLEARANCE]` | `brep`, `core/error-codes.ts (declared)` | Mixed sweep coefficients cannot preserve the certified affine chart. |

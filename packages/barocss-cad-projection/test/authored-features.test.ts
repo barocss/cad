@@ -279,3 +279,12 @@ test('authored weld-bead projects cleanly to SVG and PNG', async () => {
     { id: 'wb', kind: 'weld-bead', frame: 'fr', on: { member: 1, end: 'end' }, leg: 3 },
   ]), 3);
 });
+
+test('authored thin-extrude (open polyline + closed wall) projects cleanly to SVG and PNG', async () => {
+  await assertProjected('thin-extrude', doc([
+    { id: 'closedSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'wall', kind: 'thin-extrude', sketch: 'closedSk', wallThickness: 3, wallSide: 'one-side', extent: 'blind', height: 20 },
+    { id: 'openSk', kind: 'sketch', profile: 'polygon', points: [[4, 15], [20, 15], [36, 25]], closed: false },
+    { id: 'rib', kind: 'thin-extrude', sketch: 'openSk', wallThickness: 2.5, wallSide: 'symmetric', endCap: 'round', extent: 'blind', from: 2, height: 14, op: 'join', target: 'wall' },
+  ]));
+});

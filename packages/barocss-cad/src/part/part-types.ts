@@ -44,6 +44,9 @@ import type { MassProperties } from '../brep/solid-mass.js';
 import type { LoftInput, LoftSectionFrame, LoftSectionInput } from '../features/loft.js';
 import type { MeshShellReport } from '../mesh/mesh-offset.js';
 import type { BendTable, SheetReport } from '../frame-sheet/sheet-metal.js';
+import type {
+  ThinChainSegmentInput, ThinEndCap, ThinExtrudeBooleanOp, ThinExtrudeExtent, ThinWallSide,
+} from '../features/thin-extrude.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { BeadReport, EndCapReport, GussetReport, BeadJointRef } from '../frame-sheet/frame-weldment.js';
 import type { FrameAnchor, FrameMemberReport } from '../frame-sheet/frame-section.js';
@@ -61,8 +64,8 @@ export type CadPartAxis = 'x' | 'y' | 'z';
 export type CadPartPoint2 = readonly [CadPartDim, CadPartDim];
 export type CadPartPoint3 = readonly [CadPartDim, CadPartDim, CadPartDim];
 export type CadPartLoopSegment =
-  | { readonly kind: 'line'; readonly start: CadPartPoint2 }
-  | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' }
+  | { readonly kind: 'line'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2 }
+  | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly end?: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' }
   | {
       readonly kind: 'nurbs';
       readonly start: CadPartPoint2;
@@ -155,8 +158,9 @@ export type CadPartFeature = Base & (
     }
   | ({ readonly kind: 'sketch'; readonly profile: 'rectangle'; readonly min: CadPartPoint2; readonly max: CadPartPoint2 } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'circle'; readonly center: CadPartPoint2; readonly radius: CadPartDim } & Placed)
-  | ({ readonly kind: 'sketch'; readonly profile: 'polygon'; readonly points: readonly CadPartPoint2[] } & Placed)
-  | ({ readonly kind: 'sketch'; readonly profile: 'loop'; readonly segments: readonly CadPartLoopSegment[] } & Placed)
+  | ({ readonly kind: 'sketch'; readonly profile: 'polygon'; readonly points: readonly CadPartPoint2[]; readonly closed?: boolean } & Placed)
+  | ({ readonly kind: 'sketch'; readonly profile: 'loop'; readonly segments: readonly CadPartLoopSegment[]; readonly end?: CadPartPoint2; readonly closed?: boolean } & Placed)
+  | ({ readonly kind: 'sketch'; readonly profile: 'curve'; readonly curves: readonly RawNurbsPath[]; readonly closed?: boolean } & Placed)
   | ({
       readonly kind: 'sketch';
       readonly profile: 'equation-curve';
@@ -173,7 +177,51 @@ export type CadPartFeature = Base & (
     } & Placed)
   /** Along the sketch normal (+Z) from `from` (default 0); a negative height extrudes the other way. */
   /** `draft` (degrees, |θ| < 89) leans every wall into the material away from the sketch plane. */
-  | { readonly kind: 'extrude'; readonly sketch: string; readonly height: CadPartDim; readonly from?: CadPartDim; readonly draft?: number }
+  | {
+      readonly kind: 'extrude';
+      readonly sketch: string;
+      readonly height: CadPartDim;
+      readonly from?: CadPartDim;
+      readonly draft?: number;
+      readonly thin?: {
+        readonly wallThickness: CadPartDim;
+        readonly wallSide?: ThinWallSide;
+        readonly endCap?: ThinEndCap;
+        readonly extent?: ThinExtrudeExtent;
+        readonly height2?: CadPartDim;
+        readonly draft2?: number;
+        readonly toObject?: string | { readonly target: string; readonly faces?: readonly string[] };
+        readonly op?: ThinExtrudeBooleanOp;
+        readonly target?: string;
+      };
+    }
+  /** Constant-thickness thin wall extruded from an open sketch chain, closed sketch loop, or planar NURBS curve(s). */
+  | {
+      readonly kind: 'thin-extrude';
+      readonly sketch?: string;
+      readonly curves?: readonly RawNurbsPath[];
+      readonly path?: readonly CadPartPoint2[];
+      readonly plane?: CadPartSketchPlane;
+      readonly planeRef?: string;
+      readonly closed?: boolean;
+      readonly wallThickness: CadPartDim;
+      readonly wallSide?: ThinWallSide;
+      readonly endCap?: ThinEndCap;
+      readonly extent?: ThinExtrudeExtent;
+      readonly height?: CadPartDim;
+      readonly height2?: CadPartDim;
+      readonly from?: CadPartDim;
+      readonly draft?: number;
+      readonly draft2?: number;
+      readonly toObject?:
+        | string
+        | { readonly target: string; readonly faces?: readonly string[] }
+        | { readonly planeRef: string }
+        | { readonly plane: CadPartSketchPlane };
+      readonly op?: ThinExtrudeBooleanOp;
+      readonly target?: string;
+      readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+    }
   /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360). */
   | { readonly kind: 'revolve'; readonly sketch: string; readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number }
   | { readonly kind: 'union' | 'difference' | 'intersect'; readonly target: string; readonly tool: string }
@@ -1063,7 +1111,18 @@ export type SweepStep = { kind: 'straight'; length: number } | { kind: 'bend'; r
 /** x ↦ m·x + o from a sketch's own XY (Z along its normal) into the part. */
 export type Frame = { readonly m: BrepAffine['matrix']; readonly o: Point };
 export type Result =
-  | { readonly kind: 'sketch'; readonly outer: readonly ProfileSegmentInput[]; readonly authoredCircle?: AuthoredCircle; readonly frame?: Frame; readonly regions?: readonly (readonly ProfileSegmentInput[])[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly tags?: SideTags }
+  | {
+      readonly kind: 'sketch';
+      readonly outer: readonly ProfileSegmentInput[];
+      readonly authoredCircle?: AuthoredCircle;
+      readonly open?: true;
+      readonly openChain?: readonly ThinChainSegmentInput[];
+      readonly openCurves?: readonly Curve[];
+      readonly frame?: Frame;
+      readonly regions?: readonly (readonly ProfileSegmentInput[])[];
+      readonly holes?: readonly (readonly ProfileSegmentInput[])[];
+      readonly tags?: SideTags;
+    }
   | { readonly kind: 'plane'; readonly plane: CadPartSketchPlane; readonly frame: Frame; readonly parameter?: number; readonly arcLength?: number; readonly totalLength?: number; readonly ratio?: number; readonly contactPoint?: readonly [number, number, number]; readonly angle?: number; readonly parallel?: boolean }
   | { readonly kind: 'solid'; readonly parts: readonly Part[] }
   | { readonly kind: 'curve'; readonly curves: readonly Curve[]; readonly report: ProjectCurveReport };

@@ -55,7 +55,27 @@ const SPECS: Record<string, Spec> = {
   midplane: { 'name?': 'text', a: 'any', b: 'any', 'alternate?': 'bool', 'flip?': 'bool' },
   text: { text: 'text', font: 'any', size: 'dim', height: 'dim', tolerance: 'num', 'tracking?': 'dim', 'plane?': 'plane' },
   bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
-  extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num', 'cutDepth?': 'enum:through' },
+  extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num', 'cutDepth?': 'enum:through', 'thin?': 'any' },
+  'thin-extrude': {
+    'sketch?': 'sketch',
+    'curves?': 'any',
+    'path?': 'open-points',
+    'plane?': 'plane',
+    'planeRef?': 'any',
+    'closed?': 'bool',
+    wallThickness: 'dim',
+    'wallSide?': 'enum:one-side|other-side|symmetric',
+    'endCap?': 'enum:miter|round|square',
+    'extent?': 'enum:blind|symmetric|two-sided|to-object',
+    'height?': 'dim',
+    'height2?': 'dim',
+    'from?': 'dim',
+    'draft?': 'num',
+    'draft2?': 'num',
+    'toObject?': 'any',
+    'op?': 'enum:new|join|cut|intersect',
+    'target?': 'ref',
+  },
   revolve: { sketch: 'sketch', axis: 'enum:x|y', 'origin?': 'dim2', angle: 'num' },
   sweep: { sketch: 'sketch', path: 'path' },
   loft: { sections: 'sections', 'smooth?': 'bool', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
@@ -149,8 +169,9 @@ const NODE_EXTRA_FIELD_SET: ReadonlySet<string> = new Set(NODE_EXTRA_FIELDS);
 const PROFILE: Record<string, Spec> = {
   rectangle: { min: 'dim2', max: 'dim2' },
   circle: { center: 'dim2', radius: 'dim' },
-  polygon: { points: 'points' },
-  loop: { segments: 'loop' },
+  polygon: { points: 'points', 'closed?': 'bool' },
+  loop: { segments: 'loop', 'end?': 'dim2', 'closed?': 'bool' },
+  curve: { curves: 'any', 'closed?': 'bool' },
   'equation-curve': {
     mode: 'enum:parametric|explicit',
     'xExpr?': 'text',
@@ -220,7 +241,13 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     const p = PROFILE[String(node.profile)];
     if (node.profile === 'band' || 'band' in node || 'construction' in node) return 'A band sketch and construction shapes are made in the Studio sketcher, not written in chat (v1).';
     if (!p) return `A sketch's "profile" is one of ${Object.keys(PROFILE).join(', ')}.`;
-    spec = { profile: 'any', ...p, ...ON_PLANE, ...(node.profile === 'rectangle' ? { 'outline?': 'any' } : {}) };
+    if (node.profile === 'polygon' && node.closed === false) {
+      spec = { profile: 'any', points: 'open-points', 'closed?': 'bool', ...ON_PLANE };
+    } else if (node.profile === 'loop' && node.closed === false) {
+      spec = { profile: 'any', segments: 'open-loop', 'end?': 'dim2', 'closed?': 'bool', ...ON_PLANE };
+    } else {
+      spec = { profile: 'any', ...p, ...ON_PLANE, ...(node.profile === 'rectangle' ? { 'outline?': 'any' } : {}) };
+    }
     if (node.profile === 'rectangle' && node.outline !== undefined) {
       const why = checkRectangleOutline(node);
       if (why) return `sketch.outline: ${why}`;
@@ -269,6 +296,11 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'finger-joint' && node.fingerCount === undefined && node.fingerWidth === undefined) return 'finger-joint: "fingerCount" or "fingerWidth" is required.';
   if (kind === 'dogbone' && (!Array.isArray(node.edges) || !node.edges.length) && (!Array.isArray(node.faces) || !node.faces.length)) return 'dogbone: give at least one edge or pocket face.';
   if (kind === 'tab-and-slot' && node.through === false && node.slotDepth === undefined) return 'tab-and-slot: "slotDepth" is required when "through" is false.';
+  if (kind === 'thin-extrude') {
+    const srcCount = (node.sketch !== undefined ? 1 : 0) + (node.curves !== undefined ? 1 : 0) + (node.path !== undefined ? 1 : 0);
+    if (srcCount !== 1) return 'thin-extrude: give exactly one of "sketch", "curves", or "path".';
+    if (node.op && node.op !== 'new' && node.target === undefined) return 'thin-extrude: "target" is required when "op" is join, cut, or intersect.';
+  }
   if ((kind === 'fillet' || kind === 'chamfer') && (node.edges as string[]).some(e => ellipseSideEdge(nodes, e))) return `${kind}.edges: ${ELLIPSE_SIDE_EDGE_REFUSAL}`;
   if (kind === 'align') return alignRecipeProblem(node, nodes.length, nodes);
   if (kind === 'mirror') return mirrorReplacementProblem(node);
@@ -345,19 +377,24 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
   const dim = (x: unknown) => resolveDim(x, parameters) !== null;
   const strictDim = (x: unknown) => dimSchema.safeParse(x).success;
   const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every(dim);
-  const loop = (x: unknown): string | null => {
-    if (!Array.isArray(x) || x.length < 2) return 'a loop is a list of at least two segments';
+  const loop = (x: unknown, minSegs = 2): string | null => {
+    if (!Array.isArray(x) || x.length < minSegs) return `a loop is a list of at least ${minSegs} segment(s)`;
     for (const g of x) {
       if (!isObj(g) || !pair(g.start)) return 'each segment has a "start" [x, y]';
-      if (g.kind === 'line') { if (Object.keys(g).some(k => k !== 'kind' && k !== 'start')) return 'a line segment has only kind and start'; }
-      else if (g.kind === 'arc') { if (!pair(g.center) || (g.direction !== 'ccw' && g.direction !== 'cw')) return 'an arc segment has start, center [x, y] and direction "ccw" or "cw"'; }
-      else if (g.kind === 'nurbs') {
+      if (g.kind === 'line') {
+        if (Object.keys(g).some(k => k !== 'kind' && k !== 'start' && k !== 'end') || (g.end !== undefined && !pair(g.end))) {
+          return 'a line segment has kind, start [x, y], and optional end [x, y]';
+        }
+      } else if (g.kind === 'arc') {
+        if (!pair(g.center) || (g.direction !== 'ccw' && g.direction !== 'cw') || (g.end !== undefined && !pair(g.end))) {
+          return 'an arc segment has start, center [x, y], direction "ccw" or "cw", and optional end [x, y]';
+        }
+      } else if (g.kind === 'nurbs') {
         if (typeof g.degree !== 'number' || !Number.isInteger(g.degree) || g.degree < 1 || g.degree > 5) return 'a nurbs segment needs integer degree 1..5';
         if (!Array.isArray(g.knots) || !g.knots.every(k => typeof k === 'number' && Number.isFinite(k))) return 'a nurbs segment needs numeric knots';
         if (!Array.isArray(g.controlPoints) || g.controlPoints.length < 2 || !g.controlPoints.every(pair)) return 'a nurbs segment needs controlPoints [x, y]';
         if (!Array.isArray(g.weights) || g.weights.length !== g.controlPoints.length || !g.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)) return 'a nurbs segment needs positive weights matching controlPoints';
-      }
-      else return 'a segment kind is "line", "arc", or "nurbs"';
+      } else return 'a segment kind is "line", "arc", or "nurbs"';
     }
     return null;
   };
@@ -377,8 +414,10 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'dim2': return pair(v) ? null : 'two numbers [a, b]';
     case 'dim3': return Array.isArray(v) && v.length === 3 && v.every(dim) ? null : 'three numbers [x, y, z]';
     case 'points': return Array.isArray(v) && v.length >= 3 && v.every(pair) ? null : 'at least three [x, y] points';
+    case 'open-points': return Array.isArray(v) && v.length >= 2 && v.length <= 1024 && v.every(pair) ? null : '2 to 1024 [x, y] points';
     case 'points2': return Array.isArray(v) && v.length >= 2 && v.length <= 64 && v.every(pair) ? null : '2 to 64 [x, y] points';
-    case 'loop': return loop(v);
+    case 'loop': return loop(v, 2);
+    case 'open-loop': return loop(v, 1);
     case 'loops': { if (!Array.isArray(v)) return 'a list of loops'; for (const l of v) { const w = loop(l); if (w) return w; } return null; }
     case 'plane': {
       return DocPlaneSchema.safeParse(v).success ? null : 'a plane {origin, normal, xAxis}, each [x, y, z]';
@@ -600,6 +639,16 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     }
   }
   if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  if (n.kind === 'thin-extrude') {
+    if (n.sketch !== undefined) (n as { sketch: number }).sketch = map(n.sketch);
+    if (n.planeRef !== undefined) (n as { planeRef: number }).planeRef = map(n.planeRef);
+    if (n.target !== undefined) (n as { target: BodyRef }).target = ref(n.target);
+    if (n.toObject) {
+      if (n.toObject.kind === 'body') n.toObject = { ...n.toObject, target: ref(n.toObject.target) };
+      else if (n.toObject.kind === 'plane') n.toObject = { kind: 'plane', planeRef: map(n.toObject.planeRef) };
+    }
+    return n;
+  }
   if (n.kind === 'hole' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
   if (n.kind === 'fit-mesh-section') {
     (n as { target: BodyRef }).target = ref(n.target);
@@ -691,6 +740,9 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'sketch' && node.pocketFloor) return withExtras({
     ...node, pocketFloor: { ...node.pocketFloor, sourceFeature: rename(node.pocketFloor.sourceFeature), face: r(node.pocketFloor.face) },
   });
+  if (node.kind === 'thin-extrude' && node.toObject?.kind === 'body' && node.toObject.faces?.length) {
+    return withExtras({ ...node, toObject: { ...node.toObject, faces: node.toObject.faces.map(r) } });
+  }
   if (node.kind === 'fillet' || node.kind === 'chamfer') return withExtras({ ...node, edges: node.edges.map(r) });
   if (node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief') return withExtras({ ...node, edges: [r(node.edges[0])] });
   if (node.kind === 'tab-and-slot') return withExtras({ ...node, edges: [r(node.edges[0])], faces: [r(node.faces[0])] });

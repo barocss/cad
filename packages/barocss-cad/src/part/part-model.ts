@@ -71,6 +71,7 @@ import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
+import { isThinExtrudeError, type ThinChainSegmentInput } from '../features/thin-extrude.js';
 import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, isSolidMassError, type MassProperties } from '../brep/solid-mass.js';
 
 import { flatPattern as sheetFlatPattern, isFlatPatternError, type FlatPattern } from '../frame-sheet/sheet-flat.js';
@@ -855,15 +856,73 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
             return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
           };
-          const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
-          const outer: ProfileSegmentInput[] = authoredCircle
-            ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
-            : f.profile === 'equation-curve'
-              ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
-              : sketchOuter(f, xyTrack, fail);
-          const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
-          const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
-          const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
+          const isExplicitOpen = (f.profile === 'polygon' || f.profile === 'loop') && f.closed === false;
+          let sketch: Result;
+          if (f.profile === 'curve') {
+            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'curve sketches cannot specify regions or holes');
+            const rawCurves = f.curves as unknown;
+            if (!Array.isArray(rawCurves) || !rawCurves.length || rawCurves.length > CadPartLimits.edges) fail('INPUT', 'curve sketch needs 1 to 64 NURBS curves');
+            const curves = (rawCurves as Record<string, unknown>[]).map((c, idx) => {
+              if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
+                fail('INPUT', `curves[${idx}] must be a NURBS curve`);
+              }
+              const curve: Curve = {
+                kind: 'curve',
+                id: `${at}_c${idx}`,
+                degree: c.degree as number,
+                knots: [...(c.knots as number[])],
+                controlPoints: (c.controlPoints as unknown[]).map(p => xyzTrack(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
+                weights: [...(c.weights as number[])],
+              };
+              try { validateCurve(curve); } catch (cause) { fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
+              return curve;
+            });
+            sketch = {
+              kind: 'sketch',
+              outer: [],
+              ...(f.closed === true ? {} : { open: true }),
+              openCurves: curves,
+              ...(frame ? { frame } : {}),
+            };
+          } else if (isExplicitOpen) {
+            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'open sketches cannot specify regions or holes');
+            let openChain: ThinChainSegmentInput[];
+            if (f.profile === 'polygon') {
+              if (!Array.isArray(f.points) || f.points.length < 2 || f.points.length > CadPartLimits.points) fail('INPUT', 'an open polygon needs 2 to 1024 points');
+              const pts = (f.points as CadPartPoint2[]).map((p, i) => xyTrack(p, `point ${i}`));
+              openChain = pts.slice(0, -1).map((start, i) => ({ kind: 'line', start, end: pts[i + 1] }));
+            } else {
+              if (!Array.isArray(f.segments) || !f.segments.length || f.segments.length > CadPartLimits.points) fail('INPUT', 'an open loop needs 1 to 1024 segments');
+              const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
+              const rawSegs = f.segments as CadPartLoopSegment[];
+              openChain = rawSegs.map((s, i): ThinChainSegmentInput => {
+                if (!isRecord(s) || (s.kind !== 'line' && s.kind !== 'arc')) {
+                  return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+                }
+                const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
+                  : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
+                  : endPt ?? fail('INPUT', `open loop segment ${i} requires an end point`);
+                if (s.kind === 'line') return { kind: 'line', start: xyTrack(s.start, `segment ${i} start`), end: segEnd };
+                if (s.direction === 'ccw' || s.direction === 'cw') {
+                  return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
+                }
+                return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+              });
+            }
+            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, { outer: openChain }, fail);
+            sketch = { kind: 'sketch', outer: [], open: true, openChain, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}) };
+          } else {
+            if (f.closed !== undefined && typeof f.closed !== 'boolean') fail('INPUT', 'closed must be a boolean');
+            const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
+            const outer: ProfileSegmentInput[] = authoredCircle
+              ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
+              : f.profile === 'equation-curve'
+                ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
+                : sketchOuter(f, xyTrack, fail);
+            const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
+            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
+            sketch = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
+          }
           const inputs = deps.map(d => results.get(d)!);
           const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, inputs) ?? sketch; remember(key, inputs, result);
           if (f.planeRef === undefined) pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
@@ -884,7 +943,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
       const binding = boundaryBindingRefusal(cause);
       if (binding) throw new CadPartError(binding.code, at, binding.message);
       // Kernel refusals keep their own reason; anything else is reported, never swallowed.
-      const known = cause instanceof BrepError || isPrismaticSolidError(cause) || isCurvedArrangementError(cause) || isExtrudedProfileError(cause) || isSolidMassError(cause);
+      const known = cause instanceof BrepError || isPrismaticSolidError(cause) || isCurvedArrangementError(cause) || isExtrudedProfileError(cause) || isThinExtrudeError(cause) || isSolidMassError(cause);
       throw new CadPartError('GEOMETRY', at, known ? (cause as Error).message : `unexpected kernel failure: ${cause instanceof Error ? cause.message : String(cause)}`, undefined, kernelDiagnosticOf(cause));
     }
     results.set(at, result); features.push({ id: at, kind: f.kind, dependencies: [...new Set(deps)] });
@@ -1295,7 +1354,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
   const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
   const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
   switch (f.kind) {
-    case 'extrude': case 'revolve': case 'sweep': case 'loft': return profileSolidOperation(f, t, PROFILE_SOLID_HELPERS);
+    case 'extrude': case 'thin-extrude': case 'revolve': case 'sweep': case 'loft': return profileSolidOperation(f, t, PROFILE_SOLID_HELPERS);
     case 'union': case 'difference': case 'intersect': {
       // (An operand may be empty — an intersection that met nothing, as agents' trees do: the Booleans' algebra holds,
       // A ∪ ∅ = A, A − ∅ = A, ∅ − B = A ∩ ∅ = ∅, where it was refused. L4 fuzz, D190.)
@@ -2000,7 +2059,7 @@ const PRISMATIC_DETAIL_HELPERS = Object.freeze({ CadPartLimits, lineOnly, brepOf
 const ENCLOSURE_HELPERS = Object.freeze({ brepOf, boolean, empty, exactVolume });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
-const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, sweepBrep, guideInFrame });
+const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, sweepBrep, guideInFrame, frameOf, empty });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const FACE_FINISH_HELPERS = Object.freeze({ CadPartLimits, brepOf, namedFaceTargetBrep, originalRectangularPrism, originalPolygonPrism, rotatedOriginalPrism, bounds, boxSolid, boolean, empty, exactVolume, faceVertices, affine, draftWedge });
