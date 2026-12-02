@@ -48,8 +48,10 @@ The wider roadmap does not clear recorded manufacturing holds, missing material 
   untransformed rational B-spline curves and surfaces. ([Exchange formats](/packages/cad/formats))
 - **STL** carries triangles only: no units, colours, names or exact curves.
 - **STEP.**
-  - Offset surfaces are limited to one level over a direct plane or cylinder, with checked analytic boundaries.
-    Other bases, nested offsets, unsupported boundaries and singular cylinder offsets are refused by name.
+  - Offset surfaces are limited to one level over direct analytic (`PLANE`, `CYLINDRICAL_SURFACE`, `SPHERICAL_SURFACE`,
+    `CONICAL_SURFACE`, `TOROIDAL_SURFACE`) or B-spline surface bases. Nested offsets, collapsed/pinched or folding
+    offsets, cone underflow tokens, non-singular `VERTEX_LOOP` pinholes, and separated boundaries are explicitly refused
+    by name. NURBS offset approximations disclose measured deviation (`exact: false`) via `importStepWithReport`.
   - A mesh body written as planar faces is refused past 250,000 triangles.
 - **DXF R12** has no ellipses, splines, hatches or multi-line text. They are rewritten within a tolerance you give, or
   refused.

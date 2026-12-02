@@ -5,7 +5,7 @@ import { importStep, checkBrep, evaluateCadPart, BrepError } from '../dist/index
 import { frustumStep } from './step-fixtures.mjs';
 
 const plain = frustumStep(10, 6, 30);
-const basisRefusal = /OFFSET_SURFACE basis CONICAL_SURFACE is not supported yet \(direct plane, cylinder or sphere only\)$/;
+const basisRefusal = /OFFSET_SURFACE basis CONICAL_SURFACE is not supported yet/;
 const document = step => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 'n0', kind: 'import', step }] });
 const hash = text => createHash('sha256').update(text).digest('hex');
 function append(text, record) { return text.replace('ENDSEC;\nEND-ISO-10303-21;', record + '\nENDSEC;\nEND-ISO-10303-21;'); }
@@ -61,8 +61,13 @@ test('public part admits exact zero with the same original document and native o
   assert.deepEqual(b.outputs, a.outputs);
   assert.deepEqual(doc, before);
 });
-for (const distance of ['2.', '1E-9999', '-1E-9999', '0.0001E-9999']) {
-  test(`nonzero raw distance ${distance} retains the existing cone refusal`, () => {
+test('nonzero raw distance 2. on un-offset cone frustum refuses cleanly as separation', () => {
+  const text = wrap(plain, '2.');
+  assert.throws(() => importStep(text), e => e instanceof BrepError && e.code === 'GEOMETRY' && /separated from its surface/.test(e.message));
+  assert.throws(() => evaluateCadPart(document(text)), e => e.code === 'INPUT' && /separated from its surface/.test(e.message));
+});
+for (const distance of ['1E-9999', '-1E-9999', '0.0001E-9999']) {
+  test(`underflowed raw distance ${distance} retains the existing cone capability refusal`, () => {
     const text = wrap(plain, distance); unsupported(text, basisRefusal);
     assert.throws(() => evaluateCadPart(document(text)), e => e.code === 'CAPABILITY' && basisRefusal.test(e.message));
   });
