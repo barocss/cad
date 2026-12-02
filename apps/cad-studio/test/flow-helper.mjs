@@ -189,12 +189,26 @@ export async function createFlow(options) {
   f.openFile = async (file, nodeCount) => { await f.page.setInputFiles('input[aria-label="Model file"]', file); await f.page.waitForFunction(n => window.__studioDoc?.nodes?.length === n, nodeCount, { timeout: 60000 }); await f.ready(); };
   /** New context, Open `file`, wait for the document to equal `expectedDoc`, snapshot `label`. */
   f.freshOpen = async (file, expectedDoc, label) => { f.phase = `fresh Open ${label}`; await f.newPage(); await f.openFile(file, expectedDoc.nodes.length); await f.same(expectedDoc); return f.snapshot(label); };
-  /** Native Save (toolbar button 'Save', exact): the download is stored as <label>.bcad, compared with the accepted document and recorded in report.files; returns { file, doc }. */
+  /** Native Save (toolbar button 'Save', exact): exercises the unconfirmed download fallback so Playwright captures <label>.bcad, compares it with the accepted document and records it in report.files; returns { file, doc }. */
   f.save = async label => {
     f.phase = `native Save ${label}`; await f.ready(); const accepted = await f.doc();
-    const [download] = await Promise.all([f.page.waitForEvent('download'), f.page.getByRole('button', { name: 'Save', exact: true }).click()]);
-    const file = join(output, `${label}.bcad`); await download.saveAs(file); const bytes = await readFile(file); assert.deepEqual(JSON.parse(bytes), accepted);
-    report.files.push({ file, hash: sha256(bytes), semanticEquality: true }); return { file, doc: accepted };
+    await f.page.evaluate(() => {
+      const desc = Object.getOwnPropertyDescriptor(window, 'showSaveFilePicker');
+      window.__flowPrevSavePicker = desc ?? null;
+      Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, writable: true, value: undefined });
+    });
+    try {
+      const [download] = await Promise.all([f.page.waitForEvent('download'), f.page.getByRole('button', { name: 'Save', exact: true }).click()]);
+      const file = join(output, `${label}.bcad`); await download.saveAs(file); const bytes = await readFile(file); assert.deepEqual(JSON.parse(bytes), accepted);
+      report.files.push({ file, hash: sha256(bytes), semanticEquality: true }); return { file, doc: accepted };
+    } finally {
+      await f.page.evaluate(() => {
+        const prev = window.__flowPrevSavePicker;
+        delete window.__flowPrevSavePicker;
+        if (prev) Object.defineProperty(window, 'showSaveFilePicker', prev);
+        else delete window.showSaveFilePicker;
+      }).catch(() => {});
+    }
   };
 
   // Palette, tools, canvas.

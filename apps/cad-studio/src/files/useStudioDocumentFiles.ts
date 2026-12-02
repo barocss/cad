@@ -20,7 +20,7 @@ import { currentDocumentSave } from '../state/saveOwnership';
 import { unappliedSaveNotice } from './unappliedSaveNotice';
 import type { useProject } from '../storage/useProject';
 import { placedProposalPreview } from '../viewport/instanceEvaluation';
-import { prepareSignedFinishOpen, readDocumentFile, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
+import { prepareSignedFinishOpen, readDocumentFile, saveDocumentFile, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
 import { stageInstantOpenBodies } from './instantOpenCache';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { isImportedFile, openImportedFile } from './importedFile';
@@ -28,7 +28,7 @@ import { MAX_TASK_CHECKPOINT_BYTES, readTaskCheckpoint, TASK_CHECKPOINT_EXT, ver
 import { candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
 import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT } from './taskRunHandoffConstants';
 import { useMeshImport } from './useMeshImport';
-import { downloadBytes } from '../ui/files';
+import { downloadBytes, type SaveFileOutcome } from '../ui/files';
 import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import { planWorkingTaskReplacement } from './workingTaskReplacement';
 import { planWorkingApprovalRepair, readWorkingApprovalChecks } from './workingApprovalChecks';
@@ -80,6 +80,7 @@ interface StudioDocumentFileOptions {
   validateSave(): Promise<EvalResult> | undefined;
   getCachedBodies?(): readonly BodyResult[] | undefined;
   getUnappliedSaveHint?(): string | null;
+  onUnconfirmedSave?(): void;
   fit(): void;
   onNotice: Dispatch<SetStateAction<FriendlyError | null>>;
 }
@@ -90,7 +91,7 @@ const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 
 /** File actions use the App's current document, dispatch and Worker ownership. */
-export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getCachedBodies, getUnappliedSaveHint, fit, onNotice: setToast }: StudioDocumentFileOptions) {
+export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getCachedBodies, getUnappliedSaveHint, onUnconfirmedSave, fit, onNotice: setToast }: StudioDocumentFileOptions) {
   const { doc, docNow, fileNameNow, recoveryDoc, project } = document;
   const { saveAcceptanceScope, saveDocumentToken, beginOpenIntent, currentOpenScope, isOpenCurrent, sessionBlocked, canOpenImport } = ownership;
   const { engine, workerSessionNow, nextRevision, stopImport } = worker;
@@ -117,6 +118,21 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   const writeFile = (d: StudioDoc, name: string, cached?: readonly BodyResult[]) => {
     try { writeDocumentFile(d, name, cached); return true; }
     catch (e) { setToast({ title: 'Could not save', hint: e instanceof Error ? e.message : String(e), detail: '' }); return false; }
+  };
+  const saveLocalFile = async (
+    d: StudioDoc,
+    name: string,
+    owner: { token: object; doc: StudioDoc; name: string },
+    cached?: readonly BodyResult[],
+  ): Promise<SaveFileOutcome | 'failed'> => {
+    try {
+      return await saveDocumentFile(d, name, cached);
+    } catch (e) {
+      if (currentDocumentSave(owner, saveDocumentToken.current, docNow.current, fileNameNow.current)) {
+        setToast({ title: 'Could not save', hint: e instanceof Error ? e.message : String(e), detail: '' });
+      }
+      return 'failed';
+    }
   };
   const projectSaveReceipt = (name: string, savedNotice: () => void) => {
     const owner = { token: saveAcceptanceScope, doc, name };
@@ -145,14 +161,30 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   };
   // (A copy still offered keeps its blobs: Restore can still bring it back.)
   const save = () => {
-    if (sessionBlocked('saving')) return;
+    if (sessionBlocked('saving')) return false;
     const savedNotice = captureSaveNotice('Applied part saved');
-    void checkedSave('Could not save the model', name => {
+    return checkedSave('Could not save the model', name => {
       const cached = getCachedBodies?.();
       if (project.view.store) return project.save(doc, name, projectSaveReceipt(name, savedNotice), undefined, cached);
-      if (!writeFile(doc, `${name}.bcad`, cached)) return false;
-      setDirty(false); clearRecovery(); void collectRecoveryBlobs(recoveryDoc); savedNotice();
-      return true;
+      const owner = { token: saveAcceptanceScope, doc, name };
+      return saveLocalFile(doc, `${name}.bcad`, owner, cached).then(outcome => {
+        const isCurrent = currentDocumentSave(owner, saveDocumentToken.current, docNow.current, fileNameNow.current);
+        if (outcome === 'failed') return false;
+        if (outcome === 'cancelled') {
+          if (isCurrent) onUnconfirmedSave?.();
+          return false;
+        }
+        if (outcome === 'unconfirmed') {
+          if (isCurrent) {
+            onUnconfirmedSave?.();
+            savedNotice();
+          }
+          return false;
+        }
+        if (!isCurrent) return false;
+        setDirty(false); clearRecovery(); void collectRecoveryBlobs(recoveryDoc); savedNotice();
+        return true;
+      });
     });
   };
   const makeVersion = async (versionName?: string) => {

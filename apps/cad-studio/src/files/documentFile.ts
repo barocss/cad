@@ -8,11 +8,21 @@ import { featureId, nodeIndexOf } from '@barocss/cad-model/engine/ids';
 import { isSplitCapFace } from '@barocss/cad-model/engine/rematch';
 import { verifyReferences, type Problem } from '@barocss/cad-model/engine/references';
 import type { StoredInsetReply } from '../engine/client';
-import { downloadBytes } from '../ui/files';
+import { downloadBytes, saveBytes, type SaveFileOutcome } from '../ui/files';
 
 export function writeDocumentFile(doc: StudioDoc, name: string, cachedBodies?: readonly BodyResult[]): void {
   const bytes = encodeStudioFile(doc, cachedBodies?.length ? { cachedBodies } : undefined);
   downloadBytes(bytes, name, bytes[0] === 0x7b ? 'application/json' : 'application/octet-stream');
+}
+
+/** Encode with round-trip validation (#1218) before opening the save picker or falling back to download. */
+export async function saveDocumentFile(
+  doc: StudioDoc,
+  name: string,
+  cachedBodies?: readonly BodyResult[],
+): Promise<SaveFileOutcome> {
+  const bytes = encodeStudioFile(doc, cachedBodies?.length ? { cachedBodies } : undefined);
+  return saveBytes(bytes, name, bytes[0] === 0x7b ? 'application/json' : 'application/octet-stream');
 }
 
 /** Preserve the two admission checkpoints: a superseded read must not proceed to container decoding. */

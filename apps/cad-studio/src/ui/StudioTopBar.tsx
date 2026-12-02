@@ -75,10 +75,12 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
 
   return <header className="topbar">
     <span className="brand"><Icon name="deployed_code" className="accent" />barocss</span>
-    <label className="doc-tab"><span className="sr">File name</span>
-      <input value={file.name} onChange={event => file.rename(event.target.value)} size={Math.max(8, file.name.length)} />
-      {file.dirty && <span className="dot" aria-label="Unsaved changes" />}
-    </label>
+    <div className="doc-tab">
+      <label className="doc-tab-label"><span className="sr">File name</span>
+        <input value={file.name} onChange={event => file.rename(event.target.value)} size={Math.max(8, file.name.length)} />
+      </label>
+      {file.dirty && <span className="dot" role="status" aria-label="Unsaved changes" />}
+    </div>
     {health && <DesignHealthPill {...health} />}
     <div className="grow" />
     <div className="mode" role="group" aria-label="Workspace" data-workspace-mode={activeWorkspace}>
