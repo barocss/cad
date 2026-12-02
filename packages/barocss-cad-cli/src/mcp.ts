@@ -51,16 +51,79 @@ function makeChatState(doc: StudioDoc, bodies: readonly BodyResult[] = []): Chat
   };
 }
 
-function syncSessionDoc(session: McpSession, doc: StudioDoc, docPath?: string | null): string | null {
-  const ev = evaluateDoc(doc, 0, 8, false);
-  const bodies = ev.ok ? ev.bodies : [];
+interface CommitSessionOptions {
+  /**
+   * Target path behavior:
+   * - `undefined`: preserve `session.docPath` and persist to it if bound
+   * - `string`: bind to this path and persist to it (unless `persist === false`)
+   * - `null`: unbind `session.docPath` (in-memory only; no disk write)
+   */
+  docPath?: string | null;
+  /** Whether to write to disk when the resolved path is non-null (default: true). */
+  persist?: boolean;
+  /** Optional pre-evaluated bodies for `doc` to avoid duplicate evaluation. */
+  bodies?: readonly BodyResult[];
+}
+
+interface CommittedSession {
+  path: string | null;
+  bodies: readonly BodyResult[];
+  revision: string;
+  digest: string;
+  saved?: { path: string; bytes: number; sha256: string };
+}
+
+/**
+ * Transactionally prepares, validates, and (when applicable) persists a document
+ * before replacing the active session's document, bound path, and chat state.
+ */
+function commitSessionDoc(
+  session: McpSession,
+  doc: StudioDoc,
+  options: CommitSessionOptions = {},
+): CommittedSession {
+  const bodies = options.bodies ?? (() => {
+    const ev = evaluateDoc(doc, 0, 8, false);
+    return ev.ok ? ev.bodies : [];
+  })();
+  const nextChatState = makeChatState(doc, bodies);
+  const revision = revisionOf(doc);
+  const digest = digestOf(doc);
+  const targetPath = options.docPath !== undefined ? options.docPath : session.docPath;
+  const shouldPersist = options.persist !== false;
+  const saved = targetPath && shouldPersist ? saveBcadDocument(targetPath, doc) : undefined;
+  const nextPath = saved ? saved.path : targetPath;
+
   session.doc = doc;
-  session.chatState = makeChatState(doc, bodies);
-  if (docPath !== undefined) session.docPath = docPath;
-  if (session.docPath) {
-    saveBcadDocument(session.docPath, doc);
+  session.docPath = nextPath;
+  session.chatState = nextChatState;
+
+  return {
+    path: nextPath,
+    bodies,
+    revision,
+    digest,
+    ...(saved ? { saved } : {}),
+  };
+}
+
+/** Commits `doc` when modified or projects the unchanged session state for tool replies. */
+function finalizeSessionDoc(session: McpSession, doc: StudioDoc, changed: boolean): CommittedSession {
+  if (changed) {
+    return commitSessionDoc(session, doc);
   }
-  return session.docPath;
+  const bodies = doc === session.doc
+    ? session.chatState.bodies
+    : (() => {
+        const ev = evaluateDoc(doc, 0, 8, false);
+        return ev.ok ? ev.bodies : [];
+      })();
+  return {
+    path: session.docPath,
+    bodies,
+    revision: revisionOf(doc),
+    digest: digestOf(doc),
+  };
 }
 
 function evalForSession(): (d: StudioDoc) => Promise<EvalResult | null> {
@@ -88,11 +151,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function bodyKeysOf(doc: StudioDoc): string[] {
-  const ev = evaluateDoc(doc, 0, 8, false);
-  return ev.ok ? ev.bodies.map(b => b.key) : [];
-}
-
 async function resolveTargetDoc(session: McpSession, pathArg: unknown): Promise<{ doc: StudioDoc; path?: string }> {
   if (typeof pathArg === 'string' && pathArg.length > 0) {
     const loaded = await loadBcadDocument(pathArg);
@@ -112,6 +170,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (args.units !== undefined && args.units !== 'mm') {
           return toolRefusal({ code: 'VALUE', message: 'Studio native documents use "mm" model units.' });
         }
+        if (args.path !== undefined && args.path !== null && typeof args.path !== 'string') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_create `path` must be a string.' });
+        }
         const doc = emptyDoc();
         const pathArg = typeof args.path === 'string' && args.path.trim() ? resolve(args.path) : null;
         if (pathArg && existsSync(pathArg) && args.overwrite !== true) {
@@ -121,21 +182,19 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             details: { path: pathArg },
           });
         }
-        let saved: { path: string; bytes: number; sha256: string } | undefined;
-        session.doc = doc;
-        session.docPath = pathArg;
-        session.chatState = makeChatState(doc, []);
-        if (pathArg) {
-          saved = saveBcadDocument(pathArg, doc);
-        }
+        const committed = commitSessionDoc(session, doc, {
+          docPath: pathArg,
+          persist: Boolean(pathArg),
+          bodies: [],
+        });
         return toolOk({
           ok: true,
-          path: saved?.path ?? pathArg,
+          path: committed.path,
           units: doc.units,
-          revision: revisionOf(doc),
-          digest: digestOf(doc),
+          revision: committed.revision,
+          digest: committed.digest,
           featureCount: doc.nodes.length,
-          ...(saved ? { bytes: saved.bytes, sha256: saved.sha256 } : {}),
+          ...(committed.saved ? { bytes: committed.saved.bytes, sha256: committed.saved.sha256 } : {}),
         });
       }
 
@@ -145,28 +204,37 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         }
         const loaded = await loadBcadDocument(args.path);
         if (!loaded.ok) return toolRefusal(loaded.refusal);
-        const ev = evaluateDoc(loaded.doc, 0, 8, false);
-        session.doc = loaded.doc;
-        session.docPath = loaded.path;
-        session.chatState = makeChatState(loaded.doc, ev.ok ? ev.bodies : []);
+        const units = loaded.doc.units ?? 'mm';
+        const featureCount = loaded.doc.nodes.length;
+        const parameterCount = Object.keys(loaded.doc.parameters ?? {}).length;
+        const instanceCount = loaded.doc.instances?.length ?? 0;
+        const committed = commitSessionDoc(session, loaded.doc, {
+          docPath: loaded.path,
+          persist: false,
+        });
         return toolOk({
           ok: true,
-          path: loaded.path,
-          units: loaded.doc.units ?? 'mm',
-          revision: revisionOf(loaded.doc),
-          digest: digestOf(loaded.doc),
-          featureCount: loaded.doc.nodes.length,
-          parameterCount: Object.keys(loaded.doc.parameters ?? {}).length,
-          instanceCount: loaded.doc.instances?.length ?? 0,
+          path: committed.path,
+          units,
+          revision: committed.revision,
+          digest: committed.digest,
+          featureCount,
+          parameterCount,
+          instanceCount,
           notes: loaded.notes,
         });
       }
 
       case 'doc_save': {
+        if (args.path !== undefined && args.path !== null && typeof args.path !== 'string') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_save `path` must be a string.' });
+        }
         const dest = typeof args.path === 'string' && args.path.trim() ? args.path : session.docPath;
         if (!dest) {
           return toolRefusal({ code: 'NO_PATH', message: 'No destination path specified and no session document path is bound.' });
         }
+        const revision = revisionOf(session.doc);
+        const digest = digestOf(session.doc);
         const saved = saveBcadDocument(dest, session.doc);
         session.docPath = saved.path;
         return toolOk({
@@ -174,8 +242,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           path: saved.path,
           bytes: saved.bytes,
           sha256: saved.sha256,
-          revision: revisionOf(session.doc),
-          digest: digestOf(session.doc),
+          revision,
+          digest,
         });
       }
 
@@ -228,15 +296,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const msg = typeof parsed.error === 'string' ? parsed.error : 'Feature operation refused.';
           return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'FEATURE_REFUSED'));
         }
-        const savedPath = outcome.changed ? syncSessionDoc(session, outcome.state.doc) : session.docPath;
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
           ok: true,
-          revision: revisionOf(outcome.state.doc),
-          digest: digestOf(outcome.state.doc),
+          revision: finalized.revision,
+          digest: finalized.digest,
           featureCount: outcome.state.doc.nodes.length,
-          bodyKeys: bodyKeysOf(outcome.state.doc),
+          bodyKeys: finalized.bodies.map(b => b.key),
           result: parsed,
-          savedPath,
+          savedPath: finalized.path,
         });
       }
 
@@ -273,13 +341,13 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const msg = typeof parsed.error === 'string' ? parsed.error : 'Feature modification refused.';
           return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'EDIT_REFUSED'));
         }
-        const savedPath = outcome.changed ? syncSessionDoc(session, outcome.state.doc) : session.docPath;
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
           ok: true,
-          revision: revisionOf(outcome.state.doc),
-          digest: digestOf(outcome.state.doc),
+          revision: finalized.revision,
+          digest: finalized.digest,
           result: parsed,
-          savedPath,
+          savedPath: finalized.path,
         });
       }
 
@@ -306,14 +374,14 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const msg = typeof parsed.error === 'string' ? parsed.error : 'Parameter update refused.';
           return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'PARAMETER_REFUSED'));
         }
-        const savedPath = outcome.changed ? syncSessionDoc(session, outcome.state.doc) : session.docPath;
+        const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
           ok: true,
-          revision: revisionOf(outcome.state.doc),
-          digest: digestOf(outcome.state.doc),
+          revision: finalized.revision,
+          digest: finalized.digest,
           parameters: { ...(outcome.state.doc.parameters ?? {}) },
           result: parsed,
-          savedPath,
+          savedPath: finalized.path,
         });
       }
 
@@ -393,13 +461,13 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (ev.bodies.length === 0) {
           return toolRefusal({ code: 'STEP_EMPTY', message: 'Imported STEP produced zero solid bodies.' });
         }
-        const savedPath = syncSessionDoc(session, importedDoc);
+        const committed = commitSessionDoc(session, importedDoc, { bodies: ev.bodies });
         return toolOk({
           ok: true,
-          revision: revisionOf(importedDoc),
-          digest: digestOf(importedDoc),
-          bodyKeys: ev.bodies.map(b => b.key),
-          savedPath,
+          revision: committed.revision,
+          digest: committed.digest,
+          bodyKeys: committed.bodies.map(b => b.key),
+          savedPath: committed.path,
         });
       }
 
