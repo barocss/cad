@@ -8,6 +8,7 @@ export { sub, cross, dot, len, unit as norm } from './vec3';
 import { sub, cross, dot, len, unit as norm } from './vec3';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
 import { nativeCircleOf, nativeCircularFilletFrame, sameNativeCircle, type NativeCircle } from './nativeCircle';
+import { tryMeasureNativeCurveLength } from './nativeCurveLength';
 import { nativeClosedCircularFilletRim } from './nativeClosedCircularFilletRim';
 import { nativeCylinderAreaReader } from './nativeCylinderArea';
 import { insetOutlineProblem } from './insetOutline';
@@ -63,6 +64,8 @@ export interface DisplayEdge { index: number; faces: [number, number]; a: Vec3; 
   nativeFinishLine?: true;
   /** Circular support shared by every native curve in this display edge. */
   nativeCircle?: NativeCircle;
+  /** Exact native arc/curve length in millimetres from the source B-rep edge curve(s). */
+  nativeLength?: number;
   /** Radius handle frame for one original convex circular prism rim. */
   nativeFilletRim?: { midpoint: Vec3; direction: Vec3; quarter?: true };
   /** True when this display edge is an open boundary edge incident to a single face (open sheet / surface). */
@@ -576,6 +579,9 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const source = nativeEdges.get(e.edgeId)!, name = source.name ?? source.id;
     const straight = !kept && source.curve.degree === 1 && source.curve.controlPoints.length === 2;
     const nativeCircle = straight ? undefined : nativeCircleOf(source.curve);
+    const pieceLength = kept
+      ? kept.reduce((sum, seg) => sum + len(sub(pts[seg + 1], pts[seg])), 0)
+      : tryMeasureNativeCurveLength(source.curve, nativeCircle);
     const a = kept ? pts[kept[0]] : pts[0], z = kept ? pts[kept[kept.length - 1] + 1] : pts[pts.length - 1], dir = norm(sub(z, a));
     const fa = displayOf.get(fs[0])!, fb = openBoundary ? fa : displayOf.get(fs[1])!;
     // Pieces between the same two faces show as one edge: collinear straight pieces (grid vertices split
@@ -603,13 +609,15 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       delete mate.nativeJoint;
       delete mate.nativeFilletRim;
       if (!nativeCircle || !mate.nativeCircle || !sameNativeCircle(mate.nativeCircle, nativeCircle)) delete mate.nativeCircle;
+      if (mate.nativeLength !== undefined && pieceLength !== undefined) mate.nativeLength += pieceLength;
+      else delete mate.nativeLength;
       mate.names.push(name);
       emitSegments(mate.index);
       continue;
     }
     const axis = straight ? (['x', 'y', 'z'] as const).find((_, k) => Math.abs(Math.abs(dir[k]) - 1) < 1e-9) ?? null : null;
     const index = edges.length;
-    const made: DisplayEdge = { index, faces: [fa, fb], a, b: z, straight, axis, names: [name], ...(openBoundary ? { boundary: true } : {}), ...(nativeCircle ? { nativeCircle } : {}) };
+    const made: DisplayEdge = { index, faces: [fa, fb], a, b: z, straight, axis, names: [name], ...(openBoundary ? { boundary: true } : {}), ...(nativeCircle ? { nativeCircle } : {}), ...(pieceLength !== undefined ? { nativeLength: pieceLength } : {}) };
     if (!openBoundary && brep.source.family !== 'mesh' && fs.every(face => faceById.get(face)?.surface.kind === 'surface')) {
       made.nativeJoint = { edgeId: source.id, faces: [fs[0], fs[1]] };
     }
