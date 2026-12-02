@@ -638,6 +638,21 @@ export function editFieldsCore(
         number('angle', 'Angle', '°', (n, ctx) => ctx.num((n as typeof node).angle ?? 0), (n, angle) => ({ ...(n as typeof node), angle }));
       }
       break;
+    case 'profile-relief':
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Operation',
+        options: [{ value: 'emboss', label: 'Emboss' }, { value: 'engrave', label: 'Engrave' }],
+        get: n => self<typeof node>(n).mode,
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), mode: v === 'engrave' ? 'engrave' : 'emboss' }),
+      });
+      number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, depth) => ({ ...(n as typeof node), depth }));
+      number('clearance', 'Clearance', 'mm', n => (n as typeof node).clearance ?? 0, (n, v) => {
+        const next = { ...(n as typeof node) };
+        if (v > 0) next.clearance = v; else delete next.clearance;
+        return next;
+      });
+      node.sketches.forEach((s, k) => out.push(...sketchFields(nodes, s, node.sketches.length > 1 ? `Profile ${k + 1} · ` : '', parameters)));
+      break;
     case 'full-round':
       out.push({
         kind: 'choice', key: 'along', label: 'Along',

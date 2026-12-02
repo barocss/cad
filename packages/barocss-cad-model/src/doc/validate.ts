@@ -1,4 +1,5 @@
-// Acceptance validators for text, band-surface, cylindrical-wrap, rectangular/linear feature patterns, and direct face edits.
+// Acceptance validators for text, profile-relief, weld-bead, band-surface, cylindrical-wrap, rectangular/linear feature patterns, and direct face edits.
+import { CadPartLimits } from '@barocss/cad';
 import { leafBodies } from './graph';
 import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, resolveDim, type BodyRef, type ModelNode } from './types';
 import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
@@ -277,6 +278,120 @@ export function rectangularPatternDocumentProblem(input: unknown): string | null
       if (!validate) continue;
       const why = validate(node, value.nodes.slice(0, i) as ModelNode[], parameters);
       if (why) return why;
+    }
+    if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
+    if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);
+  }
+  return null;
+}
+
+const PROFILE_RELIEF_FIELDS = new Set(['kind', 'parent', 'faces', 'sketches', 'depth', 'mode', 'clearance', ...NODE_EXTRA_FIELDS]);
+const WELD_BEAD_FIELDS = new Set(['kind', 'frame', 'on', 'leg', 'inner', ...NODE_EXTRA_FIELDS]);
+
+function isValidSolidRef(value: unknown, limit: number): value is BodyRef {
+  if (!textRecord(value) || !Number.isInteger(value.node)) return false;
+  const node = value.node as number;
+  if (node < 0 || node >= limit) return false;
+  if (typeof value.side !== 'string' || !value.side.trim()) return false;
+  return Object.keys(value).every(k => k === 'node' || k === 'side');
+}
+
+/** Validate a stored or candidate `profile-relief` node; returns a human-readable problem message or null. */
+export function profileReliefNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>> = {},
+  maxIndex: number = nodes.length,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'profile-relief') return 'Profile relief: a profile-relief node is required.';
+  for (const key of Object.keys(input)) if (!PROFILE_RELIEF_FIELDS.has(key)) return `Profile relief: unknown field ${key}.`;
+  if (!isValidSolidRef(input.parent, maxIndex)) return 'Profile relief: parent must reference an earlier body.';
+  if (!Array.isArray(input.faces) || input.faces.length !== 1 || typeof input.faces[0] !== 'string' || !input.faces[0].trim() || input.faces[0].includes('+') || input.faces[0].includes('\0')) {
+    return 'Profile relief: faces must contain exactly one exact +Z cap face name.';
+  }
+  if (input.mode !== 'emboss' && input.mode !== 'engrave') return 'Profile relief: mode must be "emboss" or "engrave".';
+  if (!Array.isArray(input.sketches) || !input.sketches.length || input.sketches.length > CadPartLimits.edges) {
+    return `Profile relief: sketches must contain 1 to ${CadPartLimits.edges} distinct earlier sketch indices.`;
+  }
+  const seenSketches = new Set<number>();
+  for (const s of input.sketches) {
+    if (typeof s !== 'number' || !Number.isInteger(s) || s < 0 || s >= maxIndex) return 'Profile relief: every sketch index must reference an earlier sketch.';
+    if (seenSketches.has(s)) return 'Profile relief: sketches must not repeat a sketch index.';
+    seenSketches.add(s);
+    const sk = nodes[s];
+    if (!sk || (sk.kind !== 'sketch' && sk.kind !== 'driven-sketch')) return `Profile relief: feature ${s} is not a sketch.`;
+  }
+  const depth = textDimension(input.depth, parameters);
+  if (depth === null || depth <= 0) return 'Profile relief: depth must resolve to a positive native length.';
+  if (input.clearance !== undefined && (typeof input.clearance !== 'number' || !Number.isFinite(input.clearance) || input.clearance < 0 || input.clearance > CadPartLimits.length)) {
+    return 'Profile relief: clearance must be a finite nonnegative native length.';
+  }
+  return null;
+}
+
+/** Validate a stored or candidate `weld-bead` node; returns a human-readable problem message or null. */
+export function weldBeadNodeProblem(
+  input: unknown,
+  nodes: readonly ModelNode[],
+  parameters: Readonly<Record<string, number>> = {},
+  maxIndex: number = nodes.length,
+): string | null {
+  if (!textRecord(input) || input.kind !== 'weld-bead') return 'Weld bead: a weld-bead node is required.';
+  for (const key of Object.keys(input)) if (!WELD_BEAD_FIELDS.has(key)) return `Weld bead: unknown field ${key}.`;
+  if (typeof input.frame !== 'number' || !Number.isInteger(input.frame) || input.frame < 0 || input.frame >= maxIndex || nodes[input.frame]?.kind !== 'frame') {
+    return 'Weld bead: frame must reference an earlier frame feature.';
+  }
+  const frameIndex = input.frame;
+  const on = input.on;
+  if (!textRecord(on)) return 'Weld bead: "on" must name { member, end }, { gusset }, or { cap }.';
+  const onKeys = Object.keys(on);
+  let endpoint = false;
+  if (Object.hasOwn(on, 'member') || Object.hasOwn(on, 'end')) {
+    if (onKeys.some(k => k !== 'member' && k !== 'end') || !Number.isInteger(on.member) || (on.member as number) < 0 || (on.end !== 'start' && on.end !== 'end')) {
+      return 'Weld bead: member endpoint target requires integer member >= 0 and end "start" or "end".';
+    }
+    endpoint = true;
+  } else if (Object.hasOwn(on, 'gusset')) {
+    const g = on.gusset;
+    const gusset = typeof g === 'number' && Number.isInteger(g) && g >= 0 && g < maxIndex ? nodes[g] : undefined;
+    if (onKeys.length !== 1 || gusset?.kind !== 'gusset') return 'Weld bead: gusset target must reference an earlier gusset feature.';
+    if (gusset.frame !== frameIndex) return 'Weld bead: gusset target must belong to the referenced frame.';
+  } else if (Object.hasOwn(on, 'cap')) {
+    const c = on.cap;
+    const cap = typeof c === 'number' && Number.isInteger(c) && c >= 0 && c < maxIndex ? nodes[c] : undefined;
+    if (onKeys.length !== 1 || cap?.kind !== 'end-cap') return 'Weld bead: cap target must reference an earlier end-cap feature.';
+    if (cap.frame !== frameIndex) return 'Weld bead: end-cap target must belong to the referenced frame.';
+  } else {
+    return 'Weld bead: "on" must name { member, end }, { gusset }, or { cap }.';
+  }
+  const leg = textDimension(input.leg, parameters);
+  if (leg === null || leg <= 0) return 'Weld bead: leg must resolve to a positive native length.';
+  if (input.inner !== undefined && typeof input.inner !== 'boolean') return 'Weld bead: inner must be a boolean.';
+  if (input.inner === true && !endpoint) return 'Weld bead: inner bore fillet is only supported on a member endpoint target.';
+  return null;
+}
+
+/** Validate `profile-relief` and `weld-bead` nodes across the document tree (including instances and pending parts). */
+export function profileReliefAndWeldBeadDocumentProblem(input: unknown): string | null {
+  const stack: unknown[] = [input], seen = new Set<object>();
+  while (stack.length) {
+    const value = stack.pop();
+    if (!textRecord(value) || seen.has(value)) continue;
+    seen.add(value);
+    const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
+    if (Array.isArray(value.nodes)) {
+      const nodes: unknown[] = value.nodes;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!textRecord(node)) continue;
+        if (node.kind === 'profile-relief') {
+          const problem = profileReliefNodeProblem(node, nodes as ModelNode[], parameters, i);
+          if (problem) return problem;
+        } else if (node.kind === 'weld-bead') {
+          const problem = weldBeadNodeProblem(node, nodes as ModelNode[], parameters, i);
+          if (problem) return problem;
+        }
+      }
     }
     if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
     if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);

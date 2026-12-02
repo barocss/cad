@@ -121,6 +121,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-text': <>{ghost('M3 21h18')}<path d="M5 18.5L10.4 4h3.2L19 18.5h-3.5l-1.1-3.4H9.6l-1.1 3.4zM10.5 12.3h3L12 8z" fillRule="evenodd" style={acTone} className="ac" /></>,
   // A raised glyph: its top and right extrusion faces distinguish it from flat text.
   'cad-text-relief': <>{face('M7 17L12.4 3.5h3.2L21 17h-3.5l-1.1-3.5h-4.8L10.5 17z', TONE.top)}{line('M7 17L12.4 3.5h3.2L21 17h-3.5')}{face('M11.6 6.5l4-3L21 17l-4 3z', TONE.right)}{line('M11.6 6.5l4-3L21 17l-4 3z')}<path d="M3 20L8.4 6.5h3.2L17 20h-3.5l-1.1-3.5H7.6L6.5 20zM8.5 13.8h3L10 9.4z" fillRule="evenodd" style={acTone} className="ac" /></>,
+  // Profile relief: a closed sketch profile raised or recessed on a flat +Z slab cap.
+  'cad-profile-relief': <>{block(0, 0, 0, 1, 1, 0.45)}{prism([[0.22, 0.22], [0.78, 0.22], [0.78, 0.78], [0.22, 0.78]], 0.45, 0.9, { accent: () => true, capAccent: true })}{arrow([12, 4], [12, 1.4])}</>,
   // A profile pulled up into a block: the new block in the accent colour, the pull arrow.
   'cad-extrude': <>{face(isoPath([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]), 0.1)}{ghost(isoPath([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]))}
     {prism([[0.15, 0], [0.85, 0], [0.85, 0.55], [0.15, 0.55]], 0.15, 0.85, { accent: () => true, capAccent: true })}
@@ -211,6 +213,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-gusset': <><path d="M3 3h4v14h14v4H3z" style={tone(TONE.right)} /><path d="M7 9.5v7.5h7.5z" style={dark} />{ac('M7 9.5v7.5h7.5z')}</>,
   // An end cap (FRk1): a tube seen along its end, the cap over it in the accent colour.
   'cad-end-cap': <><path d="M4 9h11v10H4z" style={tone(TONE.right)} /><path d="M6.5 11.5h6v5h-6z" style={dark} /><path d="M15 7.5h2.5v13H15z" style={tone(TONE.top)} />{ac('M15 7.5h2.5v13H15z')}</>,
+  // A fillet weld bead (FRk2): a triangular fillet sitting along the corner of two perpendicular members.
+  'cad-weld-bead': <><path d="M3 3h5v13h13v5H3z" style={tone(TONE.right)} /><path d="M8 10.5L13.5 16H8z" style={acTone} className="ac" />{ac('M8 10.5L13.5 16')}</>,
   // A connector opening (R12c.7): a panel with a stadium opening, the opening in the accent colour.
   'cad-connector': <><path d="M3 5h18v14H3z" style={tone(TONE.right)} /><path d="M8.5 10.5h7a1.5 1.5 0 0 1 0 3h-7a1.5 1.5 0 0 1 0-3z" style={dark} />{ac('M8.5 10.5h7a1.5 1.5 0 0 1 0 3h-7a1.5 1.5 0 0 1 0-3z')}</>,
   // A sprocket (R12c.6b): its teeth round the seats, the bore; the seats' circle in the accent colour.

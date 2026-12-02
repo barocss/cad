@@ -46,6 +46,15 @@ Font source, selected face/signature and dimensions use the existing Undo/Redo a
 A smaller curve tolerance can exceed the fixed work budget and be refused. It is never automatically increased. Curved, tilted
 or side-face relief and text wrap remain unsupported. See [Text relief](/how/text#emboss-or-engrave-a-top-face).
 
+### Profile relief
+
+Pick one flat, uniquely named top face facing +Z and choose **Profile relief**. Choose **Profile sketch** (1–64
+closed line-only sketches), set positive **Depth**, optional **Edge clearance** (or **Clearance** when editing in
+history) and **Operation**: **Emboss** or **Engrave**. Preview, then choose **Apply** or **Cancel**.
+
+Like text relief, the source must be one physical solid with a straight-sided native upright slab, and every stroke
+must fit inside the selected face with positive web thickness remaining under cuts.
+
 ## From a sketch
 
 | Command | What it makes |

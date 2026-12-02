@@ -257,6 +257,17 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.consume !== undefined ? { consume: node.consume } : {}),
     };
     case 'rectangular-relief': return { ...at, kind: 'rectangular-relief', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max), depth: structuredClone(node.depth), mode: node.mode };
+    case 'profile-relief': return {
+      ...at,
+      kind: 'profile-relief',
+      target: ref(node.parent),
+      faces: [...node.faces],
+      sketches: node.sketches.map(s => id(s)),
+      depth: structuredClone(node.depth),
+      mode: node.mode,
+      ...(node.clearance !== undefined ? { clearance: node.clearance } : {}),
+      ...expectOf(node, node.faces),
+    };
     case 'mounting-boss': return {
       ...at, kind: 'mounting-boss', target: ref(node.parent), face: node.face,
       center: structuredClone(node.center), outerDiameter: structuredClone(node.outerDiameter), height: structuredClone(node.height),
@@ -510,6 +521,21 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     // (FRk1, D165: plates on a frame's members.)
     case 'gusset': return { ...at, kind: 'gusset', frame: id(node.frame), point: node.point, ...(node.members ? { members: node.members } : {}), ...(node.along !== undefined ? { along: node.along } : {}), legs: node.legs, thickness: node.thickness, ...(node.clip ? { clip: node.clip } : {}), ...(node.offset ? { offset: node.offset } : {}) };
     case 'end-cap': return { ...at, kind: 'end-cap', frame: id(node.frame), member: node.member, end: node.end, fit: node.fit, thickness: node.thickness };
+    case 'weld-bead': {
+      const on = 'member' in node.on
+        ? { member: node.on.member, end: node.on.end }
+        : 'gusset' in node.on
+          ? { gusset: id(node.on.gusset) }
+          : { cap: id(node.on.cap) };
+      return {
+        ...at,
+        kind: 'weld-bead',
+        frame: id(node.frame),
+        on,
+        leg: structuredClone(node.leg),
+        ...(node.inner !== undefined ? { inner: node.inner } : {}),
+      };
+    }
     case 'bearing': {
       // (A row the document does not hold is refused, typed — never a fallback.)
       const row = bearingRows.get(node.row);
@@ -1162,7 +1188,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
     if (node.kind === 'tab-and-slot' || node.kind === 'finger-joint') {
       const ga = gone.has(node.plateA.node), gb = gone.has(node.plateB.node);
@@ -1190,6 +1216,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if (node.kind === 'surface-patch' && (node.suppressed || (node.sides ?? []).some(s => gone.has(s.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'ruled-surface' && (node.suppressed || (node.parent && gone.has(node.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'boundary-fill' && (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node)))) { gone.add(i); return; }
+      if (node.kind === 'weld-bead' && (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap)))) { gone.add(i); return; }
       if (node.suppressed || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p))) || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear))) { gone.add(i); return; }
       features.push(...convert(node, i)); return;
     }
@@ -1218,6 +1245,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (gone.has(parent.node)) { gone.add(i); return; }
     if (node.kind === 'trim-surface' && !node.suppressed && node.tool.kind === 'body' && gone.has(node.tool.target.node)) { pass(i, parent); return; }
     if (node.suppressed) { pass(i, parent); return; }
+    if (node.kind === 'profile-relief' && node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
   };
   const resolveDrivenAfter = (i: number, node: ModelNode): void => {
@@ -1272,15 +1300,27 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     processNode(node, i);
     resolveDrivenAfter(i, node);
   });
-  // Derived weld bodies follow authored nodes. Each retry sends the complete remaining per-frame manifest.
+  // Derived weld bodies follow authored nodes. Each retry sends the complete remaining per-frame manifest across authored and record beads.
   const active = beadsOf(limit < doc.nodes.length ? prefixDoc(doc, limit) : doc, gone).filter(b => !refusedBeads.has(b.key));
-  for (const b of active) {
-    const f = b.feature;
-    if (doc.frames?.beadOwnership && 'member' in f.on) {
-      const joints = active.flatMap(x => x.feature.frame === f.frame && 'member' in x.feature.on ? [{ ...x.feature.on, leg: x.feature.leg }] : [])
+  for (const b of active) features.push(b.feature);
+  if (doc.frames?.beadOwnership) {
+    type EndpointBeadFeature = Extract<CadPartFeature, { kind: 'weld-bead' }> & { on: { member: number; end: 'start' | 'end' } };
+    const byFrame = new Map<string, EndpointBeadFeature[]>();
+    for (const f of features) {
+      if (f.kind === 'weld-bead' && 'member' in f.on) {
+        let list = byFrame.get(f.frame);
+        if (!list) byFrame.set(f.frame, list = []);
+        list.push(f as EndpointBeadFeature);
+      }
+    }
+    for (let k = 0; k < features.length; k++) {
+      const f = features[k];
+      if (f.kind !== 'weld-bead' || !('member' in f.on)) continue;
+      const joints = (byFrame.get(f.frame) ?? [])
+        .map(x => ({ ...x.on, leg: x.leg }))
         .sort((a, b) => a.member - b.member || (a.end === b.end ? 0 : a.end === 'start' ? -1 : 1));
-      features.push({ ...f, sharing: { ...doc.frames.beadOwnership, joints } });
-    } else features.push(f);
+      features[k] = { ...f, sharing: { ...doc.frames.beadOwnership, joints } };
+    }
   }
   if (hasText) checkTextExpansion(features);
   return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: resolvedDrivenCount > 0 ? workingParams : doc.parameters, features };

@@ -61,7 +61,7 @@ export function bomPanelDataOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => Eva
       if (id && materialData(id)) baseMaterial = id;
     }
     for (const l of elementLines(d, bodies)) {
-      if (l.bought || l.kind === 'gusset' || l.kind === 'end-cap') continue; // (plates: their own BOM lines, FRk1)
+      if (l.bought || l.kind === 'gusset' || l.kind === 'end-cap' || l.kind === 'weld-bead') continue; // (plates: their own BOM lines, FRk1; weld beads weigh, no BOM line, FRk2)
       const id = `${part}:${l.item}`, row = l.row?.id ?? null, m = made.find(x => x.kind === l.kind && x.size === l.size && x.row === row);
       if (m) { m.parts.push(id); m.qty++; m.override = m.override || l.boughtBy === 'override'; }
       else made.push({ item: `${l.kind} ${l.size}`, parts: [id], qty: 1, kind: l.kind, size: l.size, row, override: l.boughtBy === 'override' });

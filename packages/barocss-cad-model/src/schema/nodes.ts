@@ -317,6 +317,28 @@ export const TextReliefNodeSchema = NodeExtrasSchema.extend({
   tracking: DimSchema.optional(),
 });
 
+export const ProfileReliefNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('profile-relief'),
+  parent: BodyRefSchema,
+  faces: z.tuple([z.string().min(1)]),
+  sketches: z.array(NonNegativeIntSchema).min(1).max(64),
+  depth: DimSchema,
+  mode: z.enum(['emboss', 'engrave']),
+  clearance: FiniteNumberSchema.nonnegative().optional(),
+});
+
+export const WeldBeadNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('weld-bead'),
+  frame: NonNegativeIntSchema,
+  on: z.union([
+    z.object({ member: NonNegativeIntSchema, end: z.enum(['start', 'end']) }).strict(),
+    z.object({ gusset: NonNegativeIntSchema }).strict(),
+    z.object({ cap: NonNegativeIntSchema }).strict(),
+  ]),
+  leg: DimSchema,
+  inner: z.boolean().optional(),
+});
+
 export const SurfaceEmbossTextSpecSchema = z.object({
   text: z.string().min(1),
   font: FontSourceSchema,
@@ -580,6 +602,8 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   VentNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
+  ProfileReliefNodeSchema,
+  WeldBeadNodeSchema,
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
