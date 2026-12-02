@@ -42,7 +42,7 @@ import { sweepCylinderScale } from './cylinderProjection';
 import { modelFitArea } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
-import type { CanvasVisual, IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
+import type { CanvasVisual, ConnectionHighlights, IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
 import type { HiddenCursorHit } from './hiddenUnderCursor';
 import type { ScalarMap } from './scalarMaps';
 import { analysisKeyOf } from './analysis';
@@ -235,6 +235,10 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instanceSelection?: string[];
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
   contactLinks?: readonly string[];
+  /** Assembly Steps: visible mate partner bodies and base highlighted in amber ACCENT (read-only). */
+  connectionHighlights?: ConnectionHighlights | null;
+  /** Assembly Steps: 3D connector segments (`6*k`) and endpoint dots (`3*m`) across mating interfaces. */
+  stepConnectionOverlay?: { segments: readonly number[]; points: readonly number[] } | null;
   /** Faces of instances shown picked (mate faces). */
   instanceFaces?: { id: string; body: number; face: number }[];
   /** An instance shown moved while the gizmo drags it (see assembly/drag.ts previewMatrix). */
@@ -845,6 +849,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     request();
   }, [props.instances, props.instanceSelection, backend]);
   useEffect(() => { renderer.current?.setContactLinks?.(props.contactLinks ?? []); request(); }, [props.contactLinks, backend]);
+  useEffect(() => { renderer.current?.setConnectionHighlights?.(props.connectionHighlights ?? null); request(); }, [props.connectionHighlights, backend]);
   useEffect(() => { request(); }, [props.contactStopFeedback, backend]);
   useEffect(() => { renderer.current?.setInstancePreview?.(props.instancePreview ?? null); request(); }, [props.instancePreview, backend]);
   useEffect(() => { renderer.current?.setInstanceTransforms?.(props.instanceTransforms ?? null); request(); }, [props.instanceTransforms, backend]);
@@ -940,6 +945,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     w.__studioProject = (p: Vec3) => screen(p);
     // (RS2, for the flow: the links marked in contact as a motion plays.)
     w.__studioContactLinks = () => [...(propsRef.current.contactLinks ?? [])];
+    w.__studioStepConnections = () => ({
+      highlights: propsRef.current.connectionHighlights ?? null,
+      overlay: propsRef.current.stepConnectionOverlay ?? null,
+    });
   }, [backend]);
   // G7: the bounding box, the measure line, the underlays' polylines and the SubD cage's edges as engine lines on WebGPU —
   // made when they change (keyed by their content: the App hands new objects each render), not projected every frame;
@@ -1021,6 +1030,23 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const r = renderer.current; if (!r?.setOverlayPoints) return;
     r.setOverlayPoints('cloud', props.cloud?.length && !sketching ? cloudPoints(props.cloud) : null); request();
   }, [props.cloud, sketching, backend]);
+  const scOverlay = props.stepConnectionOverlay;
+  const scSegKey = scOverlay && !sketching ? scOverlay.segments.map(v => +v.toFixed(4)).join(',') : '';
+  const scPtKey = scOverlay && !sketching ? scOverlay.points.map(v => +v.toFixed(4)).join(',') : '';
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayLines) return;
+    const segs = scSegKey ? scSegKey.split(',').map(Number) : [];
+    r.setOverlayLines('steps:connections:lines', segs.length && !isFarOverlay(segs)
+      ? { segments: new Float64Array(segs), color: ACCENT_OF[themeName], width: 2.4, opacity: 0.95, over: true } : null);
+    request();
+  }, [scSegKey, themeName, backend]);
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayPoints) return;
+    const pts = scPtKey ? scPtKey.split(',').map(Number) : [];
+    r.setOverlayPoints('steps:connections:points', pts.length && !isFarOverlay(pts)
+      ? { positions: new Float32Array(pts), color: ACCENT_OF[themeName], size: 7, shape: 'circle', opacity: 0.95, over: true } : null);
+    request();
+  }, [scPtKey, themeName, backend]);
   // (By content: the list is rebuilt on every render; the last one is kept while its content is the same.)
   const instanceFacesRef = useRef<readonly InstanceFace[]>([]);
   if (!sameInstanceFaces(instanceFacesRef.current, props.instanceFaces ?? [])) instanceFacesRef.current = props.instanceFaces ?? [];
@@ -1402,6 +1428,19 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         }
       });
       if (tracePaths.length) items.push(<g key="canvas-trace-preview">{tracePaths}</g>);
+    }
+    if (!sk && scOverlay && (scOverlay.segments.length || scOverlay.points.length) && (!engineLines || isFarOverlay(scOverlay.segments) || isFarOverlay(scOverlay.points))) {
+      const segs: React.ReactNode[] = [], pts: React.ReactNode[] = [];
+      for (let i = 0; i + 5 < scOverlay.segments.length; i += 6) {
+        const a = cam.project([scOverlay.segments[i], scOverlay.segments[i + 1], scOverlay.segments[i + 2]], w, h);
+        const b = cam.project([scOverlay.segments[i + 3], scOverlay.segments[i + 4], scOverlay.segments[i + 5]], w, h);
+        segs.push(<line key={'s' + i} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={ACCENT_OF[themeName]} strokeWidth={2.4} strokeLinecap="round" strokeOpacity={0.95} />);
+      }
+      for (let i = 0; i + 2 < scOverlay.points.length; i += 3) {
+        const p = cam.project([scOverlay.points[i], scOverlay.points[i + 1], scOverlay.points[i + 2]], w, h);
+        pts.push(<circle key={'p' + i} cx={p[0]} cy={p[1]} r={3.5} fill={ACCENT_OF[themeName]} fillOpacity={0.95} />);
+      }
+      items.push(<g key="steps-connections" aria-label="Assembly step connection links">{segs}{pts}</g>);
     }
     if (props.tool) items.push(<g key="tool" className="vp-tool">{props.tool.marks(toolView())}</g>);
     const dr = drag.current;

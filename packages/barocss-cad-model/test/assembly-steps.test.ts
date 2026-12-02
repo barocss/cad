@@ -4,12 +4,13 @@ import { evaluateDoc, exportStudioStep } from '../src/engine/evaluate';
 import { emptyDoc, placedDoc, rectanglePart, type StudioDoc } from '../src/engine/doc';
 import { readStudioDoc } from '../src/engine/migrate';
 import { isRefusal } from '../src/engine/refusal';
-import { addPart } from '../src/assembly/edit';
+import { addMate, addPart } from '../src/assembly/edit';
 import { addInstancePattern, editInstancePattern, patternDeleteRefusal } from '../src/assembly/patterns';
-import { addAssemblyStep, assemblyStepProblems, assemblyStepsProblem, deleteAssemblyStep, editAssemblyStep, moveAssemblyStep, stepOfOccurrence, stepStateOf } from '../src/assembly/steps';
+import { addAssemblyStep, assemblyStepProblems, assemblyStepsProblem, deleteAssemblyStep, editAssemblyStep, moveAssemblyStep, moveAssemblyStepParts, stepCoveringOccurrence, stepHolding, stepHoldWords, stepOfOccurrence, stepStateOf } from '../src/assembly/steps';
 import { bomView, deriveBom } from '../src/team/assembly';
 import { assemblyMeshes } from '../src/api/assemblyCore';
 import { assembly, part, Location } from '../src/api';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { libraryInstance } from '../src/library/libraries';
 import { withFastenerInstance } from '../src/app/fasteners';
 import { withSampleRows } from './person-file';
@@ -82,7 +83,7 @@ test('an occurrence is in one step only: a duplicate is refused in words, across
   same(editAssemblyStep(doc, { id: 'step1', add: ['p2', 'p1'] }).doc.assemblySteps![0].add, ['p2', 'p1']);
   refused(() => addAssemblyStep(four(), { add: ['base'] }), 'VALUE', /base part is always shown/);
   refused(() => addAssemblyStep(four(), { add: ['p9'] }), 'VALUE', /No part "p9" to put in a step; parts: p1, p2, p3, p4/);
-  refused(() => addAssemblyStep(four(), { add: ['p1/x'] }), 'VALUE', /inside a sub-assembly: put the sub-assembly in a step as a whole/);
+  refused(() => addAssemblyStep(four(), { add: ['p1/x'] }), 'VALUE', /Part "p1\/x": no part "x" in p1 \(it holds no parts\)/);
   refused(() => addAssemblyStep(four(), { add: ['p1'], explode: 3 }), 'VALUE', /explode scale is a number from 0 to 2, not 3/);
   refused(() => addAssemblyStep(four(), { add: ['p1'], view: { eye: [1, 1, 1], target: [1, 1, 1], up: [0, 0, 1] } }), 'VALUE', /the eye is at the target/);
   refused(() => deleteAssemblyStep(doc, 'step9'), 'NO_STEP', /No step "step9"; steps: step1, step2, step3/);
@@ -273,7 +274,10 @@ test('Open stays tolerant of step ids the editor refuses, and reports them in th
   const reports = assemblyStepProblems((read as { doc: StudioDoc }).doc).filter(p => p.kind !== 'unassigned');
   assert.deepEqual(reports.map(p => p.kind), ['unlistable-part', 'unlistable-part']);
   const problems = reports.map(p => p.message);
-  assert.deepEqual(problems, ['Step Odd (step1): base is the base part, always shown: a step does not list it.', 'Step Odd (step1): p1/q is a part inside a sub-assembly: steps list top-level parts only.']);
+  assert.deepEqual(problems, [
+    'Step Odd (step1): base is the base part, always shown: a step does not list it.',
+    'Step Odd (step1): p1/q is inside Plate (p1), which is already listed as a whole in steps.',
+  ]);
 });
 
 test('a step name over 60 characters and a note over 500 are refused in words', () => {
@@ -282,4 +286,110 @@ test('a step name over 60 characters and a note over 500 are refused in words', 
   refused(() => editAssemblyStep(stepped(), { id: 'step1', name: 'x'.repeat(5000) }), 'VALUE', /at most 60 characters, not 5000/);
   refused(() => editAssemblyStep(stepped(), { id: 'step1', note: 'y'.repeat(501) }), 'VALUE', /note is at most 500/);
   assert.equal(addAssemblyStep(four(), { name: 'x'.repeat(60), note: 'y'.repeat(500), add: ['p1'] }).doc.assemblySteps!.length, 1);
+});
+
+/** Assembly with a sub-assembly definition instantiated twice (`sub1`, `sub2`), each containing nested parts `b1`, `b2` + an inner deeper sub `inner/q1`. */
+function nestedFixtureDoc(): StudioDoc {
+  const basePlate = rectanglePart(60, 40, 8);
+  const subBlockA = rectanglePart(14, 14, 10);
+  const subBlockB = rectanglePart(10, 10, 16);
+  const deepPin = rectanglePart(6, 6, 8);
+  let innerSub = addPart(emptyDoc(), { name: 'Deep Pin', doc: deepPin, position: [0, 0, 10] }).doc;
+  innerSub = { ...innerSub, instances: [{ ...innerSub.instances![0], id: 'q1' }] };
+
+  let subDoc = addPart(emptyDoc(), { name: 'Lower Block', doc: subBlockA, position: [0, 0, 0], grounded: true }).doc;
+  subDoc = { ...subDoc, instances: [{ ...subDoc.instances![0], id: 'b1', part: { id: 'lower-block', rev: 'A' } }] };
+  subDoc = addPart(subDoc, { name: 'Upper Block', doc: subBlockB, position: [0, 0, 10] }).doc;
+  subDoc = {
+    ...subDoc,
+    instances: [
+      subDoc.instances![0],
+      { ...subDoc.instances![1], id: 'b2', part: { id: 'upper-block', rev: 'A' } },
+      { ...subDoc.instances![0], id: 'inner', name: 'Inner Sub', doc: innerSub, position: [18, 0, 0], grounded: false, part: { id: 'inner-sub', rev: 'A' } },
+    ],
+  };
+
+  let root: StudioDoc = { ...basePlate, instances: undefined, mates: undefined };
+  root = addPart(root, { name: 'Carrier 1', doc: subDoc, position: [-15, 0, 8] }).doc;
+  root = { ...root, instances: [{ ...root.instances![0], id: 'sub1', part: { id: 'carrier', rev: 'A' } }] };
+  root = addPart(root, { name: 'Carrier 2', doc: subDoc, position: [15, 0, 8] }).doc;
+  root = { ...root, instances: [root.instances![0], { ...root.instances![1], id: 'sub2', part: { id: 'carrier', rev: 'A' } }] };
+  root = addMate(root, { kind: 'coincident', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/b1', face: 'n1.bottom' } }).doc;
+  root = addMate(root, { kind: 'coincident', a: { part: 'sub1/b2', face: 'n1.top' }, b: { part: 'sub2', face: 'n1.bottom' } }).doc;
+  return root;
+}
+
+test('#826 nested repeated occurrences: step states, overlap refusal, stale/hidden refs, host & pattern removal refusal, native .bcad round-trip, and placement/mate/STEP invariance', async () => {
+  const baseDoc = nestedFixtureDoc();
+  let doc = addAssemblyStep(baseDoc, { name: 'First carrier base', add: ['sub1/b1'], explode: 0.5 }).doc;
+  doc = addAssemblyStep(doc, { name: 'First carrier upper & deep pin', add: ['sub1/b2', 'sub1/inner/q1'] }).doc;
+  doc = addAssemblyStep(doc, { name: 'Second carrier assembly', add: ['sub2'], view: { eye: [90, 90, 80], target: [0, 0, 10], up: [0, 0, 1] } }).doc;
+
+  // Deterministic across Forward, Back, Direct jump; nested repeated sub1 expanded, whole sub2 kept atomic.
+  same(sets(doc, 0), { installed: [], active: ['sub1/b1'], waiting: ['sub1/b2', 'sub1/inner/q1', 'sub2'], unresolved: [] });
+  same(sets(doc, 1), { installed: ['sub1/b1'], active: ['sub1/b2', 'sub1/inner/q1'], waiting: ['sub2'], unresolved: [] });
+  same(sets(doc, 2), { installed: ['sub1/b1', 'sub1/b2', 'sub1/inner/q1'], active: ['sub2'], waiting: [], unresolved: [] });
+  same(assemblyStepProblems(doc), []);
+  assert.equal(stepOfOccurrence(doc, 'sub1/b2')?.index, 1);
+  assert.equal(stepCoveringOccurrence(doc, 'sub2/b1')?.index, 2);
+  assert.equal(stepCoveringOccurrence(doc, 'sub2/b1')?.via, 'sub2');
+
+  // Unassigned nested leaf when sub1 is partially stepped shows only at the last step and is reported.
+  const partial = addAssemblyStep(baseDoc, { name: 'Only b1', add: ['sub1/b1'] }).doc;
+  same(stepStateOf(partial, 0).unassigned, ['sub1/b2', 'sub1/inner', 'sub2']);
+  const partialProblems = assemblyStepProblems(partial);
+  assert.equal(partialProblems.length, 1);
+  assert.equal(partialProblems[0].kind, 'unassigned');
+  assert.match(partialProblems[0].message, /sub1\/b2/);
+
+  // Overlap refusal: cannot mix whole sub1 alongside nested sub1/..., or nest/host via moveAssemblyStepParts.
+  refused(() => addAssemblyStep(doc, { add: ['sub1'] }), 'VALUE', /overlaps/);
+  refused(() => addAssemblyStep(baseDoc, { add: ['sub1', 'sub1/b1'] }), 'VALUE', /overlap/);
+  refused(() => addAssemblyStep(doc, { add: ['sub2/b1'] }), 'VALUE', /overlaps/);
+  refused(() => editAssemblyStep(doc, { id: 'step3', add: ['sub2', 'sub2/b1'] }), 'VALUE', /overlap/);
+  refused(() => moveAssemblyStepParts(doc, 'step3', ['sub2/b1']), 'VALUE', /overlaps/);
+  refused(() => addAssemblyStep(baseDoc, { add: ['sub1/ghost'] }), 'VALUE', /no part "ghost" in sub1/);
+
+  // Hidden nested child is refused on authoring and becomes missing-part if present in saved file.
+  const withHiddenChild: StudioDoc = {
+    ...baseDoc,
+    instances: baseDoc.instances!.map(i => i.id === 'sub1' ? { ...i, doc: { ...i.doc, instances: i.doc.instances!.map(c => c.id === 'b2' ? { ...c, hidden: true } : c) } } : i),
+  };
+  refused(() => addAssemblyStep(withHiddenChild, { add: ['sub1/b2'] }), 'VALUE', /"b2" in sub1 is hidden/);
+  const staleHiddenDoc: StudioDoc = { ...withHiddenChild, assemblySteps: doc.assemblySteps };
+  same(stepStateOf(staleHiddenDoc, 1).unresolved, ['sub1/b2']);
+  assert.equal(assemblyStepProblems(staleHiddenDoc).find(p => p.part === 'sub1/b2')?.kind, 'missing-part');
+
+  // Stale deleted nested child or deleted host keeps its ref and reports missing-part without remapping.
+  const withoutHost: StudioDoc = { ...doc, instances: doc.instances!.filter(i => i.id !== 'sub1') };
+  same(stepStateOf(withoutHost, 0).unresolved, ['sub1/b1']);
+  same(stepStateOf(withoutHost, 2).unresolved, ['sub1/b1', 'sub1/b2', 'sub1/inner/q1']);
+  assert.equal(assemblyStepProblems(withoutHost).filter(p => p.kind === 'missing-part').length, 3);
+  assert.ok(takenInstanceIds(withoutHost).has('sub1'));
+
+  // Host sub-assembly removal refusal when a nested part inside it is in a step.
+  const hostRefusal = patternDeleteRefusal(doc, 'sub1');
+  assert.ok(hostRefusal && isRefusal(hostRefusal, 'PATTERN_REFERENCED'));
+  assert.match(hostRefusal!.message, /Carrier 1 \(sub1\) holds Carrier 1 › Lower Block \(sub1\/b1\), which is in step First carrier base \(step1\)/);
+  // Pattern copy holding a nested ref refuses shrink / delete / skip and check referrer.
+  const patDoc = addInstancePattern(baseDoc, { seed: 'sub2', count: 3, kind: 'linear', dir: [0, 30, 0], spacing: 30 }).doc;
+  const patCopy = patDoc.instances!.find(i => i.pattern?.k === 2)!;
+  const patStepped = addAssemblyStep(patDoc, { name: 'Patterned nested', add: [`${patCopy.id}/b2`] }).doc;
+  assert.ok(stepHolding(patStepped, t => t === `${patCopy.id}/b2`));
+  assert.match(stepHoldWords(patStepped, patCopy.id, patStepped.assemblySteps![0]), /Patterned nested \(step1\)/);
+  refused(() => editInstancePattern(patStepped, { id: 'pat1', count: 2 }), 'PATTERN_REFERENCED', /step Patterned nested \(step1\) lists it/);
+
+  // Native .bcad binary/JSON Save + fresh Open preserves nested step refs, mates and stale refs; placements, mates, BOM, and STEP export match plain model.
+  const firstEval = await evaluate(doc);
+  assert.ok(firstEval.ok);
+  const encoded = await encodeStudioFile(doc, { cachedBodies: firstEval.bodies });
+  const reopened = await readStudioFile(encoded);
+  assert.ok('doc' in reopened, JSON.stringify(reopened));
+  same(reopened.doc.assemblySteps, doc.assemblySteps);
+  same(reopened.doc.mates, doc.mates);
+  same(stepStateOf(reopened.doc, 1), stepStateOf(doc, 1));
+  assert.equal(JSON.stringify(assemblyMeshes(reopened.doc, 0)), JSON.stringify(assemblyMeshes(baseDoc, 0)));
+  assert.equal(JSON.stringify(deriveBom(await bomView(reopened.doc, evaluate))), JSON.stringify(deriveBom(await bomView(baseDoc, evaluate))));
+  const stepExport = (d: StudioDoc) => exportStudioStep(d, { name: 'nested', timestamp: '2026-10-31T00:00:00' }).text;
+  assert.equal(stepExport(reopened.doc), stepExport(baseDoc));
 });

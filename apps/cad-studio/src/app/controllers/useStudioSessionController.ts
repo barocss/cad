@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
+import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
@@ -145,6 +146,7 @@ import {
 import { commandIconName } from '../../ui/commandIcons';
 import type { PreferencesDialogTab } from '../../ui/NavigationPreferencesDialog';
 import { shownSelection as litSelection } from '../assemblySteps';
+import { stepConnectionVisuals } from '../stepConnectionHighlight';
 import { bearingFaceInput } from '../bearingEdit';
 import { sameMeshes, samePlacement, withMasses } from '../bodyResults';
 import { createCommandHudActions } from '../commandHudActions';
@@ -736,13 +738,21 @@ export function useStudioSessionController() {
 
   const pickInstanceRow = useCallback((id: string, additive = false) => {
     setSelection(emptySel); setDirectSel([]);
-    setInstanceSel(previous => pickPlacedPart(previous.filter(value => doc.instances?.some(i => i.id === value)), id, additive));
+    setInstanceSel(previous => pickPlacedPart(
+      previous.filter(value => value.includes('/') ? !!resolveOccurrence(doc, value) : doc.instances?.some(i => i.id === value)),
+      id, additive,
+    ));
     setInstanceEdit(null);
-  }, [doc.instances, setDirectSel, setInstanceEdit, setInstanceSel, setSelection]);
+  }, [doc, setDirectSel, setInstanceEdit, setInstanceSel, setSelection]);
 
-  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, panelProps: stepsPanel } = useAssemblyStepReview({
+  const expandBrowserAncestorsRef = useRef<(path: string) => void>(() => {});
+  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, connections: stepConnections, panelProps: stepsPanel } = useAssemblyStepReview({
     doc, docGeneration, viewport, explodeStore, commit, onNotice: setToast,
-    selection: { selectedParts: instanceSel, editor: instanceEdit, editorPending: bearingEditor.pending, pickPart: pickInstanceRow },
+    assembly: { problems: assembly.problems, tables: assembly.tables, tableFor: assembly.tableFor },
+    selection: {
+      selectedParts: instanceSel, editor: instanceEdit, editorPending: bearingEditor.pending,
+      pickPart: pickInstanceRow, revealPart: path => expandBrowserAncestorsRef.current(path),
+    },
     source: { docNow, openIntent, workerSessionNow, workerSession, opening: () => project.opening() },
     available: !bomOpen && !libraryOpen && !paramsOpen && !variantsOpen && !rebuildOpen && !rendering && !drawing && !sketch && !active,
   });
@@ -764,6 +774,10 @@ export function useStudioSessionController() {
   const [previewInstances, setPreviewInstances] = useState<readonly PartInstance[] | null>(null);
   const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances, previewInstances);
   const instancePreview = cpuInstanceSection ? null : dragPreview;
+  const stepConnVisuals = useMemo(() => {
+    if (!stepsDisp || !stepConnections.length || sketch || section || rendering || drawing) return null;
+    return stepConnectionVisuals(stepConnections, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap);
+  }, [stepsDisp, stepConnections, sketch, section, rendering, drawing, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap]);
   const insertPart = useStudioPartInsertion({
     doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
@@ -1977,7 +1991,12 @@ export function useStudioSessionController() {
     scene: { current: fresh && !busy, unavailable: modelUnavailable, shown: shownBodies, drawn: drawnBodies, preview: previewBodies, hidden: hiddenBodies },
     command: { active, doc: commandDoc, canPick: !section && !sketch && !inPlace && !cageEd.session && !routePreviewBodies && !ghost && !rendering && !drawing && !bodyDrag && previewMode === 'none' },
     section: { doc, section, cutFrom: nextSerial(evaluated), sourceBodies: bodies, sourceKeys: sectionExact?.from, exactView: sectionExactShown && shownBodies === sectionBodies, showSelection: !!(section && sectionBodies && !sketch && !previewBodies), sourceEdges: liveMeasurement.picks ?? selection.edges },
-    highlights: { replacement: finishEdgeEditor.previewEdges, hideSource: !!(routePreviewBodies || routePanelOpen || shownPreviewBodies || sketch), mateFaces: mateFaces ? assembly.highlight.faces : null, source: shellFaceEditor.previewSelection ?? liveMeasurement.selection ?? selection },
+    highlights: {
+      replacement: finishEdgeEditor.previewEdges,
+      hideSource: !!(routePreviewBodies || routePanelOpen || shownPreviewBodies || sketch),
+      mateFaces: mateFaces ? assembly.highlight.faces : !active && !measure && !sketch && !section && stepConnVisuals?.baseFaces.length ? stepConnVisuals.baseFaces : null,
+      source: shellFaceEditor.previewSelection ?? liveMeasurement.selection ?? selection,
+    },
   });
   commandPickScope.current = viewportSelection.commandScope;
 
@@ -2106,7 +2125,7 @@ export function useStudioSessionController() {
   });
   const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({
-    doc, nodes: evaluated.nodes, bodies, instances: instancesShown, looks: instanceLooks,
+    doc, nodes: evaluated.nodes, bodies, instances: instancesShown, instanceBodies, looks: instanceLooks,
     display: { rendering, previewBodies, steps: stepsDisp },
     section: { view: section, cpu: cpuInstanceSection, showHatch: sectionHatchOn, spacing: hatchStep, excludedInstances: excludedSectionInstances },
   });
@@ -2152,14 +2171,22 @@ export function useStudioSessionController() {
   const meshBoxCrossing = !modelUnavailable && viewBodies === drawnBodies && viewportInstances.length === 0 && previewMode === 'none'
     && !active && !sketch && !drawing && !section && !measure && !inPlace && !assembly.draft
     && !cageEd.session && !skel.session && !ghost && !compareOverlay && !bodyDrag && !animatedOffsets?.size;
-  const steppedSelection = useMemo(() => { const own = stepsDisp ? [...litSelection(viewportInstanceSel, stepsDisp.hidden)] : viewportInstanceSel; return stepsDisp?.highlight.length ? [...new Set([...own, ...stepsDisp.highlight])] : own; }, [viewportInstanceSel, stepsDisp]);
+  const steppedSelection = useMemo<string[]>(() => {
+    if (!stepsDisp) return viewportInstanceSel;
+    const filtered = litSelection(instanceSel, stepsDisp.hidden, stepsDisp.hiddenNested);
+    const own = viewportInstanceSelection(filtered, host => instanceBodies.get(host));
+    const lit = stepsDisp.highlight.length
+      ? viewportInstanceSelection(stepsDisp.highlight, host => instanceBodies.get(host))
+      : [];
+    return lit.length ? [...new Set([...own, ...lit])] : [...own];
+  }, [stepsDisp, instanceSel, viewportInstanceSel, instanceBodies]);
   const modelSelection = sceneSelection({
     display: {
       selection: cageInputActive ? emptySel : viewportSelection.selection,
       pickedVertices: modelUnavailable || historyPreviewBodies ? undefined : selection.vertices,
       hoverBody: shownPreviewBodies ? null : rowHover,
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
-      instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
+      instanceFaces: mateFaces ? assembly.highlight.instanceFaces : stepConnVisuals?.instanceFaces.length ? stepConnVisuals.instanceFaces : liveMeasurement.instanceFaces,
       selectOtherPreview: shownPreviewBodies || modelUnavailable ? null : selectOtherHover,
     },
     actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
@@ -2466,6 +2493,7 @@ export function useStudioSessionController() {
     isCurrent: () => docNow.current === doc && evaluatedRef.current === evaluated && openIntent.current === bodyRevealOpenIntent &&
       workerSessionNow.current === workerSession && !project.opening() && !dragCmd.current,
   });
+  expandBrowserAncestorsRef.current = browserActions.reveal.openAncestors;
 
   const insetSource = createInsetSourceReview({
     model: { doc, evaluated, ctx, editNode },
@@ -2998,7 +3026,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,

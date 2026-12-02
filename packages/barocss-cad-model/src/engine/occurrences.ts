@@ -4,18 +4,13 @@
 // the assembly) with the face in p2's own naming does not move. This module maps one to the other, through the serials
 // flattenPlan reports, so the two cannot disagree.
 import type { StudioDoc } from '../doc/types';
+import { hostOf, occurrenceProblem, splitPart } from '../doc/occurrencePath';
 import { flattenPlan } from './flatten';
 import { renameFeatureIds, featureIdsOf } from '../doc/ids';
 import type { FaceTable } from '../assembly/mates';
 import type { Brep } from '@barocss/cad';
 
-/** A part named in an assembly: the instance it moves with, and the path from it down to the part (empty: the instance itself). */
-export function splitPart(part: string): { host: string; path: string[] } {
-  const [host, ...path] = part.split('/');
-  return { host, path };
-}
-/** The instance an occurrence path moves with (a plain id, `base`, stays as it is). */
-export const hostOf = (part: string): string => part.indexOf('/') < 0 ? part : part.slice(0, part.indexOf('/'));
+export { hostOf, occurrenceProblem, splitPart };
 
 // (Per document object: a sub-assembly is folded once for as long as it is the same document.)
 const plans = new WeakMap<StudioDoc, { doc: StudioDoc; placed: { id: string; serial: number }[] }>();
@@ -56,21 +51,6 @@ export function faceOriginOf(doc: StudioDoc, flatName: string): { path: string[]
   if (!owner || !inst) return { path: [], face: flatName };
   const inner = faceOriginOf(inst.doc, moveIds(flatName, -owner.serial));
   return { path: [owner.id, ...inner.path], face: inner.face };
-}
-
-/**
- * Why `path` (from instance `host`, a sub-assembly's id) leads to no part, in plain words (null when it does: each step a
- * part, none hidden). `doc` is the host instance's document.
- */
-export function occurrenceProblem(doc: StudioDoc, host: string, path: readonly string[]): string | null {
-  let at = doc;
-  for (const [k, id] of path.entries()) {
-    const inst = at.instances?.find(i => i.id === id), under = [host, ...path.slice(0, k)].join('/');
-    if (!inst) return `no part "${id}" in ${under}${at.instances?.length ? ` (its parts: ${at.instances.map(i => i.id).join(', ')})` : ' (it holds no parts)'}`;
-    if (inst.hidden) return `"${id}" in ${under} is hidden, so its faces are not there to mate`;
-    at = inst.doc;
-  }
-  return null;
 }
 
 /**

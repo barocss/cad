@@ -70,7 +70,7 @@ function StudioShell() {
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
-    clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
+    clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
     peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
@@ -175,6 +175,8 @@ function StudioShell() {
       instancePreview={instancePreview}
       contactStopFeedback={contactStop.feedback}
       contactLinks={robotMotion.contactShown && robotMotion.motionContact ? robotMotion.motionContact.links : undefined}
+      connectionHighlights={stepConnVisuals && !displayScopeReason ? { instances: stepConnVisuals.partnerInstances, base: stepConnVisuals.partnerBase } : null}
+      stepConnectionOverlay={stepConnVisuals && !displayScopeReason ? { segments: stepConnVisuals.segments, points: stepConnVisuals.points } : null}
       render={rendering ? render : null}
       analysis={rendering ? null : viewAnalysis}
       printDisplay={printDisplay}

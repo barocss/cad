@@ -296,6 +296,9 @@ export class Renderer implements ViewRenderer {
   private instanceSelection: ParsedInstanceSelection = parseInstanceSelection([]);
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), tinted the error colour. */
   private contactLinks: ReadonlySet<string> = new Set();
+  /** Assembly Steps: read-only partner occurrences (`host` or `host#body`) and base highlighted in amber ACCENT. */
+  private connectionBodies: ParsedInstanceSelection = parseInstanceSelection([]);
+  private connectionBase = false;
   private silhouettes = new WeakMap<GpuBody, { key: string; line: Plain | null }>();
   private fadedInstance(id: string): boolean { return isInstanceFaded(this.view, id); }
   private instanceFaces: readonly { id: string; body: number; face: number }[] = [];
@@ -680,6 +683,11 @@ export class Renderer implements ViewRenderer {
   }
   setInstanceTransforms(transforms: ReadonlyMap<string, Float64Array> | null): void { this.instanceTransforms = transforms; this.serial++; }
   setContactLinks(links: readonly string[]): void { this.contactLinks = new Set(links); this.serial++; }
+  setConnectionHighlights(highlights: { instances: readonly string[]; base?: boolean } | null): void {
+    this.connectionBodies = parseInstanceSelection(highlights?.instances ?? []);
+    this.connectionBase = !!highlights?.base;
+    this.serial++;
+  }
   setInstancePreview(preview: { id: string; matrix: Float64Array } | null): void { this.instancePreview = preview; this.serial++; }
   setInstanceFaces(faces: readonly { id: string; body: number; face: number }[]): void { this.instanceFaces = faces; this.paintInstanceFaces(); }
 
@@ -1034,8 +1042,9 @@ export class Renderer implements ViewRenderer {
       if (!peeking && (view.hiddenBodies?.has(bi) || hideContext)) continue;
       this.place(this.line, view, bi, false);
       const bodySelected = !peeking && isBodySelectedForEdges(view, bi);
-      const edgeColor = peeking ? ACCENT : bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
-      gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
+      const connBase = !peeking && !bodySelected && !this.contactLinks.has(BASE) && this.connectionBase;
+      const edgeColor = peeking || connBase ? ACCENT : bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
+      gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : connBase ? 1.3 : 0.62) * dpr);
       gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], peeking ? EDGE_OPACITY : bodyEdgeOpacity(view.ghostBodies.has(bi), isolated, isolationMode));
       if (b.segments > 0) { gl.bindVertexArray(b.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments); }
       const cost = T && this.costOf(b, b.result.key);
@@ -1051,6 +1060,7 @@ export class Renderer implements ViewRenderer {
     }
     for (const it of this.instances) {
       const faded = this.fadedInstance(it.item.id), anyLit = instanceLit(this.instanceSelection, it.item.id);
+      const anyPartner = instanceLit(this.connectionBodies, it.item.id);
       const wireContext = faded && isolationMode === 'wireframe';
       const hideContext = faded && isolationMode === 'hide';
       const fadeContext = faded && isolationMode === 'ghost';
@@ -1062,12 +1072,13 @@ export class Renderer implements ViewRenderer {
         if (!peeking && (look?.hidden || hideContext)) continue;
         const ghost = !!look?.ghost;
         const bodySelected = !peeking && anyLit && !faded && !ghost && instanceBodyLit(this.instanceSelection, it.item.id, bi, it.item.sourceBodies);
-        const key = `${peeking}:${bodySelected}:${ghost}`;
+        const partnerLit = !peeking && !bodySelected && anyPartner && !faded && !ghost && !this.contactLinks.has(it.item.id) && instanceBodyLit(this.connectionBodies, it.item.id, bi, it.item.sourceBodies);
+        const key = `${peeking}:${bodySelected}:${partnerLit}:${ghost}`;
         if (key !== litKey) {
           litKey = key;
-          const edgeColor = peeking ? ACCENT : bodySelected && !this.contactLinks.has(it.item.id) ? t.selection : t.edge;
+          const edgeColor = peeking || partnerLit ? ACCENT : bodySelected && !this.contactLinks.has(it.item.id) ? t.selection : t.edge;
           const alpha = peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, faded, isolationMode);
-          gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
+          gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : partnerLit ? 1.3 : 0.62) * dpr);
           gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], alpha);
         }
         this.placeInstance(this.line, it, bi, false);
