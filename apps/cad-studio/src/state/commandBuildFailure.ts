@@ -71,5 +71,14 @@ export function commandBuildFailure(command: string, cause: unknown, ctx?: Ctx):
         detail: cause.message, code: cause.code };
     }
   }
+  if (command === 'distribute' && isRefusal(cause, 'NO_ROOM', 'NO_CHANGE', 'ALIGN_PICK', 'PART_MATED', 'VALUE')) {
+    const hint = cause.message.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+    const title = cause.code === 'NO_ROOM'
+      ? 'Not enough room for equal gaps'
+      : cause.code === 'NO_CHANGE'
+        ? 'Already evenly distributed'
+        : 'Cannot distribute selection';
+    return { title, hint, detail: cause.message, code: cause.code };
+  }
   return { title: 'Invalid input', hint: String(cause), detail: '' };
 }

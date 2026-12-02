@@ -65,7 +65,7 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
       clearRepeat();
     }
     if ((current.cmd.id === 'mirror' && key === 'pickPlane') || (current.cmd.id === 'split' && ['axis', 'nx', 'ny', 'nz', 'at'].includes(key))) setToast(notice => notice?.inputPick === current.cmd ? null : notice);
-    if (key === 'offsetMode' || current.cmd.id === 'split' || (current.cmd.id === 'mirror' && key === 'pickPlane')
+    if (key === 'offsetMode' || current.cmd.id === 'split' || current.cmd.id === 'distribute' || (current.cmd.id === 'mirror' && key === 'pickPlane')
       || (current.cmd.id === 'place-on-face' && (key === 'clampToFace' || key === 'flip'))
       || (current.cmd.id === 'extrude' && (key === 'region'
       || (key === 'depth' && (isExtrudeToFace(current.cmd.id, current.values) || value === 'to-face'))))) {
@@ -78,7 +78,7 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     const values = patchValues(current.cmd, current.ctx, current.values, { [key]: value });
     if (hasFilletInteriorProblem({ ...cleared, values }) || filletSectionNumberProblem({ ...cleared, values })) { clearApply(); clearRepeat(); }
     publishValues(values);
-    setActive({ ...cleared, values, preview: current.upload === 'error' ? 'error' : 'busy' });
+    setActive({ ...cleared, values, preview: current.upload === 'error' ? 'error' : 'busy', ...(current.upload === 'error' ? {} : { error: undefined }) });
   };
   const applyHud = (owner: Active) => {
     const current = activeStore.get();
@@ -86,7 +86,7 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     if (hasActiveHudExpressionDraft(current)) return;
     if ((owner.independentExtrude || current.independentExtrude) &&
       (owner.cmd !== current.cmd || owner.ctx !== current.ctx || owner.values !== current.values)) return;
-    if (owner !== current && (owner.ownsSource || current.ownsSource || owner.cmd.id === 'mirror' || current.cmd.id === 'mirror' || owner.cmd.id === REVOLVE_AXIS_EDIT || current.cmd.id === REVOLVE_AXIS_EDIT
+    if (owner !== current && (owner.ownsSource || current.ownsSource || owner.cmd.id === 'mirror' || current.cmd.id === 'mirror' || owner.cmd.id === 'distribute' || current.cmd.id === 'distribute' || owner.cmd.id === REVOLVE_AXIS_EDIT || current.cmd.id === REVOLVE_AXIS_EDIT
       || owner.cmd.id === SWEEP_CURVE || current.cmd.id === SWEEP_CURVE
       || owner.cmd.id === OFFSET_FACE_EDIT || current.cmd.id === OFFSET_FACE_EDIT
       || owner.cmd.id === DRAFT_EDIT || current.cmd.id === DRAFT_EDIT
