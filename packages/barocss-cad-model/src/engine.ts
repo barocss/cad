@@ -57,3 +57,4 @@ export {
 } from './engine/inlineParameter';
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';
+export { boundsOf, bodyBounds, nativeBoundsOf, type BoundsBasis, type BoundsWithBasis } from './engine/bounds';

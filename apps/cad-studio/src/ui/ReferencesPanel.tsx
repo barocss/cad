@@ -3,6 +3,7 @@
 // their verdicts — clear, violated or undecided, the chord tolerance said. O16: its fields on shadcn's Input, NativeSelect
 // and Button; the rows' layout (styles.css `.references`) kept.
 import { useState } from 'react';
+import { referenceUnitProvenance } from '@barocss/cad-model/app';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { KeepoutResult, Placement, ReferenceSet } from '@barocss/cad-model/engine/schema/references';
 import { Button } from '@/components/ui/button';
@@ -37,9 +38,9 @@ export function ReferencesPanel(p: ReferencesPanelProps) {
     <div className="ol-head specify-head">Reference bodies {(p.set.references.length > 0 || p.set.datums.length > 0 || p.set.keepouts.length > 0) && <span className="muted" aria-label="Reference bodies summary">{p.set.references.length} · {p.set.datums.length} datums · {p.set.keepouts.length} keep-outs{counts && (counts.violated || counts.undecided) ? ` · ${counts.violated} violated, ${counts.undecided} undecided` : ''}</span>}
       <label className="tool tiny" data-tip="Add a reference (STEP, STL or OBJ, mm)"><input type="file" aria-label="Add reference" accept=".step,.stp,.stl,.obj" hidden onChange={e => { const f = e.target.files?.[0]; if (f) p.onAddFile(f); e.target.value = ''; }} />＋</label></div>
     {p.set.references.map(r => {
-      const faces = (p.local.get(r.id) ?? []).flatMap(b => b.mesh.faces), at = r.at;
+      const faces = (p.local.get(r.id) ?? []).flatMap(b => b.mesh.faces), at = r.at, refUnits = referenceUnitProvenance(r);
       return <div key={r.id} className="req" role="listitem" aria-label={`Reference ${r.id}`}>
-        <span className="req-row"><span className="req-mark">◇</span><b>{r.id}</b> {r.name} <span className="muted">· locked · {'step' in r.source ? 'STEP' : 'mesh'} · {faces.length} faces</span></span>
+        <span className="req-row"><span className="req-mark">◇</span><b>{r.id}</b> {r.name} <span className="muted">· locked · {'step' in r.source ? `STEP (${refUnits.summary})` : `mesh (${refUnits.summary})`} · {faces.length} faces</span></span>
         {p.errors?.has(r.id) ? <div role="status" className="warn">{p.errors.get(r.id)}</div> : p.pending ? <div role="status" className="muted">Reading this reference…</div> : null}
         <ReferencePlacementFields id={r.id} at={at} resetKey={p.resetKey} onPlace={p.onPlace} />
         <span className="req-edit">
