@@ -51,9 +51,62 @@ jobs:
       - run: pnpm --filter @barocss/cad-studio-app exec vite build
       - run: pnpm build:viewer
       - run: pnpm build:casual
-      - run: pnpm build:docs
-      - run: pnpm --filter @barocss/library-docs check:docs
       - run: pnpm --filter @barocss/library-docs test:samples
+
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @barocss/library-docs check:docs
+      - name: Detect library-docs changes
+        id: docs_changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          changed=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            changed=true
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$PR_BASE_SHA" ] && ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" 2>/dev/null || true
+            fi
+            if [ -n "$PR_BASE_SHA" ] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              if git merge-base "$PR_BASE_SHA" HEAD >/dev/null 2>&1; then
+                DIFF_RANGE="${PR_BASE_SHA}...HEAD"
+              else
+                DIFF_RANGE="${PR_BASE_SHA}..HEAD"
+              fi
+              if [ -n "$(git diff --name-only "$DIFF_RANGE" -- apps/library-docs)" ]; then
+                changed=true
+              fi
+            else
+              changed=true
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$PUSH_BEFORE_SHA" ] || [ "$PUSH_BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              changed=true
+            elif [ -n "$(git diff --name-only "$PUSH_BEFORE_SHA" "$PUSH_SHA" -- apps/library-docs)" ]; then
+              changed=true
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: Build library-docs site
+        if: steps.docs_changes.outputs.changed == 'true'
+        run: pnpm build:docs
 
   test:
     runs-on: ubuntu-latest
