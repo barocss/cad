@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
@@ -7,10 +7,17 @@ import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
-import { renderViews } from '@barocss/cad-model/chat/views';
+import {
+  exportTimelineScript,
+  replayTimelineScript,
+  type TimelineScriptDocument,
+  type TimelineScriptFormat,
+} from '@barocss/cad-model/chat/timelineScript';
+import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
+import { comparePictureAgainstModel, type PictureAlignMode } from './comparePicture.ts';
 import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
@@ -18,6 +25,7 @@ import {
   CliRefusalError,
   loadBcadDocument,
   saveBcadDocument,
+  saveBcadDocumentSafe,
   toCliRefusal,
   writeAtomicBytes,
   type CliRefusal,
@@ -336,7 +344,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         }
         const revision = revisionOf(session.doc);
         const digest = digestOf(session.doc);
-        const saved = saveBcadDocument(dest, session.doc);
+        const saved = await saveBcadDocumentSafe(dest, session.doc);
         session.docPath = saved.path;
         return toolOk({
           ok: true,
@@ -345,6 +353,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           sha256: saved.sha256,
           revision,
           digest,
+          safeSave: saved.safeSave,
         });
       }
 
@@ -692,6 +701,173 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           views: rendered.views,
           notes: rendered.notes,
         });
+      }
+
+      case 'export_script': {
+        const target = await resolveTargetDoc(session, args.path);
+        const formatRaw = typeof args.format === 'string' ? args.format.toLowerCase() : 'json';
+        if (formatRaw !== 'json' && formatRaw !== 'js' && formatRaw !== 'cli') {
+          return toolRefusal({ code: 'VALUE', message: `Unsupported export format "${formatRaw}". Expected json, js, or cli.` });
+        }
+        const res = exportTimelineScript(target.doc, {
+          format: formatRaw as TimelineScriptFormat,
+          ...(typeof args.preferCommands === 'boolean' ? { preferCommands: args.preferCommands } : {}),
+          ...(typeof args.includeComments === 'boolean' ? { includeComments: args.includeComments } : {}),
+          ...(target.path ? { sourceFile: target.path } : {}),
+          ...(typeof args.outDocPath === 'string' && args.outDocPath.trim() ? { outDocPath: args.outDocPath.trim() } : {}),
+        });
+        let savedPath: string | null = null;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          savedPath = writeAtomicBytes(args.out, res.text).path;
+        }
+        return toolOk({
+          ok: true,
+          format: res.format,
+          sha256: res.sha256,
+          out: savedPath,
+          metadata: res.metadata,
+          script: res.script,
+          text: res.text,
+        });
+      }
+
+      case 'replay_script': {
+        let scriptInput: string | TimelineScriptDocument;
+        if (typeof args.source === 'string') {
+          scriptInput = args.source;
+        } else if (isRecord(args.source)) {
+          scriptInput = args.source as unknown as TimelineScriptDocument;
+        } else if (typeof args.path === 'string' && args.path.trim()) {
+          const absScript = resolve(args.path);
+          if (!existsSync(absScript)) {
+            return toolRefusal({ code: 'SCRIPT_NOT_FOUND', message: `Script file not found: ${absScript}` });
+          }
+          scriptInput = readFileSync(absScript, 'utf8');
+        } else {
+          return toolRefusal({ code: 'VALUE', message: 'Pass either `source` (string or timeline JSON object) or `path`.' });
+        }
+
+        let baseDoc: StudioDoc = emptyDoc();
+        if (typeof args.basePath === 'string' && args.basePath.trim()) {
+          const loadedBase = await loadBcadDocument(args.basePath);
+          if (!loadedBase.ok) return toolRefusal(loadedBase.refusal);
+          baseDoc = loadedBase.doc;
+        }
+
+        const formatOpt = typeof args.format === 'string'
+          ? (args.format === 'json' || args.format === 'js' ? args.format : null)
+          : undefined;
+        if (formatOpt === null) {
+          return toolRefusal({ code: 'VALUE', message: '`format` must be "json" or "js".' });
+        }
+
+        const dryRun = args.dryRun === true;
+        const replayed = await replayTimelineScript(scriptInput, evaluate, {
+          baseDoc,
+          ...(formatOpt ? { format: formatOpt } : {}),
+        });
+
+        let savedPath: string | null = null;
+        if (!dryRun) {
+          if (typeof args.savePath === 'string' && args.savePath.trim()) {
+            const saved = await saveBcadDocumentSafe(args.savePath, replayed.doc);
+            savedPath = saved.path;
+            commitSessionDoc(session, replayed.doc, { bodies: replayed.state.bodies, docPath: saved.path, persist: false });
+          } else {
+            const committed = commitSessionDoc(session, replayed.doc, { bodies: replayed.state.bodies });
+            savedPath = committed.saved?.path ?? null;
+          }
+        }
+
+        return toolOk({
+          ok: true,
+          dryRun,
+          stepsExecuted: replayed.stepsExecuted,
+          revision: replayed.revision,
+          digest: digestOf(replayed.doc),
+          featureCount: replayed.doc.nodes.length,
+          instanceCount: replayed.doc.instances?.length ?? 0,
+          mateCount: replayed.doc.mates?.length ?? 0,
+          parameterCount: Object.keys(replayed.doc.parameters ?? {}).length,
+          partIdMap: replayed.partIdMap,
+          featureIdMaps: replayed.featureIdMaps,
+          savedPath,
+        });
+      }
+
+      case 'compare_picture': {
+        const target = await resolveTargetDoc(session, args.path);
+        const ev = evaluateDoc(target.doc, 0, 8, false);
+        if (!ev.ok) return toolRefusal(toCliRefusal(ev.error, 'EVALUATION_FAILED'));
+        if (!ev.bodies.length) return toolRefusal({ code: 'NO_BODY', message: 'There is no body to render and compare.' });
+
+        let referenceBytes: Uint8Array;
+        if (typeof args.referencePath === 'string' && args.referencePath.trim()) {
+          const absRef = resolve(args.referencePath);
+          if (!existsSync(absRef)) {
+            return toolRefusal({ code: 'IMAGE_NOT_FOUND', message: `Reference image not found: ${absRef}`, details: { path: absRef } });
+          }
+          referenceBytes = new Uint8Array(readFileSync(absRef));
+        } else if (typeof args.referenceImage === 'string' && args.referenceImage.trim()) {
+          const rawStr = args.referenceImage.trim();
+          const dataMatch = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawStr);
+          const b64 = dataMatch ? dataMatch[1] : rawStr;
+          referenceBytes = new Uint8Array(Buffer.from(b64, 'base64'));
+        } else {
+          return toolRefusal({ code: 'NO_REFERENCE', message: 'Pass either `referencePath` or `referenceImage` (PNG/JPEG).' });
+        }
+
+        const allowedViews = new Set(['front', 'top', 'right', 'isometric', 'back', 'left', 'opposite-isometric', 'sheet']);
+        let view: PictureViewId | undefined;
+        if (args.view !== undefined) {
+          if (typeof args.view !== 'string' || !allowedViews.has(args.view)) {
+            return toolRefusal({ code: 'VALUE', message: `Invalid view "${String(args.view)}".` });
+          }
+          view = args.view as PictureViewId;
+        }
+
+        const isVec3Tuple = (v: unknown): v is [number, number, number] => (
+          Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n))
+        );
+        let camera: PictureCamera | undefined;
+        if (args.camera !== undefined) {
+          if (!isRecord(args.camera) || !isVec3Tuple(args.camera.position)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.position` must be a finite [x, y, z] triple.' });
+          }
+          if (args.camera.target !== undefined && !isVec3Tuple(args.camera.target)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.target` must be a finite [x, y, z] triple.' });
+          }
+          if (args.camera.up !== undefined && !isVec3Tuple(args.camera.up)) {
+            return toolRefusal({ code: 'VALUE', message: '`camera.up` must be a finite [x, y, z] triple.' });
+          }
+          camera = {
+            position: args.camera.position,
+            ...(args.camera.target ? { target: args.camera.target } : {}),
+            ...(args.camera.up ? { up: args.camera.up } : {}),
+          };
+        }
+
+        const alignMode = args.alignMode === undefined ? undefined
+          : args.alignMode === 'bbox-fit' || args.alignMode === 'pixel'
+            ? args.alignMode as PictureAlignMode
+            : null;
+        if (alignMode === null) {
+          return toolRefusal({ code: 'VALUE', message: '`alignMode` must be "bbox-fit" or "pixel".' });
+        }
+
+        const report = await comparePictureAgainstModel(target.doc, ev.bodies, {
+          referenceBytes,
+          ...(view ? { view } : {}),
+          ...(camera ? { camera } : {}),
+          ...(typeof args.size === 'number' ? { size: args.size } : {}),
+          ...(typeof args.padding === 'number' ? { padding: args.padding } : {}),
+          ...(typeof args.hiddenLines === 'boolean' ? { hiddenLines: args.hiddenLines } : {}),
+          ...(alignMode ? { alignMode } : {}),
+          ...(typeof args.threshold === 'number' ? { threshold: args.threshold } : {}),
+          ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: args.diffOut } : {}),
+          ...(typeof args.includeDiffImage === 'boolean' ? { includeDiffImage: args.includeDiffImage } : {}),
+        });
+        return toolOk(report as unknown as Record<string, unknown>);
       }
 
       default:

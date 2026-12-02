@@ -1,5 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  exportTimelineScript,
+  replayTimelineScript,
+  TIMELINE_SCRIPT_SCHEMA,
+  type TimelineScriptFormat,
+} from '@barocss/cad-model/chat/timelineScript';
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
@@ -8,7 +14,7 @@ import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
 import { EXPORT_FORMATS, exportDocument, type ExportFormat } from './export.ts';
 import { serveStructuredMcp } from './mcp.ts';
-import { loadBcadDocument, saveBcadDocument, toCliRefusal, writeAtomicBytes } from './refusal.ts';
+import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 import { buildCommandsSchemas } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 
@@ -25,11 +31,17 @@ Usage:
   barocss-cad export-snapshot <file.bcad> [--out <path>]
       Emit deterministic typed JSON geometry snapshot per body (volume, area, bbox, topology, hashes, refusals).
 
+  barocss-cad export-script <file.bcad> [--format json|js|cli] [--out <path>] [--no-commands]
+      Export parameters, sketches, features, materials, and assembly hierarchy into a deterministic replayable script.
+
+  barocss-cad replay-script <script.json|script.js|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
+      Replay a deterministic JSON timeline script or JS build script headlessly with Safe Save validation.
+
   barocss-cad commands [--schemas] [--group <name>] [--id <id>] [--out <path>]
       Emit machine-readable JSON Schemas for modeling, assembly, inspection, and MCP commands.
 
-  barocss-cad run <script.js|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
-      Evaluate a parametric build script headlessly.
+  barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
+      Evaluate a parametric build script or timeline script headlessly.
 
   barocss-cad mcp [--structured] [--doc <file.bcad>]
       Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
@@ -107,34 +119,56 @@ async function handleRun(argv: readonly string[]): Promise<number> {
   const startBodies = startEv.ok ? startEv.bodies : [];
   const evaluate = async (d: StudioDoc): Promise<EvalResult | null> => evaluateDoc(d, 0, 8, false);
 
-  const outcome = await dispatchTool(
-    {
-      doc: baseDoc,
-      bodies: startBodies,
-      turns: [],
-      turnBase: baseDoc,
-    },
-    'run_script',
-    { source, dryRun },
-    evaluate,
-  );
-  const body = JSON.parse(outcome.content) as Record<string, unknown>;
-  if (outcome.isError) {
-    const msg = typeof body.error === 'string' ? body.error : 'Script execution refused.';
-    writeOut({
-      ok: false,
-      refusal: toCliRefusal(new Error(msg), 'SCRIPT_REFUSED'),
-      ...(typeof body.line === 'number' ? { line: body.line, col: body.col } : {}),
-    });
-    return 1;
+  let isTimelineJson = false;
+  const trimmed = source.trimStart();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(source) as { schema?: unknown };
+      isTimelineJson = parsed?.schema === TIMELINE_SCRIPT_SCHEMA;
+    } catch {
+      isTimelineJson = false;
+    }
   }
 
-  const nextDoc = outcome.state.doc;
+  let nextDoc: StudioDoc;
+  if (isTimelineJson) {
+    try {
+      const replayed = await replayTimelineScript(source, evaluate, { baseDoc, format: 'json' });
+      nextDoc = replayed.doc;
+    } catch (error) {
+      writeOut({ ok: false, refusal: toCliRefusal(error, 'SCRIPT_REFUSED') });
+      return 1;
+    }
+  } else {
+    const outcome = await dispatchTool(
+      {
+        doc: baseDoc,
+        bodies: startBodies,
+        turns: [],
+        turnBase: baseDoc,
+      },
+      'run_script',
+      { source, dryRun },
+      evaluate,
+    );
+    const body = JSON.parse(outcome.content) as Record<string, unknown>;
+    if (outcome.isError) {
+      const msg = typeof body.error === 'string' ? body.error : 'Script execution refused.';
+      writeOut({
+        ok: false,
+        refusal: toCliRefusal(new Error(msg), 'SCRIPT_REFUSED'),
+        ...(typeof body.line === 'number' ? { line: body.line, col: body.col } : {}),
+      });
+      return 1;
+    }
+    nextDoc = outcome.state.doc;
+  }
+
   const wrote: string[] = [];
   if (!dryRun) {
     try {
       const outBcad = getFlagValue(argv, ['-o', '--out']);
-      if (outBcad) wrote.push(saveBcadDocument(outBcad, nextDoc).path);
+      if (outBcad) wrote.push((await saveBcadDocumentSafe(outBcad, nextDoc)).path);
       const outStep = getFlagValue(argv, ['--step']);
       if (outStep) wrote.push(exportDocument(nextDoc, { format: 'step', out: outStep }).out);
       const outStl = getFlagValue(argv, ['--stl']);
@@ -251,6 +285,54 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return snapshot.ok ? 0 : 1;
   }
 
+  if (sub === 'export-script') {
+    const valueFlags = new Set(['--format', '-f', '--out', '-o', '--out-doc']);
+    const file = firstPositional(rest, valueFlags);
+    const formatRaw = (getFlagValue(rest, ['--format', '-f']) ?? 'json').toLowerCase();
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const outDocPath = getFlagValue(rest, ['--out-doc']);
+    const preferCommands = !rest.includes('--no-commands');
+    if (!file) {
+      writeErr('usage: barocss-cad export-script <file.bcad> [--format json|js|cli] [--out <path>] [--no-commands]');
+      return 2;
+    }
+    if (formatRaw !== 'json' && formatRaw !== 'js' && formatRaw !== 'cli') {
+      writeErr(`Unsupported --format "${formatRaw}". Expected json, js, or cli.`);
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-cad-export-script', version: 1, ok: false, file, refusal: loaded.refusal });
+      return 1;
+    }
+    try {
+      const result = exportTimelineScript(loaded.doc, {
+        format: formatRaw as TimelineScriptFormat,
+        preferCommands,
+        sourceFile: loaded.path,
+        ...(outDocPath ? { outDocPath } : {}),
+      });
+      if (outPath) {
+        writeAtomicBytes(outPath, result.text);
+        writeOut({
+          schema: 'barocss-cad-export-script',
+          version: 1,
+          ok: true,
+          format: result.format,
+          out: resolve(outPath),
+          sha256: result.sha256,
+          metadata: result.metadata,
+        });
+      } else {
+        process.stdout.write(result.text);
+      }
+      return 0;
+    } catch (error) {
+      writeOut({ schema: 'barocss-cad-export-script', version: 1, ok: false, refusal: toCliRefusal(error, 'EXPORT_SCRIPT_FAILED') });
+      return 1;
+    }
+  }
+
   if (sub === 'commands') {
     const group = getFlagValue(rest, ['--group']);
     const id = getFlagValue(rest, ['--id']);
@@ -275,7 +357,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return serveStructuredMcp({ structured, ...(docPath ? { docPath } : {}) });
   }
 
-  if (sub === 'run') {
+  if (sub === 'run' || sub === 'replay-script') {
     return handleRun(rest);
   }
 

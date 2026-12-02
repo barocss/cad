@@ -38,7 +38,7 @@ export const scriptError = (code: ScriptErrorCode, message: string, line: number
 type TokenKind = 'num' | 'str' | 'name' | 'punct' | 'end';
 interface Token { kind: TokenKind; text: string; value?: number | string; line: number; col: number }
 const PUNCT = ['===', '!==', '==', '!=', '<=', '>=', '&&', '||', '(', ')', '[', ']', '{', '}', ',', '.', ':', ';', '=', '+', '-', '*', '/', '%', '<', '>', '!', '?'];
-const KEYWORDS = new Set(['const', 'for', 'of', 'if', 'else', 'true', 'false', 'let', 'var', 'function', 'while', 'return']);
+const KEYWORDS = new Set(['const', 'for', 'of', 'if', 'else', 'true', 'false', 'null', 'let', 'var', 'function', 'while', 'return']);
 
 export function lex(source: string): Token[] {
   if (source.length > SCRIPT_LIMITS.sourceChars) throw scriptError('LIMIT', `the script is ${source.length} characters (at most ${SCRIPT_LIMITS.sourceChars})`, 1, 1);
@@ -82,7 +82,7 @@ export function lex(source: string): Token[] {
 
 type Pos = { line: number; col: number };
 export type Expr = Pos & (
-  | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean } | { t: 'name'; name: string }
+  | { t: 'num'; v: number } | { t: 'str'; v: string } | { t: 'bool'; v: boolean } | { t: 'null' } | { t: 'name'; name: string }
   | { t: 'array'; items: Expr[] } | { t: 'object'; props: [string, Expr][] }
   | { t: 'member'; obj: Expr; prop: string } | { t: 'index'; obj: Expr; index: Expr } | { t: 'call'; callee: Expr; args: Expr[] }
   | { t: 'unary'; op: string; arg: Expr } | { t: 'binary'; op: string; left: Expr; right: Expr } | { t: 'cond'; test: Expr; then: Expr; else: Expr });
@@ -168,6 +168,7 @@ export function parse(source: string): Stmt[] {
       if (t.kind === 'str') return { t: 'str', v: t.value as string, line: t.line, col: t.col };
       if (t.kind === 'name') {
         if (t.text === 'true' || t.text === 'false') return { t: 'bool', v: t.text === 'true', line: t.line, col: t.col };
+        if (t.text === 'null') return { t: 'null', line: t.line, col: t.col };
         if (KEYWORDS.has(t.text)) throw scriptError('SYNTAX', `"${t.text}" cannot start an expression`, t.line, t.col);
         return { t: 'name', name: t.text, line: t.line, col: t.col };
       }
@@ -203,7 +204,7 @@ export function parse(source: string): Stmt[] {
 
 /** Handles: a feature the script made (or one there before, by id), a face, an edge, a body. */
 export type Handle = { h: 'feature'; id: string } | { h: 'face'; sel: unknown } | { h: 'edge'; sel: unknown } | { h: 'body'; key: string };
-export type Value = number | string | boolean | Value[] | { [k: string]: Value } | Handle | Builtin;
+export type Value = null | number | string | boolean | Value[] | { [k: string]: Value } | Handle | Builtin;
 type Builtin = { fn: string; self?: Handle };
 // (Handles and functions are told from a script's own objects by identity, not by their keys: `{h: 8}` is a value.)
 const MADE = new WeakSet<object>();
@@ -220,8 +221,8 @@ export interface ScriptHost {
   idAt(index: number): string | null;
   /** The body key of a feature's solid. */
   bodyOf(id: string): string;
-  /** Runs one tool call on the working part; the new features' ids, or the refusal. */
-  call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string } | { ok: false; why: string }>;
+  /** Runs one tool call on the working part; the new features' ids, optional created part id, or the refusal. */
+  call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }>;
 }
 export interface ScriptRun { calls: { line: number; tool: string; did: string; features: string[] }[]; names: Record<string, string> }
 
@@ -229,7 +230,10 @@ const PURE: Record<string, (args: number[]) => number> = {
   min: a => Math.min(...a), max: a => Math.max(...a), abs: a => Math.abs(a[0]), sqrt: a => Math.sqrt(a[0]), round: a => Math.round(a[0]),
   floor: a => Math.floor(a[0]), ceil: a => Math.ceil(a[0]), sin: a => Math.sin(a[0] * Math.PI / 180), cos: a => Math.cos(a[0] * Math.PI / 180), tan: a => Math.tan(a[0] * Math.PI / 180),
 };
-const SPECIAL = new Set(['range', 'face', 'edge', 'body', 'ref', 'node', 'feature', 'edit', 'remove', 'requirements', 'brief']);
+const SPECIAL = new Set([
+  'range', 'face', 'edge', 'body', 'ref', 'node', 'feature', 'edit', 'remove', 'requirements', 'brief',
+  'set_parameters', 'add_part', 'place_part', 'add_mate', 'lock_part', 'pattern_part', 'cut_parts', 'add_assembly_step', 'set_material',
+]);
 
 /** Runs a parsed script against the host. Throws a refusal (scriptError: typed, with its line) on the first problem. */
 export async function runScript(program: Stmt[], host: ScriptHost): Promise<ScriptRun> {
@@ -273,6 +277,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       case 'num': return e.v;
       case 'str': return e.v;
       case 'bool': return e.v;
+      case 'null': return null;
       case 'name': return lookup(e.name, e);
       case 'array': { const out: Value[] = []; for (const x of e.items) out.push(await evaluate(x)); if (out.length > SCRIPT_LIMITS.arrayItems) fail('LIMIT', `a list of more than ${SCRIPT_LIMITS.arrayItems}`, e); return out; }
       case 'object': { const out: Record<string, Value> = {}; for (const [k, x] of e.props) out[k] = await evaluate(x); return out; }
@@ -355,8 +360,34 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
         return fail('TYPE', 'node takes a feature id ("f3") or a node index', at);
       }
       case 'feature': {
-        if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) fail('TYPE', 'feature takes one feature node ({kind: …}, as add_features takes them)', at);
-        return tool('add_features', { features: [plain(args[0], at)] }, at);
+        if ((args.length !== 1 && args.length !== 2) || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
+          fail('TYPE', 'feature takes one feature node ({kind: …}, as add_features takes them)', at);
+        }
+        const toolArgs: Record<string, unknown> = { features: [plain(args[0], at)] };
+        if (args.length === 2) {
+          const opts = args[1];
+          if (!opts || typeof opts !== 'object' || Array.isArray(opts) || isHandle(opts)) fail('TYPE', 'feature options must be {part?}', at);
+          const p = (opts as Record<string, Value>).part;
+          if (p !== undefined) {
+            if (typeof p !== 'string' || !p) fail('TYPE', 'feature option part must be a non-empty string', at);
+            toolArgs.part = p;
+          }
+        }
+        return tool('add_features', toolArgs, at);
+      }
+      case 'set_parameters':
+      case 'add_part':
+      case 'place_part':
+      case 'add_mate':
+      case 'lock_part':
+      case 'pattern_part':
+      case 'cut_parts':
+      case 'add_assembly_step':
+      case 'set_material': {
+        if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
+          fail('TYPE', `${name} takes an argument object ({…})`, at);
+        }
+        return tool(name, plain(args[0], at) as Record<string, unknown>, at);
       }
       case 'edit': {
         const h = args[0]; if (!isHandle(h) || h.h !== 'feature') fail('TYPE', 'edit takes a feature and its new values', at);
@@ -375,15 +406,20 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       }
       case 'remove': { const h = args[0]; if (!isHandle(h) || h.h !== 'feature') fail('TYPE', 'remove takes a feature', at); await tool('delete_feature', { index: indexOf((h as { id: string }).id, at) }, at); return true; }
     }
-    // A command: an optional selection (a face, edge or feature, or a list of them) and optional values.
+    // A command: an optional selection (a face, edge or feature, or a list of them), optional values, and optional trailing {part}.
     const command = commandOf.get(name)!;
-    let selection: Value | undefined, values: Value | undefined;
+    let selection: Value | undefined, values: Value | undefined, partTarget: string | undefined;
+    const isPlainObj = (v: Value): v is Record<string, Value> => Boolean(v && typeof v === 'object' && !Array.isArray(v) && !isHandle(v) && !isFn(v));
+    if (args.length >= 2 && isPlainObj(args[args.length - 1]) && Object.keys(args[args.length - 1] as object).length === 1 && typeof (args[args.length - 1] as Record<string, Value>).part === 'string' && isPlainObj(args[args.length - 2])) {
+      partTarget = (args[args.length - 1] as Record<string, Value>).part as string;
+      args = args.slice(0, -1);
+    }
     for (const [i, a] of args.entries()) {
-      if (a && typeof a === 'object' && !Array.isArray(a) && !isHandle(a) && !isFn(a) && values === undefined && i === args.length - 1) values = a;
+      if (isPlainObj(a) && values === undefined && i === args.length - 1) values = a;
       else if (selection === undefined && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) selection = a;
       else fail('TYPE', `${name} takes a selection (faces, edges or features) and then {values}`, at.args[i]);
     }
-    const out: Record<string, unknown> = { command };
+    const out: Record<string, unknown> = { command, ...(partTarget ? { part: partTarget } : {}) };
     if (values) out.values = plain(values, at);
     if (selection !== undefined) {
       const faces: unknown[] = [], edges: unknown[] = [], bodies: string[] = [];
@@ -416,6 +452,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
     const r = await host.call(name, args);
     if (!r.ok) return fail('REFUSED', r.why, at);
     run.calls.push({ line: at.line, tool: name, did: r.did, features: r.added });
+    if (typeof r.part === 'string' && r.part) return r.part;
     return r.added.length ? made({ h: 'feature', id: r.added[r.added.length - 1] }) : true;
   }
 
@@ -423,7 +460,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
   return run;
 }
 
-const truthy = (v: Value) => v !== false && v !== 0 && v !== '';
+const truthy = (v: Value) => v !== false && v !== 0 && v !== '' && v !== null;
 const same = (a: Value, b: Value) => JSON.stringify(a) === JSON.stringify(b);
 function similar(name: string, known: string[]): string {
   const near = known.filter(k => k.startsWith(name.slice(0, 3)) || name.startsWith(k.slice(0, 3))).slice(0, 4);
