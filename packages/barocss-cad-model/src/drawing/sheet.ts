@@ -14,7 +14,7 @@ import { centerOfMassSymbolMarks, resolveCenterOfMass, type DrawingBodyMassSourc
 import { centreMarks } from './centres';
 import { ambiguousFrameDimensions } from './controls';
 import { applyLinearCrossingBreaks } from './crossingBreak';
-import { datumTargetConflicts } from './datumTargets';
+import { sheetDatumTargetConflicts } from './datumTargets';
 import { resolveDimension, type Resolved } from './dimensions';
 import { edgeConditionMarks, resolveEdgeCondition, type ResolvedEdgeCondition } from './edgeCondition';
 import { baselineGroupMarks, resolveBaselineGroup, type ResolvedBaselineGroup } from './baseline';
@@ -232,7 +232,7 @@ export function buildSheet(
     groups.push({ role: 'dimension', id: r.dim.id, view: r.dim.view, marks });
   }
   for (const d of settings.datums ?? []) { if (layout.views[d.view].hidden) continue; const marks = datumMarks(layout, views, d, p); if (marks) groups.push({ role: 'datum', id: d.id, view: d.view, marks }); }
-  const targetConflicts = datumTargetConflicts(settings.datumTargets ?? []);
+  const targetConflicts = sheetDatumTargetConflicts(settings.datumTargets, settings.sheetContext?.allDatumTargets);
   for (const d of settings.datumTargets ?? []) {
     if (targetConflicts.has(d) || layout.views[d.view].hidden) continue;
     const marks = datumTargetMarks(layout, views, d, p);

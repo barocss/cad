@@ -97,7 +97,15 @@ export function withManufacturingDrawing(s: DrawingSettings, args: Record<string
     const previous = sectionsOf(s), reserved = reservedSectionLetters(s);
     if (list.some(section => reserved.has(section.id) && !previous.some(old => old.id === section.id))) throw refusal('DRAWING_SECTION_REFERENCES', 'A new section cannot use a letter still named by an annotation, detail or sheet. Choose another letter or remove the old reference first.');
     const changed = sectionsOf(s).filter(old => !list.some(n => sameSection(n, old)));
-    if (s.dimensions.some(d => changed.some(c => d.view === `section:${c.id}`))) throw refusal('DRAWING_SECTION_REFERENCES', 'A changed or removed section has dimensions. Keep its definition or remove those dimensions explicitly first.');
+    const changedRefs = new Set(changed.map(c => `section:${c.id}`));
+    const nextSectionRefs = new Set(list.map(n => `section:${n.id}`));
+    if (
+      s.dimensions.some(d => changedRefs.has(d.view))
+      || (s.frames ?? []).some(f => f.view !== undefined && changedRefs.has(f.view))
+      || (s.details ?? []).some(d => changedRefs.has(d.view) && nextSectionRefs.has(d.view))
+    ) {
+      throw refusal('DRAWING_SECTION_REFERENCES', 'A changed or removed section has dimensions, geometric controls or detail views. Keep its definition or remove those references explicitly first.');
+    }
     // Snapshot nested section inputs; revolved false stays dropped as in saved files.
     next = withSections(next, list.map(x => {
       const { dir, half, steps, removed, revolved, ...rest } = x;
@@ -113,7 +121,7 @@ export function withManufacturingDrawing(s: DrawingSettings, args: Record<string
   // (DR-1: a detail's circle and parent are its dimensions' reference — changed or removed, refused while they have any;
   // its scale and place may change. Its parent section must be on the drawing.)
   if ('details' in args) {
-    const list = args.details as DrawingDetail[], same = (a: DrawingDetail, b: DrawingDetail) => a.id === b.id && a.view === b.view && a.center[0] === b.center[0] && a.center[1] === b.center[1] && a.radius === b.radius && a.shape === b.shape && a.width === b.width && a.height === b.height;
+    const list = args.details as DrawingDetail[], same = (a: DrawingDetail, b: DrawingDetail) => a.id === b.id && a.view === b.view && a.center[0] === b.center[0] && a.center[1] === b.center[1] && a.radius === b.radius && (a.shape ?? 'circle') === (b.shape ?? 'circle') && ((a.shape ?? 'circle') === 'circle' || (a.width === b.width && a.height === b.height));
     const previous = s.details ?? [], annotated = annotatedDetailLetters(s), reserved = reservedDetailLetters(s);
     if (previous.some(old => annotated.has(old.id) && !list.some(d => same(d, old)))) throw refusal('DRAWING_DETAIL_REFERENCES', 'A changed or removed detail has dimensions or geometric controls. Keep its view, centre and radius, or remove those annotations first.');
     if (list.some(d => reserved.has(d.id) && !previous.some(old => old.id === d.id))) throw refusal('DRAWING_DETAIL_REFERENCES', 'A new detail cannot use a letter still named by an annotation or sheet. Choose another letter or remove the old reference first.');

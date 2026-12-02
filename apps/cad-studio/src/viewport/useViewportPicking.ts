@@ -46,7 +46,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
   onDoubleClickFaceEdit?(face: { body: number; face: number }): void;
   onFilletPick?(hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; instance?: string }, additive: boolean): boolean;
   sectionPickRef: RefObject<SectionPick>;
-  sectionVertexPick: RefObject<{ pick(hit: { vertex?: { body: number; at: Vec3 } }): boolean }>;
+  sectionVertexPick?: RefObject<{ pick(hit: { vertex?: { body: number; at: Vec3 } }): boolean }>;
   nativePlanePickState: RefObject<{ midpointReady: boolean; insetReady: boolean }>;
   doc: StudioDoc; modelUnavailable: boolean; nativeVertexReady: boolean; activeStore: ReturnType<typeof createValueStore<Active | null>>;
   setActive: Dispatch<SetStateAction<Active | null>>; measure: MeasureTarget[] | null; assembly: ReturnType<typeof useAssembly>;
@@ -75,7 +75,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
 }) {
   const onPick = useCallback((hit: RevolveAxisHit & { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; edgeMesh?: BodyResult['mesh']; faceMesh?: BodyResult['mesh']; point: Vec3 | null; direct?: string; instance?: string; instanceFace?: { body: number; face: number }; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean) => {
     if (meshCirclePick?.current?.(hit)) return;
-    if (modelUnavailable || sectionVertexPick.current.pick(hit)) return;
+    if (modelUnavailable || sectionVertexPick?.current?.pick(hit)) return;
     const blocked = !!sectionRef.current || halvesShownRef.current;
     if (!blocked && hit.direct && retargetSweep({ path: hit.direct })) return;
     if (onReferenceFacePick(hit, blocked) || onRevolveAxisPick(hit, blocked) || onTransformFacePick(hit, blocked)) return;

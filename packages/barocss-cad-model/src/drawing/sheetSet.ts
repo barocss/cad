@@ -6,7 +6,7 @@ import { coverage, drawingIssues, duplicates, issueContext, type DrawingIssue, t
 import { buildSheet, sectionExtents, type Sheet, type SheetSection } from './sheet';
 import { forSheet, mergeSheet, sheetCount, sheetMap, sheetName, sheetSetIssues } from './sheets';
 import { layoutSheet, type SheetLayout } from './views';
-import { VIEW_IDS, type DrawingSettings, type DrawingViews } from './types';
+import { ALL_VIEW_IDS, type DrawingSettings, type DrawingViews } from './types';
 
 export interface BuiltSheet { settings: DrawingSettings; layout: SheetLayout; sheet: Sheet }
 /** Every sheet of the drawing, built from `meta` as `buildSheet` takes it. A drawing with one sheet gives that sheet. */
@@ -28,7 +28,10 @@ export interface SheetIssue { sheet: number; name: string; issue: Pick<DrawingIs
 export function setCoverage(settings: DrawingSettings, contexts: readonly IssueContext[]): SheetIssue[] {
   if (contexts.length < 2) return [];
   const at = sheetMap(settings), first = contexts[0], views = { ...first.layout.views };
-  for (const v of VIEW_IDS) views[v] = contexts[Math.min(at.get(v) ?? 0, contexts.length - 1)].layout.views[v];
+  for (const v of ALL_VIEW_IDS) {
+    const placed = contexts[Math.min(at.get(v) ?? 0, contexts.length - 1)].layout.views[v];
+    if (placed) views[v] = placed;
+  }
   const whole: IssueContext = { ...first, settings: { ...settings, sheetContext: undefined }, layout: { ...first.layout, views }, sheet: { ...first.sheet, dimensions: contexts.flatMap(c => c.sheet.dimensions), groups: contexts.flatMap(c => c.sheet.groups), sections: contexts.flatMap(c => c.sheet.sections ?? []), details: contexts.flatMap(c => c.sheet.details ?? []) } };
   delete whole.settings.sheetContext;
   return [...duplicates(whole), ...coverage(whole)].map(issue => { const k = issue.view ? at.get(issue.view) ?? 0 : 0; return { sheet: k + 1, name: sheetName(settings, k), issue }; });

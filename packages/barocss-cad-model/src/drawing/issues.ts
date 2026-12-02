@@ -8,7 +8,7 @@ import {
   type Placed, type Quad, type SheetInputs,
 } from './collision2d';
 import { ambiguousFrameDimensions, ambiguousFrameMessage, frameNotes, frameRules } from './controls';
-import { datumTargetConflicts, resolveDatumTarget } from './datumTargets';
+import { resolveDatumTarget, sheetDatumTargetConflicts } from './datumTargets';
 import { detailScale } from './detail';
 import { fmtMM, resolvePoint } from './dimensions';
 import { extensionJogGeometry } from './extensionJog';
@@ -444,7 +444,7 @@ export function drawingIssues(ctx: IssueContext): DrawingIssue[] {
     if (!result.ok) out.push({ code: result.code, severity: 'error', message: `Note ${note.id}: ${result.reason}`, notes: [note.id], view: note.leader.view });
     else if (layout.views[note.leader.view].hidden) out.push({ code: 'VIEW_NEEDED', severity: 'warning', message: `Note ${note.id}: its view is not shown.`, notes: [note.id], view: note.leader.view });
   }
-  const targetConflicts = datumTargetConflicts(settings.datumTargets ?? []);
+  const targetConflicts = sheetDatumTargetConflicts(settings.datumTargets, settings.sheetContext?.allDatumTargets);
   for (const d of settings.datumTargets ?? []) {
     const result = targetConflicts.has(d) ? { ok: false as const, code: 'DATUM_TARGET_DUPLICATE' as const, reason: 'The datum target id or letter-number is defined more than once.' } : resolveDatumTarget(ctx.views[d.view], d);
     if (!result.ok) out.push({ code: result.code, severity: 'error', message: `Datum target ${d.letter}${d.number}: ${result.reason}`, datumTargets: [d.id], view: d.view });

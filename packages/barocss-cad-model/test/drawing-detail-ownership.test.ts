@@ -79,3 +79,12 @@ test('a continuation-sheet collision skips the unresolved letter and moves only 
   assert.deepEqual(requestedB.dimensions, [diameter]);
   assert.deepEqual(requestedB.frames, [standalone]);
 });
+
+test('explicit shape=circle matches omitted circular detail on scale and placement edits while geometry changes remain refused', () => {
+  const original = { ...defaultDrawing(), details: [detail], frames: [standalone] };
+  const edited = withManufacturingDrawing(original, { details: [{ ...detail, shape: 'circle', scale: 4, at: [280, 90] }] });
+  assert.equal(edited.details?.[0].scale, 4);
+  assert.deepEqual(edited.details?.[0].at, [280, 90]);
+  assert.deepEqual(edited.frames, [standalone]);
+  assert.throws(() => withManufacturingDrawing(original, { details: [{ ...detail, shape: 'rect', width: 12, height: 12 }] }), /DRAWING_DETAIL_REFERENCES/);
+});

@@ -8823,8 +8823,7 @@ so it follows every change; the dimensions and notes you add are kept with it.
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
 - **Sheet size** is **A4 landscape** or **A3 landscape**. **Scale** is **Auto** or a fixed scale. **Projection** is
   **Third angle** or **First angle**.
-- The views are front, top, right and an isometric view, drawn as hidden-line projections. **Hidden lines**,
-  **Tangent edges** and **Centre lines** toggle what they show.
+- The orthographic views are **Front**, **Top**, and **Right**; pictorial views include **Isometric**, **Dimetric** (ISO 5456-3 `1 : 1 : 0.5`), and **Trimetric** (`25° / 30°`), all drawn as hidden-line projections. **Hidden lines**, **Tangent edges** and **Centre lines** toggle what they show. Orthographic dimensions, ordinate/baseline sets, datums, datum targets, standalone frames, broken views, detail views, and annotation leaders apply to orthographic views (and sections/details where supported), not to pictorial views (`iso`, `dimetric`, `trimetric`).
 - The title block carries the drawing's title and revision. **Next revision** steps it (A, B, …). When the model has
   changed since that revision, **Revision out of date** says so.
 - Beside your REV, the title block's **SRC** line names the document revision the sheet was drawn from, in every
@@ -8992,8 +8991,9 @@ the plane is edge-on, and the cut faces hatched.
   feature's axis, and its cutting line is drawn inclined.
 - **Export section DXF** writes one section on its own.
 
-When setting sections through the agent, a changed or removed section with dimensions gives
-`DRAWING_SECTION_REFERENCES`. Remove those dimensions explicitly before changing the section definition.
+When setting sections through the agent, a changed or removed section with dimensions, geometric control frames, or child detail views gives
+`DRAWING_SECTION_REFERENCES`. Remove those references explicitly before changing the section definition.
+In the 3D modelling viewport, persisted **Section views** (`sectionViews`) support up to `32` named views with `1` to `6` finite planes (`plane`, `planes`, `box`, or `cutout` modes) as display-only views that do not modify evaluated solid revision or model geometry. On drawing sheets, sections allow up to `20` ordered offset steps (`steps`) and explicit removed-section scale up to `1000:1`.
 
 ### Half and offset sections
 
@@ -9042,28 +9042,26 @@ hatch. Geometry behind the cutting plane is left out.
 
 ## Detail views
 
-A detail view enlarges a small region of a view or a section: the parent's exact projection, cut to a circle and drawn
+A detail view enlarges a small region of a view or a section: the parent's exact projection, clipped to a circle or rectangle and drawn
 at its own scale. Nothing is approximated except a section's hatch boundary.
 
 ![Detail B of a plate's hole at 5:1, at the sheet's top right; its circle and letter on the top view, and the DETAILS card with its scale](/shots/studio/drawings/detail-view.jpg)
 
-- **Adding one.** The **Detail view** tool (<kbd>E</kbd>): click the centre of what to enlarge on a view or a section,
-  then how far its circle reaches. It takes the next free letter from B; A stays the front section's.
-- **What is drawn.** On the parent, a thin circle and the detail's letter. The detail itself shows the parent's hidden
-  lines and a section's hatch, inside its circle, named as `DETAIL B (5:1)`.
+- **Adding one.** Choose **Circle** or **Rect** crop shape, then use **Detail view** (<kbd>E</kbd>): click the centre of what to enlarge on a front, top, right, or section view,
+  then click to set its circle radius or rectangle corner. It takes the next free letter from B; A stays reserved for the front section.
+- **What is drawn.** On the parent, a thin boundary circle or rectangle and the detail's letter. The detail itself shows the parent's hidden
+  lines and a section's hatch inside its boundary, named as `DETAIL B (5:1)`.
 - **Its scale.** **Auto** is the smallest standard scale at least twice the sheet's. Past 10:1 it is twice the sheet's.
-  The **DETAILS** card lists each detail with its scale, which you can set, and a button to remove it.
-- **Its place.** It's laid out in the first free room from the frame's top right. Drag it anywhere in its square to
-  move it.
-- **Dimensions.** They work in a detail as in a view. Their values come from the model, so a detail's dimension reads the true
+  The **DETAILS** card lists each detail with its scale (which you can set up to `1000:1`), a button to open the numerical **Edit crop** editor in model mm (disabled while annotations or another sheet reference the detail), and a button to remove it.
+- **Its place.** It's laid out in the first free room from the frame's top right. Drag it anywhere in its square or use **Auto-place** to return to automatic placement.
+- **Dimensions and frames.** They work in a detail as in a view. Their values come from the model, so a detail's dimension reads the true
   size, not the enlarged one.
-- **Issues.** `DETAIL_PARENT_MISSING`, when its view or section isn't on the sheet, and `DETAIL_EMPTY`, when its circle
-  holds nothing. Both are fixed by removing the detail with its dimensions. `DETAIL_NO_ROOM` has no automatic fix.
-- **The agent.** It sets them with `set_drawing`'s `details`, each `{ id, view, center, radius, scale?, at? }`. A list
-  replaces the details, and `[]` clears them. A detail's parent, centre or radius can't change while it has dimensions.
+- **Issues.** `DETAIL_PARENT_MISSING`, when its view or section isn't on the sheet, and `DETAIL_EMPTY`, when its crop
+  holds nothing. Both are fixed by removing the detail with its annotations (or moving an annotated empty detail boundary). `DETAIL_NO_ROOM` has no automatic fix.
+- **The agent.** It sets them with `set_drawing`'s `details`, each `{ id, view, center, radius, shape?, width?, height?, scale?, at? }`. A list
+  replaces the details, and `[]` clears them. A detail's parent, crop geometry (`center`, `radius`, `shape`, `width`, `height`) can't change while it has dimensions or frames.
 - **On another sheet.** A detail can be drawn on a different sheet than its parent (see Drawing sets below).
-- **Not yet:** centre and thread marks inside a detail, a rectangular or jagged boundary, and a detail of the isometric
-  view.
+- **Not yet:** jagged or freehand detail boundaries, centre and thread marks inside a detail, and a detail of a pictorial view (`iso`, `dimetric`, `trimetric`).
 
 ## Broken views
 
@@ -9154,17 +9152,14 @@ A datum target (ASME Y14.5 section 7.24) marks where a part touches its datum. O
 target has a datum letter (A to Z without I, O and Q) and a number from 1 to 99, unique per letter, such as A1. The
 symbol is a circle split by a horizontal line: the letter and number below, an area's size above.
 
-- **Point** marks one endpoint of a straight B-rep edge with an X. Click the endpoint; if endpoints overlap, choose the
-  exact edge and endpoint in the list. Circle centres and curved edges are not supported. **Details** has **Moveable
-  symbol** (point targets only). Following ASME Y14.5, the moveable datum target symbol is the circle drawn out to a
-  point by two lines tangent to it; the point faces away from the leader, so the leader never crosses it. A saved
-  point target with no recorded endpoint, or a number above 99, says what to repair before this can change.
-- **Line** is two points clicked in a view, drawn as a phantom (two-dot chain) line in that view with no X marks
+- **Point** marks one endpoint of a straight B-rep edge with an X (supporting up to `200` datum targets across the whole drawing, letters `A`–`Z` excluding `I`, `O`, `Q`, and numbers `1`–`99`). Click the endpoint; if endpoints overlap, choose the
+  exact edge and endpoint in the list. Circle centres and curved edges are not supported. Use **Apply target label** to edit the letter or number (unique across all sheets), **Move symbol** to relocate the symbol, **Moveable symbol** under **Details** (point targets only; draws tangent lines facing away from the leader), or **Reselect endpoint** to confirm a new endpoint. A saved point target with no recorded endpoint, or a number above 99, says what to repair before other point fields can change.
+- **Line** is two distinct points clicked in a view (`front`, `top`, `right`, or `iso`), drawn as a phantom (two-dot chain) line in that view with no X marks
   (following ASME; the X belongs to a point target); the leader ends on the line. With the **ISO** drawing standard
-  set it is drawn as ISO 5459 does: two X marks joined by a thin continuous line.
+  set it is drawn as ISO 5459 does: two X marks joined by a thin continuous line. Edit a line target's letter/number with **Apply target label** or its symbol placement with **Move symbol** (its fixed `from`/`to` endpoints stay intact; remove and re-add to place new view coordinates).
 - **Area** is a circle (**Ø**) or a rectangle (**Width**, **Height**), in model mm, centred on a clicked point. It is
   drawn with a phantom outline and 45° hatching at the view's scale; the leader ends at a dot inside it. Its size is
-  the upper half of the symbol (`Ø6` or `6×4`). Edit the size on the target's row.
+  the upper half of the symbol (`Ø6` or `6×4`). Edit the letter, number, and size (`d` or `w`/`h`) on the target's row and apply with **Apply target label**, or move the symbol with **Move symbol**.
 
 A point target records the endpoint and the current edge signature. If the edge changes, is missing, or cannot be
 identified, the saved target stays unresolved; it does not move to another edge or use the old hint as its point.
@@ -9215,10 +9210,10 @@ makes an empty Sheet 2, and a tab for each sheet switches the paper shown. Every
 layout, issues — applies to the sheet shown, and each edit is one undo step.
 
 - Which view is on which sheet. Under **Sheets** (a closed toggle in the panel) each view, removed section and detail has
-  a a *Move … to sheet* list list. The first sheet holds every view that no other sheet lists. A section that is not removed is
+  a *Move … to sheet* list. The first sheet holds every view that no other sheet lists. A section that is not removed is
   drawn in projection with its view, so it always stays on its view's sheet. A section or detail you move nowhere is on
-  its parent's sheet. A view lives on exactly one sheet. Ticking Right view or Isometric view while on a sheet moves
-  that view to the sheet shown.
+  its parent's sheet. A view lives on exactly one sheet. Ticking **Right view**, **Isometric view**, **Dimetric view**, or **Trimetric view** while on a sheet moves
+  that view to the sheet shown. Up to `12` sheets are supported per drawing.
 - Annotations follow their view. A dimension, datum feature, datum target, frame or note with a leader is on the sheet of
   the view it belongs to. A note without a leader stays on the sheet it was made on (a deleted sheet's notes go back to sheet 1).
   In v1, tables (the revision table, BOM and other source tables) and the title block's fields are on sheet 1.
@@ -9244,12 +9239,12 @@ layout, issues — applies to the sheet shown, and each edit is one undo step.
 - Delete sheet removes the sheet shown (not the first): its views go back to sheet 1, a detail or section to its parent's sheet, its notes to sheet 1. A sheet id that a note still names is not given to a new sheet.
 - Open. A file that lists a section or detail the drawing no longer has, or a section that is not removed, keeps the entry and the first sheet's issue list says so; the entry has no effect.
 - The agent. `drawing.set` (`set_drawing`) takes `sheets`, the sheets after the first: `{ id, name?, size?: A4|A3, scale?, views: [...] }`
-  with view ids `front`, `top`, `right`, `iso`, `section:B` (removed sections only) and `detail:C`. The list replaces the sheets; `[]`
+  with view ids `front`, `top`, `right`, `iso`, `dimetric`, `trimetric`, `section:B` (removed sections only) and `detail:C`. The list replaces the sheets; `[]`
   returns to one sheet. A view listed twice, an id that is not a view, a section or detail the drawing does not have, and a
   section that is not removed are refused with `DRAWING_OPTIONS`, in words that name the sheet and the view. The tool's own
   description is only a short hint, so use `describe` on the tool for the shape above.
 - Not yet: tables and balloons on a later sheet, a sheet-1 entry in the list, reordering sheets, an
-  all-sheets DXF, and a different title block on later sheets.
+  all-sheets DXF, and a different title block on later sheets. Also `pdfTextMode` (`text` default vs `outlines`) selects between selectable Type 1 Helvetica PDF text (which prints unsupported glyphs as `?`) and outline strokes.
 
 ## Issues
 
@@ -12819,10 +12814,12 @@ The wider roadmap does not clear recorded manufacturing holds, missing material 
 
 - **Auto-dimension** works on a part's sheet. An assembly's sheet keeps its BOM table and balloons.
   ([Drawings](/studio/drawings))
-- **Section forms.** Removed and revolved sections cannot also be half or offset. An aligned section can be removed,
-  but cannot be revolved. Turning the drawing with any of these four forms is refused with `SECTION_KIND`.
-- **Section placement.** A removed section with no free room reports `SECTION_NO_ROOM`. A revolved section with no
-  view to receive it reports `SECTION_NO_VIEW` and is not drawn. Neither has an automatic fix.
+- **Drawing standards & exports.** Choosing **ISO**, **ASME**, or **Not set** applies styling, text height (`3.5` mm vs `3` mm), arrowhead ratio, unidirectional vs aligned text, ISO 5459 vs ASME Y14.5 datum line targets, and `FRAME_RULE` advice, but does not certify external standards compliance. Selectable vector PDF text (`text` mode) substitutes characters outside the Type 1 Helvetica encoding with `?` (SVG and `outlines` PDF mode keep them). DXF coordinates stay in sheet mm and write defaults without forcing external readers to regenerate display units on edit.
+- **Section forms & 3D section views.** Removed and revolved sections cannot also be half or offset. An aligned section can be removed,
+  but cannot be revolved. Turning the drawing with any of these four forms is refused with `SECTION_KIND`. Offset sections allow up to `20` increasing steps; changing sections referenced by dimensions, frames, or child details (or removing sections referenced by dimensions or frames) is refused with `DRAWING_SECTION_REFERENCES`, while removing a section referenced by a child detail is refused with `DRAWING_DETAIL_PARENT`. Viewport persisted 3D `sectionViews` are display-only (`1` to `6` finite planes, at most `32` views).
+- **Section & detail placement.** A removed section with no free room reports `SECTION_NO_ROOM`. A revolved section with no
+  view to receive it reports `SECTION_NO_VIEW` and is not drawn. Neither has an automatic fix. Detail views support circular (`circle`) and rectangular (`rect`) boundaries on `front`, `top`, `right`, and `section:<id>` (not jagged outlines, internal centre/thread marks, or pictorial parents `iso`, `dimetric`, `trimetric`); editing an annotated detail's parent or crop geometry is refused with `DRAWING_DETAIL_REFERENCES`.
+- **Pictorial views, annotations & multi-sheet limits.** `iso`, `dimetric`, and `trimetric` views lay out across sheets and export to SVG/PDF/DXF, but do not host dimensions, ordinate/baseline sets, datums, datum targets, details, breaks, or leaders. Broken views require manual `[from, to]` axis intervals and do not apply automatically or inside detail/pictorial views. Point datum targets bind to straight-edge endpoints (`min`/`max` + signature) and report `DATUM_TARGET_UNVERIFIED` or `DATUM_TARGET_LOST` until explicitly reselected; line/area targets use fixed view coordinates. Up to `12` total sheets (`MAX_SHEETS`), `200` datums/targets/frames/tables, letters `A`–`Z` excluding `I, O, Q`, target numbers `1`–`99`, and `0`–`6` decimal places are supported, with cross-sheet duplicate ID/label diagnosis (`DATUM_TARGET_DUPLICATE`).
   ([Removed and revolved sections](/studio/drawings#removed-and-revolved-sections))
 
 ## The agent
