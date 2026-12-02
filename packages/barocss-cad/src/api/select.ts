@@ -3,7 +3,9 @@
 // from its display mesh — and the queries hand back the persistent names a feature stores. No string selectors
 // (CadQuery's ">Z"): every filter is a typed method. Each query is immutable: a filter returns a new query.
 import type { Brep } from '../brep/brep-core.js';
+import { readFaceGeometry } from '../brep/analytic-surface.js';
 import type { BrepMesh, BrepMeshFace } from '../brep/brep-tessellate.js';
+import { geometryScaleMM } from '../numeric-policy.js';
 import { refuse } from './refusal.js';
 
 /** A point or direction, mm, Z up: the facades' one shape (api-conventions §10.2), the same tuple gpu's core/geometry-types.ts declares. */
@@ -320,14 +322,27 @@ export function brepSelection(brep: Brep, mesh: BrepMesh): BodyQuery {
     edges.push({ names: [e.name ?? e.id], straight, axis, a: [a[0], a[1], a[2]], b: [b[0], b[1], b[2]], faces: [faceName.get(uses[0])!, faceName.get(uses[1])!] });
     for (const f of uses) { const l = edgesOfFace.get(f); if (l) l.push(k); else edgesOfFace.set(f, [k]); }
   }
+  const faceById = new Map(brep.faces.map(f => [f.id, f]));
   const P = mesh.positions, N = mesh.normals;
   const faces: FaceInfo[] = mesh.faces.map(f => {
     const v0 = f.vertexOffset * 3, centroid: [number, number, number] = [0, 0, 0];
     for (let v = f.vertexOffset; v < f.vertexOffset + f.vertexCount; v++) { centroid[0] += P[v * 3]; centroid[1] += P[v * 3 + 1]; centroid[2] += P[v * 3 + 2]; }
     const n = Math.max(1, f.vertexCount);
+    let kind: FaceInfo['kind'] = f.kind === 'planar' ? 'plane' : 'curved';
+    let normal: Vec3 = kind === 'plane' ? unit([N[v0], N[v0 + 1], N[v0 + 2]]) : [0, 0, 0];
+    if (kind !== 'plane') {
+      const native = faceById.get(f.faceId);
+      if (native) {
+        try {
+          const scaleMM = native.surface.kind === 'surface' ? Math.max(1, geometryScaleMM(...native.surface.controlPoints)) : 1;
+          const g = readFaceGeometry(native, scaleMM);
+          if (g.kind === 'plane') { kind = 'plane'; normal = unit(g.n); }
+        } catch { /* general or invalid surface stays curved */ }
+      }
+    }
     return {
-      name: faceName.get(f.faceId) ?? f.faceId, kind: f.kind === 'planar' ? 'plane' : 'curved',
-      normal: f.kind === 'planar' ? unit([N[v0], N[v0 + 1], N[v0 + 2]]) : [0, 0, 0],
+      name: faceName.get(f.faceId) ?? f.faceId, kind,
+      normal,
       centroid: [centroid[0] / n, centroid[1] / n, centroid[2] / n], edges: edgesOfFace.get(f.faceId) ?? [],
     };
   });

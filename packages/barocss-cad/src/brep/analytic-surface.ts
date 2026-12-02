@@ -408,7 +408,7 @@ function analyticConsistentWithFace(face: BrepFace, tol: number): boolean {
  * Convex-hull safety relies on strictly positive finite weights; interior D1 samples reject folded planar maps.
  */
 function planarNurbsOf(S: Surface, sign: 1 | -1, tol: number): Plane | null {
-  if (S.degreeU < 2 || S.degreeV < 2) return null;
+  if (S.degreeU < 1 || S.degreeV < 1) return null;
   const rows = S.controlPoints, weights = S.weights;
   if (rows.length < 2 || !rows[0] || rows[0].length < 2) return null;
   let sx = 0, sy = 0, sz = 0, count = 0;
@@ -580,7 +580,7 @@ export function readFaceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry {
     const s = face.sense === 'forward' ? 1 : -1;
     return { kind: 'plane', o: plane.origin, n: [plane.normal[0] * s, plane.normal[1] * s, plane.normal[2] * s] };
   }
-  const s = surfaceOf(face, linearToleranceMM(scaleMM) * 10);
+  const s = surfaceOf(face, linearToleranceMM(scaleMM) * 10, true);
   if (s.kind === 'plane') return { kind: 'plane', o: s.o, n: s.n };
   if (s.kind === 'cylinder') return { kind: 'cylinder', c: s.c, a: s.a, r: s.r, out: s.s };
   return { kind: 'other' };
