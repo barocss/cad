@@ -95,9 +95,14 @@ test('text relief preserves bound dimensions and current-schema recipe through n
   assert.deepEqual(doc, before);
 });
 
-test('precomposed Korean components and local holes all seat into one physical base', async () => {
+test('precomposed and NFD Korean components and local holes all seat identically into one physical base', async () => {
   for (const file of ['nanum-gothic/NanumGothic-Regular.ttf', 'nanum-myeongjo/NanumMyeongjo-Regular.ttf']) for (const mode of ['emboss', 'engrave'] as const) {
-    const font = await realFont(file), seed = base(), doc = captured(seed, { ...recipe(seed, font, mode, '가한'), tolerance: 0.01 }), result = native(doc);
+    const font = await realFont(file), seed = base();
+    const nfcDoc = captured(seed, { ...recipe(seed, font, mode, '가한'), tolerance: 0.01 });
+    const nfdText = '가한'.normalize('NFD');
+    const nfdDoc = captured(seed, { ...recipe(seed, font, mode, nfdText), tolerance: 0.01 });
+    const result = native(nfcDoc);
+    const nfdResult = native(nfdDoc);
     const generated = result.nativeDoc.features.slice(toPartDocument(seed).features.length), sketches = generated.filter(feature => feature.kind === 'sketch');
     // Independent fontTools containment observations: 가 has 2 components; 한 has 5 components and one hole.
     assert.equal(sketches.length, 7); assert.equal(generated.length, 8);
@@ -105,7 +110,9 @@ test('precomposed Korean components and local holes all seat into one physical b
     for (const sketch of sketches) if ('holes' in sketch && sketch.holes) holes += sketch.holes.length;
     assert.equal(holes, 1);
     assert.equal(result.output.brep.bodies.length, 1); assert.ok(mode === 'emboss' ? result.volume > 12000 : result.volume < 12000);
-    assert.equal(doc.nodes.at(-1)!.kind, 'text-relief');
+    assert.equal(nfdResult.volume, result.volume, `${file} ${mode}: NFD volume matches NFC`);
+    assert.equal(nfdDoc.nodes.at(-1)!.kind, 'text-relief');
+    assert.equal((nfdDoc.nodes.at(-1) as TextReliefNode).text, nfdText, `${file} ${mode}: original NFD string preserved`);
   }
 });
 

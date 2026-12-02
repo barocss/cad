@@ -9,6 +9,7 @@ import {
 } from '@barocss/cad';
 import { resolveDim } from '../../doc/dim';
 import type { LoopSegment, SketchTextItem } from '../../doc/types';
+import { nextHangulLayoutScalar } from './layoutText';
 import { readFontSource } from './source';
 import type { TrueTypeFont } from './trueType';
 
@@ -102,10 +103,9 @@ export function explodeFontText(
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
   for (let offset = 0; offset < text.length;) {
-    const codePoint = text.codePointAt(offset)!;
-    if ((codePoint >= 0xd800 && codePoint <= 0xdfff) || codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f)) {
-      fail('FONT_EXPLODE_INPUT', 'Only printable Unicode scalars are accepted.');
-    }
+    const { codePoint, nextOffset } = nextHangulLayoutScalar(text, offset, () =>
+      fail('FONT_EXPLODE_INPUT', 'Only printable Unicode scalars are accepted.'),
+    );
     if (glyphs.length >= MAX_SCALARS) fail('FONT_EXPLODE_BUDGET', 'Text run exceeds fixed scalar budget.');
     if (glyphs.length) originX = finiteCoord(originX + tracking);
     const glyph = font.glyph(codePoint);
@@ -142,7 +142,7 @@ export function explodeFontText(
       cubicCurves: exploded.cubicCurves,
     });
     originX = finiteCoord(originX + advance);
-    offset += codePoint > 0xffff ? 2 : 1;
+    offset = nextOffset;
   }
 
   return {

@@ -1,5 +1,6 @@
 import { BarocssError } from '@barocss/cad/api';
 import { booleanCurveRegions, CadNumericPolicy, isCurvedArrangementError, locateInRegion, type CurveRegion2, type CurveSegment2 } from '@barocss/cad';
+import { nextHangulLayoutScalar } from './layoutText';
 import type { TrueTypeFont, TrueTypeGlyph, TrueTypePoint } from './trueType';
 
 /** Internal, line-only approximation of one static TrueType scalar run. No document node is added. */
@@ -246,7 +247,8 @@ function componentsOf(glyph: TrueTypeGlyph, scale: number, origin: number, flatn
  * Input contours must pass the simple, separated-boundary guards. Adjacent control hulls must be
  * separable at their common endpoint. Composite overlap, contact, and uncertain
  * near-gaps are refused. This is a polygon approximation, not a native quadratic or topology certificate.
- * Unicode scalars are laid out without shaping, kerning, normalization, or hinting. Glyphs are not unioned.
+ * Canonically equivalent Hangul conjoining jamo sequences are composed to precomposed syllables on a
+ * layout copy; no general shaping, kerning, compatibility folding, or hinting is performed. Glyphs are not unioned.
  */
 export function buildFontProfiles(font: TrueTypeFont, text: string, options: FontProfileOptions): FontProfileRun {
   if (!font || typeof font.glyph !== 'function' || !font.metrics || !Number.isFinite(font.metrics.unitsPerEm) || font.metrics.unitsPerEm <= 0) fail('FONT_PROFILE_INPUT', 'A parsed static TrueType font is required.');
@@ -258,8 +260,9 @@ export function buildFontProfiles(font: TrueTypeFont, text: string, options: Fon
   const glyphs: FontProfileGlyph[] = [], scale = size / font.metrics.unitsPerEm, work: Work = { raw: 0, segments: 0, output: 0, pairs: 0 };
   let origin = 0;
   for (let offset = 0; offset < text.length;) {
-    const codePoint = text.codePointAt(offset)!;
-    if (codePoint >= 0xd800 && codePoint <= 0xdfff || codePoint < 0x20 || codePoint >= 0x7f && codePoint <= 0x9f) fail('FONT_PROFILE_INPUT', 'Only printable Unicode scalars are accepted in a single font run.');
+    const { codePoint, nextOffset } = nextHangulLayoutScalar(text, offset, () =>
+      fail('FONT_PROFILE_INPUT', 'Only printable Unicode scalars are accepted in a single font run.'),
+    );
     if (glyphs.length >= MAX_SCALARS) fail('FONT_PROFILE_BUDGET', 'The font run exceeds the fixed scalar budget.');
     if (glyphs.length) origin = coordinate(origin + tracking);
     const glyph = font.glyph(codePoint), advance = glyph.advance * scale;
@@ -267,7 +270,7 @@ export function buildFontProfiles(font: TrueTypeFont, text: string, options: Fon
     const components = componentsOf(glyph, scale, origin, tolerance, work);
     glyphs.push({ codePoint, glyphId: glyph.glyphId, origin: [origin, 0], advance, components });
     origin = coordinate(origin + advance);
-    offset += codePoint > 0xffff ? 2 : 1;
+    offset = nextOffset;
   }
   return { advance: origin, glyphs };
 }

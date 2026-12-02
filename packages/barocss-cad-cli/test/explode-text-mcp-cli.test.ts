@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { emptyDoc, withNode, type SketchNode } from '@barocss/cad-model/engine/doc';
-import { pinBlobs } from '@barocss/cad-model/engine/blobs';
-import { fontFromBytes } from '@barocss/cad-model/engine/font/source';
+import { fontFromBytes } from '@barocss/cad-model/api';
+import { emptyDoc, pinBlobs, withNode, type SketchNode } from '@barocss/cad-model/doc';
 import { saveBcadDocumentSafe } from '../src/refusal.ts';
 import { buildCommandsSchemas } from '../src/schemas.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const BIN_PATH = resolve(import.meta.dirname, '../bin/barocss-cad.mjs');
 const FONT_PATH = resolve(REPO_ROOT, 'apps/cad-studio/test/fixtures/fonts/abeezee/ABeeZee-Regular.ttf');
+const NANUM_FONT_PATH = resolve(REPO_ROOT, 'apps/cad-studio/test/fixtures/fonts/nanum-gothic/NanumGothic-Regular.ttf');
 
 interface RpcResponse {
   jsonrpc: '2.0';
@@ -162,4 +162,35 @@ test('CLI commands schema and MCP expose explode-text end-to-end', async t => {
     selection: { sketches: [0] },
   });
   assert.equal(explodedB.isError, false, JSON.stringify(explodedB));
+
+  // 3. Open persisted Korean NFD text sketch .bcad and explode -> extrude -> check via MCP
+  const nanumBytes = new Uint8Array(readFileSync(NANUM_FONT_PATH));
+  const nanumFont = await fontFromBytes(nanumBytes, { filename: 'NanumGothic-Regular.ttf' });
+  t.after(pinBlobs([nanumFont.blob]));
+
+  const koNfdDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'text',
+    texts: [{ text: '한글'.normalize('NFD'), font: nanumFont, size: 14, at: [8, 12], tolerance: 0.02 }],
+  } as SketchNode);
+  const bcadKo = join(workDir, 'text-sketch-ko-nfd.bcad');
+  await saveBcadDocumentSafe(bcadKo, koNfdDoc);
+
+  const openedKo = await client.callTool('doc_open', { path: bcadKo });
+  assert.equal(openedKo.isError, false, JSON.stringify(openedKo));
+
+  const explodedKo = await client.callTool('feature_add', {
+    command: 'explode-text',
+    values: { target: '0', curveMode: 'arcs-and-lines' },
+  });
+  assert.equal(explodedKo.isError, false, JSON.stringify(explodedKo));
+
+  const extrudedKo = await client.callTool('feature_add', {
+    feature: { kind: 'extrude', sketch: 0, height: 4 },
+  });
+  assert.equal(extrudedKo.isError, false, JSON.stringify(extrudedKo));
+
+  const checkedKo = await client.callTool('check');
+  assert.equal(checkedKo.isError, false, JSON.stringify(checkedKo));
+  assert.equal((checkedKo.structuredContent.brep as { valid: boolean }).valid, true);
 });
