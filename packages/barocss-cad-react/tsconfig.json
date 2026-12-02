@@ -10,6 +10,8 @@
     ],
     "strict": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-cad-react.tsbuildinfo",
     "skipLibCheck": true,
     "baseUrl": ".",
     "paths": {

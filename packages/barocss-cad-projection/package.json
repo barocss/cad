@@ -26,7 +26,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "type-check": "tsc --noEmit -p .",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-projection.tsbuildinfo",
     "build:library": "node scripts/build.mjs",
     "test": "node scripts/test.mjs",
     "test:fast": "node scripts/test.mjs --fast",

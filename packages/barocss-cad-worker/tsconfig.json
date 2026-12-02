@@ -5,6 +5,8 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-cad-worker.tsbuildinfo",
     "skipLibCheck": true,
     "lib": [
       "ES2022",

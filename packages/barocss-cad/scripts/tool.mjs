@@ -19,5 +19,8 @@ if (mode === 'build:fast') {
   execFileSync(process.execPath, [resolve(root, 'scripts/check-deps.mjs'), '--check', '--pkg', '@barocss/cad'], { stdio: 'inherit' });
 } else {
   if (mode === 'build') rmSync(resolve(import.meta.dirname, '../dist'), {recursive:true,force:true});
-  execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json', ...(mode === 'type-check' ? ['--noEmit'] : [])], { stdio: 'inherit' });
+  const extraArgs = mode === 'type-check'
+    ? ['--noEmit', '--incremental', '--tsBuildInfoFile', '../../.tsbuild/standalone/barocss-cad.tsbuildinfo']
+    : [];
+  execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json', ...extraArgs], { stdio: 'inherit' });
 }

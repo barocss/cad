@@ -6,6 +6,8 @@
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-studio-ui.tsbuildinfo",
     "skipLibCheck": true,
     "lib": [
       "ES2022",

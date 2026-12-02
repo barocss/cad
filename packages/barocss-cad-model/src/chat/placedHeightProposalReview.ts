@@ -4,14 +4,24 @@ import type { PartInstance, StudioDoc } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { placementOf, type Mat3 } from '../engine/placement';
 import type { Proposal } from '../engine/schema/proposals';
-import { taskTarget, type TaskPlanError } from '../team/taskPlan';
+import { taskTarget, type TaskShape, type TaskValue } from '../team/taskPlan';
 import { digestOf } from '../util/digest';
 import { isObj } from '../util/guards';
 import { proposalRevisionOf } from './proposals';
 import { isCurrentRequirement, requirementEvidenceOf } from './requirementEvidence';
 import type { Evaluate } from './toolKit';
 
-type Plate = Exclude<ReturnType<typeof taskTarget>, TaskPlanError>;
+interface TaskTarget {
+  instance: PartInstance;
+  index: number;
+  shape: TaskShape;
+  height: number;
+  value: TaskValue;
+  body: string;
+  holeFace?: string;
+  heightParameter?: string;
+}
+type Plate = TaskTarget;
 function plateOf(doc: StudioDoc, occurrence: PartInstance): Plate | undefined {
   const part = occurrence.doc;
   const feature = part.nodes[1]?.id;

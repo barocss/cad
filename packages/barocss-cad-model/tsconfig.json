@@ -5,6 +5,8 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.tsbuild/standalone/barocss-cad-model.tsbuildinfo",
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "lib": [

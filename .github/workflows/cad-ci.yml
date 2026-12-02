@@ -23,8 +23,15 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Cache TypeScript incremental build & declaration boundaries
+        uses: actions/cache@v4
+        with:
+          path: .tsbuild
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
+            tsbuildinfo-${{ runner.os }}-
       - run: pnpm check:deps
-      - run: pnpm build:library
       - run: pnpm type-check
 
   build:
@@ -61,7 +68,6 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:library
       - run: pnpm --filter @barocss/casual-studio-app test
       - run: pnpm --filter @barocss/cad test:api-smoke
       - run: pnpm --filter @barocss/cad-model test api-variable-fillet
