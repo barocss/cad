@@ -912,20 +912,32 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
   const pB = assertFinitePoint(options.b.origin, 'b.origin');
   const nB = assertFiniteUnit(options.b.normal, 'b.normal', ConstructionPlaneDiagnosticCode.MIDPLANE_NOT_PLANAR);
 
-  const cVec = cross(nA, nB);
+  // Align unit normals so n1 · n2 >= 0; the primary bisector is then (n1 + n2) · p = d1 + d2
+  // when pA and pB lie in the acute-normal sector, or (n1 - n2) · p = d1 - d2 across an obtuse wedge.
+  const n1 = nA;
+  const n2 = dot(nA, nB) >= 0 ? nB : scale(nB, -1);
+  const cVec = cross(n1, n2);
   const sinAngle = len(cVec);
+  const deltaP = sub(pB, pA);
 
-  if (sinAngle <= 1e-5) {
-    // Parallel planes
-    const sep = Math.abs(dot(sub(pB, pA), nA));
+  if (sinAngle <= 1e-12) {
+    // Truly parallel planes: coincident only when separation along the normal is within tolerance.
+    const uAvg = unit(add(n1, n2));
+    const sep = Math.abs(dot(deltaP, uAvg));
     if (sep <= tol) {
       throw new ConstructionPlaneError(
         ConstructionPlaneDiagnosticCode.MIDPLANE_COINCIDENT,
         '[MIDPLANE_COINCIDENT] Selected planes are coincident and have no unique midplane.',
       );
     }
+    if (options.alternate) {
+      throw new ConstructionPlaneError(
+        ConstructionPlaneDiagnosticCode.INVALID_INPUT,
+        '[INVALID_INPUT] Alternate bisector requires non-parallel planes.',
+      );
+    }
     const origin = lerp(pA, pB, 0.5);
-    const nOriented = dot(sub(pB, pA), nA) >= 0 ? nA : scale(nA, -1);
+    const nOriented = dot(deltaP, uAvg) >= 0 ? uAvg : scale(uAvg, -1);
     const normal = options.flip ? scale(nOriented, -1) : nOriented;
     return {
       plane: buildOrthonormalPlaneFrame(origin, normal),
@@ -933,48 +945,38 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
     };
   }
 
-  // Non-parallel intersecting planes: solve closest point q on intersection line L to centroid
+  // Non-parallel intersecting planes:
+  // uPlus  = unit(n1 + n2) has ||n1 + n2|| >= sqrt(2) (no cancellation).
+  // uMinus = unit(n1 - n2) === uPlus × lDir (avoids 1 - cos(theta) cancellation at shallow angles).
   const lDir = scale(cVec, 1 / sinAngle);
+  const sPlus = add(n1, n2);
+  const lenPlus = len(sPlus);
+  const uPlus = scale(sPlus, 1 / lenPlus);
+  const uMinus = unit(cross(uPlus, lDir));
+
+  // Signed offsets of pB from Plane A (s1) and pA from Plane B (s2) select the wedge sector
+  // without computing the intersection point q via 1 - (n1 · n2)^2.
+  const s1 = dot(n1, deltaP);
+  const s2 = dot(n2, deltaP);
+  const plusIsPrimary = Math.abs(s1) <= tol || Math.abs(s2) <= tol || s1 * s2 >= 0;
+  const usePlus = options.alternate ? !plusIsPrimary : plusIsPrimary;
+
   const cMid = lerp(pA, pB, 0.5);
-  const dA = dot(pA, nA);
-  const dB = dot(pB, nB);
-  const k = dot(nA, nB);
-  const det = 1 - k * k;
-  const c1 = (dA - k * dB) / det;
-  const c2 = (dB - k * dA) / det;
-  const q = add(add(scale(nA, c1), scale(nB, c2)), scale(lDir, dot(cMid, lDir)));
+  // Project cMid onto the exact bisector plane:
+  //   uPlus  · cMid - (d1 + d2)/||n1 + n2|| = (sinAngle / lenPlus^2) * (uMinus · (pB - pA))
+  //   uMinus · cMid - (d1 - d2)/||n1 - n2|| = (lenPlus^2 / (4 * sinAngle)) * (uPlus · (pB - pA))
+  const baseNormal = usePlus ? uPlus : uMinus;
+  const signedErr = usePlus
+    ? (sinAngle / (lenPlus * lenPlus)) * dot(uMinus, deltaP)
+    : ((lenPlus * lenPlus) / (4 * sinAngle)) * dot(uPlus, deltaP);
+  const origin = sub(cMid, scale(baseNormal, signedErr));
 
-  const bDiff = unit(sub(nA, nB));
-  const bSum = unit(add(nA, nB));
+  let normal = baseNormal;
+  if (dot(deltaP, normal) < 0) normal = scale(normal, -1);
+  if (options.flip) normal = scale(normal, -1);
 
-  // Pick the bisector separating pA and pB inside their acute/wedge sector.
-  const vA = sub(sub(pA, q), scale(lDir, dot(sub(pA, q), lDir)));
-  const vB = sub(sub(pB, q), scale(lDir, dot(sub(pB, q), lDir)));
-  let primary = bDiff;
-  let secondary = bSum;
-  if (len(vA) > tol && len(vB) > tol) {
-    const wedgeMid = add(unit(vA), unit(vB));
-    if (Math.abs(dot(bSum, wedgeMid)) < Math.abs(dot(bDiff, wedgeMid))) {
-      primary = bSum;
-      secondary = bDiff;
-    }
-  } else {
-    const sepDiff = dot(sub(pA, q), bDiff) * dot(sub(pB, q), bDiff);
-    const sepSum = dot(sub(pA, q), bSum) * dot(sub(pB, q), bSum);
-    if (sepSum < sepDiff) {
-      primary = bSum;
-      secondary = bDiff;
-    }
-  }
-
-  let chosen = options.alternate ? secondary : primary;
-  if (dot(sub(pB, pA), chosen) < 0) chosen = scale(chosen, -1);
-  if (options.flip) chosen = scale(chosen, -1);
-
-  // Project centroid cMid onto bisector (q, chosen) so origin sits centered & equidistant.
-  const origin = sub(cMid, scale(chosen, dot(sub(cMid, q), chosen)));
   return {
-    plane: buildOrthonormalPlaneFrame(origin, chosen, lDir),
+    plane: buildOrthonormalPlaneFrame(origin, normal, lDir),
     parallel: false,
   };
 }

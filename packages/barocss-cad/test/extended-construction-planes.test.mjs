@@ -13,8 +13,10 @@ import {
   extractCurvedSurfaceCarrier,
   extractPlanarSupport,
   faceGeometry,
+  loadCadPart,
   outputOf,
   reevaluate,
+  saveCadPart,
 } from '../dist/index.js';
 
 const deg = d => (d * Math.PI) / 180;
@@ -349,4 +351,307 @@ test('downstream sketch -> extrude -> hole on cylinder tangent-plane and associa
 
   const boxPlanar = extractPlanarSupport(solidBrep(snap1, 'box'), ['box.top']);
   assert.ok(Math.abs(boxPlanar.normal[2] - 1) <= 1e-12);
+});
+
+function pointOnPlaneAtXY(plane, x, y) {
+  const n = plane.normal;
+  const d = dot3(plane.origin, n);
+  const z = (d - n[0] * x - n[1] * y) / n[2];
+  return [x, y, z];
+}
+
+function pointOnPlaneAtYZ(plane, y, z) {
+  const n = plane.normal;
+  const d = dot3(plane.origin, n);
+  const x = (d - n[1] * y - n[2] * z) / n[0];
+  return [x, y, z];
+}
+
+test('#1272: evaluateMidplane preserves shallow nonparallel tilts (0.0005 deg, 0.001 deg, 0.03 deg, 1e-9 rad) without flattening or cancellation', () => {
+  // 1. Exact #1272 reproduction: 6000x3000 plates, A at Z=0, B at [0,0,10] tilted 0.0005 deg around Y
+  for (const sign of [-1, 1]) {
+    const theta = sign * deg(0.0005);
+    const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+    const planeB = { origin: [0, 0, 10], normal: [Math.sin(theta), 0, Math.cos(theta)] };
+    const mid = evaluateMidplane({ a: planeA, b: planeB });
+    assert.equal(mid.parallel, false);
+    assertOrthonormalPlane(mid.plane);
+
+    const expectedSlope = -Math.tan(theta / 2);
+    const actualSlope = -mid.plane.normal[0] / mid.plane.normal[2];
+    assert.ok(Math.abs(actualSlope - expectedSlope) <= 1e-12, `slope mismatch: ${actualSlope} vs ${expectedSlope}`);
+
+    for (const x of [-3000, 0, 3000]) {
+      for (const y of [-1500, 0, 1500]) {
+        const pt = pointOnPlaneAtXY(mid.plane, x, y);
+        const dA = distToPlane(pt, planeA);
+        const dB = distToPlane(pt, planeB);
+        assert.ok(Math.abs(dA - dB) <= 1e-10, `sign=${sign} x=${x} y=${y}: dA=${dA} != dB=${dB}`);
+      }
+    }
+
+    const ptLeft = pointOnPlaneAtXY(mid.plane, -3000, 0);
+    const ptRight = pointOnPlaneAtXY(mid.plane, 3000, 0);
+    // Must not flatten to Z=5: half-angle rise/drop across +-3000 mm is ~0.013090 mm
+    assert.ok(Math.abs(ptLeft[2] - 5) > 0.01, `midplane must not flatten at X=-3000 (z=${ptLeft[2]})`);
+    assert.ok(Math.abs(ptRight[2] - 5) > 0.01, `midplane must not flatten at X=+3000 (z=${ptRight[2]})`);
+    assert.ok(Math.abs(distToPlane(ptLeft, planeA) - distToPlane(ptLeft, planeB)) <= 1e-10);
+    assert.ok(Math.abs(distToPlane(ptRight, planeA) - distToPlane(ptRight, planeB)) <= 1e-10);
+  }
+
+  // 2. Shared origin Z=0 with 0.0005 deg tilt: intersects along Y axis, MUST NOT throw MIDPLANE_COINCIDENT
+  {
+    const theta = deg(0.0005);
+    const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+    const planeB = { origin: [0, 0, 0], normal: [-Math.sin(theta), 0, Math.cos(theta)] };
+    const mid = evaluateMidplane({ a: planeA, b: planeB });
+    assert.equal(mid.parallel, false);
+    assertOrthonormalPlane(mid.plane);
+    assert.ok(distToPlane(mid.plane.origin, planeA) <= 1e-12);
+    assert.ok(distToPlane(mid.plane.origin, planeB) <= 1e-12);
+    for (const x of [-3000, 3000]) {
+      const pt = pointOnPlaneAtXY(mid.plane, x, 0);
+      assert.ok(Math.abs(distToPlane(pt, planeA) - distToPlane(pt, planeB)) <= 1e-10);
+      assert.ok(Math.abs(pt[2] - x * Math.tan(theta / 2)) <= 1e-9);
+    }
+  }
+
+  // 3. Angular precision controls (0.001 deg, 0.03 deg, 1e-9 rad) with zero 1 - k*k cancellation
+  for (const theta of [deg(0.001), deg(0.03), 1e-9]) {
+    for (const zSep of [0, 10]) {
+      const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+      const planeB = { origin: [0, 0, zSep], normal: [Math.sin(theta), 0, Math.cos(theta)] };
+      const mid = evaluateMidplane({ a: planeA, b: planeB });
+      assert.equal(mid.parallel, false);
+      assertOrthonormalPlane(mid.plane, 1e-12);
+      assert.ok(
+        Math.abs(distToPlane(mid.plane.origin, planeA) - distToPlane(mid.plane.origin, planeB)) <= 1e-11,
+        `origin residual too high at theta=${theta}, zSep=${zSep}`,
+      );
+      for (const x of [-3000, 3000]) {
+        const pt = pointOnPlaneAtXY(mid.plane, x, 0);
+        assert.ok(
+          Math.abs(distToPlane(pt, planeA) - distToPlane(pt, planeB)) <= 1e-10,
+          `plate residual too high at theta=${theta}, zSep=${zSep}, x=${x}`,
+        );
+      }
+      // Verify exact normal sin(theta/2) accuracy even at 1e-9 rad
+      assert.ok(Math.abs(mid.plane.normal[0] - Math.sin(theta / 2)) <= 1e-14);
+    }
+  }
+
+  // 4. Reversed normals (n2 = -n1) at shallow angles produce the same bisector plane
+  {
+    const theta = deg(0.0005);
+    const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+    const planeB = { origin: [0, 0, 10], normal: [-Math.sin(theta), 0, -Math.cos(theta)] };
+    const mid = evaluateMidplane({ a: planeA, b: planeB });
+    assert.equal(mid.parallel, false);
+    assertOrthonormalPlane(mid.plane);
+    for (const x of [-3000, 3000]) {
+      const pt = pointOnPlaneAtXY(mid.plane, x, 0);
+      assert.ok(Math.abs(distToPlane(pt, planeA) - distToPlane(pt, planeB)) <= 1e-10);
+    }
+    assert.ok(Math.abs(Math.abs(mid.plane.normal[0]) - Math.sin(theta / 2)) <= 1e-12);
+  }
+
+  // 5. Parallel 0 deg / 10 mm control and truly coincident 0 deg / 0 mm refusal
+  {
+    const parallelMid = evaluateMidplane({
+      a: { origin: [0, 0, 0], normal: [0, 0, 1] },
+      b: { origin: [120, -45, 10], normal: [0, 0, 1] },
+    });
+    assert.equal(parallelMid.parallel, true);
+    assertOrthonormalPlane(parallelMid.plane);
+    assert.ok(Math.abs(parallelMid.plane.origin[2] - 5) <= 1e-12);
+    assert.ok(Math.abs(Math.abs(parallelMid.plane.normal[2]) - 1) <= 1e-12);
+
+    assert.throws(() => evaluateMidplane({
+      a: { origin: [0, 0, 0], normal: [0, 0, 1] },
+      b: { origin: [3000, -1500, 0], normal: [0, 0, -1] },
+    }), err => err instanceof ConstructionPlaneError && err.code === 'MIDPLANE_COINCIDENT');
+
+    assert.throws(() => evaluateMidplane({
+      a: { origin: [0, 0, 0], normal: [0, 0, 1] },
+      b: { origin: [0, 0, 0], normal: [5e-13, 0, 1] },
+    }), err => err instanceof ConstructionPlaneError && err.code === 'MIDPLANE_COINCIDENT');
+  }
+
+  // 6. Alternate bisector behavior: orthogonal plane for shallow non-parallel, clean refusal for parallel
+  {
+    const theta = deg(0.0005);
+    const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+    const planeB = { origin: [0, 0, 0], normal: [Math.sin(theta), 0, Math.cos(theta)] };
+    const prim = evaluateMidplane({ a: planeA, b: planeB });
+    const alt = evaluateMidplane({ a: planeA, b: planeB, alternate: true });
+    assert.equal(alt.parallel, false);
+    assertOrthonormalPlane(alt.plane);
+    assert.ok(Math.abs(dot3(prim.plane.normal, alt.plane.normal)) <= 1e-12);
+    assert.ok(Math.abs(alt.plane.normal[2] - (-Math.sin(theta / 2)) * Math.sign(alt.plane.normal[0])) <= 1e-12
+      || Math.abs(Math.abs(alt.plane.normal[2]) - Math.sin(theta / 2)) <= 1e-12);
+    const ptZ = pointOnPlaneAtYZ(alt.plane, 0, 1000);
+    assert.ok(Math.abs(distToPlane(ptZ, planeA) - distToPlane(ptZ, planeB)) <= 1e-10);
+
+    // Non-zero separation alternate bisector still places origin equidistantly on the intersection plane
+    const planeB10 = { origin: [0, 0, 10], normal: [Math.sin(deg(0.001)), 0, Math.cos(deg(0.001))] };
+    const prim10 = evaluateMidplane({ a: planeA, b: planeB10 });
+    const alt10 = evaluateMidplane({ a: planeA, b: planeB10, alternate: true });
+    assert.ok(Math.abs(dot3(prim10.plane.normal, alt10.plane.normal)) <= 1e-12);
+    assert.ok(Math.abs(distToPlane(alt10.plane.origin, planeA) - distToPlane(alt10.plane.origin, planeB10)) <= 1e-9);
+
+    // Parallel non-coincident planes have no alternate orthogonal bisector -> clean refusal
+    assert.throws(() => evaluateMidplane({
+      a: { origin: [0, 0, 0], normal: [0, 0, 1] },
+      b: { origin: [0, 0, 10], normal: [0, 0, 1] },
+      alternate: true,
+    }), err => err instanceof ConstructionPlaneError && err.code === 'INVALID_INPUT');
+  }
+
+  // 7. Adjacent box corner faces select the internal separating bisector cleanly
+  {
+    const side1 = { origin: [90, 10, 15], normal: [1, 0, 0] };
+    const top = { origin: [70, 10, 30], normal: [0, 0, 1] };
+    const cornerMid = evaluateMidplane({ a: side1, b: top });
+    assert.equal(cornerMid.parallel, false);
+    assertOrthonormalPlane(cornerMid.plane);
+    // Internal bisector x - z = 60 passes through the edge (90, 10, 30) and separates side1 & top
+    assert.ok(distToPlane([90, 10, 30], cornerMid.plane) <= 1e-12);
+    assert.ok(distToPlane([70, 10, 10], cornerMid.plane) <= 1e-12);
+    assert.ok(Math.abs(distToPlane(cornerMid.plane.origin, side1) - distToPlane(cornerMid.plane.origin, top)) <= 1e-12);
+  }
+});
+
+test('#1272: named-face -> Midplane -> sketch -> extrude preserves 0.0005 deg tilt and re-evaluates upstream angle edits', () => {
+  const doc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: { TiltRad: deg(0.0005), SepZ: 10 },
+    features: [
+      { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [-3000, -1500], max: [3000, 1500] },
+      { id: 'plateA', kind: 'extrude', sketch: 'skA', from: -10, height: 10 },
+      {
+        id: 'planeB',
+        kind: 'plane-at-angle',
+        axis: { origin: [0, 0, { parameter: 'SepZ' }], direction: [0, -1, 0] },
+        angle: { parameter: 'TiltRad' },
+      },
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', planeRef: 'planeB', min: [-1500, -3000], max: [1500, 3000] },
+      { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 10 },
+      { id: 'mid', kind: 'midplane', a: { target: 'plateA', faces: ['plateA.top'] }, b: { target: 'plateB', faces: ['plateB.bottom'] } },
+      { id: 'midSk', kind: 'sketch', profile: 'rectangle', planeRef: 'mid', min: [-1500, -3000], max: [1500, 3000] },
+      { id: 'midPlate', kind: 'extrude', sketch: 'midSk', height: 2 },
+    ],
+  };
+
+  const verifyEquidistant = (snap, thetaRad, zSep, faceBName = 'plateB.bottom', faceAName = 'plateA.top') => {
+    const outA = outputOf(snap, 'plateA');
+    const outB = outputOf(snap, 'plateB');
+    const outMid = outputOf(snap, 'midPlate');
+    assert.equal(checkBrep(outMid.brep, { strict: true }).valid, true);
+
+    const gA = faceGeometry(outA.brep.faces.find(f => f.name === faceAName));
+    const gB = faceGeometry(outB.brep.faces.find(f => f.name === faceBName));
+    const gMid = faceGeometry(outMid.brep.faces.find(f => f.name === 'midPlate.bottom'));
+    assert.equal(gA.kind, 'plane');
+    assert.equal(gB.kind, 'plane');
+    assert.equal(gMid.kind, 'plane');
+
+    const plA = { origin: gA.o, normal: gA.n };
+    const plB = { origin: gB.o, normal: gB.n };
+    const bottomFace = outMid.brep.faces.find(f => f.name === 'midPlate.bottom');
+    const bottomLoopIds = new Set(bottomFace.loops);
+    const coedgeEdgeIds = new Set(
+      outMid.brep.coedges.filter(c => bottomLoopIds.has(c.loop)).map(c => c.edge),
+    );
+    const vertIds = new Set(
+      outMid.brep.edges.filter(e => coedgeEdgeIds.has(e.id)).flatMap(e => e.vertices),
+    );
+    const corners = outMid.brep.vertices.filter(v => vertIds.has(v.id)).map(v => v.point);
+    assert.equal(corners.length, 4);
+    for (const pt of corners) {
+      if (Math.abs(thetaRad) > 0) {
+        assert.ok(Math.abs(pt[0]) > 2900, `expected corner near X=+-3000, got ${pt[0]}`);
+      } else {
+        assert.ok(Math.abs(pt[0]) > 1400 && Math.abs(pt[1]) > 2900);
+      }
+      const dA = distToPlane(pt, plA);
+      const dB = distToPlane(pt, plB);
+      assert.ok(Math.abs(dA - dB) <= 1e-7, `corner ${JSON.stringify(pt)}: dA=${dA} vs dB=${dB}`);
+    }
+    if (Math.abs(thetaRad) > 0) {
+      assert.ok(Math.abs(Math.abs(gMid.n[0]) - Math.sin(Math.abs(thetaRad) / 2)) <= 1e-11);
+    } else {
+      assert.ok(Math.abs(gMid.o[2] - zSep / 2) <= 1e-10);
+    }
+  };
+
+  // Initial 0.0005 deg / 10 mm separation (also verify native barocss-cad-part save/load JSON roundtrip)
+  const snap0005 = evaluateCadPart(doc);
+  verifyEquidistant(snap0005, deg(0.0005), 10);
+  const reloaded0005 = loadCadPart(saveCadPart(snap0005));
+  verifyEquidistant(reloaded0005, deg(0.0005), 10);
+
+  // Exact #1272 literal reproduction: two 6000x3000x1 mm plates with explicit plane B, named bottom faces, ±3000 mm sketch
+  const theta1272 = deg(0.0005);
+  const exactReproDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [-3000, -1500], max: [3000, 1500] },
+      { id: 'plateA', kind: 'extrude', sketch: 'skA', height: 1 },
+      {
+        id: 'skB',
+        kind: 'sketch',
+        profile: 'rectangle',
+        plane: {
+          origin: [0, 0, 10],
+          normal: [-Math.sin(theta1272), 0, Math.cos(theta1272)],
+          xAxis: [Math.cos(theta1272), 0, Math.sin(theta1272)],
+        },
+        min: [-3000, -1500],
+        max: [3000, 1500],
+      },
+      { id: 'plateB', kind: 'extrude', sketch: 'skB', height: 1 },
+      { id: 'mid', kind: 'midplane', a: { target: 'plateA', faces: ['plateA.bottom'] }, b: { target: 'plateB', faces: ['plateB.bottom'] } },
+      { id: 'midSk', kind: 'sketch', profile: 'rectangle', planeRef: 'mid', min: [-3000, -3000], max: [3000, 3000] },
+      { id: 'midPlate', kind: 'extrude', sketch: 'midSk', height: 1 },
+    ],
+  };
+  const reproSnap = loadCadPart(saveCadPart(evaluateCadPart(exactReproDoc)));
+  verifyEquidistant(reproSnap, theta1272, 10, 'plateB.bottom', 'plateA.bottom');
+
+  // Upstream edit -> 0.03 deg / 10 mm
+  const snap03 = reevaluate(snap0005, { parameters: { TiltRad: deg(0.03), SepZ: 10 } });
+  verifyEquidistant(snap03, deg(0.03), 10);
+
+  // Upstream edit -> 0 deg / 10 mm (parallel control)
+  const snap0 = reevaluate(snap03, { parameters: { TiltRad: 0, SepZ: 10 } });
+  verifyEquidistant(snap0, 0, 10);
+
+  // Shared origin Z=0 with 0.0005 deg tilt succeeds and bisects cleanly
+  const snapShared = reevaluate(snap0, { parameters: { TiltRad: deg(0.0005), SepZ: 0 } });
+  verifyEquidistant(snapShared, deg(0.0005), 0);
+
+  // Also verify via rotate feature on a 6000x3000 solid at 0.0005 deg
+  const rotDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [-3000, -1500], max: [3000, 1500] },
+      { id: 'plateA', kind: 'extrude', sketch: 'skA', from: -10, height: 10 },
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [-3000, -1500], max: [3000, 1500] },
+      { id: 'plateBRaw', kind: 'extrude', sketch: 'skB', height: 10 },
+      { id: 'plateBRot', kind: 'rotate', target: 'plateBRaw', axis: 'y', angle: 0.0005, pivot: [0, 0, 0] },
+      { id: 'plateB', kind: 'translate', target: 'plateBRot', offset: [0, 0, 10] },
+      { id: 'mid', kind: 'midplane', a: { target: 'plateA', faces: ['plateA.top'] }, b: { target: 'plateB', faces: ['plateBRaw.bottom'] } },
+      { id: 'midSk', kind: 'sketch', profile: 'rectangle', planeRef: 'mid', min: [-1500, -3000], max: [1500, 3000] },
+      { id: 'midPlate', kind: 'extrude', sketch: 'midSk', height: 2 },
+    ],
+  };
+  verifyEquidistant(evaluateCadPart(rotDoc), deg(0.0005), 10, 'plateBRaw.bottom');
 });
