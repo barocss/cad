@@ -13,7 +13,7 @@ import { refusal } from '../engine/refusal';
 import { elementNotes, withElementNotes } from './elementCallouts';
 import { autoDimensions, holesOf, levels, retainedDimensions, type AutoDimensionReport } from './auto';
 import { roundIn, type Resolved } from './dimensions';
-import { drawingIssues, fixAll, issueContext, quadsOverlap, segmentHitsQuad, SegmentGrid, textBox, type DrawingIssue, type IssueContext, type Quad, type SheetInputs } from './issues';
+import { drawingIssues, fixAll, issueContext, quadsOverlap, segmentHitsQuad, textBox, type DrawingIssue, type IssueContext, type Quad, type SheetInputs } from './issues';
 import { presetFor } from './standard';
 import { basicBox, dimensionMarks, frameMarks, placementOf, sectionExtents, type Mark } from './sheet';
 import { ORIENTATIONS, SCALES, layoutSheet, scaleLabel, viewsFor, type Orientation } from './views';
@@ -108,43 +108,278 @@ const LABEL_STEP_MM = 2;
 const labelIssue = (x: DrawingIssue) => x.code === 'TEXT_OVERLAP' || x.code === 'TEXT_OVER_LINES' || x.code === 'OFF_SHEET';
 const rectangle = ([x0, y0, x1, y1]: readonly number[]): Quad => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 
-/** Segments of the display list, including arrow boundaries; arcs use the issue checker's angular subdivision. */
-function labelSegments(marks: readonly Mark[]): [XY, XY][] {
-  const out: [XY, XY][] = [];
+interface LabelArcTrig {
+  readonly n: number;
+  readonly cos: Float64Array;
+  readonly sin: Float64Array;
+}
+
+const FULL_LABEL_ARC: LabelArcTrig = (() => {
+  const n = 32, cos = new Float64Array(n + 1), sin = new Float64Array(n + 1);
+  for (let k = 0; k <= n; k++) {
+    const t = (2 * Math.PI) * k / n;
+    cos[k] = Math.cos(t);
+    sin[k] = Math.sin(t);
+  }
+  return { n, cos, sin };
+})();
+
+const labelArcCache = new Map<string, LabelArcTrig>();
+const labelRingT0 = [NaN, NaN, NaN, NaN], labelRingT1 = [NaN, NaN, NaN, NaN];
+const labelRingVal: (LabelArcTrig | undefined)[] = [undefined, undefined, undefined, undefined];
+let labelRingCursor = 0;
+
+function labelArcTable(t0: number, t1: number): LabelArcTrig {
+  if (t0 === 0 && t1 === 2 * Math.PI) return FULL_LABEL_ARC;
+  for (let i = 0; i < 4; i++) {
+    if (labelRingT0[i] === t0 && labelRingT1[i] === t1) return labelRingVal[i]!;
+  }
+  const key = `${t0},${t1}`;
+  let entry = labelArcCache.get(key);
+  if (!entry) {
+    if (labelArcCache.size >= 128) labelArcCache.clear();
+    const n = Math.max(2, Math.ceil(Math.abs(t1 - t0) / (Math.PI / 16)));
+    const cos = new Float64Array(n + 1), sin = new Float64Array(n + 1);
+    for (let k = 0; k <= n; k++) {
+      const t = t0 + (t1 - t0) * k / n;
+      cos[k] = Math.cos(t);
+      sin[k] = Math.sin(t);
+    }
+    entry = { n, cos, sin };
+    labelArcCache.set(key, entry);
+  }
+  labelRingT0[labelRingCursor] = t0;
+  labelRingT1[labelRingCursor] = t1;
+  labelRingVal[labelRingCursor] = entry;
+  labelRingCursor = (labelRingCursor + 1) & 3;
+  return entry;
+}
+
+/** Append all 2D line segments from marks (including arrow boundaries and arc subdivisions) to out. */
+function appendLabelSegments(marks: readonly Mark[], out: [XY, XY][]): void {
   for (const m of marks) {
     if (m.kind === 'line') out.push([m.a, m.b]);
     else if (m.kind === 'polyline' || m.kind === 'fill') {
       for (let k = 1; k < m.points.length; k++) out.push([m.points[k - 1], m.points[k]]);
       if (m.kind === 'fill' && m.points.length) out.push([m.points[m.points.length - 1], m.points[0]]);
     } else if (m.kind === 'arc') {
-      const n = Math.max(2, Math.ceil(Math.abs(m.t1 - m.t0) / (Math.PI / 16)));
-      const at = (t: number): XY => [m.center[0] + m.u[0] * Math.cos(t) + m.v[0] * Math.sin(t), m.center[1] + m.u[1] * Math.cos(t) + m.v[1] * Math.sin(t)];
-      for (let k = 1; k <= n; k++) out.push([at(m.t0 + (m.t1 - m.t0) * (k - 1) / n), at(m.t0 + (m.t1 - m.t0) * k / n)]);
+      const { n, cos, sin } = labelArcTable(m.t0, m.t1);
+      const cx = m.center[0], cy = m.center[1], ux = m.u[0], uy = m.u[1], vx = m.v[0], vy = m.v[1];
+      let prev: XY = [cx + ux * cos[0] + vx * sin[0], cy + uy * cos[0] + vy * sin[0]];
+      for (let k = 1; k <= n; k++) {
+        const p: XY = [cx + ux * cos[k] + vx * sin[k], cy + uy * cos[k] + vy * sin[k]];
+        out.push([prev, p]);
+        prev = p;
+      }
     }
   }
-  return out;
+}
+
+function quadBounds(q: Quad): [number, number, number, number] {
+  let x0 = q[0][0], y0 = q[0][1], x1 = x0, y1 = y0;
+  for (let k = 1; k < 4; k++) {
+    const x = q[k][0], y = q[k][1];
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  return [x0, y0, x1, y1];
+}
+
+function anyQuadOverlaps(b: Quad, bx0: number, by0: number, bx1: number, by1: number, qs: readonly Quad[], aabbs: Float64Array, margin: number): boolean {
+  const pad = margin + 1e-6;
+  for (let i = 0; i < qs.length; i++) {
+    const o = i * 4;
+    if (bx1 < aabbs[o] - pad || bx0 > aabbs[o + 2] + pad || by1 < aabbs[o + 1] - pad || by0 > aabbs[o + 3] + pad) continue;
+    if (quadsOverlap(b, qs[i], margin)) return true;
+  }
+  return false;
+}
+
+function anySegmentHitsQuad(a: XY, b: XY, sx0: number, sy0: number, sx1: number, sy1: number, qs: readonly Quad[], aabbs: Float64Array, margin: number): boolean {
+  const pad = margin + 1e-6;
+  for (let i = 0; i < qs.length; i++) {
+    const o = i * 4;
+    if (sx1 < aabbs[o] - pad || sx0 > aabbs[o + 2] + pad || sy1 < aabbs[o + 1] - pad || sy0 > aabbs[o + 3] + pad) continue;
+    if (segmentHitsQuad(a, b, qs[i], margin)) return true;
+  }
+  return false;
+}
+
+const clearanceCellKey = (x: number, y: number) => ((x + 32768) & 0xffff) * 65536 + ((y + 32768) & 0xffff);
+
+class LazyClearanceGrid {
+  private readonly cells = new Map<number, number[]>();
+  private readonly globals: number[] = [];
+  private readonly marks: Mark[] = [];
+  private readonly boxes: Float64Array;
+  private readonly segCache: ([XY, XY][] | undefined)[];
+  private readonly seen: Uint32Array;
+  private stamp = 0;
+
+  constructor(groups: IssueContext['sheet']['groups'], id: string, controls: ReadonlySet<string | undefined>, private readonly size = 10) {
+    for (const g of groups) {
+      if (g.role === 'frame' || g.role === 'title') continue;
+      if (g.role === 'dimension' && g.id === id) continue;
+      if (g.role === 'control' && controls.has(g.id)) continue;
+      for (const m of g.marks) {
+        if (m.kind === 'line' || m.kind === 'polyline' || m.kind === 'fill' || m.kind === 'arc') {
+          this.marks.push(m);
+        }
+      }
+    }
+    this.boxes = new Float64Array(this.marks.length * 4);
+    this.segCache = new Array(this.marks.length);
+    this.seen = new Uint32Array(this.marks.length);
+    for (let i = 0; i < this.marks.length; i++) {
+      const m = this.marks[i];
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      if (m.kind === 'line') {
+        x0 = m.a[0] < m.b[0] ? m.a[0] : m.b[0]; x1 = m.a[0] > m.b[0] ? m.a[0] : m.b[0];
+        y0 = m.a[1] < m.b[1] ? m.a[1] : m.b[1]; y1 = m.a[1] > m.b[1] ? m.a[1] : m.b[1];
+      } else if (m.kind === 'arc') {
+        const rx = Math.hypot(m.u[0], m.v[0]), ry = Math.hypot(m.u[1], m.v[1]);
+        x0 = m.center[0] - rx; x1 = m.center[0] + rx;
+        y0 = m.center[1] - ry; y1 = m.center[1] + ry;
+      } else if (m.kind === 'polyline' || m.kind === 'fill') {
+        for (let k = 0; k < m.points.length; k++) {
+          const px = m.points[k][0], py = m.points[k][1];
+          if (px < x0) x0 = px; if (px > x1) x1 = px;
+          if (py < y0) y0 = py; if (py > y1) y1 = py;
+        }
+      }
+      if (!Number.isFinite(x0)) continue;
+      const off = i * 4;
+      this.boxes[off] = x0; this.boxes[off + 1] = y0; this.boxes[off + 2] = x1; this.boxes[off + 3] = y1;
+      const gx0 = Math.floor(x0 / size), gx1 = Math.floor(x1 / size);
+      const gy0 = Math.floor(y0 / size), gy1 = Math.floor(y1 / size);
+      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 64) {
+        this.globals.push(i);
+      } else {
+        for (let x = gx0; x <= gx1; x++) for (let y = gy0; y <= gy1; y++) {
+          const k = clearanceCellKey(x, y), c = this.cells.get(k);
+          if (c) c.push(i); else this.cells.set(k, [i]);
+        }
+      }
+    }
+  }
+
+  private hitMark(idx: number, box: Quad, bx0: number, by0: number, bx1: number, by1: number): boolean {
+    const off = idx * 4;
+    if (this.boxes[off + 2] < bx0 || this.boxes[off] > bx1 || this.boxes[off + 3] < by0 || this.boxes[off + 1] > by1) return false;
+    const m = this.marks[idx];
+    if (m.kind === 'line') return segmentHitsQuad(m.a, m.b, box);
+    let segs = this.segCache[idx];
+    if (!segs) {
+      segs = [];
+      appendLabelSegments([m], segs);
+      this.segCache[idx] = segs;
+    }
+    for (let k = 0; k < segs.length; k++) {
+      const [p, q] = segs[k];
+      const sx0 = p[0] < q[0] ? p[0] : q[0], sx1 = p[0] > q[0] ? p[0] : q[0];
+      const sy0 = p[1] < q[1] ? p[1] : q[1], sy1 = p[1] > q[1] ? p[1] : q[1];
+      if (sx1 < bx0 || sx0 > bx1 || sy1 < by0 || sy0 > by1) continue;
+      if (segmentHitsQuad(p, q, box)) return true;
+    }
+    return false;
+  }
+
+  hits(box: Quad, bx0: number, by0: number, bx1: number, by1: number): boolean {
+    this.stamp++;
+    if (this.stamp >= 0xfffffff0) { this.seen.fill(0); this.stamp = 1; }
+    const st = this.stamp;
+    for (let i = 0; i < this.globals.length; i++) {
+      const idx = this.globals[i];
+      if (this.seen[idx] === st) continue;
+      this.seen[idx] = st;
+      if (this.hitMark(idx, box, bx0, by0, bx1, by1)) return true;
+    }
+    const gx0 = Math.floor(bx0 / this.size), gx1 = Math.floor(bx1 / this.size);
+    const gy0 = Math.floor(by0 / this.size), gy1 = Math.floor(by1 / this.size);
+    for (let x = gx0; x <= gx1; x++) for (let y = gy0; y <= gy1; y++) {
+      const c = this.cells.get(clearanceCellKey(x, y));
+      if (!c) continue;
+      for (let i = 0; i < c.length; i++) {
+        const idx = c[i];
+        if (this.seen[idx] === st) continue;
+        this.seen[idx] = st;
+        if (this.hitMark(idx, box, bx0, by0, bx1, by1)) return true;
+      }
+    }
+    return false;
+  }
 }
 
 /** Fixed obstacles for one dimension, in sheet mm. Its own control frame moves with it. */
 function labelClearance(ctx: IssueContext, id: string, view: DimView): (marks: Mark[]) => boolean {
   const controls = new Set(ctx.settings.frames?.filter(f => f.dim === id).map(f => f.id));
-  const held = ctx.sheet.groups.filter(g => g.role !== 'frame' && g.role !== 'title' && !(g.role === 'dimension' && g.id === id) && !(g.role === 'control' && controls.has(g.id!)));
-  const boxes = held.flatMap(g => g.marks.flatMap(m => m.kind === 'text' ? [textBox(m)] : []));
-  boxes.push(...(ctx.sheet.tables ?? []).map(t => rectangle(t.box)));
-  const grid = new SegmentGrid(labelSegments(held.flatMap(g => g.marks)));
+  const boxes: Quad[] = [];
+  for (const g of ctx.sheet.groups) {
+    if (g.role === 'frame' || g.role === 'title') continue;
+    if (g.role === 'dimension' && g.id === id) continue;
+    if (g.role === 'control' && controls.has(g.id!)) continue;
+    for (const m of g.marks) {
+      if (m.kind === 'text') boxes.push(textBox(m));
+    }
+  }
+  for (const t of ctx.sheet.tables ?? []) boxes.push(rectangle(t.box));
+  const grid = new LazyClearanceGrid(ctx.sheet.groups, id, controls);
   const host = ctx.sheet.sections?.find(s => s.form === 'revolved' && `section:${s.id}` === view)?.on;
-  const areas = ALL_VIEW_IDS.filter(v => v !== view && v !== host && ctx.layout.views[v] && !ctx.layout.views[v]!.hidden).map(v => ctx.layout.views[v]!.box)
-    .concat((ctx.layout.sections ?? []).filter(v => `section:${v.section}` !== view).map(v => v.box),
-      (ctx.sheet.sections ?? []).filter(v => v.form === 'removed' && `section:${v.id}` !== view).map(v => v.placement.box),
-      (ctx.sheet.details ?? []).filter(v => `detail:${v.id}` !== view).map(v => v.placement.box)).map(rectangle);
+  const areas: Quad[] = [];
+  for (const v of ALL_VIEW_IDS) {
+    if (v !== view && v !== host && ctx.layout.views[v] && !ctx.layout.views[v]!.hidden) {
+      areas.push(rectangle(ctx.layout.views[v]!.box));
+    }
+  }
+  for (const v of ctx.layout.sections ?? []) if (`section:${v.section}` !== view) areas.push(rectangle(v.box));
+  for (const v of ctx.sheet.sections ?? []) if (v.form === 'removed' && `section:${v.id}` !== view) areas.push(rectangle(v.placement.box));
+  for (const v of ctx.sheet.details ?? []) if (`detail:${v.id}` !== view) areas.push(rectangle(v.placement.box));
+  const boxAabbs = new Float64Array(boxes.length * 4);
+  for (let i = 0; i < boxes.length; i++) {
+    const [ax0, ay0, ax1, ay1] = quadBounds(boxes[i]);
+    boxAabbs[i * 4] = ax0; boxAabbs[i * 4 + 1] = ay0; boxAabbs[i * 4 + 2] = ax1; boxAabbs[i * 4 + 3] = ay1;
+  }
+  const areaAabbs = new Float64Array(areas.length * 4);
+  for (let i = 0; i < areas.length; i++) {
+    const [ax0, ay0, ax1, ay1] = quadBounds(areas[i]);
+    areaAabbs[i * 4] = ax0; areaAabbs[i * 4 + 1] = ay0; areaAabbs[i * 4 + 2] = ax1; areaAabbs[i * 4 + 3] = ay1;
+  }
   const title = rectangle(ctx.layout.title), [x0, y0, x1, y1] = ctx.layout.frame;
   return marks => {
-    const text = marks.flatMap(m => m.kind === 'text' ? [textBox(m)] : []), lines = labelSegments(marks);
-    const points = [...text.flat(), ...lines.flat()];
+    const text: Quad[] = [];
+    for (const m of marks) {
+      if (m.kind === 'text') {
+        const b = textBox(m);
+        for (let k = 0; k < 4; k++) {
+          const x = b[k][0], y = b[k][1];
+          if (!(x >= x0 && x <= x1 && y >= y0 && y <= y1)) return false;
+        }
+        text.push(b);
+      }
+    }
+    const lines: [XY, XY][] = [];
+    appendLabelSegments(marks, lines);
+    for (const [a, b] of lines) {
+      if (!(a[0] >= x0 && a[0] <= x1 && a[1] >= y0 && a[1] <= y1)) return false;
+      if (!(b[0] >= x0 && b[0] <= x1 && b[1] >= y0 && b[1] <= y1)) return false;
+    }
     // Extension lines can cross their own part and other dimension lines. They must not cross another text or view.
-    return points.every(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1)
-      && text.every(b => !quadsOverlap(b, title, 0) && !boxes.some(q => quadsOverlap(b, q)) && !grid.hits(b) && !areas.some(q => quadsOverlap(b, q, 0)))
-      && lines.every(([a, b]) => !segmentHitsQuad(a, b, title, 0) && !boxes.some(q => segmentHitsQuad(a, b, q)) && !areas.some(q => segmentHitsQuad(a, b, q, 0)));
+    for (const b of text) {
+      if (quadsOverlap(b, title, 0)) return false;
+      const [bx0, by0, bx1, by1] = quadBounds(b);
+      if (anyQuadOverlaps(b, bx0, by0, bx1, by1, boxes, boxAabbs, 0.2)) return false;
+      if (grid.hits(b, bx0, by0, bx1, by1)) return false;
+      if (anyQuadOverlaps(b, bx0, by0, bx1, by1, areas, areaAabbs, 0)) return false;
+    }
+    for (const [a, b] of lines) {
+      if (segmentHitsQuad(a, b, title, 0)) return false;
+      const sx0 = Math.min(a[0], b[0]), sy0 = Math.min(a[1], b[1]), sx1 = Math.max(a[0], b[0]), sy1 = Math.max(a[1], b[1]);
+      if (anySegmentHitsQuad(a, b, sx0, sy0, sx1, sy1, boxes, boxAabbs, 0.2)) return false;
+      if (anySegmentHitsQuad(a, b, sx0, sy0, sx1, sy1, areas, areaAabbs, 0)) return false;
+    }
+    return true;
   };
 }
 
@@ -166,9 +401,12 @@ function* labelPlaces(r: Extract<Resolved, { ok: true }>, scale: number, reach: 
 }
 
 /** Move only automatic labels left in collision. A failed search leaves the dimension and its issue intact. */
-export function placeDimensionLabels(initial: IssueContext): { settings: DrawingSettings; left: DrawingIssue[] } {
-  let ctx = initial, left = drawingIssues(ctx);
+function placeDimensionLabelsWith(initial: IssueContext, populateFixes: boolean): { settings: DrawingSettings; left: DrawingIssue[] } {
+  let ctx = initial;
+  let left = drawingIssues(populateFixes || !ctx.rebuild ? ctx : { ...ctx, rebuild: undefined });
   const ids = [...new Set(left.filter(labelIssue).flatMap(x => x.dims ?? []))];
+  if (!ids.length) return { settings: ctx.settings, left };
+  const signature = (x: DrawingIssue) => JSON.stringify([x.code, x.severity, x.dims, x.notes, x.tables, x.welds, x.view]);
   for (const id of ids) {
     const r = ctx.sheet.dimensions.find((d): d is Extract<Resolved, { ok: true }> => d.ok && d.dim.id === id);
     if (!r?.dim.auto || !ctx.rebuild || !left.some(x => labelIssue(x) && x.dims?.includes(id))) continue;
@@ -176,24 +414,46 @@ export function placeDimensionLabels(initial: IssueContext): { settings: Drawing
     // A broken view has a nonlinear model-to-paper map. Keep its existing placement path.
     if (!v || v.breaks?.length || !(v.scale > 0)) continue;
     const clear = labelClearance(ctx, id, r.dim.view), frame = ctx.settings.frames?.find(f => f.dim === id), rebuild = ctx.rebuild;
-    const signature = (x: DrawingIssue) => JSON.stringify([x.code, x.severity, x.dims, x.notes, x.tables, x.welds, x.view]);
-    const before = left.map(signature);
-    for (const place of labelPlaces(r, v.scale, Math.hypot(ctx.layout.frame[2] - ctx.layout.frame[0], ctx.layout.frame[3] - ctx.layout.frame[1]))) {
+    const preset = presetFor(ctx.settings);
+    const beforeCounts = new Map<string, number>();
+    for (const x of left) {
+      const sig = signature(x);
+      beforeCounts.set(sig, (beforeCounts.get(sig) ?? 0) + 1);
+    }
+    const reach = Math.hypot(ctx.layout.frame[2] - ctx.layout.frame[0], ctx.layout.frame[3] - ctx.layout.frame[1]);
+    for (const place of labelPlaces(r, v.scale, reach)) {
       const moved = { ...r, dim: { ...r.dim, place } } as Extract<Resolved, { ok: true }>;
-      const marks = dimensionMarks(v, moved, presetFor(ctx.settings));
+      const marks = dimensionMarks(v, moved, preset);
       if (r.dim.basic) marks.push(...basicBox(marks));
       const main = marks.find((m): m is Extract<Mark, { kind: 'text' }> => m.kind === 'text');
-      if (frame && main) marks.push(...frameMarks(main, frame, presetFor(ctx.settings)));
+      if (frame && main) marks.push(...frameMarks(main, frame, preset));
       if (!clear(marks)) continue;
       const settings = { ...ctx.settings, dimensions: ctx.settings.dimensions.map(d => d.id === id ? { ...d, place } : d) };
       const next = rebuild(settings), own = next.sheet.groups.filter(g => (g.role === 'dimension' && g.id === id) || (g.role === 'control' && next.settings.frames?.some(f => f.id === g.id && f.dim === id))).flatMap(g => g.marks);
       if (!own.length || !labelClearance(next, id, r.dim.view)(own)) continue;
-      const issues = drawingIssues(next), remaining = [...before];
-      if (issues.some(x => labelIssue(x) && x.dims?.includes(id)) || issues.some(x => { const k = remaining.indexOf(signature(x)); if (k < 0) return true; remaining.splice(k, 1); return false; })) continue;
+      const issues = drawingIssues(next.rebuild ? { ...next, rebuild: undefined } : next);
+      if (issues.some(x => labelIssue(x) && x.dims?.includes(id))) continue;
+      const remaining = new Map(beforeCounts);
+      let extra = false;
+      for (const x of issues) {
+        const sig = signature(x);
+        const n = remaining.get(sig) ?? 0;
+        if (n <= 0) { extra = true; break; }
+        remaining.set(sig, n - 1);
+      }
+      if (extra) continue;
       ctx = next; left = issues; break;
     }
   }
+  if (populateFixes && ctx !== initial && left.length > 0 && ctx.rebuild) {
+    left = drawingIssues(ctx);
+  }
   return { settings: ctx.settings, left };
+}
+
+/** Move only automatic labels left in collision. A failed search leaves the dimension and its issue intact. */
+export function placeDimensionLabels(initial: IssueContext): { settings: DrawingSettings; left: DrawingIssue[] } {
+  return placeDimensionLabelsWith(initial, true);
 }
 
 /** Auto layout with dimensions. Refuses with VIEWS_DONT_FIT if no candidate fits the projected views. */
@@ -201,7 +461,7 @@ export function autoLayout(i: SheetInputs): { settings: DrawingSettings; report:
   const { views: shown, dropped } = chooseViews(i.views, i.settings);
   const retained = retainedDimensions(i.settings);
   const sheets: DrawingSettings['sheet'][] = i.settings.sheet === 'A4' ? ['A4', 'A3'] : [i.settings.sheet];
-  type Attempt = { settings: DrawingSettings; dims: AutoDimensionReport; left: DrawingIssue[]; errors: number };
+  type Attempt = { settings: DrawingSettings; dims: AutoDimensionReport; left: DrawingIssue[]; errors: number; needsFixes?: boolean };
   let best: Attempt | null = null, clean: Attempt | null = null, tried = 0;
   const smallest = Math.min(Infinity, ...holesOf(i.views, i.callout, i.locationOwner).map(h => 2 * h.radius));
   const candidates = sheets.map(sheet => {
@@ -224,13 +484,17 @@ export function autoLayout(i: SheetInputs): { settings: DrawingSettings; report:
         const auto = autoDimensions(i.views, layout, s, i.callout, i.elements, i.sections, i.locationOwner), placed: DrawingSettings = withElementNotes({ ...s, dimensions: auto.dimensions }, i.elements ? elementNotes(i.views, layout, i.elements) : []);
         // Once every side has room: the issue list's moves for what still overlaps (a short dimension's text, a callout
         // over lines). While a side is crowded, more room comes first.
-        const moved = auto.report.crowded.length ? { settings: placed, left: drawingIssues(issueContext({ ...i, settings: placed })) } : fixAll({ ...i, settings: placed }, 40, f => f.kind === 'move' || f.kind === 'move-note');
-        const labels = auto.report.crowded.length ? moved : placeDimensionLabels(issueContext({ ...i, settings: moved.settings }));
+        const crowded = auto.report.crowded.length > 0;
+        const moved = crowded
+          ? { settings: placed, left: drawingIssues({ ...issueContext({ ...i, settings: placed }), rebuild: undefined }) }
+          : fixAll({ ...i, settings: placed }, 40, f => f.kind === 'move' || f.kind === 'move-note');
+        const labels = crowded ? moved : placeDimensionLabelsWith(issueContext({ ...i, settings: moved.settings }), false);
         const done = labels.settings, left = labels.left, errors = left.filter(x => x.severity === 'error').length + auto.report.crowded.length;
-        if (!best || errors < best.errors) best = { settings: done, dims: auto.report, left, errors };
+        if (!best || errors < best.errors) best = { settings: done, dims: auto.report, left, errors, needsFixes: left.length > 0 };
         if (!errors) {
-          if (readable) return finish(i, done, auto.report, left, shown, dropped, tried, true);
-          clean = { settings: done, dims: auto.report, left, errors };
+          const finalLeft = left.length > 0 ? drawingIssues(issueContext({ ...i, settings: done })) : left;
+          if (readable) return finish(i, done, auto.report, finalLeft, shown, dropped, tried, true);
+          clean = { settings: done, dims: auto.report, left: finalLeft, errors };
           break;
         }
         const next = grown(room, auto.report.needs);
@@ -251,7 +515,8 @@ export function autoLayout(i: SheetInputs): { settings: DrawingSettings; report:
     }).join('; ');
     throw refusal('VIEWS_DONT_FIT', `No automatic layout fits the selected views. Search: ${range}.`, { sheets, tried });
   }
-  return finish(i, take.settings, take.dims, take.left, shown, dropped, tried, false);
+  const takeLeft = take.needsFixes ? drawingIssues(issueContext({ ...i, settings: take.settings })) : take.left;
+  return finish(i, take.settings, take.dims, takeLeft, shown, dropped, tried, false);
 }
 
 /** The chosen settings, the scale left automatic where the layout would pick it anyway. */

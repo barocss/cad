@@ -7,7 +7,29 @@ const SAME = 1e-6;
 type Linear = Extract<Resolved, { ok: true; kind: 'linear' }>;
 type LocationOwner = (edge: string) => string | null;
 
-function owners(edge: string, pattern = false): string[] {
+const EMPTY_EDGES: readonly ProjectedEdge[] = [];
+const edgeIndexCache = new WeakMap<BrepProjection, { edges: readonly ProjectedEdge[]; length: number; byName: Map<string, ProjectedEdge[]> }>();
+function edgesByName(pr: BrepProjection, name: string): readonly ProjectedEdge[] {
+  let entry = edgeIndexCache.get(pr);
+  if (!entry || entry.edges !== pr.edges || entry.length !== pr.edges.length) {
+    const byName = new Map<string, ProjectedEdge[]>();
+    for (const e of pr.edges) {
+      let list = byName.get(e.name);
+      if (!list) { list = []; byName.set(e.name, list); }
+      list.push(e);
+    }
+    entry = { edges: pr.edges, length: pr.edges.length, byName };
+    edgeIndexCache.set(pr, entry);
+  }
+  return entry.byName.get(name) ?? EMPTY_EDGES;
+}
+
+const ownersCache = new Map<string, readonly string[]>();
+const patternOwnersCache = new Map<string, readonly string[]>();
+function owners(edge: string, pattern = false): readonly string[] {
+  const cache = pattern ? patternOwnersCache : ownersCache;
+  let cached = cache.get(edge);
+  if (cached) return cached;
   const out = new Set<string>();
   for (const face of edge.split('|')) {
     const name = face.replace(/~sil\d*$/, ''), slash = name.lastIndexOf('/', name.indexOf('.')), dot = name.indexOf('.', slash + 1);
@@ -15,7 +37,10 @@ function owners(edge: string, pattern = false): string[] {
     if (pattern) id = id.replace(/_p\d+$/, '');
     if (!/^(.*\/)?section(\d+|_[A-Za-z0-9_-]+)$/.test(id)) out.add(id);
   }
-  return [...out].sort();
+  cached = [...out].sort();
+  if (cache.size >= 4096) cache.clear();
+  cache.set(edge, cached);
+  return cached;
 }
 function equalOwners(a: readonly string[], b: readonly string[]): boolean {
   if (!a.length || a.length !== b.length) return false;
@@ -23,7 +48,7 @@ function equalOwners(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 function circleAt(pr: BrepProjection, ref: DimPoint, point: readonly number[]): ProjectedEdge['circle'] {
-  for (const edge of pr.edges) if (edge.name === ref.edge && edge.circle) {
+  for (const edge of edgesByName(pr, ref.edge)) if (edge.circle) {
     const center = edge.circle.center;
     if (Math.abs(center[0] - point[0]) <= SAME && Math.abs(center[1] - point[1]) <= SAME && Math.abs(center[2] - point[2]) <= SAME) return edge.circle;
   }

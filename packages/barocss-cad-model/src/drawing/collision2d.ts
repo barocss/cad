@@ -107,39 +107,70 @@ export type FixRoundStep = { state: FixRounds; next?: DrawingSettings; settings:
 export type Quad = [XY, XY, XY, XY];
 export function textBox(m: Extract<Mark, { kind: 'text' }>): Quad { return textCorners(m.at, m.text, m.size, m.anchor, m.angle ?? 0, !!m.bold); }
 
-function axesOf(q: Quad): XY[] { return [[q[1][0] - q[0][0], q[1][1] - q[0][1]], [q[3][0] - q[0][0], q[3][1] - q[0][1]]]; }
-function project(q: Quad, ax: XY): [number, number] {
-  let lo = Infinity, hi = -Infinity;
-  for (const p of q) { const t = p[0] * ax[0] + p[1] * ax[1]; if (t < lo) lo = t; if (t > hi) hi = t; }
-  return [lo, hi];
+function quadSeparatesOnAxis(a: Quad, b: Quad, nx: number, ny: number, clear: number): boolean {
+  const l = Math.hypot(nx, ny);
+  if (l < 1e-12) return false;
+  const ux = nx / l, uy = ny / l;
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const ta = a[i][0] * ux + a[i][1] * uy;
+    if (ta < a0) a0 = ta;
+    if (ta > a1) a1 = ta;
+    const tb = b[i][0] * ux + b[i][1] * uy;
+    if (tb < b0) b0 = tb;
+    if (tb > b1) b1 = tb;
+  }
+  return a1 - clear <= b0 || b1 - clear <= a0;
 }
 
 /** Two boxes overlap by more than `clear` along every separating axis (the separating-axis test). */
 export function quadsOverlap(a: Quad, b: Quad, clear = CLEAR): boolean {
-  for (const ax of [...axesOf(a), ...axesOf(b)]) {
-    const l = Math.hypot(ax[0], ax[1]); if (l < 1e-12) continue;
-    const u: XY = [ax[0] / l, ax[1] / l], [a0, a1] = project(a, u), [b0, b1] = project(b, u);
-    if (a1 - clear <= b0 || b1 - clear <= a0) return false;
+  let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const pa = a[i], pb = b[i];
+    if (pa[0] < ax0) ax0 = pa[0]; if (pa[0] > ax1) ax1 = pa[0];
+    if (pa[1] < ay0) ay0 = pa[1]; if (pa[1] > ay1) ay1 = pa[1];
+    if (pb[0] < bx0) bx0 = pb[0]; if (pb[0] > bx1) bx1 = pb[0];
+    if (pb[1] < by0) by0 = pb[1]; if (pb[1] > by1) by1 = pb[1];
   }
+  if (ax1 - clear <= bx0 || bx1 - clear <= ax0 || ay1 - clear <= by0 || by1 - clear <= ay0) return false;
+  if (quadSeparatesOnAxis(a, b, a[1][0] - a[0][0], a[1][1] - a[0][1], clear)) return false;
+  if (quadSeparatesOnAxis(a, b, a[3][0] - a[0][0], a[3][1] - a[0][1], clear)) return false;
+  if (quadSeparatesOnAxis(a, b, b[1][0] - b[0][0], b[1][1] - b[0][1], clear)) return false;
+  if (quadSeparatesOnAxis(a, b, b[3][0] - b[0][0], b[3][1] - b[0][1], clear)) return false;
   return true;
 }
 
 /** Whether a segment passes through a box (shrunk by `clear`): clipped in the box's own frame. */
 export function segmentHitsQuad(p: XY, q: XY, box: Quad, clear = CLEAR): boolean {
-  const o = box[0], ex: XY = [box[1][0] - o[0], box[1][1] - o[1]], ey: XY = [box[3][0] - o[0], box[3][1] - o[1]];
-  const lx = Math.hypot(ex[0], ex[1]), ly = Math.hypot(ey[0], ey[1]);
+  const ox = box[0][0], oy = box[0][1];
+  const exx = box[1][0] - ox, exy = box[1][1] - oy;
+  const eyx = box[3][0] - ox, eyy = box[3][1] - oy;
+  const lx = Math.hypot(exx, exy), ly = Math.hypot(eyx, eyy);
   if (lx < 1e-12 || ly < 1e-12) return false;
-  const ux: XY = [ex[0] / lx, ex[1] / lx], uy: XY = [ey[0] / ly, ey[1] / ly];
-  const loc = (r: XY): XY => [(r[0] - o[0]) * ux[0] + (r[1] - o[1]) * ux[1], (r[0] - o[0]) * uy[0] + (r[1] - o[1]) * uy[1]];
-  const a = loc(p), b = loc(q), lo = [clear, clear], hi = [lx - clear, ly - clear];
-  if (hi[0] <= lo[0] || hi[1] <= lo[1]) return false;
+  const uxx = exx / lx, uxy = exy / lx, uyx = eyx / ly, uyy = eyy / ly;
+  const ax = (p[0] - ox) * uxx + (p[1] - oy) * uxy, ay = (p[0] - ox) * uyx + (p[1] - oy) * uyy;
+  const bx = (q[0] - ox) * uxx + (q[1] - oy) * uxy, by = (q[0] - ox) * uyx + (q[1] - oy) * uyy;
+  const hix = lx - clear, hiy = ly - clear;
+  if (hix <= clear || hiy <= clear) return false;
   let t0 = 0, t1 = 1;
-  for (const k of [0, 1]) {
-    const d = b[k] - a[k];
-    if (Math.abs(d) < 1e-15) { if (a[k] < lo[k] || a[k] > hi[k]) return false; continue; }
-    let ta = (lo[k] - a[k]) / d, tb = (hi[k] - a[k]) / d;
-    if (ta > tb) [ta, tb] = [tb, ta];
-    t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+  const dx = bx - ax;
+  if (Math.abs(dx) < 1e-15) { if (ax < clear || ax > hix) return false; }
+  else {
+    let ta = (clear - ax) / dx, tb = (hix - ax) / dx;
+    if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+    if (ta > t0) t0 = ta;
+    if (tb < t1) t1 = tb;
+    if (t0 > t1) return false;
+  }
+  const dy = by - ay;
+  if (Math.abs(dy) < 1e-15) { if (ay < clear || ay > hiy) return false; }
+  else {
+    let ta = (clear - ay) / dy, tb = (hiy - ay) / dy;
+    if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+    if (ta > t0) t0 = ta;
+    if (tb < t1) t1 = tb;
     if (t0 > t1) return false;
   }
   return true;
@@ -156,41 +187,121 @@ const cellKey = (x: number, y: number) => ((x + 32768) & 0xffff) * 65536 + ((y +
 /** Segments in square cells (sheet mm), to test a box against only those near it. */
 export class SegmentGrid {
   private readonly cells = new Map<number, number[]>();
+  private readonly segBoxes: Float64Array;
+  private readonly seen: Uint32Array;
+  private stamp = 0;
   constructor(readonly segs: readonly (readonly [XY, XY])[], private readonly size = 10) {
+    this.segBoxes = new Float64Array(segs.length * 4);
+    this.seen = new Uint32Array(segs.length);
     for (let i = 0; i < segs.length; i++) {
       const [p, q] = segs[i];
-      const x0 = Math.floor(Math.min(p[0], q[0]) / size), x1 = Math.floor(Math.max(p[0], q[0]) / size), y0 = Math.floor(Math.min(p[1], q[1]) / size), y1 = Math.floor(Math.max(p[1], q[1]) / size);
+      const sx0 = p[0] < q[0] ? p[0] : q[0], sx1 = p[0] > q[0] ? p[0] : q[0];
+      const sy0 = p[1] < q[1] ? p[1] : q[1], sy1 = p[1] > q[1] ? p[1] : q[1];
+      const off = i * 4;
+      this.segBoxes[off] = sx0; this.segBoxes[off + 1] = sy0; this.segBoxes[off + 2] = sx1; this.segBoxes[off + 3] = sy1;
+      const x0 = Math.floor(sx0 / size), x1 = Math.floor(sx1 / size), y0 = Math.floor(sy0 / size), y1 = Math.floor(sy1 / size);
       for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = cellKey(x, y), c = this.cells.get(k); if (c) c.push(i); else this.cells.set(k, [i]); }
     }
   }
+  private nextStamp(): number {
+    this.stamp++;
+    if (this.stamp >= 0xfffffff0) { this.seen.fill(0); this.stamp = 1; }
+    return this.stamp;
+  }
   crosses(p: XY, q: XY): boolean {
-    const seen = new Set<number>();
-    for (let x = Math.floor(Math.min(p[0], q[0]) / this.size); x <= Math.floor(Math.max(p[0], q[0]) / this.size); x++) for (let y = Math.floor(Math.min(p[1], q[1]) / this.size); y <= Math.floor(Math.max(p[1], q[1]) / this.size); y++) {
+    const px0 = p[0] < q[0] ? p[0] : q[0], px1 = p[0] > q[0] ? p[0] : q[0];
+    const py0 = p[1] < q[1] ? p[1] : q[1], py1 = p[1] > q[1] ? p[1] : q[1];
+    const st = this.nextStamp(), boxes = this.segBoxes;
+    for (let x = Math.floor(px0 / this.size); x <= Math.floor(px1 / this.size); x++) for (let y = Math.floor(py0 / this.size); y <= Math.floor(py1 / this.size); y++) {
       const c = this.cells.get(cellKey(x, y)); if (!c) continue;
-      for (const i of c) { if (seen.has(i)) continue; seen.add(i); const [a, b] = this.segs[i]; if (segmentsCross(p, q, a, b)) return true; }
+      for (let m = 0; m < c.length; m++) {
+        const i = c[m];
+        if (this.seen[i] === st) continue;
+        this.seen[i] = st;
+        const off = i * 4;
+        if (boxes[off + 2] < px0 || boxes[off] > px1 || boxes[off + 3] < py0 || boxes[off + 1] > py1) continue;
+        const [a, b] = this.segs[i];
+        if (segmentsCross(p, q, a, b)) return true;
+      }
     }
     return false;
   }
   hits(box: Quad): boolean {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const [x, y] of box) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    const seen = new Set<number>();
+    const st = this.nextStamp(), boxes = this.segBoxes;
     for (let x = Math.floor(x0 / this.size); x <= Math.floor(x1 / this.size); x++) for (let y = Math.floor(y0 / this.size); y <= Math.floor(y1 / this.size); y++) {
       const c = this.cells.get(cellKey(x, y)); if (!c) continue;
-      for (const i of c) { if (seen.has(i)) continue; seen.add(i); const [p, q] = this.segs[i]; if (segmentHitsQuad(p, q, box)) return true; }
+      for (let m = 0; m < c.length; m++) {
+        const i = c[m];
+        if (this.seen[i] === st) continue;
+        this.seen[i] = st;
+        const off = i * 4;
+        if (boxes[off + 2] < x0 || boxes[off] > x1 || boxes[off + 3] < y0 || boxes[off + 1] > y1) continue;
+        const [p, q] = this.segs[i];
+        if (segmentHitsQuad(p, q, box)) return true;
+      }
     }
     return false;
   }
+}
+
+interface ArcTrigTable {
+  readonly n: number;
+  readonly cos: Float64Array;
+  readonly sin: Float64Array;
+}
+
+const FULL_ARC_TABLE: ArcTrigTable = (() => {
+  const n = 32, cos = new Float64Array(n + 1), sin = new Float64Array(n + 1);
+  for (let k = 0; k <= n; k++) {
+    const t = (2 * Math.PI) * k / n;
+    cos[k] = Math.cos(t);
+    sin[k] = Math.sin(t);
+  }
+  return { n, cos, sin };
+})();
+
+const arcTrigCache = new Map<string, ArcTrigTable>();
+const arcRingT0 = [NaN, NaN, NaN, NaN], arcRingT1 = [NaN, NaN, NaN, NaN];
+const arcRingVal: (ArcTrigTable | undefined)[] = [undefined, undefined, undefined, undefined];
+let arcRingCursor = 0;
+
+function arcTrigTable(t0: number, t1: number): ArcTrigTable {
+  if (t0 === 0 && t1 === 2 * Math.PI) return FULL_ARC_TABLE;
+  for (let i = 0; i < 4; i++) {
+    if (arcRingT0[i] === t0 && arcRingT1[i] === t1) return arcRingVal[i]!;
+  }
+  const key = `${t0},${t1}`;
+  let entry = arcTrigCache.get(key);
+  if (!entry) {
+    if (arcTrigCache.size >= 128) arcTrigCache.clear();
+    const n = Math.max(2, Math.ceil(Math.abs(t1 - t0) / (Math.PI / 16)));
+    const cos = new Float64Array(n + 1), sin = new Float64Array(n + 1);
+    for (let k = 0; k <= n; k++) {
+      const t = t0 + (t1 - t0) * k / n;
+      cos[k] = Math.cos(t);
+      sin[k] = Math.sin(t);
+    }
+    entry = { n, cos, sin };
+    arcTrigCache.set(key, entry);
+  }
+  arcRingT0[arcRingCursor] = t0;
+  arcRingT1[arcRingCursor] = t1;
+  arcRingVal[arcRingCursor] = entry;
+  arcRingCursor = (arcRingCursor + 1) & 3;
+  return entry;
 }
 
 export function segments(m: Mark, out: [XY, XY][]): void {
   if (m.kind === 'line') out.push([m.a, m.b]);
   else if (m.kind === 'polyline') for (let i = 0; i + 1 < m.points.length; i++) out.push([m.points[i], m.points[i + 1]]);
   else if (m.kind === 'arc') {
-    const n = Math.max(2, Math.ceil(Math.abs(m.t1 - m.t0) / (Math.PI / 16)));
-    let prev: XY = [m.center[0] + m.u[0] * Math.cos(m.t0) + m.v[0] * Math.sin(m.t0), m.center[1] + m.u[1] * Math.cos(m.t0) + m.v[1] * Math.sin(m.t0)];
+    const { n, cos, sin } = arcTrigTable(m.t0, m.t1);
+    const cx = m.center[0], cy = m.center[1], ux = m.u[0], uy = m.u[1], vx = m.v[0], vy = m.v[1];
+    let prev: XY = [cx + ux * cos[0] + vx * sin[0], cy + uy * cos[0] + vy * sin[0]];
     for (let k = 1; k <= n; k++) {
-      const t = m.t0 + (m.t1 - m.t0) * k / n, p: XY = [m.center[0] + m.u[0] * Math.cos(t) + m.v[0] * Math.sin(t), m.center[1] + m.u[1] * Math.cos(t) + m.v[1] * Math.sin(t)];
+      const p: XY = [cx + ux * cos[k] + vx * sin[k], cy + uy * cos[k] + vy * sin[k]];
       out.push([prev, p]); prev = p;
     }
   }
@@ -246,6 +357,11 @@ export function linearMarkPolygon(m: Mark): readonly XY[] {
 }
 
 export function linearPolygonsOverlap(a: readonly XY[], b: readonly XY[]): boolean {
+  let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+  for (let i = 0; i < a.length; i++) { const p = a[i]; if (p[0] < ax0) ax0 = p[0]; if (p[0] > ax1) ax1 = p[0]; if (p[1] < ay0) ay0 = p[1]; if (p[1] > ay1) ay1 = p[1]; }
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (let i = 0; i < b.length; i++) { const p = b[i]; if (p[0] < bx0) bx0 = p[0]; if (p[0] > bx1) bx1 = p[0]; if (p[1] < by0) by0 = p[1]; if (p[1] > by1) by1 = p[1]; }
+  if (ax1 <= bx0 - 1e-4 || bx1 <= ax0 - 1e-4 || ay1 <= by0 - 1e-4 || by1 <= ay0 - 1e-4) return false;
   for (const polygon of [a, b]) for (let i = 0; i < polygon.length; i++) {
     const p = polygon[i], q = polygon[(i + 1) % polygon.length], nx = p[1] - q[1], ny = q[0] - p[0], length = Math.hypot(nx, ny);
     if (length < 1e-8) continue;
