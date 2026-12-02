@@ -67,13 +67,14 @@ export type AnyShellModelNode = Extract<ModelNode, { kind: 'shell' | typeof SHEL
 
 /** Narrows a ModelNode (or undefined) to `shell` or `shell-corner`. */
 export const isShellNode = (node: ModelNode | undefined): node is AnyShellModelNode =>
-  node !== undefined && isShellKind(node.kind);
+  node !== undefined && node !== null && isShellKind(node.kind);
 
 /** Returns the supported versioned or legacy representation for a Shell node given its inner corner join. */
 export function canonicalizeShellCornerNode<T extends Record<string, unknown>>(
   node: T,
   join?: 'default' | ShellCornerJoin,
 ): T {
+  if (!isRecord(node) || !isShellKind(node.kind)) return node;
   const effectiveJoin = join === undefined ? node.join : join === 'default' ? undefined : join;
   if (effectiveJoin === 'sharp' || effectiveJoin === 'arc') {
     return {
@@ -90,6 +91,7 @@ export function canonicalizeShellCornerNode<T extends Record<string, unknown>>(
 }
 
 function sharedShellCornerConstraintsProblem(node: Record<string, unknown>): string | null {
+  if (!isShellKind(node.kind)) return null;
   if (Object.hasOwn(node, 'join') && node.join !== 'sharp' && node.join !== 'arc') {
     return 'A Shell inner corner must be Sharp or Round.';
   }

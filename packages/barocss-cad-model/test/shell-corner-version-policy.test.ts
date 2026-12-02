@@ -22,6 +22,7 @@ import { readStudioDoc, SCHEMA } from '../src/engine/migrate';
 import { partSnapshot } from '../src/engine/part';
 import { createRouteBundle, routeBundleDocumentIdentity, type CreateRouteBundleMemberInput } from '../src/engine/routeBundle';
 import {
+  canonicalizeShellCornerNode,
   SHELL_CORNER_KIND,
   SHELL_CORNER_POLICY,
   SHELL_CORNER_VERSION,
@@ -391,4 +392,115 @@ test('legacy pre-guard D2107 shell+join files upgrade safely on read, while ungu
 
   const versionOnLegacyShell = badDoc({ kind: 'shell', version: 1, parent: validNode.parent, thickness: 2, open: [] });
   assert.ok('error' in versionOnLegacyShell && /legacy shell node must not carry version/i.test(versionOnLegacyShell.error));
+});
+
+test('canonicalizeShellCornerNode leaves non-shell nodes untouched while canonicalizing shell nodes', () => {
+  const nonShellNodes: Record<string, unknown>[] = [
+    { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+    { kind: 'sketch', plane: 'xy', curves: [] },
+    { kind: 'extrude', sketch: 0, height: 15 },
+    { kind: 'box', size: [10, 10, 10] },
+    { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: ['n1.top+n1.side0'], radius: 1 },
+    { kind: 'align', version: 1, parent: { node: 1, side: 'solid' }, gap: 0 },
+    { kind: 'shell-walls', parent: { node: 1, side: 'solid' }, opening: null, walls: { 'n1.side0': 2 } },
+  ];
+  for (const node of nonShellNodes) {
+    const snapshot = structuredClone(node);
+    for (const join of [undefined, 'default', 'sharp', 'arc'] as const) {
+      const result = canonicalizeShellCornerNode(node, join);
+      assert.equal(result, node, `expected exact reference preservation for ${String(node.kind)} (join=${String(join)})`);
+      assert.deepEqual(result, snapshot, `expected no field mutation for ${String(node.kind)} (join=${String(join)})`);
+    }
+  }
+
+  const baseShell = { kind: 'shell', parent: { node: 1, side: 'solid' }, thickness: 2, open: [] as string[] };
+  const sharp = canonicalizeShellCornerNode({ ...baseShell, join: 'sharp' });
+  assert.deepEqual(sharp, { ...baseShell, kind: SHELL_CORNER_KIND, version: SHELL_CORNER_VERSION, join: 'sharp' });
+  const backToDefault = canonicalizeShellCornerNode(sharp, 'default');
+  assert.deepEqual(backToDefault, baseShell);
+  assert.equal(Object.hasOwn(backToDefault, 'join'), false);
+  assert.equal(Object.hasOwn(backToDefault, 'version'), false);
+});
+
+test('add_features and edit_feature preserve non-shell features while canonicalizing explicit corner shells', async () => {
+  const evalStock = evaluateDoc(lStock, 1);
+  assert.ok(evalStock.ok);
+  const chatEvaluate = async (next: StudioDoc) => evaluateDoc(next, 2);
+  const state = { doc: lStock, bodies: evalStock.bodies };
+
+  // add_features with non-shell features (sketch, extrude, fillet) alongside an explicit corner shell.
+  const topEdge = evalStock.bodies[0].mesh.edges[0]!.names[0]!;
+  const added = await dispatchTool(state, 'features', {
+    action: 'add',
+    features: [
+      { kind: 'sketch', profile: 'rectangle', min: [60, 0], max: [80, 20] },
+      { kind: 'extrude', sketch: 2, height: 10 },
+      { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [topEdge], radius: 1 },
+      { kind: 'sketch', profile: 'polygon', points: lPoints.map(([x, y]) => [x + 100, y] as [number, number]) },
+      { kind: 'extrude', sketch: 5, height: 20 },
+      { kind: 'shell', parent: { node: 6, side: 'solid' }, thickness: 2, open: [], join: 'sharp' },
+    ],
+  }, chatEvaluate);
+  assert.ok(!added.isError, added.content);
+  assert.equal(added.state.doc.nodes[2].kind, 'sketch');
+  assert.equal(added.state.doc.nodes[3].kind, 'extrude');
+  assert.equal(added.state.doc.nodes[4].kind, 'fillet');
+  assert.equal(added.state.doc.nodes[5].kind, 'sketch');
+  assert.equal(added.state.doc.nodes[6].kind, 'extrude');
+  assert.equal(added.state.doc.nodes[7].kind, SHELL_CORNER_KIND);
+  assert.equal((added.state.doc.nodes[7] as { version?: number }).version, SHELL_CORNER_VERSION);
+  assert.equal((added.state.doc.nodes[7] as { join?: string }).join, 'sharp');
+
+  // edit_feature replacement feature path preserves non-shell features (sketch, extrude, fillet) and keeps IDs.
+  const editedSketch = await dispatchTool(added.state, 'features', {
+    action: 'edit',
+    index: 2,
+    feature: { kind: 'sketch', profile: 'rectangle', min: [60, 0], max: [85, 20] },
+  }, chatEvaluate);
+  assert.ok(!editedSketch.isError, editedSketch.content);
+  assert.equal(editedSketch.state.doc.nodes[2].kind, 'sketch');
+  assert.equal(editedSketch.state.doc.nodes[2].id, added.state.doc.nodes[2].id);
+
+  const editedExtrude = await dispatchTool(editedSketch.state, 'features', {
+    action: 'edit',
+    index: 3,
+    feature: { kind: 'extrude', sketch: 2, height: 12 },
+  }, chatEvaluate);
+  assert.ok(!editedExtrude.isError, editedExtrude.content);
+  assert.equal(editedExtrude.state.doc.nodes[3].kind, 'extrude');
+  assert.equal(editedExtrude.state.doc.nodes[3].id, added.state.doc.nodes[3].id);
+  assert.equal((editedExtrude.state.doc.nodes[3] as { height?: number }).height, 12);
+
+  const editedFillet = await dispatchTool(editedExtrude.state, 'features', {
+    action: 'edit',
+    index: 4,
+    feature: { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [topEdge], radius: 1.5 },
+  }, chatEvaluate);
+  assert.ok(!editedFillet.isError, editedFillet.content);
+  assert.equal(editedFillet.state.doc.nodes[4].kind, 'fillet');
+  assert.equal(editedFillet.state.doc.nodes[4].id, added.state.doc.nodes[4].id);
+  assert.equal((editedFillet.state.doc.nodes[4] as { radius?: number }).radius, 1.5);
+
+  // edit_feature replacement on a shell feature canonicalizes explicit shell+join -> shell-corner v1 and back to legacy shell.
+  const editedCorner = await dispatchTool(editedFillet.state, 'features', {
+    action: 'edit',
+    index: 7,
+    feature: { kind: 'shell', parent: { node: 6, side: 'solid' }, thickness: 2, open: [], join: 'arc' },
+  }, chatEvaluate);
+  assert.ok(!editedCorner.isError, editedCorner.content);
+  assert.equal(editedCorner.state.doc.nodes[7].kind, SHELL_CORNER_KIND);
+  assert.equal((editedCorner.state.doc.nodes[7] as { version?: number }).version, SHELL_CORNER_VERSION);
+  assert.equal((editedCorner.state.doc.nodes[7] as { join?: string }).join, 'arc');
+  assert.equal(editedCorner.state.doc.nodes[7].id, added.state.doc.nodes[7].id);
+
+  const editedDefaultShell = await dispatchTool(editedCorner.state, 'features', {
+    action: 'edit',
+    index: 7,
+    feature: { kind: 'shell', parent: { node: 6, side: 'solid' }, thickness: 2, open: [] },
+  }, chatEvaluate);
+  assert.ok(!editedDefaultShell.isError, editedDefaultShell.content);
+  assert.equal(editedDefaultShell.state.doc.nodes[7].kind, 'shell');
+  assert.equal(Object.hasOwn(editedDefaultShell.state.doc.nodes[7], 'join'), false);
+  assert.equal(Object.hasOwn(editedDefaultShell.state.doc.nodes[7], 'version'), false);
+  assert.equal(editedDefaultShell.state.doc.nodes[7].id, added.state.doc.nodes[7].id);
 });
