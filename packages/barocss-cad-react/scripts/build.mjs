@@ -33,6 +33,7 @@ const dtsConfig = {
   compilerOptions: {
     ...baseConfig.compilerOptions,
     noEmit: false,
+    incremental: false,
     declaration: true,
     emitDeclarationOnly: true,
     outDir: './dist',
@@ -43,6 +44,7 @@ const dtsConfig = {
   include: ['src/**/*.ts', 'src/**/*.tsx'],
 };
 delete dtsConfig.compilerOptions.paths;
+delete dtsConfig.compilerOptions.tsBuildInfoFile;
 
 const tempTsconfig = resolve(root, '.build-tsconfig.json');
 writeFileSync(tempTsconfig, JSON.stringify(dtsConfig, null, 2));

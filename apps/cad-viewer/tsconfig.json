@@ -6,6 +6,8 @@
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.tsbuild/standalone/cad-viewer.tsbuildinfo",
     "skipLibCheck": true,
     "allowJs": true,
     "checkJs": false,

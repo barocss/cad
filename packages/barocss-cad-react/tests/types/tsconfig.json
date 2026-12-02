@@ -10,7 +10,8 @@
       "DOM"
     ],
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "tsBuildInfoFile": "../../../../.tsbuild/standalone/barocss-cad-react-types.tsbuildinfo"
   },
   "include": [
     "public-api.tsx",
