@@ -728,7 +728,8 @@ export function editFieldsCore(
       break;
     }
     case 'shell':
-      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
+    case 'shell-corner':
+      if (node.kind === 'shell' && scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
       number('t', 'Wall', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
       if (node.floorThickness !== undefined)
         number('floorThickness', 'Floor thickness', 'mm', n => (n as typeof node).floorThickness!,

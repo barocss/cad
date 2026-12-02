@@ -3,12 +3,13 @@ import { prefixDoc } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { partSnapshot } from './part';
+import { isShellNode } from './shellCornerPolicy';
 
 /** Check one authored Shell opening against the native images on its own Split output. */
 export function splitShellFaceChecker() {
   const receipts = new Map<number, SplitTopologyEvolutionReceipt | null>();
   return (doc: StudioDoc, shell: ModelNode | undefined, face: string): boolean | undefined => {
-    if (shell?.kind !== 'shell' || shell.open.length !== 1) return;
+    if (!isShellNode(shell) || shell.open.length !== 1) return;
     const { node: index, side } = shell.parent;
     if (side !== 'positive' && side !== 'negative') return;
     const split = doc.nodes[index];

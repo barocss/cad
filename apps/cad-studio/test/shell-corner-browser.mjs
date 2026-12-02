@@ -175,7 +175,7 @@ await f.run(async () => {
   await f.changed(stock);
   const sharp = await f.doc();
   assert.deepEqual(sharp.nodes[2], {
-    id: 'n2', kind: 'shell', parent: { node: 1, side: 'solid' }, thickness: 2, open: opening, join: 'sharp',
+    id: 'n2', kind: 'shell-corner', version: 1, parent: { node: 1, side: 'solid' }, thickness: 2, open: opening, join: 'sharp',
     ...(openName ? { sigs: { [openName]: { d: [0, 0, openSign], k: 'plane', p: [15, 10, openAt], s: 600 } } } : {}),
   });
   const sharpRead = await verify('sharp-native', sharp, 2, false);

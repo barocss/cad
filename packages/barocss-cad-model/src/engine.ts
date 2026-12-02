@@ -3,6 +3,7 @@ export * from './engine/evaluate';
 export { evaluationKey } from './engine/evalMemo';
 export { meshToStl, meshToNamedFaceAsciiStl, lumpStls } from './engine/stl';
 export * from './engine/part';
+export * from './engine/shellCornerPolicy';
 export * from './engine/mesh';
 export * from './engine/pointCloud';
 export * from './engine/references';

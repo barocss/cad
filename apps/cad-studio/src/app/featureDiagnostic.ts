@@ -8,6 +8,7 @@ import type { Selection, Values } from '@barocss/cad-model/app/commands';
 import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+import { isShellNode } from '@barocss/cad-model/engine';
 import type { FeatureFailure } from './failedFeature';
 import type { ChatOutboxMessage } from '../ui/ChatPanel';
 
@@ -181,7 +182,7 @@ function parseNumericBoundsFromText(
   // Extract currently requested value from HUD values or edited feature node.
   let measured: number | undefined;
   if (family === 'shell') {
-    const raw = values?.t ?? (node?.kind === 'shell' ? (node as { thickness?: unknown }).thickness : undefined);
+    const raw = values?.t ?? (isShellNode(node) ? node.thickness : undefined);
     if (typeof raw === 'number' || (typeof raw === 'string' && raw !== '')) {
       const n = Number(raw);
       if (Number.isFinite(n)) measured = n;
@@ -389,7 +390,7 @@ function estimateGeometrySafeLimit(
 function fieldKeyForFamily(family: DiagnosticFamily, values?: Values, node?: ModelNode): string | null {
   if (family === 'shell') {
     if (values && 't' in values) return 't';
-    if (node?.kind === 'shell') return 'thickness';
+    if (isShellNode(node)) return 'thickness';
     return 't';
   }
   if (family === 'fillet') {
@@ -579,7 +580,7 @@ export function resolveFeatureDiagnostic(input: ResolveFeatureDiagnosticInput): 
  * Returns `null` if the node kind does not match the repair field.
  */
 export function applyDiagnosticSafeRepairToNode(node: ModelNode, repair: SafeLimitRepair): ModelNode | null {
-  if (node.kind === 'shell' && (repair.fieldKey === 't' || repair.fieldKey === 'thickness')) {
+  if (isShellNode(node) && (repair.fieldKey === 't' || repair.fieldKey === 'thickness')) {
     return { ...node, thickness: repair.value };
   }
   if (node.kind === 'fillet' && (repair.fieldKey === 'r' || repair.fieldKey === 'radius')) {

@@ -2,9 +2,10 @@ import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { signaturesOf } from '@barocss/cad-model/engine/rematch';
 import { toSig, type Problem, type Sig } from '@barocss/cad-model/engine/references';
+import { isShellNode } from '@barocss/cad-model/engine';
 import { heldShellCandidateFace } from './referenceDecisions';
 
-export type HeldShellNode = Extract<ModelNode, { kind: 'shell' }>;
+export type HeldShellNode = Extract<ModelNode, { kind: 'shell' | 'shell-corner' }>;
 
 export interface HeldShellFaceHit {
   face: { body: number; face: number } | null;
@@ -44,7 +45,7 @@ export function heldShellFaceProblem(
 ): HeldShellFaceProblem | undefined {
   if (index < 0 || index >= doc.nodes.length) return undefined;
   const node = doc.nodes[index];
-  if (node?.kind !== 'shell' || !node.held || node.suppressed !== true || node.parent.side !== 'solid' || node.open.length !== 1) {
+  if (!isShellNode(node) || !node.held || node.suppressed !== true || node.parent.side !== 'solid' || node.open.length !== 1) {
     return undefined;
   }
   const matches = problems.filter(problem => problem.node === index && problem.name === node.open[0]);
@@ -113,7 +114,7 @@ export function replaceHeldShellFace(
   target: HeldShellFaceTarget,
 ): StudioDoc | null {
   const original = doc.nodes[index];
-  if (original?.kind !== 'shell' || !original.held || original.suppressed !== true
+  if (!isShellNode(original) || !original.held || original.suppressed !== true
     || original.open.length !== 1 || original.open[0] !== target.problem.name
     || target.signature.k !== 'plane') {
     return null;

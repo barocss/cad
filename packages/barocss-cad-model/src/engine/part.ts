@@ -41,6 +41,7 @@ import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { rectangularPatternDocumentProblem, textDocumentProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
 import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { shellCornerNodeProblem } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { bodyKeyFor, bodyNodeOf, featureId, isAssemblyCut, nodeIndexOf, serialOf, withIds } from '../doc/ids';
 import { keyClasses } from './fits';
@@ -513,6 +514,14 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'base-feature': return { ...at, kind: 'base-feature', ...(node.name ? { name: node.name } : {}), brep: node.brep, ...(node.units ? { units: node.units } : {}) };
     case 'mesh': return { ...at, kind: 'mesh', ...meshArrays(node.repair ? { blob: node.repair.result } : node), ...(node.repair ? repaired(node.repair) : {}), ...(node.representation ? { representation: node.representation } : {}), ...((node.pieces ?? 1) > 1 ? { each: true } : {}) };
     case 'thread': return { ...at, kind: 'thread', diameter: node.diameter, pitch: node.pitch, center: node.center, seat: node.seat, ...(node.length !== undefined ? { length: node.length } : {}), ...(node.hex ? { hex: node.hex } : {}), ...(node.form ? { form: node.form } : {}), ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
+    case 'shell-corner': {
+      const problem = shellCornerNodeProblem(node);
+      if (problem) throw refusal('VALUE', problem);
+      return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
+        join: node.join,
+        ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
+        ...(node.ceilingThickness === undefined ? {} : { ceilingThickness: node.ceilingThickness }), ...expectOf(node, node.open) };
+    }
     case 'shell': return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
       ...(node.join === undefined ? {} : { join: node.join }),
       ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
