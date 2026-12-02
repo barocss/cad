@@ -11,7 +11,7 @@ import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
 import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withSectionViews, type SectionView } from '@barocss/cad-model/doc';
 import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
-import { withParameters } from '@barocss/cad-model/engine/parameters';
+import { withParameters, type ParameterReader, type ParameterUsageReport } from '@barocss/cad-model/engine/parameters';
 import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine/drivenDimensions';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
@@ -1879,6 +1879,12 @@ export function useStudioSessionController() {
   const drivenState = useMemo(() => evaluateDrivenDimensionsFromBodies(doc, bodies, resolveSketchDims), [doc, bodies]);
   const effectiveParameters = useMemo(() => Object.keys(drivenState.values).length ? { ...doc.parameters, ...drivenState.values } : doc.parameters, [doc.parameters, drivenState.values]);
   const [highlightedUsage, setHighlightedUsage] = useState<{ parameter: string; nodeIndex: number } | null>(null);
+  const [highlightedReaders, setHighlightedReaders] = useState<{
+    parameter: string;
+    nodeIndices: readonly number[];
+    instanceIds: readonly string[];
+    bodyKeys: readonly string[];
+  } | null>(null);
   const submitDriven = useCallback((next: Pick<StudioDoc, 'drivenDimensions' | 'nodes'>) => {
     if (!canChangeDocument()) return;
     const nextDoc: StudioDoc = { ...doc, nodes: next.nodes };
@@ -1886,23 +1892,101 @@ export function useStudioSessionController() {
     else delete nextDoc.drivenDimensions;
     commit(nextDoc, false);
   }, [doc, canChangeDocument, commit]);
-  const selectParameterUsage = useCallback((usage: ParameterUsage, parameterName: string) => {
-    setHighlightedUsage({ parameter: parameterName, nodeIndex: usage.nodeIndex });
-    if (usage.bodyKey) {
-      const bi = bodies.findIndex(b => b.key === usage.bodyKey);
-      if (bi >= 0) {
-        setSelection({ ...emptySel, bodies: [bi] });
-        setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
-        return;
-      }
+  const selectParameterUsage = useCallback((usage: ParameterUsage | ParameterReader, parameterName: string) => {
+    const readerNodeIndex = usage.nodeIndex;
+    const bodyKeys = 'affectedBodyKeys' in usage && usage.affectedBodyKeys?.length
+      ? usage.affectedBodyKeys
+      : (usage.bodyKey ? [usage.bodyKey] : []);
+    const bodyIndices = bodyKeys
+      .map(key => bodies.findIndex(b => b.key === key))
+      .filter(i => i >= 0);
+    const instIds = 'affectedInstanceIds' in usage && usage.affectedInstanceIds?.length
+      ? usage.affectedInstanceIds
+      : ('instanceId' in usage && usage.instanceId ? [usage.instanceId] : []);
+
+    setHighlightedUsage(readerNodeIndex !== undefined ? { parameter: parameterName, nodeIndex: readerNodeIndex } : null);
+    setHighlightedReaders({
+      parameter: parameterName,
+      nodeIndices: readerNodeIndex !== undefined ? [readerNodeIndex] : [],
+      instanceIds: instIds,
+      bodyKeys,
+    });
+    if (bodyKeys.length) {
+      setExpanded(prev => [...new Set([...prev, ...bodyKeys])]);
     }
-    if (doc.nodes[usage.nodeIndex]?.kind === 'sketch') {
-      setSelection({ ...emptySel, sketches: [usage.nodeIndex] });
-      setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
+    const isFreeSketch = readerNodeIndex !== undefined
+      && (doc.nodes[readerNodeIndex]?.kind === 'sketch' || doc.nodes[readerNodeIndex]?.kind === 'driven-sketch')
+      && !bodyIndices.length;
+
+    if (bodyIndices.length || isFreeSketch) {
+      setDirectSel([]);
+      setInstanceSel([...instIds]);
+      setSelection({
+        ...emptySel,
+        bodies: bodyIndices,
+        ...(isFreeSketch && readerNodeIndex !== undefined ? { sketches: [readerNodeIndex] } : {}),
+      });
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
       return;
     }
-    setEditNode(usage.nodeIndex);
-  }, [bodies, doc.nodes, setEditNode, setSelection, setToast]);
+    if (instIds.length) {
+      setDirectSel([]);
+      setSelection(emptySel);
+      setInstanceSel([...instIds]);
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
+      return;
+    }
+    if (readerNodeIndex !== undefined) {
+      setEditNode(readerNodeIndex);
+    } else {
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
+    }
+  }, [bodies, doc.nodes, setDirectSel, setEditNode, setExpanded, setInstanceSel, setSelection, setToast]);
+  const selectAllParameterUsages = useCallback((report: ParameterUsageReport) => {
+    const bodyIndices = report.affectedBodyKeys
+      .map(key => bodies.findIndex(b => b.key === key))
+      .filter(i => i >= 0);
+    const freeSketchIndices = report.affectedSketchIndices.filter(idx => freeSketches.includes(idx));
+    setHighlightedUsage(report.affectedNodeIndices.length ? { parameter: report.parameter, nodeIndex: report.affectedNodeIndices[0] } : null);
+    setHighlightedReaders({
+      parameter: report.parameter,
+      nodeIndices: report.affectedNodeIndices,
+      instanceIds: report.affectedInstanceIds,
+      bodyKeys: report.affectedBodyKeys,
+    });
+    if (report.affectedBodyKeys.length) {
+      setExpanded(prev => [...new Set([...prev, ...report.affectedBodyKeys])]);
+    }
+    setDirectSel([]);
+    setInstanceSel([...report.affectedInstanceIds]);
+    setSelection({
+      ...emptySel,
+      bodies: bodyIndices,
+      sketches: freeSketchIndices,
+    });
+    const summaryParts = [
+      bodyIndices.length ? `${bodyIndices.length} bod${bodyIndices.length === 1 ? 'y' : 'ies'}` : '',
+      freeSketchIndices.length ? `${freeSketchIndices.length} sketch${freeSketchIndices.length === 1 ? '' : 'es'}` : '',
+      report.affectedInstanceIds.length ? `${report.affectedInstanceIds.length} instance${report.affectedInstanceIds.length === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    setToast({
+      title: `${report.parameter}: ${report.all.length} reader${report.all.length === 1 ? '' : 's'} selected`,
+      hint: summaryParts.join(', ') || `${report.affectedNodeIndices.length} feature${report.affectedNodeIndices.length === 1 ? '' : 's'} highlighted`,
+      detail: '',
+    });
+  }, [bodies, freeSketches, setDirectSel, setExpanded, setInstanceSel, setSelection, setToast]);
 
   autoFinishSketchForLaunchRef.current = (cmd, initial) => {
     if (!sketch) return false;
@@ -2264,7 +2348,7 @@ export function useStudioSessionController() {
     documentEntry, recovery, recoveryActions,
     startInPlace, finishInPlaceSession, cancelInPlaceSession,
     flatPattern, loadBendTable, setFlatView,
-    variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, selectParameterUsage, submitDriven,
+    variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,

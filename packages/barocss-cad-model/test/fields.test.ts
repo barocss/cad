@@ -26,7 +26,8 @@ function full(): StudioDoc {
   // (The fillet carries every extra; it is held and suppressed, so the part still builds.)
   const nodes = base.nodes.map((n, i) => i === 3 ? { ...n, ...extras } as ModelNode : n);
   const values: { [K in DocField]-?: NonNullable<StudioDoc[K]> } = {
-    format: 'barocss-cad-model', schema: 3, nextId: base.nextId!, units: 'mm', parameters: { w: 40 },
+    format: 'barocss-cad-model', schema: 3, nextId: base.nextId!, units: 'mm', parameters: { w: 40, half: 20 },
+    parameterExpressions: { half: 'w * 0.5' },
     drivenDimensions: { box_height: { kind: 'edge-length', target: { body: { node: 1, side: 'solid' }, edge: 'n1.side0|n1.side1' } } },
     rowSources: { version: 1, rows: [] },
     printPreview: { version: 1, layer: 0, layerHeight: 0.15, supports: false, printed: true },

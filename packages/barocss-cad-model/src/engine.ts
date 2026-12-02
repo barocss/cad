@@ -18,5 +18,22 @@ export {
   resolvePlaneAlongPathCurve,
   type EvaluatedPlaneAlongPath,
 } from './engine/planeAlongPath';
+export {
+  findParameterUsages,
+  buildParameterUsedByIndex,
+  usedByIndex,
+  filterParametersByQuery,
+  evaluateParameterExpressions,
+  syncParameterDrivenExpressions,
+  type ParameterReader,
+  type ParameterReaderKind,
+  type ParameterUsageReport,
+  type ParameterUsedByIndex,
+  type ParameterFilterMatch,
+} from './engine/parameterUsages';
+export {
+  setParameterExpression,
+  applyParameterBatch,
+} from './engine/parameters';
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';
