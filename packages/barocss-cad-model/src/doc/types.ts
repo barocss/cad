@@ -90,6 +90,8 @@ export interface StudioDoc {
   nextId?: number;
   units: 'mm';
   parameters: Record<string, number>;
+  /** Symbolic formulas for derived parameters (evaluated topologically into `parameters`). */
+  parameterExpressions?: Record<string, string>;
   /** Named read-only model measurements (e.g., face-to-face distance, edge length) usable in downstream expressions. */
   drivenDimensions?: Record<string, DrivenDimensionSpec>;
   /** Conversation file evidence, separate from strict row source/estimate fields. */
@@ -156,12 +158,16 @@ export interface PartInstance {
   grounded?: boolean;
   part?: { id: string; rev: string; source?: string };
   joints?: Record<string, number>;
+  /** Optional parameter-driven formulas for instance joint values (evaluated into `joints`). */
+  jointExpressions?: Record<string, string>;
+  /** Optional parameter-driven formulas for instance placement (`position[i]`, `rotation[i]`). */
+  expressions?: Record<string, string>;
   looks?: Record<string, InstanceLook>;
   pattern?: { id: string; k: number };
   savedPlacement?: { position: [number, number, number]; rotation: [number, number, number] };
 }
 
-export type InstancePattern = { id: string; seed: string; count: number; skip?: number[] }
+export type InstancePattern = { id: string; seed: string; count: number; skip?: number[]; expressions?: Record<string, string> }
   & ({ kind: 'linear'; dir: [number, number, number]; spacing: number } | { kind: 'circular' | 'circular-fixed'; origin: [number, number, number]; axis: [number, number, number]; angle: number });
 
 export interface AssemblyCut {
@@ -170,6 +176,7 @@ export interface AssemblyCut {
   at: [number, number, number]; dir: [number, number, number];
   depth: number | 'through';
   targets: string[];
+  expressions?: Record<string, string>;
 }
 
 export interface AssemblyStep {
@@ -179,7 +186,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

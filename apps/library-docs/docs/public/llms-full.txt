@@ -12137,7 +12137,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PARAMETER_EXISTS]` | `engine` | driven dimension … conflicts with existing document parameter … |
 | `[PARAMETER_NAME]` | `engine` | driven dimension name must start with a letter or _ and contain only letters, digits and _ (up to 32), not … |
 | `[PARAMETER_UNBINDABLE]` | `engine`, `sketch` | feature …'s … can't take a parameter (its values that can are …) |
-| `[PARAMETER_UNKNOWN]` | `app`, `engine`, `sketch` | no parameter …; the parameters are … |
+| `[PARAMETER_UNKNOWN]` | `app`, `engine`, `sketch` | … references unknown parameter … |
 | `[PART_MATED]` | `app`, `assembly` | …: … is connected by a mate. Constrained parts are positioned by mates. |
 | `[PATH_TOO_SHORT]` | `robot` | a path needs at least two waypoints |
 | `[PATTERN_DRIVEN]` | `assembly` | … is occurrence … of pattern …, driven by its seed …: … |
@@ -12286,6 +12286,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `format`, `schema`, `units` | `barocss-cad-model`, 3 or 4 for an explicit route bundle, `mm` |
 | `nextId` | The next feature serial (`n<nextId>`). Ids are never used twice |
 | `parameters` | Named values the features' dimensions can be bound to |
+| `parameterExpressions` | Symbolic expressions mapping derived parameters to upstream parameter formulas (evaluated topologically into `parameters`) |
 | `drivenDimensions` | Named read-only measurements (face-to-face distance, edge length) usable in downstream expressions |
 | `configurations` | Saved sets of parameter values, by name |
 | `nodes` | The features, in order, each with its stable id |

@@ -48,7 +48,7 @@ export function StudioStageOverlays({
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
     dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
-    exportRenderVideo, viewport, historyLayout, editNode, innerSteps, freeSketches,
+    exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
     stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
@@ -131,6 +131,7 @@ export function StudioStageOverlays({
             doc={doc}
             selection={selection}
             editNode={editNode}
+            highlightedNodeIndices={highlightedReaders?.nodeIndices}
             marker={marker}
             source={{ innerSteps, freeSketches }}
             layout={historyLayout.bar}

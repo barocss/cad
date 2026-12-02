@@ -7,7 +7,8 @@ import type { StudioParameterEdit } from '../state/useStudioModelEvaluation';
 import type { WorkOwnership } from '../state/workOwnership';
 import type { StudioNotice } from './studioNotice';
 
-type ParameterPatch = Pick<StudioDoc, 'parameters' | 'nodes' | 'configurations'>;
+type ParameterPatch = Pick<StudioDoc, 'parameters' | 'nodes' | 'configurations'> &
+  Partial<Pick<StudioDoc, 'parameterExpressions' | 'instances' | 'mates' | 'assemblyCuts' | 'instancePatterns' | 'robot'>>;
 
 interface StudioParameterOptions {
   model: { doc: StudioDoc; evaluated: StudioDoc; bodies: BodyResult[]; fresh: boolean; massReady: boolean; hasReferenceProblems: boolean };
@@ -35,7 +36,11 @@ export function createStudioParameterActions({ model, owner, edit, evidence, can
       const request = edit.nextRequest();
       let resolved: StudioDoc;
       try {
-        ({ doc: resolved } = resolveSkeletons({ ...doc, ...patch, configurations: patch.configurations || undefined }));
+        const nextBase: StudioDoc = { ...doc, ...patch, configurations: patch.configurations || undefined };
+        if (Object.hasOwn(patch, 'parameterExpressions') && (!patch.parameterExpressions || !Object.keys(patch.parameterExpressions).length)) {
+          delete nextBase.parameterExpressions;
+        }
+        ({ doc: resolved } = resolveSkeletons(nextBase));
       } catch (error) {
         cancelCandidate();
         if (!isRefusal(error, ...SKELETON_CODES)) throw error;

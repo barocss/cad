@@ -65,6 +65,8 @@ export interface Mate {
   driveDistance?: number;
   /** Captured reference offsets `{ a, b }` when the link mate was created so phase offsets & multi-turn roundtrip cleanly. */
   home?: { a: number; b: number };
+  /** Optional parameter-driven expressions for mate numeric fields (`distance`, `angle`, etc.). */
+  expressions?: Record<string, string>;
 }
 
 // --- Robot settings ---
@@ -73,6 +75,8 @@ export interface JointSettings {
   upper?: number;
   effort?: number;
   velocity?: number;
+  /** Optional parameter-driven expressions for joint limit/effort/velocity fields. */
+  expressions?: Record<string, string>;
 }
 
 export interface FrameSettings {
@@ -80,6 +84,7 @@ export interface FrameSettings {
   position?: readonly number[];
   rotation?: readonly number[];
   kind?: 'tool' | 'sensor';
+  expressions?: Record<string, string>;
 }
 
 export interface MotionLimits {
@@ -97,6 +102,7 @@ export interface MotionPath {
 export interface Motion {
   name: string;
   path: MotionPath;
+  expressions?: Record<string, string>;
 }
 
 export interface RobotSettings {

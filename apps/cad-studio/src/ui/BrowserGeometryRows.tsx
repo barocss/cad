@@ -83,18 +83,22 @@ export function SkeletonBrowserRows({ items, selected, onPick, onToggleHidden, o
 interface SketchBrowserRowsProps {
   indices: readonly number[];
   selected?: readonly number[];
+  highlightedIndices?: readonly number[];
   onPick(index: number, additive: boolean): void;
 }
 
-export function SketchBrowserRows({ indices, selected, onPick }: SketchBrowserRowsProps) {
+export function SketchBrowserRows({ indices, selected, highlightedIndices, onPick }: SketchBrowserRowsProps) {
   if (!indices.length) return null;
+  const readerSet = new Set(highlightedIndices ?? []);
   return <>
     <div className="ol-head">Sketches</div>
     {indices.map(index => {
       const active = selected?.includes(index) ? ' sel' : '';
-      return <div key={'s' + index} className={'ol-row' + active}>
+      const isReader = readerSet.has(index);
+      const cls = active + (isReader ? ' param-reader-highlight' : '');
+      return <div key={'s' + index} className={'ol-row' + cls}>
         <span className="ol-eye"><Icon name="cad-sketch" small /></span>
-        <button className={'ol' + active} onClick={event => onPick(index, event.shiftKey)}>Sketch {index + 1}</button>
+        <button data-node-index={index} data-param-reader={isReader ? 'true' : undefined} className={'ol' + cls} onClick={event => onPick(index, event.shiftKey)}>Sketch {index + 1}</button>
       </div>;
     })}
   </>;

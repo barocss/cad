@@ -12,7 +12,7 @@ interface BodyBrowserRowsProps {
   model: { doc: StudioDoc; evaluated: StudioDoc; namesDoc: StudioDoc; bodies: BodyResult[]; fresh: boolean; busy: boolean };
   selection: Selection;
   registerBodyRow?(key: string, row: HTMLButtonElement | null): void | (() => void);
-  rows: { expanded: string[]; setExpanded: Dispatch<SetStateAction<string[]>>; renaming: string | null; setRenaming: Dispatch<SetStateAction<string | null>>; editNode: number | null; setRowHover: Dispatch<SetStateAction<number | null>> };
+  rows: { expanded: string[]; setExpanded: Dispatch<SetStateAction<string[]>>; renaming: string | null; setRenaming: Dispatch<SetStateAction<string | null>>; editNode: number | null; setRowHover: Dispatch<SetStateAction<number | null>>; highlightedNodes?: readonly number[] };
   changes: { commit(next: StudioDoc): boolean; commitVisibility(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; setDirectSel: Dispatch<SetStateAction<string[]>>; setInstanceSel: Dispatch<SetStateAction<string[]>>;
     editFeature(index: number, body: number, event: MouseEvent<HTMLButtonElement>): void;
     rememberFocus: PointerEventHandler<HTMLButtonElement>; editRepair(index: number): Promise<void> };
@@ -20,7 +20,7 @@ interface BodyBrowserRowsProps {
 /** Body rows and their feature lists; row state survives Browser visibility changes in App. */
 export function BodyBrowserRows({ model, selection, rows, changes, registerBodyRow }: BodyBrowserRowsProps) {
   const { doc, evaluated, namesDoc, bodies, fresh, busy } = model;
-  const { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover } = rows;
+  const { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes } = rows;
   const { commit, commitVisibility, setSelection, setDirectSel, setInstanceSel, editFeature, rememberFocus, editRepair } = changes;
   const meshBadges = (bodyIndex: number, body: BodyResult, steps: readonly number[]) => {
     const index = [refOf(body).node, ...steps].find(step => evaluated.nodes[step]?.kind === 'mesh');
@@ -39,6 +39,7 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
   };
   const expandedSet = useMemo(() => new Set(expanded), [expanded]);
   const selectedSet = useMemo(() => new Set(selectedBodies(selection)), [selection]);
+  const highlightedNodeSet = useMemo(() => new Set(highlightedNodes ?? []), [highlightedNodes]);
   const virtualized = bodies.length > VIRTUALIZATION_THRESHOLD;
   const rowHeights = useMemo(() => {
     if (!virtualized) return [];
@@ -66,10 +67,11 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
       const list = selectedBodies(prev); return e.shiftKey ? { faces: [], edges: [], bodies: list.includes(i) ? list.filter(x => x !== i) : [...list, i] } : { faces: [], edges: [], bodies: [i] };
     }); };
     const steps = bodySteps(evaluated.nodes, refOf(b).node), open = expandedSet.has(b.key);
+    const hasHighlightedStep = steps.some(k => highlightedNodeSet.has(k));
     const name = bodyName(doc, b), last = lastFeature(doc, b);
     const fullLabel = last ? `${name} · ${last}` : name;
     const opacityPct = look.opacity !== undefined && look.opacity < 1 ? Math.round(look.opacity * 100) : null;
-    return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (look.hidden ? ' hidden-obj' : '') + (look.ghost ? ' ghost-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
+    return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (hasHighlightedStep ? ' has-param-reader' : '') + (look.hidden ? ' hidden-obj' : '') + (look.ghost ? ' ghost-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
       <button className="ol-caret" aria-label={open ? 'Hide its features' : 'Show its features'} disabled={steps.length < 2} onClick={() => setExpanded(x => open ? x.filter(k => k !== b.key) : [...x, b.key])}><Icon name={open ? 'expand_more' : 'chevron_right'} small /></button>
       <button className="ol-eye" aria-label={look.hidden ? 'Show body' : 'Hide body'} data-tip={look.hidden ? 'Show' : 'Hide'}
         onClick={() => { if (!commitVisibility(withLook(doc, b, { hidden: !look.hidden }))) return; if (!look.hidden) setSelection(emptySel); }}><Icon name={look.hidden ? 'visibility_off' : 'visibility'} small /></button>
@@ -87,7 +89,8 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
     </div>
     {open && steps.map(k => {
       const stepLabel = featureLabel(evaluated.nodes[k], k, evaluated.nodes);
-      return <button key={k} className={'ol ol-step' + (editNode === k ? ' sel' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)} title={stepLabel}>
+      const isReader = highlightedNodeSet.has(k);
+      return <button key={k} data-node-index={k} data-param-reader={isReader ? 'true' : undefined} className={'ol ol-step' + (editNode === k ? ' sel' : '') + (isReader ? ' param-reader-highlight' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)} title={stepLabel}>
         <Icon name={iconFor(evaluated.nodes[k])} small /><span className="ol-label">{stepLabel}</span></button>;
     })}
     </Fragment>;

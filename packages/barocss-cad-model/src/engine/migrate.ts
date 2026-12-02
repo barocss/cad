@@ -1,4 +1,5 @@
-import { resolveDim } from '../doc/dim';
+import { isValidDimExpr, resolveDim } from '../doc/dim';
+import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
@@ -195,6 +196,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (reliefOrBeadProblem) return { error: reliefOrBeadProblem };
   const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);
   if (drivenProblem) return { error: drivenProblem };
+  const exprProblem = parameterExpressionsDocumentProblem(o, parameters);
+  if (exprProblem) return { error: exprProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
   try {
     assertRouteBundleDocument(doc);
@@ -471,6 +474,37 @@ function skeletonDocumentProblem(input: unknown): string | null {
       if (!record(pending)) continue;
       stack.push({ raw: pending.doc, where: `${where}pendingParts[${JSON.stringify(id)}].doc.` });
     }
+  }
+  return null;
+}
+
+function parameterExpressionsDocumentProblem(o: Record<string, unknown>, parameters: Record<string, number>): string | null {
+  if (o.parameterExpressions === undefined) return null;
+  if (!record(o.parameterExpressions)) return 'parameterExpressions must be an object mapping parameter names to expression strings.';
+  const exprs: Record<string, string> = {};
+  const externalScope: Record<string, number> = {};
+  if (record(o.drivenDimensions)) {
+    for (const k of Object.keys(o.drivenDimensions)) externalScope[k] = 1;
+  }
+  if (Array.isArray(o.nodes)) {
+    for (const n of o.nodes) {
+      if (!record(n) || n.kind !== 'sketch') continue;
+      if (Array.isArray(n.references)) for (const r of n.references) if (record(r) && typeof r.name === 'string') externalScope[r.name] = 1;
+      if (record(n.outline) && Array.isArray(n.outline.references)) for (const r of n.outline.references) if (record(r) && typeof r.name === 'string') externalScope[r.name] = 1;
+    }
+  }
+  for (const [name, raw] of Object.entries(o.parameterExpressions)) {
+    if (!DRIVEN_NAME.test(name)) return `Parameter expression ${JSON.stringify(name)} must have a valid parameter name.`;
+    if (Object.hasOwn(externalScope, name)) return `Parameter expression ${name} conflicts with driven dimension ${name}.`;
+    if (typeof raw !== 'string' || !raw.trim() || !isValidDimExpr(raw.trim())) {
+      return `Parameter expression ${name} has invalid formula ${JSON.stringify(raw)}.`;
+    }
+    exprs[name] = raw.trim();
+  }
+  try {
+    evaluateParameterExpressions(parameters, exprs, externalScope);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
   return null;
 }
