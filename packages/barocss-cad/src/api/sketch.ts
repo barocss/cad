@@ -4,7 +4,7 @@
 // documents' Pose `{ position, rotation }` (api-conventions.md §10.2), and a Sketch the profile fields a sketch
 // node carries in both documents (rectangle, circle, polygon or a loop of lines and arcs). The facade writes them into
 // sketch, translate and rotate nodes; it computes no geometry of its own.
-import { refuse } from './refusal.js';
+import { BarocssError, refuse } from './refusal.js';
 import type { Vec3 } from './select.js';
 import {
   evaluateEquationCurve,
@@ -194,7 +194,10 @@ export class SketchStart {
     record('equationCurve', o);
     const mode = o.mode ?? (o.xExpr !== undefined ? 'parametric' : 'explicit');
     const res = evaluateEquationCurve({ ...o, mode });
-    if (!res.ok) throw refuse('VALUE', res.error);
+    if (!res.ok) {
+      if (res.code) throw new BarocssError(res.code, res.error, 'facade', res.diagnostic ? { diagnostic: res.diagnostic } : undefined);
+      throw refuse('VALUE', res.error);
+    }
     if (!res.result.closedProfile) throw refuse('VALUE', 'equationCurve sketch requires a closed profile (set close or matching endpoints)');
     return onPlane(this.plane, {
       profile: 'equation-curve',

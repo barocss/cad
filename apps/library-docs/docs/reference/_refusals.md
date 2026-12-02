@@ -103,6 +103,7 @@
 | `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
 | `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | edge name … is ambiguous |
 | `[EMBEDDING]` | `core/error-codes.ts (declared)` | — |
+| `[EQUATION_CURVE_ACCURACY]` | `core/error-codes.ts (declared)`, `sketch` | Equation curve aliased onto degenerate sample points at … samples. … |
 | `[EXPRESSION]` | `core/error-codes.ts (declared)` | — |
 | `[EXTRUSION]` | `core/error-codes.ts (declared)` | — |
 | `[FACE]` | `core/error-codes.ts (declared)` | — |

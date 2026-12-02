@@ -240,3 +240,102 @@ test('document parameters track, rename, remove inside xExpr/yExpr, evaluate sol
   assert.equal(reopenedNode.profile, 'equation-curve');
   assert.equal(reopenedNode.yExpr, 'waveAmp * sin(x / pitch) + 14');
 });
+
+test('Issue #1371: cad-model surfaces EQUATION_CURVE_ACCURACY friendly diagnostic on aliased curve while accepting controls & phase-shifted waves', async () => {
+  const aliasedShape: Extract<SketchShape, { kind: 'equation-curve' }> = {
+    kind: 'equation-curve',
+    mode: 'explicit',
+    yExpr: '3 - cos(pi*x)',
+    xMin: 0,
+    xMax: 128,
+    rangeUnit: 'mm',
+    samples: 9,
+    close: 'x-axis',
+  };
+  const aliasedSketch = {
+    kind: 'sketch' as const,
+    id: 'wave',
+    profile: 'equation-curve' as const,
+    mode: 'explicit' as const,
+    yExpr: '3 - cos(pi*x)',
+    xMin: 0,
+    xMax: 128,
+    rangeUnit: 'mm' as const,
+    samples: 9,
+    close: 'x-axis' as const,
+  };
+  const aliasedDoc = {
+    ...emptyDoc(),
+    nodes: [
+      aliasedSketch,
+      { kind: 'extrude' as const, id: 'solid', sketch: 0, height: 8 },
+    ],
+  };
+
+  const checkMsg = checkNode(aliasedSketch, aliasedDoc.nodes, aliasedDoc.parameters);
+  assert.ok(checkMsg && /\[EQUATION_CURVE_ACCURACY\]/.test(checkMsg), `expected [EQUATION_CURVE_ACCURACY] from checkNode, got ${checkMsg}`);
+  const aliasedProfile = profileOf([aliasedShape], aliasedDoc.parameters);
+  assert.ok('error' in aliasedProfile && /\[EQUATION_CURVE_ACCURACY\]/.test(aliasedProfile.error), `expected [EQUATION_CURVE_ACCURACY] from profileOf, got ${JSON.stringify(aliasedProfile)}`);
+
+  const aliasedEval = evaluateDoc(aliasedDoc, 1);
+  assert.equal(aliasedEval.ok, false);
+  if (!aliasedEval.ok) {
+    assert.equal(aliasedEval.error.code, 'EQUATION_CURVE_ACCURACY');
+    assert.equal(aliasedEval.error.title, 'Equation curve exceeds accuracy tolerance');
+    assert.equal(aliasedEval.error.feature, 'wave');
+    assert.match(aliasedEval.error.hint, /Increase samples/i);
+    assert.equal(aliasedEval.error.diagnostic?.diagnosticCode, 'EQUATION_CURVE_ACCURACY');
+    assert.ok((aliasedEval.error.diagnostic?.measured ?? 0) > 1.9);
+  }
+
+  for (const { yExpr, expectedVol } of [
+    { yExpr: '2', expectedVol: 2048 },
+    { yExpr: '3 - cos(pi*x/64)', expectedVol: 3072 },
+  ]) {
+    const sk = { ...aliasedSketch, yExpr };
+    const shape: SketchShape = { ...aliasedShape, yExpr };
+    assert.equal(checkNode(sk, [sk], {}), null);
+    const prof = profileOf([shape], {});
+    assert.ok(!('error' in prof) && prof.node.profile === 'equation-curve', 'error' in prof ? prof.error : '');
+    const ctrlEval = evaluateDoc({
+      ...emptyDoc(),
+      nodes: [sk, { kind: 'extrude' as const, id: 'solid', sketch: 0, height: 8 }],
+    }, 2);
+    assert.equal(ctrlEval.ok, true, ctrlEval.ok ? '' : JSON.stringify(ctrlEval.error));
+    if (ctrlEval.ok) {
+      assert.ok(Math.abs((ctrlEval.bodies[0].volume ?? 0) - expectedVol) < expectedVol * 1e-4);
+    }
+  }
+
+  const shiftedDoc = {
+    ...emptyDoc(),
+    nodes: [
+      {
+        kind: 'sketch' as const,
+        id: 'wave',
+        profile: 'equation-curve' as const,
+        mode: 'explicit' as const,
+        yExpr: '3 - cos(pi*x + 0.7)',
+        xMin: 0,
+        xMax: 8,
+        rangeUnit: 'mm' as const,
+        samples: 48,
+        close: 'x-axis' as const,
+      },
+      { kind: 'extrude' as const, id: 'solid', sketch: 0, height: 8 },
+    ],
+  };
+  const shiftedEval = evaluateDoc(shiftedDoc, 3);
+  assert.equal(shiftedEval.ok, true, shiftedEval.ok ? '' : JSON.stringify(shiftedEval.error));
+  if (shiftedEval.ok) {
+    assert.ok(Math.abs((shiftedEval.bodies[0].volume ?? 0) - 192) < 0.02);
+  }
+  const encoded = encodeStudioFile(shiftedDoc);
+  const decoded = await readStudioFile(encoded);
+  assert.ok(!('error' in decoded), 'error' in decoded ? decoded.error : '');
+  const reloadedEval = evaluateDoc(decoded.doc, 4);
+  assert.equal(reloadedEval.ok, true, reloadedEval.ok ? '' : JSON.stringify(reloadedEval.error));
+  if (reloadedEval.ok) {
+    assert.ok(Math.abs((reloadedEval.bodies[0].volume ?? 0) - 192) < 0.02);
+  }
+});
