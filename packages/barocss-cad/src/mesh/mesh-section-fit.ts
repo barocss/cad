@@ -1,11 +1,11 @@
-// Fit Curves to Mesh Section (fit-mesh-section): slices a triangle mesh (or facet B-rep) with a
+// Fit Curves to Mesh Section (fit-mesh-section): slices a triangle mesh or B-rep solid with a
 // plane, extracts oriented closed outer and hole intersection loops, and automatically fits straight
 // lines, circular arcs, and full circles into closed 2D sketch profiles ready for `extrude`/`revolve`.
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
-import type { Brep } from '../brep/brep-core.js';
-import { meshBrepError, readObj, readStl } from './mesh-brep.js';
+import { meshBrepError } from './mesh-brep.js';
+import { extractMeshTriangles } from './mesh-input-internal.js';
 import type { MeshToCadInput } from './mesh-to-cad.js';
 
 type XY = [number, number];
@@ -83,39 +83,7 @@ export interface MeshSectionFitResult {
 // ---- Geometry Helpers ---------------------------------------------------------------------------
 
 function extractTriangles(input: MeshToCadInput): { positions: Float64Array; indices: Uint32Array | null } {
-  if (input instanceof Uint8Array) return { positions: readStl(input), indices: null };
-  if (typeof input === 'string') {
-    const trimmed = input.trimStart();
-    if (/^(#|v\s|vt\s|vn\s|f\s|o\s|g\s|mtllib\s|usemtl\s)/m.test(trimmed) && !/^solid\b/i.test(trimmed)) {
-      const obj = readObj(input);
-      return { positions: Float64Array.from(obj.positions), indices: Uint32Array.from(obj.indices) };
-    }
-    return { positions: readStl(new TextEncoder().encode(input)), indices: null };
-  }
-  const rawBrep = 'faces' in input && Array.isArray((input as Brep).faces)
-    ? (input as Brep)
-    : 'kind' in input && (input as { kind?: unknown }).kind === 'brep' && 'brep' in input
-      ? (input as unknown as { brep: Brep }).brep
-      : null;
-  if (rawBrep) {
-    const pos: number[] = [];
-    for (const f of rawBrep.faces) {
-      if (f.surface.kind === 'facets') {
-        const P = f.surface.positions, I = f.surface.indices, flip = f.sense === 'reversed';
-        for (let k = 0; k < I.length; k += 3) {
-          const a = 3 * I[k], b = 3 * (flip ? I[k + 2] : I[k + 1]), c = 3 * (flip ? I[k + 1] : I[k + 2]);
-          pos.push(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2]);
-        }
-      }
-    }
-    if (!pos.length) throw meshBrepError('fitCurvesToMeshSection: input B-rep contains no facet triangles');
-    return { positions: Float64Array.from(pos), indices: null };
-  }
-  const tri = input as { readonly positions: ArrayLike<number>; readonly indices?: ArrayLike<number> | null };
-  return {
-    positions: Float64Array.from(tri.positions),
-    indices: tri.indices ? Uint32Array.from(tri.indices) : null,
-  };
+  return extractMeshTriangles(input, 'fitCurvesToMeshSection', { tessellateAnalytic: true });
 }
 
 function resolvePlaneFrame(

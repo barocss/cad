@@ -12,6 +12,25 @@ import { readStudioDoc } from '../src/engine/migrate';
 import { ConvertMeshToCadNodeSchema, FitMeshSectionNodeSchema, parseCoreModelNode } from '../src/schema/nodes';
 import { commands, type Ctx } from '../src/app/commands';
 
+function polygonArea2D(points: readonly (readonly [unknown, unknown])[]): number {
+  let area = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i], [bx, by] = points[(i + 1) % points.length];
+    assert.equal(typeof ax, 'number');
+    assert.equal(typeof ay, 'number');
+    assert.equal(typeof bx, 'number');
+    assert.equal(typeof by, 'number');
+    area += (ax as number) * (by as number) - (bx as number) * (ay as number);
+  }
+  return Math.abs(area) * 0.5;
+}
+
+function numericXY(point: readonly [unknown, unknown]): [number, number] {
+  assert.equal(typeof point[0], 'number');
+  assert.equal(typeof point[1], 'number');
+  return [point[0] as number, point[1] as number];
+}
+
 test('convert-mesh-to-cad node converts STL mesh into strict B-rep solid, supports .bcad roundtrip & downstream hole', () => {
   // Build a holed plate STL in mm
   const rawBrep = revolveProfile({
@@ -96,6 +115,16 @@ test('fit-mesh-section node slices mesh into usable 2D sketch profile for extrud
   // Interactive Extrude command can pick & build directly from the fit-mesh-section node
   const resolvedSketch = resolveFitMeshSectionSketch(doc, 1);
   assert.equal(resolvedSketch.kind, 'sketch');
+  assert.equal(resolvedSketch.profile, 'loop');
+  assert.ok(resolvedSketch.plane);
+  assert.deepEqual(resolvedSketch.plane.origin, [0, 0, 5]);
+  assert.equal(resolvedSketch.segments.length, 4);
+  assert.equal(resolvedSketch.holes?.length, 1);
+  const outerArea = polygonArea2D(resolvedSketch.segments.map(s => s.start));
+  const holeArea = polygonArea2D(resolvedSketch.holes![0].map(s => s.start));
+  assert.ok(Math.abs(outerArea - 800) < 1e-3, `outer area ${outerArea}`);
+  assert.ok(Math.abs(holeArea - 100) < 1e-3, `hole area ${holeArea}`);
+  assert.ok(Math.abs((outerArea - holeArea) - 700) < 1e-3);
   const secEval = evaluateDoc(doc, 2);
   assert.ok(secEval.ok);
   const extCmd = commands.find(c => c.id === 'extrude')!;
@@ -116,4 +145,108 @@ test('fit-mesh-section node slices mesh into usable 2D sketch profile for extrud
   const extrudedBody = evalRes.bodies.find(b => b.key === 'b2');
   assert.ok(extrudedBody);
   assert.ok(Math.abs(extrudedBody.volume! - (40 * 20 - 10 * 10) * 15) < 1e-3, `volume mm3: ${extrudedBody.volume}`);
+});
+
+test('fit-mesh-section resolves analytic Box solid via command and resolveFitMeshSectionSketch (#1321)', () => {
+  const boxCmd = commands.find(c => c.id === 'box')!;
+  const fitCmd = commands.find(c => c.id === 'fit-mesh-section')!;
+  const emptyEval = evaluateDoc(emptyDoc(), 0);
+  assert.ok(emptyEval.ok);
+
+  let doc = boxCmd.build!({ doc: emptyDoc(), bodies: emptyEval.bodies, selection: { bodies: [], faces: [], edges: [] } }, { w: 20, d: 20, h: 10, x: 0, y: 0, z: 0 });
+  const boxEval = evaluateDoc(doc, 1);
+  assert.ok(boxEval.ok);
+  assert.equal(boxEval.bodies.length, 1);
+  assert.ok(Math.abs(boxEval.bodies[0].volume! - 4000) < 1e-3);
+
+  const fitCtx: Ctx = { doc, bodies: boxEval.bodies, selection: { bodies: [0], faces: [], edges: [] } };
+  assert.equal(fitCmd.available(fitCtx).ok, true);
+  doc = fitCmd.build!(fitCtx, { plane: 'xy', offset: 5 });
+  assert.equal(doc.nodes[2].kind, 'fit-mesh-section');
+
+  const roundtrip = readStudioDoc(JSON.stringify(doc));
+  assert.ok(!('error' in roundtrip), 'error' in roundtrip ? roundtrip.error : '');
+  const sketch = resolveFitMeshSectionSketch(roundtrip.doc, 2);
+  assert.equal(sketch.kind, 'sketch');
+  assert.equal(sketch.profile, 'loop');
+  assert.ok(sketch.plane);
+  assert.deepEqual(sketch.plane.origin, [0, 0, 5]);
+  assert.deepEqual(sketch.plane.normal, [0, 0, 1]);
+  assert.deepEqual(sketch.plane.xAxis, [1, 0, 0]);
+  assert.equal(sketch.segments.length, 4);
+  assert.ok(sketch.segments.every(s => s.kind === 'line'));
+  const pts = sketch.segments.map(s => numericXY(s.start));
+  const xs = pts.map(p => p[0]);
+  const ys = pts.map(p => p[1]);
+  assert.ok(Math.abs(Math.min(...xs) - 0) < 1e-6 && Math.abs(Math.max(...xs) - 20) < 1e-6);
+  assert.ok(Math.abs(Math.min(...ys) - 0) < 1e-6 && Math.abs(Math.max(...ys) - 20) < 1e-6);
+  assert.ok(Math.abs(polygonArea2D(pts) - 400) < 1e-3);
+
+  // Downstream extrude from the fit-mesh-section node works end-to-end
+  const extDoc = withNode(roundtrip.doc, { kind: 'extrude', sketch: 2, height: 10 });
+  const extEval = evaluateDoc(extDoc, 2);
+  assert.ok(extEval.ok, extEval.ok ? '' : `${extEval.error.hint} :: ${extEval.error.detail}`);
+  const extruded = extEval.bodies.find(b => b.key === 'b3');
+  assert.ok(extruded);
+  assert.ok(Math.abs(extruded.volume! - 4000) < 1e-3, `extruded box section volume: ${extruded.volume}`);
+});
+
+test('fit-mesh-section resolves Cylinder, extruded holed/split analytic solids, and planeRef (#1321)', () => {
+  // 1) Analytic Cylinder -> exact circle sketch + downstream extrude
+  const cylCmd = commands.find(c => c.id === 'cylinder')!;
+  let cylDoc = cylCmd.build!({ doc: emptyDoc(), bodies: [], selection: { bodies: [], faces: [], edges: [] } }, { r: 10, h: 20, x: 0, y: 0, z: 0 });
+  cylDoc = withNode(cylDoc, { kind: 'fit-mesh-section', target: { node: 1, side: 'solid' }, plane: 'xy', offset: 10 });
+  const cylSketch = resolveFitMeshSectionSketch(cylDoc, 2);
+  assert.equal(cylSketch.kind, 'sketch');
+  assert.equal(cylSketch.profile, 'circle');
+  if (cylSketch.profile === 'circle') {
+    const [cx, cy] = numericXY(cylSketch.center);
+    assert.ok(Math.hypot(cx, cy) < 1e-4);
+    assert.equal(typeof cylSketch.radius, 'number');
+    assert.ok(Math.abs((cylSketch.radius as number) - 10) < 1e-4, `cylinder radius ${cylSketch.radius}`);
+  }
+  assert.ok(cylSketch.plane);
+  assert.deepEqual(cylSketch.plane.origin, [0, 0, 10]);
+
+  const cylExtEval = evaluateDoc(withNode(cylDoc, { kind: 'extrude', sketch: 2, height: 5 }), 1);
+  assert.ok(cylExtEval.ok, cylExtEval.ok ? '' : `${cylExtEval.error.hint} :: ${cylExtEval.error.detail}`);
+  const cylExtBody = cylExtEval.bodies.find(b => b.key === 'b3');
+  assert.ok(cylExtBody);
+  assert.ok(Math.abs(cylExtBody.volume! - Math.PI * 100 * 5) < 1e-1);
+
+  // 2) Extruded analytic plate with hole + construction plane (midplane) + split body side
+  let plateDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] });
+  plateDoc = withNode(plateDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  plateDoc = withNode(plateDoc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [20, 10], radius: 4, axis: 'z', side: 'max' });
+  plateDoc = withNode(plateDoc, {
+    kind: 'midplane',
+    a: { kind: 'face', parent: { node: 2, side: 'solid' }, faces: ['n1.bottom'] },
+    b: { kind: 'face', parent: { node: 2, side: 'solid' }, faces: ['n1.top'] },
+  });
+  plateDoc = withNode(plateDoc, { kind: 'fit-mesh-section', target: { node: 2, side: 'solid' }, planeRef: 3 });
+
+  const plateSketch = resolveFitMeshSectionSketch(plateDoc, 4);
+  assert.equal(plateSketch.kind, 'sketch');
+  assert.equal(plateSketch.profile, 'loop');
+  assert.equal(plateSketch.segments.length, 4);
+  assert.equal(plateSketch.holes?.length, 1);
+  assert.ok(plateSketch.plane);
+  assert.ok(Math.abs(plateSketch.plane.origin[2] - 5) < 1e-6);
+  assert.ok(Math.abs(polygonArea2D(plateSketch.segments.map(s => s.start)) - 800) < 1e-3);
+
+  const plateExtEval = evaluateDoc(withNode(plateDoc, { kind: 'extrude', sketch: 4, height: 6 }), 1);
+  assert.ok(plateExtEval.ok, plateExtEval.ok ? '' : `${plateExtEval.error.hint} :: ${plateExtEval.error.detail}`);
+  const reExtrudedPlate = plateExtEval.bodies.find(b => b.key === 'b5');
+  assert.ok(reExtrudedPlate);
+  const expectedVol = (40 * 20 - Math.PI * 16) * 6;
+  assert.ok(Math.abs(reExtrudedPlate.volume! - expectedVol) / expectedVol < 2e-3);
+
+  // 3) Split solid half (`side: 'negative'`) sliced along XZ
+  let splitDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] });
+  splitDoc = withNode(splitDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  splitDoc = withNode(splitDoc, { kind: 'split', parent: { node: 1, side: 'solid' }, at: 8, axis: 'x' });
+  splitDoc = withNode(splitDoc, { kind: 'fit-mesh-section', target: { node: 2, side: 'negative' }, plane: 'xy', offset: 5 });
+  const splitSketch = resolveFitMeshSectionSketch(splitDoc, 3);
+  assert.equal(splitSketch.profile, 'loop');
+  assert.ok(Math.abs(polygonArea2D(splitSketch.segments.map(s => s.start)) - 160) < 1e-3);
 });

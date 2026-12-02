@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { resolveFitMeshSectionSketch } from '@barocss/cad-model/engine';
+import { loadBcadDocument } from '../src/refusal.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const BIN_PATH = resolve(import.meta.dirname, '../bin/barocss-cad.mjs');
@@ -762,6 +764,97 @@ test('Structured MCP E2E #1293: 7-plane boundary-fill partition cells, .bcad reo
     } finally {
       await reopenClient.close();
     }
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Structured MCP E2E (#1321): fit-mesh-section on analytic Box solid resolves exact 20x20 square via resolveFitMeshSectionSketch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cad-mcp-1321-'));
+  const client = new StdioMcpClient([]);
+  try {
+    const bcadPath = join(dir, 'box-section.bcad');
+    await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1321-test', version: '1.0.0' },
+    });
+    client.notify('notifications/initialized');
+
+    const created = await client.callTool('doc_create', { path: bcadPath, units: 'mm' });
+    assert.equal(created.isError, false);
+
+    const addedBox = await client.callTool('feature_add', {
+      command: 'box',
+      values: { w: 20, d: 20, h: 10, x: 0, y: 0, z: 0 },
+    });
+    assert.equal(addedBox.isError, false);
+    assert.deepEqual(addedBox.structuredContent.bodyKeys, ['b1']);
+
+    const addedSection = await client.callTool('feature_add', {
+      command: 'fit-mesh-section',
+      values: { plane: 'xy', offset: 5 },
+      selection: { bodies: ['b1'] },
+    });
+    assert.equal(addedSection.isError, false);
+    assert.equal(addedSection.structuredContent.ok, true);
+    assert.equal(addedSection.structuredContent.featureCount, 3);
+
+    const saved = await client.callTool('doc_save');
+    assert.equal(saved.isError, false);
+    const savedBytesBefore = readFileSync(bcadPath);
+    const shaBefore = createHash('sha256').update(savedBytesBefore).digest('hex');
+
+    const loaded = await loadBcadDocument(bcadPath);
+    assert.equal(loaded.ok, true);
+    if (loaded.ok) {
+      assert.equal(loaded.doc.nodes[2]?.kind, 'fit-mesh-section');
+      const sketch = resolveFitMeshSectionSketch(loaded.doc, 2);
+      assert.equal(sketch.kind, 'sketch');
+      assert.equal(sketch.profile, 'loop');
+      assert.ok(sketch.plane);
+      assert.deepEqual(sketch.plane.origin, [0, 0, 5]);
+      assert.deepEqual(sketch.plane.normal, [0, 0, 1]);
+      assert.deepEqual(sketch.plane.xAxis, [1, 0, 0]);
+      assert.equal(sketch.segments.length, 4);
+      assert.ok(sketch.segments.every(s => s.kind === 'line'));
+      const pts = sketch.segments.map(s => {
+        assert.equal(typeof s.start[0], 'number');
+        assert.equal(typeof s.start[1], 'number');
+        return [s.start[0] as number, s.start[1] as number] as const;
+      });
+      let area = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        area += a[0] * b[1] - b[0] * a[1];
+      }
+      assert.ok(Math.abs(Math.abs(area) * 0.5 - 400) < 1e-3, `area ${Math.abs(area) * 0.5}`);
+      const xs = pts.map(p => p[0]);
+      const ys = pts.map(p => p[1]);
+      assert.ok(Math.abs(Math.min(...xs) - 0) < 1e-6 && Math.abs(Math.max(...xs) - 20) < 1e-6);
+      assert.ok(Math.abs(Math.min(...ys) - 0) < 1e-6 && Math.abs(Math.max(...ys) - 20) < 1e-6);
+    }
+
+    const shaAfter = createHash('sha256').update(readFileSync(bcadPath)).digest('hex');
+    assert.equal(shaAfter, shaBefore);
+
+    // Extrude directly from the fit-mesh-section feature (node 2) via MCP `extrude` command
+    const extruded = await client.callTool('feature_add', {
+      command: 'extrude',
+      values: { h: 8 },
+    });
+    assert.equal(extruded.isError, false, JSON.stringify(extruded.structuredContent));
+    assert.deepEqual(extruded.structuredContent.bodyKeys, ['b1', 'b3']);
+
+    const checked = await client.callTool('check');
+    assert.equal(checked.isError, false);
+    assert.equal((checked.structuredContent.brep as { valid: boolean }).valid, true);
+
+    const snap = await client.callTool('export_snapshot');
+    assert.equal(snap.isError, false);
+    assert.ok(Math.abs(((snap.structuredContent.totals as { volumeMm3: number }).volumeMm3) - 7200) < 1e-3);
   } finally {
     await client.close();
     rmSync(dir, { recursive: true, force: true });
