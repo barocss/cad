@@ -1,4 +1,5 @@
-import { Profiler, Suspense, lazy } from 'react';
+import { Profiler, Suspense, lazy, useState } from 'react';
+import { type PcbStepManifest } from '@barocss/cad-model/assembly';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
@@ -28,6 +29,7 @@ import { ReferenceCanvasPanel } from '../../ui/ReferenceCanvasPanel';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
+import { StepAssemblyCheckPanel } from '../../ui/StepAssemblyCheckPanel';
 import { SkeletonPanel } from '../../ui/SkeletonPanel';
 import { StudioSketchInspector } from '../../ui/StudioSketchInspector';
 import { VariantsPanel } from '../../ui/VariantsPanel';
@@ -59,7 +61,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
     setEditNode, setActive, setToast, variants, rebuildStore, effectiveDisplayMode,
     modelExports, assembly, bearingEditor, setInstanceEdit,
-    instanceBodies, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
+    instanceBodies, placedBusy, pickInstanceRow, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
     bridge, directFill, poleEditor, directCurveVisible, directCurvature, start,
     interference, cageInputActive, cageEd, sketch3dInputActive, skel,
     skeletonItems, skeletonSel, toggleSkeletonHidden, openSkeletonEditor,
@@ -116,6 +118,11 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
 
   const firstSheetBody = bodies.find(b => b.sheet);
   const hasFrameBody = doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
+  const [pcbStepManifestState, setPcbStepManifestState] = useState<{ gen: number; manifest: PcbStepManifest | null }>({
+    gen: docGeneration,
+    manifest: null,
+  });
+  const activePcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
 
   return (
     <Profiler id="right-col" onRender={onBlockRender}>
@@ -487,6 +494,18 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               selectedInstanceIds={instanceSel}
               onVisualChange={next => { void setDoc(next); }}
               onModelCommit={next => { commit(next, true, true, true); }}
+              onNotice={setToast}
+            />
+          )}
+          {!doc.pcb && !doc.instances?.some(i => !!i.doc.pcb) && (
+            <StepAssemblyCheckPanel
+              doc={doc}
+              rootBodies={bodies}
+              instanceBodies={instanceBodies}
+              placedBusy={placedBusy}
+              manifest={activePcbStepManifest}
+              onManifestChange={manifest => setPcbStepManifestState({ gen: docGeneration, manifest })}
+              onSelectInstance={id => pickInstanceRow(id, false)}
               onNotice={setToast}
             />
           )}

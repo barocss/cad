@@ -1,0 +1,32 @@
+{
+  "specimenId": "barocss-kicad-ref-board-v1",
+  "generatedAtTimestamp": "2026-12-01T00:00:00",
+  "kicadTargetProfile": {
+    "version": "10.0.8",
+    "exporter": "pcbnew / kicad-cli pcb export step (AP214)",
+    "variant": "default",
+    "origin": "board-bottom-left (100, 85 mm in KiCad page coords -> 0, 0, 0 mm in STEP)",
+    "units": "mm",
+    "dnpFilter": "exclude-dnp",
+    "substModels": "exact-step-only (--subst-models=false)"
+  },
+  "hashesSha256": {
+    "ref-board-v1.kicad_pcb": "60423a7c2feebc74ae26eb8ae382cf5ac1e562f456586a4978a4c0276cd53225",
+    "ref-board-v1.step": "b953876782cfd1cb4fb44c1244ca0e9717ad74ddf7724dfed8b6539f3aa6cec7",
+    "ref-board-v1-missing-model.step": "efe35f1c62ebe7f3169204cef813d82a8d81177997b4a86f1505d812e0111a6a",
+    "ref-board-v1.manifest.json": "7d6a551608a93f83ebb3052518859f68640260720a083a1357e7b2c71fffba53"
+  },
+  "byteLengths": {
+    "ref-board-v1.kicad_pcb": 3959,
+    "ref-board-v1.step": 61134,
+    "ref-board-v1-missing-model.step": 54134,
+    "ref-board-v1.manifest.json": 6299
+  },
+  "externalDiagnosticReference": {
+    "note": "External diagnostic only (not bundled in repo; see #757 comment 2)",
+    "file": "Flatbox-rev6-pcb.step",
+    "repo": "https://github.com/jfedor2/flatbox/blob/c940638f17e41e4c450fd5f375bf3487612c18f3/hardware-rev6/extras/Flatbox-rev6-pcb.step",
+    "gitBlobSha1": "9b5f8dca896d89b1373f3780123401c84e928523",
+    "byteLength": 659172
+  }
+}

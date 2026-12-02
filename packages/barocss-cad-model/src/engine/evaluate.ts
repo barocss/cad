@@ -1113,7 +1113,7 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
     ...withoutNativeFaces(f),
     normal: turn(m, f.normal),
     centroid: move(m, t, f.centroid),
-    ...(f.exact ? { exact: f.exact.kind === 'plane' ? { kind: 'plane' as const, o: move(m, t, f.exact.o), n: turn(m, f.exact.n) } : { kind: 'cylinder' as const, c: move(m, t, f.exact.c), a: turn(m, f.exact.a), r: f.exact.r } } : {}),
+    ...(f.exact ? { exact: f.exact.kind === 'plane' ? { kind: 'plane' as const, o: move(m, t, f.exact.o), n: turn(m, f.exact.n) } : { kind: 'cylinder' as const, c: move(m, t, f.exact.c), a: turn(m, f.exact.a), r: f.exact.r, ...(f.exact.out !== undefined ? { out: f.exact.out } : {}) } } : {}),
     ...(f.revolutionAxis ? { revolutionAxis: { c: move(m, t, f.revolutionAxis.c), a: turn(m, f.revolutionAxis.a) } } : {}),
   }));
   const edges = src.edges.map(e => {

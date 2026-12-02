@@ -58,7 +58,7 @@ export function nestedInstance(doc: StudioDoc, path: string): { inst: PartInstan
 }
 
 /** The mesh faces' names of a placed body; the one part of BodyResult these rules read. */
-interface BodyLike { mesh: { faces: readonly { name: string }[] }; volume: number | null; massRef?: number }
+interface BodyLike { mesh: { faces: readonly { name: string }[]; bounds?: { min: readonly [number, number, number]; max: readonly [number, number, number] } }; volume: number | null; massRef?: number }
 const faceNamesOf = (bodies: readonly BodyLike[]): string[][] => bodies.map(b => b.mesh.faces.map(f => f.name));
 
 /** A host's placed bodies as App holds them: the instance actually evaluated (its document is what the face names follow) and its bodies. */
@@ -111,6 +111,7 @@ export interface NestedCard {
   /** The sub-assembly cannot be folded right now: its bodies cannot be attributed to the part. */
   unavailable?: true;
   part?: PartInstance['part'];
+  worldBounds?: { min: readonly [number, number, number]; max: readonly [number, number, number] } | null;
   hasRequirements: boolean;
   /** Where it sits in the sub-assembly directly above it (read only). */
   placement: { in: string; position: readonly number[]; rotation: readonly number[] };
@@ -126,9 +127,23 @@ export function nestedCard(doc: StudioDoc, path: string, entry: PlacedEntry | un
   const at = nestedBodyIndexes(path, have), mine = have && at ? at.map(k => have.bodies[k]) : [];
   const unknown = !have || !at || !mine.length || mine.some(b => b.massRef !== undefined);
   const requirements = found.inst.doc.requirements;
+  let worldBounds: NestedCard['worldBounds'] = null;
+  if (mine.length && mine.every(b => b.mesh.bounds)) {
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const b of mine) {
+      const mb = b.mesh.bounds!;
+      for (let k = 0; k < 3; k++) {
+        if (mb.min[k] < min[k]) min[k] = mb.min[k];
+        if (mb.max[k] > max[k]) max[k] = mb.max[k];
+      }
+    }
+    worldBounds = { min, max };
+  }
   return {
     path, title: found.names.join(' › '), bodies: mine.length, pending: !have, ...(at ? {} : { unavailable: true as const }),
     volume: unknown ? null : mine.reduce((v, b) => v + (b.volume ?? 0), 0),
+    ...(worldBounds ? { worldBounds } : {}),
     ...(found.inst.part ? { part: found.inst.part } : {}),
     hasRequirements: requirements !== undefined && (!Array.isArray(requirements) || requirements.length > 0),
     placement: { in: found.parent.name, position: found.inst.position, rotation: found.inst.rotation },
