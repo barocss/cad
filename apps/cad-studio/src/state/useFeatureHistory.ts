@@ -30,8 +30,9 @@ export function useFeatureHistory({ model, worker, suppression, changes, onNotic
     if ('error' in r) {
       // Others build on it: offer to delete them with it, after listing them.
       const deps = featureDependents(doc, index);
-      if (deps.length && 'doc' in deleteFeatures(doc, [index, ...deps])) { setCascade({ owner: doc, opener, label, deps: deps.map(k => featureLabel(doc.nodes[k], k, doc.nodes)), all: [index, ...deps] }); return; }
-      setToast({ title: `Cannot delete ${label}`, hint: r.error, detail: '' }); return;
+      const cascadeResult = deps.length ? deleteFeatures(doc, [index, ...deps]) : null;
+      if (cascadeResult && 'doc' in cascadeResult) { setCascade({ owner: doc, opener, label, deps: deps.map(k => featureLabel(doc.nodes[k], k, doc.nodes)), all: [index, ...deps] }); return; }
+      setToast({ title: `Cannot delete ${label}`, hint: cascadeResult && 'error' in cascadeResult ? cascadeResult.error : r.error, detail: '' }); return;
     }
     const owns = captureOwner();
     engine.evaluate(prefixDoc(r.doc, r.doc.nodes.length), nextRevision()).then(e => {

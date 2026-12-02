@@ -15,7 +15,7 @@ import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
 import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '../doc/nodeTypes';
-import { resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
   featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
@@ -29,6 +29,7 @@ import type { CentreRef, DimPoint, DrawingDimension } from '../doc/drawingTypes'
 import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatureIds, serialOf } from '../doc/ids';
 import { renumber } from '../doc/renumber';
 import { checkBearingHousingRef } from '../engine/bearingContext';
+import { remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
@@ -816,7 +817,17 @@ export function deleteFeature(doc: StudioDoc, index: number): { doc: StudioDoc; 
     if (by !== undefined) return { error: `${mateLabel(mate, k)} uses the face "${r.face}" made by feature ${by}; delete that mate first.` };
   }
   const next = kept.map(i => renumber(nodes[i], map));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: nodes,
+    afterNodes: next,
+    mapIndex: old => newIndex.get(old),
+    removed,
+  });
+  if ('error' in remappedCanvases) return { error: remappedCanvases.error };
   const out: StudioDoc = { ...doc, nodes: next };
+  if (remappedCanvases.changed && remappedCanvases.canvases !== undefined) {
+    out.canvases = remappedCanvases.canvases;
+  }
   let droppedDimensions = 0;
   if (doc.drawing) {
     const dimensions = doc.drawing.dimensions.flatMap(d => { const r = renameDimension(d, name => gone(name) !== undefined ? null : name); if (!r) droppedDimensions++; return r ? [r] : []; });
@@ -905,8 +916,17 @@ export function moveFeature(doc: StudioDoc, index: number, dir: -1 | 1): { doc: 
   for (let k = late[1] + 1; k < nodes.length; k++) order.push(k);
   const newIndex = new Map(order.map((old, k) => [old, k])), map = (old: number) => newIndex.get(old) ?? old;
   const next = order.map(old => renumber(nodes[old], map));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: nodes,
+    afterNodes: next,
+    mapIndex: old => newIndex.get(old),
+  });
+  if ('error' in remappedCanvases) return { error: remappedCanvases.error };
   // (Body looks, appearances and tracks are keyed by stable ids: nothing to move.)
-  return { doc: prefixDoc({ ...doc, nodes: next }, next.length) };
+  const out: StudioDoc = remappedCanvases.changed && remappedCanvases.canvases !== undefined
+    ? { ...doc, nodes: next, canvases: remappedCanvases.canvases }
+    : { ...doc, nodes: next };
+  return { doc: prefixDoc(out, next.length) };
 }
 
 export function deleteFeatures(doc: StudioDoc, indices: readonly number[]): { doc: StudioDoc; droppedDimensions: number } | { error: string } {
@@ -973,7 +993,22 @@ export function replaceRange(doc: StudioDoc, start: number, count: number, next:
   const shift = next.length - count, top = start + next.length - 1;
   const map = (i: number) => i < start ? i : i < start + count ? top : i + shift;
   const after = doc.nodes.slice(start + count).map(n => renumber(n, map));
-  const out: StudioDoc = { ...doc, nodes: [...doc.nodes.slice(0, start), ...next, ...after] };
+  const nextNodes = [...doc.nodes.slice(0, start), ...next, ...after];
+  const keepsSinglePlaneInPlace = count === 1 && next.length === 1 && isConstructionPlaneNode(doc.nodes[start]) && isConstructionPlaneNode(next[0]);
+  const removedInRange = keepsSinglePlaneInPlace
+    ? undefined
+    : new Set(Array.from({ length: count }, (_, j) => start + j));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: doc.nodes,
+    afterNodes: nextNodes,
+    mapIndex: map,
+    removed: removedInRange,
+  });
+  if ('error' in remappedCanvases) throw refusal('BAD_REFERENCE', remappedCanvases.error);
+  const out: StudioDoc = { ...doc, nodes: nextNodes };
+  if (remappedCanvases.changed && remappedCanvases.canvases !== undefined) {
+    out.canvases = remappedCanvases.canvases;
+  }
   // (Looks keyed by a replaced node no longer there go to the shape's solid, as references into the range do.)
   const dropped = new Map(old.slice(Math.max(0, last), count - 1).map(id => [id, old[count - 1]]));
   if (doc.bodies && dropped.size) out.bodies = rekey(doc.bodies, new Set(), dropped);

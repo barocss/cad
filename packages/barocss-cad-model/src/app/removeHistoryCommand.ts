@@ -9,6 +9,7 @@ import type { Appearance, RenderSettings } from '../doc/renderTypes';
 import { renumber } from '../doc/renumber';
 import { isConstructionPlaneNode, isSketchNode, isSolidNode, type StudioDoc } from '../doc/types';
 import type { Query, Requirement } from '../doc/domainTypes';
+import { attachedCanvasPlaneError, findAttachedCanvasPlanes, remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { snapshotOf, type BodyResult } from '../engine/evaluate';
 import { bodyKeyOf } from '../engine/part';
 import { refusal } from '../engine/refusal';
@@ -780,6 +781,22 @@ export function analyzeRemoveHistory(doc: StudioDoc, targetRef: BodyRef, targetF
     }
   }
 
+  const canvasBlockers = findAttachedCanvasPlanes(doc, toRemove);
+  if (canvasBlockers.length > 0) {
+    return {
+      ok: false,
+      code: 'REMOVE_HISTORY_DEPENDENCY',
+      title: 'Cannot remove history: reference canvas dependency',
+      reason: attachedCanvasPlaneError(doc, toRemove)!,
+      blockers: canvasBlockers.map(c => ({
+        upstreamNode: c.planeRef,
+        upstreamId: featureId(nodes, c.planeRef),
+        upstreamLabel: c.planeLabel ?? featureLabel(nodes[c.planeRef], c.planeRef, nodes),
+        reason: `Reference Canvas "${c.canvasName}" (${c.canvasId}) is attached to this construction plane.`,
+      })),
+    };
+  }
+
   return { ok: true, targetRef, toRemove, keptShared };
 }
 
@@ -884,10 +901,19 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
     units: capturedBrep.lengthUnit,
   };
 
-  const { keptOldIndices, newBaseIndex, mapIndex } = computeNodeIndexPlan(doc.nodes, targetRef, analysis.toRemove);
+  const { indexMap, keptOldIndices, newBaseIndex, mapIndex } = computeNodeIndexPlan(doc.nodes, targetRef, analysis.toRemove);
 
   const newNodes: ModelNode[] = keptOldIndices.map(oldIndex =>
     oldIndex === targetRef.node ? baseNode : renumber(doc.nodes[oldIndex], mapIndex));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: doc.nodes,
+    afterNodes: newNodes,
+    mapIndex: oldIndex => indexMap.get(oldIndex),
+    removed: analysis.toRemove,
+  });
+  if ('error' in remappedCanvases) {
+    throw refusal('REMOVE_HISTORY_DEPENDENCY', remappedCanvases.error);
+  }
 
   const newOutputs: Record<string, BodyRef> = {};
   const survivingLookKeys = new Set<string>();
@@ -997,6 +1023,9 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
   if (nextDrivenDimensions !== undefined) nextDoc.drivenDimensions = nextDrivenDimensions;
   if (nextDrawing !== undefined) nextDoc.drawing = nextDrawing;
   if (reqPlan.requirements !== undefined) nextDoc.requirements = reqPlan.requirements;
+  if (remappedCanvases.changed && remappedCanvases.canvases !== undefined) {
+    nextDoc.canvases = remappedCanvases.canvases;
+  }
   return nextDoc;
 }
 

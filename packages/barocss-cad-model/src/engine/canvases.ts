@@ -1,5 +1,7 @@
 // Persisted parametric Reference Canvases (image decals / caliper photos / blueprints) with 2-point calibration math.
 // Display-only reference layer stored cleanly in StudioDoc.canvases + binary u8 blobs; stripped by evaluatedPart().
+import { featureId } from '../doc/ids';
+import { featureLabel } from '../doc/labels';
 import { isConstructionPlaneNode, type CanvasMimeType, type CanvasPlaneKind, type DocCanvas, type DocPlane, type ModelNode, type StudioDoc } from '../doc/types';
 import { problem, type Problem } from './refusal';
 
@@ -307,6 +309,165 @@ export function removeCanvas(doc: StudioDoc, id: string): StudioDoc {
   return next;
 }
 
+export interface CanvasPlaneRefErrorEntry {
+  canvasId: string;
+  canvasName: string;
+  planeRef: number;
+  planeLabel?: string;
+}
+
+export interface RemapCanvasPlaneRefsOptions {
+  /** Baseline node list before the edit, used to verify plane node identity and format labels. */
+  beforeNodes?: readonly ModelNode[];
+  /** Post-edit node list. */
+  afterNodes: readonly ModelNode[];
+  /** Map from baseline node index to post-edit node index (`undefined` or negative means removed). */
+  mapIndex: (oldIndex: number) => number | undefined;
+  /** Optional explicit set of removed baseline node indices. */
+  removed?: ReadonlySet<number>;
+}
+
+export type RemapCanvasPlaneRefsResult =
+  | { canvases: DocCanvas[] | undefined; changed: boolean }
+  | { error: string; problematicCanvases: CanvasPlaneRefErrorEntry[] };
+
+function normalizedDocPlane(plane: DocPlane): DocPlane {
+  const axes = canvasPlaneAxes(plane);
+  return { origin: axes.origin, normal: axes.normal, xAxis: axes.xAxis };
+}
+
+function formatPlaneRefTarget(entry: CanvasPlaneRefErrorEntry): string {
+  return entry.planeLabel
+    ? `${entry.planeLabel} (feature ${entry.planeRef + 1})`
+    : `construction plane node ${entry.planeRef}`;
+}
+
+function formatAttachedCanvasPlaneError(entries: readonly CanvasPlaneRefErrorEntry[]): string {
+  if (entries.length === 1) {
+    const entry = entries[0];
+    return `Reference Canvas "${entry.canvasName}" (${entry.canvasId}) is attached to ${formatPlaneRefTarget(entry)}; detach, reattach, or remove that canvas first.`;
+  }
+  const names = entries.map(entry => `"${entry.canvasName}" (${entry.canvasId})`).join(', ');
+  const planes = [...new Set(entries.map(formatPlaneRefTarget))].join(', ');
+  return `Reference Canvases ${names} are attached to ${planes}; detach, reattach, or remove those canvases first.`;
+}
+
+/** Return any canvases whose `planeRef` points to one of `nodeIndices`. */
+export function findAttachedCanvasPlanes(doc: StudioDoc, nodeIndices: ReadonlySet<number>): CanvasPlaneRefErrorEntry[] {
+  if (!doc.canvases?.length || nodeIndices.size === 0) return [];
+  const entries: CanvasPlaneRefErrorEntry[] = [];
+  for (const canvas of doc.canvases) {
+    if (canvas.planeRef === undefined || !nodeIndices.has(canvas.planeRef)) continue;
+    const node = doc.nodes[canvas.planeRef];
+    entries.push({
+      canvasId: canvas.id,
+      canvasName: canvas.name,
+      planeRef: canvas.planeRef,
+      planeLabel: node ? featureLabel(node, canvas.planeRef, doc.nodes) : undefined,
+    });
+  }
+  return entries;
+}
+
+/** Format an atomic blocking error if any reference canvas is attached to `nodeIndices`. */
+export function attachedCanvasPlaneError(doc: StudioDoc, nodeIndices: ReadonlySet<number>): string | null {
+  const entries = findAttachedCanvasPlanes(doc, nodeIndices);
+  return entries.length ? formatAttachedCanvasPlaneError(entries) : null;
+}
+
+/**
+ * Remap surviving `doc.canvases[].planeRef` indices using baseline plane identity, refusing atomically
+ * if any canvas points to a removed or non-construction plane node. Unbound canvases stay unchanged.
+ */
+export function remapDocCanvasPlaneRefs(doc: StudioDoc, options: RemapCanvasPlaneRefsOptions): RemapCanvasPlaneRefsResult {
+  const current = doc.canvases;
+  if (!current?.length) return { canvases: current, changed: false };
+  const { beforeNodes, afterNodes, mapIndex, removed } = options;
+  const problematicCanvases: CanvasPlaneRefErrorEntry[] = [];
+  const nextCanvases: DocCanvas[] = [];
+  let changed = false;
+
+  for (const canvas of current) {
+    if (canvas.planeRef === undefined) {
+      nextCanvases.push(canvas);
+      continue;
+    }
+    const oldRef = canvas.planeRef;
+    const baseNode = beforeNodes?.[oldRef];
+    const baseInvalid = removed?.has(oldRef) || (beforeNodes !== undefined && (!baseNode || !isConstructionPlaneNode(baseNode)));
+    const mapped = baseInvalid ? undefined : mapIndex(oldRef);
+    const nextNode = mapped !== undefined && Number.isInteger(mapped) && mapped >= 0 && mapped < afterNodes.length
+      ? afterNodes[mapped]
+      : undefined;
+    const idMismatch = baseNode?.id !== undefined && nextNode?.id !== undefined
+      && featureId(beforeNodes!, oldRef) !== featureId(afterNodes, mapped!);
+
+    if (!nextNode || !isConstructionPlaneNode(nextNode) || idMismatch || mapped === undefined) {
+      problematicCanvases.push({
+        canvasId: canvas.id,
+        canvasName: canvas.name,
+        planeRef: oldRef,
+        planeLabel: baseNode && beforeNodes ? featureLabel(baseNode, oldRef, beforeNodes) : undefined,
+      });
+      continue;
+    }
+
+    if (mapped === oldRef) {
+      nextCanvases.push(canvas);
+    } else {
+      changed = true;
+      nextCanvases.push({ ...canvas, planeRef: mapped });
+    }
+  }
+
+  if (problematicCanvases.length) {
+    return {
+      error: formatAttachedCanvasPlaneError(problematicCanvases),
+      problematicCanvases,
+    };
+  }
+  return {
+    canvases: changed ? nextCanvases : current,
+    changed,
+  };
+}
+
+/**
+ * Explicitly detach a reference canvas from its construction plane, baking its frozen world `plane`
+ * frame and clearing `planeRef` so the plane can be deleted safely without losing canvas placement.
+ */
+export function detachCanvasPlane(doc: StudioDoc, id: string, resolvedPlane?: DocPlane): StudioDoc {
+  const existing = doc.canvases?.find(c => c.id === id);
+  if (!existing) return doc;
+  if (existing.planeRef === undefined && resolvedPlane === undefined) return doc;
+  return updateCanvas(doc, id, {
+    plane: normalizedDocPlane(resolvedPlane ?? existing.plane),
+    planeRef: undefined,
+    planeKind: existing.planeKind ?? 'construction',
+  });
+}
+
+/** Explicitly reattach a reference canvas to an existing construction plane node in `doc`. */
+export function reattachCanvasPlane(
+  doc: StudioDoc,
+  id: string,
+  planeRef: number,
+  resolvedPlane?: DocPlane,
+): { doc: StudioDoc } | { error: string } {
+  const existing = doc.canvases?.find(c => c.id === id);
+  if (!existing) return { error: `Reference canvas "${id}" was not found.` };
+  if (!Number.isInteger(planeRef) || planeRef < 0 || planeRef >= doc.nodes.length || !isConstructionPlaneNode(doc.nodes[planeRef])) {
+    return { error: `Feature ${planeRef + 1} is not a construction plane.` };
+  }
+  return {
+    doc: updateCanvas(doc, id, {
+      planeRef,
+      planeKind: 'construction',
+      ...(resolvedPlane ? { plane: normalizedDocPlane(resolvedPlane) } : {}),
+    }),
+  };
+}
+
 export interface CanvasCalibrationSuccess {
   canvas: DocCanvas;
   previousDistanceMm: number;
@@ -426,6 +587,9 @@ export function checkCanvases(value: unknown, where = 'canvases', nodes?: readon
     if (item.planeRef !== undefined) {
       if (typeof item.planeRef !== 'number' || !Number.isInteger(item.planeRef) || item.planeRef < 0) {
         return itemBad('planeRef must be a non-negative integer node index');
+      }
+      if (item.planeKind !== undefined && item.planeKind !== 'construction') {
+        return itemBad('planeKind must be "construction" when planeRef is specified');
       }
       if (nodes) {
         const refNode = nodes[item.planeRef];

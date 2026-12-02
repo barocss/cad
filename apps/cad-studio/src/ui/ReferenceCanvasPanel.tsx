@@ -13,7 +13,7 @@ export function ReferenceCanvasPanel({
   const {
     canvases, selected, setSelectedId, planeChoices, planeKeyFor,
     calibrating, traceSession, addFromFile, previewPatch, commitPatch, commitDraftIfAny,
-    setHidden, remove, setPlaneChoice, startCalibration, cancelCalibration,
+    setHidden, remove, setPlaneChoice, detachPlane, startCalibration, cancelCalibration,
     setCalibrationTargetText, applyCalibration, openTrace, closeTrace,
     updateTraceOptions, commitTraceToSketch,
   } = controller;
@@ -90,10 +90,23 @@ export function ReferenceCanvasPanel({
             {planeChoices.map(choice => (
               <option key={choice.key} value={choice.key}>{choice.label}</option>
             ))}
+            {currentPlaneKey === 'detached-construction' && (
+              <option value="detached-construction">Detached Plane</option>
+            )}
             {currentPlaneKey === 'custom-face' && (
               <option value="custom-face">Saved Planar Face</option>
             )}
           </select>
+          {activeCanvas.planeRef !== undefined && (
+            <button
+              type="button"
+              className="ghost"
+              aria-label="Detach reference canvas from construction plane"
+              onClick={() => detachPlane(activeCanvas.id)}
+            >
+              Detach Plane
+            </button>
+          )}
         </label>
       )}
 
