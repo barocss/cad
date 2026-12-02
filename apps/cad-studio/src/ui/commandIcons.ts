@@ -61,6 +61,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'center-between-faces': 'cad-center',
   'select-edge-loop': 'cad-edge-loop',
   'select-boundary-edges': 'cad-boundary-edges',
+  'select-sharp-edges': 'cad-sharp-edges',
   'invert-selection': 'cad-invert-selection',
 };
 

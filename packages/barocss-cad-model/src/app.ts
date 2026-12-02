@@ -21,12 +21,17 @@ export {
   type SnapTargetSpec,
 } from './app/alignCommand';
 export {
+  DEFAULT_SHARP_EDGE_ANGLE_DEG,
   edgeLoop,
+  edgeDihedralAngleDeg,
   boundaryEdgesOf,
+  sharpEdgesOf,
   selectEdgeLoop,
   selectBoundaryEdges,
+  selectSharpEdges,
   invertSelection,
   applySelectCommand,
+  type SelectCommandOptions,
 } from './app/selectionTools';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
 export * from './analysis/engineeringPhysics';

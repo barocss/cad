@@ -44,7 +44,7 @@ import {
 import { textReliefCommand } from './textReliefCommand';
 import { profileReliefCommand } from './profileReliefCommand';
 import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distributeCommand, snapMoveCommand } from './alignCommand';
-import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
+import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, selectSharpEdgesCommand, invertSelectionCommand } from './selectionTools';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
 import { planeAlongPathCommand } from './planeAlongPathCommand';
 import { extendedConstructionPlaneCommands } from './constructionPlaneCommands';
@@ -1297,6 +1297,7 @@ const allCommands: Command[] = [
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
   selectEdgeLoopCommand,
   selectBoundaryEdgesCommand,
+  selectSharpEdgesCommand,
   invertSelectionCommand,
   ATTACHED_RIB,
   ...enclosureCommands,

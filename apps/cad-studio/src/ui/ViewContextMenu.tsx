@@ -9,6 +9,7 @@ import { emptySel } from '../app/studioConstants';
 import { edgeRotationValues } from '../app/edgeRotation';
 import type { ViewportMenu } from '../viewport/useViewportPicking';
 import type { ViewportHandle } from '../viewport/Viewport';
+import type { SelectOtherCandidate } from '../viewport/selectOther';
 import { ContextMenu } from './ContextMenu';
 interface ViewContextMenuProps {
   model: { doc: StudioDoc; bodies: BodyResult[]; ctx: Ctx; placed?: ReadonlyMap<string, PlacedMeasureSource>; placedMeasureContextReady(): boolean; canRotateAtEdge(): boolean };
@@ -17,10 +18,11 @@ interface ViewContextMenuProps {
   viewport: RefObject<ViewportHandle | null>;
   onAskAi?(menu: ViewportMenu): void;
   onShowHiddenUnderCursor?(): void;
+  onOpenSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[]): void;
   isolation?: { canIsolate: boolean; active: boolean; toggle(): void };
   changes: { commit(next: StudioDoc): boolean; start(command: Command, initial?: Values): void; deleteSelection(): void; setSelection: Dispatch<SetStateAction<Selection>>; setMeasure: Dispatch<SetStateAction<MeasureTarget[] | null>>; setEditNode(value: null): void };
 }
-export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, isolation, changes }: ViewContextMenuProps) {
+export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, onOpenSelectOther, isolation, changes }: ViewContextMenuProps) {
   const { doc, bodies, ctx, placed } = model;
   const { commit, start, deleteSelection, setSelection, setMeasure, setEditNode } = changes;
   const source = menu?.measureSource;
@@ -44,6 +46,12 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onSho
             const current = menu;
             setMenu(null);
             onAskAi(current);
+          } }] : []),
+          ...(onOpenSelectOther && menu.selectOtherCandidates?.length ? [{ label: 'Select Other…', icon: 'layers', shortcut: 'Hold', run: () => {
+            const at = menu.at;
+            const list = menu.selectOtherCandidates!;
+            setMenu(null);
+            onOpenSelectOther(at, list);
           } }] : []),
           ...(edgeRotation ? [{ label: 'Rotate about edge', icon: 'cad-rotate', run: () => {
             setMenu(null);

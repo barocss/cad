@@ -3,9 +3,10 @@ import type { useStudioInspectionViews } from '../app/useStudioInspectionViews';
 import { Profiler, useState, type ComponentProps, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
 import { Button } from '@/components/ui/button';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { Selection } from '@barocss/cad-model/app/commands';
+import type { Selection, Command, Ctx, Values } from '@barocss/cad-model/app/commands';
+import { commandById } from '@barocss/cad-model/app/commands';
 import { CAD_DISPLAY_MODES, emptySel } from '../app/studioConstants';
-import type { PickFilter } from '../app/useStudioPreferences';
+import type { DragSelectMode, PickFilter } from '../app/useStudioPreferences';
 import { onBlockRender } from '../devRenders';
 import type { ViewportHandle } from '../viewport/Viewport';
 import { lineDisplayMode, type DisplayMode } from '../viewport/renderer';
@@ -21,6 +22,7 @@ import { ContactStopToolbarChip } from './ContactStopControl';
 import type { ContactStopController } from '../viewport/useContactStopController';
 import { MapLegend, MouldLegend, ThicknessUnavailableLegend } from './MapLegend';
 import { SectionBar } from './SectionBar';
+import { SelectMenu } from './SelectMenu';
 
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
 type SectionProps = ComponentProps<typeof SectionBar>;
@@ -104,7 +106,15 @@ export interface ViewAnalysisControls {
 
 export interface ViewPickingControls {
   pickFilter: PickFilter;
+  setPickFilter?(filter: PickFilter): void;
   cyclePickFilter(): void;
+  dragSelectMode?: DragSelectMode;
+  setDragSelectMode?(mode: DragSelectMode): void;
+  sharpEdgeAngle?: number;
+  setSharpEdgeAngle?(angle: number): void;
+  selectionCtx?: Ctx;
+  hasSelection?: boolean;
+  onRunCommand?(command: Command, initial?: Values): void;
   snapStep: number;
   cycleSnapStep(): void;
   setSelection(selection: Selection): void;
@@ -143,7 +153,19 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
-  const { pickFilter, cyclePickFilter, snapStep, cycleSnapStep, setSelection, contactStop } = picking;
+  const {
+    pickFilter, setPickFilter, cyclePickFilter,
+    dragSelectMode = 'box', setDragSelectMode,
+    sharpEdgeAngle = 30, setSharpEdgeAngle,
+    selectionCtx, hasSelection = false, onRunCommand,
+    snapStep, cycleSnapStep, setSelection, contactStop,
+  } = picking;
+  const [selectOpen, setSelectOpen] = useState(false);
+  const sharpCommand = commandById('select-sharp-edges');
+  const selectMenuCommands = (['select-edge-loop', 'select-boundary-edges', 'invert-selection'] as const)
+    .map(id => commandById(id))
+    .filter((c): c is Command => !!c);
+  const sharpAvail = sharpCommand && selectionCtx ? sharpCommand.available(selectionCtx) : { ok: false as const, reason: 'Unavailable' };
   const [sketchCameraProblem, setSketchCameraProblem] = useState<{ doc: StudioDoc; message: string } | null>(null);
   const sketchCameraAction = (action: () => void) => {
     if (document.activeElement?.matches('input, textarea, select') || document.activeElement?.closest('[contenteditable="true"], [role="textbox"]')) {
@@ -172,6 +194,28 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       <ThicknessUnavailableLegend scope={mapScope} reason={mapUnavailableReason} />
     ) : null}
     {(mapKind === 'parting' || mapKind === 'halves') && <MouldLegend kind={mapKind} result={mouldResult} pull={!!doc.mould?.pull} spread={mouldSpread} onSpread={setMouldSpread} />}
+        {selectOpen && selectionCtx && setDragSelectMode && setPickFilter && setSharpEdgeAngle && onRunCommand && (
+          <SelectMenu
+            open={selectOpen}
+            onClose={() => setSelectOpen(false)}
+            dragSelectMode={dragSelectMode}
+            onChangeDragSelectMode={setDragSelectMode}
+            pickFilter={pickFilter}
+            onChangePickFilter={setPickFilter}
+            sharpEdgeAngle={sharpEdgeAngle}
+            onChangeSharpEdgeAngle={setSharpEdgeAngle}
+            onSelectSharpEdges={thresholdDeg => {
+              if (sharpCommand) onRunCommand(sharpCommand, { thresholdDeg });
+            }}
+            sharpEdgesAvailable={sharpAvail.ok}
+            sharpEdgesReason={sharpAvail.ok ? undefined : sharpAvail.reason}
+            selectionCommands={selectMenuCommands}
+            ctx={selectionCtx}
+            onRunSelectCommand={cmd => onRunCommand(cmd)}
+            hasSelection={hasSelection}
+            onClearSelection={sel => { setSelection(sel); setSelectOpen(false); }}
+          />
+        )}
         {/* (The previews' toggles stacked above the row, at its right: never over the history bar or the timeline.) */}
         {displayOpen && <div className="previews" role="group" aria-label="Previews">
         {/* (G21's display mode and isolate, in the column too: the Views row stays as narrow as the history bar assumes.) */}
@@ -231,7 +275,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         </div>
         <div className="card views" role="group" aria-label="Views">
           <Button size="sm" variant={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'default' : 'ghost'} aria-label="Display and previews" aria-expanded={displayOpen} className={displayOpen || isIsolated || peekHiddenActive || displayMode !== 'shaded-with-edges' ? 'on' : ''}
-            title="Display mode and isolation" onClick={() => setDisplayOpen(o => !o)}>Display</Button>
+            title="Display mode and isolation" onClick={() => setDisplayOpen(o => { if (!o) setSelectOpen(false); return !o; })}>Display</Button>
           {(['iso', 'top', 'front', 'right'] as const).map(v => <Button size="sm" variant="ghost" key={v} onClick={() => viewport.current?.setView(v)}>{v === 'iso' ? 'Iso' : v[0].toUpperCase() + v.slice(1)}</Button>)}
           {sketching && <Button size="sm" variant="ghost" aria-label="Normal to sketch" title="Normal to sketch"
             onClick={() => viewport.current?.faceActiveSketch()}><Icon name="filter_center_focus" small /></Button>}
@@ -260,6 +304,22 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
         <Button size="sm" variant="secondary" className="chip snap" aria-label="Selection filter" data-tip="Selection filter" data-tip-desc="Cycle pick filter (All / Faces / Edges / Bodies)"
           onClick={cyclePickFilter}>
           <Icon name="ads_click" small />{({ all: 'Pick all', face: 'Faces', edge: 'Edges', body: 'Bodies' } as const)[pickFilter]}</Button>
+        {setDragSelectMode && selectionCtx && (
+          <Button
+            size="sm"
+            variant={selectOpen || dragSelectMode === 'lasso' ? 'default' : 'secondary'}
+            className={`chip snap${selectOpen || dragSelectMode === 'lasso' ? ' on' : ''}`}
+            data-select-menu-trigger="true"
+            aria-label="Select menu"
+            aria-expanded={selectOpen}
+            data-tip="Select menu"
+            data-tip-desc="Lasso mode, Select Sharp Edges & selection tools"
+            onClick={() => setSelectOpen(o => { if (!o) setDisplayOpen(false); return !o; })}
+          >
+            <Icon name={dragSelectMode === 'lasso' ? 'lasso_select' : 'select_box'} small />
+            {dragSelectMode === 'lasso' ? 'Lasso' : 'Select'}
+          </Button>
+        )}
         {contactStop && <ContactStopToolbarChip controller={contactStop} />}
         <Button size="sm" variant="secondary" className="chip snap" aria-label="Grid snap" data-tip="Grid snap" data-tip-desc="Cycle grid snap step (1, 0.5, 0.1, 5, 10 mm, off)"
           onClick={cycleSnapStep}>
