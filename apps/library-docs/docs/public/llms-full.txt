@@ -11620,6 +11620,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[CAP]` | `core/error-codes.ts (declared)` | — |
 | `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
 | `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
+| `[CHAMFER_ANGLE_EXCEEDS_CORNER]` | `core/error-codes.ts (declared)` | — |
 | `[CHART]` | `core/error-codes.ts (declared)` | — |
 | `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)`, `frame-sheet` | finger width … mm cannot accommodate clearance … mm |
 | `[CLOSURE]` | `core/error-codes.ts (declared)` | — |
@@ -11783,9 +11784,12 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PRISMATIC_SOLID]` | `core/error-codes.ts (declared)`, `features` | … |
 | `[PROFILE]` | `core/error-codes.ts (declared)` | — |
 | `[PROFILE_BUDGET_EXCEEDED]` | `core/error-codes.ts (declared)` | — |
-| `[PROJECT_CURVE_CURVE]` | `part` | provide a sketch or curves to project |
-| `[PROJECT_CURVE_DIRECTION]` | `part` | mode must be "along-direction" or "closest-point" |
-| `[PROJECT_CURVE_FACES]` | `part` | target must name a body |
+| `[PROJECT_CURVE_CURVE]` | `core/error-codes.ts (declared)`, `part` | provide a sketch or curves to project |
+| `[PROJECT_CURVE_DIRECTION]` | `core/error-codes.ts (declared)`, `part` | mode must be "along-direction" or "closest-point" |
+| `[PROJECT_CURVE_FACES]` | `core/error-codes.ts (declared)`, `part` | target must name a body |
+| `[PROJECT_CURVE_MISS]` | `core/error-codes.ts (declared)` | — |
+| `[PROJECT_CURVE_OFF_FACE]` | `core/error-codes.ts (declared)` | — |
+| `[PROJECT_CURVE_UNSUPPORTED_FACE]` | `core/error-codes.ts (declared)` | — |
 | `[QUERY]` | `core/error-codes.ts (declared)` | — |
 | `[R12_NEEDS_TOLERANCE]` | `core/error-codes.ts (declared)` | — |
 | `[R12_UNSUPPORTED]` | `core/error-codes.ts (declared)` | — |
