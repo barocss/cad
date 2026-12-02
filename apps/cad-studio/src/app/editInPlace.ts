@@ -4,6 +4,11 @@ import { placementOf } from '@barocss/cad-model/engine/placement';
 import { editDefinition, sharing } from '@barocss/cad-model/assembly/definitions';
 import type { SolveProblem } from '@barocss/cad-model/assembly';
 import type { HeldLook } from '@barocss/cad-model/assembly/looks';
+import {
+  instanceEvaluationCurrent,
+  instanceEvaluationSources,
+  type InstanceEvaluationSource,
+} from '../viewport/instanceEvaluation';
 
 // Roadmap 10 ⑧: a part edited in place inside its assembly. The Studio's working document becomes the instance's definition document (the part's own
 // coordinates, every tool as it is); the assembly waits here, and the other parts are drawn around it, ghosted, where they are relative to it.
@@ -42,38 +47,91 @@ const copied = (b: BodyResult): BodyResult => ({ ...b, mesh: { ...b.mesh, positi
 const snapReady = (b: BodyResult): BodyResult => b.ref?.side !== 'solid'
   ? b
   : { ...b, mesh: { ...b.mesh, edges: b.mesh.edges.map(e => (e.straight && !e.nativeLine ? { ...e, nativeLine: true as const } : e)) } };
+/** Cached placed bodies (plus optional worker evaluation identity from the placed lane). */
+export interface PlacedContextEntry {
+  bodies: BodyResult[];
+  inst?: PartInstance;
+  sourceKey?: string;
+}
+
+function isContextEntryCurrent(
+  entry: PlacedContextEntry | undefined,
+  inst: PartInstance,
+  source: InstanceEvaluationSource | undefined,
+): entry is PlacedContextEntry & { inst: PartInstance; sourceKey: string } {
+  return !!entry && typeof entry.sourceKey === 'string' && !!entry.inst
+    && instanceEvaluationCurrent({ inst: entry.inst, sourceKey: entry.sourceKey }, inst, source);
+}
+
+/** Whether every required visible context occurrence matches the assembly's current source and placement. */
+export function inPlaceContextCurrent(
+  assembly: StudioDoc,
+  owner: string,
+  instanceBodies: ReadonlyMap<string, PlacedContextEntry>,
+  instanceSources: ReadonlyMap<string, InstanceEvaluationSource> = instanceEvaluationSources(assembly),
+): boolean {
+  for (const inst of assembly.instances ?? []) {
+    if (inst.id === owner || inst.hidden) continue;
+    if (!isContextEntryCurrent(instanceBodies.get(inst.id), inst, instanceSources.get(inst.id))) return false;
+  }
+  return true;
+}
+
 /** The assembly's own bodies and its other visible instances' (`instanceBodies`: placed, in the assembly's coordinates), in the edited part's coordinates. */
-export function inPlaceContext(assembly: StudioDoc, owner: string, own: readonly BodyResult[], instanceBodies: ReadonlyMap<string, { bodies: BodyResult[] }>): BodyResult[] {
+export function inPlaceContext(
+  assembly: StudioDoc,
+  owner: string,
+  own: readonly BodyResult[],
+  instanceBodies: ReadonlyMap<string, PlacedContextEntry>,
+  instanceSources?: ReadonlyMap<string, InstanceEvaluationSource>,
+): BodyResult[] {
   const edited = (assembly.instances ?? []).find(i => i.id === owner);
   if (!edited) return [];
   const out: BodyResult[] = [], base = contextTransform(edited);
   for (const b of own) out.push(snapReady(placeBody(copied(b), base.m, base.t)));
+  let sources = instanceSources;
   // (The placed lane's bodies are already in the assembly's coordinates, like the assembly's own: all take the edited part's inverse placement only.)
   for (const i of assembly.instances ?? []) {
     const entry = i.id === owner || i.hidden ? undefined : instanceBodies.get(i.id);
     if (!entry) continue;
+    if (instanceSources || 'inst' in entry || 'sourceKey' in entry) {
+      sources ??= instanceEvaluationSources(assembly);
+      if (!isContextEntryCurrent(entry, i, sources.get(i.id))) continue;
+    }
     for (const b of entry.bodies) out.push(snapReady(placeBody(copied(b), base.m, base.t)));
   }
   return out;
 }
 
 /** Why a part cannot be edited in place now, or null. `owner` is a selected instance id (a path into a sub-assembly has a `/`). */
-export function editInPlaceRefusal(assembly: StudioDoc, owner: string, state: { session: boolean; working: boolean; fresh: boolean; elsewhere?: string | null }): string | null {
+export function editInPlaceRefusal(
+  assembly: StudioDoc,
+  owner: string,
+  state: { session: boolean; working: boolean; fresh: boolean; contextFresh?: boolean; elsewhere?: string | null },
+): string | null {
   if (state.session) return 'Finish or cancel the part being edited first.';
   if (owner.includes('/')) return 'A part inside a sub-assembly is edited through its sub-assembly.';
   if (!(assembly.instances ?? []).some(i => i.id === owner)) return 'That part is not placed any more.';
   if (state.working) return 'Finish or cancel the running command, sketch, drawing or render first.';
   if (state.elsewhere) return `Wait for ${state.elsewhere} to finish: it would land in the part being edited.`;
   if (!state.fresh) return 'The part has not finished computing, or does not compute: wait for it or fix it first.';
+  if (state.contextFresh === false) return 'Other visible parts have not finished computing, or do not compute: wait for them or fix them first.';
   return null;
 }
 
 /** The session for `owner`, or why not. */
-export function beginInPlace(assembly: StudioDoc, owner: string, own: readonly BodyResult[], instanceBodies: ReadonlyMap<string, { bodies: BodyResult[] }>, saved: AssemblySaved): InPlaceSession | null {
+export function beginInPlace(
+  assembly: StudioDoc,
+  owner: string,
+  own: readonly BodyResult[],
+  instanceBodies: ReadonlyMap<string, PlacedContextEntry>,
+  saved: AssemblySaved,
+  instanceSources?: ReadonlyMap<string, InstanceEvaluationSource>,
+): InPlaceSession | null {
   const inst = (assembly.instances ?? []).find(i => i.id === owner);
   if (!inst) return null;
   const seed = inst.pattern ? (assembly.instances ?? []).find(i => i.id === assembly.instancePatterns?.find(p => p.id === inst.pattern!.id)?.seed) ?? inst : inst;
-  return { owner, name: seed.name, shared: seed.part ? sharing(assembly, seed.part.id).length : 1, assembly, base: inst.doc, context: inPlaceContext(assembly, owner, own, instanceBodies), saved };
+  return { owner, name: seed.name, shared: seed.part ? sharing(assembly, seed.part.id).length : 1, assembly, base: inst.doc, context: inPlaceContext(assembly, owner, own, instanceBodies, instanceSources), saved };
 }
 
 /** Whether the part is not as it was placed. */
