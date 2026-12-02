@@ -64,8 +64,12 @@ class ScriptOn implements ScriptHost {
     const holding = this.cur.bodies.filter(b => b.mesh.faces.some(f => f.name.split('+').some(n => n.startsWith(prefix))));
     return holding.length === 1 ? holding[0].key : holding.find(b => b.key === made)?.key ?? holding[0]?.key ?? made;
   }
-  async call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string } | { ok: false; why: string }> {
-    const was = this.cur.doc.nodes, before = new Set<string>();
+  async call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }> {
+    const scopePart = typeof args.part === 'string' && args.part !== 'base' ? args.part : null;
+    const was = scopePart
+      ? (this.cur.doc.instances?.find(i => i.id === scopePart)?.doc.nodes ?? [])
+      : this.cur.doc.nodes;
+    const before = new Set<string>();
     for (let i = 0; i < was.length; i++) before.add(featureId(was, i));
     // (Concise results and the script's reason, on the tools that take them: A9-3 refuses an argument a tool does not.)
     const v1 = v1Call(tool, args), named = v1 && !('error' in v1) ? v1.name : tool;
@@ -73,9 +77,12 @@ class ScriptOn implements ScriptHost {
     let out: Record<string, unknown> = {}; try { out = JSON.parse(r.content); } catch { /* plain text */ }
     if (r.isError) return { ok: false, why: String(out.error ?? r.content) };
     this.cur = r.state;
-    const now = r.state.doc.nodes, added: string[] = [];
+    const now = scopePart
+      ? (r.state.doc.instances?.find(i => i.id === scopePart)?.doc.nodes ?? [])
+      : r.state.doc.nodes;
+    const added: string[] = [];
     for (let i = 0; i < now.length; i++) if (!before.has(featureId(now, i))) added.push(featureId(now, i));
-    return { ok: true, added, did: String(out.did ?? r.summary) };
+    return { ok: true, added, did: String(out.did ?? r.summary), ...(typeof out.part === 'string' ? { part: out.part } : {}) };
   }
 }
 /** A script run on a copy (A5.2): the part it leaves, its calls by line, the names it set; or the first problem, typed with its line (nothing applied). */

@@ -54,7 +54,7 @@ const SPECS: Record<string, Spec> = {
   midplane: { 'name?': 'text', a: 'any', b: 'any', 'alternate?': 'bool', 'flip?': 'bool' },
   text: { text: 'text', font: 'any', size: 'dim', height: 'dim', tolerance: 'num', 'tracking?': 'dim', 'plane?': 'plane' },
   bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
-  extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num' },
+  extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num', 'cutDepth?': 'enum:through' },
   revolve: { sketch: 'sketch', axis: 'enum:x|y', 'origin?': 'dim2', angle: 'num' },
   sweep: { sketch: 'sketch', path: 'path' },
   loft: { sections: 'sections', 'smooth?': 'bool', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
@@ -109,7 +109,7 @@ const SPECS: Record<string, Spec> = {
   // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
   fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool' },
   'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text' },
-  hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'plane?': 'plane', 'planeRef?': 'any' },
+  hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'thread?': 'text', 'pattern?': 'any', 'face?': 'text', 'countersink?': 'num', 'csk?': 'num', 'plane?': 'plane', 'planeRef?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
   'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
@@ -608,7 +608,7 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   return n;
 }
 /** A node's names (fillet and chamfer edges, shell openings, draft faces, holes, sigs) with feature ids replaced. */
-function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode {
+export function renameNode(node: ModelNode, rename: (id: string) => string): ModelNode {
   const r = (name: string) => renameFeatureIds(name, rename);
   const withExtras = <T extends ModelNode>(out: T): T => {
     const next = { ...out } as T & { sigs?: Record<string, unknown>; rematched?: Record<string, string> };

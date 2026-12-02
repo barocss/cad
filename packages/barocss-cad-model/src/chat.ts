@@ -7,3 +7,18 @@ export * from './chat/merge';
 export * from './chat/brief';
 export * from './chat/spec';
 export { requirementEvidenceOf, isCurrentRequirement, type RequirementEvidence } from './chat/requirementEvidence';
+export {
+  buildTimelineScript,
+  exportTimelineScript,
+  replayTimelineScript,
+  TIMELINE_SCRIPT_SCHEMA,
+  type ExportTimelineScriptOptions,
+  type ExportTimelineScriptResult,
+  type ReplayTimelineScriptOptions,
+  type ReplayTimelineScriptResult,
+  type TimelineScriptDocument,
+  type TimelineScriptFormat,
+  type TimelineScriptMetadata,
+  type TimelineScriptStep,
+  type TimelineStepPhase,
+} from './chat/timelineScript';

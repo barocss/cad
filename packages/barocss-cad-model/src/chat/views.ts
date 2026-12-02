@@ -406,3 +406,127 @@ export async function renderDiffViews(
     ],
   };
 }
+
+export const encodePngBytes = png;
+
+export type PictureViewId = 'front' | 'top' | 'right' | 'isometric' | 'back' | 'left' | 'opposite-isometric' | 'sheet';
+
+export interface PictureCamera {
+  readonly position: readonly [number, number, number];
+  readonly target?: readonly [number, number, number];
+  readonly up?: readonly [number, number, number];
+}
+
+export interface RenderPictureOptions {
+  readonly view?: PictureViewId;
+  readonly camera?: PictureCamera;
+  readonly size?: number;
+  readonly padding?: number;
+  readonly hiddenLines?: boolean;
+}
+
+export interface RenderPictureResult {
+  png: Uint8Array;
+  width: number;
+  height: number;
+  view: string;
+  views: Record<string, { visible_faces: string[]; mm_per_px: number }>;
+}
+
+/**
+ * Renders a clean unbadged raster silhouette + visible-edge view (or 2x2 sheet) for image comparison.
+ * Re-uses @barocss/cad-projection's deterministic HLR + Z-buffer inspection rasterizer without badges.
+ */
+export async function renderPictureView(
+  doc: StudioDoc,
+  bodies: readonly BodyResult[],
+  options: RenderPictureOptions = {},
+): Promise<RenderPictureResult | string> {
+  if (!bodies.length) return 'there is no body to render';
+  const keys = new Set(bodies.map(b => b.key));
+  const breps: Brep[] = partBreps(doc).filter(b => keys.has(b.key)).map(b => b.brep);
+  if (!breps.length) return 'there is no B-rep body to render';
+
+  const cellSize = options.size ?? CELL;
+  const padding = options.padding ?? MARGIN;
+  const hiddenLines = options.hiddenLines ?? false;
+  const inspectionMeshes: InspectionMesh[] = bodies.map(b => ({
+    positions: b.mesh.positions,
+    indices: b.mesh.indices,
+    faceOfVertex: b.mesh.faceOfVertex,
+    faces: b.mesh.faces.map(face => {
+      const display = face.name.split('+')[0];
+      const name = face.nativePlaneName ?? display;
+      return display !== name ? { name, aliases: [display] } : { name };
+    }),
+  }));
+
+  const viewChoice: PictureViewId = options.view ?? 'isometric';
+  let inspected;
+  if (options.camera) {
+    inspected = await renderInspectionSheet(inspectionMeshes, breps, {
+      camera: {
+        position: options.camera.position,
+        target: options.camera.target ?? [0, 0, 0],
+        up: options.camera.up ?? [0, 0, 1],
+      },
+      cellSize,
+      padding,
+      hiddenLines,
+      shading: 'flat',
+      labels: 'none',
+      frameCells: false,
+    });
+  } else if (viewChoice === 'sheet') {
+    inspected = await renderInspectionSheet(inspectionMeshes, breps, {
+      views: VIEW_IDS.map((id: ViewId) => ({
+        id,
+        view: VIEWS[id],
+        projection: projectionOf(breps, id, false),
+      })),
+      cellSize,
+      padding,
+      hiddenLines,
+      shading: 'flat',
+      labels: 'none',
+      frameCells: true,
+    });
+  } else {
+    const viewSpecMap: Record<Exclude<PictureViewId, 'sheet'>, { id: ViewId; opposite: boolean; label: string }> = {
+      front: { id: 'front', opposite: false, label: 'front' },
+      top: { id: 'top', opposite: false, label: 'top' },
+      right: { id: 'right', opposite: false, label: 'right' },
+      isometric: { id: 'iso', opposite: false, label: 'isometric' },
+      back: { id: 'front', opposite: true, label: 'back' },
+      left: { id: 'right', opposite: true, label: 'left' },
+      'opposite-isometric': { id: 'iso', opposite: true, label: 'opposite-isometric' },
+    };
+    const spec = viewSpecMap[viewChoice];
+    const defs = spec.opposite ? OPPOSITE_VIEWS : VIEWS;
+    inspected = await renderInspectionSheet(inspectionMeshes, breps, {
+      views: [{
+        id: spec.label,
+        view: defs[spec.id],
+        projection: projectionOf(breps, spec.id, spec.opposite),
+      }],
+      cellSize,
+      padding,
+      hiddenLines,
+      shading: 'flat',
+      labels: 'none',
+      frameCells: false,
+    });
+  }
+
+  const outViews: RenderPictureResult['views'] = {};
+  for (const [k, v] of Object.entries(inspected.views)) {
+    outViews[k] = { visible_faces: v.visibleFaces, mm_per_px: v.mmPerPx };
+  }
+  return {
+    png: inspected.png,
+    width: inspected.width,
+    height: inspected.height,
+    view: options.camera ? 'camera' : viewChoice,
+    views: outViews,
+  };
+}
