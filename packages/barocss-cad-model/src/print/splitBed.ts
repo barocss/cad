@@ -8,7 +8,7 @@ import { withNode } from '../doc/graph';
 import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import { bodyKeyFor } from '../doc/ids';
-import { printerProfile, processProfile } from '../doc/materials';
+import { printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
 import { refOf } from '../doc/bodyRef';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { refusal } from '../engine/refusal';
@@ -90,9 +90,14 @@ function connectorPoints(r: Region, count: number, need: number): number[][] | {
 }
 
 /** The split's features appended to the document, and what they make. */
-export function planBedSplit(doc: StudioDoc, bodies: readonly BodyResult[], o: SplitOptions): { doc: StudioDoc; report: SplitReport } {
+export function planBedSplit(
+  doc: StudioDoc,
+  bodies: readonly BodyResult[],
+  o: SplitOptions,
+  options: { printers?: readonly PrinterProfile[] } = {},
+): { doc: StudioDoc; report: SplitReport } {
   if (bodies.length !== 1) throw refusal('ONE_BODY', `split for the bed takes a part of one body; this one has ${bodies.length}`);
-  const printer = printerProfile(doc.printer);
+  const printer = printerProfile(doc.printer, options.printers);
   if (!printer) throw refusal('NO_PRINTER', 'choose a printer first: the split is for its build volume');
   const count = o.count ?? 2, fit = o.fit ?? processProfile(doc.process ?? printer.process)?.thresholds.fitGap?.value ?? NaN, wall = o.wall ?? 2;
   if (!(o.d > 0 && o.length > 0 && Number.isInteger(count) && count >= 1 && count <= 8 && fit > 0 && wall >= 0)) throw refusal('BAD_CONNECTOR', `a connector needs d > 0, length > 0, 1–8 a cut, fit > 0 and wall ≥ 0 (d ${o.d}, length ${o.length}, count ${count}, fit ${fit}, wall ${wall})`);

@@ -7,7 +7,7 @@ import { hasExportTriangles } from '../engine/exportMeshAdmission';
 import type { BodyLook, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { bodyName, lookOf } from '../app/bodies';
-import { materialData, printerProfile } from '../doc/materials';
+import { materialData, printerProfile, type PrinterProfile } from '../doc/materials';
 import type { ThreeMfItem, ThreeMfMeshObject, ThreeMfModel, ThreeMfObject } from './threemf';
 import type { DisplayMesh } from '../engine/mesh';
 import { compactLump, lumpName, lumpTriangles } from '../engine/lumps';
@@ -23,6 +23,8 @@ export interface ThreeMfExportOptions {
   readonly objects?: ThreeMfObjectsMode;
   /** Optional PNG bytes embedded as `/Metadata/thumbnail.png`. */
   readonly thumbnail?: Uint8Array;
+  /** Optional custom printer profiles merged ahead of lookup. */
+  readonly printers?: readonly PrinterProfile[];
 }
 
 export interface PartBodies {
@@ -163,7 +165,7 @@ export function threeMfModelOf(
   if (!meshObjects.length) return 'there is no visible body to write';
 
   const source = revisionOf(doc);
-  const bed = printerProfile(doc.printer)?.buildVolume;
+  const bed = printerProfile(doc.printer, options.printers)?.buildVolume;
   const allDirections = meshMeta.map(meta => meta.direction);
   const firstDir = allDirections.find(Boolean);
   const hasAnyDir = !!firstDir;

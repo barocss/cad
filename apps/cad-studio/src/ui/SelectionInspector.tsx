@@ -34,6 +34,8 @@ interface SelectionInspectorProps {
   materialSettings: { material: string; setMaterial: Dispatch<SetStateAction<string>> };
   display: { showBox: boolean; setShowBox: Dispatch<SetStateAction<boolean>>; inertiaAt: 'centre' | 'origin'; setInertiaAt: Dispatch<SetStateAction<'centre' | 'origin'>> };
   changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; printFace?: { apply(body: BodyResult, faceIndex: number): void; reset(body: BodyResult): void }; fitBounds?(bounds?: BodyResult['mesh']['bounds']): void; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
+  /** 3MF / print placement grouping mode; defaults to component group when omitted. */
+  printObjectsMode?: 'body' | 'component';
   children: ReactNode;
 }
 interface PrintFaceUiStatus {
@@ -49,7 +51,17 @@ function describePrintFaceStatus(
   placement: PrintFaceGroupAssessment | null,
   bodyKey: string,
   faceName: string,
+  pending = false,
 ): PrintFaceUiStatus {
+  if (pending) {
+    return {
+      seated: false,
+      conflict: false,
+      badgeText: 'Pending…',
+      buttonText: 'Pending…',
+      bodySummary: `${faceName} (pending recalculation)`,
+    };
+  }
   if (!placement || placement.status === 'seated' || placement.status === 'none') {
     return {
       seated: true,
@@ -104,10 +116,13 @@ function describePrintFaceStatus(
 }
 
 /** Properties of the accepted selection; document adoption and feature editing stay in App. */
-export function SelectionInspector({ model, selection, materialSettings, display, changes, children }: SelectionInspectorProps) {
+export function SelectionInspector({ model, selection, materialSettings, display, changes, printObjectsMode, children }: SelectionInspectorProps) {
   const faceScopeId = useId();
   const { doc, evaluated, bodies, fresh, busy, massReady } = model;
-  const printFacePlacement = bodies.some(b => bodyPrintFace(doc, b)) ? assessDocumentPrintFacePlacement(doc, bodies) : null;
+  const printPending = !fresh || busy;
+  const printFacePlacement = !printPending && bodies.some(b => bodyPrintFace(doc, b))
+    ? assessDocumentPrintFacePlacement(doc, bodies, printObjectsMode ? { objects: printObjectsMode } : undefined)
+    : null;
   const { material, setMaterial } = materialSettings;
   const { showBox, setShowBox, inertiaAt, setInertiaAt } = display;
   const { commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate, fitBounds, vertexExtrude, matchBoxDimensions } = changes;
@@ -159,7 +174,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
             const planar = isPlanarPrintFaceCandidate(sel1.face);
             const activePf = bodyPrintFace(doc, sel1.body);
             const isCurrent = activePf?.face === sel1.face.name;
-            const pfStatus = isCurrent ? describePrintFaceStatus(printFacePlacement, sel1.body.key, sel1.face.name) : null;
+            const pfStatus = isCurrent ? describePrintFaceStatus(printFacePlacement, sel1.body.key, sel1.face.name, printPending) : null;
             return (
               <>
                 <div className="kv">
@@ -325,7 +340,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
             {(() => {
               const bodyPf = bodyPrintFace(doc, b);
               if (!bodyPf) return null;
-              const pfStatus = describePrintFaceStatus(printFacePlacement, b.key, bodyPf.face);
+              const pfStatus = describePrintFaceStatus(printFacePlacement, b.key, bodyPf.face, printPending);
               return (
                 <>
                   <div className="kv" aria-label="Body Print Face">

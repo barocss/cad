@@ -73,7 +73,7 @@ import { roundFaceAxis } from './measure';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
 import { isHollowed, planLattice } from '../print/lattice';
-import { printerProfile, processProfile } from '../doc/materials';
+import { printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
 import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
 import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
@@ -102,7 +102,7 @@ export interface VertexSel { body: number; at: [number, number, number] }
 export interface Selection { faces: FaceSel[]; edges: EdgeSel[]; bodies: number[]; sketches?: number[]; profileRegions?: { sketch: number; indices: number[] }; vertices?: VertexSel[] }
 /** `direct`: the direct curves and surfaces picked (their ids). */
 /** placedPartCount overrides the evaluated document for assembly-only availability after metadata-only edits. */
-export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
+export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput; printers?: readonly PrinterProfile[] }
 
 export type Values = Record<string, number | string>;
 /** `when`: shown (and required) only for these values. */
@@ -1280,8 +1280,8 @@ const allCommands: Command[] = [
     fields: () => [{ key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
       { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
       { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' }],
-    defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
-    build: (ctx, v) => planBedSplit(ctx.doc, ctx.bodies, { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }).doc,
+    defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer, ctx.printers)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
+    build: (ctx, v) => planBedSplit(ctx.doc, ctx.bodies, { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc,
   },
   ...(['union', 'difference', 'intersect'] as const).map((kind): Command => ({
     id: kind, label: kind === 'union' ? 'Union' : kind === 'difference' ? 'Subtract' : 'Intersect',

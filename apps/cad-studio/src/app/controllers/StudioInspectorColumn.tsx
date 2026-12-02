@@ -80,7 +80,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
     activeDomainPacks, manufactureTab, selectManufactureTab,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
-    applyPrintFace, resetBodyPrintFace, printFaceControls,
+    applyPrintFace, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
@@ -247,6 +247,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               warnings: printWarnings,
               scopeHint: printScopeHint,
               printFace: printFaceControls,
+              placement: printPlacement,
+              printerControls: printPrinterControls,
             }}
             cam={{
               options: camOptions,
@@ -290,6 +292,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           <LibraryPanel
             doc={doc}
             documentSession={docGeneration}
+            customPrinters={customPrinters}
             onCommit={next => commit(next)}
             onFitTableCommit={next => { void commitFitTables(next); }}
             onClose={() => setLibraryOpen(false)}
@@ -514,6 +517,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             selection={selection}
             materialSettings={{ material, setMaterial }}
             display={{ showBox, setShowBox, inertiaAt, setInertiaAt }}
+            printObjectsMode={modelExports.threeMfObjectsMode}
             changes={{
               commit,
               setSelection,

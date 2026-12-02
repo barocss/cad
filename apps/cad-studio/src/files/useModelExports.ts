@@ -24,6 +24,7 @@ import {
   write3mf,
   type ThreeMfLengthUnit,
   type ThreeMfObjectsMode,
+  type PrinterProfile,
 } from '@barocss/cad-model/mfg';
 import { looksOnFold } from '@barocss/cad-model/assembly/looks';
 import { revisionOf } from '@barocss/cad-model/util/revision';
@@ -75,6 +76,8 @@ export interface ModelExportOptions {
   captureThumbnail?: () => Promise<Uint8Array | null>;
   /** Optional URI launcher override for tests (`triggerSlicerProtocolUri`). */
   slicerUriLauncher?: (uri: string) => void;
+  /** Optional user-defined printers for bed centering in 3MF exports. */
+  customPrinters?: readonly PrinterProfile[];
 }
 
 function currentStepOwner(s: { model: ModelExportContext; fileName: string; current: ModelExportOptions['current'] }) {
@@ -103,8 +106,10 @@ function lastStepMeshes(): StepMeshes {
 }
 
 /** STEP, STL, quote and 3MF actions for the current evaluated model. */
-export function useModelExports({ model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher }: ModelExportOptions) {
+export function useModelExports({ model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher, customPrinters }: ModelExportOptions) {
   const { doc, evaluated, bodies, fresh, busy, massReady, instanceBodies } = model;
+  const customPrintersRef = useRef(customPrinters);
+  customPrintersRef.current = customPrinters;
   const { doc: docNow, evaluated: evaluatedRef, shown: shownRef } = current;
   /** Asked how mesh bodies go out when the part has any (R3.5, D48): its answer kept in this browser. */
   const [stepPreview, setStepPreview] = useState<StepPreview | null>(null);
@@ -405,7 +410,11 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
       }
       if (!current()) return { kind: 'cancelled' as const };
     }
-    const model = threeMfModelOf(captured, parts, owner.name, { objects: objectsMode, ...(thumbnail ? { thumbnail } : {}) });
+    const model = threeMfModelOf(captured, parts, owner.name, {
+      objects: objectsMode,
+      ...(thumbnail ? { thumbnail } : {}),
+      ...(customPrintersRef.current?.length ? { printers: customPrintersRef.current } : {}),
+    });
     if (typeof model === 'string') {
       const errorTitle = model.startsWith('[PRINT_FACE_CONFLICT]')
         ? 'Print Faces conflict in grouped 3MF'
