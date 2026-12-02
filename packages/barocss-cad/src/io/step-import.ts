@@ -897,6 +897,28 @@ export function stepFrameOf(data: ReadonlyMap<number, Entity>, v: unknown): Fram
 /** Prefix every internal topology id of a B-rep so repeated occurrences of a shared definition stay disjoint in mergeBreps. */
 function prefixBrepIds(brep: Brep, prefix: string): Brep {
   const p = (s: string) => `${prefix}${s}`;
+  let lineage = brep.lineage;
+  if (lineage?.entries.length) {
+    const unnamedFaces = new Set<string>();
+    const unnamedEdges = new Set<string>();
+    for (const f of brep.faces) if (f.name === undefined) unnamedFaces.add(f.id);
+    for (const e of brep.edges) if (e.name === undefined) unnamedEdges.add(e.id);
+    if (unnamedFaces.size > 0 || unnamedEdges.size > 0) {
+      const mapId = (id: string, kind?: 'face' | 'edge') => {
+        if (kind === 'face') return unnamedFaces.has(id) ? p(id) : id;
+        if (kind === 'edge') return unnamedEdges.has(id) ? p(id) : id;
+        return unnamedFaces.has(id) || unnamedEdges.has(id) ? p(id) : id;
+      };
+      lineage = {
+        version: 1,
+        entries: lineage.entries.map(entry => ({
+          ...entry,
+          sourceEntityIds: entry.sourceEntityIds.map(id => mapId(id, entry.entityKind)),
+          targetEntityIds: entry.targetEntityIds.map(id => mapId(id, entry.entityKind)),
+        })),
+      };
+    }
+  }
   return {
     ...brep,
     bodies: brep.bodies.map(b => ({ ...b, id: p(b.id), shells: b.shells.map(p) })),
@@ -906,12 +928,36 @@ function prefixBrepIds(brep: Brep, prefix: string): Brep {
       id: p(f.id),
       shell: p(f.shell),
       loops: f.loops.map(p),
-      surface: f.surface.kind === 'surface' ? { ...f.surface, id: p(f.surface.id) } : f.surface,
+      surface: { ...f.surface, id: p(f.surface.id) },
     })),
     loops: brep.loops.map(l => ({ ...l, id: p(l.id), face: p(l.face), coedges: l.coedges.map(p) })),
-    coedges: brep.coedges.map(c => ({ ...c, id: p(c.id), loop: p(c.loop), edge: p(c.edge), next: p(c.next), prev: p(c.prev) })),
+    coedges: brep.coedges.map(c => ({
+      ...c,
+      id: p(c.id),
+      loop: p(c.loop),
+      edge: p(c.edge),
+      next: p(c.next),
+      prev: p(c.prev),
+      twin: c.twin === null ? null : p(c.twin),
+      pcurve: c.pcurve === null ? null : { ...c.pcurve, id: p(c.pcurve.id) },
+    })),
     edges: brep.edges.map(e => ({ ...e, id: p(e.id), vertices: [p(e.vertices[0]), p(e.vertices[1])] as [string, string], curve: { ...e.curve, id: p(e.curve.id) } })),
     vertices: brep.vertices.map(v => ({ ...v, id: p(v.id) })),
+    ...(lineage !== undefined ? { lineage } : {}),
+  };
+}
+
+/** Disambiguate repeated persistent face and edge names across merged bodies without colliding with existing names. */
+function renumberDuplicateNames(brep: Brep): Brep {
+  const faceNames = renumbered(brep.faces.map(f => f.name));
+  const edgeNames = renumbered(brep.edges.map(e => e.name));
+  const facesChanged = brep.faces.some((f, i) => faceNames[i] !== f.name);
+  const edgesChanged = brep.edges.some((e, i) => edgeNames[i] !== e.name);
+  if (!facesChanged && !edgesChanged) return brep;
+  return {
+    ...brep,
+    ...(facesChanged ? { faces: brep.faces.map((f, i) => (faceNames[i] === f.name ? f : { ...f, name: faceNames[i] })) } : {}),
+    ...(edgesChanged ? { edges: brep.edges.map((e, i) => (edgeNames[i] === e.name ? e : { ...e, name: edgeNames[i] })) } : {}),
   };
 }
 
@@ -953,7 +999,7 @@ export function importStep(
       visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
       if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
       reportStageProgress('Complete', totalDefs, totalDefs);
-      return placed.length === 1 ? placed[0] : mergeBreps(placed, { family: 'step', id });
+      return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
     const result = importStepSolidsFromData(data, id);
     reportStageProgress('Complete', 1, 1);
@@ -1329,7 +1375,7 @@ export function importStepSolidsFromData(
   }
   // AP242 tessellated bodies (R3.5): facet faces, beside the B-rep solids (a convergent file holds both).
   const meshes = tessellatedBreps(data, id, filter?.meshes);
-  if (!bodies.length) { if (meshes.length) return meshes.length === 1 ? meshes[0] : mergeBreps(meshes, { family: 'step', id }); refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file'); }
+  if (!bodies.length) { if (meshes.length) return meshes.length === 1 ? meshes[0] : renumberDuplicateNames(mergeBreps(meshes, { family: 'step', id })); refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file'); }
 
   // Map each edge id to the live loops referencing it so splitEdge updates only affected loops in O(1) amortized time.
   const edgeToLoops = new Map<string, Set<ILoop>>();
@@ -1632,7 +1678,7 @@ export function importStepSolidsFromData(
   const base = (eid: string) => [...new Set(byEdge.get(eid))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
   for (const e of brep.edges) if (!e.name) count.set(base(e.id), (count.get(base(e.id)) ?? 0) + 1);
   const analytic: Brep = { ...brep, edges: brep.edges.map(e => { if (e.name) return e; const b = base(e.id), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
-  return meshes.length ? mergeBreps([analytic, ...meshes], { family: 'step', id }) : analytic;
+  return meshes.length ? renumberDuplicateNames(mergeBreps([analytic, ...meshes], { family: 'step', id })) : analytic;
 }
 
 /** A STEP file's tessellated solids and shells as triangle meshes: each one's corners, triangles, faces (per triangle) and face names. */
@@ -1726,9 +1772,18 @@ export function stepTessellatedChars(source: string): number {
 
 /** Names, those that occur more than once numbered in order of occurrence (`name#1`, `name#2`…); missing ones stay missing. */
 function renumbered(names: readonly (string | undefined)[]): (string | undefined)[] {
-  const count = new Map<string, number>(), seen = new Map<string, number>();
+  const count = new Map<string, number>(), seen = new Map<string, number>(), used = new Set<string>();
   for (const n of names) if (n) count.set(n, (count.get(n) ?? 0) + 1);
-  return names.map(n => { if (!n || count.get(n)! < 2) return n; const k = (seen.get(n) ?? 0) + 1; seen.set(n, k); return `${n}#${k}`; });
+  for (const n of names) if (n && count.get(n)! < 2) used.add(n);
+  return names.map(n => {
+    if (!n || count.get(n)! < 2) return n;
+    let k = (seen.get(n) ?? 0) + 1;
+    while (used.has(`${n}#${k}`)) k++;
+    seen.set(n, k);
+    const next = `${n}#${k}`;
+    used.add(next);
+    return next;
+  });
 }
 
 /** A STEP file's geometric validation properties (CAx-IF), as written for its part; each may be missing. */
