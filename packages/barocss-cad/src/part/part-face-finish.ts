@@ -14,6 +14,7 @@ import type { Tools } from './part-model.js';
 import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
 import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
 import { draftPlanarWallGroup } from '../features/planar-group-draft.js';
+import { draftTangentCurvedWallGroup } from '../features/tangent-curved-draft.js';
 import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
@@ -385,9 +386,30 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)');
         if (vectorPull) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const drafted = draftPlanarWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail);
+          const origCoedges = new Map(original.coedges.map(c => [c.id, c]));
+          const origLoops = new Map(original.loops.map(l => [l.id, l]));
+          const facesByEdge = new Map<string, typeof original.faces[number][]>();
+          for (const fc of original.faces) {
+            for (const lid of fc.loops) {
+              for (const cid of origLoops.get(lid)!.coedges) {
+                const eid = origCoedges.get(cid)!.edge;
+                const arr = facesByEdge.get(eid) ?? [];
+                arr.push(fc);
+                facesByEdge.set(eid, arr);
+              }
+            }
+          }
+          const selFaces = names.flatMap(nm => original.faces.filter(fc => fc.name === nm || (fc.name ?? '').split('#')[0] === nm));
+          const selSet = new Set(selFaces.map(fc => fc.id));
+          const hasCurved = selFaces.some(fc => faceGeometry(fc).kind !== 'plane') || selFaces.some(fc =>
+            fc.loops.some(lid => origLoops.get(lid)!.coedges.some(cid =>
+              (facesByEdge.get(origCoedges.get(cid)!.edge) ?? []).some(nbr => !selSet.has(nbr.id) && faceGeometry(nbr).kind !== 'plane'))));
+          const drafted = (hasCurved
+            ? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail)
+            : draftPlanarWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail))
+            ?? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail);
           if (drafted) return one({ kind: 'brep', brep: drafted });
-          return fail('CAPABILITY', 'Arbitrary-pull Draft requires planar side faces square to the pull on a straight prism.');
+          return fail('CAPABILITY', 'Arbitrary-pull Draft requires side faces square to the pull on a straight prism.');
         }
         if (annularStock || placedAnnularStock) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
@@ -468,14 +490,36 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           }
         }
         // Surface-turning planar wall group solver for adjacent planar walls, holed prisms,
-        // N-sided/rotated upright polygons and interior neutral planes beyond box/hexagon fast paths.
-        if (new Set(names).size === names.length && zN >= box.min[2] - 1e-6 && zN < box.max[2] - 1e-6) {
+        // N-sided/rotated upright polygons and interior neutral planes beyond box/hexagon fast paths,
+        // plus tangent-chain and curved-face Draft solver (#803).
+        if (new Set(names).size === names.length && zN >= box.min[2] - 1e-6 && zN <= box.max[2] + 1e-6) {
           const worldBrep = k.namedFaceTargetBrep(t, f.target, target[0]);
           const worldCoedges = new Map(worldBrep.coedges.map(c => [c.id, c]));
           const worldLoops = new Map(worldBrep.loops.map(l => [l.id, l]));
           const resolvedFaces = names.map(name => worldBrep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name));
           const allPlanar = resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
-          if (allPlanar) {
+          const pullVec: Point = pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
+            : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
+              : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
+          if (allPlanar && zN < box.max[2] - 1e-6) {
+            const selectedIds = new Set(resolvedFaces.filter((x): x is NonNullable<typeof x> => x !== undefined).map(x => x.id));
+            const facesByEdge = new Map<string, typeof worldBrep.faces[number][]>();
+            for (const face of worldBrep.faces) {
+              for (const lid of face.loops) {
+                for (const cid of worldLoops.get(lid)!.coedges) {
+                  const eid = worldCoedges.get(cid)!.edge;
+                  const arr = facesByEdge.get(eid) ?? [];
+                  arr.push(face);
+                  facesByEdge.set(eid, arr);
+                }
+              }
+            }
+            const touchesCurvedWall = resolvedFaces.some(face => face?.loops.some(lid => worldLoops.get(lid)!.coedges.some(cid =>
+              (facesByEdge.get(worldCoedges.get(cid)!.edge) ?? []).some(nbr => !selectedIds.has(nbr.id) && faceGeometry(nbr).kind !== 'plane'))));
+            if (touchesCurvedWall) {
+              const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
+              if (drafted) return one({ kind: 'brep', brep: drafted });
+            }
             const edgeSets = resolvedFaces.map(face => new Set(face!.loops.flatMap(lid => worldLoops.get(lid)!.coedges.map(cid => worldCoedges.get(cid)!.edge))));
             let hasAdjacent = false;
             for (let i = 0; i < edgeSets.length && !hasAdjacent; i++) {
@@ -484,10 +528,40 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               }
             }
             if (hasAdjacent) {
-              const pullVec: Point = pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
-                : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
-                  : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
               const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
+              if (drafted) return one({ kind: 'brep', brep: drafted });
+            }
+          } else if (!allPlanar) {
+            // Preserve legacy cardinal-pull refusals on translated/rotated/post-Hole/placed full-circle cylinder halves.
+            const facesByEdge = new Map<string, typeof worldBrep.faces[number][]>();
+            for (const face of worldBrep.faces) {
+              for (const lid of face.loops) {
+                for (const cid of worldLoops.get(lid)!.coedges) {
+                  const eid = worldCoedges.get(cid)!.edge;
+                  const arr = facesByEdge.get(eid) ?? [];
+                  arr.push(face);
+                  facesByEdge.set(eid, arr);
+                }
+              }
+            }
+            const fullCylHalf = (face: typeof worldBrep.faces[number]): boolean => {
+              const g = faceGeometry(face);
+              if (g.kind !== 'cylinder') return false;
+              const sideNeighbors = face.loops.flatMap(lid => worldLoops.get(lid)!.coedges.flatMap(cid => facesByEdge.get(worldCoedges.get(cid)!.edge) ?? []))
+                .filter(nbr => nbr.id !== face.id);
+              const coaxialSameCircle = sideNeighbors.filter(nbr => {
+                const ng = faceGeometry(nbr);
+                return ng.kind === 'cylinder' && Math.abs(ng.r - g.r) <= 1e-6 && len(cross(ng.a, g.a)) <= 1e-6;
+              });
+              // Coaxial half-cylinders touch at least 1 other half of the same cylinder and ZERO side planes along cap seams.
+              return coaxialSameCircle.length >= 1 && !sideNeighbors.some(nbr => {
+                const ng = faceGeometry(nbr);
+                return ng.kind === 'plane' && Math.abs(dot(ng.n, g.a)) <= 1e-6;
+              });
+            };
+            const isFullCircleCylHold = resolvedFaces.every(face => face !== undefined && fullCylHalf(face));
+            if (!isFullCircleCylHold) {
+              const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
               if (drafted) return one({ kind: 'brep', brep: drafted });
             }
           }

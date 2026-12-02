@@ -743,6 +743,36 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         title: 'Drafted tube walls meet',
         hint: 'Reduce Angle or move the neutral plane to keep material between the walls.',
       };
+    case 'DRAFT_INVALID_CHAIN_TRANSITION':
+      return {
+        title: 'Draft tangent chain is incomplete or non-tangent',
+        hint: 'Select every G1-tangent face in the chain and keep smooth transitions between curved walls.',
+      };
+    case 'DRAFT_TOPOLOGY_CHANGE':
+      return {
+        title: 'Draft collapses or conflicts at a corner',
+        hint: 'Reduce Angle or move the neutral plane so adjacent walls and vertices stay separated.',
+      };
+    case 'DRAFT_CAP_SELECTED':
+      return {
+        title: 'The pull must run along the selected face',
+        hint: 'Select side faces square to the pull direction, leaving end caps unselected.',
+      };
+    case 'DRAFT_NON_SQUARE_PULL':
+      return {
+        title: 'The pull must run along the selected face',
+        hint: 'Choose a pull axis parallel to the selected face.',
+      };
+    case 'DRAFT_NEUTRAL_RANGE':
+      return {
+        title: 'The neutral plane is outside the allowed range',
+        hint: 'Use Body end or pick a neutral plane within the original caps along the Pull direction.',
+      };
+    case 'DRAFT_RANGE_OVERFLOW':
+      return {
+        title: 'The value is out of range',
+        hint: 'Reduce Angle or lengths so all coordinates remain within ±10000 mm.',
+      };
     case 'SHELL_BOX_NO_CAVITY':
       return {
         title: 'Wall thicknesses leave no cavity',

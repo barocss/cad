@@ -1115,6 +1115,7 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
     centroid: move(m, t, f.centroid),
     ...(f.exact ? { exact: f.exact.kind === 'plane' ? { kind: 'plane' as const, o: move(m, t, f.exact.o), n: turn(m, f.exact.n) } : { kind: 'cylinder' as const, c: move(m, t, f.exact.c), a: turn(m, f.exact.a), r: f.exact.r } } : {}),
     ...(f.revolutionAxis ? { revolutionAxis: { c: move(m, t, f.revolutionAxis.c), a: turn(m, f.revolutionAxis.a) } } : {}),
+    ...(f.rulingAxis ? { rulingAxis: turn(m, f.rulingAxis) } : {}),
   }));
   const edges = src.edges.map(e => {
     const a = move(m, t, e.a), z = move(m, t, e.b), d = [z[0] - a[0], z[1] - a[1], z[2] - a[2]], l = Math.hypot(d[0], d[1], d[2]) || 1;

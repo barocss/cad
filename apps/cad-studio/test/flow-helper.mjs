@@ -376,11 +376,11 @@ export async function createFlow(options) {
     for (const [file, digest] of Object.entries(report.sourceBefore)) assert.equal(report.sourceFrozen[file], digest);
     for (const need of requiredFrozen) assert.ok(report.sourceFrozen[need], `${need} is in the frozen capsule`);
     f.phase = 'actual Studio start';
-    f.server = await createServer({ root: app, configFile: join(app, 'vite.config.ts'), cacheDir: join(output, 'vite-cache'), ...(options.viteAliases ? { resolve: { alias: options.viteAliases } } : {}), server: { host: '127.0.0.1', port: 0, strictPort: false }, logLevel: 'error' });
+    f.server = await createServer({ root: app, configFile: join(app, 'vite.config.ts'), cacheDir: join(output, 'vite-cache'), ...(options.viteAliases ? { resolve: { alias: options.viteAliases } } : {}), server: { host: '127.0.0.1', port: options.port ?? 0, strictPort: Boolean(options.port) }, logLevel: 'error' });
     f.server.watcher.on('all', (event, file) => { if (['change', 'add', 'unlink'].includes(event)) report.changes.push({ event, file }); }); await f.server.listen();
     const { chromium } = createRequire(join(process.env.PW_DIR, 'package.json'))('playwright');
     if (!options.createContext) {
-      f.browser = await chromium.launch({ executablePath: process.env.CHROME, headless: options.headless ?? true, args: ['--enable-unsafe-webgpu'] });
+      f.browser = await chromium.launch({ executablePath: process.env.CHROME, headless: options.headless ?? true, args: ['--enable-unsafe-webgpu', ...(options.chromeArgs ?? [])] });
       report.chromeProcessesLaunched = 1;
     }
   };

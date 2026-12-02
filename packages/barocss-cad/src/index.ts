@@ -512,6 +512,7 @@ export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
 export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
+export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
   exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
