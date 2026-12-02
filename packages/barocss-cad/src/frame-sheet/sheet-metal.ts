@@ -128,6 +128,7 @@ function segsOf(loop: readonly ProfileSegmentInput[]): Seg[] {
   for (let i = 0; i < loop.length; i++) {
     const s = loop[i], b = loop[(i + 1) % loop.length].start;
     if (s.kind === 'line') { out.push({ line: true, a: s.start, b }); continue; }
+    if (s.kind !== 'arc') throw sheetMetalError('GEOMETRY', 'sheet metal sections support only lines and circular arcs');
     const c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]), a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(b[1] - c[1], b[0] - c[0]);
     let sweep = a1 - a0;
     if (s.direction === 'ccw') { while (sweep <= 0) sweep += 2 * Math.PI; } else { while (sweep >= 0) sweep -= 2 * Math.PI; }

@@ -2,7 +2,7 @@ import { resolveDrivenSketch } from '../sketch/driven';
 // Finished sketches as profiles the feature commands take (Extrude, Revolve, Pipe, Loft): which sketches no
 // feature uses yet, the picked ones, where they lie (outlines in world space, to draw and pick), and the
 // sketches of a loft brought onto its first section's plane (the kernel lofts sections of one plane).
-import type { LoftSectionFrame } from '@barocss/cad';
+import { evaluateNurbs2, type LoftSectionFrame } from '@barocss/cad';
 import type { Vec3 } from '../engine/mesh';
 import { dimParameterNames, isDimObject, NODE_EXTRA_FIELDS, type LoopSegment, type ModelNode, type NodeExtras, type DrivenSketchNode, type SketchNode } from '../doc/types';
 import { parentsOf } from '../doc/graph';
@@ -63,6 +63,21 @@ export function sampleLoop(loop: readonly LoopSegment[]): XY[] {
   loop.forEach((s, i) => {
     const a: XY = [num(s.start[0]), num(s.start[1])], next = loop[(i + 1) % loop.length], b: XY = [num(next.start[0]), num(next.start[1])];
     out.push(a);
+    if (s.kind === 'nurbs') {
+      const n = Math.max(12, Math.min(48, s.controlPoints.length * 4));
+      const u0 = s.knots[0], u1 = s.knots[s.knots.length - 1];
+      const curve2 = {
+        degree: s.degree,
+        knots: s.knots,
+        controlPoints: s.controlPoints.map(p => [num(p[0]), num(p[1])] as [number, number]),
+        weights: s.weights,
+      };
+      for (let k = 1; k < n; k++) {
+        const pt = evaluateNurbs2(curve2, u0 + ((u1 - u0) * k) / n);
+        out.push([pt[0], pt[1]]);
+      }
+      return;
+    }
     if (s.kind !== 'arc') return;
     const c: XY = [num(s.center[0]), num(s.center[1])], r = Math.hypot(a[0] - c[0], a[1] - c[1]), a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
     let sweep = Math.atan2(b[1] - c[1], b[0] - c[0]) - a0;
@@ -75,22 +90,22 @@ export function sampleLoop(loop: readonly LoopSegment[]): XY[] {
 /** Every loop of a sketch (main, regions, holes) as closed world polylines (parameter-bound sizes at the document's values; refuses a missing parameter). */
 export function profileRings(stored: SketchNode | DrivenSketchNode, params: Params = {}): Vec3[][] {
   const n = valued(stored, params), plane = planeOf(n);
-  return [loopOf(n), ...(n.regions ?? []), ...(n.holes ?? [])].map(loop => sampleLoop(loop).map(p => toWorld(plane, p)));
+  return [loopOf(n, params), ...(n.regions ?? []), ...(n.holes ?? [])].map(loop => sampleLoop(loop).map(p => toWorld(plane, p)));
 }
 /** The middle of a sketch's main loop (plane coordinates; parameter-bound sizes at the document's values; refuses a missing parameter). */
 export function profileMiddle(stored: SketchNode | DrivenSketchNode, params: Params = {}): XY {
-  const pts = sampleLoop(loopOf(valued(stored, params)));
+  const pts = sampleLoop(loopOf(valued(stored, params), params));
   return [pts.reduce((s, p) => s + p[0], 0) / (pts.length || 1), pts.reduce((s, p) => s + p[1], 0) / (pts.length || 1)];
 }
 
 /** Copy the current outline onto the saved Loft frame without moving its world geometry. */
 export function copyLoftSection(node: SketchNode | DrivenSketchNode, source: number, base: SketchPlane, params: Params, exact = false): { segments: LoopSegment[]; z: number } | { error: string } {
-  const projected = projectLoftSection(valued(node, params, source), source, base, exact, false);
+  const projected = projectLoftSection(valued(node, params, source), source, base, exact, false, params);
   if ('error' in projected) return projected;
   return { segments: projected.segments, z: projected.z };
 }
 
-function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlane, exact = false, allowHoles = false): { segments: LoopSegment[]; holes?: LoopSegment[][]; z: number } | { error: string } {
+function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlane, exact = false, allowHoles = false, params: Params = {}): { segments: LoopSegment[]; holes?: LoopSegment[][]; z: number } | { error: string } {
   const p = planeOf(sketch);
   if (sketch.regions?.length || (!allowHoles && sketch.holes?.length)) return { error: `Sketch ${source + 1} has holes or several shapes: a loft section is one closed shape.` };
   const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -103,8 +118,10 @@ function projectLoftSection(sketch: SketchNode, source: number, base: SketchPlan
   };
   const carrySegment = (s: LoopSegment): LoopSegment => s.kind === 'arc'
     ? { kind: 'arc', start: carry(s.start), center: carry(s.center), direction: s.direction }
-    : { kind: 'line', start: carry(s.start) };
-  const segments: LoopSegment[] = loopOf(sketch).map(carrySegment);
+    : s.kind === 'nurbs'
+      ? { kind: 'nurbs', start: carry(s.start), degree: s.degree, knots: [...s.knots], controlPoints: s.controlPoints.map(carry), weights: [...(s.weights ?? s.controlPoints.map(() => 1))] }
+      : { kind: 'line', start: carry(s.start) };
+  const segments: LoopSegment[] = loopOf(sketch, params).map(carrySegment);
   const holes: LoopSegment[][] | undefined = sketch.holes?.length ? sketch.holes.map(hole => hole.map(carrySegment)) : undefined;
   return { segments, ...(holes ? { holes } : {}), z: snap(z) };
 }
@@ -130,7 +147,7 @@ export function twoGuideLoftSections(nodes: readonly ModelNode[], picked: readon
   }
   for (const [i, source] of picked.entries()) {
     const sketch = sketches[i];
-    const section = projectLoftSection(valued(sketch, params, source), source, plane, true);
+    const section = projectLoftSection(valued(sketch, params, source), source, plane, true, false, params);
     if ('error' in section) return section;
     const { segments, z } = section;
     sections.push({ node: { kind: 'sketch', profile: 'loop', segments }, z, source });
@@ -152,7 +169,7 @@ export function loftSections(nodes: readonly ModelNode[], picked: readonly numbe
   const out: { node: SketchNode; z: number; source: number }[] = [];
   let expectedHoles: number | undefined;
   for (const { i, n } of sketches) {
-    const section = projectLoftSection(n, i, base, false, true);
+    const section = projectLoftSection(n, i, base, false, true, params);
     if ('error' in section) return section;
     const { segments, holes, z } = section;
     const holeCount = holes?.length ?? 0;

@@ -124,7 +124,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'profile-relief': return `${node.mode === 'emboss' ? 'Profile emboss' : 'Profile engrave'} ${n(node.depth)} on ${node.faces[0]}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';
-    case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile}`;
+    case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile === 'equation-curve' ? 'equation curve' : node.profile}`;
     case 'face-end-extrude': return 'Extrude to face';
     case 'region-extrude': return `Extrude region ${n(node.height)}`;
     case 'extrude': {

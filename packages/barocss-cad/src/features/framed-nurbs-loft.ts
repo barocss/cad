@@ -17,8 +17,11 @@ function shiftedPoint(p: readonly [number, number], shift: XY): XY {
 function localProfile(profile: LoftInput['sections'][number]['profile'], shift: XY): ProfileSegmentInput[] {
   if (!Array.isArray(profile)) return fail('needs line/arc profile arrays; inline ellipses are not supported');
   const source = profile as readonly ProfileSegmentInput[], original = buildProfileLoop(source), copy: ProfileSegmentInput[] = [];
-  for (const segment of source) copy.push(segment.kind === 'line' ? { ...segment, start: shiftedPoint(segment.start, shift) }
-    : { ...segment, start: shiftedPoint(segment.start, shift), center: shiftedPoint(segment.center, shift) });
+  for (const segment of source) copy.push(segment.kind === 'line'
+    ? { ...segment, start: shiftedPoint(segment.start, shift) }
+    : segment.kind === 'arc'
+      ? { ...segment, start: shiftedPoint(segment.start, shift), center: shiftedPoint(segment.center, shift) }
+      : { ...segment, start: shiftedPoint(segment.start, shift), controlPoints: segment.controlPoints.map(p => shiftedPoint(p, shift)) });
   const moved = buildProfileLoop(copy);
   if (moved.reversed !== original.reversed) return fail('loses profile orientation under the frame translation');
   for (let i = 0; i < original.segments.length; i++) {

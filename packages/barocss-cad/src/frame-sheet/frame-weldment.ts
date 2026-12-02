@@ -77,6 +77,7 @@ export function loopArea(loop: readonly ProfileSegmentInput[]): number {
   for (let i = 0; i < loop.length; i++) {
     const g = loop[i], e = loop[(i + 1) % loop.length].start;
     if (g.kind === 'line') { A += (g.start[0] * e[1] - e[0] * g.start[1]) / 2; continue; }
+    if (g.kind !== 'arc') continue;
     const { r, a0, d } = arcSweep(g, e), c = g.center;
     A += 0.5 * (r * r * d + c[0] * r * (Math.sin(a0 + d) - Math.sin(a0)) - c[1] * r * (Math.cos(a0 + d) - Math.cos(a0)));
   }
@@ -88,6 +89,7 @@ export function loopPerimeter(loop: readonly ProfileSegmentInput[]): number {
   for (let i = 0; i < loop.length; i++) {
     const g = loop[i], e = loop[(i + 1) % loop.length].start;
     if (g.kind === 'line') { L += Math.hypot(e[0] - g.start[0], e[1] - g.start[1]); continue; }
+    if (g.kind !== 'arc') continue;
     const { r, d } = arcSweep(g, e);
     L += r * Math.abs(d);
   }

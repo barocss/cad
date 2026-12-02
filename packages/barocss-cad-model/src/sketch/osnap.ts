@@ -7,6 +7,7 @@ import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { cross, len } from '../engine/vec3';
 import { edgePlaneCrossing } from './edgePlaneCrossing';
 import { wellFormedBezier } from './bezier';
+import { evaluateEquationCurveShape, wellFormedEquationCurve, type EquationCurveShapeFields } from './equationCurve';
 import { toLocal, type SketchPlane } from './plane';
 import { arcOf } from './profile';
 import type { SketchShape } from './types';
@@ -20,7 +21,8 @@ export type SnapShape =
   | { kind: 'circle'; c: XY; r: number }
   | { kind: 'polygon'; points: XY[]; closed: boolean; bulges?: number[] }
   | { kind: 'slot'; a: XY; b: XY; r: number }
-  | { kind: 'bezier'; poles: XY[] };
+  | { kind: 'bezier'; poles: XY[] }
+  | ({ kind: 'equation-curve' } & EquationCurveShapeFields);
 
 const mid = (a: XY, b: XY): XY => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 const roundModelSnap = (point: XY): XY => [Math.round(point[0] * 1e4) / 1e4, Math.round(point[1] * 1e4) / 1e4];
@@ -39,7 +41,7 @@ function arcMiddle(a: XY, b: XY, bulge: number): XY | null {
 }
 
 /** A shape's snap points. `moving`: leave out the point the pointer is placing (a rectangle's far corner). */
-export function shapeSnaps(s: SnapShape, moving = false): SnapPoint[] {
+export function shapeSnaps(s: SnapShape, moving = false, parameters: Readonly<Record<string, number>> = {}): SnapPoint[] {
   switch (s.kind) {
     case 'rectangle': {
       if (moving) return [{ at: s.a, kind: 'end' }];
@@ -51,6 +53,21 @@ export function shapeSnaps(s: SnapShape, moving = false): SnapPoint[] {
     case 'slot': return moving ? [{ at: s.a, kind: 'centre' }] : [{ at: s.a, kind: 'centre' }, { at: s.b, kind: 'centre' }, { at: mid(s.a, s.b), kind: 'mid' }];
     // (A Bézier curve snaps to its end poles, not to the middle ones it does not pass through.)
     case 'bezier': return wellFormedBezier(s) ? [{ at: s.poles[0], kind: 'end' }, { at: s.poles[s.poles.length - 1], kind: 'end' }] : [];
+    case 'equation-curve': {
+      if (!wellFormedEquationCurve(s)) return [];
+      const ev = evaluateEquationCurveShape(s, parameters);
+      if (!ev.ok) return [];
+      const pts = ev.result.sampledPoints;
+      const out: SnapPoint[] = [
+        { at: [ev.result.start[0], ev.result.start[1]], kind: 'end' },
+        { at: [ev.result.end[0], ev.result.end[1]], kind: 'end' },
+      ];
+      if (pts.length >= 3) {
+        const m = pts[Math.floor(pts.length / 2)];
+        out.push({ at: [m[0], m[1]], kind: 'mid' });
+      }
+      return out;
+    }
     case 'polygon': {
       const polygon: Extract<SketchShape, { kind: 'polygon' }> = s;
       const authored = !polygon.fromSpline && !polygon.spline && !polygon.fromEllipse && !polygon.ellipse;

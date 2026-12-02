@@ -2,6 +2,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { arcOf } from '@barocss/cad-model/sketch/profile';
 import { bandLoops } from '@barocss/cad-model/sketch/band';
+import { equationCurveSamples } from '@barocss/cad-model/sketch';
 import { sketchRegion, draftShapeOrder } from '../app/sketchControls';
 type P2 = [number, number];
 type Bounds = [P2, P2];
@@ -16,13 +17,14 @@ function circle(bounds: Bounds, center: P2, radius: number): void {
   const r = Math.abs(radius);
   include(bounds, [center[0] - r, center[1] - r]); include(bounds, [center[0] + r, center[1] + r]);
 }
-function shapeBounds(bounds: Bounds, shape: SketchShape): void {
+function shapeBounds(bounds: Bounds, shape: SketchShape, parameters: Readonly<Record<string, number>> = {}): void {
   switch (shape.kind) {
     case 'rectangle': include(bounds, shape.a); include(bounds, shape.b); break;
     case 'circle': circle(bounds, shape.c, shape.r); break;
     case 'slot': circle(bounds, shape.a, shape.r); circle(bounds, shape.b, shape.r); break;
     // Polynomial Bezier curves stay within their control hull. This is a conservative framing bound, not a geometry measurement.
     case 'bezier': for (const point of shape.poles) include(bounds, point); break;
+    case 'equation-curve': for (const point of equationCurveSamples(shape, parameters)) include(bounds, point); break;
     case 'polygon': {
       for (const point of shape.points) include(bounds, point);
       for (const attached of shape.circles ?? []) circle(bounds, attached.c, attached.r);
@@ -44,7 +46,7 @@ function shapeBounds(bounds: Bounds, shape: SketchShape): void {
 /** Manual recovery includes the current draft; automatic reopen framing intentionally keeps its prior contract. */
 export function manualSketchRegion(bodies: BodyResult[], sketch: SketchState, parameters: Readonly<Record<string, number>> = {}): Bounds {
   const bounds = sketchRegion(bodies, sketch.plane), shapes = draftShapeOrder(sketch);
-  for (const shape of shapes) if (!shape.construction || !sketch.hideConstruction) shapeBounds(bounds, shape);
+  for (const shape of shapes) if (!shape.construction || !sketch.hideConstruction) shapeBounds(bounds, shape, parameters);
   if (sketch.band) {
     const band = bandLoops(shapes, sketch.band, parameters);
     if (!('error' in band)) for (const loop of [band.outer, ...(band.hole ? [band.hole] : [])]) {

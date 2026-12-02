@@ -7,11 +7,20 @@
 // share them), but not touch or cross it anywhere else.
 import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, flipAnalyticDescriptor } from '../brep/analytic-descriptor.js';
-import { curveTolerance, intersectSegments, locateInRegion, segStart, type CurveSegment2 } from '../brep/curved-arrangement.js';
+import { curveTolerance, intersectSegments, locateInRegion, segStart } from '../brep/curved-arrangement.js';
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from '../brep/planar-arrangement.js';
 import { sideName, SIDE_TAG } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
+import { curveRingFromProfileSegments } from './holed-profile.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
+import {
+  evaluateNurbs2,
+  evaluateNurbs2D1,
+  nurbs2Domain,
+  nurbs2KnotBreaks,
+  nurbs2LengthAndMoments,
+  splitNurbs2ToMaxPoles,
+} from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { unsupportedSIInertia, type NativeSIInertiaResult } from '../brep/mass-si.js';
 import { add, dot, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -45,9 +54,7 @@ function profileLoops(input: RevolveInput): readonly (readonly ProfileSegment[])
       seenTags.add(tag);
     }
   }
-  const rings = loops.map(loop => loop.map((s): CurveSegment2 => s.kind === 'line'
-    ? { kind: 'line', a: [...s.start], b: [...s.end] }
-    : { kind: 'arc', c: [...s.center], r: s.radius, t0: s.startAngle, sweep: s.sweep }));
+  const rings = loops.map(loop => curveRingFromProfileSegments(loop));
   const tolerance = curveTolerance(rings);
   for (let i = 1; i < rings.length; i++) {
     for (let j = 0; j < i; j++) {
@@ -139,10 +146,23 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
   const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 }), built = loop0.segments;
   // (Tagged sides by the authored segment, a clockwise loop having been reversed; a circle's two halves its one tag.)
   const tags = input.sideTags, sideOf = (i: number) => tags ? sideName(id, built.length > 1 ? (loop0.reversed ? built.length - 1 - i : i) : 0, tags) : `${id}.side${i}`;
-  // A single closed arc (a circle) becomes two halves, so every profile edge has two vertices.
+  // A single closed arc (a circle) or NURBS loop becomes two halves, so every profile edge has two vertices.
   const loop: ProfileSegment[] = built.length > 1 ? [...built] : (() => {
-    const arc = built[0]; if (arc.kind !== 'arc') throw new BrepError('GEOMETRY', 'revolve: a profile needs at least two segments');
-    const half = arc.sweep / 2, mid = arc.startAngle + half, m: XY = [arc.center[0] + arc.radius * Math.cos(mid), arc.center[1] + arc.radius * Math.sin(mid)];
+    const first = built[0];
+    if (first.kind === 'nurbs') {
+      return splitNurbs2ToMaxPoles(first, 16, 2).map(c => ({
+        kind: 'nurbs' as const,
+        start: [c.controlPoints[0][0], c.controlPoints[0][1]] as XY,
+        end: [c.controlPoints[c.controlPoints.length - 1][0], c.controlPoints[c.controlPoints.length - 1][1]] as XY,
+        degree: c.degree,
+        knots: c.knots,
+        controlPoints: c.controlPoints,
+        weights: c.weights,
+        length: nurbs2LengthAndMoments(c).length,
+      }));
+    }
+    if (first.kind !== 'arc') throw new BrepError('GEOMETRY', 'revolve: a profile needs at least two segments');
+    const arc = first, half = arc.sweep / 2, mid = arc.startAngle + half, m: XY = [arc.center[0] + arc.radius * Math.cos(mid), arc.center[1] + arc.radius * Math.sin(mid)];
     return [{ ...arc, end: m, sweep: half, length: arc.length / 2 }, { ...arc, start: m, startAngle: mid, sweep: half, length: arc.length / 2 }];
   })(), n = loop.length;
   // Profile coordinates: h along the axis, ρ off it (towards s). The profile lies on one side, ρ > 0.
@@ -191,6 +211,13 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance): B
           const p: XY = [seg.center[0] + sign * seg.radius * s[0], seg.center[1] + sign * seg.radius * s[1]];
           candidates.push({ p, interior: true });
         }
+      }
+    } else if (seg.kind === 'nurbs') {
+      const [u0, u1] = nurbs2Domain(seg);
+      const count = 48;
+      for (let k = 1; k < count; k++) {
+        const pt = evaluateNurbs2(seg, u0 + ((u1 - u0) * k) / count);
+        candidates.push({ p: [pt[0], pt[1]], interior: true });
       }
     }
     for (const { p, interior } of candidates) {
@@ -343,7 +370,12 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   const loops = profileLoops(input), loop = loops[0];
   const hrOf = (x: number, y: number): XY => { const q: Point = [x - A0[0], y - A0[1], 0]; return [dot(q, D), dot(q, S)]; };
   // The side of the axis the profile lies on (from a point off it: a vertex may be on the axis).
-  const off = loop.map(sg => sg.kind === 'line' ? [(sg.start[0] + sg.end[0]) / 2, (sg.start[1] + sg.end[1]) / 2] : [sg.center[0] + sg.radius * Math.cos(sg.startAngle + sg.sweep / 2), sg.center[1] + sg.radius * Math.sin(sg.startAngle + sg.sweep / 2)]).map(([x, y]) => hrOf(x, y)[1]).find(r => Math.abs(r) > 1e-9) ?? 1;
+  const off = loop.map(sg => {
+    if (sg.kind === 'line') return [(sg.start[0] + sg.end[0]) / 2, (sg.start[1] + sg.end[1]) / 2] as const;
+    if (sg.kind === 'arc') return [sg.center[0] + sg.radius * Math.cos(sg.startAngle + sg.sweep / 2), sg.center[1] + sg.radius * Math.sin(sg.startAngle + sg.sweep / 2)] as const;
+    const [a, b] = nurbs2Domain(sg);
+    return evaluateNurbs2(sg, 0.5 * (a + b));
+  }).map(([x, y]) => hrOf(x, y)[1]).find(r => Math.abs(r) > 1e-9) ?? 1;
   if (off < 0) { D = scale(D, -1); S = scale(S, -1); }
   // ∫∫ hᵐ ρᵏ dA = ∮ hᵐ⁺¹ ρᵏ / (m + 1) dρ (the profile runs counter-clockwise in x, y; in (h, ρ) the
   // orientation is the same when (D, S) is right-handed in the plane, which it is: S = D rotated +90°).
@@ -351,6 +383,18 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   const moment = (m: number, k: number) => {
     let acc = 0;
     for (const [index, boundary] of loops.entries()) for (const seg of boundary) {
+      if (seg.kind === 'nurbs') {
+        const breaks = nurbs2KnotBreaks(seg);
+        for (let b = 0; b + 1 < breaks.length; b++) {
+          const du = breaks[b + 1] - breaks[b];
+          for (const [x, w] of GL) {
+            const { point: [X, Y], derivative: [dx0, dy0] } = evaluateNurbs2D1(seg, breaks[b] + du * x);
+            const [h, r] = hrOf(X, Y), dr = (dx0 * S[0] + dy0 * S[1]) * du;
+            acc += (index === 0 ? 1 : -1) * w * h ** (m + 1) * r ** k / (m + 1) * dr;
+          }
+        }
+        continue;
+      }
       const pieces = seg.kind === 'line' ? 1 : Math.max(1, Math.ceil(Math.abs(seg.sweep) / (Math.PI / 8)));
       for (let p = 0; p < pieces; p++) for (const [x, w] of GL) {
         const t = (p + x) / pieces;

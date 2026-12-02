@@ -1,5 +1,6 @@
 // Curve-driven body pattern resolution, validation, and sketch/skeleton/direct curve conversion
 // for @barocss/cad-model. Pure engine layer (layer 1: imports only doc/, engine/, and @barocss/cad).
+import { evaluateEquationCurve } from '@barocss/cad';
 import type { RawNurbsPath } from '@barocss/cad/api';
 import type {
   BodyRef,
@@ -149,7 +150,7 @@ function loopSegmentsToSpans(
       if (Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) > 1e-12) {
         spans.push({ p0: A, p1: mid3(A, B), p2: B, w: 1 });
       }
-    } else {
+    } else if (seg.kind === 'arc') {
       const c: [number, number] = [dimVal(seg.center[0], params), dimVal(seg.center[1], params)];
       const r = Math.hypot(a[0] - c[0], a[1] - c[1]);
       if (!(r > 1e-12)) continue;
@@ -175,6 +176,53 @@ function splitQuadSpans(spans: readonly QuadSpan[]): RawNurbsPath[] {
     out.push(quadSpansToNurbs(spans.slice(i, i + MAX_SPANS)));
   }
   return out;
+}
+
+function loopSegmentsToCurvePaths(
+  frame: { origin: Vec3; xAxis: Vec3; yAxis: Vec3 },
+  segments: readonly LoopSegment[],
+  params: Readonly<Record<string, number>>,
+): RawNurbsPath[] {
+  if (!segments.some(s => s.kind === 'nurbs')) {
+    return splitQuadSpans(loopSegmentsToSpans(frame, segments, params));
+  }
+  const paths: RawNurbsPath[] = [];
+  const n = segments.length;
+  for (let i = 0; i < n; i++) {
+    const seg = segments[i];
+    if (seg.kind === 'nurbs') {
+      paths.push({
+        degree: seg.degree,
+        knots: [...seg.knots],
+        controlPoints: seg.controlPoints.map(p => toWorld2D(frame, [dimVal(p[0], params), dimVal(p[1], params)])),
+        weights: [...(seg.weights ?? seg.controlPoints.map(() => 1))],
+      });
+    } else {
+      const next = segments[(i + 1) % n];
+      const a: [number, number] = [dimVal(seg.start[0], params), dimVal(seg.start[1], params)];
+      const b: [number, number] = [dimVal(next.start[0], params), dimVal(next.start[1], params)];
+      if (seg.kind === 'line') {
+        const A = toWorld2D(frame, a), B = toWorld2D(frame, b);
+        if (Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]) > 1e-12) {
+          paths.push({ degree: 1, knots: [0, 0, 1, 1], controlPoints: [A, B], weights: [1, 1] });
+        }
+      } else {
+        const c: [number, number] = [dimVal(seg.center[0], params), dimVal(seg.center[1], params)];
+        const r = Math.hypot(a[0] - c[0], a[1] - c[1]);
+        if (!(r > 1e-12)) continue;
+        const a0 = Math.atan2(a[1] - c[1], a[0] - c[0]);
+        const a1 = Math.atan2(b[1] - c[1], b[0] - c[0]);
+        let sweep = a1 - a0;
+        if (seg.direction === 'ccw') {
+          while (sweep <= 1e-12) sweep += 2 * Math.PI;
+        } else {
+          while (sweep >= -1e-12) sweep -= 2 * Math.PI;
+        }
+        paths.push(...splitQuadSpans(arcSpansInPlane(frame, c, r, a0, sweep)));
+      }
+    }
+  }
+  return paths;
 }
 
 /** Convert a SketchNode or DrivenSketchNode into world-3D NURBS curve(s) + plane normal. */
@@ -219,9 +267,26 @@ export function sketchNodeToCurvePaths(
     return { curves: [polylineToNurbs(pts)], referenceNormal: frame.normal };
   }
   if (node.profile === 'loop') {
-    const spans = loopSegmentsToSpans(frame, node.segments, params);
-    if (!spans.length) throw refusal('VALUE', 'Curve pattern: loop sketch has no usable segments.');
-    return { curves: splitQuadSpans(spans), referenceNormal: frame.normal };
+    const curves = loopSegmentsToCurvePaths(frame, node.segments, params);
+    if (!curves.length) throw refusal('VALUE', 'Curve pattern: loop sketch has no usable segments.');
+    return { curves, referenceNormal: frame.normal };
+  }
+  if (node.profile === 'equation-curve') {
+    const input = node.mode === 'parametric'
+      ? { mode: 'parametric' as const, xExpr: node.xExpr, yExpr: node.yExpr, tMin: dimVal(node.tMin!, params), tMax: dimVal(node.tMax!, params), rangeUnit: node.rangeUnit, samples: node.samples, close: node.close }
+      : { mode: 'explicit' as const, yExpr: node.yExpr, xMin: dimVal(node.xMin!, params), xMax: dimVal(node.xMax!, params), rangeUnit: node.rangeUnit, samples: node.samples, close: node.close };
+    const ev = evaluateEquationCurve(input, params);
+    if (!ev.ok) throw refusal('VALUE', `Curve pattern: ${ev.error}`);
+    const { curve2 } = ev.result;
+    return {
+      curves: [{
+        degree: curve2.degree,
+        knots: [...curve2.knots],
+        controlPoints: curve2.controlPoints.map(p => toWorld2D(frame, [p[0], p[1]])),
+        weights: [...curve2.weights],
+      }],
+      referenceNormal: frame.normal,
+    };
   }
   throw refusal('VALUE', `Curve pattern: sketch profile "${node.profile}" is not supported as a guide curve.`);
 }

@@ -33,7 +33,8 @@ export interface SmoothSweepSolidRequest {
 }
 
 interface Piece2 {
-  readonly degree: 1 | 2;
+  readonly degree: number;
+  readonly knots: readonly number[];
   readonly p: XY[];
   readonly w: readonly number[];
   readonly srcIndex: number;
@@ -262,8 +263,19 @@ function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: bo
     if (g.kind === 'line') {
       pieces.push({
         degree: 1,
+        knots: [...LINE_KNOTS],
         p: [[g.start[0] - cx, g.start[1] - cy], [g.end[0] - cx, g.end[1] - cy]],
         w: [1, 1],
+        srcIndex,
+      });
+      continue;
+    }
+    if (g.kind === 'nurbs') {
+      pieces.push({
+        degree: g.degree,
+        knots: [...g.knots],
+        p: g.controlPoints.map(q => [q[0] - cx, q[1] - cy]),
+        w: g.weights,
         srcIndex,
       });
       continue;
@@ -285,16 +297,21 @@ function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: bo
         ? [g.end[0] - cx, g.end[1] - cy]
         : [cc[0] + r * Math.cos(a1), cc[1] + r * Math.sin(a1)];
       const p1: XY = [cc[0] + rMid * Math.cos(a0 + half), cc[1] + rMid * Math.sin(a0 + half)];
-      pieces.push({ degree: 2, p: [p0, p1, p2], w: [1, w1, 1], srcIndex });
+      pieces.push({ degree: 2, knots: [...QUAD_KNOTS], p: [p0, p1, p2], w: [1, w1, 1], srcIndex });
     }
   }
   const ordered = reverseToCW
-    ? pieces.reverse().map(pc => ({
-      degree: pc.degree,
-      p: [...pc.p].reverse(),
-      w: [...pc.w].reverse(),
-      srcIndex: pc.srcIndex,
-    }))
+    ? pieces.reverse().map(pc => {
+      const k0 = pc.knots[0];
+      const k1 = pc.knots[pc.knots.length - 1];
+      return {
+        degree: pc.degree,
+        knots: [...pc.knots].reverse().map(k => k0 + k1 - k),
+        p: [...pc.p].reverse(),
+        w: [...pc.w].reverse(),
+        srcIndex: pc.srcIndex,
+      };
+    })
     : pieces;
   // Share exact corner coordinates between consecutive pieces to avoid 1e-16 vertex gaps.
   for (let i = 0; i < ordered.length; i++) {
@@ -640,7 +657,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       for (let i = 0; i < n; i++) {
         const pc = pcs[i];
         const next = (i + 1) % n;
-        const knotsU = pc.degree === 1 ? [...LINE_KNOTS] : [...QUAD_KNOTS];
+        const knotsU = [...pc.knots];
         const poles: Point[] = pc.p.map(q => mapPoint(rf.p, rf.x, rf.y, q));
         poles[0] = vertexPoint.get(vid(s, li, i))!;
         poles[poles.length - 1] = vertexPoint.get(vid(s, li, next))!;
@@ -684,7 +701,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
       for (let i = 0; i < n; i++) {
         const pc = pcs[i];
         const next = (i + 1) % n;
-        const knotsU = pc.degree === 1 ? [...LINE_KNOTS] : [...QUAD_KNOTS];
+        const knotsU = [...pc.knots];
         const startPoles = ringPoles[s][i];
         const endPoles = ringPoles[s + 1][i];
         const rows: Point[][] = pc.p.map((q, j) => {
@@ -757,7 +774,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
         kind: 'curve',
         id: `${id}_start_pc_${li}_${k}`,
         degree: pc.degree,
-        knots: pc.degree === 1 ? [...LINE_KNOTS] : [...QUAD_KNOTS],
+        knots: [...pc.knots],
         controlPoints: pc.p.map(q => [q[0], -q[1], 0] as Point),
         weights: [...pc.w],
       };
@@ -797,7 +814,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
         kind: 'curve',
         id: `${id}_end_pc_${li}_${k}`,
         degree: pc.degree,
-        knots: pc.degree === 1 ? [...LINE_KNOTS] : [...QUAD_KNOTS],
+        knots: [...pc.knots],
         controlPoints: pc.p.map(q => [q[0], q[1], 0] as Point),
         weights: [...pc.w],
       };

@@ -103,20 +103,26 @@ function shortArc(a: PlaneVector, b: PlaneVector): { handle: PlaneVector; weight
 
 function segmentMidpoint(segment: ProfileSegment): XY {
   if (segment.kind === 'line') return [(segment.start[0] + segment.end[0]) / 2, (segment.start[1] + segment.end[1]) / 2];
-  const mid = segment.startAngle + segment.sweep / 2;
-  return [segment.center[0] + segment.radius * Math.cos(mid), segment.center[1] + segment.radius * Math.sin(mid)];
+  if (segment.kind === 'arc') {
+    const mid = segment.startAngle + segment.sweep / 2;
+    return [segment.center[0] + segment.radius * Math.cos(mid), segment.center[1] + segment.radius * Math.sin(mid)];
+  }
+  return [...segment.start];
 }
 
 function isSimpleMixedLoop(segments: readonly ProfileSegment[]): boolean {
+  if (segments.some(segment => segment.kind === 'nurbs')) return false;
   for (const segment of segments) {
     if (segment.kind !== 'arc') continue;
     const r0 = Math.hypot(segment.start[0] - segment.center[0], segment.start[1] - segment.center[1]);
     const r1 = Math.hypot(segment.end[0] - segment.center[0], segment.end[1] - segment.center[1]);
     if (!(r0 > 0) || Math.abs(r0 - r1) > 1e-11 * Math.max(1, r0)) return false;
   }
-  const ring: CurveSegment2[] = segments.map(segment => segment.kind === 'line'
-    ? { kind: 'line', a: segment.start, b: segment.end }
-    : { kind: 'arc', c: segment.center, r: segment.radius, t0: segment.startAngle, sweep: segment.sweep });
+  const ring: CurveSegment2[] = segments.map((segment): CurveSegment2 => {
+    if (segment.kind === 'line') return { kind: 'line', a: segment.start, b: segment.end };
+    if (segment.kind === 'arc') return { kind: 'arc', c: segment.center, r: segment.radius, t0: segment.startAngle, sweep: segment.sweep };
+    throw new Error('unreachable');
+  });
   const tol = curveTolerance([ring]);
   const atJoin = (p: XY, q: XY) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= tol;
   for (let i = 0; i < ring.length; i++) {
@@ -187,6 +193,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
       tangents.push({ start: along, end: along });
       return { kind: 'curve', id, degree: 1, knots: lineKnots, controlPoints: [start, end], weights: [1, 1] };
     }
+    if (segment.kind !== 'arc') return unsupported();
     const original = outer[loop.reversed ? outer.length - 1 - index : index];
     const exactArc = exactCandidate ? tryExactDyadicArc(segment, original, loop.reversed, id, refuse) : undefined;
     if (exactArc) {

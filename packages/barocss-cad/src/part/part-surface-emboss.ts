@@ -4,6 +4,7 @@
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { evaluateNurbs2, nurbs2Domain, reverseNurbs2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import {
   surfaceEmbossOperation, SurfaceEmbossError,
   type SurfaceEmbossMode, type SurfaceEmbossProjection, type SurfaceEmbossRing,
@@ -31,7 +32,7 @@ function sampleLoop2D(loop: readonly ProfileSegmentInput[]): [number, number][] 
     const next = loop[(i + 1) % n];
     if (s.kind === 'line') {
       pts.push([s.start[0], s.start[1]]);
-    } else {
+    } else if (s.kind === 'arc') {
       const r = Math.hypot(s.start[0] - s.center[0], s.start[1] - s.center[1]);
       const a0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]);
       let sweep = n === 1
@@ -45,6 +46,13 @@ function sampleLoop2D(loop: readonly ProfileSegmentInput[]): [number, number][] 
       for (let k = 0; k < steps; k++) {
         const a = a0 + (sweep * k) / steps;
         pts.push([s.center[0] + r * Math.cos(a), s.center[1] + r * Math.sin(a)]);
+      }
+    } else {
+      const [u0, u1] = nurbs2Domain(s);
+      const steps = Math.max(12, s.controlPoints.length * 4);
+      for (let k = 0; k < steps; k++) {
+        const pt = evaluateNurbs2(s, u0 + ((u1 - u0) * k) / steps);
+        pts.push([pt[0], pt[1]]);
       }
     }
   }
@@ -98,12 +106,22 @@ function reverseProfileLoop(loop: readonly ProfileSegmentInput[]): ProfileSegmen
     const start = loop[(origIdx + 1) % n].start;
     if (orig.kind === 'line') {
       out.push({ kind: 'line', start });
-    } else {
+    } else if (orig.kind === 'arc') {
       out.push({
         kind: 'arc',
         start,
         center: orig.center,
         direction: orig.direction === 'ccw' ? 'cw' : 'ccw',
+      });
+    } else {
+      const rev = reverseNurbs2(orig);
+      out.push({
+        kind: 'nurbs',
+        start,
+        degree: rev.degree,
+        knots: rev.knots,
+        controlPoints: rev.controlPoints,
+        weights: rev.weights,
       });
     }
   }

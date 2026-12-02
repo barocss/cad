@@ -30,7 +30,7 @@ function comparable(shape: SketchShape, original: SketchShape, ignoreIds = false
  */
 export function preserveConstruction(stored: readonly SketchShape[], authored: readonly SketchShape[], finished: readonly SketchShape[]): SketchShape[] {
   const refs: SketchShape[] = [];
-  for (const shape of authored) if (shape.construction || shape.kind === 'bezier') refs.push(shape);
+  for (const shape of authored) if (shape.construction || shape.kind === 'bezier' || shape.kind === 'equation-curve') refs.push(shape);
   if (!stored.length || refs.length !== finished.length) return [...finished];
   const oldCounts = idCounts(stored), currentCounts = idCounts(authored), result = [...finished];
   for (let i = 0; i < refs.length; i++) {

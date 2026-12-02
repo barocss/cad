@@ -340,7 +340,20 @@ export function sketchFields(nodes: Nodes, s: number, prefix: string, params: Re
       })),
     );
   }
-  else if (sk.profile === 'band') out.push(...bandFields(nodes, s, prefix));
+  else if (sk.profile === 'equation-curve') {
+    const eq = (n: Nodes) => at(n) as Extract<SketchNode, { profile: 'equation-curve' }>;
+    if (sk.mode === 'parametric') {
+      out.push(
+        { kind: 'number', key: prefix + 'tMin', label: prefix + 't min', get: (n, ctx = EMPTY_DIM_CONTEXT) => ctx.num(eq(n).tMin), set: (n, v) => replace(n, s, { ...eq(n), tMin: v }) },
+        { kind: 'number', key: prefix + 'tMax', label: prefix + 't max', get: (n, ctx = EMPTY_DIM_CONTEXT) => ctx.num(eq(n).tMax), set: (n, v) => replace(n, s, { ...eq(n), tMax: v }) },
+      );
+    } else {
+      out.push(
+        { kind: 'number', key: prefix + 'xMin', label: prefix + 'x min', get: (n, ctx = EMPTY_DIM_CONTEXT) => ctx.num(eq(n).xMin), set: (n, v) => replace(n, s, { ...eq(n), xMin: v }) },
+        { kind: 'number', key: prefix + 'xMax', label: prefix + 'x max', get: (n, ctx = EMPTY_DIM_CONTEXT) => ctx.num(eq(n).xMax), set: (n, v) => replace(n, s, { ...eq(n), xMax: v }) },
+      );
+    }
+  } else if (sk.profile === 'band') out.push(...bandFields(nodes, s, prefix));
   out.push(...outlineFields(nodes, s, prefix, params));
   return out;
 }

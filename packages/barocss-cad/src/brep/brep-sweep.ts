@@ -11,6 +11,7 @@ import { mergeBreps, type Brep } from './brep-core.js';
 import { booleanPolygons, type PlanarBooleanOperation, type PolygonWithHoles } from './planar-arrangement.js';
 import { buildProfileLoop, segmentCurve, extrudedSurface, capSurface, extrudedProfileError } from '../features/extruded-profile-solid.js';
 import type { ProfileSegment, ProfileSegmentInput, XY } from '../features/extruded-profile-solid.js';
+import { evaluateNurbs2, nurbs2Domain, nurbs2LengthAndMoments, splitNurbs2ToMaxPoles } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { Curve, Point } from '../types.js';
 
 export interface ProfileWithHolesInput {
@@ -29,6 +30,19 @@ const fail = (detail: string): never => { throw extrudedProfileError('GEOMETRY',
 function atLeastTwo(segments: readonly ProfileSegment[]): ProfileSegment[] {
   if (segments.length > 1) return [...segments];
   const s = segments[0];
+  if (s.kind === 'nurbs') {
+    const chunks = splitNurbs2ToMaxPoles(s, 16, 2);
+    return chunks.map(c => ({
+      kind: 'nurbs' as const,
+      start: [c.controlPoints[0][0], c.controlPoints[0][1]] as XY,
+      end: [c.controlPoints[c.controlPoints.length - 1][0], c.controlPoints[c.controlPoints.length - 1][1]] as XY,
+      degree: c.degree,
+      knots: c.knots,
+      controlPoints: c.controlPoints,
+      weights: c.weights,
+      length: nurbs2LengthAndMoments(c).length,
+    }));
+  }
   if (s.kind !== 'arc') fail('A loop needs at least two segments');
   const arc = s as Extract<ProfileSegment, { kind: 'arc' }>, half = arc.sweep / 2, mid = arc.startAngle + half;
   const m: XY = [arc.center[0] + arc.radius * Math.cos(mid), arc.center[1] + arc.radius * Math.sin(mid)];
@@ -40,9 +54,17 @@ function reverseCurve(c: Curve, id = c.id): Curve {
 }
 const lift = (c: Curve, z: number, id: string): Curve => ({ ...c, id, controlPoints: c.controlPoints.map(p => [p[0], p[1], z] as Point) });
 function samples(loop: readonly ProfileSegment[]): XY[] {
-  return loop.flatMap(s => s.kind === 'line' ? [s.start] : Array.from({ length: 12 }, (_, k) => {
-    const t = s.startAngle + s.sweep * k / 12; return [s.center[0] + s.radius * Math.cos(t), s.center[1] + s.radius * Math.sin(t)] as XY;
-  }));
+  return loop.flatMap(s => {
+    if (s.kind === 'line') return [s.start];
+    if (s.kind === 'arc') {
+      return Array.from({ length: 12 }, (_, k) => {
+        const t = s.startAngle + s.sweep * k / 12;
+        return [s.center[0] + s.radius * Math.cos(t), s.center[1] + s.radius * Math.sin(t)] as XY;
+      });
+    }
+    const [a, b] = nurbs2Domain(s);
+    return Array.from({ length: 16 }, (_, k) => evaluateNurbs2(s, a + ((b - a) * k) / 16));
+  });
 }
 function inside(p: XY, ring: readonly XY[]): boolean {
   let c = false;

@@ -168,7 +168,13 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           // Place sections in world coordinates once. The two guides keep their authored world-mm controls.
           seg.kind === 'line'
             ? { kind: 'line', start: [seg.start[0] + x, seg.start[1] + y] }
-            : { kind: 'arc', start: [seg.start[0] + x, seg.start[1] + y], center: [seg.center[0] + x, seg.center[1] + y], direction: seg.direction }
+            : seg.kind === 'arc'
+              ? { kind: 'arc', start: [seg.start[0] + x, seg.start[1] + y], center: [seg.center[0] + x, seg.center[1] + y], direction: seg.direction }
+              : {
+                  ...seg,
+                  start: [seg.start[0] + x, seg.start[1] + y],
+                  controlPoints: seg.controlPoints.map(p => [p[0] + x, p[1] + y] as XY),
+                }
         )) }));
         const tags = sections[0].sketch.tags?.outer;
         return () => {

@@ -42,6 +42,7 @@ function measure(l: LoopSegment[]) {
     const a = s.start as P, b = l[(i + 1) % l.length].start as P;
     area += (a[0] * b[1] - b[0] * a[1]) / 2;
     if (s.kind === 'line') { perimeter += Math.hypot(b[0] - a[0], b[1] - a[1]); return; }
+    if (s.kind !== 'arc') return;
     const c = s.center as P, r = Math.hypot(a[0] - c[0], a[1] - c[1]);
     const sweep = norm(Math.atan2(b[1] - c[1], b[0] - c[0]) - Math.atan2(a[1] - c[1], a[0] - c[0]));
     perimeter += r * sweep; area += r * r * (sweep - Math.sin(sweep)) / 2;

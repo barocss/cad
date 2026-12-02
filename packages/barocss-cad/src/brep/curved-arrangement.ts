@@ -13,6 +13,7 @@
 // method, its area and crossings with a horizontal line by Gauss–Legendre and bisection.
 import { linearToleranceMM } from '../numeric-policy.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import type { NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 
 export type XY = [number, number];
 /**
@@ -23,7 +24,7 @@ export type CurveSegment2 =
   | { readonly kind: 'line'; readonly a: XY; readonly b: XY; readonly tag?: string }
   | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly sweep: number; readonly tag?: string }
   /** f over t0 → t1 (either order); `src` (optional) is the same curve in 3D, on the same parameter. */
-  | { readonly kind: 'curve'; readonly f: (t: number) => XY; readonly t0: number; readonly t1: number; readonly tag?: string; readonly src?: (t: number) => readonly [number, number, number] };
+  | { readonly kind: 'curve'; readonly f: (t: number) => XY; readonly t0: number; readonly t1: number; readonly tag?: string; readonly src?: (t: number) => readonly [number, number, number]; readonly nurbs?: NurbsCurve2 };
 /** A region: closed rings (material on the left: outer counter-clockwise, holes clockwise). */
 export type CurveRegion2 = { readonly outer: readonly CurveSegment2[]; readonly holes: readonly (readonly CurveSegment2[])[] };
 export type CurveBooleanOperation = 'union' | 'intersection' | 'difference' | 'xor';

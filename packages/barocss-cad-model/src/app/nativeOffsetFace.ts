@@ -559,7 +559,8 @@ function validateRemainingTarget(profile: NativeOffsetFaceProfile, next: number,
   for (const segment of profile.sketch.segments) {
     const start: XY = [Number(segment.start[0]), profile.sign * Number(segment.start[1])];
     if (segment.kind === 'line') outer.push({ kind: 'line', start });
-    else outer.push({ kind: 'arc', start, center: [Number(segment.center[0]), profile.sign * Number(segment.center[1])], direction: profile.sign === 1 ? segment.direction : segment.direction === 'ccw' ? 'cw' : 'ccw' });
+    else if (segment.kind === 'arc') outer.push({ kind: 'arc', start, center: [Number(segment.center[0]), profile.sign * Number(segment.center[1])], direction: profile.sign === 1 ? segment.direction : segment.direction === 'ccw' ? 'cw' : 'ccw' });
+    else throw refusal('FACE_DISTANCE', 'The owned native cap contains an unsupported curve segment.');
   }
   const lo = Math.min(profile.opposite, next), hi = Math.max(profile.opposite, next);
   try {

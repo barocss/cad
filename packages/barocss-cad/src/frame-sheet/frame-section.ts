@@ -202,7 +202,7 @@ function flanged(s: Extract<FrameSectionSpec, { kind: 'i-beam' | 'channel' }>): 
   for (let i = 0; i < loop.segments.length; i++) {
     const seg = loop.segments[i], p = seg.start, q = loop.segments[(i + 1) % loop.segments.length].start;
     if (seg.kind === 'line') { triangle(p, q); continue; }
-    if (seg.kind !== 'arc') refuse('a flanged section must contain only lines and circular arcs');
+    if (seg.kind !== 'arc') { refuse('a flanged section must contain only lines and circular arcs'); continue; }
     const c = seg.center, u = sub(p, c), v = sub(q, c), r = Math.hypot(...u);
     const start = Math.atan2(u[1], u[0]), finish = Math.atan2(v[1], v[0]);
     let theta = finish - start;

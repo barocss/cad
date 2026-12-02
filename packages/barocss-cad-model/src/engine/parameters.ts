@@ -1,3 +1,4 @@
+import { equationCurveParameters, renameEquationCurveFormula } from '@barocss/cad';
 import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // A part's named parameters (H1 = 20 …) as core functions, verb(doc, …) → doc (O21; api-conventions §3): added, given
 // new values, renamed everywhere they are used, removed with their uses keeping the value, and bound to a feature's
@@ -231,11 +232,31 @@ function exprValidationRefusal(expr: string, from: string, to: string | number, 
   );
 }
 
+function isEquationCurveFormulaOwner(v: unknown): v is { mode: 'parametric' | 'explicit'; xExpr?: string; yExpr: string } {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Record<string, unknown>;
+  const isNode = r.kind === 'sketch' && r.profile === 'equation-curve';
+  const isShape = r.kind === 'equation-curve';
+  return (isNode || isShape) && (r.mode === 'parametric' || r.mode === 'explicit') && typeof r.yExpr === 'string';
+}
+
 function firstFailingDimFieldPath(v: unknown, from: string, to: string | number, prefix = ''): string | undefined {
   if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return undefined;
   if (isDimObject(v)) {
     const next = renameDimParameter(v, from, to);
     return isInvalidSubstitutedExpr(v, next) ? (prefix || 'value') : undefined;
+  }
+  if (isEquationCurveFormulaOwner(v)) {
+    if (v.mode === 'parametric' && typeof v.xExpr === 'string') {
+      const nextX = renameEquationCurveFormula(v.xExpr, 'parametric', from, to);
+      if (nextX !== v.xExpr && (nextX.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextX))) {
+        return prefix ? `${prefix}.xExpr` : 'xExpr';
+      }
+    }
+    const nextY = renameEquationCurveFormula(v.yExpr, v.mode, from, to);
+    if (nextY !== v.yExpr && (nextY.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextY))) {
+      return prefix ? `${prefix}.yExpr` : 'yExpr';
+    }
   }
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
@@ -301,11 +322,26 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
   if ((v as { kind?: unknown }).kind === 'mesh') return v;
   let out: Record<string, unknown> | null = null;
   for (const [k, x] of Object.entries(v)) { if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y; }
+  if (isEquationCurveFormulaOwner(v)) {
+    if (v.mode === 'parametric' && typeof v.xExpr === 'string') {
+      const nextX = renameEquationCurveFormula(v.xExpr, 'parametric', from, to);
+      if (nextX !== v.xExpr) {
+        if (nextX.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextX)) throw new DimExprValidationError(nextX, from, to);
+        (out ??= { ...(v as Record<string, unknown>) }).xExpr = nextX;
+      }
+    }
+    const nextY = renameEquationCurveFormula(v.yExpr, v.mode, from, to);
+    if (nextY !== v.yExpr) {
+      if (nextY.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextY)) throw new DimExprValidationError(nextY, from, to);
+      (out ??= { ...(v as Record<string, unknown>) }).yExpr = nextY;
+    }
+  }
   return out ?? v;
 }
 function uses(v: unknown, name: string): boolean {
   if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return false;
   if (isDimObject(v)) return dimUsesParameter(v, name);
+  if (isEquationCurveFormulaOwner(v) && equationCurveParameters({ mode: v.mode, xExpr: v.xExpr, yExpr: v.yExpr }).includes(name)) return true;
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
   if ((v as { kind?: unknown }).kind === 'mesh') return false;
   for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;

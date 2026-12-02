@@ -7,6 +7,8 @@ import {
   Dim3Schema,
   DimSchema,
   DocPlaneSchema,
+  EquationCurveCloseModeSchema,
+  EquationCurveRangeUnitSchema,
   FilletRadiiSchema,
   FilletSectionSchema,
   FiniteNumberSchema,
@@ -72,11 +74,40 @@ export const SketchLoopNodeSchema = NodeExtrasSchema.extend({
   ...OnPlaneFields,
 });
 
+export const SketchEquationCurveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('equation-curve'),
+  mode: z.enum(['parametric', 'explicit']),
+  xExpr: z.string().min(1).optional(),
+  yExpr: z.string().min(1),
+  tMin: DimSchema.optional(),
+  tMax: DimSchema.optional(),
+  xMin: DimSchema.optional(),
+  xMax: DimSchema.optional(),
+  rangeUnit: EquationCurveRangeUnitSchema.optional(),
+  samples: z.number().int().min(4).max(512).optional(),
+  close: EquationCurveCloseModeSchema.optional(),
+  ...OnPlaneFields,
+}).superRefine((v, ctx) => {
+  if (v.mode === 'parametric') {
+    if (!v.xExpr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xExpr'], message: 'Parametric equation curve requires xExpr.' });
+    if (v.tMin === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tMin'], message: 'Parametric equation curve requires tMin.' });
+    if (v.tMax === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tMax'], message: 'Parametric equation curve requires tMax.' });
+  } else {
+    if (v.xMin === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xMin'], message: 'Explicit equation curve requires xMin.' });
+    if (v.xMax === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xMax'], message: 'Explicit equation curve requires xMax.' });
+    if (v.rangeUnit === 'deg' || v.rangeUnit === 'rad') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rangeUnit'], message: 'Explicit equation curve supports only length range units.' });
+    }
+  }
+});
+
 export const SketchNodeSchema = z.union([
   SketchRectangleNodeSchema,
   SketchCircleNodeSchema,
   SketchPolygonNodeSchema,
   SketchLoopNodeSchema,
+  SketchEquationCurveNodeSchema,
 ]);
 
 export const ExtrudeNodeSchema = NodeExtrasSchema.extend({

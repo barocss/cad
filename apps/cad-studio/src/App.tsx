@@ -130,6 +130,7 @@ function StudioShell() {
       docGhostBodies={docGhostBodies}
       bodyOpacities={bodyOpacities}
       sketch={sketch}
+      sketchParameters={doc.parameters}
       curvatureComb={directCurvature.overlay ?? edgeInspection.comb}
       constructionPlanes={constructionPlanes}
       continuityLocation={edgeInspection.location}

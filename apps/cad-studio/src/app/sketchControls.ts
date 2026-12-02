@@ -7,6 +7,7 @@ import { joinOpen } from '@barocss/cad-model/sketch/trim';
 import { rectangleOutline, startPicking } from '@barocss/cad-model/sketch/select';
 import { isSettled } from '@barocss/cad-model/sketch/rules';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
+import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import type { SketchShape } from '@barocss/cad-model/sketch/types';
 
 export function draftShapeOrder(sketch: SketchState): SketchShape[] {
@@ -32,8 +33,18 @@ export function activateDraftOutline(sketch: SketchState, index: number): Sketch
 
 /** Explicit saved-reference selection only. No coordinate/side-ID matching or geometry conversion. */
 export function activateDraftBezier(sketch: SketchState, source: SketchShape): SketchState | null {
+  return activateDraftSavedCurve(sketch, source);
+}
+
+/** Explicit saved-reference selection for Bézier or Equation Curves. No coordinate/side-ID matching. */
+export function activateDraftSavedCurve(sketch: SketchState, source: SketchShape): SketchState | null {
   if (sketch.editNode === undefined || (sketch.tool !== 'select' && sketch.tool !== 'dimension')
-    || sketch.band || source.construction || !wellFormedBezier(source) || bezierError(source.poles)) return null;
+    || sketch.band || source.construction) return null;
+  if (source.kind === 'bezier') {
+    if (!wellFormedBezier(source) || bezierError(source.poles)) return null;
+  } else if (source.kind === 'equation-curve') {
+    if (!wellFormedEquationCurve(source)) return null;
+  } else return null;
   const ordered = draftShapeOrder(sketch), index = ordered.indexOf(source);
   if (index < 0 || ordered.lastIndexOf(source) !== index) return null;
   if (source === sketch.shape) return sketch;
@@ -62,6 +73,16 @@ export function bezierEdit(shape: Extract<SketchShape, { kind: 'bezier' }>): { s
   if (!shape.construction) return { shape };
   return { shape: (({ construction: _c, ...rest }) => rest as SketchShape)(shape) };
 }
+/** Validate an Equation Curve draft before accepting it in the sketcher. */
+export function equationCurveEdit(
+  shape: Extract<SketchShape, { kind: 'equation-curve' }>,
+  parameters: Readonly<Record<string, number>> = {},
+): { shape: SketchShape } | { error: string } {
+  if (!wellFormedEquationCurve(shape)) return { error: 'Enter finite bounds and non-empty formulas for the equation curve.' };
+  const ev = evaluateEquationCurveShape(shape, parameters);
+  if (!ev.ok) return { error: ev.error };
+  return { shape };
+}
 export const TOOLS: { tool: SketchTool; key: string; label: string; icon: string; hint: string }[] = [
   { tool: 'rectangle', key: 'R', label: 'Rectangle', icon: 'cad-sk-rect', hint: 'Click two corners' },
   { tool: 'circle', key: 'C', label: 'Circle', icon: 'cad-sk-circle', hint: 'Click centre, then radius' },
@@ -72,6 +93,7 @@ export const TOOLS: { tool: SketchTool; key: string; label: string; icon: string
   { tool: 'slot', key: 'O', label: 'Slot', icon: 'cad-sk-slot', hint: 'Click both centres, then the width' },
   { tool: 'spline', key: 'P', label: 'Spline', icon: 'cad-sk-spline', hint: 'Click points the curve runs smoothly through · click the first point to close it · it is kept as tangent arcs' },
   { tool: 'bezier', key: 'B', label: 'Bézier', icon: 'cad-sk-bezier', hint: 'Click control points: three make a quadratic, a fourth a cubic; the curve does not pass through the middle points' },
+  { tool: 'equation-curve', key: 'U', label: 'Equation curve', icon: 'cad-sk-equation', hint: 'Parametric x(t), y(t) or explicit y = f(x) equations in the Sketch panel · supports trig, hyperbolic functions, and parameters' },
   { tool: 'band', key: 'M', label: 'Band', icon: 'cad-sk-band', hint: 'Click closed shapes (construction circles, slots, polygons) to pick them, then Make band · one outline wraps them all; it follows when they move' },
   { tool: 'trim', key: 'T', label: 'Trim', icon: 'cad-sk-trim', hint: 'Click to trim one piece, or drag across up to three straight lines' },
   { tool: 'extend', key: 'E', label: 'Extend', icon: 'cad-sk-extend', hint: 'Click near the open end of a line or arc to run it on to the next piece it meets' },
@@ -102,11 +124,11 @@ export const switchTool = (s: SketchState, tool: SketchTool): SketchState => {
   if (chain && s.shape?.kind === 'polygon') return { ...s, tool, shape: s.shape.pending ? { ...s.shape, pending: false } : s.shape };
   // A closed shape stays in the sketch beside the next one; so does a construction line (open or not).
   // (So do open lines and arcs: pieces meeting end to end join into an outline, and Trim works on them.)
-  const keep = s.shape && (shapeNode(s.shape) || ((s.shape.construction || s.shape.kind === 'bezier' || s.shape.kind === 'polygon') && (s.shape.kind !== 'polygon' || s.shape.points.length > 1)));
+  const keep = s.shape && (shapeNode(s.shape) || ((s.shape.construction || s.shape.kind === 'bezier' || s.shape.kind === 'equation-curve' || s.shape.kind === 'polygon') && (s.shape.kind !== 'polygon' || s.shape.points.length > 1)));
   if (!keep) return { ...s, tool, shape: null, activeOutlineIndex: undefined };
   const protectedShapes = s.hideConstruction && (tool === 'trim' || tool === 'extend' || tool === 'split')
     ? new Set((s.done ?? []).filter(shape => shape.construction)) : undefined;
-  const active = (s.shape!.kind === 'rectangle' || s.shape!.kind === 'circle' || s.shape!.kind === 'slot') ? s.shape! : { ...s.shape!, ...(s.shape!.kind === 'polygon' ? { pending: false } : {}) };
+  const active = (s.shape!.kind === 'rectangle' || s.shape!.kind === 'circle' || s.shape!.kind === 'slot' || s.shape!.kind === 'equation-curve') ? s.shape! : { ...s.shape!, ...(s.shape!.kind === 'polygon' ? { pending: false } : {}) };
   const done = joinOpen(draftShapeOrder({ ...s, shape: active }), undefined, protectedShapes);
   return { ...s, tool, shape: null, done, activeOutlineIndex: undefined };
 };

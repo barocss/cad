@@ -145,7 +145,11 @@ function prefixedIds(b: Brep, p: string): Brep {
 /** A loop in an end's own frame: as it is at an end; its x and y swapped at a start (so the axis turns and the frame stays right-handed). */
 function endLoop(loop: readonly ProfileSegmentInput[], end: 0 | 1): ProfileSegmentInput[] {
   if (end) return [...loop];
-  return loop.map(g => g.kind === 'line' ? { kind: 'line', start: [g.start[1], g.start[0]] as XY } : { kind: 'arc', start: [g.start[1], g.start[0]] as XY, center: [g.center[1], g.center[0]] as XY, direction: g.direction === 'ccw' ? 'cw' : 'ccw' });
+  return loop.map(g => g.kind === 'line'
+    ? { kind: 'line', start: [g.start[1], g.start[0]] as XY }
+    : g.kind === 'arc'
+      ? { kind: 'arc', start: [g.start[1], g.start[0]] as XY, center: [g.center[1], g.center[0]] as XY, direction: g.direction === 'ccw' ? 'cw' : 'ccw' }
+      : { ...g, start: [g.start[1], g.start[0]] as XY, controlPoints: g.controlPoints.map(p => [p[1], p[0]] as XY) });
 }
 /** Whether a member's section box offset by z, in the end's plane (a, b) from E, lies within one convex landing face (no clipping needed). */
 function landsWithin(P: MemberPlace, E: Point, a: Point, b: Point, z: number, f: Landing): boolean {

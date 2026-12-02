@@ -1,4 +1,11 @@
 import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadPartDim } from './part-dim.js';
+import {
+  equationCurveParameters,
+  evaluateEquationCurve,
+  type EquationCurveCloseMode,
+  type EquationCurveRangeUnit,
+} from '../sketch/equation-curve.js';
+import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 // The B-rep part model (brep-core step 6): an authored feature list evaluated entirely on the shared
 // B-rep. Every output is one B-rep with persistent face and edge names; there are no per-family body
 // types and no fixed node, Boolean or finishing-operation counts.
@@ -849,7 +856,11 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
           };
           const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
-          const outer: ProfileSegmentInput[] = authoredCircle ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }] : sketchOuter(f, xyTrack, fail);
+          const outer: ProfileSegmentInput[] = authoredCircle
+            ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
+            : f.profile === 'equation-curve'
+              ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
+              : sketchOuter(f, xyTrack, fail);
           const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
           const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
           const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
@@ -1055,19 +1066,82 @@ function guideInFrame(g: Record<string, unknown>, frame: Frame | undefined): Rec
 const placed = (frame: Frame | undefined, compute: () => Result): (() => Result) =>
   !frame ? compute : () => { const r = compute(); return r.kind === 'solid' ? moveAll(r.parts, frame.m, frame.o) : r; };
 
-/** A profile loop's points: its lines' starts and its arcs sampled (eight steps a quarter turn). */
+/** A profile loop's points: its lines' starts, sampled arcs, and sampled NURBS curves. */
 function loopPoints(loop: readonly ProfileSegmentInput[]): [number, number][] {
   const out: [number, number][] = [];
   loop.forEach((s, i) => {
     out.push([s.start[0], s.start[1]]);
-    if (s.kind !== 'arc') return;
-    const end = loop[(i + 1) % loop.length].start, c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]);
-    const a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(end[1] - c[1], end[0] - c[0]);
-    let sweep = s.direction === 'ccw' ? a1 - a0 : a0 - a1; if (sweep <= 1e-12) sweep += 2 * Math.PI;
-    const n = Math.max(2, Math.ceil(sweep / (Math.PI / 16)));
-    for (let k = 1; k < n; k++) { const a = a0 + (s.direction === 'ccw' ? 1 : -1) * sweep * k / n; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+    if (s.kind === 'arc') {
+      const end = loop[(i + 1) % loop.length].start, c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]);
+      const a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(end[1] - c[1], end[0] - c[0]);
+      let sweep = s.direction === 'ccw' ? a1 - a0 : a0 - a1; if (sweep <= 1e-12) sweep += 2 * Math.PI;
+      const n = Math.max(2, Math.ceil(sweep / (Math.PI / 16)));
+      for (let k = 1; k < n; k++) { const a = a0 + (s.direction === 'ccw' ? 1 : -1) * sweep * k / n; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+      return;
+    }
+    if (s.kind === 'nurbs') {
+      const [u0, u1] = nurbs2Domain(s);
+      const n = Math.max(8, s.controlPoints.length * 3);
+      for (let k = 1; k < n; k++) {
+        const pt = evaluateNurbs2(s, u0 + ((u1 - u0) * k) / n);
+        out.push([pt[0], pt[1]]);
+      }
+    }
   });
   return out;
+}
+
+function equationCurveOuter(
+  f: Record<string, unknown>,
+  dimTrack: Tools['dim'],
+  parameters: Readonly<Record<string, number>>,
+  usedParams: Map<string, number>,
+  fail: Tools['fail'],
+): ProfileSegmentInput[] {
+  const mode = f.mode;
+  if (mode !== 'parametric' && mode !== 'explicit') {
+    fail('INPUT', 'equation-curve mode must be "parametric" or "explicit"');
+  }
+  if (typeof f.yExpr !== 'string' || !f.yExpr.trim()) {
+    fail('INPUT', 'equation-curve yExpr must be a non-empty formula string');
+  }
+  const xExpr = mode === 'parametric'
+    ? (typeof f.xExpr === 'string' && f.xExpr.trim() ? f.xExpr : fail('INPUT', 'parametric equation-curve requires xExpr'))
+    : undefined;
+  for (const name of equationCurveParameters({ mode: mode as 'parametric' | 'explicit', xExpr, yExpr: f.yExpr }, parameters)) {
+    if (!Object.hasOwn(parameters, name)) fail('PARAMETER', `equation-curve: unknown parameter ${name}`);
+    usedParams.set(name, parameters[name]);
+  }
+  const tMin = mode === 'parametric' ? dimTrack(f.tMin as CadPartDim, 'tMin', false) : undefined;
+  const tMax = mode === 'parametric' ? dimTrack(f.tMax as CadPartDim, 'tMax', false) : undefined;
+  const xMin = mode === 'explicit' ? dimTrack(f.xMin as CadPartDim, 'xMin', false) : undefined;
+  const xMax = mode === 'explicit' ? dimTrack(f.xMax as CadPartDim, 'xMax', false) : undefined;
+  const res = evaluateEquationCurve({
+    mode: mode as 'parametric' | 'explicit',
+    xExpr,
+    yExpr: f.yExpr,
+    tMin,
+    tMax,
+    xMin,
+    xMax,
+    rangeUnit: f.rangeUnit as EquationCurveRangeUnit | undefined,
+    samples: typeof f.samples === 'number' ? f.samples : undefined,
+    close: f.close as EquationCurveCloseMode | undefined,
+  }, parameters);
+  if (!res.ok) fail('GEOMETRY', res.error);
+  if (!res.result.closedProfile) {
+    fail('INPUT', 'equation-curve sketch requires a closed profile (set close or matching endpoints)');
+  }
+  return res.result.segments.map((s): ProfileSegmentInput => s.kind === 'line'
+    ? { kind: 'line', start: [s.start[0], s.start[1]] }
+    : {
+        kind: 'nurbs',
+        start: [s.start[0], s.start[1]],
+        degree: s.degree,
+        knots: [...s.knots],
+        controlPoints: s.controlPoints.map(p => [p[0], p[1]] as XY),
+        weights: [...s.weights],
+      });
 }
 
 function sketchOuter(f: Record<string, unknown>, xy: Tools['xy'], fail: Tools['fail']): ProfileSegmentInput[] {
@@ -1086,10 +1160,23 @@ function sketchOuter(f: Record<string, unknown>, xy: Tools['xy'], fail: Tools['f
       if (!isRecord(s)) fail('INPUT', `segment ${i} must be an object`);
       if (s.kind === 'line') return { kind: 'line', start: xy(s.start, `segment ${i} start`) };
       if (s.kind === 'arc' && (s.direction === 'ccw' || s.direction === 'cw')) return { kind: 'arc', start: xy(s.start, `segment ${i} start`), center: xy(s.center, `segment ${i} center`), direction: s.direction };
-      return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+      if (s.kind === 'nurbs') {
+        const start = xy(s.start, `segment ${i} start`);
+        if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1 || s.degree > 5) fail('INPUT', `segment ${i} degree must be 1..5`);
+        if (!Array.isArray(s.controlPoints) || s.controlPoints.length < 2) fail('INPUT', `segment ${i} needs controlPoints`);
+        const controlPoints = s.controlPoints.map((p, k) => xy(p, `segment ${i} controlPoints[${k}]`));
+        if (!Array.isArray(s.knots) || s.knots.some(k => typeof k !== 'number' || !Number.isFinite(k))) fail('INPUT', `segment ${i} knots must be finite numbers`);
+        const weights = s.weights === undefined ? undefined : (
+          Array.isArray(s.weights) && s.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+            ? [...s.weights]
+            : fail('INPUT', `segment ${i} weights must be positive finite numbers`)
+        );
+        return { kind: 'nurbs', start, degree: s.degree, knots: [...s.knots], controlPoints, ...(weights ? { weights } : {}) };
+      }
+      return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a nurbs curve`);
     });
   }
-  return fail('INPUT', 'sketch profile must be rectangle, circle, polygon or loop');
+  return fail('INPUT', 'sketch profile must be rectangle, circle, polygon, loop, or equation-curve');
 }
 
 /** A sketch's `sideTags` checked against its loops: one tag a side, each a name, none twice (R10a, D86). */

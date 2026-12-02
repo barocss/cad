@@ -8,6 +8,7 @@ import { revolveMassProperties, revolveProfile, revolveSweepProfile, type Revolv
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { checkBrep, type Brep, type BrepCoedge } from './brep-core.js';
+import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { affinePlaneBinding } from './affine-plane-binding.js';
 import type { ClosedSweepFrameLaw } from './closed-rmf-fit.js';
@@ -51,9 +52,12 @@ export const circleOf = (loop: readonly ProfileSegmentInput[]): Circle | undefin
   loop.length === 1 && loop[0].kind === 'arc' ? loop[0] : undefined;
 const circleRadius = ({ start, center }: Circle) => Math.hypot(start[0] - center[0], start[1] - center[1]);
 const originDisk = (radius: number): Circle => ({ kind: 'arc', start: [radius, 0], center: [0, 0], direction: 'ccw' });
-const sectionRing = (segments: readonly ProfileSegment[]): CurveSegment2[] => segments.map(s => s.kind === 'line'
-  ? { kind: 'line', a: s.start, b: s.end }
-  : { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep });
+const sectionRing = (segments: readonly ProfileSegment[]): CurveSegment2[] => segments.map((s): CurveSegment2 => {
+  if (s.kind === 'line') return { kind: 'line', a: s.start, b: s.end };
+  if (s.kind === 'arc') return { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep };
+  const [t0, t1] = nurbs2Domain(s);
+  return { kind: 'curve', f: (u: number) => evaluateNurbs2(s, u), t0, t1, nurbs: s };
+});
 
 const holeError = (style: string, refuse: Refuse) => () =>
   refuse('GEOMETRY', `The exact ${style} sweep hole must lie strictly inside the outer profile, with clearance.`);
