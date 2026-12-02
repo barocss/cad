@@ -24,7 +24,7 @@ export type TransformFaceSpec =
     };
 
 type Matrix3 = readonly [number, number, number, number, number, number, number, number, number];
-type PlaneEq = { readonly o: Point; readonly n: Point; readonly d: number; readonly selected: boolean };
+type PlaneEq = { readonly o: Point; readonly n: Point; readonly selected: boolean };
 type CylEq = { readonly c: Point; readonly a: Point; readonly r: number; readonly out: 1 | -1; readonly selected: boolean };
 type XY = readonly [number, number];
 
@@ -77,10 +77,11 @@ function solve3(rows: readonly [Point, Point, Point], b: readonly [number, numbe
   return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
 }
 
-function dedupePlanes(list: readonly PlaneEq[], tol: number): PlaneEq[] {
+function dedupePlanes(list: readonly PlaneEq[], tol: number, refPoint: Point): PlaneEq[] {
   const out: PlaneEq[] = [];
   for (const p of list) {
-    const dup = out.some(q => len(sub(q.n, p.n)) < 1e-9 && Math.abs(q.d - p.d) <= 10 * tol);
+    const dp = dot(p.n, sub(p.o, refPoint));
+    const dup = out.some(q => len(sub(q.n, p.n)) < 1e-9 && Math.abs(dot(q.n, sub(q.o, refPoint)) - dp) <= 10 * tol);
     if (!dup) out.push(p);
   }
   return out;
@@ -99,8 +100,8 @@ function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
   return out;
 }
 
-function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string): Point {
-  const uniq = dedupePlanes(planes, tol);
+function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
+  const uniq = dedupePlanes(planes, tol, refPoint);
   if (uniq.length < 3) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `vertex ${vertexId} has fewer than 3 independent support planes after face transform`);
   }
@@ -120,16 +121,23 @@ function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: st
   if (!bestTriple || bestDet < 1e-8) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed face is parallel to an adjacent face at vertex ${vertexId}`);
   }
-  const pt = solve3(
-    [bestTriple[0].n, bestTriple[1].n, bestTriple[2].n],
-    [bestTriple[0].d, bestTriple[1].d, bestTriple[2].d],
+  const [p0, p1, p2] = bestTriple;
+  const delta0 = solve3(
+    [p0.n, p1.n, p2.n],
+    [dot(p0.n, sub(p0.o, refPoint)), dot(p1.n, sub(p1.o, refPoint)), dot(p2.n, sub(p2.o, refPoint))],
   );
-  if (!pt) {
+  if (!delta0) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at vertex ${vertexId}`);
   }
+  const pt0 = add(refPoint, delta0);
+  const delta1 = solve3(
+    [p0.n, p1.n, p2.n],
+    [dot(p0.n, sub(p0.o, pt0)), dot(p1.n, sub(p1.o, pt0)), dot(p2.n, sub(p2.o, pt0))],
+  );
+  const pt = delta1 ? add(pt0, delta1) : pt0;
   const residualTol = Math.max(1e-5, 1e3 * tol);
   for (const p of uniq) {
-    if (Math.abs(dot(p.n, pt) - p.d) > residualTol) {
+    if (Math.abs(dot(p.n, sub(pt, p.o))) > residualTol) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at multi-plane vertex ${vertexId}`);
     }
   }
@@ -143,14 +151,14 @@ function solveMixedPlaneCylinderVertex(
   tol: number,
   vertexId: string,
 ): Point {
-  const uniqPlanes = dedupePlanes(planes, tol);
+  const uniqPlanes = dedupePlanes(planes, tol, mappedRefPoint);
   if (uniqPlanes.length === 1) {
     const p = uniqPlanes[0];
     const denom = dot(p.n, cyl.a);
     if (Math.abs(denom) < 1e-8) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed plane is parallel to adjacent cylinder seam at vertex ${vertexId}`);
     }
-    const t = (p.d - dot(p.n, mappedRefPoint)) / denom;
+    const t = dot(p.n, sub(p.o, mappedRefPoint)) / denom;
     return add(mappedRefPoint, scale(cyl.a, t));
   }
   if (uniqPlanes.length >= 2) {
@@ -168,12 +176,15 @@ function solveMixedPlaneCylinderVertex(
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `adjacent planes are parallel at cylinder vertex ${vertexId}`);
     }
     const lineDir = unit(cross(pA.n, pB.n));
-    const x0 = solve3([pA.n, pB.n, lineDir], [pA.d, pB.d, dot(lineDir, mappedRefPoint)]);
-    if (!x0) {
+    const dx0 = solve3(
+      [pA.n, pB.n, lineDir],
+      [dot(pA.n, sub(pA.o, mappedRefPoint)), dot(pB.n, sub(pB.o, mappedRefPoint)), 0],
+    );
+    if (!dx0) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at cylinder vertex ${vertexId}`);
     }
     const perp = (v: Point): Point => sub(v, scale(cyl.a, dot(v, cyl.a)));
-    const q0 = perp(sub(x0, cyl.c));
+    const q0 = perp(add(sub(mappedRefPoint, cyl.c), dx0));
     const qd = perp(lineDir);
     const aCoef = dot(qd, qd);
     if (aCoef < 1e-12) {
@@ -182,16 +193,17 @@ function solveMixedPlaneCylinderVertex(
     const bCoef = 2 * dot(q0, qd);
     const cCoef = dot(q0, q0) - cyl.r * cyl.r;
     const disc = bCoef * bCoef - 4 * aCoef * cCoef;
-    if (disc < -1e-6 * cyl.r * cyl.r * aCoef) {
+    const discSlack = Math.max(1e-6 * cyl.r * cyl.r, 4 * cyl.r * tol) * aCoef;
+    if (disc < -discSlack) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed planes miss adjacent cylinder at vertex ${vertexId}`);
     }
     const sq = Math.sqrt(Math.max(0, disc));
-    const cand1 = add(x0, scale(lineDir, (-bCoef + sq) / (2 * aCoef)));
-    const cand2 = add(x0, scale(lineDir, (-bCoef - sq) / (2 * aCoef)));
-    const chosen = len(sub(cand1, mappedRefPoint)) <= len(sub(cand2, mappedRefPoint)) ? cand1 : cand2;
+    const d1 = add(dx0, scale(lineDir, (-bCoef + sq) / (2 * aCoef)));
+    const d2 = add(dx0, scale(lineDir, (-bCoef - sq) / (2 * aCoef)));
+    const chosen = add(mappedRefPoint, len(d1) <= len(d2) ? d1 : d2);
     const residualTol = Math.max(1e-5, 1e3 * tol);
     for (const p of uniqPlanes) {
-      if (Math.abs(dot(p.n, chosen) - p.d) > residualTol) {
+      if (Math.abs(dot(p.n, sub(chosen, p.o))) > residualTol) {
         refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `transformed faces do not meet cleanly at cylinder vertex ${vertexId}`);
       }
     }
@@ -206,7 +218,7 @@ function projectCurveAlongCylinderToPlane(curve: Curve, cyl: CylEq, plane: Plane
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', 'transformed plane is parallel to adjacent cylinder axis');
   }
   const controlPoints = curve.controlPoints.map(pt => {
-    const t = (plane.d - dot(plane.n, pt)) / denom;
+    const t = dot(plane.n, sub(plane.o, pt)) / denom;
     return add(pt, scale(cyl.a, t));
   });
   return { ...curve, controlPoints };
@@ -229,9 +241,13 @@ function rebuildBilinearPlaneSurface(
   }
   const vAxis = unit(cross(n, uAxis));
 
+  const localOrigin = points.length > 0
+    ? sub(points[0], scale(n, dot(sub(points[0], origin), n)))
+    : origin;
+
   let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
   for (const pt of points) {
-    const d = sub(pt, origin);
+    const d = sub(pt, localOrigin);
     const u = dot(d, uAxis);
     const v = dot(d, vAxis);
     if (u < uMin) uMin = u;
@@ -241,7 +257,7 @@ function rebuildBilinearPlaneSurface(
   }
   if (!Number.isFinite(uMin)) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
   const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
-  const at = (u: number, v: number): Point => add(origin, add(scale(uAxis, u), scale(vAxis, v)));
+  const at = (u: number, v: number): Point => add(localOrigin, add(scale(uAxis, u), scale(vAxis, v)));
   return {
     kind: 'surface',
     id,
@@ -314,52 +330,84 @@ function extendCylinderSurface(surface: Surface, cyl: CylEq, zMin: number, zMax:
 }
 
 function signedArea2D(pts: readonly XY[]): number {
+  if (pts.length < 3) return 0;
+  const x0 = pts[0][0];
+  const y0 = pts[0][1];
   let area2 = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    area2 += a[0] * b[1] - b[0] * a[1];
+  for (let i = 1; i + 1 < pts.length; i++) {
+    const ax = pts[i][0] - x0;
+    const ay = pts[i][1] - y0;
+    const bx = pts[i + 1][0] - x0;
+    const by = pts[i + 1][1] - y0;
+    area2 += ax * by - bx * ay;
   }
   return area2 / 2;
 }
 
-/** Validate updated planar face loops: positive outer CCW area, CW holes, non-degenerate edges. */
+/** Validate updated planar face loops: positive outer CCW area, CW holes, non-degenerate width/area. */
 function checkPlanarLoops(
   face: BrepFace,
   loopById: ReadonlyMap<string, BrepLoop>,
   coedgeById: ReadonlyMap<string, BrepCoedge>,
   edgeById: ReadonlyMap<string, BrepEdge>,
   plane: PlaneEq,
-  scaleMM: number,
+  tol: number,
 ): void {
   const n = plane.n;
   const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
   const e2 = unit(cross(n, e1));
-  const proj = (pt: Point): XY => {
-    const d = sub(pt, plane.o);
-    return [dot(d, e1), dot(d, e2)];
-  };
+
+  let netArea = 0;
+  let totalPerimeter = 0;
+  let maxFaceEdgeTol = 0;
 
   for (const lid of face.loops) {
     const loop = loopById.get(lid)!;
-    const pts: XY[] = [];
+    const rawPts: Point[] = [];
+    let loopEdgeTol = 0;
     for (const cid of loop.coedges) {
       const c = coedgeById.get(cid)!;
       const e = edgeById.get(c.edge)!;
+      if (e.tolerance > loopEdgeTol) loopEdgeTol = e.tolerance;
+      if (e.tolerance > maxFaceEdgeTol) maxFaceEdgeTol = e.tolerance;
       const [t0, t1] = curveDomain(e.curve);
       const steps = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 8;
       for (let s = 0; s < steps; s++) {
         const u = c.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
-        pts.push(proj(evaluateCurve(e.curve, u)));
+        rawPts.push(evaluateCurve(e.curve, u));
       }
     }
-    const area = signedArea2D(pts);
-    const minArea = 1e-7 * scaleMM * scaleMM;
-    if (loop.kind === 'outer' && !(area > minArea)) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `face ${face.name ?? face.id} outer loop became inverted or degenerate`);
+    if (rawPts.length < 3) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `face ${face.name ?? face.id} ${loop.kind} loop became inverted or degenerate`);
     }
-    if (loop.kind === 'inner' && !(-area > minArea)) {
-      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `face ${face.name ?? face.id} inner loop became inverted or degenerate`);
+    const ref3D = rawPts[0];
+    const pts: XY[] = new Array(rawPts.length);
+    for (let i = 0; i < rawPts.length; i++) {
+      const d = sub(rawPts[i], ref3D);
+      pts[i] = [dot(d, e1), dot(d, e2)];
+    }
+    let perimeter = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      perimeter += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    const area = signedArea2D(pts);
+    const orientedArea = loop.kind === 'outer' ? area : -area;
+    const minWidth = Math.max(1e-7, 2 * tol, loopEdgeTol);
+    const minArea = Math.max(1e-14, 0.5 * perimeter * minWidth);
+    if (!(perimeter > 0) || !(orientedArea > minArea)) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `face ${face.name ?? face.id} ${loop.kind} loop became inverted or degenerate`);
+    }
+    netArea += area;
+    totalPerimeter += perimeter;
+  }
+
+  if (face.loops.length > 1) {
+    const minWidth = Math.max(1e-7, 2 * tol, maxFaceEdgeTol);
+    const minFaceArea = Math.max(1e-14, 0.5 * totalPerimeter * minWidth);
+    if (!(netArea > minFaceArea)) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `face ${face.name ?? face.id} became inverted or degenerate`);
     }
   }
 }
@@ -416,8 +464,12 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
 
   // If every face on the solid is selected, transform the entire solid rigidly.
   if (selectedIds.size === brep.faces.length) {
-    const originShift = mapPoint([0, 0, 0]);
-    const rigid = transformBrep(brep, { matrix: M, offset: originShift });
+    const rigid = pivot[0] !== 0 || pivot[1] !== 0 || pivot[2] !== 0
+      ? transformBrep(
+          transformBrep(brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: scale(pivot, -1) }),
+          { matrix: M, offset: add(pivot, translateOffset) },
+        )
+      : transformBrep(brep, { matrix: M, offset: translateOffset });
     const rep = checkBrep(rigid, { strict: true });
     if (!rep.valid) {
       refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', rep.issues[0] ?? 'transformed solid failed strict validation');
@@ -425,8 +477,13 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     return attachOperationLineage(rigid, [brep], id, 'transform-face');
   }
 
-  const scaleMM = Math.max(bodyScaleMM(brep), ...spec.mode === 'translate' ? spec.offset.map(Math.abs) : spec.pivot.map(Math.abs));
-  const tol = linearToleranceMM(scaleMM);
+  const inputScaleMM = bodyScaleMM(brep);
+  let coordScaleMM = inputScaleMM;
+  for (const v of brep.vertices) {
+    const mp = mapPoint(v.point);
+    for (let k = 0; k < 3; k++) coordScaleMM = Math.max(coordScaleMM, Math.abs(mp[k]));
+  }
+  const tol = linearToleranceMM(coordScaleMM);
 
   const loopById = new Map(brep.loops.map(l => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
@@ -437,13 +494,13 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   const updatedPlane = new Map<string, PlaneEq>();
   const updatedCyl = new Map<string, CylEq>();
   for (const f of brep.faces) {
-    const g = faceGeometry(f, scaleMM);
+    const g = faceGeometry(f, inputScaleMM);
     faceGeo.set(f.id, g);
     const selected = selectedIds.has(f.id);
     if (g.kind === 'plane') {
       const o = selected ? mapPoint(g.o) : g.o;
       const n = selected ? mapDir(g.n) : g.n;
-      updatedPlane.set(f.id, { o, n, d: dot(n, o), selected });
+      updatedPlane.set(f.id, { o, n, selected });
     } else if (g.kind === 'cylinder') {
       const c = selected ? mapPoint(g.c) : g.c;
       const a = selected ? mapDir(g.a) : g.a;
@@ -515,7 +572,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
 
     const uniqCyls = dedupeCylinders(cyls, tol);
     if (uniqCyls.length === 0) {
-      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id));
+      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, v.point));
     } else if (uniqCyls.length === 1) {
       const cy = uniqCyls[0];
       const refPt = cy.selected ? mapPoint(v.point) : v.point;
@@ -548,7 +605,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
     if (straight) {
       const length = len(sub(p1, p0));
-      if (!(length > Math.max(1e-5, 100 * tol))) {
+      if (!(length > Math.max(1e-6, 10 * tol, e.tolerance))) {
         refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', `edge ${e.name ?? e.id} collapsed to zero length after transform`);
       }
       // Verify straight edge didn't flip orientation when neither incident face changed direction, wait: loop checks catch inversions,
@@ -625,7 +682,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     const g = faceGeo.get(f.id)!;
     if (g.kind === 'plane') {
       const pe = updatedPlane.get(f.id)!;
-      checkPlanarLoops(f, loopById, coedgeById, newEdgeMap, pe, scaleMM);
+      checkPlanarLoops(f, loopById, coedgeById, newEdgeMap, pe, tol);
       const loopPts: Point[] = [];
       for (const lid of f.loops) {
         const lp = loopById.get(lid)!;
@@ -694,7 +751,8 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
       const surf = faceNewSurface.get(faceId)!;
       const ed = newEdgeMap.get(co.edge)!;
       if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
-        return { ...co, pcurve: affinePcurveForPlanarSurface(ed.curve, surf, `${co.id}_uv`) };
+        const pcurveId = `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+        return { ...co, pcurve: affinePcurveForPlanarSurface(ed.curve, surf, pcurveId) };
       }
       return co.pcurve ? { ...co, pcurve: affinePcurveForPlanarSurface(ed.curve, surf, co.pcurve.id) } : co;
     }
@@ -716,8 +774,13 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   if (!check.valid) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_INVALID', `transform-face produced an invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
   }
-  const mass = brepMassProperties(rebuilt, 1);
-  if (!(mass.volume > 1e-9)) {
+  let volume = 0;
+  try {
+    volume = brepMassProperties(rebuilt, 1).volume;
+  } catch {
+    volume = 0;
+  }
+  if (!(volume > 1e-12)) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transform-face resulted in zero or negative solid volume');
   }
   return attachOperationLineage(rebuilt, [brep], id, 'transform-face');
