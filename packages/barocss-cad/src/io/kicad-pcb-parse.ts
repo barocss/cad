@@ -771,7 +771,7 @@ export async function resolveEmbeddedFilesAsync(files: readonly KicadEmbeddedFil
     if (typeof DecompressionStream !== 'function') return f;
     try {
       const format = f.compression === 'gzip' ? 'gzip' : 'deflate';
-      const stream = new Blob([f.rawBytes as BlobPart]).stream().pipeThrough(new DecompressionStream(format));
+      const stream = new Blob([Uint8Array.from(f.rawBytes)]).stream().pipeThrough(new DecompressionStream(format));
       const buf = await new Response(stream).arrayBuffer();
       const decodedText = new TextDecoder('utf-8').decode(buf);
       return { ...f, decodedText };
