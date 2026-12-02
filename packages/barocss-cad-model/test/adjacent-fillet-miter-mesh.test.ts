@@ -20,7 +20,7 @@ function adjacentFilletDoc(filletExtra: Record<string, unknown> = {}) {
 test('3D displayMesh keeps adjacent perpendicular fillet faces separate and strokes the full corner miter crease (#1172)', () => {
   for (const [label, extra, expectedMiterNames] of [
     ['circular', {}, ['n3.face#1|n3.face#2#1', 'n3.face#1|n3.face#2#2']],
-    ['conic', { section: { kind: 'conic', rho: 0.6 } }, ['n3.face#3|n3.face#4#1', 'n3.face#3|n3.face#4#11']],
+    ['conic', { section: { kind: 'conic', rho: 0.6 } }, ['n3.face#3|n3.face#4#1', 'n3.face#3|n3.face#4#7']],
   ] as const) {
     const res = evaluateDoc(adjacentFilletDoc(extra), 0);
     assert.equal(res.ok, true, `${label}: evaluation failed`);

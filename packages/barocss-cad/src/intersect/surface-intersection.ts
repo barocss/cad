@@ -307,6 +307,34 @@ const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point },
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
 
 /**
+ * Resolves the intersection curve tangent at `(pa, pb)`, projecting `fallbackDir` onto the shared tangent plane
+ * when `|nA x nB| <= crossFloor` (where finite-difference normals make `nA x nB` noise-dominated).
+ */
+function tangentAtEndpoint(
+  A: Patch,
+  B: Patch,
+  pa: XY,
+  pb: XY,
+  fallbackDir: Point,
+  crossFloor = 1e-2,
+): Point {
+  const nAE = normalOf(A, pa), nBE = normalOf(B, pb);
+  const cEnd = cross(nAE, nBE);
+  if (len(cEnd) > crossFloor) {
+    const u = unit(cEnd);
+    return dot(u, fallbackDir) >= 0 ? u : scale(u, -1);
+  }
+  const nAvg = add(nAE, scale(nBE, dot(nAE, nBE) >= 0 ? 1 : -1));
+  const nLen = len(nAvg);
+  if (nLen > 1e-12) {
+    const nU = scale(nAvg, 1 / nLen);
+    const tProj = sub(fallbackDir, scale(nU, dot(fallbackDir, nU)));
+    if (len(tProj) > 1e-12) return unit(tProj);
+  }
+  return fallbackDir;
+}
+
+/**
  * Finishes a marching curve that slows down or stalls near a patch tangency right ahead of a box boundary,
  * locating the boundary crossing or tangent-kiss endpoint by 1D root/transition bisection along the wall.
  */
@@ -434,23 +462,7 @@ function finishTangentBoundary(
   }
   if (!best) return null;
   const chosen: { pa: XY; pb: XY; x: Point; dist: number } = best;
-  const nAE = normalOf(A, chosen.pa), nBE = normalOf(B, chosen.pb);
-  const cEnd = cross(nAE, nBE);
-  let tan = t;
-  if (len(cEnd) > 1e-2) {
-    const u = unit(cEnd);
-    tan = dot(u, t) >= 0 ? u : scale(u, -1);
-  } else {
-    // At tangency cEnd is noise-dominated; project the incoming tangent onto the shared tangent plane.
-    const nAvg = add(nAE, scale(nBE, dot(nAE, nBE) >= 0 ? 1 : -1));
-    const nLen = len(nAvg);
-    if (nLen > 1e-12) {
-      const nU = scale(nAvg, 1 / nLen);
-      const tProj = sub(t, scale(nU, dot(t, nU)));
-      if (len(tProj) > 1e-12) tan = unit(tProj);
-    }
-  }
-  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan };
+  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan: tangentAtEndpoint(A, B, chosen.pa, chosen.pb, t) };
 }
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
@@ -816,7 +828,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb), c = cross(nA0, nB0);
         // The surfaces turn tangent: finish onto any patch boundary right ahead along the curve, else end here.
         if (len(c) < 1e-4) {
-          if (tans.length > 0) finishAtBoundary(pa, pb, x, tans[tans.length - 1]);
+          if (tans.length > 0) {
+            const tEnd = tangentAtEndpoint(A, B, pa, pb, tans[tans.length - 1]);
+            tans.push(tEnd);
+            finishAtBoundary(pa, pb, x, tEnd);
+          }
           break;
         }
         // (Along the march's own direction: through a point where the surfaces touch — a cylinder inside a ball, tangent
@@ -857,15 +873,16 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           let last: Hit = boundary({ pa, pb, x }, next, t), endTan: Point | null = null;
           if (len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-3) {
             const r = touchOnSide(last, next);
-            if (r) { last = r; endTan = t; }
+            if (r) { last = r; endTan = tangentAtEndpoint(A, B, r.pa, r.pb, t); }
           }
           if (!endTan && len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-4) {
             const fEnd = finishTangentBoundary(A, B, last.pa, last.pb, last.x, t, h, tol);
             if (fEnd) { last = { pa: fEnd.pa, pb: fEnd.pb, x: fEnd.x }; endTan = fEnd.tan; }
           }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
-          // normals' cross has no direction: the step's own.)
-          const resolvedTan = endTan ?? scale(unit(cross(normalOf(A, last.pa), normalOf(B, last.pb))), sign);
+          // normals' cross has no direction: resolve onto the shared tangent plane.)
+          const cLast = cross(normalOf(A, last.pa), normalOf(B, last.pb));
+          const resolvedTan = endTan ?? (len(cLast) >= 1e-3 ? scale(unit(cLast), sign) : tangentAtEndpoint(A, B, last.pa, last.pb, t));
           if (len(sub(last.x, x)) > tol) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); tans.push(resolvedTan); }
           else if (last.x !== x) { pts[pts.length - 1] = last.x; uvA[uvA.length - 1] = last.pa; uvB[uvB.length - 1] = last.pb; tans[tans.length - 1] = resolvedTan; }
           break;
@@ -958,8 +975,7 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
         // (Not a point Newton took off either patch: beside a ball's pole, from a hint across it, the ball's u ran to
         // −21091 and the point found lay on the surface's extension, 1.2e-5 mm off the ball. L4 fuzz 110, D235.)
         if (r && len(sub(r.x, x)) < d / 4 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
-          const t = unit(cross(normalOf(on.A, r.pa), normalOf(on.B, r.pb)));
-          subs.push({ x: r.x, t: dot(t, dir) < 0 ? scale(t, -1) : t, a: r.pa, b: r.pb });
+          subs.push({ x: r.x, t: tangentAtEndpoint(on.A, on.B, r.pa, r.pb, dir, 1e-4), a: r.pa, b: r.pb });
         }
       }
       subs.push({ x: pts[i + 1], t: tans[i + 1], a: uvA[i + 1], b: uvB[i + 1] });
