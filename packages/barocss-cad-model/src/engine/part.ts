@@ -25,7 +25,7 @@ import { resolveShopTree } from './shopRows';
 // `b5_positive` (keyed by the id too); the solids of a STEP file holding several are `n5/k`, `b5_part<k>`.
 import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, MeshSectionPlaneInput, ORingRow } from '@barocss/cad';
 import { getBlob } from './blobs';
-import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluateCadPartAsync, fitCurvesToMeshSection, isFacetFace, tessellateBrep, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
+import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluateCadPartAsync, fitCurvesToMeshSection, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
 import { readFontSource } from './font/source';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
 import { cross, dot, scale, sub, unit } from './vec3';
@@ -941,10 +941,7 @@ export function resolveFitMeshSectionSketch(doc: StudioDoc, index: number): Sket
   }
   const params = doc.parameters ?? {};
   const offset = node.offset === undefined ? 0 : dimNumber(node.offset, params);
-  const inputMesh = targetOut.brep.faces.every(isFacetFace)
-    ? targetOut.brep
-    : tessellateBrep(targetOut.brep);
-  const fitted = fitCurvesToMeshSection(inputMesh, {
+  const fitted = fitCurvesToMeshSection(targetOut.brep, {
     ...(planeInput !== undefined ? { plane: planeInput } : {}),
     offset,
     ...(node.lineTolerance !== undefined ? { lineToleranceMM: node.lineTolerance } : {}),

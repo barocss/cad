@@ -250,3 +250,153 @@ test('fit-mesh-section resolves Cylinder, extruded holed/split analytic solids, 
   assert.equal(splitSketch.profile, 'loop');
   assert.ok(Math.abs(polygonArea2D(splitSketch.segments.map(s => s.start)) - 160) < 1e-3);
 });
+
+function makeRegularPrismMesh(sides: number, radius: number, height: number) {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let ring = 0; ring < 2; ring++) {
+    const z = ring === 0 ? 0 : height;
+    for (let i = 0; i < sides; i++) {
+      const a = (2 * Math.PI * i) / sides;
+      positions.push(radius * Math.cos(a), radius * Math.sin(a), z);
+    }
+  }
+  const bottomCenter = 2 * sides;
+  const topCenter = 2 * sides + 1;
+  positions.push(0, 0, 0, 0, 0, height);
+  for (let i = 0; i < sides; i++) {
+    const next = (i + 1) % sides;
+    const b0 = i, b1 = next;
+    const t0 = sides + i, t1 = sides + next;
+    indices.push(b0, b1, t1, b0, t1, t0);
+    indices.push(bottomCenter, b1, b0);
+    indices.push(topCenter, t0, t1);
+  }
+  return { positions, indices };
+}
+
+function makePlateWithRegularHoleMesh(halfX: number, halfY: number, sides: number, radius: number, height: number) {
+  const qCount = sides / 4;
+  const holePts: [number, number][] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (2 * Math.PI * i) / sides;
+    holePts.push([radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  const outerCorners: [number, number][] = [[halfX, halfY], [-halfX, halfY], [-halfX, -halfY], [halfX, -halfY]];
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (const z of [0, height]) {
+    for (const [x, y] of outerCorners) positions.push(x, y, z);
+    for (const [x, y] of holePts) positions.push(x, y, z);
+  }
+  const stride = 4 + sides;
+  for (let q = 0; q < 4; q++) {
+    const qNext = (q + 1) % 4;
+    indices.push(q, qNext, stride + qNext, q, stride + qNext, stride + q);
+  }
+  for (let i = 0; i < sides; i++) {
+    const next = (i + 1) % sides;
+    indices.push(4 + next, 4 + i, stride + 4 + i, 4 + next, stride + 4 + i, stride + 4 + next);
+  }
+  for (let q = 0; q < 4; q++) {
+    const cPrev = (q + 3) % 4;
+    const hStart = q * qCount;
+    indices.push(cPrev, 4 + hStart, q);
+    indices.push(stride + cPrev, stride + q, stride + 4 + hStart);
+    for (let k = 0; k < qCount; k++) {
+      const i0 = 4 + ((hStart + k) % sides);
+      const i1 = 4 + ((hStart + k + 1) % sides);
+      indices.push(q, i0, i1);
+      indices.push(stride + q, stride + i1, stride + i0);
+    }
+  }
+  return { positions, indices };
+}
+
+test('fit-mesh-section (#1359): refuses coarse 16-sided R10 circle at 0.01 mm arcTolerance across .bcad reopen & extrude, while admitting loose, fine, and analytic controls', () => {
+  const R = 10, H = 10;
+  const expectedPrism16Vol = 16 * 0.5 * R * R * Math.sin((2 * Math.PI) / 16) * H;
+  const expectedCylVol = Math.PI * R * R * H;
+
+  // 1) Coarse 16-sided prism at 0.01 mm tolerance retains 16-segment polyline and preserves prism volume
+  const prism16 = makeRegularPrismMesh(16, R, H);
+  let doc16Tight = withNode(emptyDoc(), { kind: 'mesh', name: 'prism16', unit: 'mm', ...prism16, representation: 'facets' });
+  doc16Tight = withNode(doc16Tight, { kind: 'fit-mesh-section', target: { node: 0, side: 'solid' }, plane: 'xy', offset: 5, arcTolerance: 0.01 });
+  doc16Tight = withNode(doc16Tight, { kind: 'extrude', sketch: 1, height: H });
+
+  const reopen16Tight = readStudioDoc(JSON.stringify(doc16Tight));
+  assert.ok(!('error' in reopen16Tight), 'error' in reopen16Tight ? reopen16Tight.error : '');
+  const sketch16Tight = resolveFitMeshSectionSketch(reopen16Tight.doc, 1);
+  assert.equal(sketch16Tight.kind, 'sketch');
+  assert.equal(sketch16Tight.profile, 'loop');
+  if (sketch16Tight.profile === 'loop') {
+    assert.equal(sketch16Tight.segments.length, 16);
+    assert.ok(sketch16Tight.segments.every(s => s.kind === 'line'));
+  }
+  const eval16Tight = evaluateDoc(reopen16Tight.doc, 1);
+  assert.ok(eval16Tight.ok, eval16Tight.ok ? '' : `${eval16Tight.error.hint} :: ${eval16Tight.error.detail}`);
+  const body16Tight = eval16Tight.bodies.find(b => b.key === 'b2');
+  assert.ok(body16Tight);
+  assert.ok(Math.abs(body16Tight.volume! - expectedPrism16Vol) < 1e-2, `prism16 tight volume ${body16Tight.volume}`);
+
+  // 2) Same 16-sided prism at loose 0.25 mm tolerance admits R10 circle
+  let doc16Loose = withNode(emptyDoc(), { kind: 'mesh', name: 'prism16', unit: 'mm', ...prism16, representation: 'facets' });
+  doc16Loose = withNode(doc16Loose, { kind: 'fit-mesh-section', target: { node: 0, side: 'solid' }, plane: 'xy', offset: 5, arcTolerance: 0.25 });
+  doc16Loose = withNode(doc16Loose, { kind: 'extrude', sketch: 1, height: H });
+  const sketch16Loose = resolveFitMeshSectionSketch(doc16Loose, 1);
+  assert.equal(sketch16Loose.profile, 'circle');
+  if (sketch16Loose.profile === 'circle') {
+    assert.ok(Math.abs((sketch16Loose.radius as number) - R) < 1e-5);
+  }
+  const eval16Loose = evaluateDoc(doc16Loose, 1);
+  assert.ok(eval16Loose.ok);
+  const body16Loose = eval16Loose.bodies.find(b => b.key === 'b2');
+  assert.ok(body16Loose && Math.abs(body16Loose.volume! - expectedCylVol) < 1e-1);
+
+  // 3) Fine 128-sided prism at 0.01 mm tolerance admits R10 circle
+  const prism128 = makeRegularPrismMesh(128, R, H);
+  let doc128Tight = withNode(emptyDoc(), { kind: 'mesh', name: 'prism128', unit: 'mm', ...prism128, representation: 'facets' });
+  doc128Tight = withNode(doc128Tight, { kind: 'fit-mesh-section', target: { node: 0, side: 'solid' }, plane: 'xy', offset: 5, arcTolerance: 0.01 });
+  doc128Tight = withNode(doc128Tight, { kind: 'extrude', sketch: 1, height: H });
+  const reopen128 = readStudioDoc(JSON.stringify(doc128Tight));
+  assert.ok(!('error' in reopen128), 'error' in reopen128 ? reopen128.error : '');
+  const sketch128 = resolveFitMeshSectionSketch(reopen128.doc, 1);
+  assert.equal(sketch128.profile, 'circle');
+  const eval128 = evaluateDoc(reopen128.doc, 1);
+  assert.ok(eval128.ok);
+  const body128 = eval128.bodies.find(b => b.key === 'b2');
+  assert.ok(body128 && Math.abs(body128.volume! - expectedCylVol) < 1e-1);
+
+  // 4) Hole loop: 16-sided R10 hole refuses circle at 0.01 mm and admits circle at 0.25 mm
+  const hole16 = makePlateWithRegularHoleMesh(20, 20, 16, R, H);
+  let docHoleTight = withNode(emptyDoc(), { kind: 'mesh', name: 'plateHole16', unit: 'mm', ...hole16, representation: 'facets' });
+  docHoleTight = withNode(docHoleTight, { kind: 'fit-mesh-section', target: { node: 0, side: 'solid' }, plane: 'xy', offset: 5, arcTolerance: 0.01 });
+  docHoleTight = withNode(docHoleTight, { kind: 'extrude', sketch: 1, height: H });
+  const sketchHoleTight = resolveFitMeshSectionSketch(docHoleTight, 1);
+  assert.equal(sketchHoleTight.profile, 'loop');
+  assert.equal(sketchHoleTight.holes?.length, 1);
+  assert.equal(sketchHoleTight.holes![0].length, 16);
+  assert.ok(sketchHoleTight.holes![0].every(s => s.kind === 'line'));
+  const evalHoleTight = evaluateDoc(docHoleTight, 1);
+  assert.ok(evalHoleTight.ok);
+  const bodyHoleTight = evalHoleTight.bodies.find(b => b.key === 'b2');
+  assert.ok(bodyHoleTight && Math.abs(bodyHoleTight.volume! - (1600 * H - expectedPrism16Vol)) < 1e-2);
+
+  let docHoleLoose = withNode(emptyDoc(), { kind: 'mesh', name: 'plateHole16', unit: 'mm', ...hole16, representation: 'facets' });
+  docHoleLoose = withNode(docHoleLoose, { kind: 'fit-mesh-section', target: { node: 0, side: 'solid' }, plane: 'xy', offset: 5, arcTolerance: 0.25 });
+  const sketchHoleLoose = resolveFitMeshSectionSketch(docHoleLoose, 1);
+  assert.equal(sketchHoleLoose.profile, 'loop');
+  assert.equal(sketchHoleLoose.holes?.length, 1);
+  assert.equal(sketchHoleLoose.holes![0].length, 2);
+  assert.ok(sketchHoleLoose.holes![0].every(s => s.kind === 'arc'));
+
+  // 5) Analytic Cylinder control at tight 0.01 mm arcTolerance still resolves R10 circle
+  const cylCmd = commands.find(c => c.id === 'cylinder')!;
+  let cylDoc = cylCmd.build!({ doc: emptyDoc(), bodies: [], selection: { bodies: [], faces: [], edges: [] } }, { r: R, h: 20, x: 0, y: 0, z: 0 });
+  cylDoc = withNode(cylDoc, { kind: 'fit-mesh-section', target: { node: 1, side: 'solid' }, plane: 'xy', offset: 10, arcTolerance: 0.01 });
+  const cylSketch = resolveFitMeshSectionSketch(cylDoc, 2);
+  assert.equal(cylSketch.profile, 'circle');
+  if (cylSketch.profile === 'circle') {
+    assert.ok(Math.abs((cylSketch.radius as number) - R) < 1e-4);
+  }
+});

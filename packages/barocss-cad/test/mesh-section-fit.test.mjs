@@ -3,11 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   brepFromTriangles,
+  brepMassProperties,
   checkBrep,
   convertMeshToCad,
   evaluateCadPart,
+  exportStep,
   facetBrepFromTriangles,
   fitCurvesToMeshSection,
+  importStep,
   isMeshBrepError,
   massPropertiesOf,
   outputOf,
@@ -239,4 +242,334 @@ test('fitCurvesToMeshSection: slices native analytic and mixed B-rep solids dire
   const recFromBrepMesh = convertMeshToCad(tessellateBrep(boxBrep), { id: 'rec_box' });
   assert.equal(checkBrep(recFromBrepMesh.brep, { strict: true }).valid, true);
   assert.equal(recFromBrepMesh.report.primitives.plane, 6);
+});
+
+function makeRegularPrismMesh(sides, radius, height) {
+  const positions = [];
+  const indices = [];
+  for (let ring = 0; ring < 2; ring++) {
+    const z = ring === 0 ? 0 : height;
+    for (let i = 0; i < sides; i++) {
+      const a = (2 * Math.PI * i) / sides;
+      positions.push(radius * Math.cos(a), radius * Math.sin(a), z);
+    }
+  }
+  const bottomCenter = 2 * sides;
+  const topCenter = 2 * sides + 1;
+  positions.push(0, 0, 0, 0, 0, height);
+  for (let i = 0; i < sides; i++) {
+    const next = (i + 1) % sides;
+    const b0 = i, b1 = next;
+    const t0 = sides + i, t1 = sides + next;
+    indices.push(b0, b1, t1, b0, t1, t0);
+    indices.push(bottomCenter, b1, b0);
+    indices.push(topCenter, t0, t1);
+  }
+  return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
+}
+
+function makeExtrudedLoopPrismMesh(ringPts, height) {
+  // Build watertight prism for a convex/star-shaped loop around origin via centroid fan caps
+  const n = ringPts.length;
+  let cx = 0, cy = 0;
+  for (const [x, y] of ringPts) { cx += x; cy += y; }
+  cx /= n; cy /= n;
+  const positions = [];
+  const indices = [];
+  for (let ring = 0; ring < 2; ring++) {
+    const z = ring === 0 ? 0 : height;
+    for (const [x, y] of ringPts) positions.push(x, y, z);
+  }
+  const bottomCenter = 2 * n;
+  const topCenter = 2 * n + 1;
+  positions.push(cx, cy, 0, cx, cy, height);
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    indices.push(i, next, n + next, i, n + next, n + i);
+    indices.push(bottomCenter, next, i);
+    indices.push(topCenter, n + i, n + next);
+  }
+  return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
+}
+
+function makePlateWithQuadrantHoleMesh(halfX, halfY, holeQuadrants, height) {
+  // holeQuadrants: 4 arrays of [x, y] vertices spanning [0..90], [90..180], [180..270], [270..360]
+  // where quadrant q's last point equals quadrant (q+1)%4's first point (4 shared axis boundary vertices).
+  const holePts = [
+    ...holeQuadrants[0].slice(0, -1),
+    ...holeQuadrants[1].slice(0, -1),
+    ...holeQuadrants[2].slice(0, -1),
+    ...holeQuadrants[3].slice(0, -1),
+  ];
+  const m = holePts.length;
+  const qOffsets = [
+    0,
+    holeQuadrants[0].length - 1,
+    holeQuadrants[0].length + holeQuadrants[1].length - 2,
+    holeQuadrants[0].length + holeQuadrants[1].length + holeQuadrants[2].length - 3,
+  ];
+  const outerCorners = [[halfX, halfY], [-halfX, halfY], [-halfX, -halfY], [halfX, -halfY]];
+  const positions = [];
+  const indices = [];
+  for (const z of [0, height]) {
+    for (const [x, y] of outerCorners) positions.push(x, y, z);
+    for (const [x, y] of holePts) positions.push(x, y, z);
+  }
+  const stride = 4 + m;
+  // Outer and inner walls
+  for (let q = 0; q < 4; q++) {
+    const qNext = (q + 1) % 4;
+    indices.push(q, qNext, stride + qNext, q, stride + qNext, stride + q);
+  }
+  for (let i = 0; i < m; i++) {
+    const next = (i + 1) % m;
+    indices.push(4 + next, 4 + i, stride + 4 + i, 4 + next, stride + 4 + i, stride + 4 + next);
+  }
+  // Caps: connect each quadrant corner to its hole vertices + bridge triangles across quadrant boundaries
+  for (let q = 0; q < 4; q++) {
+    const qPrev = (q + 3) % 4;
+    const c = q;
+    const cPrev = qPrev;
+    const hStart = qOffsets[q];
+    const hCount = holeQuadrants[q].length - 1;
+    // Bridge triangle between previous corner, this corner, and shared hole boundary vertex hStart
+    indices.push(cPrev, hStart + 4, c);
+    indices.push(stride + cPrev, stride + c, stride + hStart + 4);
+    for (let k = 0; k < hCount; k++) {
+      const i0 = 4 + ((hStart + k) % m);
+      const i1 = 4 + ((hStart + k + 1) % m);
+      indices.push(c, i0, i1);
+      indices.push(stride + c, stride + i1, stride + i0);
+    }
+  }
+  return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
+}
+
+function makeSlotLoopPoints(halfLen, radius, chordsPerSemi) {
+  const pts = [];
+  for (let i = 0; i <= chordsPerSemi; i++) {
+    const a = -Math.PI / 2 + (Math.PI * i) / chordsPerSemi;
+    pts.push([halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  for (let i = 0; i <= chordsPerSemi; i++) {
+    const a = Math.PI / 2 + (Math.PI * i) / chordsPerSemi;
+    pts.push([-halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  return pts;
+}
+
+function makeSlotQuadrants(halfLen, radius, chordsPerQuarter) {
+  const q0 = [];
+  for (let i = 0; i <= chordsPerQuarter; i++) {
+    const a = (Math.PI / 2) * (i / chordsPerQuarter);
+    q0.push([halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  q0.push([0, radius]);
+  const q1 = [[0, radius]];
+  for (let i = 0; i <= chordsPerQuarter; i++) {
+    const a = Math.PI / 2 + (Math.PI / 2) * (i / chordsPerQuarter);
+    q1.push([-halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  const q2 = [];
+  for (let i = 0; i <= chordsPerQuarter; i++) {
+    const a = Math.PI + (Math.PI / 2) * (i / chordsPerQuarter);
+    q2.push([-halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  q2.push([0, -radius]);
+  const q3 = [[0, -radius]];
+  for (let i = 0; i <= chordsPerQuarter; i++) {
+    const a = 1.5 * Math.PI + (Math.PI / 2) * (i / chordsPerQuarter);
+    q3.push([halfLen + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  return [q0, q1, q2, q3];
+}
+
+test('fitCurvesToMeshSection (#1359): refuses coarse 16-sided R10 prism circle at 0.01 mm tolerance while admitting loose, fine, and analytic controls', () => {
+  const R = 10, H = 10;
+  const expectedSagitta16 = R * (1 - Math.cos(Math.PI / 16));
+  const expectedSagitta128 = R * (1 - Math.cos(Math.PI / 128));
+  const expectedPrism16Vol = 16 * 0.5 * R * R * Math.sin((2 * Math.PI) / 16) * H;
+  const expectedCylVol = Math.PI * R * R * H;
+
+  // 1) Issue #1359 reproduction: 16-sided R10 prism at 0.01 mm tolerance must NOT become a circle
+  const prism16 = makeRegularPrismMesh(16, R, H);
+  const tight16 = fitCurvesToMeshSection(prism16, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(tight16.loops.length, 1);
+  assert.equal(tight16.loops[0].isCircle, false);
+  assert.equal(tight16.sketch.profile, 'loop');
+  assert.equal(tight16.report.circleCount, 0);
+  assert.equal(tight16.report.arcCount, 0);
+  assert.equal(tight16.report.lineCount, 16);
+  assert.equal(tight16.sketch.segments.length, 16);
+  assert.ok(tight16.sketch.segments.every(s => s.kind === 'line'));
+  assert.ok(tight16.report.maxDeviationMM <= 1e-12, `tight16 dev ${tight16.report.maxDeviationMM}`);
+  assert.ok(tight16.loops[0].maxDeviationMM <= 1e-12);
+
+  // Downstream extrusion + JSON reopen + STEP export/import preserve exact 16-prism volume
+  const prism16Doc = JSON.parse(JSON.stringify({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'm0', kind: 'mesh', positions: Array.from(prism16.positions), indices: Array.from(prism16.indices), representation: 'facets' },
+      { id: 'sec0', kind: 'fit-mesh-section', target: 'm0', plane: 'xy', offset: 5, arcTolerance: 0.01 },
+      { id: 'ext0', kind: 'extrude', sketch: 'sec0', height: H },
+    ],
+  }));
+  const prism16Snap = evaluateCadPart(prism16Doc);
+  const prism16Out = outputOf(prism16Snap, 'ext0');
+  assert.equal(checkBrep(prism16Out.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(massPropertiesOf(prism16Out).volume - expectedPrism16Vol) < 1e-3, `prism16 vol ${massPropertiesOf(prism16Out).volume}`);
+  const reopened16 = importStep(exportStep(prism16Out.brep, { name: 'prism16_sec' }));
+  assert.ok(Math.abs(brepMassProperties(reopened16, 1).volume - expectedPrism16Vol) < 1e-2);
+
+  // 2) Loose tolerance control: same 16-sided R10 prism at 0.25 mm (> 0.192147 mm) admits circle and reports true chord sagitta
+  const loose16 = fitCurvesToMeshSection(prism16, { plane: 'xy', offset: 5, arcToleranceMM: 0.25 });
+  assert.equal(loose16.loops[0].isCircle, true);
+  assert.equal(loose16.sketch.profile, 'circle');
+  assert.equal(loose16.report.circleCount, 1);
+  assert.ok(Math.abs(loose16.sketch.radius - R) < 1e-6, `loose radius ${loose16.sketch.radius}`);
+  assert.ok(Math.abs(loose16.report.maxDeviationMM - expectedSagitta16) < 1e-6, `loose dev ${loose16.report.maxDeviationMM}`);
+  assert.ok(Math.abs(loose16.loops[0].maxDeviationMM - expectedSagitta16) < 1e-6);
+
+  // 3) High-resolution mesh control: 128-sided R10 prism at 0.01 mm admits circle with ~0.003012 mm sagitta
+  const prism128 = makeRegularPrismMesh(128, R, H);
+  const fine128 = fitCurvesToMeshSection(prism128, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(fine128.loops[0].isCircle, true);
+  assert.equal(fine128.sketch.profile, 'circle');
+  assert.equal(fine128.report.circleCount, 1);
+  assert.ok(Math.abs(fine128.sketch.radius - R) < 1e-6);
+  assert.ok(fine128.report.maxDeviationMM <= 0.01);
+  assert.ok(Math.abs(fine128.report.maxDeviationMM - expectedSagitta128) < 1e-6, `fine128 dev ${fine128.report.maxDeviationMM}`);
+
+  const fine128Snap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'm0', kind: 'mesh', positions: Array.from(prism128.positions), indices: Array.from(prism128.indices), representation: 'facets' },
+      { id: 'sec0', kind: 'fit-mesh-section', target: 'm0', plane: 'xy', offset: 5, arcTolerance: 0.01 },
+      { id: 'ext0', kind: 'extrude', sketch: 'sec0', height: H },
+    ],
+  });
+  assert.ok(Math.abs(massPropertiesOf(outputOf(fine128Snap, 'ext0')).volume - expectedCylVol) < 1e-2);
+
+  // 4) Analytic Cylinder B-rep control at 0.01 mm tolerance still resolves R10 circle via direct API and CadPart feature
+  const cylPartSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: R },
+      { id: 'cyl', kind: 'extrude', sketch: 'c0', height: 20 },
+      { id: 'sec', kind: 'fit-mesh-section', target: 'cyl', plane: 'xy', offset: 10, arcTolerance: 0.01 },
+      { id: 'ext', kind: 'extrude', sketch: 'sec', height: H },
+    ],
+  });
+  const cylBrep = outputOf(cylPartSnap, 'cyl').brep;
+  const analyticSec = fitCurvesToMeshSection(cylBrep, { plane: 'xy', offset: 10, arcToleranceMM: 0.01 });
+  assert.equal(analyticSec.sketch.profile, 'circle');
+  assert.ok(Math.abs(analyticSec.sketch.radius - R) < 1e-4);
+  assert.ok(analyticSec.report.maxDeviationMM <= 0.01);
+  assert.ok(Math.abs(massPropertiesOf(outputOf(cylPartSnap, 'ext')).volume - expectedCylVol) < 1e-2);
+});
+
+test('fitCurvesToMeshSection (#1359): enforces whole-chord deviation for circular arcs and inner hole loops', () => {
+  const R = 10, H = 10;
+  const expectedSagitta16 = R * (1 - Math.cos(Math.PI / 16));
+  const expectedSagitta128 = R * (1 - Math.cos(Math.PI / 128));
+
+  // 1) Outer circular arcs (rounded slot with R10 semicircles: 8 coarse chords vs 64 fine chords per 180 deg)
+  const coarseSlot = makeExtrudedLoopPrismMesh(makeSlotLoopPoints(15, R, 8), H);
+  const coarseSlotTight = fitCurvesToMeshSection(coarseSlot, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(coarseSlotTight.loops[0].isCircle, false);
+  assert.equal(coarseSlotTight.report.arcCount, 0);
+  assert.equal(coarseSlotTight.report.lineCount, 18);
+  assert.ok(coarseSlotTight.report.maxDeviationMM <= 1e-12, `coarse slot tight dev ${coarseSlotTight.report.maxDeviationMM}`);
+
+  const coarseSlotLoose = fitCurvesToMeshSection(coarseSlot, { plane: 'xy', offset: 5, arcToleranceMM: 0.25 });
+  assert.equal(coarseSlotLoose.loops[0].isCircle, false);
+  assert.equal(coarseSlotLoose.report.lineCount, 2);
+  assert.ok(coarseSlotLoose.report.arcCount >= 2);
+  assert.ok(Math.abs(coarseSlotLoose.report.maxDeviationMM - expectedSagitta16) < 1e-6, `coarse slot loose dev ${coarseSlotLoose.report.maxDeviationMM}`);
+
+  const fineSlot = makeExtrudedLoopPrismMesh(makeSlotLoopPoints(15, R, 64), H);
+  const fineSlotTight = fitCurvesToMeshSection(fineSlot, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(fineSlotTight.loops[0].isCircle, false);
+  assert.equal(fineSlotTight.report.lineCount, 2);
+  assert.ok(fineSlotTight.report.arcCount >= 2);
+  assert.ok(fineSlotTight.report.maxDeviationMM <= 0.01);
+  assert.ok(Math.abs(fineSlotTight.report.maxDeviationMM - expectedSagitta128) < 1e-6);
+
+  // 2) Hole loops: circular hole (16-sided R10 hole vs 128-sided R10 hole in 40x40 plate)
+  const makeCircleHoleQuads = sides => {
+    const qCount = sides / 4;
+    const quads = [[], [], [], []];
+    for (let q = 0; q < 4; q++) {
+      for (let k = 0; k <= qCount; k++) {
+        const a = (2 * Math.PI * (q * qCount + k)) / sides;
+        quads[q].push([R * Math.cos(a), R * Math.sin(a)]);
+      }
+    }
+    return makePlateWithQuadrantHoleMesh(20, 20, quads, H);
+  };
+
+  const hole16Mesh = makeCircleHoleQuads(16);
+  const hole16Tight = fitCurvesToMeshSection(hole16Mesh, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(hole16Tight.loops.length, 2);
+  const holeLoop16Tight = hole16Tight.loops.find(l => l.kind === 'hole');
+  assert.equal(holeLoop16Tight.isCircle, false);
+  assert.equal(hole16Tight.report.circleCount, 0);
+  assert.equal(hole16Tight.report.arcCount, 0);
+  assert.equal(hole16Tight.holes[0].length, 16);
+  assert.ok(hole16Tight.report.maxDeviationMM <= 1e-12, `hole16 tight dev ${hole16Tight.report.maxDeviationMM}`);
+
+  const reExtrudeHole16 = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk0', ...hole16Tight.sketch },
+      { id: 'ex0', kind: 'extrude', sketch: 'sk0', height: H },
+    ],
+  });
+  const expectedHole16Vol = (40 * 40 - 16 * 0.5 * R * R * Math.sin((2 * Math.PI) / 16)) * H;
+  assert.ok(Math.abs(massPropertiesOf(outputOf(reExtrudeHole16, 'ex0')).volume - expectedHole16Vol) < 1e-2);
+
+  const hole16Loose = fitCurvesToMeshSection(hole16Mesh, { plane: 'xy', offset: 5, arcToleranceMM: 0.25 });
+  const holeLoop16Loose = hole16Loose.loops.find(l => l.kind === 'hole');
+  assert.equal(holeLoop16Loose.isCircle, true);
+  assert.equal(hole16Loose.report.circleCount, 1);
+  assert.ok(Math.abs(holeLoop16Loose.circle.radius - R) < 1e-6);
+  assert.ok(Math.abs(hole16Loose.report.maxDeviationMM - expectedSagitta16) < 1e-6);
+
+  const hole128Mesh = makeCircleHoleQuads(128);
+  const hole128Tight = fitCurvesToMeshSection(hole128Mesh, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  const holeLoop128Tight = hole128Tight.loops.find(l => l.kind === 'hole');
+  assert.equal(holeLoop128Tight.isCircle, true);
+  assert.equal(hole128Tight.report.circleCount, 1);
+  assert.ok(hole128Tight.report.maxDeviationMM <= 0.01);
+  assert.ok(Math.abs(hole128Tight.report.maxDeviationMM - expectedSagitta128) < 1e-6);
+
+  // 3) Hole loops with circular arcs (R5 slot hole in 60x40 plate: 4 chords/quarter coarse vs 32 chords/quarter fine)
+  const rSlotHole = 5;
+  const expectedSlotHoleSagitta = rSlotHole * (1 - Math.cos(Math.PI / 16));
+  const coarseSlotHole = makePlateWithQuadrantHoleMesh(30, 20, makeSlotQuadrants(10, rSlotHole, 4), H);
+  const coarseSlotHoleTight = fitCurvesToMeshSection(coarseSlotHole, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.equal(coarseSlotHoleTight.report.arcCount, 0);
+  assert.equal(coarseSlotHoleTight.holes[0].length, 18);
+  assert.ok(coarseSlotHoleTight.report.maxDeviationMM <= 1e-12, `coarse slot hole tight dev ${coarseSlotHoleTight.report.maxDeviationMM}`);
+
+  const coarseSlotHoleLoose = fitCurvesToMeshSection(coarseSlotHole, { plane: 'xy', offset: 5, arcToleranceMM: 0.15 });
+  assert.ok(coarseSlotHoleLoose.report.arcCount >= 2);
+  assert.ok(Math.abs(coarseSlotHoleLoose.report.maxDeviationMM - expectedSlotHoleSagitta) < 1e-6);
+
+  const fineSlotHole = makePlateWithQuadrantHoleMesh(30, 20, makeSlotQuadrants(10, rSlotHole, 32), H);
+  const fineSlotHoleTight = fitCurvesToMeshSection(fineSlotHole, { plane: 'xy', offset: 5, arcToleranceMM: 0.01 });
+  assert.ok(fineSlotHoleTight.report.arcCount >= 2);
+  assert.ok(fineSlotHoleTight.report.maxDeviationMM <= 0.01);
 });
