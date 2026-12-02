@@ -8,6 +8,8 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   edit: 'cad-edit',
   text: 'cad-text',
   'text-relief': 'cad-text-relief',
+  'profile-relief': 'cad-profile-relief',
+  'weld-bead': 'cad-weld-bead',
   'internal-gear': 'cad-internal-gear',
   'bevel-gear': 'cad-bevel-gear',
   'worm-pair': 'cad-worm-pair',

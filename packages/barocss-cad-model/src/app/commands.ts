@@ -42,6 +42,7 @@ import {
   boundaryFillCommand,
 } from './freeformSurfaceCommands';
 import { textReliefCommand } from './textReliefCommand';
+import { profileReliefCommand } from './profileReliefCommand';
 import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distributeCommand, snapMoveCommand } from './alignCommand';
 import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
@@ -609,6 +610,7 @@ const allCommands: Command[] = [
   thickenCommand,
   sewCommand,
   textReliefCommand,
+  profileReliefCommand,
   cylindricalWrapCommand,
   bandSurfaceCommand,
   projectCurveCommand,

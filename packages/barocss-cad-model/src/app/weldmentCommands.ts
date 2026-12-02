@@ -90,4 +90,43 @@ const endCapCommand: Command = {
     return withNode(ctx.doc, { kind: 'end-cap', frame: p.index, member: p.member, end: v.end === 'start' ? 'start' : 'end', fit: v.fit === 'inset' ? 'inset' : 'over', thickness: Number(v.t) });
   },
 };
-export const weldmentCommands: Command[] = [gussetCommand, endCapCommand];
+/** The one picked member or gusset for a fillet weld bead, or why not. */
+function beadPick(ctx: Ctx): { frame: number; member: number; end: 'start' | 'end' } | { frame: number; gusset: number } | string {
+  const bodies = picked(ctx);
+  if (bodies.length !== 1) return 'Pick one frame member or gusset to weld.';
+  const body = ctx.bodies[bodies[0]], ref = body?.ref, node = ref ? ctx.doc.nodes[ref.node] : undefined;
+  if (node?.kind === 'gusset') return { frame: node.frame, gusset: ref!.node };
+  if (node?.kind === 'end-cap') return 'End caps sit flush and take a corner weld; pick a frame member or gusset.';
+  const m = memberOf(ctx, bodies[0]);
+  if (!m || m.member < 0) return 'Pick one frame member or gusset to weld.';
+  const pickedStart = ctx.selection.faces.some(f => f.body === bodies[0] && /(?:^|\.)start(?:\.|$)/.test(body?.mesh.faces[f.face]?.name ?? ''));
+  return { frame: m.index, member: m.member, end: pickedStart ? 'start' : 'end' };
+}
+const weldBeadCommand: Command = {
+  id: 'weld-bead', label: 'Weld bead', icon: 'cad-weld-bead', group: 'modify', keywords: 'weld bead fillet seam frame gusset',
+  hint: 'Add a fillet weld bead on a frame member end (square joint) or along a gusset\'s seams',
+  available: ctx => { const p = beadPick(ctx); return typeof p === 'string' ? no(p) : ok; },
+  fields: ctx => {
+    const p = beadPick(ctx);
+    const leg: Field = { key: 'leg', label: 'Leg size', kind: 'mm', min: 0.1 };
+    if (typeof p !== 'string' && 'gusset' in p) return [leg];
+    return [
+      { key: 'end', label: 'End', kind: 'choice', options: [{ value: 'end', label: 'Its end' }, { value: 'start', label: 'Its start' }] },
+      leg,
+      { key: 'inner', label: 'Inner bore fillet', kind: 'choice', options: [{ value: 'no', label: 'Outer only' }, { value: 'yes', label: 'Include inner bore' }] },
+    ];
+  },
+  defaults: (ctx): Record<string, string | number> => {
+    const p = beadPick(ctx);
+    return typeof p !== 'string' && 'gusset' in p ? { leg: 3 } : { end: typeof p === 'string' ? 'end' : p.end, leg: 3, inner: 'no' };
+  },
+  build: (ctx, v) => {
+    const p = beadPick(ctx);
+    if (typeof p === 'string') throw refusal('BAD_REFERENCE', p);
+    const leg = Number(v.leg);
+    if (!Number.isFinite(leg) || leg <= 0) throw refusal('VALUE', 'Weld bead leg size must be a positive number.');
+    if ('gusset' in p) return withNode(ctx.doc, { kind: 'weld-bead', frame: p.frame, on: { gusset: p.gusset }, leg });
+    return withNode(ctx.doc, { kind: 'weld-bead', frame: p.frame, on: { member: p.member, end: v.end === 'start' ? 'start' : 'end' }, leg, ...(v.inner === 'yes' ? { inner: true } : {}) });
+  },
+};
+export const weldmentCommands: Command[] = [gussetCommand, endCapCommand, weldBeadCommand];

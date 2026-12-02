@@ -70,7 +70,7 @@ type Pointed = { sig?: Sig; was?: string };
 
 /** The list of names a feature references (its key), or null. */
 function refKey(node: ModelNode): 'edges' | 'open' | 'faces' | null {
-  const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' || node.kind === 'transform-face' ? 'faces' : null;
+  const key = node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'sheet-flange' || node.kind === 'sheet-corner-relief' ? 'edges' : node.kind === 'dogbone' ? (node.edges?.length ? 'edges' : node.faces?.length ? 'faces' : null) : node.kind === 'shell' ? 'open' : node.kind === 'draft' || node.kind === 'full-round' || node.kind === 'face-fillet' || node.kind === 'text-relief' || node.kind === 'profile-relief' || node.kind === 'cylindrical-wrap' || node.kind === 'project-curve' || node.kind === 'surface-emboss' || node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face' || node.kind === 'transform-face' ? 'faces' : null;
   return key && 'parent' in node ? key : null;
 }
 /** A band surface's, tab-and-slot's, or freeform surface node's entity-name groups, each paired with its own parent body. */

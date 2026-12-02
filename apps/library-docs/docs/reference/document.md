@@ -95,6 +95,17 @@ Container/content-address integrity checks protect saved bytes. They are separat
 geometry tests. The descriptor carries supplied metadata; supported glyphs are checked separately.
 See [Text from font outlines](/how/text).
 
+### Profile relief and weld bead
+
+A Profile relief modifier keeps `kind: 'profile-relief'`, `parent: BodyRef`, one persistent `faces` name (`[string]`),
+`sketches: number[]` (1–64 distinct closed line-only 2D sketch indices), positive `depth: Dim`, `mode: 'emboss' | 'engrave'`,
+optional finite nonnegative `clearance`, and existing feature metadata (`sigs`, `id`, `suppressed`, `rematched`).
+
+A Weld bead feature keeps `kind: 'weld-bead'`, `frame: number` (a frame node index), `on` (`{ member, end: 'start' | 'end' }`,
+`{ gusset }`, or `{ cap }` — where cap targets are read structurally and refused by the kernel with `BEAD_KIND`), positive
+`leg: Dim`, optional `inner?: boolean` (admitted on member endpoint targets only), and existing feature metadata. Like
+implicit frame welds, `weld-bead` contributes to physical solids and mass properties without creating a separate BOM line item.
+
 ### Saved render light fields
 
 Point and spot entries in `render.lights` may store `castShadow` and `shadowRadius`; the radius uses world mm.

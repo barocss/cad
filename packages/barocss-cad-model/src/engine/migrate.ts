@@ -23,7 +23,7 @@ import { documentConnectorError } from '../assembly/connectors';
 // Reading a saved .bcad file: its format and schema checked, what was filled in said, one from an older
 // or newer studio or with unknown features refused — the file itself is left as it is until it is saved again.
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
-import { rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
+import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
 import { prefixDoc } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
 import { withIds } from '../doc/ids';
@@ -50,7 +50,7 @@ import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/
 // Only schemas 3 and 4 are read; explicit route bundles require reader support for 4.
 export const SCHEMA = 3;
 const MAX_READ_SCHEMA = 4;
-const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'sketch', 'extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
+const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
 
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
@@ -191,6 +191,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (linearSpanProblem) return { error: refusal(linearSpanProblem.code, linearSpanProblem.message).message };
   const textProblem = textDocumentProblem({ ...o, parameters });
   if (textProblem) return { error: textProblem };
+  const reliefOrBeadProblem = profileReliefAndWeldBeadDocumentProblem({ ...o, parameters });
+  if (reliefOrBeadProblem) return { error: reliefOrBeadProblem };
   const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);
   if (drivenProblem) return { error: drivenProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });

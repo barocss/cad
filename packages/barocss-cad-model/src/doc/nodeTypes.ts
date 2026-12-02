@@ -81,6 +81,10 @@ export interface DocPlane { origin: [number, number, number]; normal: [number, n
 export interface TextNode { kind: 'text'; text: string; font: FontSource; size: Dim; height: Dim; tolerance: number; tracking?: Dim; plane?: DocPlane }
 /** Bounded +Z cap text modifier. The kernel derives the current top level from the selected parent face. */
 export interface TextReliefNode { kind: 'text-relief'; parent: BodyRef; faces: [string]; text: string; font: FontSource; size: Dim; at: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave'; tolerance: number; tracking?: Dim }
+/** Bounded +Z cap profile relief from 1..64 component sketches. */
+export interface ProfileReliefNode { kind: 'profile-relief'; parent: BodyRef; faces: [string]; sketches: number[]; depth: Dim; mode: 'emboss' | 'engrave'; clearance?: number }
+/** Fillet weld bead on a frame member end, a gusset's seams, or an end cap's seam. */
+export interface WeldBeadNode { kind: 'weld-bead'; frame: number; on: { member: number; end: 'start' | 'end' } | { gusset: number } | { cap: number }; leg: Dim; inner?: boolean }
 /** One side of a band surface: a body and its kernel edge names, in pick order. */
 export interface BandSide { parent: BodyRef; edges: string[] }
 export const BAND_MAX_EDGES = 32;
@@ -448,7 +452,7 @@ export type NodeExtras = { suppressed?: true; id?: string; rematched?: Record<st
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
-type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
+type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
   | RegionExtrudeNode
   | { kind: 'extrude'; sketch: number; height: Dim; from?: Dim; draft?: number; made?: Made; cutDepth?: 'through' }

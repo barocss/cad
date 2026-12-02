@@ -237,3 +237,26 @@ test('authored freeform surface tools (#1194) project cleanly to SVG and PNG', a
     },
   ]));
 });
+
+test('authored profile-relief projects cleanly to SVG and PNG', async () => {
+  await assertProjected('profile-relief', doc([
+    { id: 'baseSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'base', kind: 'extrude', sketch: 'baseSk', height: 10 },
+    { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [8, 6], max: [32, 24] },
+    { id: 'rel', kind: 'profile-relief', target: 'base', faces: ['base.top'], sketches: ['slot'], depth: 3, mode: 'emboss' },
+  ]));
+});
+
+test('authored weld-bead projects cleanly to SVG and PNG', async () => {
+  await assertProjected('weld-bead', doc([
+    {
+      id: 'fr',
+      kind: 'frame',
+      points: [[0, 0, 0], [0, 0, 120], [100, 0, 60], [0, 0, 60]],
+      segments: [[0, 1], [2, 3]],
+      section: { kind: 'rect-tube', width: 20, height: 20, wall: 2, outerRadius: 0 },
+      corners: { tee: 'butt' },
+    },
+    { id: 'wb', kind: 'weld-bead', frame: 'fr', on: { member: 1, end: 'end' }, leg: 3 },
+  ]), 3);
+});

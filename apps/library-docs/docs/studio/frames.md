@@ -68,8 +68,7 @@ its own features, but cannot follow a sibling part's sketch. This link accepts s
 - **Gusset** puts a triangular plate in the corner of two picked members, with its legs, thickness, corner clip and
   offset.
 - **End cap** closes a member's end, either **Over the end** or **In the bore (a plug)**.
-- Weld beads are added through the agent's weld action. Each joint's bead is owned once, so shared seams aren't
-  counted twice. Oblique-end beads are refused until there's an independent check for them.
+- **Weld bead** places a modeled fillet weld on a square member end (**Leg size**, optional **Inner bore fillet**) or along a gusset's seams (**Leg size**), authored in history via **Weld bead** or the agent's weld action. When frame joint ownership is configured, each joint's bead is owned once, so shared seams aren't counted twice. Oblique-end beads are refused until there's an independent check for them.
 
 ## The cut list
 

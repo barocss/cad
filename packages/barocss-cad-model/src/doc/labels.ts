@@ -121,6 +121,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'extend-surface': return `Extend surface ${n(node.distance)}`;
     case 'boundary-fill': return 'Boundary fill solid';
     case 'text-relief': return `${node.mode === 'emboss' ? 'Text emboss' : 'Text engrave'} · ${node.text}`;
+    case 'profile-relief': return `${node.mode === 'emboss' ? 'Profile emboss' : 'Profile engrave'} ${n(node.depth)} on ${node.faces[0]}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';
     case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile}`;
@@ -229,6 +230,11 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'connector-body': return `Connector body in n${node.opening}`;
     case 'gusset': return `Gusset ${fmt(node.legs[0])} × ${fmt(node.legs[1])} × ${fmt(node.thickness)} at point ${node.point} of n${node.frame}`;
     case 'end-cap': return `End cap ${node.fit === 'over' ? 'over' : 'in'} member ${node.member + 1}'s ${node.end}, ${fmt(node.thickness)} thick`;
+    case 'weld-bead': {
+      const on = 'member' in node.on ? `member ${node.on.member + 1}'s ${node.on.end}`
+        : 'gusset' in node.on ? `gusset n${node.on.gusset}` : `cap n${node.on.cap}`;
+      return `Weld bead ${n(node.leg)} on ${on}`;
+    }
     case 'key': return `Key ${node.width !== undefined ? `${fmt(node.width)} wide, ` : ''}${fmt(node.height)} high${node.length !== undefined ? `, ${fmt(node.length)} long` : ''} in keyseat ${node.keyseat}`;
     case 'keyway': return `Keyway ${n(node.width)} × ${n(node.depth)}`;
     case 'retaining-ring': return `Retaining ring ${fmt(node.thickness)} to Ø${fmt(node.outerDiameter)} in groove ${node.groove}`;

@@ -41,7 +41,7 @@ export function instanceNoteScope(doc: StudioDoc, id: string): InstanceNoteScope
         const d = i.doc;
         if (i.pattern || doc.instancePatterns?.some(p => p.seed === i.id) || i.part?.source?.startsWith('./') || i.part && doc.pendingParts?.[i.part.id])
             return { ok: false, error: 'Linked parts, patterns and pending revisions are not editable here.' };
-        if (d.instances?.length || !d.nodes.length || !Object.values(d.outputs).some(o => o.side === 'solid') || d.nodes.some(n => BOUGHT_BY_DEFAULT.has(n.kind) || ['coupling', 'library', 'frame', 'frame-member', 'gusset', 'end-cap'].includes(n.kind) || 'made' in n && n.made?.command === 'fastener' || 'bought' in n && n.bought))
+        if (d.instances?.length || !d.nodes.length || !Object.values(d.outputs).some(o => o.side === 'solid') || d.nodes.some(n => BOUGHT_BY_DEFAULT.has(n.kind) || ['coupling', 'library', 'frame', 'frame-member', 'gusset', 'end-cap', 'weld-bead'].includes(n.kind) || 'made' in n && n.made?.command === 'fastener' || 'bought' in n && n.bought))
             return { ok: false, error: 'Only ordinary made parts are supported; nested, library, fastener, frame/plate and default-purchased elements (including made overrides), and couplings are excluded.' };
         if (!validBrief(d.brief))
             return { ok: false, error: 'The stored brief is invalid; it is preserved unchanged.' };

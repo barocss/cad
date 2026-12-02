@@ -399,6 +399,32 @@ export function editFieldsMechanical(
       })));
       return out;
     }
+    case 'weld-bead': {
+      type W = Extract<ModelNode, { kind: 'weld-bead' }>;
+      number('leg', 'Leg size', 'mm', (n, ctx) => ctx.num((n as W).leg), (n, leg) => ({ ...(n as W), leg }));
+      if ('member' in node.on) {
+        out.push({
+          kind: 'choice', key: 'end', label: 'Member end',
+          options: [{ value: 'end', label: 'End' }, { value: 'start', label: 'Start' }],
+          get: n => { const on = self<W>(n).on; return 'member' in on ? on.end : 'end'; },
+          set: (n, v) => {
+            const cur = self<W>(n);
+            if (!('member' in cur.on)) return [...n];
+            return replace(n, i, { ...cur, on: { member: cur.on.member, end: v === 'start' ? 'start' : 'end' } });
+          },
+        });
+        out.push({
+          kind: 'toggle', key: 'inner', label: 'Inner bore fillet',
+          get: n => !!self<W>(n).inner,
+          set: (n, inner) => {
+            const next = { ...self<W>(n) };
+            if (inner) next.inner = true; else delete next.inner;
+            return replace(n, i, next);
+          },
+        });
+      }
+      return out;
+    }
     case 'frame-member': {
       out.push(frameAnchorField(i, 'frame-member'));
       type M = Extract<ModelNode, { kind: 'frame-member' }>;

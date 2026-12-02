@@ -148,6 +148,11 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'belt': return { ...node, wheels: [node.wheels[0] + k, node.wheels[1] + k] };
     case 'connector-body': return { ...node, opening: node.opening + k };
     case 'gusset': case 'end-cap': return { ...node, frame: node.frame + k };
+    case 'weld-bead': return {
+      ...node,
+      frame: node.frame + k,
+      on: 'member' in node.on ? node.on : 'gusset' in node.on ? { gusset: node.on.gusset + k } : { cap: node.on.cap + k },
+    };
     case 'frame': {
       const shift = (sec: MemberSection): MemberSection => sec.kind === 'sketch' ? { kind: 'sketch', sketch: sec.sketch + k } : sec;
       return { ...node, ...(node.follows && !('part' in node.follows) ? { follows: 'skeleton' in node.follows ? { skeleton: node.follows.skeleton + k } : { sketch: node.follows.sketch + k } } : {}), section: shift(node.section), ...(node.overrides ? { overrides: node.overrides.map(o => o.section ? { ...o, section: shift(o.section) } : o) } : {}), ...(node.trims ? { trims: node.trims.map(t => 'body' in t ? { ...t, body: ref(t.body) } : t) } : {}) };
@@ -179,6 +184,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
         ? { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } }
         : { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'cylindrical-wrap': case 'text-relief': case 'delete-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
+    case 'profile-relief': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], sketches: node.sketches.map(s => s + k) };
     case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
     case 'face-thread': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };

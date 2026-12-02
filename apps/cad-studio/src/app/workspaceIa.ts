@@ -87,7 +87,7 @@ export const DOMAIN_PACKS: readonly DomainPackMeta[] = [
     label: 'Structural Frames & Welds',
     shortLabel: 'Frames',
     icon: 'architecture',
-    commandIds: ['frame', 'frame-member', 'gusset', 'end-cap', 'sketch3d'],
+    commandIds: ['frame', 'frame-member', 'gusset', 'end-cap', 'weld-bead', 'sketch3d'],
   },
   {
     id: 'mould',
@@ -122,7 +122,7 @@ export function domainPackForCommand(commandId: string): DomainPackId | null {
   return COMMAND_TO_PACK.get(commandId) ?? null;
 }
 
-const FRAME_NODE_KINDS = new Set(['frame', 'frame-member', 'gusset', 'end-cap', 'skeleton']);
+const FRAME_NODE_KINDS = new Set(['frame', 'frame-member', 'gusset', 'end-cap', 'weld-bead', 'skeleton']);
 
 /** Auto-detect specialized Domain Packs present in a StudioDoc. */
 export function detectDocumentDomainPacks(doc: StudioDoc, hasJointTree = false): DomainPackId[] {
