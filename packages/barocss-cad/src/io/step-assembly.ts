@@ -11,6 +11,7 @@ import {
   createStepEntityBuilder,
   prepareStepBreps,
   real,
+  solidMassSubset,
   STEP_BASE_ACCURACY_MM,
   text,
   unicodeNameText,
@@ -155,7 +156,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
     for (const b of prep.given) {
       for (const x of [...b.edges, ...b.vertices]) if (x.tolerance > accuracy) accuracy = x.tolerance;
     }
-    totalGeometryCount += prep.breps.reduce((n, b) => n + b.bodies.filter(x => x.kind === 'solid').length, 0) + prep.meshes.length;
+    totalGeometryCount += prep.breps.reduce((n, b) => n + b.bodies.filter(x => x.kind === 'solid' || x.kind === 'sheet').length, 0) + prep.meshes.length;
   }
   if (totalGeometryCount === 0) throw new BrepError('INPUT', 'STEP: the assembly has no solid body');
 
@@ -204,7 +205,13 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
     const origin = placement(ORIGIN_PT, Z_DIR, X_DIR);
 
     const prep = prepared.get(def.id)!;
-    const solids = prep.breps.flatMap(brep => b.solidsOf(brep));
+    const solids: string[] = [];
+    const surfaces: string[] = [];
+    for (const brep of prep.breps) {
+      const shapes = b.shapesOf(brep);
+      solids.push(...shapes.solids);
+      surfaces.push(...shapes.surfaces);
+    }
     const tessellated = prep.meshes.flatMap(m => b.tessellatedOf(m));
 
     let primaryRep: string;
@@ -223,6 +230,10 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
         const ownAdv = add_(`ADVANCED_BREP_SHAPE_REPRESENTATION(${nameLabel},(${[...solids, placement(ORIGIN_PT, Z_DIR, X_DIR)].join(',')}),${context})`);
         add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','own solids',${asmRep},${ownAdv})`);
       }
+      if (surfaces.length) {
+        const ownSurface = add_(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION(${nameLabel},(${[...surfaces, placement(ORIGIN_PT, Z_DIR, X_DIR)].join(',')}),${context})`);
+        add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','own surfaces',${asmRep},${ownSurface})`);
+      }
       if (tessellated.length) {
         const ownMesh = add_(`TESSELLATED_SHAPE_REPRESENTATION(${nameLabel},(${tessellated.join(',')}),${context})`);
         add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','tessellated bodies',${asmRep},${ownMesh})`);
@@ -230,10 +241,12 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       primaryRep = asmRep;
     } else {
       const advRep = solids.length ? add_(`ADVANCED_BREP_SHAPE_REPRESENTATION(${nameLabel},(${[...solids, origin].join(',')}),${context})`) : null;
+      const surfaceRep = surfaces.length ? add_(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION(${nameLabel},(${[...surfaces, origin].join(',')}),${context})`) : null;
       const meshRep = tessellated.length ? add_(`TESSELLATED_SHAPE_REPRESENTATION(${nameLabel},(${tessellated.join(',')}),${context})`) : null;
-      primaryRep = advRep ?? meshRep ?? add_(`SHAPE_REPRESENTATION(${nameLabel},(${origin}),${context})`);
+      primaryRep = advRep ?? surfaceRep ?? meshRep ?? add_(`SHAPE_REPRESENTATION(${nameLabel},(${origin}),${context})`);
       add_(`SHAPE_DEFINITION_REPRESENTATION(${pds},${primaryRep})`);
-      if (advRep && meshRep) add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','tessellated bodies',${advRep},${meshRep})`);
+      if (advRep && surfaceRep) add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','surface bodies',${advRep},${surfaceRep})`);
+      if (primaryRep !== meshRep && meshRep) add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','tessellated bodies',${primaryRep},${meshRep})`);
     }
 
     written.set(def.id, { def, product, pd, pds, origin, primaryRep, childPlacements });
@@ -275,10 +288,14 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       const prep = prepared.get(defId)!;
       let vol = 0, area = 0; const mom = [0, 0, 0];
       for (const br of prep.given) {
-        if (!br.bodies.some(x => x.kind === 'solid')) continue;
-        const m = brepMassProperties(br, 1);
-        vol += m.volume;
-        for (let k = 0; k < 3; k++) mom[k] += m.volume * m.centroid[k];
+        const solidSubset = solidMassSubset(br);
+        const hasSheet = br.bodies.some(x => x.kind === 'sheet');
+        if (!solidSubset && !hasSheet) continue;
+        if (solidSubset) {
+          const m = brepMassProperties(solidSubset, 1);
+          vol += m.volume;
+          for (let k = 0; k < 3; k++) mom[k] += m.volume * m.centroid[k];
+        }
         area += brepSurfaceArea(br);
       }
       cached = { volume: vol, area, centroid: vol > 0 ? [mom[0] / vol, mom[1] / vol, mom[2] / vol] : [0, 0, 0] };
@@ -294,9 +311,9 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       const prep = prepared.get(defId)!;
       if (prep.given.length) {
         const m = massOfDef(defId);
+        if (m.area > 0) totalArea += m.area;
         if (m.volume > 0) {
           totalVol += m.volume;
-          totalArea += m.area;
           const R = world.matrix, t = world.offset, c = m.centroid;
           const wc: Point = [
             R[0] * c[0] + R[1] * c[1] + R[2] * c[2] + t[0],
@@ -306,7 +323,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
           for (let k = 0; k < 3; k++) totalMoment[k] += m.volume * wc[k];
         }
         for (const br of prep.given) {
-          if (!br.bodies.some(x => x.kind === 'solid')) continue;
+          if (!br.bodies.some(x => x.kind === 'solid' || x.kind === 'sheet')) continue;
           const placed = transformBrep(br, { matrix: world.matrix, offset: world.offset });
           const box = stepValidationBounds(placed);
           if (box) {
@@ -317,10 +334,10 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       for (const occ of def.occurrences) walkMass(occ.definitionId, composeStepPlacement(world, occ.placement));
     };
     walkMass(assembly.rootId, STEP_IDENTITY_PLACEMENT);
-    if (totalVol > 0) {
-      const centroid: Point = [totalMoment[0] / totalVol, totalMoment[1] / totalVol, totalMoment[2] / totalVol];
+    if (totalVol > 0 || totalArea > 0) {
+      const centroid: Point | undefined = totalVol > 0 ? [totalMoment[0] / totalVol, totalMoment[1] / totalVol, totalMoment[2] / totalVol] : undefined;
       writeValidationPropertyValues(
-        { volume: totalVol, area: totalArea, centroid, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) },
+        { ...(totalVol > 0 ? { volume: totalVol, centroid } : {}), area: totalArea, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) },
         add_, rootW.pds, context, mm, options.name ?? rootDef.name,
       );
     }

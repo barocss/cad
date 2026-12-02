@@ -22,29 +22,40 @@ test('nonempty solids and multipart outputs remain admissible without volume tes
 });
 
 
-test('exact sheets, including mixed solid/sheet BRep, refuse while facet route remains available', () => {
-  const exact = shape(1,1); exact.bodies[0].kind='sheet';
-  assert.throws(()=>requireStepGeometry(exact,'Open'), /exact surface.*does not support/);
-  const mixed={...exact,bodies:[{kind:'solid'},{kind:'sheet'}]};
-  assert.throws(()=>requireStepGeometry(mixed,'Mixed'), /no surface was silently omitted/);
-  for (const faces of [[{surface:{kind:'facets'}}],[{surface:{kind:'plane'}},{surface:{kind:'facets'}}]])
-    assert.doesNotThrow(()=>requireStepGeometry({...mixed,faces},'AP242'));
+test('exact sheets and mixed solid/sheet BRep are admitted for SHELL_BASED_SURFACE_MODEL STEP export', () => {
+  const exact = shape(1, 1); exact.bodies[0].kind = 'sheet';
+  assert.doesNotThrow(() => requireStepGeometry(exact, 'Open'));
+  const mixed = { ...exact, bodies: [{ kind: 'solid' }, { kind: 'sheet' }] };
+  assert.doesNotThrow(() => requireStepGeometry(mixed, 'Mixed'));
+  for (const faces of [[{ surface: { kind: 'facets' } }], [{ surface: { kind: 'plane' } }, { surface: { kind: 'facets' } }]])
+    assert.doesNotThrow(() => requireStepGeometry({ ...mixed, faces }, 'AP242'));
 });
 
 
-test('actual evaluated open SubD plus closed body cannot silently export a partial STEP', () => {
+test('actual evaluated open SubD plus closed body export cleanly with OPEN_SHELL and MANIFOLD_SOLID_BREP', () => {
   const cage=boxCage(30,20,16,2,[0,0,0]);
   const open: StudioDoc={...emptyDoc(),nodes:[{id:'n0',kind:'subd',name:'Open cage',cage:{...cage,faces:cage.faces.slice(1)}}]};
   const closed: StudioDoc={...emptyDoc(),nodes:[{id:'n0',kind:'subd',name:'Closed cage',cage}]};
   const box: StudioDoc={...emptyDoc(),nodes:[{id:'n0',kind:'sketch',profile:'rectangle',min:[50,0],max:[60,10]},{id:'n1',kind:'extrude',sketch:0,height:10}]};
   const placed=(doc:StudioDoc, hidden=false):PartInstance=>({id:'placed',name:'Placed cage',doc,hidden,position:[0,0,0],rotation:[0,0,0]});
+  const openOnly = exportStudioStep(open, { name: 'open-only' });
+  assert.match(openOnly.text, /=OPEN_SHELL\(/);
+  assert.match(openOnly.text, /=SHELL_BASED_SURFACE_MODEL\(/);
+  assert.match(openOnly.text, /=MANIFOLD_SURFACE_SHAPE_REPRESENTATION\(/);
   for(const hidden of [false,true]) {
     const root: StudioDoc={...box,nodes:[...box.nodes,{...open.nodes[0],id:'n2'}],bodies:{b2:{name:'Open root',hidden}}};
     const before=JSON.stringify(root), result=evaluateDoc(root,1); assert.ok(result.ok); assert.equal(result.bodies.length,2);
-    assert.throws(()=>exportStudioStep(root,{name:'mixed'}), /Open root.*exact surface/); assert.equal(JSON.stringify(root),before);
+    const mixed = exportStudioStep(root,{name:'mixed'});
+    assert.equal(mixed.scope.nativeBodies, 2);
+    assert.equal((mixed.text.match(/=MANIFOLD_SOLID_BREP\(/g)??[]).length, 1);
+    assert.equal((mixed.text.match(/=SHELL_BASED_SURFACE_MODEL\(/g)??[]).length, 1);
+    assert.equal(JSON.stringify(root),before);
   }
   const occurrence={...box,instances:[placed(open)]}; const result=evaluateDoc(open,2); assert.ok(result.ok);
-  assert.throws(()=>exportStudioStep(occurrence,{name:'placed'}), /Placed cage.*exact surface/);
+  const placedExport = exportStudioStep(occurrence,{name:'placed'});
+  assert.equal(placedExport.scope.nativeBodies, 2);
+  assert.equal((placedExport.text.match(/=SHELL_BASED_SURFACE_MODEL\(/g)??[]).length, 1);
+  assert.equal((placedExport.text.match(/=MANIFOLD_SOLID_BREP\(/g)??[]).length, 1);
   const hidden=exportStudioStep({...box,instances:[placed(open,true)]},{name:'hidden'}); assert.equal(hidden.scope.nativeBodies,1);
   const repaired=exportStudioStep({...box,instances:[placed(closed)]},{name:'repaired'});
   assert.equal(repaired.scope.nativeBodies,2); assert.equal((repaired.text.match(/=MANIFOLD_SOLID_BREP\(/g)??[]).length,2);

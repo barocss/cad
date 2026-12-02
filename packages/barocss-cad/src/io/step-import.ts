@@ -749,7 +749,7 @@ function checkConeAngleUnits(data: ReadonlyMap<number, Entity>): (solid: number)
           const number = recipeReference(item);
           if (number === undefined) continue;
           const type = data.get(number)?.type;
-          if (type !== 'MANIFOLD_SOLID_BREP' && type !== 'BREP_WITH_VOIDS') continue;
+          if (type !== 'MANIFOLD_SOLID_BREP' && type !== 'BREP_WITH_VOIDS' && type !== 'SHELL_BASED_SURFACE_MODEL') continue;
           const owners = contexts.get(number) ?? new Set();
           owners.add(recipeReference(context));
           contexts.set(number, owners);
@@ -1245,18 +1245,54 @@ export function importStepSolidsFromData(
     if (loops.length && !loops.some(l => l.outer)) loops[0].outer = true;
     return { id: `${id}_f${k}_${refNo(v)}`, sd, same: flag(e.args[3]), loops, ...(e.args[0] ? { name: e.args[0] as string } : {}) };
   };
-  const bodies: { id: string; shells: { id: string; ref: number; voidShell: boolean; faces: IFace[] }[] }[] = [];
+  const bodies: { id: string; kind: 'solid' | 'sheet'; shells: { id: string; ref: number; closed: boolean; voidShell: boolean; flip: boolean; faces: IFace[] }[] }[] = [];
   let k = 0;
   let solidIdx = 0;
   let totalSolids = 0;
+  const isBrepShapeType = (t: string) => t === 'MANIFOLD_SOLID_BREP' || t === 'BREP_WITH_VOIDS' || t === 'SHELL_BASED_SURFACE_MODEL';
   for (const [n, e] of data) {
-    if ((e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS') && (!filter?.solids || filter.solids.has(n))) totalSolids++;
+    if (isBrepShapeType(e.type) && (!filter?.solids || filter.solids.has(n))) totalSolids++;
   }
   for (const [n, e] of data) {
-    if (e.type !== 'MANIFOLD_SOLID_BREP' && e.type !== 'BREP_WITH_VOIDS') continue;
+    if (!isBrepShapeType(e.type)) continue;
     if (filter?.solids && !filter.solids.has(n)) continue;
     throwIfCancelled();
     reportStageProgress('Importing STEP solids', solidIdx++, Math.max(1, totalSolids));
+    if (e.type === 'SHELL_BASED_SURFACE_MODEL') {
+      const shellRefs = e.args[1];
+      if (!Array.isArray(shellRefs) || shellRefs.length === 0) refuse(`SHELL_BASED_SURFACE_MODEL #${n} requires at least one shell`);
+      const usedShells = new Set<number>(), usedFaces = new Set<number>();
+      const shells = list(shellRefs).map((sv, si) => {
+        let raw = sv, shell = get(sv), flip = false;
+        if (shell.type === 'ORIENTED_OPEN_SHELL' || shell.type === 'ORIENTED_CLOSED_SHELL') {
+          const expectedBase = shell.type === 'ORIENTED_OPEN_SHELL' ? 'OPEN_SHELL' : 'CLOSED_SHELL';
+          const orientation = shell.args[3];
+          if (shell.args.length !== 4 || shell.args[1] !== DERIVED || !orientation || typeof orientation !== 'object' || !('enum' in orientation) || (orientation.enum !== 'T' && orientation.enum !== 'F')) {
+            return refuse(`${shell.type} #${refNo(sv)} requires a derived face set and boolean orientation`);
+          }
+          flip = orientation.enum === 'F';
+          raw = shell.args[2];
+          shell = get(raw);
+          if (shell.type !== expectedBase) refuse(`oriented shell #${refNo(sv)} must reference a plain ${expectedBase}; nested wrappers are not supported`);
+        }
+        if (shell.type !== 'OPEN_SHELL' && shell.type !== 'CLOSED_SHELL') refuse(`${shell.type} is not supported in SHELL_BASED_SURFACE_MODEL #${n}`);
+        const closed = shell.type === 'CLOSED_SHELL';
+        const ref = refNo(raw), shellFaces = shell.args[1];
+        if (usedShells.has(ref)) refuse(`SHELL_BASED_SURFACE_MODEL #${n} references ${shell.type} #${ref} more than once`);
+        usedShells.add(ref);
+        if (!Array.isArray(shellFaces) || shellFaces.length === 0) return refuse(`${shell.type} #${ref} requires a non-empty face set`);
+        const fs = shellFaces.map(fv => {
+          const f = faceOf(fv, k++, n);
+          if (usedFaces.has(refNo(fv))) refuse(`SHELL_BASED_SURFACE_MODEL #${n} references face #${refNo(fv)} more than once`);
+          usedFaces.add(refNo(fv));
+          faces.push(f);
+          return f;
+        });
+        return { id: `${id}_sh${n}_${si}`, ref, closed, voidShell: false, flip, faces: fs };
+      });
+      bodies.push({ id: `${id}_b${n}`, kind: 'sheet', shells });
+      continue;
+    }
     const hasVoids = e.type === 'BREP_WITH_VOIDS';
     const voids = e.args[2];
     if (hasVoids && (!Array.isArray(voids) || voids.length === 0)) refuse(`BREP_WITH_VOIDS #${n} requires at least one void shell`);
@@ -1287,9 +1323,9 @@ export function importStepSolidsFromData(
         faces.push(f);
         return f;
       });
-      return { id: `${id}_sh${n}_${si}`, ref, voidShell, faces: fs };
+      return { id: `${id}_sh${n}_${si}`, ref, closed: true, voidShell, flip: voidShell, faces: fs };
     });
-    bodies.push({ id: `${id}_b${n}`, shells });
+    bodies.push({ id: `${id}_b${n}`, kind: 'solid', shells });
   }
   // AP242 tessellated bodies (R3.5): facet faces, beside the B-rep solids (a convergent file holds both).
   const meshes = tessellatedBreps(data, id, filter?.meshes);
@@ -1545,13 +1581,13 @@ export function importStepSolidsFromData(
     source: { family: 'step', id },
     vertices: [...points].map(([vid, point]) => ({ id: vid, point })),
     edges: [...edges.values()].map(e => ({ id: e.id, curve: curves.get(e.id)!, vertices: e.v, ...(e.name ? { name: e.name } : {}) })),
-    bodies: bodies.map(b => ({ id: b.id, kind: 'solid' as const, shells: b.shells.map(sh => ({ id: sh.id, closed: true, faces: sh.faces.map(f => {
+    bodies: bodies.map(b => ({ id: b.id, kind: b.kind, shells: b.shells.map(sh => ({ id: sh.id, closed: sh.closed, faces: sh.faces.map(f => {
       const { surface, sense } = surfaceFor(f);
-      const forward = (sense === 'forward') !== sh.voidShell;
-      const analytic = stepAnalytic(f.sd, f.same !== sh.voidShell, surface);
+      const forward = (sense === 'forward') !== sh.flip;
+      const analytic = stepAnalytic(f.sd, f.same !== sh.flip, surface);
       return { id: f.id, surface, sense: forward ? 'forward' : 'reversed', ...(analytic ? { analytic } : {}), loops: f.loops.map(l => ({
         kind: l.outer ? 'outer' : 'inner',
-        uses: (sh.voidShell ? l.uses.slice().reverse() : l.uses).map(us => ({ edge: us.edge, sense: us.fwd !== sh.voidShell ? 'forward' : 'reversed' })),
+        uses: (sh.flip ? l.uses.slice().reverse() : l.uses).map(us => ({ edge: us.edge, sense: us.fwd !== sh.flip ? 'forward' : 'reversed' })),
       })), ...(f.name ? { name: f.name } : {}) };
     }) })) })),
   });
@@ -1584,7 +1620,7 @@ export function importStepSolidsFromData(
   }
   }
   assertBoundaryBindings(brep); // Refuse proved invalid binding before names, merging or caller commit.
-  const cavityShells = new Map(brep.bodies.flatMap((body, i) => body.shells.length > 1
+  const cavityShells = new Map(brep.bodies.flatMap((body, i) => body.kind === 'solid' && body.shells.length > 1
     ? body.shells.map((shell, j) => {
       const { ref, voidShell, faces } = bodies[i].shells[j];
       return [shell, { ref, voidShell, planar: faces.every(face => face.sd.kind === 'plane') }] as const;
@@ -1662,7 +1698,7 @@ export function stepMeshes(
 ): { name: string; positions: Float64Array; indices: Uint32Array }[] | null {
   return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source);
-    for (const e of data.values()) if (e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS') return null;
+    for (const e of data.values()) if (e.type === 'MANIFOLD_SOLID_BREP' || e.type === 'BREP_WITH_VOIDS' || e.type === 'SHELL_BASED_SURFACE_MODEL') return null;
     throwIfCancelled();
     const meshes = tessellatedMeshes(data, 'step');
     reportStageProgress('Importing STEP mesh', 1, 1);

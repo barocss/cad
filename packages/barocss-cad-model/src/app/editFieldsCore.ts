@@ -934,6 +934,22 @@ export function editFieldsCore(
       }
       number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       break;
+    case 'subd':
+      out.push({
+        kind: 'choice',
+        key: 'steps',
+        label: 'Refinement steps',
+        options: [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }],
+        get: n => String(self<typeof node>(n).steps ?? 1),
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (value === '2') next.steps = 2;
+          else delete next.steps;
+          return replace(n, i, next);
+        },
+      });
+      break;
   }
   return out;
 }
