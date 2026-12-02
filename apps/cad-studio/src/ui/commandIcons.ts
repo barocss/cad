@@ -68,6 +68,7 @@ const COMMAND_ICONS: Readonly<Record<string, string>> = {
   'select-sharp-edges': 'cad-sharp-edges',
   'invert-selection': 'cad-invert-selection',
   'remove-history': 'cad-remove-history',
+  'cell-grid': 'cad-cell-grid',
 };
 
 export function commandIconName(commandId: string, fallback: string): string {

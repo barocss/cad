@@ -11628,6 +11628,13 @@ when it is raised. A code raised in several places has more messages than the on
 | `[CAP]` | `core/error-codes.ts (declared)` | — |
 | `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
 | `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
+| `[CELL_GRID_BOUNDS]` | `core/error-codes.ts (declared)`, `part` | boundary sketch must lie on the target planar face |
+| `[CELL_GRID_CELL_LIMIT]` | `core/error-codes.ts (declared)` | — |
+| `[CELL_GRID_FACES]` | `core/error-codes.ts (declared)`, `part` | face "…" not found on target body |
+| `[CELL_GRID_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
+| `[CELL_GRID_INPUT]` | `core/error-codes.ts (declared)`, `part` | cell-grid has no field … |
+| `[CELL_GRID_PARAMETER]` | `core/error-codes.ts (declared)`, `part` | cell-grid draft must be a finite number (degrees) |
+| `[CELL_GRID_UNSUPPORTED_FACE]` | `core/error-codes.ts (declared)`, `part` | sketch boundaries are supported on planar target faces; use margin or width/height on cylindrical/curved faces |
 | `[CHAMFER_ANGLE_EXCEEDS_CORNER]` | `core/error-codes.ts (declared)` | — |
 | `[CHART]` | `core/error-codes.ts (declared)` | — |
 | `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)`, `frame-sheet` | finger width … mm cannot accommodate clearance … mm |

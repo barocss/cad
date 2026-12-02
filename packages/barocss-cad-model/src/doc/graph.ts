@@ -121,7 +121,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'frame': return [...(node.follows && followsIndex(node.follows) !== null ? [followsIndex(node.follows)!] : []), ...[node.section, ...(node.overrides ?? []).map(o => o.section)].flatMap(sec => sec?.kind === 'sketch' ? [sec.sketch] : [])];
     case 'union': case 'intersect': return [node.left.node, node.right.node];
     case 'difference': return [node.parent.node, node.tool.node];
-    case 'vent': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
+    case 'vent': case 'cell-grid': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
     case 'tab-and-slot': case 'finger-joint': return node.plateA.node === node.plateB.node ? [node.plateA.node] : [node.plateA.node, node.plateB.node];
     case 'sheet-path-flange': return [...(node.parent ? [node.parent.node] : []), ...(node.sketch !== undefined ? [node.sketch] : [])];
     case 'sheet-bead': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];

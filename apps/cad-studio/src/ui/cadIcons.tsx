@@ -115,6 +115,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // A 2D curve projected onto a curved surface wall as a highlighted 3D curve.
   'cad-project-curve': <>{cylinder(0.5, 0.5, -0.05, 0.95)}{ghost('M5.5 4.8h13')}{arrow([12, 5.2], [12, 9.6])}{ac('M5.4 12.8c3.2 4.2 10 4.2 13.2 0')}{dots([[5.4, 12.8], [18.6, 12.8]])}</>,
   'cad-surface-emboss': <>{cylinder(0.5, 0.5, -0.05, 0.95)}{ghost('M6 4.8h12')}{arrow([12, 5.0], [12, 9.0])}{ac('M6.8 11.4c2.8 3.2 7.6 3.2 10.4 0v2.6c-2.8 3.2-7.6 3.2-10.4 0z')}</>,
+  'cad-cell-grid': <>{face('M4.5 5.5h15v13h-15z', 0)}{ac('M8.5 8.5l2 2-2 2-2-2zM15.5 8.5l2 2-2 2-2-2zM8.5 13.5l2 2-2 2-2-2zM15.5 13.5l2 2-2 2-2-2z')}</>,
   // A pencil changes an edge of existing solid geometry.
   'cad-edit': <><g transform="translate(-3 5) scale(.72)">{block(0, 0, 0, 1, 1, 1)}</g>{face('M10.3 14.4l7.9-7.9 3 3-7.9 7.9-4.1 1.1z', 0, true)}{ac('M10.3 14.4l7.9-7.9 3 3-7.9 7.9-4.1 1.1z')}{line('M16.8 7.9l3 3M10.3 14.4l3 3')}</>,
   // A flat outlined glyph on a baseline, drawn as paths instead of a font.

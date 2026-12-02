@@ -172,6 +172,28 @@ export interface VentNode {
   angle?: number;
   spokeCount?: number;
 }
+export interface CellGridNode {
+  kind: 'cell-grid';
+  parent: BodyRef;
+  face: string;
+  mode: 'raised' | 'cut';
+  cellShape: 'diamond' | 'hex' | 'square' | 'circle';
+  pitch?: Dim;
+  cellSize?: Dim;
+  wallWidth?: Dim;
+  ribWidth?: Dim;
+  depth?: Dim;
+  through?: boolean;
+  draft?: number;
+  margin?: Dim;
+  angle?: number;
+  sketch?: number;
+  boundary?: 'rectangle' | 'circle';
+  center?: [Dim, Dim];
+  width?: Dim;
+  height?: Dim;
+  maxCells?: number;
+}
 
 import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '@barocss/cad';
 export type { EquationCurveCloseMode, EquationCurveRangeUnit };
@@ -547,7 +569,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
-  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';

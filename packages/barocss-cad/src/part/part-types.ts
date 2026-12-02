@@ -238,6 +238,30 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'snap-fit'; readonly target: string; readonly face: string; readonly position: CadPartPoint2; readonly direction?: number; readonly baseThickness: CadPartDim; readonly tipThickness: CadPartDim; readonly beamLength: CadPartDim; readonly width: CadPartDim; readonly hookUndercut: CadPartDim; readonly entryAngle?: number; readonly retentionAngle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Parametric cooling vent/grill cutout pattern (linear slots, honeycomb hex, or radial arcs) bounded by a sketch or explicit region (#1195). */
   | { readonly kind: 'vent'; readonly target: string; readonly face: string; readonly sketch?: string; readonly boundary?: 'rectangle' | 'circle'; readonly center?: CadPartPoint2; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly pattern: 'linear' | 'honeycomb' | 'radial'; readonly rimWidth?: CadPartDim; readonly sparWidth: CadPartDim; readonly slotWidth: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly spokeCount?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Parametric raised/cut Cell Grid tool for knurls, grip pads, and dense 1,000-cell perforation grids (#1337). */
+  | {
+      readonly kind: 'cell-grid';
+      readonly target: string;
+      readonly face: string;
+      readonly mode: 'raised' | 'cut';
+      readonly cellShape: 'diamond' | 'hex' | 'square' | 'circle';
+      readonly pitch?: CadPartDim;
+      readonly cellSize?: CadPartDim;
+      readonly wallWidth?: CadPartDim;
+      readonly ribWidth?: CadPartDim;
+      readonly depth?: CadPartDim;
+      readonly through?: boolean;
+      readonly draft?: number;
+      readonly margin?: CadPartDim;
+      readonly angle?: number;
+      readonly sketch?: string;
+      readonly boundary?: 'rectangle' | 'circle';
+      readonly center?: CadPartPoint2;
+      readonly width?: CadPartDim;
+      readonly height?: CadPartDim;
+      readonly maxCells?: number;
+      readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+    }
   /** A supported XY rectangle raised above or recessed below the top of one straight-sided, single-slab upright solid. Depth is positive world mm, below the body's height. */
   | { readonly kind: 'rectangular-relief'; readonly target: string; readonly min: CadPartPoint2; readonly max: CadPartPoint2; readonly depth: CadPartDim; readonly mode: 'emboss' | 'engrave' }
   /** Line-only XY components strictly inside exactly one +Z cap in `faces`. `clearance` adds to the existing linear policy (default 0); only engrave depth must remain below slab thickness. */

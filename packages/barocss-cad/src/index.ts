@@ -701,6 +701,21 @@ export type {
   SurfaceEmbossResult,
 } from './features/surface-emboss.js';
 export {
+  cellGridOperation,
+  CellGridError,
+  CELL_GRID_ERROR_CODES,
+  CELL_GRID_DEFAULT_MAX_CELLS,
+} from './features/cell-grid.js';
+export type {
+  CellGridMode,
+  CellGridShape,
+  CellGridErrorCode,
+  CellGridBoundaryRegion,
+  CellGridInput,
+  CellGridReport,
+  CellGridResult,
+} from './features/cell-grid.js';
+export {
   curveBounds,
   surfaceBounds,
   brepEnclosingBounds,

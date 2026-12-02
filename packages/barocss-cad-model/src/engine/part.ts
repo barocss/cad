@@ -370,6 +370,27 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.spokeCount !== undefined ? { spokeCount: node.spokeCount } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'cell-grid': return {
+      ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
+      mode: node.mode,
+      cellShape: node.cellShape,
+      ...(node.pitch !== undefined ? { pitch: structuredClone(node.pitch) } : {}),
+      ...(node.cellSize !== undefined ? { cellSize: structuredClone(node.cellSize) } : {}),
+      ...(node.wallWidth !== undefined ? { wallWidth: structuredClone(node.wallWidth) } : {}),
+      ...(node.ribWidth !== undefined ? { ribWidth: structuredClone(node.ribWidth) } : {}),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.through !== undefined ? { through: node.through } : {}),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.margin !== undefined ? { margin: structuredClone(node.margin) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+      ...(node.boundary !== undefined ? { boundary: node.boundary } : {}),
+      ...(node.center !== undefined ? { center: structuredClone(node.center) } : {}),
+      ...(node.width !== undefined ? { width: structuredClone(node.width) } : {}),
+      ...(node.height !== undefined ? { height: structuredClone(node.height) } : {}),
+      ...(node.maxCells !== undefined ? { maxCells: node.maxCells } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'blind-drill-hole': {
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);

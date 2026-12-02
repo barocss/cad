@@ -784,6 +784,29 @@ export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   units: z.literal('mm').optional(),
 });
 
+export const CellGridNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('cell-grid'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  mode: z.enum(['raised', 'cut']),
+  cellShape: z.enum(['diamond', 'hex', 'square', 'circle']),
+  pitch: DimSchema.optional(),
+  cellSize: DimSchema.optional(),
+  wallWidth: DimSchema.optional(),
+  ribWidth: DimSchema.optional(),
+  depth: DimSchema.optional(),
+  through: z.boolean().optional(),
+  draft: FiniteNumberSchema.optional(),
+  margin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  boundary: z.enum(['rectangle', 'circle']).optional(),
+  center: Dim2Schema.optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  maxCells: NonNegativeIntSchema.optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   BaseFeatureNodeSchema,
@@ -815,6 +838,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   LipGrooveNodeSchema,
   SnapFitNodeSchema,
   VentNodeSchema,
+  CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
   ProfileReliefNodeSchema,
