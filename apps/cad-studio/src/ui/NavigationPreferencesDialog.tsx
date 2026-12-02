@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Icon } from './atoms';
+import { MouseGesturePreferencesPanel } from './MouseGesturePreferencesPanel';
+import type { RepeatShortcutPreferenceState } from '../app/repeatCommand';
+import type { MouseGesturePreferencesState } from '../viewport/mouseGestureRing';
 import {
   NAVIGATION_PRESETS,
   buttonRuleKey,
@@ -17,12 +20,17 @@ import {
   type ViewAngleLock,
 } from '../viewport/navigationPreferences';
 
+export type PreferencesDialogTab = 'navigation' | 'gestures';
+
 export interface NavigationPreferencesDialogProps {
   open: boolean;
   onClose(): void;
   navigation: NavigationPreferencesState;
   reverseWheelZoom?: boolean;
   onReverseWheelZoomChange?: (reverse: boolean) => void;
+  mouseGestures?: MouseGesturePreferencesState;
+  repeatShortcut?: RepeatShortcutPreferenceState;
+  initialTab?: PreferencesDialogTab;
 }
 
 const ACTION_OPTIONS: { value: NavigationAction; label: string }[] = [
@@ -304,7 +312,17 @@ export function NavigationPreferencesDialog({
   navigation,
   reverseWheelZoom,
   onReverseWheelZoomChange,
+  mouseGestures,
+  repeatShortcut,
+  initialTab = 'navigation',
 }: NavigationPreferencesDialogProps) {
+  const [activeTab, setActiveTab] = useState<PreferencesDialogTab>(initialTab);
+  useEffect(() => {
+    if (open) setActiveTab(mouseGestures ? initialTab : 'navigation');
+  }, [open, initialTab, mouseGestures]);
+
+  const showGestures = Boolean(mouseGestures) && activeTab === 'gestures';
+
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
       <DialogContent
@@ -313,9 +331,9 @@ export function NavigationPreferencesDialog({
         overlayClassName="help-scrim bg-black/35"
       >
         <div className="card-title">
-          <DialogTitle>Navigation Preferences</DialogTitle>
+          <DialogTitle>{showGestures ? 'Mouse Gestures & Shortcuts' : 'Navigation Preferences'}</DialogTitle>
           <DialogDescription className="sr-only">
-            Configure CAD mouse presets, custom button overrides, Space pan, Free Orbit, pivot mode, and angle locks.
+            Configure CAD mouse presets, mouse gesture ring sectors, repeat command shortcut, Space pan, Free Orbit, pivot mode, and angle locks.
           </DialogDescription>
           <Button
             variant="ghost"
@@ -327,11 +345,41 @@ export function NavigationPreferencesDialog({
             <Icon name="close" small />
           </Button>
         </div>
-        <NavigationPreferencesPanel
-          navigation={navigation}
-          reverseWheelZoom={reverseWheelZoom}
-          onReverseWheelZoomChange={onReverseWheelZoomChange}
-        />
+        {mouseGestures && (
+          <div className="nav-segmented prefs-dialog-tabs" role="tablist" aria-label="Preferences sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'navigation'}
+              className={activeTab === 'navigation' ? 'chip on' : 'chip'}
+              onClick={() => setActiveTab('navigation')}
+            >
+              Navigation
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'gestures'}
+              className={activeTab === 'gestures' ? 'chip on' : 'chip'}
+              onClick={() => setActiveTab('gestures')}
+            >
+              Mouse Gestures &amp; Shortcuts
+            </button>
+          </div>
+        )}
+        {showGestures && mouseGestures ? (
+          <MouseGesturePreferencesPanel
+            mouseGestures={mouseGestures}
+            navigation={navigation}
+            repeatShortcut={repeatShortcut}
+          />
+        ) : (
+          <NavigationPreferencesPanel
+            navigation={navigation}
+            reverseWheelZoom={reverseWheelZoom}
+            onReverseWheelZoomChange={onReverseWheelZoomChange}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

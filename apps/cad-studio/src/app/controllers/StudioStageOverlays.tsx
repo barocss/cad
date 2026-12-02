@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useState } from 'react';
+import { Profiler, Suspense, lazy, useMemo, useState } from 'react';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
 import { partCutList } from '@barocss/cad-model/app/cutList';
@@ -25,7 +25,10 @@ import { RenderShotsStrip } from '../../ui/RenderShotsStrip';
 import { SelectOtherMenu } from '../../ui/SelectOtherMenu';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
 import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
+import { Icon, Kbd } from '../../ui/atoms';
+import { describeActiveGestureTrigger } from '../../viewport/mouseGestureRing';
 import { presetDefinitionOf } from '../../viewport/navigationPreferences';
+import { createRepeatLastCommandEntry, formatShortcutKbd } from '../repeatCommand';
 import { SpatialPinPrompt } from '../../ui/SpatialPinPrompt';
 import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
@@ -68,7 +71,9 @@ export function StudioStageOverlays({
     pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
-    navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
+    navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
+    navPrefsOpen, setNavPrefsOpen, navPrefsTab, openPreferencesDialog, spacePanActive,
+    lastRepeatableTarget, repeatLastCommand, repeatFeedback,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
     toggleSuppress, reorder, deleteNode, removeHistory,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
@@ -87,6 +92,14 @@ export function StudioStageOverlays({
 
   const [shotsStripCollapsed, setShotsStripCollapsed] = useState(false);
   const [shotsStripBottom, setShotsStripBottom] = useState(156);
+  const paletteExtra = useMemo(
+    () => [...PALETTE_EXTRA, createRepeatLastCommandEntry(lastRepeatableTarget, repeatShortcutPref.shortcut)],
+    [lastRepeatableTarget, repeatShortcutPref.shortcut],
+  );
+  const gestureTriggerSummary = useMemo(
+    () => describeActiveGestureTrigger(mouseGesturePreferences.preferences, navigationPreferences.preferences),
+    [mouseGesturePreferences.preferences, navigationPreferences.preferences],
+  );
 
   return (
     <>
@@ -267,6 +280,21 @@ export function StudioStageOverlays({
         </div>
       )}
 
+      {repeatFeedback && (
+        <div
+          className="repeat-command-pill"
+          role="status"
+          aria-live="polite"
+          data-repeat-feedback={repeatFeedback.empty ? 'empty' : 'invoked'}
+        >
+          <Icon name="restart_alt" small />
+          <span>
+            {repeatFeedback.empty ? repeatFeedback.label : `Repeated: ${repeatFeedback.label}`}
+          </span>
+          <Kbd>{formatShortcutKbd(repeatFeedback.shortcut)}</Kbd>
+        </div>
+      )}
+
       <ViewportStatusBar
         ortho={ortho}
         busy={busy}
@@ -288,7 +316,14 @@ export function StudioStageOverlays({
         navigationControls={{
           navigation: navigationPreferences,
           spacePanActive,
-          onOpenPreferences: () => setNavPrefsOpen(true),
+          onOpenPreferences: () => openPreferencesDialog('navigation'),
+          onOpenGesturePreferences: () => openPreferencesDialog('gestures'),
+          mouseGesturesEnabled: mouseGesturePreferences.preferences.enabled,
+        }}
+        repeatCommand={{
+          target: lastRepeatableTarget,
+          shortcut: repeatShortcutPref.shortcut,
+          onRepeat: () => { repeatLastCommand(); },
         }}
       />
 
@@ -320,7 +355,11 @@ export function StudioStageOverlays({
           quickMeasurement,
           navigationPreferences: {
             presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,
-            open: () => setNavPrefsOpen(true),
+            open: () => openPreferencesDialog('navigation'),
+          },
+          mouseGesturePreferences: {
+            label: mouseGesturePreferences.preferences.enabled ? `${mouseGesturePreferences.preferences.sectorCount}-slot` : 'Off',
+            open: () => openPreferencesDialog('gestures'),
           },
           fitActiveSketch: sketchSession.sketchActions.fitActiveSketch,
           ao,
@@ -399,13 +438,19 @@ export function StudioStageOverlays({
           execution={{ showingVariant: variants.showing, fresh, busy }}
           onRun={start}
           onClose={() => setPalette(false)}
-          extra={PALETTE_EXTRA}
+          extra={paletteExtra}
           activeDomainPacks={activeDomainPacks}
           onActivateDomainPack={activateDomainPack}
           autoFinishSketch={sketch ? { hasGeometry: Boolean(sketch.shape || sketch.done?.length) } : undefined}
         />
       )}
-      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {help && (
+        <ShortcutHelp
+          onClose={() => setHelp(false)}
+          repeatShortcut={repeatShortcutPref.shortcut}
+          gestureTriggerLabel={gestureTriggerSummary.activeLabel}
+        />
+      )}
       {navPrefsOpen && (
         <NavigationPreferencesDialog
           open={navPrefsOpen}
@@ -413,6 +458,9 @@ export function StudioStageOverlays({
           navigation={navigationPreferences}
           reverseWheelZoom={modelWheelZoom?.enabled}
           onReverseWheelZoomChange={modelWheelZoom ? (next => modelWheelZoom.set(next)) : undefined}
+          mouseGestures={mouseGesturePreferences}
+          repeatShortcut={repeatShortcutPref}
+          initialTab={navPrefsTab}
         />
       )}
       <FeatureHistoryMenu
