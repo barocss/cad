@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server.edge';
+import { renderToString, renderToStaticMarkup } from 'react-dom/server.edge';
 import { part } from '@barocss/cad-model/api';
 import type { Ctx, Selection } from '@barocss/cad-model/app';
-import { rectanglePart } from '@barocss/cad-model/doc';
-import { evaluateDoc } from '@barocss/cad-model/engine';
-import { setBodyPrintFace } from '@barocss/cad-model/mfg';
+import { bodyName, withLook } from '@barocss/cad-model/app';
+import { rectanglePart, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateDoc, type BodyResult } from '@barocss/cad-model/engine';
+import {
+  assessDocumentPrintFacePlacement,
+  formatPrintMm,
+  resetPrintFace,
+  setBodyPrintFace,
+} from '@barocss/cad-model/mfg';
+import type { EngineClient } from '../src/engine/client';
 import { dispatchKey, type KeyboardBindings } from '../src/app/useStudioKeyboard';
 import { ModelExportDialogs } from '../src/files/ModelExportDialogs';
 import {
@@ -17,7 +24,7 @@ import {
   saveSlicerHandoffConfig,
   triggerSlicerProtocolUri,
 } from '../src/files/slicerHandoff';
-import type { ModelExportController } from '../src/files/useModelExports';
+import { useModelExports, type ModelExportContext, type ModelExportController } from '../src/files/useModelExports';
 import { buildExportMenuItems } from '../src/ui/ExportMenu';
 import { ManufactureWorkspacePanel } from '../src/ui/ManufactureWorkspacePanel';
 import { SelectionInspector } from '../src/ui/SelectionInspector';
@@ -233,4 +240,248 @@ test('PrintPanel, SelectionInspector, ManufactureWorkspacePanel, ModelExportDial
     printFace: { activeFaces: [], canApplySelection: false, onApplySelection() {}, onReset() {} },
   }));
   assert.match(standalonePrintHtml, /Print Face \(Z=0\)/);
+});
+
+function buildHousingAndInlayFixture() {
+  const rawDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: {},
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 10] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 6 },
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [2, 2], max: [18, 8], plane: { origin: [0, 0, 6], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'extrude', sketch: 2, height: 4 },
+    ],
+    outputs: { b1: { node: 1, side: 'solid' }, b3: { node: 3, side: 'solid' } },
+    nextId: 4,
+  };
+  const ev = evaluateDoc(rawDoc, 1);
+  assert.ok(ev.ok);
+  const [housing, inlay] = ev.bodies;
+  const housingTop = housing.mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.99)!;
+  const inlayTop = inlay.mesh.faces.find(f => f.kind === 'plane' && f.normal[2] > 0.99)!;
+  const inlaySideX = inlay.mesh.faces.find(f => f.kind === 'plane' && f.normal[0] > 0.99)!;
+
+  let doc = withLook(rawDoc, housing, { name: 'Housing', material: 'abs', color: '#c33' });
+  doc = withLook(doc, inlay, { name: 'Inlay', material: 'pla', color: '#3b82f6' });
+  return { doc, ev, housing, inlay, housingTop, inlayTop, inlaySideX };
+}
+
+async function runExportsHook(
+  doc: StudioDoc,
+  bodies: BodyResult[],
+  run: (ctx: {
+    api: ModelExportController;
+    downloads: { name: string; blob: Blob }[];
+    notices: { title: string; hint: string; detail: string }[];
+  }) => Promise<void>,
+) {
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const originalCreate = URL.createObjectURL;
+  const downloads: { name: string; blob: Blob }[] = [];
+  const notices: { title: string; hint: string; detail: string }[] = [];
+  const blobs = new Map<string, Blob>();
+  let api!: ModelExportController;
+
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement() {
+        return {
+          href: '',
+          download: '',
+          click() {
+            downloads.push({ name: this.download, blob: blobs.get(this.href)! });
+          },
+        };
+      },
+    },
+  });
+  URL.createObjectURL = (blob: Blob | MediaSource) => {
+    assert.ok(blob instanceof Blob);
+    const url = `blob:print-face-ui-test-${blobs.size}`;
+    blobs.set(url, blob);
+    return url;
+  };
+
+  const model: ModelExportContext = {
+    doc,
+    evaluated: doc,
+    shown: doc,
+    bodies,
+    fresh: true,
+    busy: false,
+    massReady: true,
+    instancesFresh: true,
+    instanceBodies: new Map(),
+  };
+  const current = {
+    doc: { current: doc },
+    evaluated: { current: doc },
+    shown: { current: doc },
+    name: { current: 'two-color-housing' },
+  };
+  function Probe() {
+    api = useModelExports({
+      model,
+      current,
+      fileName: 'two-color-housing',
+      engine: { stl: async () => null } as unknown as EngineClient,
+      onNotice: notice => notices.push(notice),
+      slicerUriLauncher() {},
+    });
+    return null;
+  }
+
+  try {
+    renderToString(createElement(Probe));
+    await run({ api, downloads, notices });
+  } finally {
+    URL.createObjectURL = originalCreate;
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+}
+
+test('Issue #1393 desktop UI: PrintPanel and SelectionInspector warn clearly on obstructed Print Face without claiming bed Z=0 contact', () => {
+  const { doc, ev, housing, inlay, housingTop } = buildHousingAndInlayFixture();
+  const picked = setBodyPrintFace(doc, housing, housingTop);
+  assert.ok(!('error' in picked));
+  const obstructedDoc = picked.doc;
+
+  const placement = assessDocumentPrintFacePlacement(obstructedDoc, ev.bodies);
+  assert.equal(placement.status, 'obstructed');
+  const activeFaces = ev.bodies.flatMap(b => {
+    const entry = placement.faces.find(f => f.bodyKey === b.key);
+    if (!entry) return [];
+    return [{
+      bodyKey: b.key,
+      bodyName: bodyName(obstructedDoc, b),
+      face: entry.face,
+      normal: entry.normal,
+      seated: entry.seated,
+      faceBedZ: entry.faceBedZ,
+      obstructedBy: entry.obstructions.map(o => `${o.bodyName} (+${formatPrintMm(o.protrusionMm)} mm)`),
+    }];
+  });
+
+  const printHtml = renderToStaticMarkup(createElement(PrintPanel, {
+    options: { layer: 0, printed: true, supports: false, direction: picked.direction },
+    onOptions() {},
+    onDirection() {},
+    state: { stage: 'pending', display: null },
+    printFace: {
+      activeFaces,
+      placementStatus: placement.status,
+      placementMessage: placement.message,
+      canApplySelection: true,
+      selectedFaceLabel: housingTop.name,
+      onApplySelection() {},
+      onReset() {},
+    },
+  }));
+  assert.doesNotMatch(printHtml, /→ bed Z=0/);
+  assert.match(printHtml, /group orientation only/);
+  assert.match(printHtml, /obstructed by Inlay \(\+4 mm\)/);
+  assert.match(printHtml, /aria-label="Print Face Placement Warning"/);
+
+  const housingTopIdx = housing.mesh.faces.findIndex(f => f.name === housingTop.name);
+  const inspectorProps = {
+    model: { doc: obstructedDoc, evaluated: obstructedDoc, bodies: ev.bodies, fresh: true, busy: false, massReady: true },
+    materialSettings: { material: 'abs', setMaterial() {} },
+    display: { showBox: false, setShowBox() {}, inertiaAt: 'centre' as const, setInertiaAt() {} },
+    changes: {
+      commit: () => true,
+      setSelection() {},
+      edgesToCurves() {},
+      loadBendTable: async () => {},
+      setFlatView() {},
+      setCutListView() {},
+      separate() {},
+      printFace: { apply() {}, reset() {} },
+    },
+    children: null,
+  };
+
+  const faceSelHtml = renderToStaticMarkup(createElement(SelectionInspector, {
+    ...inspectorProps,
+    selection: { faces: [{ body: 0, face: housingTopIdx }], edges: [], bodies: [] },
+  }));
+  assert.doesNotMatch(faceSelHtml, />Z=0 bed</);
+  assert.doesNotMatch(faceSelHtml, />Bed Z=0</);
+  assert.match(faceSelHtml, /Obstructed \(\+4 mm\)/);
+  assert.match(faceSelHtml, /obstructed by Inlay \(4 mm\)/);
+
+  const bodySelHtml = renderToStaticMarkup(createElement(SelectionInspector, {
+    ...inspectorProps,
+    selection: { faces: [], edges: [], bodies: [0] },
+  }));
+  assert.doesNotMatch(bodySelHtml, /\(Z=0\)/);
+  assert.match(bodySelHtml, /group dir only; \+4 mm above Z=0/);
+  assert.match(bodySelHtml, /obstructed by Inlay \(4 mm\)/);
+
+  // Sanity check: when obstructing Inlay is hidden, Housing's Print Face sits on Z=0 and reports Z=0 bed
+  const hiddenInlayDoc = withLook(obstructedDoc, inlay, { hidden: true });
+  const seatedHtml = renderToStaticMarkup(createElement(SelectionInspector, {
+    ...inspectorProps,
+    model: { ...inspectorProps.model, doc: hiddenInlayDoc, evaluated: hiddenInlayDoc },
+    selection: { faces: [{ body: 0, face: housingTopIdx }], edges: [], bodies: [] },
+  }));
+  assert.match(seatedHtml, /Z=0 bed/);
+});
+
+test('Issue #1393 desktop export hook: exportThreeMf and sendToSlicer refuse obstructed grouped 3MF and never report face contact for group-direction fallback', async () => {
+  const { doc, ev, housing, inlay, housingTop, inlayTop, inlaySideX } = buildHousingAndInlayFixture();
+  const obstructedDoc = (setBodyPrintFace(doc, housing, housingTop) as { doc: StudioDoc }).doc;
+
+  // 1) Obstructed grouped 3MF refuses exportThreeMf & sendToSlicer with zero downloads
+  await runExportsHook(obstructedDoc, ev.bodies, async ({ api, downloads, notices }) => {
+    await api.exportThreeMf({ objects: 'component', thumbnail: false });
+    assert.equal(downloads.length, 0);
+    assert.equal(notices.at(-1)!.title, 'Print Face cannot contact Z=0 bed');
+    assert.match(notices.at(-1)!.hint, /\[PRINT_FACE_OBSTRUCTED\].*Housing.*Inlay.*4 mm/);
+
+    const handoff = await api.sendToSlicer({ format: '3mf', autoLaunchUri: false });
+    assert.equal(handoff, null);
+    assert.equal(downloads.length, 0);
+    assert.equal(notices.at(-1)!.title, 'Print Face cannot contact Z=0 bed');
+    assert.match(notices.at(-1)!.hint, /\[PRINT_FACE_OBSTRUCTED\]/);
+  });
+
+  // 2) Conflicting Print Faces refuse component 3MF, while independent `objects: "body"` exports cleanly
+  const conflictDoc = (setBodyPrintFace(obstructedDoc, inlay, inlaySideX) as { doc: StudioDoc }).doc;
+  await runExportsHook(conflictDoc, ev.bodies, async ({ api, downloads, notices }) => {
+    await api.exportThreeMf({ objects: 'component', thumbnail: false });
+    assert.equal(downloads.length, 0);
+    assert.equal(notices.at(-1)!.title, 'Print Faces conflict in grouped 3MF');
+    assert.match(notices.at(-1)!.hint, /\[PRINT_FACE_CONFLICT\]/);
+
+    await api.exportThreeMf({ objects: 'body', thumbnail: false });
+    assert.equal(downloads.length, 1);
+    assert.match(notices.at(-1)!.hint, /Turned so the Print Face contacts the Z=0 bed\./);
+  });
+
+  // 3) Pure group orientation (doc.print without look.printFace) succeeds and must NOT claim Print Face contact
+  const groupOnlyDoc: StudioDoc = { ...resetPrintFace(obstructedDoc), print: { direction: [0, 0, -1] } };
+  await runExportsHook(groupOnlyDoc, ev.bodies, async ({ api, downloads, notices }) => {
+    await api.exportThreeMf({ objects: 'component', thumbnail: false });
+    assert.equal(downloads.length, 1);
+    assert.doesNotMatch(notices.at(-1)!.hint, /Print Face contacts|Print Face seated/);
+    assert.match(notices.at(-1)!.hint, /Group-oriented by print direction \(group bounds on Z=0; no Print Face contact claimed\)\./);
+
+    const handoff = await api.sendToSlicer({ format: '3mf', autoLaunchUri: false });
+    assert.ok(handoff);
+    assert.doesNotMatch(notices.at(-1)!.hint, /Print Face seated onto Z=0 bed/);
+    assert.match(notices.at(-1)!.hint, /Group-oriented by print direction/);
+  });
+
+  // 4) Exposed Inlay top face seats the whole group cleanly
+  const seatedGroupDoc = (setBodyPrintFace(doc, inlay, inlayTop) as { doc: StudioDoc }).doc;
+  await runExportsHook(seatedGroupDoc, ev.bodies, async ({ api, downloads, notices }) => {
+    await api.exportThreeMf({ objects: 'component', thumbnail: false });
+    assert.equal(downloads.length, 1);
+    assert.match(notices.at(-1)!.hint, /Turned so the Print Face contacts the Z=0 bed\./);
+  });
 });

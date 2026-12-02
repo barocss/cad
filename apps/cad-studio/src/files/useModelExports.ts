@@ -13,15 +13,18 @@ import { draftWarning } from '@barocss/cad-model/chat/drafts';
 import { sourceBytes, sourceRecord } from '@barocss/cad-model/team/source';
 import { withCutNodes } from '@barocss/cad-model/assembly/cuts';
 import {
+  assessDocumentPrintFacePlacement,
+  assessPartBodiesPrintFacePlacement,
   bodyPrintDirection,
   isPngBytes,
   meshToNamedFaceAsciiStl,
   printBedTransformOf,
   renderFallbackThreeMfThumbnail,
+  threeMfModelOf,
+  write3mf,
+  type ThreeMfLengthUnit,
   type ThreeMfObjectsMode,
 } from '@barocss/cad-model/mfg';
-import { write3mf, type ThreeMfLengthUnit } from '@barocss/cad-model/print/threemf';
-import { threeMfModelOf } from '@barocss/cad-model/print/export3mf';
 import { looksOnFold } from '@barocss/cad-model/assembly/looks';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { placedLooksOf } from '../state/useInstanceLooks';
@@ -384,23 +387,57 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     })];
     let thumbnail: Uint8Array | undefined;
     if (includeThumb) {
-      const capturedPng = await stepLatest.current.captureThumbnail?.().catch(() => null);
-      if (capturedPng && isPngBytes(capturedPng)) thumbnail = capturedPng;
-      else {
-        const colors = latest.model.bodies.map(b => lookOf(captured, b).color).filter((c): c is string => typeof c === 'string' && c.length > 0);
-        thumbnail = await renderFallbackThreeMfThumbnail(colors);
+      try {
+        const capturedPng = await stepLatest.current.captureThumbnail?.().catch(() => null);
+        if (capturedPng && isPngBytes(capturedPng)) thumbnail = capturedPng;
+        else {
+          const colors = latest.model.bodies.map(b => lookOf(captured, b).color).filter((c): c is string => typeof c === 'string' && c.length > 0);
+          thumbnail = await renderFallbackThreeMfThumbnail(colors);
+        }
+      } catch (e) {
+        if (!current()) return { kind: 'cancelled' as const };
+        return {
+          kind: 'error' as const,
+          errorTitle: 'Could not write 3MF',
+          errorHint: e instanceof Error ? e.message : String(e),
+          current,
+        };
       }
       if (!current()) return { kind: 'cancelled' as const };
     }
     const model = threeMfModelOf(captured, parts, owner.name, { objects: objectsMode, ...(thumbnail ? { thumbnail } : {}) });
     if (typeof model === 'string') {
-      return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: model, current };
+      const errorTitle = model.startsWith('[PRINT_FACE_CONFLICT]')
+        ? 'Print Faces conflict in grouped 3MF'
+        : model.startsWith('[PRINT_FACE_OBSTRUCTED]')
+          ? 'Print Face cannot contact Z=0 bed'
+          : model.startsWith('[PRINT_FACE_INVALID]')
+            ? 'Print Face could not be resolved'
+            : 'Could not write 3MF';
+      return { kind: 'error' as const, errorTitle, errorHint: model, current };
     }
-    const r = await write3mf(unit === 'mm' ? model : { ...model, unit });
+    let r: Awaited<ReturnType<typeof write3mf>>;
+    try {
+      r = await write3mf(unit === 'mm' ? model : { ...model, unit });
+    } catch (e) {
+      if (!current()) return { kind: 'cancelled' as const };
+      return {
+        kind: 'error' as const,
+        errorTitle: 'Could not write 3MF',
+        errorHint: e instanceof Error ? e.message : String(e),
+        current,
+      };
+    }
     if (!current()) return { kind: 'cancelled' as const };
-    if ('error' in r) return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: r.error };
-    const orientedToBed = Boolean(captured.print || parts[0].bodies.some(b => !lookOf(captured, b).hidden && !!lookOf(captured, b).printFace));
-    return { kind: 'ok' as const, owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail: !!thumbnail, orientedToBed };
+    if ('error' in r) return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: r.error, current };
+    const placement = assessPartBodiesPrintFacePlacement(captured, parts, { objects: objectsMode });
+    const bedOrientationMode: 'print-face' | 'group-direction' | 'none' = placement.status === 'seated'
+      ? 'print-face'
+      : captured.print
+        ? 'group-direction'
+        : 'none';
+    const orientedToBed = bedOrientationMode !== 'none';
+    return { kind: 'ok' as const, owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail: !!thumbnail, orientedToBed, bedOrientationMode };
   };
 
   const exportThreeMf = async (options?: { unit?: ThreeMfLengthUnit; objects?: ThreeMfObjectsMode; thumbnail?: boolean }) => {
@@ -412,7 +449,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         if (!built.current || built.current()) latest.onNotice({ title: built.errorTitle, hint: built.errorHint, detail: '' });
         return;
       }
-      const { owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail, orientedToBed } = built;
+      const { owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail, bedOrientationMode } = built;
       downloadBytes(r.bytes, `${owner.name}.3mf`, 'model/3mf');
       const s = r.stats, open = s.openEdges + s.repeatedEdges;
       const grouped = model.groupedSolids;
@@ -428,7 +465,11 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         purchasedRoots.length ? `3MF includes visible purchased root bodies: ${purchasedRoots.map(body => `${body.name} (${body.key})`).join(', ')}. Print layers exclude these bodies; 3MF follows visibility, not bought/made.` : null,
         grouped ? `${grouped.objects} 3MF ${grouped.objects === 1 ? 'object contains' : 'objects contain'} ${grouped.pieces} separate solid pieces.` : null,
         draftWarning(captured),
-        orientedToBed ? 'Turned the way it prints (Print Face / Z=0 bed).' : 'As modelled (choose a Print Face (Ctrl+B) or print direction to orient onto Z=0).',
+        bedOrientationMode === 'print-face'
+          ? 'Turned so the Print Face contacts the Z=0 bed.'
+          : bedOrientationMode === 'group-direction'
+            ? 'Group-oriented by print direction (group bounds on Z=0; no Print Face contact claimed).'
+            : 'As modelled (choose a Print Face (Ctrl+B) or print direction to orient onto Z=0).',
         hasThumbnail ? 'Embedded PNG thumbnail (`/Metadata/thumbnail.png`).' : null,
         `The on-screen mesh, in ${unitLabel} (embedded), with materials and colours.`,
         model.source ? `Source revision ${model.source} embedded.` : null,
@@ -459,16 +500,22 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
       let downloadName = `${owner.name}.${cfg.format}`;
       let objectCount = 0;
       let orientedToBed = Boolean(owner.doc.print || latest.model.bodies.some(b => !lookOf(owner.shown, b).hidden && !!lookOf(owner.shown, b).printFace));
+      let bedOrientationMode: 'print-face' | 'group-direction' | 'none' = owner.doc.print ? 'group-direction' : 'none';
       if (cfg.format === '3mf') {
         const built = await buildThreeMfArtifact({ unit: 'mm', objects: 'component', thumbnail: true });
         if (built.kind === 'cancelled') return null;
         if (built.kind === 'error') {
-          latest.onNotice({ title: 'Could not prepare slicer package', hint: built.errorHint, detail: '' });
+          latest.onNotice({
+            title: built.errorTitle.startsWith('Print Face') ? built.errorTitle : 'Could not prepare slicer package',
+            hint: built.errorHint,
+            detail: '',
+          });
           return null;
         }
         downloadBytes(built.result.bytes, downloadName, 'model/3mf');
         objectCount = built.result.stats.items;
         orientedToBed = built.orientedToBed;
+        bedOrientationMode = built.bedOrientationMode;
       } else {
         const visibleBodies = latest.model.bodies.filter(b => !lookOf(owner.shown, b).hidden);
         const targets = visibleBodies.length ? visibleBodies : latest.model.bodies;
@@ -476,6 +523,9 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
           latest.onNotice({ title: 'Could not prepare slicer STL', hint: 'There are no root bodies to export.', detail: '' });
           return null;
         }
+        const stlAssessment = assessDocumentPrintFacePlacement(owner.shown, targets, { objects: 'body' });
+        bedOrientationMode = stlAssessment.status === 'seated' ? 'print-face' : owner.doc.print ? 'group-direction' : 'none';
+        orientedToBed = bedOrientationMode !== 'none';
         for (const body of targets) {
           const single = await buildSingleBodyStl(
             { doc: owner.shown, evaluated: owner.evaluated, unit: 'mm', quality: 'automatic', format: 'binary', orientToBed: true },
@@ -513,7 +563,11 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
         title: `Sent to ${preset.label}: ${downloadName}`,
         hint: [
           cfg.format === '3mf' ? 'Multi-material component 3MF with embedded thumbnail.' : 'Oriented binary STL mesh.',
-          orientedToBed ? 'Build-plate Z=0 orientation applied.' : 'As modelled (select a face and press Ctrl+B to set Print Face).',
+          bedOrientationMode === 'print-face'
+            ? 'Print Face seated onto Z=0 bed.'
+            : bedOrientationMode === 'group-direction'
+              ? 'Group-oriented by print direction (group bounds on Z=0; no Print Face contact claimed).'
+              : 'As modelled (select a face and press Ctrl+B to set Print Face).',
           launchedUri ? `Dispatched handler URI ${uri}.` : `Downloaded ${downloadName}. Slicer URI: ${uri}`,
         ].join(' '),
         detail: '',

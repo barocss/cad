@@ -20,3 +20,6 @@ export * from './machining/holes';
 export * from './casting/report';
 export * from './casting/pattern';
 export * from './casting/allowances';
+
+export * from './print/printFacePlacement';
+export * from './app/printFacePlacement';

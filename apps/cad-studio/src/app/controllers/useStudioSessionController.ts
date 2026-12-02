@@ -5,7 +5,9 @@ import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import {
+  assessDocumentPrintFacePlacement,
   bodyPrintFace,
+  formatPrintMm,
   isPlanarPrintFaceCandidate,
   resetPrintFace,
   setBodyPrintFace,
@@ -1696,13 +1698,38 @@ export function useStudioSessionController() {
       setManufactureTab('print');
       setPreviewMode('print');
     }
-    setToast({
-      title: `Print Face set · ${bodyName(result.doc, body)}`,
-      hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
-      detail: '',
-    });
+    const placement = assessDocumentPrintFacePlacement(result.doc, bodies);
+    if (placement.status === 'obstructed') {
+      const gap = formatPrintMm(placement.clearanceGapMm);
+      const blockerText = placement.obstructions
+        .map(o => `${o.selfObstruction ? `${o.bodyName} (self)` : o.bodyName} (+${formatPrintMm(o.protrusionMm)} mm)`)
+        .join(', ');
+      setToast({
+        title: `Print Face obstructed · ${bodyName(result.doc, body)}`,
+        hint: `Group oriented, but ${face.name} floats ${gap} mm above Z=0 bed (obstructed by ${blockerText}).`,
+        detail: placement.message ?? '',
+      });
+    } else if (placement.status === 'conflict') {
+      setToast({
+        title: `Print Face conflict · ${bodyName(result.doc, body)}`,
+        hint: 'Grouped bodies have conflicting Print Face directions and cannot seat together on Z=0.',
+        detail: placement.message ?? '',
+      });
+    } else if (placement.status === 'invalid') {
+      setToast({
+        title: `Print Face warning · ${bodyName(result.doc, body)}`,
+        hint: placement.message ?? 'Selected Print Face could not be resolved cleanly.',
+        detail: '',
+      });
+    } else {
+      setToast({
+        title: `Print Face set · ${bodyName(result.doc, body)}`,
+        hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
+        detail: '',
+      });
+    }
     return true;
-  }, [active, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
+  }, [active, bodies, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
 
   const applyPrintFaceSelection = useCallback((): boolean => {
     const picked = selection.faces[0];
@@ -1724,16 +1751,31 @@ export function useStudioSessionController() {
     return true;
   }, [canChangeDocument, doc, pushUndo, setDirty, setDoc, setToast]);
 
+  const printFacePlacement = useMemo(() => assessDocumentPrintFacePlacement(doc, bodies), [doc, bodies]);
   const printFaceControls = useMemo(() => {
     const activeFaces = bodies.flatMap(b => {
       const pf = bodyPrintFace(doc, b);
-      return pf ? [{ bodyKey: b.key, bodyName: bodyName(doc, b), face: pf.face, normal: pf.normal }] : [];
+      if (!pf) return [];
+      const entry = printFacePlacement.faces.find(f => f.bodyKey === b.key);
+      return [{
+        bodyKey: b.key,
+        bodyName: bodyName(doc, b),
+        face: pf.face,
+        normal: pf.normal,
+        ...(entry ? {
+          seated: entry.seated,
+          faceBedZ: entry.faceBedZ,
+          obstructedBy: entry.obstructions.map(o => `${o.selfObstruction ? `${o.bodyName} (self)` : o.bodyName} (+${formatPrintMm(o.protrusionMm)} mm)`),
+        } : {}),
+      }];
     });
     const picked = selection.faces[0];
     const pickedBody = picked ? bodies[picked.body] : undefined;
     const pickedFace = pickedBody && picked ? pickedBody.mesh.faces[picked.face] : undefined;
     return {
       activeFaces,
+      placementStatus: printFacePlacement.status,
+      placementMessage: printFacePlacement.message,
       canApplySelection: Boolean(fresh && !busy && pickedBody && pickedFace && isPlanarPrintFaceCandidate(pickedFace)),
       selectedFaceLabel: pickedFace?.name,
       onApplySelection: () => { void applyPrintFaceSelection(); },
@@ -1742,7 +1784,7 @@ export function useStudioSessionController() {
         void resetBodyPrintFace(target);
       },
     };
-  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, resetBodyPrintFace, selection.faces]);
+  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, printFacePlacement, resetBodyPrintFace, selection.faces]);
 
   useStudioKeyboard({
     dialog: {

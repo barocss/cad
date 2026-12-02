@@ -13,6 +13,7 @@ import type { DisplayMesh } from '../engine/mesh';
 import { compactLump, lumpName, lumpTriangles } from '../engine/lumps';
 import { revisionOf } from '../util/revision';
 import { printBedTransformOf, printFaceDirection, rotationToUp, toThreeMfTransform } from '../engine/printBed';
+import { assessPrintFaceGroup, type PrintFaceGroupBodyInput } from './printFacePlacement';
 
 export { rotationToUp, toThreeMfTransform };
 
@@ -51,6 +52,34 @@ function sameDirection(a: readonly number[] | undefined, b: readonly number[] | 
   return a.every((v, i) => Math.abs(v - b[i]) < 1e-12);
 }
 
+function validateThreeMfPrintFacePlacement(
+  objectMode: ThreeMfObjectsMode,
+  inputs: readonly PrintFaceGroupBodyInput[],
+  allSameDir: boolean,
+): string | undefined {
+  if (allSameDir) {
+    return assessPrintFaceGroup(inputs, { scope: 'group' }).message;
+  }
+  if (objectMode !== 'component') {
+    return assessPrintFaceGroup(inputs, { scope: 'independent' }).message;
+  }
+  const byPart = new Map<number, PrintFaceGroupBodyInput[]>();
+  for (const input of inputs) {
+    const idx = input.partIndex ?? 0;
+    let bucket = byPart.get(idx);
+    if (!bucket) {
+      bucket = [];
+      byPart.set(idx, bucket);
+    }
+    bucket.push(input);
+  }
+  for (const groupInputs of byPart.values()) {
+    const message = assessPrintFaceGroup(groupInputs, { scope: 'group' }).message;
+    if (message) return message;
+  }
+  return undefined;
+}
+
 /** The 3MF model of the parts' visible bodies (meshes as shown: placed instances' already in place). */
 export function threeMfModelOf(
   doc: StudioDoc,
@@ -74,6 +103,7 @@ export function threeMfModelOf(
   const objects: ThreeMfObject[] = [];
   const meshObjects: ThreeMfMeshObject[] = [];
   const meshMeta: { partIndex: number; direction?: readonly [number, number, number] }[] = [];
+  const placementInputs: PrintFaceGroupBodyInput[] = [];
   const partGroups = new Map<number, { name: string; meshIndices: number[]; direction?: readonly [number, number, number] }>();
   let groupedObjects = 0, groupedPieces = 0;
 
@@ -111,6 +141,15 @@ export function threeMfModelOf(
         objects.push(obj);
         meshMeta.push({ partIndex, direction: bodyDirection });
       }
+      placementInputs.push({
+        partIndex,
+        ...(part.name ? { partName: part.name } : {}),
+        bodyKey: b.key,
+        bodyName: name,
+        mesh: b.mesh,
+        positionBuffers: added.map(o => o.positions),
+        ...(look.printFace ? { printFace: look.printFace } : {}),
+      });
       let group = partGroups.get(partIndex);
       if (!group) {
         group = { name: part.name ?? title, meshIndices: [], direction: look.printFace ? printFaceDirection(look.printFace.normal) : undefined };
@@ -129,6 +168,8 @@ export function threeMfModelOf(
   const firstDir = allDirections.find(Boolean);
   const hasAnyDir = !!firstDir;
   const allSameDir = hasAnyDir && allDirections.every(d => sameDirection(d, firstDir));
+  const placementError = validateThreeMfPrintFacePlacement(objectMode, placementInputs, allSameDir);
+  if (placementError) return placementError;
 
   if (objectMode === 'component') {
     const items: ThreeMfItem[] = [];
