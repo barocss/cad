@@ -22,6 +22,7 @@ export interface EvalOperationOptions {
   readonly onProgress?: (progress: CadOperationProgress) => void;
 }
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
+import { evaluatePointCloudBodies, type PointCloudBodyData } from './pointCloud';
 import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
 import { arcSweepMixedDisplayMesh, mixedSweepFilletExterior } from './arcSweepMixedDisplay';
@@ -79,8 +80,10 @@ export interface BodyResult {
   /** `b<k>` by the stable id of the feature that made it (engine/ids.ts); `ref`: that feature's node and side now. */
   key: string;
   ref?: BodyRef;
-  /** 'upright' (Z-prismatic: holes, fillets, curved Booleans), 'planar' or 'curved' (general B-rep). */
+  /** 'upright' (Z-prismatic: holes, fillets, curved Booleans), 'planar' or 'curved' (general B-rep), or 'point-cloud'. */
   family: string; mesh: DisplayMesh;
+  /** Present on `family: 'point-cloud'` bodies: GPU-ready points, colors, scalar ranges, and spatial snapping data. */
+  pointCloud?: PointCloudBodyData;
   /** Original cut-face trim evidence for a body in the exact Section result. */
   sectionCaps?: readonly SectionCapEvidence[];
   /** The successful circular Edge Fillet preview's original native edge targets. */
@@ -452,7 +455,7 @@ function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): Projected
   });
 }
 function buildPartResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, rawBodies: BodyResult[], shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
-  const bodies = withFitNotes(rawBodies, doc, snapshot.outputs);
+  const bodies = [...withFitNotes(rawBodies, doc, snapshot.outputs), ...(evaluatePointCloudBodies(doc) as unknown as BodyResult[])];
   const projectedCurves = projectedCurvesOf(doc, snapshot);
   const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
   return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
@@ -751,7 +754,8 @@ function finalizePreviewResult(
     refineLoftBody(bodies, snapshot, doc);
     if (node?.kind === 'loft' && node.smooth) refineSmoothTurns(bodies, snapshot, doc, tail);
   }
-  return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
+  const pointClouds = evaluatePointCloudBodies(doc) as unknown as BodyResult[];
+  return { ok: true, revision, bodies: pointClouds.length ? [...bodies, ...pointClouds] : bodies, wallTime: (performance.now() - t0) / 1000 };
 }
 
 function emptyExtrudeCutRefusal(revision: number, t0: number, cutFeature: string): EvalResult {

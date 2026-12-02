@@ -1004,6 +1004,67 @@ export function editFieldsCore(
         },
       });
       break;
+    case 'point-cloud': {
+      const display = node.display ?? {};
+      const scalarKeys = Object.keys(node.scalarRanges ?? {});
+      const colorOptions: { value: string; label: string }[] = [
+        ...(node.hasRgb ? [{ value: 'rgb', label: 'Source RGB' }] : []),
+        { value: 'elevation', label: 'Elevation ramp' },
+        ...(node.hasIntensity ? [{ value: 'intensity', label: 'Intensity' }] : []),
+        ...scalarKeys.filter(k => k !== 'intensity').map(k => ({ value: `scalar:${k}`, label: `Scalar: ${k}` })),
+        { value: 'uniform', label: 'Uniform color' },
+      ];
+      out.push({
+        kind: 'choice',
+        key: 'colorMode',
+        label: 'Color by',
+        options: colorOptions,
+        get: n => {
+          const d = self<typeof node>(n).display ?? {};
+          if (d.colorMode === 'scalar' && d.colorProperty) return `scalar:${d.colorProperty}`;
+          return d.colorMode ?? (node.hasRgb ? 'rgb' : node.hasIntensity ? 'intensity' : 'elevation');
+        },
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const d = { ...(cur.display ?? {}) };
+          if (value.startsWith('scalar:')) {
+            d.colorMode = 'scalar';
+            d.colorProperty = value.slice(7);
+          } else {
+            d.colorMode = value as NonNullable<typeof d.colorMode>;
+            delete d.colorProperty;
+          }
+          return replace(n, i, { ...cur, display: d });
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'colormap',
+        label: 'Colormap',
+        options: [
+          { value: 'turbo', label: 'Turbo' },
+          { value: 'viridis', label: 'Viridis' },
+          { value: 'coolwarm', label: 'Cool-Warm' },
+          { value: 'grayscale', label: 'Grayscale' },
+        ],
+        get: n => self<typeof node>(n).display?.colormap ?? 'turbo',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          return replace(n, i, { ...cur, display: { ...(cur.display ?? {}), colormap: value as NonNullable<typeof display.colormap> } });
+        },
+      });
+      number('pointSize', 'Point size (px)', undefined, n => (n as typeof node).display?.pointSize ?? 3, (n, value) => {
+        const cur = n as typeof node;
+        const clamped = Number.isFinite(value) ? Math.max(1, Math.min(20, value)) : 3;
+        return { ...cur, display: { ...(cur.display ?? {}), pointSize: clamped } };
+      }, { min: 1, max: 20 });
+      number('subsample', 'Subsample', '%', n => Math.round(((n as typeof node).display?.subsample ?? 1) * 100), (n, value) => {
+        const cur = n as typeof node;
+        const ratio = Number.isFinite(value) ? Math.max(0.01, Math.min(1, value / 100)) : 1;
+        return { ...cur, display: { ...(cur.display ?? {}), subsample: ratio } };
+      }, { min: 1, max: 100 });
+      break;
+    }
   }
   return out;
 }

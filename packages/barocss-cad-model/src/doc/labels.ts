@@ -224,6 +224,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'import': return `Import ${node.name}`;
     case 'base-feature': return node.name ? `Base feature (${node.name})` : 'Base feature';
     case 'mesh': return `Mesh ${node.name}`;
+    case 'point-cloud': return `Point cloud ${node.name}`;
     case 'subd': return `SubD ${node.name} (${node.cage.faces.length} ${node.cage.faces.every(f => f.length === 4) ? 'quads' : 'faces'})`;
     case 'library': return node.name;
     case 'rack': {

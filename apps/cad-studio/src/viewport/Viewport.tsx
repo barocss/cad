@@ -356,6 +356,8 @@ export interface ToolView {
   ray(x: number, y: number): { origin: Vec3; dir: Vec3 };
   /** The shown bodies' corners (the ends of their edges). */
   vertices(): Vec3[];
+  /** Nearest visible scan point on an imported point cloud within `px` CSS pixels. */
+  scanPointAt?(x: number, y: number, px?: number): Vec3 | null;
   request(): void;
 }
 /**
@@ -1276,7 +1278,25 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       if (vertex.body === hoveredVertex.body && vertex.at[0] === hoveredVertex.at[0] && vertex.at[1] === hoveredVertex.at[1] && vertex.at[2] === hoveredVertex.at[2]) { vertexSelected = true; break; }
     }
     if (hoveredVertex && !sk && !vertexSelected) {
-      const q = cam.project(hoveredVertex.at, w, h); items.push(<circle key="vertex-hover" cx={q[0]} cy={q[1]} r={4} className="vertex-mark hover" />);
+      const q = cam.project(hoveredVertex.at, w, h);
+      const isScanPoint = props.bodies[hoveredVertex.body]?.family === 'point-cloud';
+      if (isScanPoint) {
+        const label = `${hoveredVertex.at[0].toFixed(1)}, ${hoveredVertex.at[1].toFixed(1)}, ${hoveredVertex.at[2].toFixed(1)} mm`;
+        const tw = Math.max(76, label.length * 6.4 + 14);
+        items.push(
+          <g key="vertex-hover" className="scan-snap-mark" aria-label="Snapped scan point">
+            <circle cx={q[0]} cy={q[1]} r={7} className="vertex-mark hover" />
+            <line x1={q[0] - 11} y1={q[1]} x2={q[0] - 4} y2={q[1]} className="vertex-mark hover" />
+            <line x1={q[0] + 4} y1={q[1]} x2={q[0] + 11} y2={q[1]} className="vertex-mark hover" />
+            <line x1={q[0]} y1={q[1] - 11} x2={q[0]} y2={q[1] - 4} className="vertex-mark hover" />
+            <line x1={q[0]} y1={q[1] + 4} x2={q[0]} y2={q[1] + 11} className="vertex-mark hover" />
+            <rect x={q[0] + 12} y={q[1] - 24} width={tw} height={20} rx={4} className="dim-chip" />
+            <text x={q[0] + 12 + tw / 2} y={q[1] - 10} textAnchor="middle" className="dim-text">{label}</text>
+          </g>,
+        );
+      } else {
+        items.push(<circle key="vertex-hover" cx={q[0]} cy={q[1]} r={4} className="vertex-mark hover" />);
+      }
     }
     const ml = props.measureLine;
     if (ml) {

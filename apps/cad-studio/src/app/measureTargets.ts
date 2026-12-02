@@ -42,6 +42,7 @@ export function readMeasureTarget(target: MeasureTarget, doc: StudioDoc, bodies:
   const body = bodies[index];
   if (!target.occurrence && lookOf(doc, body).hidden) return null;
   if (body.mesh === target.mesh) return index === target.pick.body ? target.pick : { ...target.pick, body: index };
+  if (target.pick.vertex && body.family === 'point-cloud') return { body: index, vertex: target.pick.vertex };
   if (target.face !== undefined) {
     const faces = body.mesh.faces.filter(face => (face.nativePlaneName ?? face.name) === target.face);
     return faces.length === 1 ? { body: index, face: faces[0].index } : null;

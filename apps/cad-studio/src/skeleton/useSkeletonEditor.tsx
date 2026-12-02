@@ -209,7 +209,8 @@ export function useSkeletonEditor(
   /** Where the pointer puts a point: a snap, else the axis through the chain's last point, else the work plane through it (or the origin), on the grid. */
   const placeAt = (x: number, y: number, view: ToolView): { at: V3; snap: Snap | null } | null => {
     const { session: s, plane: pl, axis: ax, snapStep: grid } = ref.current; if (!s) return null;
-    const snap = nearestSnap(x, y, view.project, s.draft.points, view.vertices());
+    const snap = nearestSnap(x, y, view.project, s.draft.points, view.vertices())
+      ?? (() => { const pt = view.scanPointAt?.(x, y, 10); return pt ? { kind: 'vertex' as const, at: [pt[0], pt[1], pt[2]] as V3 } : null; })();
     if (snap) return { at: snap.at, snap };
     const { origin, dir } = view.ray(x, y), last = chain.current !== null ? s.draft.points[chain.current] : null;
     if (ax && last) { const p = onAxisLine(origin, dir, last, ax); return p ? { at: snapAlong(p, last, ax, grid), snap: null } : null; }
@@ -248,7 +249,8 @@ export function useSkeletonEditor(
           d.moved = true;
           // (On the work plane through where the point was, or along the axis lock; snapped to the corners and the grid.)
           const { origin, dir } = view.ray(x, y), ax = ref.current.axis, others = s.draft.points.filter((_, i) => i !== d.index);
-          const snap = nearestSnap(x, y, view.project, others, view.vertices());
+          const snap = nearestSnap(x, y, view.project, others, view.vertices())
+            ?? (() => { const pt = view.scanPointAt?.(x, y, 10); return pt ? { kind: 'vertex' as const, at: [pt[0], pt[1], pt[2]] as V3 } : null; })();
           const raw = snap ? snap.at : ax ? onAxisLine(origin, dir, d.from, ax) : onPlane(origin, dir, ref.current.plane, d.from);
           if (!raw) return true;
           const target = snap ? raw : ax ? snapAlong(raw, d.from, ax, ref.current.snapStep) : onGrid(raw, ref.current.snapStep, ref.current.plane);

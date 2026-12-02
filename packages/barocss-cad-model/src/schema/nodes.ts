@@ -738,6 +738,15 @@ export const FitMeshSectionNodeSchema = NodeExtrasSchema.extend({
   minCircleVertices: NonNegativeIntSchema.optional(),
 });
 
+export const PointCloudNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('point-cloud'),
+  name: z.string().min(1),
+  format: z.enum(['ply', 'xyz', 'pts', 'e57']),
+  unit: z.string().min(1),
+  pointCount: NonNegativeIntSchema,
+  bounds: z.object({ min: Vec3Schema, max: Vec3Schema }).strict(),
+}).passthrough();
+
 export const VentNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('vent'),
   parent: BodyRefSchema,
@@ -826,6 +835,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameMemberNodeSchema,
   ConvertMeshToCadNodeSchema,
   FitMeshSectionNodeSchema,
+  PointCloudNodeSchema,
 ]);
 
 const RawNurbsCurveSchema = z.object({

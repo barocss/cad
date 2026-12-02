@@ -241,7 +241,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (!isObj(node)) return 'A feature is an object with a "kind".';
   const ctx: CheckContext = { libraryIds: new Set(sections.map(r => r.id)), parts };
   const kind = String(node.kind);
-  if (kind === 'import' || kind === 'mesh') return 'STEP, STL and OBJ files are opened from a file, not written in chat.';
+  if (kind === 'import' || kind === 'mesh' || kind === 'point-cloud') return 'STEP, STL, OBJ and point cloud files are opened from a file, not written in chat.';
   let spec: Spec;
   if (kind === 'sketch') {
     const p = PROFILE[String(node.profile)];

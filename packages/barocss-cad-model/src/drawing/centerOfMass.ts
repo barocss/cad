@@ -83,7 +83,7 @@ export function qualifiedCenterOfMassSources(
     if (selectedKey !== undefined && body.key !== selectedKey) continue;
     if (body.ref) {
       const node = doc.nodes[body.ref.node];
-      if (!node || node.suppressed || node.bought === true || ('role' in node && node.role === 'infill') || node.kind === 'mesh') continue;
+      if (!node || node.suppressed || node.bought === true || ('role' in node && node.role === 'infill') || node.kind === 'mesh' || node.kind === 'point-cloud') continue;
     }
     if (body.massRef !== undefined) continue;
     if (typeof body.massMethod !== 'string' || !body.massMethod.trim()) continue;

@@ -494,6 +494,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 apply: (body, faceIndex) => { void applyPrintFace(body, faceIndex); },
                 reset: body => { void resetBodyPrintFace(body); },
               },
+              fitBounds: bounds => viewport.current?.fit(bounds),
               vertexExtrude,
               matchBoxDimensions,
             }}

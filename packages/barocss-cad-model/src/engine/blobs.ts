@@ -58,6 +58,48 @@ export function getBlob(hash: string): BlobArray | undefined {
 export const arrayOf = (dtype: BlobType, buffer: ArrayBuffer): BlobArray => dtype === 'f64' ? new Float64Array(buffer) : dtype === 'f32' ? new Float32Array(buffer) : dtype === 'i32' ? new Int32Array(buffer) : dtype === 'u8' ? new Uint8Array(buffer) : new Uint32Array(buffer);
 export const hasBlob = (hash: string): boolean => store.has(hash);
 
+/** A point cloud node's typed arrays stored as content-addressed binary blobs. */
+export async function pointCloudNodeBlobs<N extends object>(
+  node: N,
+  arrays: {
+    positions: Float32Array;
+    colors?: Uint8Array;
+    normals?: Float32Array;
+    intensity?: Float32Array;
+    scalars?: Readonly<Record<string, Float32Array>>;
+  },
+): Promise<N & {
+  blob: {
+    positions: string;
+    colors?: string;
+    normals?: string;
+    intensity?: string;
+    scalars?: Record<string, string>;
+  };
+}> {
+  const positions = await putBlob(arrays.positions);
+  const colors = arrays.colors ? await putBlob(arrays.colors) : undefined;
+  const normals = arrays.normals ? await putBlob(arrays.normals) : undefined;
+  const intensity = arrays.intensity ? await putBlob(arrays.intensity) : undefined;
+  let scalars: Record<string, string> | undefined;
+  if (arrays.scalars) {
+    for (const [k, vals] of Object.entries(arrays.scalars)) {
+      if (k === 'intensity' && intensity) continue;
+      (scalars ??= {})[k] = await putBlob(vals);
+    }
+  }
+  return {
+    ...node,
+    blob: {
+      positions,
+      ...(colors ? { colors } : {}),
+      ...(normals ? { normals } : {}),
+      ...(intensity ? { intensity } : {}),
+      ...(scalars ? { scalars } : {}),
+    },
+  };
+}
+
 /** A mesh node (without inline arrays) with its arrays stored as blobs and named. */
 export async function meshNodeBlobs<N extends object>(node: N, positions: ArrayLike<number>, indices: ArrayLike<number>): Promise<N & { blob: { positions: string; indices: string } }> {
   const [p, i] = await Promise.all([putBlob(positionsArray(positions)), putBlob(Uint32Array.from(indices))]);
@@ -112,8 +154,8 @@ function opRefs(v: unknown, out: Set<string>, fontsOnly: boolean): void {
   const o = v as Record<string, unknown>;
   const prepared = preparedFontHash(o);
   if (prepared) out.add(prepared);
-  if (o.kind === 'mesh' || o.kind === 'text' || o.kind === 'text-relief' || o.kind === 'surface-emboss' || o.kind === 'sketch') addRefs(o as unknown as ModelNode, out, fontsOnly);
-  if (o.kind === 'mesh') return;
+  if (o.kind === 'mesh' || o.kind === 'point-cloud' || o.kind === 'text' || o.kind === 'text-relief' || o.kind === 'surface-emboss' || o.kind === 'sketch') addRefs(o as unknown as ModelNode, out, fontsOnly);
+  if (o.kind === 'mesh' || o.kind === 'point-cloud') return;
   for (const x of Object.values(o)) if (x && typeof x === 'object') opRefs(x, out, fontsOnly);
 }
 function addRefs(n: ModelNode, out: Set<string>, fontsOnly: boolean): void {
@@ -126,6 +168,13 @@ function addRefs(n: ModelNode, out: Set<string>, fontsOnly: boolean): void {
   if (n.kind === 'mesh' && n.blob) { out.add(n.blob.positions); out.add(n.blob.indices); }
   // (A repair's result: its own blobs, the original kept beside them, D47.)
   if (n.kind === 'mesh' && n.repair) { out.add(n.repair.result.positions); out.add(n.repair.result.indices); out.add(n.repair.result.fill); }
+  if (n.kind === 'point-cloud' && n.blob) {
+    out.add(n.blob.positions);
+    if (n.blob.colors) out.add(n.blob.colors);
+    if (n.blob.normals) out.add(n.blob.normals);
+    if (n.blob.intensity) out.add(n.blob.intensity);
+    if (n.blob.scalars) for (const hash of Object.values(n.blob.scalars)) out.add(hash);
+  }
 }
 // ---- Eviction (PERF3 B13, O135) ------------------------------------------------------------------------------------
 const pins = new Map<string, number>();
