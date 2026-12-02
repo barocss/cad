@@ -4,6 +4,26 @@ import { meshBrepError, readObj, readStl } from './mesh-brep.js';
 
 export interface ExtractMeshTrianglesOptions {
   readonly tessellateAnalytic?: boolean;
+  readonly arcToleranceMM?: number;
+}
+
+function analyticTessellationSegments(brep: Brep, arcToleranceMM?: number): number {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const expand = (p: readonly [number, number, number]) => {
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+    if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+  };
+  for (const v of brep.vertices) expand(v.point);
+  for (const e of brep.edges) for (const cp of e.curve.controlPoints) expand(cp);
+  if (!Number.isFinite(minX)) return 32;
+  const diag = Math.max(1e-3, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+  const tol = arcToleranceMM !== undefined && Number.isFinite(arcToleranceMM) && arcToleranceMM > 0
+    ? arcToleranceMM
+    : Math.max(5e-3, 1e-3 * diag);
+  const needed = Math.ceil(Math.PI * Math.sqrt((0.5 * diag) / (8 * tol)));
+  return Math.max(16, Math.min(64, Number.isFinite(needed) ? needed : 64));
 }
 
 function isArrayLikeNumbers(value: unknown): value is ArrayLike<number> {
@@ -116,7 +136,8 @@ export function extractMeshTriangles(
       return { positions: extractFacetBrepPositions(rawBrep, caller), indices: null };
     }
     if (options.tessellateAnalytic) {
-      const mesh = tessellateBrep(rawBrep);
+      const segmentsPerQuarter = analyticTessellationSegments(rawBrep, options.arcToleranceMM);
+      const mesh = tessellateBrep(rawBrep, { segmentsPerQuarter });
       if (!mesh.positions.length || !mesh.indices.length) {
         throw meshBrepError(`${caller}: input B-rep contains no triangles`);
       }

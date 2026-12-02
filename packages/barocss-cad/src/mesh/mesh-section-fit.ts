@@ -82,8 +82,8 @@ export interface MeshSectionFitResult {
 
 // ---- Geometry Helpers ---------------------------------------------------------------------------
 
-function extractTriangles(input: MeshToCadInput): { positions: Float64Array; indices: Uint32Array | null } {
-  return extractMeshTriangles(input, 'fitCurvesToMeshSection', { tessellateAnalytic: true });
+function extractTriangles(input: MeshToCadInput, arcToleranceMM?: number): { positions: Float64Array; indices: Uint32Array | null } {
+  return extractMeshTriangles(input, 'fitCurvesToMeshSection', { tessellateAnalytic: true, arcToleranceMM });
 }
 
 function resolvePlaneFrame(
@@ -368,27 +368,79 @@ function pointInPoly2D(pt: XY, ring: readonly XY[]): boolean {
 
 function dist2D(a: XY, b: XY): number { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
 
-/** Remove duplicate near-coincident points and strictly collinear interior vertices on a closed 2D ring. */
-function simplifyCollinearClosed(pts: readonly XY[], epsDist: number, epsCollinear: number): XY[] {
-  // 1) Deduplicate consecutive coincident points
-  const dedup: XY[] = [];
-  for (const p of pts) {
-    if (!dedup.length || dist2D(dedup[dedup.length - 1], p) > epsDist) dedup.push(p);
+/** Maximum radial deviation from any point on chord [a, b] to circle (cx, cy, radius). */
+function segmentToCircleMaxDeviation(a: XY, b: XY, cx: number, cy: number, radius: number): number {
+  const ax = a[0] - cx, ay = a[1] - cy;
+  const bx = b[0] - cx, by = b[1] - cy;
+  const da = Math.hypot(ax, ay);
+  const db = Math.hypot(bx, by);
+  let maxErr = Math.max(Math.abs(da - radius), Math.abs(db - radius));
+
+  const dx = bx - ax, dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq > 1e-24) {
+    // Radial distance along a straight chord is convex, so its extrema occur at endpoints or
+    // the closest point to the circle center (e.g. chord midpoint sagitta on regular polygons).
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+    const dMin = Math.hypot(ax + t * dx, ay + t * dy);
+    const minErr = Math.abs(dMin - radius);
+    if (minErr > maxErr) maxErr = minErr;
   }
-  while (dedup.length > 1 && dist2D(dedup[0], dedup[dedup.length - 1]) <= epsDist) dedup.pop();
-  if (dedup.length < 3) return dedup;
+  return maxErr;
+}
+
+/** Worst-case point-to-circle deviation across every chord interval of a closed 2D ring. */
+function maxCircleChordDeviation(ring: readonly XY[], cx: number, cy: number, radius: number): number {
+  let maxErr = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const e = segmentToCircleMaxDeviation(ring[i], ring[(i + 1) % ring.length], cx, cy, radius);
+    if (e > maxErr) maxErr = e;
+  }
+  return maxErr;
+}
+
+/** Verify chords wind monotonically around (cx, cy) over one complete 360-degree turn. */
+function hasSingleWrapWinding(ring: readonly XY[], cx: number, cy: number, wantCCW: boolean): boolean {
+  const dir = wantCCW ? 1 : -1;
+  let total = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const ax = a[0] - cx, ay = a[1] - cy;
+    const bx = b[0] - cx, by = b[1] - cy;
+    const dt = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+    if (dt * dir < -1e-3) return false;
+    total += dt;
+  }
+  return Math.abs(total - dir * 2 * Math.PI) < 1e-2;
+}
+
+/** Remove duplicate near-coincident points and strictly collinear interior vertices on a closed 2D ring. */
+function simplifyCollinearClosed(
+  pts: readonly XY[],
+  epsDist: number,
+  epsCollinear: number,
+): { sourceRing: XY[]; ring: XY[]; origIdx: number[] } {
+  // 1) Deduplicate consecutive coincident points
+  const sourceRing: XY[] = [];
+  for (const p of pts) {
+    if (!sourceRing.length || dist2D(sourceRing[sourceRing.length - 1], p) > epsDist) sourceRing.push(p);
+  }
+  while (sourceRing.length > 1 && dist2D(sourceRing[0], sourceRing[sourceRing.length - 1]) <= epsDist) sourceRing.pop();
+  if (sourceRing.length < 3) {
+    return { sourceRing, ring: [...sourceRing], origIdx: sourceRing.map((_, i) => i) };
+  }
 
   // 2) Drop strictly collinear interior vertices (never drop genuine curve turns)
   const cosStraight = Math.cos(0.4 * Math.PI / 180);
-  let cur = dedup;
+  let cur = sourceRing.map((pt, idx) => ({ pt, idx }));
   let changed = true;
   while (changed && cur.length > 3) {
     changed = false;
-    const next: XY[] = [];
+    const next: { pt: XY; idx: number }[] = [];
     for (let i = 0; i < cur.length; i++) {
-      const a = next.length ? next[next.length - 1] : cur[cur.length - 1];
-      const b = cur[i];
-      const c = cur[(i + 1) % cur.length];
+      const a = (next.length ? next[next.length - 1] : cur[cur.length - 1]).pt;
+      const b = cur[i].pt;
+      const c = cur[(i + 1) % cur.length].pt;
       const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1];
       const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy), lTot = Math.hypot(c[0] - a[0], c[1] - a[1]);
       if (lu > 0 && lv > 0 && lTot > 0) {
@@ -399,11 +451,15 @@ function simplifyCollinearClosed(pts: readonly XY[], epsDist: number, epsColline
           continue;
         }
       }
-      next.push(b);
+      next.push(cur[i]);
     }
     if (next.length >= 3) cur = next;
   }
-  return cur;
+  return {
+    sourceRing,
+    ring: cur.map(e => e.pt),
+    origIdx: cur.map(e => e.idx),
+  };
 }
 
 /** Adjust arc center onto perpendicular bisector of [start, end] so start & end radii match to machine precision. */
@@ -430,21 +486,47 @@ function fitClosedLoop2D(
   profileSegments: ProfileSegmentInput[];
   maxDeviationMM: number;
 } {
-  let ring = wantCCW
+  const orientedRing = wantCCW
     ? (signedArea2D(rawRing) >= 0 ? [...rawRing] : [...rawRing].reverse())
     : (signedArea2D(rawRing) <= 0 ? [...rawRing] : [...rawRing].reverse());
 
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of ring) {
+  for (const [x, y] of orientedRing) {
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
   const scale = Math.max(1e-3, Math.hypot(maxX - minX, maxY - minY));
-  const epsDist = Math.max(1e-7, 1e-6 * scale);
-  const epsCollinear = Math.max(1e-6, Math.min(lineTol, 2e-4 * scale));
-  ring = simplifyCollinearClosed(ring, epsDist, epsCollinear);
+  const epsDist = Math.max(1e-7, Math.min(1e-6 * scale, arcTol > 0 ? 0.1 * arcTol : 1e-7));
+  const epsCollinear = Math.max(1e-6, Math.min(lineTol, arcTol > 0 ? 0.25 * arcTol : 1e-6, 2e-4 * scale));
+  const epsLineMerge = Math.max(1e-6, Math.min(lineTol, 2e-4 * scale));
+  const { sourceRing, ring, origIdx } = simplifyCollinearClosed(orientedRing, epsDist, epsCollinear);
 
   const n = ring.length;
+  const sourceLen = sourceRing.length;
+  const sourceEdgeSpan = (startRingIdx: number, count: number): number => {
+    let span = 0;
+    for (let m = 0; m < count; m++) {
+      const i0 = origIdx[(startRingIdx + m) % n];
+      const i1 = origIdx[(startRingIdx + m + 1) % n];
+      const d = (i1 - i0 + sourceLen) % sourceLen;
+      span += d === 0 ? sourceLen : d;
+    }
+    return span;
+  };
+  const linePieceMaxDev = (startRingIdx: number, count: number): number => {
+    const a = ring[startRingIdx], b = ring[(startRingIdx + count) % n];
+    const abx = b[0] - a[0], aby = b[1] - a[1], abLen = Math.hypot(abx, aby);
+    if (!(abLen > 0)) return 0;
+    const s0 = origIdx[startRingIdx];
+    const sCount = sourceEdgeSpan(startRingIdx, count);
+    let maxE = 0;
+    for (let j = 1; j < sCount; j++) {
+      const p = sourceRing[(s0 + j) % sourceLen];
+      const d = Math.abs((p[0] - a[0]) * aby - (p[1] - a[1]) * abx) / abLen;
+      if (d > maxE) maxE = d;
+    }
+    return maxE;
+  };
   const edgeLen = (i: number) => dist2D(ring[i], ring[(i + 1) % n]);
   const turningAngle = (i: number): number => {
     const a = ring[(i - 1 + n) % n], b = ring[i], c = ring[(i + 1) % n];
@@ -452,7 +534,7 @@ function fitClosedLoop2D(
     return Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
   };
 
-  // 1) Check full closed circle
+  // 1) Check full closed circle across all vertices and source chord intervals
   if (n >= minCircleVerts) {
     const cf = fitCircle2DLS(ring);
     if (cf && cf.maxErr <= arcTol) {
@@ -471,20 +553,24 @@ function fitClosedLoop2D(
         const t = Math.abs(turningAngle(i));
         if (t > maxTurn) maxTurn = t;
       }
-      // Require smooth polygonal chords (< 38 deg per turn) and full 360 coverage (gap < 60 deg)
-      if (maxTurn < 38 * Math.PI / 180 && maxGap < 60 * Math.PI / 180) {
-        const center: XY = [cf.cx, cf.cy];
-        const p0: XY = [cf.cx + cf.radius, cf.cy];
-        const p1: XY = [cf.cx - cf.radius, cf.cy];
-        const dir: 'ccw' | 'cw' = wantCCW ? 'ccw' : 'cw';
-        const segments: CadPartLoopSegment[] = [
-          { kind: 'arc', start: p0, center, direction: dir },
-          { kind: 'arc', start: p1, center, direction: dir },
-        ];
-        const profileSegments: ProfileSegmentInput[] = [
-          { kind: 'arc', start: p0, center, direction: dir },
-        ];
-        return { isCircle: true, circle: { center, radius: cf.radius }, segments, profileSegments, maxDeviationMM: cf.maxErr };
+      // Require smooth polygonal chords (< 38 deg per turn), full 360 coverage (gap < 60 deg),
+      // monotonic winding, and worst-case whole-chord deviation within arcTol.
+      if (maxTurn < 38 * Math.PI / 180 && maxGap < 60 * Math.PI / 180 && hasSingleWrapWinding(sourceRing, cf.cx, cf.cy, wantCCW)) {
+        const chordMaxErr = maxCircleChordDeviation(sourceRing, cf.cx, cf.cy, cf.radius);
+        if (chordMaxErr <= arcTol) {
+          const center: XY = [cf.cx, cf.cy];
+          const p0: XY = [cf.cx + cf.radius, cf.cy];
+          const p1: XY = [cf.cx - cf.radius, cf.cy];
+          const dir: 'ccw' | 'cw' = wantCCW ? 'ccw' : 'cw';
+          const segments: CadPartLoopSegment[] = [
+            { kind: 'arc', start: p0, center, direction: dir },
+            { kind: 'arc', start: p1, center, direction: dir },
+          ];
+          const profileSegments: ProfileSegmentInput[] = [
+            { kind: 'arc', start: p0, center, direction: dir },
+          ];
+          return { isCircle: true, circle: { center, radius: cf.radius }, segments, profileSegments, maxDeviationMM: chordMaxErr };
+        }
       }
     }
   }
@@ -523,15 +609,70 @@ function fitClosedLoop2D(
     readonly err: number;
   }
 
+  const evaluateArcSpan = (
+    startRingIdx: number,
+    count: number,
+  ): { count: number; center: XY; ccw: boolean; err: number } | null => {
+    if (count < 3) return null;
+    const subPts: XY[] = [];
+    for (let m = 0; m <= count; m++) subPts.push(ring[(startRingIdx + m) % n]);
+    const cf = fitCircle2DLS(subPts);
+    if (!cf || cf.maxErr > arcTol) return null;
+
+    // Sum step-wise central angles so sweep and orientation stay exact even across >= 180 deg spans
+    let totalSweep = 0;
+    let posSteps = 0, negSteps = 0;
+    for (let m = 0; m < count; m++) {
+      const ax = subPts[m][0] - cf.cx, ay = subPts[m][1] - cf.cy;
+      const bx = subPts[m + 1][0] - cf.cx, by = subPts[m + 1][1] - cf.cy;
+      const dt = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+      totalSweep += dt;
+      if (dt > 1e-6) posSteps++;
+      else if (dt < -1e-6) negSteps++;
+    }
+    if (posSteps > 0 && negSteps > 0) return null;
+    if (Math.abs(totalSweep) < 12 * Math.PI / 180) return null;
+
+    // Split > 175 deg arcs cleanly into <= 90-175 deg spans so no leftover chord stub or 360-wrap remains
+    if (Math.abs(totalSweep) > 175 * Math.PI / 180 && count >= 6) {
+      return evaluateArcSpan(startRingIdx, Math.floor(count / 2));
+    }
+    if (count === n || Math.abs(totalSweep) >= 355 * Math.PI / 180) return null;
+
+    const pA = subPts[0], pB = subPts[count];
+    if (dist2D(pA, pB) <= 1e-4) return null;
+    const eqCenter = exactEquidistantCenter(pA, pB, [cf.cx, cf.cy]);
+    const eqRadius = dist2D(pA, eqCenter);
+    if (!(eqRadius > 1e-6 && Number.isFinite(eqRadius))) return null;
+
+    // Validate true worst-case deviation across the entire source chord interval against the emitted arc
+    const ccw = totalSweep > 0;
+    const dir = ccw ? 1 : -1;
+    const s0 = origIdx[startRingIdx];
+    const sCount = sourceEdgeSpan(startRingIdx, count);
+    let chordMaxErr = 0;
+    for (let j = 0; j < sCount; j++) {
+      const a = sourceRing[(s0 + j) % sourceLen];
+      const b = sourceRing[(s0 + j + 1) % sourceLen];
+      const ax = a[0] - eqCenter[0], ay = a[1] - eqCenter[1];
+      const bx = b[0] - eqCenter[0], by = b[1] - eqCenter[1];
+      const dt = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+      if (dt * dir < -1e-4) return null;
+      const e = segmentToCircleMaxDeviation(a, b, eqCenter[0], eqCenter[1], eqRadius);
+      if (e > chordMaxErr) chordMaxErr = e;
+      if (chordMaxErr > arcTol) return null;
+    }
+    return { count, center: eqCenter, ccw, err: chordMaxErr };
+  };
+
   const pieces: FittedPiece[] = [];
   let cursor = 0; // offset from startVert in [0, n)
-  let maxDev = 0;
 
   while (cursor < n) {
     const vStart = (startVert + cursor) % n;
     // If starting edge is a long line or hits a break at vStart+1, emit line edge(s)
     if (isLongLineEdge[vStart]) {
-      pieces.push({ kind: 'line', startIdx: vStart, endIdx: (vStart + 1) % n, count: 1, err: 0 });
+      pieces.push({ kind: 'line', startIdx: vStart, endIdx: (vStart + 1) % n, count: 1, err: linePieceMaxDev(vStart, 1) });
       cursor += 1;
       continue;
     }
@@ -546,50 +687,22 @@ function fitClosedLoop2D(
 
     if (runEdges >= 3) {
       // Find longest circular arc prefix within [vStart .. vStart + k] (k >= 3 chords => k+1 points)
-      let bestArc: { count: number; cx: number; cy: number; err: number; ccw: boolean } | null = null;
+      let bestArc: { count: number; center: XY; ccw: boolean; err: number } | null = null;
       for (let k = runEdges; k >= 3; k--) {
-        const subPts: XY[] = [];
-        for (let m = 0; m <= k; m++) subPts.push(ring[(startVert + cursor + m) % n]);
-        const cf = fitCircle2DLS(subPts);
-        if (!cf || cf.maxErr > arcTol) continue;
-        // Compute signed sweep from subPts[0] -> subPts[k] via interior
-        const pA = subPts[0], pB = subPts[subPts.length - 1], pM = subPts[Math.floor(subPts.length / 2)];
-        const ang = (p: XY) => {
-          let a = Math.atan2(p[1] - cf.cy, p[0] - cf.cx);
-          if (a < 0) a += 2 * Math.PI;
-          return a;
-        };
-        const a0 = ang(pA), a1 = ang(pB), am = ang(pM);
-        const ccwSpan = (a1 - a0 + 2 * Math.PI) % (2 * Math.PI);
-        const ccwMid = (am - a0 + 2 * Math.PI) % (2 * Math.PI);
-        const ccw = ccwMid <= ccwSpan + 1e-3;
-        const sweep = ccw ? (ccwSpan || 2 * Math.PI) : -((2 * Math.PI - ccwSpan) || 2 * Math.PI);
-        if (Math.abs(sweep) < 12 * Math.PI / 180) continue;
-        // Split > 175 deg arcs cleanly into <= 90-175 deg spans so no leftover chord stub remains
-        if (Math.abs(sweep) > 175 * Math.PI / 180 && k >= 6) {
-          const halfK = Math.floor(k / 2);
-          const halfPts = subPts.slice(0, halfK + 1);
-          const halfFit = fitCircle2DLS(halfPts);
-          if (halfFit && halfFit.maxErr <= arcTol) {
-            bestArc = { count: halfK, cx: halfFit.cx, cy: halfFit.cy, err: halfFit.maxErr, ccw };
-            break;
-          }
-          continue;
+        const candidate = evaluateArcSpan(vStart, k);
+        if (candidate) {
+          bestArc = candidate;
+          break;
         }
-        bestArc = { count: k, cx: cf.cx, cy: cf.cy, err: cf.maxErr, ccw };
-        break;
       }
 
       if (bestArc) {
-        const pA = ring[vStart], pB = ring[(startVert + cursor + bestArc.count) % n];
-        const eqCenter = exactEquidistantCenter(pA, pB, [bestArc.cx, bestArc.cy]);
-        if (bestArc.err > maxDev) maxDev = bestArc.err;
         pieces.push({
           kind: 'arc',
           startIdx: vStart,
           endIdx: (startVert + cursor + bestArc.count) % n,
           count: bestArc.count,
-          center: eqCenter,
+          center: bestArc.center,
           ccw: bestArc.ccw,
           err: bestArc.err,
         });
@@ -599,7 +712,7 @@ function fitClosedLoop2D(
     }
 
     // Fallback: emit single straight edge
-    pieces.push({ kind: 'line', startIdx: vStart, endIdx: (vStart + 1) % n, count: 1, err: 0 });
+    pieces.push({ kind: 'line', startIdx: vStart, endIdx: (vStart + 1) % n, count: 1, err: linePieceMaxDev(vStart, 1) });
     cursor += 1;
   }
 
@@ -612,14 +725,14 @@ function fitClosedLoop2D(
       const uLen = dist2D(a, b), vLen = dist2D(b, c), tLen = dist2D(a, c);
       if (uLen > 0 && vLen > 0 && tLen > 0) {
         const cosA = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (uLen * vLen);
-        const perp = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / tLen;
-        if (cosA >= Math.cos(0.5 * Math.PI / 180) && perp <= epsCollinear) {
+        const spanErr = linePieceMaxDev(prev.startIdx, prev.count + pc.count);
+        if (cosA >= Math.cos(0.5 * Math.PI / 180) && spanErr <= epsLineMerge) {
           merged[merged.length - 1] = {
             kind: 'line',
             startIdx: prev.startIdx,
             endIdx: pc.endIdx,
             count: prev.count + pc.count,
-            err: Math.max(prev.err, perp),
+            err: spanErr,
           };
           continue;
         }
@@ -634,19 +747,22 @@ function fitClosedLoop2D(
     const uLen = dist2D(a, b), vLen = dist2D(b, c), tLen = dist2D(a, c);
     if (uLen > 0 && vLen > 0 && tLen > 0) {
       const cosA = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (uLen * vLen);
-      const perp = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / tLen;
-      if (cosA >= Math.cos(0.5 * Math.PI / 180) && perp <= epsCollinear) {
+      const spanErr = linePieceMaxDev(last.startIdx, last.count + first.count);
+      if (cosA >= Math.cos(0.5 * Math.PI / 180) && spanErr <= epsLineMerge) {
         merged[0] = {
           kind: 'line',
           startIdx: last.startIdx,
           endIdx: first.endIdx,
           count: last.count + first.count,
-          err: Math.max(first.err, last.err, perp),
+          err: spanErr,
         };
         merged.pop();
       }
     }
   }
+
+  let maxDev = 0;
+  for (const pc of merged) if (pc.err > maxDev) maxDev = pc.err;
 
   const segments: CadPartLoopSegment[] = merged.map(pc => {
     const start = ring[pc.startIdx];
@@ -675,14 +791,20 @@ export function fitCurvesToMeshSection(
   input: MeshToCadInput,
   options: FitMeshSectionOptions = {},
 ): MeshSectionFitResult {
-  const { positions: rawPos, indices: rawIdx } = extractTriangles(input);
+  if (options.lineToleranceMM !== undefined && (!Number.isFinite(options.lineToleranceMM) || options.lineToleranceMM < 0)) {
+    throw meshBrepError('fitCurvesToMeshSection: lineToleranceMM must be a finite non-negative number');
+  }
+  if (options.arcToleranceMM !== undefined && (!Number.isFinite(options.arcToleranceMM) || options.arcToleranceMM < 0)) {
+    throw meshBrepError('fitCurvesToMeshSection: arcToleranceMM must be a finite non-negative number');
+  }
+  const { positions: rawPos, indices: rawIdx } = extractTriangles(input, options.arcToleranceMM);
   const { P, tris, scaleMM } = weldSoup(rawPos, rawIdx, options.weldToleranceMM);
   const offset = options.offset ?? 0;
   const lineTol = options.lineToleranceMM ?? Math.max(1e-3, 2e-4 * scaleMM);
   const arcTol = options.arcToleranceMM ?? Math.max(5e-3, 1e-3 * scaleMM);
   const minCircleVerts = options.minCircleVertices ?? 10;
 
-  let resolved = resolvePlaneFrame(options.plane, offset);
+  const resolved = resolvePlaneFrame(options.plane, offset);
   let loops3D = sliceWeldedMesh(P, tris, resolved.origin, resolved.normal);
   // If plane sits flush on a boundary cap with zero straddling triangles, probe tiny interior epsilon
   if (!loops3D.length) {

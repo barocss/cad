@@ -41,6 +41,7 @@ import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
+import type { MeshToCadInput } from '../mesh/mesh-to-cad.js';
 import {
   ConstructionPlaneError,
   evaluateMidplane,
@@ -604,7 +605,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
         const hasArrays = f.positions !== undefined || f.indices !== undefined;
         if (hasTarget === hasArrays) fail('INPUT', 'fit-mesh-section requires either target OR positions/indices');
         if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'fit-mesh-section cannot specify both plane and planeRef');
-        let sectionMesh: { positions: ArrayLike<number>; indices?: ArrayLike<number> | null };
+        let sectionMesh: MeshToCadInput;
         if (hasTarget) {
           const targetRef = ref(f.target, 'target');
           if (targetRef.result.kind !== 'solid') fail('REFERENCE', `target: ${targetRef.id} is not a solid`);
@@ -616,8 +617,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             const tri = facetTriangles(s.brep);
             sectionMesh = { positions: tri.positions, indices: tri.indices };
           } else {
-            const m = tessellateBrep(brepOf(picked[0], at));
-            sectionMesh = { positions: m.positions, indices: m.indices };
+            sectionMesh = brepOf(picked[0], at);
           }
         } else {
           const P = f.positions as unknown, I = f.indices as unknown;
