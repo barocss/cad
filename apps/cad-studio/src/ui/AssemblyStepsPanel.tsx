@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { MAX_STEP_EXPLODE, resolveOccurrence, stepsOf } from '@barocss/cad-model/assembly/steps';
@@ -10,8 +10,9 @@ import { DockSection } from '../layout/DockSection';
 import { Icon } from './atoms';
 import { FIELD, TICK } from './panelStyles';
 import {
-  canSelectStepPart, type StepBatchTakeOutOffer, type StepBatchTransferOffer,
-  type StepConnection, type StepOffer,
+  STEP_PLAYBACK_SPEEDS, canSelectStepPart, stepKeyNavigation,
+  type StepBatchTakeOutOffer, type StepBatchTransferOffer, type StepConnection,
+  type StepOffer, type StepPlaybackSpeed,
 } from '../app/assemblySteps';
 import { stepExplodeOptions, stepExplodeValue } from '../app/stepExplodeDraft';
 
@@ -76,7 +77,7 @@ const MATE_STATUS_LABEL: Record<StepConnection['mateStatus'], string> = {
   pending: 'Pending',
 };
 
-export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer, textDraftScope, onTextDraftChange, faded, problems, connections = [], onSelectPart, onSelectConnectionPartner, selectedParts = [], selectionDisabled = false, onGo, onFaded, onNew, onRename, onNote, onExplode, onAddSelected, onTransfer, onTransferSelected, onTakeOut, onTakeOutSelected, onCaptureView, onResetView, onClearView, onMove, onDelete, onClose }: {
+export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer, textDraftScope, onTextDraftChange, faded, problems, connections = [], playing = false, repeat = false, speed = 1, reducedMotion = false, cameraOverridden = false, onSelectPart, onSelectConnectionPartner, selectedParts = [], selectionDisabled = false, onGo, onStepBy, onSeek, onPlay, onRepeat, onSpeed, onFaded, onNew, onRename, onNote, onExplode, onAddSelected, onTransfer, onTransferSelected, onTakeOut, onTakeOutSelected, onCaptureView, onResetView, onClearView, onMove, onDelete, onClose }: {
   doc: StudioDoc; index: number;
   /** The one selected part's step (to go to) or that it is in none. */
   offer: StepOffer;
@@ -94,7 +95,14 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
   /** The steps' notes about parts that are gone or in no step, in words. */
   problems: readonly string[];
   connections?: readonly StepConnection[];
-  onGo(index: number): void; onFaded(on: boolean): void;
+  playing?: boolean;
+  repeat?: boolean;
+  speed?: StepPlaybackSpeed;
+  reducedMotion?: boolean;
+  cameraOverridden?: boolean;
+  onGo(index: number): void; onStepBy?(delta: number): void; onSeek?(index: number): void;
+  onPlay?(playing: boolean): void; onRepeat?(repeat: boolean): void; onSpeed?(speed: StepPlaybackSpeed): void;
+  onFaded(on: boolean): void;
   onNew(): void; onRename(id: string, name: string): void; onNote(id: string, note: string): void; onExplode(id: string, scale: number): void;
   onAddSelected(id: string): void; onTransfer(id: string, part: string): void; onTransferSelected?(id: string): void; onTakeOut(id: string, part: string): void;
   onCaptureView(id: string): void; onResetView(): void; onClearView(id: string): void; onMove(id: string, to: number): void; onDelete(id: string): void; onClose(): void;
@@ -118,16 +126,103 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
   };
   const textPending = ownedDrafts.name || ownedDrafts.note;
 
-  return <aside className="card props" aria-label="Assembly steps panel"><DockSection id="steps" title="Steps" summaryCollapsedOnly summary={n ? `${index + 1}/${n}` : '0'}
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target;
+    if (
+      (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement)
+      || (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement)
+      || (typeof HTMLSelectElement !== 'undefined' && target instanceof HTMLSelectElement)
+      || (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+    const next = stepKeyNavigation(event.key, index, n);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (onStepBy && (event.key === 'ArrowLeft' || event.key === 'ArrowUp' || event.key === 'PageUp')) onStepBy(-1);
+    else if (onStepBy && (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'PageDown')) onStepBy(1);
+    else onGo(next);
+  };
+
+  return <aside className="card props assembly-steps-panel" aria-label="Assembly steps panel" onKeyDown={handlePanelKeyDown}><DockSection id="steps" title="Steps" summaryCollapsedOnly summary={n ? `${index + 1}/${n}` : '0'}
     actions={<Button size="xs" variant="ghost" aria-label="Close steps" title="Close the steps: all parts are shown again" onClick={onClose}><Icon name="close" small /></Button>}>
     <div className="flex flex-col gap-1.5">
       <Button variant="default" aria-label="New step from selection" title="The selected parts become a new last step (a part is in one step only)" onClick={onNew}><Icon name="add" small />New step from selection</Button>
       {!n && <div className="empty" role="status">No steps yet. Select the parts a step adds, in the Browser or the view, then New step from selection.</div>}
       {step && <>
         <div className="flex items-center justify-between gap-1">
-          <Button size="xs" variant="ghost" aria-label="Previous step" title="Previous step" disabled={index <= 0} onClick={() => onGo(index - 1)}>Prev</Button>
+          <Button size="xs" variant="ghost" aria-label="Previous step" title="Previous step" disabled={index <= 0} onClick={() => (onStepBy ? onStepBy(-1) : onGo(index - 1))}>Prev</Button>
           <span role="status" aria-label="Step position" className="text-[11px] font-medium">Step {index + 1} of {n}</span>
-          <Button size="xs" variant="ghost" aria-label="Next step" title="Next step" disabled={index >= n - 1} onClick={() => onGo(index + 1)}>Next<Icon name="chevron_right" small /></Button>
+          <Button size="xs" variant="ghost" aria-label="Next step" title="Next step" disabled={index >= n - 1} onClick={() => (onStepBy ? onStepBy(1) : onGo(index + 1))}>Next<Icon name="chevron_right" small /></Button>
+        </div>
+        <div
+          className="flex flex-col gap-1 rounded border border-border/70 px-1.5 py-1"
+          role="group"
+          aria-label="Step playback"
+          data-playback-state={playing ? 'playing' : 'paused'}
+          data-repeat={repeat ? 'true' : 'false'}
+          data-reduced-motion={reducedMotion ? 'true' : 'false'}
+          data-camera-overridden={cameraOverridden ? 'true' : 'false'}
+        >
+          <div className="flex items-center justify-between gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant={playing ? 'default' : 'ghost'}
+              aria-label={playing ? 'Pause steps' : 'Play steps'}
+              aria-pressed={playing}
+              disabled={n <= 1}
+              title={playing ? 'Pause step playback' : 'Play through saved steps (display only)'}
+              onClick={() => onPlay?.(!playing)}
+            >
+              <Icon name={playing ? 'pause' : 'play_arrow'} small />{playing ? 'Pause' : 'Play'}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={repeat ? 'default' : 'ghost'}
+              aria-label="Repeat steps"
+              aria-pressed={repeat}
+              disabled={n <= 1}
+              title="Loop playback back to Step 1 after the last step"
+              onClick={() => onRepeat?.(!repeat)}
+            >
+              <Icon name="refresh" small />Repeat
+            </Button>
+            <NativeSelect
+              aria-label="Playback speed"
+              className="w-16"
+              disabled={n <= 1}
+              value={String(speed)}
+              onChange={e => onSpeed?.(Number(e.target.value) as StepPlaybackSpeed)}
+            >
+              {STEP_PLAYBACK_SPEEDS.map(s => <option key={s} value={s}>{s}×</option>)}
+            </NativeSelect>
+          </div>
+          <label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <span className="shrink-0">Seek</span>
+            <input
+              type="range"
+              aria-label="Seek assembly step"
+              aria-valuetext={`Step ${index + 1} of ${n}: ${step.name}`}
+              className="w-full accent-[var(--accent)] cursor-pointer"
+              min={0}
+              max={Math.max(0, n - 1)}
+              step={1}
+              disabled={n <= 1}
+              value={index}
+              onChange={e => (onSeek ?? onGo)(Number(e.target.value))}
+            />
+          </label>
+          {(reducedMotion || (cameraOverridden && (!!step.view || playing))) && (
+            <div className="text-[10px] text-muted-foreground" role="status" aria-label="Playback view status">
+              {cameraOverridden && (!!step.view || playing) ? 'Manual camera kept (Reset view to restore step camera).' : ''}
+              {cameraOverridden && (!!step.view || playing) && reducedMotion ? ' ' : ''}
+              {reducedMotion ? 'Reduced motion: discrete step transitions.' : ''}
+            </div>
+          )}
         </div>
         <ul className="m-0 flex list-none flex-col gap-px p-0" role="list" aria-label="Steps">
           {steps.map((s, k) => <li key={s.id}><button className={'ol' + (k === index ? ' sel' : '')} aria-label={`Go to step ${k + 1}: ${s.name}`} aria-current={k === index ? 'step' : undefined} data-step={s.id} onClick={() => onGo(k)}>

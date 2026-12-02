@@ -1252,3 +1252,12 @@ button.chip.snap:hover { background: #3a3c41; }
   font-size: 11px; padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line-soft);
 }
 .print-scope-item.excluded { opacity: 0.78; }
+
+@media (prefers-reduced-motion: reduce) {
+  .assembly-steps-panel,
+  .assembly-steps-panel * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

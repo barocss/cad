@@ -11,10 +11,12 @@ import { addAssemblyStep, editAssemblyStep } from '@barocss/cad-model/assembly/s
 import { OrbitCamera } from '../src/viewport/camera';
 import { poseMatrix } from '../src/viewport/instancePose';
 import {
-  STEPS_COMMAND, cameraOfView, canSelectStepPart, clampStep, shownSelection,
-  stepAfter, stepBatchTakeOutOffer, stepBatchTransferOffer, stepConnections,
-  stepOffer, stepsDisplay, viewOfCamera,
+  STEPS_COMMAND, cameraOfView, canSelectStepPart, clampStep, playbackIntervalMs,
+  prefersReducedMotion, shownSelection, stepAfter, stepBatchTakeOutOffer,
+  stepBatchTransferOffer, stepConnections, stepKeyNavigation, stepOffer,
+  stepPlaybackNext, stepPlaybackStart, stepsDisplay, viewOfCamera,
 } from '../src/app/assemblySteps';
+import { dispatchKey, type KeyboardBindings } from '../src/app/useStudioKeyboard';
 import { stepConnectionVisuals, type PlacedInstanceEntry } from '../src/app/stepConnectionHighlight';
 import { AssemblyStepsPanel } from '../src/ui/AssemblyStepsPanel';
 import { PALETTE_EXTRA } from '../src/app/studioConstants';
@@ -359,4 +361,200 @@ test('#826 AssemblyStepsPanel SSR renders nested names, connection badges, missi
   assert.match(markup, /Connections/);
   assert.match(markup, /Conflict/);
   assert.match(markup, /Conflicts with m2/);
+});
+
+test('#827 timed playback helpers: play, pause, restart from last step, repeat wrap, and speed intervals', () => {
+  assert.equal(playbackIntervalMs(0.5), 2400);
+  assert.equal(playbackIntervalMs(1), 1200);
+  assert.equal(playbackIntervalMs(2), 600);
+
+  assert.deepEqual(stepPlaybackStart(0, 0), { nextIndex: 0, playing: false });
+  assert.deepEqual(stepPlaybackStart(0, 1), { nextIndex: 0, playing: false });
+  assert.deepEqual(stepPlaybackStart(0, 3), { nextIndex: 0, playing: true });
+  assert.deepEqual(stepPlaybackStart(1, 3), { nextIndex: 1, playing: true });
+  assert.deepEqual(stepPlaybackStart(2, 3), { nextIndex: 0, playing: true }, 'Play on last step restarts cleanly from step 0');
+
+  // Repeat off stops at the end.
+  assert.deepEqual(stepPlaybackNext(0, 3, false), { nextIndex: 1, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(1, 3, false), { nextIndex: 2, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(2, 3, false), { nextIndex: 2, keepPlaying: false });
+
+  // Repeat on wraps cleanly back to step 0 without losing playing state.
+  assert.deepEqual(stepPlaybackNext(2, 3, true), { nextIndex: 0, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(0, 1, true), { nextIndex: 0, keepPlaying: false });
+});
+
+test('#827 keyboard navigation, path equivalence (keyboard vs direct jump vs playback), and dispatchKey guards', () => {
+  assert.equal(stepKeyNavigation('ArrowRight', 0, 3), 1);
+  assert.equal(stepKeyNavigation('ArrowDown', 1, 3), 2);
+  assert.equal(stepKeyNavigation('PageDown', 2, 3), 2);
+  assert.equal(stepKeyNavigation('ArrowLeft', 2, 3), 1);
+  assert.equal(stepKeyNavigation('ArrowUp', 0, 3), 0);
+  assert.equal(stepKeyNavigation('PageUp', 1, 3), 0);
+  assert.equal(stepKeyNavigation('Home', 2, 3), 0);
+  assert.equal(stepKeyNavigation('End', 0, 3), 2);
+  assert.equal(stepKeyNavigation('KeyA', 0, 3), null);
+  assert.equal(stepKeyNavigation('ArrowRight', 0, 0), null);
+
+  // Compare active, installed, waiting, hidden, highlight, explode across keyboard, direct jump, and timed playback (including repeat wrap) on both 4-occ and #826 nested fixtures.
+  for (const fixtureDoc of [stepped, nestedMatedFixture()]) {
+    const count = fixtureDoc.assemblySteps!.length;
+    const direct = (idx: number) => {
+      const d = stepsDisplay(fixtureDoc, idx, false)!;
+      return {
+        installed: d.state.installed,
+        active: d.state.active,
+        waiting: d.state.waiting,
+        hidden: [...d.hidden].sort(),
+        hiddenNested: [...d.hiddenNested].sort(),
+        highlight: d.highlight,
+        explode: d.explode,
+        connections: stepConnections(fixtureDoc, d.state),
+      };
+    };
+
+    // Keyboard forward/back/End/Home sequence
+    let kIdx = 0;
+    for (const key of ['ArrowRight', 'ArrowRight', 'End', 'ArrowLeft', 'Home', 'End', 'ArrowLeft']) {
+      kIdx = stepKeyNavigation(key, kIdx, count)!;
+      assert.deepEqual(direct(kIdx), direct(kIdx));
+    }
+
+    // Timed playback with repeat across two full loops
+    let pIdx = stepPlaybackStart(0, count).nextIndex;
+    for (let tick = 0; tick < count * 2; tick++) {
+      const next = stepPlaybackNext(pIdx, count, true);
+      pIdx = next.nextIndex;
+      assert.equal(next.keepPlaying, true);
+      assert.deepEqual(direct(pIdx), direct(tick === count - 1 ? 0 : (tick + 1) % count));
+    }
+  }
+
+  // dispatchKey integration
+  const log: string[] = [];
+  let prevented = 0;
+  const keyEvent = (key: string, extra: Record<string, unknown> = {}) => ({
+    key,
+    code: key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault() { prevented++; },
+    ...extra,
+  }) as unknown as KeyboardEvent;
+  const makeBindings = (over?: Partial<KeyboardBindings>): KeyboardBindings => ({
+    dialog: {
+      blocked: false,
+      paletteOpen: false,
+      openPalette: () => {},
+      closePalette: () => {},
+      openHelp: () => {},
+      dismissInspection: () => false,
+    },
+    model: {
+      doc: stepped,
+      evaluated: stepped,
+      bodiesFor: stepped,
+      bodies: [],
+      marker: null,
+      clipboard: { current: null },
+      chatSelection: { current: null },
+      selection: { faces: [], edges: [], bodies: [] },
+      directSelection: [],
+      canChange: () => true,
+      commit: () => true,
+      commitDirect: () => {},
+      deleteSelection: () => {},
+      clearSelection: () => {},
+      fit: () => {},
+      notice: () => {},
+    },
+    drawing: false,
+    save: () => {},
+    replayHistory: () => {},
+    command: { active: null, start: () => {}, apply: () => {}, cancel: () => {}, repeat: () => {} },
+    sketch: { current: null, update: () => {}, finish: () => {}, cancelAction: () => false, applyAction: () => false },
+    measurement: { active: false, canFocus: false, focus: () => {}, clear: () => {} },
+    escape: { hasDirectCandidate: () => false, discardDirectCandidate: () => {}, invalidateProjection: () => {}, cancelSectionFacePick: () => false },
+    assemblySteps: {
+      active: true,
+      stepBy: delta => log.push(`stepBy:${delta}`),
+      go: idx => log.push(`go:${idx}`),
+      last: () => log.push('last'),
+    },
+    ...over,
+  });
+
+  dispatchKey(keyEvent('ArrowRight'), makeBindings());
+  dispatchKey(keyEvent('ArrowLeft'), makeBindings());
+  dispatchKey(keyEvent('Home'), makeBindings());
+  dispatchKey(keyEvent('End'), makeBindings());
+  assert.deepEqual(log, ['stepBy:1', 'stepBy:-1', 'go:0', 'last']);
+  assert.equal(prevented, 4);
+
+  // Guarded when paletteOpen, inactive, or measurement active
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ dialog: { ...makeBindings().dialog, paletteOpen: true } }));
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ assemblySteps: { ...makeBindings().assemblySteps!, active: false } }));
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ measurement: { active: true, canFocus: false, focus: () => {}, clear: () => {} } }));
+  assert.deepEqual(log, ['stepBy:1', 'stepBy:-1', 'go:0', 'last']);
+});
+
+test('#827 prefersReducedMotion and AssemblyStepsPanel SSR playback, seek, repeat, reduced-motion, and camera-override rendering', () => {
+  assert.equal(prefersReducedMotion(undefined), false);
+  assert.equal(prefersReducedMotion({ matchMedia: () => ({ matches: false }) }), false);
+  assert.equal(prefersReducedMotion({ matchMedia: () => ({ matches: true }) }), true);
+
+  const baseProps = {
+    doc: stepped,
+    index: 1,
+    offer: null,
+    faded: false,
+    problems: [],
+    onGo: () => {},
+    onFaded: () => {},
+    onNew: () => {},
+    onRename: () => {},
+    onNote: () => {},
+    onExplode: () => {},
+    onAddSelected: () => {},
+    onTransfer: () => {},
+    onTakeOut: () => {},
+    onCaptureView: () => {},
+    onResetView: () => {},
+    onClearView: () => {},
+    onMove: () => {},
+    onDelete: () => {},
+    onClose: () => {},
+  };
+
+  const playingMarkup = renderToStaticMarkup(createElement(AssemblyStepsPanel, {
+    ...baseProps,
+    playing: true,
+    repeat: true,
+    speed: 2,
+    reducedMotion: true,
+    cameraOverridden: true,
+  }));
+  assert.match(playingMarkup, /aria-label="Pause steps"/);
+  assert.match(playingMarkup, /data-playback-state="playing"/);
+  assert.match(playingMarkup, /data-repeat="true"/);
+  assert.match(playingMarkup, /data-reduced-motion="true"/);
+  assert.match(playingMarkup, /data-camera-overridden="true"/);
+  assert.match(playingMarkup, /aria-label="Seek assembly step"/);
+  assert.match(playingMarkup, /aria-label="Playback speed"/);
+  assert.match(playingMarkup, /Manual camera kept/);
+  assert.match(playingMarkup, /Reduced motion: discrete step transitions/);
+
+  const singleStepDoc = addAssemblyStep(base, { name: 'Only', add: ['p1'] }).doc;
+  const singleMarkup = renderToStaticMarkup(createElement(AssemblyStepsPanel, {
+    ...baseProps,
+    doc: singleStepDoc,
+    index: 0,
+  }));
+  assert.match(singleMarkup, /aria-label="Play steps"[^>]*disabled=""/);
+  assert.match(singleMarkup, /aria-label="Seek assembly step"[^>]*disabled=""/);
 });

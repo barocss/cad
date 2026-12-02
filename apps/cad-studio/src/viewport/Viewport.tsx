@@ -137,6 +137,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   /** One session-owned camera/mask commit. Visibility is composed by App, never here. */
   inspectionTransaction?: { token: object; camera: RenderCamera } | null;
   onInspectionCamera?(camera: RenderCamera): void;
+  /** Fires when user input or view controls explicitly change the viewport camera. */
+  onUserCameraInteract?(): void;
   curvatureComb?: CurvatureOverlay | null;
   constructionPlanes?: readonly ConstructionPlaneVisual[];
   filletEndpoints?: FilletEndpoints | null;
@@ -429,6 +431,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // move a full frame is drawn with it, the same as before. (One function, kept for the component's life.)
   const settle = useRef(0), requestRef = useRef<() => void>(() => undefined);
   const moving = useRef(() => {
+    ++turning.current;
+    propsRef.current.onUserCameraInteract?.();
     const r = renderer.current; if (!r) return;
     r.interacting = true; window.clearTimeout(settle.current);
     settle.current = window.setTimeout(() => { if (renderer.current) { renderer.current.interacting = false; requestRef.current(); } }, 180);
@@ -600,15 +604,25 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     uploadedDirect.current = { renderer: r, items, selected };
   };
 
-  /** Turns the camera (eased, about a quarter second) to look at the target from direction `from`. */
+  /** Turns the camera (eased, about a quarter second, or instant under prefers-reduced-motion) to look at the target from direction `from`. */
   const turning = useRef(0);
   const lookFrom = (from: Vec3) => {
+    propsRef.current.onUserCameraInteract?.();
     const c = camera.current, y0 = c.yaw, p0 = c.pitch, lim = Math.PI / 2 - 0.0002;
     const pitch = Math.max(-lim, Math.min(lim, Math.asin(Math.max(-1, Math.min(1, from[2]))))), flat = Math.hypot(from[0], from[1]);
     let dy = (flat > 1e-6 ? Math.atan2(from[1], from[0]) : y0) - y0; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     const t0 = performance.now(), id = ++turning.current, r0 = c.roll;
+    const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+    if (reducedMotion()) {
+      c.yaw = y0 + dy; c.pitch = pitch; c.roll = 0; request();
+      return;
+    }
     const step = () => {
       if (id !== turning.current) return;
+      if (reducedMotion()) {
+        c.yaw = y0 + dy; c.pitch = pitch; c.roll = 0; request();
+        return;
+      }
       const t = Math.min(1, (performance.now() - t0) / 260), e = 1 - (1 - t) ** 3;
       c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; c.roll = r0 * (1 - e); request();
       if (t < 1) requestAnimationFrame(step);
@@ -1070,9 +1084,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   useImperativeHandle(ref, () => ({
     camera: camera.current,
     startSketchPrimitiveAt: input.startSketchPrimitiveAt,
-    fit(box) { const b = sourceProps.printActive ? boundsForFit() : box ?? boundsForFit(); if (b) fitBounds(b); request(); },
+    fit(box) { propsRef.current.onUserCameraInteract?.(); const b = sourceProps.printActive ? boundsForFit() : box ?? boundsForFit(); if (b) fitBounds(b); request(); },
     setView(name) {
       ++turning.current;
+      propsRef.current.onUserCameraInteract?.();
       propsRef.current.onHoverScalar?.(null);
       camera.current.setView(name);
       const bounds = boundsForFit();
@@ -1082,7 +1097,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     frameSketch,
     frameActiveSketch,
     faceActiveSketch,
-    toggleOrtho() { setOrthographic(!camera.current.ortho); request(); return camera.current.ortho; },
+    toggleOrtho() { propsRef.current.onUserCameraInteract?.(); setOrthographic(!camera.current.ortho); request(); return camera.current.ortho; },
     getDisplayModeStatus() {
       const status = renderer.current?.getDisplayModeStatus?.() ?? null;
       return instanceDisplayStatus(status, renderer.current, !!propsRef.current.instances?.length);
@@ -1112,7 +1127,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       return () => { if (focusPick.current === done) finishFocusPick(null); };
     },
     getCamera() { const c = camera.current; return { target: [...c.target] as [number, number, number], distance: c.distance, yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho }; },
-    setCamera(v) { const c = camera.current; c.target = [...v.target] as Vec3; c.distance = v.distance; c.yaw = v.yaw; c.pitch = v.pitch; c.fovY = v.fovY; setOrthographic(v.ortho); request(); },
+    setCamera(v) { ++turning.current; const c = camera.current; c.target = [...v.target] as Vec3; c.distance = v.distance; c.yaw = v.yaw; c.pitch = v.pitch; c.roll = 0; c.fovY = v.fovY; setOrthographic(v.ortho); request(); },
     get backend() { return backend; },
     overlayLines() { return renderer.current?.overlayLines?.() ?? {}; },
     overlayTexts() { return renderer.current?.overlayTexts?.() ?? {}; },
@@ -1622,7 +1637,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       />
     ) : null;
     return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{modelDimEditor}{cornerHandle}{errorCallout}
-      {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { camera.current.orbit(dx, dy); request(); }} />}</>;
+      {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { ++turning.current; camera.current.orbit(dx, dy); propsRef.current.onUserCameraInteract?.(); request(); }} />}</>;
   };
 
   const drawOverlay = () => <>{overlay()}{!renderer.current?.setOverlayLabels && !!props.annotations?.length && pmiSvg(props.annotations, props.annotationSelected ?? null)}</>;
