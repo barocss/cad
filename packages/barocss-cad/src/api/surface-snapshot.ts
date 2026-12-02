@@ -1,7 +1,10 @@
 import { validateSurface } from '../core/math.js';
+import { CadNurbsLimits } from '../numeric-policy.js';
 import type { Surface, Point } from '../types.js';
 import type { RawNurbsSurface } from './spec.js';
 import { refuse } from './refusal.js';
+
+const MAX_SURFACE_KNOTS = CadNurbsLimits.maxAxisPoles + CadNurbsLimits.maxDegree + 1;
 
 const FIELDS = ['degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'] as const;
 const invalid = (message: string, label: string): never => { throw refuse('VALUE', `${label}: ${message}`); };
@@ -41,10 +44,10 @@ export function surfaceSnapshot(value: RawNurbsSurface, label = 'thicken surface
   if (keys.length !== FIELDS.length) return invalid('only degreeU, degreeV, knotsU, knotsV, controlPoints and weights are accepted', label);
   for (const key of keys) if (!(FIELDS as readonly string[]).includes(key)) return invalid(`unknown field ${key}`, label);
   const degreeU = numeric(data(value, 'degreeU', label), label), degreeV = numeric(data(value, 'degreeV', label), label);
-  const knotsU = numbers(data(value, 'knotsU', label), 22, label), knotsV = numbers(data(value, 'knotsV', label), 22, label);
-  const sourcePoints = dense(data(value, 'controlPoints', label), 16, label), controlPoints: Point[][] = [];
+  const knotsU = numbers(data(value, 'knotsU', label), MAX_SURFACE_KNOTS, label), knotsV = numbers(data(value, 'knotsV', label), MAX_SURFACE_KNOTS, label);
+  const sourcePoints = dense(data(value, 'controlPoints', label), CadNurbsLimits.maxAxisPoles, label), controlPoints: Point[][] = [];
   for (let u = 0; u < sourcePoints.length; u++) {
-    const sourceRow = dense(sourcePoints[u], 16, label), row: Point[] = [];
+    const sourceRow = dense(sourcePoints[u], CadNurbsLimits.maxAxisPoles, label), row: Point[] = [];
     for (let v = 0; v < sourceRow.length; v++) {
       const point = numbers(sourceRow[v], 3, label);
       if (point.length !== 3) return invalid('a control point must have three coordinates', label);
@@ -52,8 +55,10 @@ export function surfaceSnapshot(value: RawNurbsSurface, label = 'thicken surface
     }
     controlPoints.push(row);
   }
-  const sourceWeights = dense(data(value, 'weights', label), 16, label), weights: number[][] = [];
-  for (let u = 0; u < sourceWeights.length; u++) weights.push(numbers(sourceWeights[u], 16, label));
+  const sourceWeights = dense(data(value, 'weights', label), CadNurbsLimits.maxAxisPoles, label), weights: number[][] = [];
+  for (let u = 0; u < sourceWeights.length; u++) weights.push(numbers(sourceWeights[u], CadNurbsLimits.maxAxisPoles, label));
+  const countU = controlPoints.length, countV = controlPoints[0]?.length ?? 0;
+  if (countU * countV > CadNurbsLimits.maxSurfacePoles) return invalid(`Surface must have at most ${CadNurbsLimits.maxSurfacePoles} control points`, label);
   const snapshot = { degreeU, degreeV, knotsU, knotsV, controlPoints, weights };
   try { validateSurface({ kind: 'surface', id: 'thicken_snapshot', ...snapshot } as Surface); }
   catch (error) { return invalid(error instanceof Error ? error.message : 'invalid NURBS surface', label); }
