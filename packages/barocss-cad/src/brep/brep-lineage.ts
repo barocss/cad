@@ -4,7 +4,7 @@
 // directly in plain JSON on `Brep.lineage` and `CadPartOutput.lineage` across Boolean, Split, Fillet,
 // Chamfer, Shell, and Pattern operations, and provides deterministic forward/backward lineage queries
 // for downstream topological reference resolution.
-import type { Brep, BrepEdge, BrepFace } from './brep-core.js';
+import type { Brep, BrepFace } from './brep-core.js';
 import type { Point } from '../types.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'generated' | 'deleted';
@@ -258,6 +258,17 @@ export function renameLineageTable(
   return { version: 1, entries };
 }
 
+interface BrepTopologyIndex {
+  readonly loops: ReadonlyMap<string, Brep['loops'][number]>;
+  readonly coedgeV0: ReadonlyMap<string, Point>;
+}
+
+interface BrepFingerprint {
+  readonly faces: readonly FaceFingerprint[];
+  readonly edges: readonly EdgeFingerprint[];
+  readonly topology: BrepTopologyIndex;
+}
+
 interface FaceFingerprint {
   readonly key: string;
   readonly id: string;
@@ -267,8 +278,8 @@ interface FaceFingerprint {
   readonly centroid: Point;
   readonly tolerance: number;
   readonly q: number;
-  readonly brep: Brep;
-  readonly faceIndex: number;
+  readonly faceLoops: readonly string[];
+  readonly topology: BrepTopologyIndex;
   vertexHash?: string;
   vertexPoints?: readonly Point[];
 }
@@ -302,12 +313,9 @@ function sameEndpoints(a0: Point, a1: Point, b0: Point, b1: Point, tol: number):
   return (samePoint(a0, b0, tol) && samePoint(a1, b1, tol)) || (samePoint(a0, b1, tol) && samePoint(a1, b0, tol));
 }
 
-const brepFingerprintCache = new WeakMap<Brep, { readonly faces: readonly FaceFingerprint[]; readonly edges: readonly EdgeFingerprint[] }>();
+const brepFingerprintCache = new WeakMap<Brep, BrepFingerprint>();
 
-function fingerprintBrep(brep: Brep): {
-  readonly faces: readonly FaceFingerprint[];
-  readonly edges: readonly EdgeFingerprint[];
-} {
+function fingerprintBrep(brep: Brep): BrepFingerprint {
   const cached = brepFingerprintCache.get(brep);
   if (cached) return cached;
   const vertices = new Map<string, Point>();
@@ -345,6 +353,7 @@ function fingerprintBrep(brep: Brep): {
     if (ei !== undefined) {
       const p0 = c.sense === 'reversed' ? edgeV1[ei] : edgeV0[ei];
       if (p0 !== undefined) coedgeV0.set(c.id, p0);
+      else if (coedgeV0.has(c.id)) coedgeV0.delete(c.id);
       const loop = loops.get(c.loop);
       if (loop) {
         const fk = faceKeyById.get(loop.face);
@@ -365,8 +374,11 @@ function fingerprintBrep(brep: Brep): {
           }
         }
       }
+    } else if (coedgeV0.has(c.id)) {
+      coedgeV0.delete(c.id);
     }
   }
+  const topology: BrepTopologyIndex = { loops, coedgeV0 };
   const q = Math.max(1e-5, maxTol * 20);
   const faces: FaceFingerprint[] = new Array(brep.faces.length);
   for (let i = 0; i < brep.faces.length; i++) {
@@ -397,8 +409,8 @@ function fingerprintBrep(brep: Brep): {
       centroid: [cx / n, cy / n, cz / n],
       tolerance: maxTol,
       q,
-      brep,
-      faceIndex: i,
+      faceLoops: f.loops,
+      topology,
     };
   }
   const edges: EdgeFingerprint[] = new Array(edgeCountTotal);
@@ -406,7 +418,7 @@ function fingerprintBrep(brep: Brep): {
     const e = brep.edges[i];
     const key = entityIdOf(e);
     const p0 = edgeV0[i] ?? (e.curve.controlPoints[0] as Point);
-    const p1 = vertices.get(e.vertices[1]) ?? (e.curve.controlPoints[e.curve.controlPoints.length - 1] as Point);
+    const p1 = edgeV1[i] ?? (e.curve.controlPoints[e.curve.controlPoints.length - 1] as Point);
     const f0 = edgeFace0[i];
     let adjList: string[];
     if (f0 === undefined) {
@@ -428,33 +440,23 @@ function fingerprintBrep(brep: Brep): {
     }
     edges[i] = { key, id: e.id, base: stripPieceSuffix(key), faces: adjList, p0, p1, tolerance: Math.max(maxTol, e.tolerance) };
   }
-  const fp = { faces, edges };
+  const fp: BrepFingerprint = { faces, edges, topology };
   brepFingerprintCache.set(brep, fp);
   return fp;
 }
 
 function faceVertexPoints(fp: FaceFingerprint): readonly Point[] {
   if (fp.vertexPoints !== undefined) return fp.vertexPoints;
-  const brep = fp.brep;
-  const f = brep.faces[fp.faceIndex];
-  const vertices = new Map<string, Point>();
-  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i].point);
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edgeMap = new Map<string, BrepEdge>();
-  for (let i = 0; i < brep.edges.length; i++) edgeMap.set(brep.edges[i].id, brep.edges[i]);
+  const { loops, coedgeV0 } = fp.topology;
+  const faceLoops = fp.faceLoops;
   const pts: Point[] = [];
-  for (let li = 0; li < f.loops.length; li++) {
-    const loop = loops.get(f.loops[li]);
+  for (let li = 0; li < faceLoops.length; li++) {
+    const loop = loops.get(faceLoops[li]);
     if (!loop) continue;
-    for (let ci = 0; ci < loop.coedges.length; ci++) {
-      const ce = coedges.get(loop.coedges[ci]);
-      const edge = ce ? edgeMap.get(ce.edge) : undefined;
-      if (!ce || !edge) continue;
-      const v0 = vertices.get(ce.sense === 'reversed' ? edge.vertices[1] : edge.vertices[0]);
-      if (v0) pts.push(v0);
+    const coIds = loop.coedges;
+    for (let ci = 0; ci < coIds.length; ci++) {
+      const v0 = coedgeV0.get(coIds[ci]);
+      if (v0 !== undefined) pts.push(v0);
     }
   }
   fp.vertexPoints = pts;
@@ -472,6 +474,8 @@ function faceVertexHash(fp: FaceFingerprint): string {
   return hash;
 }
 
+const faceUnchangedUsed = new Uint8Array(32);
+
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   if (a.loopCount !== b.loopCount || a.edgeCount !== b.edgeCount) return false;
   const tol = Math.max(1e-5, a.tolerance * 20, b.tolerance * 20);
@@ -479,11 +483,11 @@ function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   const ptsA = faceVertexPoints(a), ptsB = faceVertexPoints(b);
   if (ptsA.length !== ptsB.length) return false;
   if (ptsA.length <= 32) {
-    const used = new Uint8Array(ptsB.length);
+    faceUnchangedUsed.fill(0, 0, ptsB.length);
     for (let i = 0; i < ptsA.length; i++) {
       let matched = false;
       for (let j = 0; j < ptsB.length; j++) {
-        if (!used[j] && samePoint(ptsA[i], ptsB[j], tol)) { used[j] = 1; matched = true; break; }
+        if (!faceUnchangedUsed[j] && samePoint(ptsA[i], ptsB[j], tol)) { faceUnchangedUsed[j] = 1; matched = true; break; }
       }
       if (!matched) return false;
     }
