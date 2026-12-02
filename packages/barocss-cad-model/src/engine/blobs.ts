@@ -98,12 +98,19 @@ export function fontRefs(doc: StudioDoc, out = new Set<string>()): Set<string> {
 }
 /** Nodes and exact prepared commands anywhere inside an op, including nested apply_ops/propose payloads. */
 function opRefs(v: unknown, out: Set<string>, fontsOnly: boolean): void {
-  if (Array.isArray(v)) { for (const x of v) opRefs(x, out, fontsOnly); return; }
-  if (!v || typeof v !== 'object') return;
+  if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return;
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      if (x && typeof x === 'object') opRefs(x, out, fontsOnly);
+    }
+    return;
+  }
   const o = v as Record<string, unknown>;
   const prepared = preparedFontHash(o);
   if (prepared) out.add(prepared);
   if (o.kind === 'mesh' || o.kind === 'text' || o.kind === 'text-relief' || o.kind === 'surface-emboss') addRefs(o as unknown as ModelNode, out, fontsOnly);
+  if (o.kind === 'mesh') return;
   for (const x of Object.values(o)) if (x && typeof x === 'object') opRefs(x, out, fontsOnly);
 }
 function addRefs(n: ModelNode, out: Set<string>, fontsOnly: boolean): void {

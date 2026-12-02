@@ -4,7 +4,7 @@ import { resolveDim } from './dim';
 import { fontSourceError } from './fontSource';
 
 export function textRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
+  return !!value && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value);
 }
 
 export function textDimension(value: unknown, parameters: Readonly<Record<string, number>>): number | null {

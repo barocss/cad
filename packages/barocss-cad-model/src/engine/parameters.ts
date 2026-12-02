@@ -232,7 +232,7 @@ function exprValidationRefusal(expr: string, from: string, to: string | number, 
 }
 
 function firstFailingDimFieldPath(v: unknown, from: string, to: string | number, prefix = ''): string | undefined {
-  if (!v || typeof v !== 'object') return undefined;
+  if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return undefined;
   if (isDimObject(v)) {
     const next = renameDimParameter(v, from, to);
     return isInvalidSubstitutedExpr(v, next) ? (prefix || 'value') : undefined;
@@ -246,6 +246,7 @@ function firstFailingDimFieldPath(v: unknown, from: string, to: string | number,
     }
     return undefined;
   }
+  if ((v as { kind?: unknown }).kind === 'mesh') return undefined;
   for (const [k, child] of Object.entries(v)) {
     if (k === 'id' || k === 'kind' || k === 'sigs' || k === 'rematched') continue;
     if (!child || typeof child !== 'object') continue;
@@ -286,7 +287,7 @@ export function referencesRenamed(nodes: readonly ModelNode[], from: string, to:
   });
 }
 function renamed(v: unknown, from: string, to: string | number): unknown {
-  if (!v || typeof v !== 'object') return v;
+  if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
   if (isDimObject(v)) {
     const next = renameDimParameter(v, from, to);
     if (isInvalidSubstitutedExpr(v, next)) throw new DimExprValidationError(next.expr, from, to);
@@ -297,14 +298,16 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
     for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= v.slice())[i] = y; }
     return out ?? v;
   }
+  if ((v as { kind?: unknown }).kind === 'mesh') return v;
   let out: Record<string, unknown> | null = null;
   for (const [k, x] of Object.entries(v)) { if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y; }
   return out ?? v;
 }
 function uses(v: unknown, name: string): boolean {
-  if (!v || typeof v !== 'object') return false;
+  if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return false;
   if (isDimObject(v)) return dimUsesParameter(v, name);
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
+  if ((v as { kind?: unknown }).kind === 'mesh') return false;
   for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;
   return false;
 }
