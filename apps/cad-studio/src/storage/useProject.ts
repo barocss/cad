@@ -47,7 +47,7 @@ export interface ProjectCallbacks extends OpenIntentBridge {
   /** Whether an opened file may take the document now (not while a part is edited in place): asked before the project points at it. */
   canOpen?(): boolean;
 }
-interface ProjectTags { part: string | null; sourceSHA256: string | null; log: string | null }
+interface ProjectTags { part: string | null; partSha256?: string | null; sourceSHA256: string | null; log: string | null; logSha256?: string | null }
 export interface ProjectDocumentBinding {
   store: ProjectStore;
   path: string;
@@ -66,7 +66,7 @@ export function useProject(cb: ProjectCallbacks) {
   const [view, setView] = useState<ProjectView>(EMPTY);
   const [recent, setRecent] = useState<DirHandle | null>(null);
   // (The tags read with — not shown, so not state — and the view as the async actions see it.)
-  const tags = useRef<ProjectTags>({ part: null, sourceSHA256: null, log: null });
+  const tags = useRef<ProjectTags>({ part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null });
   const opening = useRef({ serial: 0 }), projectSession = useRef<object>({}), reading = useRef(0);
   const saves = useRef({ path: null as string | null, next: 0, success: 0 });
   const restoring = useRef(0);
@@ -96,15 +96,15 @@ export function useProject(cb: ProjectCallbacks) {
     const loadLog = async (store: ProjectStore, part: string, current?: () => boolean) => {
       const r = await readVersions(store, part);
       if (current && !current()) return;
-      if (r && 'error' in r) { call.current.onError('The versions could not be read', `${r.error} The document itself is unchanged.`); tags.current.log = null; set({ log: null }); return; }
-      tags.current.log = r?.tag ?? null; set({ log: r?.log ?? null });
+      if (r && 'error' in r) { call.current.onError('The versions could not be read', `${r.error} The document itself is unchanged.`); tags.current.log = null; tags.current.logSha256 = null; set({ log: null }); return; }
+      tags.current.log = r?.tag ?? null; tags.current.logSha256 = r?.sha256 ?? null; set({ log: r?.log ?? null });
     };
     const use = async (store: ProjectStore | null, owner: OpenOwner) => {
       if (!store || !currentOpen(owner)) return;
       // Picker, store adoption and refresh retain one request; a late picker must not mint new authority.
       owner.session = projectSession.current = {}; owner.store = store;
       invalidateSaves();
-      tags.current = { part: null, sourceSHA256: null, log: null };
+      tags.current = { part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null };
       set({ ...EMPTY, store });
       await refresh(store, () => currentOpen(owner)).catch(e => { if (currentOpen(owner)) fail('The project could not be read', e); });
     };
@@ -133,11 +133,11 @@ export function useProject(cb: ProjectCallbacks) {
     const currentVersion = (owner: OpenOwner) => currentOpen({ ...owner, scope: undefined });
     /** The log written back; stale receipts and conflict reloads cannot enter another document's project view. */
     const keepLog = async (store: ProjectStore, part: string, log: VersionLog, owner = versionOwner(), expect = tags.current.log,
-      recoverWrite?: () => Promise<boolean>) => {
+      recoverWrite?: () => Promise<boolean>, expectSha256 = tags.current.logSha256) => {
       try {
-        const written = await writeVersions(store, part, log, { expect });
+        const written = await writeVersions(store, part, log, { expect, expectSha256 });
         if (!currentVersion(owner)) return false;
-        tags.current.log = written.tag; set({ log }); return true;
+        tags.current.log = written.tag; tags.current.logSha256 = written.sha256 ?? null; set({ log }); return true;
       } catch (e) {
         const restored = await recoverWrite?.();
         if (!currentVersion(owner)) return false;
@@ -172,7 +172,7 @@ export function useProject(cb: ProjectCallbacks) {
           await use(store, owner);
         } catch (e) { if (currentOpen(owner)) fail('The cloud project could not be opened', e); }
       },
-      close() { beginOpen(); projectSession.current = {}; invalidateSaves(); tags.current = { part: null, sourceSHA256: null, log: null }; set(EMPTY); },
+      close() { beginOpen(); projectSession.current = {}; invalidateSaves(); tags.current = { part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null }; set(EMPTY); },
       documentBinding(): ProjectDocumentBinding | null {
         const { store, part, log } = live.current;
         return store && part ? { store, path: part, tags: { ...tags.current }, log } : null;
@@ -182,7 +182,7 @@ export function useProject(cb: ProjectCallbacks) {
         projectSession.current = {};
         const current = binding?.store === live.current.store ? binding : null;
         invalidateSaves(current?.path ?? null);
-        tags.current = current ? { ...current.tags } : { part: null, sourceSHA256: null, log: null };
+        tags.current = current ? { ...current.tags } : { part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null };
         set({ part: current?.path ?? null, log: current?.log ?? null, offered: null });
       },
       /** A new or external document starts without a project path. */
@@ -216,7 +216,7 @@ export function useProject(cb: ProjectCallbacks) {
           if (accepted) owner.scope = accepted;
           if (!current()) return false;
           invalidateSaves(path);
-          tags.current = { part: r.tag, sourceSHA256: taskSourceSHA(r.bytes), log: null };
+          tags.current = { part: r.tag, partSha256: r.sha256 ?? sha256Hex(r.bytes), sourceSHA256: taskSourceSHA(r.bytes), log: null, logSha256: null };
           set({ part: path, offered: null, log: null });
           owner.path = path;
           await loadLog(store, path, current);
@@ -253,6 +253,7 @@ export function useProject(cb: ProjectCallbacks) {
       /** Saved into the project: over the file it was read from (its tag expected), or as `name` when new there. */
       async save(doc: StudioDoc, name: string, onCurrent?: () => void, versionWrite?: {
         expect: string | null;
+        expectSha256?: string | null;
         didWrite(receipt: StoreFile): void;
       }, cachedBodies?: readonly BodyResult[]) {
         const store = live.current.store; if (!store) return false;
@@ -267,12 +268,16 @@ export function useProject(cb: ProjectCallbacks) {
         const through = preceding?.next ?? 0;
         const checkpoint = preceding?.checkpoint;
         try {
-          const written = await writePart(store, path, doc, { expect: versionWrite ? versionWrite.expect : part ? tags.current.part : null });
+          const written = await writePart(store, path, doc, {
+            expect: versionWrite ? versionWrite.expect : part ? tags.current.part : null,
+            expectSha256: versionWrite ? versionWrite.expectSha256 : part ? tags.current.partSha256 : null,
+          });
           if (cachedBodies?.length) void writeCachedBodies(store, path, doc, cachedBodies);
           versionWrite?.didWrite(written);
           if (!current() || !acceptSaveReceipt(owner, order)) return false;
           // A newer document edit must not leave this file's tag behind its own successful write.
           tags.current.part = written.tag;
+          tags.current.partSha256 = written.sha256 ?? sha256Hex(written.bytes);
           tags.current.sourceSHA256 = taskSourceSHA(written.bytes);
           if (preceding) preceding.boundary = { through, saved: written };
           // A pre-Save request may have completed while the primary file was being written.
@@ -286,8 +291,8 @@ export function useProject(cb: ProjectCallbacks) {
           if (!part) {
             const r = await readVersions(store, path);
             if (!currentSuccess()) return false;
-            if (r && 'error' in r) { call.current.onError('The versions could not be read', `${r.error} The document itself is unchanged.`); tags.current.log = null; set({ log: null }); }
-            else { tags.current.log = r?.tag ?? null; set({ log: r?.log ?? null }); }
+            if (r && 'error' in r) { call.current.onError('The versions could not be read', `${r.error} The document itself is unchanged.`); tags.current.log = null; tags.current.logSha256 = null; set({ log: null }); }
+            else { tags.current.log = r?.tag ?? null; tags.current.logSha256 = r?.sha256 ?? null; set({ log: r?.log ?? null }); }
           }
           const parts = await partsOf(store);
           if (!currentSuccess()) return false;
@@ -375,8 +380,9 @@ export function useProject(cb: ProjectCallbacks) {
         const { store, part } = live.current;
         if (!store) return false;
         const path = part ?? partPathOf(name);
-        let next: VersionLog, expect: string | null, previous: StoreFile | null;
+        let next: VersionLog, expect: string | null, expectSha256: string | null, previous: StoreFile | null;
         const previousTag = part ? tags.current.part : null;
+        const previousSha256 = part ? tags.current.partSha256 : null;
         try {
           // An Open or first Save may not have installed the destination's log yet.
           const stored = await readVersions(store, path);
@@ -384,13 +390,14 @@ export function useProject(cb: ProjectCallbacks) {
           if (stored && 'error' in stored) return fail('No version made', new Error(stored.error));
           const options = { at: now(), name: o.versionName, note: o.note };
           expect = stored?.tag ?? null;
+          expectSha256 = stored && 'sha256' in stored ? stored.sha256 : null;
           const log = stored?.log;
           next = log ? makeVersion(log, doc, options).log : makeVersions(doc, options);
           previous = part ? await store.read(path) : null;
           if (!currentOpen(owner)) return false;
         } catch (e) { return currentOpen(owner) ? fail('No version made', e) : false; }
         let written: StoreFile | undefined;
-        if (!(await actions.save(doc, name, undefined, { expect: previousTag, didWrite: receipt => { written = receipt; } }))) return false;
+        if (!(await actions.save(doc, name, undefined, { expect: previousTag, expectSha256: previousSha256, didWrite: receipt => { written = receipt; } }))) return false;
         // A first Save may assign this session's path. It must not borrow a newer Open or document edit.
         if (!currentOpen({ ...owner, path: undefined }) || live.current.part !== path) return false;
         owner.path = path;
@@ -400,23 +407,24 @@ export function useProject(cb: ProjectCallbacks) {
             // Compare the exact write receipt before restoring the previous bytes.
             const stillBound = () => live.current.store === store && live.current.part === path && tags.current.part === receipt.tag;
             if (previous) {
-              const restored = await store.write(path, previous.bytes, { expect: receipt.tag });
+              const restored = await store.write(path, previous.bytes, { expect: receipt.tag, expectSha256: receipt.sha256 });
               if (stillBound()) {
                 tags.current.part = restored.tag;
+                tags.current.partSha256 = restored.sha256 ?? previous.sha256 ?? sha256Hex(previous.bytes);
                 tags.current.sourceSHA256 = taskSourceSHA(previous.bytes);
               }
             } else {
-              await store.remove(path, { expect: receipt.tag });
+              await store.remove(path, { expect: receipt.tag, expectSha256: receipt.sha256 });
               if (stillBound()) {
                 invalidateSaves();
-                tags.current = { part: null, sourceSHA256: null, log: null };
+                tags.current = { part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null };
                 set({ part: null, log: null, offered: null, parts: live.current.parts.filter(file => file.path !== path) });
                 owner.path = null;
               }
             }
             return true;
           } catch { return false; }
-        } : undefined);
+        } : undefined, expectSha256);
         if (kept) o.onSaved?.();
         return kept;
       },

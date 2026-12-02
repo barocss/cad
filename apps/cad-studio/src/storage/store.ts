@@ -1,14 +1,16 @@
 // CG6 S1 (DA-4): where the studio keeps a project's files — one interface for a folder on disk, a project in this
 // browser and (later) a cloud backend. Paths are the project's own: relative, '/'-separated. Every file carries a tag
-// (a version token: a folder's size and time, a cloud's ETag), and a write may say which tag it expects there, so a file
-// changed meanwhile — by another tab, another program, later another person — is refused, never written over.
+// (a version token: a folder's size and time, a cloud's ETag) and may carry a SHA-256 content digest, and a write may
+// say which tag/digest it expects there, so a file changed meanwhile — by another tab, another program, later another
+// person — is refused, never written over. Same-origin OPFS projects and canonical native folders serialize mutations
+// per project+path with Web Locks; uncoordinated external OS writes during native close remain outside browser lock scope.
 import { BarocssError } from '@barocss/cad/api';
 
 export type StorageCode = 'STORAGE_PATH' | 'STORAGE_CHANGED' | 'STORAGE_DENIED' | 'STORAGE_MISSING' | 'STORAGE_UNAVAILABLE';
 export const refusal = (code: StorageCode, message: string): BarocssError => new BarocssError(code, `[${code}] ${message}`);
 
 export interface StoreEntry { path: string; size: number; tag: string }
-export interface StoreFile { bytes: Uint8Array; tag: string }
+export interface StoreFile { bytes: Uint8Array; tag: string; sha256?: string }
 export interface ProjectStore {
   /** Where it lives: a folder the person picked, the browser's own storage, memory (tests) or a cloud backend later. */
   readonly kind: 'folder' | 'browser' | 'memory' | 'cloud';
@@ -19,13 +21,18 @@ export interface ProjectStore {
   /** A file and its tag, or null when there is none. */
   read(path: string): Promise<StoreFile | null>;
   /**
-   * Writes a file (its folders made). `expect`: the tag the caller read there, or null for "no file yet"; anything else
-   * there is refused, STORAGE_CHANGED. Absent: write whatever is there.
+   * Writes a file (its folders made). `expect`: the tag the caller read there, or null for "no file yet"; `expectSha256`:
+   * optional content digest guarding against same-size/same-timestamp collisions. Anything else there is refused,
+   * STORAGE_CHANGED. Absent: write whatever is there.
    * A browser-project retry may supply a currentness check before writing and before handing bytes to native close.
    */
-  write(path: string, bytes: Uint8Array, o?: { expect?: string | null; isCurrent?(): boolean }): Promise<{ tag: string }>;
-  /** Removes a file. If supplied, expect must match its current tag. */
-  remove(path: string, o?: { expect?: string }): Promise<void>;
+  write(
+    path: string,
+    bytes: Uint8Array,
+    o?: { expect?: string | null; expectSha256?: string | null; isCurrent?(): boolean },
+  ): Promise<{ tag: string; sha256?: string }>;
+  /** Removes a file. If supplied, expect (and optional expectSha256) must match its current state. */
+  remove(path: string, o?: { expect?: string; expectSha256?: string }): Promise<void>;
 }
 
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
