@@ -1,6 +1,6 @@
 // Remove History: freeze a body's evaluated B-rep into one standalone base-feature node in a single undo step.
 import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
-import { bodyKeyFor, featureId, nextSerial, nodeIndexOf } from '../doc/ids';
+import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodeIndexOf, nodesOfName } from '../doc/ids';
 import { bodyKey, leafBodies, parentsOf } from '../doc/graph';
 import { featureLabel } from '../doc/labels';
 import { bodyLookRef, lookKey } from '../doc/lookKey';
@@ -8,9 +8,11 @@ import type { BodyLook, BodyRef, ModelNode } from '../doc/nodeTypes';
 import type { Appearance, RenderSettings } from '../doc/renderTypes';
 import { renumber } from '../doc/renumber';
 import { isConstructionPlaneNode, isSketchNode, isSolidNode, type StudioDoc } from '../doc/types';
+import type { Query, Requirement } from '../doc/domainTypes';
 import { snapshotOf, type BodyResult } from '../engine/evaluate';
 import { bodyKeyOf } from '../engine/part';
 import { refusal } from '../engine/refusal';
+import { isObj, isVec3 } from '../util/guards';
 import { oneBody, refOf } from './bodyRef';
 import type { Command } from './commands';
 
@@ -104,6 +106,519 @@ function drivenDimBodyRefs(spec: NonNullable<StudioDoc['drivenDimensions']>[stri
   return spec.kind === 'face-distance'
     ? [{ body: spec.a.body, entityKind: 'face', name: spec.a.face }, { body: spec.b.body, entityKind: 'face', name: spec.b.face }]
     : [{ body: spec.target.body, entityKind: 'edge', name: spec.target.edge }];
+}
+
+type RebindResult<T> = { ok: true; value: T; changed: boolean } | { ok: false; reason: string };
+
+interface RequirementRebindContext {
+  readonly doc: StudioDoc;
+  readonly targetRef: BodyRef;
+  readonly oldBodyKey: string;
+  readonly oldLookKey: string;
+  readonly newBodyKey: string;
+  readonly frozenName: string;
+  readonly toRemove: ReadonlySet<number>;
+  readonly removedIds: ReadonlySet<string>;
+  readonly removedBodyKeys: ReadonlySet<string>;
+  readonly survivingBodyKeys: ReadonlySet<string>;
+  readonly mapIndex: (oldIndex: number) => number;
+}
+
+const STABILITY_CHECK_KEYS = new Set(['kind', 'minMarginMm', 'datumZ', 'includeInstances']);
+const PREDICATE_KEYS = new Set(['op', 'query', 'value', 'tol', 'min', 'max', 'unit']);
+const BETWEEN_KEYS = new Set(['between']);
+const FEATURE_SELECTOR_KEYS = new Set(['feature', 'role', 'on', 'all']);
+const NORMAL_SELECTOR_KEYS = new Set(['normal', 'pick', 'on', 'all']);
+
+const QUERY_ALLOWED_KEYS: Readonly<Record<Query['fn'], ReadonlySet<string>>> = {
+  bbox: new Set(['fn', 'axis', 'body']),
+  volume: new Set(['fn', 'body']),
+  mass: new Set(['fn', 'body']),
+  count_solids: new Set(['fn']),
+  count_faces_of_kind: new Set(['fn', 'kind', 'body']),
+  distance_between: new Set(['fn', 'a', 'b']),
+  radius: new Set(['fn', 'face']),
+  hole_diameter: new Set(['fn', 'face']),
+  radial_wall: new Set(['fn', 'a', 'b']),
+  planar_wall: new Set(['fn', 'a', 'b']),
+  min_wall: new Set(['fn', 'body']),
+  draft_min: new Set(['fn', 'body', 'pull']),
+  clearance: new Set(['fn', 'a', 'b']),
+  gear_center_distance: new Set(['fn', 'a', 'b']),
+  gear_backlash: new Set(['fn', 'a', 'b']),
+  gear_contact_ratio: new Set(['fn', 'a', 'b']),
+  gear_clearance: new Set(['fn', 'a', 'b']),
+  library_check: new Set(['fn', 'feature', 'check']),
+  hole_alignment: new Set(['fn', 'board', 'features']),
+  overhang_area: new Set(['fn', 'body', 'direction']),
+  print_rule: new Set(['fn', 'rule', 'direction']),
+  subd_deviation: new Set(['fn', 'body', 'at']),
+  keepout: new Set(['fn', 'keepout', 'body']),
+  datum_distance: new Set(['fn', 'datum', 'face']),
+  stability: new Set(['fn', 'minMarginMm', 'datumZ', 'includeInstances']),
+};
+
+function unexpectedKey(obj: Record<string, unknown>, allowed: ReadonlySet<string>): string | null {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) return key;
+  }
+  return null;
+}
+
+function failReq(reqId: string, detail: string): { ok: false; reason: string } {
+  return { ok: false, reason: `Requirement "${reqId}" ${detail}` };
+}
+
+function isNonEmptyTrimmedString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.trim() === value;
+}
+
+function rebindBodyKeyOperand(rawKey: unknown, reqId: string, ctx: RequirementRebindContext): RebindResult<string> {
+  if (!isNonEmptyTrimmedString(rawKey)) {
+    return failReq(reqId, `has an invalid body reference ${JSON.stringify(rawKey)} and cannot safely rebind across Remove History.`);
+  }
+  if (rawKey === ctx.oldBodyKey) {
+    return { ok: true, value: ctx.newBodyKey, changed: true };
+  }
+  if (rawKey === ctx.newBodyKey) {
+    return failReq(reqId, `already references target body key "${ctx.newBodyKey}" and cannot safely rebind across Remove History.`);
+  }
+  if (rawKey === ctx.oldLookKey) {
+    return failReq(reqId, `references collapsed root key "${rawKey}" instead of body "${ctx.oldBodyKey}" and cannot safely rebind across Remove History.`);
+  }
+  if (ctx.removedBodyKeys.has(rawKey)) {
+    return failReq(reqId, `references body "${rawKey}" on a collapsed feature and cannot safely rebind across Remove History.`);
+  }
+  const nodeRef = bodyNodeOf(ctx.doc.nodes, rawKey);
+  if (nodeRef && (ctx.toRemove.has(nodeRef.node) || nodeRef.node === ctx.targetRef.node)) {
+    return failReq(reqId, `references body "${rawKey}" on collapsed feature ${featureId(ctx.doc.nodes, nodeRef.node)} and cannot safely rebind across Remove History.`);
+  }
+  if (/^b0\d+/.test(rawKey)) {
+    return failReq(reqId, `uses non-canonical body key "${rawKey}" and cannot safely rebind across Remove History.`);
+  }
+  if (!ctx.survivingBodyKeys.has(rawKey) && rawKey === ctx.frozenName) {
+    return failReq(reqId, `references body name "${rawKey}" instead of a canonical body key and cannot safely rebind across Remove History.`);
+  }
+  if (!ctx.survivingBodyKeys.has(rawKey) && !/^(?:b(?:0|[1-9]\d*)(?:_.+)?|bead_.+)$/.test(rawKey)) {
+    return failReq(reqId, `uses non-canonical body reference "${rawKey}" and cannot safely rebind across Remove History.`);
+  }
+  return { ok: true, value: rawKey, changed: false };
+}
+
+function rebindFaceSelector(
+  sel: unknown,
+  reqId: string,
+  ctx: RequirementRebindContext,
+  allowEdge: boolean,
+): RebindResult<unknown> {
+  if (typeof sel === 'string') {
+    if (!sel.trim()) {
+      return failReq(reqId, 'has an empty face or edge reference and cannot safely rebind across Remove History.');
+    }
+    if (sel === ctx.oldBodyKey || sel === ctx.oldLookKey) {
+      return failReq(reqId, `references body key "${sel}" where a face or edge name is required and cannot safely rebind across Remove History.`);
+    }
+    return { ok: true, value: sel, changed: false };
+  }
+  if (!isObj(sel)) {
+    return failReq(reqId, `uses an unsupported selector ${JSON.stringify(sel)} and cannot safely rebind across Remove History.`);
+  }
+  if ('between' in sel) {
+    if (!allowEdge) {
+      return failReq(reqId, 'uses an edge selector where a face is required and cannot safely rebind across Remove History.');
+    }
+    const extra = unexpectedKey(sel, BETWEEN_KEYS);
+    if (extra) return failReq(reqId, `has unexpected edge-selector field "${extra}" and cannot safely rebind across Remove History.`);
+    if (!Array.isArray(sel.between) || sel.between.length !== 2) {
+      return failReq(reqId, 'has a malformed "between" selector and cannot safely rebind across Remove History.');
+    }
+    const first = rebindFaceSelector(sel.between[0], reqId, ctx, false);
+    if (!first.ok) return first;
+    const second = rebindFaceSelector(sel.between[1], reqId, ctx, false);
+    if (!second.ok) return second;
+    if (!first.changed && !second.changed) return { ok: true, value: sel, changed: false };
+    return { ok: true, value: { between: [first.value, second.value] }, changed: true };
+  }
+  if ('feature' in sel) {
+    if ('normal' in sel) {
+      return failReq(reqId, 'combines feature and normal selectors ambiguously and cannot safely rebind across Remove History.');
+    }
+    const extra = unexpectedKey(sel, FEATURE_SELECTOR_KEYS);
+    if (extra) return failReq(reqId, `has unexpected selector field "${extra}" and cannot safely rebind across Remove History.`);
+    if (typeof sel.role !== 'string' || !sel.role.trim()) {
+      return failReq(reqId, 'has a feature selector without a valid role and cannot safely rebind across Remove History.');
+    }
+    if (sel.all !== undefined && typeof sel.all !== 'boolean') {
+      return failReq(reqId, 'has a non-boolean "all" selector flag and cannot safely rebind across Remove History.');
+    }
+    let nextFeature: number | string;
+    if (typeof sel.feature === 'number') {
+      if (!Number.isInteger(sel.feature) || sel.feature < 0 || sel.feature >= ctx.doc.nodes.length) {
+        return failReq(reqId, `selects out-of-range feature index ${String(sel.feature)} and cannot safely rebind across Remove History.`);
+      }
+      if (ctx.toRemove.has(sel.feature)) {
+        return failReq(reqId, `selects collapsed feature ${featureId(ctx.doc.nodes, sel.feature)} and cannot safely rebind across Remove History.`);
+      }
+      nextFeature = ctx.mapIndex(sel.feature);
+    } else if (isNonEmptyTrimmedString(sel.feature)) {
+      const idx = nodeIndexOf(ctx.doc.nodes, sel.feature);
+      if (idx < 0 || ctx.toRemove.has(idx)) {
+        return failReq(reqId, `selects ${idx < 0 ? 'missing' : 'collapsed'} feature "${sel.feature}" and cannot safely rebind across Remove History.`);
+      }
+      nextFeature = sel.feature;
+    } else {
+      return failReq(reqId, 'has an invalid feature selector and cannot safely rebind across Remove History.');
+    }
+    if (sel.on !== undefined) {
+      const onRes = rebindBodyKeyOperand(sel.on, reqId, ctx);
+      if (!onRes.ok) return onRes;
+      if (onRes.changed) {
+        return failReq(reqId, `pairs non-collapsed feature "${String(sel.feature)}" with frozen body "${ctx.oldBodyKey}" and cannot safely rebind across Remove History.`);
+      }
+    }
+    if (nextFeature !== sel.feature) {
+      return { ok: true, value: { ...sel, feature: nextFeature }, changed: true };
+    }
+    return { ok: true, value: sel, changed: false };
+  }
+  if ('normal' in sel) {
+    const extra = unexpectedKey(sel, NORMAL_SELECTOR_KEYS);
+    if (extra) return failReq(reqId, `has unexpected selector field "${extra}" and cannot safely rebind across Remove History.`);
+    if (!isVec3(sel.normal) || Math.hypot(sel.normal[0], sel.normal[1], sel.normal[2]) <= 0) {
+      return failReq(reqId, 'has an invalid normal vector and cannot safely rebind across Remove History.');
+    }
+    if (sel.pick !== undefined && sel.pick !== 'max' && sel.pick !== 'min') {
+      return failReq(reqId, `has invalid selector pick "${String(sel.pick)}" and cannot safely rebind across Remove History.`);
+    }
+    if (sel.all !== undefined && typeof sel.all !== 'boolean') {
+      return failReq(reqId, 'has a non-boolean "all" selector flag and cannot safely rebind across Remove History.');
+    }
+    if (sel.on !== undefined) {
+      const onRes = rebindBodyKeyOperand(sel.on, reqId, ctx);
+      if (!onRes.ok) return onRes;
+      if (onRes.changed) {
+        return { ok: true, value: { ...sel, on: onRes.value }, changed: true };
+      }
+    }
+    return { ok: true, value: sel, changed: false };
+  }
+  return failReq(reqId, 'uses an unrecognized selector and cannot safely rebind across Remove History.');
+}
+
+function rebindQuery(rawQuery: Record<string, unknown>, reqId: string, ctx: RequirementRebindContext): RebindResult<Query> {
+  const fn = rawQuery.fn;
+  if (typeof fn !== 'string' || !Object.hasOwn(QUERY_ALLOWED_KEYS, fn)) {
+    return failReq(reqId, `uses unrecognized query "${String(fn)}" and cannot safely rebind across Remove History.`);
+  }
+  const typedFn = fn as Query['fn'];
+  const extra = unexpectedKey(rawQuery, QUERY_ALLOWED_KEYS[typedFn]);
+  if (extra) {
+    return failReq(reqId, `has unexpected ${typedFn} field "${extra}" and cannot safely rebind across Remove History.`);
+  }
+
+  const rebindOptionalBody = (): RebindResult<Query> => {
+    if (rawQuery.body === undefined) return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    const bodyRes = rebindBodyKeyOperand(rawQuery.body, reqId, ctx);
+    if (!bodyRes.ok) return bodyRes;
+    return bodyRes.changed
+      ? { ok: true, value: { ...rawQuery, body: bodyRes.value } as unknown as Query, changed: true }
+      : { ok: true, value: rawQuery as unknown as Query, changed: false };
+  };
+
+  switch (typedFn) {
+    case 'bbox':
+      if (rawQuery.axis !== 'x' && rawQuery.axis !== 'y' && rawQuery.axis !== 'z') {
+        return failReq(reqId, `has invalid bbox axis "${String(rawQuery.axis)}" and cannot safely rebind across Remove History.`);
+      }
+      return rebindOptionalBody();
+    case 'volume':
+    case 'mass':
+    case 'min_wall':
+      return rebindOptionalBody();
+    case 'count_faces_of_kind':
+      if (rawQuery.kind !== 'plane' && rawQuery.kind !== 'curved') {
+        return failReq(reqId, `has invalid face kind "${String(rawQuery.kind)}" and cannot safely rebind across Remove History.`);
+      }
+      return rebindOptionalBody();
+    case 'draft_min':
+      if (rawQuery.pull !== undefined && !isVec3(rawQuery.pull)) {
+        return failReq(reqId, 'has an invalid draft pull direction and cannot safely rebind across Remove History.');
+      }
+      return rebindOptionalBody();
+    case 'overhang_area':
+      if (rawQuery.direction !== undefined && !isVec3(rawQuery.direction)) {
+        return failReq(reqId, 'has an invalid overhang direction and cannot safely rebind across Remove History.');
+      }
+      return rebindOptionalBody();
+    case 'keepout':
+      if (!isNonEmptyTrimmedString(rawQuery.keepout)) {
+        return failReq(reqId, 'has an invalid keepout id and cannot safely rebind across Remove History.');
+      }
+      return rebindOptionalBody();
+    case 'subd_deviation': {
+      if (rawQuery.at !== undefined && rawQuery.at !== 'all' && rawQuery.at !== 'crease') {
+        return failReq(reqId, `has invalid subd_deviation scope "${String(rawQuery.at)}" and cannot safely rebind across Remove History.`);
+      }
+      const targetHasSubd = [...ctx.toRemove].some(i => ctx.doc.nodes[i]?.kind === 'subd');
+      const otherActiveSubd = ctx.doc.nodes.some((n, i) => !ctx.toRemove.has(i) && !n.suppressed && n.kind === 'subd');
+      if (rawQuery.body === undefined) {
+        if (targetHasSubd && !otherActiveSubd) {
+          return failReq(reqId, 'measures SubD deviation on a body whose SubD metadata is removed by Remove History.');
+        }
+        return { ok: true, value: rawQuery as unknown as Query, changed: false };
+      }
+      const bodyRes = rebindBodyKeyOperand(rawQuery.body, reqId, ctx);
+      if (!bodyRes.ok) return bodyRes;
+      if (bodyRes.changed && targetHasSubd) {
+        return failReq(reqId, 'measures SubD deviation on the frozen body whose SubD metadata is removed by Remove History.');
+      }
+      return bodyRes.changed
+        ? { ok: true, value: { ...rawQuery, body: bodyRes.value } as unknown as Query, changed: true }
+        : { ok: true, value: rawQuery as unknown as Query, changed: false };
+    }
+    case 'clearance': {
+      const aRes = rebindBodyKeyOperand(rawQuery.a, reqId, ctx);
+      if (!aRes.ok) return aRes;
+      const bRes = rebindBodyKeyOperand(rawQuery.b, reqId, ctx);
+      if (!bRes.ok) return bRes;
+      if (!aRes.changed && !bRes.changed) return { ok: true, value: rawQuery as unknown as Query, changed: false };
+      return { ok: true, value: { ...rawQuery, a: aRes.value, b: bRes.value } as unknown as Query, changed: true };
+    }
+    case 'distance_between': {
+      const aRes = rebindFaceSelector(rawQuery.a, reqId, ctx, true);
+      if (!aRes.ok) return aRes;
+      const bRes = rebindFaceSelector(rawQuery.b, reqId, ctx, true);
+      if (!bRes.ok) return bRes;
+      if (!aRes.changed && !bRes.changed) return { ok: true, value: rawQuery as unknown as Query, changed: false };
+      return { ok: true, value: { ...rawQuery, a: aRes.value, b: bRes.value } as unknown as Query, changed: true };
+    }
+    case 'radius':
+    case 'hole_diameter': {
+      const faceRes = rebindFaceSelector(rawQuery.face, reqId, ctx, false);
+      if (!faceRes.ok) return faceRes;
+      if (!faceRes.changed) return { ok: true, value: rawQuery as unknown as Query, changed: false };
+      return { ok: true, value: { ...rawQuery, face: faceRes.value } as unknown as Query, changed: true };
+    }
+    case 'datum_distance': {
+      if (!isNonEmptyTrimmedString(rawQuery.datum)) {
+        return failReq(reqId, 'has an invalid datum id and cannot safely rebind across Remove History.');
+      }
+      const faceRes = rebindFaceSelector(rawQuery.face, reqId, ctx, false);
+      if (!faceRes.ok) return faceRes;
+      if (!faceRes.changed) return { ok: true, value: rawQuery as unknown as Query, changed: false };
+      return { ok: true, value: { ...rawQuery, face: faceRes.value } as unknown as Query, changed: true };
+    }
+    case 'radial_wall':
+    case 'planar_wall': {
+      if (!isNonEmptyTrimmedString(rawQuery.a) || !isNonEmptyTrimmedString(rawQuery.b) || rawQuery.a === rawQuery.b) {
+        return failReq(reqId, `has invalid ${typedFn} face operands and cannot safely rebind across Remove History.`);
+      }
+      const touchesRemoved = nodesOfName(ctx.doc.nodes, rawQuery.a).some(i => ctx.toRemove.has(i))
+        || nodesOfName(ctx.doc.nodes, rawQuery.b).some(i => ctx.toRemove.has(i));
+      if (touchesRemoved) {
+        return failReq(reqId, `checks ${typedFn} on collapsed feature faces, which cannot be evaluated on a base feature.`);
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    }
+    case 'gear_center_distance':
+    case 'gear_backlash':
+    case 'gear_contact_ratio':
+    case 'gear_clearance': {
+      if (!isNonEmptyTrimmedString(rawQuery.a) || !isNonEmptyTrimmedString(rawQuery.b)) {
+        return failReq(reqId, `has invalid ${typedFn} gear operands and cannot safely rebind across Remove History.`);
+      }
+      for (const gearId of [rawQuery.a, rawQuery.b]) {
+        const idx = nodeIndexOf(ctx.doc.nodes, gearId);
+        if (ctx.removedIds.has(gearId) || (idx >= 0 && ctx.toRemove.has(idx)) || gearId === ctx.oldBodyKey || gearId === ctx.oldLookKey) {
+          return failReq(reqId, `references collapsed gear feature "${gearId}" and cannot safely rebind across Remove History.`);
+        }
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    }
+    case 'library_check': {
+      if (!isNonEmptyTrimmedString(rawQuery.feature) || !isNonEmptyTrimmedString(rawQuery.check)) {
+        return failReq(reqId, 'has invalid library_check operands and cannot safely rebind across Remove History.');
+      }
+      const idx = nodeIndexOf(ctx.doc.nodes, rawQuery.feature);
+      if (ctx.removedIds.has(rawQuery.feature) || (idx >= 0 && ctx.toRemove.has(idx)) || rawQuery.feature === ctx.oldBodyKey || rawQuery.feature === ctx.oldLookKey) {
+        return failReq(reqId, `references collapsed library feature "${rawQuery.feature}" and cannot safely rebind across Remove History.`);
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    }
+    case 'hole_alignment': {
+      if (!isNonEmptyTrimmedString(rawQuery.board)) {
+        return failReq(reqId, 'has an invalid board target for hole_alignment and cannot safely rebind across Remove History.');
+      }
+      if ((rawQuery.board === ctx.oldBodyKey || rawQuery.board === ctx.oldLookKey)
+        && !ctx.doc.instances?.some(inst => inst.id === rawQuery.board)) {
+        return failReq(reqId, `uses body key "${rawQuery.board}" as a hole_alignment board and cannot safely rebind across Remove History.`);
+      }
+      if (rawQuery.features !== undefined) {
+        if (!Array.isArray(rawQuery.features) || rawQuery.features.some(id => !isNonEmptyTrimmedString(id))) {
+          return failReq(reqId, 'has invalid feature IDs in hole_alignment and cannot safely rebind across Remove History.');
+        }
+        for (const fid of rawQuery.features) {
+          const idx = nodeIndexOf(ctx.doc.nodes, fid);
+          if (ctx.removedIds.has(fid) || (idx >= 0 && ctx.toRemove.has(idx))) {
+            return failReq(reqId, `references collapsed standoff feature "${fid}" and cannot safely rebind across Remove History.`);
+          }
+        }
+      } else {
+        for (const i of ctx.toRemove) {
+          const node = ctx.doc.nodes[i];
+          if (node?.kind === 'library' && !node.suppressed && node.placement
+            && node.interfaces.some(itf => itf.id === 'screw' || itf.role === 'pcb-mount')) {
+            return failReq(reqId, `depends on collapsed library feature ${featureId(ctx.doc.nodes, i)} for hole_alignment and cannot safely rebind across Remove History.`);
+          }
+        }
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    }
+    case 'count_solids':
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    case 'print_rule':
+      if (!isNonEmptyTrimmedString(rawQuery.rule)) {
+        return failReq(reqId, 'has an invalid print_rule name and cannot safely rebind across Remove History.');
+      }
+      if (rawQuery.direction !== undefined && !isVec3(rawQuery.direction)) {
+        return failReq(reqId, 'has an invalid print_rule direction and cannot safely rebind across Remove History.');
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+    case 'stability':
+      if ((rawQuery.minMarginMm !== undefined && (typeof rawQuery.minMarginMm !== 'number' || !Number.isFinite(rawQuery.minMarginMm)))
+        || (rawQuery.datumZ !== undefined && (typeof rawQuery.datumZ !== 'number' || !Number.isFinite(rawQuery.datumZ)))
+        || (rawQuery.includeInstances !== undefined && typeof rawQuery.includeInstances !== 'boolean')) {
+        return failReq(reqId, 'has invalid stability parameters and cannot safely rebind across Remove History.');
+      }
+      return { ok: true, value: rawQuery as unknown as Query, changed: false };
+  }
+}
+
+function rebindRequirements(
+  doc: StudioDoc,
+  params: Omit<RequirementRebindContext, 'doc' | 'removedIds' | 'removedBodyKeys'>,
+): { ok: true; requirements: Requirement[] | undefined } | { ok: false; reason: string } {
+  if (doc.requirements === undefined) return { ok: true, requirements: undefined };
+  if (!Array.isArray(doc.requirements)) {
+    return { ok: false, reason: 'Document requirements list is invalid and cannot be preserved across Remove History.' };
+  }
+  const removedIds = new Set<string>();
+  const removedBodyKeys = new Set<string>();
+  for (const idx of params.toRemove) {
+    removedIds.add(featureId(doc.nodes, idx));
+    if (idx !== params.targetRef.node) {
+      removedBodyKeys.add(bodyKeyFor(doc.nodes, idx));
+    }
+  }
+  const ctx: RequirementRebindContext = { ...params, doc, removedIds, removedBodyKeys };
+  const seenIds = new Set<string>();
+  let anyChanged = false;
+  const nextRequirements: Requirement[] = [];
+
+  for (let i = 0; i < doc.requirements.length; i++) {
+    const rawReq = doc.requirements[i] as unknown;
+    const reqLabel = isObj(rawReq) && typeof rawReq.id === 'string' && rawReq.id.trim() ? rawReq.id : `requirements[${i}]`;
+    if (!isObj(rawReq) || !isNonEmptyTrimmedString(rawReq.id) || typeof rawReq.source !== 'string' || typeof rawReq.hard !== 'boolean') {
+      return failReq(reqLabel, 'is malformed and cannot safely rebind across Remove History.');
+    }
+    if (seenIds.has(rawReq.id)) {
+      return failReq(rawReq.id, 'is duplicated and cannot safely rebind across Remove History.');
+    }
+    seenIds.add(rawReq.id);
+    if (rawReq.invariant === true && (typeof rawReq.invariant_reason !== 'string' || !rawReq.invariant_reason)) {
+      return failReq(rawReq.id, 'is missing invariant_reason and cannot safely rebind across Remove History.');
+    }
+    const rawCheck = rawReq.check;
+    if (!isObj(rawCheck)) {
+      return failReq(rawReq.id, 'has a malformed check and cannot safely rebind across Remove History.');
+    }
+    if ('kind' in rawCheck) {
+      const extra = unexpectedKey(rawCheck, STABILITY_CHECK_KEYS);
+      if (rawCheck.kind !== 'stability' || extra
+        || (rawCheck.minMarginMm !== undefined && (typeof rawCheck.minMarginMm !== 'number' || !Number.isFinite(rawCheck.minMarginMm)))
+        || (rawCheck.datumZ !== undefined && (typeof rawCheck.datumZ !== 'number' || !Number.isFinite(rawCheck.datumZ)))
+        || (rawCheck.includeInstances !== undefined && typeof rawCheck.includeInstances !== 'boolean')) {
+        return failReq(rawReq.id, 'has an unsupported check kind or parameter and cannot safely rebind across Remove History.');
+      }
+      nextRequirements.push(rawReq as unknown as Requirement);
+      continue;
+    }
+    const extraPred = unexpectedKey(rawCheck, PREDICATE_KEYS);
+    if (extraPred) {
+      return failReq(rawReq.id, `has unexpected predicate field "${extraPred}" and cannot safely rebind across Remove History.`);
+    }
+    const op = rawCheck.op;
+    if (op !== '==' && op !== '<=' && op !== '>=' && op !== 'between') {
+      return failReq(rawReq.id, `has invalid predicate operator "${String(op)}" and cannot safely rebind across Remove History.`);
+    }
+    for (const k of ['value', 'tol', 'min', 'max'] as const) {
+      const v = rawCheck[k];
+      if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
+        return failReq(rawReq.id, `has non-numeric "${k}" and cannot safely rebind across Remove History.`);
+      }
+    }
+    if (op === 'between' ? rawCheck.min === undefined || rawCheck.max === undefined : rawCheck.value === undefined) {
+      return failReq(rawReq.id, 'is missing its comparison limit and cannot safely rebind across Remove History.');
+    }
+    if (rawCheck.unit !== undefined && typeof rawCheck.unit !== 'string') {
+      return failReq(rawReq.id, 'has a non-string unit and cannot safely rebind across Remove History.');
+    }
+    if (!isObj(rawCheck.query)) {
+      return failReq(rawReq.id, 'has a malformed query and cannot safely rebind across Remove History.');
+    }
+    const queryRes = rebindQuery(rawCheck.query, rawReq.id, ctx);
+    if (!queryRes.ok) return queryRes;
+    if (queryRes.changed) {
+      anyChanged = true;
+      nextRequirements.push({
+        ...(rawReq as unknown as Requirement),
+        check: { ...(rawCheck as unknown as Extract<Requirement['check'], { query: Query }>), query: queryRes.value },
+      });
+    } else {
+      nextRequirements.push(rawReq as unknown as Requirement);
+    }
+  }
+
+  return { ok: true, requirements: anyChanged ? nextRequirements : doc.requirements };
+}
+
+function computeNodeIndexPlan(
+  nodes: readonly ModelNode[],
+  targetRef: BodyRef,
+  toRemove: ReadonlySet<number>,
+): {
+  indexMap: Map<number, number>;
+  keptOldIndices: number[];
+  newBaseIndex: number;
+  mapIndex: (oldIndex: number) => number;
+} {
+  // Preserve topological ordering of surviving nodes while replacing `targetRef.node` in place.
+  const indexMap = new Map<number, number>();
+  const keptOldIndices: number[] = [];
+  let newBaseIndex = -1;
+  let cursor = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    if (i === targetRef.node) {
+      indexMap.set(i, cursor);
+      newBaseIndex = cursor;
+      keptOldIndices.push(i);
+      cursor++;
+    } else if (toRemove.has(i)) {
+      indexMap.set(i, -1);
+    } else {
+      indexMap.set(i, cursor);
+      keptOldIndices.push(i);
+      cursor++;
+    }
+  }
+  const mapIndex = (oldIndex: number): number => {
+    const mapped = indexMap.get(oldIndex);
+    if (mapped === undefined || mapped < 0) {
+      throw refusal('REMOVE_HISTORY_DEPENDENCY', `Internal error: surviving feature references removed node ${oldIndex}.`);
+    }
+    return mapped;
+  };
+  return { indexMap, keptOldIndices, newBaseIndex, mapIndex };
 }
 
 /**
@@ -229,6 +744,42 @@ export function analyzeRemoveHistory(doc: StudioDoc, targetRef: BodyRef, targetF
     }
   }
 
+  if (doc.requirements !== undefined) {
+    const oldBodyKey = bodyKey(targetRef, nodes);
+    const rootRef = bodyLookRef(nodes, targetRef);
+    const oldLookKey = bodyKey(rootRef, nodes);
+    const oldLook = mergeLooks(doc.bodies?.[oldLookKey], oldLookKey === oldBodyKey ? undefined : doc.bodies?.[oldBodyKey]);
+    const rootNode = nodes[rootRef.node];
+    const frozenName = oldLook?.name?.trim()
+      || featureLabel(rootNode ?? targetNode, rootNode ? rootRef.node : targetRef.node, nodes);
+    const newBodyKey = `b${nextSerial(doc)}`;
+    const { mapIndex } = computeNodeIndexPlan(nodes, targetRef, toRemove);
+    const survivingBodyKeys = new Set<string>([
+      newBodyKey,
+      ...leaves
+        .filter(l => l.node !== targetRef.node || l.side !== targetRef.side)
+        .map(l => bodyKeyFor(nodes, l.node, l.side)),
+    ]);
+    const reqPlan = rebindRequirements(doc, {
+      targetRef,
+      oldBodyKey,
+      oldLookKey,
+      newBodyKey,
+      frozenName,
+      toRemove,
+      survivingBodyKeys,
+      mapIndex,
+    });
+    if (!reqPlan.ok) {
+      return {
+        ok: false,
+        code: 'REMOVE_HISTORY_DEPENDENCY',
+        title: 'Cannot remove history: requirement dependency',
+        reason: reqPlan.reason,
+      };
+    }
+  }
+
   return { ok: true, targetRef, toRemove, keptShared };
 }
 
@@ -333,33 +884,7 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
     units: capturedBrep.lengthUnit,
   };
 
-  // Preserve topological ordering of surviving nodes while replacing `targetRef.node` in place.
-  const indexMap = new Map<number, number>();
-  const keptOldIndices: number[] = [];
-  let newBaseIndex = -1;
-  let cursor = 0;
-  for (let i = 0; i < doc.nodes.length; i++) {
-    if (i === targetRef.node) {
-      indexMap.set(i, cursor);
-      newBaseIndex = cursor;
-      keptOldIndices.push(i);
-      cursor++;
-    } else if (analysis.toRemove.has(i)) {
-      indexMap.set(i, -1);
-    } else {
-      indexMap.set(i, cursor);
-      keptOldIndices.push(i);
-      cursor++;
-    }
-  }
-
-  const mapIndex = (oldIndex: number): number => {
-    const mapped = indexMap.get(oldIndex);
-    if (mapped === undefined || mapped < 0) {
-      throw refusal('REMOVE_HISTORY_DEPENDENCY', `Internal error: surviving feature references removed node ${oldIndex}.`);
-    }
-    return mapped;
-  };
+  const { keptOldIndices, newBaseIndex, mapIndex } = computeNodeIndexPlan(doc.nodes, targetRef, analysis.toRemove);
 
   const newNodes: ModelNode[] = keptOldIndices.map(oldIndex =>
     oldIndex === targetRef.node ? baseNode : renumber(doc.nodes[oldIndex], mapIndex));
@@ -448,6 +973,18 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
       ? newBodyKey
       : key);
 
+  const reqPlan = rebindRequirements(doc, {
+    targetRef,
+    oldBodyKey,
+    oldLookKey,
+    newBodyKey,
+    frozenName,
+    toRemove: analysis.toRemove,
+    survivingBodyKeys,
+    mapIndex,
+  });
+  if (!reqPlan.ok) throw refusal('REMOVE_HISTORY_DEPENDENCY', reqPlan.reason);
+
   const nextDoc: StudioDoc = {
     ...doc,
     nodes: newNodes,
@@ -459,6 +996,7 @@ export function applyRemoveHistory(doc: StudioDoc, bodies: readonly BodyResult[]
   if (nextRender !== undefined) nextDoc.render = nextRender;
   if (nextDrivenDimensions !== undefined) nextDoc.drivenDimensions = nextDrivenDimensions;
   if (nextDrawing !== undefined) nextDoc.drawing = nextDrawing;
+  if (reqPlan.requirements !== undefined) nextDoc.requirements = reqPlan.requirements;
   return nextDoc;
 }
 
