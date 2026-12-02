@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
 import { resolveFaceSourceFeature, type Selection } from '@barocss/cad-model/app';
-import { emptyDoc, withNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { emptyDoc, encodeStudioFile, readStudioDoc, withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, type BodyResult } from '@barocss/cad-model/engine';
 import { profileOf, slotSegments, type Polygon } from '@barocss/cad-model/sketch';
+import { InlineModelDimension } from '../src/ui/InlineModelDimension';
 import {
   applyModelSketchDimensionEdit,
+  dimSupportsParameters,
   extractModelSketchDimensions,
+  parseCalloutDimensionInput,
   parseModelDimensionInput,
 } from '../src/viewport/modelSketchDimensions';
 import { printSelection, printViewportProps } from '../src/viewport/usePrintViewport';
@@ -263,4 +268,234 @@ test('double-click face routing respects sceneSelection gating and maps fillet f
   const printPicking = printViewportProps(source, projection, printSelection(emptySel, projection), undefined);
   printPicking.onDoubleClickFace?.({ body: 0, face: 0 });
   assert.deepEqual(printEvents, [['body', 0]]);
+});
+
+function boundsSpan(body: BodyResult): [number, number, number] {
+  const { min, max } = body.mesh.bounds;
+  return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+}
+
+function roundTripNativeBcad(doc: StudioDoc): StudioDoc {
+  const bytes = encodeStudioFile(doc);
+  const decoded = readStudioDoc(new TextDecoder().decode(bytes));
+  assert.equal('doc' in decoded, true, 'error' in decoded ? decoded.error : '');
+  if (!('doc' in decoded)) throw new Error(decoded.error);
+  return decoded.doc;
+}
+
+test('parseCalloutDimensionInput: refuses parameter formulas on slot/outline callouts while preserving literals, units, constants, and rect/circle formulas', () => {
+  assert.equal(dimSupportsParameters('rect:width'), true);
+  assert.equal(dimSupportsParameters('rect:depth'), true);
+  assert.equal(dimSupportsParameters('circle:dia'), true);
+  assert.equal(dimSupportsParameters('slot:width'), false);
+  assert.equal(dimSupportsParameters('slot:length'), false);
+  assert.equal(dimSupportsParameters('outline:len0'), false);
+
+  // Shared parser itself remains unchanged for callers that resolve expressions directly.
+  assert.deepEqual(parseModelDimensionInput('W * 2', 'linear', { W: 10 }), { ok: true, value: 20, expr: 'W * 2' });
+
+  const slotWidthCallout = { key: 'slot:width', label: 'Slot width', kind: 'linear' as const, supportsParameters: false };
+  const slotLengthCallout = { key: 'slot:length', label: 'Slot length', kind: 'linear' as const, supportsParameters: false };
+  const outlineCallout = { key: 'outline:len0', label: 'Edge 1 length', kind: 'linear' as const, supportsParameters: false };
+  const rectDepthCallout = { key: 'rect:depth', label: 'Depth', kind: 'linear' as const, supportsParameters: true };
+
+  for (const raw of ['W * 2', '= W * 2', 'W', 'W * 2 mm', 'W in']) {
+    const sw = parseCalloutDimensionInput(slotWidthCallout, raw, { W: 10 });
+    assert.equal(sw.ok, false, `expected refusal for ${raw} on slot:width`);
+    if (!sw.ok) assert.match(sw.error, /Slot width.*parameter.*W/);
+
+    const sl = parseCalloutDimensionInput(slotLengthCallout, raw, { W: 10 });
+    assert.equal(sl.ok, false, `expected refusal for ${raw} on slot:length`);
+    if (!sl.ok) assert.match(sl.error, /Slot length.*parameter.*W/);
+
+    const ol = parseCalloutDimensionInput(outlineCallout, raw, { W: 10 });
+    assert.equal(ol.ok, false, `expected refusal for ${raw} on outline:len0`);
+    if (!ol.ok) assert.match(ol.error, /Edge 1 length.*parameter.*W/);
+
+    const rd = parseCalloutDimensionInput(rectDepthCallout, raw, { W: 10 });
+    assert.equal(rd.ok, true, `expected acceptance for ${raw} on rect:depth`);
+  }
+
+  // Shadowed math constant parameter (`e`) is caught, while pure constants (`pi * 4`, `12 + 8`) and units work.
+  const shadowed = parseCalloutDimensionInput(slotWidthCallout, 'e * 2', { e: 5 });
+  assert.equal(shadowed.ok, false);
+  if (!shadowed.ok) assert.match(shadowed.error, /parameter.*e/);
+
+  assert.deepEqual(parseCalloutDimensionInput(slotWidthCallout, '20', { W: 10 }), { ok: true, value: 20 });
+  assert.deepEqual(parseCalloutDimensionInput(slotWidthCallout, '2 cm', { W: 10 }), { ok: true, value: 20 });
+  assert.deepEqual(parseCalloutDimensionInput(slotWidthCallout, '1 in', { W: 10 }), { ok: true, value: 25.4 });
+  assert.deepEqual(parseCalloutDimensionInput(slotWidthCallout, '12 + 8', { W: 10 }), { ok: true, value: 20, expr: '12 + 8' });
+  const piConst = parseCalloutDimensionInput(slotWidthCallout, 'pi * 4', { W: 10 });
+  assert.equal(piConst.ok, true);
+});
+
+test('applyModelSketchDimensionEdit (#1409): refuses slot parameter formula without mutation and keeps slot literal/unit edits & rectangle formula round-trip working', () => {
+  // Exact #1409 reproduction: centers (-15,0) and (15,0), radius 6 mm (width 12), extrude 8 mm, W=10
+  let slotDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: slotSegments([-15, 0], [15, 0], 6),
+    slot: { a: [-15, 0], b: [15, 0], r: 6 },
+  });
+  slotDoc = withNode(slotDoc, { kind: 'extrude', sketch: 0, height: 8 });
+  slotDoc = { ...slotDoc, parameters: { W: 10 } };
+
+  const slotBodies = evalBodies(slotDoc);
+  const slotCallouts = extractModelSketchDimensions(slotDoc, slotBodies, emptySel, 1);
+  assert.deepEqual(
+    slotCallouts.map(d => [d.key, d.text, d.supportsParameters]),
+    [['slot:length', '30', false], ['slot:width', '12', false]],
+  );
+  const [sx0, sy0, sz0] = boundsSpan(slotBodies[0]);
+  assert.ok(Math.abs(sx0 - 42) < 1e-6 && Math.abs(sy0 - 12) < 1e-6 && Math.abs(sz0 - 8) < 1e-6);
+
+  // Refusing `W * 2` on slot:width and slot:length before any history/document change
+  for (const [dimKey, rawInput] of [
+    ['slot:width', 'W * 2'],
+    ['slot:width', '= W * 2'],
+    ['slot:width', 'W'],
+    ['slot:width', 'W in'],
+    ['slot:length', 'W * 2'],
+  ] as const) {
+    const refused = applyModelSketchDimensionEdit({
+      doc: slotDoc,
+      bodies: slotBodies,
+      sketchIndex: 0,
+      dimKey,
+      rawInput,
+    });
+    assert.equal(refused.ok, false, `expected refusal for ${dimKey}=${rawInput}`);
+    if (!refused.ok) assert.match(refused.error, /parameter.*W/);
+  }
+
+  // Original doc & geometry remain completely intact
+  const sk0 = slotDoc.nodes[0];
+  assert.equal(sk0.kind === 'sketch' && sk0.profile === 'loop', true);
+  if (sk0.kind === 'sketch' && sk0.profile === 'loop') {
+    assert.deepEqual(sk0.slot, { a: [-15, 0], b: [15, 0], r: 6 });
+  }
+  assert.deepEqual(boundsSpan(evalBodies(slotDoc)[0]).map(v => Math.round(v)), [42, 12, 8]);
+
+  // Literal & unit width edits keep working, preserve centers & extrusion height, and survive .bcad round-trip
+  const slotWidthLiteral = applyModelSketchDimensionEdit({
+    doc: slotDoc,
+    bodies: slotBodies,
+    sketchIndex: 0,
+    dimKey: 'slot:width',
+    rawInput: '20',
+  });
+  assert.equal(slotWidthLiteral.ok, true, slotWidthLiteral.ok ? '' : slotWidthLiteral.error);
+  if (slotWidthLiteral.ok) {
+    const reopenedSlot = roundTripNativeBcad(slotWidthLiteral.doc);
+    const sk = reopenedSlot.nodes[0];
+    assert.equal(sk.kind === 'sketch' && sk.profile === 'loop', true);
+    if (sk.kind === 'sketch' && sk.profile === 'loop') {
+      assert.deepEqual(sk.slot, { a: [-15, 0], b: [15, 0], r: 10 });
+    }
+    const ex = reopenedSlot.nodes[1];
+    assert.equal(ex.kind === 'extrude' ? ex.height : 0, 8);
+    const [x, y, z] = boundsSpan(evalBodies(reopenedSlot)[0]);
+    assert.ok(Math.abs(x - 50) < 1e-6 && Math.abs(y - 20) < 1e-6 && Math.abs(z - 8) < 1e-6);
+  }
+
+  const slotWidthUnit = applyModelSketchDimensionEdit({
+    doc: slotDoc,
+    bodies: slotBodies,
+    sketchIndex: 0,
+    dimKey: 'slot:width',
+    rawInput: '1 in',
+  });
+  assert.equal(slotWidthUnit.ok, true, slotWidthUnit.ok ? '' : slotWidthUnit.error);
+  if (slotWidthUnit.ok) {
+    const [, y, z] = boundsSpan(evalBodies(slotWidthUnit.doc)[0]);
+    assert.ok(Math.abs(y - 25.4) < 1e-6 && Math.abs(z - 8) < 1e-6);
+  }
+
+  // Control: 30×12 rectangle with `W * 2` in Depth keeps expression & regenerates 20 -> 30 mm across native .bcad round-trip
+  let rectDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-15, -6], max: [15, 6] });
+  rectDoc = withNode(rectDoc, { kind: 'extrude', sketch: 0, height: 8 });
+  rectDoc = { ...rectDoc, parameters: { W: 10 } };
+  const rectBodies = evalBodies(rectDoc);
+  const rectCallouts = extractModelSketchDimensions(rectDoc, rectBodies, emptySel, 1);
+  assert.deepEqual(rectCallouts.map(d => [d.key, d.supportsParameters]), [['rect:width', true], ['rect:depth', true]]);
+
+  const rectEdited = applyModelSketchDimensionEdit({
+    doc: rectDoc,
+    bodies: rectBodies,
+    sketchIndex: 0,
+    dimKey: 'rect:depth',
+    rawInput: 'W * 2',
+  });
+  assert.equal(rectEdited.ok, true, rectEdited.ok ? '' : rectEdited.error);
+  if (rectEdited.ok) {
+    const reopenedRect = roundTripNativeBcad(rectEdited.doc);
+    const bodies20 = evalBodies(reopenedRect);
+    assert.deepEqual(boundsSpan(bodies20[0]).map(v => Math.round(v)), [30, 20, 8]);
+    const depth20 = extractModelSketchDimensions(reopenedRect, bodies20, emptySel, 1).find(d => d.key === 'rect:depth');
+    assert.equal(depth20?.editText, 'W * 2');
+
+    const updatedW15: StudioDoc = { ...reopenedRect, parameters: { W: 15 } };
+    const bodies30 = evalBodies(updatedW15);
+    assert.deepEqual(boundsSpan(bodies30[0]).map(v => Math.round(v)), [30, 30, 8]);
+    const depth30 = extractModelSketchDimensions(updatedW15, bodies30, emptySel, 1).find(d => d.key === 'rect:depth');
+    assert.equal(depth30?.text, '30');
+    assert.equal(depth30?.editText, 'W * 2');
+  }
+
+  // Constrained outline callout also refuses parameter formulas rather than baking a literal
+  const poly: Polygon = {
+    kind: 'polygon',
+    closed: true,
+    points: [[0, 0], [50, 0], [45, 25], [0, 25]],
+    hv: { h: [0, 2], v: [3] },
+    lengths: { 0: 50 },
+  };
+  const prof = profileOf([poly]);
+  assert.equal('error' in prof, false);
+  if (!('error' in prof)) {
+    let loopDoc = withNode(emptyDoc(), prof.node);
+    loopDoc = withNode(loopDoc, { kind: 'extrude', sketch: 0, height: 12 });
+    loopDoc = { ...loopDoc, parameters: { W: 10 } };
+    const refusedOutline = applyModelSketchDimensionEdit({
+      doc: loopDoc,
+      bodies: evalBodies(loopDoc),
+      sketchIndex: 0,
+      dimKey: 'outline:len0',
+      rawInput: 'W * 2',
+    });
+    assert.equal(refusedOutline.ok, false);
+    if (!refusedOutline.ok) assert.match(refusedOutline.error, /parameter.*W/);
+  }
+});
+
+test('InlineModelDimension: renders alert and aria-invalid when slot width edit error is present', () => {
+  const html = renderToStaticMarkup(
+    createElement(InlineModelDimension, {
+      callout: {
+        id: 'n0:slot:width',
+        sketchIndex: 0,
+        key: 'slot:width',
+        label: 'Slot width',
+        text: '12',
+        editText: '12',
+        value: 12,
+        kind: 'linear',
+        supportsParameters: false,
+        unit: 'mm',
+        line: [[15, -6, 0], [15, 6, 0]],
+        extensions: [],
+        anchor: [24, 0, 0],
+      },
+      at: [320, 240],
+      area: { x: 0, y: 0, width: 800, height: 600 },
+      parameters: { W: 10 },
+      error: 'Slot width uses a fixed numeric dimension and cannot bind parameter (W).',
+      onCommit: () => false,
+      onCancel: () => {},
+    }),
+  );
+  assert.match(html, /data-model-dim-editor="slot:width"/);
+  assert.match(html, /aria-invalid="true"/);
+  assert.match(html, /role="alert"/);
+  assert.match(html, /Slot width uses a fixed numeric dimension and cannot bind parameter \(W\)\./);
 });
