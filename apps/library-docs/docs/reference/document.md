@@ -60,6 +60,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `direct` | NURBS curves and surfaces beside the model: imported sources and what tools made of them |
 | `routeBundles` | One explicit tie between two interior curve control points and their matching copied sweeps; schema 4 |
 | `underlays` | Imported drawings' outlines and text, to trace over. They are never geometry |
+| `canvases` | Parametric reference images (PNG, JPEG, SVG blobs) placed on planes with transform, opacity, calibration, and tracing support; display-only |
 | `drafts` | Features made from an image or a drawing, and their dimensions still to confirm |
 | `render` | The Render workspace's settings: appearances, lights, environment, camera, props, animation |
 | `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |

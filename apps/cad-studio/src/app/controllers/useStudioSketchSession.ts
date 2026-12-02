@@ -205,6 +205,7 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     autoScaleSketchOnFirstDimension,
     sketchReopenCamera,
     sketchActions,
+    recordSketchDraft,
     circleChord,
     commitBodyVisibility,
     finishSketch,

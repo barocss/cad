@@ -1,6 +1,7 @@
 // Backend-agnostic viewport scene state, theme, overlay, selection, and transform policy
 // shared between the WebGPU (`gpuRenderer.ts`) and WebGL2 (`renderer.ts`) renderers.
 import { BASE } from '@barocss/cad-model/assembly/mates';
+import type { CanvasMimeType, DocPlane } from '@barocss/cad-model/doc';
 import { fmt } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -18,6 +19,22 @@ import type { ViewportRecoveryNotice } from './viewportRecovery';
 
 export interface FaceRef { body: number; face: number }
 export interface EdgeRef { body: number; edge: number }
+export interface CanvasVisual {
+  readonly id: string;
+  readonly blob: string;
+  readonly mimeType: CanvasMimeType;
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly resolvedPlane: DocPlane;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly rotationDeg: number;
+  readonly scale: number;
+  readonly flipX?: boolean;
+  readonly flipY?: boolean;
+  readonly opacity: number;
+  readonly selected?: boolean;
+}
 export type DisplayMode = 'shaded-with-edges' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
 export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
 
@@ -219,6 +236,8 @@ export interface ViewRenderer {
   setRegions?(mesh: ReturnType<typeof import('@barocss/cad-model/app/holeRegion').regionMesh> | null): void;
   /** Direct curves and surfaces, and the one under a point (WebGL2 too: G16). */
   setDirect?(items: import('@barocss/cad-model/engine/direct').DirectDisplay[], selected: readonly string[]): void;
+  /** Parametric Reference Canvases (PNG/JPEG/SVG textured quads in 3D plane coordinates). */
+  setCanvases?(canvases: readonly CanvasVisual[] | null): void;
   pickDirect?(x: number, y: number, camera: OrbitCamera): string | null;
   /** Placed instances of other parts, and the one under a point. */
   setInstances?(items: InstanceItem[], selected: readonly string[]): void;

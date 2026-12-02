@@ -1,4 +1,4 @@
-import { useId, useState, type Dispatch, type DragEvent, type MouseEvent, type PointerEvent, type SetStateAction } from 'react';
+import { useId, useRef, useState, type Dispatch, type DragEvent, type MouseEvent, type PointerEvent, type SetStateAction } from 'react';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { extrudeRailHelp } from '../app/extrudeRailHelp';
@@ -50,6 +50,11 @@ interface ModelToolsProps {
     openSteps(): void;
     toggleClearance(): void;
     clearanceActive: boolean;
+  };
+  referenceCanvases?: {
+    count: number;
+    hasSelection: boolean;
+    addFromFile(file: File): void;
   };
 }
 
@@ -149,12 +154,13 @@ function ManufactureCommandRail({ command, openPalette }: Pick<ModelToolsProps, 
   );
 }
 
-function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'domainPacks' | 'openPalette'>) {
+function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, openPalette, referenceCanvases }: Pick<ModelToolsProps, 'command' | 'panels' | 'sketchWorkspace' | 'domainPacks' | 'openPalette' | 'referenceCanvases'>) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [booleanOpen, setBooleanOpen] = useState(false);
   const [planesOpen, setPlanesOpen] = useState(false);
   const [packsOpen, setPacksOpen] = useState(false);
   const [expanded, setExpanded] = useState<keyof typeof LABELS | null>(null);
+  const canvasInputRef = useRef<HTMLInputElement>(null);
   const groupId = useId();
   const { ctx, current, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
@@ -267,6 +273,35 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
         <Icon name={moreOpen ? 'expand_more' : 'chevron_right'} small />
       </ToolIconButton>
 
+      {referenceCanvases && (
+        <>
+          <input
+            ref={canvasInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.svg,image/png,image/jpeg,image/svg+xml"
+            className="sr-only"
+            aria-label="Import reference canvas file"
+            onChange={e => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) referenceCanvases.addFromFile(file);
+            }}
+          />
+          <ToolIconButton
+            className="model-group-trigger justify-between px-1.5"
+            state={referenceCanvases.hasSelection ? 'on' : 'idle'}
+            aria-label="Reference Canvas"
+            data-tip="Reference Canvas"
+            data-tip-desc="Place a PNG, JPEG, or SVG image on a plane, calibrate scale, and trace into sketch"
+            onClick={() => canvasInputRef.current?.click()}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="image" small /><span>Canvas{referenceCanvases.count > 0 ? ` (${referenceCanvases.count})` : ''}</span>
+            </span>
+          </ToolIconButton>
+        </>
+      )}
+
       {moreOpen && (
         <div className="rail-more-groups" data-rail-more>
           {GROUPS.map(({ name, list }) => {
@@ -336,7 +371,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
   </div>;
 }
 
-export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions }: ModelToolsProps) {
+export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions, referenceCanvases }: ModelToolsProps) {
   if (!sketch) {
     if (workspace === 'Assemble') {
       return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} openPalette={openPalette} />;
@@ -344,7 +379,7 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSk
     if (workspace === 'Manufacture') {
       return <ManufactureCommandRail command={command} openPalette={openPalette} />;
     }
-    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} domainPacks={domainPacks} openPalette={openPalette} />;
+    return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} domainPacks={domainPacks} openPalette={openPalette} referenceCanvases={referenceCanvases} />;
   }
   return <>
     {TOOLS.map(t => (

@@ -6,9 +6,11 @@ import type { DrawingSettings } from './drawingTypes';
 import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
 import type { BaselineLog, EcrLog, Interfaces, Mate, ReferenceSet, Requirement, RobotSettings } from './domainTypes';
 import type { BeadOwnership, RowSupply, StudioCastingRuleRow, StudioFastenerRow, StudioFastenerSizeRow, StudioFits, StudioMountRow, StudioRingRow } from './rowTypes';
+import type { DocCanvas } from './canvasTypes';
 
 export * from './nodeTypes';
 export * from './dim';
+export * from './canvasTypes';
 
 /** A drawing's reference underlay (O68): polylines and texts in its plane's coordinates (mm). */
 export interface DocUnderlay { id: string; name: string; plane?: DocPlane; draft?: string; hidden?: boolean; polylines: [number, number][][]; texts: { at: [number, number]; text: string; height: number; angle: number }[]; counts: Record<string, number> }
@@ -134,6 +136,7 @@ export interface StudioDoc {
   assemblySteps?: AssemblyStep[];
   robot?: RobotSettings;
   underlays?: DocUnderlay[];
+  canvases?: DocCanvas[];
   brief?: Brief;
   questions?: QuestionLog;
   references?: ReferenceSet;
@@ -186,7 +189,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

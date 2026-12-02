@@ -17,6 +17,7 @@ import type { BodyResult } from './evaluate';
 import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentSectionViews } from './sectionViews';
+import { checkDocumentCanvases } from './canvases';
 import { regionExtrudeProblem } from './regionExtrude';
 import { constructionPlaneDocumentProblem } from './constructionPlanes';
 import { assertRouteBundleDocument } from './routeBundle';
@@ -393,6 +394,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (inspectionProblem) throw refused(inspectionProblem);
   const [sectionProblem] = checkDocumentSectionViews(doc);
   if (sectionProblem) throw refused(sectionProblem);
+  const [canvasProblem] = checkDocumentCanvases(doc);
+  if (canvasProblem) throw refused(canvasProblem);
   const regionProblem = regionExtrudeProblem(doc, true);
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const planeProblem = constructionPlaneDocumentProblem(doc);

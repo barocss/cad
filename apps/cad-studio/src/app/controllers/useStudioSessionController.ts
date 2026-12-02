@@ -76,6 +76,7 @@ import { useLiveMeasurement } from '../../state/useLiveMeasurement';
 import { useModelChecks } from '../../state/useModelChecks';
 import { useProposalPreview } from '../../state/useProposalPreview';
 import { useRenderShots } from '../../state/useRenderShots';
+import { useReferenceCanvases } from '../../state/useReferenceCanvases';
 import { useRouteBundleEditor } from '../../state/useRouteBundleEditor';
 import { useScenePoses } from '../../state/useScenePoses';
 import { useSpecificationActions } from '../../state/useSpecificationActions';
@@ -1169,6 +1170,23 @@ export function useStudioSessionController() {
     const family = filletType(cmd.id);
     return family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
   }, [lastRepeatableTarget, findStudioCommandById, modelUnavailable, ctx, sketch]);
+
+  const referenceCanvases = useReferenceCanvases({
+    doc,
+    docNow,
+    bodies,
+    selection,
+    sketch,
+    setSketch,
+    recordSketchDraft: sketchSession.recordSketchDraft,
+    openExistingSketch: sketchSession.sketchActions.editSketch,
+    canChangeDocument,
+    commit,
+    setSelection,
+    setEditNode,
+    setToast,
+    dismissQuickstart: () => setQuickstartDismissed(true),
+  });
 
   const viewBodiesRef = useRef<BodyResult[]>(null!);
   const sectionPickRef = useRef<SectionPick>(() => ({ face: null, edge: null, cap: false }));
@@ -2692,9 +2710,8 @@ export function useStudioSessionController() {
     const file = files[0];
     if (!file) return;
     setQuickstartDismissed(true);
-    if (file.type.startsWith('image/')) {
-      setChat(true);
-      setToast({ title: 'Reference image ready', hint: 'Drop or attach the photo inside Chat to trace and model it.', detail: '' });
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|svg)$/i.test(file.name)) {
+      referenceCanvases.dropFilesOnViewport([file]);
       return;
     }
     void open(file);
@@ -2803,7 +2820,7 @@ export function useStudioSessionController() {
     changeFillet, removeFilletEdge, locateFilletEdge, filletEndpointLocations, displayedFilletEndpoints,
     filletPickedEdgeHighlight, replacementEndpointLocations, historyEndpointLocations, publishFilletStations,
     toolDragStart, toolDragEnd, onSpot, placeOnFace,
-    sketchSession, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
+    sketchSession, referenceCanvases, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
     editNode, setEditNode, nodeEditorDraft, reportNodeEditorDraft, openFromHistory, closeHistoryEditor,
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,
     deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection,

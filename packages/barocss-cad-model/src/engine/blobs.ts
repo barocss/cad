@@ -83,6 +83,9 @@ function preparedFontHash(operation: Record<string, unknown>): string | null {
 }
 function documentRefs(doc: StudioDoc, out: Set<string>, fontsOnly: boolean): Set<string> {
   for (const node of doc.nodes) addRefs(node, out, fontsOnly);
+  if (!fontsOnly) {
+    for (const canvas of doc.canvases ?? []) if (canvas.blob) out.add(canvas.blob);
+  }
   for (const instance of doc.instances ?? []) documentRefs(instance.doc, out, fontsOnly);
   for (const pending of Object.values(doc.pendingParts ?? {})) documentRefs(pending.doc, out, fontsOnly);
   for (const proposal of doc.proposals ?? []) if (proposal.status === 'open') for (const operation of proposal.ops) opRefs(operation, out, fontsOnly);
