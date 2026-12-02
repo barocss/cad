@@ -178,7 +178,15 @@ export interface Mark { x: number; ref: DimPoint; hole: boolean }
  * with a 3 and a 37 at every member end.
  */
 const FRAME_BORE = /(?:^|\|)n\d+\.m\d+\.bore\b/;
+const levelsCache = new WeakMap<BrepProjection, { edges: BrepProjection['edges']; len: number; k0?: Mark[]; k1?: Mark[] }>();
 export function levels(pr: BrepProjection, k: 0 | 1): Mark[] {
+  let cached = levelsCache.get(pr);
+  if (!cached || cached.edges !== pr.edges || cached.len !== pr.edges.length) {
+    cached = { edges: pr.edges, len: pr.edges.length };
+    levelsCache.set(pr, cached);
+  }
+  const existing = k === 0 ? cached.k0 : cached.k1;
+  if (existing) return existing.slice();
   const out: Mark[] = [];
   for (const e of pr.edges) {
     if (!e.ends || e.circle || (e.kind !== 'line' && e.kind !== 'silhouette') || !e.pieces.some(p => p.visible) || FRAME_BORE.test(e.name)) continue;
@@ -188,7 +196,8 @@ export function levels(pr: BrepProjection, k: 0 | 1): Mark[] {
     if (Math.abs(pa - pb) > SAME || Math.abs(qa - qb) <= SAME) continue;
     out.push({ x: pa, ref: { edge: e.name, at: 'end', near: [a[0], a[1], a[2]] }, hole: false });
   }
-  return out;
+  if (k === 0) cached.k0 = out; else cached.k1 = out;
+  return out.slice();
 }
 
 /** Runs of three or more hole positions at one pitch (sorted, distinct). */
@@ -210,19 +219,59 @@ export function retainedDimensions(settings: DrawingSettings): DrawingDimension[
   return settings.dimensions.filter(d => !d.auto || d.tol !== undefined || d.basic || attached.has(d.id));
 }
 
-/**
- * The dimensions Auto-dimension gives the part's views, with retained annotations kept and unedited auto dimensions
- * replaced. `callout`: a hole's callout by an edge of it (null: not a hole feature).
- */
-export function autoDimensions(views: DrawingViews, layout: SheetLayout, settings: DrawingSettings, callout: DrawingCallout, elements: readonly PartElement[] = [], sections: readonly SheetSection[] = [], locationOwner?: (edge: string) => string | null): { dimensions: DrawingDimension[]; report: AutoDimensionReport } {
-  const retained = retainedDimensions(settings);
-  const report: AutoDimensionReport = { contract: AUTO_DIMENSIONS_VERSION, added: { overall: 0, levels: 0, holePositions: 0, pitches: 0, callouts: 0 }, keys: 0, kept: retained.length, skipped: [], crowded: [], needs: {} };
+interface AutoPlanCacheEntry {
+  front: DrawingViews['front'];
+  top: DrawingViews['top'];
+  right: DrawingViews['right'];
+  fLen: number;
+  tLen: number;
+  rLen: number;
+  hiddenMask: number;
+  callout: DrawingCallout;
+  holeKind: DrawingCallout['holeKind'];
+  elements: readonly PartElement[];
+  elementsLen: number;
+  sections: readonly SheetSection[];
+  sectionsLen: number;
+  sectionIdsKey: string;
+  locationOwner?: (edge: string) => string | null;
+  planned: Partial<Record<DimView, Planned[]>> & Record<ViewId, Planned[]>;
+  skipped: { view: ViewId; what: string; why: string }[];
+}
+
+const autoPlanCache = new WeakMap<DrawingViews, AutoPlanCacheEntry>();
+
+function planAutoDimensions(
+  views: DrawingViews,
+  layout: SheetLayout,
+  callout: DrawingCallout,
+  elements: readonly PartElement[],
+  sections: readonly SheetSection[],
+  locationOwner?: (edge: string) => string | null,
+): { planned: Partial<Record<DimView, Planned[]>> & Record<ViewId, Planned[]>; skipped: { view: ViewId; what: string; why: string }[] } {
+  const hiddenMask = (layout.views.top.hidden ? 1 : 0) | (layout.views.front.hidden ? 2 : 0) | (layout.views.right.hidden ? 4 : 0);
+  let sectionIdsKey = '';
+  if (sections.length && layout.sections?.length) {
+    const shownSecs = new Set(layout.sections.map(p => p.section));
+    sectionIdsKey = sections.filter(x => shownSecs.has(x.id)).map(x => x.id).join('\0');
+  }
+  const cached = autoPlanCache.get(views);
+  if (cached
+    && cached.front === views.front && cached.top === views.top && cached.right === views.right
+    && cached.fLen === views.front.edges.length && cached.tLen === views.top.edges.length && cached.rLen === views.right.edges.length
+    && cached.hiddenMask === hiddenMask
+    && cached.callout === callout && cached.holeKind === callout.holeKind
+    && cached.elements === elements && cached.elementsLen === elements.length
+    && cached.sections === sections && cached.sectionsLen === sections.length
+    && cached.sectionIdsKey === sectionIdsKey
+    && cached.locationOwner === locationOwner) {
+    return { planned: cached.planned, skipped: cached.skipped };
+  }
+  const skipped: { view: ViewId; what: string; why: string }[] = [];
+  const planReport: AutoDimensionReport = { contract: AUTO_DIMENSIONS_VERSION, added: { overall: 0, levels: 0, holePositions: 0, pitches: 0, callouts: 0 }, keys: 0, kept: 0, skipped, crowded: [], needs: {} };
   const holes = holesOf(views, callout, locationOwner), planned: Partial<Record<DimView, Planned[]>> & Record<ViewId, Planned[]> = { front: [], top: [], right: [], iso: [] };
   // (O146: the keyseats' and the keyways' sizes, each in the view — or, O148 X2, the section — that shows it best.)
-  for (const p of keyPlans(views, layout, elements, report, sections)) (planned[p.dim.view] ??= []).push(p);
-  // (A section's dimensions are read from its projection, as a view's are from the view's.)
-  const dimViews: Partial<Record<DimView, BrepProjection>> = { ...views, ...Object.fromEntries(sections.map(x => [`section:${x.id}`, x.projection])) };
-  const base = (v: DimView): ViewId => baseViewOf(v, sections, settings.details);
+  for (const p of keyPlans(views, layout, elements, planReport, sections)) (planned[p.dim.view] ??= []).push(p);
   for (const id of ORTHO) {
     // (A view not shown (R14.3) gets nothing; a hole that shows round only there is the issue list's VIEW_NEEDED.)
     if (layout.views[id].hidden) continue;
@@ -240,19 +289,21 @@ export function autoDimensions(views: DrawingViews, layout: SheetLayout, setting
       const okMin = reaches(atMin, pr.min[k]), okMax = reaches(atMax, pr.max[k]);
       if (overall) {
         if (okMin && okMax) list.push({ dim: linear(id, atMin!.ref, atMax!.ref, k), row: 1000, kind: 'overall', along: k === 0 ? 'u' : 'v', span: [atMin!.at, atMax!.at] });
-        else report.skipped.push({ view: id, what: k === 0 ? 'overall width' : id === 'front' ? 'overall height' : 'overall depth', why: 'no edge end at the view’s extreme (a round outline: its diameter gives the size)' });
+        else skipped.push({ view: id, what: k === 0 ? 'overall width' : id === 'front' ? 'overall height' : 'overall depth', why: 'no edge end at the view’s extreme (a round outline: its diameter gives the size)' });
       }
       // Positions: levels (top: both ways; front: heights) and this view's holes, from the low extreme.
       const wantLevels = id === 'top' || (id === 'front' && k === 1);
-      if (!okMin || (!wantLevels && !mine.length && !rings.length)) { if (mine.length && !okMin) report.skipped.push({ view: id, what: `${mine.length} hole position${mine.length > 1 ? 's' : ''} ${k === 0 ? 'across' : 'up'}`, why: 'no edge end at the view’s extreme to measure from' }); continue; }
+      if (!okMin || (!wantLevels && !mine.length && !rings.length)) { if (mine.length && !okMin) skipped.push({ view: id, what: `${mine.length} hole position${mine.length > 1 ? 's' : ''} ${k === 0 ? 'across' : 'up'}`, why: 'no edge end at the view’s extreme to measure from' }); continue; }
       const marks: Mark[] = [...(wantLevels ? levels(pr, k) : []), ...mine.map(h => ({ x: h.at[k], ref: h.ref, hole: true })), ...rings.filter(r => r.centre).map(r => ({ x: r.at[k], ref: r.centre!, hole: true }))]
         .filter(m => m.x > pr.min[k] + SAME && m.x < pr.max[k] - SAME);
       // Keep each independent centre target, even when coordinates match. A hole's centre takes precedence over an edge level.
       marks.sort((a, b) => a.x - b.x || Number(b.hole) - Number(a.hole));
       const at: Mark[] = [];
+      let loIdx = 0;
       for (const m of marks) {
+        while (loIdx < at.length && m.x - at[loIdx].x > SAME) loIdx++;
         let same = -1;
-        for (let i = 0; i < at.length; i++) {
+        for (let i = loIdx; i < at.length; i++) {
           const previous = at[i];
           if (Math.abs(m.x - previous.x) <= SAME && (!m.hole || !previous.hole || samePointDependency(m.ref, pr, previous.ref, pr, axisOf(id, k), locationOwner))) { same = i; break; }
         }
@@ -285,9 +336,42 @@ export function autoDimensions(views: DrawingViews, layout: SheetLayout, setting
       // The pitch circle, its leader placed like a callout's.
       list.push({ dim: { view: id, kind: 'pcd', ring: r.members.map(h => ({ edge: h.ref.edge, near: h.ref.near })), auto: true }, row: 0, kind: 'callouts', along: 'leader', span: [r.at, r.at], radius: r.radius });
       // Its angular position needs a hole on a centre line through it (an angle to the first is not placed yet).
-      if (!r.members.some(h => Math.abs(h.at[0] - r.at[0]) <= SAME || Math.abs(h.at[1] - r.at[1]) <= SAME)) report.skipped.push({ view: id, what: `the angular position of the ${r.members.length} holes on a Ø${fmtMM(2 * r.radius)} circle`, why: 'no hole lies on a centre line through it: an angle to the first hole is not placed yet' });
+      if (!r.members.some(h => Math.abs(h.at[0] - r.at[0]) <= SAME || Math.abs(h.at[1] - r.at[1]) <= SAME)) skipped.push({ view: id, what: `the angular position of the ${r.members.length} holes on a Ø${fmtMM(2 * r.radius)} circle`, why: 'no hole lies on a centre line through it: an angle to the first hole is not placed yet' });
     }
   }
+  autoPlanCache.set(views, {
+    front: views.front,
+    top: views.top,
+    right: views.right,
+    fLen: views.front.edges.length,
+    tLen: views.top.edges.length,
+    rLen: views.right.edges.length,
+    hiddenMask,
+    callout,
+    holeKind: callout.holeKind,
+    elements,
+    elementsLen: elements.length,
+    sections,
+    sectionsLen: sections.length,
+    sectionIdsKey,
+    locationOwner,
+    planned,
+    skipped,
+  });
+  return { planned, skipped };
+}
+
+/**
+ * The dimensions Auto-dimension gives the part's views, with retained annotations kept and unedited auto dimensions
+ * replaced. `callout`: a hole's callout by an edge of it (null: not a hole feature).
+ */
+export function autoDimensions(views: DrawingViews, layout: SheetLayout, settings: DrawingSettings, callout: DrawingCallout, elements: readonly PartElement[] = [], sections: readonly SheetSection[] = [], locationOwner?: (edge: string) => string | null): { dimensions: DrawingDimension[]; report: AutoDimensionReport } {
+  const retained = retainedDimensions(settings);
+  const { planned, skipped } = planAutoDimensions(views, layout, callout, elements, sections, locationOwner);
+  const report: AutoDimensionReport = { contract: AUTO_DIMENSIONS_VERSION, added: { overall: 0, levels: 0, holePositions: 0, pitches: 0, callouts: 0 }, keys: 0, kept: retained.length, skipped: skipped.slice(), crowded: [], needs: {} };
+  // (A section's dimensions are read from its projection, as a view's are from the view's.)
+  const dimViews: Partial<Record<DimView, BrepProjection>> = { ...views, ...Object.fromEntries(sections.map(x => [`section:${x.id}`, x.projection])) };
+  const base = (v: DimView): ViewId => baseViewOf(v, sections, settings.details);
   // Placement: rows outward from the view on its freer side, inner rows the shorter.
   const out: DrawingDimension[] = [...retained], used = new Set([...(settings.sheetContext?.dimensionIdsOnOtherSheets ?? []), ...(settings.sheetContext?.heldDimensionIds ?? []), ...reservedDimensionIds(retained, settings.frames)]);
   const retainedSpans = new Map<string, DrawingDimension[]>();
@@ -373,14 +457,16 @@ function spanKey(views: Partial<Record<DimView, BrepProjection>>, d: DrawingDime
 }
 
 function add(out: DrawingDimension[], retained: readonly DrawingDimension[], d: DrawingDimension, nextId: () => string, report: AutoDimensionReport, kind: keyof AutoDimensionReport['added'] | 'keys', retainedSpans: ReadonlyMap<string, readonly DrawingDimension[]>, views: Partial<Record<DimView, BrepProjection>>, base: (v: DimView) => ViewId, locationOwner?: (edge: string) => string | null): void {
-  if (retained.some(m => sameAs(d, m))) return;
-  // A retained dimension may already give the measurement in this view or one sharing the axis.
-  const key = spanKey(views, d, base);
-  if (key) {
-    const resolved = resolveDimension(views, d), projection = views[d.view];
-    if (resolved.ok && resolved.kind === 'linear' && projection) for (const m of retainedSpans.get(key) ?? []) {
-      const other = resolveDimension(views, m), otherProjection = views[m.view];
-      if (other.ok && other.kind === 'linear' && otherProjection && sameLinearDependency(resolved, projection, other, otherProjection, axisOf(base(d.view), resolved.dim.orient === 'horizontal' ? 0 : 1), locationOwner)) return;
+  if (retained.length) {
+    if (retained.some(m => sameAs(d, m))) return;
+    // A retained dimension may already give the measurement in this view or one sharing the axis.
+    const key = retainedSpans.size ? spanKey(views, d, base) : null;
+    if (key) {
+      const resolved = resolveDimension(views, d), projection = views[d.view];
+      if (resolved.ok && resolved.kind === 'linear' && projection) for (const m of retainedSpans.get(key) ?? []) {
+        const other = resolveDimension(views, m), otherProjection = views[m.view];
+        if (other.ok && other.kind === 'linear' && otherProjection && sameLinearDependency(resolved, projection, other, otherProjection, axisOf(base(d.view), resolved.dim.orient === 'horizontal' ? 0 : 1), locationOwner)) return;
+      }
     }
   }
   out.push({ ...d, id: nextId() });

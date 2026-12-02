@@ -67,7 +67,7 @@ function sketchOuterToFaceRing(
   for (const s of built.segments) {
     if (s.kind === 'line') {
       segs.push({ kind: 'line', a: map2D(s.start), b: map2D(s.end) });
-    } else {
+    } else if (s.kind === 'arc') {
       const c = map2D(s.center);
       const p0 = map2D(s.start);
       const r = Math.hypot(p0[0] - c[0], p0[1] - c[1]);
@@ -82,6 +82,8 @@ function sketchOuterToFaceRing(
       while (d > Math.PI) d -= 2 * Math.PI;
       const sign = d >= 0 ? 1 : -1;
       segs.push({ kind: 'arc', c, r, t0: a0, sweep: sign * Math.abs(s.sweep) });
+    } else {
+      fail('CAPABILITY', 'vent opening supports only line and circular arc sketch loops');
     }
   }
   return segs;

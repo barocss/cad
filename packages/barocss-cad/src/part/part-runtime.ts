@@ -2,6 +2,7 @@
 // Extracted from part-model.ts so feature-family modules (part-band, part-finish, part-shell, part-sheet,
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
+import { equationCurveParameters } from '../sketch/equation-curve.js';
 import { BrepError, isFacetFace, nurbsOf, type Brep } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -122,6 +123,21 @@ function resolvedRecord(rec: Record<string, unknown>, parameters: Readonly<Recor
     }
     const val = resolveCadPartDim(rec, parameters);
     return val === null ? undefined : val;
+  }
+  if (
+    usedParams &&
+    rec.kind === 'sketch' &&
+    rec.profile === 'equation-curve' &&
+    (rec.mode === 'parametric' || rec.mode === 'explicit') &&
+    typeof rec.yExpr === 'string'
+  ) {
+    for (const name of equationCurveParameters({
+      mode: rec.mode,
+      xExpr: typeof rec.xExpr === 'string' ? rec.xExpr : undefined,
+      yExpr: rec.yExpr,
+    }, parameters)) {
+      usedParams.set(name, Object.hasOwn(parameters, name) ? parameters[name] : undefined);
+    }
   }
   const keys = Object.keys(rec);
   const out: Record<string, unknown> = {};
@@ -450,9 +466,15 @@ export function sweepBrep(profile: readonly ProfileSegmentInput[], steps: readon
     validateProfileHoles2D(outerLoop, holeLoops, 'sweep');
   }
   const centre = through ?? outerLoop.centroid;
-  const shiftSegments = (segments: readonly ProfileSegmentInput[]): ProfileSegmentInput[] => segments.map(g => g.kind === 'line'
-    ? { kind: 'line', start: [g.start[0] - centre[0], g.start[1] - centre[1]] }
-    : { ...g, start: [g.start[0] - centre[0], g.start[1] - centre[1]], center: [g.center[0] - centre[0], g.center[1] - centre[1]] });
+  const shiftSegments = (segments: readonly ProfileSegmentInput[]): ProfileSegmentInput[] => segments.map(g => {
+    if (g.kind === 'line') return { kind: 'line', start: [g.start[0] - centre[0], g.start[1] - centre[1]] };
+    if (g.kind === 'arc') return { ...g, start: [g.start[0] - centre[0], g.start[1] - centre[1]], center: [g.center[0] - centre[0], g.center[1] - centre[1]] };
+    return {
+      ...g,
+      start: [g.start[0] - centre[0], g.start[1] - centre[1]],
+      controlPoints: g.controlPoints.map(p => [p[0] - centre[0], p[1] - centre[1]] as XY),
+    };
+  });
   const outer = shiftSegments(profile);
   const shiftedHoles = holeList?.map(shiftSegments);
   let o: Point = [centre[0], centre[1], 0], x: Point = [1, 0, 0], y: Point = [0, 1, 0], z: Point = [0, 0, 1];

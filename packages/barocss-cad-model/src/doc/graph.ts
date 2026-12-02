@@ -50,6 +50,7 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
   : node.kind === 'split-face' && node.curveNode !== undefined ? [node.parent.node, node.curveNode]
   : (node.kind === 'offset-face' || node.kind === 'replace-face') && node.target ? [node.parent.node, node.target.body.node]
   : node.kind === 'trim-surface' && node.tool.kind === 'body' ? [node.parent.node, node.tool.target.node]
+  : node.kind === 'thin-extrude' ? parentsOf(node)
   : node.kind === 'extrude' && node.cutDepth === 'through' ? throughCutSources(node, nodes) : parentsOf(node);
 
 function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?: readonly ModelNode[]): number[] {
@@ -92,11 +93,17 @@ export function parentsOf(node: ModelNode): number[] {
       return [...planeDeps, a.source.node];
     }
     case 'extrude': case 'region-extrude': case 'face-end-extrude': case 'revolve': case 'sweep': case 'sheet-base': return [node.sketch];
+    case 'thin-extrude': return [
+      ...(node.sketch !== undefined ? [node.sketch] : []),
+      ...(node.planeRef !== undefined ? [node.planeRef] : []),
+      ...(node.toObject?.kind === 'body' ? [node.toObject.target.node] : node.toObject?.kind === 'plane' ? [node.toObject.planeRef] : []),
+      ...(node.op && node.op !== 'new' && node.target ? [node.target.node] : []),
+    ];
     case 'sweep-curve': return node.pathNode !== undefined ? [node.sketch, node.pathNode] : [node.sketch];
     case 'split-face': return node.curveNode !== undefined ? [node.parent.node, node.curveNode] : [node.parent.node];
     case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
     case 'library': return node.addTo ? [node.addTo.node] : [];
-    case 'text': case 'import': case 'mesh': case 'thread': case 'thicken': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'sheet-contour': case 'skeleton': return [];
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'thread': case 'thicken': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'sheet-contour': case 'skeleton': return [];
     case 'profile-relief': return [node.parent.node, ...node.sketches];
     case 'band-surface': return node.a.parent.node === node.b.parent.node ? [node.a.parent.node] : [node.a.parent.node, node.b.parent.node];
     case 'project-curve': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
@@ -116,6 +123,8 @@ export function parentsOf(node: ModelNode): number[] {
     case 'difference': return [node.parent.node, node.tool.node];
     case 'vent': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
     case 'tab-and-slot': case 'finger-joint': return node.plateA.node === node.plateB.node ? [node.plateA.node] : [node.plateA.node, node.plateB.node];
+    case 'sheet-path-flange': return [...(node.parent ? [node.parent.node] : []), ...(node.sketch !== undefined ? [node.sketch] : [])];
+    case 'sheet-bead': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
     case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
     default: return [node.parent.node];
   }
@@ -128,12 +137,19 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const consumed = new Set<string>();
   nodes.forEach(node => {
     if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
+    if (node.kind === 'thin-extrude') {
+      if (node.op && node.op !== 'new' && node.target) {
+        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
+      }
+      return;
+    }
     if (node.kind === 'library' && node.addTo) { consumed.add(node.addTo.side === 'solid' ? String(node.addTo.node) : `${node.addTo.node}_${node.addTo.side}`); return; }
-    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || (node.kind === 'boundary-fill' && !node.consume) || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'frame-member' || node.kind === 'frame') return;
+    if (isSketchNode(node) || node.kind === 'skeleton' || node.kind === 'plane-along-path' || node.kind === 'tangent-plane' || node.kind === 'plane-at-angle' || node.kind === 'three-point-plane' || node.kind === 'midplane' || node.kind === 'project-curve' || node.kind === 'fit-mesh-section' || node.kind === 'text' || node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || node.kind === 'thicken' || node.kind === 'band-surface' || node.kind === 'surface-patch' || node.kind === 'ruled-surface' || (node.kind === 'boundary-fill' && !node.consume) || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame') return;
     const refs = node.kind === 'union' || node.kind === 'intersect' ? [node.left, node.right]
       : node.kind === 'difference' ? [node.parent, node.tool]
       : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
       : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
+      : node.kind === 'sheet-path-flange' ? (node.parent ? [node.parent] : [])
       : [node.parent];
     refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));
   });
@@ -200,11 +216,14 @@ export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
  * `scale` times the sketch about the centre of its outline's box.
  */
 export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectangle', scale: number): SketchNode {
-  if (sketch.profile === 'band') throw docRefusal('VALUE', 'A loft top needs a plain sketch: a band sketch must be resolved first.');
+  if (sketch.profile === 'band' || sketch.profile === 'text') throw docRefusal('VALUE', 'A loft top needs a plain sketch: resolve or explode the sketch first.');
+  if (sketch.profile === 'equation-curve') throw docRefusal('VALUE', 'A loft top needs a plain rectangle, circle, polygon, or line/arc loop sketch.');
   if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
   const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])
     : sketch.profile === 'circle' ? [[Number(sketch.center[0]) - Number(sketch.radius), Number(sketch.center[1]) - Number(sketch.radius)], [Number(sketch.center[0]) + Number(sketch.radius), Number(sketch.center[1]) + Number(sketch.radius)]]
-      : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number]) : sketch.segments.map(g => g.start.map(Number) as [number, number]);
+      : sketch.profile === 'polygon' ? sketch.points.map(p => p.map(Number) as [number, number])
+        : sketch.profile === 'curve' ? sketch.curves.flatMap(cur => cur.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]))
+          : sketch.segments.map(g => g.start.map(Number) as [number, number]);
   const lo = [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1]))], hi = [Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
   const c: [number, number] = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2], at = (p: readonly Dim[]): [number, number] => [c[0] + (Number(p[0]) - c[0]) * scale, c[1] + (Number(p[1]) - c[1]) * scale];
   const on = sketch.plane ? { plane: sketch.plane } : {};
@@ -214,7 +233,15 @@ export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectan
     case 'rectangle': return { ...sketch, min: at(sketch.min), max: at(sketch.max) };
     case 'circle': return { ...sketch, center: at(sketch.center), radius: Number(sketch.radius) * scale };
     case 'polygon': return { ...sketch, points: sketch.points.map(at) };
-    case 'loop': return { ...sketch, segments: sketch.segments.map(g => g.kind === 'line' ? { ...g, start: at(g.start) } : { ...g, start: at(g.start), center: at(g.center) }) };
+    case 'loop': return {
+      ...sketch,
+      segments: sketch.segments.map(g => g.kind === 'line'
+        ? { ...g, start: at(g.start) }
+        : g.kind === 'arc'
+          ? { ...g, start: at(g.start), center: at(g.center) }
+          : { ...g, start: at(g.start), controlPoints: g.controlPoints.map(at) }),
+    };
+    case 'curve': return { ...sketch, curves: sketch.curves.map(cur => ({ ...cur, controlPoints: cur.controlPoints.map(([x, y, z]) => [...at([x, y]), Number(z)] as [number, number, number]) })) };
   }
 }
 
@@ -236,7 +263,7 @@ export function dropStaleMade(before: readonly ModelNode[], after: ModelNode[]):
     if (!('made' in n) || !n.made) return false;
     const from = i - (n.made.nodes ?? 2) + 1;
     for (let k = Math.max(0, from); k <= i; k++) if (!same(k)) return true;
-    return n.kind !== 'union' && 'sketch' in n && !same(n.sketch);
+    return n.kind !== 'union' && 'sketch' in n && typeof n.sketch === 'number' && !same(n.sketch);
   };
   return after.map((n, i) => 'made' in n && stale(n, i) ? (({ made: _made, ...rest }) => rest as ModelNode)(n as ModelNode & { made?: Made }) : n);
 }

@@ -25,10 +25,10 @@ export function lineArcGeometry(node: ModelNode | undefined): LineArcSegment[] |
     if (!finite(segment.start)) return;
     const start: Point = [...segment.start];
     if (segment.kind === 'line') segments.push({ kind: 'line', start });
-    else {
+    else if (segment.kind === 'arc') {
       if (!finite(segment.center) || (segment.direction !== 'cw' && segment.direction !== 'ccw')) return;
-      segments.push({ kind: 'arc', start, center: [...segment.center], direction: segment.direction });
-    }
+      segments.push({ kind: 'arc', start, center: [...segment.center] as Point, direction: segment.direction });
+    } else return;
   }
   try { buildProfileLoop(segments); } catch { return; }
   return segments;

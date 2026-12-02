@@ -67,7 +67,10 @@ import { useStoreValue } from '../state/valueStore';
 import type { OverlaidLine } from '../sketch/overlaidLines';
 import type { SketchOpenEnd } from '../sketch/openEnds';
 import { banding, cutting, picking, useViewportPointerInput, type ViewportHover, type ViewportPointerProps } from './viewportPointerInput';
+import { DEFAULT_MOUSE_GESTURE_PREFERENCES } from './mouseGestureRing';
+import { MouseGestureRingOverlay } from './MouseGestureRingOverlay';
 import type { PlaceOnFaceIndicator } from './placeOnFaceSurface';
+import { projectSelectOtherPreview } from './selectOther';
 
 import type { SketchState } from '@barocss/cad-model/sketch/types';
 export type { SketchTool, SketchShape, SketchAnchor, SketchState, Make } from '@barocss/cad-model/sketch/types';
@@ -225,8 +228,12 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instancePreview?: { id: string; matrix: Float64Array } | null;
   /** Live Contact Stop visual feedback while gizmo drag contacts a wall or body (#1186). */
   contactStopFeedback?: ContactStopFeedback | null;
+  /** Active document parameters for evaluating Equation Curve sketch overlays. */
+  sketchParameters?: Readonly<Record<string, number>>;
   /** Resolved axis-aligned bounds of currently visible skeletons so standalone/extending skeletons frame on Fit-to-View. */
   skeletonBounds?: { min: Vec3; max: Vec3 } | null;
+  /** True while Space-hold Pan is active for viewport cursor feedback. */
+  spacePanActive?: boolean;
 }
 export type ViewportProps = Props;
 
@@ -477,20 +484,30 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     requestRef.current();
     return true;
   };
-  const viewState = (): ViewState => ({
-    displayMode: propsRef.current.displayMode,
-    displayModeUnsupported: displayModeScope(propsRef.current),
-    isolatedInstances: displayModeScope(propsRef.current) ? undefined : propsRef.current.isolatedInstances,
-    isolatedBodies: displayModeScope(propsRef.current) ? undefined : propsRef.current.isolatedBodies,
-    isolationContextMode: propsRef.current.isolationContextMode,
-    peekTarget: propsRef.current.peekTarget,
-    hoverFace: propsRef.current.modelUnavailable ? null : hover.current.face,
-    hoverEdge: propsRef.current.modelUnavailable ? null : hover.current.edge,
-    selectedFaces: propsRef.current.selection.faces, selectedEdges: renderedEdgeSelection(), selectedBodies: propsRef.current.selection.bodies,
-    // (Both renderers draw a dragged body by its matrix, its turn too — G16 for WebGL2; the offsets keep its move.)
-    offsets: offsetsOf(propsRef.current),
-    transforms: propsRef.current.transforms ?? undefined, ghostBodies: propsRef.current.ghost, bodyOpacities: propsRef.current.bodyOpacities, bodyColors: propsRef.current.bodyColors, faceColors: propsRef.current.faceColors, hiddenBodies: propsRef.current.hiddenBodies, hoverBody: propsRef.current.modelUnavailable ? undefined : propsRef.current.hoverBody ?? undefined,
-  });
+  const viewState = (): ViewState => {
+    const p = propsRef.current;
+    const so = p.modelUnavailable ? null : p.selectOtherPreview ?? null;
+    const soPeek: PeekHiddenTarget | null | undefined = so && (so.hidden || so.ghost) && so.bodyIndex !== undefined && so.bodyKey
+      ? (so.kind === 'instance-face' && so.instanceId
+          ? { kind: 'instance-body', instanceId: so.instanceId, bodyIndex: so.bodyIndex, bodyKey: so.bodyKey, state: so.hidden ? 'hidden' : 'ghost' }
+          : { kind: 'body', bodyIndex: so.bodyIndex, bodyKey: so.bodyKey, state: so.hidden ? 'hidden' : 'ghost' })
+      : p.peekTarget;
+    return {
+      displayMode: p.displayMode,
+      displayModeUnsupported: displayModeScope(p),
+      isolatedInstances: displayModeScope(p) ? undefined : p.isolatedInstances,
+      isolatedBodies: displayModeScope(p) ? undefined : p.isolatedBodies,
+      isolationContextMode: p.isolationContextMode,
+      peekTarget: soPeek,
+      hoverFace: p.modelUnavailable ? null : so && !so.hidden && so.kind === 'face' && so.bodyIndex !== undefined && so.faceIndex !== undefined ? { body: so.bodyIndex, face: so.faceIndex } : hover.current.face,
+      hoverEdge: p.modelUnavailable ? null : so && !so.hidden && so.kind === 'edge' && so.bodyIndex !== undefined && so.edgeIndex !== undefined ? { body: so.bodyIndex, edge: so.edgeIndex } : hover.current.edge,
+      selectedFaces: p.selection.faces, selectedEdges: renderedEdgeSelection(), selectedBodies: p.selection.bodies,
+      // (Both renderers draw a dragged body by its matrix, its turn too — G16 for WebGL2; the offsets keep its move.)
+      offsets: offsetsOf(p),
+      transforms: p.transforms ?? undefined, ghostBodies: p.ghost, bodyOpacities: p.bodyOpacities, bodyColors: p.bodyColors, faceColors: p.faceColors, hiddenBodies: p.hiddenBodies,
+      hoverBody: p.modelUnavailable ? undefined : (so && !so.hidden && so.kind === 'body' && so.bodyIndex !== undefined ? so.bodyIndex : p.hoverBody ?? undefined),
+    };
+  };
   const syncDisplayedBodies = (r: ViewRenderer, p = propsRef.current) => {
     const source = p.bodies, view = canvas.current, cam = camera.current;
     let tier = -1, index = -1, packet: CylinderDisplayTier | BoundedDisplayMesh | undefined;
@@ -562,11 +579,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const c = camera.current, y0 = c.yaw, p0 = c.pitch, lim = Math.PI / 2 - 0.0002;
     const pitch = Math.max(-lim, Math.min(lim, Math.asin(Math.max(-1, Math.min(1, from[2]))))), flat = Math.hypot(from[0], from[1]);
     let dy = (flat > 1e-6 ? Math.atan2(from[1], from[0]) : y0) - y0; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    const t0 = performance.now(), id = ++turning.current;
+    const t0 = performance.now(), id = ++turning.current, r0 = c.roll;
     const step = () => {
       if (id !== turning.current) return;
       const t = Math.min(1, (performance.now() - t0) / 260), e = 1 - (1 - t) ** 3;
-      c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; request();
+      c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; c.roll = r0 * (1 - e); request();
       if (t < 1) requestAnimationFrame(step);
     };
     step();
@@ -648,6 +665,28 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     input.checkWorldAngleSource();
   }, [gizmoPresent, gizmoSessionKey, props.handles]);
   useEffect(() => () => cancelGizmo('unmount'), []);
+  useEffect(() => {
+    const cam = camera.current;
+    const nav = props.navigationPreferences;
+    const nextFree = Boolean(nav?.freeOrbit);
+    const prevFree = cam.freeOrbit;
+    cam.freeOrbit = nextFree;
+    cam.viewAngleLock = nav?.viewAngleLock ? { ...nav.viewAngleLock } : { yaw: false, pitch: false, roll: false };
+    if (prevFree && !nextFree) {
+      cam.roll = 0;
+      cam.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, cam.pitch));
+    }
+    request();
+  }, [props.navigationPreferences?.freeOrbit, props.navigationPreferences?.viewAngleLock]);
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    if (props.spacePanActive) {
+      if (drag.current.mode !== 'pan') c.style.cursor = 'grab';
+    } else if (c.style.cursor === 'grab' || c.style.cursor === 'grabbing') {
+      c.style.cursor = '';
+    }
+  }, [props.spacePanActive]);
   const renderActive = !!props.render && !props.sketch;
   useEffect(() => { if (!renderActive) { const done = focusPick.current; focusPick.current = null; setPickingFocus(false); if (canvas.current) canvas.current.style.cursor = ''; done?.(null); } }, [renderActive]);
   useEffect(() => () => { const done = focusPick.current; focusPick.current = null; done?.(null); }, []);
@@ -733,7 +772,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
 
   const displayScope = displayModeScope(props), hasInstances = !!props.instances?.length;
   useEffect(() => { if (backend) props.onBackend?.(backend); }, [backend, props.onBackend]);
-  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.bodyOpacities, props.offsets, props.transforms, props.bodyColors, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, props.isolatedBodies, props.isolationContextMode, props.peekTarget, displayScope, hasInstances, backend]);
+  useEffect(() => { renderer.current?.setState(viewState()); request(); }, [props.modelUnavailable, props.selection, props.ghost, props.bodyOpacities, props.offsets, props.transforms, props.bodyColors, props.faceColors, props.hiddenBodies, props.hoverBody, props.displayMode, props.isolatedInstances, props.isolatedBodies, props.isolationContextMode, props.peekTarget, props.selectOtherPreview, displayScope, hasInstances, backend]);
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
@@ -863,6 +902,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     };
     w.__studioEye = () => camera.current.eye();
     w.__studioCamera = () => { const c = camera.current; return { target: [...c.target], distance: c.distance, yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho }; };
+    w.__studioCameraBasis = () => { const c = camera.current, b = c.basis(); return { ...b, roll: c.roll, freeOrbit: c.freeOrbit, viewAngleLock: { ...c.viewAngleLock } }; };
     // (O10, for the flow: tracking on or off, and the last frame tracked in each display mode.)
     w.__studioFrameCost = (on?: boolean) => { if (on !== undefined) { frameCostOn.current = on; renderer.current?.trackFrameCost(on); requestRef.current(); } return renderer.current?.frameCosts() ?? {}; };
     w.__studioDirectAt = (p: Vec3) => { const q = screen(p); return renderer.current?.pickDirect?.(q[0], q[1], camera.current) ?? null; };
@@ -996,7 +1036,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     },
     setTheme(name) { theme.current = name; setThemeName(name); renderer.current?.setTheme(name); request(); },
     setAo(on) { ao.current = on; if (renderer.current) renderer.current.aoEnabled = on; request(); },
-    capture() { return renderer.current?.capture ? renderer.current.capture() : Promise.resolve(null); },
+    capture() {
+      const r = renderer.current;
+      if (!r?.capture) return Promise.resolve(null);
+      r.render(camera.current, viewState());
+      return r.capture();
+    },
     async createRenderPathTrace() {
       const r = renderer.current, c = canvas.current;
       if (!propsRef.current.render || !r?.createPathTrace || !c) throw new Error('Path tracing needs the Render workspace and WebGPU.');
@@ -1169,7 +1214,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         corners: inspection.corners, shape: 'display' in inspection.result && inspection.result.display !== sk.shape
           ? inspection.result.display : undefined,
       } : undefined,
-      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), lengthLabelLayout, items,
+      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), parameters: props.sketchParameters, lengthLabelLayout, items,
       dimensions: { onDimClick: props.onDimClick, onDimEdit: props.onDimEdit, onDimCommit: props.onDimCommit },
     }) : null;
     const bb = props.boundsBox;
@@ -1263,6 +1308,33 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       const crossing = dr.x < dr.x0;
       items.push(<rect key="box" x={Math.min(dr.x0, dr.x)} y={Math.min(dr.y0!, dr.y)} width={Math.abs(dr.x - dr.x0)} height={Math.abs(dr.y - dr.y0!)} className={crossing ? 'marquee crossing' : 'marquee'} />);
     }
+    if (dr.mode === 'lasso' && dr.lassoPoints && dr.lassoPoints.length >= 2) {
+      const pts = [...dr.lassoPoints, [dr.x, dr.y] as const];
+      const cls = dr.lassoMode === 'add' ? 'lasso add' : dr.lassoMode === 'remove' ? 'lasso remove' : 'lasso';
+      items.push(<polygon key="lasso" points={pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')} className={cls} />);
+    }
+    if (props.selectOtherPreview && !sk && !props.modelUnavailable) {
+      const preview = projectSelectOtherPreview({
+        candidate: props.selectOtherPreview,
+        bodies: sourceProps.bodies,
+        bodyOffsets: offsetsOf(sourceProps),
+        bodyTransforms: sourceProps.transforms ?? undefined,
+        instances: sourceProps.instances,
+        instanceTransforms: sourceProps.instanceTransforms,
+        project: q => cam.project(q, w, h),
+      });
+      if (preview) {
+        items.push(
+          <g key="select-other-preview" className="select-other-preview">
+            {preview.trianglePaths && <path d={preview.trianglePaths} className="select-other-face" />}
+            {preview.edges.map((seg, k) => (
+              <line key={k} x1={seg[0]} y1={seg[1]} x2={seg[2]} y2={seg[3]} className="select-other-edge" />
+            ))}
+            {preview.point && <circle cx={preview.point[0]} cy={preview.point[1]} r={6} className="vertex-mark select-other-vertex" />}
+          </g>
+        );
+      }
+    }
     // Finished sketches waiting for a feature: their outlines, the picked ones filled.
     if (!sk && props.profiles?.length) for (const p of props.profiles) {
       const rings = p.rings.map(r => r.map(v => cam.project(v, w, h)));
@@ -1310,6 +1382,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   const drawOverlay = () => <>{overlay()}{!renderer.current?.setOverlayLabels && !!props.annotations?.length && pmiSvg(props.annotations, props.annotationSelected ?? null)}</>;
   return (
     <div className="viewport" data-renderer={backend ?? undefined} data-focus-picking={pickingFocus || undefined}
+      data-drag-select-mode={props.dragSelectMode ?? 'box'}
       data-display-mode-requested={props.requestedDisplayMode ?? props.displayMode ?? 'shaded-with-edges'}
       data-display-mode-effective={displayStatus?.effective ?? props.displayMode ?? 'shaded-with-edges'}
       data-display-mode-supported={props.displayModeReason ? false : displayStatus?.supported}
@@ -1317,6 +1390,14 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       {...input.placementHandlers}>
       <canvas key={startupBackend} ref={canvas} className="vp-canvas" {...input.canvasHandlers} aria-label="3D viewport. Right-drag to orbit, middle-drag to pan, wheel to zoom." />
       <FrameOverlay ticker={ticker} draw={drawOverlay} />
+      {input.gestureRing && (
+        <MouseGestureRingOverlay
+          state={input.gestureRing}
+          preferences={props.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES}
+          availability={props.gestureSlotAvailability}
+          lastCommandLabel={props.gestureLastCommandLabel}
+        />
+      )}
       {error && <div className="vp-error" role="alert">{error}</div>}
       {printError && <div className="vp-error" role="alert">{printError}</div>}
       {camError && <div className="vp-error" role="alert">{camError}</div>}

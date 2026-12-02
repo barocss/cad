@@ -33,25 +33,359 @@ export interface EncodeStudioFileOptions {
   readonly cachedBodies?: readonly BodyResult[];
 }
 
-function validateSerializedDocRoundTrip(docJson: string): void {
+export type SafeSaveStage =
+  | 'precheck'
+  | 'serialize'
+  | 'utf8-roundtrip'
+  | 'doc-roundtrip'
+  | 'blob-completeness'
+  | 'mesh-cache'
+  | 'container-frame'
+  | 'sha256-roundtrip';
+
+export interface SafeSaveReport {
+  ok: true;
+  format: 'json' | 'bcadpack';
+  byteLength: number;
+  chunks: number;
+  blobs: number;
+  notes: string[];
+}
+
+export interface SafeSaveRefusal {
+  ok: false;
+  code: string;
+  stage: SafeSaveStage;
+  format: 'json' | 'bcadpack';
+  message: string;
+  reason: string;
+  details?: Record<string, unknown>;
+}
+
+export type SafeSaveValidationResult = SafeSaveReport | SafeSaveRefusal;
+
+function saveRefusalError(
+  code: Parameters<typeof refusal>[0],
+  stage: SafeSaveStage,
+  format: 'json' | 'bcadpack',
+  message: string,
+  extraDetails?: Record<string, unknown>,
+) {
+  return refusal(code, message, {
+    safeSave: true,
+    stage,
+    format,
+    reason: message,
+    ...(extraDetails ?? {}),
+  });
+}
+
+function validateSerializedDocRoundTrip(docJson: string, format: 'json' | 'bcadpack'): StudioDoc {
   let decodedJson: string;
   try {
     const utf8 = new TextEncoder().encode(docJson);
     decodedJson = new TextDecoder('utf-8', { fatal: true }).decode(utf8);
   } catch (error) {
-    throw refusal('VALUE', `Cannot save .bcad: serialized text is not valid UTF-8 (${error instanceof Error ? error.message : String(error)}).`);
+    throw saveRefusalError(
+      'VALUE',
+      'utf8-roundtrip',
+      format,
+      `Cannot save .bcad: serialized text is not valid UTF-8 (${error instanceof Error ? error.message : String(error)}).`,
+    );
   }
   if (decodedJson !== docJson) {
-    throw refusal('VALUE', 'Cannot save .bcad: document contains invalid text characters that do not round-trip cleanly.');
+    throw saveRefusalError(
+      'VALUE',
+      'utf8-roundtrip',
+      format,
+      'Cannot save .bcad: document contains invalid text characters that do not round-trip cleanly.',
+    );
   }
   const roundTrip = readStudioDoc(decodedJson);
   if ('error' in roundTrip) {
-    throw refusal('VALUE', `Cannot save .bcad: round-trip read validation failed so the file would not reopen (${roundTrip.error}).`);
+    throw saveRefusalError(
+      'VALUE',
+      'doc-roundtrip',
+      format,
+      `Cannot save .bcad: round-trip read validation failed so the file would not reopen (${roundTrip.error}).`,
+      { readError: roundTrip.error },
+    );
   }
+  const missing = missingBlobs(roundTrip.doc);
+  if (missing.length) {
+    throw saveRefusalError(
+      'MESH_NOT_LOADED',
+      'blob-completeness',
+      format,
+      `Cannot save .bcad: mesh data ${missing.slice(0, 3).map(h => h.slice(0, 12)).join(', ')} is not loaded: it cannot be saved (${missing.length} missing).`,
+      { missingBlobs: missing },
+    );
+  }
+  return roundTrip.doc;
 }
 
-/** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
-export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptions): Uint8Array {
+const dtypeWidth = (dtype: unknown): number => (
+  dtype === 'f64' ? 8
+    : dtype === 'u32' || dtype === 'f32' || dtype === 'i32' ? 4
+      : dtype === 'u8' ? 1
+        : 0
+);
+
+function verifyEncodedBytesSync(
+  bytes: Uint8Array,
+  options: { expectContainer: boolean; hasCache: boolean },
+): SafeSaveReport {
+  const decFatal = new TextDecoder('utf-8', { fatal: true });
+  const format: 'json' | 'bcadpack' = isContainer(bytes) ? 'bcadpack' : 'json';
+
+  if (options.expectContainer && format !== 'bcadpack') {
+    throw saveRefusalError(
+      'CONTAINER_DAMAGED',
+      'container-frame',
+      'bcadpack',
+      'Cannot save .bcad: expected BCADPACK binary container header for document with blobs or mesh cache.',
+    );
+  }
+
+  if (format === 'json') {
+    let text: string;
+    try {
+      text = decFatal.decode(bytes);
+    } catch (error) {
+      throw saveRefusalError(
+        'VALUE',
+        'utf8-roundtrip',
+        'json',
+        `Cannot save .bcad: encoded JSON bytes are not valid UTF-8 (${error instanceof Error ? error.message : String(error)}).`,
+      );
+    }
+    const read = readStudioDoc(text);
+    if ('error' in read) {
+      throw saveRefusalError(
+        'VALUE',
+        'doc-roundtrip',
+        'json',
+        `Cannot save .bcad: encoded JSON bytes failed reopen check (${read.error}).`,
+        { readError: read.error },
+      );
+    }
+    const missing = missingBlobs(read.doc);
+    if (missing.length) {
+      throw saveRefusalError(
+        'MESH_NOT_LOADED',
+        'blob-completeness',
+        'json',
+        `Cannot save .bcad: encoded JSON document is missing ${missing.length} mesh blob${missing.length > 1 ? 's' : ''}.`,
+        { missingBlobs: missing },
+      );
+    }
+    return {
+      ok: true,
+      format: 'json',
+      byteLength: bytes.byteLength,
+      chunks: 0,
+      blobs: 0,
+      notes: read.notes,
+    };
+  }
+
+  if (bytes.length < 16) {
+    throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', 'Cannot save .bcad: BCADPACK container header is truncated.');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(8, true);
+  const count = view.getUint32(12, true);
+  if (version !== VERSION || count < 1) {
+    throw saveRefusalError(
+      'CONTAINER_DAMAGED',
+      'container-frame',
+      'bcadpack',
+      `Cannot save .bcad: BCADPACK header invalid (version=${version}, chunks=${count}).`,
+    );
+  }
+
+  let at = 16;
+  let docText: string | null = null;
+  let meshCachePayload: Uint8Array | null = null;
+  const containedBlobs = new Set<string>();
+  for (let k = 0; k < count; k++) {
+    if (at + 8 > bytes.length) {
+      throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: container chunk ${k} header is truncated.`);
+    }
+    const hl = view.getUint32(at, true);
+    const pl = view.getUint32(at + 4, true);
+    at += 8;
+    const end = at + pad8(hl) + pad8(pl);
+    if (at + pad8(hl) + pl > bytes.length || end > bytes.length) {
+      throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: container chunk ${k} payload exceeds file bounds.`);
+    }
+    let header: { kind?: unknown; sha256?: unknown; dtype?: unknown; count?: unknown; format?: unknown };
+    try {
+      header = JSON.parse(decFatal.decode(bytes.subarray(at, at + hl))) as typeof header;
+    } catch (error) {
+      throw saveRefusalError(
+        'CONTAINER_DAMAGED',
+        'container-frame',
+        'bcadpack',
+        `Cannot save .bcad: container chunk ${k} header JSON failed parse (${error instanceof Error ? error.message : String(error)}).`,
+      );
+    }
+    at += pad8(hl);
+    const payload = bytes.subarray(at, at + pl);
+    at += pad8(pl);
+
+    if (header.kind === 'document') {
+      if (docText !== null) {
+        throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', 'Cannot save .bcad: container holds duplicate document chunks.');
+      }
+      try {
+        docText = decFatal.decode(payload);
+      } catch (error) {
+        throw saveRefusalError(
+          'VALUE',
+          'utf8-roundtrip',
+          'bcadpack',
+          `Cannot save .bcad: document chunk is not valid UTF-8 (${error instanceof Error ? error.message : String(error)}).`,
+        );
+      }
+      continue;
+    }
+
+    if (header.kind === 'display-mesh-cache' && header.format === 'bcad-mesh-v1') {
+      meshCachePayload = payload;
+      continue;
+    }
+
+    if (header.kind === 'blob') {
+      const width = dtypeWidth(header.dtype);
+      if (!width || typeof header.count !== 'number' || !Number.isSafeInteger(header.count) || header.count < 0 || header.count * width !== pl || typeof header.sha256 !== 'string' || !header.sha256) {
+        throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: blob chunk ${k} metadata does not match payload size.`);
+      }
+      const source = getBlob(header.sha256);
+      if (!source || source.byteLength !== payload.byteLength || source.length !== header.count) {
+        throw saveRefusalError(
+          'MESH_NOT_LOADED',
+          'blob-completeness',
+          'bcadpack',
+          `Cannot save .bcad: blob chunk ${header.sha256.slice(0, 12)}… failed byte-length consistency verification.`,
+          { blob: header.sha256 },
+        );
+      }
+      containedBlobs.add(header.sha256);
+      continue;
+    }
+
+    throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: unknown container chunk kind "${String(header.kind)}".`);
+  }
+
+  if (at !== bytes.length) {
+    throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', 'Cannot save .bcad: container contains trailing unframed bytes.');
+  }
+  if (docText === null) {
+    throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', 'Cannot save .bcad: container is missing its document chunk.');
+  }
+  const read = readStudioDoc(docText);
+  if ('error' in read) {
+    throw saveRefusalError(
+      'VALUE',
+      'doc-roundtrip',
+      'bcadpack',
+      `Cannot save .bcad: container document chunk failed reopen check (${read.error}).`,
+      { readError: read.error },
+    );
+  }
+  const needed = [...blobRefs(read.doc)];
+  const missingFromContainer = needed.filter(hash => !containedBlobs.has(hash));
+  if (missingFromContainer.length) {
+    throw saveRefusalError(
+      'MESH_NOT_LOADED',
+      'blob-completeness',
+      'bcadpack',
+      `Cannot save .bcad: container omitted ${missingFromContainer.length} referenced mesh blob${missingFromContainer.length > 1 ? 's' : ''}.`,
+      { missingBlobs: missingFromContainer },
+    );
+  }
+  if (options.hasCache) {
+    if (!meshCachePayload || !decodeDisplayMeshSnapshot(meshCachePayload, read.doc)) {
+      throw saveRefusalError(
+        'CONTAINER_DAMAGED',
+        'mesh-cache',
+        'bcadpack',
+        'Cannot save .bcad: embedded display-mesh-cache chunk failed round-trip decode.',
+      );
+    }
+  }
+  return {
+    ok: true,
+    format: 'bcadpack',
+    byteLength: bytes.byteLength,
+    chunks: count,
+    blobs: containedBlobs.size,
+    notes: read.notes,
+  };
+}
+
+function encodeDocumentWithReport(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): { bytes: Uint8Array; report: SafeSaveReport } {
+  const refs = [...blobRefs(doc)];
+  const hasCache = !!cachedBodies?.length;
+  const format: 'json' | 'bcadpack' = refs.length || hasCache ? 'bcadpack' : 'json';
+  let docJson: string;
+  try {
+    docJson = (refs.length || hasCache) ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+  } catch (error) {
+    throw saveRefusalError(
+      'VALUE',
+      'serialize',
+      format,
+      `Cannot save .bcad: document serialization failed (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+  if (typeof docJson !== 'string' || !docJson.length) {
+    throw saveRefusalError('VALUE', 'serialize', format, 'Cannot save .bcad: serialized payload is empty.');
+  }
+  validateSerializedDocRoundTrip(docJson, format);
+  const enc = new TextEncoder();
+  let out: Uint8Array;
+  if (!refs.length && !hasCache) {
+    out = enc.encode(docJson);
+  } else {
+    const chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
+    chunks.push({ header: enc.encode(JSON.stringify({ kind: 'document' })), payload: enc.encode(docJson) });
+    for (const h of refs) {
+      const a = getBlob(h);
+      if (!a) {
+        throw saveRefusalError(
+          'MESH_NOT_LOADED',
+          'blob-completeness',
+          'bcadpack',
+          `the mesh data ${h.slice(0, 12)}… is not loaded: it cannot be saved`,
+          { blob: h },
+        );
+      }
+      chunks.push({ header: enc.encode(JSON.stringify({ kind: 'blob', sha256: h, dtype: blobTypeOf(a), count: a.length })), payload: new Uint8Array(a.buffer, a.byteOffset, a.byteLength) });
+    }
+    if (hasCache) {
+      chunks.push({
+        header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
+        payload: encodeDisplayMeshSnapshot(cachedBodies!, doc),
+      });
+    }
+    let size = 16; for (const c of chunks) size += 8 + pad8(c.header.length) + pad8(c.payload.length);
+    out = new Uint8Array(size);
+    const view = new DataView(out.buffer);
+    out.set(enc.encode(MAGIC), 0); view.setUint32(8, VERSION, true); view.setUint32(12, chunks.length, true);
+    let at = 16;
+    for (const c of chunks) {
+      view.setUint32(at, c.header.length, true); view.setUint32(at + 4, c.payload.length, true); at += 8;
+      out.set(c.header, at); at += pad8(c.header.length);
+      out.set(c.payload, at); at += pad8(c.payload.length);
+    }
+  }
+  const report = verifyEncodedBytesSync(out, { expectContainer: Boolean(refs.length || hasCache), hasCache });
+  return { bytes: out, report };
+}
+
+function runPreSaveChecks(doc: StudioDoc): void {
   validateRoundedInsetDocument(doc, true);
   assertSavedDrawingDocument(doc);
   assertRouteBundleDocument(doc);
@@ -63,47 +397,88 @@ export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptio
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const planeProblem = constructionPlaneDocumentProblem(doc);
   if (planeProblem) throw refusal('BAD_REFERENCE', planeProblem);
+}
+
+/** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
+export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptions): Uint8Array {
+  runPreSaveChecks(doc);
   return encodeDocument(doc, options?.cachedBodies);
 }
 
-function encodeDocument(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): Uint8Array {
-  const refs = [...blobRefs(doc)];
-  const hasCache = !!cachedBodies?.length;
-  let docJson: string;
+/**
+ * Synchronous pre-write Safe Save verification: serializes, verifies UTF-8/doc/container/blob/cache round-trip,
+ * and returns either verified bytes + report or a structured refusal explaining why saving was blocked.
+ */
+export function validateSafeSaveSync(
+  doc: StudioDoc,
+  options?: EncodeStudioFileOptions,
+): { ok: true; bytes: Uint8Array; report: SafeSaveReport } | SafeSaveRefusal {
+  const inferredFormat: 'json' | 'bcadpack' = (() => {
+    try {
+      return (blobRefs(doc).size > 0 || !!options?.cachedBodies?.length) ? 'bcadpack' : 'json';
+    } catch {
+      return 'json';
+    }
+  })();
   try {
-    docJson = (refs.length || hasCache) ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+    runPreSaveChecks(doc);
+    const { bytes, report } = encodeDocumentWithReport(doc, options?.cachedBodies);
+    return { ok: true, bytes, report };
   } catch (error) {
-    throw refusal('VALUE', `Cannot save .bcad: document serialization failed (${error instanceof Error ? error.message : String(error)}).`);
+    if (isRefusal(error)) {
+      const d = (error.details ?? {}) as Record<string, unknown>;
+      const stage = (typeof d.stage === 'string' ? d.stage : 'precheck') as SafeSaveStage;
+      const format = (d.format === 'bcadpack' || d.format === 'json' ? d.format : inferredFormat);
+      const reason = typeof d.reason === 'string' && d.reason ? d.reason : error.message.replace(/^\[[A-Z0-9_]+\]\s*/, '');
+      return {
+        ok: false,
+        code: error.code,
+        stage,
+        format,
+        message: error.message,
+        reason,
+        ...(error.details ? { details: error.details } : {}),
+      };
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      code: 'VALUE',
+      stage: 'precheck',
+      format: inferredFormat,
+      message: reason,
+      reason,
+    };
   }
-  if (typeof docJson !== 'string' || !docJson.length) {
-    throw refusal('VALUE', 'Cannot save .bcad: serialized payload is empty.');
+}
+
+/**
+ * Full async Safe Save round-trip verification: performs synchronous structural validation AND asynchronously
+ * re-decodes the exact serialized bytes via `readStudioFileWithCache` (including SHA-256 verification of all blobs).
+ */
+export async function validateSafeSave(
+  doc: StudioDoc,
+  options?: EncodeStudioFileOptions,
+): Promise<(SafeSaveReport & { bytes: Uint8Array }) | SafeSaveRefusal> {
+  const syncResult = validateSafeSaveSync(doc, options);
+  if (!syncResult.ok) return syncResult;
+  const reopened = await readStudioFileWithCache(syncResult.bytes);
+  if ('error' in reopened) {
+    return {
+      ok: false,
+      code: 'CONTAINER_DAMAGED',
+      stage: 'sha256-roundtrip',
+      format: syncResult.report.format,
+      message: reopened.error,
+      reason: `Cannot save .bcad: full round-trip read check failed (${reopened.error}).`,
+      details: { safeSave: true, stage: 'sha256-roundtrip', format: syncResult.report.format, readError: reopened.error },
+    };
   }
-  validateSerializedDocRoundTrip(docJson);
-  const enc = new TextEncoder();
-  if (!refs.length && !hasCache) return enc.encode(docJson);
-  const chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
-  chunks.push({ header: enc.encode(JSON.stringify({ kind: 'document' })), payload: enc.encode(docJson) });
-  for (const h of refs) {
-    const a = getBlob(h);
-    if (!a) throw refusal('MESH_NOT_LOADED', `the mesh data ${h.slice(0, 12)}… is not loaded: it cannot be saved`);
-    chunks.push({ header: enc.encode(JSON.stringify({ kind: 'blob', sha256: h, dtype: blobTypeOf(a), count: a.length })), payload: new Uint8Array(a.buffer, a.byteOffset, a.byteLength) });
-  }
-  if (hasCache) {
-    chunks.push({
-      header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
-      payload: encodeDisplayMeshSnapshot(cachedBodies!, doc),
-    });
-  }
-  let size = 16; for (const c of chunks) size += 8 + pad8(c.header.length) + pad8(c.payload.length);
-  const out = new Uint8Array(size), view = new DataView(out.buffer);
-  out.set(enc.encode(MAGIC), 0); view.setUint32(8, VERSION, true); view.setUint32(12, chunks.length, true);
-  let at = 16;
-  for (const c of chunks) {
-    view.setUint32(at, c.header.length, true); view.setUint32(at + 4, c.payload.length, true); at += 8;
-    out.set(c.header, at); at += pad8(c.header.length);
-    out.set(c.payload, at); at += pad8(c.payload.length);
-  }
-  return out;
+  return { ...syncResult.report, bytes: syncResult.bytes };
+}
+
+function encodeDocument(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): Uint8Array {
+  return encodeDocumentWithReport(doc, cachedBodies).bytes;
 }
 
 /** Whether the bytes are a container (else plain JSON text). */
@@ -127,8 +502,8 @@ async function decodeStudioContainer(bytes: Uint8Array): Promise<{ text: string;
     if (header.kind !== 'blob') continue;
     const width = header.dtype === 'f64' ? 8 : header.dtype === 'u32' || header.dtype === 'f32' || header.dtype === 'i32' ? 4 : header.dtype === 'u8' ? 1 : 0;
     if (!width || typeof header.count !== 'number' || !Number.isSafeInteger(header.count) || header.count < 0 || header.count * width !== pl || typeof header.sha256 !== 'string') throw refusal('CONTAINER_DAMAGED', 'a mesh chunk is malformed');
-    // (Copied into its own buffer: aligned, and not holding the whole file alive.)
-    const own = payload.slice(), array: BlobArray = arrayOf(header.dtype!, own.buffer);
+    // (Copied into its own owned buffer: aligned, safe for Node Buffer inputs, and not holding the whole file alive.)
+    const own = new Uint8Array(payload), array: BlobArray = arrayOf(header.dtype!, own.buffer);
     if (await sha256(array) !== header.sha256) throw refusal('CONTAINER_DAMAGED', `a mesh chunk does not match its hash (${header.sha256.slice(0, 12)}…): the file is damaged`);
     putKnownBlob(header.sha256, array); blobs++;
   }

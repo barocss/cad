@@ -133,12 +133,18 @@ export function extrudedSegmentsPrism(
       ? s
       : s.kind === 'line'
         ? { kind: 'line', start: [s.start[0], -s.start[1]] }
-        : {
-            kind: 'arc',
-            start: [s.start[0], -s.start[1]],
-            center: [s.center[0], -s.center[1]],
-            direction: s.direction === 'ccw' ? 'cw' : 'ccw',
-          };
+        : s.kind === 'arc'
+          ? {
+              kind: 'arc',
+              start: [s.start[0], -s.start[1]],
+              center: [s.center[0], -s.center[1]],
+              direction: s.direction === 'ccw' ? 'cw' : 'ccw',
+            }
+          : {
+              ...s,
+              start: [s.start[0], -s.start[1]],
+              controlPoints: s.controlPoints.map(p => [p[0], -p[1]] as XY),
+            };
 
   const solid = prismaticFromProfile({
     outer: outerSegs.map(mapSeg),

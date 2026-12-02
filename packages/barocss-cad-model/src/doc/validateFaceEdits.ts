@@ -123,6 +123,10 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         continue;
       }
       if (signature.k === 'curved') {
+        if (parent.kind === 'base-feature') {
+          if (node.target !== undefined) return 'Offset face: frozen base features take a signed distance.';
+          continue;
+        }
         if (!isCylinderReplacementSource(value.nodes, parentIndex) && !isBoredPlateHole(value.nodes, parentIndex)
           && !isAnnularReplacementSource(value.nodes, parentIndex))
           return 'Offset face: radial offset needs a straight circular extrusion or one straight through bore in an upright plate or tube.';
@@ -150,6 +154,10 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         continue;
       }
       if (parent.kind === 'draft' || parent.kind === 'offset-face') continue;
+      if (parent.kind === 'base-feature') {
+        if (node.target !== undefined) return 'Offset face: frozen base features take a signed distance.';
+        continue;
+      }
       if (parent.kind === 'extrude') {
         if (typeof parent.draft === 'number' && Number.isFinite(parent.draft) && parent.draft !== 0) continue;
         if (isStraightHexagonalExtrusion(value.nodes, parent) || isStraightPolygonOffsetSource(value.nodes, parent)) continue;

@@ -4,9 +4,10 @@ import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { ellipseError } from '@barocss/cad-model/sketch/ellipse';
 import { shapeNode } from '@barocss/cad-model/sketch/loops';
 import { isSettled, type EditRefusalClassification } from '@barocss/cad-model/sketch/rules';
+import { autoScalePendingFirstDimension } from '@barocss/cad-model/sketch';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
 import { joinOpen } from '@barocss/cad-model/sketch/trim';
-import { bezierEdit, detachSketchLink, draftShapeOrder } from '../app/sketchControls';
+import { bezierEdit, detachSketchLink, draftShapeOrder, equationCurveEdit } from '../app/sketchControls';
 import { coordinateMessage, type CoordinateFeedback, type CoordinateIntent } from './coordinateFeedback';
 import { canRecordOpenSplineFitPointDraft, isOpenSplineFitPointChange } from './openSplineFitPointHistory';
 import { canRecordOpenArcRadiusDraft, isOpenArcRadiusChange } from './openArcRadiusHistory';
@@ -20,14 +21,15 @@ interface SketchDraftHistoryOptions {
   sketch: SketchState | null;
   sketchGeneration: RefObject<number>;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
+  autoScaleOnFirstDimension?: boolean;
 }
 
 type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'
-  | 'line-point' | 'chord-circle' | 'ellipse-finish' | 'centre-arc-finish'
+  | 'line-point' | 'chord-circle' | 'ellipse-finish' | 'centre-arc-finish' | 'text-anchor'
   | `${'rectangle' | 'circle' | 'slot' | 'arc'}-${'start' | 'preview' | 'finish'}`;
 
 /** Draft shape changes and their history belong to the current document and sketch session. */
-export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration }: SketchDraftHistoryOptions) {
+export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration, autoScaleOnFirstDimension = true }: SketchDraftHistoryOptions) {
   const [coordinateFeedback, setCoordinateFeedback] = useState<CoordinateFeedback | null>(null);
   const [sketchIssue, setSketchIssue] = useState<{ reason: string; classification?: EditRefusalClassification; ellipse?: { doc: StudioDoc; draft: SketchState }; conflict?: { doc: StudioDoc; source: SketchShape; ids: readonly string[] } } | null>(null);
   const setSketchError = useCallback((reason: string | null, classification?: EditRefusalClassification) =>
@@ -51,7 +53,7 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
     const placementFinished = origin === 'rectangle-finish' || origin === 'circle-finish' || origin === 'slot-finish' || origin === 'arc-finish';
     const fromPanel = origin === 'open-spline-fit-point' || origin === 'panel' || origin === 'open-line-length' || origin === 'open-arc-radius';
     // (An open line or arc stays too: pieces meeting end to end join, and close into an outline.)
-    const prev = liveShape.current, keep = fresh && prev && (shapeNode(prev) || prev.construction || prev.kind === 'bezier' || (prev.kind === 'polygon' && !prev.closed && !prev.pending && prev.points.length >= 2)) ? prev : null;
+    const prev = liveShape.current, keep = fresh && prev && (shapeNode(prev, docNow.current.parameters) || prev.construction || prev.kind === 'bezier' || prev.kind === 'equation-curve' || (prev.kind === 'polygon' && !prev.closed && !prev.pending && prev.points.length >= 2)) ? prev : null;
     if (origin === 'open-line-length') {
       const rendered = renderedSketch.current;
       if (fresh || !rendered.draft || rendered.generation !== sketchGeneration.current || rendered.draft?.shape !== prev
@@ -74,8 +76,15 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
     // An ellipse the model cannot build (no narrower than 1 : 5, within the kernel's range) is refused with the reason and the sketch stays.
     if (shape?.kind === 'polygon' && shape.ellipse) { const why = ellipseError(shape.ellipse); if (why) { setSketchError(why); return; } }
     if (shape?.kind === 'bezier') { const b = bezierEdit(shape); if ('error' in b) { setSketchError(b.error); return; } shape = b.shape; }
-    else if (shape) { const c = !prev || fresh ? constructRef.current : !!prev.construction; shape = c ? { ...shape, construction: true } : shape.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(shape) : shape; }
-    const r = settleShape(shape, keep ? null : prev); liveShape.current = r.shape;
+    else if (shape?.kind === 'equation-curve') {
+      const c = !prev || fresh ? constructRef.current : !!prev.construction;
+      const marked = c ? { ...shape, construction: true as const } : shape.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(shape) : shape;
+      const eq = equationCurveEdit(marked as Extract<SketchShape, { kind: 'equation-curve' }>, docNow.current.parameters);
+      if ('error' in eq) { setSketchError(eq.error); return; }
+      shape = eq.shape;
+    } else if (shape) { const c = !prev || fresh ? constructRef.current : !!prev.construction; shape = c ? { ...shape, construction: true } : shape.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(shape) : shape; }
+    const preScaled = shape && !keep && !fresh && autoScaleOnFirstDimension ? autoScalePendingFirstDimension(prev, shape) : shape;
+    const r = settleShape(preScaled, keep ? null : prev); liveShape.current = r.shape;
     const coordinateReason = fromPanel && renderedSketch.current.draft?.shape === prev
       && renderedSketch.current.generation === sketchGeneration.current ? coordinateMessage(coordinate, prev, r.shape, r.error) : null;
     setCoordinateFeedback(coordinateReason && r.shape ? { doc: docNow.current, shape: r.shape,
@@ -92,6 +101,8 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
         || prev.b[0] !== r.shape.b[0] || prev.b[1] !== r.shape.b[1]);
     const changedBezier = fromPanel && prev?.kind === 'bezier' && bezier && prev.poles.length === bezier.poles.length
       && prev.poles.some(([x, y], i) => x !== bezier.poles[i][0] || y !== bezier.poles[i][1]);
+    const changedEquation = fromPanel && prev?.kind === 'equation-curve' && r.shape?.kind === 'equation-curve'
+      && JSON.stringify(prev) !== JSON.stringify(r.shape);
     const draftDoc = docNow.current, generation = sketchGeneration.current;
     const queued = queuedSketchHistory.current, rendered = renderedSketch.current;
     const draft = queued?.doc === draftDoc && queued.generation === generation ? queued.draft
@@ -117,7 +128,7 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
       return;
     }
     shapePlacement.current = null;
-    const recordEdit = !keep && ((isSettled(prev) && isSettled(r.shape)) || resizedRectangle || changedCircle || changedSlot || changedBezier);
+    const recordEdit = !keep && ((isSettled(prev) && isSettled(r.shape)) || resizedRectangle || changedCircle || changedSlot || changedBezier || changedEquation);
     const geometryChanged = prev !== r.shape && JSON.stringify(prev) !== JSON.stringify(r.shape);
     const confirmedPlacement = origin === 'open-spline-fit-point' || origin === 'open-arc-radius' || origin === 'open-line-length' || origin === 'line-point' || origin === 'chord-circle' || origin === 'ellipse-finish' || origin === 'centre-arc-finish';
     if (draft && (confirmedPlacement || (recordEdit && (draft.association || draft.associationDetached))) && (geometryChanged || keep)) {

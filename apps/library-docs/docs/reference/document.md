@@ -51,6 +51,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `format`, `schema`, `units` | `barocss-cad-model`, 3 or 4 for an explicit route bundle, `mm` |
 | `nextId` | The next feature serial (`n<nextId>`). Ids are never used twice |
 | `parameters` | Named values the features' dimensions can be bound to |
+| `parameterExpressions` | Symbolic expressions mapping derived parameters to upstream parameter formulas (evaluated topologically into `parameters`) |
 | `drivenDimensions` | Named read-only measurements (face-to-face distance, edge length) usable in downstream expressions |
 | `configurations` | Saved sets of parameter values, by name |
 | `nodes` | The features, in order, each with its stable id |

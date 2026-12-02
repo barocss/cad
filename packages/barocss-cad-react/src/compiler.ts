@@ -202,7 +202,7 @@ export class CompositionCompiler {
           case 'rectangle':strictPair(data.min);strictPair(data.max);break;
           case 'circle':strictPair(data.center);break;
           case 'polygon':for(const point of data.points)strictPair(point);break;
-          case 'loop':for(const segment of data.segments){strictPair(segment.start);if(segment.kind==='arc')strictPair(segment.center);}break;
+          case 'loop':for(const segment of data.segments){strictPair(segment.start);if(segment.kind==='arc')strictPair(segment.center);else if(segment.kind==='nurbs')for(const cp of segment.controlPoints)strictPair(cp);}break;
         }
         return data;
       };
@@ -210,7 +210,9 @@ export class CompositionCompiler {
         singleLoop(data);const copied:ModelLoopSegment[]=[];
         // Existing Model helper performs exact primitive-to-loop conversion, never sampled outlines.
         for(const segment of loopOf({kind:'sketch',...data} as ModelSketchNode)){
-          copied.push(segment.kind==='line'?{kind:'line',start:strictPair(segment.start)}:{kind:'arc',start:strictPair(segment.start),center:strictPair(segment.center),direction:segment.direction});
+          if(segment.kind==='line')copied.push({kind:'line',start:strictPair(segment.start)});
+          else if(segment.kind==='arc')copied.push({kind:'arc',start:strictPair(segment.start),center:strictPair(segment.center),direction:segment.direction});
+          else copied.push({kind:'nurbs',start:strictPair(segment.start),degree:segment.degree,knots:[...segment.knots],controlPoints:segment.controlPoints.map(strictPair),...(segment.weights?{weights:[...segment.weights]}:{})});
         }
         return copied;
       };

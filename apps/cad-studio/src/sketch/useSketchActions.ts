@@ -29,10 +29,20 @@ import { canonical } from '@barocss/cad-model/util/revision';
 import type { SketchShape } from '@barocss/cad-model/sketch/types';
 import type { Polygon } from '@barocss/cad-model/sketch/rules';
 import { bezierCurve, bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
-import { circleCurve, curvesSource, edgeCurve, ellipseCurve, outlineCurve } from '@barocss/cad-model/engine/curveSource';
+import {
+  equationCurveError,
+  equationCurveTo3D,
+  evaluateEquationCurveShape,
+  explodeSketchDraftText,
+  explodeSketchTextShape,
+  sketchShapesToTexts,
+  sketchTextShapeError,
+  wellFormedEquationCurve,
+} from '@barocss/cad-model/sketch';
+import { circleCurve, curvesSource, edgeCurve, ellipseCurve, outlineCurve, type NurbsCurve } from '@barocss/cad-model/engine/curveSource';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { isDefaultPlane, offsetPlane, standardPlane, tiltPlane, xyPlane, type SketchPlane } from '@barocss/cad-model/sketch/plane';
-import { profileOf } from '@barocss/cad-model/sketch/loops';
+import { openProfileOf, profileOf, shapeNode } from '@barocss/cad-model/sketch/loops';
 import { startPicking } from '@barocss/cad-model/sketch/select';
 import type { Dispatch, SetStateAction, RefObject } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -45,7 +55,10 @@ import type { EngineClient } from '../engine/client';
 import type { DragTrimOwner, DragTrimPlan } from '../viewport/dragTrimStroke';
 import { preserveConstruction } from './preserveConstruction';
 
-function unfinishedChain(shapes: readonly SketchShape[]): Polygon | undefined {
+function unfinishedChain(shapes: readonly SketchShape[], parameters: Readonly<Record<string, number>> = {}): Polygon | undefined {
+  if (shapes.some(s => s.kind === 'equation-curve' && !s.construction) && !('error' in profileOf([...shapes], parameters))) {
+    return undefined;
+  }
   return unfinishedMaterialChains(shapes)[0];
 }
 interface SketchActionOptions {
@@ -87,17 +100,38 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
   const sketchToCurves = async () => {
     if (!sketch) return;
     const shapes = [...(sketch.done ?? []), ...(sketch.shape ? [sketch.shape] : [])], P = sketch.plane;
-    // (A Bézier that makes no curve is refused here, not handed on to the direct geometry.)
-    const refused = shapes.map(s => s.kind === 'bezier' ? bezierError(s.poles) : null).find(Boolean);
+    // (A Bézier, Equation Curve, or unexploded Text that makes no curve is refused here, not handed on to direct geometry.)
+    const refused = shapes.map(s => {
+      if (s.kind === 'bezier') return bezierError(s.poles);
+      if (s.kind === 'equation-curve') {
+        if (!wellFormedEquationCurve(s)) return 'Equation curve has incomplete formulas or bounds.';
+        return equationCurveError(s, doc.parameters);
+      }
+      if (s.kind === 'text') return sketchTextShapeError(s);
+      return null;
+    }).find(Boolean);
     if (refused) { setToast({ title: 'Cannot make curves', hint: refused, detail: '' }); return; }
-    const curves = shapes.flatMap(s => s.kind === 'circle' ? [circleCurve(P, s.c, s.r)]
+    const curves = shapes.flatMap((s, idx) => s.kind === 'circle' ? [circleCurve(P, s.c, s.r)]
       : s.kind === 'rectangle' ? [outlineCurve(P, [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]], undefined, true)]
         : s.kind === 'bezier' ? (wellFormedBezier(s) ? [bezierCurve(P, s.poles)] : [])
+        : s.kind === 'equation-curve' ? (wellFormedEquationCurve(s) && evaluateEquationCurveShape(s, doc.parameters).ok
+          ? (() => {
+              const c = equationCurveTo3D(P, s, doc.parameters, `equation_curve_${idx}`);
+              const nurbs: NurbsCurve = {
+                degree: c.degree,
+                knots: [...c.knots],
+                points: c.controlPoints.map(p => [p[0], p[1], p[2]]),
+                weights: [...c.weights],
+              };
+              return [nurbs];
+            })()
+          : [])
+        : s.kind === 'text' ? explodeSketchTextShape(s).shapes.map(poly => outlineCurve(P, poly.points, poly.bulges, true))
         : s.kind === 'polygon' && s.ellipse && s.closed && ellipseMatches(s) ? [ellipseCurve(P, s.ellipse)]
         : s.kind === 'slot' ? (() => { const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1, n: [number, number] = [-(s.b[1] - s.a[1]) / l * s.r, (s.b[0] - s.a[0]) / l * s.r]; return [outlineCurve(P, [[s.a[0] - n[0], s.a[1] - n[1]], [s.b[0] - n[0], s.b[1] - n[1]], [s.b[0] + n[0], s.b[1] + n[1]], [s.a[0] + n[0], s.a[1] + n[1]]], [0, 1, 0, 1], true)]; })()
           : s.points.length >= 2 ? [outlineCurve(P, s.points, s.bulges, s.closed)] : []);
     if (!curves.length) { setToast({ title: 'Nothing to make curves of', hint: 'Draw lines, arcs, circles or Bézier curves in the sketch first.', detail: '' }); return; }
-    if (curves.length > 16) { setToast({ title: 'Too many shapes', hint: 'Make curves of at most 16 shapes at a time.', detail: '' }); return; }
+    if (curves.length > 64) { setToast({ title: 'Too many shapes', hint: 'Make curves of at most 64 outlines at a time.', detail: '' }); return; }
     const { importSource } = await loadDirect();
     const made = (doc.direct?.objects ?? []).filter(o => o.name.startsWith('Sketch curve')).length;
     // (The source refuses what it cannot hold, e.g. coordinates beyond 1e6 mm: a message, not an unhandled rejection.)
@@ -106,6 +140,17 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     catch (error) { setToast({ title: 'Cannot make curves', hint: error instanceof Error ? error.message : String(error), detail: '' }); return; }
     if (!commitDirect(next, next.objects.slice(doc.direct?.objects.length ?? 0).map(o => o.id))) return;
     setSketch(null);
+  };
+  /** Convert active or all sketch text entities into ordinary editable closed contours (single draft undo step). */
+  const explodeSketchText = (): boolean => {
+    if (!sketch || !ownsSketch()) return false;
+    const result = explodeSketchDraftText(sketch);
+    if ('error' in result) {
+      setToast({ title: 'Cannot explode text', hint: result.error, detail: '' });
+      return false;
+    }
+    commitDraft(sketch, { ...detachSketchLink(result.state), tool: 'select', picked: [], editDim: null });
+    return true;
   };
   /** Native coefficients when owned; existing line/circle display fallback is explicitly disclosed. */
   const edgesToCurves = async () => {
@@ -196,12 +241,12 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     const done = [...draftShapeOrder(sketch), r.shape];
     const next = { ...detachSketchLink(sketch), shape: null, done, activeOutlineIndex: undefined, picked: [], editDim: null };
     if (!sketch.band) {
-      const candidate = profileOf(sketchFinishInputs(next).joined);
+      const candidate = profileOf(sketchFinishInputs(next).joined, doc.parameters);
       // An Offset must not turn an admissible profile into a refused one. Drafts already
       // being repaired keep their existing authoring path.
       if ('error' in candidate) {
         const original = sketchFinishInputs(sketch).joined;
-        if (!unfinishedChain(original) && !('error' in profileOf(original))) {
+        if (!unfinishedChain(original, doc.parameters) && !('error' in profileOf(original, doc.parameters))) {
           return offsetRecoveryMessage(candidate.error);
         }
       }
@@ -370,7 +415,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     return opened;
   }
 
-  const finishSketch = useCallback((options?: { onFinished?: (outcome: { empty: boolean; nextDoc: StudioDoc; sketchIndex?: number; nextSelection: Selection }) => void }) => {
+  const finishSketch = useCallback((options?: { allowOpen?: boolean; onFinished?: (outcome: { empty: boolean; nextDoc: StudioDoc; sketchIndex?: number; nextSelection: Selection }) => void }) => {
     if (!canChangeDocument()) return;
     if (sketch?.editNode !== undefined && (doc.nodes[sketch.editNode]?.kind === 'driven-sketch' || docNow.current.nodes[sketch.editNode]?.kind === 'driven-sketch')) {
       setToast({ title: 'Cannot edit sketch', hint: 'Unbind the line length before editing this sketch.', detail: '' }); return;
@@ -428,7 +473,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       catch (error) { setFinishRefusal({ generation: requestedGeneration, message: String(error instanceof Error ? error.message : error) }); return; }
     }
     const { authored, protectedShapes, joined } = sketchFinishInputs(finishing);
-    const openChain = sketch.band ? undefined : unfinishedChain(joined);
+    const openChain = sketch.band || options?.allowOpen ? undefined : unfinishedChain(joined, doc.parameters);
     if (openChain) {
       openChainTokenRef.current += 1;
       setFinishRefusal({ generation: requestedGeneration, message: openChainFinishGuidance(joined), openChainToken: openChainTokenRef.current });
@@ -438,13 +483,34 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     // A band sketch holds the band and its construction sources only (the model refuses anything else, and a band that cannot be made).
     const banded = sketch.band ? bandSketchNode(shapes, sketch.band) : null;
     if (banded && 'error' in banded) { publishRefusal({ title: 'Cannot finish the band', hint: banded.error, detail: '' }); return; }
-    const profile = banded ?? profileOf(shapes);
-    if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
-    // Construction shapes and Bézier curves are kept with the sketch (they come back when it is reopened). A Bézier is stored without `construction`: it is no reference to hide or snap as one, and drawing and Make curves treat it as the curve it is.
-    let refs = banded ? [] : shapes.filter(x => x.construction || x.kind === 'bezier').map(x => x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x);
+    const textItems = banded ? [] : sketchShapesToTexts(shapes);
+    for (const shapeItem of shapes) {
+      if (shapeItem.kind === 'text') {
+        const err = sketchTextShapeError(shapeItem);
+        if (err) { publishRefusal({ title: 'Finish text first', hint: err, detail: '' }); return; }
+      }
+    }
+    const hasGeometry = shapes.some(x => !x.construction && x.kind !== 'bezier' && x.kind !== 'text');
+    let baseProfileNode: SketchNode;
+    let joinedEquationCurveUsed = false;
+    let profileKindForBezier: SketchNode['profile'] = 'text';
+    if (!banded && !hasGeometry && textItems.length > 0) {
+      baseProfileNode = { kind: 'sketch', profile: 'text', texts: textItems } as SketchNode;
+    } else {
+      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters));
+      if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
+      profileKindForBezier = profile.node.profile;
+      joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
+      baseProfileNode = textItems.length > 0 ? { ...profile.node, texts: textItems } as SketchNode : profile.node;
+    }
+    // Construction shapes, Béziers, and standalone open Equation Curves are kept with the sketch. A joined open Equation Curve consumed by profile: 'loop' is not duplicated into construction.
+    let refs = banded ? [] : shapes
+      .filter(x => (x.construction && x.kind !== 'text') || (x.kind === 'bezier' && profileKindForBezier !== 'curve')
+        || (x.kind === 'equation-curve' && !shapeNode(x, doc.parameters) && !joinedEquationCurveUsed))
+      .map(x => x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x);
     const storedSketch = sketch.editNode === undefined ? undefined : doc.nodes[sketch.editNode];
     if (!banded && storedSketch?.kind === 'sketch') refs = preserveConstruction((storedSketch.construction ?? []) as SketchShape[], authored, refs);
-    const node = refs.length ? { ...profile.node, construction: refs } as SketchNode : profile.node;
+    const node = refs.length ? { ...baseProfileNode, construction: refs } as SketchNode : baseProfileNode;
     const face = sketch.anchor;
     const pocketFloor = !sketch.association && node.profile === 'rectangle' && !node.regions?.length && !node.holes?.length
       && face?.kind === 'face' && !face.offset && !face.angle
@@ -509,5 +575,5 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
 
   const finishError = sketch && finishRefusal?.generation === sketchGeneration.current ? finishRefusal.message : null;
   const finishOpenChainToken = sketch && finishRefusal?.generation === sketchGeneration.current ? (finishRefusal.openChainToken ?? null) : null;
-  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, edgesToCurves, offsetSketch, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
+  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, explodeSketchText, edgesToCurves, offsetSketch, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
 }

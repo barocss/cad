@@ -4,8 +4,13 @@
 // documents' Pose `{ position, rotation }` (api-conventions.md §10.2), and a Sketch the profile fields a sketch
 // node carries in both documents (rectangle, circle, polygon or a loop of lines and arcs). The facade writes them into
 // sketch, translate and rotate nodes; it computes no geometry of its own.
-import { refuse } from './refusal.js';
+import { BarocssError, refuse } from './refusal.js';
 import type { Vec3 } from './select.js';
+import {
+  evaluateEquationCurve,
+  type EquationCurveCloseMode,
+  type EquationCurveRangeUnit,
+} from '../sketch/equation-curve.js';
 
 export type Vec2 = readonly [number, number];
 
@@ -99,8 +104,18 @@ export class Location {
   get data(): { position: [number, number, number]; rotation: [number, number, number] } { return { position: [...this.position], rotation: [...this.rotation] }; }
 }
 
-/** One segment of a sketch loop, as both documents store it: from `start` to the next segment's start, straight or round `center`. */
-export type LoopSegment = { readonly kind: 'line'; readonly start: Vec2 } | { readonly kind: 'arc'; readonly start: Vec2; readonly center: Vec2; readonly direction: 'ccw' | 'cw' };
+/** One segment of a sketch loop, as both documents store it: from `start` to the next segment's start, straight, round `center`, or NURBS. */
+export type LoopSegment =
+  | { readonly kind: 'line'; readonly start: Vec2 }
+  | { readonly kind: 'arc'; readonly start: Vec2; readonly center: Vec2; readonly direction: 'ccw' | 'cw' }
+  | {
+      readonly kind: 'nurbs';
+      readonly start: Vec2;
+      readonly degree: number;
+      readonly knots: readonly number[];
+      readonly controlPoints: readonly Vec2[];
+      readonly weights?: readonly number[];
+    };
 
 /**
  * A sketch's profile, the fields its node carries (a node adds `kind: 'sketch'` and its id). `sideTags` (D86) give each
@@ -111,8 +126,21 @@ export type LoopSegment = { readonly kind: 'line'; readonly start: Vec2 } | { re
 export type SketchData = (
   | { readonly profile: 'rectangle'; readonly min: Vec2; readonly max: Vec2 }
   | { readonly profile: 'circle'; readonly center: Vec2; readonly radius: number }
-  | { readonly profile: 'polygon'; readonly points: readonly Vec2[] }
-  | { readonly profile: 'loop'; readonly segments: readonly LoopSegment[] }
+  | { readonly profile: 'polygon'; readonly points: readonly Vec2[]; readonly closed?: false }
+  | { readonly profile: 'loop'; readonly segments: readonly LoopSegment[]; readonly end?: Vec2; readonly closed?: false }
+  | {
+      readonly profile: 'equation-curve';
+      readonly mode: 'parametric' | 'explicit';
+      readonly xExpr?: string;
+      readonly yExpr: string;
+      readonly tMin?: number;
+      readonly tMax?: number;
+      readonly xMin?: number;
+      readonly xMax?: number;
+      readonly rangeUnit?: EquationCurveRangeUnit;
+      readonly samples?: number;
+      readonly close?: EquationCurveCloseMode;
+    }
 ) & { readonly plane?: PlaneData; readonly sideTags?: { readonly outer: readonly string[] } };
 
 /** A finished, closed profile on a plane, ready for `extrude` or `revolve`. */
@@ -150,11 +178,51 @@ export class SketchStart {
     if (!Array.isArray(points) || points.length < 3) throw refuse('VALUE', 'a polygon needs at least three points');
     return onPlane(this.plane, { profile: 'polygon', points: Array.from(points, (p, k) => vec2(`point ${k + 1}`, p)) }, points.length);
   }
-  /** A path of lines and arcs from a point; `close()` finishes it. */
+  /** A closed Equation Curve (`(x(t), y(t))` or `y = f(x)`) evaluated to an exact cubic B-spline profile. */
+  equationCurve(o: {
+    mode?: 'parametric' | 'explicit';
+    xExpr?: string;
+    yExpr: string;
+    tMin?: number;
+    tMax?: number;
+    xMin?: number;
+    xMax?: number;
+    rangeUnit?: EquationCurveRangeUnit;
+    samples?: number;
+    close?: EquationCurveCloseMode;
+  }): Sketch {
+    record('equationCurve', o);
+    const mode = o.mode ?? (o.xExpr !== undefined ? 'parametric' : 'explicit');
+    const res = evaluateEquationCurve({ ...o, mode });
+    if (!res.ok) {
+      if (res.code) throw new BarocssError(res.code, res.error, 'facade', res.diagnostic ? { diagnostic: res.diagnostic } : undefined);
+      throw refuse('VALUE', res.error);
+    }
+    if (!res.result.closedProfile) throw refuse('VALUE', 'equationCurve sketch requires a closed profile (set close or matching endpoints)');
+    return onPlane(this.plane, {
+      profile: 'equation-curve',
+      mode,
+      ...(o.xExpr !== undefined ? { xExpr: o.xExpr } : {}),
+      yExpr: o.yExpr,
+      ...(o.tMin !== undefined ? { tMin: o.tMin } : {}),
+      ...(o.tMax !== undefined ? { tMax: o.tMax } : {}),
+      ...(o.xMin !== undefined ? { xMin: o.xMin } : {}),
+      ...(o.xMax !== undefined ? { xMax: o.xMax } : {}),
+      ...(o.rangeUnit !== undefined ? { rangeUnit: o.rangeUnit } : {}),
+      ...(o.samples !== undefined ? { samples: o.samples } : {}),
+      ...(o.close !== undefined ? { close: o.close } : {}),
+    }, res.result.segments.length);
+  }
+  /** An open polyline through two or more points (mm, in the plane) for `thinExtrude`. */
+  openPolygon(points: readonly Vec2[]): Sketch {
+    if (!Array.isArray(points) || points.length < 2) throw refuse('VALUE', 'an open polyline needs at least two points');
+    return onPlane(this.plane, { profile: 'polygon', points: Array.from(points, (p, k) => vec2(`point ${k + 1}`, p)), closed: false }, points.length - 1);
+  }
+  /** A path of lines and arcs from a point; `close()` or `open()` finishes it. */
   moveTo(point: Vec2): SketchPath { return new SketchPath(this.plane, vec2('moveTo', point), [], vec2('moveTo', point)); }
 }
 
-/** A path being drawn: each step returns a new path; `close()` returns the sketch. */
+/** A path being drawn: each step returns a new path; `close()` or `open()` returns the sketch. */
 export class SketchPath {
   readonly #plane: Plane; readonly #first: Vec2; readonly #segments: readonly LoopSegment[]; readonly #at: Vec2;
   constructor(plane: Plane, first: Vec2, segments: readonly LoopSegment[], at: Vec2) { this.#plane = plane; this.#first = first; this.#segments = segments; this.#at = at; }
@@ -167,6 +235,11 @@ export class SketchPath {
     const direction = o.direction ?? 'ccw';
     if (direction !== 'ccw' && direction !== 'cw') throw refuse('VALUE', `an arc's direction is ccw or cw, not ${String(direction)}`);
     return new SketchPath(this.#plane, this.#first, [...this.#segments, { kind: 'arc', start: this.#at, center: vec2('center', o.center), direction }], vec2('arcTo', point));
+  }
+  /** Finish as an open chain without closing back to the first point (for `thinExtrude`). */
+  open(): Sketch {
+    if (this.#segments.length < 1) throw refuse('VALUE', 'an open path needs at least one segment');
+    return onPlane(this.#plane, { profile: 'loop', segments: this.#segments, end: this.#at, closed: false }, this.#segments.length);
   }
   /** The loop closed with a straight line back to its first point (none when it is already there). */
   close(): Sketch {

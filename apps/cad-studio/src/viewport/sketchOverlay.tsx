@@ -2,7 +2,9 @@ import type { ReactNode, RefObject } from 'react';
 import { sampleLoop } from '@barocss/cad-model/app/profiles';
 import { bandShapes, liveBand } from '@barocss/cad-model/sketch/band';
 import { bezierSamples } from '@barocss/cad-model/sketch/bezier';
+import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import { ellipseError, ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
+import { textShapePreviewOutlines } from '@barocss/cad-model/sketch';
 import { shapeOutline } from '@barocss/cad-model/sketch/loops';
 import type { SnapPoint } from '@barocss/cad-model/sketch/osnap';
 import { isDefaultPlane, toLocal, toWorld } from '@barocss/cad-model/sketch/plane';
@@ -94,13 +96,14 @@ interface SketchOverlayInputs {
   cutting: boolean;
   banding: boolean;
   dimensions: MarkHandlers;
+  parameters?: Readonly<Record<string, number>>;
   lengthLabelLayout: SketchLengthLabelLayout;
   items: ReactNode[];
 }
 
 /** Add the active sketch's SVG marks and return its separate HTML dimension editor. */
 export function drawSketchOverlay({
-  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, dimensions, lengthLabelLayout, items,
+  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, dimensions, parameters = {}, lengthLabelLayout, items,
 }: SketchOverlayInputs): ReactNode {
   let editor: ReactNode = null;
   const P = (u: number, v: number) => cam.project(toWorld(sk.plane, [u, v]), w, h);
@@ -157,16 +160,51 @@ export function drawSketchOverlay({
     const m = P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
     items.push(<g key={'g' + key}><rect x={m[0] - 8} y={m[1] - 26} width={16} height={15} rx={3} className="cons-chip" /><text x={m[0]} y={m[1] - 15} textAnchor="middle" className="cons-text">{kind}</text></g>);
   };
+  const renderTextShape = (key: string, shapeText: Extract<SketchShape, { kind: 'text' }>, cls: string, activeBox: boolean) => {
+    const out: ReactNode[] = [];
+    const preview = textShapePreviewOutlines(shapeText);
+    const anchorPt = P(shapeText.at[0], shapeText.at[1]);
+    if (preview) {
+      const pathD = [...preview.outer, ...preview.holes]
+        .filter(ring => ring.length >= 2)
+        .map(ring => 'M' + ring.map(q => { const pt = P(q[0], q[1]); return `${pt[0]},${pt[1]}`; }).join('L') + 'Z')
+        .join('');
+      if (pathD) out.push(<path key={key} d={pathD} fillRule="evenodd" className={cls} data-sketch-text={shapeText.text} />);
+      if (activeBox) {
+        const minP = P(preview.bounds.min[0], preview.bounds.min[1]);
+        const maxP = P(preview.bounds.max[0], preview.bounds.max[1]);
+        out.push(<rect key={key + '-box'} x={Math.min(minP[0], maxP[0])} y={Math.min(minP[1], maxP[1])} width={Math.max(4, Math.abs(maxP[0] - minP[0]))} height={Math.max(4, Math.abs(maxP[1] - minP[1]))} className="sk-guide" fill="none" />);
+      }
+    }
+    out.push(<circle key={key + '-anchor'} cx={anchorPt[0]} cy={anchorPt[1]} r={3.5} className="sk-point" />);
+    return out;
+  };
   // Shapes finished earlier in this sketch (regions and holes of one profile).
   // (Open pieces — a trimmed shape's rest — as lines with their ends.)
   (sk.done ?? []).forEach((d, i) => {
     if (sk.hideConstruction && d.construction) return;
     const cls = 'sk-shape done' + (d.construction ? ' construction' : '');
     if (d.kind === 'bezier') { items.push(...bezierMarks('done' + i, d.poles, P, true, cam.ortho)); return; }
+    if (d.kind === 'equation-curve') {
+      const ev = wellFormedEquationCurve(d) ? evaluateEquationCurveShape(d, parameters) : null;
+      const pts = shapeOutline(d, parameters).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ');
+      if (pts) {
+        if (ev?.ok && ev.result.closedProfile) items.push(<polygon key={'done' + i} points={pts} className={cls} />);
+        else {
+          items.push(<polyline key={'done' + i} points={pts} className={cls + ' open'} />);
+          if (ev?.ok) for (const [k, q] of [ev.result.start, ev.result.end].entries()) {
+            const p = P(q[0], q[1]);
+            items.push(<circle key={'de' + i + '.' + k} cx={p[0]} cy={p[1]} r={3} className="sk-end" />);
+          }
+        }
+      }
+      return;
+    }
+    if (d.kind === 'text') { items.push(...renderTextShape('done' + i, d, cls, false)); return; }
     if (d.kind === 'polygon' && !d.closed) {
       items.push(<polyline key={'done' + i} points={sampleOutline(d.points, d.bulges, false).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ')} className={cls + ' open'} />);
       for (const [k, q] of [d.points[0], d.points[d.points.length - 1]].entries()) { const p = P(q[0], q[1]); items.push(<circle key={'de' + i + '.' + k} cx={p[0]} cy={p[1]} r={3} className="sk-end" />); }
-    } else items.push(<polygon key={'done' + i} points={shapeOutline(d).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ')} className={cls} />);
+    } else items.push(<polygon key={'done' + i} points={shapeOutline(d, parameters).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ')} className={cls} />);
   });
   // B1: the band's derived outline (solid, no handles), then the shapes the Band tool has picked and the one under the pointer.
   if (sk.band) {
@@ -178,7 +216,9 @@ export function drawSketchOverlay({
     }
   }
   if (banding) {
-    const outline = (d: SketchShape) => d.kind === 'bezier' || (d.kind === 'polygon' && !d.closed) ? '' : shapeOutline(d).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ');
+    const outline = (d: SketchShape) => d.kind === 'bezier' || (d.kind === 'polygon' && !d.closed)
+      || (d.kind === 'equation-curve' && !(wellFormedEquationCurve(d) && (() => { const r = evaluateEquationCurveShape(d, parameters); return r.ok && r.result.closedProfile; })()))
+      ? '' : shapeOutline(d, parameters).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ');
     const all = bandShapes(sk), hover = draft.bandHover;
     all.forEach((d, i) => { const on = !!d.ids?.[0] && !!sk.bandPicks?.includes(d.ids[0]), pts = on || i === hover ? outline(d) : ''; if (pts) items.push(<polygon key={'bp' + i} points={pts} className={on ? 'sk-band-pick' : 'sk-band-hover'} />); });
   }
@@ -218,6 +258,27 @@ export function drawSketchOverlay({
     if (s.r > 0) { const e = P(s.b[0], s.b[1] + s.r); items.push(label(e[0] + 34, e[1], 'W ' + fmtLen(s.r * 2), 'slot-width')); }
   } else if (s?.kind === 'bezier') {
     items.push(...bezierMarks('bz', s.poles, P, false, cam.ortho));
+  } else if (s?.kind === 'equation-curve') {
+    const ev = wellFormedEquationCurve(s) ? evaluateEquationCurveShape(s, parameters) : null;
+    const samplePts = shapeOutline(s, parameters);
+    const pts = samplePts.map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ');
+    const cls = 'sk-shape' + (s.construction ? ' construction' : '');
+    if (pts) {
+      if (ev?.ok && ev.result.closedProfile) items.push(<polygon key="eq" points={pts} className={cls} />);
+      else items.push(<polyline key="eq" points={pts} className={cls + ' open'} />);
+      if (ev?.ok) {
+        const a = P(ev.result.start[0], ev.result.start[1]), b = P(ev.result.end[0], ev.result.end[1]);
+        items.push(<circle key="eq-s" cx={a[0]} cy={a[1]} r={3.5} className="sk-point" />);
+        if (!ev.result.closedProfile) items.push(<circle key="eq-e" cx={b[0]} cy={b[1]} r={3.5} className="sk-end" />);
+        const midSample = ev.result.sampledPoints[Math.floor(ev.result.sampledPoints.length / 2)];
+        if (midSample) {
+          const m = P(midSample[0], midSample[1]);
+          items.push(label(m[0], m[1] - 18, s.mode === 'parametric' ? 'f(t)' : 'y=f(x)', 'live-eq'));
+        }
+      }
+    }
+  } else if (s?.kind === 'text') {
+    items.push(...renderTextShape('active-txt', s, 'sk-shape' + (s.construction ? ' construction' : ''), true));
   } else if (s?.kind === 'polygon') {
     const pts = s.points.map(p => P(p[0], p[1])); const cur = draft.cursor;
     const scale = orthographicSketchScale(cam, w, h);

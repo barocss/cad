@@ -124,9 +124,10 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'profile-relief': return `${node.mode === 'emboss' ? 'Profile emboss' : 'Profile engrave'} ${n(node.depth)} on ${node.faces[0]}`;
     case 'driven-sketch': return 'Sketch · driven outline';
     case 'rounded-rectangle-inset': return 'Sketch · rounded inset';
-    case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile}`;
+    case 'sketch': return `Sketch · ${node.profile === 'loop' ? 'outline' : node.profile === 'equation-curve' ? 'equation curve' : node.profile}`;
     case 'face-end-extrude': return 'Extrude to face';
     case 'region-extrude': return `Extrude region ${n(node.height)}`;
+    case 'thin-extrude': return `Thin extrude ${n(node.wallThickness)}${node.height !== undefined ? ` · ${n(node.height)}` : ''}${node.draft ? ` · ${node.draft}°` : ''}`;
     case 'extrude': {
       if (node.cutDepth === 'through') return 'Extrude · Through all';
       const s = nodes[node.sketch];
@@ -154,6 +155,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
     case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°`;
+    case 'sheet-path-flange': {
+      const span = node.height ?? node.length;
+      const deg = node.angle ?? node.angleDegrees;
+      return `Path flange${span !== undefined ? ` ${n(span)}` : ''}${deg !== undefined ? ` · ${fmt(deg)}°` : ''}`;
+    }
+    case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
     case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
     case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;
     case 'dogbone': return `Dogbone ${node.style === 't-bone' ? 'T-bone' : node.style === 'minimal' ? 'Minimal' : 'Classic'} Ø${n(node.bitDiameter)}`;
@@ -214,6 +221,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
     case 'shell-walls': return 'Shell · Per face';
     case 'import': return `Import ${node.name}`;
+    case 'base-feature': return node.name ? `Base feature (${node.name})` : 'Base feature';
     case 'mesh': return `Mesh ${node.name}`;
     case 'subd': return `SubD ${node.name} (${node.cage.faces.length} ${node.cage.faces.every(f => f.length === 4) ? 'quads' : 'faces'})`;
     case 'library': return node.name;

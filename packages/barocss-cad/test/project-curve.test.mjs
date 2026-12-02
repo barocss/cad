@@ -5,6 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CAD_ERROR_CODES,
+  CAD_REFUSAL_CODES,
   CadPartError,
   checkOutput,
   closestPointOnSurface,
@@ -14,6 +16,8 @@ import {
   outputOf,
   ProjectCurveError,
   projectCurvesOntoFaces,
+  refusalCodeOf,
+  tessellateBrep,
   validateCurve,
 } from '../dist/index.js';
 
@@ -464,7 +468,7 @@ test('typed refusals: miss, invalid direction, unknown face, degenerate curve', 
     e => e instanceof ProjectCurveError && e.code === 'PROJECT_CURVE_CURVE',
   );
 
-  // Part-level refusal wraps cleanly as CadPartError with bracketed code
+  // Part-level refusal wraps cleanly as CadPartError with specific refusal code & category
   assert.throws(
     () => evaluateCadPart(docOf([
       { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
@@ -479,8 +483,127 @@ test('typed refusals: miss, invalid direction, unknown face, degenerate curve', 
         direction: [0, 1, 0],
       },
     ])),
-    e => e instanceof CadPartError && /\[PROJECT_CURVE_MISS\]/.test(e.message),
+    e => e instanceof CadPartError && e.code === 'PROJECT_CURVE_MISS' && e.details.category === 'GEOMETRY' && /\[PROJECT_CURVE_MISS\]/.test(e.message),
   );
+});
+
+test('Issue #1306: all Project Curve refusal codes are in public catalogs, resolved by refusalCodeOf, and preserved on CadPartError while retaining valid projection', () => {
+  const baseFeatures = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 5 },
+  ];
+  const baseSnap = evaluateCadPart(docOf(baseFeatures));
+  const brep = outputOf(baseSnap, 'e').brep;
+  const controlLine = lineCurve('diag', [2, 2, 8], [8, 8, 8]);
+
+  // Control: valid projection onto e.top returns curves, pieces, and report (both direct and part-document)
+  const control = projectCurvesOntoFaces({
+    id: 'ctrl',
+    brep,
+    faces: ['e.top'],
+    curves: [controlLine],
+    mode: 'along-direction',
+    direction: [0, 0, -1],
+  });
+  assert.equal(control.curves.length, 1);
+  assert.equal(control.pieces.length, 1);
+  assert.equal(control.report.outputCurveCount, 1);
+  assert.ok(control.report.maxSurfaceErrorMM <= 1e-4);
+  const ctrlStart = evaluateCurve(control.curves[0], curveDomain(control.curves[0])[0]);
+  const ctrlEnd = evaluateCurve(control.curves[0], curveDomain(control.curves[0])[1]);
+  assert.ok(Math.hypot(ctrlStart[0] - 2, ctrlStart[1] - 2, ctrlStart[2] - 5) <= 1e-4);
+  assert.ok(Math.hypot(ctrlEnd[0] - 8, ctrlEnd[1] - 8, ctrlEnd[2] - 5) <= 1e-4);
+
+  const partControl = evaluateCadPart(docOf([
+    ...baseFeatures,
+    {
+      id: 'p_ctrl',
+      kind: 'project-curve',
+      target: 'e',
+      faces: ['e.top'],
+      curves: [controlLine],
+      mode: 'along-direction',
+      direction: [0, 0, -1],
+    },
+  ]));
+  assert.equal(partControl.curves?.length, 1);
+  assert.equal(partControl.curves[0].curves.length, 1);
+  assert.ok(partControl.curves[0].report.maxSurfaceErrorMM <= 1e-4);
+
+  const checkPublished = (err, expectedCode) => {
+    assert.equal(err.code, expectedCode);
+    assert.equal(CAD_ERROR_CODES.includes(err.code), true, `${expectedCode} missing from CAD_ERROR_CODES`);
+    assert.equal(CAD_REFUSAL_CODES.includes(err.code), true, `${expectedCode} missing from CAD_REFUSAL_CODES`);
+    assert.equal(refusalCodeOf(err.message), expectedCode, `refusalCodeOf failed for ${expectedCode}`);
+  };
+
+  // Faceted solid for PROJECT_CURVE_UNSUPPORTED_FACE
+  const tess = tessellateBrep(brep);
+  const facetDocBase = [
+    { id: 'm', kind: 'mesh', positions: tess.positions, indices: tess.indices, representation: 'facets' },
+  ];
+  const facetBrep = outputOf(evaluateCadPart(docOf(facetDocBase)), 'm').brep;
+  const facetFace = facetBrep.faces[0].name ?? facetBrep.faces[0].id;
+
+  const cases = [
+    {
+      code: 'PROJECT_CURVE_CURVE',
+      category: 'INPUT',
+      direct: () => projectCurvesOntoFaces({ brep, faces: ['e.top'], curves: [], mode: 'along-direction', direction: [0, 0, -1] }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.top'], curves: [], mode: 'along-direction', direction: [0, 0, -1] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_FACES',
+      category: 'INPUT',
+      direct: () => projectCurvesOntoFaces({ brep, faces: [], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: [], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_FACES',
+      category: 'REFERENCE',
+      direct: () => projectCurvesOntoFaces({ brep, faces: ['e.missing'], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.missing'], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_DIRECTION',
+      category: 'INPUT',
+      direct: () => projectCurvesOntoFaces({ brep, faces: ['e.top'], curves: [controlLine], mode: 'along-direction', direction: [0, 0, 0] }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.top'], curves: [controlLine], mode: 'along-direction', direction: [0, 0, 0] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_UNSUPPORTED_FACE',
+      category: 'CAPABILITY',
+      direct: () => projectCurvesOntoFaces({ brep: facetBrep, faces: [facetFace], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }),
+      part: () => evaluateCadPart(docOf([...facetDocBase, { id: 'p', kind: 'project-curve', target: 'm', faces: [facetFace], curves: [controlLine], mode: 'along-direction', direction: [0, 0, -1] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_MISS',
+      category: 'GEOMETRY',
+      direct: () => projectCurvesOntoFaces({ brep, faces: ['e.top'], curves: [lineCurve('miss', [20, 20, 8], [25, 25, 8])], mode: 'along-direction', direction: [0, 0, -1] }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.top'], curves: [lineCurve('miss', [20, 20, 8], [25, 25, 8])], mode: 'along-direction', direction: [0, 0, -1] }])),
+    },
+    {
+      code: 'PROJECT_CURVE_OFF_FACE',
+      category: 'GEOMETRY',
+      direct: () => projectCurvesOntoFaces({ brep, faces: ['e.top'], curves: [lineCurve('off', [2, 2, 8], [15, 15, 8])], mode: 'along-direction', direction: [0, 0, -1], trimToFace: false }),
+      part: () => evaluateCadPart(docOf([...baseFeatures, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.top'], curves: [lineCurve('off', [2, 2, 8], [15, 15, 8])], mode: 'along-direction', direction: [0, 0, -1], trimToFace: false }])),
+    },
+  ];
+
+  for (const c of cases) {
+    assert.throws(c.direct, err => {
+      assert.ok(err instanceof ProjectCurveError);
+      assert.equal(err.refusal, c.category);
+      checkPublished(err, c.code);
+      return true;
+    });
+    assert.throws(c.part, err => {
+      assert.ok(err instanceof CadPartError);
+      assert.equal(err.details.category, c.category);
+      checkPublished(err, c.code);
+      return true;
+    });
+  }
 });
 
 test('downstream compatibility: associative project-curve -> sweep-curve (pipe) and split-face in CadPartDocument', () => {

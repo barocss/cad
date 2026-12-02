@@ -13,6 +13,7 @@ export interface MenuAction { label: string; icon: string; shortcut?: string; ru
  *  own scroll, flipped up only where there is more room above in the stage.) */
 /** The stage's room for a menu, as Radix's collision boundary and padding: below the top bar, left of the dock's edge. */
 function stageRoom() {
+  if (typeof document === 'undefined') return { boundary: undefined, padding: 8 };
   const stage = document.querySelector<HTMLElement>('.stage'), bar = document.querySelector<HTMLElement>('.topbar');
   if (!stage) return { boundary: undefined, padding: 8 };
   const s = stage.getBoundingClientRect(), top = bar ? Math.max(0, bar.getBoundingClientRect().bottom - s.top) : 0;

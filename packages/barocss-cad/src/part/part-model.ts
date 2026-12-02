@@ -1,4 +1,11 @@
 import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadPartDim } from './part-dim.js';
+import {
+  equationCurveParameters,
+  evaluateEquationCurve,
+  type EquationCurveCloseMode,
+  type EquationCurveRangeUnit,
+} from '../sketch/equation-curve.js';
+import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
 // The B-rep part model (brep-core step 6): an authored feature list evaluated entirely on the shared
 // B-rep. Every output is one B-rep with persistent face and edge names; there are no per-family body
 // types and no fixed node, Boolean or finishing-operation counts.
@@ -41,6 +48,7 @@ import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
+import type { MeshToCadInput } from '../mesh/mesh-to-cad.js';
 import {
   ConstructionPlaneError,
   evaluateMidplane,
@@ -63,6 +71,7 @@ import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
+import { isThinExtrudeError, type ThinChainSegmentInput } from '../features/thin-extrude.js';
 import { prismaticMassProperties, brepMassProperties, brepSurfaceArea, isSolidMassError, type MassProperties } from '../brep/solid-mass.js';
 
 import { flatPattern as sheetFlatPattern, isFlatPatternError, type FlatPattern } from '../frame-sheet/sheet-flat.js';
@@ -70,7 +79,7 @@ import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } fr
 
 import type { Curve, Point, Surface } from '../types.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { encodeBinaryStl } from '../io/stl.js';
+import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
@@ -88,6 +97,7 @@ import { joineryOperation } from './part-joinery.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
+import { transformFaceBrep } from '../features/transform-face.js';
 import { exactBoreOffsetRefusal, exactCylinderBorePlan, offsetBoredExactCylinder } from './part-exact-cylinder-bore.js';
 import { frameOperation, planEndpointBeads, endpointContext, isEndpointBead } from './part-frame.js';
 import type { EndpointBead } from './part-frame.js';
@@ -114,8 +124,9 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+export type { Frame };
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -604,7 +615,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
         const hasArrays = f.positions !== undefined || f.indices !== undefined;
         if (hasTarget === hasArrays) fail('INPUT', 'fit-mesh-section requires either target OR positions/indices');
         if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'fit-mesh-section cannot specify both plane and planeRef');
-        let sectionMesh: { positions: ArrayLike<number>; indices?: ArrayLike<number> | null };
+        let sectionMesh: MeshToCadInput;
         if (hasTarget) {
           const targetRef = ref(f.target, 'target');
           if (targetRef.result.kind !== 'solid') fail('REFERENCE', `target: ${targetRef.id} is not a solid`);
@@ -616,8 +627,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             const tri = facetTriangles(s.brep);
             sectionMesh = { positions: tri.positions, indices: tri.indices };
           } else {
-            const m = tessellateBrep(brepOf(picked[0], at));
-            sectionMesh = { positions: m.positions, indices: m.indices };
+            sectionMesh = brepOf(picked[0], at);
           }
         } else {
           const P = f.positions as unknown, I = f.indices as unknown;
@@ -848,11 +858,73 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
             if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
             return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
           };
-          const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
-          const outer: ProfileSegmentInput[] = authoredCircle ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }] : sketchOuter(f, xyTrack, fail);
-          const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
-          const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
-          const sketch: Result = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
+          const isExplicitOpen = (f.profile === 'polygon' || f.profile === 'loop') && f.closed === false;
+          let sketch: Result;
+          if (f.profile === 'curve') {
+            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'curve sketches cannot specify regions or holes');
+            const rawCurves = f.curves as unknown;
+            if (!Array.isArray(rawCurves) || !rawCurves.length || rawCurves.length > CadPartLimits.edges) fail('INPUT', 'curve sketch needs 1 to 64 NURBS curves');
+            const curves = (rawCurves as Record<string, unknown>[]).map((c, idx) => {
+              if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
+                fail('INPUT', `curves[${idx}] must be a NURBS curve`);
+              }
+              const curve: Curve = {
+                kind: 'curve',
+                id: `${at}_c${idx}`,
+                degree: c.degree as number,
+                knots: [...(c.knots as number[])],
+                controlPoints: (c.controlPoints as unknown[]).map(p => xyzTrack(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
+                weights: [...(c.weights as number[])],
+              };
+              try { validateCurve(curve); } catch (cause) { fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
+              return curve;
+            });
+            sketch = {
+              kind: 'sketch',
+              outer: [],
+              ...(f.closed === true ? {} : { open: true }),
+              openCurves: curves,
+              ...(frame ? { frame } : {}),
+            };
+          } else if (isExplicitOpen) {
+            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'open sketches cannot specify regions or holes');
+            let openChain: ThinChainSegmentInput[];
+            if (f.profile === 'polygon') {
+              if (!Array.isArray(f.points) || f.points.length < 2 || f.points.length > CadPartLimits.points) fail('INPUT', 'an open polygon needs 2 to 1024 points');
+              const pts = (f.points as CadPartPoint2[]).map((p, i) => xyTrack(p, `point ${i}`));
+              openChain = pts.slice(0, -1).map((start, i) => ({ kind: 'line', start, end: pts[i + 1] }));
+            } else {
+              if (!Array.isArray(f.segments) || !f.segments.length || f.segments.length > CadPartLimits.points) fail('INPUT', 'an open loop needs 1 to 1024 segments');
+              const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
+              const rawSegs = f.segments as CadPartLoopSegment[];
+              openChain = rawSegs.map((s, i): ThinChainSegmentInput => {
+                if (!isRecord(s) || (s.kind !== 'line' && s.kind !== 'arc')) {
+                  return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+                }
+                const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
+                  : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
+                  : endPt ?? fail('INPUT', `open loop segment ${i} requires an end point`);
+                if (s.kind === 'line') return { kind: 'line', start: xyTrack(s.start, `segment ${i} start`), end: segEnd };
+                if (s.direction === 'ccw' || s.direction === 'cw') {
+                  return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
+                }
+                return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+              });
+            }
+            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, { outer: openChain }, fail);
+            sketch = { kind: 'sketch', outer: [], open: true, openChain, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}) };
+          } else {
+            if (f.closed !== undefined && typeof f.closed !== 'boolean') fail('INPUT', 'closed must be a boolean');
+            const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
+            const outer: ProfileSegmentInput[] = authoredCircle
+              ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
+              : f.profile === 'equation-curve'
+                ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
+                : sketchOuter(f, xyTrack, fail);
+            const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
+            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
+            sketch = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
+          }
           const inputs = deps.map(d => results.get(d)!);
           const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, inputs) ?? sketch; remember(key, inputs, result);
           if (f.planeRef === undefined) pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
@@ -873,7 +945,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
       const binding = boundaryBindingRefusal(cause);
       if (binding) throw new CadPartError(binding.code, at, binding.message);
       // Kernel refusals keep their own reason; anything else is reported, never swallowed.
-      const known = cause instanceof BrepError || isPrismaticSolidError(cause) || isCurvedArrangementError(cause) || isExtrudedProfileError(cause) || isSolidMassError(cause);
+      const known = cause instanceof BrepError || isPrismaticSolidError(cause) || isCurvedArrangementError(cause) || isExtrudedProfileError(cause) || isThinExtrudeError(cause) || isSolidMassError(cause);
       throw new CadPartError('GEOMETRY', at, known ? (cause as Error).message : `unexpected kernel failure: ${cause instanceof Error ? cause.message : String(cause)}`, undefined, kernelDiagnosticOf(cause));
     }
     results.set(at, result); features.push({ id: at, kind: f.kind, dependencies: [...new Set(deps)] });
@@ -1055,19 +1127,82 @@ function guideInFrame(g: Record<string, unknown>, frame: Frame | undefined): Rec
 const placed = (frame: Frame | undefined, compute: () => Result): (() => Result) =>
   !frame ? compute : () => { const r = compute(); return r.kind === 'solid' ? moveAll(r.parts, frame.m, frame.o) : r; };
 
-/** A profile loop's points: its lines' starts and its arcs sampled (eight steps a quarter turn). */
+/** A profile loop's points: its lines' starts, sampled arcs, and sampled NURBS curves. */
 function loopPoints(loop: readonly ProfileSegmentInput[]): [number, number][] {
   const out: [number, number][] = [];
   loop.forEach((s, i) => {
     out.push([s.start[0], s.start[1]]);
-    if (s.kind !== 'arc') return;
-    const end = loop[(i + 1) % loop.length].start, c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]);
-    const a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(end[1] - c[1], end[0] - c[0]);
-    let sweep = s.direction === 'ccw' ? a1 - a0 : a0 - a1; if (sweep <= 1e-12) sweep += 2 * Math.PI;
-    const n = Math.max(2, Math.ceil(sweep / (Math.PI / 16)));
-    for (let k = 1; k < n; k++) { const a = a0 + (s.direction === 'ccw' ? 1 : -1) * sweep * k / n; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+    if (s.kind === 'arc') {
+      const end = loop[(i + 1) % loop.length].start, c = s.center, r = Math.hypot(s.start[0] - c[0], s.start[1] - c[1]);
+      const a0 = Math.atan2(s.start[1] - c[1], s.start[0] - c[0]), a1 = Math.atan2(end[1] - c[1], end[0] - c[0]);
+      let sweep = s.direction === 'ccw' ? a1 - a0 : a0 - a1; if (sweep <= 1e-12) sweep += 2 * Math.PI;
+      const n = Math.max(2, Math.ceil(sweep / (Math.PI / 16)));
+      for (let k = 1; k < n; k++) { const a = a0 + (s.direction === 'ccw' ? 1 : -1) * sweep * k / n; out.push([c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]); }
+      return;
+    }
+    if (s.kind === 'nurbs') {
+      const [u0, u1] = nurbs2Domain(s);
+      const n = Math.max(8, s.controlPoints.length * 3);
+      for (let k = 1; k < n; k++) {
+        const pt = evaluateNurbs2(s, u0 + ((u1 - u0) * k) / n);
+        out.push([pt[0], pt[1]]);
+      }
+    }
   });
   return out;
+}
+
+function equationCurveOuter(
+  f: Record<string, unknown>,
+  dimTrack: Tools['dim'],
+  parameters: Readonly<Record<string, number>>,
+  usedParams: Map<string, number>,
+  fail: Tools['fail'],
+): ProfileSegmentInput[] {
+  const mode = f.mode;
+  if (mode !== 'parametric' && mode !== 'explicit') {
+    fail('INPUT', 'equation-curve mode must be "parametric" or "explicit"');
+  }
+  if (typeof f.yExpr !== 'string' || !f.yExpr.trim()) {
+    fail('INPUT', 'equation-curve yExpr must be a non-empty formula string');
+  }
+  const xExpr = mode === 'parametric'
+    ? (typeof f.xExpr === 'string' && f.xExpr.trim() ? f.xExpr : fail('INPUT', 'parametric equation-curve requires xExpr'))
+    : undefined;
+  for (const name of equationCurveParameters({ mode: mode as 'parametric' | 'explicit', xExpr, yExpr: f.yExpr }, parameters)) {
+    if (!Object.hasOwn(parameters, name)) fail('PARAMETER', `equation-curve: unknown parameter ${name}`);
+    usedParams.set(name, parameters[name]);
+  }
+  const tMin = mode === 'parametric' ? dimTrack(f.tMin as CadPartDim, 'tMin', false) : undefined;
+  const tMax = mode === 'parametric' ? dimTrack(f.tMax as CadPartDim, 'tMax', false) : undefined;
+  const xMin = mode === 'explicit' ? dimTrack(f.xMin as CadPartDim, 'xMin', false) : undefined;
+  const xMax = mode === 'explicit' ? dimTrack(f.xMax as CadPartDim, 'xMax', false) : undefined;
+  const res = evaluateEquationCurve({
+    mode: mode as 'parametric' | 'explicit',
+    xExpr,
+    yExpr: f.yExpr,
+    tMin,
+    tMax,
+    xMin,
+    xMax,
+    rangeUnit: f.rangeUnit as EquationCurveRangeUnit | undefined,
+    samples: typeof f.samples === 'number' ? f.samples : undefined,
+    close: f.close as EquationCurveCloseMode | undefined,
+  }, parameters);
+  if (!res.ok) fail('GEOMETRY', res.error, res.diagnostic);
+  if (!res.result.closedProfile) {
+    fail('INPUT', 'equation-curve sketch requires a closed profile (set close or matching endpoints)');
+  }
+  return res.result.segments.map((s): ProfileSegmentInput => s.kind === 'line'
+    ? { kind: 'line', start: [s.start[0], s.start[1]] }
+    : {
+        kind: 'nurbs',
+        start: [s.start[0], s.start[1]],
+        degree: s.degree,
+        knots: [...s.knots],
+        controlPoints: s.controlPoints.map(p => [p[0], p[1]] as XY),
+        weights: [...s.weights],
+      });
 }
 
 function sketchOuter(f: Record<string, unknown>, xy: Tools['xy'], fail: Tools['fail']): ProfileSegmentInput[] {
@@ -1086,10 +1221,23 @@ function sketchOuter(f: Record<string, unknown>, xy: Tools['xy'], fail: Tools['f
       if (!isRecord(s)) fail('INPUT', `segment ${i} must be an object`);
       if (s.kind === 'line') return { kind: 'line', start: xy(s.start, `segment ${i} start`) };
       if (s.kind === 'arc' && (s.direction === 'ccw' || s.direction === 'cw')) return { kind: 'arc', start: xy(s.start, `segment ${i} start`), center: xy(s.center, `segment ${i} center`), direction: s.direction };
-      return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+      if (s.kind === 'nurbs') {
+        const start = xy(s.start, `segment ${i} start`);
+        if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1 || s.degree > 5) fail('INPUT', `segment ${i} degree must be 1..5`);
+        if (!Array.isArray(s.controlPoints) || s.controlPoints.length < 2) fail('INPUT', `segment ${i} needs controlPoints`);
+        const controlPoints = s.controlPoints.map((p, k) => xy(p, `segment ${i} controlPoints[${k}]`));
+        if (!Array.isArray(s.knots) || s.knots.some(k => typeof k !== 'number' || !Number.isFinite(k))) fail('INPUT', `segment ${i} knots must be finite numbers`);
+        const weights = s.weights === undefined ? undefined : (
+          Array.isArray(s.weights) && s.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+            ? [...s.weights]
+            : fail('INPUT', `segment ${i} weights must be positive finite numbers`)
+        );
+        return { kind: 'nurbs', start, degree: s.degree, knots: [...s.knots], controlPoints, ...(weights ? { weights } : {}) };
+      }
+      return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a nurbs curve`);
     });
   }
-  return fail('INPUT', 'sketch profile must be rectangle, circle, polygon or loop');
+  return fail('INPUT', 'sketch profile must be rectangle, circle, polygon, loop, or equation-curve');
 }
 
 /** A sketch's `sideTags` checked against its loops: one tag a side, each a name, none twice (R10a, D86). */
@@ -1208,7 +1356,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
   const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
   const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
   switch (f.kind) {
-    case 'extrude': case 'revolve': case 'sweep': case 'loft': return profileSolidOperation(f, t, PROFILE_SOLID_HELPERS);
+    case 'extrude': case 'thin-extrude': case 'revolve': case 'sweep': case 'loft': return profileSolidOperation(f, t, PROFILE_SOLID_HELPERS);
     case 'union': case 'difference': case 'intersect': {
       // (An operand may be empty — an intersection that met nothing, as agents' trees do: the Booleans' algebra holds,
       // A ∪ ∅ = A, A − ∅ = A, ∅ − B = A ∩ ∅ = ∅, where it was refused. L4 fuzz, D190.)
@@ -1270,6 +1418,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         return fail('PARAMETER', 'Offset face needs a nonzero signed distance within the modeling range.');
       // Register authored dependencies before the evaluator captures cache inputs.
       const hole = ref(f.target, 'target').author;
+      let baseCursor = hole;
+      const baseSeen = new Set<string>();
+      while (baseCursor?.kind === 'offset-face' && !baseSeen.has(baseCursor.id)) {
+        baseSeen.add(baseCursor.id);
+        baseCursor = ref(baseCursor.target, 'base-feature offset parent').author;
+      }
+      const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
         && originalPolygonPrism(f.target, target[0], t, 'Offset polygon stock');
@@ -1360,12 +1515,40 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const offset = offsetBoxWallAfterOffsetIfAdmitted(brep, source, face, firstOffset.distance, distance);
           if (offset) return one({ kind: 'brep', brep: offset });
         }
-        const offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
+        let offset = offsetBoredCapIfAdmitted(brep, face, distance) ?? offsetBoredPlateWallIfAdmitted(brep, face, distance)
           ?? offsetCircularWallIfAdmitted(brep, face, distance)
           ?? offsetBoreWallIfAdmitted(brep, face, distance)
           ?? offsetPrismWallIfAdmitted(brep, face, distance, polygonOffset)
-          ?? (boxWallOffset ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
-          ?? offsetBoxCapIfAdmitted(brep, face, distance) ?? offsetDraftedFace(brep, face, distance);
+          ?? (boxWallOffset || baseFeatureBacked ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
+          ?? offsetBoxCapIfAdmitted(brep, face, distance);
+        if (!offset && baseFeatureBacked) {
+          try {
+            offset = offsetDraftedFace(brep, face, distance);
+          } catch {
+            offset = undefined;
+          }
+          if (!offset) {
+            const matches = brep.faces.filter(candidate => candidate.name === face);
+            if (matches.length !== 1) return fail('REFERENCE', `Offset face: face ${face} is missing or ambiguous on the base feature.`);
+            const geo = faceGeometry(matches[0]);
+            if (geo.kind !== 'plane') return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
+            try {
+              offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
+            } catch (cause) {
+              if (cause instanceof BrepError) {
+                const msg = cause.message.replace(/^B-rep: /, '');
+                const code = cause.code === 'INPUT' ? 'INPUT'
+                  : msg.startsWith('SELECTION:') ? 'SELECTION'
+                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                  : 'GEOMETRY';
+                return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+              }
+              throw cause;
+            }
+          }
+        } else if (!offset) {
+          offset = offsetDraftedFace(brep, face, distance);
+        }
         return one({ kind: 'brep', brep: offset });
       };
     }
@@ -1610,9 +1793,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
-    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': return sheetOperation(f, t, HELPERS);
+    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-path-flange': case 'sheet-bead': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
-    case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
+    case 'import': case 'base-feature': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
     case 'split-face': {
       const target = solids(f.target, 'target'), face = f.face, given = f.curves as unknown, projRef = f.projectedCurve as unknown, names = f.names as unknown;
@@ -1875,8 +2058,18 @@ export function surfaceAreaOf(output: CadPartOutput): number { const st = stateO
  * slivers, tolerances under the cap. Worked out once; an imported STEP body is reported here rather than refused.
  */
 export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrep(output.brep, { strict: true }); }
-/** Binary STL (little-endian, 80-byte header) of an output's display tessellation. */
-export function exportStl(output: CadPartOutput, options: { readonly segmentsPerQuarter?: number } = {}): Uint8Array { return stl(output.brep, options.segmentsPerQuarter ?? 16); }
+/** Binary or named-face ASCII STL of an output's display tessellation. */
+export function exportStl(
+  output: CadPartOutput,
+  options: {
+    readonly segmentsPerQuarter?: number;
+    readonly format?: 'binary' | 'ascii-named-faces';
+    readonly unitScale?: number;
+    readonly transform?: readonly number[];
+  } = {},
+): Uint8Array {
+  return stl(output.brep, options.segmentsPerQuarter ?? 16, options);
+}
 /** A sheet-metal output's flat pattern: its fixed face and K-factor as made unless given, else its bend table bend by bend. */
 export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFace?: string; readonly kFactor?: number } = {}): FlatPattern {
   const st = stateOf(output), s = st.part.sheet, id = output.id;
@@ -1884,16 +2077,39 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
   const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}`;
   const hit = st.flats.get(key); if (hit) return hit;
   try {
-    const flat = sheetFlatPattern(output.brep, { thickness: s.thickness, ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }), fixedFace: options.fixedFace ?? s.fixedFace, bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })) });
+    const flat = sheetFlatPattern(output.brep, {
+      thickness: s.thickness,
+      ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }),
+      fixedFace: options.fixedFace ?? s.fixedFace,
+      bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })),
+      bends: s.bends,
+      ...(s.curvedBends?.length ? { curvedBends: s.curvedBends } : {}),
+      ...(s.forms?.length ? { forms: s.forms } : {}),
+    });
     st.flats.set(key, flat); return flat;
   } catch (cause) {
     if (isFlatPatternError(cause)) throw new CadPartError(cause.code === 'CUT_ACROSS_BEND' ? 'CAPABILITY' : 'GEOMETRY', id, cause.message);
     throw cause;
   }
 }
-function stl(brep: Brep, segmentsPerQuarter: number): Uint8Array {
+function stl(
+  brep: Brep,
+  segmentsPerQuarter: number,
+  options: { readonly format?: 'binary' | 'ascii-named-faces'; readonly unitScale?: number; readonly transform?: readonly number[] } = {},
+): Uint8Array {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter });
-  return encodeBinaryStl(mesh.positions, mesh.indices, 'barocss part (mm)');
+  if (options.format === 'ascii-named-faces') {
+    const faceNames = new Map(brep.faces.map(f => [f.id, f.name ?? f.id]));
+    const groups = mesh.faces.map(f => ({
+      name: faceNames.get(f.faceId) ?? f.faceId,
+      indices: mesh.indices.subarray(f.indexOffset, f.indexOffset + f.indexCount),
+    }));
+    return encodeNamedFaceAsciiStl(mesh.positions, groups, { unitScale: options.unitScale, transform: options.transform });
+  }
+  const positions = options.transform || (options.unitScale !== undefined && options.unitScale !== 1)
+    ? transformStlPositions(mesh.positions, options.transform, options.unitScale ?? 1)
+    : mesh.positions;
+  return encodeBinaryStl(positions, mesh.indices, 'barocss part (mm)');
 }
 
 /**
@@ -1913,7 +2129,7 @@ const PRISMATIC_DETAIL_HELPERS = Object.freeze({ CadPartLimits, lineOnly, brepOf
 const ENCLOSURE_HELPERS = Object.freeze({ brepOf, boolean, empty, exactVolume });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
-const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, sweepBrep, guideInFrame });
+const PROFILE_SOLID_HELPERS = Object.freeze({ isRecord, CadPartLimits, placed, sweepBrep, guideInFrame, frameOf, empty });
 
 // Captured only after this module's constants initialize; original functions retain their shared runtime state.
 const FACE_FINISH_HELPERS = Object.freeze({ CadPartLimits, brepOf, namedFaceTargetBrep, originalRectangularPrism, originalPolygonPrism, rotatedOriginalPrism, bounds, boxSolid, boolean, empty, exactVolume, faceVertices, affine, draftWedge });

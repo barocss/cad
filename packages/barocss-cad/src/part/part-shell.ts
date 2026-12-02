@@ -583,7 +583,11 @@ function sectionRing(profile: readonly ProfileSegmentInput[], sideTags?: readonl
   const tagOf = (i: number) => sideTags ? `side[${sideTags[built.length > 1 ? (loop0.reversed ? built.length - 1 - i : i) : 0]}]` : `side${i}`;
   // A single circle is two halves (side0, side1), as the revolved body has it.
   const loop = built.length > 1 ? built : (() => { const a = built[0] as Extract<typeof built[number], { kind: 'arc' }>; return [{ ...a, sweep: a.sweep / 2 }, { ...a, startAngle: a.startAngle + a.sweep / 2, sweep: a.sweep / 2 }]; })();
-  return loop.map((g, i): LineArc => g.kind === 'line' ? { kind: 'line', a: g.start, b: g.end, tag: tagOf(i) } : { kind: 'arc', c: g.center, r: g.radius, t0: g.startAngle, sweep: g.sweep, tag: tagOf(i) });
+  return loop.map((g, i): LineArc => {
+    if (g.kind === 'line') return { kind: 'line', a: g.start, b: g.end, tag: tagOf(i) };
+    if (g.kind === 'arc') return { kind: 'arc', c: g.center, r: g.radius, t0: g.startAngle, sweep: g.sweep, tag: tagOf(i) };
+    throw new CadPartError('CAPABILITY', 'shell', 'a section with curves other than lines and arcs');
+  });
 }
 const ringsOfRegions = (rs: readonly CurveRegion2[]) => rs.flatMap(r => [r.outer, ...r.holes]);
 /** Each body of a B-rep on its own: its shells, faces, loops, coedges, edges and vertices. */

@@ -87,14 +87,24 @@ export function profileCrossings(A: Revolution['profile'], B: Revolution['profil
     out.push([a.o[0] + a.d[0] * s, a.o[1] + a.d[1] * s]);
   } else if (A.kind === 'arc' && B.kind === 'arc') {
     const dx = B.c[0] - A.c[0], dy = B.c[1] - A.c[1], D = Math.hypot(dx, dy);
-    if (D < tol || D > A.r + B.r + tol || D < Math.abs(A.r - B.r) - tol) return [];
-    const x = (D * D + A.r * A.r - B.r * B.r) / (2 * D), h = Math.sqrt(Math.max(0, A.r * A.r - x * x)), ux = dx / D, uy = dy / D;
-    out.push([A.c[0] + ux * x - uy * h, A.c[1] + uy * x + ux * h]); if (h > tol) out.push([A.c[0] + ux * x + uy * h, A.c[1] + uy * x - ux * h]);
+    const gap = Math.min(A.r + B.r - D, D - Math.abs(A.r - B.r));
+    if (D < tol || gap < -tol) return [];
+    const ux = dx / D, uy = dy / D, x = (D * D + (A.r - B.r) * (A.r + B.r)) / (2 * D);
+    if (gap <= tol) {
+      const xc = Math.max(-A.r, Math.min(A.r, x));
+      out.push([A.c[0] + ux * xc, A.c[1] + uy * xc]);
+    } else {
+      const h = Math.sqrt(Math.max(0, (A.r - Math.abs(x)) * (A.r + Math.abs(x))));
+      out.push([A.c[0] + ux * x - uy * h, A.c[1] + uy * x + ux * h]);
+      if (h > tol) out.push([A.c[0] + ux * x + uy * h, A.c[1] + uy * x - ux * h]);
+    }
   } else {
     const L = lineOf((A.kind === 'line' ? A : B) as Revolution['profile'] & { kind: 'line' }), C = (A.kind === 'arc' ? A : B) as Revolution['profile'] & { kind: 'arc' };
-    const fx = L.o[0] - C.c[0], fy = L.o[1] - C.c[1], b = fx * L.d[0] + fy * L.d[1], cc = fx * fx + fy * fy - C.r * C.r, disc = b * b - cc;
-    if (disc < -tol * tol) return [];
-    const r = Math.sqrt(Math.max(0, disc));
+    const fx = L.o[0] - C.c[0], fy = L.o[1] - C.c[1], b = fx * L.d[0] + fy * L.d[1];
+    // Test normal clearance against tol so floating-point noise on large coordinates never splits or drops tangencies.
+    const dist = Math.abs(fx * L.d[1] - fy * L.d[0]), gap = C.r - dist;
+    if (gap < -tol) return [];
+    const r = gap <= tol ? 0 : Math.sqrt(Math.max(0, (C.r - dist) * (C.r + dist)));
     for (const s of r > tol ? [-b - r, -b + r] : [-b]) out.push([L.o[0] + L.d[0] * s, L.o[1] + L.d[1] * s]);
   }
   return out.filter(p => p[0] > -tol).map(p => [Math.max(0, p[0]), p[1]]);

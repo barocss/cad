@@ -59,11 +59,13 @@ function matchesRoundOutline(outline: unknown, segments: LoopSegment[], bulges: 
     if (segment.kind === 'line') {
       if (bulge !== 0) return false;
       (start[1] === end[1] ? horizontal : vertical).push(i);
-    } else {
+    } else if (segment.kind === 'arc') {
       arcIndices.push(i);
       const radius = radii[i];
       if (typeof bulge !== 'number' || !(bulge > 0) || Math.abs(Math.atan(bulge) - Math.atan(bulges[i])) > 1e-10
         || typeof radius !== 'number' || !(radius > 0) || Math.abs(radius - distance(start, segment.center as P2)) > tolerance) return false;
+    } else {
+      return false;
     }
   }
   return only(radii, arcIndices.map(String)) && sameIndices(hv.h, horizontal) && sameIndices(hv.v, vertical);
@@ -131,7 +133,8 @@ export function resizeRoundedInsetSource(source: SketchNode, width: number): Ske
     if (slot < 1 || slot > 4) return segment;
     const start: P2 = [slot === 1 || slot === 4 ? tangent : right, segment.start[1] as number];
     return segment.kind === 'line' ? { ...segment, start }
-      : { ...segment, start, center: [tangent, segment.center[1]] };
+      : segment.kind === 'arc' ? { ...segment, start, center: [tangent, segment.center[1]] }
+        : segment;
   });
   const outline = source.outline && { ...source.outline, points: mapped.map(segment => segment.start as P2) };
   return { ...source, segments: mapped, ...(outline ? { outline } : {}) };

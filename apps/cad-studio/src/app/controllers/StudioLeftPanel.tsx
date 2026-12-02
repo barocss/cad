@@ -15,7 +15,7 @@ import type { StudioSessionController } from './useStudioSessionController';
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
     doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews,
-    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
+    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, setMenu,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
     leftPanelTab, setLeftPanelTab, leftPanelHidden,
@@ -28,7 +28,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     spec, specRunning, specStale, failingOnly, setFailingOnly, setRequirement,
     historyOpen, setHistoryOpen, saveShared, referenceLabels, refMarks, refProblems, refChoices,
     previewReference, settleRef, showRefChoices,
-    parameterActions, drivenState, highlightedUsage, selectParameterUsage, submitDriven,
+    parameterActions, drivenState, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     versionsVisible, project, makeVersion, compareBase, setCompareBase,
     evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
     candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart, modelExports,
@@ -98,7 +98,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
           geometry={{
             bodies: {
               selection,
-              rows: { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover },
+              rows: { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes: highlightedReaders?.nodeIndices },
               changes: {
                 commit,
                 commitVisibility: sketchSession.commitBodyVisibility,
@@ -108,9 +108,10 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
                 rememberFocus: workspaceModeExit.rememberFocus,
                 editRepair,
                 editFeature: browserActions.editFeature,
+                openBodyMenu: (event, bodyIndex, title) => setMenu({ at: { x: event.clientX, y: event.clientY }, selection: { faces: [], edges: [], bodies: [bodyIndex] }, title }),
               },
             },
-            sketches: { indices: freeSketches, selected: selection.sketches, onPick: pickProfile },
+            sketches: { indices: freeSketches, selected: selection.sketches, highlightedIndices: highlightedReaders?.nodeIndices, onPick: pickProfile },
             skeletons: {
               items: skeletonItems,
               selected: skeletonSel,
@@ -139,7 +140,9 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             bodies={bodies}
             drivenValues={drivenState.values}
             highlightedUsage={highlightedUsage}
+            highlightedReaders={highlightedReaders}
             onSelectUsage={selectParameterUsage}
+            onSelectAllUsages={selectAllParameterUsages}
             onDrivenChange={submitDriven}
             onChange={parameterActions.submit}
             onError={parameterActions.invalidInput}

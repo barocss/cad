@@ -7,12 +7,13 @@ import {
   Dim3Schema,
   DimSchema,
   DocPlaneSchema,
+  EquationCurveCloseModeSchema,
+  EquationCurveRangeUnitSchema,
   FilletRadiiSchema,
   FilletSectionSchema,
   FiniteNumberSchema,
   FontSourceSchema,
   FrameAnchorSchema,
-  LoopSchema,
   LoopsSchema,
   MadeSchema,
   MemberSectionSchema,
@@ -20,6 +21,7 @@ import {
   NodeExtrasSchema,
   NonNegativeIntSchema,
   NonZeroVec3Schema,
+  OpenCapableLoopSchema,
   PatternCountSchema,
   PositiveNumberSchema,
   SignedAxisSchema,
@@ -28,12 +30,25 @@ import {
   Vec3Schema,
 } from './primitives';
 
+export const SketchTextItemSchema = z.object({
+  text: z.string(),
+  font: FontSourceSchema,
+  size: DimSchema,
+  at: Dim2Schema,
+  angle: FiniteNumberSchema.optional(),
+  tracking: DimSchema.optional(),
+  tolerance: PositiveNumberSchema,
+  construction: z.literal(true).optional(),
+  id: z.string().optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
   regions: LoopsSchema.optional(),
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
+  texts: z.array(SketchTextItemSchema).optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),
@@ -57,19 +72,76 @@ export const SketchCircleNodeSchema = NodeExtrasSchema.extend({
   ...OnPlaneFields,
 });
 
+const ThinExtrudeCurveSchema = z.object({
+  degree: z.number().int().min(1).max(5),
+  knots: z.array(FiniteNumberSchema).min(4),
+  controlPoints: z.array(Dim3Schema).min(2).max(64),
+  weights: z.array(PositiveNumberSchema).min(2).max(64),
+}).strict();
+
 export const SketchPolygonNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sketch'),
   profile: z.literal('polygon'),
-  points: z.array(Dim2Schema).min(3),
+  points: z.array(Dim2Schema).min(2),
+  closed: z.literal(false).optional(),
   ...OnPlaneFields,
+}).superRefine((v, ctx) => {
+  if (v.closed !== false && v.points.length < 3) {
+    ctx.addIssue({ code: 'custom', path: ['points'], message: 'Closed polygon requires at least 3 points' });
+  }
 });
 
 export const SketchLoopNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sketch'),
   profile: z.literal('loop'),
-  segments: LoopSchema,
+  segments: OpenCapableLoopSchema,
+  end: Dim2Schema.optional(),
+  closed: z.literal(false).optional(),
   slot: z.object({ a: Vec2Schema, b: Vec2Schema, r: PositiveNumberSchema }).optional(),
   ...OnPlaneFields,
+});
+
+export const SketchEquationCurveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('equation-curve'),
+  mode: z.enum(['parametric', 'explicit']),
+  xExpr: z.string().min(1).optional(),
+  yExpr: z.string().min(1),
+  tMin: DimSchema.optional(),
+  tMax: DimSchema.optional(),
+  xMin: DimSchema.optional(),
+  xMax: DimSchema.optional(),
+  rangeUnit: EquationCurveRangeUnitSchema.optional(),
+  samples: z.number().int().min(4).max(512).optional(),
+  close: EquationCurveCloseModeSchema.optional(),
+  ...OnPlaneFields,
+}).superRefine((v, ctx) => {
+  if (v.mode === 'parametric') {
+    if (!v.xExpr) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xExpr'], message: 'Parametric equation curve requires xExpr.' });
+    if (v.tMin === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tMin'], message: 'Parametric equation curve requires tMin.' });
+    if (v.tMax === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tMax'], message: 'Parametric equation curve requires tMax.' });
+  } else {
+    if (v.xMin === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xMin'], message: 'Explicit equation curve requires xMin.' });
+    if (v.xMax === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['xMax'], message: 'Explicit equation curve requires xMax.' });
+    if (v.rangeUnit === 'deg' || v.rangeUnit === 'rad') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rangeUnit'], message: 'Explicit equation curve supports only length range units.' });
+    }
+  }
+});
+
+export const SketchCurveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('curve'),
+  curves: z.array(ThinExtrudeCurveSchema).min(1).max(64),
+  closed: z.boolean().optional(),
+  ...OnPlaneFields,
+});
+
+export const SketchTextNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sketch'),
+  profile: z.literal('text'),
+  ...OnPlaneFields,
+  texts: z.array(SketchTextItemSchema).min(1),
 });
 
 export const SketchNodeSchema = z.union([
@@ -77,7 +149,16 @@ export const SketchNodeSchema = z.union([
   SketchCircleNodeSchema,
   SketchPolygonNodeSchema,
   SketchLoopNodeSchema,
+  SketchEquationCurveNodeSchema,
+  SketchCurveNodeSchema,
+  SketchTextNodeSchema,
 ]);
+
+const ExtrudeThinSchema = z.object({
+  wallThickness: DimSchema,
+  wallSide: z.enum(['one-side', 'other-side', 'symmetric']).optional(),
+  endCap: z.enum(['miter', 'round', 'square']).optional(),
+}).strict();
 
 export const ExtrudeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('extrude'),
@@ -85,7 +166,37 @@ export const ExtrudeNodeSchema = NodeExtrasSchema.extend({
   height: DimSchema,
   from: DimSchema.optional(),
   draft: FiniteNumberSchema.optional(),
+  thin: ExtrudeThinSchema.optional(),
   cutDepth: z.literal('through').optional(),
+  made: MadeSchema.optional(),
+});
+
+const ThinExtrudeToObjectSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('body'), target: BodyRefSchema, faces: z.array(z.string().min(1)).optional(), expected: NonNegativeIntSchema.optional() }).strict(),
+  z.object({ kind: z.literal('plane'), planeRef: NonNegativeIntSchema }).strict(),
+  z.object({ kind: z.literal('plane-data'), plane: DocPlaneSchema }).strict(),
+]);
+
+export const ThinExtrudeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('thin-extrude'),
+  sketch: NonNegativeIntSchema.optional(),
+  curves: z.array(ThinExtrudeCurveSchema).min(1).max(64).optional(),
+  path: z.array(Dim2Schema).min(2).max(1024).optional(),
+  plane: DocPlaneSchema.optional(),
+  planeRef: NonNegativeIntSchema.optional(),
+  closed: z.boolean().optional(),
+  wallThickness: DimSchema,
+  wallSide: z.enum(['one-side', 'other-side', 'symmetric']).optional(),
+  endCap: z.enum(['miter', 'round', 'square']).optional(),
+  extent: z.enum(['blind', 'symmetric', 'two-sided', 'to-object']).optional(),
+  height: DimSchema.optional(),
+  height2: DimSchema.optional(),
+  from: DimSchema.optional(),
+  draft: FiniteNumberSchema.optional(),
+  draft2: FiniteNumberSchema.optional(),
+  toObject: ThinExtrudeToObjectSchema.optional(),
+  op: z.enum(['new', 'join', 'cut', 'intersect']).optional(),
+  target: BodyRefSchema.optional(),
   made: MadeSchema.optional(),
 });
 
@@ -421,6 +532,17 @@ export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
   reverse: z.boolean().optional(),
 });
 
+const PathSegmentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('line'), start: Dim2Schema, end: Dim2Schema.optional() }).strict(),
+  z.object({
+    kind: z.literal('arc'),
+    start: Dim2Schema,
+    end: Dim2Schema.optional(),
+    center: Dim2Schema,
+    direction: z.enum(['ccw', 'cw']),
+  }).strict(),
+]);
+
 export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-flange'),
   parent: BodyRefSchema,
@@ -433,6 +555,46 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
   offsets: Dim2Schema.optional(),
   relief: z.unknown().optional(),
+});
+
+export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-path-flange'),
+  parent: BodyRefSchema.optional(),
+  edges: z.array(z.string().min(1)).min(1).optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  plane: DocPlaneSchema.optional(),
+  side: z.enum(['left', 'right']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  length: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
+  thickness: DimSchema.optional(),
+  bendRadius: DimSchema.optional(),
+  kFactor: FiniteNumberSchema.optional(),
+  bendTable: z.unknown().optional(),
+  measure: z.enum(['outer', 'inner', 'tangent']).optional(),
+  position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
+});
+
+export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-bead'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  width: DimSchema,
+  depth: DimSchema,
+  draftAngle: FiniteNumberSchema.optional(),
+  filletRadius: DimSchema.optional(),
+  endCondition: z.enum(['rounded', 'lance', 'flat']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
 });
 
 export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
@@ -571,9 +733,30 @@ export const VentNodeSchema = NodeExtrasSchema.extend({
   spokeCount: NonNegativeIntSchema.optional(),
 });
 
+export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('base-feature'),
+  name: z.string(),
+  brep: z.object({
+    format: z.literal('barocss-brep'),
+    version: z.literal(0),
+    lengthUnit: z.literal('mm'),
+    source: z.object({ family: z.string(), id: z.string() }),
+    bodies: z.array(z.unknown()).min(1),
+    shells: z.array(z.unknown()).min(1),
+    faces: z.array(z.unknown()).min(1),
+    loops: z.array(z.unknown()),
+    coedges: z.array(z.unknown()),
+    edges: z.array(z.unknown()),
+    vertices: z.array(z.unknown()),
+  }).passthrough(),
+  units: z.literal('mm').optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
+  BaseFeatureNodeSchema,
   ExtrudeNodeSchema,
+  ThinExtrudeNodeSchema,
   RevolveNodeSchema,
   SweepNodeSchema,
   LoftNodeSchema,
@@ -610,6 +793,8 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
+  SheetPathFlangeNodeSchema,
+  SheetBeadNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
   DogboneNodeSchema,

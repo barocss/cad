@@ -247,9 +247,25 @@ async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: 
       return { x: total, entities: names.slice(0, 20), hint: `past ${limit}° from the vertical (${profile.label})${reports.some(r => r.approximate) ? '; curved faces by their display triangles: accurate to the chord error' : ''}` };
     }
     case 'hole_alignment': {
+      if (q.features !== undefined && !q.features.length) {
+        return { unknown: 'no feature IDs requested for hole_alignment' };
+      }
       const r = holeAlignment(doc, q.board, q.features);
       if (typeof r === 'string') return { unknown: r };
-      if (r.unmatched.length || r.maxOffset === null) return { unknown: `no hole of ${q.board} runs parallel to ${r.unmatched.join(', ')}` };
+      if (q.features) {
+        const covered = new Set(r.pairs.map(p => p.feature));
+        const missing = [...new Set(q.features)].filter(id => !covered.has(id));
+        if (missing.length) {
+          return { unknown: `unresolved requested feature${missing.length === 1 ? '' : 's'} for hole_alignment: ${missing.join(', ')}` };
+        }
+      }
+      if (!r.pairs.length) {
+        return { unknown: 'no placed library part with a screw axis (a standoff, a boss)' };
+      }
+      if (r.unmatched.length || r.maxOffset === null || !Number.isFinite(r.maxOffset)) {
+        const who = r.unmatched.length ? r.unmatched.join(', ') : (q.features?.join(', ') || 'placed screw axes');
+        return { unknown: `no hole of ${q.board} runs parallel to ${who} within 1e-6 rad (hole_alignment measures offset between parallel axes only)` };
+      }
       const worst = r.pairs.reduce((a, b) => (b.offset ?? 0) > (a.offset ?? 0) ? b : a);
       return { x: r.maxOffset, entities: r.pairs.map(p => p.feature), hint: `${r.pairs.length} axes against ${r.holes} holes; the worst ${worst.feature} off ${worst.hole} by ${+r.maxOffset.toFixed(4)} mm` };
     }

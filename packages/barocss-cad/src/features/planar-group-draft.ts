@@ -82,7 +82,9 @@ function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'ar
   return d >= arc.sweep - 1e-9;
 }
 
-function pointToSegmentDist2D(p: XY, s: ProfileSegment): number {
+type LineOrArcSegment = Extract<ProfileSegment, { kind: 'line' | 'arc' }>;
+
+function pointToSegmentDist2D(p: XY, s: LineOrArcSegment): number {
   if (s.kind === 'line') {
     const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1], l2 = dx * dx + dy * dy;
     const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2)) : 0;
@@ -93,7 +95,7 @@ function pointToSegmentDist2D(p: XY, s: ProfileSegment): number {
   return Math.min(Math.hypot(p[0] - s.start[0], p[1] - s.start[1]), Math.hypot(p[0] - s.end[0], p[1] - s.end[1]));
 }
 
-function segmentToSegmentDist2D(a: ProfileSegment, b: ProfileSegment): number {
+function segmentToSegmentDist2D(a: LineOrArcSegment, b: LineOrArcSegment): number {
   let best = Math.min(
     pointToSegmentDist2D(a.start, b), pointToSegmentDist2D(a.end, b),
     pointToSegmentDist2D(b.start, a), pointToSegmentDist2D(b.end, a),
@@ -157,7 +159,7 @@ function segmentToSegmentDist2D(a: ProfileSegment, b: ProfileSegment): number {
   return best;
 }
 
-function sampleLoop2D(loop: readonly ProfileSegment[]): XY[] {
+function sampleLoop2D(loop: readonly LineOrArcSegment[]): XY[] {
   const out: XY[] = [];
   for (const s of loop) {
     if (s.kind === 'line') { out.push(s.start); continue; }
@@ -170,7 +172,7 @@ function sampleLoop2D(loop: readonly ProfileSegment[]): XY[] {
   return out;
 }
 
-function pointInLoop2D(p: XY, loop: readonly ProfileSegment[]): boolean {
+function pointInLoop2D(p: XY, loop: readonly LineOrArcSegment[]): boolean {
   const ring = sampleLoop2D(loop);
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -180,7 +182,7 @@ function pointInLoop2D(p: XY, loop: readonly ProfileSegment[]): boolean {
   return inside;
 }
 
-function loopDist2D(a: readonly ProfileSegment[], b: readonly ProfileSegment[]): number {
+function loopDist2D(a: readonly LineOrArcSegment[], b: readonly LineOrArcSegment[]): number {
   let best = Infinity;
   for (const sa of a) for (const sb of b) {
     best = Math.min(best, segmentToSegmentDist2D(sa, sb));
@@ -424,8 +426,8 @@ export function draftPlanarWallGroup(
   // Validate cap loop topology: no collapsed/inverted edges, no self-intersection, no hole collision.
   for (const cap of affectedCaps) {
     const faceLoops = cap.loops.map(lid => lMap.get(lid)!);
-    let outerBuilt: readonly ProfileSegment[] | undefined;
-    const innerBuilts: (readonly ProfileSegment[])[] = [];
+    let outerBuilt: readonly LineOrArcSegment[] | undefined;
+    const innerBuilts: (readonly LineOrArcSegment[])[] = [];
 
     for (const loop of faceLoops) {
       const segInputs: ProfileSegmentInput[] = [];
@@ -456,8 +458,9 @@ export function draftPlanarWallGroup(
           entityIds: [...names],
         });
       }
-      if (loop.kind === 'outer') outerBuilt = builtLoop.segments;
-      else innerBuilts.push(builtLoop.segments);
+      if (builtLoop.segments.some(s => s.kind === 'nurbs')) return undefined;
+      if (loop.kind === 'outer') outerBuilt = builtLoop.segments as readonly LineOrArcSegment[];
+      else innerBuilts.push(builtLoop.segments as readonly LineOrArcSegment[]);
     }
 
     if (!outerBuilt) return undefined;

@@ -44,7 +44,11 @@ export function framedMixedLoftSolid(input: LoftInput, frames: readonly LoftFram
   if (input.sideTags && (input.sideTags.length !== lo.length || input.sideTags.some(t => typeof t !== 'string' || !t.length) || new Set(input.sideTags).size !== lo.length)) return fail('need one unique tag per authored contour segment');
 
   const move = (p: XY): XY => [p[0] + shift[0], p[1] + shift[1]];
-  const upper = hi.map((s): ProfileSegmentInput => s.kind === 'line' ? { kind: 'line', start: move(s.start) } : { kind: 'arc', start: move(s.start), center: move(s.center), direction: s.direction });
+  const upper = hi.map((s): ProfileSegmentInput => s.kind === 'line'
+    ? { kind: 'line', start: move(s.start) }
+    : s.kind === 'arc'
+      ? { kind: 'arc', start: move(s.start), center: move(s.center), direction: s.direction }
+      : { ...s, start: move(s.start), controlPoints: s.controlPoints.map(p => move(p)) });
   const movedLoop = buildProfileLoop(upper), total: XY = [translation[0] + shift[0], translation[1] + shift[1]];
   const mapped = (x: XY, y: XY) => x.every((q, c) => scale * q + total[c] === y[c]);
   for (let i = 0; i < lo.length; i++) {

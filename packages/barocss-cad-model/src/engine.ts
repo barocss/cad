@@ -1,6 +1,7 @@
 // Curated domain entrypoint (`@barocss/cad-model/engine`): document evaluation, part/mesh outputs, references, direct edits, and refusals.
 export * from './engine/evaluate';
 export { evaluationKey } from './engine/evalMemo';
+export { meshToStl, meshToNamedFaceAsciiStl, lumpStls } from './engine/stl';
 export * from './engine/part';
 export * from './engine/mesh';
 export * from './engine/references';
@@ -18,5 +19,22 @@ export {
   resolvePlaneAlongPathCurve,
   type EvaluatedPlaneAlongPath,
 } from './engine/planeAlongPath';
+export {
+  findParameterUsages,
+  buildParameterUsedByIndex,
+  usedByIndex,
+  filterParametersByQuery,
+  evaluateParameterExpressions,
+  syncParameterDrivenExpressions,
+  type ParameterReader,
+  type ParameterReaderKind,
+  type ParameterUsageReport,
+  type ParameterUsedByIndex,
+  type ParameterFilterMatch,
+} from './engine/parameterUsages';
+export {
+  setParameterExpression,
+  applyParameterBatch,
+} from './engine/parameters';
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';

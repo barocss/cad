@@ -7,6 +7,7 @@ export * from './app/bodyRef';
 export * from './app/profileCommands';
 export * from './app/editFields';
 export * from './app/editCommand';
+export * from './app/explodeTextCommand';
 export * from './app/measure';
 export * from './app/mass';
 export * from './app/fasteners';
@@ -21,13 +22,27 @@ export {
   type SnapTargetSpec,
 } from './app/alignCommand';
 export {
+  DEFAULT_SHARP_EDGE_ANGLE_DEG,
   edgeLoop,
+  edgeDihedralAngleDeg,
   boundaryEdgesOf,
+  sharpEdgesOf,
   selectEdgeLoop,
   selectBoundaryEdges,
+  selectSharpEdges,
   invertSelection,
   applySelectCommand,
+  type SelectCommandOptions,
 } from './app/selectionTools';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
+export {
+  analyzeRemoveHistory,
+  applyRemoveHistory,
+  findBodyForFeatureNode,
+  REMOVE_HISTORY_ID,
+  removeHistoryCommand,
+  type RemoveHistoryAnalysis,
+  type RemoveHistoryBlocker,
+} from './app/removeHistoryCommand';

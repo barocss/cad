@@ -4,16 +4,19 @@
 import { commands as all, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { paletteOrder } from './paletteRank';
 
-const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
+const AUTO_FINISH_SKETCH_LAUNCH = new Set(['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve', 'pipe']);
 
 export function paletteList(
   q: string,
   ctx: Ctx,
   commands: readonly Command[] = all,
-  autoFinishSketch?: { hasGeometry: boolean },
+  autoFinishSketch?: { hasGeometry: boolean; hasText?: boolean },
 ): { c: Command; a: ReturnType<Command['available']> }[] {
   const av = new Map(commands.map(c => {
     const base = c.available(ctx);
+    if (c.id === 'explode-text' && autoFinishSketch) {
+      return [c, autoFinishSketch.hasText ? { ok: true as const } : { ok: false as const, reason: 'Add sketch text first.' }] as const;
+    }
     if (base.ok || !autoFinishSketch || c.action === 'sketch' || c.id === 'sketch' || c.id === 'sketch3d') {
       return [c, base] as const;
     }

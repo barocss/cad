@@ -83,7 +83,7 @@ export function loadPersonRows(doc: StudioDoc, kind: unknown, fileId: unknown, f
     case 'bend': {
       if (!Number.isInteger(feature) || (feature as number) < 0) return { error: '[ROWS_INPUT] A bend table needs the index of an existing sheet feature.' };
       const n = doc.nodes[feature as number];
-      if (!n || (n.kind !== 'sheet-base' && n.kind !== 'sheet-contour')) return { error: '[ROWS_INPUT] feature must name an existing sheet-base or sheet-contour.' };
+      if (!n || (n.kind !== 'sheet-base' && n.kind !== 'sheet-contour' && n.kind !== 'sheet-path-flange')) return { error: '[ROWS_INPUT] feature must name an existing sheet-base, sheet-contour, or sheet-path-flange.' };
       const problem = bendTableProblem(parsed); if (problem) return { error: `[BEND_TABLE] ${problem}` };
       const nodes = [...doc.nodes], { kFactor: _k, ...rest } = n; void _k;
       nodes[feature as number] = { ...rest, bendTable: parsed as BendTable };

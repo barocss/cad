@@ -68,6 +68,18 @@ test('authored STEP import projects cleanly to SVG and PNG', async () => {
   ]));
 });
 
+test('authored base-feature projects cleanly to SVG and PNG while keeping face names', async () => {
+  const parametric = evaluateCadPart(doc([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 22] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 12 },
+    { id: 'h', kind: 'hole', target: 'b', center: [16, 11], radius: 4, face: 'b.top' },
+  ]));
+  const frozenBrep = outputOf(parametric, 'h').brep;
+  await assertProjected('base-feature', doc([
+    { id: 'bf', kind: 'base-feature', name: 'Frozen Plate', brep: frozenBrep, units: 'mm' },
+  ]));
+});
+
 test('authored mesh projects cleanly to SVG and PNG', async () => {
   const positions = [
     0, 0, 0, 20, 0, 0, 20, 15, 0, 0, 15, 0,
@@ -238,6 +250,25 @@ test('authored freeform surface tools (#1194) project cleanly to SVG and PNG', a
   ]));
 });
 
+test('authored boundary-fill #1318 outer-added concave pocket projects cleanly to SVG and PNG', async () => {
+  await assertProjected('boundary-fill-1318-outer-added', doc([
+    { id: 'uSk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [60, 0], [60, 60], [50, 60], [50, 10], [10, 10], [10, 60], [0, 60]] },
+    { id: 'uBody', kind: 'extrude', sketch: 'uSk', height: 10 },
+    {
+      id: 'bfPocket',
+      kind: 'boundary-fill',
+      tools: [
+        { kind: 'target', target: 'uBody' },
+        { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, -1] },
+        { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+        { kind: 'plane', origin: [0, 50, 0], normal: [0, 1, 0] },
+      ],
+      select: 'outer-added',
+      consume: true,
+    },
+  ]));
+});
+
 test('authored profile-relief projects cleanly to SVG and PNG', async () => {
   await assertProjected('profile-relief', doc([
     { id: 'baseSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
@@ -259,4 +290,13 @@ test('authored weld-bead projects cleanly to SVG and PNG', async () => {
     },
     { id: 'wb', kind: 'weld-bead', frame: 'fr', on: { member: 1, end: 'end' }, leg: 3 },
   ]), 3);
+});
+
+test('authored thin-extrude (open polyline + closed wall) projects cleanly to SVG and PNG', async () => {
+  await assertProjected('thin-extrude', doc([
+    { id: 'closedSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'wall', kind: 'thin-extrude', sketch: 'closedSk', wallThickness: 3, wallSide: 'one-side', extent: 'blind', height: 20 },
+    { id: 'openSk', kind: 'sketch', profile: 'polygon', points: [[4, 15], [20, 15], [36, 25]], closed: false },
+    { id: 'rib', kind: 'thin-extrude', sketch: 'openSk', wallThickness: 2.5, wallSide: 'symmetric', endCap: 'round', extent: 'blind', from: 2, height: 14, op: 'join', target: 'wall' },
+  ]));
 });

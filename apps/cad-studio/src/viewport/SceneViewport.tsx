@@ -15,7 +15,7 @@ import { countRender } from '../devRenders';
 type ViewportProps = ComponentPropsWithoutRef<typeof Viewport>;
 
 export type SceneSketchActions = Pick<ViewportProps,
-  'onSketchShape' | 'onSketchPick' | 'onSketchBandPick' | 'onSketchTrim' | 'dragTrim' | 'onDimClick' | 'onDimEdit' | 'onDimCommit' | 'pathGap' | 'circleChord' | 'overlaidLine' | 'openEnds' | 'onSketchDragChange'>;
+  'onSketchShape' | 'onSketchPick' | 'onSketchBandPick' | 'onSketchTrim' | 'onSketchContextMenu' | 'onSketchTextPlace' | 'dragTrim' | 'onDimClick' | 'onDimEdit' | 'onDimCommit' | 'pathGap' | 'circleChord' | 'overlaidLine' | 'openEnds' | 'onSketchDragChange'>;
 
 type SceneSelectionProps = Omit<SceneSelection, 'actions'> & SceneSelection['actions'];
 

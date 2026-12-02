@@ -1,7 +1,7 @@
 // A part's faces as mates read them: each persistent face name with its exact plane, cylinder, sphere or cone, and its
 // straight and circular edges (O24 c), in the part's own coordinates, from the kernel's B-rep (not the display mesh,
 // which is single precision).
-import { evaluateCadPart, faceGeometry, type Brep } from '@barocss/cad';
+import { evaluateCadPart, evaluateNurbs2, faceGeometry, type Brep } from '@barocss/cad';
 import { curvedFace, detectSlotsFromFaces, edgeKey, edgePoints, edgeShape, loopCurves, mergeEdges, nurbsEdgeShape, planeMoment } from './shapes';
 import { withBeadRetry } from '../engine/part';
 import { contentKey } from '../engine/evalMemo';
@@ -264,7 +264,7 @@ function loopSegmentsToCurveSegments(
     const a3 = lift2D(frame, p0), b3 = lift2D(frame, p1);
     if (s.kind === 'line') {
       if (len(sub(b3, a3)) > 1e-9) out.push({ kind: 'line', start: a3, end: b3 });
-    } else {
+    } else if (s.kind === 'arc') {
       const c2: [number, number] = [dimNumber(s.center[0], params), dimNumber(s.center[1], params)];
       const r = Math.hypot(p0[0] - c2[0], p0[1] - c2[1]);
       if (!(r > 1e-9)) continue;
@@ -282,6 +282,22 @@ function loopSegmentsToCurveSegments(
         end: b3,
         sweep: s.direction === 'ccw' ? sweep : -sweep,
       });
+    } else if (s.kind === 'nurbs') {
+      const n = Math.max(8, Math.min(32, s.controlPoints.length * 2));
+      const u0 = s.knots[0], u1 = s.knots[s.knots.length - 1];
+      const curve2 = {
+        degree: s.degree,
+        knots: s.knots,
+        controlPoints: s.controlPoints.map(p => [dimNumber(p[0], params), dimNumber(p[1], params)] as [number, number]),
+        weights: s.weights,
+      };
+      let prev3 = a3;
+      for (let k = 1; k <= n; k++) {
+        const pt2d = evaluateNurbs2(curve2, u0 + ((u1 - u0) * k) / n);
+        const cur3 = lift2D(frame, [pt2d[0], pt2d[1]]);
+        if (len(sub(cur3, prev3)) > 1e-9) out.push({ kind: 'line', start: prev3, end: cur3 });
+        prev3 = cur3;
+      }
     }
   }
   return out;

@@ -1,7 +1,9 @@
 // Model-layer resolution, validation, and viewport/downstream helpers for `plane-along-path` construction planes.
 import {
   CadPartLimits,
+  equationCurveToNurbs3D,
   evaluateCadPart,
+  evaluateEquationCurve,
   evaluatePlaneAlongPath,
   PlaneAlongPathError,
   validateCurve,
@@ -101,6 +103,22 @@ function loopSegmentsToCurve(
     dimNumber(p[1] as number, parameters),
   ];
 
+  const selected = indices.map(idx => segments[idx]);
+  if (selected.length === 1 && selected[0].kind === 'nurbs') {
+    const seg = selected[0];
+    return {
+      kind: 'curve',
+      id,
+      degree: seg.degree,
+      knots: [...seg.knots],
+      controlPoints: seg.controlPoints.map(cp => toWorld(plane, pt2(cp)) as Point),
+      weights: [...(seg.weights ?? seg.controlPoints.map(() => 1))],
+    };
+  }
+  if (selected.some(s => s.kind === 'nurbs')) {
+    throw refusal('VALUE', 'Plane along path: pick one NURBS segment by segmentIndex or reference an equation-curve sketch directly.');
+  }
+
   const spans: { p0: Vec3; p1: Vec3; p2: Vec3; w: number }[] = [];
   for (const idx of indices) {
     const seg = segments[idx];
@@ -111,7 +129,7 @@ function loopSegmentsToCurve(
       const A = toWorld(plane, a2);
       const B = toWorld(plane, b2);
       spans.push({ p0: A, p1: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2], p2: B, w: 1 });
-    } else {
+    } else if (seg.kind === 'arc') {
       const c2 = pt2(seg.center);
       const r = Math.hypot(a2[0] - c2[0], a2[1] - c2[1]);
       if (!(r > 1e-9)) throw refusal('VALUE', 'Plane along path: sketch arc has zero radius.');
@@ -214,6 +232,41 @@ function sketchNodeToCurve(
   }
   if (sk.profile === 'loop') {
     return loopSegmentsToCurve(plane, sk.segments, params, segmentIndex, id);
+  }
+  if (sk.profile === 'equation-curve') {
+    const input = sk.mode === 'parametric'
+      ? {
+          mode: 'parametric' as const,
+          xExpr: sk.xExpr,
+          yExpr: sk.yExpr,
+          tMin: dimNumber(sk.tMin, params),
+          tMax: dimNumber(sk.tMax, params),
+          ...(sk.rangeUnit !== undefined ? { rangeUnit: sk.rangeUnit } : {}),
+          ...(sk.samples !== undefined ? { samples: sk.samples } : {}),
+          ...(sk.close !== undefined ? { close: sk.close } : {}),
+        }
+      : {
+          mode: 'explicit' as const,
+          yExpr: sk.yExpr,
+          xMin: dimNumber(sk.xMin, params),
+          xMax: dimNumber(sk.xMax, params),
+          ...(sk.rangeUnit !== undefined ? { rangeUnit: sk.rangeUnit } : {}),
+          ...(sk.samples !== undefined ? { samples: sk.samples } : {}),
+          ...(sk.close !== undefined ? { close: sk.close } : {}),
+        };
+    if (segmentIndex !== undefined) {
+      const ev = evaluateEquationCurve(input, params);
+      if (!ev.ok) throw refusal('VALUE', `Plane along path: ${ev.error}`);
+      const segs: LoopSegment[] = ev.result.segments.map(s => s.kind === 'line'
+        ? { kind: 'line', start: [s.start[0], s.start[1]] }
+        : { kind: 'nurbs', start: [s.start[0], s.start[1]], degree: s.degree, knots: [...s.knots], controlPoints: s.controlPoints.map(p => [p[0], p[1]]), weights: [...s.weights] });
+      return loopSegmentsToCurve(plane, segs, params, segmentIndex, id);
+    }
+    try {
+      return equationCurveToNurbs3D(input, params, id, p => toWorld(plane, p) as Point);
+    } catch (err) {
+      throw refusal('VALUE', err instanceof Error ? err.message : String(err));
+    }
   }
   throw refusal('VALUE', 'Plane along path: band sketches must be resolved to a profile before use as a path.');
 }
@@ -344,6 +397,18 @@ export function sketchPoint3d(
   if (sk.profile === 'circle') {
     if (pointIndex !== 0) throw refusal('BAD_REFERENCE', 'Construction plane: a circle sketch has only center point 0.');
     return toWorld(plane, [dimNumber(sk.center[0], params), dimNumber(sk.center[1], params)]);
+  }
+  if (sk.profile === 'equation-curve') {
+    const input = sk.mode === 'parametric'
+      ? { mode: 'parametric' as const, xExpr: sk.xExpr, yExpr: sk.yExpr, tMin: dimNumber(sk.tMin, params), tMax: dimNumber(sk.tMax, params), rangeUnit: sk.rangeUnit, samples: sk.samples, close: sk.close }
+      : { mode: 'explicit' as const, yExpr: sk.yExpr, xMin: dimNumber(sk.xMin, params), xMax: dimNumber(sk.xMax, params), rangeUnit: sk.rangeUnit, samples: sk.samples, close: sk.close };
+    const ev = evaluateEquationCurve(input, params);
+    if (!ev.ok) throw refusal('VALUE', `Construction plane: ${ev.error}`);
+    const pts = ev.result.segments.map(s => s.start);
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= pts.length) {
+      throw refusal('BAD_REFERENCE', `Construction plane: equation curve vertex ${pointIndex} is out of range.`);
+    }
+    return toWorld(plane, [pts[pointIndex][0], pts[pointIndex][1]]);
   }
   throw refusal('VALUE', 'Band sketch cannot provide a standalone vertex.');
 }

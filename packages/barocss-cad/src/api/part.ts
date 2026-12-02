@@ -8,8 +8,8 @@
 // body that body is meant. The choice is the facade's view of the document, never written into it: `.doc` is the same
 // with or without it. It follows the body through the verbs that replace it (a fillet's result is the filleted body).
 import {
-  sewSpec, thickenSpec, booleanSpec, cylindricalWrapSpec, boxSpec, chamferSpec, circularPatternSpec, fillFeaturePatternSpec, curveFeaturePatternSpec, cylinderSpec, extrudeSpec, filletSpec, holeSpec, linearFeaturePatternSpec, rectangularFeaturePatternSpec, linearPatternSpec, mirrorSpec, moveSpec, revolveSpec, rotateSpec, scaleSpec, shellSpec, splitSpec,
-  type BooleanCommand, type CylindricalWrapOptions, type BoxOptions, type ChamferOptions, type CircularPatternOptions, type CylinderOptions, type ExtrudeOptions, type FeatureSpec, type FilletOptions,
+  sewSpec, thickenSpec, booleanSpec, cylindricalWrapSpec, boxSpec, chamferSpec, circularPatternSpec, fillFeaturePatternSpec, curveFeaturePatternSpec, cylinderSpec, extrudeSpec, thinExtrudeSpec, filletSpec, holeSpec, linearFeaturePatternSpec, rectangularFeaturePatternSpec, linearPatternSpec, mirrorSpec, moveSpec, revolveSpec, rotateSpec, scaleSpec, shellSpec, splitSpec,
+  type BooleanCommand, type CylindricalWrapOptions, type BoxOptions, type ChamferOptions, type CircularPatternOptions, type CylinderOptions, type ExtrudeOptions, type ThinExtrudeOptions, type FeatureSpec, type FilletOptions,
   type HoleOptions, type RectangularFeaturePatternOptions, type FillFeaturePatternOptions, type CurveFeaturePatternOptions, type LinearPatternOptions, type MirrorOptions, type RevolveOptions, type ScaleOptions, type ShellOptions, type SplitOptions,
   type RawNurbsSurface, type SewOptions, type ThickenOptions, type Bound, type Resolved, isParam,
 } from './spec.js';
@@ -151,6 +151,9 @@ export class Part<D> {
 
   /** `extrude`: a finished sketch pulled along its plane's normal, a body of its own. */
   extrude(profile: Sketch, options: ExtrudeOptions): this { return this.#make(this.#spec(options, o => extrudeSpec(profile, o))); }
+
+  /** `thinExtrude`: a constant-thickness wall extruded from an open or closed sketch curve. */
+  thinExtrude(profile: Sketch, options: ThinExtrudeOptions): this { return this.#make(this.#spec(options, o => thinExtrudeSpec(profile, o))); }
 
   /** `revolve`: a finished sketch turned about its plane's Y axis (or X), a body of its own. */
   revolve(profile: Sketch, options?: RevolveOptions): this { return this.#make(this.#spec(options ?? {}, o => revolveSpec(profile, o))); }

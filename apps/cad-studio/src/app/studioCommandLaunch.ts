@@ -47,6 +47,7 @@ interface StudioCommandLaunch {
     closeWorkspaceDrafts(cmd: Command): void;
     notice(message: StudioNotice): void;
     clearInputNotice(cmd: Command): void;
+    sharpEdgeAngle?: number;
   };
   entry: {
     derived(request: number): Parameters<typeof launchDerivedSketch>[2];
@@ -133,12 +134,27 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
     return true;
   }
   if (cmd.action === 'select') {
-    const next = applySelectCommand(cmd.id, ctx);
+    const sharpEdgeAngleDeg = initial && typeof initial.thresholdDeg === 'number'
+      ? initial.thresholdDeg
+      : view.sharpEdgeAngle;
+    const next = applySelectCommand(cmd.id, ctx, { sharpEdgeAngleDeg });
     if (next) entry.select(next.selection, next.instanceSelection);
     view.closePalette();
     return true;
   }
-  if (!cmd.fields) { entry.immediate(cmd.build!(ctx, {})); return true; }
+  if (!cmd.fields) {
+    if (cmd.id === 'remove-history' && !owner.canStartLinkedInset()) {
+      view.notice({ title: 'Remove History can’t run here', hint: 'Roll forward to the end of history and wait for evaluation to finish first.', detail: '' });
+      return false;
+    }
+    try {
+      entry.immediate(cmd.build!(ctx, {}));
+    } catch (error) {
+      view.notice({ title: `${cmd.label} refused`, hint: error instanceof Error ? error.message : String(error), detail: '' });
+      return false;
+    }
+    return true;
+  }
   const next = prepareStudioFeatureCommand({ ...entry.feature({ command: cmd, cutSource: cut.source }), initial, family });
   if (family) entry.select(next.ctx.selection);
   entry.activate(next);

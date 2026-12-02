@@ -169,6 +169,7 @@ function alignLoopSections(
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
       if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
+      if (g.kind !== 'arc') throw new BrepError('INPUT', 'loft requires line or circular arc profile segments');
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
       return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
@@ -324,6 +325,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     return loop.segments.flatMap((g, gi): Piece[] => {
       const from = loop.reversed ? m - 1 - gi : gi;
       if (g.kind === 'line') { if (si === 0) src0.push(from); return [{ kind: 'line', a: g.start, b: g.end }]; }
+      if (g.kind !== 'arc') throw new BrepError('INPUT', 'loft requires line or circular arc profile segments');
       const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
       if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
       return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));

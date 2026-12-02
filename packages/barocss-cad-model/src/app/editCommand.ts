@@ -77,6 +77,21 @@ function extrudeHandles(nodes: readonly ModelNode[], index: number, params: Read
   return out;
 }
 
+function thinExtrudeHandles(nodes: readonly ModelNode[], index: number, params: Readonly<Record<string, number>> = {}): HandleSpec[] {
+  const e = nodes[index] as Extract<ModelNode, { kind: 'thin-extrude' }>;
+  if ((e.extent ?? 'blind') === 'to-object' || e.sketch === undefined) return [];
+  const sk = nodes[e.sketch];
+  if (!sk || sk.kind !== 'sketch') return [];
+  const plane = planeOf(sk), n = plane.normal;
+  const h = num(e.height ?? 10), from = num(e.from ?? 0);
+  if (!Number.isFinite(h)) return [];
+  const mid = profileMiddle(sk, params);
+  const p = toWorld(plane, mid);
+  const tip = from + ((e.extent ?? 'blind') === 'symmetric' ? 0.5 * h : h);
+  const sign = h >= 0 ? 1 : -1;
+  return [{ key: 'h', at: [p[0] + n[0] * tip, p[1] + n[1] * tip, p[2] + n[2] * tip], dir: [n[0] * sign, n[1] * sign, n[2] * sign], min: 0.1 }];
+}
+
 /** The box round the bodies feature `index` made (a split's two halves together). */
 function madeBounds(ctx: Ctx, index: number): { min: V3; max: V3 } | null {
   const key = bodyKeyFor(ctx.doc.nodes, index), own = ctx.bodies.filter(b => b.key === key || b.key.startsWith(`${key}_`));
@@ -336,6 +351,7 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
         }
       }
       if (n.kind === 'extrude') return extrudeHandles(now, index, ctx.doc.parameters);
+      if (n.kind === 'thin-extrude') return thinExtrudeHandles(now, index, ctx.doc.parameters);
       if (n.kind === 'hole') return holeHandles(ctx, now, index);
       if (n.kind === 'split' || n.kind === 'linear-pattern' || n.kind === 'linear-span-pattern') return placedHandles(ctx, now, index);
       if (n.kind === 'revolve') {

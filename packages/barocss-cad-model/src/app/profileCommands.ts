@@ -76,11 +76,13 @@ function baseOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | n
   return index >= 0 ? { ref: node.on, index } : null;
 }
 const opFields = (base: boolean): Field[] => base ? [{ key: 'op', label: 'Operation', kind: 'choice', options: [{ value: 'join', label: 'Join to body' }, { value: 'new', label: 'New body' }, { value: 'cut', label: 'Cut from body' }] }] : [];
-/** The new solid (the last node) joined to, or cut from, the base body as Operation says. */
+const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
+/** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
 function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   const tool = { node: doc.nodes.length - 1, side: 'solid' as const };
   if (base && op === 'join') return withNode(doc, { kind: 'union', left: base, right: tool });
   if (base && op === 'cut') return withNode(doc, { kind: 'difference', parent: base, tool });
+  if (base && op === 'intersect') return withNode(doc, { kind: 'intersect', left: base, right: tool });
   return doc;
 }
 /** How deep a cut must go to leave the base body on the far side: its farthest corner behind the sketch plane, and a millimetre more. */
@@ -218,7 +220,11 @@ export const extrudeCommand: Command = {
   hint: 'Pull a flat face or a finished sketch along its normal: drag the arrow or type the distance',
   available: ctx => {
     if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
-    if (extrudeProfile(ctx)) return ok;
+    const p = extrudeProfile(ctx);
+    if (p) {
+      if (isOpenSketch(p.node)) return no('This sketch is open: use Thin extrude for constant-thickness walls from open curves.');
+      return ok;
+    }
     if ((ctx.selection.sketches?.length ?? 0) > 1) return no('Select one finished sketch to extrude.');
     if (faceSketch(ctx) === null) return no('Pick a flat face: a curved one has no plane to pull along.');
     return no('Pick a flat face or a finished sketch (in the viewport or the History).');
@@ -378,6 +384,18 @@ export function offsetFaceDescription(ctx: Ctx, fallback = ''): string {
   return `${end ? end + ' · ' : ''}${face.name} · Outward ${direction}`;
 }
 
+function isBaseFeatureOffsetChain(nodes: readonly { kind?: string; parent?: { node: number } }[], index: number): boolean {
+  let cursor = nodes[index];
+  const seen = new Set<number>();
+  let idx = index;
+  while (cursor?.kind === 'offset-face' && cursor.parent && !seen.has(idx)) {
+    seen.add(idx);
+    idx = cursor.parent.node;
+    cursor = nodes[idx];
+  }
+  return cursor?.kind === 'base-feature';
+}
+
 /** Move an admitted native face along its signed normal. */
 export const offsetFaceCommand: Command = {
   id: 'offset-face', label: 'Offset face', icon: 'cad-extrude', group: 'modify', keywords: 'move face push pull offset direct edit press',
@@ -407,9 +425,10 @@ export const offsetFaceCommand: Command = {
         return no('Pick the other original wall, or pair an original wall with the upper cap.');
       exactWall = expected === 'cylinder';
     }
+    const baseFeatureBacked = ref?.side === 'solid' && isBaseFeatureOffsetChain(ctx.doc.nodes, ref.node);
     const cylinder = face.exact?.kind === 'cylinder' && body.ref?.side === 'solid'
       && (exactWall || isCylinderReplacementSource(ctx.doc.nodes, body.ref.node) || isBoredPlateHole(ctx.doc.nodes, body.ref.node)
-        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node));
+        || isAnnularReplacementSource(ctx.doc.nodes, body.ref.node) || baseFeatureBacked);
     if (!cylinder && face.kind !== 'plane' && face.exact?.kind !== 'plane') return no(unsupportedFace);
     let matches = 0;
     for (const candidate of ctx.bodies) if (candidate.key === body.key) matches++;
@@ -953,4 +972,234 @@ export const sweepCurveCommand: Command = {
   },
 };
 
-export const profileCommands = [extrudeCommand, offsetFaceCommand, revolveCommand, pipeCommand, sweepCurveCommand, loftCommand, smoothTurnCommand, ruledTurnCommand, smoothScrewCommand];
+function thinDirectCurves(ctx: Ctx) {
+  const d = ctx.doc.direct;
+  const direct = directNow();
+  if (!ctx.direct?.length || ctx.selection.sketches?.length || !d || !direct) return null;
+  const out: { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }[] = [];
+  for (const id of ctx.direct) {
+    const o = d.objects.find(obj => obj.id === id);
+    if (!o) return null;
+    try {
+      const g = direct.geometryOf(d, o);
+      if (g.kind !== 'curve') return null;
+      out.push({
+        degree: g.degree,
+        knots: [...g.knots],
+        controlPoints: g.controlPoints.map(p => [p[0], p[1], p[2]] as [number, number, number]),
+        weights: [...g.weights],
+      });
+    } catch { return null; }
+  }
+  return out;
+}
+
+function thinTargetRef(ctx: Ctx, p: ReturnType<typeof extrudeProfile>, v: Values): BodyRef | null {
+  if (typeof v.target === 'string' && v.target) {
+    const hit = ctx.bodies.find(b => b.key === v.target);
+    if (hit) return refOf(hit);
+  }
+  const base = p ? baseOf(ctx, p.node)?.ref ?? null : null;
+  if (base) return base;
+  const picked = ctx.selection.bodies[0] !== undefined ? ctx.bodies[ctx.selection.bodies[0]]
+    : ctx.selection.faces[0] !== undefined ? ctx.bodies[ctx.selection.faces[0].body]
+      : ctx.bodies.find(b => !b.band && !b.role);
+  return picked ? refOf(picked) : null;
+}
+
+export const thinExtrudeCommand: Command = {
+  id: 'thin-extrude',
+  label: 'Thin extrude',
+  icon: 'cad-thin-extrude',
+  group: 'create',
+  keywords: 'thin wall rib flange shell offset open closed extrude',
+  hint: 'Extrude a constant-thickness wall from open or closed sketch curves (line, arc, polyline, spline, loop)',
+  available: ctx => {
+    const p = extrudeProfile(ctx);
+    const direct = thinDirectCurves(ctx);
+    if (p) {
+      if (p.node.holes?.length) return no('Thin extrude operates on open chains or closed outer loops without holes.');
+      return ok;
+    }
+    if (direct?.length) return ok;
+    if ((ctx.selection.sketches?.length ?? 0) > 1) return no('Select one open or closed sketch for Thin extrude.');
+    return no('Finish an open or closed sketch (or pick a direct curve) first.');
+  },
+  fields: (ctx, values) => {
+    const p = extrudeProfile(ctx);
+    const direct = thinDirectCurves(ctx);
+    const isOpen = !!direct?.length || (!!p && (isOpenSketch(p.node) || p.node.profile === 'curve'));
+    const hasBodies = ctx.bodies.length > 0;
+    const fields: Field[] = [
+      { key: 'wallThickness', label: 'Thickness', kind: 'mm', min: 0.05 },
+      { key: 'wallSide', label: 'Side', kind: 'choice', options: [
+        { value: 'one-side', label: 'One side' },
+        { value: 'other-side', label: 'Other side' },
+        { value: 'symmetric', label: 'Symmetric' },
+      ] },
+      ...(isOpen ? [{
+        key: 'endCap',
+        label: 'End cap',
+        kind: 'choice' as const,
+        options: [
+          { value: 'miter', label: 'Miter' },
+          { value: 'round', label: 'Round' },
+          { value: 'square', label: 'Square' },
+        ],
+      }] : []),
+      { key: 'extent', label: 'Extent', kind: 'choice', options: [
+        { value: 'blind', label: 'Distance' },
+        { value: 'symmetric', label: 'Symmetric' },
+        { value: 'two-sided', label: 'Two sides' },
+        ...(hasBodies ? [{ value: 'to-object', label: 'To object' }] : []),
+      ] },
+      { key: 'h', label: values?.extent === 'two-sided' ? 'Distance 1' : 'Distance', kind: 'mm', min: 0.1, when: v => v.extent !== 'to-object' },
+      { key: 'height2', label: 'Distance 2', kind: 'mm', min: 0, when: v => v.extent === 'two-sided' },
+      { key: 'from', label: 'Start offset', kind: 'mm', min: -10000 },
+      { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1 },
+      { key: 'draft2', label: 'Draft 2', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.extent === 'two-sided' },
+      ...(hasBodies ? [{
+        key: 'op',
+        label: 'Operation',
+        kind: 'choice' as const,
+        options: [
+          { value: 'new', label: 'New body' },
+          { value: 'join', label: 'Join' },
+          { value: 'cut', label: 'Cut' },
+          { value: 'intersect', label: 'Intersect' },
+        ],
+      }] : []),
+    ];
+    return fields;
+  },
+  defaults: ctx => {
+    const p = extrudeProfile(ctx);
+    const base = p ? baseOf(ctx, p.node) : null;
+    return {
+      wallThickness: 2,
+      wallSide: 'one-side',
+      endCap: 'miter',
+      extent: 'blind',
+      h: 10,
+      height2: 5,
+      from: 0,
+      draft: 0,
+      draft2: 0,
+      op: base ? 'join' : 'new',
+    };
+  },
+  derive: (_ctx, v, changed) => {
+    if (!changed.includes('extent') || v.extent === 'to-object') return v;
+    const next = { ...v };
+    delete next.endBody;
+    delete next.endFace;
+    return next;
+  },
+  onPick: (ctx, v) => {
+    if (v.extent !== 'to-object') return null;
+    const facePatch = ctx.selection.faces.length === 1 ? extrudeEndFaceValues(ctx, v, ctx.selection.faces[0]) : null;
+    if (facePatch) return facePatch;
+    if (ctx.selection.bodies.length === 1) {
+      const body = ctx.bodies[ctx.selection.bodies[0]];
+      if (body && body.ref?.side === 'solid') return { endBody: body.key, endFace: '' };
+    }
+    return null;
+  },
+  steps: (ctx, v) => {
+    const p = extrudeProfile(ctx);
+    const direct = thinDirectCurves(ctx);
+    const steps = [{
+      label: 'Profile',
+      text: direct?.length ? `${direct.length} curve(s)` : p?.fresh ? 'the picked face' : p ? `Sketch ${p.index + 1}${isOpenSketch(p.node) ? ' (open)' : ''}` : 'pick an open/closed sketch or curve',
+      done: !!p || !!direct?.length,
+    }];
+    if (v.extent === 'to-object') {
+      const target = extrudeEndFaceTarget(ctx, v);
+      const bodyKey = typeof v.endBody === 'string' && v.endBody ? v.endBody : '';
+      steps.push({ label: 'To object', text: target?.face ?? (bodyKey || 'Pick a target face or body'), done: !!target || !!bodyKey });
+    }
+    return steps;
+  },
+  build: (ctx, v) => {
+    const direct = thinDirectCurves(ctx);
+    const raw = extrudeProfile(ctx);
+    if (!raw && !direct?.length) throw refusal('VALUE', 'Thin extrude needs a sketch or curve.');
+    const p = raw ? (raw.fresh ? { ...raw, node: nativeExtrudeFace(ctx, raw.node) } : raw) : null;
+    const doc = p?.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+
+    const wallThickness = Number(v.wallThickness);
+    if (!Number.isFinite(wallThickness) || wallThickness <= 0) throw refusal('VALUE', 'Wall Thickness must be greater than 0 mm.');
+    const wallSide = (v.wallSide === 'other-side' || v.wallSide === 'symmetric' ? v.wallSide : 'one-side') as 'one-side' | 'other-side' | 'symmetric';
+    const endCap = (v.endCap === 'round' || v.endCap === 'square' ? v.endCap : 'miter') as 'miter' | 'round' | 'square';
+    const extent = (v.extent === 'symmetric' || v.extent === 'two-sided' || v.extent === 'to-object' ? v.extent : 'blind') as 'blind' | 'symmetric' | 'two-sided' | 'to-object';
+    const from = Number(v.from ?? 0);
+    const draft = Number(v.draft ?? 0);
+    const draft2 = Number(v.draft2 ?? draft);
+    const base = p ? baseOf(ctx, p.node) : null;
+    const op = (v.op === 'join' || v.op === 'cut' || v.op === 'intersect' ? v.op : 'new') as 'new' | 'join' | 'cut' | 'intersect';
+
+    let height: number | undefined;
+    let height2: number | undefined;
+    let toObjOut: { kind: 'body'; target: BodyRef; faces?: string[] } | undefined;
+
+    if (extent === 'to-object') {
+      const faceTarget = extrudeEndFaceTarget(ctx, v);
+      if (faceTarget) {
+        toObjOut = { kind: 'body', target: faceTarget.body, faces: [faceTarget.face] };
+      } else if (typeof v.endBody === 'string' && v.endBody) {
+        const body = ctx.bodies.find(b => b.key === v.endBody);
+        if (!body) throw refusal('BAD_REFERENCE', 'Pick a target face or body for To object.');
+        toObjOut = { kind: 'body', target: refOf(body) };
+      } else {
+        throw refusal('BAD_REFERENCE', 'Pick a target face or body for To object.');
+      }
+    } else if (extent === 'two-sided') {
+      height = Number(v.h ?? 0);
+      height2 = Number(v.height2 ?? 0);
+      if (!Number.isFinite(height) || !Number.isFinite(height2) || height < 0 || height2 < 0 || !(height + height2 > 0)) {
+        throw refusal('VALUE', 'Two-sided distances must be non-negative with a positive total.');
+      }
+    } else {
+      const rawH = Number(v.h ?? 0);
+      if (!Number.isFinite(rawH) || rawH === 0) throw refusal('VALUE', 'Extrude Distance must be nonzero.');
+      // When cutting into a face the sketch lies on along blind extent, extrude inward along negative normal.
+      height = op === 'cut' && base && extent === 'blind' ? -Math.abs(rawH) : rawH;
+    }
+
+    const node: ModelNode = {
+      kind: 'thin-extrude',
+      ...(p ? { sketch: p.index } : { curves: direct! }),
+      wallThickness,
+      wallSide,
+      endCap,
+      extent,
+      ...(height !== undefined ? { height } : {}),
+      ...(height2 !== undefined ? { height2 } : {}),
+      ...(from !== 0 ? { from } : {}),
+      ...(draft !== 0 ? { draft } : {}),
+      ...(extent === 'two-sided' && draft2 !== draft ? { draft2 } : {}),
+      ...(toObjOut ? { toObject: toObjOut } : {}),
+    };
+    const targetRef = op !== 'new' ? thinTargetRef(ctx, p, v) : null;
+    if (op !== 'new' && !targetRef) throw refusal('VALUE', `Thin extrude '${op}' needs a target solid body.`);
+    return combine(withNode(doc, node), targetRef, op);
+  },
+  handles: (ctx, v) => {
+    if (v.extent === 'to-object') return [];
+    const p = extrudeProfile(ctx);
+    if (!p) return [];
+    try {
+      const n = planeOf(p.node).normal;
+      const midPt = toWorld(planeOf(p.node), profileMiddle(p.node, ctx.doc.parameters));
+      const h = Number(v.h ?? 10);
+      const from = Number(v.from ?? 0);
+      const base = baseOf(ctx, p.node);
+      const sign = v.op === 'cut' && base && (v.extent ?? 'blind') === 'blind' ? -1 : 1;
+      const halfSym = v.extent === 'symmetric' ? 0.5 : 1;
+      const tip = from + sign * h * halfSym;
+      return [{ key: 'h', at: [midPt[0] + n[0] * tip, midPt[1] + n[1] * tip, midPt[2] + n[2] * tip], dir: [n[0] * sign, n[1] * sign, n[2] * sign], min: 0.1 }];
+    } catch { return []; }
+  },
+};
+
+export const profileCommands = [extrudeCommand, thinExtrudeCommand, offsetFaceCommand, revolveCommand, pipeCommand, sweepCurveCommand, loftCommand, smoothTurnCommand, ruledTurnCommand, smoothScrewCommand];

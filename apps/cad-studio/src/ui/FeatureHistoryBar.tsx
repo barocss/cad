@@ -13,18 +13,20 @@ interface FeatureHistoryBarProps {
   doc: StudioDoc;
   selection: Selection;
   editNode: number | null;
+  highlightedNodeIndices?: readonly number[];
   marker: number | null;
   source: { innerSteps: ReadonlySet<number>; freeSketches: readonly number[] };
   layout: { historyBar: RefObject<HTMLDivElement | null>; historyRows: boolean; setHistoryRows: Dispatch<SetStateAction<boolean>>; historyLabels: boolean; setHistoryLabels: Dispatch<SetStateAction<boolean>>; historyHidden: number };
   actions: { pickProfile(index: number, additive: boolean): void; openHistorySketch(index: number, opener: HTMLButtonElement): void; setMarker(marker: number | null): void; setHistoryMenu(target: HistoryMenuTarget): void; openHistoryFeature: MouseEventHandler<HTMLButtonElement>; rememberFocus: PointerEventHandler<HTMLButtonElement>; takeFocus(event: MouseEvent<HTMLButtonElement>): HTMLElement | null };
 }
-export function FeatureHistoryBar({ busy = false, doc, selection, editNode, marker, source, layout, actions }: FeatureHistoryBarProps) {
+export function FeatureHistoryBar({ busy = false, doc, selection, editNode, highlightedNodeIndices, marker, source, layout, actions }: FeatureHistoryBarProps) {
   const { innerSteps, freeSketches } = source;
   const { historyBar, historyRows, setHistoryRows, historyLabels, setHistoryLabels, historyHidden } = layout;
   const { pickProfile, openHistorySketch, setMarker, setHistoryMenu, openHistoryFeature, rememberFocus, takeFocus } = actions;
   const totalNodes = doc.nodes.length, markerAt = marker ?? totalNodes;
   const freeSketchSet = useMemo(() => new Set(freeSketches), [freeSketches]);
   const selectedSketchSet = useMemo(() => new Set(selection.sketches ?? []), [selection.sketches]);
+  const readerNodeSet = useMemo(() => new Set(highlightedNodeIndices ?? []), [highlightedNodeIndices]);
   const visibleNodeIndices = useMemo(() => {
     const indices: number[] = [];
     for (let i = 0; i < doc.nodes.length; i++) {
@@ -43,9 +45,10 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, mark
 
   const renderChip = (i: number) => {
     const n = doc.nodes[i];
+    const isReader = readerNodeSet.has(i);
     if (n.kind === 'rounded-rectangle-inset') {
       return (
-        <button key={i} type="button" aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '')}
+        <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} type="button" aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (isReader ? ' param-reader-highlight' : '')}
           title={featureLabel(n, i, doc.nodes)} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}>
           <Icon name="cad-sketch" small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}
         </button>
@@ -54,14 +57,14 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, mark
     if (n.kind === 'sketch' || n.kind === 'driven-sketch') {
       return (
         // A finished sketch no feature uses yet: click picks it as a profile (Shift adds) and opens its editor.
-        <button key={i} aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (selectedSketchSet.has(i) ? ' picked' : '') + (editNode === i ? ' edit' : '')} title={`${featureLabel(n, i, doc.nodes)} · click to pick it as a profile (Shift: add) · double-click to roll back here`}
+        <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (selectedSketchSet.has(i) ? ' picked' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '')} title={`${featureLabel(n, i, doc.nodes)} · click to pick it as a profile (Shift: add) · double-click to roll back here`}
           onPointerDown={rememberFocus} onClick={e => { pickProfile(i, e.shiftKey); openHistorySketch(i, e.currentTarget); }} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}
           onContextMenu={e => { e.preventDefault(); setHistoryMenu({ at: { x: e.clientX, y: e.clientY }, index: i, focus: takeFocus(e), opener: e.currentTarget }); }}>
           <Icon name="cad-sketch" small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}</button>
       );
     }
     return (
-      <button key={i} data-node-index={i} aria-label={featureLabel(n, i, doc.nodes)} className={'hs' + (i >= markerAt ? ' rolled' : '') + (editNode === i ? ' edit' : '') + (n.suppressed ? ' suppressed' : '') + (n.rematched || n.held ? ' rematched' : '')} title={`${featureLabel(n, i, doc.nodes)}${n.held ? ` (held: ${n.held})` : n.suppressed ? ' (suppressed)' : ''}${n.rematched ? ` · matched again: ${Object.entries(n.rematched).map(([now, was]) => `${was} → ${now}`).join(', ')}` : ''} · click to edit · double-click to roll back here`}
+      <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs' + (i >= markerAt ? ' rolled' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '') + (n.suppressed ? ' suppressed' : '') + (n.rematched || n.held ? ' rematched' : '')} title={`${featureLabel(n, i, doc.nodes)}${n.held ? ` (held: ${n.held})` : n.suppressed ? ' (suppressed)' : ''}${n.rematched ? ` · matched again: ${Object.entries(n.rematched).map(([now, was]) => `${was} → ${now}`).join(', ')}` : ''} · click to edit · double-click to roll back here`}
         onPointerDown={rememberFocus} onClick={openHistoryFeature} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}
         onContextMenu={e => { e.preventDefault(); setHistoryMenu({ at: { x: e.clientX, y: e.clientY }, index: i, focus: takeFocus(e), opener: e.currentTarget }); }}>
         <Icon name={iconFor(n)} small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}</button>

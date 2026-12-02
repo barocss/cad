@@ -11,12 +11,12 @@ import {
   type DomainPackId,
   type StudioWorkspace,
 } from '../app/workspaceIa';
-import type { SketchState } from '../viewport/Viewport';
+import type { SketchState, SketchTool } from '../viewport/Viewport';
 import { Icon, Kbd } from './atoms';
 import { commandIconName } from './commandIcons';
 import { CommandButtons, ToolButton, commandStates } from './ToolButton';
 
-const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'revolve', 'loft', 'sweep-curve'] as const;
+const SKETCH_LAUNCH_FEATURE_IDS = ['extrude', 'thin-extrude', 'revolve', 'loft', 'sweep-curve'] as const;
 const SKETCH_LAUNCH_FEATURES = SKETCH_LAUNCH_FEATURE_IDS
   .map(id => commands.find(c => c.id === id))
   .filter((c): c is Command => Boolean(c));
@@ -25,6 +25,8 @@ interface ModelToolsProps {
   workspace?: StudioWorkspace;
   sketch: SketchState | null;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
+  onSelectSketchTool?(tool: SketchTool): void;
+  onToggleConstruction?(): void;
   clearSketchProfile(): void;
   sketchWorkspace: {
     request(event: MouseEvent<HTMLButtonElement>): void;
@@ -334,7 +336,7 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
   </div>;
 }
 
-export function ModelTools({ workspace = 'Design', sketch, setSketch, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions }: ModelToolsProps) {
+export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions }: ModelToolsProps) {
   if (!sketch) {
     if (workspace === 'Assemble') {
       return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} openPalette={openPalette} />;
@@ -347,10 +349,10 @@ export function ModelTools({ workspace = 'Design', sketch, setSketch, clearSketc
   return <>
     {TOOLS.map(t => (
       <ToolIconButton key={t.tool} state={sketch.tool === t.tool ? 'on' : 'idle'} data-tip={t.label} data-tip-key={t.key} data-tip-desc={t.hint} data-tip-focus aria-label={t.label} aria-pressed={sketch.tool === t.tool}
-        onClick={() => setSketch(s => s && switchTool(s, t.tool))}><Icon name={t.icon} /></ToolIconButton>))}
+        onClick={() => (onSelectSketchTool ? onSelectSketchTool(t.tool) : setSketch(s => s && switchTool(s, t.tool)))}><Icon name={t.icon} /></ToolIconButton>))}
     <div className="sep" />
     <ToolIconButton state={sketch.construct ? 'on' : 'idle'} data-tip="Construction" data-tip-focus aria-pressed={!!sketch.construct} data-tip-key="X" data-tip-desc="Draw references: dashed shapes to snap to, not part of the profile" aria-label="Construction"
-      onClick={() => setSketch(s => s && { ...s, construct: !s.construct })}><Icon name="cad-sk-construction" /></ToolIconButton>
+      onClick={() => (onToggleConstruction ? onToggleConstruction() : setSketch(s => s && { ...s, construct: !s.construct }))}><Icon name="cad-sk-construction" /></ToolIconButton>
     {(sketch.done ?? []).some(d => d.construction) && <ToolIconButton state={sketch.hideConstruction ? 'on' : 'idle'} data-tip={sketch.hideConstruction ? 'Show construction' : 'Hide construction'} data-tip-desc="Hidden reference shapes stay with the sketch. They are excluded from snapping and Trim." aria-label={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
       onClick={() => setSketch(s => s && { ...s, hideConstruction: !s.hideConstruction })}><Icon name={sketch.hideConstruction ? 'visibility_off' : 'visibility'} /></ToolIconButton>}
     <ToolIconButton data-tip="Clear profile" data-tip-desc="Remove every shape drawn in this sketch" aria-label="Clear profile" onClick={clearSketchProfile}><Icon name="ink_eraser" /></ToolIconButton>

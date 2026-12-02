@@ -1,4 +1,6 @@
-import { resolveDim } from '../doc/dim';
+import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
+import { isValidDimExpr, resolveDim } from '../doc/dim';
+import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
@@ -50,7 +52,7 @@ import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/
 // Only schemas 3 and 4 are read; explicit route bundles require reader support for 4.
 export const SCHEMA = 3;
 const MAX_READ_SCHEMA = 4;
-const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
+const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
 
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
@@ -97,6 +99,21 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
     if (record(node) && node.kind === 'project-curve') {
       const problem = projectCurveNodeProblem(node);
       if (problem) return { error: problem };
+    }
+    if (record(node) && node.kind === 'base-feature') {
+      if (typeof node.name !== 'string') return { error: `Base feature ${i}: name must be a string.` };
+      if (node.units !== undefined && node.units !== 'mm') return { error: `Base feature ${i}: units must be "mm".` };
+      const raw = node.brep;
+      if (!record(raw) || raw.format !== 'barocss-brep' || raw.version !== 0 || raw.lengthUnit !== 'mm'
+        || !Array.isArray(raw.bodies) || !raw.bodies.length || !Array.isArray(raw.shells) || !raw.shells.length
+        || !Array.isArray(raw.faces) || !raw.faces.length || !Array.isArray(raw.loops)
+        || !Array.isArray(raw.coedges) || !Array.isArray(raw.edges) || !Array.isArray(raw.vertices)) {
+        return { error: `Base feature ${i}: brep must be a valid mm barocss-brep record.` };
+      }
+      const brep = raw as unknown as Brep;
+      if (brep.faces.some(isFacetFace)) return { error: `Base feature ${i}: faceted mesh faces are not allowed in a base feature.` };
+      const report = checkBrep(brep, { strict: true });
+      if (!report.valid) return { error: `Base feature ${i}: saved B-rep is invalid (${report.issues.join('; ')}).` };
     }
     if (record(node) && node.kind === 'surface-emboss') {
       const problem = surfaceEmbossNodeProblem(node, params) ?? surfaceEmbossOrderProblem(node as never, i);
@@ -195,6 +212,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (reliefOrBeadProblem) return { error: reliefOrBeadProblem };
   const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);
   if (drivenProblem) return { error: drivenProblem };
+  const exprProblem = parameterExpressionsDocumentProblem(o, parameters);
+  if (exprProblem) return { error: exprProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
   try {
     assertRouteBundleDocument(doc);
@@ -384,6 +403,15 @@ function bodyMaterialProblem(root: unknown): string | null {
       if (look.opacity !== undefined && (typeof look.opacity !== 'number' || !Number.isFinite(look.opacity) || look.opacity < 0.1 || look.opacity > 1)) {
         return `${where}bodies[${JSON.stringify(key)}].opacity must be a number between 0.1 and 1`;
       }
+      if (look.printFace !== undefined) {
+        const pf = look.printFace;
+        if (!record(pf) || typeof pf.face !== 'string' || !pf.face.length) {
+          return `${where}bodies[${JSON.stringify(key)}].printFace.face must be a non-empty face name`;
+        }
+        if (!Array.isArray(pf.normal) || pf.normal.length !== 3 || !pf.normal.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)) || Math.hypot(pf.normal[0], pf.normal[1], pf.normal[2]) <= 1e-9) {
+          return `${where}bodies[${JSON.stringify(key)}].printFace.normal must be a non-zero 3D vector`;
+        }
+      }
     }
     if (Array.isArray(raw.instances)) raw.instances.forEach((instance, i) => {
       if (record(instance)) stack.push({ raw: instance.doc, where: `${where}instances[${i}].doc.` });
@@ -471,6 +499,37 @@ function skeletonDocumentProblem(input: unknown): string | null {
       if (!record(pending)) continue;
       stack.push({ raw: pending.doc, where: `${where}pendingParts[${JSON.stringify(id)}].doc.` });
     }
+  }
+  return null;
+}
+
+function parameterExpressionsDocumentProblem(o: Record<string, unknown>, parameters: Record<string, number>): string | null {
+  if (o.parameterExpressions === undefined) return null;
+  if (!record(o.parameterExpressions)) return 'parameterExpressions must be an object mapping parameter names to expression strings.';
+  const exprs: Record<string, string> = {};
+  const externalScope: Record<string, number> = {};
+  if (record(o.drivenDimensions)) {
+    for (const k of Object.keys(o.drivenDimensions)) externalScope[k] = 1;
+  }
+  if (Array.isArray(o.nodes)) {
+    for (const n of o.nodes) {
+      if (!record(n) || n.kind !== 'sketch') continue;
+      if (Array.isArray(n.references)) for (const r of n.references) if (record(r) && typeof r.name === 'string') externalScope[r.name] = 1;
+      if (record(n.outline) && Array.isArray(n.outline.references)) for (const r of n.outline.references) if (record(r) && typeof r.name === 'string') externalScope[r.name] = 1;
+    }
+  }
+  for (const [name, raw] of Object.entries(o.parameterExpressions)) {
+    if (!DRIVEN_NAME.test(name)) return `Parameter expression ${JSON.stringify(name)} must have a valid parameter name.`;
+    if (Object.hasOwn(externalScope, name)) return `Parameter expression ${name} conflicts with driven dimension ${name}.`;
+    if (typeof raw !== 'string' || !raw.trim() || !isValidDimExpr(raw.trim())) {
+      return `Parameter expression ${name} has invalid formula ${JSON.stringify(raw)}.`;
+    }
+    exprs[name] = raw.trim();
+  }
+  try {
+    evaluateParameterExpressions(parameters, exprs, externalScope);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
   return null;
 }

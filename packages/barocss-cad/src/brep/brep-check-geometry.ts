@@ -312,7 +312,82 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
       setCachedStrictFace(fKey, faceMaxGap, facePlanarWidth);
     }
   }
+  checkCoincidentShellVertices(brep, maps, add, ctx?.vertices);
   return { maximumEdgeSurfaceGapMM };
+}
+
+/**
+ * Rejects closed shells whose non-adjacent vertices occupy the same 3D coordinate within vertex tolerance,
+ * catching self-touching non-manifold pinches even when intersection curves fit both surfaces accurately.
+ */
+function checkCoincidentShellVertices(
+  brep: Brep,
+  maps: Maps,
+  add: (kind: string, detail: string) => void,
+  vertexMap?: ReadonlyMap<string, BrepVertex>,
+): void {
+  let vertices = vertexMap;
+  if (!vertices) {
+    const built = new Map<string, BrepVertex>();
+    for (let vi = 0; vi < brep.vertices.length; vi++) {
+      const v = brep.vertices[vi];
+      built.set(v.id, v);
+    }
+    vertices = built;
+  }
+  const faceById = new Map<string, BrepFace>();
+  for (let fi = 0; fi < brep.faces.length; fi++) faceById.set(brep.faces[fi].id, brep.faces[fi]);
+  for (let si = 0; si < brep.shells.length; si++) {
+    const sh = brep.shells[si];
+    if (!sh.closed) continue;
+    const seenV = new Set<string>();
+    const shellVerts: BrepVertex[] = [];
+    const seenE = new Set<string>();
+    const shellEdges: Brep['edges'][number][] = [];
+    for (let fi = 0; fi < sh.faces.length; fi++) {
+      const f = faceById.get(sh.faces[fi]);
+      if (!f) continue;
+      for (let li = 0; li < f.loops.length; li++) {
+        const lp = maps.loops.get(f.loops[li]);
+        if (!lp) continue;
+        for (let ci = 0; ci < lp.coedges.length; ci++) {
+          const ce = maps.coedges.get(lp.coedges[ci]);
+          const e = ce ? maps.edges.get(ce.edge) : undefined;
+          if (!e || seenE.has(e.id)) continue;
+          seenE.add(e.id);
+          shellEdges.push(e);
+          for (let vi = 0; vi < 2; vi++) {
+            const vid = e.vertices[vi];
+            if (seenV.has(vid)) continue;
+            seenV.add(vid);
+            const v = vertices.get(vid);
+            if (v) shellVerts.push(v);
+          }
+        }
+      }
+    }
+    shellVerts.sort((a, b) => a.point[0] - b.point[0]);
+    for (let i = 0; i < shellVerts.length; i++) {
+      const va = shellVerts[i];
+      for (let j = i + 1; j < shellVerts.length; j++) {
+        const vb = shellVerts[j];
+        if (vb.point[0] - va.point[0] > va.tolerance) break;
+        if (dist(va.point, vb.point) > Math.min(va.tolerance, vb.tolerance)) continue;
+        let connected = false;
+        for (let ei = 0; ei < shellEdges.length; ei++) {
+          const ev = shellEdges[ei].vertices;
+          if ((ev[0] === va.id && ev[1] === vb.id) || (ev[0] === vb.id && ev[1] === va.id)) {
+            connected = true;
+            break;
+          }
+        }
+        if (!connected) {
+          add('geometry', `shell ${sh.id} self-touches at coincident vertices ${va.id} and ${vb.id}`);
+          return;
+        }
+      }
+    }
+  }
 }
 
 /**

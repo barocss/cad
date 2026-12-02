@@ -36,12 +36,14 @@ export interface DraftedExtrusionInput {
 const fail = (detail: string): never => { throw new BrepError('GEOMETRY', 'drafted extrusion: ' + detail); };
 const QUADRATIC = [0, 0, 0, 1, 1, 1];
 
+type DraftProfileSegment = Extract<ProfileSegment, { kind: 'line' | 'arc' }>;
+
 type SeamKind =
   | { readonly kind: 'line' }
   | { readonly kind: 'parabola'; readonly mid: Point };
 
 interface OffsetLoopResult {
-  readonly top: ProfileSegment[];
+  readonly top: DraftProfileSegment[];
   readonly seams: SeamKind[];
   readonly hasNonTangent: boolean;
 }
@@ -57,12 +59,12 @@ function withinModelingRange(point: Point): boolean {
   return point.every(v => Number.isFinite(v) && Math.abs(v) <= CadNumericPolicy.coordinateAbs);
 }
 
-function segmentToInput(s: ProfileSegment): ProfileSegmentInput {
+function segmentToInput(s: DraftProfileSegment): ProfileSegmentInput {
   if (s.kind === 'line') return { kind: 'line', start: s.start };
   return { kind: 'arc', start: s.start, center: s.center, direction: s.sweep > 0 ? 'ccw' : 'cw' };
 }
 
-function splitSingleCircle(built: readonly ProfileSegment[]): ProfileSegment[] {
+function splitSingleCircle(built: readonly DraftProfileSegment[]): DraftProfileSegment[] {
   if (built.length > 1) return [...built];
   const arc = built[0];
   if (arc.kind !== 'arc') fail('a profile needs at least two segments');
@@ -71,7 +73,7 @@ function splitSingleCircle(built: readonly ProfileSegment[]): ProfileSegment[] {
   return [{ ...a, end: m, sweep: half, length: a.length / 2 }, { ...a, start: m, startAngle: mid, sweep: half, length: a.length / 2 }];
 }
 
-function isRadialSectorProfile(loop: readonly ProfileSegment[]): boolean {
+function isRadialSectorProfile(loop: readonly DraftProfileSegment[]): boolean {
   if (loop.length !== 3) return false;
   const i = loop.findIndex(s => s.kind === 'arc');
   if (i < 0) return false;
@@ -83,14 +85,14 @@ function isRadialSectorProfile(loop: readonly ProfileSegment[]): boolean {
 }
 
 /** The profile's segments moved `d` into the material (to the left of each), joints re-met. */
-function offsetLoop(loop: readonly ProfileSegment[], d: number, z0: number, z1: number, allowNonTangentLineArc: boolean): OffsetLoopResult {
+function offsetLoop(loop: readonly DraftProfileSegment[], d: number, z0: number, z1: number, allowNonTangentLineArc: boolean): OffsetLoopResult {
   const n = loop.length, h = z1 - z0, slopePerZ = d / h;
-  const left = (s: ProfileSegment, at: 'start' | 'end'): XY => {
+  const left = (s: DraftProfileSegment, at: 'start' | 'end'): XY => {
     if (s.kind === 'line') { const l = s.length; return [-(s.end[1] - s.start[1]) / l, (s.end[0] - s.start[0]) / l]; }
     const p = at === 'start' ? s.start : s.end, r: XY = [(p[0] - s.center[0]) / s.radius, (p[1] - s.center[1]) / s.radius];
     return s.sweep > 0 ? [-r[0], -r[1]] : r; // counter-clockwise: the centre side
   };
-  const dir = (s: ProfileSegment, at: 'start' | 'end'): XY => { const l = left(s, at); return [l[1], -l[0]]; };
+  const dir = (s: DraftProfileSegment, at: 'start' | 'end'): XY => { const l = left(s, at); return [l[1], -l[0]]; };
   let scale = Math.max(1, Math.abs(z0), Math.abs(z1), Math.abs(d));
   for (const s of loop) {
     scale = Math.max(scale, Math.abs(s.start[0]), Math.abs(s.start[1]));
@@ -151,7 +153,7 @@ function offsetLoop(loop: readonly ProfileSegment[], d: number, z0: number, z1: 
     seams.push({ kind: 'parabola', mid: midPoint });
   }
 
-  const top = loop.map((s, i): ProfileSegment => {
+  const top = loop.map((s, i): DraftProfileSegment => {
     const start = corners[i], end = corners[(i + 1) % n];
     if (s.kind === 'line') {
       const len = Math.hypot(end[0] - start[0], end[1] - start[1]);
@@ -186,7 +188,7 @@ function pointOnArcAngle(angle: number, arc: Extract<ProfileSegment, { kind: 'ar
   return d >= arc.sweep - 1e-9;
 }
 
-function pointToSegmentDist2D(p: XY, s: ProfileSegment): number {
+function pointToSegmentDist2D(p: XY, s: DraftProfileSegment): number {
   if (s.kind === 'line') {
     const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1], l2 = dx * dx + dy * dy;
     const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s.start[0]) * dx + (p[1] - s.start[1]) * dy) / l2)) : 0;
@@ -197,7 +199,7 @@ function pointToSegmentDist2D(p: XY, s: ProfileSegment): number {
   return Math.min(Math.hypot(p[0] - s.start[0], p[1] - s.start[1]), Math.hypot(p[0] - s.end[0], p[1] - s.end[1]));
 }
 
-function sampleSegment2D(s: ProfileSegment, maxStep = Math.PI / 36): XY[] {
+function sampleSegment2D(s: DraftProfileSegment, maxStep = Math.PI / 36): XY[] {
   if (s.kind === 'line') return [s.start];
   const steps = Math.max(4, Math.ceil(Math.abs(s.sweep) / maxStep));
   const out: XY[] = [];
@@ -208,7 +210,7 @@ function sampleSegment2D(s: ProfileSegment, maxStep = Math.PI / 36): XY[] {
   return out;
 }
 
-function pointInLoop2D(p: XY, loop: readonly ProfileSegment[]): boolean {
+function pointInLoop2D(p: XY, loop: readonly DraftProfileSegment[]): boolean {
   const ring = loop.flatMap(s => sampleSegment2D(s, Math.PI / 72));
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -218,7 +220,7 @@ function pointInLoop2D(p: XY, loop: readonly ProfileSegment[]): boolean {
   return inside;
 }
 
-function segmentToSegmentDist2D(a: ProfileSegment, b: ProfileSegment): number {
+function segmentToSegmentDist2D(a: DraftProfileSegment, b: DraftProfileSegment): number {
   let best = Math.min(
     pointToSegmentDist2D(a.start, b), pointToSegmentDist2D(a.end, b),
     pointToSegmentDist2D(b.start, a), pointToSegmentDist2D(b.end, a),
@@ -289,7 +291,7 @@ function segmentToSegmentDist2D(a: ProfileSegment, b: ProfileSegment): number {
   return best;
 }
 
-function loopDistance2D(a: readonly ProfileSegment[], b: readonly ProfileSegment[]): number {
+function loopDistance2D(a: readonly DraftProfileSegment[], b: readonly DraftProfileSegment[]): number {
   let best = Infinity;
   for (const sa of a) for (const sb of b) {
     best = Math.min(best, segmentToSegmentDist2D(sa, sb));
@@ -298,7 +300,7 @@ function loopDistance2D(a: readonly ProfileSegment[], b: readonly ProfileSegment
   return best;
 }
 
-function validateSectionRegion(outer: readonly ProfileSegment[], holes: readonly (readonly ProfileSegment[])[], tol: number, label: string): void {
+function validateSectionRegion(outer: readonly DraftProfileSegment[], holes: readonly (readonly DraftProfileSegment[])[], tol: number, label: string): void {
   // Verify every loop is simple and encloses positive area via buildProfileLoop.
   try {
     buildProfileLoop(outer.map(segmentToInput), { maximumSegments: 1024 });
@@ -335,7 +337,9 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   if (!(Math.abs(input.draft) < 89)) fail('the draft angle must be below 89°');
   if (!(z1 > z0)) fail('the extrusion needs a positive height');
   const holesInput = input.holes ?? [];
-  const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 }), built = loop0.segments;
+  const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 });
+  if (loop0.segments.some(s => s.kind === 'nurbs')) fail('drafted extrusion supports only line and circular arc segments');
+  const built = loop0.segments as readonly DraftProfileSegment[];
   if (theta !== 0 && !holesInput.length && built.length === 2) {
     const names = built.map((_, i) => input.sideTags ? sideName(tag, loop0.reversed ? 1 - i : i, input.sideTags) : `${tag}.side${i}`);
     const halfDisk = draftHalfDisk(built, names, z0, z1, Math.tan(theta), id, tag, fail);
@@ -360,14 +364,15 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
 
   const builtHoles = holesInput.map(h => buildProfileLoop(h, { maximumSegments: 1024 }));
   const holeLoops = builtHoles.map((hl, hi) => {
-    const hb = splitSingleCircle(hl.segments);
+    if (hl.segments.some(s => s.kind === 'nurbs')) fail('drafted extrusion supports only line and circular arc hole segments');
+    const hb = splitSingleCircle(hl.segments as readonly DraftProfileSegment[]);
     const ho = offsetLoop(hb, -d, z0, z1, true);
     return { built: hl, bottom: hb, top: ho.top, seams: ho.seams, hasNonTangent: ho.hasNonTangent, index: hi };
   });
 
   // Compute scale and validate top section & hole-outer / hole-hole clearances when needed.
   let maxCoord = Math.max(1, Math.abs(z0), Math.abs(z1));
-  const trackLoop = (segs: readonly ProfileSegment[]) => {
+  const trackLoop = (segs: readonly DraftProfileSegment[]) => {
     for (const s of segs) {
       maxCoord = Math.max(maxCoord, Math.abs(s.start[0]), Math.abs(s.start[1]));
       if (s.kind === 'arc') maxCoord = Math.max(maxCoord, Math.abs(s.center[0]) + s.radius, Math.abs(s.center[1]) + s.radius);
@@ -397,8 +402,8 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
     prefix: string,
     origBuilt: readonly ProfileSegment[],
     reversed: boolean,
-    botSegs: readonly ProfileSegment[],
-    topSegs: readonly ProfileSegment[],
+    botSegs: readonly DraftProfileSegment[],
+    topSegs: readonly DraftProfileSegment[],
     seams: readonly SeamKind[],
     isHole: boolean,
     nameBase: string,

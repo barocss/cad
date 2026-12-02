@@ -268,9 +268,14 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     if (!sigma) { if (areaSum <= tinyArea) { flatInto(cubed, flat, areaSum); continue; } return null; }
     // (The hottest loop of a curved body's mass: no callbacks or temporary vectors per point.)
     sink.at = at; sink.atInto = own && !fp.analytic ? surfaceEvaluatorInto(S) : null; sink.hu = hu; sink.hv = hv; sink.sigma = sigma; sink.curved = curved; sink.vec = curvedVec; sink.area = 0; sink.signed = 0; sink.dropped = 0;
+    // (A pole counts where the face reaches it: a ball's patch away from both poles — a corner blend's, D93 — is a plain
+    // trimmed face.)
+    const span = Math.max(du, dv, 1e-300), poles = polesOf(S).filter(q => uv.some(x => Math.abs(x[q.along === 0 ? 1 : 0] - q.at) <= 1e-9 * span)).map(q => q.point);
+    const pole = poles.length > 0;
     // (Each domain triangle cut along the surface's knot lines first, so the rule never spans a knot: FRk8b, D167.)
     const us = own ? interiorKnots(S.knotsU, dom.u) : [], vs = own ? interiorKnots(S.knotsV, dom.v) : [];
-    for (let ti = 0; ti < domain.length; ti++) { const t = domain[ti]; cellTriangles(sink, uv[t[0] - off], uv[t[1] - off], uv[t[2] - off], us, vs); }
+    const spanSpec = own ? cellSpanSpec(S, dom, pole) : null;
+    for (let ti = 0; ti < domain.length; ti++) { const t = domain[ti]; cellTriangles(sink, uv[t[0] - off], uv[t[1] - off], uv[t[2] - off], us, vs, spanSpec); }
     // The surface over the domain and the flat triangles share the boundary samples: their areas differ by the
     // surface's sag inside the triangles alone, a few % at most at 8 segments a quarter. Coverage gone wrong
     // shows as much more. (Before the strips: those add the chord error, no small part of a thin face's area.)
@@ -291,10 +296,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     // keeps the square-of-the-step error, extrapolated as such.)
     // (Edges counted by position, not vertex index: a face's vertex list repeats points, and a chord counted
     // twice would add its strip twice.)
-    // (A pole counts where the face reaches it: a ball's patch away from both poles — a corner blend's, D93 — is a plain
-    // trimmed face.)
-    const span = Math.max(du, dv, 1e-300), poles = polesOf(S).filter(q => uv.some(x => Math.abs(x[q.along === 0 ? 1 : 0] - q.at) <= 1e-9 * span)).map(q => q.point);
-    const pole = poles.length > 0, users = new Map<string, number>();
+    const users = new Map<string, number>();
     // (Beside a pole: within a thousandth of the face's size of it, the same at every step, so that the parts
     // extrapolated keep one form of error.)
     let poleNear = 0;
@@ -354,7 +356,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     const part = pole ? squared : cubed;
     curved.forEach((x, k) => { part[k] += x; });
     const sphericalArea = sphericalAreas?.get(face.faceId);
-    if (sphericalArea === undefined) part[10] += sink.area;
+    if (sphericalArea === undefined) part[10] += Math.abs(sink.signed);
     else I[10] += sphericalArea;
   }
   return { integrals: fromCentre(I.map((x, k) => x + squared[k] + cubed[k])), meshed: true, squared: fromCentre(squared), cubed: fromCentre(cubed), dropped };
@@ -479,30 +481,114 @@ function cutAlong(pieces: XY[][], axis: 0 | 1, knots: readonly number[]): XY[][]
   }
   return pieces;
 }
+interface CellSpanSpec {
+  readonly uEdges: readonly number[];
+  readonly vEdges: readonly number[];
+  readonly fracU: number;
+  readonly fracV: number;
+  readonly requireBoth: boolean;
+}
+/**
+ * Maximum parameter-span fractions inside one knot span before `cellTriangles` bisects a domain triangle.
+ * Singly-rational spans (e.g. revolved cones where zero cross-axis curvature omits grid rings so pole fan triangles
+ * span a full 90° quarter in u) cannot be resolved to 1e-8 by a single 16-point polynomial triangle rule; on
+ * doubly-rational surfaces, thin pole-cap strips already refined along the transverse axis need no splitting unless
+ * coarse in both directions.
+ */
+function cellSpanSpec(S: Surface, dom: { readonly u: readonly [number, number]; readonly v: readonly [number, number] }, pole: boolean): CellSpanSpec | null {
+  const W = S.weights, nu = W.length, nv = W[0].length;
+  let rationalU = false, rationalV = false, wMin = Infinity, wMax = -Infinity;
+  for (let i = 0; i < nu; i++) {
+    const row = W[i];
+    for (let j = 0; j < nv; j++) {
+      const w = row[j];
+      if (w < wMin) wMin = w;
+      if (w > wMax) wMax = w;
+      if (i > 0 && w !== W[0][j]) rationalU = true;
+      if (j > 0 && w !== row[0]) rationalV = true;
+    }
+  }
+  const wRatio = wMin > 0 ? wMax / wMin : Infinity;
+  const ratFrac = wRatio > 8 ? 0.0625 : wRatio > 2 ? 0.125 : 0.25;
+  const fracU = rationalU ? ratFrac : (pole && S.degreeU > 1) ? 0.5 : Infinity;
+  const fracV = rationalV ? ratFrac : (pole && S.degreeV > 1) ? 0.5 : Infinity;
+  if (!(fracU < Infinity || fracV < Infinity)) return null;
+  return { uEdges: spans(S.knotsU, dom.u), vEdges: spans(S.knotsV, dom.v), fracU, fracV, requireBoth: rationalU && rationalV };
+}
+/** Width of the knot span containing parameter `x` within monotonic `edges`. */
+function knotSpanWidth(edges: readonly number[], x: number): number {
+  let lo = 0, hi = edges.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (x > edges[mid + 1]) lo = mid + 1;
+    else hi = mid;
+  }
+  return edges[lo + 1] - edges[lo];
+}
 /**
  * A domain triangle integrated cell by cell (FRk8b, D167): cut along the surface's knot lines, each convex piece fanned
  * into triangles, so the 16-point rule runs within one polynomial span. A triangle across several knot spans of a fitted
  * flank (a bevel gear's) had the rule straddle the spans' breaks: its integrals moved by 1–2 % with the tessellation.
  * (Each piece split in four besides changed the bevel pair by 1e-11 at twice the time: not done.)
+ * Wide rational or pole triangles inside a knot span are bisected along their widest normalized axis so the degree-8
+ * rule resolves rational denominators accurately without slowing down normal polynomial or finely meshed faces.
  */
-function cellTriangles(s: typeof sink, qa: XY, qb: XY, qc: XY, us: readonly number[], vs: readonly number[]): void {
+function cellTriangles(s: typeof sink, qa: XY, qb: XY, qc: XY, us: readonly number[], vs: readonly number[], spec: CellSpanSpec | null = null): void {
   const pieces = cutAlong(cutAlong([[qa, qb, qc]], 0, us), 1, vs);
-  if (pieces.length === 1) { triangle(s, qa, qb, qc); return; }
+  if (pieces.length === 1) { integrateCellTriangle(s, qa[0], qa[1], qb[0], qb[1], qc[0], qc[1], spec); return; }
   // (A knot line through a vertex, to rounding, leaves a sliver of no area there: left out. Its rule's points, at the
   // domain's edge, could fall an ulp outside it.)
   const whole = Math.abs((qb[0] - qa[0]) * (qc[1] - qa[1]) - (qb[1] - qa[1]) * (qc[0] - qa[0]));
   for (const P of pieces) for (let i = 1; i + 1 < P.length; i++) {
     const a = P[0], b = P[i], c = P[i + 1];
-    if (Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > 1e-12 * whole) triangle(s, a, b, c);
+    if (Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > 1e-12 * whole) integrateCellTriangle(s, a[0], a[1], b[0], b[1], c[0], c[1], spec);
+  }
+}
+/** Integrate one knot-clipped triangle piece, subdividing if it exceeds `spec`'s span thresholds. */
+function integrateCellTriangle(s: typeof sink, ax: number, ay: number, bx: number, by: number, cx: number, cy: number, spec: CellSpanSpec | null): void {
+  if ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax) === 0) return;
+  if (!spec) { triangleScalar(s, ax, ay, bx, by, cx, cy); return; }
+  const maxU = spec.fracU < Infinity ? spec.fracU * knotSpanWidth(spec.uEdges, (ax + bx + cx) / 3) : Infinity;
+  const maxV = spec.fracV < Infinity ? spec.fracV * knotSpanWidth(spec.vEdges, (ay + by + cy) / 3) : Infinity;
+  if (!(maxU < Infinity || maxV < Infinity)) { triangleScalar(s, ax, ay, bx, by, cx, cy); return; }
+  if (spec.requireBoth) {
+    const du = Math.max(ax, bx, cx) - Math.min(ax, bx, cx), dv = Math.max(ay, by, cy) - Math.min(ay, by, cy);
+    if (du <= maxU || dv <= maxV) { triangleScalar(s, ax, ay, bx, by, cx, cy); return; }
+  }
+  bisectTriangle(s, ax, ay, bx, by, cx, cy, maxU, maxV, 8);
+}
+/** Recursively bisect a domain triangle along its widest normalized edge until within `(maxU, maxV)` or depth 0. */
+function bisectTriangle(s: typeof sink, ax: number, ay: number, bx: number, by: number, cx: number, cy: number, maxU: number, maxV: number, depth: number): void {
+  const minU = Math.min(ax, bx, cx), maxTriU = Math.max(ax, bx, cx);
+  const minV = Math.min(ay, by, cy), maxTriV = Math.max(ay, by, cy);
+  if (depth <= 0 || (maxTriU - minU <= maxU && maxTriV - minV <= maxV)) {
+    triangleScalar(s, ax, ay, bx, by, cx, cy);
+    return;
+  }
+  const s0 = Math.max(maxU < Infinity ? Math.abs(ax - bx) / maxU : 0, maxV < Infinity ? Math.abs(ay - by) / maxV : 0);
+  const s1 = Math.max(maxU < Infinity ? Math.abs(bx - cx) / maxU : 0, maxV < Infinity ? Math.abs(by - cy) / maxV : 0);
+  const s2 = Math.max(maxU < Infinity ? Math.abs(cx - ax) / maxU : 0, maxV < Infinity ? Math.abs(cy - ay) / maxV : 0);
+  if (s0 >= s1 && s0 >= s2) {
+    const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5;
+    bisectTriangle(s, ax, ay, mx, my, cx, cy, maxU, maxV, depth - 1);
+    bisectTriangle(s, mx, my, bx, by, cx, cy, maxU, maxV, depth - 1);
+  } else if (s1 >= s2) {
+    const mx = (bx + cx) * 0.5, my = (by + cy) * 0.5;
+    bisectTriangle(s, ax, ay, bx, by, mx, my, maxU, maxV, depth - 1);
+    bisectTriangle(s, ax, ay, mx, my, cx, cy, maxU, maxV, depth - 1);
+  } else {
+    const mx = (cx + ax) * 0.5, my = (cy + ay) * 0.5;
+    bisectTriangle(s, ax, ay, bx, by, mx, my, maxU, maxV, depth - 1);
+    bisectTriangle(s, mx, my, bx, by, cx, cy, maxU, maxV, depth - 1);
   }
 }
 /** One triangle of the domain (signed by its (u, v) orientation) integrated by the 16-point rule. */
-function triangle(s: typeof sink, qa: XY, qb: XY, qc: XY): void {
-  const area = ((qb[0] - qa[0]) * (qc[1] - qa[1]) - (qb[1] - qa[1]) * (qc[0] - qa[0])) / 2;
+function triangleScalar(s: typeof sink, ax: number, ay: number, bx: number, by: number, cx: number, cy: number): void {
+  const area = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
   if (area === 0) return;
-  for (const r of RULE) {
-    const wa = r[0], wb = r[1], wc = r[2];
-    surfacePoint(s, wa * qa[0] + wb * qb[0] + wc * qc[0], wa * qa[1] + wb * qb[1] + wc * qc[1], r[3] * area * s.sigma, s.curved, s.vec);
+  for (let ri = 0; ri < RULE.length; ri++) {
+    const r = RULE[ri], wa = r[0], wb = r[1], wc = r[2];
+    surfacePoint(s, wa * ax + wb * bx + wc * cx, wa * ay + wb * by + wc * cy, r[3] * area * s.sigma, s.curved, s.vec);
   }
 }
 /**

@@ -27,7 +27,7 @@ function reverseArr<T>(arr: readonly T[]): T[] {
   return out;
 }
 import { locateInRegion, segAt as segAtAny, type CurveSegment2 } from './curved-arrangement.js';
-import { to2, to3 } from './analytic-surface.js';
+import { normalOut, to2, to3 } from './analytic-surface.js';
 
 const ALT_AXIS_X: P3 = [1, 0, 0];
 const ALT_AXIS_Y: P3 = [0, 1, 0];
@@ -35,6 +35,20 @@ const RAY_DIRS: readonly P3[] = [
   unit([0.371390676, 0.557086015, 0.742781353]),
   unit([0.742781353, -0.371390676, 0.557086015]),
   unit([-0.557086015, 0.742781353, 0.371390676]),
+  unit([0.461880215, -0.719846310, -0.518061428]),
+  unit([-0.685994341, -0.428746463, 0.588794801]),
+];
+const SCAN_FRACS: readonly number[] = [
+  0.5,
+  0.3819660112501051,
+  0.6180339887498949,
+  0.2360679774997897,
+  0.7639320225002103,
+];
+const AXIS_DIRS: readonly P3[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
 ];
 
 export type BoundaryFillInput =
@@ -186,59 +200,420 @@ function pieceMeshMoments(piece: SubdividedPiece): { signedVol: number; area: nu
   return { signedVol, area, volMoment: [vx, vy, vz], min, max };
 }
 
-/** Triangulate faces once and classify point inside closed cell via majority vote across 3 non-collinear rays. */
-function isPointInsideBrep(point: P3, faces: readonly SubdividedPiece[], tol: number): boolean {
-  const faceTris: { face: GFace; verts3: P3[]; tris: readonly [number, number, number][] }[] = [];
-  for (const p of faces) {
-    const { verts3, tris } = pieceTriangles3D(p, 12, 2);
-    if (tris.length) faceTris.push({ face: p.face, verts3, tris });
+interface PieceTriMesh {
+  readonly piece: SubdividedPiece;
+  readonly verts3: readonly P3[];
+  /** Triangles oriented so (v1 - v0) x (v2 - v0) aligns with +normalOut(piece.face). */
+  readonly tris: readonly [number, number, number][];
+  readonly min: P3;
+  readonly max: P3;
+  readonly area: number;
+}
+
+const pieceTriMeshCache = new WeakMap<SubdividedPiece, PieceTriMesh>();
+
+/** Build triangulated 3D mesh for a subdivided piece with triangles oriented to +normalOut(piece.face). */
+function buildPieceTriMesh(piece: SubdividedPiece, curveSamples: number, curvedSubdividePasses: number): PieceTriMesh {
+  const { verts3, tris } = pieceTriangles3D(piece, curveSamples, curvedSubdividePasses);
+  const min: P3 = [Infinity, Infinity, Infinity];
+  const max: P3 = [-Infinity, -Infinity, -Infinity];
+  for (const p of verts3) {
+    if (p[0] < min[0]) min[0] = p[0]; if (p[0] > max[0]) max[0] = p[0];
+    if (p[1] < min[1]) min[1] = p[1]; if (p[1] > max[1]) max[1] = p[1];
+    if (p[2] < min[2]) min[2] = p[2]; if (p[2] > max[2]) max[2] = p[2];
+  }
+  let area = 0;
+  let largestCrLen = -1;
+  let largestCr: P3 = [0, 0, 1];
+  let largestCenter: P3 = piece.point3;
+  for (const [i0, i1, i2] of tris) {
+    const a = verts3[i0], b = verts3[i1], c = verts3[i2];
+    const cr = cross(sub(b, a), sub(c, a));
+    const crLen = len(cr);
+    area += 0.5 * crLen;
+    if (crLen > largestCrLen) {
+      largestCrLen = crLen;
+      largestCr = cr;
+      largestCenter = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+    }
+  }
+  let orientedTris: readonly [number, number, number][] = tris;
+  if (largestCrLen > 0) {
+    const refNormal = piece.face.surf.kind === 'plane' ? piece.normal3 : normalOut(piece.face, largestCenter);
+    if (dot(largestCr, refNormal) < 0) {
+      orientedTris = tris.map(([i0, i1, i2]) => [i0, i2, i1]);
+    }
+  }
+  return { piece, verts3, tris: orientedTris, min, max, area };
+}
+
+function getCachedPieceTriMesh(piece: SubdividedPiece): PieceTriMesh {
+  let cached = pieceTriMeshCache.get(piece);
+  if (!cached) {
+    cached = buildPieceTriMesh(piece, 12, 2);
+    pieceTriMeshCache.set(piece, cached);
+  }
+  return cached;
+}
+
+function boundsOfMeshes(meshes: readonly PieceTriMesh[]): { readonly min: P3; readonly max: P3 } {
+  const min: P3 = [Infinity, Infinity, Infinity];
+  const max: P3 = [-Infinity, -Infinity, -Infinity];
+  for (const m of meshes) {
+    if (m.min[0] < min[0]) min[0] = m.min[0]; if (m.max[0] > max[0]) max[0] = m.max[0];
+    if (m.min[1] < min[1]) min[1] = m.min[1]; if (m.max[1] > max[1]) max[1] = m.max[1];
+    if (m.min[2] < min[2]) min[2] = m.min[2]; if (m.max[2] > max[2]) max[2] = m.max[2];
+  }
+  return { min, max };
+}
+
+/** Exact squared Euclidean distance from point `p` to 3D triangle `(a, b, c)`. */
+function pointToTriangleDistSq(p: P3, a: P3, b: P3, c: P3): number {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+  const apx = p[0] - a[0], apy = p[1] - a[1], apz = p[2] - a[2];
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = p[0] - b[0], bpy = p[1] - b[1], bpz = p[2] - b[2];
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = a[0] + v * abx - p[0], dy = a[1] + v * aby - p[1], dz = a[2] + v * abz - p[2];
+    return dx * dx + dy * dy + dz * dz;
   }
 
-  let insideVotes = 0;
-  for (const dir of RAY_DIRS) {
-    const triHits: number[] = [];
-    for (const ft of faceTris) {
-      const f = ft.face;
-      if (point[0] < f.min[0] - tol || point[0] > f.max[0] + tol ||
-          point[1] < f.min[1] - tol || point[1] > f.max[1] + tol ||
-          point[2] < f.min[2] - tol || point[2] > f.max[2] + tol) {
-        let tMax = Infinity;
-        let tMin = 0;
-        let miss = false;
-        for (let k = 0; k < 3; k++) {
-          const a = f.min[k] - tol, b = f.max[k] + tol;
-          const t0 = (a - point[k]) / dir[k], t1 = (b - point[k]) / dir[k];
-          tMin = Math.max(tMin, Math.min(t0, t1));
-          tMax = Math.min(tMax, Math.max(t0, t1));
-          if (tMin > tMax) { miss = true; break; }
-        }
-        if (miss) continue;
-      }
-      for (const [i0, i1, i2] of ft.tris) {
-        const v0 = ft.verts3[i0], v1 = ft.verts3[i1], v2 = ft.verts3[i2];
-        const e1 = sub(v1, v0), e2 = sub(v2, v0);
-        const h = cross(dir, e2);
-        const det = dot(e1, h);
-        if (Math.abs(det) < 1e-14) continue;
-        const inv = 1 / det;
-        const s = sub(point, v0);
-        const u = inv * dot(s, h);
-        if (u < 0 || u > 1) continue;
-        const q = cross(s, e1);
-        const v = inv * dot(dir, q);
-        if (v < 0 || u + v > 1) continue;
-        const t = inv * dot(e2, q);
-        if (t > 1e-9) triHits.push(t);
-      }
-    }
-    triHits.sort((a, b) => a - b);
-    let count = 0;
-    for (let i = 0; i < triHits.length; i++) {
-      if (i === 0 || triHits[i] - triHits[i - 1] > 1e-7) count++;
-    }
-    if ((count & 1) === 1) insideVotes++;
+  const cpx = p[0] - c[0], cpy = p[1] - c[1], cpz = p[2] - c[2];
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = a[0] + w * acx - p[0], dy = a[1] + w * acy - p[1], dz = a[2] + w * acz - p[2];
+    return dx * dx + dy * dy + dz * dz;
   }
-  return insideVotes >= 2;
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    const dx = b[0] + w * (c[0] - b[0]) - p[0];
+    const dy = b[1] + w * (c[1] - b[1]) - p[1];
+    const dz = b[2] + w * (c[2] - b[2]) - p[2];
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const dx = a[0] + abx * v + acx * w - p[0];
+  const dy = a[1] + aby * v + acy * w - p[1];
+  const dz = a[2] + abz * v + acz * w - p[2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function minDistSqToMeshes(p: P3, meshes: readonly PieceTriMesh[]): number {
+  let best = Infinity;
+  let hasTri = false;
+  for (const m of meshes) {
+    if (!m.tris.length) continue;
+    hasTri = true;
+    const dx = p[0] < m.min[0] ? m.min[0] - p[0] : p[0] > m.max[0] ? p[0] - m.max[0] : 0;
+    const dy = p[1] < m.min[1] ? m.min[1] - p[1] : p[1] > m.max[1] ? p[1] - m.max[1] : 0;
+    const dz = p[2] < m.min[2] ? m.min[2] - p[2] : p[2] > m.max[2] ? p[2] - m.max[2] : 0;
+    if (dx * dx + dy * dy + dz * dz >= best) continue;
+    for (const [i0, i1, i2] of m.tris) {
+      const d2 = pointToTriangleDistSq(p, m.verts3[i0], m.verts3[i1], m.verts3[i2]);
+      if (d2 < best) best = d2;
+    }
+  }
+  return hasTri ? best : 0;
+}
+
+function rayHitsAabb(origin: P3, dir: P3, min: P3, max: P3, pad: number, maxT: number): boolean {
+  let tMin = 0;
+  let tMax = maxT;
+  for (let k = 0; k < 3; k++) {
+    const a = min[k] - pad, b = max[k] + pad;
+    if (Math.abs(dir[k]) < 1e-15) {
+      if (origin[k] < a || origin[k] > b) return false;
+    } else {
+      const invD = 1 / dir[k];
+      const t0 = (a - origin[k]) * invD, t1 = (b - origin[k]) * invD;
+      tMin = Math.max(tMin, Math.min(t0, t1));
+      tMax = Math.min(tMax, Math.max(t0, t1));
+      if (tMin > tMax) return false;
+    }
+  }
+  return true;
+}
+
+/** Collect sorted, deduplicated positive ray distances against pre-triangulated meshes. */
+function rayTriMeshHits(origin: P3, dir: P3, meshes: readonly PieceTriMesh[], tol: number): number[] {
+  const pad = Math.max(tol, 1e-6);
+  const raw: number[] = [];
+  for (const m of meshes) {
+    if (!m.tris.length) continue;
+    if (!rayHitsAabb(origin, dir, m.min, m.max, pad, Infinity)) continue;
+    for (const [i0, i1, i2] of m.tris) {
+      const v0 = m.verts3[i0], v1 = m.verts3[i1], v2 = m.verts3[i2];
+      const e1 = sub(v1, v0), e2 = sub(v2, v0);
+      const h = cross(dir, e2);
+      const det = dot(e1, h);
+      if (Math.abs(det) < 1e-14) continue;
+      const inv = 1 / det;
+      const s = sub(origin, v0);
+      const u = inv * dot(s, h);
+      if (u < 0 || u > 1) continue;
+      const q = cross(s, e1);
+      const v = inv * dot(dir, q);
+      if (v < 0 || u + v > 1) continue;
+      const t = inv * dot(e2, q);
+      if (t > 1e-9) raw.push(t);
+    }
+  }
+  raw.sort((a, b) => a - b);
+  const hits: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (i === 0 || raw[i] - raw[i - 1] > 1e-7) hits.push(raw[i]);
+  }
+  return hits;
+}
+
+function countRayInsideVotes(point: P3, meshes: readonly PieceTriMesh[], tol: number): number {
+  let votes = 0;
+  for (const dir of RAY_DIRS) {
+    if ((rayTriMeshHits(point, dir, meshes, tol).length & 1) === 1) votes++;
+  }
+  return votes;
+}
+
+function isPointInsideTriMeshes(
+  point: P3,
+  meshes: readonly PieceTriMesh[],
+  bounds: { readonly min: P3; readonly max: P3 } | null,
+  tol: number,
+): boolean {
+  if (!meshes.length) return false;
+  if (bounds && (
+    point[0] < bounds.min[0] - tol || point[0] > bounds.max[0] + tol ||
+    point[1] < bounds.min[1] - tol || point[1] > bounds.max[1] + tol ||
+    point[2] < bounds.min[2] - tol || point[2] > bounds.max[2] + tol
+  )) return false;
+  return countRayInsideVotes(point, meshes, tol) >= 3;
+}
+
+function isPointInsideBrep(point: P3, faces: readonly SubdividedPiece[], tol: number): boolean {
+  const meshes = faces.map(getCachedPieceTriMesh).filter(m => m.tris.length > 0);
+  return isPointInsideTriMeshes(point, meshes, null, tol);
+}
+
+interface VerifiedInteriorHit {
+  readonly point: P3;
+  readonly clearance: number;
+  readonly votes: number;
+}
+
+/**
+ * Verify that `point` lies strictly inside the cell solid:
+ * strictly inside bounds, strictly separated (> minClearance) from every boundary triangle,
+ * and odd-parity inside across >= 4 of 5 non-collinear rays.
+ */
+function verifyPointStrictlyInsideCell(
+  point: P3,
+  cellMeshes: readonly PieceTriMesh[],
+  bounds: { readonly min: Point; readonly max: Point },
+  tol: number,
+  minClearance: number,
+): VerifiedInteriorHit | null {
+  if (
+    !Number.isFinite(point[0]) || !Number.isFinite(point[1]) || !Number.isFinite(point[2]) ||
+    point[0] <= bounds.min[0] + minClearance || point[0] >= bounds.max[0] - minClearance ||
+    point[1] <= bounds.min[1] + minClearance || point[1] >= bounds.max[1] - minClearance ||
+    point[2] <= bounds.min[2] + minClearance || point[2] >= bounds.max[2] - minClearance
+  ) {
+    return null;
+  }
+  const distSq = minDistSqToMeshes(point, cellMeshes);
+  if (!(distSq > minClearance * minClearance)) return null;
+  const votes = countRayInsideVotes(point, cellMeshes, tol);
+  if (votes < 4) return null;
+  return { point, clearance: Math.sqrt(distSq), votes };
+}
+
+/** Find first positive exit distance `t > 1e-9` along `dir` from a cell boundary point. */
+function firstRayExitHit(
+  origin: P3,
+  dir: P3,
+  selfMeshIdx: number,
+  selfTriIdx: number,
+  selfIsPlanar: boolean,
+  cellHalfMeshes: readonly { readonly mesh: PieceTriMesh; readonly side: 1 | -1 }[],
+): number | null {
+  let bestT = Infinity;
+  for (let hi = 0; hi < cellHalfMeshes.length; hi++) {
+    if (hi === selfMeshIdx && selfIsPlanar) continue;
+    const { mesh, side } = cellHalfMeshes[hi];
+    if (!mesh.tris.length) continue;
+    if (!rayHitsAabb(origin, dir, mesh.min, mesh.max, 1e-4, bestT)) continue;
+    for (let ti = 0; ti < mesh.tris.length; ti++) {
+      if (hi === selfMeshIdx && ti === selfTriIdx) continue;
+      const [i0, i1, i2] = mesh.tris[ti];
+      const v0 = mesh.verts3[i0], v1 = mesh.verts3[i1], v2 = mesh.verts3[i2];
+      const e1 = sub(v1, v0), e2 = sub(v2, v0);
+      const h = cross(dir, e2);
+      const det = dot(e1, h);
+      if (Math.abs(det) < 1e-14) continue;
+      const inv = 1 / det;
+      const s = sub(origin, v0);
+      const u = inv * dot(s, h);
+      if (u < -1e-6 || u > 1 + 1e-6) continue;
+      const q = cross(s, e1);
+      const v = inv * dot(dir, q);
+      if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+      const t = inv * dot(e2, q);
+      if (!(t > 1e-9 && t < bestT)) continue;
+      // Ignore chord-sagitta self-hits on a curved starting face (outward normal faces opposite `dir`).
+      if (hi === selfMeshIdx && side * dot(cross(e1, e2), dir) <= 0) continue;
+      bestT = t;
+    }
+  }
+  return bestT < Infinity ? bestT : null;
+}
+
+/**
+ * Find and verify a point strictly inside a closed cell solid (never outside or on a face).
+ * Prefers unanimous 5/5 ray consensus and maximum boundary clearance. Returns `null` if none can be proven.
+ */
+function findVerifiedCellInteriorPoint(
+  outwardHalfFaces: readonly number[],
+  pieces: readonly SubdividedPiece[],
+  centroid: Point,
+  bounds: { readonly min: Point; readonly max: Point },
+  tol: number,
+): P3 | null {
+  const cellHalfMeshes = outwardHalfFaces
+    .map(hf => ({
+      mesh: getCachedPieceTriMesh(pieces[hf >> 1]),
+      side: ((hf & 1) === 0 ? 1 : -1) as 1 | -1,
+    }))
+    .filter(item => item.mesh.tris.length > 0)
+    .sort((a, b) => b.mesh.area - a.mesh.area);
+
+  if (!cellHalfMeshes.length) return null;
+  const cellMeshes = cellHalfMeshes.map(item => item.mesh);
+
+  const minClearance = Math.max(tol * 5, 5e-7);
+  const minSpan = Math.max(
+    0,
+    Math.min(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]),
+  );
+  const goodClearance = Math.max(tol * 100, minSpan * 0.02, 1e-3);
+
+  let bestHit: VerifiedInteriorHit | null = null;
+  const tryPoint = (pt: P3): P3 | null => {
+    const hit = verifyPointStrictlyInsideCell(pt, cellMeshes, bounds, tol, minClearance);
+    if (!hit) return null;
+    if (
+      !bestHit ||
+      hit.votes > bestHit.votes ||
+      (hit.votes === bestHit.votes && hit.clearance > bestHit.clearance)
+    ) {
+      bestHit = hit;
+    }
+    return bestHit.votes === RAY_DIRS.length && bestHit.clearance >= goodClearance ? bestHit.point : null;
+  };
+
+  // Tier 1: Fast path for convex / regular cells when volume centroid is strictly inside.
+  const t1 = tryPoint(centroid);
+  if (t1) return t1;
+
+  // Tier 2: Inward-normal ray midpoints (and adaptive inward offsets) from each face's 2D-interior point.
+  const fracs: readonly number[] = [0.5, 0.25, 0.75];
+  for (let hi = 0; hi < cellHalfMeshes.length; hi++) {
+    const { mesh, side } = cellHalfMeshes[hi];
+    const origin = mesh.piece.point3;
+    const inward = scaleVec(mesh.piece.normal3, -side);
+    const tExit = firstRayExitHit(origin, inward, hi, -1, mesh.piece.face.surf.kind === 'plane', cellHalfMeshes);
+    if (tExit !== null && tExit > minClearance * 2) {
+      for (const f of fracs) {
+        const done = tryPoint(add(origin, scaleVec(inward, f * tExit)));
+        if (done) return done;
+      }
+      const step = Math.min(0.5 * tExit, Math.max(tol * 50, 0.05));
+      if (step > minClearance) {
+        const done = tryPoint(add(origin, scaleVec(inward, step)));
+        if (done) return done;
+      }
+    }
+  }
+
+  // Tier 3: Sampled triangle centroids + local triangle inward normal ray midpoints (curved / jagged shells).
+  const currentBest = bestHit as VerifiedInteriorHit | null;
+  if (!currentBest || currentBest.votes < RAY_DIRS.length || currentBest.clearance < goodClearance) {
+    for (let hi = 0; hi < cellHalfMeshes.length; hi++) {
+      const { mesh, side } = cellHalfMeshes[hi];
+      const tris = mesh.tris;
+      const step = Math.max(1, Math.ceil(tris.length / 24));
+      for (let ti = 0; ti < tris.length; ti += step) {
+        const [i0, i1, i2] = tris[ti];
+        const a = mesh.verts3[i0], b = mesh.verts3[i1], c = mesh.verts3[i2];
+        const cr = cross(sub(b, a), sub(c, a));
+        const crLen = len(cr);
+        if (crLen <= tol * tol) continue;
+        const triCenter: P3 = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+        const triInward = scaleVec(cr, -side / crLen);
+        const tExit = firstRayExitHit(triCenter, triInward, hi, ti, mesh.piece.face.surf.kind === 'plane', cellHalfMeshes);
+        if (tExit !== null && tExit > minClearance * 2) {
+          for (const f of fracs) {
+            const done = tryPoint(add(triCenter, scaleVec(triInward, f * tExit)));
+            if (done) return done;
+          }
+        }
+      }
+    }
+  }
+
+  // Tier 4: 3D axis scanline odd-parity interval midpoints across cell bounds.
+  if (!bestHit) {
+    for (let axis = 0; axis < 3; axis++) {
+      const uAxis = (axis + 1) % 3;
+      const vAxis = (axis + 2) % 3;
+      const dir = AXIS_DIRS[axis];
+      const uSpan = bounds.max[uAxis] - bounds.min[uAxis];
+      const vSpan = bounds.max[vAxis] - bounds.min[vAxis];
+      if (!(uSpan > minClearance * 2 && vSpan > minClearance * 2)) continue;
+      for (const fy of SCAN_FRACS) {
+        for (let fi = 0; fi < 3; fi++) {
+          const fz = SCAN_FRACS[fi];
+          const aVal = bounds.min[axis] - 1;
+          const uVal = bounds.min[uAxis] + uSpan * fy;
+          const vVal = bounds.min[vAxis] + vSpan * fz;
+          const origin: P3 = axis === 0 ? [aVal, uVal, vVal] : axis === 1 ? [vVal, aVal, uVal] : [uVal, vVal, aVal];
+          const hits = rayTriMeshHits(origin, dir, cellMeshes, tol);
+          const intervals: { mid: number; span: number }[] = [];
+          for (let k = 0; k + 1 < hits.length; k += 2) {
+            const span = hits[k + 1] - hits[k];
+            if (span > minClearance * 2) intervals.push({ mid: (hits[k] + hits[k + 1]) * 0.5, span });
+          }
+          intervals.sort((a, b) => b.span - a.span);
+          for (const iv of intervals) {
+            const done = tryPoint(add(origin, scaleVec(dir, iv.mid)));
+            if (done) return done;
+          }
+        }
+      }
+    }
+  }
+
+  const finalHit = bestHit as VerifiedInteriorHit | null;
+  return finalHit ? finalHit.point : null;
 }
 
 interface DihedralUse {
@@ -344,7 +719,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   const center: P3 = hasBounds ? scaleVec(add(bMin, bMax), 0.5) : [0, 0, 0];
 
   const faceEntries: { face: GFace; tool: number }[] = [];
-  const solidToolFaces = new Map<number, SubdividedPiece[]>();
+  const solidToolMeshes = new Map<number, { readonly meshes: readonly PieceTriMesh[]; readonly bounds: { readonly min: P3; readonly max: P3 } }>();
   const solidToolIndices: number[] = [];
 
   for (let ti = 0; ti < inputs.length; ti++) {
@@ -353,9 +728,28 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
       const converted = brepToGFaces(inp.brep, ti, tol);
       if (!converted.length) throw new BoundaryFillError('REFERENCE', `boundary tool #${ti} contains no faces`);
       for (const c of converted) faceEntries.push({ face: c.face, tool: ti });
-      if (inp.brep.bodies.some(b => b.kind === 'solid')) {
-        solidToolIndices.push(ti);
-        solidToolFaces.set(ti, subdivideGFaces(converted.map(c => ({ face: c.face, tool: ti })), tol));
+      const solidShellIds = new Set<string>();
+      for (const b of inp.brep.bodies) {
+        if (b.kind === 'solid') {
+          for (const sid of b.shells) solidShellIds.add(sid);
+        }
+      }
+      if (solidShellIds.size > 0) {
+        const solidFaceIds = new Set<string>();
+        for (const sh of inp.brep.shells) {
+          if (solidShellIds.has(sh.id)) {
+            for (const fid of sh.faces) solidFaceIds.add(fid);
+          }
+        }
+        const solidConverted = converted.filter(c => solidFaceIds.has(c.brepFace.id));
+        if (solidConverted.length > 0) {
+          solidToolIndices.push(ti);
+          const solidPieces = subdivideGFaces(solidConverted.map(c => ({ face: c.face, tool: ti })), tol);
+          const meshes = solidPieces
+            .map(p => buildPieceTriMesh(p, p.face.surf.kind !== 'plane' ? 24 : 12, 2))
+            .filter(m => m.tris.length > 0);
+          solidToolMeshes.set(ti, { meshes, bounds: boundsOfMeshes(meshes) });
+        }
       }
     }
   }
@@ -545,17 +939,22 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
     if (vol >= -Math.max(tol * tol * tol, 1e-6)) continue;
     const cellVol = -vol;
     const centroid: Point = [-vx / cellVol, -vy / cellVol, -vz / cellVol];
+    const cellBounds = { min, max };
     const outwardHalfFaces = members.map(hf => hf ^ 1);
+    const verifiedInteriorPoint = findVerifiedCellInteriorPoint(outwardHalfFaces, pieces, centroid, cellBounds, tol);
+    if (!verifiedInteriorPoint) {
+      throw new BoundaryFillError('GEOMETRY', `cannot prove a strictly interior point for enclosed boundary-fill cell (volume=${cellVol.toFixed(6)})`);
+    }
     const insideInputSolids = solidToolIndices.filter(ti => {
-      const faces = solidToolFaces.get(ti);
-      return faces ? isPointInsideBrep(centroid, faces, tol) : false;
+      const solidData = solidToolMeshes.get(ti);
+      return solidData ? isPointInsideTriMeshes(verifiedInteriorPoint, solidData.meshes, solidData.bounds, tol) : false;
     });
     rawCells.push({
       halfFaces: outwardHalfFaces,
       volume: cellVol,
       surfaceArea: area,
       centroid,
-      bounds: { min, max },
+      bounds: cellBounds,
       faceCount: outwardHalfFaces.length,
       insideInputSolids,
     });

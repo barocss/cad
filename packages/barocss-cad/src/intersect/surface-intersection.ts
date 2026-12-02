@@ -307,6 +307,34 @@ const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point },
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
 
 /**
+ * Resolves the intersection curve tangent at `(pa, pb)`, projecting `fallbackDir` onto the shared tangent plane
+ * when `|nA x nB| <= crossFloor` (where finite-difference normals make `nA x nB` noise-dominated).
+ */
+function tangentAtEndpoint(
+  A: Patch,
+  B: Patch,
+  pa: XY,
+  pb: XY,
+  fallbackDir: Point,
+  crossFloor = 1e-2,
+): Point {
+  const nAE = normalOf(A, pa), nBE = normalOf(B, pb);
+  const cEnd = cross(nAE, nBE);
+  if (len(cEnd) > crossFloor) {
+    const u = unit(cEnd);
+    return dot(u, fallbackDir) >= 0 ? u : scale(u, -1);
+  }
+  const nAvg = add(nAE, scale(nBE, dot(nAE, nBE) >= 0 ? 1 : -1));
+  const nLen = len(nAvg);
+  if (nLen > 1e-12) {
+    const nU = scale(nAvg, 1 / nLen);
+    const tProj = sub(fallbackDir, scale(nU, dot(fallbackDir, nU)));
+    if (len(tProj) > 1e-12) return unit(tProj);
+  }
+  return fallbackDir;
+}
+
+/**
  * Finishes a marching curve that slows down or stalls near a patch tangency right ahead of a box boundary,
  * locating the boundary crossing or tangent-kiss endpoint by 1D root/transition bisection along the wall.
  */
@@ -322,9 +350,12 @@ function finishTangentBoundary(
 ): { pa: XY; pb: XY; x: Point; tan: Point } | null {
   const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb);
   const align = dot(nA0, nB0) >= 0 ? 1 : -1;
-  const maxFinishDist = Math.min(2 * h, 25 * tol);
+  // Higher-order (G2) osculation makes |nA x nB| = O(s^2) drop below 1e-4 up to ~1.5h ahead of the true corner,
+  // while bounding lookahead near one step avoids jumping across padded tangent quadric seams.
+  const maxFinishDist = Math.max(1.5 * h, 25 * tol);
   const epsStep = Math.max(1e-6, Math.min(0.05 * h, 0.05));
-  let best: { pa: XY; pb: XY; x: Point; dist: number; exact: boolean } | null = null;
+  // Rank 3: exact sd/phi/bound root crossing; Rank 2: tangent wall hit on the predicted ray.
+  let best: { pa: XY; pb: XY; x: Point; dist: number; rank: number } | null = null;
   const evalWall = (
     P: Patch,
     Q: Patch,
@@ -351,7 +382,7 @@ function finishTangentBoundary(
     const inQ = inside(Q, uvQ, 1e-9);
     return { uvP, uvQ, p3, q3, sd, phi, inQ };
   };
-  const accept = (P: Patch, Q: Patch, uvP: XY, uvQ: XY, p3: Point, q3: Point, exact: boolean) => {
+  const accept = (P: Patch, Q: Patch, uvP: XY, uvQ: XY, p3: Point, q3: Point, rank: number) => {
     if (!inside(P, uvP, 1e-9) || !inside(Q, uvQ, 1e-9)) return;
     if (len(sub(p3, q3)) > tol) return;
     const mid = scale(add(p3, q3), 0.5);
@@ -360,8 +391,8 @@ function finishTangentBoundary(
     if (dist > maxFinishDist || dot(diff, t) <= -1e-9 * h) return;
     const finalPa = P === A ? uvP : uvQ;
     const finalPb = P === A ? uvQ : uvP;
-    if (!best || (exact && !best.exact) || (exact === best.exact && dist < best.dist)) {
-      best = { pa: finalPa, pb: finalPb, x: mid, dist, exact };
+    if (!best || rank > best.rank || (rank === best.rank && dist < best.dist)) {
+      best = { pa: finalPa, pb: finalPb, x: mid, dist, rank };
     }
   };
   for (const [P, Q, p, q] of [[A, B, pa, pb], [B, A, pb, pa]] as const) {
@@ -385,7 +416,11 @@ function finishTangentBoundary(
         const hw = Math.min(span, Math.max(2 * sEst * (Math.abs(sRate) + 0.5) + Math.min(0.05 * span, 2 * tol), 1e-3 * span));
         const a = Math.max(sMin, sPred - hw), b = Math.min(sMax, sPred + hw);
         if (!(b > a)) continue;
-        const samples = 17;
+        const evPred = evalWall(P, Q, axis, edge, sPred, sMin, sMax, q);
+        if (evPred.inQ && Math.abs(evPred.phi) <= 1e-11 && len(sub(evPred.p3, evPred.q3)) <= tol) {
+          accept(P, Q, evPred.uvP, evPred.uvQ, evPred.p3, evPred.q3, 2);
+        }
+        const samples = 24;
         let curSeed = q;
         const ptsSample: ReturnType<typeof evalWall>[] = [];
         const sVals: number[] = [];
@@ -395,17 +430,17 @@ function finishTangentBoundary(
           curSeed = ev.uvQ;
           sVals.push(s);
           ptsSample.push(ev);
-          if (ev.inQ && Math.abs(ev.phi) <= 1e-12 && len(sub(ev.p3, ev.q3)) <= tol) {
-            accept(P, Q, ev.uvP, ev.uvQ, ev.p3, ev.q3, true);
-          }
         }
-        accept(P, Q, ptsSample[0].uvP, ptsSample[0].uvQ, ptsSample[0].p3, ptsSample[0].q3, false);
-        accept(P, Q, ptsSample[samples].uvP, ptsSample[samples].uvQ, ptsSample[samples].p3, ptsSample[samples].q3, false);
+        const fdMarginU = 1e-4 * Math.max(1, Q.box[1][0] - Q.box[0][0]);
+        const fdMarginV = 1e-4 * Math.max(1, Q.box[1][1] - Q.box[0][1]);
+        const nearQEdge = (uv: XY) => uv[0] <= Q.box[0][0] + fdMarginU || uv[0] >= Q.box[1][0] - fdMarginU || uv[1] <= Q.box[0][1] + fdMarginV || uv[1] >= Q.box[1][1] - fdMarginV;
         for (let i = 0; i < samples; i++) {
           const s0 = sVals[i], s1 = sVals[i + 1], e0 = ptsSample[i], e1 = ptsSample[i + 1];
-          const bisectMode = e0.inQ && e1.inQ && e0.sd * e1.sd <= 0 && (e0.sd !== 0 || e1.sd !== 0) ? 'sd'
-            : e0.inQ && e1.inQ && e0.phi * e1.phi <= 0 && (e0.phi !== 0 || e1.phi !== 0) ? 'phi'
-            : e0.inQ !== e1.inQ ? 'bound' : null;
+          // Guard against ~5e-9 normalOf finite-difference noise when the stencil straddles Q.box near a shared corner.
+          const phiFloor = (nearQEdge(e0.uvQ) || nearQEdge(e1.uvQ)) ? 1e-7 : 1e-10;
+          const realSd = e0.inQ && e1.inQ && e0.sd * e1.sd <= 0 && Math.abs(e0.sd) > 1e-11 && Math.abs(e1.sd) > 1e-11;
+          const realPhi = e0.inQ && e1.inQ && e0.phi * e1.phi <= 0 && Math.abs(e0.phi) > phiFloor && Math.abs(e1.phi) > phiFloor;
+          const bisectMode = realSd ? 'sd' : realPhi ? 'phi' : e0.inQ !== e1.inQ ? 'bound' : null;
           if (!bisectMode) continue;
           let lo = s0, hi = s1, vLo = e0, vHi = e1;
           for (let k = 0; k < 44; k++) {
@@ -420,20 +455,14 @@ function finishTangentBoundary(
             }
           }
           const finalEv = vLo.inQ && (!vHi.inQ || len(sub(vLo.p3, vLo.q3)) <= len(sub(vHi.p3, vHi.q3))) ? vLo : vHi;
-          accept(P, Q, finalEv.uvP, finalEv.uvQ, finalEv.p3, finalEv.q3, true);
+          accept(P, Q, finalEv.uvP, finalEv.uvQ, finalEv.p3, finalEv.q3, 3);
         }
       }
     }
   }
   if (!best) return null;
   const chosen: { pa: XY; pb: XY; x: Point; dist: number } = best;
-  const cEnd = cross(normalOf(A, chosen.pa), normalOf(B, chosen.pb));
-  let tan = t;
-  if (len(cEnd) > 1e-9) {
-    const u = unit(cEnd);
-    tan = dot(u, t) >= 0 ? u : scale(u, -1);
-  }
-  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan };
+  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan: tangentAtEndpoint(A, B, chosen.pa, chosen.pb, t) };
 }
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
@@ -502,19 +531,121 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       if (k < 0) continue;
       const at = k === 0 ? (o[0] < u0 ? u0 : u1) : (o[1] < v0 ? v0 : v1), j = 1 - k, d = Math.abs(o[j] - p[j]);
       let a = Math.max(P.box[0][j], Math.min(p[j], o[j]) - d), b = Math.min(P.box[1][j], Math.max(p[j], o[j]) + d);
+      const a0 = a, b0 = b;
       const g = 0.5 * (Math.sqrt(5) - 1), pt = (w: number): XY => k === 0 ? [at, w] : [w, at];
-      let c = b - g * (b - a), e = a + g * (b - a), xc = P.at(pt(c)), xe = P.at(pt(e));
-      let fc = len(sub(xc, Q.at(project(Q, xc, q0)))), fe = len(sub(xe, Q.at(project(Q, xe, q0))));
+      // Clamp projected UV to Q.box so flat G2 osculation zones do not score zero outside Q's domain.
+      const clampedDist = (w: number): number => {
+        const xw = P.at(pt(w)), qp = project(Q, xw, q0);
+        return len(sub(xw, Q.at([Math.max(Q.box[0][0], Math.min(Q.box[1][0], qp[0])), Math.max(Q.box[0][1], Math.min(Q.box[1][1], qp[1]))])));
+      };
+      let c = b - g * (b - a), e = a + g * (b - a), fc = clampedDist(c), fe = clampedDist(e);
       for (let it = 0; it < 80 && b - a > 1e-15 * (1 + Math.abs(a)); it++) {
         spend();
-        if (fc < fe) { b = e; e = c; fe = fc; c = b - g * (b - a); xc = P.at(pt(c)); fc = len(sub(xc, Q.at(project(Q, xc, q0)))); }
-        else { a = c; c = e; fc = fe; e = a + g * (b - a); xe = P.at(pt(e)); fe = len(sub(xe, Q.at(project(Q, xe, q0)))); }
+        if (fc < fe) { b = e; e = c; fe = fc; c = b - g * (b - a); fc = clampedDist(c); }
+        else { a = c; c = e; fc = fe; e = a + g * (b - a); fe = clampedDist(e); }
       }
       const w = fc < fe ? c : e, pp = pt(w), x = P.at(pp), qq = project(Q, x, q0);
-      const r: Hit = s ? { pa: qq, pb: pp, x: scale(add(Q.at(qq), x), 0.5) } : { pa: pp, pb: qq, x: scale(add(x, Q.at(qq)), 0.5) };
-      if (withinTolerance(r) && inside(Q, qq, 1e-9) && len(sub(r.x, last.x)) <= len(sub(outside.x, last.x))) return r;
+      const makeHit = (ppIn: XY, qqIn: XY, xIn: Point): Hit =>
+        s ? { pa: qqIn, pb: ppIn, x: scale(add(Q.at(qqIn), xIn), 0.5) } : { pa: ppIn, pb: qqIn, x: scale(add(xIn, Q.at(qqIn)), 0.5) };
+      const r = makeHit(pp, qq, x);
+      if (withinTolerance(r) && inside(Q, qq, 1e-9) && len(sub(r.x, last.x)) <= len(sub(outside.x, last.x))) {
+        // Golden section can settle inside a 1e-14 flat G2 basin; walk forward to Q's boundary when crossed.
+        const tryBound = (endW: number): Hit | null => {
+          const xe = P.at(pt(endW)), qe = project(Q, xe, qq);
+          if (inside(Q, qe, 1e-9)) return null;
+          let inW = w, outW = endW, bestPp = pp, bestQq = qq, bestX = x;
+          for (let it = 0; it < 44; it++) {
+            const mw = 0.5 * (inW + outW), mp = pt(mw), mx = P.at(mp), mq = project(Q, mx, bestQq);
+            if (inside(Q, mq, 1e-9)) { inW = mw; bestPp = mp; bestQq = mq; bestX = mx; } else outW = mw;
+          }
+          const rc = makeHit(bestPp, bestQq, bestX);
+          return len(sub(bestX, Q.at(bestQq))) <= 1e-8 && withinTolerance(rc) && len(sub(rc.x, last.x)) <= len(sub(outside.x, last.x)) ? rc : null;
+        };
+        if (len(sub(x, Q.at(qq))) <= 1e-8) {
+          const rc = o[j] >= p[j] ? (tryBound(b0) ?? tryBound(a0)) : (tryBound(a0) ?? tryBound(b0));
+          if (rc) return rc;
+        }
+        return r;
+      }
     }
     return null;
+  };
+  /**
+   * Extends a boundary stop when the curve only grazed a side bound within machine/solver noise
+   * (e.g. a cubically osculating G2 blend edge) and continues cleanly along `tDir` to the true
+   * transverse exit or corner. Zero-effect on genuine transverse crossings.
+   */
+  const extendGrazingBoundary = (last: Hit, outside: Hit, tDir: Point): Hit | null => {
+    const grazeTol = Math.min(1e-8, tol * 1e-3);
+    const minTravel = 1e-6;
+    if (!(grazeTol > 0)) return null;
+    const clampUV = (P: Patch, q: XY): XY => [
+      Math.max(P.box[0][0], Math.min(P.box[1][0], q[0])),
+      Math.max(P.box[0][1], Math.min(P.box[1][1], q[1])),
+    ];
+    const fitsBox = (r: Hit, sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number): boolean => {
+      const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
+      if (r.pa[0] < au0 - sAu0 || r.pa[0] > au1 + sAu1 || r.pa[1] < av0 - sAv0 || r.pa[1] > av1 + sAv1) return false;
+      if (r.pb[0] < bu0 - sBu0 || r.pb[0] > bu1 + sBu1 || r.pb[1] < bv0 - sBv0 || r.pb[1] > bv1 + sBv1) return false;
+      const ca = clampUV(A, r.pa), cb = clampUV(B, r.pb);
+      const ax = A.at(ca), bx = B.at(cb);
+      return Math.hypot(ax[0] - bx[0], ax[1] - bx[1], ax[2] - bx[2]) <= grazeTol;
+    };
+    const withinAllGraze = (r: Hit) => fitsBox(r, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol);
+    // If the overshot sample itself barely grazed without leaving the corner/wall, probe ahead along tDir.
+    let farOut = outside;
+    if (withinAllGraze(farOut)) {
+      let cur = farOut, probeSteps = 0;
+      for (; probeSteps < 3; probeSteps++) {
+        let advanced: Hit | null = null;
+        for (let tries = 0, step = h; tries < 6 && !advanced; tries++, step /= 2) {
+          spend();
+          const guess = add(cur.x, scale(tDir, step));
+          const r = onBoth(A, B, project(A, guess, cur.pa), project(B, guess, cur.pb), { o: guess, n: tDir });
+          if (r && withinTolerance(r) && len(sub(r.x, guess)) < step && dot(sub(r.x, cur.x), tDir) > 0) advanced = r;
+        }
+        if (!advanced) break;
+        farOut = advanced;
+        if (!withinAllGraze(farOut)) break;
+        cur = farOut;
+      }
+    }
+    const bisectGrazing = (
+      aHit: Hit, bHit: Hit, loInit: number, hiInit: number,
+      sAu0: number, sAu1: number, sAv0: number, sAv1: number, sBu0: number, sBu1: number, sBv0: number, sBv1: number,
+    ): { hit: Hit; m: number; hi: number } => {
+      let lo = loInit, hi = hiInit, best = aHit;
+      for (let it = 0; it < 40; it++) {
+        spend();
+        const m = 0.5 * (lo + hi);
+        const g = add(aHit.x, scale(sub(bHit.x, aHit.x), m));
+        const r = onBoth(A, B, project(A, g, best.pa), project(B, g, best.pb), { o: g, n: tDir });
+        if (!r || !withinTolerance(r)) { hi = m; continue; }
+        if (fitsBox(r, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1)) { lo = m; best = r; }
+        else hi = m;
+      }
+      return { hit: best, m: lo, hi };
+    };
+    const pass1 = bisectGrazing(last, farOut, 0, 1, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol, grazeTol);
+    if (len(sub(pass1.hit.x, last.x)) <= minTravel) return null;
+    // Refine at exact zero slack on any transverse bound that stays strictly inside at the midpoint of [last, pass1].
+    const mMid = 0.5 * pass1.m;
+    const gMid = add(last.x, scale(sub(farOut.x, last.x), mMid));
+    const midHit = onBoth(A, B, project(A, gMid, last.pa), project(B, gMid, last.pb), { o: gMid, n: tDir });
+    let refined = pass1.hit;
+    if (midHit && withinTolerance(midHit)) {
+      const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
+      const sTol = 1e-7;
+      const sAu0 = midHit.pa[0] - au0 <= sTol ? grazeTol : 0, sAu1 = au1 - midHit.pa[0] <= sTol ? grazeTol : 0;
+      const sAv0 = midHit.pa[1] - av0 <= sTol ? grazeTol : 0, sAv1 = av1 - midHit.pa[1] <= sTol ? grazeTol : 0;
+      const sBu0 = midHit.pb[0] - bu0 <= sTol ? grazeTol : 0, sBu1 = bu1 - midHit.pb[0] <= sTol ? grazeTol : 0;
+      const sBv0 = midHit.pb[1] - bv0 <= sTol ? grazeTol : 0, sBv1 = bv1 - midHit.pb[1] <= sTol ? grazeTol : 0;
+      refined = bisectGrazing(last, farOut, mMid, pass1.hi, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1).hit;
+    }
+    const paC = clampUV(A, refined.pa), pbC = clampUV(B, refined.pb);
+    const out: Hit = { pa: paC, pb: pbC, x: scale(add(A.at(paC), B.at(pbC)), 0.5) };
+    if (!withinTolerance(out) || len(sub(out.x, last.x)) <= minTravel) return null;
+    return out;
   };
 
   for (const P of [A, B]) {
@@ -774,7 +905,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb), c = cross(nA0, nB0);
         // The surfaces turn tangent: finish onto any patch boundary right ahead along the curve, else end here.
         if (len(c) < 1e-4) {
-          if (tans.length > 0) finishAtBoundary(pa, pb, x, tans[tans.length - 1]);
+          if (tans.length > 0) {
+            const tEnd = tangentAtEndpoint(A, B, pa, pb, tans[tans.length - 1]);
+            tans.push(tEnd);
+            finishAtBoundary(pa, pb, x, tEnd);
+          }
           break;
         }
         // (Along the march's own direction: through a point where the surfaces touch — a cylinder inside a ball, tangent
@@ -806,19 +941,31 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // No step down to 1/32 corrects onto both surfaces: the chain ends at its last point, each of which is on both
         // (checked below). Its loose end is the stitch's to close or refuse (a pipe tee's fillet tool where the ball goes
         // over onto the branch's rim, R10.4b: the march from the other side meets it there).
-        if (len(c) < 5e-3 && (!next || (inside(A, next.pa) && inside(B, next.pb) && len(sub(next.x, x)) < 0.25 * h && dot(sub(next.x, x), t) < 0.7 * len(sub(next.x, x))))) {
+        if (len(c) < 5e-3 && (!next || (strictlyInside(next) && len(sub(next.x, x)) < 0.25 * h && dot(sub(next.x, x), t) < 0.7 * len(sub(next.x, x))))) {
           if (finishAtBoundary(pa, pb, x, t)) break;
         }
         if (!next) break;
         // Leaving a box: cut the step at the box edge (bisection on the fraction of the step).
-        if (!inside(A, next.pa) || !inside(B, next.pb)) {
-          let last = boundary({ pa, pb, x }, next, t), touch = false;
-          if (len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-3) { const r = touchOnSide(last, next); if (r) { last = r; touch = true; } }
+        if (!strictlyInside(next)) {
+          let last: Hit = boundary({ pa, pb, x }, next, t), endTan: Point | null = null;
+          if (len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-3) {
+            const r = touchOnSide(last, next);
+            if (r) { last = r; endTan = tangentAtEndpoint(A, B, r.pa, r.pb, t); }
+          }
+          if (!endTan && len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-4) {
+            const fEnd = finishTangentBoundary(A, B, last.pa, last.pb, last.x, t, h, tol);
+            if (fEnd) { last = { pa: fEnd.pa, pb: fEnd.pb, x: fEnd.x }; endTan = fEnd.tan; }
+          }
+          if (!endTan) {
+            const ext = extendGrazingBoundary(last, next, t);
+            if (ext) last = ext;
+          }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
-          // normals' cross has no direction: the step's own.)
-          const endTan = touch ? t : scale(unit(cross(normalOf(A, last.pa), normalOf(B, last.pb))), sign);
-          if (len(sub(last.x, x)) > tol) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); tans.push(endTan); }
-          else if (last.x !== x) { pts[pts.length - 1] = last.x; uvA[uvA.length - 1] = last.pa; uvB[uvB.length - 1] = last.pb; tans[tans.length - 1] = endTan; }
+          // normals' cross has no direction: resolve onto the shared tangent plane.)
+          const cLast = cross(normalOf(A, last.pa), normalOf(B, last.pb));
+          const resolvedTan = endTan ?? (len(cLast) >= 1e-3 ? scale(unit(cLast), sign) : tangentAtEndpoint(A, B, last.pa, last.pb, t));
+          if (len(sub(last.x, x)) > tol) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); tans.push(resolvedTan); }
+          else if (last.x !== x) { pts[pts.length - 1] = last.x; uvA[uvA.length - 1] = last.pa; uvB[uvB.length - 1] = last.pb; tans[tans.length - 1] = resolvedTan; }
           break;
         }
         // Closing on the start.
@@ -909,8 +1056,7 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
         // (Not a point Newton took off either patch: beside a ball's pole, from a hint across it, the ball's u ran to
         // −21091 and the point found lay on the surface's extension, 1.2e-5 mm off the ball. L4 fuzz 110, D235.)
         if (r && len(sub(r.x, x)) < d / 4 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
-          const t = unit(cross(normalOf(on.A, r.pa), normalOf(on.B, r.pb)));
-          subs.push({ x: r.x, t: dot(t, dir) < 0 ? scale(t, -1) : t, a: r.pa, b: r.pb });
+          subs.push({ x: r.x, t: tangentAtEndpoint(on.A, on.B, r.pa, r.pb, dir, 1e-4), a: r.pa, b: r.pb });
         }
       }
       subs.push({ x: pts[i + 1], t: tans[i + 1], a: uvA[i + 1], b: uvB[i + 1] });

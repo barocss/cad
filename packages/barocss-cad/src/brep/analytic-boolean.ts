@@ -1012,10 +1012,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
   }
   function revolutionCuts(): boolean {
     const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
-    // A curve's parameter ranges on both patches of revolution (off a patch its map into the domain
+    // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
     // jumps); the faces' own intervals are found within them.
-    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
-      const revs = [A, B].map(S => S.kind === 'nurbs' ? S.rev : null).filter((x): x is Revolution => !!x && !!x.patch);
+    const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+      if (!revs.length) return [[lo, hi]];
       const inside = (t: number) => revs.every(R => onPatch(R, at(t), 1e-12));
       const N = 256, out: [number, number][] = []; let start: number | null = inside(lo) ? lo : null, prev = start !== null;
       for (let i = 1; i <= N; i++) {
@@ -1030,6 +1030,10 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       out.sort((x, y) => x[0] - y[0]);
       return out.filter(([a, b]) => b - a > 1e-9 * Math.max(1, hi - lo));
     };
+    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+      const revs = [A, B].map(S => S.kind === 'nurbs' ? S.rev : null).filter((x): x is Revolution => !!x && !!x.patch);
+      return patchIntervals(revs, at, lo, hi);
+    };
     const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
       for (const [l, h] of onPatches(at, lo, hi)) {
         const ia = intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
@@ -1043,12 +1047,36 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     };
     const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
     // A face's own edges lying on the other surface are cuts of the other (as the general path has it).
+    // Clip to a bounded NURBS revolution patch or cylinder seam window so multi-segment seams (e.g. 4-quadrant loft cones) receive partial cuts.
+    const pushEdgeOn = (into: GFace, k: Curve3, useWindow: boolean) => {
+      if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) return;
+      if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) return;
+      const c2 = curve2(into, k, tol);
+      into.cuts.push(useWindow ? intoWindow(into, c2, tol) : c2);
+    };
+    const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean) => {
+      for (const [a, b] of spans) {
+        const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
+        if (Math.max(len(sub(p1, p0)), len(sub(pm, p0))) <= tol) continue;
+        pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
+      }
+    };
     const edgesOn = (g: GFace, into: GFace) => {
+      const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
+      const revList = rev?.patch ? [rev] : null;
       for (const ring of regionRings(g.region)) for (const seg of ring) {
         const k = exactly(curve3Of(g, seg), tol);
-        if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
-        if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
-        into.cuts.push(curve2(into, k, tol));
+        if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
+          if (into.surf.kind === 'cylinder') {
+            const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
+            if (spans.length > 1) pushClipped(into, k, spans, true, false);
+            else pushEdgeOn(into, k, true);
+            continue;
+          }
+          pushEdgeOn(into, k, false);
+          continue;
+        }
+        if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true);
       }
     };
     const withPlane = (P: Plane, R: Revolution): boolean => {
@@ -3033,10 +3061,32 @@ function onCylinderSeam(f: { surf: Surf }, x: P3, seamTol: number): boolean {
   const d = sub(x, s.c), th = Math.atan2(dot(d, s.e2), dot(d, s.e1));
   return (Math.PI - Math.abs(wrap(th - s.ref))) * s.r <= seamTol;
 }
-/** Points in order of x, then y, then z, a coordinate within eps of the other's counting as equal. */
-function keyOrder(a: P3, b: P3, eps: number): number {
-  for (let i = 0; i < 3; i++) if (Math.abs(a[i] - b[i]) > eps) return a[i] - b[i];
-  return 0;
+/**
+ * Hierarchically sorts indices by 3D coordinates (x, then y, then z) using transitive gap clustering
+ * within `eps` on each axis so tied groups advance strictly to the next axis without comparator non-transitivity.
+ */
+function clusterSortAxis(
+  indices: readonly number[],
+  coordsOf: (i: number) => P3,
+  axis: number,
+  eps: number,
+  fallback?: (group: readonly number[]) => number[],
+): number[] {
+  if (indices.length <= 1) return [...indices];
+  const sorted = [...indices].sort((a, b) => coordsOf(a)[axis] - coordsOf(b)[axis]);
+  if (axis >= 2 && !fallback) return sorted;
+  const out: number[] = [];
+  let start = 0;
+  for (let k = 1; k <= sorted.length; k++) {
+    if (k < sorted.length && coordsOf(sorted[k])[axis] - coordsOf(sorted[k - 1])[axis] <= eps) continue;
+    const group = sorted.slice(start, k);
+    if (group.length > 1) {
+      const resolved = axis < 2 ? clusterSortAxis(group, coordsOf, axis + 1, eps, fallback) : fallback!(group);
+      for (let j = 0; j < resolved.length; j++) out.push(resolved[j]);
+    } else out.push(group[0]);
+    start = k;
+  }
+  return out;
 }
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
 export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
@@ -3351,15 +3401,37 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (best < 0) throw new BrepError('TOPOLOGY', 'analytic Boolean: a cavity lies in no outer shell');
     bodies[best].cavities.push(c);
   }
-  // Names: the piece's face name (numbered by position when repeated); edges by their two faces.
+  // Names: the piece's face name (numbered canonically by edge bbox centre, falling back to key on ties); edges by their two faces.
+  const edgeCurves = edges.map(e => e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined));
+  const pieceCenters: (P3 | undefined)[] = new Array(pieces.length);
+  const centerAt = (pi: number): P3 => {
+    let c = pieceCenters[pi];
+    if (c) return c;
+    let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity, hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
+    const faceLoops = loops[pi];
+    for (let li = 0; li < faceLoops.length; li++) {
+      const ring = faceLoops[li];
+      for (let ui = 0; ui < ring.length; ui++) {
+        const cps = edgeCurves[ring[ui].index].controlPoints;
+        for (let ci = 0; ci < cps.length; ci++) {
+          const q = cps[ci];
+          if (q[0] < lo0) lo0 = q[0]; if (q[0] > hi0) hi0 = q[0];
+          if (q[1] < lo1) lo1 = q[1]; if (q[1] > hi1) hi1 = q[1];
+          if (q[2] < lo2) lo2 = q[2]; if (q[2] > hi2) hi2 = q[2];
+        }
+      }
+    }
+    c = lo0 <= hi0 ? [(lo0 + hi0) * 0.5, (lo1 + hi1) * 0.5, (lo2 + hi2) * 0.5] : pieces[pi].key;
+    pieceCenters[pi] = c;
+    return c;
+  };
+  const keyAt = (pi: number): P3 => pieces[pi].key;
+  const fallbackByKey = (group: readonly number[]) => clusterSortAxis(group, keyAt, 0, marchTol);
   const faceNames: string[] = [], byName = new Map<string, number[]>();
   pieces.forEach((p, i) => { const n = p.face.name ?? `${id}.face`, list = byName.get(n); if (list) list.push(i); else byName.set(n, [i]); });
   for (const [n, list] of byName) {
     if (list.length === 1) { faceNames[list[0]] = n; continue; }
-    // (By their points inside, a coordinate within marchTol counting as equal: a cylinder's two halves have one x
-    // to within rounding, and read exactly their order flipped from one Boolean to the next, the earlier boss's
-    // `side0#1` becoming `#2`; D282.)
-    [...list].sort((x, y) => keyOrder(pieces[x].key, pieces[y].key, marchTol)).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
+    clusterSortAxis(list, centerAt, 0, marchTol, fallbackByKey).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
   }
   if (names) names.forEach((n, i) => { if (n !== undefined) faceNames[i] = n; });
   const edgeList = edges.map((e, i) => {
@@ -3372,7 +3444,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
     return {
       id: e.id,
-      curve: e.curve ? { ...e.curve, id: e.id } : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined),
+      curve: edgeCurves[i],
       vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
       name: edgeName,
     };

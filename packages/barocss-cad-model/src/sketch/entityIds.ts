@@ -14,7 +14,7 @@ export interface SideTags { outer: string[]; regions?: string[][]; holes?: strin
 const ID = /^e(\d+)$/;
 /** How many sides (ids) a shape has: a rectangle's four, a circle's one, a slot's four, a Bézier curve's one, a polygon's points. */
 export function sidesOf(s: SketchShape): number {
-  return s.kind === 'rectangle' ? 4 : s.kind === 'circle' ? 1 : s.kind === 'slot' ? 4 : s.kind === 'bezier' ? 1 : s.points.length;
+  return s.kind === 'rectangle' ? 4 : s.kind === 'circle' ? 1 : s.kind === 'slot' ? 4 : s.kind === 'bezier' || s.kind === 'equation-curve' || s.kind === 'text' ? 1 : s.points.length;
 }
 /** The next id number after every id in the shapes. */
 export function nextIdOf(shapes: readonly SketchShape[]): number {
@@ -34,7 +34,8 @@ export function withIds(shapes: readonly SketchShape[], from = 1, protectedShape
     if (protectedShapes?.has(s)) return s;
     let out = s;
     // (As many as its sides: kept, an empty one — a side an edit made — given one; else all new.)
-    if (s.ids?.length !== sidesOf(s)) out = { ...out, ids: fresh(sidesOf(s)) };
+    if (s.kind === 'equation-curve' && s.ids?.length && s.ids.every(Boolean)) out = s;
+    else if (s.ids?.length !== sidesOf(s)) out = { ...out, ids: fresh(sidesOf(s)) };
     else if (s.ids.some(x => !x)) out = { ...out, ids: s.ids.map(x => x || fresh(1)[0]) };
     if (out.kind === 'polygon' && (out.circles?.length ?? 0) !== (out.circleIds?.length ?? 0)) out = { ...out, circleIds: fresh(out.circles?.length ?? 0) };
     return out;
@@ -43,7 +44,7 @@ export function withIds(shapes: readonly SketchShape[], from = 1, protectedShape
 
 /** The construction shapes (and open Bézier curves) of `shapes` with their side ids, numbered as `withIds(shapes)` (and so Finish's profile) numbers them: what a sketch node stores as `construction`. */
 export function withConstructionIds(shapes: readonly SketchShape[]): SketchShape[] {
-  return withIds(shapes).filter(s => s.construction || s.kind === 'bezier');
+  return withIds(shapes).filter(s => s.construction || s.kind === 'bezier' || s.kind === 'equation-curve');
 }
 
 /**
@@ -101,7 +102,12 @@ function ruleFields(r: SketchRule): [string, 'pt' | 'seg'][] {
  * by their segments' ends — a polygon saved as a rectangle runs from its lowest corner, whichever it was drawn from.
  */
 export function tagsOf(s: SketchShape, loop: readonly LoopSegment[]): string[] | null {
-  const ids = s.ids; if (!ids || ids.length !== sidesOf(s)) return null;
+  const ids = s.ids; if (!ids) return null;
+  if (s.kind === 'equation-curve') {
+    if (ids.length === loop.length && loop.length >= 1) return [...ids];
+    return ids.length === 1 && loop.length >= 1 ? loop.map((_, i) => i === 0 ? ids[0] : `${ids[0]}_${i}`) : null;
+  }
+  if (ids.length !== sidesOf(s)) return null;
   const P = cornersOf(s);
   if (!P || loop.length !== P.length) return loop.length === ids.length ? [...ids] : null;
   const n = P.length, key = (p: readonly unknown[]) => `${Number(p[0]).toFixed(6)},${Number(p[1]).toFixed(6)}`;
@@ -125,7 +131,7 @@ export function tagsOf(s: SketchShape, loop: readonly LoopSegment[]): string[] |
 export function cornersOf(s: SketchShape): [number, number][] | null {
   switch (s.kind) {
     case 'rectangle': return [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
-    case 'circle': case 'bezier': return null;
+    case 'circle': case 'bezier': case 'equation-curve': case 'text': return null;
     case 'slot': {
       const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1, n: [number, number] = [-(s.b[1] - s.a[1]) / l * s.r, (s.b[0] - s.a[0]) / l * s.r];
       return [[s.a[0] - n[0], s.a[1] - n[1]], [s.b[0] - n[0], s.b[1] - n[1]], [s.b[0] + n[0], s.b[1] + n[1]], [s.a[0] + n[0], s.a[1] + n[1]]];

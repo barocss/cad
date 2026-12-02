@@ -69,21 +69,37 @@ export const DocPlaneSchema = z.object({
 export const LineLoopSegmentSchema = z.object({
   kind: z.literal('line'),
   start: Dim2Schema,
+  end: Dim2Schema.optional(),
 }).strict();
 
 export const ArcLoopSegmentSchema = z.object({
   kind: z.literal('arc'),
   start: Dim2Schema,
+  end: Dim2Schema.optional(),
   center: Dim2Schema,
   direction: z.enum(['ccw', 'cw']),
 }).strict();
 
+export const NurbsLoopSegmentSchema = z.object({
+  kind: z.literal('nurbs'),
+  start: Dim2Schema,
+  degree: z.number().int().min(1).max(5),
+  knots: z.array(FiniteNumberSchema).min(4),
+  controlPoints: z.array(Dim2Schema).min(2).max(16),
+  weights: z.array(PositiveNumberSchema).optional(),
+}).strict();
+
+export const EquationCurveRangeUnitSchema = z.enum(['mm', 'cm', 'm', 'in', 'ft', 'deg', 'rad']);
+export const EquationCurveCloseModeSchema = z.enum(['none', 'chord', 'x-axis', 'y-axis']);
+
 export const LoopSegmentSchema = z.discriminatedUnion('kind', [
   LineLoopSegmentSchema,
   ArcLoopSegmentSchema,
+  NurbsLoopSegmentSchema,
 ]);
 
 export const LoopSchema = z.array(LoopSegmentSchema).min(2);
+export const OpenCapableLoopSchema = z.array(LoopSegmentSchema).min(1);
 export const LoopsSchema = z.array(LoopSchema);
 
 const OpenUnitFractionSchema = z.number().finite().gt(0).lt(1);
@@ -188,6 +204,12 @@ export const SweepStepSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const FontSourceSchema = z.union([
+  z.object({
+    blob: z.string().regex(/^[a-f0-9]{64}$/),
+    filename: z.string().max(256).refine(s => s.trim().length > 0 && !s.includes('\0')),
+    source: z.string().max(4096).refine(s => !s.includes('\0')).optional(),
+    license: z.string().max(65536).refine(s => !s.includes('\0')).optional(),
+  }).strict(),
   z.object({ kind: z.literal('bundled'), family: z.string().min(1), style: z.string().optional() }),
   z.object({ kind: z.literal('inline'), name: z.string().min(1), base64: z.string().min(1) }),
   z.object({ kind: z.literal('blob'), name: z.string().min(1), hash: z.string().min(1) }),

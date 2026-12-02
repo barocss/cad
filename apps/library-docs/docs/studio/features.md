@@ -60,10 +60,15 @@ must fit inside the selected face with positive web thickness remaining under cu
 | Command | What it makes |
 |---|---|
 | **Extrude** (<kbd>E</kbd>) | Pulls a flat face or a finished sketch along its normal: join, a new body, or a cut to a distance or through all |
+| **Thin extrude** | Pulls a constant-thickness wall from an open curve (line, arc, polyline, spline) or closed outer loop, with side, end-cap, extent (`blind`, `symmetric`, `two-sided`, `to-object`), draft and boolean options |
 | **Revolve** | Turns a finished sketch about an axis: a sketch axis or a straight edge you click |
 | **Sweep** | Carries a finished sketch along a curve, square to it as it goes |
 | **Pipe** | Carries a finished sketch along a run, a bend and a run |
 | **Loft** | A solid through two or more sketches on parallel planes (<kbd>Shift</kbd>-click to pick them) |
+
+### Thin extrude
+
+**Thin extrude** creates constant-thickness walls from either open sketch chains (lines, circular arcs, polylines, splines, or direct NURBS curves) or closed outer sketch loops without holes. Set positive **Thickness** (`wallThickness`), **Side** (**One side**, **Other side**, or **Symmetric**), open **End cap** (**Miter**, **Round**, or **Square**), **Extent** (**Distance**, **Symmetric**, **Two sides**, or **To object**), optional **Start offset** and **Draft** angles, and **Operation** (**New body**, **Join**, **Cut**, or **Intersect**). An open chain stays open without closing back onto its start point, and existing `thin` mode on `extrude` follows the same offset and validation rules.
 
 In **Loft**, **Guide (copied)** selects one polynomial direct curve. A general B-spline guide (degree 1–5) takes
 2–8 ruled sections on parallel planes and must pass through a vertex of each section. The guide is copied; later
@@ -250,8 +255,9 @@ says (see [Shop rows](/studio/rows)):
 
 ### Sheet metal
 
-- **Sheet plate** and **Sheet profile** start a sheet-metal part. **Flange** adds a bend along a straight edge, and
-  **Corner relief** cuts a corner free.
+- **Sheet plate** and **Sheet profile** start a sheet-metal part. **Flange** adds a bend along a straight edge,
+  **Path flange** sweeps a flange along connected lines and tangent arcs, **Bead** forms a stiffening rib along a
+  path on a planar sheet face, and **Corner relief** cuts a corner free.
 - **The sheet's rules.** Each part carries its thickness, its bends' inner radius and its K-factor.
   - The prefilled rules (1.5 mm, R = T, K 0.5) are estimates, not material data, and their labels say so.
   - A bend table you load (the `bend` rows; see [Shop rows](/studio/rows)) gives each bend's K instead.

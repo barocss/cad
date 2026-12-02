@@ -1,8 +1,7 @@
 import { evaluateCurve, type FlatSegment } from '@barocss/cad';
 
 const f2 = (v: number) => String(Math.round(v * 1000) / 1000);
-/** A loop as SVG path data, y flipped (the flat's y goes up) within a box `h` high. */
-export function flatLoopPath(segs: readonly FlatSegment[], h: number): string {
+function flatPath(segs: readonly FlatSegment[], h: number, close: boolean): string {
   const p = (x: number, y: number) => `${f2(x)} ${f2(h - y)}`;
   let d = '';
   segs.forEach((s, i) => {
@@ -21,5 +20,10 @@ export function flatLoopPath(segs: readonly FlatSegment[], h: number): string {
     const lo = s.knots[0], hi = s.knots[s.knots.length - 1];
     for (let k = 0; k <= 64; k++) { const q = evaluateCurve(curve, lo + (hi - lo) * k / 64); d += (i || k ? 'L' : 'M') + p(q[0], q[1]); }
   });
-  return d + 'Z';
+  return close ? d + 'Z' : d;
 }
+
+/** A loop as SVG path data, y flipped (the flat's y goes up) within a box `h` high. */
+export const flatLoopPath = (segs: readonly FlatSegment[], h: number): string => flatPath(segs, h, true);
+/** An open form centerline/lance path as SVG path data, y flipped within a box `h` high. */
+export const flatOpenPath = (segs: readonly FlatSegment[], h: number): string => flatPath(segs, h, false);

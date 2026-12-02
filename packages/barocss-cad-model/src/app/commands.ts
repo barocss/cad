@@ -13,6 +13,7 @@ import { deleteFaceCommand } from './deleteFaceCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
+import { removeHistoryCommand } from './removeHistoryCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
@@ -30,6 +31,7 @@ import type { SewSnapshot } from '../engine/sew';
 import { thickenCommand } from './thickenCommand';
 import type { ThickenSnapshot } from '../engine/thicken';
 import { textCommand } from './textCommand';
+import { explodeTextCommand } from './explodeTextCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
@@ -44,7 +46,7 @@ import {
 import { textReliefCommand } from './textReliefCommand';
 import { profileReliefCommand } from './profileReliefCommand';
 import { alignCommand, bindSnapCopyDuplicator, centerBetweenFacesCommand, distributeCommand, snapMoveCommand } from './alignCommand';
-import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, invertSelectionCommand } from './selectionTools';
+import { selectEdgeLoopCommand, selectBoundaryEdgesCommand, selectSharpEdgesCommand, invertSelectionCommand } from './selectionTools';
 import { placeOnFaceCommand } from './placeOnFaceCommand';
 import { planeAlongPathCommand } from './planeAlongPathCommand';
 import { extendedConstructionPlaneCommands } from './constructionPlaneCommands';
@@ -607,6 +609,7 @@ const allCommands: Command[] = [
   ...connectorCommands,
   ...weldmentCommands,
   textCommand,
+  explodeTextCommand,
   thickenCommand,
   sewCommand,
   textReliefCommand,
@@ -1297,12 +1300,14 @@ const allCommands: Command[] = [
   { id: 'measure', label: 'Measure', icon: 'cad-measure', hint: 'Distances, angles and sizes between picked faces and edges', shortcut: 'Shift M', group: 'inspect', keywords: 'distance dimension', available: () => ok, action: 'measure' },
   selectEdgeLoopCommand,
   selectBoundaryEdgesCommand,
+  selectSharpEdgesCommand,
   invertSelectionCommand,
   ATTACHED_RIB,
   ...enclosureCommands,
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,
+  removeHistoryCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

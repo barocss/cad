@@ -340,7 +340,8 @@ export class GpuRenderer implements ViewRenderer {
   private applyLook(): void {
     const t = this.theme, r = this.settings, env = r?.environment;
     this.viewer.setBackground(env ? { top: env.top, bottom: env.bottom } : { top: t.bgTop, bottom: t.bgBottom });
-    this.viewer.grid = { visible: env ? env.grid : true, cell: 10, major: 5, color: t.grid, opacity: t.gridOpacity };
+    this.desiredGridVisible = env ? env.grid : true;
+    this.viewer.grid = { visible: this.desiredGridVisible && !this.tiltedUpActive, cell: 10, major: 5, color: t.grid, opacity: t.gridOpacity };
     for (const b of this.bodies) {
       if (b.edges) { b.edges.material = { color: t.edge }; b.edges.visible = env ? env.edges : true; }
       this.paint(b, new Map()); b.state = '';
@@ -1044,8 +1045,7 @@ export class GpuRenderer implements ViewRenderer {
     if (modeChanged || !this.view) this.setState(view);
     const lineOnly = lineDisplayMode(this.displayMode.effective);
     const v = this.viewer, w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    camera.aspect = w / Math.max(1, h);
-    Object.assign(v.camera, { position: camera.eye(), target: [...camera.target], up: [0, 0, 1], fovY: (camera.fovY * 180) / Math.PI, projection: camera.ortho ? 'orthographic' : 'perspective' });
+    this.syncCameraToViewer(camera, w, h);
     const b = this.bounds(), { size, radius: aoRadius } = aoRadiusOfBounds(b);
     const r = this.settings;
     if (r) {
@@ -1207,9 +1207,66 @@ export class GpuRenderer implements ViewRenderer {
   }
 
   /** The viewer's camera as the studio camera stands (picks may come between frames). */
+  private desiredGridVisible = true;
+  private tiltedUpActive = false;
+  private tiltedGroundGrid: Mesh[] | null = null;
+
+  private ensureTiltedGroundGrid(): Mesh[] {
+    if (this.tiltedGroundGrid) return this.tiltedGroundGrid;
+    const step = 10, half = 200;
+    const minorPos: number[] = [], minorIdx: number[] = [];
+    for (let v = -half; v <= half; v += step) {
+      if (v === 0) continue;
+      const baseX = minorPos.length / 3;
+      minorPos.push(-half, v, 0, half, v, 0);
+      minorIdx.push(baseX, baseX + 1);
+      const baseY = minorPos.length / 3;
+      minorPos.push(v, -half, 0, v, half, 0);
+      minorIdx.push(baseY, baseY + 1);
+    }
+    const opts = { pickable: false, castShadow: false, receiveShadow: false, cap: false, clipped: false, bounded: false } as const;
+    const minor = this.viewer.add(
+      { positions: new Float32Array(minorPos), indices: new Uint32Array(minorIdx), topology: 'lines' },
+      { ...opts, name: 'free-orbit-grid-minor', material: { color: '#787e88', opacity: 0.28, unlit: true, lineWidth: 1 } },
+    );
+    const axisX = this.viewer.add(
+      { positions: new Float32Array([-half, 0, 0, half, 0, 0]), indices: new Uint32Array([0, 1]), topology: 'lines' },
+      { ...opts, name: 'free-orbit-grid-x', material: { color: '#d96459', opacity: 0.75, unlit: true, lineWidth: 1.5 } },
+    );
+    const axisY = this.viewer.add(
+      { positions: new Float32Array([0, -half, 0, 0, half, 0]), indices: new Uint32Array([0, 1]), topology: 'lines' },
+      { ...opts, name: 'free-orbit-grid-y', material: { color: '#58b868', opacity: 0.75, unlit: true, lineWidth: 1.5 } },
+    );
+    for (const m of [minor, axisX, axisY]) m.pickTransparent = true;
+    this.tiltedGroundGrid = [minor, axisX, axisY];
+    return this.tiltedGroundGrid;
+  }
+
+  private syncCameraToViewer(camera: OrbitCamera, w = this.canvas.clientWidth, h = this.canvas.clientHeight): void {
+    camera.aspect = w / Math.max(1, h);
+    const { eye, up } = camera.basis();
+    const tilted = Math.hypot(up[0], up[1]) > 1e-4 || up[2] < 0.999;
+    this.tiltedUpActive = tilted;
+    Object.assign(this.viewer.camera, {
+      position: eye,
+      target: [...camera.target],
+      up: tilted ? [...up] : [0, 0, 1],
+      fovY: (camera.fovY * 180) / Math.PI,
+      projection: camera.ortho ? 'orthographic' : 'perspective',
+    });
+    if (tilted) {
+      if (this.viewer.grid.visible) this.viewer.grid.visible = false;
+      const show = this.desiredGridVisible;
+      const gridMeshes = show ? this.ensureTiltedGroundGrid() : this.tiltedGroundGrid;
+      if (gridMeshes) for (const m of gridMeshes) m.visible = show;
+    } else {
+      if (this.viewer.grid.visible !== this.desiredGridVisible) this.viewer.grid.visible = this.desiredGridVisible;
+      if (this.tiltedGroundGrid) for (const m of this.tiltedGroundGrid) m.visible = false;
+    }
+  }
+
   private sync(camera: OrbitCamera): void {
-    camera.aspect = this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
-    Object.assign(this.viewer.camera, { position: camera.eye(), target: [...camera.target], up: [0, 0, 1], fovY: (camera.fovY * 180) / Math.PI, projection: camera.ortho ? 'orthographic' : 'perspective' });
+    this.syncCameraToViewer(camera);
   }
 
   /** The box around the bodies and the direct curves and surfaces. */
@@ -1649,8 +1706,13 @@ export class GpuRenderer implements ViewRenderer {
   /** The frame as drawn, as a PNG. */
   async capture(): Promise<Blob> {
     const img = await this.viewer.capture(), c = new OffscreenCanvas(img.width, img.height);
-    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
-    return c.convertToBlob({ type: 'image/png' });
+    try {
+      c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+      return await c.convertToBlob({ type: 'image/png' });
+    } finally {
+      c.width = 0;
+      c.height = 0;
+    }
   }
 
   dispose(): void { this.recovery.dispose(); this.setPrintDisplay(null); this.setCamDisplay(null); this.setAnnotationDrawings(null); this.viewer.dispose(); }

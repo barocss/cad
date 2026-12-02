@@ -57,7 +57,8 @@ function StudioShell() {
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
-    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, setOrtho, setToast,
+    robotMotion, chatAndHealth, featureDiagnostic, aiRuntime, inspection, modelWheelZoom, navigationPreferences, mouseGesturePreferences, spacePanActive, spacePanProps, setOrtho, setToast,
+    selectSketchTool, toggleSketchConstruction, lastRepeatableTarget, invokeGestureCommand, gestureSlotAvailability,
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
@@ -79,7 +80,7 @@ function StudioShell() {
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, discardRouteRef,
     setRoutePhase, changeRouteMove, selectRouteBundle, createRoute, previewRoute, applyRoute,
     discardRoute, detachRoute, previewMode, choosePreview,
-    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint,
+    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint, printFaceControls,
     camOptions, patchCam, camState, clearanceNear, setClearanceNear, clearanceReason, clearanceLabels,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
     pmiReason, pmiSheet, setMouldSpread,
@@ -116,6 +117,13 @@ function StudioShell() {
       inspectionTransaction={inspection.transaction}
       onInspectionCamera={inspection.observeCamera}
       reverseWheelZoom={modelWheelZoom?.enabled}
+      navigationPreferences={navigationPreferences.preferences}
+      mouseGesturePreferences={mouseGesturePreferences.preferences}
+      onInvokeGestureCommand={invokeGestureCommand}
+      gestureSlotAvailability={gestureSlotAvailability}
+      gestureLastCommandLabel={lastRepeatableTarget?.label ?? null}
+      spacePan={spacePanProps}
+      spacePanActive={spacePanActive}
       ref={viewport}
       onProjectionChange={setOrtho}
       onRecoveryNotice={next => setToast(current => viewportRecoveryToast(current, next))}
@@ -125,11 +133,14 @@ function StudioShell() {
       onBackend={setViewBackend}
       modelUnavailable={modelUnavailable}
       bodies={cageInputActive ? cageEd.shown(shownBodies) : viewBodies}
+      bodyNames={c.bodyNames}
+      dragSelectMode={c.dragSelectMode}
       modelSelection={modelSelection}
       ghost={viewportGhost}
       docGhostBodies={docGhostBodies}
       bodyOpacities={bodyOpacities}
       sketch={sketch}
+      sketchParameters={doc.parameters}
       curvatureComb={directCurvature.overlay ?? edgeInspection.comb}
       constructionPlanes={constructionPlanes}
       continuityLocation={edgeInspection.location}
@@ -379,6 +390,10 @@ function StudioShell() {
           exchange={{
             stl: askStlExport,
             threeMf: exportThreeMf,
+            sendToSlicer: {
+              run: async () => { await modelExports.sendToSlicer(); },
+              disabled: modelExports.slicerBusy,
+            },
             step: exportStepFile,
             releaseBundle: { run: () => modelExports.exportReleaseBundle(), disabled: modelExports.releaseBundleBusy },
             editableCopy: modelExports.editableCopy,
@@ -401,6 +416,8 @@ function StudioShell() {
               workspace={workspace}
               sketch={sketch}
               setSketch={setSketch}
+              onSelectSketchTool={selectSketchTool}
+              onToggleConstruction={toggleSketchConstruction}
               clearSketchProfile={sketchSession.sketchActions.clearSketchProfile}
               sketchWorkspace={{ request: requestSketchWorkspace, rememberFocus: workspaceModeExit.rememberFocus }}
               command={{ ctx, current: fresh && !busy && !variants.showing && !instanceSel.length, activeId: active && filletType(active.cmd.id) ? 'fillet' : active?.cmd.id ?? null, startTool, toolDragStart, toolDragEnd }}
@@ -454,7 +471,7 @@ function StudioShell() {
           <PreviewSection
             mode={previewMode}
             onMode={choosePreview}
-            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint }}
+            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls }}
             cam={{ options: camOptions, onOptions: patchCam, state: camState, reason: camReason }}
             clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
             analysis={{

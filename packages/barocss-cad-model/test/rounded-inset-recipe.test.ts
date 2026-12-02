@@ -214,7 +214,9 @@ test('source width admission checks the typed width before rounding it at the so
     const at = ([u, v]: P2): P2 => [x + u, v];
     const translated = { ...source, segments: source.segments.map(segment => segment.kind === 'line'
       ? { ...segment, start: at(segment.start as P2) }
-      : { ...segment, start: at(segment.start as P2), center: at(segment.center as P2) }) };
+      : segment.kind === 'arc'
+        ? { ...segment, start: at(segment.start as P2), center: at(segment.center as P2) }
+        : segment) };
     assert.throws(() => resizeRoundedInsetSource(translated, 4.01),
       error => isRefusal(error, 'BAD_REFERENCE') && error.details?.roundedInsetSourceRadius === 2);
     const changed = resizeRoundedInsetSource(translated, 4.010001);

@@ -18,7 +18,7 @@ export type HiddenCursorHit = PeekHiddenTarget & {
 
 const EPS = 1e-8;
 
-function rayIntersectsAabb(origin: Vec3, dir: Vec3, min: readonly number[], max: readonly number[], maxDist: number): boolean {
+export function rayIntersectsAabb(origin: Vec3, dir: Vec3, min: readonly number[], max: readonly number[], maxDist: number): boolean {
   let tMin = 0;
   let tMax = maxDist;
   for (let axis = 0; axis < 3; axis++) {
@@ -74,7 +74,7 @@ function rayMeshHitDistance(origin: Vec3, dir: Vec3, mesh: DisplayMesh, bestSoFa
   return hit ? best : null;
 }
 
-function transformPoint(m: ArrayLike<number>, p: Vec3): Vec3 {
+export function transformPoint(m: ArrayLike<number>, p: Vec3): Vec3 {
   return [
     m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
     m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
@@ -82,7 +82,7 @@ function transformPoint(m: ArrayLike<number>, p: Vec3): Vec3 {
   ];
 }
 
-function transformDir(m: ArrayLike<number>, d: Vec3): Vec3 {
+export function transformDir(m: ArrayLike<number>, d: Vec3): Vec3 {
   return [
     m[0] * d[0] + m[4] * d[1] + m[8] * d[2],
     m[1] * d[0] + m[5] * d[1] + m[9] * d[2],
@@ -90,7 +90,7 @@ function transformDir(m: ArrayLike<number>, d: Vec3): Vec3 {
   ];
 }
 
-function rayInLocalSpace(origin: Vec3, dir: Vec3, matrix: ArrayLike<number>): { origin: Vec3; dir: Vec3; scale: number } | null {
+export function rayInLocalSpace(origin: Vec3, dir: Vec3, matrix: ArrayLike<number>): { origin: Vec3; dir: Vec3; scale: number } | null {
   const inv = invert(Float64Array.from(matrix));
   if (!inv) return null;
   const localOrigin = transformPoint(inv, origin);

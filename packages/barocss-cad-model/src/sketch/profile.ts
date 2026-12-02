@@ -9,7 +9,9 @@ import type { FixedTriangleSeed } from './fixedTriangleLength';
 import { endpointPerpendicular, endpointRuleProblem } from './endpointPerpendicular';
 
 export type P2 = [number, number];
-export type LoopSegment = { kind: 'line'; start: P2 } | { kind: 'arc'; start: P2; center: P2; direction: 'ccw' | 'cw' };
+export type LoopSegment =
+  | { kind: 'line'; start: P2; end?: P2 }
+  | { kind: 'arc'; start: P2; end?: P2; center: P2; direction: 'ccw' | 'cw' };
 
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0];
@@ -70,6 +72,19 @@ export function outlineSegments(points: P2[], bulges: number[] | undefined): Loo
     // The centre is kept at full precision: the kernel requires both ends on one circle within 1e-7 mm.
     return { kind: 'arc', start, center: arc.center, direction: b > 0 ? 'ccw' : 'cw' };
   });
+}
+
+export function openOutlineSegments(points: P2[], bulges: number[] | undefined): LoopSegment[] {
+  const out: LoopSegment[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const start = points[i], end = points[i + 1], b = bulges?.[i] ?? 0;
+    if (!b) out.push({ kind: 'line', start, end });
+    else {
+      const arc = arcOf(start, end, b);
+      out.push({ kind: 'arc', start, end, center: arc.center, direction: b > 0 ? 'ccw' : 'cw' });
+    }
+  }
+  return out;
 }
 
 /** A straight slot: two centres, a width; semicircular ends. */

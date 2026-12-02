@@ -106,7 +106,7 @@ export type WorkerRequest =
   | { type: 'mould'; id: number; doc: WireDoc; revision: number; halves: boolean; mould: StudioDoc['mould'] }
   | { type: 'proposalDiff'; id: number; doc: WireDoc; proposed: WireDoc; revision: number; key: { revision: string; proposal: string }; review?: Proposal }
   | { type: 'proposalDrawingCallouts'; id: number; doc: WireDoc; proposed: WireDoc }
-  | { type: 'stl'; id: number; doc: WireDoc; key: string; options?: { segmentsPerQuarter: number } }
+  | { type: 'stl'; id: number; doc: WireDoc; key: string; options?: Parameters<typeof stlFor>[2] }
   | { type: 'step'; id: number; doc: WireDoc; metadata: StepMetadata; name: string; meshes?: 'auto' | 'tessellated' | 'planar'; rootScope?: StudioStepRootScope }
   | { type: 'editableStepCopy'; id: number; doc: WireDoc }
   /** A STEP file's meshes when it holds nothing else (R3.5), for the repair gate. */

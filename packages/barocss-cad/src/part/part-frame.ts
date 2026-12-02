@@ -3,7 +3,7 @@
 // `boolean` and its other values through a function-level import (the Boolean stays in part-model.ts, where `frk-6-ordered-trim.test`'s coverage trap observes it).
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { loopArea, loopPerimeter, type EndCapReport, type GussetReport, type WeldmentSeam } from '../frame-sheet/frame-weldment.js';
-import { type Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { curveTolerance, locateInRegion, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { FRAME_ANCHORS, anchorPoint, frameSection, isFrameSectionError, loopBox, type FrameAnchor, type FrameEndReport, type FrameMemberReport, type FrameNotchReport, type FrameSectionSpec } from '../frame-sheet/frame-section.js';
@@ -233,7 +233,9 @@ function mirroredShape(s: MemberShape): MemberShape {
     ...(s.box ? { box: { min: [-s.box.max[0], s.box.min[1]] as XY, max: [-s.box.min[0], s.box.max[1]] as XY } } : {}), label: `${s.label}, mirrored` };
 }
 function mirrorSegment(g: ProfileSegmentInput): ProfileSegmentInput {
-  return g.kind === 'line' ? { kind: 'line', start: [-g.start[0], g.start[1]] } : { kind: 'arc', start: [-g.start[0], g.start[1]], center: [-g.center[0], g.center[1]], direction: g.direction === 'ccw' ? 'cw' : 'ccw' };
+  if (g.kind === 'line') return { kind: 'line', start: [-g.start[0], g.start[1]] };
+  if (g.kind === 'arc') return { kind: 'arc', start: [-g.start[0], g.start[1]], center: [-g.center[0], g.center[1]], direction: g.direction === 'ccw' ? 'cw' : 'ccw' };
+  return { ...g, start: [-g.start[0], g.start[1]], controlPoints: g.controlPoints.map(p => [-p[0], p[1]] as XY) };
 }
 const samePoint = (x: Point, y: Point): boolean => len(sub(x, y)) <= MEMBER_MIN_MM;
 /**
@@ -604,7 +606,10 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
 function withinEnvelope(P: MemberPlace, start: Point, point: Point): boolean {
   const v = sub(point, start), xy: XY = [dot(v, P.F.x) + P.q[0], dot(v, P.F.y) + P.q[1]];
   const outer: CurveSegment2[] = buildProfileLoop(P.shape.outer, { maximumSegments: 1024 }).segments.map(s => s.kind === 'line'
-    ? { kind: 'line', a: [...s.start], b: [...s.end] } : { kind: 'arc', c: [...s.center], r: s.radius, t0: s.startAngle, sweep: s.sweep });
+    ? { kind: 'line', a: [...s.start], b: [...s.end] }
+    : s.kind === 'arc'
+      ? { kind: 'arc', c: [...s.center], r: s.radius, t0: s.startAngle, sweep: s.sweep }
+      : (() => { throw new BrepError('INPUT', 'withinEnvelope requires line or arc section'); })());
   return locateInRegion(xy, { outer, holes: [] }, curveTolerance([outer])) !== 'out';
 }
 /** Move the actual cut planes, with matching report planes. gap is always the complete authored joint clearance. */

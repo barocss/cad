@@ -8,6 +8,10 @@ import type { SketchShape } from './types';
 import { refusal } from '../engine/refusal';
 import { bandProfile } from './band';
 import { bezierError } from './bezier';
+import { evaluateEquationCurveShape } from './equationCurve';
+import { loopOf } from './loops';
+import { explodeSketchTextItemsToLoops } from '../engine/font/explode';
+import { explodeSketchTextShape } from './explodeText';
 
 export const SKETCH_DXF_VERSION = 'cad-studio-sketch-dxf-v1';
 
@@ -45,8 +49,36 @@ function loopEntity(segments: readonly { kind: 'line' | 'arc'; start: DxfXY; cen
   return { type: 'lwpolyline', points, ...(bulges.some(b => b !== 0) ? { bulges } : {}), closed: true, layer };
 }
 
-function docLoop(segs: readonly LoopSegment[], parameters: Readonly<Record<string, number>>, layer: string): DxfEntity {
-  return loopEntity(segs.map(s => s.kind === 'line' ? { kind: 'line' as const, start: point(s.start, parameters) } : { kind: 'arc' as const, start: point(s.start, parameters), center: point(s.center, parameters), direction: s.direction }), layer);
+function docLoopEntities(segs: readonly LoopSegment[], parameters: Readonly<Record<string, number>>, layer: string): DxfEntity[] {
+  if (!segs.some(s => s.kind === 'nurbs')) {
+    return [loopEntity(segs.map(s => {
+      if (s.kind === 'line') return { kind: 'line' as const, start: point(s.start, parameters) };
+      if (s.kind === 'arc') return { kind: 'arc' as const, start: point(s.start, parameters), center: point(s.center, parameters), direction: s.direction };
+      throw new Error('Unexpected segment kind');
+    }), layer)];
+  }
+  const out: DxfEntity[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.kind === 'nurbs') {
+      out.push({
+        type: 'spline',
+        degree: s.degree,
+        knots: [...s.knots],
+        control: s.controlPoints.map(p => point(p, parameters)),
+        weights: [...(s.weights ?? s.controlPoints.map(() => 1))],
+        layer,
+      });
+    } else if (s.kind === 'line') {
+      const next = segs[(i + 1) % segs.length];
+      out.push({ type: 'lwpolyline', points: [point(s.start, parameters), point(next.start, parameters)], closed: false, layer });
+    } else {
+      const next = segs[(i + 1) % segs.length];
+      const a = point(s.start, parameters), b = point(next.start, parameters), c = point(s.center, parameters);
+      out.push({ type: 'lwpolyline', points: [a, b], bulges: [bulgeOf(a, b, c, s.direction !== 'cw'), 0], closed: false, layer });
+    }
+  }
+  return out;
 }
 
 function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
@@ -62,6 +94,28 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
     const degree = shape.poles.length - 1;
     out.push({ type: 'spline', degree, knots: [...Array(degree + 1).fill(0), ...Array(degree + 1).fill(1)],
       control: shape.poles.map(p => [p[0], p[1]]), weights: shape.poles.map(() => 1), layer });
+  } else if (shape.kind === 'equation-curve') {
+    const ev = evaluateEquationCurveShape(shape);
+    if (!ev.ok) throw new Error(ev.error);
+    const { curve2, segments, closedProfile } = ev.result;
+    if (closedProfile) {
+      for (const s of segments) {
+        if (s.kind === 'nurbs') out.push({ type: 'spline', degree: s.degree, knots: [...s.knots], control: s.controlPoints.map(p => [p[0], p[1]]), weights: [...s.weights], layer });
+      }
+      for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        if (s.kind === 'line') {
+          const next = segments[(i + 1) % segments.length];
+          out.push({ type: 'lwpolyline', points: [[s.start[0], s.start[1]], [next.start[0], next.start[1]]], closed: false, layer });
+        }
+      }
+    } else {
+      out.push({ type: 'spline', degree: curve2.degree, knots: [...curve2.knots], control: curve2.controlPoints.map(p => [p[0], p[1]]), weights: [...curve2.weights], layer });
+    }
+  }
+  else if (shape.kind === 'text') {
+    const exploded = explodeSketchTextShape(shape);
+    for (const poly of exploded.shapes) constructionEntities({ ...poly, construction: true }, out);
   }
   else if (shape.points.length >= 2) {
     const n = shape.points.length, bulges = shape.bulges?.slice(0, n);
@@ -73,16 +127,27 @@ function constructionEntities(shape: SketchShape, out: DxfEntity[]): void {
 /** A sketch node as a DXF document in its plane's coordinates (mm). */
 export function sketchDxfDocument(sketch: SketchNode, parameters: Readonly<Record<string, number>>): DxfDocument {
   // (A band sketch is drawn as the loop it makes, its construction sources as reference shapes.)
-  const node = bandProfile(sketch, parameters) as Exclude<SketchNode, { profile: 'band' }>;
   const entities: DxfEntity[] = [];
+  if (sketch.profile === 'text') {
+    const expanded = explodeSketchTextItemsToLoops(sketch.texts, parameters);
+    entities.push(...docLoopEntities(expanded.segments, parameters, 'PROFILE'));
+    for (const r of expanded.regions) entities.push(...docLoopEntities(r, parameters, 'PROFILE'));
+    for (const h of expanded.holes) entities.push(...docLoopEntities(h, parameters, 'HOLES'));
+    for (const c of (sketch.construction ?? []) as SketchShape[]) if (c && typeof c === 'object' && 'kind' in c) constructionEntities(c, entities);
+    return { units: 'mm', linetypes: LINETYPES, layers: LAYERS, entities };
+  }
+  const node = bandProfile(sketch, parameters) as Exclude<SketchNode, { profile: 'band' | 'text' }>;
   if (node.profile === 'rectangle') {
     const [x0, y0] = point(node.min, parameters), [x1, y1] = point(node.max, parameters);
     entities.push({ type: 'lwpolyline', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], closed: true, layer: 'PROFILE' });
   } else if (node.profile === 'circle') entities.push({ type: 'circle', center: point(node.center, parameters), radius: value(node.radius, parameters), layer: 'PROFILE' });
-  else if (node.profile === 'polygon') entities.push({ type: 'lwpolyline', points: node.points.map(p => point(p, parameters)), closed: true, layer: 'PROFILE' });
-  else entities.push(docLoop(node.segments, parameters, 'PROFILE'));
-  for (const r of node.regions ?? []) entities.push(docLoop(r, parameters, 'PROFILE'));
-  for (const h of node.holes ?? []) entities.push(docLoop(h, parameters, 'HOLES'));
+  else if (node.profile === 'polygon') entities.push({ type: 'lwpolyline', points: node.points.map(p => point(p, parameters)), closed: node.closed !== false, layer: 'PROFILE' });
+  else if (node.profile === 'curve') {
+    const ctrl = node.curves.flatMap(cur => cur.controlPoints.map(([x, y]) => point([x, y], parameters)));
+    if (ctrl.length >= 2) entities.push({ type: 'lwpolyline', points: ctrl, closed: node.closed === true, layer: 'PROFILE' });
+  } else entities.push(...docLoopEntities(loopOf(node, parameters), parameters, 'PROFILE'));
+  for (const r of node.regions ?? []) entities.push(...docLoopEntities(r, parameters, 'PROFILE'));
+  for (const h of node.holes ?? []) entities.push(...docLoopEntities(h, parameters, 'HOLES'));
   for (const c of (node.construction ?? []) as SketchShape[]) if (c && typeof c === 'object' && 'kind' in c) constructionEntities(c, entities);
   return { units: 'mm', linetypes: LINETYPES, layers: LAYERS, entities };
 }

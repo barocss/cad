@@ -13,6 +13,7 @@ interface Props {
   onUseOutline?(asReferences: boolean): void;
   onLinkedInset?(insetMM: number): string | undefined;
   onToCurves?(): void;
+  onExplodeText?(): void;
 }
 
 function revealOffsetField(input: HTMLInputElement | null) {
@@ -24,7 +25,8 @@ function revealOffsetField(input: HTMLInputElement | null) {
 
 /** Owns outline-tool inputs, focus and draft-scoped refusals, not accepted-document changes.
  * Keep mounted for the sketch panel's whole lifetime, including temporarily unavailable tools. */
-export function SketchOutlineTools({ sketch, onOffset, onUseOutline, onLinkedInset, onToCurves }: Props) {
+export function SketchOutlineTools({ sketch, onOffset, onUseOutline, onLinkedInset, onToCurves, onExplodeText }: Props) {
+  const hasSketchText = sketch.shape?.kind === 'text' || (sketch.done ?? []).some(s => s.kind === 'text');
   const [offsetBy, setOffsetBy] = useState('2');
   const [offsetRefusal, setOffsetRefusal] = useState<{ draft: SketchState; raw: string; message: string } | null>(null);
   const offsetErrorId = useId();
@@ -88,6 +90,10 @@ export function SketchOutlineTools({ sketch, onOffset, onUseOutline, onLinkedIns
         </div>}
         {insetError && <p id={insetErrorId} className="sk-band-err" role="alert">{insetError.message}</p>}
         {offsetError && <p id={offsetErrorId} className="sk-band-err" role="alert">{offsetError}</p>}
+      </>}
+      {hasSketchText && onExplodeText && <>
+        <div className="card-title" style={{ marginTop: 10 }}>TEXT</div>
+        <Button variant="ghost" aria-label="Explode text to curves" data-tip="Explode text" data-tip-focus data-tip-desc="Convert sketch text entities into editable closed curves (outer contours and holes)" onClick={onExplodeText}>Explode text to curves</Button>
       </>}
       {onToCurves && <>
         <div className="card-title" style={{ marginTop: 10 }}>CURVES</div>

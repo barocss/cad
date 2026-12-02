@@ -277,3 +277,28 @@ test('CLI export-snapshot produces deterministic typed metrics, topology counts,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('barocss-cad CLI exposes thin-extrude command schema and checks open+closed thin-extrude .bcad docs', async () => {
+  const cmdRes = runBin(['commands', '--schemas']);
+  assert.equal(cmdRes.status, 0, cmdRes.stderr || cmdRes.stdout);
+  const schemaOut = JSON.parse(cmdRes.stdout);
+  const thinSchema = schemaOut.modelingCommands?.find((c: { id: string }) => c.id === 'thin-extrude');
+  assert.ok(thinSchema, 'expected thin-extrude in commands --schemas');
+
+  let doc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'polygon', points: [[0, 0], [30, 0], [30, 20]], closed: false });
+  doc = withNode(doc, { kind: 'thin-extrude', sketch: 0, wallThickness: 3, wallSide: 'symmetric', endCap: 'round', extent: 'blind', height: 12 });
+  const snap = buildDocSnapshot(doc);
+  assert.equal(snap.ok, true);
+  assert.equal(snap.bodies.length, 1);
+  assert.equal(snap.bodies[0].topology.brepValid, true);
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cli-thin-'));
+  try {
+    const file = join(dir, 'thin.bcad');
+    await import('node:fs/promises').then(fs => fs.writeFile(file, encodeStudioFile(doc)));
+    const chk = await checkDocument(doc, file);
+    assert.equal(chk.ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

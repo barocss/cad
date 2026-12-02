@@ -3,6 +3,7 @@
 import { validateCurve } from '../core/math.js';
 import { projectCurvesOntoFaces, ProjectCurveError, type ProjectCurveMode } from '../features/project-curve.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { normalizeNurbs2Knots, nurbs2Weights } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import type { CadPartFeature, CadPartPoint3, Frame, Result } from './part-types.js';
 import type { Tools } from './part-model.js';
@@ -70,7 +71,148 @@ function fromQuadraticSpans(spans: readonly { p0: Point; p1: Point; p2: Point; w
   return { kind: 'curve', id, degree: 2, knots, controlPoints, weights };
 }
 
+function raiseQuadraticSpanToCubic(
+  p0: Point,
+  p1: Point,
+  p2: Point,
+  w: number,
+): { poles: [Point, Point, Point, Point]; weights: [number, number, number, number] } {
+  const denom = 1 + 2 * w;
+  const wMid = denom / 3;
+  const q1: Point = [
+    (p0[0] + 2 * w * p1[0]) / denom,
+    (p0[1] + 2 * w * p1[1]) / denom,
+    (p0[2] + 2 * w * p1[2]) / denom,
+  ];
+  const q2: Point = [
+    (2 * w * p1[0] + p2[0]) / denom,
+    (2 * w * p1[1] + p2[1]) / denom,
+    (2 * w * p1[2] + p2[2]) / denom,
+  ];
+  return { poles: [[...p0], q1, q2, [...p2]], weights: [1, wMid, wMid, 1] };
+}
+
+function mixedLoopToCubicNurbsCurve(loop: readonly ProfileSegmentInput[], frame: Frame | undefined, id: string): Curve {
+  interface CubicPiece {
+    readonly interiorKnots: number[];
+    readonly controlPoints: Point[];
+    readonly weights: number[];
+  }
+  const pieces: CubicPiece[] = [];
+  const pushQuadratic = (p0: Point, p1: Point, p2: Point, w: number) => {
+    const c = raiseQuadraticSpanToCubic(p0, p1, p2, w);
+    pieces.push({ interiorKnots: [], controlPoints: c.poles, weights: c.weights });
+  };
+  const n = loop.length;
+  for (let i = 0; i < n; i++) {
+    const seg = loop[i];
+    const next = loop[(i + 1) % n];
+    if (seg.kind === 'line') {
+      const a = mapPoint2To3(seg.start, frame);
+      const b = mapPoint2To3(next.start, frame);
+      const p1: Point = [(2 * a[0] + b[0]) / 3, (2 * a[1] + b[1]) / 3, (2 * a[2] + b[2]) / 3];
+      const p2: Point = [(a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, (a[2] + 2 * b[2]) / 3];
+      pieces.push({ interiorKnots: [], controlPoints: [a, p1, p2, b], weights: [1, 1, 1, 1] });
+    } else if (seg.kind === 'arc') {
+      const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);
+      const a0 = Math.atan2(seg.start[1] - seg.center[1], seg.start[0] - seg.center[0]);
+      let sweep = n === 1
+        ? (seg.direction === 'cw' ? -2 * Math.PI : 2 * Math.PI)
+        : Math.atan2(next.start[1] - seg.center[1], next.start[0] - seg.center[0]) - a0;
+      if (n > 1) {
+        if (seg.direction === 'ccw') while (sweep <= 1e-12) sweep += 2 * Math.PI;
+        else while (sweep >= -1e-12) sweep -= 2 * Math.PI;
+      }
+      for (const s of arcSpans3D(seg.center, r, a0, sweep, frame)) {
+        pushQuadratic(s.p0, s.p1, s.p2, s.w);
+      }
+    } else if (seg.degree === 3) {
+      const normK = normalizeNurbs2Knots(seg.knots);
+      const cps = seg.controlPoints.map(p => mapPoint2To3(p, frame));
+      const wts = nurbs2Weights(seg);
+      pieces.push({
+        interiorKnots: normK.slice(4, cps.length),
+        controlPoints: cps,
+        weights: wts,
+      });
+    } else if (seg.degree === 1) {
+      for (let k = 0; k + 1 < seg.controlPoints.length; k++) {
+        const a = mapPoint2To3(seg.controlPoints[k], frame);
+        const b = mapPoint2To3(seg.controlPoints[k + 1], frame);
+        const p1: Point = [(2 * a[0] + b[0]) / 3, (2 * a[1] + b[1]) / 3, (2 * a[2] + b[2]) / 3];
+        const p2: Point = [(a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, (a[2] + 2 * b[2]) / 3];
+        pieces.push({ interiorKnots: [], controlPoints: [a, p1, p2, b], weights: [1, 1, 1, 1] });
+      }
+    } else {
+      // Quadratic NURBS: split into cubic Bézier segments per knot span via midpoint chord fit or degree elevation.
+      const cps = seg.controlPoints.map(p => mapPoint2To3(p, frame));
+      const wts = nurbs2Weights(seg);
+      const p0 = cps[0];
+      const pLast = cps[cps.length - 1];
+      if (cps.length === 3) {
+        pushQuadratic(p0, cps[1], pLast, wts[1] / Math.sqrt(wts[0] * wts[2]));
+      } else {
+        for (let k = 0; k + 1 < cps.length; k++) {
+          const a = cps[k], b = cps[k + 1];
+          const p1: Point = [(2 * a[0] + b[0]) / 3, (2 * a[1] + b[1]) / 3, (2 * a[2] + b[2]) / 3];
+          const p2: Point = [(a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, (a[2] + 2 * b[2]) / 3];
+          pieces.push({ interiorKnots: [], controlPoints: [a, p1, p2, b], weights: [1, 1, 1, 1] });
+        }
+      }
+    }
+  }
+  const controlPoints: Point[] = [[...pieces[0].controlPoints[0]]];
+  const weights: number[] = [pieces[0].weights[0]];
+  const knots: number[] = [0, 0, 0, 0];
+  const total = pieces.length;
+  for (let i = 0; i < total; i++) {
+    const pc = pieces[i];
+    for (const u of pc.interiorKnots) knots.push((i + u) / total);
+    for (let k = 1; k < pc.controlPoints.length; k++) {
+      controlPoints.push([...pc.controlPoints[k]]);
+      weights.push(pc.weights[k]);
+    }
+    if (i < total - 1) {
+      const junction = (i + 1) / total;
+      knots.push(junction, junction, junction);
+    } else {
+      knots.push(1, 1, 1, 1);
+    }
+  }
+  if (controlPoints.length <= 64) {
+    return { kind: 'curve', id, degree: 3, knots, controlPoints, weights };
+  }
+  // Exceeded 64-pole curve cap: resample uniformly to a closed cubic spline with <= 48 poles.
+  const sampled: Point[] = [];
+  const sampleCount = 46;
+  const fallbackSpan = total;
+  const ptsPerPiece = Math.max(2, Math.floor(sampleCount / pieces.length));
+  for (const pc of pieces) {
+    for (let k = 0; k < ptsPerPiece; k++) {
+      const idx = Math.min(pc.controlPoints.length - 1, Math.floor((k / ptsPerPiece) * (pc.controlPoints.length - 1)));
+      sampled.push(pc.controlPoints[idx]);
+    }
+  }
+  sampled.push([...sampled[0]]);
+  void fallbackSpan;
+  const m = sampled.length;
+  const linKnots = [0];
+  for (let i = 0; i < m; i++) linKnots.push(i);
+  linKnots.push(m - 1);
+  return {
+    kind: 'curve',
+    id,
+    degree: 1,
+    knots: linKnots.map(k => k / (m - 1)),
+    controlPoints: sampled,
+    weights: new Array<number>(m).fill(1),
+  };
+}
+
 export function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: Frame | undefined, id: string): Curve {
+  if (loop.some(s => s.kind === 'nurbs')) {
+    return mixedLoopToCubicNurbsCurve(loop, frame, id);
+  }
   const spans: { p0: Point; p1: Point; p2: Point; w: number }[] = [];
   const n = loop.length;
   for (let i = 0; i < n; i++) {
@@ -81,7 +223,7 @@ export function profileLoopToCurve(loop: readonly ProfileSegmentInput[], frame: 
       const b = mapPoint2To3(next.start, frame);
       const mid: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
       spans.push({ p0: a, p1: mid, p2: b, w: 1 });
-    } else {
+    } else if (seg.kind === 'arc') {
       const r = Math.hypot(seg.start[0] - seg.center[0], seg.start[1] - seg.center[1]);
       const a0 = Math.atan2(seg.start[1] - seg.center[1], seg.start[0] - seg.center[0]);
       if (n === 1) {

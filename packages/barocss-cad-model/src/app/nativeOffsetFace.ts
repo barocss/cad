@@ -4,7 +4,7 @@ import { fillFeaturePatternSpec } from '@barocss/cad/api';
 import { finiteBinary64Integer } from '../engine/binary64';
 import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularCapOffsetSource, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, isPairedElbowInletOffsetSource, isPairedElbowOutletOffsetSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource, perpendicularAnnularOffsetEnd } from '../doc/validateFaceEdits';
 import { leafBodies } from '../doc/graph';
-import type { SketchNode, StudioDoc } from '../doc/types';
+import type { ModelNode, SketchNode, StudioDoc } from '../doc/types';
 import { evaluateDoc, massOfRef, partBreps, snapshotOf, type BodyResult } from '../engine/evaluate';
 import { bodyKeyFor, featureId, withIds } from '../doc/ids';
 import { refusal } from '../engine/refusal';
@@ -453,8 +453,16 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
       : { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: !second };
   }
   if (display.exact?.kind === 'cylinder') {
+    let baseCursor: ModelNode | undefined = node, baseCursorIdx = ref.node;
+    const seen = new Set<number>();
+    while (baseCursor?.kind === 'offset-face' && !seen.has(baseCursorIdx)) {
+      seen.add(baseCursorIdx);
+      baseCursorIdx = baseCursor.parent.node;
+      baseCursor = ctx.doc.nodes[baseCursorIdx];
+    }
+    const baseFeatureBacked = baseCursor?.kind === 'base-feature';
     const plate = isBoredPlateHole(ctx.doc.nodes, ref.node), tube = isAnnularReplacementSource(ctx.doc.nodes, ref.node);
-    if (!plate && !tube && !isCylinderReplacementSource(ctx.doc.nodes, ref.node))
+    if (!baseFeatureBacked && !plate && !tube && !isCylinderReplacementSource(ctx.doc.nodes, ref.node))
       return unsupported('select a complete cylindrical wall on an uncut cylinder or upright tube, or a straight through bore in an upright plate.');
     const current = currentOffsetBody(ctx.doc, body);
     const acceptedFace = current.mesh.faces[ctx.selection.faces[0].face];
@@ -466,13 +474,13 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
     const bore = plate || (tube && acceptedFace.nativeBoreDiameter !== undefined);
     const frame = queryFaceEditCapabilities(natives[0].brep, face, {
       mode: 'offset',
-      families: [bore ? 'bore-wall' : 'circular-wall'],
+      families: baseFeatureBacked ? ['circular-wall', 'bore-wall'] : [bore ? 'bore-wall' : 'circular-wall'],
     }).offset;
     if (!frame?.faces || frame.faces.length !== members.length || !frame.faces.every(name => members.includes(name)))
       return unsupported('the radial offset needs two native faces on one complete cylindrical wall.');
     return radialOffsetPick(ref, face, current, frame);
   }
-  if (display.exact?.kind !== 'plane') return undefined;
+  if (display.exact?.kind !== 'plane' && display.kind !== 'plane') return undefined;
   if (isAnnularReplacementSource(ctx.doc.nodes, ref.node)) {
     if (!isAnnularCapOffsetSource(ctx.doc.nodes, ref.node, ctx.doc.parameters) || node.kind !== 'hole')
       return unsupported('the annular cap needs one original upright coaxial through Hole in a forward circular Extrude.');
@@ -484,6 +492,33 @@ export function resolveDirectOffsetFace(ctx: Ctx): {
     const frame = queryFaceEditCapabilities(brep, display.name, { mode: 'replacement', families: ['annular-cap'] }).replacement;
     if (!frame || !samePoint(frame.normal, [0, 0, sign])) return unsupported('the complete native annulus could not be certified.');
     return { parent: ref, face: display.name, anchor: frame.anchor, normal: frame.normal, allowsPlane: false };
+  }
+  let baseCursor: ModelNode | undefined = node, baseCursorIdx = ref.node;
+  const baseSeen = new Set<number>();
+  while (baseCursor?.kind === 'offset-face' && !baseSeen.has(baseCursorIdx)) {
+    baseSeen.add(baseCursorIdx);
+    baseCursorIdx = baseCursor.parent.node;
+    baseCursor = ctx.doc.nodes[baseCursorIdx];
+  }
+  if (baseCursor?.kind === 'base-feature') {
+    const current = currentOffsetBody(ctx.doc, body);
+    const currentDisplay = current.mesh.faces[ctx.selection.faces[0].face];
+    if (!currentDisplay || currentDisplay.name !== display.name)
+      return missing('the picked display no longer agrees with the current document.');
+    nativeOffsetBody(ctx, body, currentDisplay);
+    const rawDir = currentDisplay.exact?.kind === 'plane' ? currentDisplay.exact.n : currentDisplay.normal;
+    const mag = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+    if (!(mag > 1e-12)) return unsupported('the selected planar face normal is degenerate.');
+    const normal: XYZ = [rawDir[0] / mag, rawDir[1] / mag, rawDir[2] / mag];
+    const area = Number.isFinite(currentDisplay.area) && currentDisplay.area > 0 ? currentDisplay.area : 1;
+    return {
+      parent: ref,
+      face: display.name,
+      anchor: [...currentDisplay.centroid] as XYZ,
+      normal,
+      allowsPlane: false,
+      signature: { k: 'plane', p: [...currentDisplay.centroid] as XYZ, d: normal, s: area },
+    };
   }
   const boredPlate = isBoredPlateOffsetSource(ctx.doc.nodes, ref.node);
   const box = isBoxCapOffsetSource(ctx.doc.nodes, ref.node);
@@ -559,7 +594,8 @@ function validateRemainingTarget(profile: NativeOffsetFaceProfile, next: number,
   for (const segment of profile.sketch.segments) {
     const start: XY = [Number(segment.start[0]), profile.sign * Number(segment.start[1])];
     if (segment.kind === 'line') outer.push({ kind: 'line', start });
-    else outer.push({ kind: 'arc', start, center: [Number(segment.center[0]), profile.sign * Number(segment.center[1])], direction: profile.sign === 1 ? segment.direction : segment.direction === 'ccw' ? 'cw' : 'ccw' });
+    else if (segment.kind === 'arc') outer.push({ kind: 'arc', start, center: [Number(segment.center[0]), profile.sign * Number(segment.center[1])], direction: profile.sign === 1 ? segment.direction : segment.direction === 'ccw' ? 'cw' : 'ccw' });
+    else throw refusal('FACE_DISTANCE', 'The owned native cap contains an unsupported curve segment.');
   }
   const lo = Math.min(profile.opposite, next), hi = Math.max(profile.opposite, next);
   try {

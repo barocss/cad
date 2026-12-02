@@ -3,16 +3,19 @@
 import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
 import { slotSegments, type P2 } from './profile';
+import { toLocal, xyPlane } from './plane';
 import { rulesWithoutCircle, type Polygon } from './rules';
 import { loopOf } from './loops';
 import { nextIdOf, tagsOf } from './entityIds';
 import { wellFormedBezier } from './bezier';
+import { wellFormedEquationCurve } from './equationCurve';
 import type { SplineDef } from './spline';
 import { ellipseMatches, wellFormedEllipse } from './ellipse';
 import { refusal } from '../engine/refusal';
 import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem, patternsWithoutCircle } from './linearPattern';
+import { sketchTextsToShapes } from './explodeText';
 
 type Params = Readonly<Record<string, number>>;
 
@@ -102,8 +105,8 @@ const SAME = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Mat
 
 /** One closed loop of a sketch: its representation, its dimension values (numbers or references) in order, and how a rebound copy of `value` is written into a node. `named`: each bound value is restored on its own (a band's offset and width, a construction shape's values). */
 interface Slot { slot: string; sig: string; value: unknown; leaves: unknown[]; named?: true; put(out: Record<string, unknown>, v: unknown): void }
-const segmentsSig = (l: readonly LoopSegment[]) => 'loop:' + l.map(s => s.kind === 'arc' ? 'a' + s.direction : 'l').join(',');
-const segmentLeaves = (l: readonly LoopSegment[]) => l.flatMap(s => s.kind === 'arc' ? [...s.start, ...s.center] : [...s.start]);
+const segmentsSig = (l: readonly LoopSegment[]) => 'loop:' + l.map(s => s.kind === 'arc' ? 'a' + s.direction : s.kind === 'nurbs' ? `n${s.degree}:${s.controlPoints.length}` : 'l').join(',');
+const segmentLeaves = (l: readonly LoopSegment[]) => l.flatMap(s => s.kind === 'arc' ? [...s.start, ...s.center] : s.kind === 'nurbs' ? [...s.start, ...s.controlPoints.flat()] : [...s.start]);
 /** A band sketch's slots (B1): its offset and width, and each construction shape under its first side id (by position when it has none). */
 function bandSlots(node: Extract<SketchNode, { profile: 'band' }>): Slot[] {
   const band = node.band, value = { ...(band.offset === undefined ? {} : { offset: band.offset }), ...(band.width === undefined ? {} : { width: band.width }) };
@@ -119,10 +122,30 @@ function bandSlots(node: Extract<SketchNode, { profile: 'band' }>): Slot[] {
 }
 function slotsOf(node: SketchNode): Slot[] {
   if (node.profile === 'band') return bandSlots(node);
+  if (node.profile === 'curve' || node.profile === 'text') return [];
   const into = (out: Record<string, unknown>, v: unknown) => Object.assign(out, v);
   const main: Slot = node.profile === 'rectangle' ? { slot: 'main', sig: 'rectangle', value: { min: node.min, max: node.max }, leaves: [...node.min, ...node.max], put: into }
     : node.profile === 'circle' ? { slot: 'main', sig: 'circle', value: { center: node.center, radius: node.radius }, leaves: [...node.center, node.radius], put: into }
     : node.profile === 'polygon' ? { slot: 'main', sig: 'polygon:' + node.points.length, value: { points: node.points }, leaves: node.points.flat(), put: into }
+    : node.profile === 'equation-curve' ? {
+        slot: 'main',
+        sig: 'equation-curve:' + node.mode,
+        value: {
+          mode: node.mode,
+          ...(node.xExpr !== undefined ? { xExpr: node.xExpr } : {}),
+          yExpr: node.yExpr,
+          ...(node.tMin !== undefined ? { tMin: node.tMin } : {}),
+          ...(node.tMax !== undefined ? { tMax: node.tMax } : {}),
+          ...(node.xMin !== undefined ? { xMin: node.xMin } : {}),
+          ...(node.xMax !== undefined ? { xMax: node.xMax } : {}),
+          ...(node.rangeUnit !== undefined ? { rangeUnit: node.rangeUnit } : {}),
+          ...(node.samples !== undefined ? { samples: node.samples } : {}),
+          ...(node.close !== undefined ? { close: node.close } : {}),
+        },
+        leaves: [],
+        named: true,
+        put: into,
+      }
     : { slot: 'main', sig: segmentsSig(node.segments), value: node.segments, leaves: segmentLeaves(node.segments), put: (out, v) => { out.segments = v; } };
   const more = (ls: LoopSegment[][] | undefined, key: 'regions' | 'holes'): Slot[] => (ls ?? []).map((l, i) => ({ slot: key + i, sig: segmentsSig(l), value: l, leaves: segmentLeaves(l),
     put: (out, v) => { out[key] = (out[key] as unknown[]).map((x, k) => k === i ? v : x); } }));
@@ -180,10 +203,10 @@ function wellFormedSpline(x: unknown): SplineDef | null {
   if (d.handles !== undefined && !(Array.isArray(d.handles) && d.handles.length === d.fit.length && d.handles.every(h => h === null || num(h)))) return null;
   return { fit: d.fit.map(p => [p[0], p[1]] as [number, number]), closed: d.closed, ...(d.handles ? { handles: [...d.handles] } : {}) };
 }
-/** A kept outline as the sketcher's closed polygon (a stored ellipse definition comes back only when well-formed and still what the points make). */
-export const outlinePolygon = (o: SketchOutline): Polygon => {
+/** A kept outline as the sketcher's polygon (a stored ellipse definition comes back only when well-formed and still what the points make). */
+export const outlinePolygon = (o: SketchOutline, closed = true): Polygon => {
   const poly: Polygon = {
-    kind: 'polygon', closed: true, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
+    kind: 'polygon', closed, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
     ...(o.lengths ? { lengths: o.lengths } : {}), ...(o.radii ? { radii: o.radii } : {}), ...(o.tangents ? { tangents: o.tangents } : {}),
     ...(o.equalRadii ? { equalRadii: o.equalRadii } : {}), ...(o.concentric ? { concentric: o.concentric } : {}), ...(o.hv ? { hv: o.hv } : {}), ...(o.rules ? { rules: o.rules } : {}),
     ...(o.references?.length ? { references: o.references.map(r => ({ ...r })) } : {}),
@@ -196,6 +219,27 @@ export const outlinePolygon = (o: SketchOutline): Polygon => {
   return ellipse && ellipseMatches({ ...poly, ellipse }) ? { ...poly, ellipse, fromEllipse: true } : poly;
 };
 
+/** An open line + arc loop as an open sketcher polygon. */
+export function openLoopShape(segments: readonly LoopSegment[], end?: readonly [unknown, unknown]): SketchShape | null {
+  if (!segments.length || segments.some(s => s.kind === 'nurbs')) return null;
+  const last = segments[segments.length - 1];
+  const endPt = end ? pt(end) : last.kind !== 'nurbs' && last.end ? pt(last.end) : null;
+  if (!endPt) return null;
+  const starts = segments.map(s => pt(s.start));
+  const points = [...starts, endPt];
+  const bulges = segments.map((s, i) => {
+    if (s.kind !== 'arc') return 0;
+    const c = pt(s.center), a = points[i], b = points[i + 1];
+    const u = [a[0] - c[0], a[1] - c[1]], w = [b[0] - c[0], b[1] - c[1]];
+    let sweep = Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]);
+    if (s.direction === 'ccw' && sweep <= 0) sweep += 2 * Math.PI;
+    if (s.direction === 'cw' && sweep >= 0) sweep -= 2 * Math.PI;
+    return Math.tan(sweep / 4);
+  });
+  bulges.push(0);
+  return { kind: 'polygon', points, closed: false, bulges };
+}
+
 /** A line + arc loop as a closed outline (bulges from each arc's centre and turning direction); one full arc is a circle. */
 export function loopShape(segments: readonly LoopSegment[]): SketchShape | null {
   if (!segments.length) return null;
@@ -204,6 +248,7 @@ export function loopShape(segments: readonly LoopSegment[]): SketchShape | null 
     const c = pt(s.center), a = pt(s.start);
     return { kind: 'circle', c, r: Math.hypot(a[0] - c[0], a[1] - c[1]) };
   }
+  if (segments.some(s => s.kind === 'nurbs')) return null;
   const points = segments.map(s => pt(s.start)), n = points.length;
   const bulges = segments.map((s, i) => {
     if (s.kind !== 'arc') return 0;
@@ -240,7 +285,8 @@ function authoredSlot(node: SketchNode): Extract<SketchShape, { kind: 'slot' }> 
 /** The node's main profile as a shape. */
 export function mainShape(node: SketchNode): SketchShape | null {
   if (node.outline) {
-    const shape = outlinePolygon(node.outline);
+    const isClosed = (node.profile === 'polygon' || node.profile === 'loop') ? node.closed !== false : true;
+    const shape = outlinePolygon(node.outline, isClosed);
     if (node.profile !== 'rectangle') return shape;
     // The compact profile owns the geometry. Field edits and parameter changes move its
     // authored metadata to the current bounds without adding any new driving dimensions.
@@ -268,14 +314,39 @@ export function mainShape(node: SketchNode): SketchShape | null {
   switch (node.profile) {
     case 'rectangle': return { kind: 'rectangle', a: pt(node.min), b: pt(node.max) };
     case 'circle': return { kind: 'circle', c: pt(node.center), r: Number(node.radius) };
-    case 'polygon': return { kind: 'polygon', points: node.points.map(pt), closed: true, bulges: node.points.map(() => 0) };
-    case 'loop': return loopShape(node.segments);
-    case 'band': return null;
+    case 'polygon': return { kind: 'polygon', points: node.points.map(pt), closed: node.closed !== false, bulges: node.points.map(() => 0) };
+    case 'loop': return node.closed === false ? openLoopShape(node.segments, node.end) : loopShape(node.segments);
+    case 'curve': {
+      if (node.curves.length === 1 && !node.closed) {
+        const cur = node.curves[0];
+        if (cur.degree === cur.controlPoints.length - 1 && cur.weights.every(w => w === 1)) {
+          const plane = node.plane ? { origin: node.plane.origin, normal: node.plane.normal, xAxis: node.plane.xAxis } : xyPlane();
+          return { kind: 'bezier', poles: cur.controlPoints.map(([x, y, z]) => toLocal(plane, [Number(x), Number(y), Number(z)])) };
+        }
+      }
+      return null;
+    }
+    case 'equation-curve': return {
+      kind: 'equation-curve',
+      mode: node.mode,
+      ...(node.xExpr !== undefined ? { xExpr: node.xExpr } : {}),
+      yExpr: node.yExpr,
+      ...(node.tMin !== undefined ? { tMin: Number(node.tMin) } : {}),
+      ...(node.tMax !== undefined ? { tMax: Number(node.tMax) } : {}),
+      ...(node.xMin !== undefined ? { xMin: Number(node.xMin) } : {}),
+      ...(node.xMax !== undefined ? { xMax: Number(node.xMax) } : {}),
+      ...(node.rangeUnit !== undefined ? { rangeUnit: node.rangeUnit } : {}),
+      ...(node.samples !== undefined ? { samples: node.samples } : {}),
+      ...(node.close !== undefined ? { close: node.close } : {}),
+    };
+    case 'band':
+    case 'text':
+      return null;
   }
 }
 
-/** A node's construction shapes as the sketcher keeps them (a Bézier curve only when well-formed). */
-const constructionOf = (node: SketchNode): SketchShape[] => ((node.construction ?? []) as SketchShape[]).filter(x => x?.kind !== 'bezier' || wellFormedBezier(x));
+/** A node's construction shapes as the sketcher keeps them (a Bézier / Equation Curve only when well-formed). */
+const constructionOf = (node: SketchNode): SketchShape[] => ((node.construction ?? []) as SketchShape[]).filter(x => (x?.kind !== 'bezier' || wellFormedBezier(x)) && (x?.kind !== 'equation-curve' || wellFormedEquationCurve(x)));
 
 /** A saved recipe decorates one exact literal native region. The native loop owns its points and order. */
 function regionShape(stored: SketchNode, index: number, loop: LoopSegment[], ids: string[]): SketchShape | null {
@@ -307,6 +378,7 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
   const node = resolveSketchDims(stored, params);
   // A band sketch (B1) holds only its construction sources; the band comes back resolved, its ids seed the fresh ones.
   if (node.profile === 'band') return { shape: null, done: constructionOf(node), band: node.band };
+  if (node.profile === 'text') return { shape: null, done: [...sketchTextsToShapes(node.texts, params), ...constructionOf(node)] };
   // Circles the outline keeps (and derived linear pattern copies) come back on it, not beside it.
   if (node.outline && (node.outline.patterns?.length || node.outline.rules?.some(r => r.kind === 'pcdx' || r.kind === 'pcdy'))) {
     const patErr = linearPatternsProblem(node.outline);
@@ -323,7 +395,7 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
     out.forEach((t, i) => { positional[name(i)] = `side[${t}]`; });
     return out;
   };
-  const main = authoredSlot(stored) ?? mainShape(node), outer = idsFor(loopOf(node).length, tags?.outer, i => `side${i}`);
+  const main = authoredSlot(stored) ?? mainShape(node), outer = idsFor(loopOf(node, params).length, tags?.outer, i => `side${i}`);
   const regions = (node.regions ?? []).map((loop, r) => {
     const ids = idsFor(loop.length, tags?.regions?.[r], i => `region${r}.side${i}`);
     return { s: regionShape(stored, r, loop, ids), ids };
@@ -348,5 +420,5 @@ export function sketchShapes(stored: SketchNode, params: Params = {}): { shape: 
   const done = loops.filter(x => !!x.s
     && !attached.some(c => sameCircle(x.s, c))
     && !derived.some(d => d.sideId === x.ids[0] || sameCircle(x.s, d))).map(x => ({ ...x.s!, ids: x.ids }) as SketchShape);
-  return { shape, done: [...done, ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
+  return { shape, done: [...done, ...sketchTextsToShapes(node.texts, params), ...constructionOf(node)], ...(Object.keys(positional).length && !tags ? { positional } : {}) };
 }

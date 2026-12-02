@@ -1,6 +1,7 @@
 import type { PocketFloorBinding } from '../engine/pocketFloor';
 // The sketch's state types (PKG-b, B1): the shapes a sketch is drawn with, the tool, the anchor and the state — the
 // model's (sketch/*), not the viewport's. viewport/Viewport.tsx re-exports them for the UI.
+import type { FontSource } from '../doc/fontSource';
 import type { PlanarFaceOutlineInsetAssociation, SketchBand } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
@@ -11,7 +12,7 @@ import type { SplineDef } from './spline';
 import type { EllipseDef } from './ellipse';
 
 /** `select` picks outline points and edges for constraints; `dimension` adds and edits dimensions. */
-export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | 'slot' | 'spline' | 'bezier' | 'ellipse' | 'trim' | 'extend' | 'split' | 'select' | 'dimension' | 'band';
+export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | 'slot' | 'spline' | 'bezier' | 'ellipse' | 'equation-curve' | 'text' | 'trim' | 'extend' | 'split' | 'select' | 'dimension' | 'band';
 /** Polygon segment i runs from point i to i+1; bulges[i] ≠ 0 makes it an arc. `pending`: the newest arc follows the cursor. */
 /** `construction`: a reference drawn in the sketch (dashed): snapped to, but not part of the profile. */
 export type SketchShape = (
@@ -47,6 +48,22 @@ export type SketchShape = (
   | { kind: 'slot'; a: [number, number]; b: [number, number]; r: number }
   /** A Bézier curve from its control points (3 = quadratic, 4 = cubic): open, never part of a profile (sketch/bezier.ts). */
   | { kind: 'bezier'; poles: [number, number][] }
+  /** An Equation Curve (parametric x(t), y(t) or explicit y = f(x)), evaluated to exact cubic B-spline / NURBS segments (#1325). */
+  | {
+      kind: 'equation-curve';
+      mode: 'parametric' | 'explicit';
+      xExpr?: string;
+      yExpr: string;
+      tMin?: number;
+      tMax?: number;
+      xMin?: number;
+      xMax?: number;
+      rangeUnit?: 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'deg' | 'rad';
+      samples?: number;
+      close?: 'none' | 'chord' | 'x-axis' | 'y-axis';
+    }
+  /** A TrueType text entity inside a sketch; Explode Text converts it into editable closed curves (sketch/explodeText.ts). */
+  | { kind: 'text'; text: string; font: FontSource; size: number; at: [number, number]; angle?: number; tracking?: number; tolerance?: number }
 ) & {
   construction?: true;
   /**

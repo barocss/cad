@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
-import { lookOf } from '@barocss/cad-model/app/bodies';
+import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
+import { isRefusal } from '@barocss/cad-model/engine/refusal';
+import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
+import {
+  bodyPrintFace,
+  isPlanarPrintFaceCandidate,
+  resetPrintFace,
+  setBodyPrintFace,
+} from '@barocss/cad-model/mfg';
 import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
+import type { SelectOtherCandidate } from '../../viewport/selectOther';
+import type { SelectOtherMenuState } from '../../ui/SelectOtherMenu';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -11,7 +21,7 @@ import { directNow, loadDirect } from '@barocss/cad-model/engine/directModule';
 import { emptyDoc, prefixDoc, type DrivenDimensionSpec, type InspectionView, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withSectionViews, type SectionView } from '@barocss/cad-model/doc';
 import { withInspectionViews } from '@barocss/cad-model/engine/inspectionViews';
-import { withParameters } from '@barocss/cad-model/engine/parameters';
+import { withParameters, type ParameterReader, type ParameterUsageReport } from '@barocss/cad-model/engine/parameters';
 import { evaluateDrivenDimensionsFromBodies, type ParameterUsage } from '@barocss/cad-model/engine/drivenDimensions';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { contentKey } from '@barocss/cad-model/engine/evalMemo';
@@ -23,6 +33,7 @@ import { loadUserLibraries, setLibraryStore } from '@barocss/cad-model/library/l
 import { processProfile } from '@barocss/cad-model/library/materials';
 import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { sketchDxf } from '@barocss/cad-model/sketch/dxf';
+import type { SketchTool } from '@barocss/cad-model/sketch/types';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { pickPlacedPart } from '../../assembly/groundSelection';
 import { hostsOf, singleTop, viewportInstanceSelection } from '../../assembly/nestedSelection';
@@ -64,6 +75,7 @@ import { useInterferenceCheck } from '../../state/useInterferenceCheck';
 import { useLiveMeasurement } from '../../state/useLiveMeasurement';
 import { useModelChecks } from '../../state/useModelChecks';
 import { useProposalPreview } from '../../state/useProposalPreview';
+import { useRenderShots } from '../../state/useRenderShots';
 import { useRouteBundleEditor } from '../../state/useRouteBundleEditor';
 import { useScenePoses } from '../../state/useScenePoses';
 import { useSpecificationActions } from '../../state/useSpecificationActions';
@@ -113,6 +125,13 @@ import { useClearancePreview, useManufacturingPreviews, usePmiPreview } from '..
 import { currentSolidMoveVertices, currentSolidVertexPick } from '../../viewport/vertexPick';
 import { snapshotInstanceIsolation, type ViewportHandle } from '../../viewport/Viewport';
 import { modelWheelZoomAvailable, useWheelZoomPreference } from '../../viewport/wheelZoomPreference';
+import { useNavigationPreferences } from '../../viewport/navigationPreferences';
+import {
+  useMouseGesturePreferences,
+  type GestureActionId,
+} from '../../viewport/mouseGestureRing';
+import { commandIconName } from '../../ui/commandIcons';
+import type { PreferencesDialogTab } from '../../ui/NavigationPreferencesDialog';
 import { shownSelection as litSelection } from '../assemblySteps';
 import { bearingFaceInput } from '../bearingEdit';
 import { sameMeshes, samePlacement, withMasses } from '../bodyResults';
@@ -124,16 +143,27 @@ import { createDocumentReplacement } from '../documentReplacement';
 import { openAccepted } from '../editInPlace';
 import { editInPlaceActions } from '../editInPlaceActions';
 import { parseEmbedUrl } from '../embedMode';
+import { filletLaunchAvailability, filletType } from '../filletFamily';
 import { readFilletPickedEdgeHighlight } from '../filletPickedEdgeHighlight';
 import type { PlacedMeasureSource } from '../measureTargets';
 import { moveRenderAppearance } from '../moveRenderAppearance';
 import { keepRecovery } from '../recovery';
+import {
+  REPEAT_LAST_COMMAND_ID,
+  isTrackableModelCommandId,
+  isTrackableSketchTool,
+  useRepeatShortcutPreference,
+  type RepeatFeedback,
+  type RepeatableModelCommand,
+  type RepeatableSketchAction,
+  type RepeatableTarget,
+} from '../repeatCommand';
 import { createRoundedInsetHistoryEdit } from '../roundedInsetCommand';
 import { sectionSketchAction } from '../sectionSketch';
-import { sketchRegion } from '../sketchControls';
+import { TOOLS, sketchRegion, switchTool } from '../sketchControls';
 import { createStudioAssemblyCommits, createStudioAssemblyFeatureActions } from '../studioAssemblyChanges';
 import { launchStudioCommand } from '../studioCommandLaunch';
-import { BROWSER_PLACEMENT, emptySel } from '../studioConstants';
+import { BROWSER_PLACEMENT, PALETTE_EXTRA, emptySel } from '../studioConstants';
 import { createStudioDocumentEntryActions } from '../studioDocumentEntryActions';
 import { createStudioFilletPicking } from '../studioFilletPicking';
 import { retireDocumentOpenNotice, retireStudioNotice, type StudioNotice } from '../studioNotice';
@@ -161,6 +191,7 @@ import { useStudioKeyboard } from '../useStudioKeyboard';
 import { useStudioMeasurementReadouts, useStudioMeasurementSession } from '../useStudioMeasurementReadouts';
 import { useStudioNestedPartInspector } from '../useStudioNestedPartInspector';
 import { useStudioPreferences } from '../useStudioPreferences';
+import { useQuickMeasurementPreference } from '../quickMeasurementPreference';
 import { useStudioProfilePresentation } from '../useStudioProfilePresentation';
 import { useStudioReferenceReview } from '../useStudioReferenceReview';
 import { useStudioShapePlacement } from '../useStudioShapePlacement';
@@ -419,8 +450,14 @@ export function useStudioSessionController() {
   const clearanceEnabled = previewMode === 'clearance';
   const printEnabled = previewMode === 'print';
   const camEnabled = previewMode === 'cnc';
-  const { theme, setTheme, pickFilter, pickFilterRef, cyclePickFilter, snapStep, cycleSnapStep, browserOpen,
-    setBrowserOpen, toggleBrowser, material, setMaterial } = useStudioPreferences(viewport);
+  const {
+    theme, setTheme,
+    pickFilter, setPickFilter, pickFilterRef, cyclePickFilter,
+    dragSelectMode, setDragSelectMode,
+    sharpEdgeAngle, setSharpEdgeAngle,
+    snapStep, cycleSnapStep, browserOpen,
+    setBrowserOpen, toggleBrowser, material, setMaterial,
+  } = useStudioPreferences(viewport);
   useEffect(() => { if (analysis || mapKind) setPreviewMode('analysis'); else setPreviewMode(m => (m === 'analysis' ? 'none' : m)); }, [analysis, mapKind, setPreviewMode]);
   useEffect(() => { if (previewMode !== 'analysis') { setAnalysis(null); setMapKind(null); } }, [previewMode, setAnalysis, setMapKind]);
   const choosePreview = useCallback((m: PreviewMode) => { setPreviewMode(m); if (m === 'analysis' && !mapKind) setAnalysis(a => a ?? 'zebra'); }, [setPreviewMode, setAnalysis, mapKind]);
@@ -719,6 +756,7 @@ export function useStudioSessionController() {
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
   });
   const { play, animatedAt, videoBusy, recordVideo, exportRenderVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
+  const renderShots = useRenderShots({ docGeneration, rendering, render, viewport, fileName, setFov, onNotice: setToast });
   const { rememberOpener, restoreOpener, holeCloseFocus } = useStudioCommandEntry(openIntent, activeStore.get, restoreEditorFocusAfterClose);
 
   const cancel = useCallback(() => {
@@ -777,12 +815,27 @@ export function useStudioSessionController() {
   );
 
   const autoFinishSketchForLaunchRef = useRef<((cmd: Command, initial?: Values) => boolean) | null>(null);
+  const [lastModelCommand, setLastModelCommand] = useState<RepeatableModelCommand | null>(null);
+  const [lastSketchAction, setLastSketchAction] = useState<RepeatableSketchAction | null>(null);
+  const [repeatFeedback, setRepeatFeedback] = useState<RepeatFeedback | null>(null);
+  const repeatFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (repeatFeedbackTimerRef.current) clearTimeout(repeatFeedbackTimerRef.current);
+  }, []);
+  const repeatLastCommandRef = useRef<() => boolean>(() => false);
 
   const start = useCallback((cmd: Command, initial?: Values): boolean => {
+    if (cmd.id === REPEAT_LAST_COMMAND_ID) {
+      return repeatLastCommandRef.current();
+    }
     const ownerPack = domainPackForCommand(cmd.id);
     if (ownerPack) activateDomainPack(ownerPack);
+    if (sketch && cmd.id === 'explode-text') {
+      setPalette(false);
+      return sketchSession.sketchActions.explodeSketchText();
+    }
     if (autoFinishSketchForLaunchRef.current?.(cmd, initial)) return true;
-    return launchStudioCommand(cmd, initial, {
+    const launched = launchStudioCommand(cmd, initial, {
       model: {
         doc, evaluated, ctx, selection, bodies, unavailable: modelUnavailable, fresh, busy, nativeVertexReady,
         hasPlacedSelection: instanceSel.length > 0, variant: variants.showing,
@@ -795,6 +848,7 @@ export function useStudioSessionController() {
       },
       view: {
         closePalette: () => setPalette(false), notice: setToast,
+        sharpEdgeAngle,
         closeWorkspaceDrafts: c => {
           discardRouteRef.current(); setRoutePanelOpen(false);
           if (c.action !== 'assembly-cut') setCutDraft(null);
@@ -845,9 +899,19 @@ export function useStudioSessionController() {
         measureReady: () => measureNativeReady.current,
         measure: targets => { setMeasure(targets); setSelection(emptySel); setEditNode(null); },
         immediate: candidate => {
+          const open = openIntent.current, ownerDoc = docNow.current;
+          const prevNodes = new Set(ownerDoc.nodes);
+          const newBaseIdx = candidate.nodes.findIndex(n => n.kind === 'base-feature' && !prevNodes.has(n));
           engine.evaluate(candidate, revision.current++).then(result => {
-            if (!result) return;
-            if (result.ok) commit(candidate); else setToast(result.error);
+            if (!result || openIntent.current !== open || docNow.current !== ownerDoc) return;
+            if (result.ok) {
+              if (!commit(candidate)) return;
+              if (newBaseIdx >= 0) {
+                const bodyIdx = result.bodies.findIndex(b => b.ref?.node === newBaseIdx);
+                setSelection(bodyIdx >= 0 ? { faces: [], edges: [], bodies: [bodyIdx] } : emptySel);
+                setEditNode(null);
+              }
+            } else setToast(result.error);
           });
         },
         feature: ({ command, cutSource }) => ({
@@ -867,7 +931,16 @@ export function useStudioSessionController() {
         activate: setActive,
       },
     });
-  }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
+    if (launched && isTrackableModelCommandId(cmd.id)) {
+      setLastModelCommand({
+        kind: 'command',
+        commandId: cmd.id,
+        label: cmd.label,
+        icon: commandIconName(cmd.id, cmd.icon),
+      });
+    }
+    return launched;
+  }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, sharpEdgeAngle, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = {
     doc, evaluated, bodies, open: openIntent.current, worker: workerSession,
@@ -903,12 +976,199 @@ export function useStudioSessionController() {
 
   const wheelZoom = useWheelZoomPreference();
   const modelWheelZoom = modelWheelZoomAvailable(rendering, !!printing, printEnabled, camEnabled) ? wheelZoom : undefined;
+  const navigationPreferences = useNavigationPreferences();
+  const mouseGesturePreferences = useMouseGesturePreferences();
+  const repeatShortcutPref = useRepeatShortcutPreference();
+  const [navPrefsOpen, setNavPrefsOpen] = useState(false);
+  const [navPrefsTab, setNavPrefsTab] = useState<PreferencesDialogTab>('navigation');
+  const openPreferencesDialog = useCallback((tab: PreferencesDialogTab = 'navigation') => {
+    setNavPrefsTab(tab);
+    setNavPrefsOpen(true);
+  }, []);
+  const [spacePanActive, setSpacePanActive] = useState(false);
+  const spaceHeldRef = useRef(false);
+  const spaceUsedRef = useRef(false);
+  const spaceDownAtRef = useRef(0);
+  useEffect(() => {
+    if (!navigationPreferences.preferences.spaceToPan || navPrefsOpen) {
+      spaceHeldRef.current = false;
+      spaceUsedRef.current = false;
+      setSpacePanActive(false);
+    }
+  }, [navigationPreferences.preferences.spaceToPan, navPrefsOpen]);
+  const quickMeasurement = useQuickMeasurementPreference();
   const sketchSession = useStudioSketchSession({
     doc, docNow, evaluated, fresh, busy, bodies, selection, marker,
     sketch, setSketch, sketchGeneration, acceptanceScope, constraintInspection, referenceProblems,
     engine, nextRevision: () => revision.current++, viewport,
     canChangeDocument, commit, commitDirect, setSelection, setEditNode, setActive, setPreviewBodies, setToast,
   });
+
+  const selectSketchTool = useCallback((tool: SketchTool) => {
+    setSketch(s => (s ? switchTool(s, tool) : s));
+    if (isTrackableSketchTool(tool)) {
+      const meta = TOOLS.find(item => item.tool === tool);
+      if (meta) {
+        setLastSketchAction({
+          kind: 'sketch-tool',
+          tool,
+          label: meta.label,
+          icon: meta.icon,
+        });
+      }
+    }
+  }, [setSketch]);
+
+  const toggleSketchConstruction = useCallback(() => {
+    setSketch(s => (s ? { ...s, construct: !s.construct } : s));
+    setLastSketchAction({
+      kind: 'sketch-construct',
+      label: 'Construction',
+      icon: 'cad-sk-construction',
+    });
+  }, [setSketch]);
+
+  const findStudioCommandById = useCallback((id: string): Command | undefined => (
+    commands.find(candidate => candidate.id === id)
+    ?? PALETTE_EXTRA.find(candidate => candidate.id === id)
+  ), []);
+
+  const showRepeatFeedback = useCallback((label: string, empty = false) => {
+    if (repeatFeedbackTimerRef.current) clearTimeout(repeatFeedbackTimerRef.current);
+    setRepeatFeedback({ id: Date.now(), label, shortcut: repeatShortcutPref.shortcut, empty });
+    repeatFeedbackTimerRef.current = setTimeout(() => {
+      setRepeatFeedback(null);
+      repeatFeedbackTimerRef.current = null;
+    }, 1800);
+  }, [repeatShortcutPref.shortcut]);
+
+  const repeatLastCommand = useCallback((): boolean => {
+    if (sketch) {
+      if (!lastSketchAction) {
+        showRepeatFeedback('No previous sketch command', true);
+        return false;
+      }
+      if (lastSketchAction.kind === 'sketch-tool') {
+        selectSketchTool(lastSketchAction.tool);
+        showRepeatFeedback(lastSketchAction.label);
+        return true;
+      }
+      toggleSketchConstruction();
+      showRepeatFeedback(lastSketchAction.label);
+      return true;
+    }
+    if (!lastModelCommand) {
+      showRepeatFeedback('No previous command', true);
+      return false;
+    }
+    const cmd = findStudioCommandById(lastModelCommand.commandId);
+    if (!cmd) {
+      showRepeatFeedback('Command unavailable', true);
+      return false;
+    }
+    const launched = start(cmd);
+    if (launched) showRepeatFeedback(cmd.label);
+    return launched;
+  }, [sketch, lastSketchAction, lastModelCommand, selectSketchTool, toggleSketchConstruction, findStudioCommandById, start, showRepeatFeedback]);
+  repeatLastCommandRef.current = repeatLastCommand;
+
+  const lastRepeatableTarget: RepeatableTarget | null = sketch ? lastSketchAction : lastModelCommand;
+
+  const invokeGestureCommand = useCallback((actionId: GestureActionId) => {
+    switch (actionId) {
+      case 'repeat-last-command':
+        repeatLastCommand();
+        return;
+      case 'view-fit':
+        viewport.current?.fit();
+        return;
+      case 'view-iso':
+        viewport.current?.setView('iso');
+        return;
+      case 'view-top':
+        viewport.current?.setView('top');
+        return;
+      case 'view-front':
+        viewport.current?.setView('front');
+        return;
+      case 'view-right':
+        viewport.current?.setView('right');
+        return;
+      case 'sketch-fit':
+        sketchSession.sketchActions.fitActiveSketch();
+        return;
+      case 'sketch-finish':
+        sketchSession.finishSketch();
+        return;
+      case 'sketch-construction':
+        toggleSketchConstruction();
+        return;
+      case 'sketch-line':
+        selectSketchTool('polygon');
+        return;
+      case 'sketch-rectangle':
+        selectSketchTool('rectangle');
+        return;
+      case 'sketch-circle':
+        selectSketchTool('circle');
+        return;
+      case 'sketch-arc':
+        selectSketchTool('arc');
+        return;
+      case 'sketch-carc':
+        selectSketchTool('carc');
+        return;
+      case 'sketch-slot':
+        selectSketchTool('slot');
+        return;
+      case 'sketch-ellipse':
+        selectSketchTool('ellipse');
+        return;
+      case 'sketch-spline':
+        selectSketchTool('spline');
+        return;
+      case 'sketch-bezier':
+        selectSketchTool('bezier');
+        return;
+      case 'sketch-dimension':
+        selectSketchTool('dimension');
+        return;
+      case 'sketch-trim':
+        selectSketchTool('trim');
+        return;
+      case 'sketch-extend':
+        selectSketchTool('extend');
+        return;
+      case 'sketch-split':
+        selectSketchTool('split');
+        return;
+      case 'sketch-select':
+        selectSketchTool('select');
+        return;
+      default: {
+        const cmd = findStudioCommandById(actionId);
+        if (cmd) start(cmd);
+      }
+    }
+  }, [repeatLastCommand, viewport, sketchSession, toggleSketchConstruction, selectSketchTool, findStudioCommandById, start]);
+
+  const gestureSlotAvailability = useCallback((actionId: GestureActionId): { ok: boolean; reason?: string } => {
+    if (actionId === 'repeat-last-command') {
+      return lastRepeatableTarget ? { ok: true } : { ok: false, reason: 'No previous command' };
+    }
+    if (
+      actionId.startsWith('view-')
+      || actionId.startsWith('sketch-')
+    ) {
+      return { ok: true };
+    }
+    if (sketch && actionId === 'extrude') return { ok: true };
+    const cmd = findStudioCommandById(actionId);
+    if (!cmd) return { ok: true };
+    if (modelUnavailable) return { ok: false, reason: 'Model unavailable' };
+    const family = filletType(cmd.id);
+    return family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
+  }, [lastRepeatableTarget, findStudioCommandById, modelUnavailable, ctx, sketch]);
 
   const viewBodiesRef = useRef<BodyResult[]>(null!);
   const sectionPickRef = useRef<SectionPick>(() => ({ face: null, edge: null, cap: false }));
@@ -961,10 +1221,19 @@ export function useStudioSessionController() {
   const placedMeasureContextReady = () => placedMeasureContext && docNow.current === doc
     && workerSessionNow.current === workerSession && explodeStore.get() === 0 && !sectionRef.current
     && !activeStore.get() && !halvesShownRef.current;
+  const [selectOther, setSelectOther] = useState<SelectOtherMenuState | null>(null);
+  const [selectOtherHover, setSelectOtherHover] = useState<SelectOtherCandidate | null>(null);
+  useEffect(() => { setSelectOther(null); setSelectOtherHover(null); }, [doc, marker]);
+  const openSelectOther = useCallback((at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive = false) => {
+    setMenu(null);
+    setSelectOtherHover(null);
+    setSelectOther({ at, candidates, additive });
+  }, [setMenu]);
+
   const { onPick, picking } = useViewportPicking({
     meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
-    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, setMenu },
+    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
   const finishEdgePick = finishEdgeEditor.current ? finishEdgeEditor.pick : undefined;
   const pickProfile = picking.onPickProfile;
@@ -1037,14 +1306,14 @@ export function useStudioSessionController() {
       },
     },
     changes: {
-      canChangeDocument, commit, setSelection, captureOwner: () => {
+      canChangeDocument, commit, setSelection, setEditNode, captureOwner: () => {
         const open = openIntent.current;
         return () => openIntent.current === open && ownsEvaluatedSource() && shownDocNow.current === shownDoc;
       },
     },
     onNotice: (message, options) => setToast(options?.acceptedDocument ? { ...message, documentSource: { doc: docNow.current } } : message),
   });
-  const { deleteNode, separate, reorder, toggleSuppress, cascade, setCascade, deleteCascade, deleteSelection } = featureHistory;
+  const { deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection } = featureHistory;
   const sketchSection = sectionSketchAction({
     section: { current: sectionRef, live: sectionLive, value: section, exact: sectionExact, exactShown: sectionExactShown, hasExclusions: !!excludedSectionInstances.length },
     model: { doc, evaluated, bodies, ready: fresh && !busy, ownsEvaluation: ownsEvaluatedSource, canChangeDocument },
@@ -1275,9 +1544,37 @@ export function useStudioSessionController() {
     try { downloadBytes(sketchDxf(n, doc.parameters).bytes, `${fileName}-sketch-${index + 1}.dxf`, 'image/vnd.dxf'); }
     catch (e) { setToast({ title: 'Could not write the DXF', hint: e instanceof Error ? e.message : String(e), detail: '' }); }
   };
+  const explodeTextNode = (index: number) => {
+    if (!canChangeDocument()) return;
+    try {
+      const result = explodeTextNodeInDoc(doc, index);
+      if (!commit(result.doc)) return;
+      setSelection({ ...emptySel, sketches: [result.sketchIndex] });
+      setToast({
+        title: 'Exploded text to curves',
+        hint: `${result.explodedShapesCount} editable contour${result.explodedShapesCount === 1 ? '' : 's'} created.`,
+        detail: '',
+      });
+    } catch (e) {
+      setToast({
+        title: 'Cannot explode text',
+        hint: isRefusal(e) ? e.message : e instanceof Error ? e.message : String(e),
+        detail: '',
+      });
+    }
+  };
   const modelExports = useModelExports({
     model: { doc, evaluated, shown: shownDoc, bodies, fresh, busy, massReady, instanceBodies, instancesFresh: (shownDoc.instances ?? []).filter(i => !i.hidden).every(i => { const source = instanceSources.get(i.id), have = instanceBodies.get(i.id); return source?.ok && have?.sourceKey === source.key && samePlacement(have.inst, i); }) },
     engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast,
+    captureThumbnail: async () => {
+      try {
+        const blob = await viewport.current?.capture?.();
+        if (!blob) return null;
+        return new Uint8Array(await blob.arrayBuffer());
+      } catch {
+        return null;
+      }
+    },
   });
   cancelStepExportRef.current = modelExports.clearStepAsk;
   cancelStlExportRef.current = modelExports.cancelStlExport;
@@ -1349,11 +1646,79 @@ export function useStudioSessionController() {
     togglePeekHidden: () => {},
     toggleIsolateSelection: () => {},
   });
+  const applyPrintFace = useCallback((body: BodyResult, faceIndex: number): boolean => {
+    if (!canChangeDocument()) return false;
+    const face = body.mesh.faces[faceIndex];
+    if (!face) {
+      setToast({ title: 'Print Face', hint: 'Select a planar face first (Ctrl+B).', detail: '' });
+      return false;
+    }
+    const result = setBodyPrintFace(doc, body, face);
+    if ('error' in result) {
+      setToast({ title: 'Print Face requires a planar face', hint: result.error, detail: '' });
+      return false;
+    }
+    pushUndo();
+    if (!setDoc(result.doc)) return false;
+    setDirty(true);
+    if (!active && !sketch && !drawing && !rendering && !inPlace) {
+      setWorkspace('Manufacture');
+      setManufactureTab('print');
+      setPreviewMode('print');
+    }
+    setToast({
+      title: `Print Face set · ${bodyName(result.doc, body)}`,
+      hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
+      detail: '',
+    });
+    return true;
+  }, [active, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
+
+  const applyPrintFaceSelection = useCallback((): boolean => {
+    const picked = selection.faces[0];
+    const body = picked ? bodies[picked.body] : undefined;
+    if (!picked || !body) {
+      setToast({ title: 'Print Face (Ctrl+B)', hint: 'Pick a planar face on a solid or body to orient it flat on the Z=0 print bed.', detail: '' });
+      return false;
+    }
+    return applyPrintFace(body, picked.face);
+  }, [applyPrintFace, bodies, selection.faces, setToast]);
+
+  const resetBodyPrintFace = useCallback((body?: BodyResult): boolean => {
+    if (!canChangeDocument()) return false;
+    const next = resetPrintFace(doc, body);
+    pushUndo();
+    if (!setDoc(next)) return false;
+    setDirty(true);
+    setToast({ title: 'Print Face reset', hint: body ? `Cleared Print Face on ${bodyName(doc, body)}.` : 'Restored default build orientation.', detail: '' });
+    return true;
+  }, [canChangeDocument, doc, pushUndo, setDirty, setDoc, setToast]);
+
+  const printFaceControls = useMemo(() => {
+    const activeFaces = bodies.flatMap(b => {
+      const pf = bodyPrintFace(doc, b);
+      return pf ? [{ bodyKey: b.key, bodyName: bodyName(doc, b), face: pf.face, normal: pf.normal }] : [];
+    });
+    const picked = selection.faces[0];
+    const pickedBody = picked ? bodies[picked.body] : undefined;
+    const pickedFace = pickedBody && picked ? pickedBody.mesh.faces[picked.face] : undefined;
+    return {
+      activeFaces,
+      canApplySelection: Boolean(fresh && !busy && pickedBody && pickedFace && isPlanarPrintFaceCandidate(pickedFace)),
+      selectedFaceLabel: pickedFace?.name,
+      onApplySelection: () => { void applyPrintFaceSelection(); },
+      onReset: (bodyKey?: string) => {
+        const target = bodyKey ? bodies.find(b => b.key === bodyKey) : undefined;
+        void resetBodyPrintFace(target);
+      },
+    };
+  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, resetBodyPrintFace, selection.faces]);
+
   useStudioKeyboard({
     dialog: {
-      blocked: help || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
+      blocked: help || navPrefsOpen || workspaceModeExit.pending || !!cascade, paletteOpen: palette,
       openPalette: () => setPalette(true), closePalette: () => setPalette(false), openHelp: () => setHelp(true),
-      dismissInspection: () => !help && !palette && !stepAsk && !workspaceModeExit.pending && (cancelNativeReview(true) || clearConstraintInspection(constraintInspection, sketch)),
+      dismissInspection: () => !help && !navPrefsOpen && !palette && !stepAsk && !workspaceModeExit.pending && (cancelNativeReview(true) || clearConstraintInspection(constraintInspection, sketch)),
       heldDraftFace: heldDraftFace.view ? heldDraftFace.cancel : undefined,
       heldShellFace: shellFaceEditor.current ? shellFaceEditor.cancel : undefined,
       finishEdge: finishEdgeEditor.current ? finishEdgeEditor.cancel : undefined,
@@ -1364,6 +1729,13 @@ export function useStudioSessionController() {
       openPrompt: spatialPinPrompt.openFromKeyboard,
       closePrompt: spatialPinPrompt.close,
     } : undefined,
+    spacePan: {
+      enabled: navigationPreferences.preferences.spaceToPan,
+      heldRef: spaceHeldRef,
+      usedRef: spaceUsedRef,
+      downAtRef: spaceDownAtRef,
+      onHoldChange: setSpacePanActive,
+    },
     toggleAiCopilot: () => setChat(v => !v),
     model: {
       doc, evaluated, bodiesFor, bodies, marker, clipboard, chatSelection, selection, directSelection: directSel, skeletonSelection: evaluatedSkeletonSel,
@@ -1373,8 +1745,9 @@ export function useStudioSessionController() {
     },
     drawing, save, replayHistory: historyControls.replay,
     command: { active, start, apply, cancel, repeat: commandApply.requestRepeat },
+    repeatCommand: { shortcut: repeatShortcutPref.shortcut, run: repeatLastCommand },
     sketch: {
-      current: sketch, update: setSketch, finish: sketchSession.finishSketch,
+      current: sketch, update: setSketch, switchTool: selectSketchTool, toggleConstruct: toggleSketchConstruction, finish: sketchSession.finishSketch,
       cancelAction: repeat => !!(sketchSession.circleChord.escape(repeat) || sketchSession.overlaidLines.close() || sketchSession.openEnds.hide() || sketchSession.twoPointSnap.cancel() || sketchSession.arcExtensionSnap.cancel() || sketchSession.pathGap.cancel()),
       applyAction: () => !!(sketchSession.circleChord.input.read(sketch) || sketchSession.twoPointSnap.input.read() || sketchSession.arcExtensionSnap.input.read(sketch) || sketchSession.pathGap.input.read(sketch)),
     },
@@ -1385,6 +1758,7 @@ export function useStudioSessionController() {
       peek: on => viewActionsRef.current.peekFromKeyboard(on),
       restore: () => viewActionsRef.current.restoreHiddenUnderCursor(),
     },
+    printFace: () => { void applyPrintFaceSelection(); },
     measurement: {
       active: !!measure, canFocus: !rendering && !drawing && !sketch && !active && !!(measure || pinnedFaces.pair),
       focus: () => { layout.setDockSheet(true); setMeasurementFocus(true); }, clear: () => setMeasure(null),
@@ -1652,6 +2026,7 @@ export function useStudioSessionController() {
       hoverBody: shownPreviewBodies ? null : rowHover,
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
       instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
+      selectOtherPreview: shownPreviewBodies || modelUnavailable ? null : selectOtherHover,
     },
     actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
     historyPreview: !!historyPreviewBodies,
@@ -1828,6 +2203,100 @@ export function useStudioSessionController() {
 
   viewActionsRef.current = { restoreHiddenUnderCursor, peekFromKeyboard, togglePeekHidden, toggleIsolateSelection };
 
+  const bodyNames = useMemo(
+    () => (cageInputActive ? cageEd.shown(shownBodies) : viewBodies).map(b => bodyName(namesDoc, b)),
+    [cageInputActive, cageEd, shownBodies, viewBodies, namesDoc],
+  );
+
+  const pickSelectOtherCandidate = useCallback((candidate: SelectOtherCandidate, additive: boolean) => {
+    setSelectOther(null);
+    setSelectOtherHover(null);
+    if (candidate.hidden && candidate.bodyIndex !== undefined && candidate.bodyKey) {
+      restoreHiddenTarget(
+        candidate.kind === 'instance-face' && candidate.instanceId
+          ? {
+              kind: 'instance-body',
+              instanceId: candidate.instanceId,
+              bodyIndex: candidate.bodyIndex,
+              bodyKey: candidate.bodyKey,
+              state: 'hidden',
+              distance: candidate.depth,
+              point: candidate.worldPoint,
+              name: candidate.instanceName,
+            }
+          : {
+              kind: 'body',
+              bodyIndex: candidate.bodyIndex,
+              bodyKey: candidate.bodyKey,
+              state: 'hidden',
+              distance: candidate.depth,
+              point: candidate.worldPoint,
+            },
+      );
+    }
+    if (candidate.kind === 'body' && candidate.bodyIndex !== undefined) {
+      setDirectSel([]);
+      setInstanceSel([]);
+      setPick(candidate.worldPoint);
+      setSelection(prev => {
+        const bi = candidate.bodyIndex!;
+        if (!additive) return { faces: [], edges: [], bodies: [bi] };
+        const list = selectedBodies(prev);
+        return { faces: [], edges: [], bodies: list.includes(bi) ? list.filter(x => x !== bi) : [...list, bi] };
+      });
+      return;
+    }
+    if (candidate.kind === 'face' && candidate.bodyIndex !== undefined && candidate.faceIndex !== undefined) {
+      const body = viewBodiesRef.current[candidate.bodyIndex] ?? bodiesRef.current[candidate.bodyIndex];
+      if (candidate.hidden) {
+        setDirectSel([]);
+        setInstanceSel([]);
+        setPick(candidate.worldPoint);
+        setSelection(prev => {
+          const hit = { body: candidate.bodyIndex!, face: candidate.faceIndex! };
+          if (!additive) return { faces: [hit], edges: [], bodies: [] };
+          const has = prev.faces.some(f => f.body === hit.body && f.face === hit.face);
+          return { ...emptySel, faces: has ? prev.faces.filter(f => f.body !== hit.body || f.face !== hit.face) : [...prev.faces, hit], edges: prev.edges };
+        });
+      } else {
+        onPick({ face: { body: candidate.bodyIndex, face: candidate.faceIndex }, edge: null, faceMesh: body?.mesh, point: candidate.worldPoint }, additive);
+      }
+      return;
+    }
+    if (candidate.kind === 'edge' && candidate.bodyIndex !== undefined && candidate.edgeIndex !== undefined) {
+      const body = viewBodiesRef.current[candidate.bodyIndex] ?? bodiesRef.current[candidate.bodyIndex];
+      if (candidate.hidden) {
+        setDirectSel([]);
+        setInstanceSel([]);
+        setPick(candidate.worldPoint);
+        setSelection(prev => {
+          const hit = { body: candidate.bodyIndex!, edge: candidate.edgeIndex! };
+          if (!additive) return { faces: [], edges: [hit], bodies: [] };
+          const has = prev.edges.some(e => e.body === hit.body && e.edge === hit.edge);
+          return { ...emptySel, faces: prev.faces, edges: has ? prev.edges.filter(e => e.body !== hit.body || e.edge !== hit.edge) : [...prev.edges, hit] };
+        });
+      } else {
+        onPick({ face: null, edge: { body: candidate.bodyIndex, edge: candidate.edgeIndex }, edgeMesh: body?.mesh, point: candidate.worldPoint }, additive);
+      }
+      return;
+    }
+    if (candidate.kind === 'vertex' && candidate.bodyIndex !== undefined && candidate.vertexAt) {
+      onPick({ face: null, edge: null, vertex: { body: candidate.bodyIndex, at: candidate.vertexAt }, point: candidate.worldPoint }, additive);
+      return;
+    }
+    if (candidate.kind === 'instance-face' && candidate.instanceId && candidate.bodyIndex !== undefined && candidate.faceIndex !== undefined) {
+      const inst = viewportInstances.find(it => it.id === candidate.instanceId) ?? hiddenCursorInstances.find(it => it.id === candidate.instanceId);
+      onPick({
+        face: null,
+        edge: null,
+        point: candidate.worldPoint,
+        instance: candidate.instanceId,
+        instanceFace: { body: candidate.bodyIndex, face: candidate.faceIndex },
+        instanceMesh: inst?.bodies[candidate.bodyIndex]?.mesh,
+      }, additive);
+    }
+  }, [bodiesRef, hiddenCursorInstances, onPick, restoreHiddenTarget, setDirectSel, setInstanceSel, setPick, setSelection, viewBodiesRef, viewportInstances]);
+
   const browserPlacement = BROWSER_PLACEMENT;
   const dockEdge = dockHidden || dockDocked ? 0 : (layout.dockSheet ? layout.dockWidth : 0);
   const historyLeft = HISTORY_LEFT_RAIL;
@@ -1879,6 +2348,12 @@ export function useStudioSessionController() {
   const drivenState = useMemo(() => evaluateDrivenDimensionsFromBodies(doc, bodies, resolveSketchDims), [doc, bodies]);
   const effectiveParameters = useMemo(() => Object.keys(drivenState.values).length ? { ...doc.parameters, ...drivenState.values } : doc.parameters, [doc.parameters, drivenState.values]);
   const [highlightedUsage, setHighlightedUsage] = useState<{ parameter: string; nodeIndex: number } | null>(null);
+  const [highlightedReaders, setHighlightedReaders] = useState<{
+    parameter: string;
+    nodeIndices: readonly number[];
+    instanceIds: readonly string[];
+    bodyKeys: readonly string[];
+  } | null>(null);
   const submitDriven = useCallback((next: Pick<StudioDoc, 'drivenDimensions' | 'nodes'>) => {
     if (!canChangeDocument()) return;
     const nextDoc: StudioDoc = { ...doc, nodes: next.nodes };
@@ -1886,23 +2361,101 @@ export function useStudioSessionController() {
     else delete nextDoc.drivenDimensions;
     commit(nextDoc, false);
   }, [doc, canChangeDocument, commit]);
-  const selectParameterUsage = useCallback((usage: ParameterUsage, parameterName: string) => {
-    setHighlightedUsage({ parameter: parameterName, nodeIndex: usage.nodeIndex });
-    if (usage.bodyKey) {
-      const bi = bodies.findIndex(b => b.key === usage.bodyKey);
-      if (bi >= 0) {
-        setSelection({ ...emptySel, bodies: [bi] });
-        setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
-        return;
-      }
+  const selectParameterUsage = useCallback((usage: ParameterUsage | ParameterReader, parameterName: string) => {
+    const readerNodeIndex = usage.nodeIndex;
+    const bodyKeys = 'affectedBodyKeys' in usage && usage.affectedBodyKeys?.length
+      ? usage.affectedBodyKeys
+      : (usage.bodyKey ? [usage.bodyKey] : []);
+    const bodyIndices = bodyKeys
+      .map(key => bodies.findIndex(b => b.key === key))
+      .filter(i => i >= 0);
+    const instIds = 'affectedInstanceIds' in usage && usage.affectedInstanceIds?.length
+      ? usage.affectedInstanceIds
+      : ('instanceId' in usage && usage.instanceId ? [usage.instanceId] : []);
+
+    setHighlightedUsage(readerNodeIndex !== undefined ? { parameter: parameterName, nodeIndex: readerNodeIndex } : null);
+    setHighlightedReaders({
+      parameter: parameterName,
+      nodeIndices: readerNodeIndex !== undefined ? [readerNodeIndex] : [],
+      instanceIds: instIds,
+      bodyKeys,
+    });
+    if (bodyKeys.length) {
+      setExpanded(prev => [...new Set([...prev, ...bodyKeys])]);
     }
-    if (doc.nodes[usage.nodeIndex]?.kind === 'sketch') {
-      setSelection({ ...emptySel, sketches: [usage.nodeIndex] });
-      setToast({ title: `${parameterName} used by ${usage.label}`, hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`, detail: '' });
+    const isFreeSketch = readerNodeIndex !== undefined
+      && (doc.nodes[readerNodeIndex]?.kind === 'sketch' || doc.nodes[readerNodeIndex]?.kind === 'driven-sketch')
+      && !bodyIndices.length;
+
+    if (bodyIndices.length || isFreeSketch) {
+      setDirectSel([]);
+      setInstanceSel([...instIds]);
+      setSelection({
+        ...emptySel,
+        bodies: bodyIndices,
+        ...(isFreeSketch && readerNodeIndex !== undefined ? { sketches: [readerNodeIndex] } : {}),
+      });
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
       return;
     }
-    setEditNode(usage.nodeIndex);
-  }, [bodies, doc.nodes, setEditNode, setSelection, setToast]);
+    if (instIds.length) {
+      setDirectSel([]);
+      setSelection(emptySel);
+      setInstanceSel([...instIds]);
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
+      return;
+    }
+    if (readerNodeIndex !== undefined) {
+      setEditNode(readerNodeIndex);
+    } else {
+      setToast({
+        title: `${parameterName} used by ${usage.label}`,
+        hint: `Field${usage.fields.length > 1 ? 's' : ''}: ${usage.fields.join(', ')}`,
+        detail: '',
+      });
+    }
+  }, [bodies, doc.nodes, setDirectSel, setEditNode, setExpanded, setInstanceSel, setSelection, setToast]);
+  const selectAllParameterUsages = useCallback((report: ParameterUsageReport) => {
+    const bodyIndices = report.affectedBodyKeys
+      .map(key => bodies.findIndex(b => b.key === key))
+      .filter(i => i >= 0);
+    const freeSketchIndices = report.affectedSketchIndices.filter(idx => freeSketches.includes(idx));
+    setHighlightedUsage(report.affectedNodeIndices.length ? { parameter: report.parameter, nodeIndex: report.affectedNodeIndices[0] } : null);
+    setHighlightedReaders({
+      parameter: report.parameter,
+      nodeIndices: report.affectedNodeIndices,
+      instanceIds: report.affectedInstanceIds,
+      bodyKeys: report.affectedBodyKeys,
+    });
+    if (report.affectedBodyKeys.length) {
+      setExpanded(prev => [...new Set([...prev, ...report.affectedBodyKeys])]);
+    }
+    setDirectSel([]);
+    setInstanceSel([...report.affectedInstanceIds]);
+    setSelection({
+      ...emptySel,
+      bodies: bodyIndices,
+      sketches: freeSketchIndices,
+    });
+    const summaryParts = [
+      bodyIndices.length ? `${bodyIndices.length} bod${bodyIndices.length === 1 ? 'y' : 'ies'}` : '',
+      freeSketchIndices.length ? `${freeSketchIndices.length} sketch${freeSketchIndices.length === 1 ? '' : 'es'}` : '',
+      report.affectedInstanceIds.length ? `${report.affectedInstanceIds.length} instance${report.affectedInstanceIds.length === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    setToast({
+      title: `${report.parameter}: ${report.all.length} reader${report.all.length === 1 ? '' : 's'} selected`,
+      hint: summaryParts.join(', ') || `${report.affectedNodeIndices.length} feature${report.affectedNodeIndices.length === 1 ? '' : 's'} highlighted`,
+      detail: '',
+    });
+  }, [bodies, freeSketches, setDirectSel, setExpanded, setInstanceSel, setSelection, setToast]);
 
   autoFinishSketchForLaunchRef.current = (cmd, initial) => {
     if (!sketch) return false;
@@ -1911,6 +2464,7 @@ export function useStudioSessionController() {
     }
     setPalette(false);
     sketchSession.finishSketch({
+      ...(cmd.id === 'thin-extrude' ? { allowOpen: true } : {}),
       onFinished: outcome => {
         setPendingSketchLaunch({
           cmd,
@@ -2230,11 +2784,13 @@ export function useStudioSessionController() {
     docGhostBodies, bodyOpacities, viewportGhost,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
     inertiaAt, setInertiaAt, showBox, setShowBox, menu, setMenu, benchCloud,
+    selectOther, setSelectOther, selectOtherHover, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate, bodyNames,
     paramsOpen, setParamsOpen, libraryOpen, setLibraryOpen, bomOpen, setBomOpen,
     rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, versionsOpen, cutListView, setCutListView,
     help, setHelp, palette, setPalette, historyOpen, setHistoryOpen, failingOnly, setFailingOnly,
     decidedShown, setDecidedShown, browserOpen, toggleBrowser, theme, setTheme,
-    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, material, setMaterial,
+    pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
+    snapStep, cycleSnapStep, contactStop, material, setMaterial,
     // Command, sketch, notices
     active, activeStore, setActive, sketch, setSketch, sketchGeneration, sketchModeButton,
     previewBodies, setPreviewBodies, cutDraft, historyMenu, setHistoryMenu,
@@ -2250,7 +2806,7 @@ export function useStudioSessionController() {
     sketchSession, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
     editNode, setEditNode, nodeEditorDraft, reportNodeEditorDraft, openFromHistory, closeHistoryEditor,
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,
-    deleteNode, separate, reorder, toggleSuppress, cascade, setCascade, deleteCascade, deleteSelection,
+    deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection,
     workspaceModeExit, requestWorkspace, requestSketchWorkspace,
     project, versionsVisible, compareBase, setCompareBase, compareOverlay, evaluateVersion, checkpointReview,
     versionActions, candidateReview, candidateAvailable, hideCandidatePreview, toggleCandidatePreview,
@@ -2260,16 +2816,16 @@ export function useStudioSessionController() {
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun,
     meshImport, editRepair, meshAsk, repairAsk, stage, stageProgress, evalProgress, stopStage, cancelWork,
     modelExports, stepAsk, stlAsk, askStlExport, exportStepFile, exportQuote, exportThreeMf,
-    canExportIges, exportIges, exportSketchDxf,
+    canExportIges, exportIges, exportSketchDxf, explodeTextNode,
     documentEntry, recovery, recoveryActions,
     startInPlace, finishInPlaceSession, cancelInPlaceSession,
     flatPattern, loadBendTable, setFlatView,
-    variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, selectParameterUsage, submitDriven,
+    variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
-    render, renderGeometryReady, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
+    render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
     routePanelOpen, setRoutePanelOpen, routeAvailable, routeContext, routeViewDoc, routePhase,
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, routeGizmo,
     openRoute, discardRoute, discardRouteRef, setRoutePhase, changeRouteMove, selectRouteBundle,
@@ -2293,9 +2849,15 @@ export function useStudioSessionController() {
     viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
+    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
-    modelWheelZoom, cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
+    modelWheelZoom, quickMeasurement, navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
+    navPrefsOpen, setNavPrefsOpen, navPrefsTab, setNavPrefsTab, openPreferencesDialog, spacePanActive,
+    spacePanProps: { heldRef: spaceHeldRef, usedRef: spaceUsedRef },
+    selectSketchTool, toggleSketchConstruction, repeatLastCommand, lastRepeatableTarget, repeatFeedback,
+    invokeGestureCommand, gestureSlotAvailability,
+    cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
     browserPlacement, browserActions, referenceBrowser,
     refLocal, refErrors, refPending, keepoutVerdicts, spec, specRunning, specStale,
     setRequirement, answerQuestions, acceptAll, refTool, addDrawingFile, addReferenceFile,

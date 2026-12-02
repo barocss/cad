@@ -1,3 +1,4 @@
+import { equationCurveParameters, renameEquationCurveFormula } from '@barocss/cad';
 import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // A part's named parameters (H1 = 20 …) as core functions, verb(doc, …) → doc (O21; api-conventions §3): added, given
 // new values, renamed everywhere they are used, removed with their uses keeping the value, and bound to a feature's
@@ -12,8 +13,39 @@ import { featureId, nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
 import { collectDrivenEntries, parameterUsages, type ParameterUsage } from './drivenDimensions';
+import {
+  buildParameterUsedByIndex,
+  evaluateParameterExpressions,
+  expressionParameterNames,
+  filterParametersByQuery,
+  findParameterUsages,
+  rewriteExpressionParameter,
+  syncParameterDrivenExpressions,
+  usedByIndex,
+  type ParameterFilterMatch,
+  type ParameterReader,
+  type ParameterReaderKind,
+  type ParameterUsageReport,
+  type ParameterUsedByIndex,
+} from './parameterUsages';
 
-export { parameterUsages, type ParameterUsage };
+export {
+  parameterUsages,
+  type ParameterUsage,
+  findParameterUsages,
+  buildParameterUsedByIndex,
+  usedByIndex,
+  filterParametersByQuery,
+  evaluateParameterExpressions,
+  syncParameterDrivenExpressions,
+  expressionParameterNames,
+  rewriteExpressionParameter,
+  type ParameterReader,
+  type ParameterReaderKind,
+  type ParameterUsageReport,
+  type ParameterUsedByIndex,
+  type ParameterFilterMatch,
+};
 
 /** What the parameter functions refuse with. */
 export const PARAMETER_CODES: readonly CadModelCode[] = ['PARAMETER_UNKNOWN', 'PARAMETER_NAME', 'PARAMETER_EXISTS', 'PARAMETER_UNBINDABLE', 'PARAMETER_CYCLE', 'VALUE', 'NO_FEATURE'];
@@ -33,11 +65,290 @@ function checkKnown(doc: StudioDoc, names: readonly string[]): void {
   if (unknown.length) throw refusal('PARAMETER_UNKNOWN', `no parameter ${unknown.join(', ')}; the parameters are ${listed(doc.parameters)}`);
 }
 
+function rewriteExprMap(
+  map: Readonly<Record<string, string>> | undefined,
+  from: string,
+  to: string | number,
+  keyMode: 'keep' | 'rename' | 'drop' = 'keep',
+): { map: Record<string, string> | undefined; changed: boolean } {
+  if (!map) return { map: undefined, changed: false };
+  const next: Record<string, string> = {};
+  let changed = false;
+  for (const [k, rawExpr] of Object.entries(map)) {
+    if (keyMode === 'drop' && k === from) {
+      changed = true;
+      continue;
+    }
+    const nextKey = keyMode === 'rename' && k === from ? String(to) : k;
+    if (nextKey !== k) changed = true;
+    const rewritten = rewriteExpressionParameter(rawExpr, from, to);
+    if (rewritten.changed) changed = true;
+    if (typeof rewritten.next === 'number') {
+      // Constant folded expression (e.g. removing parameter substituted its numeric value).
+      changed = true;
+      continue;
+    }
+    next[nextKey] = rewritten.next;
+  }
+  const hasEntries = Object.keys(next).length > 0;
+  return { map: hasEntries ? next : undefined, changed };
+}
+
+function rewriteExpressionsAcrossDoc(
+  doc: StudioDoc,
+  from: string,
+  to: string | number,
+  keyMode: 'rename' | 'drop',
+): Partial<StudioDoc> {
+  const patch: Partial<StudioDoc> = {};
+  if (doc.parameterExpressions) {
+    const res = rewriteExprMap(doc.parameterExpressions, from, to, keyMode);
+    if (res.changed) {
+      patch.parameterExpressions = res.map;
+    }
+  }
+  if (doc.instances?.length) {
+    let changed = false;
+    const instances = doc.instances.map(inst => {
+      const je = rewriteExprMap(inst.jointExpressions, from, to, 'keep');
+      const ie = rewriteExprMap(inst.expressions, from, to, 'keep');
+      const joints = inst.joints ? renamedChecked(inst.joints, from, to, `instance ${inst.id} joints`) : inst.joints;
+      const position = renamedChecked(inst.position, from, to, `instance ${inst.id} position`);
+      const rotation = renamedChecked(inst.rotation, from, to, `instance ${inst.id} rotation`);
+      if (!je.changed && !ie.changed && joints === inst.joints && position === inst.position && rotation === inst.rotation) {
+        return inst;
+      }
+      changed = true;
+      const next = { ...inst, position, rotation, ...(joints !== undefined ? { joints } : {}) };
+      if (je.changed) {
+        if (je.map) next.jointExpressions = je.map;
+        else delete next.jointExpressions;
+      }
+      if (ie.changed) {
+        if (ie.map) next.expressions = ie.map;
+        else delete next.expressions;
+      }
+      return next;
+    });
+    if (changed) patch.instances = instances;
+  }
+  if (doc.mates?.length) {
+    let changed = false;
+    const mates = doc.mates.map(mate => {
+      const me = rewriteExprMap(mate.expressions, from, to, 'keep');
+      const renamedMate = renamedChecked(mate, from, to, `mate ${mate.id}`);
+      if (!me.changed && renamedMate === mate) return mate;
+      changed = true;
+      const next = { ...renamedMate };
+      if (me.changed) {
+        if (me.map) next.expressions = me.map;
+        else delete next.expressions;
+      }
+      return next;
+    });
+    if (changed) patch.mates = mates;
+  }
+  if (doc.assemblyCuts?.length) {
+    let changed = false;
+    const cuts = doc.assemblyCuts.map(cut => {
+      const ce = rewriteExprMap(cut.expressions, from, to, 'keep');
+      const renamedCut = renamedChecked(cut, from, to, `assemblyCut ${cut.id}`);
+      if (!ce.changed && renamedCut === cut) return cut;
+      changed = true;
+      const next = { ...renamedCut };
+      if (ce.changed) {
+        if (ce.map) next.expressions = ce.map;
+        else delete next.expressions;
+      }
+      return next;
+    });
+    if (changed) patch.assemblyCuts = cuts;
+  }
+  if (doc.instancePatterns?.length) {
+    let changed = false;
+    const patterns = doc.instancePatterns.map(pat => {
+      const pe = rewriteExprMap(pat.expressions, from, to, 'keep');
+      const renamedPat = renamedChecked(pat, from, to, `instancePattern ${pat.id}`);
+      if (!pe.changed && renamedPat === pat) return pat;
+      changed = true;
+      const next = { ...renamedPat };
+      if (pe.changed) {
+        if (pe.map) next.expressions = pe.map;
+        else delete next.expressions;
+      }
+      return next;
+    });
+    if (changed) patch.instancePatterns = patterns;
+  }
+  if (doc.robot) {
+    let robotChanged = false;
+    let nextRobot = doc.robot;
+    if (doc.robot.joints) {
+      let jChanged = false;
+      const joints = { ...doc.robot.joints };
+      for (const [jName, cfg] of Object.entries(doc.robot.joints)) {
+        const je = rewriteExprMap(cfg.expressions, from, to, 'keep');
+        const renamedCfg = renamedChecked(cfg, from, to, `robot.joints.${jName}`);
+        if (je.changed || renamedCfg !== cfg) {
+          jChanged = true;
+          const nextCfg = { ...renamedCfg };
+          if (je.changed) {
+            if (je.map) nextCfg.expressions = je.map;
+            else delete nextCfg.expressions;
+          }
+          joints[jName] = nextCfg;
+        }
+      }
+      if (jChanged) {
+        nextRobot = { ...nextRobot, joints };
+        robotChanged = true;
+      }
+    }
+    if (doc.robot.frames) {
+      let fChanged = false;
+      const frames = { ...doc.robot.frames };
+      for (const [fName, cfg] of Object.entries(doc.robot.frames)) {
+        const fe = rewriteExprMap(cfg.expressions, from, to, 'keep');
+        const renamedCfg = renamedChecked(cfg, from, to, `robot.frames.${fName}`);
+        if (fe.changed || renamedCfg !== cfg) {
+          fChanged = true;
+          const nextCfg = { ...renamedCfg };
+          if (fe.changed) {
+            if (fe.map) nextCfg.expressions = fe.map;
+            else delete nextCfg.expressions;
+          }
+          frames[fName] = nextCfg;
+        }
+      }
+      if (fChanged) {
+        nextRobot = { ...nextRobot, frames };
+        robotChanged = true;
+      }
+    }
+    if (doc.robot.motions?.length) {
+      let mChanged = false;
+      const motions = doc.robot.motions.map(m => {
+        const me = rewriteExprMap(m.expressions, from, to, 'keep');
+        const renamedM = renamedChecked(m, from, to, `robot.motions.${m.name}`);
+        if (!me.changed && renamedM === m) return m;
+        mChanged = true;
+        const nextM = { ...renamedM };
+        if (me.changed) {
+          if (me.map) nextM.expressions = me.map;
+          else delete nextM.expressions;
+        }
+        return nextM;
+      });
+      if (mChanged) {
+        nextRobot = { ...nextRobot, motions };
+        robotChanged = true;
+      }
+    }
+    if (robotChanged) patch.robot = nextRobot;
+  }
+  return patch;
+}
+
 /** A document's parameters given new values — each one it has, each value a finite number — the order kept. */
-export function withParameters(doc: StudioDoc, edits: Readonly<Record<string, number>>): StudioDoc {
+export function withParameters(
+  doc: StudioDoc,
+  edits: Readonly<Record<string, number>>,
+  options?: { drivenValues?: Readonly<Record<string, number>> },
+): StudioDoc {
   checkKnown(doc, Object.keys(edits));
   for (const [k, v] of Object.entries(edits)) checkValue(k, v);
-  return { ...doc, parameters: { ...doc.parameters, ...edits } };
+  let nextExprs = doc.parameterExpressions;
+  if (nextExprs) {
+    let removed = false;
+    const copy = { ...nextExprs };
+    for (const k of Object.keys(edits)) {
+      if (Object.hasOwn(copy, k)) {
+        delete copy[k];
+        removed = true;
+      }
+    }
+    if (removed) nextExprs = Object.keys(copy).length ? copy : undefined;
+  }
+  const updated: StudioDoc = {
+    ...doc,
+    parameters: { ...doc.parameters, ...edits },
+  };
+  if (nextExprs !== doc.parameterExpressions) {
+    if (nextExprs) updated.parameterExpressions = nextExprs;
+    else delete updated.parameterExpressions;
+  }
+  return syncParameterDrivenExpressions(updated, options?.drivenValues);
+}
+
+/** Set or clear a symbolic formula expression for a parameter and re-evaluate derived values in topological order. */
+export function setParameterExpression(
+  doc: StudioDoc,
+  name: string,
+  expr: string | null,
+  options?: { drivenValues?: Readonly<Record<string, number>> },
+): StudioDoc {
+  checkName(name);
+  if (expr === null) {
+    checkKnown(doc, [name]);
+    if (!doc.parameterExpressions || !Object.hasOwn(doc.parameterExpressions, name)) return doc;
+    const copy = { ...doc.parameterExpressions };
+    delete copy[name];
+    const next: StudioDoc = { ...doc };
+    if (Object.keys(copy).length) next.parameterExpressions = copy;
+    else delete next.parameterExpressions;
+    return syncParameterDrivenExpressions(next, options?.drivenValues);
+  }
+  if (!Object.hasOwn(doc.parameters, name)) {
+    const drivenNames = new Set(collectDrivenEntries({ ...doc, parameters: {} }).map(e => e.name));
+    if (drivenNames.has(name)) throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${name} already; rename it first`);
+  }
+  const trimmed = typeof expr === 'string' ? expr.trim() : '';
+  const parameters = Object.hasOwn(doc.parameters, name) ? doc.parameters : { ...doc.parameters, [name]: 0 };
+  const parameterExpressions = { ...(doc.parameterExpressions ?? {}), [name]: trimmed };
+  return syncParameterDrivenExpressions({ ...doc, parameters, parameterExpressions }, options?.drivenValues);
+}
+
+/** Apply multiple numeric value edits and/or expression edits atomically in one rebuild step. */
+export function applyParameterBatch(
+  doc: StudioDoc,
+  edits: {
+    values?: Readonly<Record<string, number>>;
+    expressions?: Readonly<Record<string, string | null>>;
+  },
+  options?: { drivenValues?: Readonly<Record<string, number>> },
+): StudioDoc {
+  const values = edits.values ?? {};
+  const expressions = edits.expressions ?? {};
+  checkKnown(doc, Object.keys(values));
+  for (const [k, v] of Object.entries(values)) checkValue(k, v);
+  const drivenNames = new Set(collectDrivenEntries({ ...doc, parameters: {} }).map(e => e.name));
+  for (const [k, expr] of Object.entries(expressions)) {
+    checkName(k);
+    if (expr === null) {
+      checkKnown(doc, [k]);
+    } else if (!Object.hasOwn(doc.parameters, k) && drivenNames.has(k)) {
+      throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${k} already; rename it first`);
+    }
+  }
+  const nextParams: Record<string, number> = { ...doc.parameters, ...values };
+  const nextExprs: Record<string, string> = { ...(doc.parameterExpressions ?? {}) };
+  for (const k of Object.keys(values)) {
+    if (!Object.hasOwn(expressions, k) && Object.hasOwn(nextExprs, k)) {
+      delete nextExprs[k];
+    }
+  }
+  for (const [k, rawExpr] of Object.entries(expressions)) {
+    if (rawExpr === null) {
+      delete nextExprs[k];
+    } else {
+      if (!Object.hasOwn(nextParams, k)) nextParams[k] = 0;
+      nextExprs[k] = rawExpr.trim();
+    }
+  }
+  const next: StudioDoc = { ...doc, parameters: nextParams };
+  if (Object.keys(nextExprs).length) next.parameterExpressions = nextExprs;
+  else delete next.parameterExpressions;
+  return syncParameterDrivenExpressions(next, options?.drivenValues);
 }
 
 /** New parameters with their values, after the ones there (a name there already is refused, PARAMETER_EXISTS). */
@@ -81,13 +392,19 @@ export function renameParameter(doc: StudioDoc, from: string, to: string): Studi
   const sections = doc.frames?.sections;
   const nextSections = sections ? renamedChecked(sections, from, to, 'frame sections') : undefined;
   const frames = doc.frames && nextSections && nextSections !== sections ? { ...doc.frames, sections: nextSections } : doc.frames;
-  return {
+  const exprPatch = rewriteExpressionsAcrossDoc(doc, from, to, 'rename');
+  const nextDoc: StudioDoc = {
     ...doc,
     parameters,
     nodes,
     ...(configurations ? { configurations } : {}),
     ...(frames !== undefined && frames !== doc.frames ? { frames } : {}),
+    ...exprPatch,
   };
+  if (Object.hasOwn(exprPatch, 'parameterExpressions') && !exprPatch.parameterExpressions) {
+    delete nextDoc.parameterExpressions;
+  }
+  return nextDoc;
 }
 
 /** Add or replace one named 3D driven dimension measurement (face distance or edge length). */
@@ -172,7 +489,17 @@ export function renameDrivenDimension(doc: StudioDoc, from: string, to: string):
 export function removeParameter(doc: StudioDoc, name: string): StudioDoc {
   checkKnown(doc, [name]);
   const { [name]: value, ...parameters } = doc.parameters;
-  return { ...doc, parameters, nodes: referencesRenamed(doc.nodes.map(n => n.kind === 'driven-sketch' && n.bindings.some(b => b.value.parameter === name) ? unbindSketchLengthNode(n, doc.parameters) : n), name, value) };
+  const exprPatch = rewriteExpressionsAcrossDoc(doc, name, value, 'drop');
+  const nextDoc: StudioDoc = {
+    ...doc,
+    parameters,
+    nodes: referencesRenamed(doc.nodes.map(n => n.kind === 'driven-sketch' && n.bindings.some(b => b.value.parameter === name) ? unbindSketchLengthNode(n, doc.parameters) : n), name, value),
+    ...exprPatch,
+  };
+  if (Object.hasOwn(exprPatch, 'parameterExpressions') && !exprPatch.parameterExpressions) {
+    delete nextDoc.parameterExpressions;
+  }
+  return nextDoc;
 }
 
 /** Where a parameter goes: a feature (its index, or its stable id) and its value's key, as edit_feature names them. */
@@ -231,11 +558,31 @@ function exprValidationRefusal(expr: string, from: string, to: string | number, 
   );
 }
 
+function isEquationCurveFormulaOwner(v: unknown): v is { mode: 'parametric' | 'explicit'; xExpr?: string; yExpr: string } {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Record<string, unknown>;
+  const isNode = r.kind === 'sketch' && r.profile === 'equation-curve';
+  const isShape = r.kind === 'equation-curve';
+  return (isNode || isShape) && (r.mode === 'parametric' || r.mode === 'explicit') && typeof r.yExpr === 'string';
+}
+
 function firstFailingDimFieldPath(v: unknown, from: string, to: string | number, prefix = ''): string | undefined {
   if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return undefined;
   if (isDimObject(v)) {
     const next = renameDimParameter(v, from, to);
     return isInvalidSubstitutedExpr(v, next) ? (prefix || 'value') : undefined;
+  }
+  if (isEquationCurveFormulaOwner(v)) {
+    if (v.mode === 'parametric' && typeof v.xExpr === 'string') {
+      const nextX = renameEquationCurveFormula(v.xExpr, 'parametric', from, to);
+      if (nextX !== v.xExpr && (nextX.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextX))) {
+        return prefix ? `${prefix}.xExpr` : 'xExpr';
+      }
+    }
+    const nextY = renameEquationCurveFormula(v.yExpr, v.mode, from, to);
+    if (nextY !== v.yExpr && (nextY.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextY))) {
+      return prefix ? `${prefix}.yExpr` : 'yExpr';
+    }
   }
   if (Array.isArray(v)) {
     for (let i = 0; i < v.length; i++) {
@@ -301,11 +648,26 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
   if ((v as { kind?: unknown }).kind === 'mesh') return v;
   let out: Record<string, unknown> | null = null;
   for (const [k, x] of Object.entries(v)) { if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y; }
+  if (isEquationCurveFormulaOwner(v)) {
+    if (v.mode === 'parametric' && typeof v.xExpr === 'string') {
+      const nextX = renameEquationCurveFormula(v.xExpr, 'parametric', from, to);
+      if (nextX !== v.xExpr) {
+        if (nextX.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextX)) throw new DimExprValidationError(nextX, from, to);
+        (out ??= { ...(v as Record<string, unknown>) }).xExpr = nextX;
+      }
+    }
+    const nextY = renameEquationCurveFormula(v.yExpr, v.mode, from, to);
+    if (nextY !== v.yExpr) {
+      if (nextY.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(nextY)) throw new DimExprValidationError(nextY, from, to);
+      (out ??= { ...(v as Record<string, unknown>) }).yExpr = nextY;
+    }
+  }
   return out ?? v;
 }
 function uses(v: unknown, name: string): boolean {
   if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return false;
   if (isDimObject(v)) return dimUsesParameter(v, name);
+  if (isEquationCurveFormulaOwner(v) && equationCurveParameters({ mode: v.mode, xExpr: v.xExpr, yExpr: v.yExpr }).includes(name)) return true;
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
   if ((v as { kind?: unknown }).kind === 'mesh') return false;
   for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;

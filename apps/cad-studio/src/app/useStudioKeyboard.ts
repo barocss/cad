@@ -8,8 +8,9 @@ import { withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { bodyKeyFor, featureId } from '@barocss/cad-model/engine/ids';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
-import type { SketchState } from '@barocss/cad-model/sketch/types';
+import type { SketchState, SketchTool } from '@barocss/cad-model/sketch/types';
 import type { Active } from './commandState';
+import { matchesShortcutEvent } from './repeatCommand';
 import { TOOLS, switchTool } from './sketchControls';
 import type { StudioNotice } from './studioNotice';
 import type { ViewportHandle } from '../viewport/Viewport';
@@ -35,7 +36,7 @@ interface KeyboardModel {
   notice: (notice: StudioNotice) => void;
 }
 
-interface KeyboardBindings {
+export interface KeyboardBindings {
   dialog: {
     blocked: boolean;
     paletteOpen: boolean;
@@ -59,9 +60,12 @@ interface KeyboardBindings {
   save: () => void;
   replayHistory: (forward: boolean) => void;
   command: { active: Active | null; start: (cmd: Command) => void; apply: () => void; cancel: () => void; repeat: (cmd: Command) => void };
+  repeatCommand?: { shortcut: string; run: () => void };
   sketch: {
     current: SketchState | null;
     update: Dispatch<SetStateAction<SketchState | null>>;
+    switchTool?: (tool: SketchTool) => void;
+    toggleConstruct?: () => void;
     finish: () => void;
     cancelAction: (repeat: boolean) => boolean;
     applyAction: () => boolean;
@@ -70,6 +74,7 @@ interface KeyboardBindings {
   skeletonKey?: (event: KeyboardEvent) => boolean;
   placeOnFaceKey?: (event: KeyboardEvent) => boolean;
   hiddenUnderCursor?: { peek(on: boolean): void; restore(): void };
+  printFace?: () => void;
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
     hasDirectCandidate: () => boolean;
@@ -79,6 +84,31 @@ interface KeyboardBindings {
     cancelAssembly?: () => void;
     cancelSectionFacePick: (repeat: boolean) => boolean;
   };
+  spacePan?: {
+    enabled: boolean;
+    heldRef: { current: boolean };
+    usedRef: { current: boolean };
+    downAtRef: { current: number };
+    onHoldChange?: (held: boolean) => void;
+  };
+}
+
+export function releaseSpacePan(
+  bindings: Pick<KeyboardBindings, 'dialog' | 'spacePan'>,
+  opts: { openPaletteOnTap?: boolean; now?: number } = {},
+): boolean {
+  const sp = bindings.spacePan;
+  if (!sp?.heldRef.current) return false;
+  const used = sp.usedRef.current;
+  const elapsed = (opts.now ?? Date.now()) - sp.downAtRef.current;
+  sp.heldRef.current = false;
+  sp.usedRef.current = false;
+  sp.onHoldChange?.(false);
+  if (opts.openPaletteOnTap && !used && elapsed < 350 && !bindings.dialog.paletteOpen && !bindings.dialog.blocked) {
+    bindings.dialog.openPalette();
+    return true;
+  }
+  return false;
 }
 
 /** A run of arrow keys grows the selected body's latest move in the same history step. */
@@ -97,7 +127,7 @@ function nudge(model: KeyboardModel, index: number, key: string, step: number): 
   commit(next);
 }
 
-function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
+export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   const { dialog, model, drawing, command, sketch, measurement, escape } = bindings;
   if (event.defaultPrevented || event.isComposing || dialog.blocked) return;
   const { active } = command;
@@ -105,8 +135,10 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
   const { doc, evaluated, bodies, selection, clipboard, chatSelection } = model;
   const { target, key } = event;
   const lower = key.toLowerCase(), modifier = event.metaKey || event.ctrlKey;
-  const typing = target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement
-    || (target instanceof HTMLElement && target.isContentEditable);
+  const typing = (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement)
+    || (typeof HTMLSelectElement !== 'undefined' && target instanceof HTMLSelectElement)
+    || (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement)
+    || (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable);
   const undoKey = modifier && lower === 'z';
   // Leave text history and focused control activation to the browser.
   if (undoKey && typing) return;
@@ -125,7 +157,9 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     }
     return;
   }
-  const control = target instanceof Element && target.closest('button, summary, select, [role="button"], [role="menuitem"]');
+  const control = typeof Element !== 'undefined' && target instanceof Element
+    ? target.closest('button, summary, select, [role="button"], [role="menuitem"]')
+    : null;
   if ((key === 'Enter' || key === ' ') && control) return;
   if (key === 'Tab' && (control || typing || (target instanceof HTMLElement && target.tabIndex >= 0))) return;
   if (key === 'Escape') {
@@ -142,6 +176,11 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     return;
   }
   if (modifier && lower === 'd' && !active && !draft) { event.preventDefault(); command.start(commands.find(cmd => cmd.id === 'duplicate')!); return; }
+  if (modifier && !event.altKey && !event.shiftKey && lower === 'b' && !active && !draft && !typing && bindings.printFace) {
+    event.preventDefault();
+    bindings.printFace();
+    return;
+  }
   if (modifier && lower === 'c' && !active && !draft && !typing) {
     const picked = selectedBodies(selection);
     const body = picked.length === 1 ? bodies[picked[0]] : undefined;
@@ -202,9 +241,24 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     return;
   }
   // A sketch tool letter can leave a number box. Other text input stays with the focused field.
-  const numberBox = target instanceof HTMLInputElement && target.type === 'number' && !target.classList.contains('dim-edit');
+  const numberBox = typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement && target.type === 'number' && !target.classList.contains('dim-edit');
   if (dialog.paletteOpen || (typing && !(draft && numberBox && !modifier && !event.altKey && /^[a-z]$/i.test(key)))) return;
-  if (key === ' ') { event.preventDefault(); dialog.openPalette(); return; }
+  if ((key === ' ' || event.code === 'Space') && !modifier && !event.altKey && !event.shiftKey) {
+    if (dialog.blocked) return;
+    event.preventDefault();
+    const sp = bindings.spacePan;
+    if (sp?.enabled) {
+      if (!event.repeat) {
+        sp.heldRef.current = true;
+        sp.downAtRef.current = Date.now();
+        sp.usedRef.current = false;
+        sp.onHoldChange?.(true);
+      }
+      return;
+    }
+    dialog.openPalette();
+    return;
+  }
   if (/^(Arrow(Left|Right|Up|Down)|PageUp|PageDown)$/.test(key) && !active && !draft && !measurement.active) {
     const picked = selectedBodies(selection);
     if (picked.length === 1 && bodies[picked[0]]) { event.preventDefault(); nudge(model, picked[0], key, event.shiftKey ? 10 : 1); return; }
@@ -217,20 +271,31 @@ function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): void {
     } else model.deleteSelection();
     return;
   }
-  if (draft) {
-    if (lower === 'x' && !modifier) {
-      if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
-      sketch.update(s => s && { ...s, construct: !s.construct });
+  if (!draft && bindings.placeOnFaceKey?.(event)) return;
+  if (!typing && !event.repeat && bindings.repeatCommand && matchesShortcutEvent(event, bindings.repeatCommand.shortcut)) {
+    if (draft || !active) {
+      event.preventDefault();
+      bindings.repeatCommand.run();
       return;
     }
-    const tool = (TOOLS.find(x => x.key.toLowerCase() === lower) ?? TOOLS.find(x => x.tool === 'polygon' && lower === 'p'))?.tool;
-    if (tool) {
+  }
+  if (draft) {
+    if (lower === 'x' && !modifier && !event.shiftKey && !event.altKey) {
       if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
-      sketch.update(s => s && switchTool(s, tool));
+      if (sketch.toggleConstruct) sketch.toggleConstruct();
+      else sketch.update(s => s && { ...s, construct: !s.construct });
+      return;
+    }
+    if (!event.shiftKey && !modifier && !event.altKey) {
+      const tool = (TOOLS.find(x => x.key.toLowerCase() === lower) ?? TOOLS.find(x => x.tool === 'polygon' && lower === 'p'))?.tool;
+      if (tool) {
+        if (typing) { event.preventDefault(); (target as HTMLElement).blur(); }
+        if (sketch.switchTool) sketch.switchTool(tool);
+        else sketch.update(s => s && switchTool(s, tool));
+      }
     }
     return;
   }
-  if (bindings.placeOnFaceKey?.(event)) return;
   if (lower === 'f' && !event.shiftKey) {
     const picked = selectedBodies(selection).map(i => bodies[i]).filter(body => body && !lookOf(doc, body).hidden);
     const box = picked.length ? {
@@ -275,11 +340,17 @@ export function useStudioKeyboard(bindings: KeyboardBindings): void {
     window.addEventListener('keydown', capture, true);
     window.addEventListener('keydown', listen);
     const up = (event: KeyboardEvent) => {
+      if (event.code === 'Space' || event.key === ' ') {
+        if (releaseSpacePan(current.current, { openPaletteOnTap: true })) event.preventDefault();
+      }
       if (event.code === 'KeyH' || event.key === 'Shift' || event.key.toLowerCase() === 'h') {
         current.current.hiddenUnderCursor?.peek(false);
       }
     };
-    const blur = () => current.current.hiddenUnderCursor?.peek(false);
+    const blur = () => {
+      releaseSpacePan(current.current, { openPaletteOnTap: false });
+      current.current.hiddenUnderCursor?.peek(false);
+    };
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
     return () => {

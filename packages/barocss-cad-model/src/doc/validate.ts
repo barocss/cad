@@ -135,6 +135,36 @@ export function cylindricalWrapNodeProblem(input: unknown, parameters: Readonly<
   return null;
 }
 
+/** Current sketch-text item admission: checks text, font source, size, at, tracking, tolerance, and optional angle/id. */
+export function sketchTextsProblem(texts: unknown, parameters: Readonly<Record<string, number>>, label = 'Sketch text'): string | null {
+  if (!Array.isArray(texts)) return `${label}: texts must be an array.`;
+  const allowed = new Set(['text', 'font', 'size', 'at', 'angle', 'tracking', 'tolerance', 'construction', 'id']);
+  for (let i = 0; i < texts.length; i++) {
+    const item = texts[i];
+    if (!textRecord(item)) return `${label}: entry ${i} must be an object.`;
+    for (const key of Object.keys(item)) if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
+    const sourceProblem = textSourceProblem(item, label);
+    if (sourceProblem) return sourceProblem;
+    const size = textDimension(item.size, parameters);
+    if (size === null || size <= 0) return `${label}: size must resolve to a positive native length.`;
+    const sizingProblem = textSizingProblem(item, parameters, size, label);
+    if (sizingProblem) return sizingProblem;
+    if (!Array.isArray(item.at) || item.at.length !== 2 || textDimension(item.at[0], parameters) === null || textDimension(item.at[1], parameters) === null) {
+      return `${label}: at must contain two finite native dimensions.`;
+    }
+    if (item.angle !== undefined && (typeof item.angle !== 'number' || !Number.isFinite(item.angle))) {
+      return `${label}: angle must be a finite number in degrees.`;
+    }
+    if (item.construction !== undefined && item.construction !== true) {
+      return `${label}: construction, when present, must be true.`;
+    }
+    if (item.id !== undefined && typeof item.id !== 'string') {
+      return `${label}: id must be a string.`;
+    }
+  }
+  return null;
+}
+
 /** Validate text recipes in saved part trees without loading fonts or evaluating geometry. */
 export function textDocumentProblem(input: unknown): string | null {
   const stack: unknown[] = [input], seen = new Set<object>();
@@ -157,6 +187,13 @@ export function textDocumentProblem(input: unknown): string | null {
         const sErr = surfaceEmbossNodeProblem(node, parameters) ?? surfaceEmbossOrderProblem(node as never, i);
         if (sErr) return sErr;
         continue;
+      }
+      if (textRecord(node) && node.kind === 'sketch' && (node.profile === 'text' || node.texts !== undefined)) {
+        if (node.profile === 'text' && (!Array.isArray(node.texts) || !node.texts.length)) return 'Sketch text: texts must be non-empty for a text sketch.';
+        if (node.texts !== undefined) {
+          const stErr = sketchTextsProblem(node.texts, parameters);
+          if (stErr) return stErr;
+        }
       }
       if (!textRecord(node) || node.kind !== 'text' && node.kind !== 'text-relief' && node.kind !== 'cylindrical-wrap') continue;
       const why = node.kind === 'text' ? textNodeProblem(node, parameters) : node.kind === 'cylindrical-wrap' ? cylindricalWrapNodeProblem(node, parameters) : textReliefNodeProblem(node, parameters);

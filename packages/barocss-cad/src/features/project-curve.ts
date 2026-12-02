@@ -23,13 +23,15 @@ import type { Curve, Point, Surface } from '../types.js';
 
 export type ProjectCurveMode = 'along-direction' | 'closest-point';
 
-export type ProjectCurveErrorCode =
+export type ProjectCurveRefusal =
   | 'PROJECT_CURVE_CURVE'
   | 'PROJECT_CURVE_FACES'
   | 'PROJECT_CURVE_DIRECTION'
   | 'PROJECT_CURVE_UNSUPPORTED_FACE'
   | 'PROJECT_CURVE_MISS'
   | 'PROJECT_CURVE_OFF_FACE';
+
+export type ProjectCurveErrorCode = ProjectCurveRefusal;
 
 export class ProjectCurveError extends KernelError {
   constructor(
@@ -804,7 +806,9 @@ export function smoothSpansOf(curve: Curve): { readonly t0: number; readonly t1:
           const left = evaluateCurveD1(curve, Math.max(dom0, k - eps)).derivative;
           const right = evaluateCurveD1(curve, Math.min(dom1, k + eps)).derivative;
           const ll = len(left), rl = len(right);
-          if (ll > 1e-12 && rl > 1e-12 && dot(left, right) / (ll * rl) < 0.9999) {
+          const normDot = ll > 1e-12 && rl > 1e-12 ? dot(left, right) / (ll * rl) : 0;
+          const speedJump = ll > 1e-12 && rl > 1e-12 && Math.abs(ll - rl) > 1e-4 * Math.max(ll, rl);
+          if (normDot < 0.9999 || speedJump) {
             splits.push(k);
           }
         } catch {

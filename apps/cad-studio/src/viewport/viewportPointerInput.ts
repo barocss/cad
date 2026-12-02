@@ -1,8 +1,21 @@
 import { captureScalarHandleDrag, historyFilletPendingPress, scalarHandleDragValue, type ScalarHandleDrag } from './scalarHandleDrag';
 import { beginWorldAngleDrag, ownsWorldAngleDrag, turnPlaneRadial, turnPlaneStep, worldAngleDragValue, type WorldAngleDrag } from './localTurnDrag';
 import { wheelZoomFactor } from './wheelZoomPreference';
-import { useCallback, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type WheelEvent } from 'react';
+import { DEFAULT_NAVIGATION_PREFERENCES, resolvePointerNavigationAction, type NavigationPreferences } from './navigationPreferences';
+import {
+  DEFAULT_MOUSE_GESTURE_PREFERENCES,
+  activeGestureSlots,
+  canTriggerMouseGestureRing,
+  computeGestureSectorIndex,
+  shouldOpenGestureRing,
+  type GestureActionId,
+  type GestureContextMode,
+  type MouseGesturePreferences,
+} from './mouseGestureRing';
+import type { GestureRingOverlayState } from './MouseGestureRingOverlay';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type WheelEvent } from 'react';
 import { CadPartLimits, ExtrudedProfileLimits } from '@barocss/cad';
+import type { Selection } from '@barocss/cad-model/app/commands';
 import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
@@ -50,11 +63,22 @@ import type { PlacedSketchSnapInput, PlacedSketchSnapSource } from './placedSket
 import type { SectionCornerMesh } from './sectionEdgePick';
 import { pickVertex } from './vertexPick';
 import { findHiddenOrGhostUnderCursor, type HiddenCursorCandidateInstance, type HiddenCursorHit } from './hiddenUnderCursor';
+import { appendLassoPoint, enclosedSelectedSubEntities, findLassoEnclosedEntities, type DragSelectMode, type LassoEnclosedResult, type LassoSelectionMode } from './lassoSelection';
+import { collectSelectOtherCandidates, type SelectOtherCandidate } from './selectOther';
 import { raycastPlaceOnFaceViewport, type PlaceOnFaceViewportInput } from './placeOnFaceSurface';
 import type { CageOverlay, Spot, ToolView, ViewportTool } from './Viewport';
 
 export interface ViewportPointerProps {
   reverseWheelZoom?: boolean;
+  navigationPreferences?: NavigationPreferences;
+  mouseGesturePreferences?: MouseGesturePreferences;
+  onInvokeGestureCommand?(actionId: GestureActionId): void;
+  gestureSlotAvailability?(actionId: GestureActionId): { ok: boolean; reason?: string };
+  gestureLastCommandLabel?: string | null;
+  spacePan?: {
+    heldRef: { current: boolean };
+    usedRef: { current: boolean };
+  };
   /** Bed-frame print display, separate from the authored/native document. */
   printDisplay?: PrintDisplay | null;
   printActive?: boolean;
@@ -104,10 +128,24 @@ export interface ViewportPointerProps {
   onSketchShape(shape: SketchShape | null, fresh?: boolean, origin?: 'line-point' | 'rectangle-start' | 'rectangle-preview' | 'rectangle-finish' | 'circle-start' | 'circle-preview' | 'circle-finish' | 'slot-start' | 'slot-preview' | 'slot-finish' | 'ellipse-finish' | 'centre-arc-finish' | 'arc-start' | 'arc-preview' | 'arc-finish'): void;
   onSketchDragChange?(active: boolean): void;
   onCursor(p: Vec3 | null): void;
+  /** Human-readable labels for base bodies (used in Select Other list). */
+  bodyNames?: readonly string[];
+  /** Current selection (needed for Alt-remove sub-entity parity during Lasso in All mode). */
+  selection?: Selection;
+  /** Drag selection tool when dragging from empty canvas ('box' | 'lasso'). */
+  dragSelectMode?: DragSelectMode;
+  /** Currently hovered candidate from Select Other menu for live viewport preview. */
+  selectOtherPreview?: SelectOtherCandidate | null;
   /** Use projected triangle overlap for crossing boxes in the idle native Model view. */
   meshBoxCrossing?: boolean;
   onBoxSelect(bodies: number[], additive: boolean): void;
-  onContextMenu(at: { x: number; y: number }, hit: { face: FaceRef | null; edge: EdgeRef | null; point: Vec3 | null; instance?: string; instanceFace?: FaceRef; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number } }): void;
+  onLassoSelect?(result: LassoEnclosedResult, mode: LassoSelectionMode, subHits: { faces: FaceRef[]; edges: EdgeRef[] }): void;
+  onSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive: boolean): void;
+  onContextMenu(at: { x: number; y: number }, hit: { face: FaceRef | null; edge: EdgeRef | null; point: Vec3 | null; instance?: string; instanceFace?: FaceRef; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; selectOtherCandidates?: SelectOtherCandidate[] }): void;
+  /** Right-click in sketch mode: opens the sketch context menu with anchor coordinates on the sketch plane. */
+  onSketchContextMenu?(at: { x: number; y: number }, point: [number, number] | null): void;
+  /** Text tool click on the sketch plane at snapped `at` (plane mm). */
+  onSketchTextPlace?(at: [number, number]): void;
   /** Select / Dimension tool clicks on the outline (null: empty space); opening and committing the dimension editor. */
   onSketchPick?(hit: SketchViewportPick | null, additive: boolean): void;
   /** Band tool clicks: the index (in done, then the current shape) of the closed shape under the pointer, or null. */
@@ -172,13 +210,17 @@ export interface ViewportHover {
 }
 
 interface PointerDrag {
-  mode: 'orbit' | 'pan' | 'gizmo' | 'box' | 'tool' | 'spline' | null;
+  mode: 'orbit' | 'pan' | 'zoom' | 'gizmo' | 'box' | 'lasso' | 'tool' | 'spline' | 'gesture-arm' | 'gesture-ring' | null;
   x: number;
   y: number;
   moved: boolean;
   x0?: number;
   y0?: number;
   pointerId?: number;
+  pivot?: Vec3;
+  viaSpace?: boolean;
+  lassoPoints?: [number, number][];
+  lassoMode?: LassoSelectionMode;
 
   circleChord?: { pointer: number; draft: CircleChordDraft; frame: string };
   splineArm?: { hit: SplineHandleHit; pointerId: number };
@@ -283,6 +325,36 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     return pickVertex(f, bi, mesh.edges, x, y, p => camera.current.project(p as Vec3, w, h), print?.printed ? print.top : undefined, source, camera.current.ortho);
   };
   const drag = useRef<PointerDrag>({ mode: null, x: 0, y: 0, moved: false });
+  const [gestureRing, setGestureRing] = useState<GestureRingOverlayState | null>(null);
+  const cancelGestureRing = useCallback(() => {
+    if (drag.current.mode === 'gesture-arm' || drag.current.mode === 'gesture-ring') {
+      drag.current = { mode: null, x: 0, y: 0, moved: drag.current.mode === 'gesture-ring' };
+    }
+    setGestureRing(null);
+  }, []);
+  useEffect(() => {
+    if (!gestureRing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelGestureRing();
+    };
+    const onBlur = () => cancelGestureRing();
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [gestureRing, cancelGestureRing]);
+  const holdSelect = useRef<{ pointerId: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearHoldSelect = useCallback(() => {
+    if (!holdSelect.current) return;
+    clearTimeout(holdSelect.current.timer);
+    holdSelect.current = null;
+  }, []);
+  useEffect(() => () => clearHoldSelect(), [clearHoldSelect]);
   const pointPress = useRef<SketchPointPress | null>(null);
   /** The gizmo handle under the pointer, drawn brighter. */
   const gizmoHot = useRef<GizmoHit | null>(null);
@@ -644,6 +716,17 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
 
   const excludedBodies = () => propsRef.current.nonPickableBodies ?? propsRef.current.hiddenBodies;
   const lastPointerRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const cursorInstanceCandidates = (): HiddenCursorCandidateInstance[] => {
+    const p = propsRef.current;
+    const byId = new Map<string, HiddenCursorCandidateInstance>();
+    for (const item of rendererInstances.current?.instances ?? []) byId.set(item.id, item);
+    for (const item of p.hiddenCursorInstances ?? []) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+      else if (item.name && !byId.get(item.id)!.name) byId.set(item.id, { ...byId.get(item.id)!, name: item.name, hidden: item.hidden, ghost: item.ghost });
+    }
+    return [...byId.values()];
+  };
+
   const findHiddenAt = (x: number, y: number, w: number, h: number): HiddenCursorHit | null => {
     const c = canvas.current;
     if (!c || w <= 0 || h <= 0) return null;
@@ -652,12 +735,6 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     cam.aspect = w / Math.max(1, h);
     const { origin, dir } = cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
     const view = viewState();
-    const byId = new Map<string, HiddenCursorCandidateInstance>();
-    for (const item of rendererInstances.current?.instances ?? []) byId.set(item.id, item);
-    for (const item of p.hiddenCursorInstances ?? []) {
-      if (!byId.has(item.id)) byId.set(item.id, item);
-      else if (item.name && !byId.get(item.id)!.name) byId.set(item.id, { ...byId.get(item.id)!, name: item.name, hidden: item.hidden, ghost: item.ghost });
-    }
     return findHiddenOrGhostUnderCursor({
       rayOrigin: origin,
       rayDir: dir,
@@ -666,7 +743,35 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       docGhostBodies: p.docGhostBodies,
       bodyOffsets: view.offsets,
       bodyTransforms: view.transforms,
-      instances: [...byId.values()],
+      instances: cursorInstanceCandidates(),
+      instanceTransforms: p.instanceTransforms,
+    });
+  };
+
+  const collectSelectOtherNow = (x: number, y: number, w: number, h: number): SelectOtherCandidate[] => {
+    const c = canvas.current;
+    if (!c || w <= 0 || h <= 0) return [];
+    const p = propsRef.current;
+    const cam = camera.current;
+    cam.aspect = w / Math.max(1, h);
+    const { origin, dir } = cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+    const view = viewState();
+    return collectSelectOtherCandidates({
+      rayOrigin: origin,
+      rayDir: dir,
+      cursorX: x,
+      cursorY: y,
+      width: w,
+      height: h,
+      project: q => cam.project(q, w, h),
+      bodies: bodiesForMeshPicking(),
+      pickFilter: p.sectionVertexPicking ? 'all' : p.pickFilter ?? 'all',
+      hiddenBodies: p.hiddenBodies,
+      docGhostBodies: p.docGhostBodies,
+      bodyOffsets: view.offsets,
+      bodyTransforms: view.transforms,
+      bodyNames: p.bodyNames,
+      instances: cursorInstanceCandidates(),
       instanceTransforms: p.instanceTransforms,
     });
   };
@@ -970,6 +1075,48 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     carc.current = null;
   };
 
+  const resolveOrbitPivot = (x: number, y: number, w: number, h: number): Vec3 | undefined => {
+    const mode = propsRef.current.navigationPreferences?.orbitAround ?? 'view-center';
+    if (mode === 'view-center') return undefined;
+    if (mode === 'origin') return [0, 0, 0];
+    const r = renderer.current;
+    if (r && !propsRef.current.sketch) {
+      const surfaceHit = r.pickSurfacePoint?.(x, y, camera.current);
+      if (surfaceHit) return surfaceHit;
+      const { face } = pickAt(r, x, y);
+      const planeHit = surfacePoint(x, y, w, h, face);
+      if (planeHit) return planeHit;
+    }
+    const cam = camera.current;
+    cam.aspect = w / Math.max(1, h);
+    const { origin, dir } = cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2);
+    const forward = cam.basis().forward;
+    const denom = dir[0] * forward[0] + dir[1] * forward[1] + dir[2] * forward[2];
+    if (Math.abs(denom) > 1e-6) {
+      const t = ((cam.target[0] - origin[0]) * forward[0] + (cam.target[1] - origin[1]) * forward[1] + (cam.target[2] - origin[2]) * forward[2]) / denom;
+      if (Number.isFinite(t) && t > 0) {
+        return [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
+      }
+    }
+    return undefined;
+  };
+
+  const beginCameraDrag = (
+    mode: 'orbit' | 'pan' | 'zoom',
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    viaSpace = false,
+  ) => {
+    const pivot = mode === 'orbit' ? resolveOrbitPivot(x, y, w, h) : undefined;
+    drag.current = { mode, x, y, x0: x, y0: y, moved: false, pivot, viaSpace };
+    if (viaSpace) {
+      if (propsRef.current.spacePan) propsRef.current.spacePan.usedRef.current = true;
+      if (canvas.current) canvas.current.style.cursor = 'grabbing';
+    }
+  };
+
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     propsRef.current.onHoverScalar?.(null);
     sketchHoverPointer.current = null;
@@ -980,6 +1127,50 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (pointPress.current || held.splineArm || held.mode === 'spline') return;
     canvas.current!.setPointerCapture(e.pointerId);
     const { x, y, w, h } = local(e);
+    const navPrefs = propsRef.current.navigationPreferences ?? DEFAULT_NAVIGATION_PREFERENCES;
+    const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && navPrefs.spaceToPan);
+    if (spaceHeld && e.button === 0) {
+      clearHoldSelect();
+      beginCameraDrag('pan', x, y, w, h, true);
+      return;
+    }
+    const navAction = resolvePointerNavigationAction(navPrefs, {
+      button: e.button,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      spaceHeld: false,
+    });
+    const lassoAltRemove = propsRef.current.dragSelectMode === 'lasso' && !propsRef.current.sketch && e.button === 0 && e.altKey && !e.ctrlKey;
+    if (e.button === 0 && (e.altKey || e.ctrlKey) && navAction !== 'nothing' && !lassoAltRemove) {
+      clearHoldSelect();
+      beginCameraDrag(navAction, x, y, w, h);
+      return;
+    }
+    if (e.button === 1 || e.button === 2) {
+      clearHoldSelect();
+      if (e.button === 2) {
+        const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+        const armed = canTriggerMouseGestureRing(
+          gesturePrefs,
+          navPrefs,
+          { button: e.button, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, spaceHeld: false },
+          {
+            placing: Boolean(propsRef.current.placing || propsRef.current.placeOnFace?.active),
+            cage: Boolean(propsRef.current.cage),
+            focusPick: Boolean(focusPick.current),
+            disabled: Boolean(propsRef.current.render && !propsRef.current.sketch),
+          },
+        );
+        if (armed) {
+          drag.current = { mode: 'gesture-arm', x, y, moved: false, x0: x, y0: y, pointerId: e.pointerId };
+          return;
+        }
+      }
+      if (navAction !== 'nothing') beginCameraDrag(navAction, x, y, w, h);
+      else drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
+      return;
+    }
     if (focusPick.current && e.button === 0 && !e.altKey) { drag.current = { mode: null, x, y, moved: false }; return; }
     const tool = propsRef.current.tool;
     if (tool && e.button === 0 && !e.altKey && tool.down(x, y, toolView(), e)) { drag.current = { mode: 'tool', x, y, moved: false }; request(); return; }
@@ -1053,16 +1244,66 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       g?.onStart?.(e.pointerId, e.shiftKey);
       return;
     }
-    if (e.button === 2 && !e.shiftKey) drag.current = { mode: 'orbit', x, y, moved: false };
-    else if (e.button === 1 || (e.button === 2 && e.shiftKey)) drag.current = { mode: 'pan', x, y, moved: false };
-    else if (e.button === 0 && e.altKey) drag.current = { mode: 'orbit', x, y, moved: false };
-    else drag.current = { mode: null, x, y, moved: false, x0: x, y0: y };
+    clearHoldSelect();
+    if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey && navAction !== 'nothing') {
+      beginCameraDrag(navAction, x, y, w, h);
+      return;
+    }
+    const armLassoRemove = e.button === 0 && e.altKey && !e.ctrlKey && propsRef.current.dragSelectMode === 'lasso' && !propsRef.current.sketch;
+    drag.current = {
+      mode: null,
+      x,
+      y,
+      moved: false,
+      x0: x,
+      y0: y,
+      ...(armLassoRemove ? { lassoMode: 'remove' as const } : {}),
+    };
+    const allowHold = e.button === 0 && !e.altKey && !propsRef.current.sketch && !propsRef.current.placeOnFace?.active
+      && !propsRef.current.placing && !propsRef.current.cage && !!propsRef.current.onSelectOther;
+    if (allowHold) {
+      const pointerId = e.pointerId, clientX = e.clientX, clientY = e.clientY, shiftKey = e.shiftKey;
+      const timer = setTimeout(() => {
+        holdSelect.current = null;
+        if (!canvas.current || drag.current.mode || drag.current.moved) return;
+        const candidates = collectSelectOtherNow(x, y, w, h);
+        if (!candidates.length) return;
+        drag.current = { mode: null, x, y, moved: true };
+        propsRef.current.onSelectOther?.({ x: clientX, y: clientY }, candidates, shiftKey);
+      }, 450);
+      holdSelect.current = { pointerId, x, y, timer };
+    }
   };
 
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current; if (d.mode === 'gizmo' && d.pointerId !== e.pointerId) return;
     const { x, y, w, h } = local(e);
+    if (holdSelect.current && holdSelect.current.pointerId === e.pointerId) {
+      if (e.buttons !== 1 || Math.hypot(x - holdSelect.current.x, y - holdSelect.current.y) > 5) clearHoldSelect();
+    }
     lastPointerRef.current = { x, y, w, h };
+    if (d.mode === 'gesture-arm' || d.mode === 'gesture-ring') {
+      if (d.pointerId !== undefined && d.pointerId !== e.pointerId) return;
+      const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+      const dx = x - d.x0!;
+      const dy = y - d.y0!;
+      if (d.mode === 'gesture-arm' && !shouldOpenGestureRing(dx, dy)) return;
+      d.mode = 'gesture-ring';
+      d.x = x;
+      d.y = y;
+      d.moved = true;
+      const context: GestureContextMode = propsRef.current.sketch ? 'sketch' : 'model';
+      const activeSector = computeGestureSectorIndex(dx, dy, gesturePrefs.sectorCount);
+      setGestureRing({
+        cx: d.x0!,
+        cy: d.y0!,
+        pointerX: x,
+        pointerY: y,
+        activeSector,
+        context,
+      });
+      return;
+    }
     const r = renderer.current; if (!r) return;
     const press = pointPress.current;
     if (press) {
@@ -1096,8 +1337,32 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       splineDragTo(drag.current, x, y, w, h, e.shiftKey); return;
     }
-    if (d.mode === 'orbit') { camera.current.orbit(x - d.x, y - d.y); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return; }
-    if (d.mode === 'pan') { camera.current.pan(x - d.x, y - d.y, h); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return; }
+    if (d.mode === 'orbit') {
+      if (x === d.x && y === d.y) return;
+      const nav = propsRef.current.navigationPreferences;
+      camera.current.orbit(x - d.x, y - d.y, {
+        pivot: d.pivot,
+        freeOrbit: nav?.freeOrbit,
+        lock: nav?.viewAngleLock,
+      });
+      d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
+    if (d.mode === 'pan') {
+      if (x === d.x && y === d.y) return;
+      camera.current.pan(x - d.x, y - d.y, h); d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
+    if (d.mode === 'zoom') {
+      const dy = y - d.y;
+      if (dy === 0 && x === d.x) return;
+      if (dy !== 0) {
+        const dirSign = propsRef.current.reverseWheelZoom ? -1 : 1;
+        const factor = Math.pow(1.01, dy * dirSign);
+        const nx = ((d.x0 ?? x) / Math.max(1, w)) * 2 - 1;
+        const ny = 1 - ((d.y0 ?? y) / Math.max(1, h)) * 2;
+        camera.current.zoom(factor, nx, ny);
+      }
+      d.x = x; d.y = y; d.moved = true; moving.current(); request(); return;
+    }
     if (d.mode === 'gizmo') {
       if (d.worldAngleDrag && !(e.buttons & 1)) { cancelGizmo('lostpointercapture', e.pointerId); return; }
       if (d.shiftPickHandle && !d.moved && Math.hypot(x - d.x, y - d.y) <= 5) return;
@@ -1110,6 +1375,10 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (d.mode === 'tool') { propsRef.current.tool?.move(x, y, toolView(), e); d.moved = true; request(); return; }
     if (focusPick.current && !d.mode) { if (e.buttons === 1 && Math.hypot(x - d.x, y - d.y) > 5) d.moved = true; canvas.current!.style.cursor = 'crosshair'; return; }
     if (!d.mode && propsRef.current.tool?.move(x, y, toolView(), e)) { request(); return; }
+    if (!d.mode && propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true)) {
+      if (canvas.current) canvas.current.style.cursor = 'grab';
+      return;
+    }
     if (!d.mode && !propsRef.current.sketch) {
       const hot = gizmoHit(x, y);
       if (!sameGizmoHit(hot, gizmoHot.current)) { gizmoHot.current = hot; request(); }
@@ -1117,8 +1386,17 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       canvas.current!.style.cursor = '';
     }
     const sk = propsRef.current.sketch;
-    if (!sk && e.buttons === 1 && d.x0 !== undefined && (d.mode === 'box' || Math.hypot(x - d.x0, y - d.y0!) > 5)) {
-      d.mode = 'box'; d.x = x; d.y = y; d.moved = true; request(); return;
+    if (!sk && e.buttons === 1 && d.x0 !== undefined && (d.mode === 'box' || d.mode === 'lasso' || Math.hypot(x - d.x0, y - d.y0!) > 5)) {
+      clearHoldSelect();
+      if (d.mode === 'lasso' || propsRef.current.dragSelectMode === 'lasso') {
+        d.mode = 'lasso';
+        d.lassoPoints ??= [[d.x0, d.y0!]];
+        appendLassoPoint(d.lassoPoints, x, y, 4);
+        d.lassoMode = e.altKey ? 'remove' : e.shiftKey ? 'add' : (d.lassoMode ?? 'replace');
+      } else {
+        d.mode = 'box';
+      }
+      d.x = x; d.y = y; d.moved = true; request(); return;
     }
     if (sk) {
       const reference = propsRef.current.sketchSnaps?.twoPoint.read();
@@ -1232,6 +1510,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     hover.current = { face: null, edge: null, vertex: null }; r.setState(viewState()); request();
   };
   const onPointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
+    clearHoldSelect();
     const press = pointPress.current;
     if (press) {
       if (press.pointer !== e.pointerId) return;
@@ -1256,6 +1535,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
     }
     const d = drag.current; if (d.mode === 'gizmo' && d.pointerId !== e.pointerId) return;
+    if ((d.mode === 'gesture-arm' || d.mode === 'gesture-ring') && ((d.pointerId !== undefined && d.pointerId !== e.pointerId) || e.button !== 2)) return;
     if ((d.splineArm || d.mode === 'spline') && (d.splineArm?.pointerId ?? d.pointerId) !== e.pointerId) return;
     if (d.circleChord && d.circleChord.pointer !== e.pointerId) return;
     drag.current = { mode: null, x: 0, y: 0, moved: false };
@@ -1286,24 +1566,55 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       propsRef.current.onSketchDragChange?.(false);
       request(); return;
     }
+    if (d.mode === 'orbit' || d.mode === 'pan' || d.mode === 'zoom') {
+      if (canvas.current) {
+        const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true));
+        canvas.current.style.cursor = spaceHeld ? 'grab' : '';
+      }
+    }
     if (d.mode === 'box') { boxSelect(d.x0!, d.y0!, x, y, e.shiftKey, e.pointerType === 'mouse'); request(); return; }
-    if (e.button === 2 && d.mode === 'orbit' && !d.moved && !propsRef.current.sketch) {
+    if (d.mode === 'lasso' && d.lassoPoints) {
+      appendLassoPoint(d.lassoPoints, x, y, 1);
+      const mode: LassoSelectionMode = e.altKey ? 'remove' : e.shiftKey ? 'add' : (d.lassoMode ?? 'replace');
+      lassoSelect(d.lassoPoints, mode);
+      request(); return;
+    }
+    if (d.mode === 'gesture-ring') {
+      const gesturePrefs = propsRef.current.mouseGesturePreferences ?? DEFAULT_MOUSE_GESTURE_PREFERENCES;
+      const context: GestureContextMode = propsRef.current.sketch ? 'sketch' : 'model';
+      const sector = computeGestureSectorIndex(x - d.x0!, y - d.y0!, gesturePrefs.sectorCount);
+      setGestureRing(null);
+      if (sector !== null) {
+        const slots = activeGestureSlots(gesturePrefs, context);
+        const actionId = slots[sector];
+        if (actionId) propsRef.current.onInvokeGestureCommand?.(actionId);
+      }
+      return;
+    }
+    if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && propsRef.current.sketch) {
+      const sk = propsRef.current.sketch;
+      const p = sketchPoint(x, y, w, h, sk.plane);
+      propsRef.current.onSketchContextMenu?.({ x: e.clientX, y: e.clientY }, p ? [snap(p[0]), snap(p[1])] : null);
+      return;
+    }
+    if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && !propsRef.current.sketch) {
       const r = renderer.current;
       if (!r) return;
       syncDirect(r);
       const at = { x: e.clientX, y: e.clientY };
       const props = propsRef.current;
+      const selectOtherCandidates = collectSelectOtherNow(x, y, w, h);
       const instance = props.printDisplay || props.printActive ? null : r.pickInstanceFace?.(x, y, camera.current);
       if (instance && !r.pickDirect?.(x, y, camera.current)) {
         const packet = rendererInstances.current;
         const instanceMesh = packet?.renderer === r
           ? packet.instances.find(item => item.id === instance.id)?.bodies[instance.body]?.mesh : undefined;
-        props.onContextMenu(at, { face: null, edge: null, point: null, ...instancePickFields(instance), instanceMesh });
+        props.onContextMenu(at, { face: null, edge: null, point: null, ...instancePickFields(instance), instanceMesh, selectOtherCandidates });
         return;
       }
       const { face, edge } = pickAt(r, x, y);
       if (isBandRail(edge)) return;
-      props.onContextMenu(at, { face, edge, point: surfacePoint(x, y, w, h, face) }); return;
+      props.onContextMenu(at, { face, edge, point: surfacePoint(x, y, w, h, face), selectOtherCandidates }); return;
     }
     if ((d.mode && !shiftPick) || d.moved || e.button !== 0) return;
     if (focusPick.current) {
@@ -1367,6 +1678,11 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         if (input && gap) input.apply(sk, gap, pathGapAt(gap, sk, [p[0], p[1]], x, y));
         else propsRef.current.onSketchTrim?.(sk.tool as 'trim' | 'extend' | 'split', [p[0], p[1]], trimReach(x, y, w, h, sk));
         sketchDraft.current.trim = null;
+        request();
+        return;
+      }
+      if (sk.tool === 'text') {
+        propsRef.current.onSketchTextPlace?.(c);
         request();
         return;
       }
@@ -1545,7 +1861,55 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     p.onBoxSelect(picked, additive);
   };
 
+  /** Freehand polygon lasso selection (replace / Shift-add / Alt-remove). */
+  const lassoSelect = (polygon: readonly (readonly [number, number])[], mode: LassoSelectionMode) => {
+    const c = canvas.current!; const w = c.clientWidth, h = c.clientHeight;
+    const p = propsRef.current, cam = camera.current;
+    cam.aspect = w / Math.max(1, h);
+    const ordinaryModel = !p.printActive && !p.camActive && !p.clip && !p.render;
+    const basis = ordinaryModel && !cam.ortho ? cam.basis() : null;
+    if (renderer.current) syncDisplayedBodies(renderer.current);
+    const view = viewState();
+    const skipBodies = excludedBodies();
+    const bodies = bodiesForMeshPicking();
+    const project = (pt: Vec3) => cam.project(pt, w, h);
+    const instances = p.printActive ? [] : cursorInstanceCandidates().map(it => ({
+      id: it.id,
+      hidden: it.hidden,
+      ghost: it.ghost,
+      bodies: it.bodies,
+    }));
+    const hit = findLassoEnclosedEntities({
+      polygon,
+      bodies,
+      pickFilter: p.sectionVertexPicking ? 'all' : p.pickFilter ?? 'all',
+      hiddenBodies: (ordinaryModel || p.printActive) ? p.hiddenBodies : undefined,
+      skipBodies: (ordinaryModel || p.printActive) ? skipBodies : undefined,
+      bodyOffsets: view.offsets,
+      bodyTransforms: view.transforms,
+      eye: basis?.eye,
+      forward: basis?.forward,
+      project,
+      instances,
+      instanceTransforms: p.instanceTransforms,
+    });
+    const subHits = mode === 'remove' && p.selection && (p.pickFilter ?? 'all') === 'all'
+      ? enclosedSelectedSubEntities({
+          polygon,
+          selection: p.selection,
+          bodies,
+          bodyOffsets: view.offsets,
+          bodyTransforms: view.transforms,
+          eye: basis?.eye,
+          forward: basis?.forward,
+          project,
+        })
+      : { faces: [], edges: [] };
+    p.onLassoSelect?.(hit, mode, subHits);
+  };
+
   const onWheel = (e: WheelEvent<HTMLCanvasElement>) => {
+    clearHoldSelect();
     if (propsRef.current.placeOnFace?.active && (e.altKey || e.shiftKey)) {
       e.preventDefault();
       propsRef.current.placeOnFace.onSpinWheel(e.deltaY > 0 ? -15 : 15);
@@ -1570,8 +1934,17 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     if (pointPress.current?.pointer === pointer) pointCancelRef.current();
     if (drag.current.circleChord?.pointer === pointer) drag.current.moved = true;
   };
-  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
-  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
+  const cancelCameraDrag = () => {
+    if (drag.current.mode === 'orbit' || drag.current.mode === 'pan' || drag.current.mode === 'zoom') {
+      drag.current = { mode: null, x: 0, y: 0, moved: false };
+      if (canvas.current) {
+        const spaceHeld = Boolean(propsRef.current.spacePan?.heldRef.current && (propsRef.current.navigationPreferences?.spaceToPan ?? true));
+        canvas.current.style.cursor = spaceHeld ? 'grab' : '';
+      }
+    }
+  };
+  const onPointerCancel = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelGestureRing(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('pointercancel', e.pointerId); };
+  const onLostPointerCapture = (e: PointerEvent<HTMLCanvasElement>) => { clearHoldSelect(); cancelGestureRing(); cancelCameraDrag(); cancelSketchPress(e.pointerId); splineCancelOf(e.pointerId); cancelGizmo('lostpointercapture', e.pointerId); };
   const onDoubleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     const p = propsRef.current, r = renderer.current; if (!r || p.sketch || p.placing) return;
     if (p.cage) {
@@ -1600,7 +1973,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     canvasHandlers: { onPointerDown, onPointerMove, onPointerLeave, onPointerUp, onPointerCancel, onLostPointerCapture, onDoubleClick, onWheel, onContextMenu },
     placementHandlers: { onDragOver, onDrop },
     overlay: { drag, gizmoHot, valueBox, sketchDraft, twoPointHover, bezierDraft, ellipseDraft, carc, liveShape, toolView, projector },
-    cancelGizmo, checkWorldAngleSource, listenForSketchKeys, resetSketchTool, startSketchPrimitiveAt,
+    gestureRing, cancelGestureRing, cancelGizmo, checkWorldAngleSource, listenForSketchKeys, resetSketchTool, startSketchPrimitiveAt,
     sketchPointFromClient: (event: { clientX: number; clientY: number }, plane: SketchPlane) => {
       const { x, y, w, h } = local(event);
       return sketchPoint(x, y, w, h, plane);

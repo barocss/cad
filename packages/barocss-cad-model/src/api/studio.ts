@@ -28,12 +28,27 @@ function namesOf(spec: FeatureSpec, body: string | null): { faces?: string[]; ed
     case 'fillet': case 'chamfer': return { edges: [...spec.edges] };
     case 'shell': return spec.faces.length ? { faces: [...spec.faces] } : { bodies: [body!] };
     case 'union': case 'difference': case 'intersect': return { bodies: [body!, spec.tool] };
+    case 'thin-extrude': {
+      const refBody = spec.values.op && spec.values.op !== 'new' && spec.values.target ? spec.values.target : body;
+      const toBody = typeof spec.values.toObject === 'string'
+        ? spec.values.toObject
+        : spec.values.toObject && typeof spec.values.toObject === 'object' && 'target' in spec.values.toObject
+          ? String((spec.values.toObject as { target: string }).target)
+          : undefined;
+      const toFaces = spec.values.toObject && typeof spec.values.toObject === 'object' && 'faces' in spec.values.toObject
+        ? (spec.values.toObject as { faces?: readonly string[] }).faces
+        : undefined;
+      return {
+        ...(refBody ? { bodies: [refBody, ...(toBody && toBody !== refBody ? [toBody] : [])] } : toBody ? { bodies: [toBody] } : {}),
+        ...(toFaces?.length ? { faces: [...toFaces] } : {}),
+      };
+    }
     default: return body === null ? {} : { bodies: [body] };
   }
 }
 
 function withSketch(doc: StudioDoc, spec: FeatureSpec): StudioDoc {
-  if (spec.command !== 'extrude' && spec.command !== 'revolve') return doc;
+  if (spec.command !== 'extrude' && spec.command !== 'thin-extrude' && spec.command !== 'revolve') return doc;
   const node = { kind: 'sketch', ...structuredClone(spec.sketch) };
   const why = checkNode(node, doc.nodes, doc.parameters, doc.frames?.sections, doc.instances ?? []);
   if (why) throw refuse('VALUE', `the sketch: ${why}`);
@@ -70,7 +85,20 @@ function apply(doc: StudioDoc, spec: FeatureSpec, body: string | null): StudioDo
         ...(spec.values.keepTopEdge ? { keepTopEdge: 'yes' } : {}),
         ...(spec.values.rollOver ? { rollOver: 'yes' } : {}),
       }
-      : { ...spec.values };
+      : spec.command === 'thin-extrude'
+        ? (() => {
+          const v: Record<string, unknown> = { ...spec.values };
+          if (typeof v.toObject === 'string') {
+            v.endBody = v.toObject;
+          } else if (v.toObject && typeof v.toObject === 'object' && 'target' in v.toObject) {
+            const obj = v.toObject as { target: string; faces?: readonly string[] };
+            v.endBody = obj.target;
+            if (obj.faces?.length) v.endFace = obj.faces[0];
+          }
+          delete v.toObject;
+          return v as Values;
+        })()
+        : { ...spec.values };
   const values: Values = givenValues(cmd, ctx, cmd.defaults?.(ctx) ?? {}, rawValues);
   const why = checkValues(cmd.fields?.(ctx, values) ?? [], values);
   if (why) throw refuse('VALUE', `${cmd.label}: ${why}`);
@@ -97,6 +125,7 @@ const BINDS: Record<string, Record<string, BindTarget>> = {
   box: { w: [1, 'w'], d: [1, 'd'], h: [1, 'h'] },
   cylinder: { r: [1, 'dia', 2], x: [1, 'cc0'], y: [1, 'cc1'], h: [1, 'h'] },
   extrude: { h: [1, 'h'] },
+  'thin-extrude': { h: [1, 'h'], wallThickness: [1, 'wallThickness'], height2: [1, 'height2'] },
   revolve: { deg: [1, 'deg'] },
   hole: { d: [0, 'dia'], x: [0, 'c0'], y: [0, 'c1'], depth: [0, 'depth'] },
   fillet: { radius: [0, 'r'], endRadius: [0, 'r1'] },

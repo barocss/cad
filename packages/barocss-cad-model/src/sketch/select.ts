@@ -135,15 +135,15 @@ export function rectangleOutline(r: Extract<NonNullable<SketchState['shape']>, {
 export function startPicking(s: SketchState, tool: 'select' | 'dimension'): SketchState {
   let shape = s.shape, done = s.done ?? [];
   if (shape?.kind === 'polygon' && shape.pending) shape = { ...shape, pending: false };
-  // A Bézier curve drawn last goes aside like a circle; the profile is then picked as it would be without it.
-  if (shape?.kind === 'bezier') { done = [...done, shape]; shape = null; }
+  // A Bézier curve, equation curve, or text entity drawn last goes aside like a circle; the profile is then picked as it would be without it.
+  if (shape?.kind === 'bezier' || shape?.kind === 'equation-curve' || shape?.kind === 'text') { done = [...done, shape]; shape = null; }
   // A circle or slot drawn last goes beside the outline; the last finished outline or rectangle is edited.
   else if (shape?.kind === 'circle' || shape?.kind === 'slot' && !(s.editNode !== undefined && shape.ids && shape.ids === s.mainIds)) {
     const k = done.map(d => d.kind === 'rectangle' || isSettled(d)).lastIndexOf(true);
     if (k >= 0) { done = [...done.slice(0, k), ...done.slice(k + 1), shape]; shape = s.done![k]; }
   }
-  // (Béziers at the end of `done` are no profile and do not hide the outline before them.)
-  let end = done.length; while (end > 0 && done[end - 1].kind === 'bezier') end--;
+  // (Béziers, equation curves, and unexploded text at the end of `done` are no profile and do not hide the outline before them.)
+  let end = done.length; while (end > 0 && (done[end - 1].kind === 'bezier' || done[end - 1].kind === 'equation-curve' || done[end - 1].kind === 'text')) end--;
   const last = done[end - 1];
   if (!shape && (last?.kind === 'rectangle' || isSettled(last))) { shape = last; done = [...done.slice(0, end - 1), ...done.slice(end)]; }
   if (shape?.kind === 'rectangle') shape = rectangleOutline(shape) ?? shape;

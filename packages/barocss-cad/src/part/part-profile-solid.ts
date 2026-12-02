@@ -1,29 +1,320 @@
 // Sketch-driven solid operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
-import { BrepError, type Brep } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bindAuthoredPrismaticCircle } from '../brep/authored-circle-nominal.js';
-import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
+import { prismaticFromProfile, brepFromPrismatic } from '../features/prismatic-solid.js';
 import { draftAnnularWallsIfAdmitted } from '../features/bored-cap-offset.js';
 import { draftedExtrusion } from '../features/drafted-extrusion.js';
 import { revolveProfile, revolveMassProperties } from '../features/revolve.js';
+import {
+  isThinExtrudeError,
+  thinExtrude,
+  type ThinChainSegmentInput,
+  type ThinEndCap,
+  type ThinExtrudeBooleanOp,
+  type ThinExtrudeExtent,
+  type ThinExtrudeToObjectTarget,
+  type ThinWallSide,
+} from '../features/thin-extrude.js';
+import { extractPlanarSupport } from '../features/construction-planes.js';
+import { validateCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { MassProperties } from '../brep/solid-mass.js';
-import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Result, Solid, SweepStep } from './part-types.js';
+import type { Curve } from '../types.js';
+import type {
+  CadPartDim, CadPartFeature, CadPartPoint2, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
+} from './part-types.js';
 import type { Tools } from './part-model.js';
+import { boolean as partBoolean, brepOf } from './part-runtime.js';
 
 // Private structural dependency contract; the evaluator passes one module-level frozen bag.
 interface ProfileSolidHelpers {
   readonly isRecord: (value: unknown) => value is Record<string, unknown>;
-  readonly CadPartLimits: { readonly copies: number };
+  readonly CadPartLimits: { readonly copies: number; readonly edges?: number };
   readonly placed: (frame: Frame | undefined, compute: () => Result) => () => Result;
   readonly sweepBrep: (profile: readonly ProfileSegmentInput[], steps: readonly SweepStep[], at: string, fail: Tools['fail'], through?: XY, sideTags?: readonly string[], holes?: readonly (readonly ProfileSegmentInput[])[], holeTags?: readonly (readonly string[])[]) => { brep: Brep; mass: (density: number) => MassProperties };
   readonly guideInFrame: (guide: Record<string, unknown>, frame: Frame | undefined) => Record<string, unknown>;
+  readonly frameOf: (plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail']) => Frame;
+  readonly empty: (solid: Solid) => boolean;
 }
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
+
+function assertClosedSketch(sketch: Extract<Result, { kind: 'sketch' }>, featureName: string, fail: Tools['fail']): void {
+  if (sketch.open || sketch.openCurves?.length) {
+    fail('INPUT', `${featureName} requires a closed sketch loop (use thin-extrude for open chains or splines)`);
+  }
+}
+
+function thinExtrudeOperation(
+  f: Record<string, unknown>,
+  t: Tools,
+  k: ProfileSolidHelpers,
+  thinConfig?: Record<string, unknown>,
+): () => Result {
+  const { dim, xy, xyz, ref, solids, fail, at } = t;
+  const { isRecord, frameOf, empty } = k;
+  const cfg = thinConfig ?? f;
+
+  const wallThickness = dim(cfg.wallThickness as CadPartDim, 'wallThickness', true);
+  const rawSide = cfg.wallSide === undefined ? 'one-side' : cfg.wallSide;
+  if (rawSide !== 'one-side' && rawSide !== 'other-side' && rawSide !== 'symmetric') {
+    fail('INPUT', 'wallSide must be one-side, other-side, or symmetric');
+  }
+  const wallSide = rawSide as ThinWallSide;
+
+  const rawEndCap = cfg.endCap === undefined ? 'miter' : cfg.endCap;
+  if (rawEndCap !== 'miter' && rawEndCap !== 'round' && rawEndCap !== 'square') {
+    fail('INPUT', 'endCap must be miter, round, or square');
+  }
+  const endCap = rawEndCap as ThinEndCap;
+
+  const rawExtent = cfg.extent === undefined ? 'blind' : cfg.extent;
+  if (rawExtent !== 'blind' && rawExtent !== 'symmetric' && rawExtent !== 'two-sided' && rawExtent !== 'to-object') {
+    fail('INPUT', 'extent must be blind, symmetric, two-sided, or to-object');
+  }
+  const extent = rawExtent as ThinExtrudeExtent;
+
+  const from = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
+  const draft = f.draft === undefined ? 0 : (f.draft as unknown);
+  if (typeof draft !== 'number' || !Number.isFinite(draft) || !(Math.abs(draft) < 89)) {
+    fail('INPUT', 'draft must be a finite number of degrees below 89 in size');
+  }
+  const draft2Raw = cfg.draft2 === undefined ? draft : (cfg.draft2 as unknown);
+  if (typeof draft2Raw !== 'number' || !Number.isFinite(draft2Raw) || !(Math.abs(draft2Raw) < 89)) {
+    fail('INPUT', 'draft2 must be a finite number of degrees below 89 in size');
+  }
+  const draft2 = draft2Raw as number;
+
+  let height: number | undefined;
+  let height2: number | undefined;
+  if (extent === 'two-sided') {
+    height = f.height === undefined ? 0 : dim(f.height as CadPartDim, 'height');
+    height2 = cfg.height2 === undefined ? 0 : dim(cfg.height2 as CadPartDim, 'height2');
+    if (height < 0 || height2 < 0 || !(height + height2 > 0)) {
+      fail('PARAMETER', 'two-sided thin-extrude requires non-negative height and height2 summing above 0');
+    }
+  } else if (extent !== 'to-object') {
+    height = dim((cfg.height ?? f.height) as CadPartDim, 'height');
+    if (height === 0) fail('PARAMETER', 'height must not be zero');
+    if (extent === 'symmetric' && !(height > 0)) fail('PARAMETER', 'symmetric height must be positive');
+  }
+
+  let segments: readonly ThinChainSegmentInput[] | undefined;
+  let curves: readonly Curve[] | undefined;
+  let closed: boolean | undefined;
+  let regions: readonly (readonly ProfileSegmentInput[])[] | undefined;
+  let frame: Frame | undefined;
+
+  const hasSketch = f.sketch !== undefined;
+  const hasCurves = f.curves !== undefined;
+  const hasPath = f.path !== undefined;
+  if ((hasSketch ? 1 : 0) + (hasCurves ? 1 : 0) + (hasPath ? 1 : 0) !== 1) {
+    fail('INPUT', 'thin-extrude requires exactly one of sketch, curves, or path');
+  }
+
+  if (hasSketch) {
+    if (f.plane !== undefined || f.planeRef !== undefined) {
+      fail('INPUT', 'thin-extrude with sketch cannot also specify plane or planeRef');
+    }
+    const sketchOwner = ref(f.sketch, 'sketch');
+    if (sketchOwner.result.kind !== 'sketch') fail('REFERENCE', `${String(f.sketch)} is not a sketch`);
+    const sk = sketchOwner.result as Extract<Result, { kind: 'sketch' }>;
+    frame = sk.frame;
+    if (sk.openCurves?.length) {
+      curves = sk.openCurves;
+      closed = !sk.open;
+    } else if (sk.openChain?.length) {
+      segments = sk.openChain;
+      closed = false;
+    } else {
+      if (sk.holes?.length) {
+        fail('CAPABILITY', 'thin-extrude operates on open chains or single/disjoint closed outer loops without holes');
+      }
+      segments = sk.outer;
+      regions = sk.regions;
+      closed = true;
+    }
+  } else {
+    if (f.plane !== undefined && f.planeRef !== undefined) {
+      fail('INPUT', 'thin-extrude cannot specify both plane and planeRef');
+    }
+    if (f.planeRef !== undefined) {
+      const planeOwner = ref(f.planeRef, 'planeRef');
+      if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') {
+        fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
+      }
+      frame = (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
+    } else if (f.plane !== undefined) {
+      frame = frameOf(f.plane as CadPartSketchPlane, xyz, fail);
+    }
+
+    if (hasCurves) {
+      const list = Array.isArray(f.curves) ? f.curves : [f.curves];
+      if (!list.length || list.length > 64) fail('INPUT', 'curves must list 1 to 64 NURBS curves');
+      curves = (list as Record<string, unknown>[]).map((c, idx) => {
+        if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
+          fail('INPUT', `curves[${idx}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
+        }
+        const curve: Curve = {
+          kind: 'curve',
+          id: `${at}_c${idx}`,
+          degree: c.degree as number,
+          knots: [...(c.knots as number[])],
+          controlPoints: (c.controlPoints as unknown[]).map(p => xyz(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
+          weights: [...(c.weights as number[])],
+        };
+        try { validateCurve(curve); } catch (cause) {
+          fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+        return curve;
+      });
+    } else {
+      const rawPath = f.path;
+      if (!Array.isArray(rawPath) || rawPath.length < 2 || rawPath.length > 1024) {
+        return fail('INPUT', 'path must list 2 to 1024 [x, y] points');
+      }
+      const pts = (rawPath as unknown[]).map((p, idx) => xy(p as CadPartPoint2, `path[${idx}]`));
+      segments = pts.slice(0, -1).map((start, idx) => ({ kind: 'line' as const, start, end: pts[idx + 1] }));
+      closed = false;
+    }
+  }
+
+  // Optional non-consuming to-object target resolution.
+  let toObjPart: Part | undefined;
+  let toObjFaces: readonly string[] | undefined;
+  let toObjPlane: { readonly point: [number, number, number]; readonly normal: [number, number, number] } | undefined;
+  if (extent === 'to-object') {
+    const rawTo = cfg.toObject;
+    if (typeof rawTo === 'string') {
+      const owner = ref(rawTo, 'toObject');
+      if (owner.result.kind === 'plane') {
+        const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+        toObjPlane = { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]] };
+      } else if (owner.result.kind === 'solid') {
+        const parts = owner.result.parts;
+        const picked: readonly Part[] = owner.part === null ? parts : [parts[owner.part]];
+        if (!picked.length || picked.every(p => empty(p.solid))) return fail('SELECTION', `toObject: ${rawTo} is empty`);
+        toObjPart = picked[0];
+      } else {
+        return fail('REFERENCE', `toObject: ${rawTo} is not a solid or plane`);
+      }
+    } else if (isRecord(rawTo) && typeof rawTo.planeRef === 'string') {
+      const owner = ref(rawTo.planeRef, 'toObject.planeRef');
+      if (owner.part !== null || owner.result.kind !== 'plane') return fail('REFERENCE', `toObject.planeRef: ${rawTo.planeRef} is not a construction plane`);
+      const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+      toObjPlane = { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]] };
+    } else if (isRecord(rawTo) && rawTo.plane !== undefined) {
+      const pf = frameOf(rawTo.plane as CadPartSketchPlane, xyz, fail);
+      toObjPlane = { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]] };
+    } else if (isRecord(rawTo) && typeof rawTo.target === 'string') {
+      const owner = ref(rawTo.target, 'toObject.target');
+      if (owner.result.kind !== 'solid') return fail('REFERENCE', `toObject.target: ${rawTo.target} is not a solid`);
+      const parts = owner.result.parts;
+      const picked: readonly Part[] = owner.part === null ? parts : [parts[owner.part]];
+      if (!picked.length || picked.every(p => empty(p.solid))) return fail('SELECTION', `toObject.target: ${rawTo.target} is empty`);
+      toObjPart = picked[0];
+      if (rawTo.faces !== undefined) {
+        if (!Array.isArray(rawTo.faces) || !rawTo.faces.every(name => typeof name === 'string')) {
+          return fail('INPUT', 'toObject.faces must be an array of face names');
+        }
+        toObjFaces = rawTo.faces as string[];
+      }
+    } else {
+      return fail('INPUT', 'to-object extent requires toObject feature id or { target, faces }');
+    }
+  }
+
+  const rawOp = cfg.op === undefined ? 'new' : cfg.op;
+  if (rawOp !== 'new' && rawOp !== 'join' && rawOp !== 'cut' && rawOp !== 'intersect') {
+    fail('INPUT', 'op must be new, join, cut, or intersect');
+  }
+  const op = rawOp as ThinExtrudeBooleanOp;
+  let boolTargets: Part[] | undefined;
+  if (op !== 'new') {
+    if (typeof cfg.target !== 'string') {
+      fail('REFERENCE', `thin-extrude with op '${op}' requires target solid`);
+    }
+    boolTargets = solids(cfg.target, 'target');
+  }
+
+  return () => {
+    let toObject: ThinExtrudeToObjectTarget | undefined;
+    if (toObjPlane) {
+      toObject = { plane: toObjPlane };
+    } else if (toObjPart) {
+      const tBrep = brepOf(toObjPart, `${at}_toObj`);
+      if (toObjFaces?.length) {
+        try {
+          const sup = extractPlanarSupport(tBrep, toObjFaces);
+          toObject = { plane: { point: sup.origin, normal: sup.normal } };
+        } catch {
+          toObject = { brep: tBrep, solid: toObjPart.solid };
+        }
+      } else {
+        toObject = { brep: tBrep, solid: toObjPart.solid };
+      }
+    }
+
+    let built: ReturnType<typeof thinExtrude>;
+    try {
+      built = thinExtrude({
+        id: at,
+        tag: at,
+        ...(segments ? { segments } : {}),
+        ...(curves ? { curves } : {}),
+        ...(closed !== undefined ? { closed } : {}),
+        ...(regions ? { regions } : {}),
+        ...(frame ? { frame } : {}),
+        wallThickness,
+        wallSide,
+        endCap,
+        extent,
+        ...(height !== undefined ? { height } : {}),
+        ...(height2 !== undefined ? { height2 } : {}),
+        from,
+        draft: draft as number,
+        draft2,
+        ...(toObject ? { toObject } : {}),
+      });
+    } catch (cause) {
+      if (isThinExtrudeError(cause)) {
+        const msg = cause.message.replace(/^thin extrude: /, '');
+        if (cause.refusal === 'OFFSET_FOLDS') fail('GEOMETRY', `[OFFSET_FOLDS] ${msg}`);
+        const cat = cause.refusal === 'INPUT' ? 'INPUT'
+          : cause.refusal === 'PARAMETER' ? 'PARAMETER'
+          : cause.refusal === 'CAPABILITY' ? 'CAPABILITY'
+          : cause.refusal === 'SELECTION' ? 'SELECTION'
+          : 'GEOMETRY';
+        fail(cat, msg);
+      }
+      throw cause;
+    }
+
+    if (!boolTargets) {
+      return one(built.solid);
+    }
+
+    const boolKind = op === 'join' ? 'union' : op === 'cut' ? 'difference' : 'intersection';
+    const outParts: Solid[] = [];
+    for (const targetPart of boolTargets) {
+      const combined = partBoolean(targetPart.solid, built.solid, boolKind, at);
+      if (empty(combined)) {
+        fail('SELECTION', `thin-extrude ${op} produced an empty solid`);
+      }
+      const cBrep = combined.kind === 'brep' ? combined.brep : brepOf({ solid: combined }, at);
+      const report = checkBrep(cBrep, { strict: true });
+      if (!report.valid) {
+        fail('GEOMETRY', `thin-extrude ${op} produced an invalid solid: ${report.issues[0]}`);
+      }
+      outParts.push(combined);
+    }
+    return { kind: 'solid', parts: outParts.map(solid => ({ solid })) };
+  };
+}
 
 /** The existing sketch compiler owns loop validity; this gate binds the new path to one literal original recipe. */
 function literalAnnularExtrudeSketch(reference: unknown, owner: ReturnType<Tools['ref']>): boolean {
@@ -44,8 +335,13 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
   const { isRecord, CadPartLimits, placed, sweepBrep, guideInFrame } = k;
   switch (f.kind) {
     case 'extrude': {
+      if (f.thin !== undefined) {
+        if (!isRecord(f.thin)) fail('INPUT', 'extrude.thin must be an object with wallThickness');
+        return thinExtrudeOperation(f, t, k, f.thin);
+      }
       const sketchOwner = ref(f.sketch, 'sketch'), sketch = sketchOwner.result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
+      assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'extrude', fail);
       const h = dim(f.height as CadPartDim, 'height'), from = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
       if (h === 0) fail('PARAMETER', 'height must not be zero');
       const { outer, frame, regions, holes, tags, authoredCircle } = sketch as Extract<Result, { kind: 'sketch' }>;
@@ -100,9 +396,12 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         return one({ kind: 'brep', brep: transformBrep(brep!, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, h > 0 ? 1 : -1], offset: [0, 0, from] }) });
       });
     }
+    case 'thin-extrude':
+      return thinExtrudeOperation(f, t, k);
     case 'revolve': {
       const sketch = ref(f.sketch, 'sketch').result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
+      assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'revolve', fail);
       if ((sketch as Extract<Result, { kind: 'sketch' }>).regions?.length) fail('CAPABILITY', 'revolve takes one outer loop with optional holes (no regions)');
       const ax = f.axis as { origin?: CadPartPoint2; direction?: unknown } | undefined;
       // The axis lies in the sketch plane: along its X or Y, or any direction [dx, dy] there.
@@ -118,6 +417,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const sketch = ref(f.sketch, 'sketch').result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
       const s = sketch as Extract<Result, { kind: 'sketch' }>;
+      assertClosedSketch(s, 'sweep', fail);
       if (s.regions?.length) fail('CAPABILITY', 'sweep takes a sketch of one loop (no regions) yet');
       const path = f.path as unknown;
       if (!Array.isArray(path) || !path.length || path.length > CadPartLimits.copies) fail('INPUT', 'path must list 1 to 64 steps');
@@ -156,6 +456,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
             return fail('INPUT', `loft: sections[${i}] needs a sketch and z height for two guides`);
           const sketch = ref(sec.sketch, 'sketch').result;
           if (sketch.kind !== 'sketch') return fail('REFERENCE', `${sec.sketch} is not a sketch`);
+          assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'loft', fail);
           if (sketch.regions?.length || sketch.holes?.length) return fail('CAPABILITY', 'loft: two-guide sections need one closed loop without holes');
           return { z: dim(sec.z as CadPartDim, `sections[${i}].z`), sketch };
         });
@@ -168,7 +469,13 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           // Place sections in world coordinates once. The two guides keep their authored world-mm controls.
           seg.kind === 'line'
             ? { kind: 'line', start: [seg.start[0] + x, seg.start[1] + y] }
-            : { kind: 'arc', start: [seg.start[0] + x, seg.start[1] + y], center: [seg.center[0] + x, seg.center[1] + y], direction: seg.direction }
+            : seg.kind === 'arc'
+              ? { kind: 'arc', start: [seg.start[0] + x, seg.start[1] + y], center: [seg.center[0] + x, seg.center[1] + y], direction: seg.direction }
+              : {
+                  ...seg,
+                  start: [seg.start[0] + x, seg.start[1] + y],
+                  controlPoints: seg.controlPoints.map(p => [p[0] + x, p[1] + y] as XY),
+                }
         )) }));
         const tags = sections[0].sketch.tags?.outer;
         return () => {
@@ -191,6 +498,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           if (typeof sec.sketch !== 'string') return fail('INPUT', `sections[${i}] must name a sketch or an inline ellipse profile`);
           const sketch = ref(sec.sketch, 'sketch').result;
           if (sketch.kind !== 'sketch') return fail('REFERENCE', `${sec.sketch} is not a sketch`);
+          assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'loft', fail);
           if (sketch.regions?.length || sketch.holes?.length) return fail('CAPABILITY', 'oriented loft sections need one loop without holes');
           return { profile: sketch.outer, frame: sec.frame as unknown as LoftSectionFrame, tags: sketch.tags };
         });
@@ -205,6 +513,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         const sketch = ref(sec.sketch, 'sketch').result;
         if (sketch.kind !== 'sketch') fail('REFERENCE', `${sec.sketch} is not a sketch`);
         const s = sketch as Extract<Result, { kind: 'sketch' }>;
+        assertClosedSketch(s, 'loft', fail);
         if (s.regions?.length) fail('CAPABILITY', 'loft sections cannot contain disjoint outer regions yet');
         const { outer, holes, frame, tags } = s;
         return { profile: outer, ...(holes?.length ? { holes } : {}), z: dim(sec.z as CadPartDim, `sections[${i}].z`), frame, tags };
