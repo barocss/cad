@@ -6819,8 +6819,10 @@ General shortcuts:
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate body |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy / paste body |
 | <kbd>Del</kbd> | Delete selection |
-| Arrow keys / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
+| <kbd>Arrow keys</kbd> / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
 | <kbd>F</kbd> | Fit camera to selection or entire model |
+| <kbd>Shift</kbd> <kbd>R</kbd> | Repeat last command |
+| <kbd>Ctrl</kbd> <kbd>B</kbd> | Print Face — orient selected planar face flat onto the 3D print bed |
 
 ## Picking and navigation
 
@@ -6833,9 +6835,15 @@ General shortcuts:
 | Double-click edge | Select tangent edge chain |
 | Double-click name | Rename body |
 | Right-click | Open contextual actions |
-| Right-drag or Alt-drag | Orbit |
-| Middle-drag or Shift-right-drag | Pan |
+| Right-drag or Alt-drag | Orbit (or customizable right-drag Mouse Gesture Ring when enabled) |
+| Middle-drag, Space-drag, or Shift-right-drag | Pan |
 | Wheel | Zoom |
+
+Power-user navigation, selection, and quick inspection controls:
+
+- CAD navigation presets, Free Orbit, cursor-centered pivot, and Space-bar panning can be configured in Studio navigation preferences.
+- Selection tools include Select Other (cycle occluded faces/edges under the pointer), Freehand Lasso, and Select Sharp Edges.
+- Selecting two entities or an edge/face displays a live Quick Measurement readout directly in the viewport status bar (distance, radius, diameter, length, or angle).
 
 ## WebGPU and WebGL2
 
@@ -7249,6 +7257,12 @@ it won't reopen and says which one.
 
 Driving dimensions and geometric constraints are qualified beyond bounded XY profiles across offset, tilted, and face-attached sketch planes as well as mixed line-arc profiles. Dimension fields accept linear and arithmetic parameter expressions (`Dim` expressions), surface structured solver diagnostics when constraints over-constrain or conflict, and block Apply whenever a HUD formula draft is invalid or uncommitted.
 
+Additional parametric sketch tools:
+
+- Auto-scale on first dimension proportionally scales an unconstrained sketch to match the first dimension you enter so the profile keeps its intended shape.
+- Equation Curve generates parametric sketch curves directly from mathematical expressions, verified against dense formula samples to prevent periodic aliasing.
+- Explode Text converts sketch text outlines into editable sketch curves for direct extrude, cut, or constraint operations.
+
 ---
 
 <!-- Group: Studio | Route: /studio/features -->
@@ -7442,13 +7456,15 @@ output alone does not carry that provider.
 
 - Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
 - Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces, and planar B-spline SubD/NURBS faces are recognized directly by Hole.
-- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including fillet rollover, `keepTopEdge`, L-shape closed top-loop miters, and custom 90° threads).
+- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including G2 curvature-continuous fillets with canonical face numbering and tangent miters, fillet rollover, `keepTopEdge`, L-shape closed top-loop miters, and custom 90° threads).
+- Thin Extrude builds uniform-wall solids from both open and closed sketch profiles, including drafted terminations onto oblique target planes.
+- Remove History freezes a solid body into a clean base feature when you want to detach or simplify upstream history.
 - Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces; Shell after Fillet is also supported on drafted extrusions.
 - Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history; both Sweep and Loft accept multi-loop (holed) sketches, and Loft also accepts flat solid faces directly.
 - Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains, with minimum-twist seam alignment on mixed-profile circular lofts.
 - Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips and assembly flattening.
 - Feature patterns and transformed copies generalize beyond difference cuts with zero-effect diagnostics and 360° circular-pattern overlap warnings; curve-driven body patterns support RMF follow-tangent, surface-normal, and bank twist.
-- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, and profile-relief and weld-bead nodes are wired directly into `.bcad` documents and Studio.
+- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, sheet metal supports Path Flange and Formed Beads alongside standard bends, and profile-relief and weld-bead nodes are wired directly into `.bcad` documents and Studio.
 
 ### Extended construction planes
 
@@ -7624,7 +7640,7 @@ Open **Parameters** in the top bar:
 - **Change one.** Edit its value. The part is evaluated again with it.
 - **Rename one.** Change its name, and it is renamed everywhere it is used.
 - **Delete one.** Each feature that used it keeps its value as a plain number.
-- **Where it's used.** Each parameter shows how many features use it, as `1×`.
+- **Where it's used.** Each parameter shows how many features use it, as `1×`, and provides a reverse-reference `'Used by'` lookup that lists and selects every consuming feature or dimension directly.
 
 Parameter values are finite numbers. The panel does not evaluate a formula typed into a value field. Script
 expressions and library recipe expressions are separate features; a direct parameter binding stores a reference
@@ -9829,6 +9845,7 @@ Use **Render method** to select **Raster** or **Path tracing**. Path tracing req
 2. Select **Stop** to stop sampling. To use camera or scene edits, select **Start** again after sampling stops.
 3. Use **Denoise still** to switch noise reduction on or off for the preview and export.
 4. After at least one sample, select **Export image** to download the frozen still as a PNG.
+5. Session render shots are stored in the Render Shots strip, where a wipe-slider Render Compare overlay lets you compare any two renders side-by-side in place.
 
 Camera and scene edits continue in the live view. They do not update the current still; **Start** creates a new session.
 The still includes surfaces, materials, tone mapping and colour grading. Bloom, depth of field, outlines, overlays and
@@ -10166,8 +10183,8 @@ is kept in the project instead.
 |---|---|
 | **Export STEP** | Exact solids and mesh bodies in the selected STEP representation |
 | **Export IGES** | Visible curves and untrimmed surfaces; a visible trimmed surface refuses the whole export |
-| **Export STL** | Triangles in millimetres, one file per body, with no colours, names or exact curves |
-| **Export 3MF** | For a slicer: bodies, materials, colours and the print orientation |
+| **Export STL** | Triangles in millimetres, one file per body (or named-face ASCII STL for multi-material/region workflows), with no exact curves |
+| **Export 3MF** | For a slicer: component-aware 3MF with bodies, materials, colours, print orientation, Print Face (`Ctrl+B`) bed alignment, and Send to Slicer handoff |
 
 Hidden trimmed surfaces do not block IGES export of the other visible geometry.
 Use **Untrim** only when you intend to remove a surface's trims.
@@ -11375,7 +11392,7 @@ barocss-cad mcp --structured [--doc <file.bcad>]
 - `export <file.bcad> --format <fmt> --out <path>` deterministically exports `step`, `stl`, `glb`, `svg`, `dxf`, or `pdf`.
 - `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, exact enclosing B-rep `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
 - `commands --schemas` emits machine-readable JSON Schemas across modeling, assembly, inspection, and MCP commands.
-- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save`), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`), and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema`, `expectedRevision` enforcement across all `feature_add` forms, session preservation on failed `doc_create`/`doc_open`, and deterministic refusals.
+- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save` with Safe Save round-trip validation), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`, `compare_picture` silhouette diff with provenance/overrides and tight-alpha preservation), replayable timeline script export, and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema`, `expectedRevision` enforcement across all `feature_add` forms, session preservation on failed `doc_create`/`doc_open`, and deterministic refusals.
 
 ---
 

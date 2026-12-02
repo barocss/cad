@@ -80,8 +80,8 @@ is kept in the project instead.
 |---|---|
 | **Export STEP** | Exact solids and mesh bodies in the selected STEP representation |
 | **Export IGES** | Visible curves and untrimmed surfaces; a visible trimmed surface refuses the whole export |
-| **Export STL** | Triangles in millimetres, one file per body, with no colours, names or exact curves |
-| **Export 3MF** | For a slicer: bodies, materials, colours and the print orientation |
+| **Export STL** | Triangles in millimetres, one file per body (or named-face ASCII STL for multi-material/region workflows), with no exact curves |
+| **Export 3MF** | For a slicer: component-aware 3MF with bodies, materials, colours, print orientation, Print Face (`Ctrl+B`) bed alignment, and Send to Slicer handoff |
 
 Hidden trimmed surfaces do not block IGES export of the other visible geometry.
 Use **Untrim** only when you intend to remove a surface's trims.
