@@ -2,6 +2,7 @@ import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { placeBody, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { placementOf } from '@barocss/cad-model/engine/placement';
 import { editDefinition, sharing } from '@barocss/cad-model/assembly/definitions';
+import type { SolveProblem } from '@barocss/cad-model/assembly';
 import type { HeldLook } from '@barocss/cad-model/assembly/looks';
 
 // Roadmap 10 ⑧: a part edited in place inside its assembly. The Studio's working document becomes the instance's definition document (the part's own
@@ -38,17 +39,20 @@ export function contextTransform(edited: PartInstance, other?: PartInstance): { 
 }
 
 const copied = (b: BodyResult): BodyResult => ({ ...b, mesh: { ...b.mesh, positions: b.mesh.positions.slice(), normals: b.mesh.normals.slice(), edgeLines: b.mesh.edgeLines.slice() } });
+const snapReady = (b: BodyResult): BodyResult => b.ref?.side !== 'solid'
+  ? b
+  : { ...b, mesh: { ...b.mesh, edges: b.mesh.edges.map(e => (e.straight && !e.nativeLine ? { ...e, nativeLine: true as const } : e)) } };
 /** The assembly's own bodies and its other visible instances' (`instanceBodies`: placed, in the assembly's coordinates), in the edited part's coordinates. */
 export function inPlaceContext(assembly: StudioDoc, owner: string, own: readonly BodyResult[], instanceBodies: ReadonlyMap<string, { bodies: BodyResult[] }>): BodyResult[] {
   const edited = (assembly.instances ?? []).find(i => i.id === owner);
   if (!edited) return [];
   const out: BodyResult[] = [], base = contextTransform(edited);
-  for (const b of own) out.push(placeBody(copied(b), base.m, base.t));
+  for (const b of own) out.push(snapReady(placeBody(copied(b), base.m, base.t)));
   // (The placed lane's bodies are already in the assembly's coordinates, like the assembly's own: all take the edited part's inverse placement only.)
   for (const i of assembly.instances ?? []) {
     const entry = i.id === owner || i.hidden ? undefined : instanceBodies.get(i.id);
     if (!entry) continue;
-    for (const b of entry.bodies) out.push(placeBody(copied(b), base.m, base.t));
+    for (const b of entry.bodies) out.push(snapReady(placeBody(copied(b), base.m, base.t)));
   }
   return out;
 }
@@ -76,7 +80,7 @@ export function beginInPlace(assembly: StudioDoc, owner: string, own: readonly B
 export const sessionChanged = (s: InPlaceSession, doc: StudioDoc): boolean => doc !== s.base && JSON.stringify(doc) !== JSON.stringify(s.base);
 
 /** Finish: the assembly with the part taken (one commit), or the assembly as it was when nothing changed. */
-export function finishInPlace(s: InPlaceSession, doc: StudioDoc): { doc: StudioDoc; held: HeldLook[]; changed: boolean } | { error: string } {
+export function finishInPlace(s: InPlaceSession, doc: StudioDoc): { doc: StudioDoc; held: HeldLook[]; changed: boolean; problems?: SolveProblem[] } | { error: string } {
   return sessionChanged(s, doc) ? editDefinition(s.assembly, s.owner, doc) : { doc: s.assembly, held: [], changed: false };
 }
 

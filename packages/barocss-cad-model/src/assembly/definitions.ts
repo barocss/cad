@@ -11,6 +11,7 @@ import { curvePatternDocumentProblem } from '../engine/curveFeaturePattern';
 import { drivenRefusal, expandPatterns } from './patterns';
 import { cutBlockedBy, cutBlockedWords } from './cuts';
 import { refusal, refused } from '../engine/refusal';
+import { solveDoc, type SolveProblem } from './edit';
 import { checkPartEdit } from '../frames/skeleton';
 import { heldByRevision, heldLooks, type HeldLook } from './looks';
 
@@ -100,7 +101,7 @@ export function acceptRevision(doc: StudioDoc, id: string): StudioDoc {
  * newer), each keeping its place, joints and its own looks; a part of its own has its document replaced. The same document changes nothing
  * (`changed: false`). `held` lists the occurrences' looks whose body the edit no longer has (kept, never dropped).
  */
-export function editDefinition(doc: StudioDoc, owner: string, part: StudioDoc): { doc: StudioDoc; held: HeldLook[]; changed: boolean } | { error: string } {
+export function editDefinition(doc: StudioDoc, owner: string, part: StudioDoc): { doc: StudioDoc; held: HeldLook[]; changed: boolean; problems?: SolveProblem[] } | { error: string } {
   const inst = (doc.instances ?? []).find(i => i.id === owner);
   if (!inst) return { error: `No part "${owner}" is placed.` };
   const seed = inst.pattern ? (doc.instances ?? []).find(i => i.id === doc.instancePatterns?.find(p => p.id === inst.pattern!.id)?.seed) : inst;
@@ -127,8 +128,10 @@ export function editDefinition(doc: StudioDoc, owner: string, part: StudioDoc): 
   if (expandedCut) return { error: cutBlockedWords(expandedCut, 'This edit') };
   const followed = followedDefinitionProblem(doc, next);
   if (followed) return { error: followed.message };
-  const taken = new Set((next.instances ?? []).filter(i => i.doc === part).map(i => i.id));
-  return { doc: next, held: heldLooks(next).filter(h => taken.has(h.part)), changed: true };
+  // Re-solve parent assembly mates automatically against the updated definition.
+  const solved = next.mates?.length && next.instances?.length ? solveDoc(next, doc.instances) : { doc: next, problems: [] };
+  const taken = new Set((solved.doc.instances ?? []).filter(i => i.doc === part).map(i => i.id));
+  return { doc: solved.doc, held: heldLooks(solved.doc).filter(h => taken.has(h.part)), changed: true, ...(solved.problems.length ? { problems: solved.problems } : {}) };
 }
 /** The waiting revision dismissed: the instances stay as they are. */
 export function dismissRevision(doc: StudioDoc, id: string): StudioDoc {

@@ -7,7 +7,7 @@ import { resetInstancePlacement } from './instancePlacement';
 import { Button } from '@/components/ui/button';
 
 /** A placed part: its name, position and rotation (applied on Enter or when a box is left), duplicate, hide, remove. */
-export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, onGround, shared = 0, pending, onEditPart, onIndependent, onRevision, onAccept, onDismiss, pattern, joints, looks, notes, revisionNotes }: {
+export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, onGround, shared = 0, pending, onEditPart, onIndependent, onRevision, onAccept, onDismiss, pattern, rigidity, joints, looks, notes, revisionNotes }: {
   inst: PartInstance; bodies: BodyResult[] | undefined;
   onChange(next: PartInstance): void; onDuplicate(): void; onRemove(): void;
   /** Fixes it in place (mates never move it) or frees it. */
@@ -19,6 +19,8 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
   onIndependent?(): void; onRevision?(file: File): void; onAccept?(): void; onDismiss?(): void;
   /** Its pattern controls (roadmap 10 ③); an occurrence's placement is its seed's, so it has no placement boxes, Fix or Make independent. */
   pattern?: ReactNode;
+  /** Rigid vs Flexible occurrence toggle when this instance is a sub-assembly. */
+  rigidity?: ReactNode;
   /** Its own joint values when it is a sub-assembly with joints (roadmap 10 4). */
   joints?: ReactNode;
   /** Its appearance as this occurrence has it (roadmap 10 ①), over its definition's. */
@@ -52,6 +54,7 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
         </div>
       </>}
       {pattern}
+      {!driven && rigidity}
       {!driven && joints}
       {looks}
       {notes}

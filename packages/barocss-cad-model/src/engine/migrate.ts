@@ -179,6 +179,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (idProblem) return { error: refusal('VALUE', idProblem).message };
   const jointsProblem = instanceJointsProblem(o, '');
   if (jointsProblem) return { error: refusal('VALUE', jointsProblem).message };
+  const rigidityProblem = instanceRigidityProblem(o, '');
+  if (rigidityProblem) return { error: refusal('VALUE', rigidityProblem).message };
   const looksProblem = instanceLooksProblem(o, '');
   if (looksProblem) return { error: refusal('VALUE', looksProblem).message };
   const materialProblem = bodyMaterialProblem(o);
@@ -358,6 +360,27 @@ function instanceJointsProblem(raw: unknown, where: string): string | null {
     const who = `${where}instances[${i}] (${typeof instance.id === 'string' ? instance.id : '?'})`;
     if (instance.joints !== undefined) { const why = valuesProblem(instance.joints, who); if (why) return why; }
     const inner = instanceJointsProblem(instance.doc, `${where}instances[${i}].doc.`);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/** An occurrence's `rigidity` ('rigid' | 'flexible') and `flexible` (boolean) are consistent and well-typed recursively. */
+function instanceRigidityProblem(raw: unknown, where: string): string | null {
+  if (!record(raw) || !Array.isArray(raw.instances)) return null;
+  for (const [i, instance] of raw.instances.entries()) {
+    if (!record(instance)) continue;
+    const who = `${where}instances[${i}] (${typeof instance.id === 'string' ? instance.id : '?'})`;
+    if (instance.rigidity !== undefined && instance.rigidity !== 'rigid' && instance.rigidity !== 'flexible') {
+      return `${who}: "rigidity" must be "rigid" or "flexible", not ${JSON.stringify(instance.rigidity)}`;
+    }
+    if (instance.flexible !== undefined && typeof instance.flexible !== 'boolean') {
+      return `${who}: "flexible" must be a boolean, not ${JSON.stringify(instance.flexible)}`;
+    }
+    if ((instance.rigidity === 'rigid' && instance.flexible === true) || (instance.rigidity === 'flexible' && instance.flexible === false)) {
+      return `${who}: "rigidity" (${instance.rigidity}) contradicts "flexible" (${String(instance.flexible)})`;
+    }
+    const inner = instanceRigidityProblem(instance.doc, `${where}instances[${i}].doc.`);
     if (inner) return inner;
   }
   return null;

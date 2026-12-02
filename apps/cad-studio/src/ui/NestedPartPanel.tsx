@@ -1,11 +1,13 @@
 import type { Evaluate } from '@barocss/cad-model/chat/tools';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { Button } from '@/components/ui/button';
 import type { NestedCard } from '../assembly/nestedSelection';
 import { NestedRequirementReadout, type AttachFaceDiagnosis } from './NestedRequirementReadout';
 
 /** A part inside a sub-assembly (roadmap 10 ②c), read only: its path, bodies, definition and placement in its sub-assembly. */
-export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis }: {
+export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, onEditHostInPlace }: {
   card: NestedCard; doc: StudioDoc; evaluate?: Evaluate; onAttachFaceDiagnosis?: AttachFaceDiagnosis;
+  onEditHostInPlace?(): void;
 }) {
   const num = (v: readonly number[]) => v.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ');
   return (
@@ -24,7 +26,10 @@ export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis }: 
       <div className="card-title" style={{ marginTop: 8 }}>PLACED IN {card.placement.in.toUpperCase()}</div>
       <div className="kv">Position (mm) <b>{num(card.placement.position)}</b></div>
       <div className="kv">Rotation (°) <b>{num(card.placement.rotation)}</b></div>
-      <div className="kv muted small">Not edited in place: select {card.host.name} and use Edit part to open the sub-assembly, or New revision… there.</div>
+      {onEditHostInPlace && <div className="row-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+        <Button size="sm" variant="secondary" onClick={onEditHostInPlace}>Edit {card.host.name} in place</Button>
+      </div>}
+      <div className="kv muted small">Not edited directly: open {card.host.name} in place with surrounding assembly context, or use New revision… on {card.host.name}.</div>
     </aside>
   );
 }

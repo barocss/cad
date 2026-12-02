@@ -60,3 +60,12 @@ test('M1: a driven pattern occurrence offers no joint controls (its seed has the
   assert.match(renderToStaticMarkup(createElement(InstancePanel, { ...props, inst: door, joints })), /Instance joints/);
   assert.doesNotMatch(renderToStaticMarkup(createElement(InstancePanel, { ...props, inst: { ...door, pattern: { id: 'pat1', k: 1 } }, joints })), /Instance joints/);
 });
+
+test('#1342: explicitly Rigid occurrence locks joint inputs while Flexible unlocks them', () => {
+  const rigidHtml = html({ ...door, rigidity: 'rigid', flexible: false, joints: { 'base~lid': Math.PI / 4 } });
+  assert.match(rigidHtml, /Rigid mode freezes internal joints/);
+  assert.match(rigidHtml, /disabled=""/);
+  const flexHtml = html({ ...door, rigidity: 'flexible', flexible: true, joints: { 'base~lid': Math.PI / 4 } });
+  assert.doesNotMatch(flexHtml, /Rigid mode freezes internal joints/);
+  assert.match(flexHtml, /value="45"/);
+});

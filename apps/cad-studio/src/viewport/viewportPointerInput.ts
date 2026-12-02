@@ -106,7 +106,7 @@ export interface ViewportPointerProps {
   /** Grid step in mm for sketch points, placing and gizmo moves (0: off). */
   snapStep?: number;
   sketch: SketchState | null;
-  sketchSnaps?: { twoPoint: TwoPointSnapInput; extension: ArcExtensionInput; crossingBodies?: readonly BodyResult[]; placed?: PlacedSketchSnapInput; objectKinds?: ObjectSnapKinds };
+  sketchSnaps?: { twoPoint: TwoPointSnapInput; extension: ArcExtensionInput; crossingBodies?: readonly (BodyResult | undefined)[]; placed?: PlacedSketchSnapInput; objectKinds?: ObjectSnapKinds };
   /** Move / turn handles on the selection (see viewport/gizmo.ts), and arrows that drag one feature dimension. */
   gizmo: TransformGizmo | null;
   handles?: FeatureHandle[];
@@ -121,7 +121,8 @@ export interface ViewportPointerProps {
   onDropFiles?(files: readonly File[], spot: Spot | null): void;
   /** Place on Face / Drag-on-Surface real-time surface raycast controller (#1185). */
   placeOnFace?: PlaceOnFaceViewportInput | null;
-  /** A double-click on a body's face: pick the whole body; on an edge: its chain (`onPickChain`). */
+  /** A double-click on a placed instance enters Edit in Place; on a body's face: pick the whole body; on an edge: its chain (`onPickChain`). */
+  onDoubleClickInstance?(id: string): void;
   onPickBody?(body: number): void;
   onPickChain?(body: number, edge: number): void;
   onPick(hit: { face: FaceRef | null; edge: EdgeRef | null; edgeMesh?: BodyResult['mesh']; faceMesh?: BodyResult['mesh']; point: Vec3 | null; endpointHint?: Vec3; direct?: string; instance?: string; instanceFace?: FaceRef; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean): void;
@@ -1953,7 +1954,13 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (hit) p.onPickCage?.(hit, e.shiftKey, e.altKey ? 'ring' : 'loop');
       return;
     }
-    const { x, y } = local(e), { face, edge } = pickAt(r, x, y);
+    const { x, y } = local(e);
+    const instance = r.pickInstanceFace?.(x, y, camera.current) ?? null;
+    if (instance && p.onDoubleClickInstance) {
+      p.onDoubleClickInstance(instance.id);
+      return;
+    }
+    const { face, edge } = pickAt(r, x, y);
     if (isBandRail(edge)) return;
     if (edge && p.onPickChain) p.onPickChain(edge.body, edge.edge); else if (face) p.onPickBody?.(face.body);
   };

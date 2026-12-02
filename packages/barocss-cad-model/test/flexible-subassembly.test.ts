@@ -5,7 +5,9 @@ import { emptyDoc, placedBase, placedDoc, rectanglePart, withNode, type PartInst
 import { flattenAssembly } from '../src/engine/flatten';
 import { faceTableOf, tablesFor } from '../src/assembly/faces';
 import { addMate, placePart, solveDoc } from '../src/assembly/edit';
-import { bodyDocOf, instanceJointsOf, jointProblemsOf, poseOf, setInstanceJoints } from '../src/assembly/flexible';
+import { bodyDocOf, instanceJointsOf, instanceRigidity, isFlexibleInstance, jointProblemsOf, poseOf, setInstanceJoints, setInstanceRigidity } from '../src/assembly/flexible';
+import { editDefinition } from '../src/assembly/definitions';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { readStudioDoc } from '../src/engine/migrate';
 import { addInstancePattern } from '../src/assembly/patterns';
 import { flatFaceOf, faceOriginOf } from '../src/engine/occurrences';
@@ -249,4 +251,136 @@ test('L2: a stale key with value 0 is reported the same by poseOf, jointProblems
   const zero = { ...occurrence('door', [0, 0, 0]), joints: { 'base~lid': 0 } };
   assert.equal(poseOf(zero).problem, undefined); assert.equal(poseOf(zero).doc, zero.doc);
   assert.equal(jointProblemsOf({ ...emptyDoc(), instances: [zero] }).length, 0);
+});
+
+test('#1342: rigidity defaults to rigid, flexible: true solves internal DOFs live in solveAssembly across multiple occurrences & .bcad roundtrip', async () => {
+  const lidSide = Object.entries(faceTableOf(LID)).find(([n, f]) => n.startsWith('n1.side') && f.kind === 'plane' && Math.abs(f.normal[0]) > 0.99)![0];
+  const lidFront = Object.entries(faceTableOf(LID)).find(([n, f]) => n.startsWith('n1.side') && f.kind === 'plane' && Math.abs(f.normal[1]) > 0.99)![0];
+
+  // Shared hinge subassembly limited to 0..120 deg placed twice: sub1 + sub2, plus a grounded base block in parent.
+  const limitedSub = { ...sub, robot: { version: 1 as const, joints: { 'base~lid': { lower: 0, upper: 120 } } } };
+  const basePlate = rectanglePart(400, 120, 10);
+  const asmDoc: StudioDoc = {
+    ...basePlate,
+    instances: [
+      inst('sub1', 'Hinge 1', limitedSub, [0, 0, 10], [90, 0, 0], { grounded: true }),
+      inst('sub2', 'Hinge 2', limitedSub, [200, 0, 10], [90, 0, 0], { grounded: true }),
+    ],
+  };
+
+  // Default rigidity is rigid / false.
+  assert.equal(instanceRigidity(asmDoc.instances![0]), 'rigid');
+  assert.equal(isFlexibleInstance(asmDoc.instances![0]), false);
+
+  // When rigid (default), mating sub1/lid to an angled face in parent refuses because sub1 is grounded & rigid.
+  assert.throws(() => addMate(asmDoc, { kind: 'angle', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/lid', face: lidSide }, angle: 45 }), /fixed/);
+
+  // Mark sub1 as flexible (rigidity: 'flexible' / flexible: true): its internal child DOFs now articulate live!
+  const flexOne = setInstanceRigidity(asmDoc, { part: 'sub1', rigidity: 'flexible' }).doc;
+  assert.equal(flexOne.instances![0].rigidity, 'flexible');
+  assert.equal(flexOne.instances![0].flexible, true);
+  assert.equal(isFlexibleInstance(flexOne.instances![0]), true);
+
+  // Check initial angle between base n1.top and sub1/lid lidSide, then mate sub1/lid to 45 deg and sub2/lid to 0 deg (flip: true -> +Z).
+  const m1 = addMate(flexOne, { kind: 'angle', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/lid', face: lidSide }, angle: 45, flip: true }).doc;
+  const sub1FlexAngle = instanceJointsOf(m1, 'sub1').joints[0].value;
+  near(Math.abs(sub1FlexAngle - 45), 0, 'sub1 lid articulates live by 45 deg', 0.1);
+
+  const flexTwo = setInstanceRigidity(m1, { part: 'sub2', flexible: true }).doc;
+  const cap = rectanglePart(15, 15, 10);
+  const withCap: StudioDoc = { ...flexTwo, instances: [...flexTwo.instances!, inst('cap', 'Cap', cap, [0, -100, 0])] };
+  // Mate sub2/lid side face parallel to base n1.top (flip: true -> 90 deg rotation from [1,0,0] to [0,0,1]), then mate Cap onto sub2/lid!
+  const m2 = addMate(withCap, { kind: 'angle', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub2/lid', face: lidSide }, angle: 0, flip: true }).doc;
+  const m3 = addMate(m2, { kind: 'coincident', a: { part: 'sub2/lid', face: lidFront }, b: { part: 'cap', face: 'n1.bottom' } }).doc;
+
+  const sub1Val = instanceJointsOf(m3, 'sub1').joints[0].value;
+  const sub2Val = instanceJointsOf(m3, 'sub2').joints[0].value;
+  assert.ok(Math.abs(sub1Val - sub2Val) > 20, `two flexible occurrences maintain independent poses (${sub1Val} vs ${sub2Val})`);
+  assert.equal(m3.instances![0].doc, m3.instances![1].doc, 'still share the exact same subassembly document');
+
+  // Verify cap sits on sub2/lid's newly flexed pose (not rigid q=0 pose).
+  const capRigid = addMate(
+    { ...withCap, instances: withCap.instances!.map(i => i.id === 'sub2' ? { ...i, rigidity: 'rigid', flexible: false } : i) },
+    { kind: 'coincident', a: { part: 'sub2/lid', face: lidFront }, b: { part: 'cap', face: 'n1.bottom' } },
+  ).doc.instances!.find(i => i.id === 'cap')!;
+  const capFlex = m3.instances!.find(i => i.id === 'cap')!;
+  assert.ok(capFlex.position.some((v, k) => Math.abs(v - capRigid.position[k]) > 1) || capFlex.rotation.some((v, k) => Math.abs(v - capRigid.rotation[k]) > 1), 'downstream cap follows flexed sub2/lid');
+
+  // Joint limit exceeding raises a clean solver problem (sub1/lid has limit 0..120 while sub2 at angle 150 forces beyond upper/lower limit).
+  const impossible = solveDoc({
+    ...flexOne,
+    mates: [
+      { id: 'm1', kind: 'angle', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/lid', face: lidSide }, angle: 30 },
+      { id: 'm2', kind: 'angle', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/lid', face: lidSide }, angle: 120 },
+    ],
+  });
+  assert.ok(impossible.problems.length > 0, 'conflicting child mates report solver conflict');
+
+  // Floating flexible occurrence with free base mate + child mate solves base + internal joint.
+  const baseSide = Object.entries(faceTableOf(basePlate)).find(([n, f]) => n.startsWith('n1.side') && f.kind === 'plane' && Math.abs(f.normal[1]) > 0.99)![0];
+  const floatingAsm: StudioDoc = {
+    ...basePlate,
+    instances: [
+      inst('sub1', 'Hinge 1', limitedSub, [0, 0, 10], [0, 0, 0], { rigidity: 'flexible', flexible: true }),
+    ],
+    mates: [
+      mate('base_on_plate', 'coincident', ['base', 'n1.top'], ['sub1', 'n1.bottom'], { flip: true }),
+      mate('lid_angled', 'angle', ['base', baseSide], ['sub1/lid', lidSide], { angle: 30, flip: true }),
+    ],
+  };
+  const floatSolved = solveDoc(floatingAsm);
+  assert.equal(floatSolved.problems.length, 0, JSON.stringify(floatSolved.problems));
+  assert.ok(Math.abs(instanceJointsOf(floatSolved.doc, 'sub1').joints[0].value) > 10, 'floating base + child angle articulates internal hinge joint');
+
+  // Switching back to Rigid freezes joints and detects rigid conflict if internal motion is needed.
+  const frozenBack = setInstanceRigidity(m1, { part: 'sub1', rigidity: 'rigid' });
+  assert.equal(frozenBack.doc.instances![0].rigidity, 'rigid');
+  assert.equal(frozenBack.doc.instances![0].flexible, false);
+  assert.equal(frozenBack.doc.instances![0].joints, undefined);
+  assert.ok(frozenBack.problems.length > 0, 'rigid occurrence cannot flex grounded sub1/lid for angle mate');
+  assert.throws(() => setInstanceJoints(frozenBack.doc, { part: 'sub1', joints: { 'base~lid': 30 } }), /Rigid/);
+
+  // .bcad save / load round-trip persistence (both raw JSON and binary container).
+  const bytes = encodeStudioFile(m3);
+  const loaded = await readStudioFile(bytes);
+  assert.ok('doc' in loaded, JSON.stringify('error' in loaded ? loaded.error : ''));
+  assert.equal(loaded.doc.instances![0].rigidity, 'flexible');
+  assert.equal(loaded.doc.instances![0].flexible, true);
+  assert.equal(loaded.doc.instances![1].rigidity, 'flexible');
+  assert.equal(loaded.doc.instances![1].flexible, true);
+  near(instanceJointsOf(loaded.doc, 'sub1').joints[0].value, sub1Val, 'roundtrip sub1 joint', 1e-9);
+  near(instanceJointsOf(loaded.doc, 'sub2').joints[0].value, sub2Val, 'roundtrip sub2 joint', 1e-9);
+
+  // Contradictory rigidity / flexible values refused cleanly on open.
+  const badRaw = JSON.parse(JSON.stringify(m3));
+  badRaw.instances[0].flexible = false;
+  assert.ok('error' in readStudioDoc(JSON.stringify(badRaw)));
+
+  // Edit Definition / Edit in Place automatically re-solves parent assembly mates.
+  const blockA = rectanglePart(20, 20, 10);
+  const blockATall = rectanglePart(20, 20, 25);
+  const blockB = rectanglePart(10, 10, 10);
+  const editParent: StudioDoc = solveDoc({
+    ...emptyDoc(),
+    instances: [
+      inst('a', 'Linked Block', blockA, [0, 0, 0], [0, 0, 0], { grounded: true, part: { id: 'blk', rev: 'A', source: './blk.bcad' } }),
+      inst('b', 'Follower', blockB, [0, 0, 50]),
+    ],
+    mates: [mate('m_top', 'coincident', ['a', 'n1.top'], ['b', 'n1.bottom'])],
+  }).doc;
+  const followerBeforeZ = editParent.instances![1].position[2];
+  const editedDef = editDefinition(editParent, 'a', blockATall);
+  assert.ok('doc' in editedDef && editedDef.changed);
+  const followerAfterZ = editedDef.doc.instances![1].position[2];
+  near(followerAfterZ - followerBeforeZ, 15, 'parent mate re-solved after in-place height increase 10 -> 25', 1e-4);
+
+  // Facade Assembly.setPartRigidity + Chat place_part rigidity.
+  const fac = (await import('../src/api/assembly')).Assembly;
+  const asmApi = new fac('test', asmDoc);
+  const flexApi = asmApi.setPartRigidity('Hinge 1', 'flexible').addMate('angle', { part: 'base', face: 'n1.top' }, { part: 'Hinge 1/lid', face: lidSide }, { angle: 45, flip: true });
+  near(Math.abs(flexApi.partJoints('Hinge 1').joints[0].value - 45), 0, 'API setPartRigidity + addMate solves live', 0.1);
+  const toolRes = await dispatchTool({ doc: asmDoc, bodies: [] as never[] }, 'place_part', { part: 'sub1', rigidity: 'flexible', joints: { 'base~lid': 42 } }, async d => evaluatePart(d, 1));
+  assert.ok(!toolRes.isError, toolRes.content);
+  assert.equal(JSON.parse(toolRes.content).rigidity, 'flexible');
+  assert.equal(JSON.parse(toolRes.content).flexible, true);
 });

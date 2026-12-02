@@ -1248,8 +1248,9 @@ export function useStudioSessionController() {
     setSelectOther({ at, candidates, additive });
   }, [setMenu]);
 
+  const startInPlaceRef = useRef<(owner: string) => void>(() => undefined);
   const { onPick, picking } = useViewportPicking({
-    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
+    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: id => startInPlaceRef.current(id), retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
     scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
@@ -1365,6 +1366,7 @@ export function useStudioSessionController() {
       returned: owner => setInstanceSel([owner]), workspaceExit: workspaceModeExit,
     },
   });
+  startInPlaceRef.current = startInPlace;
   const { flatPatternOpen, setFlatView, loadBendTable, dialog: flatPattern } = useStudioSheetPatterns({
     source: sheetRuleSource,
     readCurrent: source => ({
@@ -1929,9 +1931,15 @@ export function useStudioSessionController() {
   });
   const sketchTool = sketch?.tool;
   const usesNativeCrossings = sketchTool === 'rectangle' || sketchTool === 'polygon' || sketchTool === 'arc' || sketchTool === 'circle' || sketchTool === 'carc';
-  const crossingBodies = usesNativeCrossings && fresh && !busy && shownDoc === doc && marker === null && !inPlace && !doc.instances?.length
+  const crossingEligible = usesNativeCrossings && fresh && !busy && shownDoc === doc && marker === null && !doc.instances?.length
     && !active && !rendering && !drawing && !section && previewMode === 'none' && !cageEd.session && !skel.session
-    && !bodyDrag && !ghost && !workingComparison && shownBodies === drawnBodies ? drawnBodies : undefined;
+    && !bodyDrag && !ghost && !workingComparison && shownBodies === drawnBodies;
+  const crossingBodies = useMemo(() => {
+    if (!crossingEligible) return undefined;
+    if (!inPlace) return drawnBodies;
+    // Include ghosted parent assembly bodies at their viewBodies offsets as sketch crossing/snap references during Edit in Place.
+    return [...drawnBodies, ...refShown.map(() => undefined), ...inPlace.context];
+  }, [crossingEligible, inPlace, drawnBodies, refShown]);
   const sketchGhost = useMemo(() => new Set([...(sketch ? shownBodies.map((_, i) => i) : []), ...ghostExtra.map((_, i) => shownBodies.length + i)]), [sketch, shownBodies, ghostExtra]);
   const viewportGhost = useMemo(() => {
     if (!docGhostBodies.size) return sketchGhost;
@@ -1988,6 +1996,7 @@ export function useStudioSessionController() {
     instances: { selection: instanceSel, bodies: instanceBodies, sources: instanceSources },
     view: { rendering, drawing, sketching: !!sketch, measuring: !!measure, cutting: !!cutDraft },
     approval: { enabled: approvalAttachmentsEnabled, working: marker === null, chatRunning, project: project.view.store, owner: () => (project.opening() ? undefined : openIntent.current), openChat: () => setChat(true) },
+    onEditHostInPlace: !inPlace ? startInPlace : undefined,
   });
   const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({

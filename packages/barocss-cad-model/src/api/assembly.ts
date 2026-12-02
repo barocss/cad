@@ -4,7 +4,7 @@
 // variants, frames. `.doc` is the StudioDoc the agent's tools, the studio and save/open use; every change is the one the
 // tool writes (./assemblyCore), the assembly solved again after it. Results are plain data.
 import { Location, refuse, type BodyQuery, type FaceQuery, type Vec3 } from '@barocss/cad/api';
-import type { StudioDoc } from '../doc/types';
+import type { InstanceRigidity, StudioDoc } from '../doc/types';
 import { assemblyStepProblems, stepStateOf, stepsOf } from '../assembly/steps';
 import type { MateKind, PathOrientation, ScrewHand } from '../assembly/mates';
 import type { PatternOrientation } from '../assembly/patterns';
@@ -12,7 +12,7 @@ import type { FrameSettings } from '../robot/frames';
 import type { MeshData } from './core';
 import { meshSelection } from './select';
 import { bodiesOf } from './core';
-import { stepDoc, editStepDoc, deleteStepDoc, moveStepDoc, cutDoc, deleteCutDoc, editCutDoc, addMateDoc, addPartDoc, deletePatternDoc, editPatternDoc, lockDoc, patternDoc, skipOccurrenceDoc, assemblyMeshes, BASE, emptyDoc, framePosesOf, framesDoc, partJointsOf, partLooksOf, placePartDoc, problemsOf, setPartJointsDoc, setPartLookDoc, variabilityDoc, variantDoc } from './assemblyCore';
+import { stepDoc, editStepDoc, deleteStepDoc, moveStepDoc, cutDoc, deleteCutDoc, editCutDoc, addMateDoc, addPartDoc, deletePatternDoc, editPatternDoc, lockDoc, patternDoc, skipOccurrenceDoc, assemblyMeshes, BASE, emptyDoc, framePosesOf, framesDoc, partJointsOf, partLooksOf, placePartDoc, problemsOf, setPartJointsDoc, setPartRigidityDoc, setPartLookDoc, variabilityDoc, variantDoc } from './assemblyCore';
 import { part as studioPart, StudioPart } from './part';
 import { Robot } from './robot';
 import { drawingDoc, drawingOf, outputOf } from './outputs';
@@ -92,21 +92,28 @@ export class Assembly {
   }
 
   /** `assembly.add_part`: a part placed beside the base part, at a Location (its own origin there), grounded or free. */
-  addPart(name: string, part: StudioPart, options: { at?: Location; grounded?: boolean } = {}): Assembly {
+  addPart(name: string, part: StudioPart, options: { at?: Location; grounded?: boolean; rigidity?: InstanceRigidity; flexible?: boolean } = {}): Assembly {
     if (typeof name !== 'string' || !name.trim() || name.trim() !== name) throw refuse('VALUE', 'a part\'s name is a non-empty string without surrounding spaces');
     if (name === BASE || (this.#doc.instances ?? []).some(i => i.name === name)) throw refuse('NAME_TAKEN', `the assembly already has a part named ${name}`);
     if (!(part instanceof StudioPart)) throw refuse('VALUE', 'addPart takes a studio part (part() from @barocss/cad-model/api)');
     const at = options.at ?? Location.IDENTITY;
     if (!(at instanceof Location)) throw refuse('VALUE', 'a part is placed at a Location');
-    return new Assembly(this.name, addPartDoc(this.#doc, name, part.doc, toVec(at.position), toVec(at.rotation), options.grounded === true).doc);
+    return new Assembly(this.name, addPartDoc(this.#doc, name, part.doc, toVec(at.position), toVec(at.rotation), options.grounded === true, options.rigidity, options.flexible).doc);
   }
 
-  /** `assembly.place`: a placed part moved to a Location, or grounded (true) or freed (false). Mates still place it where they fix it. */
-  place(name: string, o: { at?: Location; grounded?: boolean }): Assembly {
+  /** `assembly.place`: a placed part moved to a Location, or grounded (true) / freed (false), or switched between Rigid/Flexible. Mates still place it where they fix it. */
+  place(name: string, o: { at?: Location; grounded?: boolean; rigidity?: InstanceRigidity; flexible?: boolean }): Assembly {
     const id = this.idOf(name);
     if (id === BASE) throw refuse('VALUE', 'the base part stays at the origin');
     if (o.at !== undefined && !(o.at instanceof Location)) throw refuse('VALUE', 'a part is placed at a Location');
-    return new Assembly(this.name, placePartDoc(this.#doc, id, { ...(o.at ? { position: toVec(o.at.position), rotation: toVec(o.at.rotation) } : {}), ...(o.grounded !== undefined ? { grounded: o.grounded } : {}) }));
+    return new Assembly(this.name, placePartDoc(this.#doc, id, { ...(o.at ? { position: toVec(o.at.position), rotation: toVec(o.at.rotation) } : {}), ...(o.grounded !== undefined ? { grounded: o.grounded } : {}), ...(o.rigidity !== undefined ? { rigidity: o.rigidity } : {}), ...(o.flexible !== undefined ? { flexible: o.flexible } : {}) }));
+  }
+
+  /** Switch a sub-assembly occurrence between Rigid (single rigid body) and Flexible (internal child DOFs solve live inside parent mates). */
+  setPartRigidity(name: string, mode: InstanceRigidity | boolean): Assembly {
+    const id = this.idOf(name);
+    if (id === BASE) throw refuse('VALUE', 'the base part is not a sub-assembly occurrence');
+    return new Assembly(this.name, typeof mode === 'boolean' ? setPartRigidityDoc(this.#doc, id, undefined, mode) : setPartRigidityDoc(this.#doc, id, mode));
   }
 
   /**
