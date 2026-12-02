@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, assertValidBrep, evaluateCadPart, brepMassProperties, importStep, lineCurve } from '@barocss/cad';
+import { checkBrep, assertValidBrep, evaluateCadPart, brepMassProperties, importStep, lineCurve, surfaceAreaOf } from '@barocss/cad';
 import { commandById, type Ctx, type Values } from '../src/app/commands';
 import { ruledSurfaceCommand } from '../src/app/freeformSurfaceCommands';
 import { CHAT_COMMANDS } from '../src/chat/part/features';
@@ -483,4 +483,91 @@ test('#1318: concave U-shape boundary-fill outer-added refusal, positive control
   const keepStepBack = importStep(keepStep.text, { id: 'u_pocket_keep_rt' });
   assert.equal(checkBrep(keepStepBack, { strict: true }).valid, true);
   assert.ok(Math.abs(brepMassProperties(keepStepBack, 1).volume - 32000) < 1e-3);
+});
+
+test('Issue #1358: StudioDoc G2 pocket keeps both saved ruled-surface edges and outer stock control after translating sketches', async () => {
+  const buildPocketDoc = (dx: number, dy: number): StudioDoc => {
+    let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-35 + dx, -27 + dy], max: [35 + dx, 27 + dy] });
+    doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 22 });
+    doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [-13 + dx, -9 + dy], max: [13 + dx, 9 + dy] });
+    doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 15, from: 11 });
+    doc = withNode(doc, { kind: 'difference', parent: solid(1), tool: solid(3) });
+    doc = withNode(doc, {
+      kind: 'fillet',
+      parent: solid(4),
+      edges: ['n3.bottom|n3.side0', 'n3.bottom|n3.side3', 'n3.bottom|n3.side2', 'n3.bottom|n3.side1'],
+      radius: 2.5,
+      section: { kind: 'g2', tension: 0.5 },
+    });
+    return doc;
+  };
+
+  let baseDoc = buildPocketDoc(0, 0);
+  const filletBodies = evalBodies(baseDoc);
+  baseDoc = captureSignatures(withNode(baseDoc, {
+    kind: 'ruled-surface',
+    version: 1,
+    parent: solid(5),
+    edges: ['n3.side0|n5.face#4'],
+    length: 3,
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+  }), filletBodies);
+  baseDoc = captureSignatures(withNode(baseDoc, {
+    kind: 'ruled-surface',
+    version: 1,
+    parent: solid(5),
+    edges: ['n3.side2|n5.face#5'],
+    length: 3,
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+  }), filletBodies);
+  baseDoc = captureSignatures(withNode(baseDoc, {
+    kind: 'ruled-surface',
+    version: 1,
+    parent: solid(5),
+    edges: ['n1.side0|n1.top'],
+    length: 3,
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+  }), filletBodies);
+
+  const baseSnap = snapshotOf(baseDoc);
+  const baseSkirt1 = baseSnap.outputs.find(o => o.feature === 'n6')!;
+  const baseSkirt2 = baseSnap.outputs.find(o => o.feature === 'n7')!;
+  const baseOuter = baseSnap.outputs.find(o => o.feature === 'n8')!;
+  const area1 = surfaceAreaOf(baseSkirt1);
+  const area2 = surfaceAreaOf(baseSkirt2);
+  assert.ok(Math.abs(area1 - 25.161290322580644) < 1e-6);
+  assert.ok(Math.abs(area2 - 25.161290322580644) < 1e-6);
+  assert.ok(Math.abs(surfaceAreaOf(baseOuter) - 210) < 1e-6);
+
+  // Translate both upstream sketches by (+17, -9) mm while keeping downstream edge refs & signatures untouched.
+  const movedDoc: StudioDoc = {
+    ...baseDoc,
+    nodes: baseDoc.nodes.map((node, index) => (
+      index === 0 || index === 2
+        ? {
+            ...node,
+            min: [Number((node as { min: [number, number] }).min[0]) + 17, Number((node as { min: [number, number] }).min[1]) - 9],
+            max: [Number((node as { max: [number, number] }).max[0]) + 17, Number((node as { max: [number, number] }).max[1]) - 9],
+          } as ModelNode
+        : node
+    )),
+  };
+
+  const movedBodies = evalBodies(movedDoc);
+  assert.equal(movedBodies.filter(b => b.topology?.kind === 'sheet').length, 3);
+  const reopened = await readStudioFile(encodeStudioFile(movedDoc));
+  assert.ok('doc' in reopened);
+  const movedSnap = snapshotOf(reopened.doc);
+  const movedSkirt1 = movedSnap.outputs.find(o => o.feature === 'n6')!;
+  const movedSkirt2 = movedSnap.outputs.find(o => o.feature === 'n7')!;
+  const movedOuter = movedSnap.outputs.find(o => o.feature === 'n8')!;
+  assert.equal(checkBrep(movedSkirt1.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(movedSkirt2.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(movedOuter.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(surfaceAreaOf(movedSkirt1) - area1) < 1e-6);
+  assert.ok(Math.abs(surfaceAreaOf(movedSkirt2) - area2) < 1e-6);
+  assert.ok(Math.abs(surfaceAreaOf(movedOuter) - 210) < 1e-6);
 });
