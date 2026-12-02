@@ -275,6 +275,7 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   fillet: { selection: 'edges: [edges of one body]', values: { radius: 'fillet radius (with endRadius: at the chain\'s start)', endRadius: 'optional: the radius at the other end of one open chain (0: the same); the radius varies along it', stationMode: 'ends (default) | interior | two-interior. Interior controls need one original straight edge. Two interior controls need a convex edge outside a tangent chain.', stationAt: 'first interior position in percent from the authored start, strictly between 0 and 100', stationRadius: 'positive radius in mm at the first interior position', station2At: 'two-interior only: second position in percent, after stationAt and below 100', station2Radius: 'two-interior only: positive radius in mm at station2At', shape: 'optional section: circular (default) | conic | g2 (curving as the faces do at the contacts)', rho: 'conic: 0–1 exclusive (0.5 a parabola; smaller flatter, larger fuller)', tension: 'g2: 0–1 exclusive (default 0.5)', keepTopEdge: 'yes | no (default): keep the opposite cliff edge intact on a narrow/low wall', rollOver: 'yes | no (default): roll a fillet wider than a narrow step smoothly over its sharp edge' } },
   decimate: { selection: 'bodies: [one mesh body] (an imported STL, OBJ or scan: facet faces)', values: { keep: 'per cent of the triangles to keep (1–99)', maxError: 'mm: no collapse past it (0: none)', crease: 'degrees: also keep edges sharper than this (0: only the regions\u2019 boundaries and open edges)' } },
   'convert-mesh-to-cad': { selection: 'bodies: [one mesh body]', values: { planarAngle: 'planar merge deg (0.5–15)', smoothAngle: 'smooth edge deg (10–85)', keepUnrecognizedFacets: 'keep | planar' } },
+  'remove-history': { selection: 'bodies: [one exact B-rep body to freeze into a standalone base feature]', values: {} },
   'fit-mesh-section': { selection: 'bodies: [one mesh or solid body]', values: { plane: 'xy | xz | yz', offset: 'plane offset mm' } },
   shell: { selection: 'Choose distinct faces to open on one body, or choose one body for a closed hollow. For an original full capsule Revolve, use one or both complete hemisphere names from query.summary. Pass expectedRevision from query.rebuild for the reviewed part.', values: {
     t: 'uniform wall thickness in mm',
@@ -560,6 +561,17 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
     const mount = { row: row.id, ...(row.designation ? { designation: row.designation } : {}), type: row.type, ...(row.source ? { source: row.source } : { estimate: true }), ...(row.unchecked?.length ? { unchecked: row.unchecked } : {}),
       axis: mountAxis(row, face, face.centroid[k], Number(values.x), Number(values.y), Number(values.turn ?? 0)), shaft: row.shaft };
     return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), mount, added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
+  }
+  if (cmd.id === 'remove-history') {
+    const prevNodes = new Set(state.doc.nodes);
+    const baseIndex = next.nodes.findIndex(n => n.kind === 'base-feature' && !prevNodes.has(n));
+    const collapsed = Math.max(0, state.doc.nodes.length - next.nodes.length + (baseIndex >= 0 ? 1 : 0));
+    const baseFeature = baseIndex >= 0 ? `${baseIndex}: ${featureLabel(next.nodes[baseIndex]!, baseIndex, next.nodes)}` : undefined;
+    return accept(state, next, evaluate, options, `${cmd.label}`, {
+      ...(sel.resolved.length ? { resolved: sel.resolved } : {}),
+      ...(baseFeature ? { baseFeature } : {}),
+      collapsed,
+    });
   }
   return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), ...(cutSource ? { cutSource } : {}), added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
 }

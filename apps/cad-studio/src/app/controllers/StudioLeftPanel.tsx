@@ -15,7 +15,7 @@ import type { StudioSessionController } from './useStudioSessionController';
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
     doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews,
-    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
+    selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, setMenu,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
     leftPanelTab, setLeftPanelTab, leftPanelHidden,
@@ -108,6 +108,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
                 rememberFocus: workspaceModeExit.rememberFocus,
                 editRepair,
                 editFeature: browserActions.editFeature,
+                openBodyMenu: (event, bodyIndex, title) => setMenu({ at: { x: event.clientX, y: event.clientY }, selection: { faces: [], edges: [], bodies: [bodyIndex] }, title }),
               },
             },
             sketches: { indices: freeSketches, selected: selection.sketches, highlightedIndices: highlightedReaders?.nodeIndices, onPick: pickProfile },

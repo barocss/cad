@@ -382,6 +382,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-invert-selection': <>{face('M3.5 4.5h7.5v15H3.5z', TONE.left)}{line('M3.5 4.5h7.5v15H3.5z')}{face('M13 4.5h7.5v15H13z', 0, true)}{ac('M13 4.5h7.5v15H13z')}{arrow([9, 9.5], [15, 9.5])}{arrow([15, 14.5], [9, 14.5])}</>,
   // Select sharp edges: sharp dihedral crease edges highlighted across a faceted block corner.
   'cad-sharp-edges': <>{block(0.08, 0.08, 0.08, 0.92, 0.92, 0.85)}{ac(isoPath([[0.08, 0.08, 0.85], [0.92, 0.08, 0.85], [0.92, 0.92, 0.85]]))}{dots([iso([0.92, 0.08, 0.85])])}</>,
+  // Remove history: collapsing upstream feature steps into one standalone base solid.
+  'cad-remove-history': <>{ghost('M3 6.5h4.2M3 10.5h4.2M3 14.5h3.5')}{arrow([7.2, 11.5], [10.8, 11.5])}<g transform="translate(7.4 4.2) scale(0.64)">{block(0, 0, 0, 1, 1, 1, { accent: () => true })}</g></>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

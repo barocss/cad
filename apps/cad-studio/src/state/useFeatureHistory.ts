@@ -3,6 +3,7 @@ import { featureLabel, isSketchNode, parentsOf, prefixDoc, withNode, type ModelN
 import { featureId, nodeIndexOf } from '@barocss/cad-model/engine/ids';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
+import { applyRemoveHistory, findBodyForFeatureNode } from '@barocss/cad-model/app';
 import { refOf, type Selection } from '@barocss/cad-model/app/commands';
 import { featureOfPick } from '@barocss/cad-model/app/editCommand';
 import { bodyNodes, deleteFeature, deleteFeatures, featureDependents, moveFeature } from '@barocss/cad-model/chat/features';
@@ -13,14 +14,14 @@ interface FeatureHistoryOptions {
   model: { doc: StudioDoc; marker: number | null; bodies: BodyResult[]; selection: Selection };
   worker: { engine: EngineClient; nextRevision(): number };
   suppression: { evaluate(doc: StudioDoc): ReturnType<EngineClient['part']>; commit(doc: StudioDoc): boolean };
-  changes: { canChangeDocument(): boolean; captureOwner(): () => boolean; commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>> };
+  changes: { canChangeDocument(): boolean; captureOwner(): () => boolean; commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; setEditNode?: (value: number | null) => void };
   onNotice(notice: FriendlyError, options?: { acceptedDocument: true }): void;
 }
 /** Feature history operations retain their original validation and central acceptance callbacks. */
 export function useFeatureHistory({ model, worker, suppression, changes, onNotice: setToast }: FeatureHistoryOptions) {
   const { doc, marker, bodies, selection } = model;
   const { engine, nextRevision } = worker;
-  const { canChangeDocument, captureOwner, commit, setSelection } = changes;
+  const { canChangeDocument, captureOwner, commit, setSelection, setEditNode } = changes;
   // Deleting a feature (with the sketches only it used): later features, mates and drawing dimensions follow.
   const deleteNode = (index: number, opener: HTMLElement | null = null) => {
     if (!canChangeDocument()) return;
@@ -160,5 +161,37 @@ export function useFeatureHistory({ model, worker, suppression, changes, onNotic
       if (r.droppedDimensions) setToast({ title: `Removed ${r.droppedDimensions} drawing dimension${r.droppedDimensions > 1 ? 's' : ''}`, hint: `They measured ${what}. Undo restores them.`, detail: '' }, { acceptedDocument: true });
     });
   };
-  return { deleteNode, separate, reorder, toggleSuppress, cascade, setCascade, deleteCascade, deleteSelection };
+  /** Freeze one surviving body into a standalone base feature and collapse its body-only upstream history. */
+  const removeHistory = (index: number) => {
+    if (!canChangeDocument()) return;
+    if (marker !== null) {
+      setToast({ title: 'Roll forward to remove history', hint: 'History collapse applies to the whole document: roll forward to the end first.', detail: '' });
+      return;
+    }
+    const target = findBodyForFeatureNode(doc, bodies, index);
+    if (!target.ok) {
+      setToast({ title: 'Cannot remove history', hint: target.reason, detail: '' });
+      return;
+    }
+    const label = featureLabel(doc.nodes[index], index, doc.nodes);
+    let next: StudioDoc;
+    try {
+      next = applyRemoveHistory(doc, bodies, target.bodyIndex);
+    } catch (error) {
+      setToast({ title: `Cannot remove history for ${label}`, hint: error instanceof Error ? error.message : String(error), detail: '' });
+      return;
+    }
+    const prevNodes = new Set(doc.nodes);
+    const newBaseIndex = next.nodes.findIndex(n => n.kind === 'base-feature' && !prevNodes.has(n));
+    const owns = captureOwner();
+    engine.evaluate(prefixDoc(next, next.nodes.length), nextRevision()).then(e => {
+      if (!e || !owns()) return;
+      if (!e.ok) { setToast({ ...e.error, title: `Cannot remove history for ${label}: ${e.error.title}` }); return; }
+      if (!commit(next)) return;
+      const bodyIndex = newBaseIndex >= 0 ? e.bodies.findIndex(b => b.ref?.node === newBaseIndex) : -1;
+      setSelection(bodyIndex >= 0 ? { faces: [], edges: [], bodies: [bodyIndex] } : emptySel);
+      setEditNode?.(null);
+    });
+  };
+  return { deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection };
 }

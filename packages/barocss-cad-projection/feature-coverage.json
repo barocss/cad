@@ -44,6 +44,7 @@
     "sweep": "test/chains.test.ts",
     "loft": "test/operations.test.ts",
     "import": "test/authored-features.test.ts",
+    "base-feature": "test/authored-features.test.ts",
     "mesh": "test/authored-features.test.ts",
     "sweep-curve": "test/authored-features.test.ts",
     "draft": "test/body-operations.test.ts",

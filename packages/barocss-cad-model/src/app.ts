@@ -36,3 +36,12 @@ export {
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
+export {
+  analyzeRemoveHistory,
+  applyRemoveHistory,
+  findBodyForFeatureNode,
+  REMOVE_HISTORY_ID,
+  removeHistoryCommand,
+  type RemoveHistoryAnalysis,
+  type RemoveHistoryBlocker,
+} from './app/removeHistoryCommand';

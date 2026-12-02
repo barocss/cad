@@ -68,6 +68,18 @@ test('authored STEP import projects cleanly to SVG and PNG', async () => {
   ]));
 });
 
+test('authored base-feature projects cleanly to SVG and PNG while keeping face names', async () => {
+  const parametric = evaluateCadPart(doc([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 22] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 12 },
+    { id: 'h', kind: 'hole', target: 'b', center: [16, 11], radius: 4, face: 'b.top' },
+  ]));
+  const frozenBrep = outputOf(parametric, 'h').brep;
+  await assertProjected('base-feature', doc([
+    { id: 'bf', kind: 'base-feature', name: 'Frozen Plate', brep: frozenBrep, units: 'mm' },
+  ]));
+});
+
 test('authored mesh projects cleanly to SVG and PNG', async () => {
   const positions = [
     0, 0, 0, 20, 0, 0, 20, 15, 0, 0, 15, 0,

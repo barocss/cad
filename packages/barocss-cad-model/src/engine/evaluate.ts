@@ -1218,7 +1218,7 @@ export const stepDirectGeometryLoss = 'Direct curves and surfaces are not includ
 function stepProfileLosses(doc: StudioDoc): string[] {
   let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
   const visit = (part: StudioDoc) => {
-    history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh');
+    history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh' && node.kind !== 'base-feature');
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
     directGeometry ||= !!part.direct?.objects.length;
     pmi ||= !!part.drawing;

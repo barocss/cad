@@ -15,13 +15,14 @@ interface BodyBrowserRowsProps {
   rows: { expanded: string[]; setExpanded: Dispatch<SetStateAction<string[]>>; renaming: string | null; setRenaming: Dispatch<SetStateAction<string | null>>; editNode: number | null; setRowHover: Dispatch<SetStateAction<number | null>>; highlightedNodes?: readonly number[] };
   changes: { commit(next: StudioDoc): boolean; commitVisibility(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; setDirectSel: Dispatch<SetStateAction<string[]>>; setInstanceSel: Dispatch<SetStateAction<string[]>>;
     editFeature(index: number, body: number, event: MouseEvent<HTMLButtonElement>): void;
+    openBodyMenu?(event: MouseEvent<HTMLButtonElement>, bodyIndex: number, title: string): void;
     rememberFocus: PointerEventHandler<HTMLButtonElement>; editRepair(index: number): Promise<void> };
 }
 /** Body rows and their feature lists; row state survives Browser visibility changes in App. */
 export function BodyBrowserRows({ model, selection, rows, changes, registerBodyRow }: BodyBrowserRowsProps) {
   const { doc, evaluated, namesDoc, bodies, fresh, busy } = model;
   const { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes } = rows;
-  const { commit, commitVisibility, setSelection, setDirectSel, setInstanceSel, editFeature, rememberFocus, editRepair } = changes;
+  const { commit, commitVisibility, setSelection, setDirectSel, setInstanceSel, editFeature, openBodyMenu, rememberFocus, editRepair } = changes;
   const meshBadges = (bodyIndex: number, body: BodyResult, steps: readonly number[]) => {
     const index = [refOf(body).node, ...steps].find(step => evaluated.nodes[step]?.kind === 'mesh');
     if (index === undefined) return null;
@@ -82,7 +83,14 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
         ? <input className="ol-name-edit" autoFocus defaultValue={name} aria-label="Body name"
           onKeyDown={e => { if (e.key === 'Enter') { commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); } else if (e.key === 'Escape') setRenaming(null); e.stopPropagation(); }}
           onBlur={e => { if (e.currentTarget.value.trim() !== name) commit(withLook(doc, b, { name: e.currentTarget.value.trim() })); setRenaming(null); }} />
-        : <button data-browser-body-key={b.key} ref={row => registerBodyRow?.(b.key, row)} className={'ol' + (sel ? ' sel' : '')} onClick={pick} onDoubleClick={() => setRenaming(b.key)} title={`${fullLabel} — Double-click to rename`}>
+        : <button data-browser-body-key={b.key} ref={row => registerBodyRow?.(b.key, row)} className={'ol' + (sel ? ' sel' : '')} onClick={pick} onDoubleClick={() => setRenaming(b.key)} onContextMenu={openBodyMenu ? e => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDirectSel([]);
+            setInstanceSel([]);
+            setSelection({ faces: [], edges: [], bodies: [i] });
+            openBodyMenu(e, i, name.toUpperCase());
+          } : undefined} title={`${fullLabel} — Double-click to rename`}>
           <span className="ol-label">{name}{last ? <span className="muted"> · {last}</span> : null}</span></button>}
       {opacityPct !== null && <span className="ol-opacity" title="Body opacity">{opacityPct}%</span>}
       {meshBadges(i, b, steps)}

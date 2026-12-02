@@ -1,6 +1,6 @@
 // R5.3 (D224): the mesh and import features of the part model — STEP import, SubD, sew, mesh, decimate and separate —
 // moved out of part-model.ts's operation() as they were there. The dispatcher calls `meshOperation` for those kinds.
-import { type Brep, BrepError, isFacetFace } from '../brep/brep-core.js';
+import { type Brep, BrepError, checkBrep, isFacetFace } from '../brep/brep-core.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
@@ -37,6 +37,28 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
         const prefixed = transformBrep(named, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] }, n => n.split('|').map(p => `${at}.${p}`).join('|'));
         if (f.each !== undefined && typeof f.each !== 'boolean') fail('INPUT', 'each must be true or false');
         return f.each ? many(brepBodies(prefixed).map(b => ({ kind: 'brep' as const, brep: b }))) : one({ kind: 'brep', brep: prefixed });
+      };
+    }
+    case 'base-feature': {
+      if (f.name !== undefined && typeof f.name !== 'string') fail('INPUT', 'base-feature name must be a string');
+      if (f.units !== undefined && f.units !== 'mm') fail('INPUT', 'base-feature units must be "mm"');
+      const raw = f.brep as unknown;
+      if (!isRecord(raw) || raw.format !== 'barocss-brep' || raw.version !== 0 || raw.lengthUnit !== 'mm'
+        || !Array.isArray(raw.bodies) || !raw.bodies.length || !Array.isArray(raw.shells) || !raw.shells.length
+        || !Array.isArray(raw.faces) || !raw.faces.length || !Array.isArray(raw.loops)
+        || !Array.isArray(raw.coedges) || !Array.isArray(raw.edges) || !Array.isArray(raw.vertices)) {
+        fail('INPUT', 'base-feature brep must be a valid barocss-brep solid or shell record');
+      }
+      return () => {
+        const brep = structuredClone(raw) as unknown as Brep;
+        if (brep.faces.some(isFacetFace)) fail('CAPABILITY', 'base-feature requires exact NURBS/analytic B-rep faces, not faceted mesh faces');
+        const report = checkBrep(brep, { strict: true });
+        if (!report.valid) fail('GEOMETRY', `base-feature B-rep failed strict validity: ${report.issues.join('; ')}`);
+        const hasMissingNames = brep.faces.some(face => face.name === undefined);
+        const preserved: Brep = hasMissingNames
+          ? { ...brep, faces: brep.faces.map((face, i) => face.name !== undefined ? face : { ...face, name: `face${i}` }) }
+          : brep;
+        return one({ kind: 'brep', brep: preserved });
       };
     }
     case 'subd': {
