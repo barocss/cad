@@ -306,6 +306,135 @@ function fillGridTrianglesInBox(
 const boxesMeet = (t: { min: Point; max: Point }, b: { min: Point; max: Point }, tol: number) =>
   t.max[0] >= b.min[0] - tol && t.min[0] <= b.max[0] + tol && t.max[1] >= b.min[1] - tol && t.min[1] <= b.max[1] + tol && t.max[2] >= b.min[2] - tol && t.min[2] <= b.max[2] + tol;
 
+/**
+ * Finishes a marching curve that slows down or stalls near a patch tangency right ahead of a box boundary,
+ * locating the boundary crossing or tangent-kiss endpoint by 1D root/transition bisection along the wall.
+ */
+function finishTangentBoundary(
+  A: Patch,
+  B: Patch,
+  pa: XY,
+  pb: XY,
+  x: Point,
+  t: Point,
+  h: number,
+  tol: number,
+): { pa: XY; pb: XY; x: Point; tan: Point } | null {
+  const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb);
+  const align = dot(nA0, nB0) >= 0 ? 1 : -1;
+  const maxFinishDist = Math.min(2 * h, 25 * tol);
+  const epsStep = Math.max(1e-6, Math.min(0.05 * h, 0.05));
+  let best: { pa: XY; pb: XY; x: Point; dist: number; exact: boolean } | null = null;
+  const evalWall = (
+    P: Patch,
+    Q: Patch,
+    axis: 0 | 1,
+    edge: number,
+    s: number,
+    sMin: number,
+    sMax: number,
+    qSeed: XY,
+  ) => {
+    const uvP: XY = axis === 0 ? [edge, s] : [s, edge];
+    const p3 = P.at(uvP);
+    const uvQ = project(Q, p3, qSeed);
+    const q3 = Q.at(uvQ);
+    const nQ = normalOf(Q, uvQ);
+    const nP = normalOf(P, uvP);
+    const sd = dot(sub(p3, q3), nQ);
+    const span = sMax - sMin;
+    const ds = Math.max(1e-7 * Math.max(1, span), 1e-6 * span);
+    const sLo = Math.max(sMin, s - ds), sHi = Math.min(sMax, s + ds);
+    const dVec = sub(P.at(axis === 0 ? [edge, sHi] : [sHi, edge]), P.at(axis === 0 ? [edge, sLo] : [sLo, edge]));
+    const dLen = len(dVec);
+    const phi = dLen > 1e-12 ? dot(sub(scale(nQ, align), nP), scale(dVec, 1 / dLen)) : 0;
+    const inQ = inside(Q, uvQ, 1e-9);
+    return { uvP, uvQ, p3, q3, sd, phi, inQ };
+  };
+  const accept = (P: Patch, Q: Patch, uvP: XY, uvQ: XY, p3: Point, q3: Point, exact: boolean) => {
+    if (!inside(P, uvP, 1e-9) || !inside(Q, uvQ, 1e-9)) return;
+    if (len(sub(p3, q3)) > tol) return;
+    const mid = scale(add(p3, q3), 0.5);
+    const diff = sub(mid, x);
+    const dist = len(diff);
+    if (dist > maxFinishDist || dot(diff, t) <= -1e-9 * h) return;
+    const finalPa = P === A ? uvP : uvQ;
+    const finalPb = P === A ? uvQ : uvP;
+    if (!best || (exact && !best.exact) || (exact === best.exact && dist < best.dist)) {
+      best = { pa: finalPa, pb: finalPb, x: mid, dist, exact };
+    }
+  };
+  for (const [P, Q, p, q] of [[A, B, pa, pb], [B, A, pb, pa]] as const) {
+    const pProbe = project(P, add(x, scale(t, epsStep)), p);
+    const rates: XY = [(pProbe[0] - p[0]) / epsStep, (pProbe[1] - p[1]) / epsStep];
+    const uvSpeed = Math.hypot(rates[0], rates[1]);
+    for (const axis of [0, 1] as const) {
+      const rate = rates[axis], sRate = rates[1 - axis];
+      // Skip walls the curve runs nearly parallel to (e.g. a tangent spline grazing its own seam);
+      // finishing onto such a wall creates tiny micro-slivers along the seam.
+      if (!(Math.abs(rate) > 0.05 * uvSpeed)) continue;
+      const [sMin, sMax] = [P.box[0][1 - axis], P.box[1][1 - axis]];
+      const span = sMax - sMin;
+      if (!(span > 0)) continue;
+      for (const edge of [P.box[0][axis], P.box[1][axis]]) {
+        const delta = edge - p[axis];
+        if (Math.abs(delta) > 1e-9 && delta * rate <= 0) continue;
+        const sEst = Math.abs(rate) > 1e-12 ? Math.max(0, delta / rate) : (Math.abs(delta) <= tol ? 0 : Infinity);
+        if (!(sEst <= 2 * maxFinishDist)) continue;
+        const sPred = Math.max(sMin, Math.min(sMax, p[1 - axis] + sRate * sEst));
+        const hw = Math.min(span, Math.max(2 * sEst * (Math.abs(sRate) + 0.5) + Math.min(0.05 * span, 2 * tol), 1e-3 * span));
+        const a = Math.max(sMin, sPred - hw), b = Math.min(sMax, sPred + hw);
+        if (!(b > a)) continue;
+        const samples = 17;
+        let curSeed = q;
+        const ptsSample: ReturnType<typeof evalWall>[] = [];
+        const sVals: number[] = [];
+        for (let i = 0; i <= samples; i++) {
+          const s = a + (b - a) * (i / samples);
+          const ev = evalWall(P, Q, axis, edge, s, sMin, sMax, curSeed);
+          curSeed = ev.uvQ;
+          sVals.push(s);
+          ptsSample.push(ev);
+          if (ev.inQ && Math.abs(ev.phi) <= 1e-12 && len(sub(ev.p3, ev.q3)) <= tol) {
+            accept(P, Q, ev.uvP, ev.uvQ, ev.p3, ev.q3, true);
+          }
+        }
+        accept(P, Q, ptsSample[0].uvP, ptsSample[0].uvQ, ptsSample[0].p3, ptsSample[0].q3, false);
+        accept(P, Q, ptsSample[samples].uvP, ptsSample[samples].uvQ, ptsSample[samples].p3, ptsSample[samples].q3, false);
+        for (let i = 0; i < samples; i++) {
+          const s0 = sVals[i], s1 = sVals[i + 1], e0 = ptsSample[i], e1 = ptsSample[i + 1];
+          const bisectMode = e0.inQ && e1.inQ && e0.sd * e1.sd <= 0 && (e0.sd !== 0 || e1.sd !== 0) ? 'sd'
+            : e0.inQ && e1.inQ && e0.phi * e1.phi <= 0 && (e0.phi !== 0 || e1.phi !== 0) ? 'phi'
+            : e0.inQ !== e1.inQ ? 'bound' : null;
+          if (!bisectMode) continue;
+          let lo = s0, hi = s1, vLo = e0, vHi = e1;
+          for (let k = 0; k < 44; k++) {
+            const m = 0.5 * (lo + hi);
+            const em = evalWall(P, Q, axis, edge, m, sMin, sMax, vLo.uvQ);
+            if (bisectMode === 'sd') {
+              if (vLo.sd * em.sd <= 0) { hi = m; vHi = em; } else { lo = m; vLo = em; }
+            } else if (bisectMode === 'phi') {
+              if (vLo.phi * em.phi <= 0) { hi = m; vHi = em; } else { lo = m; vLo = em; }
+            } else {
+              if (vLo.inQ !== em.inQ) { hi = m; vHi = em; } else { lo = m; vLo = em; }
+            }
+          }
+          const finalEv = vLo.inQ && (!vHi.inQ || len(sub(vLo.p3, vLo.q3)) <= len(sub(vHi.p3, vHi.q3))) ? vLo : vHi;
+          accept(P, Q, finalEv.uvP, finalEv.uvQ, finalEv.p3, finalEv.q3, true);
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  const chosen: { pa: XY; pb: XY; x: Point; dist: number } = best;
+  const cEnd = cross(normalOf(A, chosen.pa), normalOf(B, chosen.pb));
+  let tan = t;
+  if (len(cEnd) > 1e-9) {
+    const u = unit(cEnd);
+    tan = dot(u, t) >= 0 ? u : scale(u, -1);
+  }
+  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan };
+}
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
   /** Seeds to leave out (points of an intersection the caller already has). */
@@ -632,12 +761,22 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       const trail = new SpatialHash3(h);
       let indexed = 1;
       let closed = false, k = 0;
+      const finishAtBoundary = (pa: XY, pb: XY, x: Point, tDir: Point): boolean => {
+        const end = finishTangentBoundary(A, B, pa, pb, x, tDir, h, tol);
+        if (!end) return false;
+        if (len(sub(end.x, x)) > tol) { pts.push(end.x); uvA.push(end.pa); uvB.push(end.pb); tans.push(end.tan); }
+        else if (pts.length > 1) { pts[pts.length - 1] = end.x; uvA[uvA.length - 1] = end.pa; uvB[uvB.length - 1] = end.pb; tans[tans.length - 1] = end.tan; }
+        return true;
+      };
       for (; k < maxSteps; k++) {
         spend();
         const pa = uvA[uvA.length - 1], pb = uvB[uvB.length - 1], x = pts[pts.length - 1];
         const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb), c = cross(nA0, nB0);
-        // The surfaces turn tangent: the curve ends here (its direction is undefined).
-        if (len(c) < 1e-4) break;
+        // The surfaces turn tangent: finish onto any patch boundary right ahead along the curve, else end here.
+        if (len(c) < 1e-4) {
+          if (tans.length > 0) finishAtBoundary(pa, pb, x, tans[tans.length - 1]);
+          break;
+        }
         // (Along the march's own direction: through a point where the surfaces touch — a cylinder inside a ball, tangent
         // to it where their curve crosses itself — n₁ × n₂ passes through zero and turns its sign, and the march turned
         // back there, to and fro across the point. Turned back means its step lands by the point before; round the tight
@@ -667,6 +806,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // No step down to 1/32 corrects onto both surfaces: the chain ends at its last point, each of which is on both
         // (checked below). Its loose end is the stitch's to close or refuse (a pipe tee's fillet tool where the ball goes
         // over onto the branch's rim, R10.4b: the march from the other side meets it there).
+        if (len(c) < 5e-3 && (!next || (inside(A, next.pa) && inside(B, next.pb) && len(sub(next.x, x)) < 0.25 * h && dot(sub(next.x, x), t) < 0.7 * len(sub(next.x, x))))) {
+          if (finishAtBoundary(pa, pb, x, t)) break;
+        }
         if (!next) break;
         // Leaving a box: cut the step at the box edge (bisection on the fraction of the step).
         if (!inside(A, next.pa) || !inside(B, next.pb)) {

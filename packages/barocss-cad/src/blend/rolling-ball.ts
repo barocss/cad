@@ -468,14 +468,15 @@ function pastEnds(past: readonly (EndPlane | null)[] | undefined, mid: Point, sc
  * A break at s moved on, a quarter step at a time (at most 64), until its section lies wholly beyond an end plane it
  * straddles; s itself where its section does not straddle one (or where it never clears).
  */
-function breakBeyond(ends: readonly PastEnd[], s: number, h: number, sectionAt: (x: number) => Section | null): number {
+function breakBeyond(ends: readonly PastEnd[], s: number, h: number, sectionAt: (x: number) => Section | null, moveSquare = false): number {
   const sec = sectionAt(s); if (!sec) return s;
   const pts = (q: Section) => [...q.corners, q.mid];
   for (const e of ends) {
     const d = pts(sec).map(x => dot(sub(x, e.o), e.n)), lo = Math.min(...d), hi = Math.max(...d);
-    // (Straddling it — not in it to rounding: a square end's section lies in the end plane, and its patch edge is the
-    // face's edge there exactly.)
-    if (!(lo < e.tol && hi > -e.tol && hi - lo > 1e3 * e.tol)) continue;
+    // (Straddling it — not in it to rounding: a square end's section lies in the end plane, and on variable-radius
+    // runs the patch edge stays at the end face; corner chains move square trimmed ends past the cut plane too so
+    // NURBS bounds never stop short by rounding on a tangent wall.)
+    if (!(lo < e.tol && hi > -e.tol && (moveSquare || hi - lo > 1e3 * e.tol))) continue;
     // (Towards the side past the plane: the way the chain runs out through it.)
     const ahead = sectionAt(s + h / 4), dir = ahead && Math.min(...pts(ahead).map(x => dot(sub(x, e.o), e.n))) > lo ? 1 : -1;
     for (let k = 1; k <= 64; k++) { const x = s + dir * k * h / 4, q = sectionAt(x); if (q && pts(q).every(y => dot(sub(y, e.o), e.n) > e.tol)) return x; }
@@ -1106,6 +1107,8 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
   // (Within reach of an end run past, a contact may run off its face across that end — beyond it, it is not checked —
   // but not off across the face's side, D97.)
   const reach = back + 2 * g, endsPast = closed ? [] : pastEnds(input.past, path.at(L / 2).X, scaleMM), beside = (x: number): Check => closed || (x >= (input.past?.[0] ? reach : 0) && x <= L - (input.past?.[1] ? reach : 0)) || endsPast;
+  const clippedEnds = closed ? [] : pastEnds((input.past ?? []).map((pl, k) => input.clipped?.[k] ? pl : null), path.at(L / 2).X, scaleMM);
+  const trimmedEnds = closed ? [] : pastEnds((input.past ?? []).map((pl, k) => input.clipped?.[k] ? null : pl), path.at(L / 2).X, scaleMM);
   const solverOn = (sp: Extract<Span, { kind: 'edge' }>, seed: { pA: Point; pB: Point }) => {
     const { ia, ib, Asp, Bsp } = facesIn(sp);
     return { Asp, Bsp, ia, ib, solve: (x: number, prev: { st: Station; a: number; b: number } | undefined, check: Check) => {
@@ -1320,6 +1323,14 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     }
     breaks.push({ rho: sp.rho, a: first[0].a, b: first[0].b, span: si });
     const inner: { rho: number; a: number; b: number; span: number }[] = [];
+    const pushInnerBreak = (rhoAt: number, pair: { a: number; b: number; st: Station }) => {
+      if (!closed && trimmedEnds.length) {
+        rhoAt = breakBeyond(trimmedEnds, rhoAt, h, u => { const { X, t } = spanAt(P, hd, u, sp.lo, sp.hi), st = solveStation(As[pair.a].sheet, sigma, Bs[pair.b].sheet, sigma, r, X, t, pair.st.uvA, pair.st.uvB, scaleMM); return st && sectionOf(st, sigma, sigma, r, g); }, true);
+        rhoAt = Math.max(sp.x0, Math.min(sp.x1, rhoAt));
+        if (!(rhoAt < sp.x1 - 1e-6 * total)) return;
+      }
+      inner.push({ rho: sp.rho + (rhoAt - sp.x0), a: pair.a, b: pair.b, span: si });
+    };
     for (let j = 0; j < m; j++) {
       const p = first[j], q = first[j + 1];
       if (key(p, p.x) === key(q, q.x)) continue;
@@ -1330,13 +1341,14 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
         const mid = (lo + hi) / 2, { X, t } = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, r, X, t, p.st.uvA, p.st.uvB, scaleMM);
         if (st && (past ? state({ st, a: p.a, b: p.b }) === sp0 : strictlyInside(As[p.a], st.uvA) && strictlyInside(Bs[p.b], st.uvB))) lo = mid; else hi = mid;
       }
-      inner.push({ rho: sp.rho + (hi - sp.x0), a: q.a, b: q.b, span: si });
+      if (!closed) hi = breakOnEnd(clippedEnds, hi, p.x, q.x, x => { const { X, t } = spanAt(P, hd, x, sp.lo, sp.hi); return solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, r, X, t, p.st.uvA, p.st.uvB, scaleMM); }, scaleMM);
+      pushInnerBreak(hi, q);
     }
     // (An open chain run past an end: where the path turns from the edge to the run — a jump in its curvature — a break
-    // too, unless within two steps of another, D90.)
-    for (const x of [0, L]) if (!closed && x > sp.x0 && x < sp.x1 && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 2 * h)) {
+    // too, unless within two steps of another, D90. Keep any break for a trimmed end strictly beyond the cut plane, D102.)
+    for (const [k, x] of [[0, 0], [1, L]] as const) if (!closed && input.past?.[k] && x > sp.x0 && x < sp.x1 && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 2 * h)) {
       const f = first.reduce((best, c) => Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best);
-      inner.push({ rho: sp.rho + (x - sp.x0), a: f.a, b: f.b, span: si });
+      pushInnerBreak(x, f);
     }
     inner.sort((a, b) => a.rho - b.rho);
     breaks.push(...inner);

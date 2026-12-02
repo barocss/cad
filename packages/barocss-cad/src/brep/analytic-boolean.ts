@@ -1916,6 +1916,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     bvhA.queryPairs(bvhB, tol, (ia, ib) => candidatePairs.push(ia * nB + ib));
     if (candidatePairs.length > 1) candidatePairs.sort((x, y) => x - y);
   }
+  const pairTouching = new Uint8Array(candidatePairs.length);
+  const addedByPair = new Map<number, { a: CurveSegment2[]; b: CurveSegment2[] }>();
   for (let pi = 0; pi < candidatePairs.length; pi++) {
     throwIfCancelled();
     if (candidatePairs.length >= 4 && (pi & 3) === 0) reportStageProgress('Boolean', pi, candidatePairs.length, id);
@@ -1923,10 +1925,14 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const fa = A[ia], fb = B[ib];
     if (fa.surf.kind === 'nurbs') void fa.region;
     if (fb.surf.kind === 'nurbs') void fb.region;
-    const before = fa.cuts.length;
+    const before = fa.cuts.length, beforeB = fb.cuts.length;
     const touching = contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? ''))
       && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
+    pairTouching[pi] = touching ? 1 : 0;
     cutPair(fa, fb, tol, span, touching, touchedAt);
+    if (!touching && !(fa.surf.kind === 'plane' && fb.surf.kind === 'plane') && (fa.cuts.length > before || fb.cuts.length > beforeB)) {
+      addedByPair.set(pi, { a: fa.cuts.slice(before), b: fb.cuts.slice(beforeB) });
+    }
     if (finite?.neighbors.has(fa) && finite.blends.has(fb.id) && fa.cuts.length === before) {
       let candidates = uncut.get(fa);
       if (!candidates) uncut.set(fa, candidates = new Set<GFace>());
@@ -1939,11 +1945,72 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // a coplanar floor's line across a wall's foot, then along the floor's own edge — keeps the parts off the boundary,
   // when a point of it off the boundary is seen at 0.05 … 0.95. A cut wholly on it, as each of a coincident face's edges
   // is, is dropped without that search. L4 fuzz 20261026 #184, D258.)
-  for (const f of [...A, ...B]) f.cuts = f.cuts.flatMap(g => !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
-    : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [] : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
   // A cut made twice (a face's edge on the other surface, and a coplanar face's boundary) is kept once,
   // the exact copy (a line or an arc) over a fitted one.
-  for (const f of [...A, ...B]) f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
+  const cleanCuts = (faces: readonly GFace[]) => {
+    for (const f of faces) f.cuts = f.cuts.flatMap(g => !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
+      : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [] : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
+    for (const f of faces) f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
+  };
+  cleanCuts([...A, ...B]);
+  // Revisit only non-planar pairs with no surviving cut of their own when a neighbour later placed an uncovered
+  // cut endpoint on both faces within marchTol (eliminates face-order misses between coarse grid samples).
+  const hasCutEndNear = (f: GFace, p: P3, r: number): boolean => f.cuts.some(g =>
+    len(sub(to3(f, segAtAny(g, 0)), p)) <= r || len(sub(to3(f, segAtAny(g, 1)), p)) <= r);
+  const survivingSet = new WeakMap<GFace, Set<CurveSegment2>>();
+  const cutsOf = (f: GFace) => {
+    let s = survivingSet.get(f);
+    if (!s) { s = new Set(f.cuts); survivingSet.set(f, s); }
+    return s;
+  };
+  const seenCuts = new Int32Array(candidatePairs.length);
+  for (let pi = 0; pi < candidatePairs.length; pi++) {
+    const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
+    const added = addedByPair.get(pi);
+    const fa = A[ia], fb = B[ib];
+    if (added && (added.a.some(g => cutsOf(fa).has(g)) || added.b.some(g => cutsOf(fb).has(g)))) {
+      seenCuts[pi] = -1;
+    }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    let progressed = false;
+    for (let pi = 0; pi < candidatePairs.length; pi++) {
+      if (pairTouching[pi] || seenCuts[pi] < 0) continue;
+      const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
+      const fa = A[ia], fb = B[ib];
+      if (fa.surf.kind === 'plane' && fb.surf.kind === 'plane') continue;
+      const totalCuts = fa.cuts.length + fb.cuts.length;
+      if (totalCuts === 0 || totalCuts === seenCuts[pi]) continue;
+      seenCuts[pi] = totalCuts;
+      let needsRevisit = false;
+      for (const f of [fa, fb]) {
+        for (const g of f.cuts) for (const u of [0, 1] as const) {
+          const p = to3(f, segAtAny(g, u));
+          if (offSurface(fa, p, tols.marchTol) > tols.marchTol || offSurface(fb, p, tols.marchTol) > tols.marchTol) continue;
+          if (locateInRegion(to2(fa, p), fa.region, tols.curveSnapTol) === 'out') continue;
+          if (locateInRegion(to2(fb, p), fb.region, tols.curveSnapTol) === 'out') continue;
+          if (!hasCutEndNear(fa, p, tols.marchTol) || !hasCutEndNear(fb, p, tols.marchTol)) { needsRevisit = true; break; }
+        }
+        if (needsRevisit) break;
+      }
+      if (!needsRevisit) continue;
+      const prevA = fa.cuts.length, prevB = fb.cuts.length;
+      cutPair(fa, fb, tol, span, false, touchedAt);
+      const rawAddedA = fa.cuts.slice(prevA), rawAddedB = fb.cuts.slice(prevB);
+      if (rawAddedA.length || rawAddedB.length) {
+        cleanCuts([fa, fb]);
+        survivingSet.delete(fa);
+        survivingSet.delete(fb);
+        if (rawAddedA.some(g => cutsOf(fa).has(g)) || rawAddedB.some(g => cutsOf(fb).has(g))) {
+          seenCuts[pi] = -1;
+          progressed = true;
+        } else {
+          seenCuts[pi] = fa.cuts.length + fb.cuts.length;
+        }
+      }
+    }
+    if (!progressed) break;
+  }
   // 2–3. Pieces and their classes.
   const keep = (p: { face: GFace; where: Where }): 'keep' | 'flip' | null => {
     const fromA = p.face.solid === 0, w = p.where;
