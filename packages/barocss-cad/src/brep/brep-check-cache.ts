@@ -69,16 +69,18 @@ class DigestHasher {
 }
 
 const scratchHasher = new DigestHasher();
+const arrayHasher = new DigestHasher();
+const surfaceHasher = new DigestHasher();
 const compositeHasher = new DigestHasher();
 const lensHasher = new DigestHasher();
-const facetArrayHashes = new WeakMap<object, string>();
+let facetArrayHashes = new WeakMap<object, string>();
 
 function hashArrayOnce(arr: ArrayLike<number> & object): string {
   const existing = facetArrayHashes.get(arr);
   if (existing !== undefined) return existing;
-  scratchHasher.reset();
-  scratchHasher.numArray(arr);
-  const d = scratchHasher.digest();
+  arrayHasher.reset();
+  arrayHasher.numArray(arr);
+  const d = arrayHasher.digest();
   facetArrayHashes.set(arr, d);
   return d;
 }
@@ -113,29 +115,31 @@ export function pcurveDigest(curve: Curve): string {
 
 export function brepSurfaceDigest(surface: Surface | FacetPatch): string {
   if (surface.kind === 'facets') {
-    scratchHasher.reset();
-    scratchHasher.str('facets');
-    scratchHasher.int(surface.bounds.length);
-    for (let i = 0; i < surface.bounds.length; i++) scratchHasher.num(surface.bounds[i]);
-    scratchHasher.str(hashArrayOnce(surface.positions));
-    scratchHasher.str(hashArrayOnce(surface.indices));
-    return scratchHasher.digest();
+    const posHash = hashArrayOnce(surface.positions);
+    const idxHash = hashArrayOnce(surface.indices);
+    surfaceHasher.reset();
+    surfaceHasher.str('facets');
+    surfaceHasher.int(surface.bounds.length);
+    for (let i = 0; i < surface.bounds.length; i++) surfaceHasher.num(surface.bounds[i]);
+    surfaceHasher.str(posHash);
+    surfaceHasher.str(idxHash);
+    return surfaceHasher.digest();
   }
-  scratchHasher.reset();
-  scratchHasher.str(surface.kind);
-  scratchHasher.int(surface.degreeU);
-  scratchHasher.int(surface.degreeV);
-  scratchHasher.numArray(surface.knotsU);
-  scratchHasher.numArray(surface.knotsV);
-  scratchHasher.int(surface.controlPoints.length);
+  surfaceHasher.reset();
+  surfaceHasher.str(surface.kind);
+  surfaceHasher.int(surface.degreeU);
+  surfaceHasher.int(surface.degreeV);
+  surfaceHasher.numArray(surface.knotsU);
+  surfaceHasher.numArray(surface.knotsV);
+  surfaceHasher.int(surface.controlPoints.length);
   for (let i = 0; i < surface.controlPoints.length; i++) {
     const row = surface.controlPoints[i];
-    scratchHasher.int(row.length);
-    for (let j = 0; j < row.length; j++) scratchHasher.point(row[j]);
+    surfaceHasher.int(row.length);
+    for (let j = 0; j < row.length; j++) surfaceHasher.point(row[j]);
   }
-  scratchHasher.int(surface.weights.length);
-  for (let i = 0; i < surface.weights.length; i++) scratchHasher.numArray(surface.weights[i]);
-  return scratchHasher.digest();
+  surfaceHasher.int(surface.weights.length);
+  for (let i = 0; i < surface.weights.length; i++) surfaceHasher.numArray(surface.weights[i]);
+  return surfaceHasher.digest();
 }
 
 function boundedSet<V>(map: Map<string, V>, key: string, value: V): void {
@@ -170,10 +174,11 @@ export function setCachedEdgeEndpointGap(key: string, g0: number, g1: number): v
 const pcurveSampleCache = new Map<string, number>();
 
 export function pcurveSampleKey(surfaceDigest: string, coedge: BrepCoedge, curveHash: string, samples: number): string {
+  const pcurveHash = pcurveDigest(coedge.pcurve!);
   compositeHasher.reset();
   compositeHasher.str(surfaceDigest);
   compositeHasher.str(coedge.sense);
-  compositeHasher.str(pcurveDigest(coedge.pcurve!));
+  compositeHasher.str(pcurveHash);
   compositeHasher.str(curveHash);
   compositeHasher.int(samples);
   return compositeHasher.digest();
@@ -312,6 +317,7 @@ export function setCachedStrictLens(key: string): void {
 }
 
 export function clearBrepCheckCache(): void {
+  facetArrayHashes = new WeakMap<object, string>();
   edgeEndpointCache.clear();
   pcurveSampleCache.clear();
   faceWindingCache.clear();
