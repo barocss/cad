@@ -236,6 +236,7 @@ export class GpuRenderer implements ViewRenderer {
   private print?: { geometry: PrintOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private cam?: { geometry: CamOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private pmi?: Map<OverlayDrawing, Mesh>;
+  private pcbOverlay?: Map<OverlayDrawing, Mesh>;
   /** A surface analysis look (overhang shader, or built-in GPU uniform zebra/draft/curvature) for the modelling view. */
   private analysis: ShaderMaterial | null = null;
   private gpuAnalysis: SurfaceAnalysisOptions | null = null;
@@ -448,6 +449,12 @@ export class GpuRenderer implements ViewRenderer {
     const pmi = this.pmi ??= new Map<OverlayDrawing, Mesh>();
     this.syncOverlay(pmi, drawings ?? [], 'pmi:');
     if (!drawings?.length) this.pmi = undefined;
+  }
+  setPcbDrawings(drawings: readonly OverlayDrawing[] | null): void {
+    if (!this.pcbOverlay && !drawings?.length) return;
+    const pcb = this.pcbOverlay ??= new Map<OverlayDrawing, Mesh>();
+    this.syncOverlay(pcb, drawings ?? [], 'pcb:');
+    if (!drawings?.length) this.pcbOverlay = undefined;
   }
   /** Display-only overlay meshes: new drawings added, missing ones released; never pickable, bounded or shadowed. */
   private syncOverlay(meshes: Map<OverlayDrawing, Mesh>, drawings: readonly OverlayDrawing[], prefix: string): void {
@@ -1883,6 +1890,7 @@ export class GpuRenderer implements ViewRenderer {
     this.setPrintDisplay(null);
     this.setCamDisplay(null);
     this.setAnnotationDrawings(null);
+    this.setPcbDrawings(null);
     this.setCanvases(null);
     this.canvasTextures.clear();
     this.viewer.dispose();

@@ -4,3 +4,8 @@ export { encodeCadPreviewGlb } from './glb.js';
 export { encodeOwnNativeFaceMeshGlb } from './glb.js';
 export { prepareOwnNativeFaceMesh } from './native-face.js';
 export type { PreparedNativeFaceMesh, NativeFaceBinding } from './native-face.js';
+export {
+  kicadPcbToPreviewPackets,
+  encodeKicadPcbGlb,
+  type KicadPcbPreviewOptions,
+} from './kicad-pcb.js';

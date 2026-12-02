@@ -143,7 +143,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool6" state={parameters.open ? 'on' : 'idle'} aria-label="Parameters" data-tip="Parameters"
         data-tip-desc="Named parameters and configurations"
         onClick={parameters.toggle} hidden={hideModelTools}><Icon name="function" /></ToolIconButton>,
-      <ToolIconButton key="tool7" className="tool-group-start" aria-label="Open" data-tip="Open" data-tip-desc="Open .bcad, STEP, STL, OBJ, IGES, DXF, DWG"
+      <ToolIconButton key="tool7" className="tool-group-start" aria-label="Open" data-tip="Open" data-tip-desc="Open .bcad, STEP, STL, OBJ, IGES, KiCad PCB, DXF, DWG"
         onPointerDown={focus.remember} onClick={event => { fileOpenFocus.current = focus.take(event); fileInput.current?.click(); }}>
         <Icon name="folder_open" />
       </ToolIconButton>,
@@ -165,7 +165,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       if (selected) void file.insertPart(selected);
       event.target.value = '';
     }} />
-    <input ref={fileInput} aria-label="Model file" type="file" accept=".bcad,.bcad-task,.bcad-run,.bcad-candidate,.json,.step,.stp,.stl,.obj,.igs,.iges,.barocad,.dwg,.ply,.xyz,.csv,.pts,.e57"
+    <input ref={fileInput} aria-label="Model file" type="file" accept=".bcad,.bcad-task,.bcad-run,.bcad-candidate,.json,.step,.stp,.stl,.obj,.igs,.iges,.barocad,.dwg,.ply,.xyz,.csv,.pts,.e57,.kicad_pcb"
       hidden onChange={event => {
         const selected = event.target.files?.[0], origin = fileOpenFocus.current;
         fileOpenFocus.current = null;

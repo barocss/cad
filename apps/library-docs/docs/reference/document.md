@@ -179,6 +179,7 @@ and rollback to a partial feature history requires detaching the bundle first.
 | `robot` | The assembly as a robot: its base link, joint limits and ratings |
 | `drawing` | The 2D drawing's settings and annotations |
 | `frames` | Frames: stock lengths, the kerf, the section library, welds and bead ownership |
+| `pcb` | Linked KiCad PCB metadata, stackup copper/mask/silkscreen layers, selective drills, text variables, and placed component instances |
 
 ### Manufacturing
 

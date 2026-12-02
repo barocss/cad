@@ -14,3 +14,4 @@ export * from './history/commandStack';
 export * from './util/digest';
 export * from './util/revision';
 export { writeZip, type ZipEntry } from './io/zip';
+export type * from './doc/kicadPcbTypes';
