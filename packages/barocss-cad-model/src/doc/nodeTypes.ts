@@ -173,9 +173,15 @@ export interface VentNode {
   spokeCount?: number;
 }
 
+import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '@barocss/cad';
+export type { EquationCurveCloseMode, EquationCurveRangeUnit };
+
 /** A sheet's K (R12.4, D120): one K-factor, or a bend table (the shop's, loaded from a file) giving each bend's. */
 export type SheetK = { kFactor: number; bendTable?: undefined } | { bendTable: BendTable; kFactor?: undefined };
-export type LoopSegment = { kind: 'line'; start: [Dim, Dim] } | { kind: 'arc'; start: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' };
+export type LoopSegment =
+  | { kind: 'line'; start: [Dim, Dim] }
+  | { kind: 'arc'; start: [Dim, Dim]; center: [Dim, Dim]; direction: 'ccw' | 'cw' }
+  | { kind: 'nurbs'; start: [Dim, Dim]; degree: number; knots: number[]; controlPoints: [Dim, Dim][]; weights?: number[] };
 /**
  * The closed outline a polygon / loop profile was drawn from, with its constraints and driving dimensions
  * (see sketch/rules.ts): lengths and radii by segment, tangent joints, arc pairs, kept H/V edges, rules.
@@ -213,6 +219,20 @@ export type SketchNode =
   | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
   | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][] } & OnPlane)
   | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({
+      kind: 'sketch';
+      profile: 'equation-curve';
+      mode: 'parametric' | 'explicit';
+      xExpr?: string;
+      yExpr: string;
+      tMin?: Dim;
+      tMax?: Dim;
+      xMin?: Dim;
+      xMax?: Dim;
+      rangeUnit?: EquationCurveRangeUnit;
+      samples?: number;
+      close?: EquationCurveCloseMode;
+    } & OnPlane)
   | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane);
 
 /** Numeric authored geometry for the one-line named driving-length contract. */

@@ -21,7 +21,7 @@ function independentCornerOutline(owner: SketchState, source: Polygon, doc: Stud
   const stored = owner.editNode === undefined ? undefined : doc.nodes[owner.editNode];
   return !owner.association && !owner.base && !owner.band && !owner.anchor?.face?.linkSource &&
     !(stored?.kind === 'sketch' && (stored.on || stored.profile === 'band')) &&
-    !owner.done?.some(item => !item.construction && item.kind !== 'bezier') && !source.construction;
+    !owner.done?.some(item => !item.construction && item.kind !== 'bezier' && item.kind !== 'equation-curve') && !source.construction;
 }
 
 export function selectedSavedCorners(owner: SketchState, source: Polygon, doc: StudioDoc,
@@ -103,7 +103,7 @@ export function prepareSketchCorners(owner: SketchState, source: Polygon, doc: S
   const stored = owner.editNode === undefined ? undefined : doc.nodes[owner.editNode];
   if (owner.association || owner.base || owner.band || source.circles?.length || source.construction
     || (stored?.kind === 'sketch' && (stored.on || stored.profile === 'band'))
-    || owner.done?.some(item => !item.construction && item.kind !== 'bezier'))
+    || owner.done?.some(item => !item.construction && item.kind !== 'bezier' && item.kind !== 'equation-curve'))
     return { error: 'Edit several corners on one independent outline.' };
   const value = input.trim() === '' ? NaN : Number(input);
   const second = outgoing === undefined ? undefined : outgoing.trim() === '' ? NaN : Number(outgoing);
@@ -142,7 +142,7 @@ export function prepareSketchCorner(owner: SketchState, source: Polygon, doc: St
     shape = meetsArc && result.shape.ids ? tagCornerSegment(owner, result.shape, corner, 'round') : result.shape;
   } else {
     if (owner.association || owner.base || owner.band || (stored?.kind === 'sketch' && (stored.on || stored.profile === 'band')) ||
-      owner.done?.some(item => !item.construction && item.kind !== 'bezier') || source.construction)
+      owner.done?.some(item => !item.construction && item.kind !== 'bezier' && item.kind !== 'equation-curve') || source.construction)
       return { error: 'Chamfer one independent material outline.' };
     const next = outgoing === undefined ? undefined : outgoing.trim() === '' ? NaN : Number(outgoing);
     const result = chamferCorner(source, corner, value, next);

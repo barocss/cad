@@ -1,5 +1,13 @@
 // Parameterized dimension values (`Dim`): plain numbers, linear affine bindings (`scale * p + offset`),
-// and safe arithmetic expressions (`{ expr }`, e.g. `d / 2`, `-w / 2`, `x + w`) evaluated without `eval`.
+// and safe mathematical expressions (`{ expr }`, e.g. `d / 2`, `sin(theta) * r`) evaluated via @barocss/cad without `eval`.
+import {
+  evalSafeExpressionAst,
+  parseSafeExpression,
+  renameSafeExpressionIdentifier,
+  SAFE_EXPR_CONSTANTS,
+  type ParsedSafeExpression,
+  type SafeExpressionOptions,
+} from '@barocss/cad';
 
 export type DimLinear = {
   parameter: string;
@@ -13,33 +21,15 @@ export type DimExpr = {
 
 export type Dim = number | DimLinear | DimExpr;
 
-const DIM_IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
 const MAX_EXPR_LENGTH = 256;
 const MAX_EXPR_TOKENS = 96;
 const MAX_EXPR_DEPTH = 16;
 const SNAP_EPS = 1e-12;
-
-type Token =
-  | { kind: 'num'; value: number; start: number; end: number }
-  | { kind: 'id'; name: string; start: number; end: number }
-  | { kind: 'op'; op: '+' | '-' | '*' | '/'; start: number; end: number }
-  | { kind: 'lparen'; start: number; end: number }
-  | { kind: 'rparen'; start: number; end: number };
-
-type ExprAst =
-  | { kind: 'num'; value: number }
-  | { kind: 'id'; name: string }
-  | { kind: 'neg'; arg: ExprAst }
-  | { kind: 'bin'; op: '+' | '-' | '*' | '/'; left: ExprAst; right: ExprAst };
-
-interface ParsedExpr {
-  readonly ast: ExprAst;
-  readonly tokens: readonly Token[];
-  readonly params: readonly string[];
-}
-
-const exprCache = new Map<string, ParsedExpr | null>();
-const MAX_EXPR_CACHE = 512;
+const DIM_EXPR_OPTIONS: SafeExpressionOptions = {
+  maxLength: MAX_EXPR_LENGTH,
+  maxTokens: MAX_EXPR_TOKENS,
+  maxDepth: MAX_EXPR_DEPTH,
+};
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v);
@@ -100,164 +90,16 @@ export function makeLinearDim(parameter: string, scale = 1, offset = 0): DimLine
   return out;
 }
 
-function tokenize(src: string): Token[] | null {
-  if (src.length === 0 || src.length > MAX_EXPR_LENGTH) return null;
-  const tokens: Token[] = [];
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i++; continue; }
-    if (tokens.length >= MAX_EXPR_TOKENS) return null;
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
-      tokens.push({ kind: 'op', op: ch, start: i, end: i + 1 });
-      i++;
-      continue;
-    }
-    if (ch === '(') { tokens.push({ kind: 'lparen', start: i, end: i + 1 }); i++; continue; }
-    if (ch === ')') { tokens.push({ kind: 'rparen', start: i, end: i + 1 }); i++; continue; }
-    if ((ch >= '0' && ch <= '9') || ch === '.') {
-      const start = i;
-      let hasDigit = false;
-      while (i < src.length && src[i] >= '0' && src[i] <= '9') { hasDigit = true; i++; }
-      if (i < src.length && src[i] === '.') {
-        i++;
-        while (i < src.length && src[i] >= '0' && src[i] <= '9') { hasDigit = true; i++; }
-      }
-      if (!hasDigit) return null;
-      if (i < src.length && (src[i] === 'e' || src[i] === 'E')) {
-        i++;
-        if (i < src.length && (src[i] === '+' || src[i] === '-')) i++;
-        const expStart = i;
-        while (i < src.length && src[i] >= '0' && src[i] <= '9') i++;
-        if (i === expStart) return null;
-      }
-      const value = Number(src.slice(start, i));
-      if (!Number.isFinite(value)) return null;
-      tokens.push({ kind: 'num', value, start, end: i });
-      continue;
-    }
-    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
-      const start = i;
-      i++;
-      while (i < src.length) {
-        const c = src[i];
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c === '_') i++;
-        else break;
-      }
-      const name = src.slice(start, i);
-      if (!DIM_IDENT.test(name)) return null;
-      tokens.push({ kind: 'id', name, start, end: i });
-      continue;
-    }
-    return null;
-  }
-  return tokens.length > 0 ? tokens : null;
+function parseDimExpr(src: string): ParsedSafeExpression | null {
+  return parseSafeExpression(src, DIM_EXPR_OPTIONS);
 }
 
-function parseDimExpr(src: string): ParsedExpr | null {
-  const cached = exprCache.get(src);
-  if (cached !== undefined) return cached;
-
-  const tokens = tokenize(src);
-  if (!tokens) {
-    if (exprCache.size < MAX_EXPR_CACHE) exprCache.set(src, null);
-    return null;
-  }
-
-  let pos = 0;
-  let failed = false;
-  const params: string[] = [];
-  const seen = new Set<string>();
-
-  const parseAdd = (depth: number): ExprAst => {
-    let left = parseMul(depth);
-    while (!failed && pos < tokens.length) {
-      const t = tokens[pos];
-      if (t.kind !== 'op' || (t.op !== '+' && t.op !== '-')) break;
-      pos++;
-      const right = parseMul(depth);
-      left = { kind: 'bin', op: t.op, left, right };
-    }
-    return left;
-  };
-
-  const parseMul = (depth: number): ExprAst => {
-    let left = parseUnary(depth);
-    while (!failed && pos < tokens.length) {
-      const t = tokens[pos];
-      if (t.kind !== 'op' || (t.op !== '*' && t.op !== '/')) break;
-      pos++;
-      const right = parseUnary(depth);
-      left = { kind: 'bin', op: t.op, left, right };
-    }
-    return left;
-  };
-
-  const parseUnary = (depth: number): ExprAst => {
-    if (depth > MAX_EXPR_DEPTH || pos >= tokens.length) { failed = true; return { kind: 'num', value: 0 }; }
-    const t = tokens[pos];
-    if (t.kind === 'op' && t.op === '+') { pos++; return parseUnary(depth + 1); }
-    if (t.kind === 'op' && t.op === '-') { pos++; return { kind: 'neg', arg: parseUnary(depth + 1) }; }
-    return parsePrimary(depth + 1);
-  };
-
-  const parsePrimary = (depth: number): ExprAst => {
-    if (depth > MAX_EXPR_DEPTH || pos >= tokens.length) { failed = true; return { kind: 'num', value: 0 }; }
-    const t = tokens[pos];
-    if (t.kind === 'num') { pos++; return { kind: 'num', value: t.value }; }
-    if (t.kind === 'id') {
-      pos++;
-      if (!seen.has(t.name)) { seen.add(t.name); params.push(t.name); }
-      return { kind: 'id', name: t.name };
-    }
-    if (t.kind === 'lparen') {
-      pos++;
-      const inner = parseAdd(depth + 1);
-      if (failed || pos >= tokens.length || tokens[pos].kind !== 'rparen') { failed = true; return inner; }
-      pos++;
-      return inner;
-    }
-    failed = true;
-    return { kind: 'num', value: 0 };
-  };
-
-  const ast = parseAdd(0);
-  const result = !failed && pos === tokens.length ? { ast, tokens, params } : null;
-  if (exprCache.size < MAX_EXPR_CACHE) exprCache.set(src, result);
-  return result;
+function evalAst(ast: ParsedSafeExpression['ast'], parameters: Readonly<Record<string, number>>): number | null {
+  const res = evalSafeExpressionAst(ast, parameters);
+  return res.ok ? res.value : null;
 }
 
-function evalAst(ast: ExprAst, parameters: Readonly<Record<string, number>>): number | null {
-  switch (ast.kind) {
-    case 'num': return Number.isFinite(ast.value) ? ast.value : null;
-    case 'id': {
-      if (!Object.hasOwn(parameters, ast.name)) return null;
-      const v = parameters[ast.name];
-      return typeof v === 'number' && Number.isFinite(v) ? v : null;
-    }
-    case 'neg': {
-      const v = evalAst(ast.arg, parameters);
-      return v === null ? null : -v;
-    }
-    case 'bin': {
-      const l = evalAst(ast.left, parameters);
-      if (l === null) return null;
-      const r = evalAst(ast.right, parameters);
-      if (r === null) return null;
-      let out: number;
-      if (ast.op === '+') out = l + r;
-      else if (ast.op === '-') out = l - r;
-      else if (ast.op === '*') out = l * r;
-      else {
-        if (r === 0) return null;
-        out = l / r;
-      }
-      return Number.isFinite(out) ? out : null;
-    }
-  }
-}
-
-/** Whether `expr` is syntactically valid safe arithmetic (numbers, identifiers, `+ - * /`, parentheses). */
+/** Whether `expr` is syntactically valid safe math/arithmetic under expression budgets. */
 export function isValidDimExpr(expr: string): boolean {
   return parseDimExpr(expr) !== null;
 }
@@ -303,7 +145,9 @@ export function dimUsesParameter(value: unknown, name: string): boolean {
   if (isDimLinear(value)) return value.parameter === name;
   if (isDimExpr(value)) {
     const parsed = parseDimExpr(value.expr);
-    return parsed ? parsed.params.includes(name) : false;
+    if (!parsed) return false;
+    return parsed.params.includes(name)
+      || (Object.hasOwn(SAFE_EXPR_CONSTANTS, name) && parsed.identifiers.includes(name));
   }
   return false;
 }
@@ -320,22 +164,15 @@ export function renameDimParameter(value: unknown, from: string, to: string | nu
   }
   if (isDimExpr(value)) {
     const parsed = parseDimExpr(value.expr);
-    if (!parsed || !parsed.params.includes(from)) return value;
-    const replacement = typeof to === 'string' ? to : to < 0 ? `(${to})` : String(to);
-    let out = '';
-    let cursor = 0;
-    for (const t of parsed.tokens) {
-      if (t.kind === 'id' && t.name === from) {
-        out += value.expr.slice(cursor, t.start) + replacement;
-        cursor = t.end;
-      }
-    }
-    out += value.expr.slice(cursor);
-    if (typeof to === 'number' && parsed.params.length === 1) {
+    if (!parsed) return value;
+    const used = parsed.params.includes(from) || (Object.hasOwn(SAFE_EXPR_CONSTANTS, from) && parsed.identifiers.includes(from));
+    if (!used) return value;
+    const nextExpr = renameSafeExpressionIdentifier(value.expr, from, to, DIM_EXPR_OPTIONS);
+    if (typeof to === 'number' && parsed.params.length === 1 && parsed.params[0] === from) {
       const evaluated = evalAst(parsed.ast, { [from]: to });
       if (evaluated !== null) return cleanScalar(evaluated);
     }
-    return { expr: out };
+    return { expr: nextExpr };
   }
   return value;
 }

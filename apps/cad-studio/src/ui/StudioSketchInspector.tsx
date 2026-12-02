@@ -1,7 +1,7 @@
 import type { ComponentProps, Dispatch, RefObject, SetStateAction } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { SketchState } from '@barocss/cad-model/sketch/types';
-import { activateDraftBezier, activateDraftOutline, draftShapeOrder, sketchCutInputs, TOOLS } from '../app/sketchControls';
+import { activateDraftOutline, activateDraftSavedCurve, draftShapeOrder, sketchCutInputs, TOOLS } from '../app/sketchControls';
 import { CircleChordControls } from '../sketch/CircleChordControls';
 import { currentCoordinateFeedback, type CoordinateIntent } from '../sketch/coordinateFeedback';
 import { ownsEllipseAxesRecovery } from '../sketch/ellipseAxesRecovery';
@@ -65,7 +65,8 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
       renderedSketch.current.generation !== pickerGeneration || generation.current !== pickerGeneration || liveShape.current !== sketch.shape) return;
     const ordered = draftShapeOrder(sketch), index = ordered.indexOf(source);
     if (index < 0 || ordered.lastIndexOf(source) !== index) return;
-    const next = source.kind === 'bezier' ? activateDraftBezier(sketch, source) : activateDraftOutline(sketch, index);
+    const next = source.kind === 'bezier' || source.kind === 'equation-curve'
+      ? activateDraftSavedCurve(sketch, source) : activateDraftOutline(sketch, index);
     if (next && next !== sketch) setActiveOutline(next);
   };
   const selectOutline = (index: number) => {

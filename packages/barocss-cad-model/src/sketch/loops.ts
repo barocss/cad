@@ -8,6 +8,14 @@ import { sideTagsFor, withIds } from './entityIds';
 import { splineMatches } from './spline';
 import { ellipseMatches } from './ellipse';
 import { bezierSamples, wellFormedBezier } from './bezier';
+import {
+  equationCurveError,
+  equationCurveProfileToLoopSegments,
+  equationCurveSamples,
+  evaluateEquationCurveShape,
+  resolveEquationCurveInput,
+  wellFormedEquationCurve,
+} from './equationCurve';
 import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem } from './linearPattern';
@@ -23,11 +31,26 @@ export function isConvex(points: [number, number][]) {
 }
 
 /** The sketch node of a closed shape (null while it is open or degenerate). */
-export function shapeNode(s: SketchShape): SketchNode | null {
+export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, number>> = {}): SketchNode | null {
   if (s.kind === 'rectangle') return Math.abs(s.a[0] - s.b[0]) < 1 || Math.abs(s.a[1] - s.b[1]) < 1 ? null
     : { kind: 'sketch', profile: 'rectangle', min: [Math.min(s.a[0], s.b[0]), Math.min(s.a[1], s.b[1])], max: [Math.max(s.a[0], s.b[0]), Math.max(s.a[1], s.b[1])] };
   if (s.kind === 'circle') return { kind: 'sketch', profile: 'circle', center: s.c, radius: s.r };
   if (s.kind === 'bezier') return null;
+  if (s.kind === 'equation-curve') {
+    if (!wellFormedEquationCurve(s)) return null;
+    const ev = evaluateEquationCurveShape(s, parameters);
+    if (!ev.ok || !ev.result.closedProfile) return null;
+    return {
+      kind: 'sketch',
+      profile: 'equation-curve',
+      mode: s.mode,
+      ...(s.mode === 'parametric' ? { xExpr: s.xExpr, tMin: s.tMin, tMax: s.tMax } : { xMin: s.xMin, xMax: s.xMax }),
+      yExpr: s.yExpr,
+      ...(s.rangeUnit !== undefined ? { rangeUnit: s.rangeUnit } : {}),
+      ...(s.samples !== undefined ? { samples: s.samples } : {}),
+      ...(s.close !== undefined ? { close: s.close } : {}),
+    };
+  }
   if (s.kind === 'slot') return s.r > 0 && (s.a[0] !== s.b[0] || s.a[1] !== s.b[1]) ? { kind: 'sketch', profile: 'loop', segments: slotSegments(s.a, s.b, s.r), slot: { a: [...s.a], b: [...s.b], r: s.r } } : null;
   if (!s.closed || s.pending) return null;
   const rect = rectangleNode(s); if (rect) return rect;
@@ -146,32 +169,126 @@ export function circleRelation(s: Extract<SketchShape, { kind: 'polygon' }>, c: 
 }
 
 /** A closed shape's outline, sampled (for drawing and for telling holes from regions). */
-export function shapeOutline(s: SketchShape): P2[] {
+export function shapeOutline(s: SketchShape, parameters: Readonly<Record<string, number>> = {}): P2[] {
   if (s.kind === 'rectangle') return [s.a, [s.b[0], s.a[1]], s.b, [s.a[0], s.b[1]]];
   if (s.kind === 'circle') return Array.from({ length: 48 }, (_, i) => [s.c[0] + s.r * Math.cos(i * Math.PI / 24), s.c[1] + s.r * Math.sin(i * Math.PI / 24)] as P2);
   if (s.kind === 'slot') return sampleSlot(s.a, s.b, s.r);
   if (s.kind === 'bezier') return wellFormedBezier(s) ? bezierSamples(s.poles) : [];
+  if (s.kind === 'equation-curve') return wellFormedEquationCurve(s) ? equationCurveSamples(s, parameters) : [];
   return sampleOutline(s.points as P2[], s.bulges, true);
 }
 
-/** A sketch node's outline as line and arc segments (a circle: one full arc). */
-export function loopOf(n: SketchNode): DocSegment[] {
+/** A sketch node's outline as line, arc, and NURBS segments (a circle: one full arc). */
+export function loopOf(n: SketchNode, parameters: Readonly<Record<string, number>> = {}): DocSegment[] {
   const num = (p: readonly unknown[]) => [Number(p[0]), Number(p[1])] as [number, number];
   switch (n.profile) {
     case 'rectangle': { const a = num(n.min), b = num(n.max); return [a, [b[0], a[1]], b, [a[0], b[1]]].map(start => ({ kind: 'line', start: start as [number, number] })); }
     case 'circle': { const c = num(n.center), r = Number(n.radius); return [{ kind: 'arc', start: [c[0] + r, c[1]], center: c, direction: 'ccw' }]; }
     case 'polygon': return n.points.map(p => ({ kind: 'line', start: num(p) }));
     case 'loop': return n.segments;
+    case 'equation-curve': {
+      const input = resolveEquationCurveInput(n, parameters);
+      if ('error' in input) throw new Error(input.error);
+      const ev = evaluateEquationCurveShape(input, parameters);
+      if (!ev.ok) throw new Error(ev.error);
+      if (!ev.result.closedProfile) throw new Error('Equation curve must form a closed profile.');
+      return equationCurveProfileToLoopSegments(ev.result.segments);
+    }
     case 'band': throw new Error('a band sketch must be resolved first (bandProfile)');
   }
 }
 
+function openPolySegments(pts: readonly P2[], bulges: readonly number[] | undefined): DocSegment[] {
+  const out: DocSegment[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], bulge = bulges?.[i] ?? 0;
+    if (!bulge) {
+      out.push({ kind: 'line', start: [a[0], a[1]] });
+    } else {
+      const arc = arcOf(a, b, bulge);
+      out.push({ kind: 'arc', start: [a[0], a[1]], center: arc.center, direction: arc.sweep > 0 ? 'ccw' : 'cw' });
+    }
+  }
+  return out;
+}
+
+function openPolyOutlineSamples(pts: readonly P2[], bulges: readonly number[] | undefined): P2[] {
+  const out: P2[] = [[pts[0][0], pts[0][1]]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], bulge = bulges?.[i] ?? 0;
+    if (!bulge) {
+      out.push([b[0], b[1]]);
+    } else {
+      const arc = arcOf(a, b, bulge);
+      const n = Math.max(4, Math.ceil(Math.abs(arc.sweep) / (Math.PI / 18)));
+      for (let k = 1; k <= n; k++) {
+        const ang = arc.start + (arc.sweep * k) / n;
+        out.push([arc.center[0] + arc.radius * Math.cos(ang), arc.center[1] + arc.radius * Math.sin(ang)]);
+      }
+    }
+  }
+  return out;
+}
+
+function joinOpenEquationChains(
+  shapes: readonly SketchShape[],
+  parameters: Readonly<Record<string, number>>,
+): { s: SketchShape; node: SketchNode; ring: P2[] }[] {
+  const openEqs = shapes.filter((s): s is Extract<SketchShape, { kind: 'equation-curve' }> => s.kind === 'equation-curve' && !shapeNode(s, parameters));
+  const openPolys = shapes.filter((s): s is Extract<SketchShape, { kind: 'polygon' }> => s.kind === 'polygon' && !s.closed && !s.pending && s.points.length >= 2);
+  if (!openEqs.length || !openPolys.length) return [];
+  const usedPolys = new Set<number>();
+  const joined: { s: SketchShape; node: SketchNode; ring: P2[] }[] = [];
+  const near = (a: readonly [number, number], b: readonly [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= 1e-3;
+  for (const eq of openEqs) {
+    if (!wellFormedEquationCurve(eq)) continue;
+    const ev = evaluateEquationCurveShape(eq, parameters);
+    if (!ev.ok || ev.result.closedProfile) continue;
+    const segments: DocSegment[] = equationCurveProfileToLoopSegments(ev.result.segments);
+    const ring: P2[] = ev.result.sampledPoints.map(p => [p[0], p[1]]);
+    const startPt: P2 = [ev.result.start[0], ev.result.start[1]];
+    let endPt: P2 = [ev.result.end[0], ev.result.end[1]];
+    const picked: number[] = [];
+    let progress = true;
+    while (progress && !near(endPt, startPt)) {
+      progress = false;
+      for (let i = 0; i < openPolys.length; i++) {
+        if (usedPolys.has(i) || picked.includes(i)) continue;
+        const p = openPolys[i], n = p.points.length;
+        const p0 = p.points[0] as P2, p1 = p.points[n - 1] as P2;
+        if (near(p0, endPt)) {
+          segments.push(...openPolySegments(p.points as P2[], p.bulges));
+          ring.push(...openPolyOutlineSamples(p.points as P2[], p.bulges).slice(1));
+          endPt = p1;
+          picked.push(i);
+          progress = true;
+          break;
+        }
+        if (near(p1, endPt)) {
+          const revPts = [...p.points].reverse() as P2[];
+          const revBulges = (p.bulges ? p.bulges.slice(0, n - 1) : Array(n - 1).fill(0)).reverse().map(b => -b);
+          segments.push(...openPolySegments(revPts, revBulges));
+          ring.push(...openPolyOutlineSamples(revPts, revBulges).slice(1));
+          endPt = p0;
+          picked.push(i);
+          progress = true;
+          break;
+        }
+      }
+    }
+    if (picked.length && near(endPt, startPt) && segments.length >= 2) {
+      for (const idx of picked) usedPolys.add(idx);
+      joined.push({ s: eq, node: { kind: 'sketch', profile: 'loop', segments }, ring });
+    }
+  }
+  return joined;
+}
 
 /**
  * One sketch node of the closed shapes: a shape inside another is a hole of it, the others are regions;
  * the first region is the main profile. A shape inside a hole (an island) is refused for now.
  */
-export function profileOf(all: SketchShape[]): { node: SketchNode } | { error: string } {
+export function profileOf(all: SketchShape[], parameters: Readonly<Record<string, number>> = {}): { node: SketchNode } | { error: string } {
   // (Construction shapes are references: they make no part of the profile. Every side has its id, R10a.)
   let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier');
   for (const s of shapes) {
@@ -188,10 +305,21 @@ export function profileOf(all: SketchShape[]): { node: SketchNode } | { error: s
       ...derivedPatternCircles(s).map((dc): SketchShape => ({ kind: 'circle', c: dc.c, r: dc.r, ids: [dc.sideId] })),
     ]
     : [s]);
-  const closed = shapes.map(s => ({ s, node: shapeNode(s) })).filter((x): x is { s: SketchShape; node: SketchNode } => !!x.node);
-  if (!closed.length) return { error: 'Draw a closed rectangle, circle, slot or outline on the sketch plane.' };
-  if (closed.length === 1) return { node: tagged(closed[0].node, closed[0].s, [], []) };
-  const rings = closed.map(x => shapeOutline(x.s));
+  const directClosed = shapes.map(s => ({ s, node: shapeNode(s, parameters), ring: null as P2[] | null })).filter((x): x is { s: SketchShape; node: SketchNode; ring: P2[] | null } => !!x.node);
+  const joinedClosed = joinOpenEquationChains(shapes, parameters);
+  const closed = [...directClosed, ...joinedClosed];
+  if (!closed.length) {
+    const eq = shapes.find((s): s is Extract<SketchShape, { kind: 'equation-curve' }> => s.kind === 'equation-curve');
+    if (eq) {
+      if (!wellFormedEquationCurve(eq)) return { error: 'Equation curve has incomplete or non-finite bounds or formulas.' };
+      const err = equationCurveError(eq, parameters);
+      if (err) return { error: err };
+      return { error: 'Equation curve is open: enable closure (chord, x-axis, y-axis) or join its endpoints with lines/arcs.' };
+    }
+    return { error: 'Draw a closed rectangle, circle, slot or outline on the sketch plane.' };
+  }
+  if (closed.length === 1) return { node: tagged(closed[0].node, closed[0].s, [], [], parameters) };
+  const rings = closed.map(x => x.ring ?? shapeOutline(x.s, parameters));
   // Overlapping shapes would silently become a cut or a bump depending on where each starts: refuse them.
   for (let i = 0; i < rings.length; i++) for (let j = i + 1; j < rings.length; j++)
     if (ringsOverlap(rings[i], rings[j])) return { error: `Shapes ${i + 1} and ${j + 1} overlap: draw them as one outline, or put one in its own sketch.` };
@@ -203,8 +331,8 @@ export function profileOf(all: SketchShape[]): { node: SketchNode } | { error: s
   const outers = closed.filter((_, i) => depth[i] === 0), holes = closed.filter((_, i) => depth[i] === 1);
   if (!outers.length) return { error: 'Every shape lies inside another: draw the outer shape so it encloses the others.' };
   const [main, ...rest] = outers;
-  const node = { ...main.node, ...(rest.length ? { regions: rest.map(x => loopOf(x.node)) } : {}), ...(holes.length ? { holes: holes.map(x => loopOf(x.node)) } : {}) } as SketchNode;
-  return { node: tagged(node, main.s, rest.map(x => x.s), holes.map(x => x.s)) };
+  const node = { ...main.node, ...(rest.length ? { regions: rest.map(x => loopOf(x.node, parameters)) } : {}), ...(holes.length ? { holes: holes.map(x => loopOf(x.node, parameters)) } : {}) } as SketchNode;
+  return { node: tagged(node, main.s, rest.map(x => x.s), holes.map(x => x.s), parameters) };
 }
 function regionLengthRecipe(shape: SketchShape, loop: DocSegment[], sides: string[], compactRectangle: boolean): RegionLengths | null {
   if (shape.kind !== 'polygon' || !shape.ids || !shape.hv || !Object.keys(shape.lengths ?? {}).length
@@ -237,8 +365,8 @@ function regionLengthRecipe(shape: SketchShape, loop: DocSegment[], sides: strin
 }
 
 /** The node with its sides' tags (R10a, D86), from the shapes that make it. */
-function tagged(node: SketchNode, main: SketchShape, regions: SketchShape[], holes: SketchShape[]): SketchNode {
-  const tags = sideTagsFor(node, main, regions, holes, loopOf);
+function tagged(node: SketchNode, main: SketchShape, regions: SketchShape[], holes: SketchShape[], parameters: Readonly<Record<string, number>> = {}): SketchNode {
+  const tags = sideTagsFor(node, main, regions, holes, n => loopOf(n, parameters));
   if (!tags) return node;
   const recipes = regions.flatMap((shape, i) => {
     const loop = node.regions?.[i], sides = tags.regions?.[i];

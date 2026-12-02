@@ -78,7 +78,7 @@ function scaleXY(p: [Dim, Dim], k: number, o: [number, number]): [Dim, Dim] {
   if (!isNum(p[0]) || !isNum(p[1])) throw refusal('BOUND', 'a sketch point is bound to a parameter: change the parameter instead');
   return [r6(o[0] + (p[0] - o[0]) * k), r6(o[1] + (p[1] - o[1]) * k)];
 }
-const scaleLoop = (l: LoopSegment[], k: number, o: [number, number]): LoopSegment[] => l.map(s => (s.kind === 'arc' ? { ...s, start: scaleXY(s.start, k, o), center: scaleXY(s.center, k, o) } : { ...s, start: scaleXY(s.start, k, o) }));
+const scaleLoop = (l: LoopSegment[], k: number, o: [number, number]): LoopSegment[] => l.map(s => (s.kind === 'arc' ? { ...s, start: scaleXY(s.start, k, o), center: scaleXY(s.center, k, o) } : s.kind === 'nurbs' ? { ...s, start: scaleXY(s.start, k, o), controlPoints: s.controlPoints.map(p => scaleXY(p, k, o)) } : { ...s, start: scaleXY(s.start, k, o) }));
 /** A sketch's profile scaled by k about o (in its own plane); the outline as drawn is dropped (it would no longer match). */
 function scaleSketch(n: ModelNode, k: number, o: [number, number]): ModelNode {
   if (n.kind !== 'sketch') return n;
@@ -86,7 +86,7 @@ function scaleSketch(n: ModelNode, k: number, o: [number, number]): ModelNode {
   if (n.profile === 'rectangle') { s.min = scaleXY(n.min, k, o); s.max = scaleXY(n.max, k, o); }
   else if (n.profile === 'circle') { if (!isNum(n.radius)) throw refusal('BOUND', 'a radius bound to a parameter'); s.center = scaleXY(n.center, k, o); s.radius = r6(n.radius * k); }
   else if (n.profile === 'polygon') s.points = n.points.map(p => scaleXY(p, k, o));
-  else if (n.profile === 'band') throw refusal('BOUND', 'a band sketch');
+  else if (n.profile === 'band' || n.profile === 'equation-curve') throw refusal('BOUND', `a ${n.profile} sketch`);
   else s.segments = scaleLoop(n.segments, k, o);
   if (n.regions) s.regions = n.regions.map(l => scaleLoop(l, k, o));
   if (n.holes) s.holes = n.holes.map(l => scaleLoop(l, k, o));

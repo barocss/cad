@@ -2,6 +2,7 @@ import {
   closestPointOnSurface,
   closestPointOnTriangle,
   curveDomain,
+  equationCurveParameters,
   evaluateCurve,
   evaluateSurface,
   faceGeometry,
@@ -60,11 +61,24 @@ export interface ParameterUsage {
   readonly bodyKey?: string;
 }
 
+function isEquationCurveFormulaOwner(v: unknown): v is { mode: 'parametric' | 'explicit'; xExpr?: string; yExpr: string } {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Record<string, unknown>;
+  const isNode = r.kind === 'sketch' && r.profile === 'equation-curve';
+  const isShape = r.kind === 'equation-curve';
+  return (isNode || isShape) && (r.mode === 'parametric' || r.mode === 'explicit') && typeof r.yExpr === 'string';
+}
+
 export function collectReferencedParameterNames(value: unknown, out = new Set<string>()): Set<string> {
   if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return out;
   if (isDimObject(value)) {
     for (const name of dimParameterNames(value)) out.add(name);
     return out;
+  }
+  if (isEquationCurveFormulaOwner(value)) {
+    for (const name of equationCurveParameters({ mode: value.mode, xExpr: value.xExpr, yExpr: value.yExpr })) {
+      out.add(name);
+    }
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
@@ -85,6 +99,15 @@ function collectFieldPaths(value: unknown, name: string, prefix: string, out: st
   if (isDimObject(value)) {
     if (dimParameterNames(value).includes(name)) out.push(prefix || 'value');
     return;
+  }
+  if (isEquationCurveFormulaOwner(value)) {
+    if (value.mode === 'parametric' && typeof value.xExpr === 'string'
+      && equationCurveParameters({ mode: 'parametric', xExpr: value.xExpr, yExpr: '0' }).includes(name)) {
+      out.push(prefix ? `${prefix}.xExpr` : 'xExpr');
+    }
+    if (equationCurveParameters({ mode: value.mode, yExpr: value.yExpr }).includes(name)) {
+      out.push(prefix ? `${prefix}.yExpr` : 'yExpr');
+    }
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {

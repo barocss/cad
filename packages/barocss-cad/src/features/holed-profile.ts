@@ -13,13 +13,18 @@ import {
   type XY,
 } from '../brep/curved-arrangement.js';
 import type { ProfileLoop, ProfileSegment } from './extruded-profile-solid.js';
+import { evaluateNurbs2, nurbs2Domain, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 
 const INTERIOR_SAMPLES = [0.2, 0.5, 0.8] as const;
 
 export function curveRingFromProfileSegments(segments: readonly ProfileSegment[]): CurveSegment2[] {
-  return segments.map((s): CurveSegment2 => s.kind === 'line'
-    ? { kind: 'line', a: s.start, b: s.end }
-    : { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep });
+  return segments.map((s): CurveSegment2 => {
+    if (s.kind === 'line') return { kind: 'line', a: s.start, b: s.end };
+    if (s.kind === 'arc') return { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep };
+    const nurbs: NurbsCurve2 = { degree: s.degree, knots: s.knots, controlPoints: s.controlPoints, weights: s.weights };
+    const [t0, t1] = nurbs2Domain(nurbs);
+    return { kind: 'curve', f: (u: number) => evaluateNurbs2(nurbs, u), t0, t1, nurbs };
+  });
 }
 
 function ringsOverlapAtArc(a: CurveSegment2, b: CurveSegment2, tol: number): boolean {

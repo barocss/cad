@@ -225,6 +225,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instancePreview?: { id: string; matrix: Float64Array } | null;
   /** Live Contact Stop visual feedback while gizmo drag contacts a wall or body (#1186). */
   contactStopFeedback?: ContactStopFeedback | null;
+  /** Active document parameters for evaluating Equation Curve sketch overlays. */
+  sketchParameters?: Readonly<Record<string, number>>;
   /** Resolved axis-aligned bounds of currently visible skeletons so standalone/extending skeletons frame on Fit-to-View. */
   skeletonBounds?: { min: Vec3; max: Vec3 } | null;
 }
@@ -1169,7 +1171,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         corners: inspection.corners, shape: 'display' in inspection.result && inspection.result.display !== sk.shape
           ? inspection.result.display : undefined,
       } : undefined,
-      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), lengthLabelLayout, items,
+      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), parameters: props.sketchParameters, lengthLabelLayout, items,
       dimensions: { onDimClick: props.onDimClick, onDimEdit: props.onDimEdit, onDimCommit: props.onDimCommit },
     }) : null;
     const bb = props.boundsBox;

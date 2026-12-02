@@ -27,6 +27,15 @@ import {
 import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
 import { analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { buildProfileLoop, capSurface, extrudedSurface, segmentCurve, type ProfileSegment, type ProfileSegmentInput } from './extruded-profile-solid.js';
+import {
+  evaluateNurbs2,
+  nurbs2Domain,
+  nurbs2LengthAndMoments,
+  nurbs2Weights,
+  restrictNurbs2Interval,
+  transformNurbs2,
+  type NurbsCurve2,
+} from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { sideName, type SideTags } from '../document/side-names.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
@@ -66,7 +75,16 @@ export function prismaticExtrude(rings: readonly (readonly CurveSegment2[])[], z
 
 const toCurve2 = (s: ProfileSegment, tag?: string): CurveSegment2 => {
   const t = tag === undefined ? {} : { tag };
-  return s.kind === 'line' ? { kind: 'line', a: s.start, b: s.end, ...t } : { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep, ...t };
+  if (s.kind === 'line') return { kind: 'line', a: s.start, b: s.end, ...t };
+  if (s.kind === 'arc') return { kind: 'arc', c: s.center, r: s.radius, t0: s.startAngle, sweep: s.sweep, ...t };
+  const nurbs: NurbsCurve2 = {
+    degree: s.degree,
+    knots: s.knots,
+    controlPoints: s.controlPoints,
+    weights: s.weights,
+  };
+  const [t0, t1] = nurbs2Domain(nurbs);
+  return { kind: 'curve', f: (u: number) => evaluateNurbs2(nurbs, u), t0, t1, nurbs, ...t };
 };
 const reverseRing = (ring: readonly CurveSegment2[]) => [...ring].reverse().map(segReverse);
 
@@ -109,8 +127,15 @@ export function transformPrismatic(solid: PrismaticSolid, transform: { readonly 
     throw prismaticSolidError('the transform must be a similarity in XY with a nonzero Z scale');
   const map = (p: XY): XY => [a * p[0] + b * p[1] + tx, c * p[0] + d * p[1] + ty];
   const retag = <T extends { tag?: string }>(x: T): T => transform.retag && x.tag !== undefined ? { ...x, tag: typeof transform.retag === 'string' ? x.tag + transform.retag : transform.retag(x.tag) } : x;
-  const seg = (s: CurveSegment2): CurveSegment2 => s.kind === 'curve' ? noCurves() : retag(s.kind === 'line' ? { ...s, a: map(s.a), b: map(s.b) }
-    : { ...s, c: map(s.c), r: s.r * scale, t0: Math.atan2(c * Math.cos(s.t0) + d * Math.sin(s.t0), a * Math.cos(s.t0) + b * Math.sin(s.t0)), sweep: s.sweep * Math.sign(det) });
+  const seg = (s: CurveSegment2): CurveSegment2 => {
+    if (s.kind === 'curve') {
+      if (!s.nurbs) return noCurves();
+      const mapped = transformNurbs2(s.nurbs, q => map([q[0], q[1]]), false);
+      return retag({ ...s, nurbs: mapped, f: (u: number) => evaluateNurbs2(mapped, u) });
+    }
+    return retag(s.kind === 'line' ? { ...s, a: map(s.a), b: map(s.b) }
+      : { ...s, c: map(s.c), r: s.r * scale, t0: Math.atan2(c * Math.cos(s.t0) + d * Math.sin(s.t0), a * Math.cos(s.t0) + b * Math.sin(s.t0)), sweep: s.sweep * Math.sign(det) });
+  };
   // A reflection reverses ring orientation; reverse the rings so material stays on the left.
   const ring = (r: readonly CurveSegment2[]) => det > 0 ? r.map(seg) : reverseRing(r.map(seg));
   const region = (r: CurveRegion2): CurveRegion2 => ({ outer: ring(r.outer), holes: r.holes.map(ring) });
@@ -312,11 +337,22 @@ class PointSet {
   }
 }
 
-/** Prismatic sections are lines and arcs only. */
+/** Prismatic sections are lines, arcs, and NURBS curves. */
 const noCurves = (): never => { throw prismaticSolidError('prismatic sections are made of lines and arcs'); };
-const profileSegment = (s: CurveSegment2, start: XY, end: XY): ProfileSegment => s.kind === 'curve' ? noCurves() : s.kind === 'line'
-  ? { kind: 'line', start, end, length: Math.hypot(end[0] - start[0], end[1] - start[1]) }
-  : { kind: 'arc', start, end, center: s.c, radius: s.r, startAngle: s.t0, sweep: s.sweep, length: Math.abs(s.sweep) * s.r };
+const profileSegment = (s: CurveSegment2, start: XY, end: XY): ProfileSegment => {
+  if (s.kind === 'line') return { kind: 'line', start, end, length: Math.hypot(end[0] - start[0], end[1] - start[1]) };
+  if (s.kind === 'arc') return { kind: 'arc', start, end, center: s.c, radius: s.r, startAngle: s.t0, sweep: s.sweep, length: Math.abs(s.sweep) * s.r };
+  if (!s.nurbs) return noCurves();
+  const chunks = restrictNurbs2Interval(s.nurbs, s.t0, s.t1, 16);
+  const c = chunks[0];
+  if (!c || chunks.length !== 1) throw prismaticSolidError('NURBS curve chunk exceeds surface pole budget');
+  const cp: [number, number][] = c.controlPoints.map((p, idx) =>
+    idx === 0 ? [start[0], start[1]] : idx === c.controlPoints.length - 1 ? [end[0], end[1]] : [p[0], p[1]]
+  );
+  const weights = nurbs2Weights({ controlPoints: cp, weights: c.weights });
+  const { length } = nurbs2LengthAndMoments({ degree: c.degree, knots: c.knots, controlPoints: cp, weights });
+  return { kind: 'nurbs', start, end, degree: c.degree, knots: c.knots, controlPoints: cp, weights, length };
+};
 
 type Tag = 'lowerWall' | 'upperWall' | 'upFace' | 'downFace' | 'strut';
 /** pcurve is null for struts until their final extent is known (u is their wall parameter). */
@@ -393,6 +429,15 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       } else if (s.kind === 'arc') {
         sMinX = s.c[0] - s.r - tol; sMaxX = s.c[0] + s.r + tol;
         sMinY = s.c[1] - s.r - tol; sMaxY = s.c[1] + s.r + tol;
+      } else if (s.nurbs) {
+        sMinX = Infinity; sMaxX = -Infinity; sMinY = Infinity; sMaxY = -Infinity;
+        for (const p of s.nurbs.controlPoints) {
+          if (p[0] < sMinX) sMinX = p[0];
+          if (p[0] > sMaxX) sMaxX = p[0];
+          if (p[1] < sMinY) sMinY = p[1];
+          if (p[1] > sMaxY) sMaxY = p[1];
+        }
+        sMinX -= tol; sMaxX += tol; sMinY -= tol; sMaxY += tol;
       }
       let stops: { u: number; v: number }[] | null = null;
       if (useSorted) {
@@ -431,7 +476,7 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
       }
       if (stops === null) {
         if (a !== b) {
-          const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[a], b: P[b] } : s.kind === 'arc' ? { ...s } : noCurves();
+          const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[a], b: P[b] } : s.kind === 'arc' ? { ...s } : s.nurbs ? { ...s } : noCurves();
           const pcRes = piece(sub, a, b);
           out.push({ piece: pcRes.piece, forward: pcRes.forward, tag: s.tag });
         }
@@ -440,7 +485,13 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
         stops.push({ u: 1, v: b });
         for (let k = 0; k + 1 < stops.length; k++) {
           const s0 = stops[k], s1 = stops[k + 1]; if (s0.v === s1.v) continue;
-          const sub: CurveSegment2 = s.kind === 'line' ? { ...s, a: P[s0.v], b: P[s1.v] } : s.kind === 'arc' ? { ...s, t0: s.t0 + s.sweep * s0.u, sweep: s.sweep * (s1.u - s0.u) } : noCurves();
+          const sub: CurveSegment2 = s.kind === 'line'
+            ? { ...s, a: P[s0.v], b: P[s1.v] }
+            : s.kind === 'arc'
+              ? { ...s, t0: s.t0 + s.sweep * s0.u, sweep: s.sweep * (s1.u - s0.u) }
+              : s.nurbs
+                ? { ...s, t0: s.t0 + (s.t1 - s.t0) * s0.u, t1: s.t0 + (s.t1 - s.t0) * s1.u }
+                : noCurves();
           const pcRes = piece(sub, s0.v, s1.v);
           out.push({ piece: pcRes.piece, forward: pcRes.forward, tag: s.tag });
         }

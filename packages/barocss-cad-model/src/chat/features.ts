@@ -42,6 +42,7 @@ import {
   PositiveNumberSchema,
   SideSchema,
 } from '../schema/primitives';
+import { resolveEquationCurveInput, equationCurveError } from '../sketch/equationCurve';
 import { isObj, isVec3 } from '../util/guards';
 
 type Spec = Record<string, string>;
@@ -150,6 +151,18 @@ const PROFILE: Record<string, Spec> = {
   circle: { center: 'dim2', radius: 'dim' },
   polygon: { points: 'points' },
   loop: { segments: 'loop' },
+  'equation-curve': {
+    mode: 'enum:parametric|explicit',
+    'xExpr?': 'text',
+    yExpr: 'text',
+    'tMin?': 'dim',
+    'tMax?': 'dim',
+    'xMin?': 'dim',
+    'xMax?': 'dim',
+    'rangeUnit?': 'enum:mm|cm|m|in|ft|deg|rad',
+    'samples?': 'num',
+    'close?': 'enum:none|chord|x-axis|y-axis',
+  },
 };
 const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'sideTags?': 'any' };
 
@@ -211,6 +224,19 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     if (node.profile === 'rectangle' && node.outline !== undefined) {
       const why = checkRectangleOutline(node);
       if (why) return `sketch.outline: ${why}`;
+    }
+    if (node.profile === 'equation-curve') {
+      if (typeof node.yExpr === 'string') {
+        const mode = node.mode === 'explicit' ? 'explicit' : 'parametric';
+        const hasReq = mode === 'parametric'
+          ? typeof node.xExpr === 'string' && node.tMin !== undefined && node.tMax !== undefined
+          : node.xMin !== undefined && node.xMax !== undefined;
+        if (!hasReq) return mode === 'parametric' ? 'sketch: parametric equation-curve requires xExpr, tMin, and tMax.' : 'sketch: explicit equation-curve requires xMin and xMax.';
+        const resolved = resolveEquationCurveInput(node as never, parameters);
+        if ('error' in resolved) return `sketch: ${resolved.error}`;
+        const eqErr = equationCurveError(resolved, parameters);
+        if (eqErr) return `sketch: ${eqErr}`;
+      }
     }
   } else {
     if (!SPECS[kind]) return `Unknown feature kind "${kind}". Kinds: sketch, ${Object.keys(SPECS).join(', ')}.`;
@@ -325,7 +351,13 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
       if (!isObj(g) || !pair(g.start)) return 'each segment has a "start" [x, y]';
       if (g.kind === 'line') { if (Object.keys(g).some(k => k !== 'kind' && k !== 'start')) return 'a line segment has only kind and start'; }
       else if (g.kind === 'arc') { if (!pair(g.center) || (g.direction !== 'ccw' && g.direction !== 'cw')) return 'an arc segment has start, center [x, y] and direction "ccw" or "cw"'; }
-      else return 'a segment kind is "line" or "arc"';
+      else if (g.kind === 'nurbs') {
+        if (typeof g.degree !== 'number' || !Number.isInteger(g.degree) || g.degree < 1 || g.degree > 5) return 'a nurbs segment needs integer degree 1..5';
+        if (!Array.isArray(g.knots) || !g.knots.every(k => typeof k === 'number' && Number.isFinite(k))) return 'a nurbs segment needs numeric knots';
+        if (!Array.isArray(g.controlPoints) || g.controlPoints.length < 2 || !g.controlPoints.every(pair)) return 'a nurbs segment needs controlPoints [x, y]';
+        if (!Array.isArray(g.weights) || g.weights.length !== g.controlPoints.length || !g.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)) return 'a nurbs segment needs positive weights matching controlPoints';
+      }
+      else return 'a segment kind is "line", "arc", or "nurbs"';
     }
     return null;
   };

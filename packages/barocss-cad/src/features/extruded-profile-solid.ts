@@ -3,6 +3,13 @@ import { evaluateCurve, evaluateSurface } from '../core/math.js';
 import { encodeBinaryStl } from '../io/stl.js';
 import { dist as d3 } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
+import {
+  evaluateNurbs2D1,
+  normalizeNurbs2Knots,
+  nurbs2KnotBreaks,
+  nurbs2LengthAndMoments,
+  reverseNurbs2,
+} from '../nurbs/curves/nurbs-subcurve-2d.js';
 
 // Extruded profile solids: a closed XY loop of lines and circular arcs, swept straight along +Z.
 // Geometry is binary64 with explicit tolerances (not exact rationals); arcs are exact rational
@@ -24,11 +31,29 @@ export type XY = [number, number];
 /** One loop segment runs from its `start` to the next segment's `start` (the loop closes). */
 export type ProfileSegmentInput =
   | { readonly kind: 'line'; readonly start: XY }
-  | { readonly kind: 'arc'; readonly start: XY; readonly center: XY; readonly direction: 'ccw' | 'cw' };
+  | { readonly kind: 'arc'; readonly start: XY; readonly center: XY; readonly direction: 'ccw' | 'cw' }
+  | {
+      readonly kind: 'nurbs';
+      readonly start: XY;
+      readonly degree: number;
+      readonly knots: readonly number[];
+      readonly controlPoints: readonly XY[];
+      readonly weights?: readonly number[];
+    };
 
 export type ProfileSegment =
   | { readonly kind: 'line'; readonly start: XY; readonly end: XY; readonly length: number }
-  | { readonly kind: 'arc'; readonly start: XY; readonly end: XY; readonly center: XY; readonly radius: number; readonly startAngle: number; readonly sweep: number; readonly length: number };
+  | { readonly kind: 'arc'; readonly start: XY; readonly end: XY; readonly center: XY; readonly radius: number; readonly startAngle: number; readonly sweep: number; readonly length: number }
+  | {
+      readonly kind: 'nurbs';
+      readonly start: XY;
+      readonly end: XY;
+      readonly degree: number;
+      readonly knots: readonly number[];
+      readonly controlPoints: readonly XY[];
+      readonly weights: readonly number[];
+      readonly length: number;
+    };
 
 export interface ProfileLoop {
   readonly kind: 'extruded-profile-loop'; readonly version: 0;
@@ -46,7 +71,7 @@ export interface ExtrudedProfileEdge { readonly id: string; readonly vertexIds: 
 export interface ExtrudedProfileEdgeUse { readonly edgeId: string; readonly sense: 'forward' | 'reversed' }
 export interface ExtrudedProfileFace {
   readonly id: string; readonly role: 'bottom' | 'top' | 'side'; readonly segment: number | null;
-  readonly kind: 'plane' | 'cylinder'; readonly surface: Surface; readonly outwardNormal: Point | null;
+  readonly kind: 'plane' | 'cylinder' | 'nurbs'; readonly surface: Surface; readonly outwardNormal: Point | null;
   readonly loop: readonly ExtrudedProfileEdgeUse[];
 }
 export interface ExtrudedProfileSolidResult {
@@ -87,10 +112,73 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
       if (s.direction !== 'ccw' && s.direction !== 'cw') fail('INPUT', `segments[${i}].direction must be 'ccw' or 'cw'`);
       return { kind: 'arc' as const, start: xy(s.start, `segments[${i}].start`), center: xy(s.center, `segments[${i}].center`), direction: s.direction };
     }
-    return fail('INPUT', `segments[${i}].kind must be 'line' or 'arc'`);
+    if (s.kind === 'nurbs') {
+      const start = xy(s.start, `segments[${i}].start`);
+      if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1 || s.degree > 5) {
+        fail('INPUT', `segments[${i}].degree must be an integer in 1..5`);
+      }
+      if (!Array.isArray(s.controlPoints) || s.controlPoints.length < s.degree + 1) {
+        fail('INPUT', `segments[${i}].controlPoints needs at least degree + 1 points`);
+      }
+      if (s.controlPoints.length > 16) {
+        fail('BUDGET', `segments[${i}].controlPoints must have at most 16 poles`);
+      }
+      const controlPoints = s.controlPoints.map((p, k) => xy(p, `segments[${i}].controlPoints[${k}]`));
+      let weights: number[];
+      if (s.weights === undefined) {
+        weights = controlPoints.map(() => 1);
+      } else {
+        if (!Array.isArray(s.weights) || s.weights.length !== controlPoints.length) {
+          fail('INPUT', `segments[${i}].weights must match controlPoints length`);
+        }
+        weights = s.weights.map((w, k) => {
+          if (typeof w !== 'number' || !Number.isFinite(w) || w <= 0) {
+            fail('INPUT', `segments[${i}].weights[${k}] must be a positive finite number`);
+          }
+          return w;
+        });
+      }
+      const expectedKnots = controlPoints.length + s.degree + 1;
+      if (!Array.isArray(s.knots) || s.knots.length !== expectedKnots) {
+        fail('INPUT', `segments[${i}].knots must have length ${expectedKnots}`);
+      }
+      const rawKnots = s.knots.map((u, k) => {
+        if (typeof u !== 'number' || !Number.isFinite(u)) {
+          fail('INPUT', `segments[${i}].knots[${k}] must be finite`);
+        }
+        return u;
+      });
+      for (let k = 1; k < rawKnots.length; k++) {
+        if (rawKnots[k] < rawKnots[k - 1] - 1e-12) {
+          fail('INPUT', `segments[${i}].knots must be non-decreasing`);
+        }
+        if (rawKnots[k] < rawKnots[k - 1]) rawKnots[k] = rawKnots[k - 1];
+      }
+      const kSpan = rawKnots[rawKnots.length - 1] - rawKnots[0];
+      if (!(kSpan > 0)) fail('INPUT', `segments[${i}].knots must span a positive domain`);
+      const kTol = 1e-10 * Math.max(1, kSpan);
+      for (let k = 1; k <= s.degree; k++) {
+        if (Math.abs(rawKnots[k] - rawKnots[0]) > kTol || Math.abs(rawKnots[rawKnots.length - 1 - k] - rawKnots[rawKnots.length - 1]) > kTol) {
+          fail('INPUT', `segments[${i}].knots must be clamped at both ends`);
+        }
+      }
+      return {
+        kind: 'nurbs' as const,
+        start,
+        degree: s.degree,
+        knots: normalizeNurbs2Knots(rawKnots),
+        controlPoints,
+        weights,
+      };
+    }
+    return fail('INPUT', `segments[${i}].kind must be 'line', 'arc', or 'nurbs'`);
   });
   let scale = 1;
-  for (const s of raw) { scale = Math.max(scale, Math.abs(s.start[0]), Math.abs(s.start[1])); if (s.kind === 'arc') scale = Math.max(scale, Math.abs(s.center[0]), Math.abs(s.center[1])); }
+  for (const s of raw) {
+    scale = Math.max(scale, Math.abs(s.start[0]), Math.abs(s.start[1]));
+    if (s.kind === 'arc') scale = Math.max(scale, Math.abs(s.center[0]), Math.abs(s.center[1]));
+    else if (s.kind === 'nurbs') for (const p of s.controlPoints) scale = Math.max(scale, Math.abs(p[0]), Math.abs(p[1]));
+  }
   const tol = Math.max(ExtrudedProfileLimits.tolerance, scale * 1e-12);
   const segments: ProfileSegment[] = raw.map((s, i) => {
     const end = raw[(i + 1) % raw.length].start;
@@ -98,6 +186,34 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
       const length = dist(s.start, end);
       if (raw.length === 1 || length < ExtrudedProfileLimits.minimumLengthMM) fail('GEOMETRY', `Line ${i} is degenerate (length ${length})`);
       return { kind: 'line', start: s.start, end, length: length };
+    }
+    if (s.kind === 'nurbs') {
+      const nTol = Math.max(tol, scale * 1e-7);
+      const closed = dist(s.start, end) <= nTol;
+      if (closed && raw.length === 1) fail('GEOMETRY', `NURBS segment ${i} is closed; split closed NURBS curves into at least 2 segments`);
+      if (dist(s.controlPoints[0], s.start) > nTol) {
+        fail('GEOMETRY', `NURBS segment ${i} first control point deviates from start`);
+      }
+      if (dist(s.controlPoints[s.controlPoints.length - 1], end) > nTol) {
+        fail('GEOMETRY', `NURBS segment ${i} last control point deviates from next segment start`);
+      }
+      const cp = s.controlPoints.map((p, k) =>
+        k === 0 ? [s.start[0], s.start[1]] as XY : k === s.controlPoints.length - 1 ? [end[0], end[1]] as XY : [p[0], p[1]] as XY
+      );
+      const { length } = nurbs2LengthAndMoments({ degree: s.degree, knots: s.knots, controlPoints: cp, weights: s.weights });
+      if (!(length >= ExtrudedProfileLimits.minimumLengthMM)) {
+        fail('GEOMETRY', `NURBS segment ${i} is degenerate (length ${length})`);
+      }
+      return {
+        kind: 'nurbs',
+        start: s.start,
+        end,
+        degree: s.degree,
+        knots: s.knots,
+        controlPoints: cp,
+        weights: s.weights,
+        length,
+      };
     }
     const r0 = dist(s.start, s.center), r1 = dist(end, s.center);
     if (r0 < ExtrudedProfileLimits.minimumRadiusMM) fail('GEOMETRY', `Arc ${i} radius ${r0} is below ${ExtrudedProfileLimits.minimumRadiusMM} mm`);
@@ -130,9 +246,21 @@ export function buildProfileLoop(input: readonly ProfileSegmentInput[], options:
 }
 
 function reverseLoop(loop: readonly ProfileSegment[]): ProfileSegment[] {
-  return [...loop].reverse().map((s): ProfileSegment => s.kind === 'line'
-    ? { kind: 'line', start: s.end, end: s.start, length: s.length }
-    : { kind: 'arc', start: s.end, end: s.start, center: s.center, radius: s.radius, startAngle: s.startAngle + s.sweep, sweep: -s.sweep, length: s.length });
+  return [...loop].reverse().map((s): ProfileSegment => {
+    if (s.kind === 'line') return { kind: 'line', start: s.end, end: s.start, length: s.length };
+    if (s.kind === 'arc') return { kind: 'arc', start: s.end, end: s.start, center: s.center, radius: s.radius, startAngle: s.startAngle + s.sweep, sweep: -s.sweep, length: s.length };
+    const rev = reverseNurbs2(s);
+    return {
+      kind: 'nurbs',
+      start: s.end,
+      end: s.start,
+      degree: rev.degree,
+      knots: rev.knots,
+      controlPoints: rev.controlPoints,
+      weights: rev.weights,
+      length: s.length,
+    };
+  });
 }
 
 // 12-point Gauss–Legendre on [-1, 1].
@@ -150,7 +278,7 @@ function areaMoments(loop: readonly ProfileSegment[]) {
     if (s.kind === 'line') {
       const dx = s.end[0] - s.start[0], dy = s.end[1] - s.start[1];
       for (let q = 0; q < 12; q++) { const t = 0.5 * (GL_X[q] + 1); add(s.start[0] + dx * t, s.start[1] + dy * t, dx, dy, 0.5 * GL_W[q]); }
-    } else {
+    } else if (s.kind === 'arc') {
       const spans = Math.max(1, Math.ceil(Math.abs(s.sweep) / (Math.PI / 2)));
       for (let k = 0; k < spans; k++) {
         const t0 = s.startAngle + s.sweep * k / spans, dt = s.sweep / spans;
@@ -159,14 +287,60 @@ function areaMoments(loop: readonly ProfileSegment[]) {
           add(s.center[0] + s.radius * Math.cos(t), s.center[1] + s.radius * Math.sin(t), -s.radius * Math.sin(t) * dt, s.radius * Math.cos(t) * dt, 0.5 * GL_W[q]);
         }
       }
+    } else {
+      const m = nurbs2LengthAndMoments(s);
+      area += m.area; mx += m.mx; my += m.my; mxx += m.mxx; myy += m.myy; mxy += m.mxy;
     }
   }
   return { area, mx, my, mxx, myy, mxy };
 }
 
-/** Boundary points: line ends, and arc points every `step` radians at most. Shared by caps and sides. */
+function nurbsSamplesWithNormals(
+  s: Extract<ProfileSegment, { kind: 'nurbs' }>,
+  step: number,
+  includeEnd: boolean,
+): { point: XY; normal: XY }[] {
+  const breaks = nurbs2KnotBreaks(s);
+  const spanCount = Math.max(1, breaks.length - 1);
+  const perSpan = Math.max(4, Math.min(24, Math.ceil((Math.PI / 4) / step)));
+  const totalPerSpan = Math.max(2, Math.min(perSpan, Math.ceil(192 / spanCount)));
+  const raw: { point: XY; deriv: XY }[] = [];
+  for (let b = 0; b < spanCount; b++) {
+    const u0 = breaks[b];
+    const u1 = breaks[b + 1];
+    const subCount = b === spanCount - 1 && includeEnd ? totalPerSpan : totalPerSpan;
+    const endK = b === spanCount - 1 && includeEnd ? totalPerSpan : totalPerSpan - 1;
+    for (let k = 0; k <= endK; k++) {
+      const u = u0 + ((u1 - u0) * k) / subCount;
+      const d = evaluateNurbs2D1(s, u);
+      const pt: XY = b === 0 && k === 0
+        ? [s.start[0], s.start[1]]
+        : (b === spanCount - 1 && k === totalPerSpan && includeEnd)
+          ? [s.end[0], s.end[1]]
+          : [d.point[0], d.point[1]];
+      raw.push({ point: pt, deriv: [d.derivative[0], d.derivative[1]] });
+    }
+  }
+  return raw.map((item, idx) => {
+    let dx = item.deriv[0];
+    let dy = item.deriv[1];
+    let dl = Math.hypot(dx, dy);
+    if (!(dl > 1e-12 * s.length)) {
+      const prev = raw[Math.max(0, idx - 1)].point;
+      const next = raw[Math.min(raw.length - 1, idx + 1)].point;
+      dx = next[0] - prev[0];
+      dy = next[1] - prev[1];
+      dl = Math.hypot(dx, dy);
+    }
+    const normal: XY = dl > 1e-15 ? [dy / dl, -dx / dl] : [0, 1];
+    return { point: item.point, normal };
+  });
+}
+
+/** Boundary points: line ends, arc points, and NURBS points across spans. Shared by caps and sides. */
 function segmentSamples(s: ProfileSegment, step: number): XY[] {
   if (s.kind === 'line') return [s.start];
+  if (s.kind === 'nurbs') return nurbsSamplesWithNormals(s, step, false).map(x => x.point);
   const n = Math.max(2, Math.ceil(Math.abs(s.sweep) / step));
   const out: XY[] = [];
   for (let i = 0; i < n; i++) { const t = s.startAngle + s.sweep * i / n; out.push(i === 0 ? s.start : [s.center[0] + s.radius * Math.cos(t), s.center[1] + s.radius * Math.sin(t)]); }
@@ -188,9 +362,19 @@ function checkSimple(loop: readonly ProfileSegment[], tol: number) {
   }
 }
 
-/** Exact rational quadratic NURBS for an arc, spans ≤ 90°; degree-1 for a line. */
+/** Exact rational quadratic NURBS for an arc, spans ≤ 90°; degree-1 for a line; exact XY NURBS lifted to Z. */
 export function segmentCurve(s: ProfileSegment, z: number, id: string): Curve {
   if (s.kind === 'line') return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[s.start[0], s.start[1], z], [s.end[0], s.end[1], z]], weights: [1, 1] };
+  if (s.kind === 'nurbs') {
+    return {
+      kind: 'curve',
+      id,
+      degree: s.degree,
+      knots: [...s.knots],
+      controlPoints: s.controlPoints.map(p => [p[0], p[1], z] as Point),
+      weights: [...s.weights],
+    };
+  }
   const spans = Math.max(1, Math.ceil(Math.abs(s.sweep) / (Math.PI / 2) - 1e-12));
   const dt = s.sweep / spans, w = Math.cos(Math.abs(dt) / 2);
   const cp: Point[] = [], wt: number[] = [], knots = [0, 0, 0];
@@ -245,7 +429,7 @@ export function buildExtrudedProfileSolid(profile: ProfileLoop, options: Extrude
   segs.forEach((s, i) => {
     const curve = edges[i * 3].curve;
     const normal: Point | null = s.kind === 'line' ? [(s.end[1] - s.start[1]) / s.length, -(s.end[0] - s.start[0]) / s.length, 0] : null;
-    faces.push({ id: `${id}_f_side${i}`, role: 'side', segment: i, kind: s.kind === 'line' ? 'plane' : 'cylinder', surface: extrudedSurface(curve, z0, z1, `${id}_s_side${i}`), outwardNormal: normal,
+    faces.push({ id: `${id}_f_side${i}`, role: 'side', segment: i, kind: s.kind === 'line' ? 'plane' : s.kind === 'arc' ? 'cylinder' : 'nurbs', surface: extrudedSurface(curve, z0, z1, `${id}_s_side${i}`), outwardNormal: normal,
       loop: [{ edgeId: `${id}_e${i}b`, sense: 'forward' }, { edgeId: `${id}_e${next(i)}v`, sense: 'forward' }, { edgeId: `${id}_e${i}t`, sense: 'reversed' }, { edgeId: `${id}_e${i}v`, sense: 'reversed' }] });
   });
   // Validation: every edge used exactly twice with opposite senses, Euler characteristic 2,
@@ -322,13 +506,25 @@ export function tessellateExtrudedProfileSolid(solid: ExtrudedProfileSolidResult
   }
   solid.profile.segments.forEach((s, i) => {
     const face = solid.faces[2 + i]; const b = begin(face); const base = pos.length / 3;
-    const pts = [...segmentSamples(s, step), s.end];
-    pts.forEach(p => {
-      const n = s.kind === 'line' ? [(s.end[1] - s.start[1]) / s.length, -(s.end[0] - s.start[0]) / s.length]
-        : [(p[0] - s.center[0]) / s.radius * Math.sign(s.sweep), (p[1] - s.center[1]) / s.radius * Math.sign(s.sweep)];
-      pos.push(p[0], p[1], z0, p[0], p[1], z1); nor.push(n[0], n[1], 0, n[0], n[1], 0);
-    });
-    for (let k = 0; k < pts.length - 1; k++) { const a = base + 2 * k; idx.push(a, a + 2, a + 3, a, a + 3, a + 1); }
+    const count = s.kind === 'nurbs'
+      ? (() => {
+          const pairs = nurbsSamplesWithNormals(s, step, true);
+          for (const { point: p, normal: n } of pairs) {
+            pos.push(p[0], p[1], z0, p[0], p[1], z1);
+            nor.push(n[0], n[1], 0, n[0], n[1], 0);
+          }
+          return pairs.length;
+        })()
+      : (() => {
+          const pts = [...segmentSamples(s, step), s.end];
+          pts.forEach(p => {
+            const n = s.kind === 'line' ? [(s.end[1] - s.start[1]) / s.length, -(s.end[0] - s.start[0]) / s.length]
+              : [(p[0] - s.center[0]) / s.radius * Math.sign(s.sweep), (p[1] - s.center[1]) / s.radius * Math.sign(s.sweep)];
+            pos.push(p[0], p[1], z0, p[0], p[1], z1); nor.push(n[0], n[1], 0, n[0], n[1], 0);
+          });
+          return pts.length;
+        })();
+    for (let k = 0; k < count - 1; k++) { const a = base + 2 * k; idx.push(a, a + 2, a + 3, a, a + 3, a + 1); }
     end(b);
   });
   return Object.freeze({ positions: new Float64Array(pos), normals: new Float64Array(nor), indices: new Uint32Array(idx), faces: Object.freeze(faces) });

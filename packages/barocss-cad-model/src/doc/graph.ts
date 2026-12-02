@@ -201,6 +201,7 @@ export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
  */
 export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectangle', scale: number): SketchNode {
   if (sketch.profile === 'band') throw docRefusal('VALUE', 'A loft top needs a plain sketch: a band sketch must be resolved first.');
+  if (sketch.profile === 'equation-curve') throw docRefusal('VALUE', 'A loft top needs a plain rectangle, circle, polygon, or line/arc loop sketch.');
   if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
   const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])
     : sketch.profile === 'circle' ? [[Number(sketch.center[0]) - Number(sketch.radius), Number(sketch.center[1]) - Number(sketch.radius)], [Number(sketch.center[0]) + Number(sketch.radius), Number(sketch.center[1]) + Number(sketch.radius)]]
@@ -214,7 +215,14 @@ export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectan
     case 'rectangle': return { ...sketch, min: at(sketch.min), max: at(sketch.max) };
     case 'circle': return { ...sketch, center: at(sketch.center), radius: Number(sketch.radius) * scale };
     case 'polygon': return { ...sketch, points: sketch.points.map(at) };
-    case 'loop': return { ...sketch, segments: sketch.segments.map(g => g.kind === 'line' ? { ...g, start: at(g.start) } : { ...g, start: at(g.start), center: at(g.center) }) };
+    case 'loop': return {
+      ...sketch,
+      segments: sketch.segments.map(g => g.kind === 'line'
+        ? { ...g, start: at(g.start) }
+        : g.kind === 'arc'
+          ? { ...g, start: at(g.start), center: at(g.center) }
+          : { ...g, start: at(g.start), controlPoints: g.controlPoints.map(at) }),
+    };
   }
 }
 

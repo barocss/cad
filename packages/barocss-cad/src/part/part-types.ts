@@ -53,13 +53,24 @@ import type { Curve, Point } from '../types.js';
 import type { GussetPlaced, MemberPlaced } from './part-frame.js';
 import type { CadPartNameSignature } from './part-expect.js';
 import type { CadPartDim, CadPartDimExpr, CadPartDimLinear } from './part-dim.js';
+import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '../sketch/equation-curve.js';
 
-export type { CadPartDim, CadPartDimExpr, CadPartDimLinear };
+export type { CadPartDim, CadPartDimExpr, CadPartDimLinear, EquationCurveCloseMode, EquationCurveRangeUnit };
 export type ThickenMode = 'sampled' | 'exact-planar' | 'exact-cylinder';
 export type CadPartAxis = 'x' | 'y' | 'z';
 export type CadPartPoint2 = readonly [CadPartDim, CadPartDim];
 export type CadPartPoint3 = readonly [CadPartDim, CadPartDim, CadPartDim];
-export type CadPartLoopSegment = { readonly kind: 'line'; readonly start: CadPartPoint2 } | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' };
+export type CadPartLoopSegment =
+  | { readonly kind: 'line'; readonly start: CadPartPoint2 }
+  | { readonly kind: 'arc'; readonly start: CadPartPoint2; readonly center: CadPartPoint2; readonly direction: 'ccw' | 'cw' }
+  | {
+      readonly kind: 'nurbs';
+      readonly start: CadPartPoint2;
+      readonly degree: number;
+      readonly knots: readonly number[];
+      readonly controlPoints: readonly CadPartPoint2[];
+      readonly weights?: readonly number[];
+    };
 type Base = { readonly id: string };
 /**
  * Where a sketch lies: its X runs along `xAxis` and its Y along normal × xAxis from `origin`, and its
@@ -146,6 +157,20 @@ export type CadPartFeature = Base & (
   | ({ readonly kind: 'sketch'; readonly profile: 'circle'; readonly center: CadPartPoint2; readonly radius: CadPartDim } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'polygon'; readonly points: readonly CadPartPoint2[] } & Placed)
   | ({ readonly kind: 'sketch'; readonly profile: 'loop'; readonly segments: readonly CadPartLoopSegment[] } & Placed)
+  | ({
+      readonly kind: 'sketch';
+      readonly profile: 'equation-curve';
+      readonly mode: 'parametric' | 'explicit';
+      readonly xExpr?: string;
+      readonly yExpr: string;
+      readonly tMin?: CadPartDim;
+      readonly tMax?: CadPartDim;
+      readonly xMin?: CadPartDim;
+      readonly xMax?: CadPartDim;
+      readonly rangeUnit?: EquationCurveRangeUnit;
+      readonly samples?: number;
+      readonly close?: EquationCurveCloseMode;
+    } & Placed)
   /** Along the sketch normal (+Z) from `from` (default 0); a negative height extrudes the other way. */
   /** `draft` (degrees, |θ| < 89) leans every wall into the material away from the sketch plane. */
   | { readonly kind: 'extrude'; readonly sketch: string; readonly height: CadPartDim; readonly from?: CadPartDim; readonly draft?: number }

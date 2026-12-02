@@ -13,6 +13,8 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
 import { constructionPlaneIndices } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
+import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
+import { evaluateNumericExpressionDetailed } from '../app/mathExpression';
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
 import { arcOf, arcPairs, canBeTangent, inferredHV, radiusToBulge, samePair, type ArcPair, type P2 } from '@barocss/cad-model/sketch/profile';
@@ -89,7 +91,7 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
       <span className={NUM}><Input id={'sk-' + id} type="number" step="any" min={min} {...liveNumber(id, value, set)} /><em>mm</em></span>
     </label>);
   const solved = useMemo(() => isSettled(s) ? solveShape(s) : null, [s]);
-  const status = sketchStatus(s, solved, sketch.tool);
+  const status = sketchStatus(s, solved, sketch.tool, constraintDocument.parameters);
   // A matching ellipse is edited by its definition: its 192 outline points, joints and arc pairs are not listed, and its constraint list is one summary row (plus any non-arc constraint).
   const ell = s?.kind === 'polygon' && !!s.ellipse && !s.pending && ellipseMatches(s);
   const constraints = s && !isSettled(s) ? (ell ? ellipseConstraintRows(inferred(s)) : inferred(s)) : [];
@@ -274,6 +276,15 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
         </div>
       )}
       {s?.kind === 'bezier' && wellFormedBezier(s) && <BezierSection key={`${sketch.editNode ?? 'new'}:${sketch.activeOutlineIndex ?? 'active'}`} s={s} onShape={onShape} onError={setSplineError} />}
+      {(s?.kind === 'equation-curve' || sketch.tool === 'equation-curve') && (
+        <EquationCurveSection
+          key={`${sketch.editNode ?? 'new'}:${sketch.activeOutlineIndex ?? 'active'}:${sketch.tool}`}
+          s={s?.kind === 'equation-curve' ? s : null}
+          parameters={constraintDocument.parameters}
+          onShape={onShape}
+          onError={setSplineError}
+        />
+      )}
       {s?.kind === 'polygon' && s.ellipse && ell && <EllipseSection s={s} def={s.ellipse} onShape={onShape} onError={setSplineError} />}
       {s?.kind === 'polygon' && s.spline && sketch.tool !== 'spline' && !s.pending && splineMatches(s) && <SplineSection s={s} def={s.spline} onShape={onShape} onFitShape={next => { if (canRecordOpenSplineFitPointDraft(sketch) && isOpenSplineFitPointChange(s, next)) onShape(next, undefined, { kind: 'open-spline-fit-point', source: s, doc: constraintDocument }); else onShape(next); }} onError={setSplineError} />}
       {s?.kind === 'polygon' && !ell && s.closed && !s.pending && s.points.some((_, j) => canBeTangent(s.points as P2[], s.bulges, j)) && <>
@@ -315,6 +326,16 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
 
 function inferred(s: SketchShape) {
   if (s.kind === 'bezier') return [];
+  if (s.kind === 'equation-curve') {
+    const domain = s.mode === 'parametric'
+      ? `t in [${round(s.tMin ?? 0)}, ${round(s.tMax ?? 0)}] ${s.rangeUnit ?? 'rad'}`
+      : `x in [${round(s.xMin ?? 0)}, ${round(s.xMax ?? 0)}] ${s.rangeUnit ?? 'mm'}`;
+    return [
+      { label: 'Equation', detail: s.mode === 'parametric' ? 'Parametric (x(t), y(t))' : 'Explicit y = f(x)' },
+      { label: 'Domain', detail: domain },
+      { label: 'Closure', detail: s.close ?? 'none' },
+    ];
+  }
   if (s.kind === 'rectangle') return [{ label: 'Horizontal', detail: '2 edges' }, { label: 'Vertical', detail: '2 edges' }, { label: 'Perpendicular', detail: '4 corners' }];
   if (s.kind === 'circle') return [{ label: 'Diameter', detail: 'Ø' + round(s.r * 2) }];
   if (s.kind === 'slot') return [{ label: 'Tangent', detail: '4 joints' }, { label: 'Equal radius', detail: 'both ends' }];
@@ -364,6 +385,306 @@ function DraftInput({ label, value, placeholder, onCommit }: { label: string; va
       // Enter applies the value instead of finishing the sketch (as the edge length fields do).
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(); }
     }} />;
+}
+
+type EquationCurveShape = Extract<SketchShape, { kind: 'equation-curve' }>;
+type EquationPreset = { id: string; label: string; shape: Omit<EquationCurveShape, 'kind'> };
+
+const EQUATION_PRESETS: readonly EquationPreset[] = [
+  {
+    id: 'cam',
+    label: 'Harmonic cam',
+    shape: {
+      mode: 'parametric',
+      xExpr: '20 * cos(t) + 4 * cos(3 * t)',
+      yExpr: '20 * sin(t) + 4 * sin(3 * t)',
+      tMin: 0,
+      tMax: 6.283185307,
+      rangeUnit: 'rad',
+      samples: 64,
+      close: 'none',
+    },
+  },
+  {
+    id: 'sine',
+    label: 'Sine plate',
+    shape: {
+      mode: 'explicit',
+      yExpr: '10 * sin(x / 10) + 16',
+      xMin: 0,
+      xMax: 62.83185307,
+      rangeUnit: 'mm',
+      samples: 64,
+      close: 'x-axis',
+    },
+  },
+  {
+    id: 'foil',
+    label: 'Teardrop foil',
+    shape: {
+      mode: 'parametric',
+      xExpr: '28 * (1 - cos(t))',
+      yExpr: '14 * sin(t) * (0.75 + 0.25 * cos(t))',
+      tMin: 0,
+      tMax: 6.283185307,
+      rangeUnit: 'rad',
+      samples: 64,
+      close: 'none',
+    },
+  },
+  {
+    id: 'cosh',
+    label: 'Hyperbolic arch',
+    shape: {
+      mode: 'explicit',
+      yExpr: '22 - 4 * cosh(x / 18)',
+      xMin: -25,
+      xMax: 25,
+      rangeUnit: 'mm',
+      samples: 48,
+      close: 'x-axis',
+    },
+  },
+];
+
+/** Parametric (x(t), y(t)) / explicit (y = f(x)) Equation Curve editor (#1325). */
+function EquationCurveSection({
+  s,
+  parameters,
+  onShape,
+  onError,
+}: {
+  s: EquationCurveShape | null;
+  parameters: Readonly<Record<string, number>>;
+  onShape(shape: SketchShape | null): void;
+  onError(e: string | null): void;
+}) {
+  const initial = s ?? ({ kind: 'equation-curve', ...EQUATION_PRESETS[0].shape } as EquationCurveShape);
+  const [mode, setMode] = useState<'parametric' | 'explicit'>(initial.mode);
+  const [xExpr, setXExpr] = useState(initial.xExpr ?? '20 * cos(t)');
+  const [yExpr, setYExpr] = useState(initial.yExpr);
+  const [minText, setMinText] = useState(String(initial.mode === 'parametric' ? (initial.tMin ?? 0) : (initial.xMin ?? 0)));
+  const [maxText, setMaxText] = useState(String(initial.mode === 'parametric' ? (initial.tMax ?? 6.283185307) : (initial.xMax ?? 60)));
+  const [rangeUnit, setRangeUnit] = useState<NonNullable<EquationCurveShape['rangeUnit']>>(
+    initial.rangeUnit ?? (initial.mode === 'parametric' ? 'rad' : 'mm'),
+  );
+  const [close, setClose] = useState<NonNullable<EquationCurveShape['close']>>(initial.close ?? 'none');
+  const [samplesText, setSamplesText] = useState(String(initial.samples ?? 64));
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!s) return;
+    setMode(s.mode);
+    if (s.mode === 'parametric' && s.xExpr !== undefined) setXExpr(s.xExpr);
+    setYExpr(s.yExpr);
+    setMinText(String(s.mode === 'parametric' ? (s.tMin ?? 0) : (s.xMin ?? 0)));
+    setMaxText(String(s.mode === 'parametric' ? (s.tMax ?? 6.283185307) : (s.xMax ?? 60)));
+    setRangeUnit(s.rangeUnit ?? (s.mode === 'parametric' ? 'rad' : 'mm'));
+    setClose(s.close ?? 'none');
+    setSamplesText(String(s.samples ?? 64));
+    setLocalError(null);
+  }, [s]);
+
+  useEffect(() => () => onError(null), [onError]);
+
+  const applyCandidate = (override?: Partial<{
+    mode: 'parametric' | 'explicit';
+    xExpr: string;
+    yExpr: string;
+    minText: string;
+    maxText: string;
+    rangeUnit: NonNullable<EquationCurveShape['rangeUnit']>;
+    close: NonNullable<EquationCurveShape['close']>;
+    samplesText: string;
+  }>) => {
+    const nextMode = override?.mode ?? mode;
+    const nextX = override?.xExpr ?? xExpr;
+    const nextY = override?.yExpr ?? yExpr;
+    const nextMinText = override?.minText ?? minText;
+    const nextMaxText = override?.maxText ?? maxText;
+    const nextUnit = override?.rangeUnit ?? rangeUnit;
+    const nextClose = override?.close ?? close;
+    const nextSamplesText = override?.samplesText ?? samplesText;
+
+    const minEval = evaluateNumericExpressionDetailed(nextMinText, parameters);
+    if (!minEval.ok) {
+      const msg = `${nextMode === 'parametric' ? 't min' : 'x min'}: ${minEval.error}`;
+      setLocalError(msg);
+      onError(msg);
+      return;
+    }
+    const maxEval = evaluateNumericExpressionDetailed(nextMaxText, parameters);
+    if (!maxEval.ok) {
+      const msg = `${nextMode === 'parametric' ? 't max' : 'x max'}: ${maxEval.error}`;
+      setLocalError(msg);
+      onError(msg);
+      return;
+    }
+    const parsedSamples = nextSamplesText.trim() === '' ? undefined : Number(nextSamplesText);
+    if (parsedSamples !== undefined && (!Number.isInteger(parsedSamples) || parsedSamples < 8 || parsedSamples > 512)) {
+      const msg = 'Samples must be an integer between 8 and 512.';
+      setLocalError(msg);
+      onError(msg);
+      return;
+    }
+
+    const candidate: EquationCurveShape = nextMode === 'parametric'
+      ? {
+          kind: 'equation-curve',
+          mode: 'parametric',
+          xExpr: nextX,
+          yExpr: nextY,
+          tMin: minEval.value,
+          tMax: maxEval.value,
+          rangeUnit: nextUnit,
+          ...(parsedSamples !== undefined ? { samples: parsedSamples } : {}),
+          close: nextClose,
+        }
+      : {
+          kind: 'equation-curve',
+          mode: 'explicit',
+          yExpr: nextY,
+          xMin: minEval.value,
+          xMax: maxEval.value,
+          rangeUnit: (nextUnit === 'deg' || nextUnit === 'rad' ? 'mm' : nextUnit),
+          ...(parsedSamples !== undefined ? { samples: parsedSamples } : {}),
+          close: nextClose,
+        };
+
+    if (!wellFormedEquationCurve(candidate)) {
+      const msg = 'Enter finite domain bounds and non-empty formulas.';
+      setLocalError(msg);
+      onError(msg);
+      return;
+    }
+    const ev = evaluateEquationCurveShape(candidate, parameters);
+    if (!ev.ok) {
+      setLocalError(ev.error);
+      onError(ev.error);
+      return;
+    }
+    setLocalError(null);
+    onError(null);
+    onShape(candidate);
+  };
+
+  const applyPreset = (preset: EquationPreset) => {
+    const p = preset.shape;
+    setMode(p.mode);
+    if (p.xExpr !== undefined) setXExpr(p.xExpr);
+    setYExpr(p.yExpr);
+    setMinText(String(p.mode === 'parametric' ? (p.tMin ?? 0) : (p.xMin ?? 0)));
+    setMaxText(String(p.mode === 'parametric' ? (p.tMax ?? 6.283185307) : (p.xMax ?? 60)));
+    const nextUnit = p.rangeUnit ?? (p.mode === 'parametric' ? 'rad' : 'mm');
+    setRangeUnit(nextUnit);
+    const nextClose = p.close ?? 'none';
+    setClose(nextClose);
+    const nextSamples = String(p.samples ?? 64);
+    setSamplesText(nextSamples);
+    applyCandidate({
+      mode: p.mode,
+      xExpr: p.xExpr,
+      yExpr: p.yExpr,
+      minText: String(p.mode === 'parametric' ? (p.tMin ?? 0) : (p.xMin ?? 0)),
+      maxText: String(p.mode === 'parametric' ? (p.tMax ?? 6.283185307) : (p.xMax ?? 60)),
+      rangeUnit: nextUnit,
+      close: nextClose,
+      samplesText: nextSamples,
+    });
+  };
+
+  const onEnterApply = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyCandidate();
+    }
+  };
+
+  return <>
+    <div className="card-title cad-scope-row" style={{ marginTop: 10 }}>
+      EQUATION CURVE <InfoTip title="Equation curve" desc="Parametric x(t), y(t) or explicit y = f(x) compiled into an exact cubic B-spline sketch profile." auditId="sketch-equation-help" />
+    </div>
+    <div className="flex flex-wrap gap-1" role="group" aria-label="Equation curve mode" style={{ marginBottom: 6 }}>
+      <button type="button" className={'chip' + (mode === 'parametric' ? ' on' : '')} aria-pressed={mode === 'parametric'}
+        onClick={() => {
+          const nextUnit = rangeUnit === 'mm' || rangeUnit === 'cm' || rangeUnit === 'm' || rangeUnit === 'in' || rangeUnit === 'ft' ? rangeUnit : 'rad';
+          setMode('parametric');
+          setRangeUnit(nextUnit);
+          if (s) applyCandidate({ mode: 'parametric', rangeUnit: nextUnit });
+        }}>Parametric (x(t), y(t))</button>
+      <button type="button" className={'chip' + (mode === 'explicit' ? ' on' : '')} aria-pressed={mode === 'explicit'}
+        onClick={() => {
+          const nextUnit = rangeUnit === 'deg' || rangeUnit === 'rad' ? 'mm' : rangeUnit;
+          const nextY = yExpr === EQUATION_PRESETS[0].shape.yExpr ? EQUATION_PRESETS[1].shape.yExpr : yExpr;
+          const nextMax = mode === 'parametric' && maxText === String(EQUATION_PRESETS[0].shape.tMax) ? '60' : maxText;
+          const nextClose = close === 'none' ? 'x-axis' : close;
+          setMode('explicit');
+          setRangeUnit(nextUnit);
+          setYExpr(nextY);
+          setMaxText(nextMax);
+          setClose(nextClose);
+          if (s) applyCandidate({ mode: 'explicit', yExpr: nextY, maxText: nextMax, rangeUnit: nextUnit, close: nextClose });
+        }}>Explicit y = f(x)</button>
+    </div>
+    <div className="flex flex-wrap gap-1" role="group" aria-label="Equation curve presets" style={{ marginBottom: 6 }}>
+      {EQUATION_PRESETS.map(p => (
+        <button key={p.id} type="button" className="chip" onClick={() => applyPreset(p)}>{p.label}</button>
+      ))}
+    </div>
+    {mode === 'parametric' ? <>
+      <label className={FIELD}><span>x(t)</span>
+        <Input aria-label="x(t) formula" value={xExpr} onChange={e => setXExpr(e.target.value)} onKeyDown={onEnterApply} />
+      </label>
+      <label className={FIELD}><span>y(t)</span>
+        <Input aria-label="y(t) formula" value={yExpr} onChange={e => setYExpr(e.target.value)} onKeyDown={onEnterApply} />
+      </label>
+    </> : (
+      <label className={FIELD}><span>f(x)</span>
+        <Input aria-label="f(x) formula" value={yExpr} onChange={e => setYExpr(e.target.value)} onKeyDown={onEnterApply} />
+      </label>
+    )}
+    <div className="pts" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 4 }}>
+      <label className={FIELD}><span>{mode === 'parametric' ? 't min' : 'x min'}</span>
+        <Input aria-label={mode === 'parametric' ? 't min' : 'x min'} value={minText} onChange={e => setMinText(e.target.value)} onKeyDown={onEnterApply} />
+      </label>
+      <label className={FIELD}><span>{mode === 'parametric' ? 't max' : 'x max'}</span>
+        <Input aria-label={mode === 'parametric' ? 't max' : 'x max'} value={maxText} onChange={e => setMaxText(e.target.value)} onKeyDown={onEnterApply} />
+      </label>
+    </div>
+    <label className={FIELD}><span>Unit</span>
+      <NativeSelect className={CONTROL} aria-label="Domain unit" value={rangeUnit}
+        onChange={e => {
+          const u = e.target.value as NonNullable<EquationCurveShape['rangeUnit']>;
+          setRangeUnit(u);
+          if (s) applyCandidate({ rangeUnit: u });
+        }}>
+        {mode === 'parametric' && <><option value="rad">rad</option><option value="deg">deg</option></>}
+        <option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option>
+      </NativeSelect>
+    </label>
+    <label className={FIELD}><span>Close</span>
+      <NativeSelect className={CONTROL} aria-label="Closure mode" value={close}
+        onChange={e => {
+          const c = e.target.value as NonNullable<EquationCurveShape['close']>;
+          setClose(c);
+          if (s) applyCandidate({ close: c });
+        }}>
+        <option value="none">None (periodic / open)</option>
+        <option value="chord">Chord to start</option>
+        <option value="x-axis">Close to X axis</option>
+        <option value="y-axis">Close to Y axis</option>
+      </NativeSelect>
+    </label>
+    <label className={FIELD}><span>Samples</span>
+      <Input aria-label="Curve samples" type="number" min={8} max={512} step={1} value={samplesText}
+        onChange={e => setSamplesText(e.target.value)} onKeyDown={onEnterApply} />
+    </label>
+    <Button type="button" variant="ghost" aria-label="Apply equation curve" onClick={() => applyCandidate()}>
+      {s ? 'Update curve' : 'Apply curve'}
+    </Button>
+    {localError && <p className="sk-band-err" role="alert">{localError}</p>}
+  </>;
 }
 /** A Bézier curve's control points (X, Y), applied on Enter or blur (D354). */
 function BezierSection({ s, onShape, onError }: { s: Extract<SketchShape, { kind: 'bezier' }>; onShape(shape: SketchShape | null): void; onError(e: string | null): void }) {

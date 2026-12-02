@@ -6,6 +6,11 @@
 // sketch, translate and rotate nodes; it computes no geometry of its own.
 import { refuse } from './refusal.js';
 import type { Vec3 } from './select.js';
+import {
+  evaluateEquationCurve,
+  type EquationCurveCloseMode,
+  type EquationCurveRangeUnit,
+} from '../sketch/equation-curve.js';
 
 export type Vec2 = readonly [number, number];
 
@@ -99,8 +104,18 @@ export class Location {
   get data(): { position: [number, number, number]; rotation: [number, number, number] } { return { position: [...this.position], rotation: [...this.rotation] }; }
 }
 
-/** One segment of a sketch loop, as both documents store it: from `start` to the next segment's start, straight or round `center`. */
-export type LoopSegment = { readonly kind: 'line'; readonly start: Vec2 } | { readonly kind: 'arc'; readonly start: Vec2; readonly center: Vec2; readonly direction: 'ccw' | 'cw' };
+/** One segment of a sketch loop, as both documents store it: from `start` to the next segment's start, straight, round `center`, or NURBS. */
+export type LoopSegment =
+  | { readonly kind: 'line'; readonly start: Vec2 }
+  | { readonly kind: 'arc'; readonly start: Vec2; readonly center: Vec2; readonly direction: 'ccw' | 'cw' }
+  | {
+      readonly kind: 'nurbs';
+      readonly start: Vec2;
+      readonly degree: number;
+      readonly knots: readonly number[];
+      readonly controlPoints: readonly Vec2[];
+      readonly weights?: readonly number[];
+    };
 
 /**
  * A sketch's profile, the fields its node carries (a node adds `kind: 'sketch'` and its id). `sideTags` (D86) give each
@@ -113,6 +128,19 @@ export type SketchData = (
   | { readonly profile: 'circle'; readonly center: Vec2; readonly radius: number }
   | { readonly profile: 'polygon'; readonly points: readonly Vec2[] }
   | { readonly profile: 'loop'; readonly segments: readonly LoopSegment[] }
+  | {
+      readonly profile: 'equation-curve';
+      readonly mode: 'parametric' | 'explicit';
+      readonly xExpr?: string;
+      readonly yExpr: string;
+      readonly tMin?: number;
+      readonly tMax?: number;
+      readonly xMin?: number;
+      readonly xMax?: number;
+      readonly rangeUnit?: EquationCurveRangeUnit;
+      readonly samples?: number;
+      readonly close?: EquationCurveCloseMode;
+    }
 ) & { readonly plane?: PlaneData; readonly sideTags?: { readonly outer: readonly string[] } };
 
 /** A finished, closed profile on a plane, ready for `extrude` or `revolve`. */
@@ -149,6 +177,38 @@ export class SketchStart {
   polygon(points: readonly Vec2[]): Sketch {
     if (!Array.isArray(points) || points.length < 3) throw refuse('VALUE', 'a polygon needs at least three points');
     return onPlane(this.plane, { profile: 'polygon', points: Array.from(points, (p, k) => vec2(`point ${k + 1}`, p)) }, points.length);
+  }
+  /** A closed Equation Curve (`(x(t), y(t))` or `y = f(x)`) evaluated to an exact cubic B-spline profile. */
+  equationCurve(o: {
+    mode?: 'parametric' | 'explicit';
+    xExpr?: string;
+    yExpr: string;
+    tMin?: number;
+    tMax?: number;
+    xMin?: number;
+    xMax?: number;
+    rangeUnit?: EquationCurveRangeUnit;
+    samples?: number;
+    close?: EquationCurveCloseMode;
+  }): Sketch {
+    record('equationCurve', o);
+    const mode = o.mode ?? (o.xExpr !== undefined ? 'parametric' : 'explicit');
+    const res = evaluateEquationCurve({ ...o, mode });
+    if (!res.ok) throw refuse('VALUE', res.error);
+    if (!res.result.closedProfile) throw refuse('VALUE', 'equationCurve sketch requires a closed profile (set close or matching endpoints)');
+    return onPlane(this.plane, {
+      profile: 'equation-curve',
+      mode,
+      ...(o.xExpr !== undefined ? { xExpr: o.xExpr } : {}),
+      yExpr: o.yExpr,
+      ...(o.tMin !== undefined ? { tMin: o.tMin } : {}),
+      ...(o.tMax !== undefined ? { tMax: o.tMax } : {}),
+      ...(o.xMin !== undefined ? { xMin: o.xMin } : {}),
+      ...(o.xMax !== undefined ? { xMax: o.xMax } : {}),
+      ...(o.rangeUnit !== undefined ? { rangeUnit: o.rangeUnit } : {}),
+      ...(o.samples !== undefined ? { samples: o.samples } : {}),
+      ...(o.close !== undefined ? { close: o.close } : {}),
+    }, res.result.segments.length);
   }
   /** A path of lines and arcs from a point; `close()` finishes it. */
   moveTo(point: Vec2): SketchPath { return new SketchPath(this.plane, vec2('moveTo', point), [], vec2('moveTo', point)); }

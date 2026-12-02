@@ -11,7 +11,7 @@ import type { SplineDef } from './spline';
 import type { EllipseDef } from './ellipse';
 
 /** `select` picks outline points and edges for constraints; `dimension` adds and edits dimensions. */
-export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | 'slot' | 'spline' | 'bezier' | 'ellipse' | 'trim' | 'extend' | 'split' | 'select' | 'dimension' | 'band';
+export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | 'slot' | 'spline' | 'bezier' | 'ellipse' | 'equation-curve' | 'trim' | 'extend' | 'split' | 'select' | 'dimension' | 'band';
 /** Polygon segment i runs from point i to i+1; bulges[i] ≠ 0 makes it an arc. `pending`: the newest arc follows the cursor. */
 /** `construction`: a reference drawn in the sketch (dashed): snapped to, but not part of the profile. */
 export type SketchShape = (
@@ -47,6 +47,20 @@ export type SketchShape = (
   | { kind: 'slot'; a: [number, number]; b: [number, number]; r: number }
   /** A Bézier curve from its control points (3 = quadratic, 4 = cubic): open, never part of a profile (sketch/bezier.ts). */
   | { kind: 'bezier'; poles: [number, number][] }
+  /** An Equation Curve (parametric x(t), y(t) or explicit y = f(x)), evaluated to exact cubic B-spline / NURBS segments (#1325). */
+  | {
+      kind: 'equation-curve';
+      mode: 'parametric' | 'explicit';
+      xExpr?: string;
+      yExpr: string;
+      tMin?: number;
+      tMax?: number;
+      xMin?: number;
+      xMax?: number;
+      rangeUnit?: 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'deg' | 'rad';
+      samples?: number;
+      close?: 'none' | 'chord' | 'x-axis' | 'y-axis';
+    }
 ) & {
   construction?: true;
   /**

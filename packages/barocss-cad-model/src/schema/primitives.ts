@@ -78,9 +78,22 @@ export const ArcLoopSegmentSchema = z.object({
   direction: z.enum(['ccw', 'cw']),
 }).strict();
 
+export const NurbsLoopSegmentSchema = z.object({
+  kind: z.literal('nurbs'),
+  start: Dim2Schema,
+  degree: z.number().int().min(1).max(5),
+  knots: z.array(FiniteNumberSchema).min(4),
+  controlPoints: z.array(Dim2Schema).min(2).max(16),
+  weights: z.array(PositiveNumberSchema).optional(),
+}).strict();
+
+export const EquationCurveRangeUnitSchema = z.enum(['mm', 'cm', 'm', 'in', 'ft', 'deg', 'rad']);
+export const EquationCurveCloseModeSchema = z.enum(['none', 'chord', 'x-axis', 'y-axis']);
+
 export const LoopSegmentSchema = z.discriminatedUnion('kind', [
   LineLoopSegmentSchema,
   ArcLoopSegmentSchema,
+  NurbsLoopSegmentSchema,
 ]);
 
 export const LoopSchema = z.array(LoopSegmentSchema).min(2);

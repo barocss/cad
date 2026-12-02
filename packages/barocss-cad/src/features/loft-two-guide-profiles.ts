@@ -223,6 +223,7 @@ function parseMixed(section: LoftSectionInput, index: number, fail: Fail): Parse
   loop.segments.forEach((g, gi) => {
     const from = loop.reversed ? m - 1 - gi : gi;
     if (g.kind === 'line') { src.push(from); raw.push({ kind: 'line', a: g.start, b: g.end }); return; }
+    if (g.kind !== 'arc') return fail(`need a mixed line-and-arc profile on section ${index + 1}`);
     const count = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
     for (let k = 0; k < count; k++) {
       src.push(from);
@@ -890,6 +891,7 @@ export function shiftFramedTwoGuideSection(
   const placed = (profile as readonly ProfileSegmentInput[]).map((segment): ProfileSegmentInput => {
     verifyPoint(segment.start[0], segment.start[1], 'mixed profile vertex');
     if (segment.kind === 'line') return { kind: 'line', start: [segment.start[0] + shift[0], segment.start[1] + shift[1]] };
+    if (segment.kind !== 'arc') return fail(`need a mixed line-and-arc profile on section ${index + 1}`);
     verifyPoint(segment.center[0], segment.center[1], 'mixed profile arc center');
     return {
       kind: 'arc',

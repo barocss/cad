@@ -10,3 +10,4 @@ export * from './sketch/settle';
 export * from './sketch/osnap';
 export * from './sketch/trim';
 export * from './sketch/dxfRead';
+export * from './sketch/equationCurve';
