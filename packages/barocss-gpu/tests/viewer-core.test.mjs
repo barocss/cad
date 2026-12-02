@@ -9,7 +9,7 @@ import { boxInFrustum, frustumPlanes, screenRect, transformBox } from '../dist/v
 import { clippedRay, clippedRayFull, fillVertexColors, keptBy, localPlane, nearestSegment, prepareGeometry, prepareScalars, rayTriangles, regionEntry, segmentInstances, vertexColors } from '../dist/viewer/geometry.js';
 import { packFrame, packOutput, parseColor, whiteBalance } from '../dist/viewer/lights.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_POINT, MAX_SPOT, MAX_SHADOWS, surfaceWGSL } from '../dist/viewer/shaders.js';
-import { clipBox, Viewer } from '../dist/viewer/viewer.js';
+import { clipBox, Geometry, Mesh, Viewer } from '../dist/viewer/viewer.js';
 import { studioEnvironment, STUDIO_ENVIRONMENTS } from '../dist/viewer/studio-env.js';
 
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps * Math.max(1, Math.abs(b));
@@ -746,4 +746,42 @@ test('#1151: viewer clipPlane / clipPlanes guard against NaN, Infinity, zero nor
   viewer.clipPlanes = null;
   assert.equal(viewer.clipPlane, null);
   assert.equal(renders, 2);
+});
+
+test('#1419: Mesh.visible setter ignores no-op writes and requests render only on actual transitions', () => {
+  let renders = 0;
+  const owner = Object.assign(Object.create(Viewer.prototype), {
+    requestRender() { renders++; },
+    sceneMoved() {},
+  });
+  const geometry = new Geometry(prepareGeometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }), owner);
+  const visibleMesh = new Mesh(geometry, owner, 1, {});
+  const hiddenMesh = new Mesh(geometry, owner, 2, { visible: false });
+  assert.equal(renders, 0);
+
+  // Redundant writes matching current state must not schedule a render.
+  visibleMesh.visible = true;
+  visibleMesh.visible = true;
+  hiddenMesh.visible = false;
+  hiddenMesh.visible = false;
+  assert.equal(visibleMesh.visible, true);
+  assert.equal(hiddenMesh.visible, false);
+  assert.equal(renders, 0);
+
+  // Genuine visibility transitions still request one render each.
+  visibleMesh.visible = false;
+  assert.equal(visibleMesh.visible, false);
+  assert.equal(renders, 1);
+  visibleMesh.visible = false;
+  assert.equal(renders, 1);
+
+  visibleMesh.visible = true;
+  assert.equal(visibleMesh.visible, true);
+  assert.equal(renders, 2);
+
+  hiddenMesh.visible = true;
+  assert.equal(hiddenMesh.visible, true);
+  assert.equal(renders, 3);
+  hiddenMesh.visible = true;
+  assert.equal(renders, 3);
 });
