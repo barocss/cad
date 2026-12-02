@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BarocssError,
+  CadOperationAbortError,
   emptyCadPart,
   evaluateCadPart,
   exportStep,
@@ -47,7 +49,7 @@ test('evaluateCadPart emits ordered progress events and aborts mid-operation via
         if (p.featureId === 'cut1') ac.abort('user cancelled evaluation');
       },
     }),
-    err => isAbortError(err) && err.name === 'AbortError' && /user cancelled/.test(err.message),
+    err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR' && /user cancelled/.test(err.message),
   );
   assert.ok(seen.includes('cut1'));
   assert.equal(seen.includes('fil1'), false);
@@ -90,7 +92,7 @@ test('evaluateCadPart aborts inside SubD feature evaluation', () => {
         if (p.stage === 'SubD') ac.abort();
       },
     }),
-    err => isAbortError(err) && err.name === 'AbortError',
+    err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR',
   );
   assert.ok(stages.includes('SubD'));
 });
@@ -118,7 +120,7 @@ test('importStep and importStepAssembly emit progress and abort mid-import on Ab
       signal: acPart.signal,
       onProgress: p => { if (p.stage === 'Parsing STEP') acPart.abort(); },
     }),
-    err => isAbortError(err) && err.name === 'AbortError',
+    err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR',
   );
 
   const asmText = exportStepAssembly({
@@ -138,7 +140,7 @@ test('importStep and importStepAssembly emit progress and abort mid-import on Ab
         if (p.stage === 'Importing STEP assembly') acAsm.abort();
       },
     }),
-    err => isAbortError(err) && err.name === 'AbortError',
+    err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR',
   );
   assert.ok(asmStages.includes('Importing STEP assembly'));
 });

@@ -29,3 +29,22 @@ test('R7.3a batch 1: a kernel error keeps its name, code, message and cause as w
   assert.throws(() => cad.evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 'a', kind: 'extrude', sketch: 'nope', height: 1 }] }),
     x => x instanceof cad.BarocssError && x.name === 'CadPartError' && x.code === 'REFERENCE' && x.message === 'a: sketch: no earlier feature nope');
 });
+
+test('CadOperationAbortError extends BarocssError while preserving AbortError identity and code', () => {
+  const aborted = new cad.CadOperationAbortError('user cancelled');
+  assert.ok(aborted instanceof cad.CadOperationAbortError);
+  assert.ok(aborted instanceof KernelError);
+  assert.ok(aborted instanceof cad.BarocssError);
+  assert.ok(aborted instanceof FacadeError);
+  assert.ok(aborted instanceof Error);
+  assert.equal(aborted.name, 'AbortError');
+  assert.equal(aborted.code, 'ABORT_ERR');
+  assert.equal(aborted.message, 'user cancelled');
+  assert.match(aborted.stack.split('\n')[0], /^AbortError: user cancelled$/);
+  assert.equal(cad.isAbortError(aborted), true);
+  assert.equal(Object.hasOwn(aborted, 'where'), false);
+  assert.equal(Object.hasOwn(aborted, 'details'), false);
+  assert.equal(Object.hasOwn(aborted, 'cause'), false);
+  assert.equal(new cad.CadOperationAbortError().message, 'Operation aborted');
+  assert.ok(cad.CAD_ERROR_CODES.includes('ABORT_ERR'));
+});

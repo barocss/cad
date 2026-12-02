@@ -1,4 +1,6 @@
 // Cooperative cancellation & progress reporting across heavy kernel operations (Fillet, SubD, Boolean, Shell, STEP import).
+import { KernelError } from './barocss-error.js';
+
 export interface CadOperationProgress {
   readonly stage: string;
   readonly completed: number;
@@ -8,10 +10,10 @@ export interface CadOperationProgress {
   readonly detail?: string;
 }
 
-export class CadOperationAbortError extends Error {
+export class CadOperationAbortError extends KernelError {
   readonly code = 'ABORT_ERR';
   constructor(message = 'Operation aborted') {
-    super(message);
+    super(message, { code: 'ABORT_ERR' });
     this.name = 'AbortError';
   }
 }

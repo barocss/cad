@@ -6,11 +6,20 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { isAbortError } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, isAbortError } from '@barocss/cad';
 import { emptyDoc, prefixDoc, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { MeshSender, type WireResult } from '@barocss/cad-model/engine/meshWire';
 import { EngineClient, type CadOperationProgress } from '../src/index';
+
+function isCadAbort(err: unknown, pattern: RegExp): boolean {
+  return isAbortError(err)
+    && err instanceof BarocssError
+    && err instanceof CadOperationAbortError
+    && err.name === 'AbortError'
+    && err.code === 'ABORT_ERR'
+    && pattern.test(err.message);
+}
 
 interface ObservedWorkerReply {
   readonly id: number;
@@ -186,7 +195,7 @@ test('separate worker thread: mid-flight progress abort stops worker computation
     preAborted.abort('pre-aborted');
     await assert.rejects(
       client.evaluate(doc32, 2, undefined, { signal: preAborted.signal }),
-      err => isAbortError(err) && /pre-aborted/.test(err.message),
+      err => isCadAbort(err, /pre-aborted/),
     );
 
     const r3 = await client.evaluate(doc32, 3);
@@ -216,7 +225,7 @@ test('separate worker thread: mid-flight progress abort stops worker computation
           if (seenProgress.length === 1) ac.abort('stop rev 2');
         },
       }),
-      err => isAbortError(err) && /stop rev 2/.test(err.message),
+      err => isCadAbort(err, /stop rev 2/),
     );
 
     assert.equal(seenProgress.length, 1, 'no progress should be delivered to caller after abort');
@@ -264,7 +273,7 @@ test('separate worker thread: preview, part slots, and queued cancels keep WireD
       signal: previewAc.signal,
       onProgress: () => previewAc.abort('cancel preview'),
     }),
-    err => isAbortError(err) && /cancel preview/.test(err.message),
+    err => isCadAbort(err, /cancel preview/),
   );
   assertCompleteBoxes(await client.preview(doc32, 3), 3, 32);
   assertCompleteBoxes(await client.preview(doc32, 4), 4, 32);
@@ -277,7 +286,7 @@ test('separate worker thread: preview, part slots, and queued cancels keep WireD
       signal: partAc.signal,
       onProgress: () => partAc.abort('cancel part'),
     }),
-    err => isAbortError(err) && /cancel part/.test(err.message),
+    err => isCadAbort(err, /cancel part/),
   );
   assertCompleteBoxes(await client.part(doc32, 7, 'read'), 7, 32);
 
@@ -297,9 +306,9 @@ test('separate worker thread: preview, part slots, and queued cancels keep WireD
         ac8.abort('cancel active rev 8');
       },
     }),
-    err => isAbortError(err) && /cancel active rev 8/.test(err.message),
+    err => isCadAbort(err, /cancel active rev 8/),
   );
-  await assert.rejects(p9, err => isAbortError(err) && /cancel queued rev 9/.test(err.message));
+  await assert.rejects(p9, err => isCadAbort(err, /cancel queued rev 9/));
 
   assertCompleteBoxes(await client.evaluate(doc32, 10), 10, 32);
   assertCompleteBoxes(await client.evaluate(doc32, 11), 11, 32);
@@ -364,7 +373,7 @@ test('EngineClient unpacks late result from a pre-cancel race without poisoning 
         signal: ac.signal,
         onProgress: () => ac.abort('race cancel'),
       }),
-      err => isAbortError(err) && /race cancel/.test(err.message),
+      err => isCadAbort(err, /race cancel/),
     );
 
     // Wait a tick so the late packed rev 2 message arrives before/alongside rev 3, in worker order.
