@@ -137,3 +137,115 @@ test('non-planar face and conflicting explicit axis remain refused in evaluateDo
   assert.equal(resAxis.ok, false);
   if (!resAxis.ok) assert.match(resAxis.error.detail, /not a flat face square to the hole's axis/);
 });
+
+test('Issue #1203: all-creased SubD cube exposes planar faces and supports blind, through, side, command build, undo/redo, and .bcad round-trip', async () => {
+  const { emptyDoc } = await import('../src/engine/doc');
+  const { evaluatePart } = await import('../src/engine/evaluate');
+  const { commandById } = await import('../src/app/commands');
+  const { encodeStudioFile, readStudioFile } = await import('../src/engine/container');
+  const { applyCommand, createCommandStack, redo, undo } = await import('../src/history/commandStack');
+
+  const h = 10;
+  const positions = [
+    -h, -h, 0,
+    h, -h, 0,
+    h, h, 0,
+    -h, h, 0,
+    -h, -h, 20,
+    h, -h, 20,
+    h, h, 20,
+    -h, h, 20,
+  ];
+  const faces = [
+    [0, 3, 2, 1],
+    [4, 5, 6, 7],
+    [0, 1, 5, 4],
+    [1, 2, 6, 5],
+    [2, 3, 7, 6],
+    [3, 0, 4, 7],
+  ];
+  const creases: [number, number][] = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+
+  const creasedDoc = withNode(emptyDoc(), { kind: 'subd', name: 's', cage: { positions, faces, creases } });
+  const baseEval = evaluateDoc(creasedDoc, 1);
+  assert.ok(baseEval.ok);
+  assert.equal(baseEval.bodies.length, 1);
+  const displayFaces = baseEval.bodies[0].mesh.faces;
+  assert.equal(displayFaces.length, 6);
+  for (const df of displayFaces) {
+    assert.equal(df.kind, 'plane', `${df.name} DisplayFace.kind should be plane`);
+    assert.equal(df.exact?.kind, 'plane', `${df.name} DisplayFace.exact.kind should be plane`);
+    assert.equal(df.analytic, true, `${df.name} DisplayFace.analytic should be true`);
+  }
+  const topFace = displayFaces.find(f => f.name === 'n0.patch1')!;
+  assert.ok(topFace, 'expected n0.patch1 display face');
+  assert.deepEqual(topFace.normal, [0, 0, 1]);
+
+  // Direct blind hole on n0.patch1, through-hole on n0.patch1, and side face hole on n0.patch2
+  const blindTop = withNode(creasedDoc, { kind: 'hole', parent: { node: 0, side: 'solid' }, axis: 'z', center: [0, 0], radius: 3, depth: 5, face: 'n0.patch1' });
+  assertStrictValidAndVolume(blindTop, 8000 - Math.PI * 9 * 5, 1e-3);
+
+  const throughTop = withNode(creasedDoc, { kind: 'hole', parent: { node: 0, side: 'solid' }, axis: 'z', center: [0, 0], radius: 3, face: 'n0.patch1' });
+  assertStrictValidAndVolume(throughTop, 8000 - Math.PI * 9 * 20, 1e-3);
+
+  const sideY = withNode(creasedDoc, { kind: 'hole', parent: { node: 0, side: 'solid' }, axis: 'y', center: [0, 10], radius: 2.5, depth: 5, face: 'n0.patch2' });
+  assertStrictValidAndVolume(sideY, 8000 - Math.PI * 6.25 * 5, 1e-3);
+
+  // Smooth curved SubD cube face remains non-planar and cleanly refused
+  const smoothDoc = withNode(emptyDoc(), { kind: 'subd', name: 's', cage: { positions, faces, creases: [] } });
+  const smoothEval = evaluateDoc(smoothDoc, 1);
+  assert.ok(smoothEval.ok);
+  for (const df of smoothEval.bodies[0].mesh.faces) {
+    assert.notEqual(df.kind, 'plane', `smooth ${df.name} must not be classified as plane`);
+  }
+  const smoothFaceName = smoothEval.bodies[0].mesh.faces[0].name;
+  assert.ok(smoothFaceName);
+  const badSmooth = evaluateDoc(
+    withNode(smoothDoc, { kind: 'hole', parent: { node: 0, side: 'solid' }, axis: 'z', center: [0, 0], radius: 3, depth: 5, face: smoothFaceName }),
+    1,
+  );
+  assert.equal(badSmooth.ok, false);
+  if (!badSmooth.ok) assert.match(badSmooth.error.detail, /not a flat face square to the hole's axis/);
+
+  // Studio Hole command: available + builds valid blind & counterbore holes on selected n0.patch1, Undo/Redo, and .bcad round-trip
+  const holeCmd = commandById('hole')!;
+  const ctx = {
+    doc: creasedDoc,
+    bodies: baseEval.bodies,
+    selection: { faces: [{ body: 0, face: topFace.index }], edges: [], bodies: [] },
+  };
+  assert.deepEqual(holeCmd.available?.(ctx), { ok: true });
+  const blindValues = { ...holeCmd.defaults!(ctx), type: 'blind', d: 6, depth: 5, x: 0, y: 0 };
+  const cmdBuilt = holeCmd.build!(ctx, blindValues);
+  assertStrictValidAndVolume(cmdBuilt, 8000 - Math.PI * 9 * 5, 1e-3);
+
+  const cbValues = { ...holeCmd.defaults!(ctx), type: 'counterbore', d: 4, cd: 8, ch: 3, tend: 'blind', depth: 12, x: 0, y: 0 };
+  const cbBuilt = holeCmd.build!(ctx, cbValues);
+  assertStrictValidAndVolume(cbBuilt, 8000 - (Math.PI * 16 * 3 + Math.PI * 4 * 9), 1e-2);
+
+  // CommandStack Undo/Redo restores base SubD cube and re-applies drilled hole cleanly
+  type StackDoc = import('../src/engine/doc').StudioDoc;
+  const stack0 = createCommandStack<StackDoc>(creasedDoc);
+  const stack1 = applyCommand<StackDoc>(stack0, () => cmdBuilt, 'Hole');
+  assert.equal(stack1.present.nodes.length, 2);
+  const stackUndone = undo(stack1);
+  assert.equal(stackUndone.present.nodes.length, 1);
+  assertStrictValidAndVolume(stackUndone.present, 8000, 1e-3);
+  const stackRedone = redo(stackUndone);
+  assert.equal(stackRedone.present.nodes.length, 2);
+  assertStrictValidAndVolume(stackRedone.present, 8000 - Math.PI * 9 * 5, 1e-3);
+
+  // .bcad save/open round-trip and full evaluatePart parity
+  const saved = encodeStudioFile(cmdBuilt);
+  const loaded = await readStudioFile(saved);
+  assert.ok('doc' in loaded, 'error' in loaded ? loaded.error : 'expected doc');
+  const partRes = evaluatePart(loaded.doc, 1);
+  assert.equal(partRes.ok, true);
+  if (partRes.ok) {
+    assert.ok(Math.abs((partRes.bodies[0].volume ?? 0) - (8000 - Math.PI * 9 * 5)) < 1e-3);
+  }
+});

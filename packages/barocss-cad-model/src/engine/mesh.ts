@@ -439,12 +439,14 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     // (A mesh region that is flat shows as a plane: sketches and mates take it; a curved one as curved, no radius.)
     const rootKind = meshFace.get(root)!.kind, nativeFace = faceById.get(root)!;
     const flatRegion = rootKind === 'facet' && faceGeometry(nativeFace).kind === 'plane';
+    const flatNurbs = rootKind !== 'planar' && rootKind !== 'facet' && brep.source.family !== 'drafted-extrusion'
+      && members.every(id => { const m = faceById.get(id)!; return m.surface.kind === 'surface' && faceGeometry(m).kind === 'plane'; });
     // Drafted extrusion walls may have a trapezoidal planar chart. The planar tessellator
     // accepts parallelograms only, so classify these unmerged faces from the native support.
     const drafted = rootKind !== 'planar' && rootKind !== 'facet' && members.length === 1 && brep.source.family === 'drafted-extrusion'
       ? faceGeometry(nativeFace) : undefined;
     const draftedPlane = drafted?.kind === 'plane' ? drafted : undefined;
-    addFace(b, root, names.length === 1 ? names[0] : members.map(m => nameOf.get(m)!).join('+'), rootKind === 'planar' || flatRegion ? 'plane' : 'curved', pos, nor, idx);
+    addFace(b, root, names.length === 1 ? names[0] : members.map(m => nameOf.get(m)!).join('+'), rootKind === 'planar' || flatRegion || flatNurbs ? 'plane' : 'curved', pos, nor, idx);
     const radialBore = radialBoreMembers && members.length === 2 && names.length === 1 && names[0].endsWith('.side0') &&
       members.every(id => nameOf.get(id) === names[0] + '#1' || nameOf.get(id) === names[0] + '#2');
     if ((brep.source.family === 'prismatic-solid' || radialBore) && members.length > 1 && rootKind !== 'planar' && rootKind !== 'facet') {

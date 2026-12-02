@@ -1,9 +1,7 @@
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { surfaceOf } from '../brep/analytic-surface.js';
 import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { linearToleranceMM } from '../numeric-policy.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -108,10 +106,6 @@ export function isStraightCurve(curve: Curve): boolean {
 export function geoOf(face: Brep['faces'][number], scaleMM: number): Geo {
   const g = faceGeometry(face, scaleMM), S = face.surface;
   if (g.kind !== 'other' || S.kind !== 'surface') return g;
-  if (S.degreeU >= 2 && S.degreeV >= 2) {
-    const surf = surfaceOf(face, linearToleranceMM(scaleMM) * 10, true);
-    if (surf.kind === 'plane') return { kind: 'plane', o: surf.o, n: surf.n };
-  }
   const R = revolutionOf(S, scaleMM);
   if (!R) return g;
   // Which side is out: the parametric normal at the patch's middle (∂u × ∂v, turned by the face's sense).

@@ -16,7 +16,8 @@ import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadP
 //                    by its two faces. Chamfers and fillets select edges by these names, so a selection
 //                    survives parameter edits that keep the topology.
 //   references       `id` (all parts of a feature) or `id/k` (part k: the sides of a split)
-import { BrepError, checkBrep, isFacetFace, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, type Brep, type BrepCheckReport, type BrepFace } from '../brep/brep-core.js';
+import { geometryScaleMM } from '../numeric-policy.js';
 import { LINEAGE_PART_FEATURE_KINDS, PATTERN_PART_FEATURE_KINDS, resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, prismaticFromProfile, isPrismaticSolidError, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { unitNamedField } from '../document/unit-named.js';
@@ -198,6 +199,10 @@ function clearanceAbove(brep: Brep, k: number, dir: 1 | -1, face: number, c: XY,
 type HoleStart =
   | { readonly kind: 'cardinal'; readonly axis: CadPartAxis; readonly k: number; readonly at: number; readonly side: 'min' | 'max' }
   | { readonly kind: 'oblique'; readonly origin: Point; readonly uAxis: Point; readonly vAxis: Point; readonly normal: Point; readonly planeDist: number };
+function holeFaceGeometry(face: BrepFace) {
+  const scaleMM = face.surface.kind === 'surface' ? Math.max(1, geometryScaleMM(...face.surface.controlPoints)) : 1;
+  return faceGeometry(face, scaleMM);
+}
 /**
  * Resolve a named planar face of a body for a hole (D148, #1168).
  * When `explicitAxis` is provided, the face must be planar and square to that coordinate axis.
@@ -211,7 +216,7 @@ function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartAxis | n
   if (!matched.length) return fail('REFERENCE', `no face ${name} on the target`);
   let baseOrigin: Point | null = null, baseNormal: Point | null = null;
   for (const face of matched) {
-    const g = faceGeometry(face);
+    const g = holeFaceGeometry(face);
     if (g.kind !== 'plane') {
       return fail('SELECTION', explicitAxis !== null ? `${name} is not a flat face square to the hole's axis` : `${name} is not a flat face`);
     }
@@ -1362,7 +1367,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           if (named !== null) {
             const match = targetBrep.faces.find(x => x.name === named || (x.name ?? '').split('#')[0] === named);
             if (!match) return fail('REFERENCE', `no face ${named} on the target`);
-            const g = faceGeometry(match);
+            const g = holeFaceGeometry(match);
             if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
             faceAt = dot(sub(g.o, o), n);
             faceSide = dot(g.n, n) > 0 ? 'max' : 'min';
