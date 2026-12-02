@@ -3,7 +3,7 @@ import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { threadSolid } from '../machine/thread-solid.js';
+import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../machine/thread-solid.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -221,6 +221,21 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const target = solids(f.target, 'target'), name = f.face, p = dim(f.pitch as CadPartDim, 'pitch', true);
       const nominal = f.diameter === undefined ? null : dim(f.diameter as CadPartDim, 'diameter', true), want = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
       const end = f.end ?? '+', relief = f.relief === undefined ? p : dim(f.relief as CadPartDim, 'relief'), clearance = f.clearance === undefined ? null : dim(f.clearance as CadPartDim, 'clearance');
+      const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
+      const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
+      let toleranceClass: string | undefined;
+      if (f.toleranceClass !== undefined) {
+        if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
+          fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
+        }
+        toleranceClass = f.toleranceClass.trim();
+      }
+      if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
+        fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
+      }
+      if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
+        fail('PARAMETER', `[THREAD_START_OFFSET] startOffset must be non-negative`);
+      }
       if (typeof name !== 'string' || !name) fail('INPUT', 'face must name a cylindrical face');
       if (end !== '+' && end !== '-') fail('INPUT', "end must be '+' or '-'");
       const hand = f.hand ?? 'right';
@@ -260,9 +275,13 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const outward = corners.some(q => radial(q) > R + tol), flat = faces.length > 0 && faces.every(x => { const h = faceGeometry(x); return h.kind === 'plane' && Math.abs(Math.abs(dot(h.n, a)) - 1) <= 1e-9; });
           return { outward, flat };
         });
-        const span = want ?? L;
-        if (span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] the thread's length ${+span.toPrecision(9)} is longer than the face (${+L.toPrecision(9)})`);
-        const r0 = end === '+' ? t1 - span : t0, r1 = end === '+' ? t1 : t0 + span;
+        if (startOffset > L + tol || L - startOffset < p - tol) {
+          fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} leaves less than one pitch on face length ${+L.toPrecision(9)}`);
+        }
+        const avail = L - startOffset;
+        const span = want ?? avail;
+        if (startOffset + span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
+        const r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset, r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
         // A range end on a face end takes that end's kind; one inside the face meets the face going on (outward-free, not flat).
         const kindAt = (t: number) => { const side = atEnd(t); return side < 0 ? { outward: false, flat: false } : beyond[side]; };
         const ends = [kindAt(r0), kindAt(r1)], external = g.out === 1;
@@ -270,11 +289,10 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const e1 = Math.abs(a[2] - 1) <= 1e-15 ? [1, 0, 0] as Point : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a)), e2 = cross(a, e1);
         const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], o = [g.c[0], g.c[1], g.c[2]];
         const local = (s: Solid) => affine(s, m, o);
-        const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => local({ kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }], ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}), height: hi - lo, from: lo, tag }) });
         const rod = (d: number, lo: number, hi: number, clear = 0) => {
           if (!(hi - lo >= p - tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] the thread would be ${+(hi - lo).toPrecision(9)} mm long: at least a pitch (${p}) is needed`);
           let made: Brep;
-          try { made = threadSolid({ id: at, diameter: d, pitch: p, center: [0, 0], seat: hi, length: hi - lo, form: 'helical', clearance: clear }); }
+          try { made = threadSolid({ id: at, diameter: d, pitch: p, center: [0, 0], seat: hi, length: hi - lo, form: 'helical', clearance: clear, flankAngleDeg: flankAngle }); }
           catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
           // (A left-hand thread: the right-hand rod mirrored through a plane holding its axis.)
           const s = local(hand === 'left' ? affine({ kind: 'brep', brep: made! }, [-1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0, 0]) : { kind: 'brep', brep: made! });
@@ -282,6 +300,16 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         };
         const close = (got: number, expected: number, scaleOf: number) => Math.abs(got - expected) <= 1e-7 * Math.max(expected, scaleOf);
         const before = exactVolume(source);
+        const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => local({ kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }], ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}), height: hi - lo, from: lo, tag }) });
+        const threadMeta = (diam: number) => ({
+          diameter: diam,
+          pitch: p,
+          flankAngle,
+          startOffset,
+          ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+          hand: hand as 'right' | 'left',
+          external,
+        });
         if (!external) {
           if (nominal === null) fail('INPUT', 'a thread in a hole needs its nominal diameter: the hole is its tap drill');
           const d = nominal!;
@@ -292,11 +320,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const tap = rod(d, r0 - (ends[0].outward ? p : 0), r1 + (ends[1].outward ? p : 0), clearance ?? 0.04);
           const out = boolean(filled, tap.solid, 'difference', at), taken = exactVolume(filled) - exactVolume(out), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
           if (pieces !== 1 || !close(taken, tap.area * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread in ${name} would take ${+taken.toPrecision(9)} mm³, not the ${+(tap.area * span).toPrecision(9)} its length holds: something stands past the hole's ends`);
-          return one(out);
+          return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(d) }] };
         }
         if (clearance !== null) fail('INPUT', `the clearance goes in the hole: a shaft's thread (${name}) is the bolt's own`);
         if (nominal !== null && Math.abs(nominal - 2 * R) > tol) fail('PARAMETER', `[FACE_THREAD_SIZE] a thread on a ${+(2 * R).toPrecision(9)} mm shaft is M${+(2 * R).toPrecision(9)}, not M${nominal}`);
-        const core = R - 0.8 * p;
+        const H = threadFundamentalHeight(p, flankAngle), rMin = R - (5 * H) / 8;
+        const core = Math.min(R - 0.8 * p, rMin - 0.25 * p);
         if (!(core > 0)) fail('PARAMETER', `[FACE_THREAD_SIZE] a ${p} mm pitch is too coarse for a ${+(2 * R).toPrecision(9)} mm shaft`);
         // A flat free end takes the thread to it; any other end leaves a relief groove at the core.
         const free = ends.map(e => !e.outward && e.flat), w = free.map(x => x ? 0 : relief);
@@ -306,7 +335,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const thread = rod(2 * R, r0 + w[0], r1 - w[1]), length = r1 - w[1] - r0 - w[0];
         const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
         if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
-        return one(out);
+        return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R) }] };
       };
     }
     case 'draft': {

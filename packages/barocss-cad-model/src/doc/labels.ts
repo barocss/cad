@@ -131,6 +131,9 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
+    case 'transform-face': return node.mode === 'translate'
+      ? `Move face × ${node.faces.length}`
+      : `Rotate face ${node.angle !== undefined ? n(node.angle) + '° ' : ''}× ${node.faces.length}`;
     case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}`;
     case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;

@@ -179,7 +179,21 @@ export type CadPartFeature = Base & (
    * short of an end that is not a flat free end (a shoulder, a chamfer, the face going on). Each step's volume is
    * checked, so material in the way (a thin wall, a key) refuses rather than builds.
    */
-  | { readonly kind: 'face-thread'; readonly target: string; readonly face: string; readonly pitch: CadPartDim; readonly diameter?: CadPartDim; readonly length?: CadPartDim; readonly end?: '+' | '-'; readonly relief?: CadPartDim; readonly clearance?: CadPartDim; readonly hand?: 'right' | 'left' }
+  | {
+    readonly kind: 'face-thread';
+    readonly target: string;
+    readonly face: string;
+    readonly pitch: CadPartDim;
+    readonly diameter?: CadPartDim;
+    readonly length?: CadPartDim;
+    readonly end?: '+' | '-';
+    readonly relief?: CadPartDim;
+    readonly clearance?: CadPartDim;
+    readonly hand?: 'right' | 'left';
+    readonly flankAngle?: CadPartDim;
+    readonly toleranceClass?: string;
+    readonly startOffset?: CadPartDim;
+  }
   /**
    * A face fillet of constant `radius` between two planar faces that need not touch (a step, a chamfer or a groove
    * between them is replaced): the round tangent to both, along their planes' meeting line, over the length both run
@@ -354,6 +368,18 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'replace-face'; readonly target: string; readonly face: string; readonly plane: { readonly origin: Point; readonly normal: Point }; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Heal a sole circular through bore in a rectangular plate or a full-height concave fillet in a straight L prism or two-plate L bracket. Select one exact native face name. */
   | { readonly kind: 'delete-face'; readonly target: string; readonly face: string; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Translate or rotate one or more selected solid faces about a pivot point and axis, re-intersecting adjacent faces cleanly. */
+  | {
+    readonly kind: 'transform-face';
+    readonly target: string;
+    readonly faces: readonly string[];
+    readonly mode: 'translate' | 'rotate';
+    readonly offset?: CadPartPoint3;
+    readonly pivot?: CadPartPoint3;
+    readonly axis?: CadPartPoint3 | CadPartAxis;
+    readonly angle?: CadPartDim;
+    readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+  }
   /**
    * D149: one face of a part split along NURBS curves lying on it (`curves`, mm), or along its isocline n·d = 0 for the pull
    * `pull`; the face by name (a base name naming one face). The pieces are named `<face>#1`, `<face>#2` … (an isocline's +
@@ -598,7 +624,13 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'pin'; readonly shaft: string; readonly hole: number; readonly diameter?: CadPartDim; readonly length?: CadPartDim; readonly fit?: boolean }
   | { readonly kind: 'thread'; readonly diameter: CadPartDim; readonly pitch: CadPartDim; readonly center?: CadPartPoint2; readonly seat?: CadPartDim; readonly length?: CadPartDim; readonly hex?: { readonly across: CadPartDim; readonly height: CadPartDim; readonly internal?: boolean };
     /** `helical` (B-spline faces `.thread#k`, `.end`, `.seat`, `.head`, `.hex0–5`…) or `faceted` (`.facet${k}`). Left out: faceted, the form documents written before helical became the default keep (their names keep resolving). New documents write `helical`. */
-    readonly form?: 'faceted' | 'helical' }
+    readonly form?: 'faceted' | 'helical';
+    /** Included flank angle in degrees (default 60 per ISO 68-1; e.g. 90 for 3D-printable 45° overhang flanks). */
+    readonly flankAngle?: CadPartDim;
+    /** Optional ISO metric tolerance class metadata (e.g. 'M8-6g', 'M8-6H'). */
+    readonly toleranceClass?: string;
+    /** Smooth unthreaded start offset from the start end face (mm >= 0). */
+    readonly startOffset?: CadPartDim }
   /**
    * A body in several pieces (a cut right through it) as one part per piece, `id/0`, `id/1` … in the
    * order of its B-rep's bodies; refused for a body in one piece.
@@ -700,7 +732,17 @@ export type CadPartFeature = Base & (
    * `rho` in (0, 1) (0.5 a parabola, less flatter, more fuller); `g2`, curvature-continuous with the faces, `tension` in
    * (0, 1) (0.5 when left out). Not circular: the rolling ball's chains, not where it rolls round or onto an edge.
    */
-  | { readonly kind: 'fillet'; readonly target: string; readonly edges: readonly string[]; readonly radius?: CadPartDim; readonly radii?: readonly { readonly at: CadPartPoint3; readonly radius: CadPartDim; readonly atEnd?: true; readonly fraction?: number }[]; readonly section?: { readonly kind: 'circular' } | { readonly kind: 'conic'; readonly rho: number } | { readonly kind: 'g2'; readonly tension?: number }; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | {
+    readonly kind: 'fillet';
+    readonly target: string;
+    readonly edges: readonly string[];
+    readonly radius?: CadPartDim;
+    readonly radii?: readonly { readonly at: CadPartPoint3; readonly radius: CadPartDim; readonly atEnd?: true; readonly fraction?: number }[];
+    readonly section?: { readonly kind: 'circular' } | { readonly kind: 'conic'; readonly rho: number } | { readonly kind: 'g2'; readonly tension?: number };
+    readonly keepTopEdge?: boolean;
+    readonly rollOver?: boolean;
+    readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+  }
 );
 /**
  * A sheet's K (R12.4, D120): one `kFactor` for every bend, or a `bendTable` (rows of T, R, angle → K, BA or BD, each
@@ -837,6 +879,17 @@ export interface CadPartOutput {
   readonly gusset?: GussetReport; readonly endCap?: EndCapReport;
   /** A fillet weld bead's report (FRk2, D166): its joint, leg, seam and volume. */
   readonly bead?: BeadReport;
+  /** Thread form, start offset, and optional ISO tolerance class metadata on threaded parts/faces. */
+  readonly thread?: CadPartThreadMetadata;
+}
+export interface CadPartThreadMetadata {
+  readonly diameter: number;
+  readonly pitch: number;
+  readonly flankAngle: number;
+  readonly startOffset: number;
+  readonly toleranceClass?: string;
+  readonly hand: 'right' | 'left';
+  readonly external?: boolean;
 }
 export interface CadPartCurveOutput {
   readonly id: string;
@@ -914,6 +967,7 @@ export interface Part {
   /** A gusset's placement as built (FRk2: its beads): its plane's frame and corner, its legs, clip, thickness and offset. */
   readonly gussetPlace?: GussetPlaced;
   readonly bead?: BeadReport;
+  readonly thread?: CadPartThreadMetadata;
 }
 /** A rack as placed: its pitch line from `origin` along `angle` (radians); the gear it meshes with, if any. */
 export interface RackPlacement { readonly spec: SpurRackSpec; readonly origin: XY; readonly angle: number; readonly from: number; readonly meshesWith?: string; readonly driver?: GearPlacement }

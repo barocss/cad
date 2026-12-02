@@ -230,6 +230,8 @@ export const FilletNodeSchema = NodeExtrasSchema.extend({
   radius: DimSchema.optional(),
   radii: FilletRadiiSchema.optional(),
   section: FilletSectionSchema.optional(),
+  keepTopEdge: z.boolean().optional(),
+  rollOver: z.boolean().optional(),
 }).refine(
   node => node.radius !== undefined || node.radii !== undefined,
   { message: 'Fillet requires either radius or radii.' },
@@ -372,6 +374,20 @@ export const DeleteFaceNodeSchema = NodeExtrasSchema.extend({
   parent: BodyRefSchema,
   faces: z.tuple([z.string().min(1)]),
 });
+
+export const TransformFaceNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('transform-face'),
+  parent: BodyRefSchema,
+  faces: z.array(z.string().min(1)).min(1),
+  mode: z.enum(['translate', 'rotate']),
+  offset: Dim3Schema.optional(),
+  pivot: Dim3Schema.optional(),
+  axis: z.union([Dim3Schema, AxisSchema]).optional(),
+  angle: DimSchema.optional(),
+}).refine(
+  node => node.mode === 'translate' ? node.offset !== undefined : (node.axis !== undefined && node.angle !== undefined),
+  { message: 'transform-face translate requires offset; rotate requires axis and angle.' },
+);
 
 export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-base'),
@@ -567,6 +583,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
+  TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
   TabAndSlotNodeSchema,

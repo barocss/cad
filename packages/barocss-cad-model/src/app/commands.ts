@@ -3,7 +3,7 @@ import { eligibleFillPatternRegions, fillFeaturePatternProblem, fillRegionSnapsh
 import { appendMirrorRecipe, mirrorRecipeValues } from './mirrorRecipe';
 import { bodyPatternCommands } from './bodyPatternCommands';
 import { splitOutputSide } from '../engine/splitOutput';
-import { blindDrillPointHeight } from '@barocss/cad';
+import { blindDrillPointHeight, parseThreadToleranceClass } from '@barocss/cad';
 import type { FillFeaturePatternRegion } from '@barocss/cad/api';
 import { curveFeaturePatternProblem, eligibleCurvePatternPaths, type CurveFeaturePatternPath } from '../engine/curveFeaturePattern';
 // Commands are driven by the current selection. Each one says whether it applies (and why not),
@@ -12,6 +12,7 @@ import { profileCommands, type ExtrudeJoinEvidence } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
+import { transformFaceCommand } from './transformFaceCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
 import { sheetCommands } from './sheetCommands';
@@ -551,11 +552,32 @@ const THREAD_CLEARANCE = 0.04;
 export function buildFaceThread(ctx: Ctx, v: Values): StudioDoc {
   const t = threadFaceOf(ctx); if (typeof t === 'string') throw refusal('THREAD_PICK', t);
   const pitch = Number(v.pitch), d = Number(v.d), length = Number(v.len ?? 0), relief = v.relief === undefined ? undefined : Number(v.relief), clear = v.clear === undefined ? THREAD_CLEARANCE : Number(v.clear), end = v.end === '-' ? '-' : '+', hand = v.hand === undefined ? 'right' : v.hand;
+  const flankAngle = v.flankAngle === undefined ? undefined : Number(v.flankAngle);
+  const startOffset = v.startOffset === undefined ? undefined : Number(v.startOffset);
+  let toleranceClass: string | undefined;
+  if (v.toleranceClass !== undefined && String(v.toleranceClass).trim() !== '') {
+    const raw = String(v.toleranceClass).trim();
+    if (!parseThreadToleranceClass(raw)) throw refusal('VALUE', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${raw}"`);
+    toleranceClass = raw;
+  }
   if (!(Number.isFinite(pitch) && pitch > 0)) throw refusal('VALUE', 'A thread\'s pitch is a positive length.');
   if (!t.external && !(Number.isFinite(d) && d > 0)) throw refusal('VALUE', 'A thread in a hole needs its nominal diameter.');
   if (hand !== 'right' && hand !== 'left') throw refusal('VALUE', 'A thread\'s hand is right or left.');
   if (!(Number.isFinite(length) && length >= 0) || (relief !== undefined && !(Number.isFinite(relief) && relief >= 0)) || !(Number.isFinite(clear) && clear >= 0)) throw refusal('VALUE', 'A thread\'s length, relief and clearance are not negative.');
-  return withNode(ctx.doc, { kind: 'face-thread', parent: refOf(t.body), face: t.face, pitch, ...(!t.external || (Number.isFinite(d) && Math.abs(d - 2 * t.radius) > 1e-9 * Math.max(1, d)) ? { diameter: d } : {}), ...(length > 0 ? { length } : {}), ...(end === '-' ? { end } : {}), ...(t.external && relief !== undefined && relief !== pitch ? { relief } : {}), ...((!t.external && clear !== THREAD_CLEARANCE) || (t.external && v.clear !== undefined) ? { clearance: clear } : {}), ...(hand === 'left' ? { hand: 'left' as const } : {}) });
+  if (flankAngle !== undefined && !(Number.isFinite(flankAngle) && flankAngle > 0 && flankAngle < 180)) throw refusal('VALUE', '[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0° and 180°.');
+  if (startOffset !== undefined && !(Number.isFinite(startOffset) && startOffset >= 0)) throw refusal('VALUE', '[THREAD_START_OFFSET] startOffset must be non-negative.');
+  return withNode(ctx.doc, {
+    kind: 'face-thread', parent: refOf(t.body), face: t.face, pitch,
+    ...(!t.external || (Number.isFinite(d) && Math.abs(d - 2 * t.radius) > 1e-9 * Math.max(1, d)) ? { diameter: d } : {}),
+    ...(length > 0 ? { length } : {}),
+    ...(end === '-' ? { end } : {}),
+    ...(t.external && relief !== undefined && relief !== pitch ? { relief } : {}),
+    ...((!t.external && clear !== THREAD_CLEARANCE) || (t.external && v.clear !== undefined) ? { clearance: clear } : {}),
+    ...(hand === 'left' ? { hand: 'left' as const } : {}),
+    ...(flankAngle !== undefined && Math.abs(flankAngle - 60) > 1e-9 ? { flankAngle } : {}),
+    ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+    ...(startOffset !== undefined && startOffset > 0 ? { startOffset } : {}),
+  });
 }
 
 const allCommands: Command[] = [
@@ -882,9 +904,11 @@ const allCommands: Command[] = [
         { key: 'shape', label: 'Section', kind: 'choice', options: [{ value: 'circular', label: 'Circular' }, { value: 'conic', label: 'Conic' }, { value: 'g2', label: 'Curvature (G2)' }] },
         { key: 'rho', label: 'Rho', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'conic' },
         { key: 'tension', label: 'Tension', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'g2' },
+        { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: [{ value: 'no', label: 'Strict' }, { value: 'yes', label: 'Roll over step' }] },
+        { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: [{ value: 'no', label: 'Off' }, { value: 'yes', label: 'Keep edge' }] },
       ];
     },
-    defaults: () => ({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5 }),
+    defaults: () => ({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no' }),
     steps: edgeSteps,
     handles: (ctx, v) => edgeHandle(ctx, 'radius', Number(v.radius), 'fillet',
       Number(v.endRadius ?? 0) === 0 && (!v.stationMode || v.stationMode === 'ends') && (!v.shape || v.shape === 'circular')),
@@ -894,6 +918,9 @@ const allCommands: Command[] = [
       if (!Number.isFinite(endRadius) || endRadius < 0)
         throw refusal('VALUE', 'Set an end radius of 0 or greater. Use 0 for the same radius.');
       const section = sectionOf(v), shaped = section ? { section } : {};
+      const keepTopEdge = (v as Record<string, unknown>).keepTopEdge === true || v.keepTopEdge === 'yes';
+      const rollOver = (v as Record<string, unknown>).rollOver === true || v.rollOver === 'yes';
+      const cliff = { ...(keepTopEdge ? { keepTopEdge: true } : {}), ...(rollOver ? { rollOver: true } : {}) };
       if (v.stationMode === 'interior' || v.stationMode === 'two-interior') {
         const [edge] = edges;
         if (ctx.selection.edges.length !== 1 || edges.length !== 1 || names.length !== 1 || !(edge.nativeLine || edge.nativeFinishLine))
@@ -911,15 +938,15 @@ const allCommands: Command[] = [
         const stations = controls.map(control => ({ ...control, at: a.map((x, i) => x + (b[i] - x) * control.fraction) as V3 }));
         return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [
           { at: a, radius: r, atEnd: true }, ...stations, { at: b, radius: r1 || r, atEnd: true },
-        ], ...shaped });
+        ], ...shaped, ...cliff });
       }
       // (An end radius: the radius varies along the picked chain from its start to its end, R10.5, D100.)
       if (r1 > 0) {
         const ends = chainEnds(edges);
         if (!ends) throw refusal('FILLET_CHAIN', 'A varying radius needs the picked edges to form one open chain: its two ends take the two radii.');
-        return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [{ at: ends[0], radius: r, atEnd: true }, { at: ends[1], radius: r1, atEnd: true }], ...shaped });
+        return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [{ at: ends[0], radius: r, atEnd: true }, { at: ends[1], radius: r1, atEnd: true }], ...shaped, ...cliff });
       }
-      return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, ...shaped });
+      return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, ...shaped, ...cliff });
     },
   },
   // (R9, D85: a mesh body simplified; its faces keep their regions and names, its report in the body's notes.)
@@ -1261,6 +1288,7 @@ const allCommands: Command[] = [
   ...enclosureCommands,
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
+  transformFaceCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
 export function subdNodeOf(ctx: Ctx): number | null {

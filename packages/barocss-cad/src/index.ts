@@ -412,7 +412,7 @@ export { shaftSolid, shaftError, isShaftError, type ShaftSpec, type ShaftStep, t
 export { fitTableProblem, lookupFit, fitLimits, checkFit, isHoleClass, FitError, type FitErrorCode, type FitSource, type FitRow, type FitTable, type FitLimit, type FitLimits, type FitFace, type FitCondition, type FitCheck } from './machine/fits.js';
 export { helicalSweep, compressionSpring, hookedSpring, springDimensions, springSolidPitch, springError, isSpringError, type HookedSpringSpec, type HookedSpringDimensions, type HookedSpringReport, type HelicalRun, type HelicalSweepSpec, type HelicalSweepResult, type SpringSpec, type SpringDimensions, type SpringReport, type SpringDiagnostic, type SpringDiagnosticCode } from './machine/spring.js';
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
-export { isoThreadRadius, threadSolid, type ThreadSolidRequest } from './machine/thread-solid.js';
+export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './machine/thread-solid.js';
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
 export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
@@ -457,6 +457,8 @@ export type { MassInertiaAxis } from './brep/axis-inertia.js';
 export { evaluateCadPart, evaluateCadPartAsync, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, reevaluateAsync, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
 export { resolveCadPartDim, cadPartDimParameters, isCadPartDimLinear, isCadPartDimExpr, isCadPartDimObject, type CadPartDimLinear, type CadPartDimExpr } from './part/part-dim.js';
 export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartCurveOutput, CadPartDim, CadPartAxis, CadPartLoopSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
+export type { CadPartThreadMetadata } from './part/part-types.js';
+export { transformFaceBrep, type TransformFaceSpec } from './features/transform-face.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
 export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';

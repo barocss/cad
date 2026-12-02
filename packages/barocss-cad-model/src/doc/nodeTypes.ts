@@ -99,6 +99,7 @@ export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [str
   ({ distance: number; target?: never } | { target: OffsetPlaneRef; distance?: never });
 export type ReplaceFaceNode = { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef };
 export type DeleteFaceNode = { kind: 'delete-face'; parent: BodyRef; faces: [string] };
+export type TransformFaceNode = Extract<ModelNode, { kind: 'transform-face' }>;
 
 /** Injection-molded enclosure DFM feature nodes (#1195). */
 export interface MountingBossNode {
@@ -469,7 +470,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'import'; name: string; step: string; solids?: number }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
-  | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; made?: Made }
+  | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
   | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
   | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
@@ -515,9 +516,10 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; pull?: Axis | '-x' | '-y' | '-z' | [number, number, number]; neutral?: Dim; hingeEdge?: string }
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
-  | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left' }
+  | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
+  | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate'; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
-  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection } & (
+  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean } & (
       | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
       | { radius?: Dim; radii: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
     ))

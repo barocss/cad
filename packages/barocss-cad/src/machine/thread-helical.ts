@@ -7,9 +7,11 @@
 // faces are trimmed by curves that lie exactly on them (degree 4: the surface along a line of its
 // parameters) and in the end planes; the ends, the head's underside and the nut's faces are planes bounded
 // by those curves and the hex.
+import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { curveEvaluator, evaluateCurve, curveDomain } from '../core/math.js';
-import { clearanceOf, isoThreadRadius, type ThreadSolidRequest } from './thread-profile.js';
+import { clearanceOf, isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
 import type { Curve, Surface } from '../types.js';
 import { lerp as lerp3 } from '../core/vec3.js';
 
@@ -100,11 +102,72 @@ function clip(poly: Corner[], g: (t: number, f: number) => number, side: Side): 
 export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
   const id = (req.id ?? 'thread').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
   const d = req.diameter, P = req.pitch, [cx, cy] = req.center ?? [0, 0], seat = req.seat ?? 0, hex = req.hex, nut = !!hex?.internal;
+  const flankAngleDeg = req.flankAngleDeg ?? req.flankAngle ?? 60;
+  const startOffset = req.startOffset ?? 0;
   if (!(d > 0 && P > 0 && P < d / 2)) throw new RangeError('a thread needs a diameter and a pitch below half of it');
   if (hex && !(hex.across > d && hex.height > 0)) throw new RangeError('a hex must be wider across flats than the thread and have a height');
   if (!nut && !((req.length ?? 0) > 0)) throw new RangeError('a threaded rod or shank needs a length');
-  const clear = clearanceOf(req, nut), z0 = nut ? seat : seat - req.length!, z1 = nut ? seat + hex!.height : seat, c0 = z0 / P, c1 = z1 / P;
-  const radius = (f: number) => isoThreadRadius(d, P, f) + clear;
+  if (req.toleranceClass !== undefined && !parseThreadToleranceClass(req.toleranceClass)) {
+    throw new RangeError(`[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${req.toleranceClass}"`);
+  }
+  if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
+    throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
+  }
+  const H = threadFundamentalHeight(P, flankAngleDeg);
+  const clear = clearanceOf(req, nut), rMin = d / 2 - (5 * H) / 8 + clear;
+  if (!(rMin > 1e-6 * d)) {
+    throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
+  }
+  if (startOffset > 0) {
+    const totalLen = nut ? hex!.height : req.length!;
+    const threadLen = totalLen - startOffset;
+    if (!(threadLen >= P - 1e-9)) {
+      throw new RangeError(`[THREAD_START_OFFSET] startOffset ${startOffset} leaves less than one pitch (${P}) of thread on length ${totalLen}`);
+    }
+    const rCore = Math.max(1e-4, Math.min(d / 2 - 0.8 * P, rMin - 0.1 * P));
+    const circle = (r: number) => [{ kind: 'arc' as const, start: [cx + r, cy] as [number, number], center: [cx, cy] as [number, number], direction: 'ccw' as const }];
+    const cylSolid = (r: number, from: number, height: number, tag: string) =>
+      brepFromPrismatic(prismaticFromProfile({ outer: circle(r), height, from, tag }), { id: tag });
+    const hexSolid = (from: number, height: number, tag: string) => {
+      const R = hex!.across / Math.sqrt(3);
+      const outer = Array.from({ length: 6 }, (_, k) => ({
+        kind: 'line' as const,
+        start: [cx + R * Math.cos(Math.PI / 6 + (k * Math.PI) / 3), cy + R * Math.sin(Math.PI / 6 + (k * Math.PI) / 3)] as [number, number],
+      }));
+      return brepFromPrismatic(prismaticFromProfile({ outer, height, from, tag }), { id: tag });
+    };
+    if (nut) {
+      const z0 = seat, z1 = seat + hex!.height, zSplit = z0 + startOffset;
+      const bodyHex = hexSolid(z0, hex!.height, id);
+      const smoothBore = cylSolid(rMin, z0 - P, hex!.height + 2 * P, `${id}_bore`);
+      const hexBored = booleanAnalytic(bodyHex, smoothBore, 'difference', { id });
+      const tapHelix = helicalThreadSolid({ ...req, hex: undefined, startOffset: 0, seat: z1 + P, length: (z1 + P) - zSplit });
+      const out = booleanAnalytic(hexBored, tapHelix, 'difference', { id });
+      assertValidBrep(out);
+      return out;
+    }
+    const z0 = seat - totalLen, zSplit = seat - startOffset;
+    const relief = Math.min(0.5 * P, Math.max(0.05 * P, 0.5 * (threadLen - P)));
+    const zHelixTop = zSplit - relief;
+    let base: Brep = cylSolid(d / 2, z0, totalLen + (hex ? 0.5 * hex.height : 0), id);
+    if (hex) {
+      base = booleanAnalytic(hexSolid(seat, hex.height, id), base, 'union', { id });
+    }
+    const neckRing = brepFromPrismatic(prismaticFromProfile({
+      outer: circle(d / 2 + P),
+      holes: [circle(rCore)],
+      height: (zSplit - z0) + P,
+      from: z0 - P,
+      tag: `${id}_neck`,
+    }), { id: `${id}_neck` });
+    const necked = booleanAnalytic(base, neckRing, 'difference', { id });
+    const helix = helicalThreadSolid({ ...req, hex: undefined, startOffset: 0, seat: zHelixTop, length: zHelixTop - z0 });
+    const out = booleanAnalytic(necked, helix, 'union', { id });
+    assertValidBrep(out);
+    return out;
+  }
+  const z0 = nut ? seat : seat - req.length!, z1 = nut ? seat + hex!.height : seat, c0 = z0 / P, c1 = z1 / P;
+  const radius = (f: number) => isoThreadRadius(d, P, f, flankAngleDeg) + clear;
   const faces: FaceDraft[] = [], ends: Piece[] = [], tops: Piece[] = [];
   let nextCurve = 0, nextSurface = 0, nextThread = 0;
   const curveId = () => `${id}_k${nextCurve++}`;

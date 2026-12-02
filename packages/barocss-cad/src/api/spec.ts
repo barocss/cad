@@ -38,7 +38,7 @@ type BaseSpec =
   | { readonly command: 'extrude'; readonly sketch: SketchData; readonly values: { readonly h: number; readonly draft: number } }
   | { readonly command: 'revolve'; readonly sketch: SketchData; readonly values: { readonly axis: 'x' | 'y'; readonly deg: number } }
   | { readonly command: 'hole'; readonly face: string; readonly values: { readonly type: 'through' | 'blind'; readonly d: number; readonly x: number; readonly y: number; readonly depth?: number } }
-  | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number } }
+  | { readonly command: 'fillet'; readonly edges: readonly string[]; readonly values: { readonly radius: number; readonly endRadius?: number; readonly keepTopEdge?: boolean; readonly rollOver?: boolean } }
   | { readonly command: 'chamfer'; readonly edges: readonly string[]; readonly values: { readonly distance: number; readonly distance2?: number; readonly angle?: number; readonly flip?: boolean } }
   | { readonly command: 'cylindrical-wrap'; readonly face: string; readonly values: { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly height: number } }
   | { readonly command: 'shell'; readonly faces: readonly string[]; readonly values: { readonly t: number } }
@@ -77,10 +77,10 @@ export interface RevolveOptions { axis?: 'x' | 'y'; deg?: Dim }
 export interface HoleOptions { d: Dim; x: Dim; y: Dim; type?: 'through' | 'blind'; depth?: Dim }
 /** `fillet`: on the selected edges; endRadius assigns radii from a to b on one straight open edge or a supported convex 90° circular rim.
  * The rim must join a planar cap to a coaxial cylindrical wall and stop at outward radial planes.
- * Both explicit endpoint radii are at least 0.1 mm. Near-equal distinct radii are refused at the existing
- * Studio 1e-9 boundary. Equal numeric radii use the constant path; only a varying endRadius can bind.
+ * Near-equal distinct radii are refused at the existing Studio 1e-9 boundary. Equal numeric radii use the constant path;
+ * only a varying endRadius can bind. `keepTopEdge` / `rollOver` opt into cliff rollover past an opposite edge.
  */
-export interface FilletOptions { radius: Dim; endRadius?: Dim }
+export interface FilletOptions { radius: Dim; endRadius?: Dim; keepTopEdge?: boolean; rollOver?: boolean }
 /** `chamfer`: on the edges a selector picks — equal 45° (`distance`), two distances (`distance2`), or distance + bevel angle (`angle` in (0, 90)°). */
 export interface ChamferOptions { distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
 /** A copied whole, untrimmed NURBS support, with no native identity or live source reference. */
@@ -167,7 +167,10 @@ export function holeSpec(face: string, o: Resolved<HoleOptions>): FeatureSpec {
 
 export function filletSpec(edges: readonly string[], o: Resolved<FilletOptions>, picked?: readonly EdgeInfo[], supportsCircular?: (edge: EdgeInfo) => boolean): FeatureSpec {
   const names = edgesOf(edges, 'fillet'), radius = positive('radius', o.radius);
-  if (o.endRadius === undefined) return { command: 'fillet', edges: names, values: { radius } };
+  if (o.keepTopEdge !== undefined && typeof o.keepTopEdge !== 'boolean') throw refuse('VALUE', 'fillet keepTopEdge must be a boolean');
+  if (o.rollOver !== undefined && typeof o.rollOver !== 'boolean') throw refuse('VALUE', 'fillet rollOver must be a boolean');
+  const cliff = { ...(o.keepTopEdge ? { keepTopEdge: true } : {}), ...(o.rollOver ? { rollOver: true } : {}) };
+  if (o.endRadius === undefined) return { command: 'fillet', edges: names, values: { radius, ...cliff } };
   const endRadius = finite('endRadius', o.endRadius);
   if (radius < 0.1 || endRadius < 0.1) throw refuse('VALUE', 'explicit fillet endpoint radii must be at least 0.1 mm');
   if (picked?.length !== 1) throw refuse('SELECTION_ONE', 'an endRadius takes exactly one open edge with one name');
@@ -179,7 +182,7 @@ export function filletSpec(edges: readonly string[], o: Resolved<FilletOptions>,
   if (names.length !== 1) throw refuse('SELECTION_ONE', 'an endRadius takes exactly one open edge with one name');
   // Preserve the existing Studio command threshold without silently dropping a distinct end radius.
   if (endRadius !== radius && Math.abs(endRadius - radius) <= 1e-9) throw refuse('VALUE', 'distinct fillet endpoint radii must differ by more than 1e-9 mm');
-  return { command: 'fillet', edges: names, values: { radius, ...(endRadius !== radius ? { endRadius } : {}) } };
+  return { command: 'fillet', edges: names, values: { radius, ...(endRadius !== radius ? { endRadius } : {}), ...cliff } };
 }
 
 export function chamferSpec(edges: readonly string[], o: Resolved<ChamferOptions>): FeatureSpec {

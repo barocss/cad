@@ -174,6 +174,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
         ? { ...node, parent: ref(node.parent), faces: [name(node.faces[0])], target: { ...node.target, body: ref(node.target.body), feature: id(node.target.feature), face: name(node.target.face) } }
         : { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
     case 'cylindrical-wrap': case 'text-relief': case 'delete-face': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0])] };
+    case 'transform-face': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };
     case 'face-fillet': return { ...node, parent: ref(node.parent), faces: [name(node.faces[0]), name(node.faces[1])] };
     case 'face-thread': case 'blind-drill-hole': return { ...node, parent: ref(node.parent), face: name(node.face) };
     case 'split-face': return { ...node, parent: ref(node.parent), face: name(node.face), ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}) };
