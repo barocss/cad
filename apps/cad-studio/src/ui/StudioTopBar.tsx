@@ -165,7 +165,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       if (selected) void file.insertPart(selected);
       event.target.value = '';
     }} />
-    <input ref={fileInput} aria-label="Model file" type="file" accept=".bcad,.bcad-task,.bcad-run,.bcad-candidate,.json,.step,.stp,.stl,.obj,.igs,.iges,.barocad,.dwg"
+    <input ref={fileInput} aria-label="Model file" type="file" accept=".bcad,.bcad-task,.bcad-run,.bcad-candidate,.json,.step,.stp,.stl,.obj,.igs,.iges,.barocad,.dwg,.ply,.xyz,.csv,.pts,.e57"
       hidden onChange={event => {
         const selected = event.target.files?.[0], origin = fileOpenFocus.current;
         fileOpenFocus.current = null;

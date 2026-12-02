@@ -165,8 +165,8 @@ export function findLassoEnclosedEntities(input: {
       return;
     }
 
-    if (!tr && !off && eye && forward && bodyEntirelyBehindEye(mesh, eye, forward)) return;
-    const P = mesh.positions;
+    const P = b.pointCloud?.positions ?? mesh.positions;
+    if (!tr && !off && eye && forward && bodyEntirelyBehindEye({ bounds: mesh.bounds, positions: P }, eye, forward)) return;
     const totalFloats = P.length;
     if (totalFloats < 3) return;
     const step = Math.max(3, Math.floor(totalFloats / 3 / 400) * 3);

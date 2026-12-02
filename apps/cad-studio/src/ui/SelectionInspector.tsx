@@ -14,6 +14,7 @@ import { briefMaterial } from '@barocss/cad-model/chat/brief';
 import { fastenerName, fastenerThread } from '@barocss/cad-model/app/fasteners';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { emptySel } from '../app/studioConstants';
+import { PointCloudInspector } from './PointCloudInspector';
 import { PointTest } from './PointTest';
 import { Icon } from './atoms';
 import { InfoTip } from './InfoTip';
@@ -26,7 +27,7 @@ interface SelectionInspectorProps {
   selection: Selection;
   materialSettings: { material: string; setMaterial: Dispatch<SetStateAction<string>> };
   display: { showBox: boolean; setShowBox: Dispatch<SetStateAction<boolean>>; inertiaAt: 'centre' | 'origin'; setInertiaAt: Dispatch<SetStateAction<'centre' | 'origin'>> };
-  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; printFace?: { apply(body: BodyResult, faceIndex: number): void; reset(body: BodyResult): void }; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
+  changes: { commit(next: StudioDoc): boolean; setSelection: Dispatch<SetStateAction<Selection>>; edgesToCurves(): void; loadBendTable(body: BodyResult, file?: File): Promise<void>; setFlatView(key: string): void; setCutListView(open: boolean): void; separate(body: BodyResult): void; printFace?: { apply(body: BodyResult, faceIndex: number): void; reset(body: BodyResult): void }; fitBounds?(bounds?: BodyResult['mesh']['bounds']): void; vertexExtrude?: { disabled: boolean; open: MouseEventHandler<HTMLButtonElement> }; matchBoxDimensions?: { width?: () => void; depth?: () => void; height?: () => void } };
   children: ReactNode;
 }
 /** Properties of the accepted selection; document adoption and feature editing stay in App. */
@@ -35,7 +36,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
   const { doc, evaluated, bodies, fresh, busy, massReady } = model;
   const { material, setMaterial } = materialSettings;
   const { showBox, setShowBox, inertiaAt, setInertiaAt } = display;
-  const { commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate, vertexExtrude, matchBoxDimensions } = changes;
+  const { commit, setSelection, edgesToCurves, loadBendTable, setFlatView, setCutListView, separate, fitBounds, vertexExtrude, matchBoxDimensions } = changes;
   const density = MATERIALS.find(m => m.id === material) ?? MATERIALS[0];
   const selectBodyIndex = (bodyIndex: number) => {
     setSelection({ faces: [], edges: [], bodies: [bodyIndex] });
@@ -46,6 +47,9 @@ export function SelectionInspector({ model, selection, materialSettings, display
   const { length: faces } = selection.faces;
   const { length: edges } = selection.edges;
   const selBodies = selectedBodies(selection).map(i => bodies[i]).filter(Boolean);
+  const vertexBody = selection.vertices?.[0] ? bodies[selection.vertices[0].body] : undefined;
+  const scanCloudBody = vertexBody?.family === 'point-cloud' ? vertexBody : undefined;
+  const singlePointCloud = bodies.length === 1 && bodies[0].family === 'point-cloud' ? bodies[0] : undefined;
   const selMass = fresh && selBodies.length > 1 ? summarizeGroupMass(doc, selBodies, density.density) : null;
   const selBadge = selBodies.length > 1 ? massSummaryBadge(selMass, { fresh, busy }) : null;
   const partMass = !sel1 && !selBodies.length && bodies.length > 0 && fresh
@@ -63,6 +67,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
           {matchBoxDimensions?.depth && <button className="ghost small" onClick={matchBoxDimensions.depth}>Match Box Depth</button>}
           {matchBoxDimensions?.height && <button className="ghost small" onClick={matchBoxDimensions.height}>Match Box Height</button>}
           {selection.vertices.length === 2 && (() => { const [a, b] = selection.vertices!.map(v => v.at), d = [0, 1, 2].map(k => b[k] - a[k]); return <><div className="kv">Distance <b>{fmt(Math.round(Math.hypot(d[0], d[1], d[2]) * 1000) / 1000)} mm</b></div><div className="kv">ΔX ΔY ΔZ <b>{d.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ')}</b></div></>; })()}
+          {scanCloudBody && !selBodies.length && <PointCloudInspector doc={doc} body={scanCloudBody} commit={commit} onFit={fitBounds} />}
         </>) : sel1?.kind === 'face' && sel1.face ? (<>
           <div className="card-title">SELECTION · {edges ? `${faces} FACE${faces === 1 ? '' : 'S'}, ${edges} EDGE${edges === 1 ? '' : 'S'}` : `${faces} FACE${faces === 1 ? '' : 'S'}`}</div>
           <div id={faceScopeId} className="muted small" style={{ overflowWrap: 'anywhere' }} aria-label="Face property and colour target">Target: {bodyName(doc, sel1.body)} ({sel1.body.key}) · {sel1.face.nativePlaneName ?? sel1.face.name}{faces > 1 ? ' — first selected face only' : ''}</div>
@@ -159,6 +164,24 @@ export function SelectionInspector({ model, selection, materialSettings, display
           })()}
           {selBodies.slice(0, 1).map(b => {
             const { min, max } = b.mesh.bounds, look = lookOf(doc, b), area = b.area ?? b.mesh.faces.reduce((t, f) => t + f.area, 0);
+            if (b.family === 'point-cloud') {
+              const opacityPct = Math.round((look.opacity ?? 1) * 100);
+              return <div key={b.key}>
+                <label className="kv">Name <input className="kv-input" aria-label="Name" key={b.key + bodyName(doc, b)} defaultValue={bodyName(doc, b)}
+                  onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }}
+                  onBlur={e => { const v = e.currentTarget.value.trim(); if (v !== bodyName(doc, b)) commit(withLook(doc, b, { name: v })); }} /></label>
+                <label className="kv">Visible <input type="checkbox" checked={!look.hidden} onChange={e => { if (!commit(withLook(doc, b, { hidden: !e.target.checked }))) return; if (!e.target.checked) setSelection(emptySel); }} /></label>
+                <label className="kv" title="Translucent pass-through">Ghost <input type="checkbox" aria-label="Ghost pass-through" checked={!!look.ghost} onChange={e => commit(withLook(doc, b, { ghost: e.target.checked }))} /></label>
+                <label className="kv">Opacity <span className="kv-opacity">
+                  <input type="range" aria-label="Body opacity" min={10} max={100} step={1} value={opacityPct}
+                    onChange={e => { const pct = Number(e.currentTarget.value); commit(withLook(doc, b, { opacity: pct >= 100 ? undefined : pct / 100 })); }} />
+                  <span className="mono">{opacityPct}%</span>
+                </span></label>
+                <label className="kv"><span>Bounds <b>{quantityText(max[0] - min[0])} × {quantityText(max[1] - min[1])} × {quantityText(max[2] - min[2])}</b></span><span className="kv-check"><input type="checkbox" aria-label="Show the bounding box" checked={showBox} onChange={e => setShowBox(e.target.checked)} /> box</span></label>
+                <div className="kv" aria-label="Body topology">Type <b>{bodyTopologyLabel(b)}</b></div>
+                <PointCloudInspector doc={doc} body={b} commit={commit} onFit={fitBounds} />
+              </div>;
+            }
             const mat = bodyMaterialOf(doc, b), own = mat.assumed ? density : mat.material;
             const unresolved = mat.unresolved !== undefined || mat.invalid;
             const massState = classifyBodyMass(doc, b, density.density);
@@ -244,7 +267,10 @@ export function SelectionInspector({ model, selection, materialSettings, display
             <div className="empty" aria-busy={busy || undefined}>{busy ? 'Updating…' : 'Model failed — fix or undo to inspect.'}</div>
           </div>
         )}
-        {!sel1 && !selBodies.length && bodies.length > 0 && fresh && partMass && (() => {
+        {!sel1 && !selBodies.length && !selection.vertices?.length && bodies.length > 0 && fresh && singlePointCloud && (
+          <PointCloudInspector doc={doc} body={singlePointCloud} commit={commit} onFit={fitBounds} />
+        )}
+        {!sel1 && !selBodies.length && bodies.length > 0 && fresh && partMass && !singlePointCloud && (() => {
           const box = boundsOf(bodies);
           return <div className="part-summary">
             <div className="card-title">

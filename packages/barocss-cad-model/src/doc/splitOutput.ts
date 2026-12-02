@@ -24,7 +24,7 @@ export function splitOutputNodesProblem(nodes: readonly unknown[]): string | nul
         continue;
       }
       const rec = value as Record<string, unknown>;
-      if (rec.kind === 'mesh') continue;
+      if (rec.kind === 'mesh' || rec.kind === 'point-cloud') continue;
       if (typeof rec.node === 'number' && rec.node < i && excluded.get(rec.node) === rec.side)
         return `Split: feature ${i + 1} references an excluded output side. Restore Both before using that side.`;
       for (const item of Object.values(rec)) {

@@ -209,7 +209,8 @@ export const isConstructionPlaneNode = (node: ModelNode): node is ConstructionPl
   || node.kind === 'plane-at-angle'
   || node.kind === 'three-point-plane'
   || node.kind === 'midplane';
-export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section';
+export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section' && node.kind !== 'point-cloud';
+export const isPointCloudNode = (node: ModelNode): node is Extract<ModelNode, { kind: 'point-cloud' }> => node.kind === 'point-cloud';
 
 /** The refusals of a frame's following geometry. */
 export type FrameGeometryCode = 'FRAME_SKELETON_UNKNOWN' | 'FRAME_SKELETON_POINT' | 'FRAME_SKETCH_UNKNOWN' | 'FRAME_SKETCH_CURVED' | 'FRAME_PART_SCOPE' | 'FRAME_PART_UNKNOWN' | 'FRAME_PART_FEATURE_GONE';

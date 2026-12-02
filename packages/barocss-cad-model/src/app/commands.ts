@@ -590,6 +590,11 @@ export function buildFaceThread(ctx: Ctx, v: Values): StudioDoc {
   });
 }
 
+function oneModelBody(ctx: Ctx) {
+  const b = oneBody(ctx);
+  return b && b.family !== 'point-cloud' ? b : null;
+}
+
 const allCommands: Command[] = [
   {
     id: 'sketch', label: 'Sketch', icon: 'cad-sketch', hint: 'Draw a profile on a plane or a flat face', shortcut: 'S', group: 'create', keywords: 'profile draw rectangle circle polygon',
@@ -1002,7 +1007,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && Boolean(ctx.bodies[b[0]]) ? ok : no('Select one mesh or solid body to slice.'); },
+    available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : no('Select one mesh or solid body to slice.'); },
     fields: () => [
       { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'xy', label: 'XY (Z axis)' }, { value: 'xz', label: 'XZ (Y axis)' }, { value: 'yz', label: 'YZ (X axis)' }] },
       { key: 'offset', label: 'Offset', kind: 'mm' },
@@ -1031,7 +1036,7 @@ const allCommands: Command[] = [
   rotateCommand,
   {
     id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body about its centre: drag the gizmo’s cube or type the factor', group: 'modify', keywords: 'resize enlarge shrink factor',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to scale.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to scale.'),
     fields: () => [{ key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000 },
       { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' }],
     defaults: ctx => { const c = centreOf(oneBody(ctx)); return { factor: 1, px: c[0], py: c[1], pz: c[2] }; },
@@ -1044,7 +1049,7 @@ const allCommands: Command[] = [
   placeOnFaceCommand,
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to mirror.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to mirror.'),
     fields: ctx => [
       { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
       { key: 'at', label: 'Plane at', kind: 'mm' },
@@ -1099,7 +1104,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'duplicate', label: 'Duplicate', icon: 'cad-duplicate', hint: 'A copy of a body as a body of its own (⌘D): slide it with the puck or the arrow', group: 'pattern', keywords: 'copy clone paste duplicate',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to copy.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to copy.'),
     fields: () => [{ key: 'dx', label: 'Offset X', kind: 'mm' }, { key: 'dy', label: 'Offset Y', kind: 'mm' }, { key: 'dz', label: 'Offset Z', kind: 'mm' }],
     defaults: ctx => { const b = oneBody(ctx); return { dx: b ? r1(b.mesh.bounds.max[0] - b.mesh.bounds.min[0] + 10) : 20, dy: 0, dz: 0 }; },
     // Where the copy stands: a puck under it, an arrow up.
@@ -1203,7 +1208,7 @@ const allCommands: Command[] = [
   ...bodyPatternCommands,
   {
     id: 'split', label: 'Split', icon: 'cad-split', hint: 'Cut a body in two along a plane: across X, Y or Z, or any plane (a mitre: normal 1, 1, 0)', group: 'modify', keywords: 'cut plane divide mitre miter oblique tilted angled diagonal',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to split.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to split.'),
     fields: () => [{ key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
       { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
       { key: 'at', label: 'At', kind: 'mm' },

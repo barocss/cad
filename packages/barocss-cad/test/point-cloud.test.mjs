@@ -1,0 +1,241 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildPointCloudDisplayBuffers,
+  buildPointCloudOctree,
+  downsamplePointCloudIndices,
+  encodeBinaryE57,
+  parseE57PointCloud,
+  parsePlyPointCloud,
+  parsePtsPointCloud,
+  parseXyzPointCloud,
+  PointCloudImportError,
+  queryNearestToPoint,
+  queryPointsWithinRadius,
+  queryRayPointCloud,
+  queryScreenPointCloud,
+  readPointCloud,
+} from '../dist/index.js';
+
+function buildBinaryPly(littleEndian) {
+  const header = [
+    'ply',
+    `format ${littleEndian ? 'binary_little_endian' : 'binary_big_endian'} 1.0`,
+    'comment synthetic scan fixture',
+    'element vertex 3',
+    'property float x',
+    'property float y',
+    'property float z',
+    'property uchar red',
+    'property uchar green',
+    'property uchar blue',
+    'property float intensity',
+    'property float temperature',
+    'element face 1',
+    'property list uchar int vertex_indices',
+    'end_header\n',
+  ].join('\n');
+  const headerBytes = new TextEncoder().encode(header);
+  const stride = 23; // 3*4 + 3*1 + 4 + 4
+  const buf = new ArrayBuffer(headerBytes.byteLength + 3 * stride + 13);
+  const out = new Uint8Array(buf);
+  out.set(headerBytes, 0);
+  const dv = new DataView(buf);
+  const pts = [
+    [0, 0, 0, 255, 10, 20, 0.25, 21.5],
+    [10, 5, 2, 20, 220, 40, 0.75, 24.0],
+    [-4, 8, 12, 30, 80, 240, 1.0, 29.5],
+  ];
+  for (let i = 0; i < pts.length; i++) {
+    const base = headerBytes.byteLength + i * stride;
+    const [x, y, z, r, g, b, inten, temp] = pts[i];
+    dv.setFloat32(base, x, littleEndian);
+    dv.setFloat32(base + 4, y, littleEndian);
+    dv.setFloat32(base + 8, z, littleEndian);
+    dv.setUint8(base + 12, r);
+    dv.setUint8(base + 13, g);
+    dv.setUint8(base + 14, b);
+    dv.setFloat32(base + 15, inten, littleEndian);
+    dv.setFloat32(base + 19, temp, littleEndian);
+  }
+  return out;
+}
+
+test('PLY parser supports ASCII and binary LE/BE with RGB and arbitrary scalar properties', () => {
+  const ascii = [
+    'ply',
+    'format ascii 1.0',
+    'element vertex 3',
+    'property float x',
+    'property float y',
+    'property float z',
+    'property uchar red',
+    'property uchar green',
+    'property uchar blue',
+    'property float intensity',
+    'property float reflectance',
+    'end_header',
+    '1 2 3 255 0 0 0.2 10.5',
+    '4 5 6 0 255 0 0.6 15.5',
+    '7 8 9 0 0 255 1.0 25.5',
+  ].join('\n');
+
+  const parsedAscii = parsePlyPointCloud(ascii, { unit: 'cm' });
+  assert.equal(parsedAscii.format, 'ply');
+  assert.equal(parsedAscii.pointCount, 3);
+  assert.deepEqual(Array.from(parsedAscii.positions.slice(0, 3)), [10, 20, 30]);
+  assert.deepEqual(Array.from(parsedAscii.colors), [255, 0, 0, 0, 255, 0, 0, 0, 255]);
+  assert.equal(parsedAscii.scalars.reflectance.min, 10.5);
+  assert.equal(parsedAscii.scalars.reflectance.max, 25.5);
+
+  for (const le of [true, false]) {
+    const parsedBin = readPointCloud(buildBinaryPly(le), { filename: 'fixture.ply', unit: 'mm' });
+    assert.equal(parsedBin.pointCount, 3);
+    assert.deepEqual(Array.from(parsedBin.positions.slice(3, 6)), [10, 5, 2]);
+    assert.deepEqual(Array.from(parsedBin.colors.slice(0, 6)), [255, 10, 20, 20, 220, 40]);
+    assert.ok(Math.abs(parsedBin.scalars.temperature.max - 29.5) < 1e-4);
+    assert.ok(Math.abs(parsedBin.intensity[1] - 0.75) < 1e-5);
+  }
+});
+
+test('XYZ/CSV and PTS parsers handle headers, float RGB normalization, intensity, normals, and units', () => {
+  const csv = [
+    '# scanner export',
+    'x,y,z,r,g,b,intensity,confidence',
+    '0.0,0.0,0.0,1.0,0.0,0.0,0.1,0.95',
+    '0.05,0.02,0.01,0.0,1.0,0.5,0.9,0.88',
+  ].join('\n');
+  const parsedCsv = parseXyzPointCloud(csv, { unit: 'm' });
+  assert.equal(parsedCsv.pointCount, 2);
+  assert.ok(Math.abs(parsedCsv.positions[3] - 50) < 1e-3);
+  assert.deepEqual(Array.from(parsedCsv.colors), [255, 0, 0, 0, 255, 128]);
+  assert.ok(Math.abs(parsedCsv.scalars.confidence.min - 0.88) < 1e-4);
+
+  const pts = [
+    '2',
+    '10 20 30 -512 200 100 50',
+    '15 25 35 1024 40 210 180',
+  ].join('\n');
+  const parsedPts = parsePtsPointCloud(pts, { unit: 'mm' });
+  assert.equal(parsedPts.format, 'pts');
+  assert.equal(parsedPts.pointCount, 2);
+  assert.equal(parsedPts.scalars.intensity.min, -512);
+  assert.equal(parsedPts.scalars.intensity.max, 1024);
+  assert.deepEqual(Array.from(parsedPts.colors.slice(0, 3)), [200, 100, 50]);
+});
+
+test('E57 binary encoder/decoder round-trips paged streams and refuses unsupported compressed variants cleanly', () => {
+  const rawPositions = new Float32Array([
+    100, 200, 300,
+    -50, 120, 450,
+    0, 0, 1000,
+    25, -75, 500,
+  ]);
+  const rawColors = new Uint8Array([
+    240, 20, 10,
+    10, 230, 30,
+    40, 60, 250,
+    200, 200, 200,
+  ]);
+  const rawIntensity = new Float32Array([0.1, 0.4, 0.9, 0.65]);
+  const rawThermal = new Float32Array([18, 22, 31, 25]);
+  const e57Bytes = encodeBinaryE57({
+    positions: rawPositions,
+    colors: rawColors,
+    intensity: rawIntensity,
+    scalars: { thermal: rawThermal },
+    unit: 'm',
+    pageSize: 256, // force multi-page CRC stripping
+  });
+  const parsed = readPointCloud(e57Bytes, { filename: 'fixture.e57' });
+  assert.equal(parsed.format, 'e57');
+  assert.equal(parsed.pointCount, 4);
+  for (let i = 0; i < rawPositions.length; i++) {
+    assert.ok(Math.abs(parsed.positions[i] - rawPositions[i]) < 1e-2, `coord ${i}`);
+  }
+  assert.deepEqual(Array.from(parsed.colors), Array.from(rawColors));
+  assert.ok(Math.abs(parsed.scalars.thermal.max - 31) < 1e-3);
+
+  // Refuse corrupted/unsupported codec packets cleanly with typed error.
+  const dv = new DataView(e57Bytes.buffer, e57Bytes.byteOffset, e57Bytes.byteLength);
+  const xmlLen = dv.getUint32(32, true);
+  assert.ok(xmlLen > 10);
+  const badMagic = e57Bytes.slice();
+  badMagic[0] = 0x00;
+  assert.throws(() => parseE57PointCloud(badMagic), err => err instanceof PointCloudImportError && err.code === 'INVALID_FORMAT');
+
+  const futureVer = e57Bytes.slice();
+  new DataView(futureVer.buffer).setUint32(8, 2, true);
+  assert.throws(() => parseE57PointCloud(futureVer), err => err instanceof PointCloudImportError && err.code === 'E57_UNSUPPORTED_VARIANT');
+});
+
+test('Spatial octree picking, LOD downsampling, filtering, and property colormaps work accurately', () => {
+  const n = 2000;
+  const positions = new Float32Array(n * 3);
+  const intensity = new Float32Array(n);
+  const grade = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const angle = (i / n) * Math.PI * 12;
+    positions[3 * i] = (i % 50) * 2;
+    positions[3 * i + 1] = Math.floor(i / 50) * 2;
+    positions[3 * i + 2] = Math.sin(angle) * 20;
+    intensity[i] = i / (n - 1);
+    grade[i] = i % 10;
+  }
+
+  const tree = buildPointCloudOctree(positions, { maxLeafPoints: 32 });
+  assert.equal(tree.pointCount, n);
+
+  const exactIdx = 1234;
+  const target = [positions[3 * exactIdx], positions[3 * exactIdx + 1], positions[3 * exactIdx + 2]];
+  const nearest = queryNearestToPoint(tree, positions, [target[0] + 0.05, target[1] - 0.05, target[2] + 0.02]);
+  assert.ok(nearest);
+  assert.equal(nearest.index, exactIdx);
+  assert.ok(nearest.distance < 0.1);
+
+  const rayHit = queryRayPointCloud(tree, positions, [target[0], target[1], 100], [0, 0, -1], 0.5);
+  assert.ok(rayHit);
+  assert.equal(rayHit.index, exactIdx);
+
+  const screenHit = queryScreenPointCloud(
+    tree,
+    positions,
+    p => [p[0] * 4 + 200, 300 - p[1] * 4, 0.5 - p[2] * 0.001],
+    target[0] * 4 + 200.5,
+    300 - target[1] * 4,
+    8,
+  );
+  assert.ok(screenHit);
+  assert.equal(screenHit.index, exactIdx);
+
+  const within = queryPointsWithinRadius(tree, positions, target, 0.25);
+  assert.ok(within.includes(exactIdx));
+
+  const lod = downsamplePointCloudIndices(positions, n, { maxPoints: 250 });
+  assert.equal(lod.length, 250);
+
+  const display = buildPointCloudDisplayBuffers(
+    {
+      pointCount: n,
+      positions,
+      intensity,
+      scalars: {
+        intensity: { name: 'intensity', values: intensity, min: 0, max: 1 },
+        grade: { name: 'grade', values: grade, min: 0, max: 9 },
+      },
+    },
+    {
+      colorMode: 'scalar',
+      colorProperty: 'grade',
+      colormap: 'viridis',
+      filterProperty: 'z',
+      filterMin: 0,
+      filterMax: 25,
+      subsample: 0.5,
+    },
+  );
+  assert.ok(display.displayedCount > 0 && display.displayedCount <= display.activeCount);
+  assert.ok(display.bounds.min[2] >= -1e-5);
+  assert.deepEqual(display.valueRange, [0, 9]);
+  assert.equal(display.effectiveColorMode, 'scalar');
+});

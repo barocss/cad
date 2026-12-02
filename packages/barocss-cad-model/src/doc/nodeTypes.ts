@@ -430,6 +430,54 @@ export type ModelFrameSegment = [number, number] | { from: number; to: number; t
 export interface ModelFrameBend { point: number; radius: Dim }
 export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] => Array.isArray(segment) ? segment : [segment.from, segment.to];
 
+export type PointCloudFileFormat = 'ply' | 'xyz' | 'pts' | 'e57';
+export type PointCloudDisplayColorMode = 'rgb' | 'elevation' | 'intensity' | 'scalar' | 'uniform';
+export type PointCloudDisplayColormap = 'turbo' | 'viridis' | 'grayscale' | 'coolwarm';
+export type PointCloudDisplayAxis = 'x' | 'y' | 'z';
+
+export interface PointCloudBlobRefs {
+  positions: string;
+  colors?: string;
+  normals?: string;
+  intensity?: string;
+  scalars?: Record<string, string>;
+}
+
+export interface PointCloudDisplaySettings {
+  colorMode?: PointCloudDisplayColorMode;
+  colorProperty?: string;
+  elevationAxis?: PointCloudDisplayAxis;
+  colormap?: PointCloudDisplayColormap;
+  uniformColor?: string;
+  pointSize?: number;
+  subsample?: number;
+  maxDisplayPoints?: number;
+  filterProperty?: string;
+  filterMin?: number;
+  filterMax?: number;
+}
+
+export interface PointCloudNode {
+  kind: 'point-cloud';
+  name: string;
+  format: PointCloudFileFormat;
+  unit: string;
+  pointCount: number;
+  bounds: { min: [number, number, number]; max: [number, number, number] };
+  hasRgb?: boolean;
+  hasNormals?: boolean;
+  hasIntensity?: boolean;
+  scalarRanges?: Record<string, [number, number]>;
+  blob?: PointCloudBlobRefs;
+  /** Inline array fallbacks for small synthetic/test documents stored without binary blobs. */
+  positions?: number[];
+  colors?: number[];
+  normals?: number[];
+  intensity?: number[];
+  scalars?: Record<string, number[]>;
+  display?: PointCloudDisplaySettings;
+}
+
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
 export type CurveBodyPatternSpacingMode = 'count' | 'spacing' | 'ratios';
@@ -561,6 +609,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'import'; name: string; step: string; solids?: number }
   | { kind: 'base-feature'; name: string; brep: Brep; units?: 'mm' }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
+  | PointCloudNode
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
   | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }

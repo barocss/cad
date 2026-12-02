@@ -1,7 +1,8 @@
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 
-type Body = Pick<BodyResult, 'topology'>;
+type Body = Pick<BodyResult, 'topology'> & { family?: BodyResult['family'] };
 export function bodyTopologyLabel(body: Body): string {
+  if (body.family === 'point-cloud') return 'Point cloud';
   const t = body.topology;
   if (!t || t.kind === 'unknown') return 'Body · topology unknown';
   if (t.kind === 'solid') return 'Solid';

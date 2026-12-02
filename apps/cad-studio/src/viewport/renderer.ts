@@ -188,6 +188,22 @@ const FULL_VS = `#version 300 es
 const vec2 P[3]=vec2[3](vec2(-1.0,-1.0),vec2(3.0,-1.0),vec2(-1.0,3.0)); out vec2 vUV;
 void main(){ vUV=P[gl_VertexID]*0.5+0.5; gl_Position=vec4(P[gl_VertexID],0.9999,1.0); }`;
 
+const POINT_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol;
+uniform mat4 uVP; uniform mat4 uModel; uniform float uPointSize;
+out vec3 vCol;
+void main(){ vCol=aCol; gl_PointSize=uPointSize; gl_Position=uVP*(uModel*vec4(aPos,1.0)); }`;
+
+const POINT_FS = `#version 300 es
+precision highp float;
+in vec3 vCol; uniform vec3 uSelection; uniform float uBodySel; uniform float uOpacity;
+out vec4 o;
+void main(){
+  vec2 c=gl_PointCoord*2.0-1.0; if(dot(c,c)>1.0) discard;
+  vec3 col=mix(vCol, uSelection, uBodySel*0.28);
+  o=vec4(col, uOpacity);
+}`;
+
 const BG_FS = `#version 300 es
 precision highp float; in vec2 vUV; uniform vec3 uTop; uniform vec3 uBottom; out vec4 o;
 void main(){ vec3 c=mix(uBottom,uTop,vUV.y); float v=length(vUV-vec2(0.5,0.6)); c*=1.0-0.14*v*v; o=vec4(c,1.0); }`;
@@ -237,6 +253,7 @@ interface InstanceShown {
 interface GpuBody {
   vao: WebGLVertexArrayObject; count: number; state: WebGLBuffer; stateData: Float32Array;
   lineVao: WebGLVertexArrayObject; segments: number; lineState: WebGLBuffer; lineStateData: Float32Array;
+  pointVao?: WebGLVertexArrayObject; pointCount?: number;
   buffers: WebGLBuffer[]; result: BodyResult; geometry: BodyGeometry;
 }
 /** A mesh or a set of segments drawn in one colour (G16: direct curves and surfaces, a proposal's diff). */
@@ -253,7 +270,7 @@ const HIDDEN_TRIES = 16;
 
 export class Renderer implements ViewRenderer {
   readonly gl: WebGL2RenderingContext;
-  private mesh!: WebGLProgram; private pick!: WebGLProgram; private line!: WebGLProgram; private grid!: WebGLProgram; private shadow!: WebGLProgram; private bg!: WebGLProgram; private ao!: WebGLProgram;
+  private mesh!: WebGLProgram; private pick!: WebGLProgram; private line!: WebGLProgram; private grid!: WebGLProgram; private shadow!: WebGLProgram; private bg!: WebGLProgram; private ao!: WebGLProgram; private pointCloud!: WebGLProgram;
   private bodies: GpuBody[] = [];
   private retainedBodies: BodyResult[] = [];
   private instances: InstanceShown[] = [];
@@ -348,6 +365,7 @@ export class Renderer implements ViewRenderer {
     this.mesh = this.program(MESH_VS, MESH_FS); this.pick = this.program(MESH_VS, PICK_FS); this.line = this.program(LINE_VS, LINE_FS);
     this.grid = this.program(GRID_VS, GRID_FS); this.shadow = this.program(QUAD_VS, SHADOW_FS);
     this.bg = this.program(FULL_VS, BG_FS); this.ao = this.program(FULL_VS, AO_FS);
+    this.pointCloud = this.program(POINT_VS, POINT_FS);
     this.gridVao = this.buildGrid(); this.quadVao = this.buildQuad();
     this.corner = this.buffer(new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]));
     this.emptyVao = gl.createVertexArray()!;
@@ -552,8 +570,27 @@ export class Renderer implements ViewRenderer {
     const lineVao = gl.createVertexArray()!; gl.bindVertexArray(lineVao);
     const lineStateData = new Float32Array(g.segments), lineState = this.buffer(lineStateData, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
     this.attr(0, this.corner, 2); this.attr(1, g.segs, 3, 24, 0, 1); this.attr(2, g.segs, 3, 24, 12, 1); this.attr(3, lineState, 1, 0, 0, 1);
+    const buffers: WebGLBuffer[] = [state, lineState];
+    let pointVao: WebGLVertexArrayObject | undefined;
+    let pointCount = 0;
+    const pc = result.pointCloud;
+    if (pc && pc.displayedCount > 0 && pc.positions.length >= pc.displayedCount * 3) {
+      pointVao = gl.createVertexArray()!;
+      gl.bindVertexArray(pointVao);
+      const pPos = this.buffer(pc.positions.subarray(0, pc.displayedCount * 3));
+      const pCol = this.buffer(pc.colors.subarray(0, pc.displayedCount * 3));
+      this.attr(0, pPos, 3);
+      this.attr(1, pCol, 3);
+      buffers.push(pPos, pCol);
+      pointCount = pc.displayedCount;
+    }
     gl.bindVertexArray(null);
-    return { vao, count: g.count, state, stateData, lineVao, segments: g.segments, lineState, lineStateData, buffers: [state, lineState], result, geometry: g };
+    return {
+      vao, count: g.count, state, stateData,
+      lineVao, segments: g.segments, lineState, lineStateData,
+      ...(pointVao ? { pointVao, pointCount } : {}),
+      buffers, result, geometry: g,
+    };
   }
 
   /** Every instance made again, its copies shared or each its own (G10's oracle). */
@@ -579,7 +616,7 @@ export class Renderer implements ViewRenderer {
 
   private freeBody(b: GpuBody): void {
     this.free(this.silhouettes.get(b)?.line ?? null); this.silhouettes.delete(b);
-    const gl = this.gl; gl.deleteVertexArray(b.vao); gl.deleteVertexArray(b.lineVao); b.buffers.forEach(x => gl.deleteBuffer(x));
+    const gl = this.gl; gl.deleteVertexArray(b.vao); gl.deleteVertexArray(b.lineVao); if (b.pointVao) gl.deleteVertexArray(b.pointVao); b.buffers.forEach(x => gl.deleteBuffer(x));
     if (--b.geometry.users === 0) {
       b.geometry.buffers.forEach(x => gl.deleteBuffer(x));
       for (const [key, list] of this.instanceShapes) {
@@ -666,8 +703,8 @@ export class Renderer implements ViewRenderer {
       if (faceState.size) for (let v = 0; v < b.stateData.length; v++) b.stateData[v] = faceState.get(m.faceOfVertex[v]) ?? 0;
       const edgeState = edgeStateOf(view, bi);
       if (edgeState.size) for (let s = 0; s < b.lineStateData.length; s++) b.lineStateData[s] = edgeState.get(m.edgeOfSegment[s * 2]) ?? 0;
-      gl.bindBuffer(gl.ARRAY_BUFFER, b.state); gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.stateData);
-      gl.bindBuffer(gl.ARRAY_BUFFER, b.lineState); gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.lineStateData);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.state); if (b.stateData.length > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.stateData);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.lineState); if (b.lineStateData.length > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, b.lineStateData);
     });
   }
 
@@ -879,6 +916,7 @@ export class Renderer implements ViewRenderer {
         const translucent = peeking || ghost || fadeContext || (customOpacity !== undefined && customOpacity < 1);
         if (translucent !== (pass === 1)) continue;
         const b = this.bodies[bi];
+        if (b.count === 0) continue;
         gl.depthMask(hasIso ? false : lineOnly || !translucent);
         this.place(this.mesh, view, bi);
         gl.uniform1f(this.u(this.mesh, 'uBodySel'), peeking ? 0.55 : ghost || isolated ? 0 : view.selectedBodies.includes(bi) ? 1 : view.hoverBody === bi ? 0.55 : 0);
@@ -940,6 +978,30 @@ export class Renderer implements ViewRenderer {
     }
     gl.depthMask(true); gl.disable(gl.POLYGON_OFFSET_FILL);
     const dpr = w / Math.max(1, this.canvas.clientWidth);
+    if (this.bodies.some(b => b.pointVao && b.pointCount)) {
+      gl.useProgram(this.pointCloud);
+      gl.uniformMatrix4fv(this.u(this.pointCloud, 'uVP'), false, vp);
+      gl.uniform3fv(this.u(this.pointCloud, 'uSelection'), t.selection);
+      for (let bi = 0; bi < this.bodies.length; bi++) {
+        const b = this.bodies[bi];
+        if (!b.pointVao || !b.pointCount) continue;
+        const isolated = isBodyIsolatedOut(view, bi);
+        const hideContext = isolated && isolationMode === 'hide';
+        const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
+        if (!peeking && (view.hiddenBodies?.has(bi) || hideContext)) continue;
+        const ghost = view.ghostBodies.has(bi);
+        const customOpacity = view.bodyOpacities?.get(bi);
+        const opacity = peeking ? 0.5 : customOpacity ?? (ghost || isolated ? 0.35 : 1);
+        gl.depthMask(!ghost && opacity >= 0.99);
+        this.place(this.pointCloud, view, bi, false);
+        gl.uniform1f(this.u(this.pointCloud, 'uPointSize'), (b.result.pointCloud?.display.pointSize ?? 3) * dpr);
+        gl.uniform1f(this.u(this.pointCloud, 'uBodySel'), peeking ? 0.55 : view.selectedBodies.includes(bi) ? 1 : view.hoverBody === bi ? 0.45 : 0);
+        gl.uniform1f(this.u(this.pointCloud, 'uOpacity'), opacity);
+        gl.bindVertexArray(b.pointVao);
+        gl.drawArrays(gl.POINTS, 0, b.pointCount);
+      }
+      gl.depthMask(true);
+    }
     gl.useProgram(this.line); gl.uniformMatrix4fv(this.u(this.line, 'uVP'), false, vp);
     gl.uniform3fv(this.u(this.line, 'uSelection'), t.selection); gl.uniform3fv(this.u(this.line, 'uSelectionHover'), t.selectionHover);
     gl.uniform2f(this.u(this.line, 'uViewport'), w / 2, h / 2); gl.uniform1f(this.u(this.line, 'uWidth'), 0.62 * dpr);
@@ -951,6 +1013,7 @@ export class Renderer implements ViewRenderer {
     if (showsRearEdges(mode)) gl.disable(gl.DEPTH_TEST);
     for (let bi = 0; bi < this.bodies.length; bi++) {
       const b = this.bodies[bi];
+      if (b.segments === 0 && b.count === 0) continue;
       const isolated = isBodyIsolatedOut(view, bi);
       const hideContext = isolated && isolationMode === 'hide';
       const peeking = peek?.kind === 'body' && peek.bodyIndex === bi;
@@ -960,12 +1023,12 @@ export class Renderer implements ViewRenderer {
       const edgeColor = peeking ? ACCENT : bodySelected && !this.contactLinks.has(BASE) ? t.selection : t.edge;
       gl.uniform1f(this.u(this.line, 'uWidth'), (peeking || bodySelected ? SELECTION_OUTLINE_WIDTH / 2 : 0.62) * dpr);
       gl.uniform4f(this.u(this.line, 'uColor'), edgeColor[0], edgeColor[1], edgeColor[2], peeking ? EDGE_OPACITY : bodyEdgeOpacity(view.ghostBodies.has(bi), isolated, isolationMode));
-      gl.bindVertexArray(b.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments);
+      if (b.segments > 0) { gl.bindVertexArray(b.lineVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments); }
       const cost = T && this.costOf(b, b.result.key);
       if (cost) T!.add(cost, 'surface', 0, b.segments, 0);
-      this.drawSilhouette(b, camera, mode, dpr, cost);
+      if (b.count > 0) this.drawSilhouette(b, camera, mode, dpr, cost);
       gl.bindVertexArray(b.lineVao);
-      if (mode === 'hidden-lines-dashed') {
+      if (mode === 'hidden-lines-dashed' && b.segments > 0) {
         gl.depthFunc(gl.GREATER); gl.uniform2f(this.u(this.line, 'uDash'), HIDDEN_DASH[0] * dpr, HIDDEN_DASH[1] * dpr);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b.segments);
         if (cost) T!.add(cost, 'hiddenLines', 0, b.segments, 0);
@@ -1119,7 +1182,7 @@ export class Renderer implements ViewRenderer {
     gl.uniformMatrix4fv(this.u(this.pick, 'uVP'), false, vp); gl.uniformMatrix4fv(this.u(this.pick, 'uView'), false, camera.view());
     gl.uniform1f(this.u(this.pick, 'uPickId'), 0); gl.uniform1ui(this.u(this.pick, 'uInstanceId'), 0);
     this.bodies.forEach((b, bi) => {
-      if (!isBodyPickable(view, bi)) return;
+      if (b.count === 0 || !isBodyPickable(view, bi)) return;
       this.place(this.pick, view, bi); gl.uniform1f(this.u(this.pick, 'uBodyId'), bi);
       gl.bindVertexArray(b.vao); gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_INT, 0);
     });

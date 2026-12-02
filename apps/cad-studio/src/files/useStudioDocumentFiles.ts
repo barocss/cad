@@ -655,7 +655,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       }
       if (isImportedFile(file.name)) {
         await openImportedFile(file, { doc, ownership: owner, worker: { engine, nextRevision }, mesh: meshImport, onNotice: setToast,
-          changes: { commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
+          changes: { commitDoc: next => commit(next), commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
             ownership.requestNativeOpen(() => {
               if (owner.isCurrent() && openedImport(next, name)) onAccepted();
             }, focus);

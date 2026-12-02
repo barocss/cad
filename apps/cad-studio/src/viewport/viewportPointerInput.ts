@@ -15,6 +15,7 @@ import {
 import type { GestureRingOverlayState } from './MouseGestureRingOverlay';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type RefObject, type WheelEvent } from 'react';
 import { CadPartLimits, ExtrudedProfileLimits } from '@barocss/cad';
+import { snapPointCloudScreen } from '@barocss/cad-model/engine';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -307,25 +308,85 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   const { focusPick, finishFocusPick } = focus;
   const sketch = propsRef.current.sketch;
 
-  /** A corner of the body under the pointer within 7 px (an end of one of its edges), when the filter takes corners. */
+  const findScanPoint = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    pixelRadius = 9,
+  ): { body: number; at: Vec3; screenDistance: number; depth: number } | null => {
+    const p = propsRef.current;
+    if (p.printActive || p.camActive || p.render) return null;
+    const view = viewState();
+    const skipBodies = excludedBodies();
+    const clip = p.clip && p.clip.bodies !== false && !p.clip.cutout && p.clip.planes.length === 1 ? p.clip.planes[0] : null;
+    let best: { body: number; at: Vec3; screenDistance: number; depth: number } | null = null;
+    p.bodies.forEach((b, bi) => {
+      const pc = b.pointCloud;
+      if (!pc || pc.displayedCount === 0) return;
+      if (p.hiddenBodies?.has(bi) || view.ghostBodies.has(bi) || skipBodies?.has(bi)) return;
+      const off = view.offsets.get(bi);
+      const tr = view.transforms?.get(bi);
+      const project = tr
+        ? (pt: readonly [number, number, number]) => camera.current.project([
+            tr[0] * pt[0] + tr[4] * pt[1] + tr[8] * pt[2] + tr[12],
+            tr[1] * pt[0] + tr[5] * pt[1] + tr[9] * pt[2] + tr[13],
+            tr[2] * pt[0] + tr[6] * pt[1] + tr[10] * pt[2] + tr[14],
+          ], w, h)
+        : off
+          ? (pt: readonly [number, number, number]) => camera.current.project([pt[0] + off[0], pt[1] + off[1], pt[2] + off[2]], w, h)
+          : (pt: readonly [number, number, number]) => camera.current.project(pt as Vec3, w, h);
+      const hit = snapPointCloudScreen(pc, project, x, y, pixelRadius, {
+        clipPlane: clip,
+        displayedOnly: pc.displayedCount < pc.activeCount,
+      });
+      if (!hit) return;
+      if (!best || hit.screenDistance < best.screenDistance - 0.35 || (Math.abs(hit.screenDistance - best.screenDistance) <= 0.35 && hit.depth < best.depth)) {
+        const pt = tr
+          ? [
+              tr[0] * hit.point[0] + tr[4] * hit.point[1] + tr[8] * hit.point[2] + tr[12],
+              tr[1] * hit.point[0] + tr[5] * hit.point[1] + tr[9] * hit.point[2] + tr[13],
+              tr[2] * hit.point[0] + tr[6] * hit.point[1] + tr[10] * hit.point[2] + tr[14],
+            ] as Vec3
+          : off
+            ? [hit.point[0] + off[0], hit.point[1] + off[1], hit.point[2] + off[2]] as Vec3
+            : hit.point as Vec3;
+        best = { body: bi, at: pt, screenDistance: hit.screenDistance, depth: hit.depth };
+      }
+    });
+    return best;
+  };
+
+  /** A corner of the body under the pointer within 7 px (or a scan point on an imported point cloud), when the filter takes corners. */
   const vertexAt = (x: number, y: number, w: number, h: number, hit: { face: FaceRef | null; edge: EdgeRef | null }): { body: number; at: Vec3 } | null => {
     const f = propsRef.current.sectionVertexPicking ? 'all' : propsRef.current.pickFilter ?? 'all';
     if (f !== 'all') return null;
+    let brepHit: { body: number; at: Vec3 } | null = null;
     const bi = hit.edge?.body ?? hit.face?.body;
-    if (bi === undefined) return null;
-    const mesh = propsRef.current.bodies[bi]?.mesh; if (!mesh) return null;
-    const print = propsRef.current.printDisplay;
-    if (print && hit.face && mesh.faces.some(face => face.index === hit.face!.face && face.id === 'section-cap')) return null;
-    const view = viewState();
-    const native = !print && !propsRef.current.camActive
-      && (!propsRef.current.clip || (propsRef.current.sectionVertexPicking && propsRef.current.clip.bodies === false))
-      && !view.offsets.has(bi) && !view.transforms?.has(bi) && !view.ghostBodies.has(bi);
-    const sectionCorner = propsRef.current.sectionVertexPicking?.[bi];
-    const sectionVertices = sectionCorner?.mesh === mesh ? sectionCorner.vertices : undefined;
-    const current = native && (!propsRef.current.sectionVertexPicking || !!sectionVertices);
-    const source = current ? hit.edge ? { mesh, sectionVertices, edge: hit.edge.edge }
-      : hit.face ? { mesh, sectionVertices, face: hit.face.face } : undefined : undefined;
-    return pickVertex(f, bi, mesh.edges, x, y, p => camera.current.project(p as Vec3, w, h), print?.printed ? print.top : undefined, source, camera.current.ortho);
+    if (bi !== undefined) {
+      const mesh = propsRef.current.bodies[bi]?.mesh;
+      if (mesh) {
+        const print = propsRef.current.printDisplay;
+        if (!(print && hit.face && mesh.faces.some(face => face.index === hit.face!.face && face.id === 'section-cap'))) {
+          const view = viewState();
+          const native = !print && !propsRef.current.camActive
+            && (!propsRef.current.clip || (propsRef.current.sectionVertexPicking && propsRef.current.clip.bodies === false))
+            && !view.offsets.has(bi) && !view.transforms?.has(bi) && !view.ghostBodies.has(bi);
+          const sectionCorner = propsRef.current.sectionVertexPicking?.[bi];
+          const sectionVertices = sectionCorner?.mesh === mesh ? sectionCorner.vertices : undefined;
+          const current = native && (!propsRef.current.sectionVertexPicking || !!sectionVertices);
+          const source = current ? hit.edge ? { mesh, sectionVertices, edge: hit.edge.edge }
+            : hit.face ? { mesh, sectionVertices, face: hit.face.face } : undefined : undefined;
+          brepHit = pickVertex(f, bi, mesh.edges, x, y, p => camera.current.project(p as Vec3, w, h), print?.printed ? print.top : undefined, source, camera.current.ortho);
+        }
+      }
+    }
+    const scanHit = findScanPoint(x, y, w, h, 9);
+    if (!scanHit) return brepHit;
+    if (!brepHit) return { body: scanHit.body, at: scanHit.at };
+    const bProj = camera.current.project(brepHit.at, w, h);
+    const bDist = Math.hypot(bProj[0] - x, bProj[1] - y);
+    return scanHit.screenDistance + 0.35 < bDist ? { body: scanHit.body, at: scanHit.at } : brepHit;
   };
   const drag = useRef<PointerDrag>({ mode: null, x: 0, y: 0, moved: false });
   const [gestureRing, setGestureRing] = useState<GestureRingOverlayState | null>(null);
@@ -787,6 +848,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     return {
       w, h, camera: cam, project: p => cam.project(p, w, h), ray: (x, y) => cam.ray((x / w) * 2 - 1, 1 - (y / h) * 2), request,
       vertices: () => { const out: Vec3[] = []; propsRef.current.bodies.forEach((b, i) => { if (skipBodies?.has(i)) return; for (const e of b.mesh.edges) out.push(e.a as Vec3, e.b as Vec3); }); return out; },
+      scanPointAt: (x, y, px = 10) => findScanPoint(x, y, w, h, px)?.at ?? null,
     };
   };
   /** Canvas pixels of world points, for the gizmo and handles: they keep one size on screen (GIZMO_PX at their origin). */
@@ -1839,7 +1901,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const skipBodies = excludedBodies();
     bodiesForMeshPicking().forEach((b, i) => {
       if ((ordinaryModel || p.printActive) && (p.hiddenBodies?.has(i) || skipBodies?.has(i))) return;
-      const P = b.mesh.positions; let inside = 0, total = 0;
+      const P = b.pointCloud?.positions ?? b.mesh.positions; let inside = 0, total = 0;
       if (p.printActive) {
         // G19 can retain unused original vertices; only the displayed triangles can enter this box.
         for (const index of new Set(b.mesh.indices)) {
@@ -1849,8 +1911,8 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         if (crossing ? inside > 0 : inside === total && total > 0) picked.push(i);
         return;
       }
-      if (basis && bodyEntirelyBehindEye(b.mesh, basis.eye, basis.forward)) return;
-      if (crossingViewport) {
+      if (basis && bodyEntirelyBehindEye({ bounds: b.mesh.bounds, positions: P }, basis.eye, basis.forward)) return;
+      if (crossingViewport && !b.pointCloud) {
         if (meshCrossesBox(b.mesh, box, point => cam.project(point, crossingViewport.width, crossingViewport.height))) picked.push(i);
         return;
       }

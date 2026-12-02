@@ -27,6 +27,7 @@ import { overlayTriangles, type OverlayDrawing } from './overlayDrawing';
 import { materialShader, showScene, type MaterialShaderResult, type SceneView } from '@barocss/gpu';
 import { canvasWorldQuad, getBlob } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { PointCloudBodyData } from '@barocss/cad-model/engine';
 import { workerMeshVersion } from '@barocss/cad-model/engine/meshWire';
 import { appearanceOf, tiledUVs, validateRenderShadowLights, type Appearance, type RenderSettings, type StudioKind } from '@barocss/cad-model/engine/render';
 import { loadCanvasRaster } from './canvasImageLoader';
@@ -142,7 +143,7 @@ const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
 /** Copies' one tessellation (G10): a reference copy's display mesh, the inverse of its placement, the geometries made from it and the meshes drawing them. */
 interface Shape { key: string; ref: DisplayMesh; inverse: Float64Array; surface: Geometry; edges: Geometry | null; owners: number; colorKey: string | null }
 interface Body {
-  result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
+  result: BodyResult; surface: Mesh; edges: Mesh | null; points?: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
   sig: MeshSignature; state: BodyStateSnapshot | '' | null; tile?: number; runs: FaceRuns; painted: Painted | null;
   analysisSurface?: Mesh | null; surfaceVisible?: boolean; surfacePickable?: boolean;
   hoverHighlight?: Mesh | null; pickedHighlight?: Mesh | null;
@@ -173,8 +174,8 @@ interface SilhouetteEntry {
  * Manually constructed caller meshes without a worker token fall back to exact copy + value comparison.
  */
 type MeshSignature =
-  | { key: string; version: number; mesh?: undefined }
-  | { key: string; version?: undefined; mesh: DisplayMesh };
+  | { key: string; version: number; pointCloud?: PointCloudBodyData; mesh?: undefined }
+  | { key: string; version?: undefined; pointCloud?: PointCloudBodyData; mesh: DisplayMesh };
 function copyMesh(m: DisplayMesh): DisplayMesh {
   return { ...m, positions: m.positions.slice(), normals: m.normals.slice(), indices: m.indices.slice(),
     faceOfVertex: m.faceOfVertex.slice(), edgeLines: m.edgeLines.slice(), edgeOfSegment: m.edgeOfSegment.slice(),
@@ -182,7 +183,9 @@ function copyMesh(m: DisplayMesh): DisplayMesh {
 }
 function signature(r: BodyResult): MeshSignature {
   const version = workerMeshVersion(r.mesh);
-  return version !== undefined ? { key: r.key, version } : { key: r.key, mesh: copyMesh(r.mesh) };
+  return version !== undefined
+    ? { key: r.key, version, pointCloud: r.pointCloud }
+    : { key: r.key, pointCloud: r.pointCloud, mesh: copyMesh(r.mesh) };
 }
 const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   if (a === b) return true;
@@ -196,6 +199,7 @@ const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
 /** Compare every uploaded value and pick/paint mapping; worker-versioned meshes match in O(1). */
 function sameMesh(saved: MeshSignature, result: BodyResult): boolean {
   if (saved.key !== result.key) return false;
+  if (saved.pointCloud !== result.pointCloud) return false;
   if (saved.version !== undefined) return workerMeshVersion(result.mesh) === saved.version;
   const a = saved.mesh, b = result.mesh;
   return a.positions.length === b.positions.length
@@ -380,6 +384,7 @@ export class GpuRenderer implements ViewRenderer {
     });
     for (const list of pool.values()) for (const b of list) {
       b.surface.remove();
+      b.points?.remove();
       if (b.analysisSurface) { this.mapShown.delete(b.analysisSurface); b.analysisSurface.remove(); b.analysisSurface.geometry.dispose(); b.analysisSurface = null; }
       b.edges?.remove(); this.dropHighlights(b); b.geometries.forEach(g => g.dispose());
     }
@@ -724,6 +729,7 @@ export class GpuRenderer implements ViewRenderer {
       b.surface.clipped = bodies; cut.add(b.surface);
       if (b.analysisSurface) { b.analysisSurface.clipped = bodies; cut.add(b.analysisSurface); }
       if (b.edges) { b.edges.clipped = bodies; cut.add(b.edges); }
+      if (b.points) { b.points.clipped = bodies; cut.add(b.points); }
       for (let i = 0; i < b.highlights.length; i++) { const h = b.highlights[i]; h.clipped = bodies; cut.add(h); }
     }
     // (G19.3: each surface's cap hatched at its angle by its turn — the bodies', then the placed parts'.)
@@ -767,8 +773,22 @@ export class GpuRenderer implements ViewRenderer {
     const m = result.mesh, I = m.indices, faces = new Uint32Array(I.length / 3);
     for (let t = 0; t < faces.length; t++) faces[t] = m.faceOfVertex[I[3 * t]];
     const surfaceGeometry = this.viewer.createGeometry({ positions: m.positions, normals: m.normals, uvs: boxUVs(m.positions, m.normals, m.bounds), indices: I, faces });
-    const surface = this.viewer.add(surfaceGeometry, { material: { color: '#ffffff', roughness: 0.62 } });
-    const geometries = [surfaceGeometry];
+    const surface = this.viewer.add(surfaceGeometry, { material: { color: '#ffffff', roughness: 0.62 }, ...(result.family === 'point-cloud' ? { pickable: false, visible: false, castShadow: false } : {}) });
+    const geometries: Geometry[] = [surfaceGeometry];
+    let points: Mesh | null = null;
+    if (result.family === 'point-cloud' && result.pointCloud) {
+      const pc = result.pointCloud;
+      const pointGeometry = this.viewer.createGeometry({ positions: pc.positions, colors: pc.colors, topology: 'points' });
+      geometries.push(pointGeometry);
+      points = this.viewer.add(pointGeometry, {
+        name: `pc:${result.key}`,
+        material: { color: '#ffffff', unlit: true, pointSize: pc.display.pointSize, pointShape: 'circle', pointBorder: null, opacity: 1, lineHidden: 0 },
+        pickable: true,
+        bounded: true,
+        castShadow: false,
+        clipped: true,
+      });
+    }
     let edges: Mesh | null = null;
     if (m.edgeLines.length) {
       const ids = new Uint32Array(m.edgeLines.length / 6);
@@ -777,7 +797,7 @@ export class GpuRenderer implements ViewRenderer {
       geometries.push(g);
       edges = this.viewer.add(g, { material: { color: this.theme.edge, unlit: true, lineWidth: 1.2 }, castShadow: false, visible: this.settings ? this.settings.environment.edges : true });
     }
-    return { result, surface, edges, highlights: [], geometries, sig, state: '', runs: faceRuns(m.faceOfVertex), painted: null };
+    return { result, surface, edges, points, highlights: [], geometries, sig, state: '', runs: faceRuns(m.faceOfVertex), painted: null };
   }
 
   /**
@@ -811,6 +831,7 @@ export class GpuRenderer implements ViewRenderer {
 
   /** Face colours: the theme's base, mixed with the accent for hovered (1) and selected (2) faces. */
   private paint(b: Body, faceState: Map<number, number>, own?: Vec3, faces?: Map<number, Vec3>): void {
+    if (b.result.family === 'point-cloud') return;
     // (Rendering: the appearance is the material colour, so faces are white unless picked — a face's
     // own colour tints it; modelling: the body's own colour when it has one, a face's own over it.)
     const base: Vec3 = this.settings ? [1, 1, 1] : own ?? this.theme.base;
@@ -880,8 +901,21 @@ export class GpuRenderer implements ViewRenderer {
       const visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
       b.surfaceVisible = visible;
       b.surfacePickable = pickable;
-      b.surface.pickable = b.analysisSurface ? false : pickable;
-      b.surface.visible = b.analysisSurface ? false : visible;
+      const isPointCloud = b.result.family === 'point-cloud';
+      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
+      b.surface.pickable = isPointCloud || b.analysisSurface ? false : pickable;
+      b.surface.visible = isPointCloud || b.analysisSurface ? false : visible;
+      if (b.points) {
+        const pcOpacity = ghost ? 0.45 : fadeContext ? 0.35 : customOpacity !== undefined ? customOpacity : 1;
+        const basePointSize = b.result.pointCloud?.display.pointSize ?? 3;
+        b.points.visible = peeking || (!hidden && !hideContext);
+        b.points.pickable = pickable;
+        b.points.material = {
+          pointSize: basePointSize + (bodyState === 2 ? 0.8 : bodyState === 1 ? 0.4 : 0),
+          opacity: peeking ? 0.85 : pcOpacity,
+          lineHidden: ghost ? 0.15 : 0,
+        };
+      }
       // Body picks use the same native edge centerlines as the normal display.
       // Keep the surface outline for contact warnings and active hidden/ghost peek.
       b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
@@ -905,12 +939,12 @@ export class GpuRenderer implements ViewRenderer {
         b.analysisSurface.transform = moved;
       }
       if (b.edges) b.edges.transform = moved;
+      if (b.points) b.points.transform = moved;
       for (let i = 0; i < b.highlights.length; i++) b.highlights[i].transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
       const hatch = this.hatchLines.get(bi);
       if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !hideContext && !wireContext && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, fadeContext) }; }
       const edgeStyle = { lineOver: mode === 'wireframe' || peeking || wireContext, lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
-      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
       if (b.edges) { b.edges.material = { color: peeking ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || (this.settings ? this.settings.environment.edges : true))); }
       for (let i = 0; i < b.highlights.length; i++) { const highlight = b.highlights[i]; highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
@@ -1101,6 +1135,7 @@ export class GpuRenderer implements ViewRenderer {
     for (const b of this.bodies) {
       const r = T.recordOf(b) ?? T.recordNew(b, b.result.key);
       this.countMeshes(r, b.surface, b.edges, b.highlights);
+      if (b.points) T.addMesh(r, costs.get(b.points));
       if (b.analysisSurface) T.addMesh(r, costs.get(b.analysisSurface));
     }
     for (const it of this.instances) {

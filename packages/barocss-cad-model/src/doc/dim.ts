@@ -253,9 +253,11 @@ export function resolveDimTree(
     }
     const record = v as Record<string, unknown>;
     const isMesh = record.kind === 'mesh';
+    const isPointCloud = record.kind === 'point-cloud';
     let copy: Record<string, unknown> | null = null;
     for (const k of Object.keys(record)) {
       if (isMesh && (k === 'positions' || k === 'indices' || k === 'normals' || k === 'groups')) continue;
+      if (isPointCloud && (k === 'positions' || k === 'colors' || k === 'normals' || k === 'intensity' || k === 'scalars')) continue;
       const item = record[k];
       if (!item || typeof item !== 'object') continue;
       const next = walk(item);

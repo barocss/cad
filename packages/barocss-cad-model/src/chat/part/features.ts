@@ -126,6 +126,22 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
       flip: 'forward | flipped to reverse the plane normal',
     },
   },
+  'construct-point': {
+    selection: 'Select or pick a point-cloud scan point, vertex, or sketch/skeleton point to create a construction point.',
+    values: {
+      pointSource: 'custom or point candidate selector',
+      pointText: 'X, Y, Z coordinates when pointSource is custom',
+    },
+  },
+  'construct-axis': {
+    selection: 'Select or pick two vertices, point-cloud scan points, or points to create a construction axis.',
+    values: {
+      p1Source: 'custom or point candidate selector for start point',
+      p1Text: 'X, Y, Z coordinates for point 1 when p1Source is custom',
+      p2Source: 'custom or point candidate selector for end point',
+      p2Text: 'X, Y, Z coordinates for point 2 when p2Source is custom',
+    },
+  },
   rib: {
     selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
     values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },

@@ -5,19 +5,21 @@ import type { StudioNotice } from '../app/studioNotice';
 import { loadDirect } from '@barocss/cad-model/engine/directModule';
 import { stepLengthUnit } from '@barocss/cad-model/engine/stepUnits';
 import { readMeshFile } from '@barocss/cad-model/engine/meshImport';
+import { importPointCloudFile } from '@barocss/cad-model/engine';
 import { DWG_ROUTES, dwgRefusal } from '@barocss/cad-model/sketch/dxfRead';
 import { emptyDirect } from '../app/directGeometry';
 import { quantityText } from '../ui/quantityText';
 import type { EngineClient } from '../engine/client';
 import type { MeshImportController } from './useMeshImport';
 export interface ImportOwner { isCurrent(): boolean }
-export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad)$/i.test(name);
+export const isPointCloudFile = (name: string) => /\.(ply|xyz|csv|pts|e57)$/i.test(name);
+export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad|ply|xyz|csv|pts|e57)$/i.test(name);
 interface ImportedFileOptions {
   doc: StudioDoc;
   ownership: ImportOwner;
   worker: { engine: EngineClient; nextRevision(): number };
   mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
-  changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
+  changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDoc?(next: StudioDoc): boolean; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
   onNotice(notice: StudioNotice): void;
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
@@ -25,7 +27,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
   if (!ownership.isCurrent()) return;
   const { engine, nextRevision } = worker;
   const { setStage, setRepairAsk, setMeshAsk, beginStageAbort } = mesh;
-  const { onOpened, commitDirect, fitLater } = changes;
+  const { onOpened, commitDoc, commitDirect, fitLater } = changes;
   let signal: AbortSignal | undefined;
   try {
       // A DWG is not read (O61): its routes named, the part unchanged.
@@ -122,6 +124,34 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         if (!commitDirect(r.direct, r.direct.objects.slice((doc.direct?.objects.length ?? 0)).map(o => o.id))) return;
         setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '', documentOpen: true });
         fitLater();
+        return;
+      }
+      // A point cloud file (.ply, .xyz/.csv, .pts, .e57) imports as a dedicated point-cloud body.
+      if (isPointCloudFile(file.name)) {
+        const baseName = file.name.replace(/\.(ply|xyz|csv|pts|e57)$/i, '').trim() || 'Scan';
+        setStage('importing point cloud');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!ownership.isCurrent()) return;
+        const imported = await importPointCloudFile(bytes, { filename: file.name, name: baseName });
+        if (!ownership.isCurrent()) return;
+        setStage(null);
+        const nextDoc: StudioDoc = { ...doc, nodes: [...doc.nodes, imported.node] };
+        const notify = () => {
+          const modeLabel = imported.node.display?.colorMode ?? 'elevation';
+          const warn = imported.warnings.length ? ` ${imported.warnings[0]}` : '';
+          setToast({
+            title: 'Point cloud opened',
+            hint: `${imported.pointCount.toLocaleString()} points (${imported.node.format.toUpperCase()}, ${imported.node.unit} -> mm, color: ${modeLabel}).${warn}`,
+            detail: '',
+            documentOpen: true,
+          });
+        };
+        if (doc.nodes.length === 0 || !commitDoc) {
+          onOpened({ ...emptyDoc(), nodes: [imported.node] }, baseName, () => { notify(); fitLater(); });
+        } else if (commitDoc(nextDoc)) {
+          notify();
+          fitLater();
+        }
         return;
       }
       // A .barocad source adds its curves and surfaces to the part as direct geometry. (Only .barocad: `.cad` is other

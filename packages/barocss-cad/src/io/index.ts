@@ -27,3 +27,20 @@ export type {
   DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY,
   DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode,
 } from './dxf-writer.js';
+export {
+  PointCloudImportError,
+  unitScaleToMM,
+  detectPointCloudFormat,
+  parsePlyPointCloud,
+  parseXyzPointCloud,
+  parsePtsPointCloud,
+  parseE57PointCloud,
+  encodeBinaryE57,
+  readPointCloud,
+  indexPointCloud,
+  type PointCloudFormat,
+  type PointCloudUnit,
+  type PointCloudImportErrorCode,
+  type PointCloudParsed,
+  type ParsePointCloudOptions,
+} from './point-cloud.js';

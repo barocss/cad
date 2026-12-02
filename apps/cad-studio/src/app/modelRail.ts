@@ -29,6 +29,8 @@ const tangentPlane = findCmd('tangent-plane');
 const planeAtAngle = findCmd('plane-at-angle');
 const threePointPlane = findCmd('three-point-plane');
 const midplane = findCmd('midplane');
+const constructPoint = findCmd('construct-point');
+const constructAxis = findCmd('construct-axis');
 
 /** Backward-compatible primary model commands (always Sketch + Extrude). */
 export const primaryModelCommands = [sketch, extrude] as const;
@@ -36,13 +38,15 @@ export const primaryModelCommands = [sketch, extrude] as const;
 /** The 3 boolean commands exposed via the Design rail's Boolean slot and 2-body chips. */
 export const BOOLEAN_COMMANDS: readonly Command[] = [union, difference, intersect];
 
-/** The 5 construction plane commands exposed in the Design rail's Construction plane menu. */
+/** The construction plane, point, and axis commands exposed in the Design rail's Construction menu. */
 export const CONSTRUCTION_PLANE_COMMANDS: readonly Command[] = [
   planeAlongPath,
   tangentPlane,
   planeAtAngle,
   threePointPlane,
   midplane,
+  constructPoint,
+  constructAxis,
 ];
 
 /**

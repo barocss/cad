@@ -593,7 +593,7 @@ function firstFailingDimFieldPath(v: unknown, from: string, to: string | number,
     }
     return undefined;
   }
-  if ((v as { kind?: unknown }).kind === 'mesh') return undefined;
+  if ((v as { kind?: unknown }).kind === 'mesh' || (v as { kind?: unknown }).kind === 'point-cloud') return undefined;
   for (const [k, child] of Object.entries(v)) {
     if (k === 'id' || k === 'kind' || k === 'sigs' || k === 'rematched') continue;
     if (!child || typeof child !== 'object') continue;
@@ -645,7 +645,7 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
     for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= v.slice())[i] = y; }
     return out ?? v;
   }
-  if ((v as { kind?: unknown }).kind === 'mesh') return v;
+  if ((v as { kind?: unknown }).kind === 'mesh' || (v as { kind?: unknown }).kind === 'point-cloud') return v;
   let out: Record<string, unknown> | null = null;
   for (const [k, x] of Object.entries(v)) { if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y; }
   if (isEquationCurveFormulaOwner(v)) {
@@ -669,7 +669,7 @@ function uses(v: unknown, name: string): boolean {
   if (isDimObject(v)) return dimUsesParameter(v, name);
   if (isEquationCurveFormulaOwner(v) && equationCurveParameters({ mode: v.mode, xExpr: v.xExpr, yExpr: v.yExpr }).includes(name)) return true;
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
-  if ((v as { kind?: unknown }).kind === 'mesh') return false;
+  if ((v as { kind?: unknown }).kind === 'mesh' || (v as { kind?: unknown }).kind === 'point-cloud') return false;
   for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;
   return false;
 }

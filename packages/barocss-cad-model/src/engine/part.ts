@@ -144,6 +144,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'text-relief': throw refusal('BAD_REFERENCE', 'Text relief: a text modifier requires complete feature expansion.', { source: 'text-relief' });
     // (FRf: a skeleton makes no feature — toPartDocument leaves it out; frames on it take its points.)
     case 'skeleton': throw new Error('a skeleton makes no kernel feature');
+    case 'point-cloud': throw new Error('a point cloud makes no kernel feature');
     case 'plane-along-path':
     case 'tangent-plane':
     case 'plane-at-angle':
@@ -1204,6 +1205,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
     prefixEnds.set(i, features.length);
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
+    if (node.kind === 'point-cloud') return;
     if (node.kind === 'skeleton') {
       if (node.constraints !== undefined) {
         if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
