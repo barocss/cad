@@ -504,7 +504,8 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       const next = { ...reselectTarget, point: target.point } as DrawingDatumTarget, resolved = resolveDatumTarget(views[next.view], next);
       if (!resolved.ok) { setMessage(`${resolved.code}: ${resolved.reason}`); return; }
       if (commitTargets(settings.datumTargets!.map(row => row === reselectTarget ? next : row))) {
-        setReselectTarget(null); setTool('select'); setSelected(null); setSelectedTarget(next.id); setMessage(null);
+        setReselectTarget(null); setTargetChoices([]); setTool('select'); setSelected(null); setSelectedTarget(next.id); setMessage(null);
+        focusChecksTargetTab(next.id);
       }
       return;
     }
@@ -703,6 +704,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
         if (pending.moving && (current.length !== 1 || current[0] !== pending.target)) { setMessage('The target changed. Select it again before moving its symbol.'); return; }
         if (commitTargets(pending.moving ? rows.map(t => t === pending.target ? target : t) : [...rows, target])) {
           setPending(null); setTool('select'); setSelected(null); setSelectedTarget(target.id);
+          focusChecksTargetTab(target.id);
         }
         return;
       }
@@ -717,7 +719,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       if (picked.error) { setMessage(picked.error); return; }
       const candidates = picked.points.map((point): DrawingDatumTarget => reselectTarget ? { ...reselectTarget, point } as DrawingDatumTarget : { ...identity!, view: h.view as ViewId, place: [...h.at] as XY, point, ...(targetDraft.moveable ? { moveable: true as const } : {}) });
       if (!candidates.length) { setMessage('Select a visible straight edge endpoint. Circle centres and curved edges are not supported.'); return; }
-      if (candidates.length > 1) { setTargetChoices(candidates); setMessage('Endpoints overlap here. Choose the exact edge and endpoint in Point datum targets.'); return; }
+      if (candidates.length > 1) { setTargetChoices(candidates); setInspectorTabState(prev => prev.tab === 'checks' ? prev : { ...prev, tab: 'checks' }); setMessage('Endpoints overlap here. Choose the exact edge and endpoint in Point datum targets.'); return; }
       const resolved = resolveDatumTarget(pr, candidates[0]);
       if (!resolved.ok) { setMessage(`${resolved.code}: ${resolved.reason}`); return; }
       chooseTarget(candidates[0]); return;
@@ -2490,6 +2492,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   };
 
   const [inspectorTabState, setInspectorTabState] = useState(() => createInspectorTabState('sheet'));
+  const focusChecksTargetTab = (id: string) => setInspectorTabState({ tab: 'checks', lastSelection: `target:${id}` });
   const inspectorSelection = useMemo(
     () => ({
       selectedKind: selected?.kind ?? null,
@@ -2710,7 +2713,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
                 const target = settings.datumTargets?.find(t => t.id === id);
                 if (!target) return;
                 cancel(); setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setDrag(null); setTool('select');
-                setInspectorTabState({ tab: 'checks', lastSelection: `target:${id}` });
+                focusChecksTargetTab(id);
                 const editor = document.querySelector<HTMLDetailsElement>('details[aria-label="Datum targets"]');
                 if (editor) { editor.open = true; editor.querySelector<HTMLButtonElement>(`button[data-target-id="${CSS.escape(id)}"]`)?.focus(); }
               }} />
@@ -2731,9 +2734,9 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
                   else { setPending({ ...pending, target }); setMessage('Click where the target symbol goes. Esc cancels.'); }
                 }
                 setTargetDraft(next);
-              }} settings={settings} views={busy ? null : views} hiddenViews={VIEW_IDS.filter(id => !!layout?.views[id].hidden)} selected={selectedTarget} choices={targetChoices} onInspect={setInspectedTarget} onChoose={target => { chooseTarget(target); svg.current?.focus(); }} onSelect={id => { setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setTool('select'); cancel(); setInspectorTabState({ tab: 'checks', lastSelection: `target:${id}` }); }}
-                onAdd={() => { setTool('datum-target'); cancel(); }} onMove={target => { setTool('datum-target'); chooseTarget(target, true); }}
-                onReselect={target => { cancel(); if (layout?.views[target.view].hidden) { setMessage('Show the target view before selecting its endpoint again.'); return; } setTool('datum-target'); setReselectTarget(target); setSelected(null); setSelectedTarget(target.id); setMessage(`Select the target endpoint again in the ${target.view} view. Its symbol position will be kept. Esc cancels.`); }}
+              }} settings={settings} allTargets={wholeSettings.datumTargets} views={busy ? null : views} hiddenViews={VIEW_IDS.filter(id => !!layout?.views[id].hidden)} selected={selectedTarget} choices={targetChoices} onInspect={setInspectedTarget} onChoose={target => { chooseTarget(target); svg.current?.focus(); }} onSelect={id => { setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setTool('select'); cancel(); focusChecksTargetTab(id); }}
+                onAdd={() => { setTool('datum-target'); cancel(); }} onMove={target => { cancel(); if (layout?.views[target.view].hidden) { setMessage('Show the target view before moving the symbol.'); return; } setTool('datum-target'); chooseTarget(target, true); }}
+                onReselect={target => { cancel(); if (layout?.views[target.view].hidden) { setMessage('Show the target view before selecting its endpoint again.'); return; } setTool('datum-target'); setReselectTarget(target); setSelected(null); setSelectedTarget(target.id); focusChecksTargetTab(target.id); setMessage(`Select the target endpoint again in the ${target.view} view. Its symbol position will be kept. Esc cancels.`); }}
                 onCommit={commitTargets} onRefused={setMessage} />
 
               <StandaloneFramesEditor settings={settings} ready={!busy && !!views && !!layout} selected={selectedFrame}

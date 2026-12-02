@@ -355,7 +355,7 @@ export function sectionSplits(evaluated: StudioDoc, bodies: readonly BodyResult[
   for (const b of bodies) {
     if (one) {
       const { min, max } = b.mesh.bounds, { k, at, keep } = one;
-      if (min[k] < at - 1e-6 && max[k] > at + 1e-6) { doc = withNode(doc, split(refOf(b), s.planes[0])); kept.push(bodyKeyFor(doc.nodes, doc.nodes.length - 1, keep)); from.push(b.key); }
+      if (min[k] < at - 1e-6 && max[k] > at + 1e-6) { doc = withNode(doc, split(refOf(b), s.planes[0], keep)); kept.push(bodyKeyFor(doc.nodes, doc.nodes.length - 1, keep)); from.push(b.key); }
       else if (keep === 'negative' ? max[k] <= at + 1e-6 : min[k] >= at - 1e-6) { kept.push(b.key); from.push(b.key); }
       continue;
     }
@@ -381,8 +381,8 @@ export function sectionSplits(evaluated: StudioDoc, bodies: readonly BodyResult[
       const side = classify(mesh!, p);
       if (side === 'cut') { mesh = null; break; }
       if (side === 'kept') continue;
-      doc = withNode(doc, split(ref ?? refOf(b), p));
-      const node = doc.nodes.length - 1, a = planeAxis(p), keep = a ? a.keep : 'positive';
+      const node = doc.nodes.length, a = planeAxis(p), keep = a ? a.keep : 'positive';
+      doc = withNode(doc, split(ref ?? refOf(b), p, keep));
       ref = { node, side: keep }; key = bodyKeyFor(doc.nodes, node, keep);
       mesh = clipMeshPlane(mesh!, p, 'section');
       if (!mesh) break;
@@ -391,10 +391,10 @@ export function sectionSplits(evaluated: StudioDoc, bodies: readonly BodyResult[
   }
   return { doc, kept, from };
 }
-/** The split node for a plane: across an axis, or across the plane normal·p = offset (the kept piece its positive one). */
-function split(parent: BodyRef, p: SectionPlane): ModelNode {
-  const a = planeAxis(p);
-  return a ? { kind: 'split', parent, axis: 'xyz'[a.k] as Axis, at: a.at } : { kind: 'split', parent, axis: 'x', at: p.offset, normal: [p.normal[0], p.normal[1], p.normal[2]] };
+/** The split node for a plane: across an axis, or across the plane normal·p = offset (keeping only `outputSide` when bisecting for section view). */
+function split(parent: BodyRef, p: SectionPlane, outputSide?: 'negative' | 'positive'): ModelNode {
+  const a = planeAxis(p), side = outputSide ? { outputSide } : {};
+  return a ? { kind: 'split', parent, axis: 'xyz'[a.k] as Axis, at: a.at, ...side } : { kind: 'split', parent, axis: 'x', at: p.offset, normal: [p.normal[0], p.normal[1], p.normal[2]], ...side };
 }
 /**
  * Which side of a plane a mesh is on — wholly kept, wholly cut away, or across it — by the points its triangles use

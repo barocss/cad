@@ -130,9 +130,9 @@ for (const offset of offsets) {
       assertOutline(sectionOf(doc, -y, 'y+', 'front', undefined, undefined, true), y, 0, -1);
     }
     for (const y of [offset + unsupportedGap, far - unsupportedGap]) {
-      assert.throws(() => nativeHalves(doc, y), /no output reference_split/);
-      failure(sectionOf(doc, y), /no output section_/);
-      failure(sectionOf(doc, -y, 'y+'), /no output section_/);
+      assert.throws(() => nativeHalves(doc, y), /the split plane .*does not cross the target|no output reference_split/);
+      failure(sectionOf(doc, y), /the split plane does not cross the target|no output section_/);
+      failure(sectionOf(doc, -y, 'y+'), /the split plane does not cross the target|no output section_/);
     }
     for (const y of [offset - 1, offset - unsupportedGap]) {
       const whole = sectionOf(doc, y);

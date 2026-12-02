@@ -95,6 +95,7 @@ test('a face click after cancellation follows ordinary section selection, not a 
     let picking!: ReturnType<typeof useViewportPicking>;
     const options = { doc, modelUnavailable: false, nativeVertexReady: false, nativePlanePickState: { current: {} },
       sectionPickRef: { current: (picked: typeof hit) => ({ ...picked, cap: false }) },
+      sectionVertexPick: { current: { pick: () => false } },
       activeStore: { get: () => null }, setActive() {}, measure: null, assembly: { pick: () => false },
       sectionRef: state.sectionRef, sectionFacePickRef: state.sectionFacePickRef, viewBodiesRef: { current: evaluated.bodies },
       sectionBoxRef: { current: { min: [0, 0, 0], max: [20, 12, 8] } }, setSection() { replacements++; },

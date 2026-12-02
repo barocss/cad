@@ -110,14 +110,30 @@ export function readDatumTargets(raw: unknown): DrawingDatumTarget[] {
 }
 
 /** All rows sharing an id or a datum letter/number; no first row is silently preferred. */
-export function datumTargetConflicts(targets: readonly DrawingDatumTarget[]): ReadonlySet<DrawingDatumTarget> {
+/** Shared identity fields checked when detecting duplicate datum target IDs or letter-number labels. */
+export interface DatumTargetIdentityKey {
+  readonly id: string;
+  readonly letter: string;
+  readonly number: number;
+}
+
+/** Targets whose `id` or `letter+number` collides on the active sheet or across `allTargets`. */
+export function sheetDatumTargetConflicts(
+  targets: readonly DrawingDatumTarget[] = [],
+  allTargets: readonly DatumTargetIdentityKey[] = targets,
+): ReadonlySet<DrawingDatumTarget> {
+  const scope = allTargets.length ? allTargets : targets;
   const ids = new Map<string, number>(), labels = new Map<string, number>();
-  for (const target of targets) {
+  for (const target of scope) {
     const pair = `${target.letter}:${target.number}`;
     ids.set(target.id, (ids.get(target.id) ?? 0) + 1);
     labels.set(pair, (labels.get(pair) ?? 0) + 1);
   }
-  return new Set(targets.filter(target => ids.get(target.id)! > 1 || labels.get(`${target.letter}:${target.number}`)! > 1));
+  return new Set(targets.filter(target => (ids.get(target.id) ?? 0) > 1 || (labels.get(`${target.letter}:${target.number}`) ?? 0) > 1));
+}
+
+export function datumTargetConflicts(targets: readonly DrawingDatumTarget[]): ReadonlySet<DrawingDatumTarget> {
+  return sheetDatumTargetConflicts(targets, targets);
 }
 
 const xy = { type: 'array', minItems: 2, maxItems: 2, items: { type: 'number' } };

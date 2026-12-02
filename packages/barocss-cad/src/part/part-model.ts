@@ -1908,6 +1908,10 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'split': {
       const target = solids(f.target, 'target'), level = dim(f.at as CadPartDim, 'at');
       if (target.length !== 1) fail('REFERENCE', 'split one part at a time (name it as id/k)');
+      const side = f.outputSide ?? 'both';
+      if (side !== 'both' && side !== 'negative' && side !== 'positive') fail('INPUT', 'split outputSide must be both, negative or positive');
+      const wantNeg = side === 'both' || side === 'negative', wantPos = side === 'both' || side === 'positive';
+      const emptySolid: Solid = { kind: 'upright', solid: { kind: 'prismatic-solid', slabs: [] } };
       const normal = f.normal === undefined ? null : xyz(f.normal as CadPartPoint3, 'normal');
       if (normal && !(len(normal) > 1e-12)) fail('INPUT', 'the split normal must not be zero');
       const along = normal ? [0, 1, 2].filter(k => normal[k] !== 0) : [];
@@ -1927,23 +1931,34 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       if (!normal || along.length === 1) {
         // Across a coordinate plane (a normal along one axis is that axis, below and above as its sign says).
         const a = normal ? along[0] : 'xyz'.indexOf(axisOf(f.axis)), axis = 'xyz'[a], cut = normal ? level / normal[a] : level, flip = !!normal && normal[a] < 0;
+        const needLo = flip ? wantPos : wantNeg, needHi = flip ? wantNeg : wantPos;
         return () => {
           const s = target[0].solid, box = bounds(s);
           if (!(cut > box.min[a] && cut < box.max[a])) fail('SELECTION', `the split plane ${axis} = ${cut} does not cross the target (${box.min[a]} to ${box.max[a]})`);
-          if (facetBody(s)) { const e: Point = [0, 0, 0]; e[a] = 1; const pieces = splitFacets(s, e, cut, at); return many(flip ? pieces.reverse() : pieces); }
+          if (facetBody(s)) { const e: Point = [0, 0, 0]; e[a] = 1; const pieces = splitFacets(s, e, cut, at); const ordered = flip ? pieces.reverse() : pieces; return many([wantNeg ? ordered[0] : emptySolid, wantPos ? ordered[1] : emptySolid]); }
           const half = (lo: boolean) => { const min = box.min.map(v => v - 1) as Point, max = box.max.map(v => v + 1) as Point; if (lo) max[a] = cut; else min[a] = cut; return boxSolid(min, max, `${at}.cut`); };
-          const pieces = validateSplitPieces([boolean(s, half(true), 'intersection', at), boolean(s, half(false), 'intersection', at)]);
-          return many(flip ? pieces.reverse() : pieces);
+          const needed: Solid[] = [];
+          const loPiece = needLo ? boolean(s, half(true), 'intersection', at) : emptySolid;
+          const hiPiece = needHi ? boolean(s, half(false), 'intersection', at) : emptySolid;
+          if (needLo) needed.push(loPiece);
+          if (needHi) needed.push(hiPiece);
+          validateSplitPieces(needed);
+          return many(flip ? [hiPiece, loPiece] : [loPiece, hiPiece]);
         };
       }
       return () => {
         // An oblique plane: each side an exact tetrahedron standing on normal · p = level round the target.
         const s = target[0].solid, box = bounds(s), n = unit(normal), d = level / len(normal);
-        if (facetBody(s)) return many(splitFacets(s, n, d, at));
+        if (facetBody(s)) { const pieces = splitFacets(s, n, d, at); return many([wantNeg ? pieces[0] : emptySolid, wantPos ? pieces[1] : emptySolid]); }
         const corners = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [i & 1 ? box.max[0] : box.min[0], i & 2 ? box.max[1] : box.min[1], i & 4 ? box.max[2] : box.min[2]] as Point).map(c => dot(n, c));
         if (!(d > Math.min(...corners) && d < Math.max(...corners))) fail('SELECTION', 'the split plane does not cross the target');
-        const pieces = validateSplitPieces([boolean(s, exactObliqueHalf(normal, level, box, true, at), 'intersection', at), boolean(s, exactObliqueHalf(normal, level, box, false, at), 'intersection', at)]);
-        return many(pieces);
+        const needed: Solid[] = [];
+        const belowPiece = wantNeg ? boolean(s, exactObliqueHalf(normal, level, box, true, at), 'intersection', at) : emptySolid;
+        const abovePiece = wantPos ? boolean(s, exactObliqueHalf(normal, level, box, false, at), 'intersection', at) : emptySolid;
+        if (wantNeg) needed.push(belowPiece);
+        if (wantPos) needed.push(abovePiece);
+        validateSplitPieces(needed);
+        return many([belowPiece, abovePiece]);
       };
     }
     case 'chamfer': case 'fillet': return finishOperation(f, t, HELPERS);
