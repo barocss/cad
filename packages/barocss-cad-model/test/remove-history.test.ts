@@ -1,18 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, checkOutput, importStep } from '@barocss/cad';
+import { checkBrep, checkOutput, importStep, loadCadPart, massPropertiesOf, outputOf, saveCadPart } from '@barocss/cad';
 import { withNode } from '../src/doc/graph';
+import type { Requirement } from '../src/doc/domainTypes';
 import { setDrivenDimension } from '../src/engine/parameters';
 import { emptyDoc, type StudioDoc } from '../src/doc/types';
 import { defaultRender } from '../src/engine/render';
 import { evaluatePart, exportStudioStep, snapshotOf, type BodyResult } from '../src/engine/evaluate';
+import { bodyKeyOf, partSnapshot } from '../src/engine/part';
 import { encodeStudioFile, isContainer, readStudioFile, readStudioFileWithCache, validateSafeSave, validateSafeSaveSync } from '../src/engine/container';
 import { createCommandStack, applyCommand, canUndo, canRedo, undo, redo } from '../src/history/commandStack';
 import { commandById, type Ctx } from '../src/app/commands';
-import { bodyName, describeChange, lookOf } from '../src/app/bodies';
+import { bodyName, describeChange, lookOf, withLook } from '../src/app/bodies';
 import { offsetFaceCommand } from '../src/app/profileCommands';
 import { analyzeRemoveHistory, applyRemoveHistory, findBodyForFeatureNode, removeHistoryCommand } from '../src/app/removeHistoryCommand';
-import { CHAT_COMMANDS, COMMAND_DOCS, runTool } from '../src/chat/tools';
+import { v2Result } from '../src/chat/groups';
+import { CHAT_COMMANDS, COMMAND_DOCS, dispatchTool, runTool, type ChatState } from '../src/chat/tools';
 
 async function evalOk(doc: StudioDoc): Promise<BodyResult[]> {
   const res = await evaluatePart(doc, 1);
@@ -360,4 +363,445 @@ test('chat/MCP run_command and findBodyForFeatureNode support remove-history', a
   assert.equal(outcome.state.doc.nodes.length, 1);
   assert.equal(outcome.state.doc.nodes[0].kind, 'base-feature');
   approx(outcome.state.bodies[0].volume!, bodies[0].volume!, 1e-4);
+});
+
+const ANALYTIC_PLATE_VOLUME = 40 * 30 * 12 - Math.PI * 16 * 12;
+
+test('issue #1389: remove-history preserves body-scoped Hard Spec through runTool commit, check_spec, Undo/Redo, studio reopen, and native CAD round-trip', async () => {
+  const evalFn = async (d: StudioDoc) => evaluatePart(d, 1);
+  const initialDoc = buildMultiFeaturePlate();
+  const initialBodies = await evalOk(initialDoc);
+  assert.equal(initialBodies.length, 1);
+  assert.equal(initialBodies[0].key, 'b2');
+  approx(initialBodies[0].volume!, ANALYTIC_PLATE_VOLUME, 1e-4);
+
+  const setOut = await runTool({ doc: initialDoc, bodies: initialBodies }, 'set_requirements', {
+    requirements: [
+      { id: 'BODY_VOL', source: 'plate volume >= 13000', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b2' }, value: 13000 } },
+      { id: 'DOC_VOL', source: 'document volume >= 13000', hard: true, check: { op: '>=', query: { fn: 'volume' }, value: 13000 } },
+    ],
+  }, evalFn);
+  assert.equal(setOut.isError, false, setOut.content);
+
+  const beforeSpec = await runTool(setOut.state, 'check_spec', {}, evalFn);
+  assert.equal(beforeSpec.isError, false, beforeSpec.content);
+  const beforeReport = JSON.parse(beforeSpec.content) as {
+    summary: { pass: number; fail: number; unknown: number; hard_failing: number };
+    unknowns: { req_id: string; why: string }[];
+  };
+  assert.deepEqual(beforeReport.summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+  assert.deepEqual(beforeSpec.state.policy?.passedHard, ['BODY_VOL', 'DOC_VOL']);
+
+  const committed = await runTool(beforeSpec.state, 'run_command', {
+    command: 'remove-history',
+    bodies: ['b2'],
+    values: {},
+  }, evalFn);
+  assert.equal(committed.isError, false, committed.content);
+  assert.equal(committed.changed, true);
+  assert.equal(committed.state.doc.nodes.length, 1);
+  assert.equal(committed.state.doc.nodes[0].kind, 'base-feature');
+  assert.equal(committed.state.bodies.length, 1);
+  assert.equal(committed.state.bodies[0].key, 'b3');
+  approx(committed.state.bodies[0].volume!, ANALYTIC_PLATE_VOLUME, 1e-4);
+
+  const committedBodyReq = committed.state.doc.requirements!.find(r => r.id === 'BODY_VOL')!;
+  const committedDocReq = committed.state.doc.requirements!.find(r => r.id === 'DOC_VOL')!;
+  assert.equal(committedBodyReq.hard, true);
+  assert.deepEqual(committedBodyReq.check, { op: '>=', query: { fn: 'volume', body: 'b3' }, value: 13000 });
+  assert.equal(committedDocReq.hard, true);
+  assert.deepEqual(committedDocReq.check, { op: '>=', query: { fn: 'volume' }, value: 13000 });
+
+  const afterSpec = await runTool(committed.state, 'check_spec', {}, evalFn);
+  assert.equal(afterSpec.isError, false, afterSpec.content);
+  const afterReport = JSON.parse(afterSpec.content) as typeof beforeReport;
+  assert.deepEqual(afterReport.summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+  assert.deepEqual(afterReport.unknowns, []);
+
+  // Requirement evidence artifact confirms hard PASS + current freshness + preserved numeric volume
+  const evidenceOut = await dispatchTool(committed.state, 'requirements', { action: 'evidence' }, evalFn);
+  assert.equal(evidenceOut.isError, false, evidenceOut.content);
+  const evidencePayload = JSON.parse(JSON.parse(v2Result(evidenceOut.content)).files[0].text) as {
+    evidence: Array<{
+      requirement: Requirement;
+      result: { verdict?: string; status: string; number: number | null };
+      freshness: { state: string };
+    }>;
+  };
+  const bodyEvidence = evidencePayload.evidence.find(e => e.requirement.id === 'BODY_VOL')!;
+  const docEvidence = evidencePayload.evidence.find(e => e.requirement.id === 'DOC_VOL')!;
+  assert.equal(bodyEvidence.requirement.hard, true);
+  assert.deepEqual(bodyEvidence.requirement.check, { op: '>=', query: { fn: 'volume', body: 'b3' }, value: 13000 });
+  assert.equal(bodyEvidence.result.verdict, 'pass');
+  assert.equal(bodyEvidence.freshness.state, 'current');
+  approx(bodyEvidence.result.number!, ANALYTIC_PLATE_VOLUME, 0.05);
+  assert.equal(docEvidence.result.verdict, 'pass');
+  assert.equal(docEvidence.freshness.state, 'current');
+
+  // Undo/Redo cycle restores and rebinds BODY_VOL between b2 and b3 without losing passing hard check
+  let stack = createCommandStack(beforeSpec.state.doc);
+  stack = applyCommand(
+    stack,
+    cur => removeHistoryCommand.build!(
+      { doc: cur, bodies: initialBodies, selection: { faces: [], edges: [], bodies: [0] } },
+      {},
+    ),
+    'Remove history',
+  );
+  assert.deepEqual(stack.present.requirements!.find(r => r.id === 'BODY_VOL')?.check, { op: '>=', query: { fn: 'volume', body: 'b3' }, value: 13000 });
+  const undoCheck = await runTool({ doc: stack.present, bodies: await evalOk(stack.present) }, 'check_spec', {}, evalFn);
+  assert.deepEqual(JSON.parse(undoCheck.content).summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+
+  stack = undo(stack);
+  assert.equal(stack.present.nodes.length, 3);
+  assert.deepEqual(stack.present.requirements!.find(r => r.id === 'BODY_VOL')?.check, { op: '>=', query: { fn: 'volume', body: 'b2' }, value: 13000 });
+  const undoneBodies = await evalOk(stack.present);
+  assert.equal(undoneBodies[0].key, 'b2');
+  approx(undoneBodies[0].volume!, ANALYTIC_PLATE_VOLUME, 1e-4);
+  const undoneCheck = await runTool({ doc: stack.present, bodies: undoneBodies }, 'check_spec', {}, evalFn);
+  assert.deepEqual(JSON.parse(undoneCheck.content).summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+
+  stack = redo(stack);
+  assert.equal(stack.present.nodes.length, 1);
+  assert.deepEqual(stack.present.requirements!.find(r => r.id === 'BODY_VOL')?.check, { op: '>=', query: { fn: 'volume', body: 'b3' }, value: 13000 });
+  const redoneBodies = await evalOk(stack.present);
+  assert.equal(redoneBodies[0].key, 'b3');
+  approx(redoneBodies[0].volume!, ANALYTIC_PLATE_VOLUME, 1e-4);
+  const redoneCheck = await runTool({ doc: stack.present, bodies: redoneBodies }, 'check_spec', {}, evalFn);
+  assert.deepEqual(JSON.parse(redoneCheck.content).summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+
+  // Studio container round-trip in a fresh session
+  const studioText = encodeStudioFile(committed.state.doc);
+  const reopened = await readStudioFile(studioText);
+  assert.ok(!('error' in reopened), 'error' in reopened ? reopened.error : '');
+  const reopenedBodies = await evalOk(reopened.doc);
+  assert.equal(reopenedBodies.length, 1);
+  assert.equal(reopenedBodies[0].key, 'b3');
+  approx(reopenedBodies[0].volume!, ANALYTIC_PLATE_VOLUME, 1e-4);
+  const reopenedSpec = await runTool({ doc: reopened.doc, bodies: reopenedBodies }, 'check_spec', {}, evalFn);
+  assert.equal(reopenedSpec.isError, false, reopenedSpec.content);
+  assert.deepEqual(JSON.parse(reopenedSpec.content).summary, { pass: 2, fail: 0, unknown: 0, hard_failing: 0 });
+
+  // Native @barocss/cad part snapshot round-trip (saveCadPart -> loadCadPart)
+  const nativeSnap = partSnapshot(committed.state.doc);
+  const savedCad = saveCadPart(nativeSnap);
+  const loadedCad = loadCadPart(savedCad);
+  assert.equal(loadedCad.outputs.length, 1);
+  assert.equal(bodyKeyOf(loadedCad.outputs[0].id, committed.state.doc.nodes), 'b3');
+  const loadedOut = outputOf(loadedCad, loadedCad.outputs[0].id);
+  approx(massPropertiesOf(loadedOut).volume, ANALYTIC_PLATE_VOLUME, 1e-4);
+});
+
+test('remove-history preserves all typed body-scoped queries, unaffected multi-body controls, shifted surviving indices, and direct face selectors', async () => {
+  const evalFn = async (d: StudioDoc) => evaluatePart(d, 1);
+
+  // Reference STEP block at z = 30 for real datum + keepout checks
+  let refSrc: StudioDoc = emptyDoc();
+  refSrc = withNode(refSrc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] });
+  refSrc = withNode(refSrc, { kind: 'extrude', sketch: 0, height: 10 });
+  const refStep = exportStudioStep(refSrc, { name: 'fixture' }).text;
+
+  // Multi-body document:
+  // 1) Untouched surviving Body A BEFORE target (nodes 0..1 -> b1, volume 1200)
+  // 2) Targeted Body B (nodes 2..4 -> b4, 40x30x12 plate + R4 hole)
+  // 3) Untouched surviving Body C AFTER target (nodes 5..6 -> b6, shifts to nodes 2..3 -> b3, volume 750)
+  let doc: StudioDoc = { ...emptyDoc(), process: 'fdm', printer: 'fdm-256' };
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [100, 0], max: [120, 10] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 6 });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 12 });
+  doc = withNode(doc, { kind: 'hole', parent: { node: 3, side: 'solid' }, center: [20, 15], radius: 4, face: 'n3.top' });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [200, 0], max: [215, 10] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 5, height: 5 });
+
+  let bodies = await evalOk(doc);
+  assert.deepEqual(bodies.map(b => b.key), ['b1', 'b4', 'b6']);
+  doc = withLook(doc, bodies[1], { material: 'al6061' });
+  doc = withLook(doc, bodies[0], { material: 'al6061' });
+  bodies = await evalOk(doc);
+
+  let state: ChatState = { doc, bodies };
+  const addRef = await dispatchTool(state, 'add_reference', { name: 'fixture', step: refStep, at: { position: [0, 0, 30], rotation: [0, 0, 0] } }, evalFn);
+  assert.equal(addRef.isError, false, addRef.content);
+  state = addRef.state;
+  const addDatum = await dispatchTool(state, 'add_datum', { reference: 'ref1', face: 'ref1.n1.bottom', kind: 'plane', name: 'ref bottom' }, evalFn);
+  assert.equal(addDatum.isError, false, addDatum.content);
+  state = addDatum.state;
+  const addKeepout = await dispatchTool(state, 'add_keepout', { around: 'ref1', offset: 2, shape: 'box', clearance: 3 }, evalFn);
+  assert.equal(addKeepout.isError, false, addKeepout.content);
+  state = addKeepout.state;
+
+  const requirements: Requirement[] = [
+    { id: 'Q_BBOX', source: '40 long', hard: true, check: { op: '==', query: { fn: 'bbox', axis: 'x', body: 'b4' }, value: 40, tol: 0.01 } },
+    { id: 'Q_VOL', source: 'vol >= 13000', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b4' }, value: 13000 } },
+    { id: 'Q_MASS', source: 'mass > 10', hard: true, check: { op: '>=', query: { fn: 'mass', body: 'b4' }, value: 10 } },
+    { id: 'Q_FACES_CURVED', source: '1 curved bore face', hard: true, check: { op: '==', query: { fn: 'count_faces_of_kind', kind: 'curved', body: 'b4' }, value: 1 } },
+    { id: 'Q_MIN_WALL', source: 'min wall >= 5', hard: true, check: { op: '>=', query: { fn: 'min_wall', body: 'b4' }, value: 5 } },
+    { id: 'Q_DRAFT', source: 'draft >= 0', hard: true, check: { op: '>=', query: { fn: 'draft_min', body: 'b4', pull: [0, 0, 1] }, value: 0 } },
+    { id: 'Q_OVERHANG', source: 'no overhang', hard: true, check: { op: '<=', query: { fn: 'overhang_area', body: 'b4' }, value: 0 } },
+    { id: 'Q_KEEPOUT', source: 'keepout clear >= 3', hard: true, check: { op: '>=', query: { fn: 'keepout', keepout: 'K1', body: 'b4' }, value: 3 } },
+    { id: 'Q_CLEAR_A', source: 'gap from b4 to b1', hard: true, check: { op: '>=', query: { fn: 'clearance', a: 'b4', b: 'b1' }, value: 50 } },
+    { id: 'Q_CLEAR_B', source: 'gap from b6 to b4', hard: true, check: { op: '>=', query: { fn: 'clearance', a: 'b6', b: 'b4' }, value: 150 } },
+    { id: 'Q_DIST_ON', source: 'thickness 12', hard: true, check: { op: '==', query: { fn: 'distance_between', a: { normal: [0, 0, 1], on: 'b4' }, b: { normal: [0, 0, -1], on: 'b4' } }, value: 12, tol: 0.01 } },
+    { id: 'Q_HOLE_STR', source: 'bore 8', hard: true, check: { op: '==', query: { fn: 'hole_diameter', face: 'n4.side0' }, value: 8, tol: 0.01 } },
+    { id: 'Q_RAD_STR', source: 'radius 4', hard: true, check: { op: '==', query: { fn: 'radius', face: 'n4.side0' }, value: 4, tol: 0.01 } },
+    { id: 'Q_DATUM_ON', source: 'top distance to datum', hard: true, check: { op: '>=', query: { fn: 'datum_distance', datum: 'D1', face: { normal: [0, 0, 1], on: 'b4' } }, value: 0 } },
+    // Unaffected body A (b1 unchanged) + surviving shifted body C (b6 -> b3, feature 6 -> 3)
+    { id: 'CTRL_B1', source: 'b1 volume 1200', hard: true, check: { op: '==', query: { fn: 'volume', body: 'b1' }, value: 1200, tol: 0.01 } },
+    { id: 'CTRL_B6_VOL', source: 'b6 volume 750', hard: true, check: { op: '==', query: { fn: 'volume', body: 'b6' }, value: 750, tol: 0.01 } },
+    { id: 'CTRL_B6_FEAT', source: 'b6 height 5 via feature selector', hard: true, check: { op: '==', query: { fn: 'distance_between', a: { feature: 6, role: 'top', on: 'b6' }, b: { feature: 6, role: 'bottom', on: 'b6' } }, value: 5, tol: 0.01 } },
+    // Document-wide controls
+    { id: 'CTRL_SOLIDS', source: '3 solids', hard: true, check: { op: '==', query: { fn: 'count_solids' }, value: 3 } },
+    { id: 'CTRL_PRINT', source: 'print overhang rule', hard: true, check: { op: '>=', query: { fn: 'print_rule', rule: 'overhang', direction: [0, 0, 1] }, value: 0 } },
+    { id: 'CTRL_STAB', source: 'stable upright', hard: true, check: { kind: 'stability', minMarginMm: 0.1, datumZ: 0 } },
+  ];
+
+  const setOut = await runTool(state, 'set_requirements', { requirements }, evalFn);
+  assert.equal(setOut.isError, false, setOut.content);
+  const preCheck = await runTool(setOut.state, 'check_spec', {}, evalFn);
+  assert.equal(preCheck.isError, false, preCheck.content);
+  const preRep = JSON.parse(preCheck.content);
+  assert.deepEqual(preRep.summary, { pass: requirements.length, fail: 0, unknown: 0, hard_failing: 0 }, preCheck.content);
+
+  // Commit remove-history targeting only 'b4' via runTool
+  const frozenOut = await runTool(preCheck.state, 'run_command', {
+    command: 'remove-history',
+    bodies: ['b4'],
+    values: {},
+  }, evalFn);
+  assert.equal(frozenOut.isError, false, frozenOut.content);
+  assert.equal(frozenOut.changed, true);
+
+  const frozenBodies = frozenOut.state.bodies;
+  const frozenTargetKey = frozenBodies.find(b => Math.abs((b.volume ?? 0) - ANALYTIC_PLATE_VOLUME) < 1e-2)!.key;
+  const shiftedSurvivingKey = frozenBodies.find(b => Math.abs((b.volume ?? 0) - 750) < 1e-2)!.key;
+  assert.ok(frozenTargetKey !== 'b4', `Expected new body key for frozen plate, got ${frozenTargetKey}`);
+  assert.equal(frozenBodies.some(b => b.key === 'b1'), true);
+  assert.equal(shiftedSurvivingKey, 'b6');
+
+  const reqById = new Map(frozenOut.state.doc.requirements!.map(r => [r.id, r]));
+  assert.equal((reqById.get('Q_BBOX')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_VOL')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_MASS')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_FACES_CURVED')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_MIN_WALL')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_DRAFT')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_OVERHANG')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.equal((reqById.get('Q_KEEPOUT')!.check as { query: { body?: string } }).query.body, frozenTargetKey);
+  assert.deepEqual((reqById.get('Q_CLEAR_A')!.check as { query: { a: string; b: string } }).query, { fn: 'clearance', a: frozenTargetKey, b: 'b1' });
+  assert.deepEqual((reqById.get('Q_CLEAR_B')!.check as { query: { a: string; b: string } }).query, { fn: 'clearance', a: shiftedSurvivingKey, b: frozenTargetKey });
+  assert.deepEqual((reqById.get('Q_DIST_ON')!.check as { query: unknown }).query, {
+    fn: 'distance_between',
+    a: { normal: [0, 0, 1], on: frozenTargetKey },
+    b: { normal: [0, 0, -1], on: frozenTargetKey },
+  });
+  assert.deepEqual((reqById.get('Q_HOLE_STR')!.check as { query: unknown }).query, {
+    fn: 'hole_diameter',
+    face: 'n4.side0',
+  });
+  assert.deepEqual((reqById.get('Q_RAD_STR')!.check as { query: unknown }).query, {
+    fn: 'radius',
+    face: 'n4.side0',
+  });
+  assert.deepEqual((reqById.get('Q_DATUM_ON')!.check as { query: unknown }).query, {
+    fn: 'datum_distance',
+    datum: 'D1',
+    face: { normal: [0, 0, 1], on: frozenTargetKey },
+  });
+  assert.equal((reqById.get('CTRL_B1')!.check as { query: { body?: string } }).query.body, 'b1');
+  assert.equal((reqById.get('CTRL_B6_VOL')!.check as { query: { body?: string } }).query.body, shiftedSurvivingKey);
+  assert.deepEqual((reqById.get('CTRL_B6_FEAT')!.check as { query: unknown }).query, {
+    fn: 'distance_between',
+    a: { feature: 4, role: 'top', on: shiftedSurvivingKey },
+    b: { feature: 4, role: 'bottom', on: shiftedSurvivingKey },
+  });
+  assert.deepEqual(reqById.get('CTRL_SOLIDS')!.check, { op: '==', query: { fn: 'count_solids' }, value: 3 });
+  assert.deepEqual(reqById.get('CTRL_PRINT')!.check, { op: '>=', query: { fn: 'print_rule', rule: 'overhang', direction: [0, 0, 1] }, value: 0 });
+  assert.deepEqual(reqById.get('CTRL_STAB')!.check, { kind: 'stability', minMarginMm: 0.1, datumZ: 0 });
+
+  const postCheck = await runTool(frozenOut.state, 'check_spec', {}, evalFn);
+  assert.equal(postCheck.isError, false, postCheck.content);
+  assert.deepEqual(JSON.parse(postCheck.content).summary, { pass: requirements.length, fail: 0, unknown: 0, hard_failing: 0 }, postCheck.content);
+
+  // Encode -> readStudioFile fresh evaluation also preserves all checks
+  const reopened = await readStudioFile(encodeStudioFile(frozenOut.state.doc));
+  assert.ok(!('error' in reopened));
+  const reopenedBodies = await evalOk(reopened.doc);
+  const reopenedCheck = await runTool({ doc: reopened.doc, bodies: reopenedBodies }, 'check_spec', {}, evalFn);
+  assert.deepEqual(JSON.parse(reopenedCheck.content).summary, { pass: requirements.length, fail: 0, unknown: 0, hard_failing: 0 }, reopenedCheck.content);
+});
+
+test('remove-history refuses loaded, ambiguous, or collapsed-feature requirements without mutating document or weakening specs', async () => {
+  const evalFn = async (d: StudioDoc) => evaluatePart(d, 1);
+  const basePlate = buildMultiFeaturePlate();
+  const baseBodies = await evalOk(basePlate);
+  assert.equal(baseBodies[0].key, 'b2');
+
+  const expectRefused = async (
+    label: string,
+    doc: StudioDoc,
+    bodies: BodyResult[],
+    expectedReqId: string,
+    targetBodyKey = bodies[0].key,
+  ) => {
+    const beforeSnapshot = structuredClone(doc);
+    const targetIdx = bodies.findIndex(b => b.key === targetBodyKey);
+    assert.notEqual(targetIdx, -1, `${label}: target body ${targetBodyKey} missing`);
+    const targetBody = bodies[targetIdx];
+    const analysis = analyzeRemoveHistory(doc, targetBody.ref!, targetBody.family);
+    assert.equal(analysis.ok, false, `${label}: expected analyzeRemoveHistory refusal`);
+    if (!analysis.ok) {
+      assert.equal(analysis.code, 'REMOVE_HISTORY_DEPENDENCY', `${label}: ${analysis.reason}`);
+      assert.ok(analysis.reason.includes(expectedReqId), `${label}: reason "${analysis.reason}" should name ${expectedReqId}`);
+    }
+
+    assert.throws(
+      () => applyRemoveHistory(doc, bodies, targetIdx),
+      (err: unknown) => {
+        const e = err as { code?: string; message?: string };
+        return e.code === 'REMOVE_HISTORY_DEPENDENCY' && (e.message ?? '').includes(expectedReqId);
+      },
+      `${label}: applyRemoveHistory must throw REMOVE_HISTORY_DEPENDENCY naming ${expectedReqId}`,
+    );
+
+    const out = await runTool({ doc, bodies }, 'run_command', {
+      command: 'remove-history',
+      bodies: [targetBodyKey],
+      values: {},
+    }, evalFn);
+    assert.equal(out.isError, true, `${label}: expected runTool error`);
+    assert.equal(out.changed, false, `${label}: must not mark changed on refusal`);
+    assert.equal(out.state.doc, doc, `${label}: state.doc reference must remain intact on refusal`);
+    assert.deepEqual(doc, beforeSnapshot, `${label}: input doc must not be mutated`);
+    assert.match(JSON.parse(out.content).error, new RegExp(expectedReqId), `${label}: tool error must name ${expectedReqId}`);
+  };
+
+  // Loaded unknown query.fn
+  await expectRefused('unknown query fn', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_UNKNOWN_FN', source: 'future metric', hard: true, check: { op: '>=', query: { fn: 'future_metric', body: 'b2' }, value: 1 } } as unknown as Requirement],
+  }, baseBodies, 'REQ_UNKNOWN_FN');
+
+  // Extra unexpected operand key on a typed query
+  await expectRefused('extra query key', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_EXTRA_QUERY_KEY', source: 'extra operand', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b2', hiddenTarget: 'b2' }, value: 100 } } as unknown as Requirement],
+  }, baseBodies, 'REQ_EXTRA_QUERY_KEY');
+
+  // Extra unexpected key inside FaceSelector
+  await expectRefused('extra selector key', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_EXTRA_SEL_KEY', source: 'extra selector field', hard: true, check: { op: '==', query: { fn: 'distance_between', a: { normal: [0, 0, 1], on: 'b2', extraRef: 'b2' }, b: { normal: [0, 0, -1], on: 'b2' } }, value: 12 } } as unknown as Requirement],
+  }, baseBodies, 'REQ_EXTRA_SEL_KEY');
+
+  // EdgeSelector { between, on } with collapsed or ambiguous form, vs valid edge-between missing body ref etc.:
+  // Ambiguous pre-hole extrude key b1 (oldLookKey) instead of evaluated b2
+  await expectRefused('ambiguous oldLookKey b1', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_OLD_LOOK_KEY', source: 'stale extrude body key', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b1' }, value: 1000 } }],
+  }, baseBodies, 'REQ_OLD_LOOK_KEY');
+
+  // Non-canonical body keys ('b02', 'b2_solid', body display name 'Plate')
+  for (const [label, badKey] of [
+    ['zero-padded b02', 'b02'],
+    ['legacy b2_solid', 'b2_solid'],
+    ['display name Plate', 'Plate'],
+  ] as const) {
+    await expectRefused(label, {
+      ...basePlate,
+      requirements: [{ id: 'REQ_ALIAS_BODY', source: label, hard: true, check: { op: '>=', query: { fn: 'volume', body: badKey }, value: 1000 } }],
+    }, baseBodies, 'REQ_ALIAS_BODY');
+  }
+
+  // Malformed empty body string or pre-existing newBodyKey collision ('b3')
+  await expectRefused('collision with future base key b3', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_COLLIDES_B3', source: 'points to future key', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b3' }, value: 1000 } }],
+  }, baseBodies, 'REQ_COLLIDES_B3');
+
+  // Duplicate requirement ids
+  await expectRefused('duplicate requirement id', {
+    ...basePlate,
+    requirements: [
+      { id: 'REQ_DUP', source: 'first', hard: true, check: { op: '>=', query: { fn: 'volume', body: 'b2' }, value: 1000 } },
+      { id: 'REQ_DUP', source: 'second', hard: true, check: { op: '>=', query: { fn: 'volume' }, value: 1000 } },
+    ],
+  }, baseBodies, 'REQ_DUP');
+
+  // Collapsed numeric { feature, role } selector
+  await expectRefused('collapsed feature/role selector', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_FEAT_SEL', source: '8mm hole by feature id', hard: true, check: { op: '==', query: { fn: 'hole_diameter', face: { feature: 2, role: 'side0' } }, value: 8 } }],
+  }, baseBodies, 'REQ_FEAT_SEL');
+
+  // EdgeSelector { between } where one of between entries is a collapsed numeric { feature, role }
+  await expectRefused('collapsed feature inside EdgeSelector between', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_BETWEEN_FEAT', source: 'edge between collapsed features', hard: true, check: { op: '==', query: { fn: 'distance_between', a: { between: [{ feature: 1, role: 'top' }, 'n2.side0'] }, b: 'n1.bottom' }, value: 4 } }],
+  }, baseBodies, 'REQ_BETWEEN_FEAT');
+
+  // Unexpected field inside EdgeSelector { between, on }
+  await expectRefused('unexpected on field on EdgeSelector', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_BETWEEN_EXTRA', source: 'edge selector extra field', hard: true, check: { op: '==', query: { fn: 'distance_between', a: { between: ['n1.top', 'n2.side0'], on: 'b2' } as unknown as string, b: 'n1.bottom' }, value: 4 } }],
+  }, baseBodies, 'REQ_BETWEEN_EXTRA');
+
+  // distance_between with valid EdgeSelector { between: [{ normal, on: 'b2' }, ...] } rebinds inner body keys cleanly
+  const edgeBetweenDoc: StudioDoc = {
+    ...basePlate,
+    requirements: [{
+      id: 'REQ_BETWEEN_REBIND',
+      source: 'edge between body-scoped normals',
+      hard: true,
+      check: {
+        op: '==',
+        query: {
+          fn: 'distance_between',
+          a: { between: [{ normal: [0, 0, 1], on: 'b2' }, { normal: [1, 0, 0], on: 'b2' }] },
+          b: { normal: [0, 0, -1], on: 'b2' },
+        },
+        value: 12,
+      },
+    }],
+  };
+  const edgeFrozen = applyRemoveHistory(edgeBetweenDoc, baseBodies, 0);
+  assert.deepEqual((edgeFrozen.requirements![0].check as { query: unknown }).query, {
+    fn: 'distance_between',
+    a: { between: [{ normal: [0, 0, 1], on: 'b3' }, { normal: [1, 0, 0], on: 'b3' }] },
+    b: { normal: [0, 0, -1], on: 'b3' },
+  });
+
+  // planar_wall / radial_wall targeting a collapsed body face (wall telemetry unavailable on base-feature)
+  const topFaceIdx = baseBodies[0].mesh.faces.findIndex(f => f.name === 'n1.top');
+  assert.ok(topFaceIdx >= 0);
+  const offsetPlate = offsetFaceCommand.build!(
+    { doc: basePlate, bodies: baseBodies, selection: { faces: [{ body: 0, face: topFaceIdx }], edges: [], bodies: [] } },
+    { offsetMode: 'distance', d: 2 },
+  );
+  const offsetBodies = await evalOk(offsetPlate);
+  await expectRefused('planar_wall on collapsed body', {
+    ...offsetPlate,
+    requirements: [{ id: 'REQ_PLANAR_WALL', source: 'offset wall', hard: true, check: { op: '==', query: { fn: 'planar_wall', a: 'n1.bottom', b: 'n3.top' }, value: 14 } }],
+  }, offsetBodies, 'REQ_PLANAR_WALL');
+
+  await expectRefused('radial_wall on collapsed body', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_RADIAL_WALL', source: 'bore radial wall', hard: true, check: { op: '==', query: { fn: 'radial_wall', a: 'n2.side0', b: 'n1.side0' }, value: 11 } }],
+  }, baseBodies, 'REQ_RADIAL_WALL');
+
+  // gear_*, library_check, and hole_alignment referencing collapsed features
+  await expectRefused('gear_center_distance referencing collapsed node', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_GEAR_COLLAPSED', source: 'gear spacing', hard: true, check: { op: '==', query: { fn: 'gear_center_distance', a: 'n1', b: 'n2' }, value: 10 } }],
+  }, baseBodies, 'REQ_GEAR_COLLAPSED');
+
+  await expectRefused('library_check referencing collapsed node', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_LIB_COLLAPSED', source: 'boss margin', hard: true, check: { op: '>=', query: { fn: 'library_check', feature: 'n2', check: 'engagement' }, value: 1 } }],
+  }, baseBodies, 'REQ_LIB_COLLAPSED');
+
+  await expectRefused('hole_alignment referencing collapsed feature id', {
+    ...basePlate,
+    requirements: [{ id: 'REQ_ALIGN_COLLAPSED', source: 'standoff alignment', hard: true, check: { op: '<=', query: { fn: 'hole_alignment', board: 'base', features: ['n2'] }, value: 0.05 } }],
+  }, baseBodies, 'REQ_ALIGN_COLLAPSED');
 });
