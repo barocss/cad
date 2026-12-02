@@ -59,6 +59,21 @@ export function eulerOfExact(m: readonly number[]): [number, number, number] {
   ];
 }
 
+const XCAF_INTERNAL_LABEL = /^=>\[\d+(?::\d+)*\]$/;
+
+function occurrenceDisplayName(
+  occ: StepAssemblyDefinition['occurrences'][number],
+  childDef: StepAssemblyDefinition,
+): string {
+  const raw = occ.name.trim();
+  if (raw && !XCAF_INTERNAL_LABEL.test(raw)) return raw;
+  const refDes = occ.referenceDesignator?.trim();
+  if (refDes) return refDes;
+  const prodName = childDef.name.trim();
+  if (prodName && !XCAF_INTERNAL_LABEL.test(prodName)) return prodName;
+  return childDef.id || occ.id;
+}
+
 function sanitizeOccurrenceId(raw: string, used: Set<string>, fallbackIndex: number): string {
   // Studio uses '/' as the nested occurrence path separator.
   const base = raw.replace(/\//g, '_').trim() || `part_${fallbackIndex + 1}`;
@@ -166,7 +181,7 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
         const childDoc = buildDoc(occ.definitionId);
         return {
           id: sanitizeOccurrenceId(occ.id, usedSiblingIds, idx),
-          name: occ.name || occ.id,
+          name: occurrenceDisplayName(occ, childDef),
           doc: childDoc,
           position: [
             cleanZero(occ.placement.offset[0] * unit.to),

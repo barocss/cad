@@ -25,3 +25,28 @@ export {
   type KicadPcbReloadReport,
   type KicadPcbInstanceReloadReport,
 } from './io/kicadPcb';
+export {
+  importStudioStepAssembly,
+} from './engine/stepAssembly';
+export {
+  parsePcbStepManifest,
+  hasImportedStepAssembly,
+  extractVerticalCircularBores,
+  verifyPcbStepAssembly,
+  evaluateStepAssemblyBodies,
+  evaluateAndVerifyPcbStepAssembly,
+  type PcbStepBoundsMM,
+  type PcbStepMountingHoleExpectation,
+  type PcbStepComponentExpectation,
+  type PcbStepExportSettings,
+  type PcbStepManifest,
+  type ExtractedCircularBore,
+  type InspectedStepOccurrence,
+  type MountingHoleCheckResult,
+  type FlipDiagnostics,
+  type PcbComponentVerificationStatus,
+  type ComponentCheckResult,
+  type SharedDefinitionGroupCheck,
+  type PcbStepCompletenessStatus,
+  type PcbStepVerificationReport,
+} from './io/pcbStepCheck';

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { boundsOf } from '@barocss/cad-model/doc';
 import { fmt } from '@barocss/cad-model/engine/doc';
 import { FIELD } from './panelStyles';
 import { resetInstancePlacement } from './instancePlacement';
@@ -30,6 +31,8 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
 }) {
   const driven = !!inst.pattern;
   const volume = bodies?.reduce((v, b) => v + (b.volume ?? 0), 0);
+  const worldBounds = bodies?.length ? boundsOf(bodies) : null;
+  const roundMm = (x: number) => fmt(Math.round(x * 100) / 100);
   return (
     <aside className="card props" aria-label="Instance">
       <div className="card-title">PART INSTANCE</div>
@@ -37,6 +40,12 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
       <div className="kv">Bodies <b>{bodies ? bodies.length : '…'}</b></div>
       {/* (O18: while a body's mass is still being worked out, "…", not a partial sum.) */}
       {volume !== undefined && <div className="kv">Volume <b>{bodies!.some(b => b.massRef !== undefined) ? '…' : `${fmt(Math.round(volume))} mm³`}</b></div>}
+      {worldBounds && (
+        <>
+          <div className="kv">Bounds <b>{[0, 1, 2].map(k => roundMm(worldBounds.max[k] - worldBounds.min[k])).join(' × ')} mm</b></div>
+          <div className="kv muted small">World <b>X {roundMm(worldBounds.min[0])}..{roundMm(worldBounds.max[0])} · Y {roundMm(worldBounds.min[1])}..{roundMm(worldBounds.max[1])} · Z {roundMm(worldBounds.min[2])}..{roundMm(worldBounds.max[2])}</b></div>
+        </>
+      )}
       {inst.part && <>
         <div className="kv">Definition <b>Rev {inst.part.rev}{shared > 1 ? ` · shared by ${shared}` : ''}</b></div>
         {inst.part.source && <div className="kv muted small">From {inst.part.source}</div>}

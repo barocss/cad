@@ -18,6 +18,12 @@ export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, on
       <div className="kv">Bodies <b>{card.pending || card.unavailable ? '…' : card.bodies}</b></div>
       {card.unavailable && <div className="kv muted small" role="status">This part cannot be shown yet: its sub-assembly does not fold at the moment.</div>}
       {!card.pending && <div className="kv">Volume <b>{card.volume === null ? '…' : `${fmt(Math.round(card.volume))} mm³`}</b></div>}
+      {!card.pending && card.worldBounds && (
+        <>
+          <div className="kv">Bounds <b>{[0, 1, 2].map(k => fmt(Math.round((card.worldBounds!.max[k] - card.worldBounds!.min[k]) * 100) / 100)).join(' × ')} mm</b></div>
+          <div className="kv muted small">World <b>X {fmt(Math.round(card.worldBounds.min[0] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[0] * 100) / 100)} · Y {fmt(Math.round(card.worldBounds.min[1] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[1] * 100) / 100)} · Z {fmt(Math.round(card.worldBounds.min[2] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[2] * 100) / 100)}</b></div>
+        </>
+      )}
       {card.part ? <>
         <div className="kv">Definition <b>{card.part.id} · Rev {card.part.rev}</b></div>
         {card.part.source && <div className="kv muted small">From {card.part.source}</div>}
