@@ -441,3 +441,239 @@ test('Structured MCP E2E (#1282): failed doc_create and doc_open preserve active
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Structured MCP E2E (#1289): feature_add honors expectedRevision across command, feature, and features forms', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-cad-mcp-1289-')));
+  const bcadPath = join(dir, 'repro-1289.bcad');
+
+  // 1. Create empty doc -> rev0 -> add box -> rev1 -> close writer session
+  const writerClient = new StdioMcpClient([], dir);
+  let rev0 = '';
+  let rev1 = '';
+  let snapRev1: {
+    ok: boolean;
+    document: { revision: string; digest: string; featureCount: number };
+    totals: { bodyCount: number; volumeMm3: number; bboxMm: { min: number[]; max: number[] } };
+    snapshotSha256: string;
+  };
+  let fileBytesRev1: Buffer;
+  try {
+    await writerClient.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1289-writer', version: '1.0.0' },
+    });
+    writerClient.notify('notifications/initialized');
+
+    const created = await writerClient.callTool('doc_create', { path: bcadPath, units: 'mm' });
+    assert.equal(created.isError, false);
+    assert.equal(created.structuredContent.ok, true);
+    assert.equal(created.structuredContent.featureCount, 0);
+    rev0 = String(created.structuredContent.revision);
+    assert.match(rev0, /^[a-f0-9]{16}$/);
+
+    const addedBox = await writerClient.callTool('feature_add', {
+      command: 'box',
+      values: { w: 40, d: 30, h: 10, x: 0, y: 0, z: 0 },
+      expectedRevision: rev0,
+    });
+    assert.equal(addedBox.isError, false);
+    assert.equal(addedBox.structuredContent.ok, true);
+    assert.equal(addedBox.structuredContent.featureCount, 2);
+    assert.deepEqual(addedBox.structuredContent.bodyKeys, ['b1']);
+    rev1 = String(addedBox.structuredContent.revision);
+    assert.match(rev1, /^[a-f0-9]{16}$/);
+    assert.notEqual(rev1, rev0);
+
+    const snapCall = await writerClient.callTool('export_snapshot');
+    assert.equal(snapCall.isError, false);
+    snapRev1 = snapCall.structuredContent as typeof snapRev1;
+    assert.equal(snapRev1.ok, true);
+    assert.equal(snapRev1.document.revision, rev1);
+    assert.equal(snapRev1.totals.bodyCount, 1);
+    assert.equal(snapRev1.totals.volumeMm3, 12000);
+    fileBytesRev1 = readFileSync(bcadPath);
+  } finally {
+    await writerClient.close();
+  }
+
+  // 2. Reopen in a fresh MCP session and attempt stale mutations across all input forms
+  const client = new StdioMcpClient([], dir);
+  try {
+    await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1289-repro', version: '1.0.0' },
+    });
+    client.notify('notifications/initialized');
+
+    const opened = await client.callTool('doc_open', { path: bcadPath });
+    assert.equal(opened.isError, false);
+    assert.equal(opened.structuredContent.revision, rev1);
+    assert.equal(opened.structuredContent.featureCount, 2);
+
+    const assertPreservedRev1 = async (label: string) => {
+      const snapAfter = await client.callTool('export_snapshot');
+      assert.equal(snapAfter.isError, false, `${label}: snapshot failed`);
+      const content = snapAfter.structuredContent as typeof snapRev1;
+      assert.equal(content.document.revision, rev1, `${label}: session revision mutated`);
+      assert.equal(content.document.featureCount, 2, `${label}: featureCount mutated`);
+      assert.equal(content.totals.bodyCount, 1, `${label}: bodyCount mutated`);
+      assert.equal(content.totals.volumeMm3, 12000, `${label}: volume mutated`);
+      assert.equal(content.snapshotSha256, snapRev1.snapshotSha256, `${label}: snapshotSha256 changed`);
+      assert.deepEqual(readFileSync(bcadPath), fileBytesRev1, `${label}: persisted .bcad file mutated`);
+    };
+
+    // Exact #1289 repro: multi raw `features` with stale expectedRevision (rev0) must refuse
+    const staleFeatures = await client.callTool('feature_add', {
+      features: [
+        { kind: 'sketch', profile: 'rectangle', min: [50, 0], max: [70, 20] },
+        { kind: 'extrude', sketch: 2, height: 15 },
+      ],
+      expectedRevision: rev0,
+    });
+    assert.equal(staleFeatures.isError, true);
+    assert.equal(staleFeatures.structuredContent.ok, false);
+    assert.deepEqual(staleFeatures.structuredContent.refusal, {
+      code: 'COMMAND_STALE',
+      message: (staleFeatures.structuredContent.refusal as { message: string }).message,
+      details: { expectedRevision: rev0, currentRevision: rev1 },
+    });
+    await assertPreservedRev1('stale raw features');
+
+    // Single raw `feature` with stale expectedRevision (rev0) must refuse
+    const staleSingleFeature = await client.callTool('feature_add', {
+      feature: { kind: 'sketch', profile: 'circle', center: [60, 15], radius: 5 },
+      expectedRevision: rev0,
+    });
+    assert.equal(staleSingleFeature.isError, true);
+    assert.equal(staleSingleFeature.structuredContent.ok, false);
+    assert.deepEqual(staleSingleFeature.structuredContent.refusal, {
+      code: 'COMMAND_STALE',
+      message: (staleSingleFeature.structuredContent.refusal as { message: string }).message,
+      details: { expectedRevision: rev0, currentRevision: rev1 },
+    });
+    await assertPreservedRev1('stale single raw feature');
+
+    // Command form of `feature_add` with stale expectedRevision (rev0) must also include structured details
+    const staleCommand = await client.callTool('feature_add', {
+      command: 'cylinder',
+      values: { r: 5, h: 10, x: 60, y: 15, z: 0 },
+      expectedRevision: rev0,
+    });
+    assert.equal(staleCommand.isError, true);
+    assert.equal(staleCommand.structuredContent.ok, false);
+    assert.deepEqual(staleCommand.structuredContent.refusal, {
+      code: 'COMMAND_STALE',
+      message: (staleCommand.structuredContent.refusal as { message: string }).message,
+      details: { expectedRevision: rev0, currentRevision: rev1 },
+    });
+    await assertPreservedRev1('stale command');
+
+    // `feature_modify` with stale expectedRevision (rev0) must refuse with EDIT_STALE & structured details
+    const staleModify = await client.callTool('feature_modify', {
+      feature: 1,
+      values: { h: 25 },
+      expectedRevision: rev0,
+    });
+    assert.equal(staleModify.isError, true);
+    assert.equal(staleModify.structuredContent.ok, false);
+    assert.deepEqual(staleModify.structuredContent.refusal, {
+      code: 'EDIT_STALE',
+      message: (staleModify.structuredContent.refusal as { message: string }).message,
+      details: { expectedRevision: rev0, currentRevision: rev1 },
+    });
+    await assertPreservedRev1('stale feature_modify');
+
+    // Malformed expectedRevision (non-16-hex string or non-string) must refuse rather than silently bypassing
+    for (const badRevision of ['stale-bad-format', '', null, 123]) {
+      const badRaw = await client.callTool('feature_add', {
+        feature: { kind: 'sketch', profile: 'circle', center: [60, 15], radius: 5 },
+        expectedRevision: badRevision,
+      });
+      assert.equal(badRaw.isError, true);
+      assert.equal((badRaw.structuredContent.refusal as { code: string }).code, 'COMMAND_INPUT');
+      await assertPreservedRev1(`malformed raw feature revision ${JSON.stringify(badRevision)}`);
+
+      const badModify = await client.callTool('feature_modify', {
+        feature: 1,
+        values: { h: 25 },
+        expectedRevision: badRevision,
+      });
+      assert.equal(badModify.isError, true);
+      assert.equal((badModify.structuredContent.refusal as { code: string }).code, 'EDIT_INPUT');
+      await assertPreservedRev1(`malformed feature_modify revision ${JSON.stringify(badRevision)}`);
+    }
+
+    // Unknown part scope must refuse cleanly without touching document
+    const badPart = await client.callTool('feature_add', {
+      features: [{ kind: 'sketch', profile: 'circle', center: [60, 15], radius: 5 }],
+      part: 'missing-part',
+      expectedRevision: rev1,
+    });
+    assert.equal(badPart.isError, true);
+    assert.equal((badPart.structuredContent.refusal as { code: string }).code, 'NO_PART');
+    await assertPreservedRev1('unknown part scope');
+
+    // 3. Matching current expectedRevision with single raw `feature` succeeds and advances revision
+    const okSingleFeature = await client.callTool('feature_add', {
+      feature: { kind: 'sketch', profile: 'circle', center: [60, 15], radius: 5 },
+      expectedRevision: rev1,
+    });
+    assert.equal(okSingleFeature.isError, false);
+    assert.equal(okSingleFeature.structuredContent.ok, true);
+    assert.equal(okSingleFeature.structuredContent.featureCount, 3);
+    const rev2 = String(okSingleFeature.structuredContent.revision);
+    assert.match(rev2, /^[a-f0-9]{16}$/);
+    assert.notEqual(rev2, rev1);
+
+    // 4. Matching current expectedRevision (rev2) with multi raw `features` succeeds and advances revision
+    const okMultiFeatures = await client.callTool('feature_add', {
+      features: [
+        { kind: 'sketch', profile: 'rectangle', min: [80, 0], max: [90, 10] },
+        { kind: 'extrude', sketch: 3, height: 10 },
+      ],
+      expectedRevision: rev2,
+    });
+    assert.equal(okMultiFeatures.isError, false);
+    assert.equal(okMultiFeatures.structuredContent.ok, true);
+    assert.equal(okMultiFeatures.structuredContent.featureCount, 5);
+    assert.deepEqual(okMultiFeatures.structuredContent.bodyKeys, ['b1', 'b4']);
+    const rev3 = String(okMultiFeatures.structuredContent.revision);
+    assert.match(rev3, /^[a-f0-9]{16}$/);
+    assert.notEqual(rev3, rev2);
+
+    // 5. Omitted expectedRevision still succeeds cleanly for raw `feature` / `features`
+    const okOmitted = await client.callTool('feature_add', {
+      feature: { kind: 'extrude', sketch: 2, height: 10 },
+    });
+    assert.equal(okOmitted.isError, false);
+    assert.equal(okOmitted.structuredContent.ok, true);
+    assert.equal(okOmitted.structuredContent.featureCount, 6);
+    assert.equal((okOmitted.structuredContent.bodyKeys as string[]).length, 3);
+    const rev4 = String(okOmitted.structuredContent.revision);
+    assert.notEqual(rev4, rev3);
+
+    // 6. Matching current expectedRevision (rev4) with feature_modify succeeds and advances revision
+    const okModify = await client.callTool('feature_modify', {
+      feature: 1,
+      values: { h: 15 },
+      expectedRevision: rev4,
+    });
+    assert.equal(okModify.isError, false);
+    assert.equal(okModify.structuredContent.ok, true);
+    const rev5 = String(okModify.structuredContent.revision);
+    assert.match(rev5, /^[a-f0-9]{16}$/);
+    assert.notEqual(rev5, rev4);
+
+    // Verify persisted file reflects only the accepted edits
+    const diskSnap = await client.callTool('export_snapshot', { path: bcadPath });
+    assert.equal(diskSnap.isError, false);
+    const diskContent = diskSnap.structuredContent as typeof snapRev1;
+    assert.equal(diskContent.document.revision, rev5);
+    assert.equal(diskContent.totals.bodyCount, 3);
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

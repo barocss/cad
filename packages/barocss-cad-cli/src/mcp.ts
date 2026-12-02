@@ -5,6 +5,7 @@ import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import { nodeIndexOf } from '@barocss/cad-model/doc/ids';
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
 import { renderViews } from '@barocss/cad-model/chat/views';
 import { digestOf } from '@barocss/cad-model/util/digest';
@@ -130,6 +131,11 @@ function evalForSession(): (d: StudioDoc) => Promise<EvalResult | null> {
   return async (d: StudioDoc) => evaluateDoc(d, 0, 8, false);
 }
 
+function makeSessionBaseState(session: McpSession): ChatState {
+  const currentEv = evaluateDoc(session.doc, 0, 8, false);
+  return makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
+}
+
 function toolOk(structured: Record<string, unknown>) {
   return {
     content: [{ type: 'text', text: JSON.stringify(structured) }],
@@ -149,6 +155,101 @@ function toolRefusal(refusal: CliRefusal) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const DIRECT_REVISION_COMMANDS = new Set(['direct-ruled', 'direct-guided-fill', 'direct-thicken']);
+const MODEL_REVISION_RE = /^[a-f0-9]{16}$/;
+
+function resolvePartScope(
+  doc: StudioDoc,
+  partArg: unknown,
+): { doc: StudioDoc; part?: string } | { refusal: CliRefusal } {
+  if (partArg === undefined || partArg === 'base') {
+    return { doc };
+  }
+  if (typeof partArg !== 'string') {
+    return {
+      refusal: {
+        code: 'VALUE',
+        message: '`part` must be a string instance id (or "base").',
+      },
+    };
+  }
+  const inst = doc.instances?.find(i => i.id === partArg);
+  if (!inst) {
+    const available = ['base', ...(doc.instances ?? []).map(i => i.id)].join(', ');
+    return {
+      refusal: {
+        code: 'NO_PART',
+        message: `No part "${partArg}"; parts: ${available}.`,
+        details: { part: partArg },
+      },
+    };
+  }
+  return {
+    doc: resolveShopTree(inst.doc, doc, inst.id),
+    part: inst.id,
+  };
+}
+
+function checkExpectedRevision(
+  targetDoc: StudioDoc,
+  expectedRevision: unknown,
+  action: 'COMMAND' | 'EDIT',
+  part?: string,
+): CliRefusal | null {
+  if (expectedRevision === undefined) return null;
+  const currentRevision = revisionOf(targetDoc);
+  if (typeof expectedRevision !== 'string' || !MODEL_REVISION_RE.test(expectedRevision)) {
+    return {
+      code: `${action}_INPUT`,
+      message: 'Set expectedRevision to the 16-digit revision from the current document or part.',
+      details: {
+        expectedRevision,
+        currentRevision,
+        ...(part ? { part } : {}),
+      },
+    };
+  }
+  if (expectedRevision !== currentRevision) {
+    return {
+      code: `${action}_STALE`,
+      message: action === 'COMMAND'
+        ? 'The part changed since the requested revision. Review the current part again before adding features.'
+        : 'The part changed since the requested revision. Review the current part again before editing.',
+      details: {
+        expectedRevision,
+        currentRevision,
+        ...(part ? { part } : {}),
+      },
+    };
+  }
+  return null;
+}
+
+function toOutcomeRefusal(
+  parsed: Record<string, unknown>,
+  fallbackCode: string,
+  fallbackMessage: string,
+  extraDetails?: Record<string, unknown>,
+): CliRefusal {
+  const msg = typeof parsed.error === 'string' ? parsed.error : fallbackMessage;
+  const code = typeof parsed.code === 'string' && parsed.code ? parsed.code : fallbackCode;
+  const base = toCliRefusal(new Error(msg), code);
+  const details: Record<string, unknown> = { ...(base.details ?? {}), ...(extraDetails ?? {}) };
+  if (Object.hasOwn(parsed, 'expectedRevision') && parsed.expectedRevision !== undefined) {
+    details.expectedRevision = parsed.expectedRevision;
+  }
+  if (typeof parsed.revision === 'string') {
+    details.currentRevision = parsed.revision;
+  }
+  if (typeof parsed.part === 'string') {
+    details.part = parsed.part;
+  }
+  if (typeof parsed.detail === 'string' && parsed.detail) {
+    details.detail = parsed.detail;
+  }
+  return Object.keys(details).length > 0 ? { ...base, details } : base;
 }
 
 async function resolveTargetDoc(session: McpSession, pathArg: unknown): Promise<{ doc: StudioDoc; path?: string }> {
@@ -248,10 +349,16 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       }
 
       case 'feature_add': {
-        const currentEv = evaluateDoc(session.doc, 0, 8, false);
-        const baseState = makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
+        const commandName = typeof args.command === 'string' ? args.command.trim() : '';
         let outcome;
-        if (typeof args.command === 'string' && args.command.trim()) {
+        if (commandName) {
+          const scope = resolvePartScope(session.doc, args.part);
+          if ('refusal' in scope) return toolRefusal(scope.refusal);
+          if (!DIRECT_REVISION_COMMANDS.has(commandName)) {
+            const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+            if (revRefusal) return toolRefusal(revRefusal);
+          }
+          const baseState = makeSessionBaseState(session);
           const sel = isRecord(args.selection) ? args.selection : {};
           const faces = Array.isArray(args.faces) ? args.faces : Array.isArray(sel.faces) ? sel.faces : undefined;
           const edges = Array.isArray(args.edges) ? args.edges : Array.isArray(sel.edges) ? sel.edges : undefined;
@@ -267,7 +374,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               ...(bodies ? { bodies } : {}),
               ...(Array.isArray(args.point) ? { point: args.point } : {}),
               ...(typeof args.part === 'string' ? { part: args.part } : {}),
-              ...(typeof args.expectedRevision === 'string' ? { expectedRevision: args.expectedRevision } : {}),
+              ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
             },
             evaluate,
           );
@@ -280,6 +387,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           if (!features || features.length === 0) {
             return toolRefusal({ code: 'VALUE', message: 'Provide either `command` (+ optional `values`) or `feature`/`features`.' });
           }
+          const scope = resolvePartScope(session.doc, args.part);
+          if ('refusal' in scope) return toolRefusal(scope.refusal);
+          const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+          if (revRefusal) return toolRefusal(revRefusal);
+          const baseState = makeSessionBaseState(session);
           outcome = await dispatchTool(
             baseState,
             'add_features',
@@ -293,8 +405,16 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 
         const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
         if (outcome.isError) {
-          const msg = typeof parsed.error === 'string' ? parsed.error : 'Feature operation refused.';
-          return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'FEATURE_REFUSED'));
+          return toolRefusal(
+            toOutcomeRefusal(
+              parsed,
+              'FEATURE_REFUSED',
+              'Feature operation refused.',
+              args.expectedRevision !== undefined && typeof parsed.revision === 'string'
+                ? { expectedRevision: args.expectedRevision }
+                : undefined,
+            ),
+          );
         }
         const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
@@ -309,20 +429,24 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       }
 
       case 'feature_modify': {
-        const currentEv = evaluateDoc(session.doc, 0, 8, false);
-        const baseState = makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'EDIT', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
         const ref = args.feature;
         const resolvedIndex = typeof ref === 'number'
           ? ref
           : typeof ref === 'string'
-            ? nodeIndexOf(session.doc.nodes, ref)
+            ? nodeIndexOf(scope.doc.nodes, ref)
             : -1;
-        if (!Number.isInteger(resolvedIndex) || resolvedIndex < 0 || resolvedIndex >= session.doc.nodes.length) {
+        if (!Number.isInteger(resolvedIndex) || resolvedIndex < 0 || resolvedIndex >= scope.doc.nodes.length) {
           return toolRefusal({
             code: 'NO_FEATURE',
-            message: `Feature "${String(ref)}" not found in document (node count: ${session.doc.nodes.length}).`,
+            message: `Feature "${String(ref)}" not found in document (node count: ${scope.doc.nodes.length}).`,
           });
         }
+        const baseState = makeSessionBaseState(session);
         const outcome = await dispatchTool(
           baseState,
           'edit_feature',
@@ -332,14 +456,13 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             ...(isRecord(args.node) ? { feature: args.node } : {}),
             ...(typeof args.retainBoxCommand === 'boolean' ? { retainBoxCommand: args.retainBoxCommand } : {}),
             ...(typeof args.part === 'string' ? { part: args.part } : {}),
-            ...(typeof args.expectedRevision === 'string' ? { expectedRevision: args.expectedRevision } : {}),
+            ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
           },
           evaluate,
         );
         const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
         if (outcome.isError) {
-          const msg = typeof parsed.error === 'string' ? parsed.error : 'Feature modification refused.';
-          return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'EDIT_REFUSED'));
+          return toolRefusal(toOutcomeRefusal(parsed, 'EDIT_REFUSED', 'Feature modification refused.'));
         }
         const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
@@ -352,8 +475,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       }
 
       case 'parameter_set': {
-        const currentEv = evaluateDoc(session.doc, 0, 8, false);
-        const baseState = makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
+        const baseState = makeSessionBaseState(session);
 
         const toolInput: Record<string, unknown> = {};
         if (typeof args.name === 'string' && typeof args.value === 'number') {
@@ -371,8 +493,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const outcome = await dispatchTool(baseState, 'set_parameters', toolInput, evaluate);
         const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
         if (outcome.isError) {
-          const msg = typeof parsed.error === 'string' ? parsed.error : 'Parameter update refused.';
-          return toolRefusal(toCliRefusal(new Error(msg), typeof parsed.code === 'string' ? parsed.code : 'PARAMETER_REFUSED'));
+          return toolRefusal(toOutcomeRefusal(parsed, 'PARAMETER_REFUSED', 'Parameter update refused.'));
         }
         const finalized = finalizeSessionDoc(session, outcome.state.doc, outcome.changed);
         return toolOk({
