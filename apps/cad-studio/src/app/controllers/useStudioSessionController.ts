@@ -161,6 +161,7 @@ import { useStudioKeyboard } from '../useStudioKeyboard';
 import { useStudioMeasurementReadouts, useStudioMeasurementSession } from '../useStudioMeasurementReadouts';
 import { useStudioNestedPartInspector } from '../useStudioNestedPartInspector';
 import { useStudioPreferences } from '../useStudioPreferences';
+import { useQuickMeasurementPreference } from '../quickMeasurementPreference';
 import { useStudioProfilePresentation } from '../useStudioProfilePresentation';
 import { useStudioReferenceReview } from '../useStudioReferenceReview';
 import { useStudioShapePlacement } from '../useStudioShapePlacement';
@@ -903,6 +904,7 @@ export function useStudioSessionController() {
 
   const wheelZoom = useWheelZoomPreference();
   const modelWheelZoom = modelWheelZoomAvailable(rendering, !!printing, printEnabled, camEnabled) ? wheelZoom : undefined;
+  const quickMeasurement = useQuickMeasurementPreference();
   const sketchSession = useStudioSketchSession({
     doc, docNow, evaluated, fresh, busy, bodies, selection, marker,
     sketch, setSketch, sketchGeneration, acceptanceScope, constraintInspection, referenceProblems,
@@ -2379,7 +2381,7 @@ export function useStudioSessionController() {
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
-    modelWheelZoom, cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
+    modelWheelZoom, quickMeasurement, cursorSink, onCursor, freeSketches, innerSteps, pickProfile,
     browserPlacement, browserActions, referenceBrowser,
     refLocal, refErrors, refPending, keepoutVerdicts, spec, specRunning, specStale,
     setRequirement, answerQuestions, acceptAll, refTool, addDrawingFile, addReferenceFile,
