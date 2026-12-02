@@ -28,6 +28,51 @@ export interface SheetBendReport {
   /** Its K-factor: the sheet's, or its bend table's for its T, R and angle (R12.4), with the rows used. */
   readonly kFactor: number; readonly table?: BendTableUse;
 }
+/** Curved-path arc bend kinematics carried on SheetReport for swept path flanges. */
+export interface SheetCurvedBendReport {
+  /** Matches the corresponding SheetBendReport `name`. */
+  readonly name: string;
+  /** Arc center in 3D model space. */
+  readonly center: readonly [number, number, number];
+  /** Unit normal axis perpendicular to the base sheet plane. */
+  readonly axis: readonly [number, number, number];
+  /** Path tangent start point in 3D (where bend starts on the base skin). */
+  readonly spanStart: readonly [number, number, number];
+  /** Path tangent end point in 3D. */
+  readonly spanEnd: readonly [number, number, number];
+  /** Radial distance in the base plane from `center` to the bend tangent line on the fixed skin. */
+  readonly baseRadius: number;
+  /** Signed radial direction of the unfolded flange from `center` (+1 outward from arc center, -1 inward toward arc center). */
+  readonly radialSign: 1 | -1;
+  /** Angular sweep around `axis` (radians, signed: >0 CCW about `axis`). */
+  readonly sweepRad: number;
+  /** Straight leg extension beyond the bend tangent along the flange (mm). */
+  readonly straightLength: number;
+  /** Bend torus face name (inner/outer) and curved cylindrical/conical leg face names. */
+  readonly legFaces: readonly string[];
+  readonly direction: 'up' | 'down';
+}
+
+export type SheetFormSegment =
+  | { readonly kind: 'line'; readonly from: readonly [number, number, number]; readonly to: readonly [number, number, number] }
+  | { readonly kind: 'arc'; readonly from: readonly [number, number, number]; readonly to: readonly [number, number, number]; readonly center: readonly [number, number, number]; readonly normal: readonly [number, number, number]; readonly radius: number; readonly ccw: boolean };
+
+/** Formed feature provenance (stiffening beads, lances) carried on SheetReport for flat pattern & DXF. */
+export interface SheetFormFeature {
+  readonly id: string;
+  readonly kind: 'bead';
+  readonly face: string;
+  readonly endCondition: 'rounded' | 'lance' | 'flat';
+  readonly width: number;
+  readonly depth: number;
+  readonly direction: 'up' | 'down';
+  readonly closed: boolean;
+  readonly centerline3D: readonly SheetFormSegment[];
+  readonly footprint3D: readonly (readonly SheetFormSegment[])[];
+  readonly lanceCuts3D?: readonly (readonly SheetFormSegment[])[];
+  readonly faceNames: readonly string[];
+}
+
 /** A sheet-metal body's rules and bends (R12.1, D116). */
 export interface SheetReport {
   readonly thickness: number; readonly bendRadius: number;
@@ -36,6 +81,8 @@ export interface SheetReport {
   /** The face its flat lies in by default (R12.2): a plate's `top`, a profile's `leg0.a`. */
   readonly fixedFace: string;
   readonly bends: readonly SheetBendReport[];
+  readonly curvedBends?: readonly SheetCurvedBendReport[];
+  readonly forms?: readonly SheetFormFeature[];
 }
 
 /** A sheet-metal refusal: the part model's code, the message starting with its own `[CODE]`. */

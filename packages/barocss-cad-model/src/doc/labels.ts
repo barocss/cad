@@ -155,6 +155,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
     case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°`;
+    case 'sheet-path-flange': {
+      const span = node.height ?? node.length;
+      const deg = node.angle ?? node.angleDegrees;
+      return `Path flange${span !== undefined ? ` ${n(span)}` : ''}${deg !== undefined ? ` · ${fmt(deg)}°` : ''}`;
+    }
+    case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
     case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
     case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;
     case 'dogbone': return `Dogbone ${node.style === 't-bone' ? 'T-bone' : node.style === 'minimal' ? 'Minimal' : 'Classic'} Ø${n(node.bitDiameter)}`;

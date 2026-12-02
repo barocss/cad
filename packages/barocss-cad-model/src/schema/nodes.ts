@@ -511,6 +511,17 @@ export const SheetBaseNodeSchema = NodeExtrasSchema.extend({
   reverse: z.boolean().optional(),
 });
 
+const PathSegmentSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('line'), start: Dim2Schema, end: Dim2Schema.optional() }).strict(),
+  z.object({
+    kind: z.literal('arc'),
+    start: Dim2Schema,
+    end: Dim2Schema.optional(),
+    center: Dim2Schema,
+    direction: z.enum(['ccw', 'cw']),
+  }).strict(),
+]);
+
 export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sheet-flange'),
   parent: BodyRefSchema,
@@ -523,6 +534,46 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
   offsets: Dim2Schema.optional(),
   relief: z.unknown().optional(),
+});
+
+export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-path-flange'),
+  parent: BodyRefSchema.optional(),
+  edges: z.array(z.string().min(1)).min(1).optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  plane: DocPlaneSchema.optional(),
+  side: z.enum(['left', 'right']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  length: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
+  thickness: DimSchema.optional(),
+  bendRadius: DimSchema.optional(),
+  kFactor: FiniteNumberSchema.optional(),
+  bendTable: z.unknown().optional(),
+  measure: z.enum(['outer', 'inner', 'tangent']).optional(),
+  position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
+});
+
+export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-bead'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  sketch: NonNegativeIntSchema.optional(),
+  segments: z.array(PathSegmentSchema).min(1).optional(),
+  path: z.array(Dim2Schema).min(2).optional(),
+  closed: z.boolean().optional(),
+  width: DimSchema,
+  depth: DimSchema,
+  draftAngle: FiniteNumberSchema.optional(),
+  filletRadius: DimSchema.optional(),
+  endCondition: z.enum(['rounded', 'lance', 'flat']).optional(),
+  direction: z.enum(['up', 'down']).optional(),
 });
 
 export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
@@ -701,6 +752,8 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   TransformFaceNodeSchema,
   SheetBaseNodeSchema,
   SheetFlangeNodeSchema,
+  SheetPathFlangeNodeSchema,
+  SheetBeadNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
   DogboneNodeSchema,

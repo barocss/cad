@@ -27,6 +27,8 @@ from 0 to 1. The kernel builds in no K values and no default (D115). They come f
 | `sheet-base` | A plate: a sketch's one outer loop (holes allowed) extruded T, upwards or, with `reverse`, downwards | its sides, `<id>.top`, `<id>.bottom` |
 | `sheet-contour` | A profile: an open path of 2 to 64 points, the material T thick to its `left` or `right`, extruded `width`; a bend at every corner | `<id>.leg<i>.a` (on the path) and `.b`, `<id>.bend<k>.inner` / `.outer`, `<id>.start`, `<id>.end`, `<id>.front`, `<id>.back` |
 | `sheet-flange` | An edge flange: a bend and a straight leg on a straight edge between a skin and a thickness face | `<id>.bend.inner` / `.outer`, `<id>.leg.inner` / `.outer`, `<id>.tip`; its ends `<id>.start` / `.end` and the plate's cuts `<id>.trim.*`, `<id>.relief<k>.*` where they are not merged into the plate's own faces |
+| `sheet-path-flange` | A swept flange along a connected $G^1$ path of lines and tangent arcs (attached along sheet edges, or standalone from a sketch/`segments`/`path`) | `<id>.bend<i>.inner` / `.outer`, `<id>.leg<i>.inner` / `.outer`, `<id>.tip<i>`, `<id>.start`, `<id>.end` |
+| `sheet-bead` | A formed stiffening bead pressed along open or closed lines/arcs on a planar sheet face with `rounded`, `lance`, or `flat` ends | `<id>.outer.*`, `<id>.inner.*`, end caps / fillets |
 | `sheet-corner-relief` | A square or a round cut-out at a plate's corner, before its two flanges | — |
 
 A contour path's corners are the reference skin's virtual sharps (explained below). At each corner the radius on the
@@ -155,17 +157,22 @@ in millimetres:
 | Layer | Colour | What is on it |
 |---|---|---|
 | `OUTLINE` | 7 | The outline: LINE, ARC, CIRCLE (a closed arc), SPLINE |
-| `BEND_UP` | 3 | Each up bend's centre line, line type DASHED (5, −2.5) |
-| `BEND_DOWN` | 1 | Each down bend's centre line, DASHED |
+| `BEND_UP` | 3 | Each up bend's centre line (`LINE`, or `ARC` for curved path flanges), line type DASHED (5, −2.5) |
+| `BEND_DOWN` | 1 | Each down bend's centre line (`LINE`, or `ARC` for curved path flanges), DASHED |
 | `BEND_NOTES` | 2 | A TEXT at each centre line's middle, along it and kept upright: `DOWN 90° R2` (height 2.5 unless given) |
+| `FORM_UP` / `FORM_DOWN` | 5 / 4 | Present only when the part carries formed features (`sheet-bead`): centerline and outline geometry |
+| `FORM_NOTES` | 2 | Present only when the part carries formed features: bead end condition and forming dimensions (`FORM ...`) |
 
 ## Where it is in the code
 
 | File | Responsibility |
 |---|---|
 | `packages/barocss-cad/src/frame-sheet/sheet-metal.ts` | `bendAllowance`, `outsideSetback`, `bendDeduction`; the contour flange's section (`contourFlangeSection`) and its self-contact test; the edge flange's section (`flangeSection`); bend tables (`bendTableProblem`, `rowKFactor`, `lookupBend`) |
+| `packages/barocss-cad/src/frame-sheet/sheet-path-flange.ts` | `buildSheetPathFlange`: swept flanges along connected $G^1$ lines and tangent arcs (standalone and attached) |
+| `packages/barocss-cad/src/frame-sheet/sheet-bead.ts` | `buildSheetBead`: formed stiffening beads with `rounded`, `lance`, and `flat` end conditions |
 | `packages/barocss-cad/src/frame-sheet/sheet-flat.ts` | `flatPattern`: the fixed face, the skin's developments, the checks, the outline, the bends; `flatPatternDxf` |
-| `packages/barocss-cad/src/part/part-sheet.ts` | The four sheet features' inputs, their checks and the sheet's report; `sheetFlange` (trim, reliefs, union, collision test), `sheetCornerRelief`, `bendK` |
+| `packages/barocss-cad/src/frame-sheet/sheet-flat-extensions.ts` | Curved path-flange unfolding (`FlatBend.arc`) and formed bead projection / DXF augmentation |
+| `packages/barocss-cad/src/part/part-sheet.ts` | Sheet features' inputs, checks, and the sheet's report; `sheetFlange`, `sheetCornerRelief`, `bendK` |
 | `packages/barocss-cad/src/part/part-model.ts` | `flatPatternOf` |
 
 ## How it is checked
@@ -209,6 +216,8 @@ closed forms of cut-outs.
 | `BEND_NOT_CYLINDRICAL` | A smooth continuation of the skin that is not a plane or a cylinder |
 | `FLAT_OVERLAPS` | A flat that would cover itself |
 | `CUT_ACROSS_BEND` | An edge on a bend that does not develop to a straight line (a guard: no cut today's features make reaches it) |
+| `PATH_NOT_TANGENT` | A `sheet-path-flange` path corner whose incoming and outgoing tangents do not match ($G^1$ tangent paths required) |
+| `BEAD_OUT_OF_FACE`, `BEAD_TOO_NARROW` | A `sheet-bead` footprint extending past its host planar face or too narrow for its depth, draft, and fillets |
 
 Through `flatPatternOf`, flat refusals become the part's `GEOMETRY` errors, `CUT_ACROSS_BEND` a `CAPABILITY` error, with
 the code in the message. See [Refusals](/reference/refusals) for the full list.

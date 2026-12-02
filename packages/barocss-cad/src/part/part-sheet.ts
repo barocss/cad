@@ -2,6 +2,10 @@
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
 import { type BendTable, type BendTableUse, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, lookupBend, outsideSetback } from '../frame-sheet/sheet-metal.js';
+import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from '../frame-sheet/sheet-path-flange.js';
+import { buildSheetBead, type BeadEndCondition } from '../frame-sheet/sheet-bead.js';
+import { WORLD_XY_FRAME, type ConnectedPath2D, type Frame3D } from '../frame-sheet/sheet-path-utils.js';
+import type { XY } from '../brep/curved-arrangement.js';
 import { type Point } from '../types.js';
 import { prismaticFromProfile } from '../features/prismatic-solid.js';
 import { type Brep } from '../brep/brep-core.js';
@@ -9,7 +13,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { type BrepAffine } from '../brep/brep-transform.js';
 import { type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
-import type { CadPartDim, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part } from './part-model.js';
+import type { CadPartDim, CadPartPathSegment, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part, Frame } from './part-model.js';
 import { affine, boolean, brepOf, exactVolume, faceVertices } from './part-runtime.js';
 
 const noSheet = '[NOT_A_SHEET] the target is not sheet metal. Select a body with a retained sheet report.';
@@ -90,6 +94,218 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (!(straight > 1e-6)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] a flange ${L} mm long (${measure}) is within its bend's setback of ${+(measure === 'inner' ? issb : ossb).toFixed(6)} mm`);
       const trim = position === 'material-inside' ? ossb : position === 'material-outside' ? issb : 0, k = bendK(sheet, T, R, th, 'the flange', fail);
       return () => sheetFlange({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, trim, straight, off, relief, fail });
+    }
+    case 'sheet-path-flange': {
+      const resolvePathFromSegments = (rawSegs: unknown, closed: boolean, requireTangent: boolean): ConnectedPath2D => {
+        if (!Array.isArray(rawSegs) || !rawSegs.length) fail('INPUT', 'segments must list 1 to 64 segments');
+        const resolved = (rawSegs as CadPartPathSegment[]).map((s, idx) => {
+          if (!isRecord(s)) fail('INPUT', `segments[${idx}] must be an object`);
+          const start = xy(s.start as CadPartPoint2, `segments[${idx}].start`);
+          const end = s.end !== undefined ? xy(s.end as CadPartPoint2, `segments[${idx}].end`) : undefined;
+          if (s.kind === 'line') return { kind: 'line' as const, start, ...(end ? { end } : {}) };
+          if (s.kind === 'arc') {
+            if (s.direction !== 'ccw' && s.direction !== 'cw') fail('INPUT', `segments[${idx}].direction must be ccw or cw`);
+            return { kind: 'arc' as const, start, ...(end ? { end } : {}), center: xy(s.center as CadPartPoint2, `segments[${idx}].center`), direction: s.direction };
+          }
+          return fail('INPUT', `segments[${idx}].kind must be line or arc`);
+        });
+        return normalizeConnectedPath(resolved, { closed, requireTangent, fail });
+      };
+      const frameTo3D = (fr?: Frame): Frame3D => !fr ? WORLD_XY_FRAME : {
+        origin: fr.o,
+        xAxis: [fr.m[0], fr.m[3], fr.m[6]],
+        yAxis: [fr.m[1], fr.m[4], fr.m[7]],
+        normal: [fr.m[2], fr.m[5], fr.m[8]],
+      };
+
+      const rawH = f.height !== undefined ? f.height : f.length;
+      if (rawH === undefined) fail('PARAMETER', 'sheet-path-flange requires height or length');
+      const height = dim(rawH as CadPartDim, f.height !== undefined ? 'height' : 'length', true);
+      const deg = f.angle === undefined ? 90 : f.angle;
+      if (typeof deg !== 'number' || !Number.isFinite(deg)) fail('INPUT', 'angle must be a number');
+      const measure = (f.measure ?? 'outer') as PathFlangeMeasure;
+      if (measure !== 'outer' && measure !== 'inner' && measure !== 'tangent') fail('INPUT', 'measure must be outer, inner or tangent');
+      const position = (f.position ?? 'material-inside') as PathFlangePosition;
+      if (position !== 'material-inside' && position !== 'material-outside' && position !== 'bend-outside') fail('INPUT', 'position must be material-inside, material-outside or bend-outside');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+
+      if (f.target !== undefined) {
+        const parts = solids(f.target, 'target');
+        if (parts.length !== 1) fail('SELECTION', 'a path flange takes one sheet body');
+        const p = parts[0], sheet = p.sheet;
+        if (!sheet) return fail('CAPABILITY', noSheet);
+        if (!Array.isArray(f.edges) || !f.edges.length || !f.edges.every(e => typeof e === 'string')) {
+          fail('INPUT', 'edges must list 1 to 64 edge names on the sheet body');
+        }
+        const R = f.bendRadius === undefined ? sheet.bendRadius : dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+        return () => {
+          const baseBrep = brepOf(p, `${at}_src`);
+          const built = buildSheetPathFlange({
+            id: at,
+            targetBrep: baseBrep,
+            targetSheet: sheet,
+            edges: f.edges as string[],
+            trimWithCutter: (cutter, frame, _setback) => {
+              const cutterSolid: Solid = { kind: 'upright', solid: cutter };
+              const placedCutter = affine(
+                cutterSolid,
+                [frame.xAxis[0], frame.yAxis[0], frame.normal[0], frame.xAxis[1], frame.yAxis[1], frame.normal[1], frame.xAxis[2], frame.yAxis[2], frame.normal[2]],
+                frame.origin,
+              );
+              const trimmed = boolean(p.solid, placedCutter, 'difference', `${at}_trim`);
+              return brepOf({ solid: trimmed }, at);
+            },
+            height,
+            angleDeg: deg,
+            thickness: sheet.thickness,
+            bendRadius: R,
+            measure,
+            position,
+            side: (f.side ?? 'left') as 'left' | 'right',
+            direction,
+            kFactor: sheet.kFactor,
+            bendTable: sheet.bendTable,
+            fail,
+          });
+          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+        };
+      }
+
+      // Standalone swept flange mode: sketch OR segments OR path
+      const T = dim(f.thickness as CadPartDim, 'thickness', true);
+      const R = dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const K = f.kFactor, table = f.bendTable as BendTable | undefined;
+      if ((K === undefined) === (table === undefined)) fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
+      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) fail('PARAMETER', 'kFactor must be a number from 0 to 1');
+      if (table !== undefined) {
+        const problem = bendTableProblem(table);
+        if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
+      }
+      const side = (f.side ?? 'left') as 'left' | 'right';
+      if (side !== 'left' && side !== 'right') fail('INPUT', 'side must be left or right');
+
+      let sketchPath: ConnectedPath2D | undefined;
+      let segmentsPath: ConnectedPath2D | undefined;
+      let sketchFrame: Frame3D = f.plane ? frameTo3D(frameOf(f.plane as CadPartSketchPlane, xyz, fail)) : WORLD_XY_FRAME;
+
+      if (f.sketch !== undefined) {
+        const sk = ref(f.sketch, 'sketch').result;
+        if (sk.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
+        const skData = sk as Extract<Result, { kind: 'sketch' }>;
+        sketchPath = resolvePathFromSegments(skData.outer, true, true);
+        if (skData.frame && !f.plane) sketchFrame = frameTo3D(skData.frame);
+      } else if (f.segments !== undefined) {
+        segmentsPath = resolvePathFromSegments(f.segments, f.closed === true, true);
+      } else if (f.path !== undefined) {
+        if (!Array.isArray(f.path)) fail('INPUT', 'path must be an array of [x, y] points');
+        const pts: XY[] = (f.path as CadPartPoint2[]).map((p, idx) => xy(p, `path[${idx}]`));
+        segmentsPath = pathFromPoints(pts, f.closed === true, true, fail);
+      } else {
+        fail('INPUT', 'sheet-path-flange requires sketch, segments, path, or target with edges');
+      }
+
+      return () => {
+        const built = buildSheetPathFlange({
+          id: at,
+          sketchPath,
+          sketchFrame,
+          segmentsPath,
+          width,
+          height,
+          angleDeg: deg,
+          thickness: T,
+          bendRadius: R,
+          measure,
+          position,
+          side,
+          direction,
+          ...(K !== undefined ? { kFactor: K as number } : { bendTable: table! }),
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
+    }
+    case 'sheet-bead': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'a sheet bead takes one sheet body');
+      const p = parts[0], sheet = p.sheet;
+      if (!sheet) return fail('CAPABILITY', noSheet);
+      if (typeof f.face !== 'string' || !f.face) fail('INPUT', 'face must name a planar skin face');
+      const width = dim(f.width as CadPartDim, 'width', true);
+      const depth = dim(f.depth as CadPartDim, 'depth', true);
+      const draftDeg = f.draftAngle === undefined ? 15 : f.draftAngle;
+      if (typeof draftDeg !== 'number' || !Number.isFinite(draftDeg)) fail('INPUT', 'draftAngle must be a number');
+      const filletRadius = f.filletRadius === undefined ? 0 : dim(f.filletRadius as CadPartDim, 'filletRadius', false);
+      if (filletRadius < 0) fail('PARAMETER', 'filletRadius must not be negative');
+      const endCondition = (f.endCondition ?? 'rounded') as BeadEndCondition;
+      if (endCondition !== 'rounded' && endCondition !== 'lance' && endCondition !== 'flat') fail('INPUT', 'endCondition must be rounded, lance, or flat');
+      const direction = (f.direction ?? 'up') as 'up' | 'down';
+      if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
+
+      let path: ConnectedPath2D;
+      let sketchFrame: Frame3D | undefined;
+      if (f.sketch !== undefined) {
+        const sk = ref(f.sketch, 'sketch').result;
+        if (sk.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
+        const skData = sk as Extract<Result, { kind: 'sketch' }>;
+        const segs = skData.outer.map((s, idx) => {
+          if (s.kind === 'line') return { kind: 'line' as const, start: xy(s.start as CadPartPoint2, 'sketch') };
+          if (s.kind === 'arc') {
+            return { kind: 'arc' as const, start: xy(s.start as CadPartPoint2, 'sketch'), center: xy(s.center as CadPartPoint2, 'sketch'), direction: s.direction };
+          }
+          return fail('INPUT', `sketch.outer[${idx}] kind ${s.kind} is not supported (line or arc required)`);
+        });
+        path = normalizeConnectedPath(segs, { closed: true, requireTangent: false, fail });
+        if (skData.frame) {
+          sketchFrame = {
+            origin: skData.frame.o,
+            xAxis: [skData.frame.m[0], skData.frame.m[3], skData.frame.m[6]],
+            yAxis: [skData.frame.m[1], skData.frame.m[4], skData.frame.m[7]],
+            normal: [skData.frame.m[2], skData.frame.m[5], skData.frame.m[8]],
+          };
+        }
+      } else if (f.segments !== undefined) {
+        if (!Array.isArray(f.segments) || !f.segments.length) fail('INPUT', 'segments must list 1 to 64 segments');
+        const resolved = (f.segments as CadPartPathSegment[]).map((s, idx) => {
+          if (!isRecord(s)) fail('INPUT', `segments[${idx}] must be an object`);
+          const start = xy(s.start as CadPartPoint2, `segments[${idx}].start`);
+          const end = s.end !== undefined ? xy(s.end as CadPartPoint2, `segments[${idx}].end`) : undefined;
+          if (s.kind === 'line') return { kind: 'line' as const, start, ...(end ? { end } : {}) };
+          if (s.kind === 'arc') {
+            if (s.direction !== 'ccw' && s.direction !== 'cw') fail('INPUT', `segments[${idx}].direction must be ccw or cw`);
+            return { kind: 'arc' as const, start, ...(end ? { end } : {}), center: xy(s.center as CadPartPoint2, `segments[${idx}].center`), direction: s.direction };
+          }
+          return fail('INPUT', `segments[${idx}].kind must be line or arc`);
+        });
+        path = normalizeConnectedPath(resolved, { closed: f.closed === true, requireTangent: false, fail });
+      } else if (f.path !== undefined) {
+        if (!Array.isArray(f.path)) fail('INPUT', 'path must be an array of [x, y] points');
+        const pts: XY[] = (f.path as CadPartPoint2[]).map((pt, idx) => xy(pt, `path[${idx}]`));
+        path = pathFromPoints(pts, f.closed === true, false, fail);
+      } else {
+        fail('INPUT', 'sheet-bead requires sketch, segments, or path');
+      }
+
+      return () => {
+        const built = buildSheetBead({
+          id: at,
+          targetBrep: brepOf(p, `${at}_src`),
+          targetSheet: sheet,
+          faceName: f.face as string,
+          path,
+          sketchFrame,
+          width,
+          depth,
+          draftDeg,
+          filletRadius,
+          endCondition,
+          direction,
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+      };
     }
   }
   throw new Error(`sheetOperation: ${f.kind} is not one of its features`);

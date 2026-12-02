@@ -459,6 +459,37 @@ export function editFieldsMechanical(
       if (node.offsets) [0, 1].forEach(k => number('o' + k, k ? 'Offset at end' : 'Offset at start', 'mm', (n, ctx) => ctx.num((n as F).offsets![k]), (n, v) => { const o = [...(n as F).offsets!] as [Dim, Dim]; o[k] = v; return { ...(n as F), offsets: o }; }));
       return out;
     }
+    case 'sheet-path-flange': {
+      type PF = Extract<ModelNode, { kind: 'sheet-path-flange' }>;
+      if (node.height !== undefined) number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as PF).height ?? 20), (n, v) => ({ ...(n as PF), height: v }));
+      if (node.length !== undefined || node.height === undefined) number('length', 'Length', 'mm', (n, ctx) => ctx.num((n as PF).length ?? 20), (n, v) => ({ ...(n as PF), length: v }));
+      if (node.width !== undefined) number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as PF).width ?? 20), (n, v) => ({ ...(n as PF), width: v }));
+      number('angle', 'Angle', '°', n => (n as PF).angle ?? (n as PF).angleDegrees ?? 90, (n, v) => ({ ...(n as PF), angle: v }));
+      if (node.thickness !== undefined) number('thickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as PF).thickness ?? 1.5), (n, v) => ({ ...(n as PF), thickness: v }));
+      if (node.bendRadius !== undefined) number('bendRadius', 'Bend radius', 'mm', (n, ctx) => ctx.num((n as PF).bendRadius ?? 1.5), (n, v) => ({ ...(n as PF), bendRadius: v }));
+      if (node.kFactor !== undefined) number('kFactor', 'K-factor', undefined, n => (n as PF).kFactor ?? 0.5, (n, v) => ({ ...(n as PF), kFactor: v }));
+      return out;
+    }
+    case 'sheet-bead': {
+      type B = Extract<ModelNode, { kind: 'sheet-bead' }>;
+      number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as B).width), (n, v) => ({ ...(n as B), width: v }));
+      number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as B).depth), (n, v) => ({ ...(n as B), depth: v }));
+      number('draftAngle', 'Draft angle', '°', n => (n as B).draftAngle ?? 0, (n, v) => ({ ...(n as B), draftAngle: v }));
+      number('filletRadius', 'Fillet radius', 'mm', (n, ctx) => ctx.num((n as B).filletRadius ?? 0), (n, v) => ({ ...(n as B), filletRadius: v }));
+      out.push({
+        kind: 'choice', key: 'endCondition', label: 'End condition',
+        options: [{ value: 'rounded', label: 'Rounded' }, { value: 'lance', label: 'Lance' }, { value: 'flat', label: 'Flat' }],
+        get: n => self<B>(n).endCondition ?? 'rounded',
+        set: (n, v) => replace(n, i, { ...self<B>(n), endCondition: v as 'rounded' | 'lance' | 'flat' }),
+      });
+      out.push({
+        kind: 'choice', key: 'direction', label: 'Direction',
+        options: [{ value: 'up', label: 'Up' }, { value: 'down', label: 'Down' }],
+        get: n => self<B>(n).direction ?? 'up',
+        set: (n, v) => replace(n, i, { ...self<B>(n), direction: v as 'up' | 'down' }),
+      });
+      return out;
+    }
     case 'tab-and-slot': {
       type TS = Extract<ModelNode, { kind: 'tab-and-slot' }>;
       number('length', 'Tab length', 'mm', (n, ctx) => ctx.num((n as TS).length), (n, v) => ({ ...(n as TS), length: v }));
