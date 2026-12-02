@@ -10,6 +10,9 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
   const {
     stlAsk,
     stlQuality,
+    stlFormat = 'binary',
+    stlOrientToBed = false,
+    stlHasBedOrientation = false,
     stlTarget = 'all',
     stlTargetOptions,
     stlUnit = 'mm',
@@ -19,6 +22,8 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
     stlTargets,
     stlCancelButton,
     changeStlQuality,
+    changeStlFormat,
+    changeStlOrientToBed,
     changeStlTarget,
     changeStlUnit,
     cancelStlExport,
@@ -30,6 +35,8 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
     ...(hiddenCount > 0 ? ['includes-hidden-roots'] : []),
     ...(hasOpen ? ['open-surface'] : []),
     ...(stlUnit !== 'mm' ? [`unit-${stlUnit}`] : []),
+    ...(stlFormat === 'ascii-named-faces' ? ['ascii-named-faces'] : []),
+    ...(stlOrientToBed ? ['print-bed-oriented'] : []),
   ];
   const targetOptions = stlTargetOptions ?? [
     { value: 'all', label: `All root bodies (${stlTargets.length})` },
@@ -49,16 +56,28 @@ export function ModelExportDialogs({ controller }: { controller: ModelExportCont
           <label className="kv"><span>Target</span><select aria-label="STL export target" value={stlTarget} disabled={stlBusy} onChange={e => changeStlTarget?.(e.target.value)}>
             {targetOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select></label>
+          <label className="kv"><span>Format</span><select aria-label="STL export format" value={stlFormat} disabled={stlBusy} onChange={e => changeStlFormat?.(e.target.value)}>
+            <option value="binary">Binary STL (.stl)</option>
+            <option value="ascii-named-faces">ASCII STL — Named Faces (CFD) (.stl)</option>
+          </select></label>
           <label className="kv"><span>Units</span><select aria-label="STL export unit" value={stlUnit} disabled={stlBusy} onChange={e => changeStlUnit?.(e.target.value)}>
             {STL_EXPORT_UNITS.map(unit => <option key={unit.value} value={unit.value}>{unit.label}</option>)}
           </select></label>
           <label className="kv"><span>Quality</span><select autoFocus aria-label="STL export quality" value={stlQuality} disabled={stlBusy} onChange={e => changeStlQuality(e.target.value)}>
             <option value="automatic">Automatic</option><option value="8">Draft 8</option><option value="16">Standard 16</option><option value="32">Fine 32</option>
           </select></label>
+          {changeStlOrientToBed && (
+            <label className="kv" title={stlHasBedOrientation ? 'Rotate each body using its Print Face or print direction onto the Z=0 build plate' : 'Set a Print Face (Ctrl+B) or print direction to orient onto Z=0'}>
+              <span>Print bed Z=0</span>
+              <input type="checkbox" aria-label="Orient to Z=0 print bed" checked={stlOrientToBed} disabled={stlBusy || !stlHasBedOrientation} onChange={e => changeStlOrientToBed(e.target.checked)} />
+            </label>
+          )}
           <div className="toast-hint">
             {stlTargets.length} {stlTargets.length === 1 ? 'body' : 'bodies'}
             {hiddenCount > 0 ? ` (${hiddenCount} hidden)` : ''}
             {hasOpen ? ' · open surface' : ''}
+            {stlFormat === 'ascii-named-faces' ? ' · named B-rep solid patches' : ''}
+            {stlOrientToBed ? ' · Z=0 bed oriented' : ''}
             {stlApproximation ? ` · ${stlApproximation.compactSummary}` : ''}
           </div>
           <AuditDisclosure

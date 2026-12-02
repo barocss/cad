@@ -6,6 +6,7 @@ import { Icon } from './atoms';
 export interface ExportMenuExchange {
   stl(): void;
   threeMf(): Promise<void> | void;
+  sendToSlicer?: { run(): Promise<void> | void; label?: string; disabled?: boolean; title?: string };
   step(): Promise<void> | void;
   releaseBundle?: { run(): Promise<void> | void; disabled?: boolean; title?: string };
   editableCopy?: { run(): Promise<void> | void; disabled: boolean };
@@ -45,6 +46,16 @@ export function buildExportMenuItems(exchange: ExportMenuExchange): ExportMenuIt
       disabled: false,
       run: () => void exchange.threeMf(),
     },
+    ...(exchange.sendToSlicer ? [{
+      id: 'send-to-slicer',
+      group: 'cad' as const,
+      label: exchange.sendToSlicer.label ? `Send to ${exchange.sendToSlicer.label}` : 'Send to Slicer',
+      description: 'Oriented slicer handoff',
+      icon: 'print',
+      disabled: Boolean(exchange.sendToSlicer.disabled),
+      title: exchange.sendToSlicer.title,
+      run: () => void exchange.sendToSlicer!.run(),
+    }] : []),
     {
       id: 'step',
       group: 'cad',

@@ -74,6 +74,7 @@ export interface KeyboardBindings {
   skeletonKey?: (event: KeyboardEvent) => boolean;
   placeOnFaceKey?: (event: KeyboardEvent) => boolean;
   hiddenUnderCursor?: { peek(on: boolean): void; restore(): void };
+  printFace?: () => void;
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
     hasDirectCandidate: () => boolean;
@@ -175,6 +176,11 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     return;
   }
   if (modifier && lower === 'd' && !active && !draft) { event.preventDefault(); command.start(commands.find(cmd => cmd.id === 'duplicate')!); return; }
+  if (modifier && !event.altKey && !event.shiftKey && lower === 'b' && !active && !draft && !typing && bindings.printFace) {
+    event.preventDefault();
+    bindings.printFace();
+    return;
+  }
   if (modifier && lower === 'c' && !active && !draft && !typing) {
     const picked = selectedBodies(selection);
     const body = picked.length === 1 ? bodies[picked[0]] : undefined;

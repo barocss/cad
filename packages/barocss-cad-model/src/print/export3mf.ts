@@ -1,27 +1,28 @@
 import { emptyBodyExportHint } from '../engine/emptyBodyExportHint';
 import { hasExportTriangles } from '../engine/exportMeshAdmission';
 // AM5 (D76): the part (and its shown instances) as a 3MF model — each visible body an object with its material, colour
-// and face colours; with a print direction (AM4) the build items are turned so it points up, set down on the bed and
-// centred on the printer's bed when one is chosen.
+// and face colours, or `objects: 'component'` grouping each component's bodies into one multi-material composite object;
+// with a print face or print direction (AM4) the build items are turned so it points up, set down on Z=0 and centred on
+// the printer's bed when one is chosen.
 import type { BodyLook, StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { bodyName, lookOf } from '../app/bodies';
 import { materialData, printerProfile } from '../doc/materials';
-import type { ThreeMfModel, ThreeMfObject } from './threemf';
+import type { ThreeMfItem, ThreeMfMeshObject, ThreeMfModel, ThreeMfObject } from './threemf';
 import type { DisplayMesh } from '../engine/mesh';
 import { compactLump, lumpName, lumpTriangles } from '../engine/lumps';
 import { revisionOf } from '../util/revision';
+import { printBedTransformOf, printFaceDirection, rotationToUp, toThreeMfTransform } from '../engine/printBed';
 
-/** The rotation (row-major) turning the unit direction `d` onto +Z: the shortest turn (half a turn about X for −Z). */
-export function rotationToUp(d: readonly number[]): number[] {
-  const l = Math.hypot(d[0], d[1], d[2]), x = d[0] / l, y = d[1] / l, z = d[2] / l;
-  if (z < -1 + 1e-12) return [1, 0, 0, 0, -1, 0, 0, 0, -1];
-  // v = d × ẑ = (y, −x, 0); R = I + [v]× + [v]×² / (1 + d·ẑ).
-  const vx = y, vy = -x, k = 1 / (1 + z);
-  return [1 - k * vy * vy, k * vx * vy, vy, k * vx * vy, 1 - k * vx * vx, -vx, -vy, vx, 1 - k * (vx * vx + vy * vy)];
+export { rotationToUp, toThreeMfTransform };
+
+export type ThreeMfObjectsMode = 'body' | 'component';
+export interface ThreeMfExportOptions {
+  /** Emit separate build items per body (default `'body'`), or composite component objects grouping each component's bodies (`'component'`). */
+  readonly objects?: ThreeMfObjectsMode;
+  /** Optional PNG bytes embedded as `/Metadata/thumbnail.png`. */
+  readonly thumbnail?: Uint8Array;
 }
-/** A rotation (row-major, p' = R·p) and a translation as 3MF's 12 numbers (row vectors: the rows are R's columns). */
-export const toThreeMfTransform = (R: readonly number[], t: readonly number[]): number[] => [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8], t[0], t[1], t[2]];
 
 export interface PartBodies {
   readonly doc: StudioDoc; readonly bodies: readonly BodyResult[]; /** An instance's name, before its bodies'. */ readonly name?: string;
@@ -29,7 +30,7 @@ export interface PartBodies {
   readonly looks?: readonly (BodyLook | undefined)[];
 }
 /** A body's 3MF object split a lump at a time (O8): each lump's own vertices and triangles, its triangles' colours kept. */
-function lumpObjects(whole: ThreeMfObject, mesh: DisplayMesh, triangleColors: (string | null)[] | undefined): ThreeMfObject[] {
+function lumpObjects(whole: ThreeMfMeshObject, mesh: DisplayMesh, triangleColors: (string | null)[] | undefined): ThreeMfMeshObject[] {
   const lumps = lumpTriangles(mesh); if (!lumps) return [whole];
   return lumps.map((t, k) => {
     const c = compactLump(mesh, t);
@@ -37,47 +38,149 @@ function lumpObjects(whole: ThreeMfObject, mesh: DisplayMesh, triangleColors: (s
     return { ...rest, name: lumpName(whole.name, k), positions: c.positions, indices: c.indices, ...(triangleColors ? { triangleColors: t.map(i => triangleColors[i]) } : {}) };
   });
 }
-interface VisibleThreeMfModel extends ThreeMfModel {
+interface VisibleThreeMfModel<Obj extends ThreeMfObject = ThreeMfObject> extends ThreeMfModel {
+  readonly objects: readonly Obj[];
   /** Notice-only counts for objects that each contain multiple separate native solids. */
   readonly groupedSolids?: { readonly objects: number; readonly pieces: number };
+  readonly objectMode?: ThreeMfObjectsMode;
 }
+
+function sameDirection(a: readonly number[] | undefined, b: readonly number[] | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.every((v, i) => Math.abs(v - b[i]) < 1e-12);
+}
+
 /** The 3MF model of the parts' visible bodies (meshes as shown: placed instances' already in place). */
-export function threeMfModelOf(doc: StudioDoc, parts: readonly PartBodies[], title: string): VisibleThreeMfModel | string {
+export function threeMfModelOf(
+  doc: StudioDoc,
+  parts: readonly PartBodies[],
+  title: string,
+  options?: ThreeMfExportOptions & { readonly objects?: 'body' },
+): VisibleThreeMfModel<ThreeMfMeshObject> | string;
+export function threeMfModelOf(
+  doc: StudioDoc,
+  parts: readonly PartBodies[],
+  title: string,
+  options: ThreeMfExportOptions,
+): VisibleThreeMfModel | string;
+export function threeMfModelOf(
+  doc: StudioDoc,
+  parts: readonly PartBodies[],
+  title: string,
+  options: ThreeMfExportOptions = {},
+): VisibleThreeMfModel | string {
+  const objectMode: ThreeMfObjectsMode = options.objects ?? 'body';
   const objects: ThreeMfObject[] = [];
+  const meshObjects: ThreeMfMeshObject[] = [];
+  const meshMeta: { partIndex: number; direction?: readonly [number, number, number] }[] = [];
+  const partGroups = new Map<number, { name: string; meshIndices: number[]; direction?: readonly [number, number, number] }>();
   let groupedObjects = 0, groupedPieces = 0;
-  for (const part of parts) for (const [bi, b] of part.bodies.entries()) {
-    const look = part.looks?.[bi] ?? lookOf(part.doc, b);
-    if (look.hidden) continue;
-    const m = b.mesh, faces = look.faces;
-    if (!hasExportTriangles(m.positions, m.indices)) return `${part.name ? part.name + ' / ' : ''}${emptyBodyExportHint(part.doc, b)}`;
-    let triangleColors: (string | null)[] | undefined;
-    if (faces && Object.keys(faces).length) {
-      triangleColors = new Array(m.indices.length / 3);
-      for (let t = 0; t < triangleColors.length; t++) triangleColors[t] = faces[m.faces[m.faceOfVertex[m.indices[3 * t]]]?.name] ?? null;
-    }
-    const name = bodyName(part.doc, b);
-    objects.push({ name: part.name ? `${part.name} / ${name}` : name, positions: m.positions, indices: m.indices, material: materialData(look.material)?.label ?? look.material ?? '', color: look.color ?? '', ...(triangleColors ? { triangleColors } : {}) });
-    // (O8: a body whose lumps touch only along a line or at a point, an object a lump — welded by position, one object of
-    // both has an edge of four faces. Named as the manufacturability warning names them. Lumps apart, one object as before.)
-    if (b.lumpTouch?.length) objects.splice(objects.length - 1, 1, ...lumpObjects(objects[objects.length - 1], m, triangleColors));
-    else if (b.family === 'upright' && b.pieces && b.pieces > 1) {
-      groupedObjects++;
-      groupedPieces += b.pieces;
+
+  for (const [partIndex, part] of parts.entries()) {
+    for (const [bi, b] of part.bodies.entries()) {
+      const look = part.looks?.[bi] ?? lookOf(part.doc, b);
+      if (look.hidden) continue;
+      const m = b.mesh, faces = look.faces;
+      if (!hasExportTriangles(m.positions, m.indices)) return `${part.name ? part.name + ' / ' : ''}${emptyBodyExportHint(part.doc, b)}`;
+      let triangleColors: (string | null)[] | undefined;
+      if (faces && Object.keys(faces).length) {
+        triangleColors = new Array(m.indices.length / 3);
+        for (let t = 0; t < triangleColors.length; t++) triangleColors[t] = faces[m.faces[m.faceOfVertex[m.indices[3 * t]]]?.name] ?? null;
+      }
+      const name = bodyName(part.doc, b);
+      const bodyDirection = look.printFace ? printFaceDirection(look.printFace.normal) : doc.print?.direction;
+      const baseObject: ThreeMfMeshObject = {
+        name: part.name ? `${part.name} / ${name}` : name,
+        positions: m.positions,
+        indices: m.indices,
+        material: materialData(look.material)?.label ?? look.material ?? '',
+        color: look.color ?? '',
+        ...(triangleColors ? { triangleColors } : {}),
+      };
+      const added = b.lumpTouch?.length
+        ? lumpObjects({ ...baseObject }, m, triangleColors)
+        : [baseObject];
+      if (!b.lumpTouch?.length && b.family === 'upright' && b.pieces && b.pieces > 1) {
+        groupedObjects++;
+        groupedPieces += b.pieces;
+      }
+      const startIndex = meshObjects.length;
+      for (const obj of added) {
+        meshObjects.push(obj);
+        objects.push(obj);
+        meshMeta.push({ partIndex, direction: bodyDirection });
+      }
+      let group = partGroups.get(partIndex);
+      if (!group) {
+        group = { name: part.name ?? title, meshIndices: [], direction: look.printFace ? printFaceDirection(look.printFace.normal) : undefined };
+        partGroups.set(partIndex, group);
+      } else if (!group.direction && look.printFace) {
+        group.direction = printFaceDirection(look.printFace.normal);
+      }
+      for (let i = startIndex; i < meshObjects.length; i++) group.meshIndices.push(i);
     }
   }
-  if (!objects.length) return 'there is no visible body to write';
-  // (O9: the source revision the model was made from, in its metadata.)
+  if (!meshObjects.length) return 'there is no visible body to write';
+
   const source = revisionOf(doc);
-  const model = { title, objects, source, ...(groupedObjects ? { groupedSolids: { objects: groupedObjects, pieces: groupedPieces } } : {}) };
-  if (!doc.print) return { ...model, items: objects.map((o, k) => ({ object: k, name: o.name })) };
-  // Turned so the print direction is up, its lowest point on the bed, centred on the printer's bed when chosen.
-  const R = rotationToUp(doc.print.direction), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (const o of objects) {
-    const P = o.positions;
-    for (let i = 0; i < P.length; i += 3) for (let a = 0; a < 3; a++) { const v = R[3 * a] * P[i] + R[3 * a + 1] * P[i + 1] + R[3 * a + 2] * P[i + 2]; if (v < lo[a]) lo[a] = v; if (v > hi[a]) hi[a] = v; }
-  }
   const bed = printerProfile(doc.printer)?.buildVolume;
-  const t = bed ? [bed[0] / 2 - (lo[0] + hi[0]) / 2, bed[1] / 2 - (lo[1] + hi[1]) / 2, -lo[2]] : [0, 0, -lo[2]];
-  const transform = toThreeMfTransform(R, t);
-  return { ...model, items: objects.map((o, k) => ({ object: k, transform, name: o.name })) };
+  const allDirections = meshMeta.map(meta => meta.direction);
+  const firstDir = allDirections.find(Boolean);
+  const hasAnyDir = !!firstDir;
+  const allSameDir = hasAnyDir && allDirections.every(d => sameDirection(d, firstDir));
+
+  if (objectMode === 'component') {
+    const items: ThreeMfItem[] = [];
+    const sharedTransform = allSameDir && firstDir
+      ? printBedTransformOf(meshObjects.map(o => o.positions), firstDir, { bedVolume: bed }).threeMfTransform
+      : undefined;
+    for (const group of partGroups.values()) {
+      const compIdx = objects.length;
+      objects.push({
+        name: group.name,
+        material: '',
+        color: '',
+        components: group.meshIndices.map(object => ({ object })),
+      });
+      const dir = sharedTransform ? firstDir : (group.direction ?? doc.print?.direction);
+      const transform = sharedTransform ?? (
+        dir
+          ? printBedTransformOf(group.meshIndices.map(i => meshObjects[i].positions), dir, { bedVolume: bed }).threeMfTransform
+          : undefined
+      );
+      items.push({ object: compIdx, name: group.name, ...(transform ? { transform } : {}) });
+    }
+    return {
+      title,
+      objects,
+      items,
+      source,
+      objectMode: 'component',
+      ...(groupedObjects ? { groupedSolids: { objects: groupedObjects, pieces: groupedPieces } } : {}),
+      ...(options.thumbnail ? { thumbnail: options.thumbnail } : {}),
+    };
+  }
+
+  const baseModel = {
+    title,
+    objects: meshObjects,
+    source,
+    ...(groupedObjects ? { groupedSolids: { objects: groupedObjects, pieces: groupedPieces } } : {}),
+    ...(options.thumbnail ? { thumbnail: options.thumbnail } : {}),
+  };
+  if (!hasAnyDir) {
+    return { ...baseModel, items: meshObjects.map((o, k) => ({ object: k, name: o.name })) };
+  }
+  if (allSameDir && firstDir) {
+    const transform = printBedTransformOf(meshObjects.map(o => o.positions), firstDir, { bedVolume: bed }).threeMfTransform;
+    return { ...baseModel, items: meshObjects.map((o, k) => ({ object: k, transform, name: o.name })) };
+  }
+  const items: ThreeMfItem[] = meshObjects.map((o, k) => {
+    const dir = meshMeta[k].direction;
+    if (!dir) return { object: k, name: o.name };
+    const transform = printBedTransformOf([o.positions], dir, { bedVolume: bed }).threeMfTransform;
+    return { object: k, transform, name: o.name };
+  });
+  return { ...baseModel, items };
 }

@@ -79,7 +79,7 @@ import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } fr
 
 import type { Curve, Point, Surface } from '../types.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { encodeBinaryStl } from '../io/stl.js';
+import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { gearOperation } from './part-gears.js';
 import { machineOperation } from './part-machine.js';
 import { finishOperation } from './part-finish.js';
@@ -2058,8 +2058,18 @@ export function surfaceAreaOf(output: CadPartOutput): number { const st = stateO
  * slivers, tolerances under the cap. Worked out once; an imported STEP body is reported here rather than refused.
  */
 export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrep(output.brep, { strict: true }); }
-/** Binary STL (little-endian, 80-byte header) of an output's display tessellation. */
-export function exportStl(output: CadPartOutput, options: { readonly segmentsPerQuarter?: number } = {}): Uint8Array { return stl(output.brep, options.segmentsPerQuarter ?? 16); }
+/** Binary or named-face ASCII STL of an output's display tessellation. */
+export function exportStl(
+  output: CadPartOutput,
+  options: {
+    readonly segmentsPerQuarter?: number;
+    readonly format?: 'binary' | 'ascii-named-faces';
+    readonly unitScale?: number;
+    readonly transform?: readonly number[];
+  } = {},
+): Uint8Array {
+  return stl(output.brep, options.segmentsPerQuarter ?? 16, options);
+}
 /** A sheet-metal output's flat pattern: its fixed face and K-factor as made unless given, else its bend table bend by bend. */
 export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFace?: string; readonly kFactor?: number } = {}): FlatPattern {
   const st = stateOf(output), s = st.part.sheet, id = output.id;
@@ -2082,9 +2092,24 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
     throw cause;
   }
 }
-function stl(brep: Brep, segmentsPerQuarter: number): Uint8Array {
+function stl(
+  brep: Brep,
+  segmentsPerQuarter: number,
+  options: { readonly format?: 'binary' | 'ascii-named-faces'; readonly unitScale?: number; readonly transform?: readonly number[] } = {},
+): Uint8Array {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter });
-  return encodeBinaryStl(mesh.positions, mesh.indices, 'barocss part (mm)');
+  if (options.format === 'ascii-named-faces') {
+    const faceNames = new Map(brep.faces.map(f => [f.id, f.name ?? f.id]));
+    const groups = mesh.faces.map(f => ({
+      name: faceNames.get(f.faceId) ?? f.faceId,
+      indices: mesh.indices.subarray(f.indexOffset, f.indexOffset + f.indexCount),
+    }));
+    return encodeNamedFaceAsciiStl(mesh.positions, groups, { unitScale: options.unitScale, transform: options.transform });
+  }
+  const positions = options.transform || (options.unitScale !== undefined && options.unitScale !== 1)
+    ? transformStlPositions(mesh.positions, options.transform, options.unitScale ?? 1)
+    : mesh.positions;
+  return encodeBinaryStl(positions, mesh.indices, 'barocss part (mm)');
 }
 
 /**

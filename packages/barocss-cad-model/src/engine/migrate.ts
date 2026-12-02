@@ -403,6 +403,15 @@ function bodyMaterialProblem(root: unknown): string | null {
       if (look.opacity !== undefined && (typeof look.opacity !== 'number' || !Number.isFinite(look.opacity) || look.opacity < 0.1 || look.opacity > 1)) {
         return `${where}bodies[${JSON.stringify(key)}].opacity must be a number between 0.1 and 1`;
       }
+      if (look.printFace !== undefined) {
+        const pf = look.printFace;
+        if (!record(pf) || typeof pf.face !== 'string' || !pf.face.length) {
+          return `${where}bodies[${JSON.stringify(key)}].printFace.face must be a non-empty face name`;
+        }
+        if (!Array.isArray(pf.normal) || pf.normal.length !== 3 || !pf.normal.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)) || Math.hypot(pf.normal[0], pf.normal[1], pf.normal[2]) <= 1e-9) {
+          return `${where}bodies[${JSON.stringify(key)}].printFace.normal must be a non-zero 3D vector`;
+        }
+      }
     }
     if (Array.isArray(raw.instances)) raw.instances.forEach((instance, i) => {
       if (record(instance)) stack.push({ raw: instance.doc, where: `${where}instances[${i}].doc.` });

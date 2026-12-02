@@ -1,9 +1,11 @@
 import { hasExportTriangles } from '../engine/exportMeshAdmission';
-// AM5 (D76): 3MF, the printing package — objects (meshes, welded), build items with their transforms, base materials
-// with display colours, face colours (as further base materials, or a Materials-extension colour group) and Production
-// extension UUIDs. Written by our own code: the model XML deflated by CompressionStream, the package by our ZIP writer.
+// AM5 (D76): 3MF, the printing package — objects (meshes, welded, or multi-material component hierarchies),
+// build items with their transforms, base materials with display colours, face colours, optional embedded PNG
+// thumbnail, and Production extension UUIDs. Written by our own code: the model XML deflated by CompressionStream,
+// the package by our ZIP writer.
 import { writeZip } from '../io/zip';
 import { MM_PER_INCH } from '../util/units';
+import { isPngBytes } from './thumbnailPng';
 
 export type ThreeMfLengthUnit = 'mm' | 'm' | 'in';
 const THREE_MF_UNITS: Readonly<Record<ThreeMfLengthUnit, { xml: 'millimeter' | 'meter' | 'inch'; scale: number }>> = {
@@ -12,15 +14,35 @@ const THREE_MF_UNITS: Readonly<Record<ThreeMfLengthUnit, { xml: 'millimeter' | '
   in: { xml: 'inch', scale: 1 / MM_PER_INCH },
 };
 
-export interface ThreeMfObject {
+export interface ThreeMfComponent {
+  /** Zero-based index into `ThreeMfModel.objects` for the child mesh or component object. */
+  readonly object: number;
+  /** Optional 12-number 3MF transform matrix for this component instance. */
+  readonly transform?: readonly number[];
+}
+
+export interface ThreeMfMeshObject {
   readonly name: string;
-  /** Triangles in millimetres; vertices at exactly the same point are welded (the display mesh repeats them per face). */
+  /** Triangles in millimetres; vertices at exactly the same point are welded. */
   readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number>;
+  readonly components?: undefined;
   /** The material's name and the body's display colour (#rgb or #rrggbb). */
   readonly material: string; readonly color: string;
   /** A colour per triangle (a coloured face), or null for the body's. */
   readonly triangleColors?: readonly (string | null)[];
 }
+
+export interface ThreeMfComponentObject {
+  readonly name: string;
+  readonly positions?: undefined; readonly indices?: undefined;
+  /** Component parts belonging to one composite multi-material object (`<components>`). */
+  readonly components: readonly ThreeMfComponent[];
+  /** Unused when `components` is set (child mesh objects carry their own materials and colours). */
+  readonly material: string; readonly color: string;
+  readonly triangleColors?: undefined;
+}
+
+export type ThreeMfObject = ThreeMfMeshObject | ThreeMfComponentObject;
 /** A build item: an object placed by a 3MF transform, the 12 numbers m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32 (a point is the row [x y z 1] times the matrix). */
 export interface ThreeMfItem { readonly object: number; readonly transform?: readonly number[]; readonly name?: string }
 export interface ThreeMfModel {
@@ -35,6 +57,8 @@ export interface ThreeMfModel {
   readonly source?: string;
   /** Output length unit embedded in `<model unit="...">` (default `'mm'`; scales mm positions and build translations). */
   readonly unit?: ThreeMfLengthUnit;
+  /** Optional PNG image bytes stored at `/Metadata/thumbnail.png` with OPC package relationship. */
+  readonly thumbnail?: Uint8Array;
 }
 export interface ThreeMfStats {
   readonly objects: number; readonly items: number; readonly triangles: number; readonly vertices: number;
@@ -51,7 +75,9 @@ const NS_CORE = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02';
 const NS_PROD = 'http://schemas.microsoft.com/3dmanufacturing/production/2015/06';
 const NS_MAT = 'http://schemas.microsoft.com/3dmanufacturing/material/2015/02';
 const CONTENT_TYPES = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>';
+const CONTENT_TYPES_WITH_PNG = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
 const RELS = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+const RELS_WITH_THUMBNAIL = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/></Relationships>';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /** A colour as 3MF's #RRGGBB, or null when it is not #rgb / #rrggbb. */
@@ -131,34 +157,90 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   const unitKey = model.unit ?? 'mm';
   if (!Object.hasOwn(THREE_MF_UNITS, unitKey)) return { error: `unsupported 3MF length unit "${String(unitKey)}"; supported units are mm, m, in` };
   const unitSpec = THREE_MF_UNITS[unitKey];
+  if (model.thumbnail !== undefined && !isPngBytes(model.thumbnail)) {
+    return { error: '3MF thumbnail must be valid PNG bytes.' };
+  }
   if (!model.objects.length) return { error: 'there is no body to write' };
   if (!model.items.length) return { error: 'there is no build item' };
   for (const it of model.items) {
     if (!(it.object >= 0 && it.object < model.objects.length)) return { error: `a build item names object ${it.object}, which is not there` };
     if (it.transform && (it.transform.length !== 12 || !it.transform.every(Number.isFinite))) return { error: 'a build item\'s transform is not 12 finite numbers' };
   }
-  // Base materials: one per (material, colour) of the bodies, in their order; face colours after them ('base' mode).
+  // Validate mesh vs component objects and compute child-before-parent declaration order for 3MF core spec conformance.
+  for (const [k, o] of model.objects.entries()) {
+    const objName = o.name;
+    if (o.components !== undefined) {
+      if (o.positions !== undefined || o.indices !== undefined) return { error: `${objName} cannot combine mesh geometry with component references.` };
+      if (!o.components.length) return { error: `${objName} component object must reference at least one part.` };
+      for (const c of o.components) {
+        if (!Number.isInteger(c.object) || c.object < 0 || c.object >= model.objects.length) {
+          return { error: `${objName} component references unknown object ${c.object}.` };
+        }
+        if (c.object === k) return { error: `${objName} component cannot reference itself.` };
+        if (c.transform && (c.transform.length !== 12 || !c.transform.every(Number.isFinite))) {
+          return { error: `${objName} component transform is not 12 finite numbers.` };
+        }
+      }
+    } else if (!o.positions || !o.indices || !hasExportTriangles(o.positions, o.indices)) {
+      return { error: `${objName} has no triangles to export. Repair or remove this empty object and export again.` };
+    }
+  }
+  const emitOrder: number[] = [];
+  const visitState = new Uint8Array(model.objects.length); // 0=unvisited, 1=visiting, 2=done
+  const visitObject = (idx: number): string | null => {
+    if (visitState[idx] === 2) return null;
+    if (visitState[idx] === 1) return `${model.objects[idx].name} contains a cyclic component reference.`;
+    visitState[idx] = 1;
+    const comps = model.objects[idx].components;
+    if (comps) {
+      for (const c of comps) {
+        const err = visitObject(c.object);
+        if (err) return err;
+      }
+    }
+    visitState[idx] = 2;
+    emitOrder.push(idx);
+    return null;
+  };
+  for (let k = 0; k < model.objects.length; k++) {
+    const err = visitObject(k);
+    if (err) return { error: err };
+  }
+  // Base materials: one per (material, colour) of mesh bodies in object order; face colours after them ('base' mode).
   const bases: { name: string; color: string }[] = [], baseIndex = new Map<string, number>(), colors: string[] = [], colorIndex = new Map<string, number>();
-  for (const o of model.objects) if (!hasExportTriangles(o.positions, o.indices)) return { error: `${o.name} has no triangles to export. Repair or remove this empty object and export again.` };
   const scalePositions = (positions: ArrayLike<number>): ArrayLike<number> => {
     if (unitSpec.scale === 1) return positions;
     const scaled = new Float64Array(positions.length);
     for (let i = 0; i < positions.length; i++) scaled[i] = positions[i] * unitSpec.scale;
     return scaled;
   };
-  const welded = model.objects.map(o => weld(scalePositions(o.positions), o.indices));
-  for (const [k, w] of welded.entries()) if (!hasExportTriangles(w.positions, w.triangles)) return { error: `${model.objects[k].name} has no triangles after vertex welding. Repair this object and export again.` };
-  const objBase = model.objects.map(o => { const c = colorOf(o.color) ?? DEFAULT_COLOR; return intern(baseIndex, bases, `${o.material || 'Default'}\u0000${c}`, { name: o.material || 'Default', color: c }); });
-  // (A face colour per kept triangle: its base or colour-group index, or −1 for the body's.)
-  const triFace = model.objects.map((o, k) => {
-    const w = welded[k], out = new Int32Array(w.from.length).fill(-1);
-    if (!o.triangleColors) return out;
-    for (let t = 0; t < w.from.length; t++) {
-      const raw = o.triangleColors[w.from[t]], c = raw ? colorOf(raw) : null;
-      if (c) out[t] = faceMode === 'base' ? intern(baseIndex, bases, `${o.material || 'Default'} (${c})\u0000${c}`, { name: `${o.material || 'Default'} (${c})`, color: c }) : intern(colorIndex, colors, c, c);
+  const scaleTransform = (transform?: readonly number[]) => (
+    transform && unitSpec.scale !== 1
+      ? [...transform.slice(0, 9), transform[9] * unitSpec.scale, transform[10] * unitSpec.scale, transform[11] * unitSpec.scale]
+      : transform
+  );
+  const welded = new Map<number, Welded>();
+  const objBase = new Map<number, number>();
+  const triFace = new Map<number, Int32Array>();
+  for (const [k, o] of model.objects.entries()) {
+    if (o.components) continue;
+    const w = weld(scalePositions(o.positions!), o.indices!);
+    if (!hasExportTriangles(w.positions, w.triangles)) return { error: `${o.name} has no triangles after vertex welding. Repair this object and export again.` };
+    welded.set(k, w);
+    const c = colorOf(o.color) ?? DEFAULT_COLOR;
+    objBase.set(k, intern(baseIndex, bases, `${o.material || 'Default'}\u0000${c}`, { name: o.material || 'Default', color: c }));
+  }
+  for (const [k, o] of model.objects.entries()) {
+    if (o.components) continue;
+    const w = welded.get(k)!, out = new Int32Array(w.from.length).fill(-1);
+    if (o.triangleColors) {
+      for (let t = 0; t < w.from.length; t++) {
+        const raw = o.triangleColors[w.from[t]], c = raw ? colorOf(raw) : null;
+        if (c) out[t] = faceMode === 'base' ? intern(baseIndex, bases, `${o.material || 'Default'} (${c})\u0000${c}`, { name: `${o.material || 'Default'} (${c})`, color: c }) : intern(colorIndex, colors, c, c);
+      }
     }
-    return out;
-  });
+    triFace.set(k, out);
+  }
   const usesGroup = faceMode === 'colorgroup' && colors.length > 0, baseId = 1, groupId = 2, firstObject = 3;
   const x: string[] = [];
   x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="${unitSpec.xml}" xml:lang="en-US" xmlns="${NS_CORE}" xmlns:p="${NS_PROD}"${model.source ? ` xmlns:barocss="${NS_BAROCSS}"` : ''}${usesGroup ? ` xmlns:m="${NS_MAT}" requiredextensions="m"` : ''}>\n`);
@@ -169,11 +251,21 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   x.push(`  <basematerials id="${baseId}">`); for (const b of bases) x.push(`<base name="${esc(b.name)}" displaycolor="${b.color}"/>`); x.push('</basematerials>\n');
   if (usesGroup) { x.push(`  <m:colorgroup id="${groupId}">`); for (const c of colors) x.push(`<m:color color="${c}"/>`); x.push('</m:colorgroup>\n'); }
   let triangles = 0, vertices = 0, verticesIn = 0, dropped = 0, open = 0, repeated = 0;
-  model.objects.forEach((o, k) => {
-    const w = welded[k], P = w.positions, T = w.triangles, F = triFace[k], V = P.length / 3;
-    triangles += T.length / 3; vertices += V; verticesIn += o.positions.length / 3; dropped += w.dropped;
+  for (const k of emitOrder) {
+    const o = model.objects[k];
+    if (o.components) {
+      const compsXml = o.components.map(c => {
+        const scaled = scaleTransform(c.transform);
+        const tr = scaled && !isIdentity(scaled) ? ` transform="${scaled.map(num).join(' ')}"` : '';
+        return `<component objectid="${firstObject + c.object}"${tr} p:UUID="${uuid()}"/>`;
+      }).join('');
+      x.push(`  <object id="${firstObject + k}" type="model" name="${esc(o.name)}" p:UUID="${uuid()}"><components>${compsXml}</components></object>\n`);
+      continue;
+    }
+    const w = welded.get(k)!, P = w.positions, T = w.triangles, F = triFace.get(k)!, V = P.length / 3;
+    triangles += T.length / 3; vertices += V; verticesIn += o.positions!.length / 3; dropped += w.dropped;
     const e = edgeCheck(T, V); open += e.open; repeated += e.repeated;
-    x.push(`  <object id="${firstObject + k}" type="model" name="${esc(o.name)}" pid="${baseId}" pindex="${objBase[k]}" p:UUID="${uuid()}"><mesh><vertices>`);
+    x.push(`  <object id="${firstObject + k}" type="model" name="${esc(o.name)}" pid="${baseId}" pindex="${objBase.get(k)}" p:UUID="${uuid()}"><mesh><vertices>`);
     const rows: string[] = new Array(V);
     for (let v = 0; v < V; v++) rows[v] = `<vertex x="${f32(P[3 * v])}" y="${f32(P[3 * v + 1])}" z="${f32(P[3 * v + 2])}"/>`;
     x.push(rows.join(''), '</vertices><triangles>');
@@ -183,22 +275,22 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
       tris[t] = c < 0 ? `<triangle v1="${T[3 * t]}" v2="${T[3 * t + 1]}" v3="${T[3 * t + 2]}"/>` : `<triangle v1="${T[3 * t]}" v2="${T[3 * t + 1]}" v3="${T[3 * t + 2]}" pid="${usesGroup ? groupId : baseId}" p1="${c}"/>`;
     }
     x.push(tris.join(''), '</triangles></mesh></object>\n');
-  });
+  }
   x.push(` </resources>\n <build p:UUID="${uuid()}">\n`);
   for (const it of model.items) {
-    const scaledTransform = it.transform && unitSpec.scale !== 1
-      ? [...it.transform.slice(0, 9), it.transform[9] * unitSpec.scale, it.transform[10] * unitSpec.scale, it.transform[11] * unitSpec.scale]
-      : it.transform;
+    const scaledTransform = scaleTransform(it.transform);
     const tr = scaledTransform && !isIdentity(scaledTransform) ? ` transform="${scaledTransform.map(num).join(' ')}"` : '';
     x.push(`  <item objectid="${firstObject + it.object}"${tr}${it.name ? ` partnumber="${esc(it.name)}"` : ''} p:UUID="${uuid()}"/>\n`);
   }
   x.push(' </build>\n</model>\n');
   const xml = new TextEncoder().encode(x.join('')), enc = new TextEncoder();
-  const bytes = await writeZip([
-    { name: '[Content_Types].xml', data: enc.encode(CONTENT_TYPES) },
-    { name: '_rels/.rels', data: enc.encode(RELS) },
+  const entries = [
+    { name: '[Content_Types].xml', data: enc.encode(model.thumbnail ? CONTENT_TYPES_WITH_PNG : CONTENT_TYPES) },
+    { name: '_rels/.rels', data: enc.encode(model.thumbnail ? RELS_WITH_THUMBNAIL : RELS) },
     { name: '3D/3dmodel.model', data: xml, deflate: true },
-  ], model.date ?? new Date());
+    ...(model.thumbnail ? [{ name: 'Metadata/thumbnail.png', data: model.thumbnail, deflate: false }] : []),
+  ];
+  const bytes = await writeZip(entries, model.date ?? new Date());
   return { bytes, stats: { objects: model.objects.length, items: model.items.length, triangles, vertices, verticesIn, droppedTriangles: dropped, openEdges: open, repeatedEdges: repeated, modelXmlBytes: xml.length, bytes: bytes.length, duration: (performance.now() - t0) / 1000 } };
 }
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];

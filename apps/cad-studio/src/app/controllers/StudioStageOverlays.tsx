@@ -77,7 +77,7 @@ export function StudioStageOverlays({
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
     toggleSuppress, reorder, deleteNode, removeHistory,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
-    shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection,
+    shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection, applyPrintFaceSelection,
     selectOther, setSelectOther, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate,
     cutListView, setCutListView, material, flatPattern, meshImport, modelExports,
     recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk,
@@ -498,6 +498,7 @@ export function StudioStageOverlays({
         onAskAi={spatialPinPrompt.openFromContextMenu}
         onShowHiddenUnderCursor={restoreHiddenUnderCursor}
         onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
+        onPrintFace={() => { void applyPrintFaceSelection(); }}
         isolation={{
           canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
           active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),

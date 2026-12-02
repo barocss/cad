@@ -5,6 +5,7 @@ import { selectedBodies, type Command, type Ctx, type Selection, type Values } f
 import { rotateCommand } from '@barocss/cad-model/app/rotateCommand';
 import { readMeasureTarget, sameMeasureOccurrence, type MeasureTarget, type PlacedMeasureSource } from '../app/measureTargets';
 import { lookOf, withLook } from '@barocss/cad-model/app/bodies';
+import { isPlanarPrintFaceCandidate } from '@barocss/cad-model/mfg';
 import { emptySel } from '../app/studioConstants';
 import { edgeRotationValues } from '../app/edgeRotation';
 import type { ViewportMenu } from '../viewport/useViewportPicking';
@@ -19,10 +20,11 @@ interface ViewContextMenuProps {
   onAskAi?(menu: ViewportMenu): void;
   onShowHiddenUnderCursor?(): void;
   onOpenSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[]): void;
+  onPrintFace?(): void;
   isolation?: { canIsolate: boolean; active: boolean; toggle(): void };
   changes: { commit(next: StudioDoc): boolean; start(command: Command, initial?: Values): void; deleteSelection(): void; setSelection: Dispatch<SetStateAction<Selection>>; setMeasure: Dispatch<SetStateAction<MeasureTarget[] | null>>; setEditNode(value: null): void };
 }
-export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, onOpenSelectOther, isolation, changes }: ViewContextMenuProps) {
+export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onShowHiddenUnderCursor, onOpenSelectOther, onPrintFace, isolation, changes }: ViewContextMenuProps) {
   const { doc, bodies, ctx, placed } = model;
   const { commit, start, deleteSelection, setSelection, setMeasure, setEditNode } = changes;
   const source = menu?.measureSource;
@@ -32,6 +34,10 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onSho
   const measureBodies = occurrence ? part?.bodies : bodies;
   const target = picked && measureBodies && (!occurrence || (part && sameMeasureOccurrence(occurrence, part.inst) && !part.hidden.has(picked.body)))
     && measureBodies[picked.pick.body]?.mesh === picked.mesh && readMeasureTarget(picked, doc, measureBodies) ? picked : null;
+  const pickedFace = !occurrence && menu?.selection.faces[0]
+    ? bodies[menu.selection.faces[0].body]?.mesh.faces[menu.selection.faces[0].face]
+    : undefined;
+  const canPrintFace = Boolean(onPrintFace && !menu?.viewOnly && isPlanarPrintFaceCandidate(pickedFace));
   const edgeRotation = menu?.title === 'EDGE' && target && model.canRotateAtEdge() ? edgeRotationValues(ctx, target) : undefined;
   const startMeasure = (target: MeasureTarget) => {
     if (target.occurrence && !model.placedMeasureContextReady()) return;
@@ -56,6 +62,10 @@ export function ViewContextMenu({ model, menu, setMenu, viewport, onAskAi, onSho
           ...(edgeRotation ? [{ label: 'Rotate about edge', icon: 'cad-rotate', run: () => {
             setMenu(null);
             if (model.canRotateAtEdge()) start(rotateCommand, edgeRotation);
+          } }] : []),
+          ...(canPrintFace ? [{ label: 'Print Face (Z=0)', icon: 'print', shortcut: 'Ctrl+B', run: () => {
+            setMenu(null);
+            onPrintFace!();
           } }] : []),
           { label: 'Frame all', icon: 'fit_screen', shortcut: 'F', run: () => viewport.current?.fit() },
           { label: 'Isometric view', icon: 'view_in_ar', run: () => viewport.current?.setView('iso') },

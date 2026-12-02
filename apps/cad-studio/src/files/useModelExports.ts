@@ -3,6 +3,7 @@ import { hasExportTriangles, hasStlTriangles } from '@barocss/cad-model/engine/e
 import { printSourceScope } from '../viewport/printSettings';
 import { bodyTopologyLabel, nativeBoundaryLabel } from '../ui/bodyTopologyLabel';
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { encodeBinaryStl, transformStlPositions } from '@barocss/cad';
 import { editableStepSourceShape } from '@barocss/cad-model/engine/editableStepSource';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type BodyResult, type StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
@@ -11,6 +12,14 @@ import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import { draftWarning } from '@barocss/cad-model/chat/drafts';
 import { sourceBytes, sourceRecord } from '@barocss/cad-model/team/source';
 import { withCutNodes } from '@barocss/cad-model/assembly/cuts';
+import {
+  bodyPrintDirection,
+  isPngBytes,
+  meshToNamedFaceAsciiStl,
+  printBedTransformOf,
+  renderFallbackThreeMfThumbnail,
+  type ThreeMfObjectsMode,
+} from '@barocss/cad-model/mfg';
 import { write3mf, type ThreeMfLengthUnit } from '@barocss/cad-model/print/threemf';
 import { threeMfModelOf } from '@barocss/cad-model/print/export3mf';
 import { looksOnFold } from '@barocss/cad-model/assembly/looks';
@@ -23,9 +32,20 @@ import { createEditableStepPreparation, type EditableStepPreview } from './edita
 import {
   computeStlApproximation,
   rescaleBinaryStl,
+  stlUnitScale,
+  type StlExportFormat,
   type StlExportTargetScope,
   type StlExportUnit,
 } from './stlApproximation';
+import {
+  buildSlicerHandoffUri,
+  loadSlicerHandoffConfig,
+  saveSlicerHandoffConfig,
+  slicerPresetOf,
+  triggerSlicerProtocolUri,
+  type SlicerHandoffConfig,
+  type SlicerHandoffRecord,
+} from './slicerHandoff';
 import { writeDocumentFile } from './documentFile';
 import { buildReleaseEvidenceBundle } from './releaseEvidenceBundle';
 
@@ -48,6 +68,10 @@ export interface ModelExportOptions {
   /** App's synchronous accepted-document refs, not copies updated by an effect. */
   current: { doc: RefObject<StudioDoc>; evaluated: RefObject<StudioDoc>; shown: RefObject<StudioDoc>; name?: RefObject<string> };
   onNotice(notice: FriendlyError): void;
+  /** Optional viewport capture returning PNG bytes for embedded 3MF thumbnails. */
+  captureThumbnail?: () => Promise<Uint8Array | null>;
+  /** Optional URI launcher override for tests (`triggerSlicerProtocolUri`). */
+  slicerUriLauncher?: (uri: string) => void;
 }
 
 function currentStepOwner(s: { model: ModelExportContext; fileName: string; current: ModelExportOptions['current'] }) {
@@ -60,11 +84,15 @@ function currentStepOwner(s: { model: ModelExportContext; fileName: string; curr
     hasBody: all.some(b => b.role !== 'infill' && !b.band), hasMeshes: all.some(mesh),
     hasVisibleMeshes: placed.some(mesh) || s.model.bodies.some(b => mesh(b) && !lookOf(s.model.shown, b).hidden) };
 }
-const stlMeshLoss = (unit: StlExportUnit) => {
+const stlMeshLoss = (unit: StlExportUnit, format: StlExportFormat = 'binary') => {
   const unitName = unit === 'm' ? 'metres' : unit === 'in' ? 'inches' : 'millimetres';
+  if (format === 'ascii-named-faces') {
+    return `ASCII named-face solids (\`solid <faceName>\`) for CFD meshers. Coordinates use ${unitName}. STL leaves out the unit setting, colours, and editable CAD data.`;
+  }
   return `Triangles only. Coordinates use ${unitName}. STL leaves out the unit setting, colours, body names and editable CAD data.`;
 };
 const stlPlacedLoss = 'Visible placed parts are omitted. Automatic writes root bodies only.';
+const asciiHasFacets = (bytes: Uint8Array) => /\bfacet\s+normal\b/i.test(new TextDecoder().decode(bytes));
 
 function lastStepMeshes(): StepMeshes {
   try { const stored = localStorage.getItem('studio.stepMeshes'); if (stored === 'planar' || stored === 'tessellated') return stored; } catch { /* private mode */ }
@@ -72,12 +100,13 @@ function lastStepMeshes(): StepMeshes {
 }
 
 /** STEP, STL, quote and 3MF actions for the current evaluated model. */
-export function useModelExports({ model, engine, fileName, current, onNotice }: ModelExportOptions) {
+export function useModelExports({ model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher }: ModelExportOptions) {
   const { doc, evaluated, bodies, fresh, busy, massReady, instanceBodies } = model;
   const { doc: docNow, evaluated: evaluatedRef, shown: shownRef } = current;
   /** Asked how mesh bodies go out when the part has any (R3.5, D48): its answer kept in this browser. */
   const [stepPreview, setStepPreview] = useState<StepPreview | null>(null);
-  const stepLatest = useRef({ model, engine, fileName, current, onNotice }); stepLatest.current = { model, engine, fileName, current, onNotice };
+  const stepLatest = useRef<ModelExportOptions>({ model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher });
+  stepLatest.current = { model, engine, fileName, current, onNotice, captureThumbnail, slicerUriLauncher };
   const stepControl = useRef<ReturnType<typeof createStepPreparation> | null>(null);
   if (!stepControl.current) stepControl.current = createStepPreparation({
     current: () => currentStepOwner(stepLatest.current),
@@ -108,7 +137,26 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const reviewEditableCopy = () => { stepControl.current?.cancel(); return copyControl.current!.prepare(); };
   const [stlAsk, setStlAsk] = useState(false), [stlQuality, setStlQuality] = useState<'automatic' | '8' | '16' | '32'>('automatic'), [stlBusy, setStlBusy] = useState(false);
   const [stlTarget, setStlTarget] = useState<StlExportTargetScope>('all');
+  const [stlFormat, setStlFormat] = useState<StlExportFormat>('binary');
   const [stlUnit, setStlUnit] = useState<StlExportUnit>('mm');
+  const stlHasBedOrientation = Boolean(doc.print || bodies.some(b => !!lookOf(doc, b).printFace));
+  const [stlOrientToBed, setStlOrientToBed] = useState<boolean>(() => stlHasBedOrientation);
+  const [threeMfObjectsMode, setThreeMfObjectsMode] = useState<ThreeMfObjectsMode>('body');
+  const [threeMfEmbedThumbnail, setThreeMfEmbedThumbnail] = useState<boolean>(true);
+  const [slicerConfig, setSlicerConfig] = useState<SlicerHandoffConfig>(() => loadSlicerHandoffConfig());
+  const [slicerBusy, setSlicerBusy] = useState(false);
+  const [lastSlicerHandoff, setLastSlicerHandoff] = useState<SlicerHandoffRecord | null>(null);
+  const updateSlicerConfig = (patch: Partial<SlicerHandoffConfig>) => {
+    setSlicerConfig(prev => {
+      const next: SlicerHandoffConfig = {
+        ...prev,
+        ...patch,
+        ...(patch.slicer && !patch.format ? { format: slicerPresetOf(patch.slicer).recommendedFormat } : {}),
+      };
+      saveSlicerHandoffConfig(next);
+      return next;
+    });
+  };
   const effectiveStlTarget: StlExportTargetScope = stlTarget.startsWith('body:') && !bodies.some(b => `body:${b.key}` === stlTarget) ? 'all' : stlTarget;
   const stlTargetOptions: readonly { readonly value: StlExportTargetScope; readonly label: string }[] = [
     { value: 'all', label: `All root bodies (${bodies.length})` },
@@ -131,10 +179,11 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const stlHasPlacedParts = model.shown.instances?.some(i => !i.hidden) ?? false;
   const stlPlacedHint = stlQuality === 'automatic' ? stlPlacedLoss : 'Draft, Standard and Fine require no visible placed parts.';
   const stlTargets = stlSelectedBodies.map(body => ({ key: body.key, name: bodyName(doc, body), type: bodyTopologyLabel(body), boundaries: nativeBoundaryLabel(body), open: !!body.topology?.openShells, hidden: !!lookOf(doc, body).hidden }));
-  const stlLossText = stlMeshLoss(stlUnit);
+  const stlLossText = stlMeshLoss(stlUnit, stlFormat);
   const stlLossHint = stlHasPlacedParts ? `${stlPlacedHint} ${stlLossText}` : stlLossText;
   const stlApproximation = computeStlApproximation(stlSelectedBodies, stlQuality, stlHasPlacedParts, {
     unit: stlUnit,
+    stlFormat,
     targetScope: effectiveStlTarget,
     targetLabel: stlTargetLabel,
     omittedHiddenCount: stlOmittedHiddenCount,
@@ -143,7 +192,17 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   });
   const stlGeneration = useRef(0), stlPending = useRef(false), stlCancelButton = useRef<HTMLButtonElement>(null);
   const cancelStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlAsk(false); };
-  const askStlExport = () => { stlGeneration.current++; stlPending.current = false; setStlBusy(false); setStlQuality('automatic'); setStlTarget('all'); setStlUnit('mm'); setStlAsk(true); };
+  const askStlExport = () => {
+    stlGeneration.current++;
+    stlPending.current = false;
+    setStlBusy(false);
+    setStlQuality('automatic');
+    setStlFormat('binary');
+    setStlTarget('all');
+    setStlUnit('mm');
+    setStlOrientToBed(Boolean(doc.print || bodies.some(b => !!lookOf(doc, b).printFace)));
+    setStlAsk(true);
+  };
   const exportStepFile = async (choice?: StepMeshes, rootScope: StudioStepRootScope = 'all') => {
     copyControl.current?.cancel();
     const meshes = choice ?? lastStepMeshes();
@@ -151,6 +210,42 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
     await stepControl.current!.prepare(meshes, rootScope);
   };
   const downloadStep = stepControl.current.download;
+  const buildSingleBodyStl = async (
+    captured: { doc: StudioDoc; evaluated: StudioDoc; unit: StlExportUnit; quality: 'automatic' | '8' | '16' | '32'; format: StlExportFormat; orientToBed: boolean },
+    body: BodyResult,
+    isCurrent: () => boolean,
+  ): Promise<{ bytes: Uint8Array; fallback: boolean } | { stopped: true } | { error: string; detail?: string }> => {
+    const unitScale = stlUnitScale(captured.unit);
+    const direction = captured.orientToBed ? bodyPrintDirection(captured.doc, body) : undefined;
+    const explicit = captured.quality !== 'automatic';
+    const kernelOpts = {
+      ...(explicit ? { segmentsPerQuarter: Number(captured.quality) } : {}),
+      ...(captured.format === 'ascii-named-faces' ? { format: 'ascii-named-faces' as const, unitScale } : {}),
+      ...(direction ? { orientToBed: true, direction } : {}),
+    };
+    const kernel = await engine.stl(captured.evaluated, body.key, Object.keys(kernelOpts).length ? kernelOpts : undefined);
+    if (!isCurrent()) return { stopped: true };
+    if (kernel && 'error' in kernel) return { error: `STL export stopped for ${bodyName(captured.doc, body)}.`, detail: kernel.error };
+    if (!kernel && explicit) return { error: `The kernel could not write ${bodyName(captured.doc, body)} at the selected STL quality. No files were downloaded.` };
+
+    const transform = direction ? printBedTransformOf([body.mesh.positions], direction).affine12 : undefined;
+    if (captured.format === 'ascii-named-faces') {
+      const bytes = kernel ?? meshToNamedFaceAsciiStl(body.mesh, { unitScale, ...(transform ? { transform } : {}) });
+      if (!asciiHasFacets(bytes)) return { error: emptyBodyExportHint(captured.doc, body) };
+      return { bytes, fallback: !kernel };
+    }
+    const rawBytes = kernel ?? (
+      transform
+        ? encodeBinaryStl(transformStlPositions(body.mesh.positions, transform, 1), body.mesh.indices, `barocss studio mesh ${body.key}`)
+        : meshToStl(body.mesh, body.key)
+    );
+    if (!hasStlTriangles(rawBytes)) return { error: emptyBodyExportHint(captured.doc, body) };
+    const bytes = captured.unit === 'mm'
+      ? rawBytes
+      : rescaleBinaryStl(rawBytes, captured.unit, `barocss studio ${body.key} (${captured.unit})`);
+    return { bytes, fallback: !kernel };
+  };
+
   const exportStl = async () => {
     if (stlPending.current) return;
     if (!fresh) { setStlAsk(false); onNotice({ title: 'Not written yet', hint: busy ? 'The part is still evaluating: export once it is up to date.' : 'The part did not evaluate: fix it first.', detail: '' }); return; }
@@ -160,6 +255,8 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       evaluated,
       bodies: [...stlSelectedBodies],
       quality: stlQuality,
+      format: stlFormat,
+      orientToBed: stlOrientToBed,
       target: effectiveStlTarget,
       unit: stlUnit,
       name: fileName,
@@ -188,8 +285,8 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       const scaleForUnit = (rawBytes: Uint8Array, label: string) =>
         captured.unit === 'mm' ? rawBytes : rescaleBinaryStl(rawBytes, captured.unit, `barocss studio ${label} (${captured.unit})`);
       for (const body of captured.bodies) {
-        // Automatic keeps the existing display-mesh split for touching pieces.
-        const lumps = !explicit && body.lumpTouch?.length ? lumpStls(body.mesh, body.key) : null;
+        // Automatic keeps the existing display-mesh split for touching pieces in binary mode.
+        const lumps = !explicit && captured.format === 'binary' && body.lumpTouch?.length ? lumpStls(body.mesh, body.key) : null;
         if (lumps) {
           if (!lumps.length || lumps.some(f => !hasStlTriangles(f.bytes))) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
           split++;
@@ -199,17 +296,11 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
           }
           continue;
         }
-        const kernel = captured.quality === 'automatic'
-          ? await engine.stl(captured.evaluated, body.key)
-          : await engine.stl(captured.evaluated, body.key, { segmentsPerQuarter: Number(captured.quality) });
-        if (!current()) return;
-        if (kernel && 'error' in kernel) { refuse(`STL export stopped for ${bodyName(captured.doc, body)}.`, kernel.error); return; }
-        if (!kernel && explicit) { refuse(`The kernel could not write ${bodyName(captured.doc, body)} at the selected STL quality. No files were downloaded.`); return; }
-        if (!kernel) fallback.push(bodyName(captured.doc, body));
-        const rawBytes = kernel ?? meshToStl(body.mesh, body.key);
-        if (!hasStlTriangles(rawBytes)) { refuse(emptyBodyExportHint(captured.doc, body)); return; }
-        const bytes = scaleForUnit(rawBytes, body.key);
-        prepared.push({ name: `${captured.name}-${body.key}.stl`, bytes });
+        const built = await buildSingleBodyStl(captured, body, current);
+        if ('stopped' in built) return;
+        if ('error' in built) { refuse(built.error, built.detail ?? ''); return; }
+        if (built.fallback) fallback.push(bodyName(captured.doc, body));
+        prepared.push({ name: `${captured.name}-${body.key}.stl`, bytes: built.bytes });
       }
       // Prepare the sidecar before any download: a failed body or stale request writes no files.
       const names = prepared.map(f => f.name);
@@ -228,13 +319,14 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       const hints = [
         scopeHint,
         draftWarning(captured.doc),
+        captured.orientToBed ? 'Oriented using Print Face / print direction onto the Z=0 bed.' : null,
         captured.bodies.some(body => !!body.topology?.openShells) ? 'Open surfaces were exported. STL may contain open mesh boundaries; this is not a watertightness or manufacturing certificate.' : null,
         stlHasPlacedParts ? stlPlacedLoss : null,
-        stlMeshLoss(captured.unit),
+        stlMeshLoss(captured.unit, captured.format),
         fallback.length ? `${fallback.join(', ')} ${fallback.length === 1 ? 'was' : 'were'} written from the on-screen mesh (the kernel’s tessellation refused ${fallback.length === 1 ? 'it' : 'them'}).` : null,
         split ? 'A body whose pieces only touch along an edge or a point is written as one STL a piece; 3MF keeps them in one file as separate objects.' : null,
       ];
-      onNotice({ title: `STL written: ${prepared.length} file${prepared.length === 1 ? '' : 's'}`, hint: hints.filter(Boolean).join(' '), detail: '' });
+      onNotice({ title: `${captured.format === 'ascii-named-faces' ? 'ASCII Named-Face STL' : 'STL'} written: ${prepared.length} file${prepared.length === 1 ? '' : 's'}`, hint: hints.filter(Boolean).join(' '), detail: '' });
     } catch (error) {
       if (current()) refuse('STL export could not finish.', error instanceof Error ? error.message : String(error));
     } finally {
@@ -271,47 +363,73 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   };
 
   /** 3MF (AM5, D76): every shown body and instance, its material and colours, turned the way it prints when chosen. */
-  const exportThreeMf = async (options?: { unit?: ThreeMfLengthUnit }) => {
+  const buildThreeMfArtifact = async (options?: { unit?: ThreeMfLengthUnit; objects?: ThreeMfObjectsMode; thumbnail?: boolean }) => {
     const latest = stepLatest.current, owner = currentStepOwner(latest);
     const unit: ThreeMfLengthUnit = options?.unit ?? 'mm';
+    const objectsMode: ThreeMfObjectsMode = options?.objects ?? threeMfObjectsMode;
+    const includeThumb = options?.thumbnail ?? threeMfEmbedThumbnail;
     const visible = (latest.model.shown.instances ?? []).filter(i => !i.hidden);
     const complete = (m: ModelExportContext) => (m.shown.instances ?? []).every(i => i.hidden || m.instanceBodies.has(i.id));
     if (!owner.fresh || !complete(latest.model)) {
-      latest.onNotice({ title: 'Not written yet', hint: 'The part and every visible placed part must be up to date before 3MF export. Wait for evaluation, or fix a failed part.', detail: '' }); return;
+      return { kind: 'error' as const, errorTitle: 'Not written yet', errorHint: 'The part and every visible placed part must be up to date before 3MF export. Wait for evaluation, or fix a failed part.' };
     }
     const current = () => {
       const next = currentStepOwner(stepLatest.current);
       return next.fresh && complete(stepLatest.current.model) && owner.doc === next.doc && owner.shown === next.shown && owner.evaluated === next.evaluated && owner.name === next.name;
     };
-    // Use the same shown decoration/assembly and evaluated feature prefix that own the visible bodies.
     const captured = { ...latest.model.shown, nodes: latest.model.evaluated.nodes, outputs: latest.model.evaluated.outputs };
     const parts = [{ doc: captured, bodies: latest.model.bodies }, ...visible.map(i => {
-      // (Roadmap 10 ①: each body in the definition's colours and material, this occurrence's own over them.)
       const bodies = latest.model.instanceBodies.get(i.id)!.bodies;
-      // (Roadmap 10 ⑤: a cut part's bodies name their features in the cut part's nodes.)
       return { doc: withCutNodes(i.doc, i, captured), bodies, name: i.name, looks: looksOnFold(i, placedLooksOf(i, captured, bodies).targets) };
     })];
+    let thumbnail: Uint8Array | undefined;
+    if (includeThumb) {
+      const capturedPng = await stepLatest.current.captureThumbnail?.().catch(() => null);
+      if (capturedPng && isPngBytes(capturedPng)) thumbnail = capturedPng;
+      else {
+        const colors = latest.model.bodies.map(b => lookOf(captured, b).color).filter((c): c is string => typeof c === 'string' && c.length > 0);
+        thumbnail = await renderFallbackThreeMfThumbnail(colors);
+      }
+      if (!current()) return { kind: 'cancelled' as const };
+    }
+    const model = threeMfModelOf(captured, parts, owner.name, { objects: objectsMode, ...(thumbnail ? { thumbnail } : {}) });
+    if (typeof model === 'string') {
+      return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: model, current };
+    }
+    const r = await write3mf(unit === 'mm' ? model : { ...model, unit });
+    if (!current()) return { kind: 'cancelled' as const };
+    if ('error' in r) return { kind: 'error' as const, errorTitle: 'Could not write 3MF', errorHint: r.error };
+    const orientedToBed = Boolean(captured.print || parts[0].bodies.some(b => !lookOf(captured, b).hidden && !!lookOf(captured, b).printFace));
+    return { kind: 'ok' as const, owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail: !!thumbnail, orientedToBed };
+  };
+
+  const exportThreeMf = async (options?: { unit?: ThreeMfLengthUnit; objects?: ThreeMfObjectsMode; thumbnail?: boolean }) => {
+    const latest = stepLatest.current;
     try {
-      const model = threeMfModelOf(captured, parts, owner.name);
-      if (typeof model === 'string') {
-        if (current()) latest.onNotice({ title: 'Could not write 3MF', hint: model, detail: '' });
+      const built = await buildThreeMfArtifact(options);
+      if (built.kind === 'cancelled') return;
+      if (built.kind === 'error') {
+        if (!built.current || built.current()) latest.onNotice({ title: built.errorTitle, hint: built.errorHint, detail: '' });
         return;
       }
-      const r = await write3mf(unit === 'mm' ? model : { ...model, unit });
-      if (!current()) return;
-      if ('error' in r) { latest.onNotice({ title: 'Could not write 3MF', hint: r.error, detail: '' }); return; }
+      const { owner, captured, parts, model, result: r, unit, objectsMode, hasThumbnail, orientedToBed } = built;
       downloadBytes(r.bytes, `${owner.name}.3mf`, 'model/3mf');
       const s = r.stats, open = s.openEdges + s.repeatedEdges;
       const grouped = model.groupedSolids;
       const purchasedRoots = printSourceScope(captured, parts[0].bodies).excludedBought;
-      const count = grouped ? `${s.objects} object${s.objects === 1 ? '' : 's'}` : `${s.objects} bod${s.objects === 1 ? 'y' : 'ies'}`;
-      const assemblyLoss = captured.instances?.length ? 'Assembly hierarchy, mates and variant definitions are omitted.' : null;
+      const count = objectsMode === 'component'
+        ? `${s.items} multi-material component${s.items === 1 ? '' : 's'} (${s.objects - s.items} parts)`
+        : grouped
+          ? `${s.objects} object${s.objects === 1 ? '' : 's'}`
+          : `${s.objects} bod${s.objects === 1 ? 'y' : 'ies'}`;
+      const assemblyLoss = captured.instances?.length && objectsMode !== 'component' ? 'Assembly hierarchy, mates and variant definitions are omitted.' : null;
       const unitLabel = unit === 'm' ? 'metres' : unit === 'in' ? 'inches' : 'millimetres';
       const hints = [
         purchasedRoots.length ? `3MF includes visible purchased root bodies: ${purchasedRoots.map(body => `${body.name} (${body.key})`).join(', ')}. Print layers exclude these bodies; 3MF follows visibility, not bought/made.` : null,
         grouped ? `${grouped.objects} 3MF ${grouped.objects === 1 ? 'object contains' : 'objects contain'} ${grouped.pieces} separate solid pieces.` : null,
         draftWarning(captured),
-        captured.print ? 'Turned the way it prints and set on the bed.' : 'As modelled (choose a print direction to have it turned for printing).',
+        orientedToBed ? 'Turned the way it prints (Print Face / Z=0 bed).' : 'As modelled (choose a Print Face (Ctrl+B) or print direction to orient onto Z=0).',
+        hasThumbnail ? 'Embedded PNG thumbnail (`/Metadata/thumbnail.png`).' : null,
         `The on-screen mesh, in ${unitLabel} (embedded), with materials and colours.`,
         model.source ? `Source revision ${model.source} embedded.` : null,
         'Editable features, parameters and history are omitted.',
@@ -321,7 +439,88 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
       ];
       latest.onNotice({ title: `3MF written: ${count}, ${s.triangles.toLocaleString()} triangles`, hint: hints.filter(Boolean).join(' '), detail: '' });
     } catch (e) {
-      if (current()) latest.onNotice({ title: 'Could not write 3MF', hint: e instanceof Error ? e.message : String(e), detail: '' });
+      latest.onNotice({ title: 'Could not write 3MF', hint: e instanceof Error ? e.message : String(e), detail: '' });
+    }
+  };
+
+  /** Configurable Send to Slicer handoff: exports oriented component 3MF or STL + safe optional protocol URI launch. */
+  const sendToSlicer = async (override?: Partial<SlicerHandoffConfig>): Promise<SlicerHandoffRecord | null> => {
+    if (slicerBusy) return null;
+    const cfg: SlicerHandoffConfig = override ? { ...slicerConfig, ...override } : slicerConfig;
+    if (override) saveSlicerHandoffConfig(cfg);
+    const preset = slicerPresetOf(cfg.slicer);
+    const latest = stepLatest.current, owner = currentStepOwner(latest);
+    if (!owner.fresh) {
+      latest.onNotice({ title: 'Slicer handoff not ready', hint: latest.model.busy ? 'Wait for the design to finish evaluating.' : 'Fix evaluation errors before sending to the slicer.', detail: '' });
+      return null;
+    }
+    setSlicerBusy(true);
+    try {
+      let downloadName = `${owner.name}.${cfg.format}`;
+      let objectCount = 0;
+      let orientedToBed = Boolean(owner.doc.print || latest.model.bodies.some(b => !lookOf(owner.shown, b).hidden && !!lookOf(owner.shown, b).printFace));
+      if (cfg.format === '3mf') {
+        const built = await buildThreeMfArtifact({ unit: 'mm', objects: 'component', thumbnail: true });
+        if (built.kind === 'cancelled') return null;
+        if (built.kind === 'error') {
+          latest.onNotice({ title: 'Could not prepare slicer package', hint: built.errorHint, detail: '' });
+          return null;
+        }
+        downloadBytes(built.result.bytes, downloadName, 'model/3mf');
+        objectCount = built.result.stats.items;
+        orientedToBed = built.orientedToBed;
+      } else {
+        const visibleBodies = latest.model.bodies.filter(b => !lookOf(owner.shown, b).hidden);
+        const targets = visibleBodies.length ? visibleBodies : latest.model.bodies;
+        if (!targets.length) {
+          latest.onNotice({ title: 'Could not prepare slicer STL', hint: 'There are no root bodies to export.', detail: '' });
+          return null;
+        }
+        for (const body of targets) {
+          const single = await buildSingleBodyStl(
+            { doc: owner.shown, evaluated: owner.evaluated, unit: 'mm', quality: 'automatic', format: 'binary', orientToBed: true },
+            body,
+            () => currentStepOwner(stepLatest.current).fresh && currentStepOwner(stepLatest.current).doc === owner.doc,
+          );
+          if ('stopped' in single) return null;
+          if ('error' in single) {
+            latest.onNotice({ title: 'Could not prepare slicer STL', hint: single.error, detail: single.detail ?? '' });
+            return null;
+          }
+          const name = targets.length === 1 ? downloadName : `${owner.name}-${body.key}.stl`;
+          if (targets.length === 1) downloadName = name;
+          downloadBytes(single.bytes, name, 'model/stl');
+        }
+        objectCount = targets.length;
+      }
+      const uri = buildSlicerHandoffUri(cfg, downloadName);
+      const launchedUri = cfg.autoLaunchUri
+        ? triggerSlicerProtocolUri(uri, latest.slicerUriLauncher)
+        : false;
+      const record: SlicerHandoffRecord = {
+        slicer: cfg.slicer,
+        slicerLabel: preset.label,
+        format: cfg.format,
+        fileName: downloadName,
+        uri,
+        orientedToBed,
+        objectCount,
+        launchedUri,
+        timestamp: Date.now(),
+      };
+      setLastSlicerHandoff(record);
+      latest.onNotice({
+        title: `Sent to ${preset.label}: ${downloadName}`,
+        hint: [
+          cfg.format === '3mf' ? 'Multi-material component 3MF with embedded thumbnail.' : 'Oriented binary STL mesh.',
+          orientedToBed ? 'Build-plate Z=0 orientation applied.' : 'As modelled (select a face and press Ctrl+B to set Print Face).',
+          launchedUri ? `Dispatched handler URI ${uri}.` : `Downloaded ${downloadName}. Slicer URI: ${uri}`,
+        ].join(' '),
+        detail: '',
+      });
+      return record;
+    } finally {
+      setSlicerBusy(false);
     }
   };
 
@@ -363,14 +562,21 @@ export function useModelExports({ model, engine, fileName, current, onNotice }: 
   const changeStlQuality = (value: string) => {
     if (value === 'automatic' || value === '8' || value === '16' || value === '32') { stlGeneration.current++; setStlQuality(value); }
   };
+  const changeStlFormat = (value: string) => {
+    if (value === 'binary' || value === 'ascii-named-faces') { stlGeneration.current++; setStlFormat(value); }
+  };
+  const changeStlOrientToBed = (orient: boolean) => {
+    stlGeneration.current++;
+    setStlOrientToBed(orient);
+  };
   const changeStlTarget = (value: string) => {
     if (value === 'all' || value === 'visible' || value.startsWith('body:')) { stlGeneration.current++; setStlTarget(value as StlExportTargetScope); }
   };
   const changeStlUnit = (value: string) => {
     if (value === 'mm' || value === 'm' || value === 'in') { stlGeneration.current++; setStlUnit(value); }
   };
-  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlTarget: effectiveStlTarget, stlTargetOptions, stlUnit, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality, changeStlTarget, changeStlUnit,
-    askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf, exportReleaseBundle, releaseBundleBusy,
+  return { stepAsk: !!stepPreview || !!editablePreview, stepPreview, downloadStep, stlAsk, stlQuality, stlFormat, stlOrientToBed, stlHasBedOrientation, stlTarget: effectiveStlTarget, stlTargetOptions, stlUnit, stlBusy, stlLossHint, stlApproximation, stlTargets, stlCancelButton, clearStepAsk, changeStlQuality, changeStlFormat, changeStlOrientToBed, changeStlTarget, changeStlUnit,
+    askStlExport, cancelStlExport, exportStepFile, exportStl, exportQuote, exportThreeMf, threeMfObjectsMode, setThreeMfObjectsMode, threeMfEmbedThumbnail, setThreeMfEmbedThumbnail, slicerConfig, updateSlicerConfig, slicerBusy, lastSlicerHandoff, sendToSlicer, exportReleaseBundle, releaseBundleBusy,
     editablePreview, saveEditableCopy: copyControl.current.save,
     editableCopy: (doc.nodes.length === 1 && doc.nodes[0].kind === 'import') || editableStepSourceShape(doc)
       ? { run: reviewEditableCopy, disabled: busy || !fresh || editablePreview?.stage === 'checking' } : undefined };

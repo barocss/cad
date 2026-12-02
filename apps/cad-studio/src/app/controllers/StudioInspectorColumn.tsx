@@ -76,6 +76,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
     activeDomainPacks, manufactureTab, selectManufactureTab,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
+    applyPrintFace, resetBodyPrintFace, printFaceControls,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
@@ -225,6 +226,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               reason: printReason,
               warnings: printWarnings,
               scopeHint: printScopeHint,
+              printFace: printFaceControls,
             }}
             cam={{
               options: camOptions,
@@ -235,6 +237,18 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             exports={{
               threeMf: () => void exportThreeMf(),
               stl: askStlExport,
+              threeMfObjectsMode: modelExports.threeMfObjectsMode,
+              onThreeMfObjectsMode: modelExports.setThreeMfObjectsMode,
+              threeMfEmbedThumbnail: modelExports.threeMfEmbedThumbnail,
+              onThreeMfEmbedThumbnail: modelExports.setThreeMfEmbedThumbnail,
+              slicer: {
+                config: modelExports.slicerConfig,
+                busy: modelExports.slicerBusy,
+                lastHandoff: modelExports.lastSlicerHandoff,
+                fileName,
+                onConfig: modelExports.updateSlicerConfig,
+                onSend: () => { void modelExports.sendToSlicer(); },
+              },
             }}
             sheet={{
               hasSheetBody: !!firstSheetBody,
@@ -466,6 +480,10 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               setFlatView,
               setCutListView,
               separate,
+              printFace: {
+                apply: (body, faceIndex) => { void applyPrintFace(body, faceIndex); },
+                reset: body => { void resetBodyPrintFace(body); },
+              },
               vertexExtrude,
               matchBoxDimensions,
             }}

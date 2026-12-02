@@ -16,6 +16,7 @@ import type { TimedSweep } from '@barocss/cad-model/robot/ccd';
 import type { WorkspaceMap } from '@barocss/cad-model/robot/workspace';
 import { stepMetadata } from './stepMetadata';
 import { WireSender } from '@barocss/cad-model/engine/wireDoc';
+import { lookKey } from '@barocss/cad-model/app';
 import { CadOperationAbortError, type CadOperationProgress, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps } from '@barocss/cad';
 import { Lanes, type LaneReply } from './lanes';
 import { receiveNativeMass, receiveNativeMassPatch, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
@@ -573,14 +574,32 @@ export class EngineClient {
     });
   }
 
-  stl(doc: StudioDoc, key: string, options?: { segmentsPerQuarter: number }): Promise<Uint8Array | { error: string } | null> {
+  stl(
+    doc: StudioDoc,
+    key: string,
+    options?: {
+      readonly segmentsPerQuarter?: number;
+      readonly format?: 'binary' | 'ascii-named-faces';
+      readonly unitScale?: number;
+      readonly orientToBed?: boolean;
+      readonly direction?: readonly number[];
+    },
+  ): Promise<Uint8Array | { error: string } | null> {
     const id = this.next++;
+    let resolvedOptions = options;
+    if (options?.orientToBed && !options.direction) {
+      const look = doc.bodies?.[lookKey(doc.nodes, { key })] ?? doc.bodies?.[key];
+      const dir = look?.printFace
+        ? [-look.printFace.normal[0], -look.printFace.normal[1], -look.printFace.normal[2]]
+        : doc.print?.direction;
+      if (dir) resolvedOptions = { ...options, direction: dir };
+    }
     return new Promise(resolve => {
       this.pending.set(id, data => {
         const d = data as { bytes?: Uint8Array | null; error?: string };
         resolve(typeof d.error === 'string' ? { error: d.error } : d.bytes ?? null);
       });
-      this.post(id, () => ({ type: 'stl', id, doc: this.wire!.pack(doc), key, ...(options ? { options } : {}) }));
+      this.post(id, () => ({ type: 'stl', id, doc: this.wire!.pack(doc), key, ...(resolvedOptions ? { options: resolvedOptions } : {}) }));
     });
   }
 }
