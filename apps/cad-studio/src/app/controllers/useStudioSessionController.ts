@@ -2118,14 +2118,14 @@ export function useStudioSessionController() {
   const meshBoxCrossing = !modelUnavailable && viewBodies === drawnBodies && viewportInstances.length === 0 && previewMode === 'none'
     && !active && !sketch && !drawing && !section && !measure && !inPlace && !assembly.draft
     && !cageEd.session && !skel.session && !ghost && !compareOverlay && !bodyDrag && !animatedOffsets?.size;
-  const steppedSelection = useMemo(() => {
+  const steppedSelection = useMemo<string[]>(() => {
     if (!stepsDisp) return viewportInstanceSel;
     const filtered = litSelection(instanceSel, stepsDisp.hidden, stepsDisp.hiddenNested);
     const own = viewportInstanceSelection(filtered, host => instanceBodies.get(host));
     const lit = stepsDisp.highlight.length
       ? viewportInstanceSelection(stepsDisp.highlight, host => instanceBodies.get(host))
       : [];
-    return lit.length ? [...new Set([...own, ...lit])] : own;
+    return lit.length ? [...new Set([...own, ...lit])] : [...own];
   }, [stepsDisp, instanceSel, viewportInstanceSel, instanceBodies]);
   const modelSelection = sceneSelection({
     display: {

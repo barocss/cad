@@ -1,13 +1,13 @@
 import { useMemo } from 'react';
 import { threadLines, threadsOf } from '@barocss/cad-model/app/threads';
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { ModelNode, PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
 import { hostOf } from '@barocss/cad-model/engine/occurrences';
-import { nestedBodyIndexes, type PlacedEntry } from '../assembly/nestedSelection';
+import { nestedBodyIndexes } from '../assembly/nestedSelection';
 import { FADED } from '../viewport/displayPolicy';
-import type { BodyRenderLook, InstanceRenderLooks } from '../viewport/instanceLook';
+import type { InstanceRenderLook, InstanceRenderLooks } from '../viewport/instanceLook';
 import { sectionHatch, sectionPlanes, type Section } from '../viewport/sectionView';
 import type { useScenePoses } from './useScenePoses';
 
@@ -16,7 +16,7 @@ interface ViewportBodyDetails {
   nodes: ModelNode[];
   bodies: BodyResult[];
   instances: ReturnType<typeof useScenePoses>['instancesShown'];
-  instanceBodies?: ReadonlyMap<string, PlacedEntry>;
+  instanceBodies?: ReadonlyMap<string, { inst: Pick<PartInstance, 'doc'>; bodies: readonly BodyResult[] }>;
   looks: ReadonlyMap<string, InstanceRenderLooks>;
   display: {
     rendering: boolean;
@@ -50,7 +50,7 @@ export function useViewportBodyDetails({ doc, nodes, bodies, instances, instance
   const steppedNestedLooks = useMemo(() => {
     const hiddenNested = steps?.hiddenNested, fadedNested = steps?.fadedNested;
     if ((!hiddenNested?.size && !fadedNested?.size) || !instanceBodies) return null;
-    const patch = new Map<string, { hidden: ReadonlySet<number>; faded: ReadonlySet<number> }>();
+    const patch = new Map<string, { hidden: Set<number>; faded: Set<number> }>();
     const mark = (paths: ReadonlySet<string> | undefined, kind: 'hidden' | 'faded') => {
       if (!paths?.size) return;
       for (const path of paths) {
@@ -74,7 +74,7 @@ export function useViewportBodyDetails({ doc, nodes, bodies, instances, instance
       const entry = instanceBodies?.get(host);
       if (!entry) continue;
       const base = looks.get(host);
-      const next = new Map<string, BodyRenderLook>(base);
+      const next = new Map<string, InstanceRenderLook>(base);
       entry.bodies.forEach((body, bi) => {
         if (sets.hidden.has(bi)) {
           next.set(body.key, { ...next.get(body.key), hidden: true });
