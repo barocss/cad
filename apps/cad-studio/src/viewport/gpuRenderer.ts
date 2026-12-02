@@ -1292,8 +1292,15 @@ export class GpuRenderer implements ViewRenderer {
 
   private syncCameraToViewer(camera: OrbitCamera, w = this.canvas.clientWidth, h = this.canvas.clientHeight): void {
     camera.aspect = w / Math.max(1, h);
-    const { eye, up } = camera.basis();
-    const tilted = Math.hypot(up[0], up[1]) > 1e-4 || up[2] < 0.999;
+    const { eye, forward, right, up } = camera.basis();
+    // Normal unrolled upright Z-up views (including pitched 3D iso and top/bottom presets) keep world [0, 0, 1]
+    // so Viewer.grid draws the procedural XY ground plane. Only switch to view-space up and the 3D ground mesh
+    // when the horizon is rolled, the camera is upside down, or forward aligns with the Z pole.
+    const tilted =
+      Math.abs(camera.roll ?? 0) > 1e-4 ||
+      Math.abs(right[2]) > 1e-4 ||
+      up[2] <= 0 ||
+      Math.hypot(forward[0], forward[1]) <= 1e-5;
     this.tiltedUpActive = tilted;
     Object.assign(this.viewer.camera, {
       position: eye,
@@ -1302,14 +1309,15 @@ export class GpuRenderer implements ViewRenderer {
       fovY: (camera.fovY * 180) / Math.PI,
       projection: camera.ortho ? 'orthographic' : 'perspective',
     });
+    const grid = this.viewer.grid;
+    const show = Boolean(this.desiredGridVisible);
     if (tilted) {
-      if (this.viewer.grid.visible) this.viewer.grid.visible = false;
-      const show = this.desiredGridVisible;
+      if (grid?.visible) grid.visible = false;
       const gridMeshes = show ? this.ensureTiltedGroundGrid() : this.tiltedGroundGrid;
-      if (gridMeshes) for (const m of gridMeshes) m.visible = show;
+      if (gridMeshes) for (const m of gridMeshes) if (m.visible !== show) m.visible = show;
     } else {
-      if (this.viewer.grid.visible !== this.desiredGridVisible) this.viewer.grid.visible = this.desiredGridVisible;
-      if (this.tiltedGroundGrid) for (const m of this.tiltedGroundGrid) m.visible = false;
+      if (grid && grid.visible !== show) grid.visible = show;
+      if (this.tiltedGroundGrid) for (const m of this.tiltedGroundGrid) if (m.visible) m.visible = false;
     }
   }
 

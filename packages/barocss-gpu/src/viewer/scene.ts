@@ -414,7 +414,11 @@ export class Mesh {
     return this._params = out;
   }
   get visible(): boolean { return this._visible; }
-  set visible(v: boolean) { this._visible = v; this.owner.requestRender(); }
+  set visible(v: boolean) {
+    if (this._visible === v) return;
+    this._visible = v;
+    this.owner.requestRender();
+  }
   get transparent(): boolean { return this._material.colorWrite && (this._material.opacity < 1 || this._material.shadowOnly); }
   /**
    * Its cap's colour (sRGB), times its material colour — as a face of it in that colour would be lit — or null: the clip
