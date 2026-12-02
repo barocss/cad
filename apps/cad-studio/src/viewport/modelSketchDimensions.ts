@@ -38,7 +38,7 @@ import {
 function authoredSlot(sketch: SketchNode): { a: [number, number]; b: [number, number]; r: number } | null {
   return sketch.profile === 'loop' && !sketch.outline && sketch.slot && sketch.segments.length === 4 ? sketch.slot : null;
 }
-import { evaluateNumericExpressionDetailed } from '../app/mathExpression';
+import { evaluateNumericExpressionDetailed, expressionReferencedParameters } from '../app/mathExpression';
 import { isRectangleFinishResize, proveRectangleFinishResize } from '../state/rectangleFinishResize';
 
 export type ModelDimValueKind = 'linear' | 'angle';
@@ -56,6 +56,8 @@ export interface ModelSketchDimCallout {
   value: number;
   kind: ModelDimValueKind;
   allowSigned?: boolean;
+  /** Whether this callout persists symbolic parameter bindings (rectangle/circle dims). */
+  supportsParameters?: boolean;
   unit: 'mm' | '°';
   /** World-space dimension line segment. */
   line: readonly [Vec3, Vec3];
@@ -77,6 +79,7 @@ export interface RejectedModelDimInput {
 }
 
 const SIGNED_OR_ANGLE_PREFIXES = ['dx', 'dy', 'ang', 'cdx', 'cdy', 'ccdx', 'ccdy', 'pcdx', 'pcdy'] as const;
+const PARAMETERIZED_MODEL_DIM_KEYS = new Set(['rect:width', 'rect:depth', 'circle:dia']);
 const LINEAR_UNITS: ReadonlyArray<readonly [RegExp, number]> = [
   [/^(.+?)\s*inches$/i, 25.4],
   [/^(.+?)\s*inch$/i, 25.4],
@@ -174,6 +177,32 @@ export function parseModelDimensionInput(
     return { ok: false, error: 'Angle must be within (-360°, 360°).' };
   }
   return { ok: true, value, ...(expr ? { expr } : {}) };
+}
+
+/** Whether a 3D model sketch dimension key persists symbolic parameter formulas. */
+export function dimSupportsParameters(dimKey: string): boolean {
+  return PARAMETERIZED_MODEL_DIM_KEYS.has(dimKey);
+}
+
+/** Parses and validates a 3D callout dimension edit, rejecting parameter bindings on numeric-only callouts. */
+export function parseCalloutDimensionInput(
+  callout: Pick<ModelSketchDimCallout, 'key' | 'label' | 'kind' | 'allowSigned' | 'supportsParameters'>,
+  raw: string,
+  parameters: Readonly<Record<string, number>> = {},
+): ParsedModelDimInput | RejectedModelDimInput {
+  const parsed = parseModelDimensionInput(raw, callout.kind, parameters, !!callout.allowSigned);
+  if (!parsed.ok) return parsed;
+  const supportsParameters = callout.supportsParameters ?? dimSupportsParameters(callout.key);
+  if (!supportsParameters && parsed.expr) {
+    const referenced = expressionReferencedParameters(parsed.expr, parameters);
+    if (referenced.length > 0) {
+      return {
+        ok: false,
+        error: `${callout.label} uses a fixed numeric dimension and cannot bind parameter${referenced.length === 1 ? '' : 's'} (${referenced.join(', ')}).`,
+      };
+    }
+  }
+  return parsed;
 }
 
 interface TargetSketchEntry {
@@ -447,6 +476,7 @@ export function extractModelSketchDimensions(
         editText: rectAxisEditText(sketch.min[0], sketch.max[0], w),
         value: w,
         kind: 'linear',
+        supportsParameters: true,
         unit: 'mm',
         line: [toWorld(plane, [x0, y0 - off]), toWorld(plane, [x1, y0 - off])],
         extensions: [
@@ -465,6 +495,7 @@ export function extractModelSketchDimensions(
         editText: rectAxisEditText(sketch.min[1], sketch.max[1], h),
         value: h,
         kind: 'linear',
+        supportsParameters: true,
         unit: 'mm',
         line: [toWorld(plane, [x1 + off, y0]), toWorld(plane, [x1 + off, y1])],
         extensions: [
@@ -498,6 +529,7 @@ export function extractModelSketchDimensions(
         editText,
         value: dia,
         kind: 'linear',
+        supportsParameters: true,
         unit: 'mm',
         line: [toWorld(plane, [cx - r, cy]), toWorld(plane, [cx + lead, cy])],
         extensions: [],
@@ -528,6 +560,7 @@ export function extractModelSketchDimensions(
           editText: formatModelDimNumber(len),
           value: len,
           kind: 'linear',
+          supportsParameters: false,
           unit: 'mm',
           line: [toWorld(plane, p0), toWorld(plane, p1)],
           extensions: [
@@ -549,6 +582,7 @@ export function extractModelSketchDimensions(
         editText: formatModelDimNumber(w),
         value: w,
         kind: 'linear',
+        supportsParameters: false,
         unit: 'mm',
         line: [toWorld(plane, wa), toWorld(plane, wb)],
         extensions: [[toWorld(plane, slot.b), toWorld(plane, anchor2)]],
@@ -583,6 +617,7 @@ export function extractModelSketchDimensions(
           value: val,
           kind: isAngle ? 'angle' : 'linear',
           allowSigned: allowsSignedValue(dimKey),
+          supportsParameters: false,
           unit: isAngle ? '°' : 'mm',
           line: [toWorld(plane, geom.line[0]), toWorld(plane, geom.line[1])],
           extensions: geom.extensions.map(([a, b]) => [toWorld(plane, a), toWorld(plane, b)]),
@@ -637,6 +672,18 @@ export type ApplyModelDimEditResult =
   | { ok: true; doc: StudioDoc; value: number }
   | { ok: false; error: string };
 
+function calloutLabelForDimKey(sketch: SketchNode, dimKey: string): string {
+  if (dimKey === 'rect:width') return 'Width';
+  if (dimKey === 'rect:depth') return 'Depth';
+  if (dimKey === 'circle:dia') return 'Diameter';
+  if (dimKey === 'slot:length') return 'Slot length';
+  if (dimKey === 'slot:width') return 'Slot width';
+  if (dimKey.startsWith('outline:') && sketch.outline) {
+    return dimensionLabel(outlinePolygon(sketch.outline), dimKey.slice('outline:'.length));
+  }
+  return 'Dimension';
+}
+
 /**
  * Validates, applies, and kernel-evaluates a direct 3D viewport sketch dimension edit.
  * Never mutates the input `doc`; callers commit `res.doc` once to create a single undo step.
@@ -663,7 +710,17 @@ export function applyModelSketchDimensionEdit({
   const kind: ModelDimValueKind = outlineKey?.startsWith('ang') ? 'angle' : 'linear';
   const allowSigned = outlineKey ? allowsSignedValue(outlineKey) : false;
 
-  const parsed = parseModelDimensionInput(rawInput, kind, parameters, allowSigned);
+  const parsed = parseCalloutDimensionInput(
+    {
+      key: dimKey,
+      label: calloutLabelForDimKey(sketch, dimKey),
+      kind,
+      allowSigned,
+      supportsParameters: dimSupportsParameters(dimKey),
+    },
+    rawInput,
+    parameters,
+  );
   if (!parsed.ok) return parsed;
 
   let nextSketch: SketchNode | null = null;

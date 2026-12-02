@@ -3,7 +3,7 @@ import { inlineDimensionLayout } from './inlineDimensionLayout';
 import type { ScreenBox } from './sketchConstraintMarkLayout';
 import {
   formatModelDimNumber,
-  parseModelDimensionInput,
+  parseCalloutDimensionInput,
   type ModelSketchDimCallout,
 } from '../viewport/modelSketchDimensions';
 
@@ -57,18 +57,18 @@ export function InlineModelDimension({
   const preview = useMemo(() => {
     const trimmed = text.trim();
     if (!trimmed) return null;
-    const parsed = parseModelDimensionInput(trimmed, callout.kind, parameters, !!callout.allowSigned);
+    const parsed = parseCalloutDimensionInput(callout, trimmed, parameters);
     if (!parsed.ok) return null;
     if (!parsed.expr && trimmed === callout.editText) return null;
     return `= ${formatModelDimNumber(parsed.value)} ${callout.unit}`;
-  }, [text, callout.kind, callout.allowSigned, callout.unit, callout.editText, parameters]);
+  }, [text, callout, parameters]);
 
   const layout = inlineDimensionLayout(text || callout.text, false, at, area);
   const shownError = localError;
 
   const submit = async () => {
     if (doneRef.current) return;
-    const parsed = parseModelDimensionInput(text, callout.kind, parameters, !!callout.allowSigned);
+    const parsed = parseCalloutDimensionInput(callout, text, parameters);
     if (!parsed.ok) {
       setLocalError(parsed.error);
       inputRef.current?.focus();
@@ -102,6 +102,7 @@ export function InlineModelDimension({
           type="text"
           value={text}
           aria-label={`Edit ${callout.label} (${callout.unit})`}
+          aria-invalid={shownError ? true : undefined}
           style={{ width: layout.inputWidth, flexBasis: layout.inputWidth }}
           onChange={e => {
             setText(e.target.value);
