@@ -384,6 +384,17 @@ export function useStudioSessionController() {
     () => (project.opening() ? undefined : project.taskSourceKey()));
   const embedConfig = useMemo(() => parseEmbedUrl(typeof window !== 'undefined' ? window.location.search : ''), []);
   useEffect(() => { if (!embedConfig.embed) void project.loadRecent(); }, [embedConfig.embed]);
+  const persistLocalRecovery = useCallback((targetFileName: string, targetDoc: StudioDoc, wanted: () => boolean) => {
+    void keepRecovery(targetFileName, targetDoc, saveRecoveryBlobs, wanted).then(kept => {
+      if (kept === 'overtaken') return;
+      if (kept === 'ok') { recoveryOff.current = null; return; }
+      if (recoveryOff.current === targetFileName) return;
+      recoveryOff.current = targetFileName;
+      setToast(kept === 'too-large'
+        ? { title: 'Crash recovery is off for this document', hint: 'It is too large for this browser\'s storage, so no recovery copy is kept. Save to keep your work.', detail: '' }
+        : { title: 'No recovery copy', hint: 'This browser does not keep one (private browsing, or its storage is full). Save to keep your work.', detail: '' });
+    });
+  }, [recoveryOff, setToast]);
   useEffect(() => {
     if (!dirty || inPlace || embedConfig.embed) return;
     if (project.view.part) {
@@ -392,17 +403,9 @@ export function useStudioSessionController() {
       return () => clearTimeout(t);
     }
     let live = true;
-    const t = setTimeout(() => void keepRecovery(fileName, doc, saveRecoveryBlobs, () => live).then(kept => {
-      if (kept === 'overtaken') return;
-      if (kept === 'ok') { recoveryOff.current = null; return; }
-      if (recoveryOff.current === fileName) return;
-      recoveryOff.current = fileName;
-      setToast(kept === 'too-large'
-        ? { title: 'Crash recovery is off for this document', hint: 'It is too large for this browser\'s storage, so no recovery copy is kept. Save to keep your work.', detail: '' }
-        : { title: 'No recovery copy', hint: 'This browser does not keep one (private browsing, or its storage is full). Save to keep your work.', detail: '' });
-    }), 800);
+    const t = setTimeout(() => persistLocalRecovery(fileName, doc, () => live), 800);
     return () => { live = false; clearTimeout(t); };
-  }, [doc, fileName, dirty, project.view.part, inPlace, embedConfig.embed]);
+  }, [doc, fileName, dirty, project.view.part, inPlace, embedConfig.embed, persistLocalRecovery]);
   useEffect(() => {
     if (embedConfig.embed) return;
     const warn = (e: BeforeUnloadEvent) => { if (dirty || inPlaceNow.current) e.preventDefault(); };
@@ -1114,6 +1117,11 @@ export function useStudioSessionController() {
     getCachedBodies: () => (fresh && !busy && markerNow.current === null && shownDocNow.current === doc ? bodiesRef.current : undefined),
     fit: () => { if (inspectionCameraClaimedGen.current !== docGenerationNow.current) viewport.current?.fit(); },
     getUnappliedSaveHint: () => (cageEdRef.current?.session ? 'The cage draft is not included. Use Done, then save to include it.' : null),
+    onUnconfirmedSave: () => {
+      if (!dirtyNow.current || inPlaceNow.current || embedConfig.embed || project.view.part) return;
+      const targetDoc = docNow.current;
+      persistLocalRecovery(fileNameNow.current, targetDoc, () => docNow.current === targetDoc && dirtyNow.current && !inPlaceNow.current);
+    },
     onNotice: setToast,
   });
   const { meshAsk, setMeshAsk, stage, stageProgress, repairAsk, setRepairAsk, stopStage } = meshImport;
