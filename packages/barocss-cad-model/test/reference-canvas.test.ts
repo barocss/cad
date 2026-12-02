@@ -931,3 +931,119 @@ test('chat mergeTurn resolves canvas planeRef across concurrent deletion and blo
   assert.equal(deferred.deferred[0].code, 'TURN_NODE_GONE');
   assert.equal(deferred.doc.canvases![0].planeRef, 1);
 });
+
+test('issue #1400: auto transparency tracing keeps opaque white/multicolor artwork solid without turning it into holes', async () => {
+  // Exact #1400 fixture: 48x32 RGBA canvas at 1 mm/px, opaque black rectangle [8,40)x[6,26),
+  // opaque white label [18,34)x[11,21), transparent 6x6 hole [10,16)x[13,19), transparent exterior.
+  const width = 48;
+  const height = 32;
+  const { bytes, rgba } = makeSolidRgbaPng(width, height, (x, y) => {
+    const inRect = x >= 8 && x < 40 && y >= 6 && y < 26;
+    const inHole = x >= 10 && x < 16 && y >= 13 && y < 19;
+    const inLabel = x >= 18 && x < 34 && y >= 11 && y < 21;
+    if (!inRect || inHole) return [0, 0, 0, 0];
+    if (inLabel) return [255, 255, 255, 255];
+    return [0, 0, 0, 255];
+  });
+  const hash = await putBlob(bytes);
+  const canvas = createDocCanvas({
+    name: 'plate-with-white-label.png',
+    blob: hash,
+    mimeType: 'image/png',
+    widthPx: width,
+    heightPx: height,
+    plane: XY_PLANE,
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  });
+
+  const studioDefaults = {
+    threshold: 128,
+    smoothing: 1,
+    simplifyPx: 1.5,
+    minAreaPx: 16,
+    includeHoles: true,
+    curveMode: 'polyline' as const,
+  };
+
+  // Auto must select alpha for transparent inputs so opaque white artwork stays solid (1 hole, ~2852.53 mm^3).
+  const autoTraced = traceCanvasToSketchShapes({ width, height, data: rgba }, canvas, { ...studioDefaults, channel: 'auto' });
+  assert.equal(autoTraced.channelUsed, 'alpha');
+  assert.equal(autoTraced.outerCount, 1);
+  assert.equal(autoTraced.holeCount, 1);
+  assert.equal(autoTraced.shapes.length, 2);
+
+  // Explicit alpha matches auto identically.
+  const alphaTraced = traceCanvasToSketchShapes({ width, height, data: rgba }, canvas, { ...studioDefaults, channel: 'alpha' });
+  assert.equal(alphaTraced.channelUsed, 'alpha');
+  assert.equal(alphaTraced.outerCount, 1);
+  assert.equal(alphaTraced.holeCount, 1);
+
+  // Explicit luminance treats the opaque white label as a second through-hole (~2159.18 mm^3).
+  const lumTraced = traceCanvasToSketchShapes({ width, height, data: rgba }, canvas, { ...studioDefaults, channel: 'luminance' });
+  assert.equal(lumTraced.channelUsed, 'luminance');
+  assert.equal(lumTraced.outerCount, 1);
+  assert.equal(lumTraced.holeCount, 2);
+
+  const extrudeAndReopen = async (traced: typeof autoTraced) => {
+    const built = tracedSketchNodeFromShapes(traced.shapes, canvas.plane);
+    assert.ok(!('error' in built));
+    let doc = withCanvas(emptyDoc(), canvas);
+    doc = withNode(doc, built.node);
+    doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 5 });
+    const ev = evaluatePart(doc, 1);
+    assert.ok(ev.ok);
+    const pack = encodeStudioFile(doc);
+    const reopened = await readStudioFile(pack);
+    assert.ok('doc' in reopened);
+    const evReopen = evaluatePart(reopened.doc, 1);
+    assert.ok(evReopen.ok);
+    assert.equal(reopened.doc.canvases?.length, 1);
+    assert.deepEqual(reopened.doc.canvases![0], canvas);
+    return { vol: ev.bodies[0].volume!, reopenVol: evReopen.bodies[0].volume! };
+  };
+
+  const autoVol = await extrudeAndReopen(autoTraced);
+  const alphaVol = await extrudeAndReopen(alphaTraced);
+  const lumVol = await extrudeAndReopen(lumTraced);
+  assert.ok(Math.abs(autoVol.vol - 2852.529987) < 1e-4, `expected ~2852.529987, got ${autoVol.vol}`);
+  assert.equal(autoVol.vol, autoVol.reopenVol);
+  assert.equal(alphaVol.vol, autoVol.vol);
+  assert.ok(Math.abs(lumVol.vol - 2159.181877) < 1e-4, `expected ~2159.181877, got ${lumVol.vol}`);
+  assert.equal(lumVol.vol, lumVol.reopenVol);
+
+  // Multicolor dark+bright artwork on transparent background with a small transparent hole in a larger plate.
+  const multi = makeSolidRgbaPng(120, 80, (x, y) => {
+    const inPart = x >= 10 && x < 110 && y >= 10 && y < 70;
+    const inCut = x >= 24 && x < 34 && y >= 32 && y < 48;
+    const inStripe = x >= 48 && x < 96 && y >= 22 && y < 58;
+    if (!inPart || inCut) return [0, 0, 0, 0];
+    if (inStripe) return [250, 230, 80, 255];
+    return [20, 40, 85, 255];
+  });
+  const multiTraced = traceCanvasToSketchShapes(
+    { width: 120, height: 80, data: multi.rgba },
+    { ...canvas, widthPx: 120, heightPx: 80 },
+    studioDefaults,
+  );
+  assert.equal(multiTraced.channelUsed, 'alpha');
+  assert.equal(multiTraced.outerCount, 1);
+  assert.equal(multiTraced.holeCount, 1);
+
+  // Opaque dark-on-white drawings (and images with < minAreaPx stray alpha) remain on luminance unchanged.
+  const opaqueWithTinyCornerNoise = makeSolidRgbaPng(100, 100, (x, y) => {
+    if (x < 2 && y < 2) return [255, 255, 255, 0]; // 4 px < minAreaPx (16)
+    const inOuter = x >= 20 && x < 80 && y >= 20 && y < 80;
+    const inHole = x >= 42 && x < 58 && y >= 42 && y < 58;
+    return inOuter && !inHole ? [10, 10, 10, 255] : [255, 255, 255, 255];
+  });
+  const opaqueTraced = traceCanvasToSketchShapes(
+    { width: 100, height: 100, data: opaqueWithTinyCornerNoise.rgba },
+    { ...canvas, widthPx: 100, heightPx: 100 },
+    studioDefaults,
+  );
+  assert.equal(opaqueTraced.channelUsed, 'luminance');
+  assert.equal(opaqueTraced.outerCount, 1);
+  assert.equal(opaqueTraced.holeCount, 1);
+});

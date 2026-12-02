@@ -1,20 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
 import {
   calibrateDocCanvas,
   canvasMimeFromFile,
   canvasPixelToPlane,
   canvasRayOnPlane,
   canvasWorldQuad,
+  createCommandStack,
   createDocCanvas,
+  currentDoc,
   detachCanvasPlane,
   emptyDoc,
   encodeStudioFile,
   planeToCanvasPixel,
+  pushSnapshot,
   putBlob,
   readStudioFile,
   reattachCanvasPlane,
+  redo,
+  undo,
   updateCanvas,
   withCanvas,
   withNode,
@@ -24,12 +31,18 @@ import { evaluateConstructionPlaneNode, evaluatePart } from '@barocss/cad-model/
 import { planeOfDisplayFace, standardPlane, traceCanvasToSketchShapes, tracedSketchNodeFromShapes } from '@barocss/cad-model/sketch';
 import { deleteFeature } from '@barocss/cad-model/chat/features';
 import {
+  analyzeCanvasTrace,
   buildTracedSketchDocFromCanvas,
   canvasPlaneChoicesForDoc,
   canvasPlaneKeyFor,
+  DEFAULT_TRACE_OPTIONS,
+  rasterHasTransparency,
   resolveCanvasPlaneForDoc,
   resolveConstructionPlaneMap,
+  type CanvasTraceSessionState,
+  type ReferenceCanvasesController,
 } from '../src/state/useReferenceCanvases';
+import { ReferenceCanvasPanel } from '../src/ui/ReferenceCanvasPanel';
 
 test('Studio reference canvas placement resolves origin, construction, and planar face frames cleanly', () => {
   const xz = standardPlane('xz');
@@ -365,4 +378,241 @@ test('Studio Trace-to-Sketch resolves construction planes for bound and XY canva
   const failedTrace = buildTracedSketchDocFromCanvas(corruptDoc, liveCanvas.id, traced.shapes);
   assert.ok('error' in failedTrace);
   assert.match(failedTrace.error, /invalid construction plane/i);
+});
+
+test('Studio Canvas-to-Sketch channel analysis surfaces transparency vs brightness disagreements, preserves undo/redo and canvas, and renders UI choices', async () => {
+  const w = 48;
+  const h = 32;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const inRect = x >= 8 && x < 40 && y >= 6 && y < 26;
+      const inHole = x >= 10 && x < 16 && y >= 13 && y < 19;
+      const inLabel = x >= 18 && x < 34 && y >= 11 && y < 21;
+      const o = (y * w + x) * 4;
+      if (!inRect || inHole) {
+        rgba[o] = 0; rgba[o + 1] = 0; rgba[o + 2] = 0; rgba[o + 3] = 0;
+      } else if (inLabel) {
+        rgba[o] = 255; rgba[o + 1] = 255; rgba[o + 2] = 255; rgba[o + 3] = 255;
+      } else {
+        rgba[o] = 0; rgba[o + 1] = 0; rgba[o + 2] = 0; rgba[o + 3] = 255;
+      }
+    }
+  }
+  const hash = await putBlob(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6]));
+  const canvas = createDocCanvas({
+    name: 'label-plate.png',
+    blob: hash,
+    mimeType: 'image/png',
+    widthPx: w,
+    heightPx: h,
+    plane: standardPlane('xy'),
+    planeKind: 'xy',
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  });
+
+  // 1. Default Auto chooses Transparency (alpha) so the white label is retained solid (1 hole) and surfaces disagreement with Brightness (2 holes).
+  assert.equal(rasterHasTransparency({ width: w, height: h, data: rgba }, DEFAULT_TRACE_OPTIONS.threshold, DEFAULT_TRACE_OPTIONS.minAreaPx), true);
+  const autoAnalysis = analyzeCanvasTrace({ width: w, height: h, data: rgba }, canvas, DEFAULT_TRACE_OPTIONS);
+  assert.equal(autoAnalysis.preview.channelUsed, 'alpha');
+  assert.equal(autoAnalysis.preview.outerCount, 1);
+  assert.equal(autoAnalysis.preview.holeCount, 1);
+  assert.ok(autoAnalysis.disagreement);
+  assert.deepEqual(autoAnalysis.disagreement.alpha, { channel: 'alpha', outerCount: 1, holeCount: 1, contourCount: 2 });
+  assert.deepEqual(autoAnalysis.disagreement.luminance, { channel: 'luminance', outerCount: 1, holeCount: 2, contourCount: 3 });
+
+  // 2. Switching between Brightness and Transparency toggles 2 cuts vs 1 cut and preserves Undo/Redo + BCADPACK reopen + untouched canvas.
+  const lumAnalysis = analyzeCanvasTrace({ width: w, height: h, data: rgba }, canvas, { ...DEFAULT_TRACE_OPTIONS, channel: 'luminance' });
+  assert.equal(lumAnalysis.preview.channelUsed, 'luminance');
+  assert.equal(lumAnalysis.preview.holeCount, 2);
+  assert.ok(lumAnalysis.disagreement);
+
+  const alphaAnalysis = analyzeCanvasTrace({ width: w, height: h, data: rgba }, canvas, { ...DEFAULT_TRACE_OPTIONS, channel: 'alpha' });
+  assert.equal(alphaAnalysis.preview.channelUsed, 'alpha');
+  assert.equal(alphaAnalysis.preview.holeCount, 1);
+  assert.ok(alphaAnalysis.disagreement);
+
+  const baseDoc = withCanvas(emptyDoc(), canvas);
+  let stack = createCommandStack(baseDoc);
+  const alphaSketch = tracedSketchNodeFromShapes(alphaAnalysis.preview.shapes, canvas.plane);
+  assert.ok(!('error' in alphaSketch));
+  const withSketchDoc = withNode(currentDoc(stack), alphaSketch.node);
+  stack = pushSnapshot(stack, withSketchDoc, 'Create traced sketch');
+  const withExtrudeDoc = withNode(currentDoc(stack), { kind: 'extrude', sketch: 0, height: 5 });
+  stack = pushSnapshot(stack, withExtrudeDoc, 'Extrude traced sketch');
+  assert.deepEqual(currentDoc(stack).canvases, [canvas], 'original reference canvas remains untouched after sketch+extrude');
+
+  // Undo extrude + sketch -> restores base doc with untouched canvas; Redo -> restores sketch + extrude.
+  stack = undo(stack);
+  assert.equal(currentDoc(stack).nodes.length, 1);
+  stack = undo(stack);
+  assert.equal(currentDoc(stack).nodes.length, 0);
+  assert.deepEqual(currentDoc(stack).canvases, [canvas]);
+  stack = redo(stack);
+  stack = redo(stack);
+  assert.equal(currentDoc(stack).nodes.length, 2);
+
+  // Fresh reopen via BCADPACK container matches exact 1-cut volume (2852.529987 mm^3) vs 2-cut Brightness volume (2159.181877 mm^3).
+  const reopenedAlpha = await readStudioFile(encodeStudioFile(currentDoc(stack)));
+  assert.ok('doc' in reopenedAlpha);
+  assert.deepEqual(reopenedAlpha.doc.canvases, [canvas]);
+  const evAlpha = evaluatePart(reopenedAlpha.doc, 1);
+  assert.ok(evAlpha.ok);
+  assert.ok(Math.abs(evAlpha.bodies[0].volume! - 2852.529987) < 1e-4);
+
+  const lumSketch = tracedSketchNodeFromShapes(lumAnalysis.preview.shapes, canvas.plane);
+  assert.ok(!('error' in lumSketch));
+  const reopenedLum = await readStudioFile(
+    encodeStudioFile(withNode(withNode(baseDoc, lumSketch.node), { kind: 'extrude', sketch: 0, height: 5 })),
+  );
+  assert.ok('doc' in reopenedLum);
+  const evLum = evaluatePart(reopenedLum.doc, 1);
+  assert.ok(evLum.ok);
+  assert.ok(Math.abs(evLum.bodies[0].volume! - 2159.181877) < 1e-4);
+
+  // 3. High-res rasterized SVG equivalent (512x341 scaled down to 48x32 mm) traces 1 hole on Auto/Transparency vs 2 holes on Brightness.
+  const svgW = 512;
+  const svgH = 341;
+  const svgPixels = new Uint8ClampedArray(svgW * svgH * 4);
+  for (let y = 0; y < svgH; y++) {
+    const sy = (y + 0.5) * (h / svgH);
+    for (let x = 0; x < svgW; x++) {
+      const sx = (x + 0.5) * (w / svgW);
+      const inRect = sx >= 8 && sx < 40 && sy >= 6 && sy < 26;
+      const inHole = sx >= 10 && sx < 16 && sy >= 13 && sy < 19;
+      const inLabel = sx >= 18 && sx < 34 && sy >= 11 && sy < 21;
+      const o = (y * svgW + x) * 4;
+      if (!inRect || inHole) {
+        svgPixels[o + 3] = 0;
+      } else if (inLabel) {
+        svgPixels[o] = 255; svgPixels[o + 1] = 255; svgPixels[o + 2] = 255; svgPixels[o + 3] = 255;
+      } else {
+        svgPixels[o] = 0; svgPixels[o + 1] = 0; svgPixels[o + 2] = 0; svgPixels[o + 3] = 255;
+      }
+    }
+  }
+  const svgTracedCanvas = { ...canvas, mimeType: 'image/svg+xml' as const, widthPx: svgW, heightPx: svgH, scale: w / svgW };
+  const svgAuto = analyzeCanvasTrace({ width: svgW, height: svgH, data: svgPixels }, svgTracedCanvas, DEFAULT_TRACE_OPTIONS);
+  assert.equal(svgAuto.preview.channelUsed, 'alpha');
+  assert.equal(svgAuto.preview.outerCount, 1);
+  assert.equal(svgAuto.preview.holeCount, 1);
+  assert.ok(svgAuto.disagreement);
+  assert.equal(svgAuto.disagreement.luminance.holeCount, 2);
+
+  // 4. Transparent single-color dark silhouette with transparent hole has no disagreement; opaque dark-on-white uses Brightness without notice.
+  const singleDark = new Uint8ClampedArray(w * h * 4);
+  const opaqueDraw = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const inRect = x >= 8 && x < 40 && y >= 6 && y < 26;
+      const inHole = x >= 10 && x < 16 && y >= 13 && y < 19;
+      const o = (y * w + x) * 4;
+      singleDark[o + 3] = inRect && !inHole ? 255 : 0;
+      const dark = inRect && !inHole;
+      opaqueDraw[o] = dark ? 15 : 255;
+      opaqueDraw[o + 1] = dark ? 15 : 255;
+      opaqueDraw[o + 2] = dark ? 15 : 255;
+      opaqueDraw[o + 3] = 255;
+    }
+  }
+  const singleDarkAnalysis = analyzeCanvasTrace({ width: w, height: h, data: singleDark }, canvas, DEFAULT_TRACE_OPTIONS);
+  assert.equal(singleDarkAnalysis.preview.channelUsed, 'alpha');
+  assert.equal(singleDarkAnalysis.disagreement, null);
+
+  const opaqueAnalysis = analyzeCanvasTrace({ width: w, height: h, data: opaqueDraw }, canvas, DEFAULT_TRACE_OPTIONS);
+  assert.equal(opaqueAnalysis.hasTransparency, false);
+  assert.equal(opaqueAnalysis.preview.channelUsed, 'luminance');
+  assert.equal(opaqueAnalysis.disagreement, null);
+
+  // 5. ReferenceCanvasPanel renders Channel selector (Auto / Transparency / Brightness), active channel in preview, and disagreement choices.
+  const makeController = (session: CanvasTraceSessionState): ReferenceCanvasesController => ({
+    canvases: [canvas],
+    selectedId: canvas.id,
+    setSelectedId: () => {},
+    selected: canvas,
+    planeChoices: [{ key: 'xy', label: 'XY Plane', kind: 'xy', plane: standardPlane('xy') }],
+    planeKeyFor: () => 'xy',
+    resolveCanvasPlane: c => c.plane,
+    viewportCanvases: [],
+    calibrating: null,
+    traceSession: session,
+    tracePreview: session.preview ? { plane: session.plane, shapes: session.preview.shapes } : null,
+    tool: null,
+    addFromFile: async () => null,
+    dropFilesOnViewport: () => {},
+    previewPatch: () => {},
+    commitPatch: () => false,
+    commitDraftIfAny: () => {},
+    setHidden: () => false,
+    remove: () => false,
+    setPlaneChoice: () => false,
+    detachPlane: () => false,
+    startCalibration: () => {},
+    cancelCalibration: () => {},
+    setCalibrationTargetText: () => {},
+    applyCalibration: () => false,
+    openTrace: () => {},
+    closeTrace: () => {},
+    updateTraceOptions: () => {},
+    commitTraceToSketch: () => false,
+  });
+
+  const autoHtml = renderToStaticMarkup(createElement(ReferenceCanvasPanel, {
+    controller: makeController({
+      canvasId: canvas.id,
+      options: DEFAULT_TRACE_OPTIONS,
+      preview: autoAnalysis.preview,
+      hasTransparency: autoAnalysis.hasTransparency,
+      alphaSummary: autoAnalysis.alphaSummary,
+      luminanceSummary: autoAnalysis.luminanceSummary,
+      disagreement: autoAnalysis.disagreement,
+      plane: canvas.plane,
+      running: false,
+      error: null,
+    }),
+  }));
+  assert.match(autoHtml, /aria-label="Trace channel"/);
+  assert.match(autoHtml, /<option value="auto"[^>]*>Auto<\/option>/);
+  assert.match(autoHtml, /<option value="alpha">Transparency<\/option>/);
+  assert.match(autoHtml, /<option value="luminance">Brightness<\/option>/);
+  assert.match(autoHtml, /Preview \(Auto · Transparency\): 1 outer, 1 hole loop/);
+  assert.match(autoHtml, /aria-label="Trace channel choice notice"/);
+  assert.match(autoHtml, /Transparency \(1 hole\)/);
+  assert.match(autoHtml, /Brightness \(2 holes\)/);
+
+  const lumHtml = renderToStaticMarkup(createElement(ReferenceCanvasPanel, {
+    controller: makeController({
+      canvasId: canvas.id,
+      options: { ...DEFAULT_TRACE_OPTIONS, channel: 'luminance' },
+      preview: lumAnalysis.preview,
+      hasTransparency: lumAnalysis.hasTransparency,
+      alphaSummary: lumAnalysis.alphaSummary,
+      luminanceSummary: lumAnalysis.luminanceSummary,
+      disagreement: lumAnalysis.disagreement,
+      plane: canvas.plane,
+      running: false,
+      error: null,
+    }),
+  }));
+  assert.match(lumHtml, /Preview \(Brightness\): 1 outer, 2 hole loops/);
+  assert.match(lumHtml, /aria-label="Trace channel choice notice"/);
+
+  const opaqueHtml = renderToStaticMarkup(createElement(ReferenceCanvasPanel, {
+    controller: makeController({
+      canvasId: canvas.id,
+      options: DEFAULT_TRACE_OPTIONS,
+      preview: opaqueAnalysis.preview,
+      hasTransparency: opaqueAnalysis.hasTransparency,
+      alphaSummary: opaqueAnalysis.alphaSummary,
+      luminanceSummary: opaqueAnalysis.luminanceSummary,
+      disagreement: opaqueAnalysis.disagreement,
+      plane: canvas.plane,
+      running: false,
+      error: null,
+    }),
+  }));
+  assert.match(opaqueHtml, /Preview \(Auto · Brightness\): 1 outer, 1 hole loop/);
+  assert.doesNotMatch(opaqueHtml, /aria-label="Trace channel choice notice"/);
 });

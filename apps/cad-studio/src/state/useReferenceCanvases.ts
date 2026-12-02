@@ -35,6 +35,7 @@ import {
   type CanvasTraceResult,
   type SketchShape,
   type SketchState,
+  type TraceImageInput,
 } from '@barocss/cad-model/sketch';
 import type { StudioNotice } from '../app/studioNotice';
 import { importReferenceCanvasFile, loadCanvasRaster } from '../viewport/canvasImageLoader';
@@ -59,10 +60,34 @@ export interface CanvasCalibrationState {
   readonly targetDistanceText: string;
 }
 
+export interface CanvasTraceChannelSummary {
+  readonly channel: 'alpha' | 'luminance';
+  readonly outerCount: number;
+  readonly holeCount: number;
+  readonly contourCount: number;
+}
+
+export interface CanvasTraceChannelDisagreement {
+  readonly alpha: CanvasTraceChannelSummary;
+  readonly luminance: CanvasTraceChannelSummary;
+}
+
+export interface CanvasTraceAnalysis {
+  readonly preview: CanvasTraceResult;
+  readonly hasTransparency: boolean;
+  readonly alphaSummary: CanvasTraceChannelSummary | null;
+  readonly luminanceSummary: CanvasTraceChannelSummary | null;
+  readonly disagreement: CanvasTraceChannelDisagreement | null;
+}
+
 export interface CanvasTraceSessionState {
   readonly canvasId: string;
   readonly options: Required<Omit<CanvasTraceOptions, 'maxVerticesPerLoop'>> & { maxVerticesPerLoop: number };
   readonly preview: CanvasTraceResult | null;
+  readonly hasTransparency: boolean;
+  readonly alphaSummary: CanvasTraceChannelSummary | null;
+  readonly luminanceSummary: CanvasTraceChannelSummary | null;
+  readonly disagreement: CanvasTraceChannelDisagreement | null;
   readonly plane: DocPlane;
   readonly running: boolean;
   readonly error: string | null;
@@ -79,6 +104,71 @@ export const DEFAULT_TRACE_OPTIONS: CanvasTraceSessionState['options'] = {
   maxVerticesPerLoop: 48,
   includeHoles: true,
 };
+
+/** Return `true` when an RGBA raster contains meaningful transparent background/cutout pixels alongside opaque content. */
+export function rasterHasTransparency(image: TraceImageInput, threshold = 128, minAreaPx = 16): boolean {
+  const total = image.width * image.height;
+  if (total === 0 || image.data.length < total * 4) return false;
+  const minCount = Math.min(Math.max(1, Math.round(minAreaPx)), Math.max(1, Math.floor(total * 0.25)));
+  const alphaCutoff = Math.max(1, Math.min(threshold, 128));
+  let transparentCount = 0;
+  let opaqueCount = 0;
+  const byteLen = total * 4;
+  for (let o = 3; o < byteLen; o += 4) {
+    if (image.data[o] < alphaCutoff) transparentCount++;
+    else opaqueCount++;
+    if (transparentCount >= minCount && opaqueCount >= minCount) return true;
+  }
+  return false;
+}
+
+function summarizeTrace(channel: 'alpha' | 'luminance', res: CanvasTraceResult): CanvasTraceChannelSummary {
+  return {
+    channel,
+    outerCount: res.outerCount,
+    holeCount: res.holeCount,
+    contourCount: res.contourCount,
+  };
+}
+
+/** Trace contours for Studio preview and compare Transparency vs Brightness when transparent artwork mixes light/dark colors. */
+export function analyzeCanvasTrace(
+  image: TraceImageInput,
+  canvas: Parameters<typeof traceCanvasToSketchShapes>[1],
+  options: CanvasTraceSessionState['options'],
+): CanvasTraceAnalysis {
+  const preview = traceCanvasToSketchShapes(image, canvas, options);
+  const hasTransparency = rasterHasTransparency(image, options.threshold, options.minAreaPx);
+  if (!hasTransparency) {
+    return {
+      preview,
+      hasTransparency: false,
+      alphaSummary: null,
+      luminanceSummary: null,
+      disagreement: null,
+    };
+  }
+  const alphaRes = preview.channelUsed === 'alpha'
+    ? preview
+    : traceCanvasToSketchShapes(image, canvas, { ...options, channel: 'alpha' });
+  const lumRes = preview.channelUsed === 'luminance'
+    ? preview
+    : traceCanvasToSketchShapes(image, canvas, { ...options, channel: 'luminance' });
+  const alphaSummary = summarizeTrace('alpha', alphaRes);
+  const luminanceSummary = summarizeTrace('luminance', lumRes);
+  const topologyDiffers = alphaSummary.holeCount !== luminanceSummary.holeCount
+    || (luminanceSummary.contourCount > 0 && alphaSummary.outerCount !== luminanceSummary.outerCount);
+  const disagreement = !options.invert && alphaSummary.contourCount > 0 && luminanceSummary.contourCount > 0 && topologyDiffers
+    ? { alpha: alphaSummary, luminance: luminanceSummary }
+    : null;
+  return {
+    preview,
+    hasTransparency: true,
+    alphaSummary,
+    luminanceSummary,
+    disagreement,
+  };
+}
 
 const planeEquals = (a: DocPlane, b: DocPlane) =>
   Math.hypot(a.origin[0] - b.origin[0], a.origin[1] - b.origin[1], a.origin[2] - b.origin[2]) < 1e-5
@@ -371,6 +461,57 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     })();
   }, [addFromFile, setToast]);
 
+  const runTraceForCanvas = useCallback(async (
+    canvas: DocCanvas,
+    plane: DocPlane,
+    options: CanvasTraceSessionState['options'],
+    seq: number,
+  ) => {
+    const raw = getBlob(canvas.blob);
+    if (!(raw instanceof Uint8Array)) {
+      if (seq === traceSeqRef.current) {
+        setTraceSession(prev => prev && prev.canvasId === canvas.id ? { ...prev, running: false, error: 'Image bytes unavailable in blob store.' } : prev);
+      }
+      return;
+    }
+    try {
+      const raster = await loadCanvasRaster(canvas.blob, raw, canvas.mimeType);
+      if (seq !== traceSeqRef.current) return;
+      const tracedCanvas: DocCanvas = {
+        ...canvas,
+        widthPx: raster.width,
+        heightPx: raster.height,
+        // Match physical width/height even when SVGs are rasterized at higher resolution.
+        scale: canvas.scale * (canvas.widthPx / raster.width),
+      };
+      const analysis = analyzeCanvasTrace(
+        { width: raster.width, height: raster.height, data: raster.pixels },
+        tracedCanvas,
+        options,
+      );
+      if (seq !== traceSeqRef.current) return;
+      const channelName = analysis.preview.channelUsed === 'alpha' ? 'Transparency' : 'Brightness';
+      setTraceSession(prev => prev && prev.canvasId === canvas.id
+        ? {
+            ...prev,
+            plane,
+            preview: analysis.preview,
+            hasTransparency: analysis.hasTransparency,
+            alphaSummary: analysis.alphaSummary,
+            luminanceSummary: analysis.luminanceSummary,
+            disagreement: analysis.disagreement,
+            running: false,
+            error: analysis.preview.shapes.length ? null : `No closed contours detected via ${channelName} at current threshold.`,
+          }
+        : prev);
+    } catch (error) {
+      if (seq !== traceSeqRef.current) return;
+      setTraceSession(prev => prev && prev.canvasId === canvas.id
+        ? { ...prev, running: false, error: error instanceof Error ? error.message : String(error) }
+        : prev);
+    }
+  }, []);
+
   const previewPatch = useCallback((id: string, patch: CanvasPatch) => {
     setDraftTransform(prev => (prev && prev.doc === doc && prev.canvasId === id
       ? { canvasId: id, doc, patch: { ...prev.patch, ...patch } }
@@ -382,8 +523,28 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     if (!canChangeDocument()) return false;
     const next = updateCanvas(docNow.current, id, patch);
     if (next === docNow.current) return false;
-    return commit(next, true);
-  }, [canChangeDocument, commit, docNow]);
+    if (!commit(next, true)) return false;
+    const traceGeometryChanged = patch.scale !== undefined
+      || patch.offsetX !== undefined
+      || patch.offsetY !== undefined
+      || patch.rotationDeg !== undefined
+      || patch.flipX !== undefined
+      || patch.flipY !== undefined
+      || patch.plane !== undefined
+      || Object.prototype.hasOwnProperty.call(patch, 'planeRef');
+    if (traceGeometryChanged && traceSession?.canvasId === id) {
+      const updated = next.canvases?.find(c => c.id === id);
+      if (updated) {
+        const nextPlane = updated.planeRef !== undefined && isConstructionPlaneNode(next.nodes[updated.planeRef])
+          ? constructionPlaneMap.get(updated.planeRef) ?? updated.plane
+          : updated.plane;
+        const seq = ++traceSeqRef.current;
+        setTraceSession(prev => prev && prev.canvasId === id ? { ...prev, plane: nextPlane, running: true, error: null } : prev);
+        void runTraceForCanvas(updated, nextPlane, traceSession.options, seq);
+      }
+    }
+    return true;
+  }, [canChangeDocument, commit, constructionPlaneMap, docNow, runTraceForCanvas, traceSession]);
 
   const commitDraftIfAny = useCallback((id: string) => {
     if (!draftTransform || draftTransform.canvasId !== id || draftTransform.doc !== doc) return;
@@ -451,11 +612,11 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
   const startCalibration = useCallback((id: string) => {
     const target = canvases.find(c => c.id === id);
     if (!target) return;
+    setSelectedId(id);
+    setTraceSession(null);
     if (target.hidden) {
       commitPatch(id, { hidden: false });
     }
-    setSelectedId(id);
-    setTraceSession(null);
     hoverUvRef.current = null;
     setCalibrating({
       canvasId: id,
@@ -586,46 +747,6 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     };
   }, [calibrating, canvases, resolveCanvasPlane]);
 
-  const runTraceForCanvas = useCallback(async (
-    canvas: DocCanvas,
-    plane: DocPlane,
-    options: CanvasTraceSessionState['options'],
-    seq: number,
-  ) => {
-    const raw = getBlob(canvas.blob);
-    if (!(raw instanceof Uint8Array)) {
-      if (seq === traceSeqRef.current) {
-        setTraceSession(prev => prev && prev.canvasId === canvas.id ? { ...prev, running: false, error: 'Image bytes unavailable in blob store.' } : prev);
-      }
-      return;
-    }
-    try {
-      const raster = await loadCanvasRaster(canvas.blob, raw, canvas.mimeType);
-      if (seq !== traceSeqRef.current) return;
-      const tracedCanvas: DocCanvas = {
-        ...canvas,
-        widthPx: raster.width,
-        heightPx: raster.height,
-        // Match physical width/height even when SVGs are rasterized at higher resolution.
-        scale: canvas.scale * (canvas.widthPx / raster.width),
-      };
-      const result = traceCanvasToSketchShapes(
-        { width: raster.width, height: raster.height, data: raster.pixels },
-        tracedCanvas,
-        options,
-      );
-      if (seq !== traceSeqRef.current) return;
-      setTraceSession(prev => prev && prev.canvasId === canvas.id
-        ? { ...prev, plane, preview: result, running: false, error: result.shapes.length ? null : 'No closed contours detected at current threshold.' }
-        : prev);
-    } catch (error) {
-      if (seq !== traceSeqRef.current) return;
-      setTraceSession(prev => prev && prev.canvasId === canvas.id
-        ? { ...prev, running: false, error: error instanceof Error ? error.message : String(error) }
-        : prev);
-    }
-  }, []);
-
   const openTrace = useCallback((id: string) => {
     const target = canvases.find(c => c.id === id);
     if (!target) return;
@@ -634,7 +755,18 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     const plane = resolveCanvasPlane(target);
     const options = traceSession?.canvasId === id ? traceSession.options : DEFAULT_TRACE_OPTIONS;
     const seq = ++traceSeqRef.current;
-    setTraceSession({ canvasId: id, options, preview: null, plane, running: true, error: null });
+    setTraceSession({
+      canvasId: id,
+      options,
+      preview: null,
+      hasTransparency: false,
+      alphaSummary: null,
+      luminanceSummary: null,
+      disagreement: null,
+      plane,
+      running: true,
+      error: null,
+    });
     void runTraceForCanvas(target, plane, options, seq);
   }, [canvases, resolveCanvasPlane, runTraceForCanvas, traceSession]);
 
