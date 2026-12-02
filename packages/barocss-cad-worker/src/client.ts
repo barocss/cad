@@ -73,6 +73,18 @@ function packProposalReview(wire: WireSender, doc: StudioDoc) {
   return { ...packed, doc: { ...doc, nodes: packed.doc.nodes, proposals: undefined, history: undefined } };
 }
 
+/** Build a CadOperationAbortError preserving any string or Error reason attached to `signal`. */
+function abortErrorFromSignal(signal?: AbortSignal): CadOperationAbortError {
+  const reason = signal?.reason;
+  return new CadOperationAbortError(
+    typeof reason === 'string' && reason
+      ? reason
+      : reason instanceof Error && reason.message
+        ? reason.message
+        : 'Operation aborted',
+  );
+}
+
 /** An evaluation's face table kept on this side (by the part's content), so face reads here do not evaluate it again (PERF3 A1). */
 function remembered(doc: StudioDoc, r: EvalResult): void { if (r.ok && r.faceTable) rememberFaceTable(doc, r.faceTable); }
 
@@ -192,8 +204,7 @@ export class EngineClient {
 
   private bindOperationOptions(id: number, options: WorkerOperationOptions | undefined, reject: (reason: unknown) => void): boolean {
     if (options?.signal?.aborted) {
-      const reason = options.signal.reason;
-      reject(new CadOperationAbortError(typeof reason === 'string' && reason ? reason : reason instanceof Error && reason.message ? reason.message : 'Operation aborted'));
+      reject(abortErrorFromSignal(options.signal));
       return false;
     }
     if (options?.onProgress) {
@@ -207,15 +218,15 @@ export class EngineClient {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
         this.rejectors.delete(id);
-        this.slots.delete(id);
+        // Keep `this.slots` until the worker reply arrives so MeshReceiver stays aligned with MeshSender
+        // if the worker packed a result before receiving `{ type: 'cancel', id }`.
         this.nativeSources.delete(id);
         this.cleanupRequestMeta(id);
         if (this.latestEval === id) { this.latestEval = 0; this.massSource = null; }
         if (this.worker && this.state === 'active') {
           try { this.worker.postMessage({ type: 'cancel', id }); } catch { /* Best-effort cancel notification. */ }
         }
-        const reason = signal.reason;
-        reject(new CadOperationAbortError(typeof reason === 'string' && reason ? reason : reason instanceof Error && reason.message ? reason.message : 'Operation aborted'));
+        reject(abortErrorFromSignal(signal));
       };
       signal.addEventListener('abort', onAbort, { once: true });
       this.signalCleanups.set(id, () => signal.removeEventListener('abort', onAbort));
@@ -274,7 +285,7 @@ export class EngineClient {
 
   evaluate(doc: StudioDoc, revision: number, screwWinding?: number, options?: WorkerOperationOptions): Promise<EvalResult | null> {
     if (options?.signal?.aborted) {
-      return Promise.reject(new CadOperationAbortError('Operation aborted'));
+      return Promise.reject(abortErrorFromSignal(options.signal));
     }
     const id = this.next++; this.latestEval = id;
     return new Promise((resolve, reject) => {

@@ -67,3 +67,28 @@ export function withOperationCancel<T>(scope: CancelScope, fn: () => T): T {
     activeScope = previous;
   }
 }
+
+/**
+ * Drive a cancelable generator step-by-step, restoring cancel scope between `yieldTick()` awaits
+ * so worker message loops can receive incoming cancel messages between steps.
+ */
+export async function runCancelableStepsAsync<T>(
+  scope: CancelScope,
+  createSteps: () => Generator<void, T, void>,
+  yieldTick: () => Promise<void> = () => Promise.resolve(),
+  runStep: <R>(fn: () => R) => R = fn => fn(),
+): Promise<T> {
+  const previous = activeScope;
+  const signal = scope.signal ?? previous?.signal;
+  const onProgress = scope.onProgress ?? previous?.onProgress;
+  throwIfCancelled(signal);
+  const stepScope: CancelScope = signal || onProgress ? { signal, onProgress } : {};
+  const steps = createSteps();
+  const advanceStep = () => runStep(() => withOperationCancel(stepScope, () => steps.next()));
+  while (true) {
+    const next = advanceStep();
+    if (next.done) return next.value;
+    await yieldTick();
+    throwIfCancelled(signal);
+  }
+}

@@ -13,7 +13,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, exportStl, type CadOperationProgress, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
 
 export interface EvalOperationOptions {
   readonly signal?: AbortSignal;
@@ -29,7 +29,7 @@ import { hasExternalScrewSections, smoothScrewWindingRule } from '../app/smoothL
 import { lumpTouches } from './lumps';
 import { friendlyCause, type FriendlyError } from './errors';
 import type { Datum } from './schema/references';
-import { bodyKeyOf, partSnapshot } from './part';
+import { bodyKeyOf, partSnapshot, partSnapshotAsync } from './part';
 import { bodyKey } from '../doc/graph';
 import { isAnnularReplacementSource } from '../doc/validateFaceEditSources';
 import { effectiveInstanceDoc, placedBase, placedDoc } from './placedDoc';
@@ -204,6 +204,32 @@ function snapshotForDoc(doc: StudioDoc, build: () => CadPartSnapshot, options?: 
     return hit;
   }
   const built = build();
+  rememberPartSnapshot(key, built);
+  return built;
+}
+async function snapshotForDocAsync(
+  doc: StudioDoc,
+  seed: CadPartSnapshot | null,
+  evalOpts: CadPartEvaluationOptions | undefined,
+  options?: EvalOperationOptions,
+  yieldTick?: () => Promise<void>,
+  requireProfile = false,
+): Promise<CadPartSnapshot> {
+  if (options?.signal?.aborted) throw new CadOperationAbortError();
+  const build = () => partSnapshotAsync(
+    doc,
+    part => seed ? reevaluateAsync(seed, { document: part }, evalOpts, yieldTick) : evaluateCadPartAsync(part, undefined, evalOpts, yieldTick),
+    yieldTick,
+  );
+  if (bearingContextOf(doc) || options?.onProgress) return build();
+  const key = evaluationKey(doc);
+  const hit = partSnapshotCache.get(key);
+  if (hit && (!requireProfile || hit.profile)) {
+    partSnapshotCache.delete(key);
+    partSnapshotCache.set(key, hit);
+    return hit;
+  }
+  const built = await build();
   rememberPartSnapshot(key, built);
   return built;
 }
@@ -386,6 +412,11 @@ export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadP
   rememberPartSnapshot(key, built);
   return built;
 }
+export function snapshotOfAsync(doc: StudioDoc, options?: EvalOperationOptions, yieldTick?: () => Promise<void>): Promise<CadPartSnapshot> {
+  const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
+  const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+  return snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick, true);
+}
 const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
 
 /** A failed evaluation: its refusal in words, and the time it took (every evaluation's catch). */
@@ -417,19 +448,47 @@ function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): Projected
     };
   });
 }
+function buildPartResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, rawBodies: BodyResult[], shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
+  const bodies = withFitNotes(rawBodies, doc, snapshot.outputs);
+  const projectedCurves = projectedCurvesOf(doc, snapshot);
+  const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
+  return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
+}
 /** A part's bodies from its snapshot, its face table remembered (evaluateDoc's and evaluatePart's one path; R4 C3). */
 function partResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, quality: number, shopRows: readonly ShopTreeProvenance[], t0: number, options?: EvalOperationOptions): Extract<EvalResult, { ok: true }> {
   const counts = new Map<ModelNode, number>(); // (each frame's member count once this evaluation)
   const outList = snapshot.outputs;
   const total = Math.max(1, outList.length);
-  const bodies: BodyResult[] = withFitNotes(outList.map((o, idx) => {
+  const rawBodies: BodyResult[] = outList.map((o, idx) => {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
     if (outList.length > 0) options?.onProgress?.({ stage: 'Tessellating', completed: idx, total, fraction: idx / total, detail: o.id });
     return bodyOf(o, doc, revision, quality, counts);
-  }), doc, snapshot.outputs);
-  const projectedCurves = projectedCurvesOf(doc, snapshot);
-  const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
-  return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
+  });
+  return buildPartResult(doc, snapshot, revision, rawBodies, shopRows, t0);
+}
+async function partResultAsync(
+  doc: StudioDoc,
+  snapshot: CadPartSnapshot,
+  revision: number,
+  quality: number,
+  shopRows: readonly ShopTreeProvenance[],
+  t0: number,
+  options?: EvalOperationOptions,
+  yieldTick: () => Promise<void> = () => Promise.resolve(),
+): Promise<Extract<EvalResult, { ok: true }>> {
+  const counts = new Map<ModelNode, number>();
+  const outList = snapshot.outputs;
+  const total = Math.max(1, outList.length);
+  const rawBodies: BodyResult[] = [];
+  for (let idx = 0; idx < outList.length; idx++) {
+    const o = outList[idx];
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    options?.onProgress?.({ stage: 'Tessellating', completed: idx, total, fraction: idx / total, detail: o.id });
+    await yieldTick();
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    rawBodies.push(bodyOf(o, doc, revision, quality, counts));
+  }
+  return buildPartResult(doc, snapshot, revision, rawBodies, shopRows, t0);
 }
 function refineSmoothTurns(bodies: BodyResult[], snapshot: CadPartSnapshot, doc: StudioDoc, scope?: number | 'screw'): void {
   for (const [i, body] of bodies.entries()) {
@@ -494,6 +553,54 @@ function requireScrewWindingOutput(doc: StudioDoc, snapshot: CadPartSnapshot, in
     throw new BarocssError('GEOMETRY', `The Screw winding did not produce a valid external-axis solid for ${feature}.`, 'evaluate', { feature });
 }
 
+function finalizeDocResult(
+  doc: StudioDoc,
+  snapshot: CadPartSnapshot,
+  result: Extract<EvalResult, { ok: true }>,
+  revision: number,
+  quality: number,
+  refineDisplay: boolean,
+  screwWinding?: number,
+): EvalResult {
+  if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
+    const body = result.bodies[0], node = body.ref && doc.nodes[body.ref.node];
+    const source = node && node.kind === 'extrude' ? doc.nodes[node.sketch] : undefined;
+    if ((source?.kind === 'sketch' && source.profile === 'circle' && !source.plane)
+      || (node?.kind === 'sweep-curve' && node.mode === 'exact-straight')
+      || (body.ref && uprightTubeDisplaySource(doc.nodes, body.ref.node, snapshot.outputs[0].brep))) {
+      const mesh = cylinderDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
+      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+    } else if (node?.kind === 'extrude' && node.draft && source?.kind === 'sketch' && source.profile === 'loop') {
+      const mesh = draftedSectorDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
+      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+    } else if (node?.kind === 'sweep-curve' && node.mode === 'exact') {
+      const { brep } = snapshot.outputs[0];
+      const mesh = arcSweepMixedDisplayMesh(arcSweepDisplayMesh(body.mesh, brep), brep);
+      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+    } else if (node?.kind === 'import' || (node?.kind === 'shaft' && node.steps.length === 2
+      && !node.rotation && !node.from && node.center.every(value => value === 0)
+      && !node.holes?.length && !node.chamfers?.some(Boolean)
+      && node.steps.every(step => !step.fillet && !step.undercut && !step.grooves?.length && !step.keyseats?.length))) {
+      const mesh = steppedShaftDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision, node.kind === 'import' ? node.step : undefined);
+      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+    } else if (node?.kind === 'fillet') {
+      const mesh = refineSweepFillet(body.mesh, snapshot.outputs[0], doc, node);
+      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
+    }
+  }
+  if (refineDisplay && quality === 8) {
+    refineLoftBody(result.bodies, snapshot, doc);
+    refineSmoothTurns(result.bodies, snapshot, doc);
+    const band = result.bodies.findIndex(body => body.band?.closed && body.band.exact && body.band.pairs === 2);
+    const body = result.bodies[band];
+    if (body && snapshot.outputs[band]) {
+      const mesh = bandRailDisplayMesh(body.mesh, snapshot.outputs[band].brep, revision);
+      if (mesh !== body.mesh) result.bodies[band] = { ...body, mesh };
+    }
+  }
+  return { ...result, rebuild: rebuildOf(snapshot), ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }) };
+}
+
 export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refineDisplay = false, screwWinding?: number, options?: EvalOperationOptions): EvalResult {
   const shopRows = provenanceOfTree(doc);
   const t0 = performance.now();
@@ -504,43 +611,33 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
-    if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
-      const body = result.bodies[0], node = body.ref && doc.nodes[body.ref.node];
-      const source = node && node.kind === 'extrude' ? doc.nodes[node.sketch] : undefined;
-      if ((source?.kind === 'sketch' && source.profile === 'circle' && !source.plane)
-        || (node?.kind === 'sweep-curve' && node.mode === 'exact-straight')
-        || (body.ref && uprightTubeDisplaySource(doc.nodes, body.ref.node, snapshot.outputs[0].brep))) {
-        const mesh = cylinderDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
-        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-      } else if (node?.kind === 'extrude' && node.draft && source?.kind === 'sketch' && source.profile === 'loop') {
-        const mesh = draftedSectorDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
-        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-      } else if (node?.kind === 'sweep-curve' && node.mode === 'exact') {
-        const { brep } = snapshot.outputs[0];
-        const mesh = arcSweepMixedDisplayMesh(arcSweepDisplayMesh(body.mesh, brep), brep);
-        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-      } else if (node?.kind === 'import' || (node?.kind === 'shaft' && node.steps.length === 2
-        && !node.rotation && !node.from && node.center.every(value => value === 0)
-        && !node.holes?.length && !node.chamfers?.some(Boolean)
-        && node.steps.every(step => !step.fillet && !step.undercut && !step.grooves?.length && !step.keyseats?.length))) {
-        const mesh = steppedShaftDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision, node.kind === 'import' ? node.step : undefined);
-        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-      } else if (node?.kind === 'fillet') {
-        const mesh = refineSweepFillet(body.mesh, snapshot.outputs[0], doc, node);
-        if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-      }
-    }
-    if (refineDisplay && quality === 8) {
-      refineLoftBody(result.bodies, snapshot, doc);
-      refineSmoothTurns(result.bodies, snapshot, doc);
-      const band = result.bodies.findIndex(body => body.band?.closed && body.band.exact && body.band.pairs === 2);
-      const body = result.bodies[band];
-      if (body && snapshot.outputs[band]) {
-        const mesh = bandRailDisplayMesh(body.mesh, snapshot.outputs[band].brep, revision);
-        if (mesh !== body.mesh) result.bodies[band] = { ...body, mesh };
-      }
-    }
-    return { ...result, rebuild: rebuildOf(snapshot), ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }) };
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding);
+  } catch (cause) {
+    if (isAbortError(cause)) throw cause;
+    return failed(revision, cause, t0, doc);
+  }
+}
+
+/** Asynchronous counterpart to `evaluateDoc` that yields between feature and tessellation steps. */
+export async function evaluateDocAsync(
+  doc: StudioDoc,
+  revision: number,
+  quality = 8,
+  refineDisplay = false,
+  screwWinding?: number,
+  options?: EvalOperationOptions,
+  yieldTick?: () => Promise<void>,
+): Promise<EvalResult> {
+  const shopRows = provenanceOfTree(doc);
+  const t0 = performance.now();
+  try {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    doc = skeletonsNow(doc);
+    const snapshot = await snapshotOfAsync(doc, options, yieldTick);
+    if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
+    last = snapshot;
+    const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
@@ -603,6 +700,63 @@ function emptyExtrudeCut(snapshot: CadPartSnapshot, doc: StudioDoc, cutFeature: 
   }
 }
 
+function previewBodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision: number, quality: number, slot: 'preview' | 'section'): BodyResult {
+  const owner = keyed(o.id, doc.nodes);
+  const at = owner.ref?.node;
+  const mesh = meshOf(o.brep, revision, quality);
+  const caps = slot === 'section' && at !== undefined && doc.nodes[at]?.kind === 'split'
+    ? nativeSectionCaps(o.brep, mesh, serialOf(featureId(doc.nodes, at))) : [];
+  const lineage = o.lineage ?? o.brep.lineage;
+  return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), family: o.representation, mesh,
+    ...(caps.length ? { sectionCaps: caps } : {}),
+    ...(slot === 'preview' && o.filletTargets ? { filletTargets: o.filletTargets } : {}),
+    ...(slot === 'preview' && o.chamferTargets ? { chamferTargets: o.chamferTargets } : {}),
+    ...(o.bodyCount > 1 ? { pieces: o.bodyCount } : {}), volume: null, mass: null };
+}
+
+function finalizePreviewResult(
+  doc: StudioDoc,
+  snapshot: CadPartSnapshot,
+  bodies: BodyResult[],
+  revision: number,
+  quality: number,
+  slot: 'preview' | 'section',
+  flangeFeature: string | undefined,
+  t0: number,
+): EvalResult {
+  // Ordinary previews do not calculate a flat. The caller must opt in for the exact final
+  // Flange and the worker returns only an advisory for its unique native solid output.
+  const tail = doc.nodes.length - 1, node = doc.nodes[tail];
+  if (slot === 'preview' && flangeFeature && node?.kind === 'sheet-flange'
+      && !node.suppressed && !node.held && featureId(doc.nodes, tail) === flangeFeature) {
+    const outputKey = bodyKeyFor(doc.nodes, tail, 'solid');
+    const matches = bodies.map((body, i) => ({body, i})).filter(({body}) => body.ref?.node === tail);
+    const match = matches.length === 1 ? matches[0] : undefined;
+    const out = match ? snapshot.outputs[match.i] : undefined;
+    if (match && match.body.key === outputKey && match.body.ref?.side === 'solid'
+        && doc.outputs[outputKey]?.node === tail && doc.outputs[outputKey]?.side === 'solid' && out?.sheet) {
+      try {
+        const flat = sheetOf(out);
+        if (flat.flat) match.body.flangePreviewFlat = { status: 'available' };
+        else if (flat.flatRefused) match.body.flangePreviewFlat = { status: 'refused', reason: flat.flatRefused };
+      } catch {
+        // Unexpected advisory failures must not turn a valid constructive preview into a refusal.
+      }
+    }
+  }
+  if (slot === 'preview' && quality === 8) {
+    refineLoftBody(bodies, snapshot, doc);
+    if (node?.kind === 'loft' && node.smooth) refineSmoothTurns(bodies, snapshot, doc, tail);
+  }
+  return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
+}
+
+function emptyExtrudeCutRefusal(revision: number, t0: number, cutFeature: string): EvalResult {
+  return { ok: false, revision, wallTime: (performance.now() - t0) / 1000,
+    error: { code: 'CUT_NO_MATERIAL', feature: cutFeature, title: 'Cut does not remove any material',
+      hint: 'Move the profile or change the distance so the cutter intersects the target.', detail: '' } };
+}
+
 /**
  * A command's preview: through its own cache (the features it leaves alone are not built again while
  * it is dragged) and without mass properties (worked out when the part is evaluated).
@@ -619,51 +773,50 @@ export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, s
     }, options);
     lastPreview[slot] = snapshot;
     if (slot === 'preview' && cutFeature && emptyExtrudeCut(snapshot, doc, cutFeature)) {
-      return { ok: false, revision, wallTime: (performance.now() - t0) / 1000,
-        error: { code: 'CUT_NO_MATERIAL', feature: cutFeature, title: 'Cut does not remove any material',
-          hint: 'Move the profile or change the distance so the cutter intersects the target.', detail: '' } };
+      return emptyExtrudeCutRefusal(revision, t0, cutFeature);
     }
-    const bodies: BodyResult[] = snapshot.outputs.map(o => {
-      const owner = keyed(o.id, doc.nodes);
-      const at = owner.ref?.node;
-      const mesh = meshOf(o.brep, revision, quality);
-      const caps = slot === 'section' && at !== undefined && doc.nodes[at]?.kind === 'split'
-        ? nativeSectionCaps(o.brep, mesh, serialOf(featureId(doc.nodes, at))) : [];
-      const lineage = o.lineage ?? o.brep.lineage;
-      return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), family: o.representation, mesh,
-        ...(caps.length ? { sectionCaps: caps } : {}),
-        ...(slot === 'preview' && o.filletTargets ? { filletTargets: o.filletTargets } : {}),
-        ...(slot === 'preview' && o.chamferTargets ? { chamferTargets: o.chamferTargets } : {}),
-        ...(o.bodyCount > 1 ? { pieces: o.bodyCount } : {}), volume: null, mass: null };
-    });
-    // Ordinary previews do not calculate a flat. The caller must opt in for the exact final
-    // Flange and the worker returns only an advisory for its unique native solid output.
-    const tail = doc.nodes.length - 1, node = doc.nodes[tail];
-    if (slot === 'preview' && flangeFeature && node?.kind === 'sheet-flange'
-        && !node.suppressed && !node.held && featureId(doc.nodes, tail) === flangeFeature) {
-      const outputKey = bodyKeyFor(doc.nodes, tail, 'solid');
-      const matches = bodies.map((body, i) => ({body, i})).filter(({body}) => body.ref?.node === tail);
-      const match = matches.length === 1 ? matches[0] : undefined;
-      const out = match ? snapshot.outputs[match.i] : undefined;
-      if (match && match.body.key === outputKey && match.body.ref?.side === 'solid'
-          && doc.outputs[outputKey]?.node === tail && doc.outputs[outputKey]?.side === 'solid' && out?.sheet) {
-        try {
-          const flat = sheetOf(out);
-          if (flat.flat) match.body.flangePreviewFlat = { status: 'available' };
-          else if (flat.flatRefused) match.body.flangePreviewFlat = { status: 'refused', reason: flat.flatRefused };
-        } catch {
-          // Unexpected advisory failures must not turn a valid constructive preview into a refusal.
-        }
-      }
-    }
-    if (slot === 'preview' && quality === 8) {
-      refineLoftBody(bodies, snapshot, doc);
-      if (node?.kind === 'loft' && node.smooth) refineSmoothTurns(bodies, snapshot, doc, tail);
-    }
-    return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
+    const bodies: BodyResult[] = snapshot.outputs.map(o => previewBodyOf(o, doc, revision, quality, slot));
+    return finalizePreviewResult(doc, snapshot, bodies, revision, quality, slot, flangeFeature, t0);
   } catch (cause) {
-    lastPreview[slot] = null;
     if (isAbortError(cause)) throw cause;
+    lastPreview[slot] = null;
+    return failed(revision, cause, t0, doc);
+  }
+}
+
+/** Asynchronous counterpart to `evaluatePreview` that yields between feature and mesh steps. */
+export async function evaluatePreviewAsync(
+  doc: StudioDoc,
+  revision: number,
+  quality = 8,
+  slot: 'preview' | 'section' = 'preview',
+  cutFeature?: string,
+  flangeFeature?: string,
+  options?: EvalOperationOptions,
+  yieldTick: () => Promise<void> = () => Promise.resolve(),
+): Promise<EvalResult> {
+  const t0 = performance.now();
+  try {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    const evalOpts = options ? { ...PREVIEW, ...options } : PREVIEW;
+    const slotLast = lastPreview[slot];
+    const seed = slotLast ?? last ?? lastParts.get('refs') ?? null;
+    const snapshot = await snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick);
+    lastPreview[slot] = snapshot;
+    if (slot === 'preview' && cutFeature && emptyExtrudeCut(snapshot, doc, cutFeature)) {
+      return emptyExtrudeCutRefusal(revision, t0, cutFeature);
+    }
+    const bodies: BodyResult[] = [];
+    for (const o of snapshot.outputs) {
+      if (options?.signal?.aborted) throw new CadOperationAbortError();
+      await yieldTick();
+      if (options?.signal?.aborted) throw new CadOperationAbortError();
+      bodies.push(previewBodyOf(o, doc, revision, quality, slot));
+    }
+    return finalizePreviewResult(doc, snapshot, bodies, revision, quality, slot, flangeFeature, t0);
+  } catch (cause) {
+    if (isAbortError(cause)) throw cause;
+    lastPreview[slot] = null;
     return failed(revision, cause, t0, doc);
   }
 }
@@ -675,6 +828,11 @@ export function evaluatePreview(doc: StudioDoc, revision: number, quality = 8, s
 export type PartSlot = 'part' | 'check' | 'refs' | 'agent' | 'proposal-display' | 'read' | 'probe';
 /** Another part's bodies on their own (instances: not through the main part's cache). */
 const lastParts = new Map<PartSlot, CadPartSnapshot>();
+function finalizePartResult(doc: StudioDoc, snapshot: CadPartSnapshot, result: Extract<EvalResult, { ok: true }>, slot: PartSlot, screwWinding?: number): EvalResult {
+  if (screwWinding !== undefined) result.checkedScrewWinding = screwWinding;
+  if (slot === 'proposal-display' && result.bodies.length === 1) refineSmoothTurns(result.bodies, snapshot, doc, 'screw');
+  return result;
+}
 export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot: PartSlot = 'part', screwWinding?: number, options?: EvalOperationOptions): EvalResult {
   const shopRows = provenanceOfTree(doc);
   const t0 = performance.now();
@@ -689,9 +847,35 @@ export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     lastParts.set(slot, snapshot);
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
-    if (screwWinding !== undefined) result.checkedScrewWinding = screwWinding;
-    if (slot === 'proposal-display' && result.bodies.length === 1) refineSmoothTurns(result.bodies, snapshot, doc, 'screw');
-    return result;
+    return finalizePartResult(doc, snapshot, result, slot, screwWinding);
+  } catch (cause) {
+    if (isAbortError(cause)) throw cause;
+    return failed(revision, cause, t0, doc);
+  }
+}
+
+/** Asynchronous counterpart to `evaluatePart` that yields between feature and tessellation steps. */
+export async function evaluatePartAsync(
+  doc: StudioDoc,
+  revision: number,
+  quality = 8,
+  slot: PartSlot = 'part',
+  screwWinding?: number,
+  options?: EvalOperationOptions,
+  yieldTick?: () => Promise<void>,
+): Promise<EvalResult> {
+  const shopRows = provenanceOfTree(doc);
+  const t0 = performance.now();
+  try {
+    if (options?.signal?.aborted) throw new CadOperationAbortError();
+    doc = skeletonsNow(doc);
+    const slotLast = lastParts.get(slot);
+    const seed = slotLast ?? last ?? lastPreview.preview ?? null;
+    const snapshot = await snapshotForDocAsync(doc, seed, options, options, yieldTick);
+    if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
+    lastParts.set(slot, snapshot);
+    const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
+    return finalizePartResult(doc, snapshot, result, slot, screwWinding);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);

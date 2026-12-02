@@ -4,8 +4,10 @@ import {
   CadOperationAbortError,
   exportStep,
   importStepAssembly,
+  importStepAssemblyAsync,
   isStepAssembly,
   type CadOperationProgress,
+  type StepAssembly,
   type StepAssemblyDefinition,
   type StepSchema,
 } from '@barocss/cad';
@@ -83,6 +85,26 @@ export function importStudioStepAssembly(
   if (!isStepAssembly(step)) return null;
   const unit = stepLengthUnit(step);
   const asm = importStepAssembly(step, { id: 'step', signal: options?.signal, onProgress: options?.onProgress });
+  return finalizeStudioStepAssembly(asm, unit, fallbackName);
+}
+
+/**
+ * Asynchronous counterpart to `importStudioStepAssembly` that yields between assembly definitions via `yieldTick`.
+ */
+export async function importStudioStepAssemblyAsync(
+  step: string,
+  fallbackName = 'assembly',
+  options?: { readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void },
+  yieldTick?: () => Promise<void>,
+): Promise<StudioStepAssemblyImport | null> {
+  if (options?.signal?.aborted) throw new CadOperationAbortError();
+  if (!isStepAssembly(step)) return null;
+  const unit = stepLengthUnit(step);
+  const asm = await importStepAssemblyAsync(step, { id: 'step', signal: options?.signal, onProgress: options?.onProgress }, yieldTick);
+  return finalizeStudioStepAssembly(asm, unit, fallbackName);
+}
+
+function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackName: string): StudioStepAssemblyImport {
   const byId = new Map<string, StepAssemblyDefinition>(asm.definitions.map(d => [d.id, d]));
   const docCache = new Map<string, StudioDoc>();
   const ownVolumeCache = new Map<string, number>();

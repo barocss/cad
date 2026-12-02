@@ -25,7 +25,7 @@ import { resolveShopTree } from './shopRows';
 // `b5_positive` (keyed by the id too); the solids of a STEP file holding several are `n5/k`, `b5_part<k>`.
 import type { BearingRow, ChainRow, ConnectorRow, DriveRow, FitTable, MeshSectionPlaneInput, ORingRow } from '@barocss/cad';
 import { getBlob } from './blobs';
-import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, fitCurvesToMeshSection, isFacetFace, tessellateBrep, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
+import { CadNumericPolicy, CadPartError, CadPartLimits, evaluateCadPart, evaluateCadPartAsync, fitCurvesToMeshSection, isFacetFace, tessellateBrep, type CadPartSnapshot, type BearingReport } from '@barocss/cad';
 import { readFontSource } from './font/source';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
 import { cross, dot, scale, sub, unit } from './vec3';
@@ -1285,47 +1285,103 @@ export function beadRefusal(doc: StudioDoc, joint: string): { reason: string; qu
   const id = beadIdOf(joint);
   return refusalIn(evaluatedView(doc), id) ?? refusalIn(doc, id);
 }
+function recordBeadRefusalForRetry(doc: StudioDoc, cause: unknown, tries: number): void {
+  const all = beadsOf(withIds(doc)), f = cause instanceof CadPartError ? cause.feature : null, b = f && f.startsWith('bead_') ? all.find(x => x.feature.id === f) : undefined;
+  if (!b || refusedBeads.has(b.key) || tries > 64) throw cause;
+  const reason = String((cause as Error).message).replace(/^[^:]*: /, ''), component = cause instanceof CadPartError ? cause.sharedComponent : undefined;
+  if (component) {
+    const refs = Array.from(component.joints ?? []);
+    if (refs.length < 2 || refs.some(r => !r || !Number.isInteger(r.member) || r.member < 0 || (r.end !== 'start' && r.end !== 'end'))) throw cause;
+    const ids = new Set(refs.map(r => `${r.member}.${r.end}`));
+    const group = all.filter(x => x.feature.frame === component.frame && 'member' in x.feature.on && ids.has(`${x.feature.on.member}.${x.feature.on.end}`));
+    if (ids.size !== refs.length || group.length !== refs.length || !group.includes(b) || group.some(x => refusedBeads.has(x.key))) throw cause;
+    for (const peer of group) refusedBeads.set(peer.key, { reason, component });
+  } else {
+    // Global sharing failures do not establish a safe subset. Never invent a component from the manifest.
+    if (/\[BEAD_SHARED_(CONTEXT|UNSUPPORTED)\]/.test(reason)) throw cause;
+    refusedBeads.set(b.key, { reason });
+  }
+}
+
 /**
  * Retry only a proved local refusal. Shared components are removed atomically; unbounded shared errors propagate.
  */
 export function withBeadRetry<T>(doc: StudioDoc, build: (part: CadPartDocument) => T): T {
   for (let tries = 0; ; tries++) {
     const part = toPartDocument(doc);
-    try { return build(part); } catch (cause) {
-      const all = beadsOf(withIds(doc)), f = cause instanceof CadPartError ? cause.feature : null, b = f && f.startsWith('bead_') ? all.find(x => x.feature.id === f) : undefined;
-      if (!b || refusedBeads.has(b.key) || tries > 64) throw cause;
-      const reason = String((cause as Error).message).replace(/^[^:]*: /, ''), component = cause instanceof CadPartError ? cause.sharedComponent : undefined;
-      if (component) {
-        const refs = Array.from(component.joints ?? []);
-        if (refs.length < 2 || refs.some(r => !r || !Number.isInteger(r.member) || r.member < 0 || (r.end !== 'start' && r.end !== 'end'))) throw cause;
-        const ids = new Set(refs.map(r => `${r.member}.${r.end}`));
-        const group = all.filter(x => x.feature.frame === component.frame && 'member' in x.feature.on && ids.has(`${x.feature.on.member}.${x.feature.on.end}`));
-        if (ids.size !== refs.length || group.length !== refs.length || !group.includes(b) || group.some(x => refusedBeads.has(x.key))) throw cause;
-        for (const peer of group) refusedBeads.set(peer.key, { reason, component });
-      } else {
-        // Global sharing failures do not establish a safe subset. Never invent a component from the manifest.
-        if (/\[BEAD_SHARED_(CONTEXT|UNSUPPORTED)\]/.test(reason)) throw cause;
-        refusedBeads.set(b.key, { reason });
-      }
-    }
+    try { return build(part); } catch (cause) { recordBeadRefusalForRetry(doc, cause, tries); }
   }
+}
+
+/** Asynchronous counterpart to `withBeadRetry` for cooperative worker evaluation. */
+export async function withBeadRetryAsync<T>(doc: StudioDoc, build: (part: CadPartDocument) => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    const part = toPartDocument(doc);
+    try { return await build(part); } catch (cause) { recordBeadRefusalForRetry(doc, cause, tries); }
+  }
+}
+
+function prepareSnapshotSource(source: StudioDoc): StudioDoc {
+  assertRouteBundleDocument(source);
+  source = resolveShopTree(source);
+  // (Geometry is always built from the solved skeletons, here, whoever calls; provenance — exportStudioStep's source revision —
+  // is always the authored document's, the one a saved file hashes to. Both on purpose: see test/r4-skeletons.test.ts.)
+  source = resolveSkeletons(source).doc;
+  bearingDependencyKey(source);
+  return source;
+}
+
+function excludeSplitOutputs(source: StudioDoc, nativeSnapshot: CadPartSnapshot): CadPartSnapshot {
+  // Keep kernel topology intact; exclude only the exact unconsumed native output of a chosen Split.
+  const excluded = new Set(source.nodes.flatMap((node, i) => node.kind === 'split' && node.outputSide && !node.suppressed
+    ? [`${featureId(source.nodes, i)}/${node.outputSide === 'negative' ? 1 : 0}`] : []));
+  return excluded.size ? { ...nativeSnapshot, outputs: nativeSnapshot.outputs.filter(output => !excluded.has(output.id)) } : nativeSnapshot;
+}
+
+function computeBearingHousingReport(
+  source: StudioDoc,
+  i: number,
+  n: Extract<ModelNode, { kind: 'bearing' }>,
+  ref: NonNullable<ReturnType<typeof bearingHousingRef>>,
+  context: NonNullable<ReturnType<typeof bearingContextOf>>,
+  target: ReturnType<typeof bearingHousingTarget>,
+  targetSnapshot: CadPartSnapshot,
+  shaftSnapshot: CadPartSnapshot,
+): BearingReport {
+  const output = targetSnapshot.outputs.find(o => bodyKeyOf(o.id, target.doc.nodes) === ref.body);
+  if (!output || output.representation === 'faceted') throw refusal('BEARING_HOUSING_REFERENCE', `${ref.part}/${ref.body} is not a current exact housing body`);
+  const shaftNode = source.nodes[n.shaft];
+  if (shaftNode?.kind !== 'shaft') throw refusal('BEARING_HOUSING_REFERENCE', 'the linked bearing needs its actual shaft feature');
+  const shaft = shaftSnapshot.outputs.find(o => o.id === featureId(source.nodes, n.shaft));
+  if (!shaft?.shaft) throw refusal('BEARING_HOUSING_REFERENCE', 'the current shaft body is missing');
+  const row = source.bearings?.rows.find(r => r.id === n.row);
+  if (!row) throw refusal('BEARING_ROW_UNKNOWN', `no current row ${n.row}`);
+  const angle = (shaftNode.rotation ?? 0) * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
+  return bearingInExternalHousing({ row, shaft: { report: shaft.shaft, brep: shaft.brep, place: { matrix: [c, -s, 0, s, c, 0, 0, 0, 1], offset: [shaftNode.center[0], shaftNode.center[1], shaftNode.from ?? 0] } }, ownerPose: context.ownerPose, target: { brep: output.brep, pose: target.pose }, step: n.step, against: n.against, id: featureId(source.nodes, i), ...(n.shaftClass || n.housingClass ? { fit: { tables: source.fits?.tables ?? [], ...(n.shaftClass ? { shaft: n.shaftClass } : {}), ...(n.housingClass ? { housing: n.housingClass } : {}) } } : {}) }).report;
+}
+
+function applyBearingReports(source: StudioDoc, snapshot: CadPartSnapshot, reports: Map<number, BearingReport>): CadPartSnapshot {
+  if (!reports.size) return snapshot;
+  const outputs = snapshot.outputs.map(o => {
+    if (!o.bearing) return o;
+    let i = nodeIndexOf(source.nodes, o.id.split('/')[0]);
+    const seen = new Set<number>();
+    while (i >= 0 && !seen.has(i)) {
+      seen.add(i); const report = reports.get(i); if (report) return { ...o, bearing: report };
+      const node = source.nodes[i]; if (!node || !('parent' in node)) break;
+      i = node.parent.node;
+    }
+    return o;
+  });
+  return { ...snapshot, outputs };
 }
 
 /** The existing native snapshot plus current cross-part housing checks, without changing authored geometry. */
 export function partSnapshot(doc: StudioDoc, build: (part: CadPartDocument) => CadPartSnapshot = p => evaluateCadPart(p)): CadPartSnapshot {
   const taken = new Map<string, CadPartSnapshot>();
   const read = (source: StudioDoc, make: (part: CadPartDocument) => CadPartSnapshot): CadPartSnapshot => {
-    assertRouteBundleDocument(source);
-    source = resolveShopTree(source);
-    // (Geometry is always built from the solved skeletons, here, whoever calls; provenance — exportStudioStep's source revision —
-    // is always the authored document's, the one a saved file hashes to. Both on purpose: see test/r4-skeletons.test.ts.)
-    source = resolveSkeletons(source).doc;
-    bearingDependencyKey(source);
-    const context = bearingContextOf(source), nativeSnapshot = withBeadRetry(source, make), reports = new Map<number, BearingReport>();
-    // Keep kernel topology intact; exclude only the exact unconsumed native output of a chosen Split.
-    const excluded = new Set(source.nodes.flatMap((node, i) => node.kind === 'split' && node.outputSide && !node.suppressed
-      ? [`${featureId(source.nodes, i)}/${node.outputSide === 'negative' ? 1 : 0}`] : []));
-    const snapshot = excluded.size ? { ...nativeSnapshot, outputs: nativeSnapshot.outputs.filter(output => !excluded.has(output.id)) } : nativeSnapshot;
+    source = prepareSnapshotSource(source);
+    const context = bearingContextOf(source), snapshot = excludeSplitOutputs(source, withBeadRetry(source, make)), reports = new Map<number, BearingReport>();
     for (const [i, n] of source.nodes.entries()) {
       const ref = bearingHousingRef(n); if (!ref || n.kind !== 'bearing' || n.suppressed) continue;
       if (!context) throw refusal('BEARING_HOUSING_REFERENCE', 'missing current assembly context');
@@ -1335,31 +1391,41 @@ export function partSnapshot(doc: StudioDoc, build: (part: CadPartDocument) => C
         targetSnapshot = read(withBearingContext(target.doc, { ...context, owner: target.part, ownerPose: target.pose }), p => evaluateCadPart(p));
         taken.set(target.part, targetSnapshot);
       }
-      const output = targetSnapshot.outputs.find(o => bodyKeyOf(o.id, target.doc.nodes) === ref.body);
-      if (!output || output.representation === 'faceted') throw refusal('BEARING_HOUSING_REFERENCE', `${ref.part}/${ref.body} is not a current exact housing body`);
       const shaftNode = source.nodes[n.shaft];
       if (shaftNode?.kind !== 'shaft') throw refusal('BEARING_HOUSING_REFERENCE', 'the linked bearing needs its actual shaft feature');
-      const shaft = withBeadRetry(prefixDoc(source, n.shaft + 1), p => evaluateCadPart(p)).outputs.find(o => o.id === featureId(source.nodes, n.shaft));
-      if (!shaft?.shaft) throw refusal('BEARING_HOUSING_REFERENCE', 'the current shaft body is missing');
-      const row = source.bearings?.rows.find(r => r.id === n.row);
-      if (!row) throw refusal('BEARING_ROW_UNKNOWN', `no current row ${n.row}`);
-      const angle = (shaftNode.rotation ?? 0) * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
-      const made = bearingInExternalHousing({ row, shaft: { report: shaft.shaft, brep: shaft.brep, place: { matrix: [c, -s, 0, s, c, 0, 0, 0, 1], offset: [shaftNode.center[0], shaftNode.center[1], shaftNode.from ?? 0] } }, ownerPose: context.ownerPose, target: { brep: output.brep, pose: target.pose }, step: n.step, against: n.against, id: featureId(source.nodes, i), ...(n.shaftClass || n.housingClass ? { fit: { tables: source.fits?.tables ?? [], ...(n.shaftClass ? { shaft: n.shaftClass } : {}), ...(n.housingClass ? { housing: n.housingClass } : {}) } } : {}) });
-      reports.set(i, made.report);
+      const shaftSnapshot = withBeadRetry(prefixDoc(source, n.shaft + 1), p => evaluateCadPart(p));
+      reports.set(i, computeBearingHousingReport(source, i, n as Extract<ModelNode, { kind: 'bearing' }>, ref, context, target, targetSnapshot, shaftSnapshot));
     }
-    if (!reports.size) return snapshot;
-    const outputs = snapshot.outputs.map(o => {
-      if (!o.bearing) return o;
-      let i = nodeIndexOf(source.nodes, o.id.split('/')[0]);
-      const seen = new Set<number>();
-      while (i >= 0 && !seen.has(i)) {
-        seen.add(i); const report = reports.get(i); if (report) return { ...o, bearing: report };
-        const node = source.nodes[i]; if (!node || !('parent' in node)) break;
-        i = node.parent.node;
+    return applyBearingReports(source, snapshot, reports);
+  };
+  return read(doc, build);
+}
+
+/** Asynchronous counterpart to `partSnapshot` for yieldable worker evaluation. */
+export async function partSnapshotAsync(
+  doc: StudioDoc,
+  build: (part: CadPartDocument) => Promise<CadPartSnapshot> = p => evaluateCadPartAsync(p),
+  yieldTick?: () => Promise<void>,
+): Promise<CadPartSnapshot> {
+  const taken = new Map<string, CadPartSnapshot>();
+  const read = async (source: StudioDoc, make: (part: CadPartDocument) => Promise<CadPartSnapshot>): Promise<CadPartSnapshot> => {
+    source = prepareSnapshotSource(source);
+    const context = bearingContextOf(source), snapshot = excludeSplitOutputs(source, await withBeadRetryAsync(source, make)), reports = new Map<number, BearingReport>();
+    for (const [i, n] of source.nodes.entries()) {
+      const ref = bearingHousingRef(n); if (!ref || n.kind !== 'bearing' || n.suppressed) continue;
+      if (!context) throw refusal('BEARING_HOUSING_REFERENCE', 'missing current assembly context');
+      const target = bearingHousingTarget(source, ref);
+      let targetSnapshot = taken.get(target.part);
+      if (!targetSnapshot) {
+        targetSnapshot = await read(withBearingContext(target.doc, { ...context, owner: target.part, ownerPose: target.pose }), p => evaluateCadPartAsync(p, undefined, undefined, yieldTick));
+        taken.set(target.part, targetSnapshot);
       }
-      return o;
-    });
-    return { ...snapshot, outputs };
+      const shaftNode = source.nodes[n.shaft];
+      if (shaftNode?.kind !== 'shaft') throw refusal('BEARING_HOUSING_REFERENCE', 'the linked bearing needs its actual shaft feature');
+      const shaftSnapshot = await withBeadRetryAsync(prefixDoc(source, n.shaft + 1), p => evaluateCadPartAsync(p, undefined, undefined, yieldTick));
+      reports.set(i, computeBearingHousingReport(source, i, n as Extract<ModelNode, { kind: 'bearing' }>, ref, context, target, targetSnapshot, shaftSnapshot));
+    }
+    return applyBearingReports(source, snapshot, reports);
   };
   return read(doc, build);
 }

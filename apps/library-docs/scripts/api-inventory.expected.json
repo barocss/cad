@@ -1685,6 +1685,7 @@
       "evaluateBooleanExtrusionFeatureGraph [value]": "import,types|src/features/boolean-extrusion-feature-graph.ts:function|icMnd5-l2OWwKFsBGi6H01Tuw-Dg1ndeddb_dmcJTZ0",
       "evaluateCadAssembly [value]": "import,types|src/document/cad-assembly.ts:function|B9BcRg5l5J36nvxq_jQOKyaLNl_6mGC9PzSsymrFWdk",
       "evaluateCadPart [value]": "import,types|src/part/part-model.ts:function|mFf7CTGi7h6dNNOM_Lmg0_O8EpBW1ZW0AJllteOC2FM",
+      "evaluateCadPartAsync [value]": "import,types|src/part/part-model.ts:function|Hsz7-a7hp5TaVFtvpPIqBLiM_-dYhuEwbhbAqQAfoaA",
       "evaluateCurve [value]": "import,types|src/core/math.ts:function|WJq7I5-e01S2Bl2ItJJkZKXlAjbD5XIA4wIUqk0SeMk",
       "evaluateCurveCurvature [value]": "import,types|src/nurbs/surfaces/local-curvature.ts:function|bCcdghE2e6FdAZHGnQUZ1Ul5UapkeSCbqwKZcCrjc1E",
       "evaluateCurveD1 [value]": "import,types|src/core/derivatives.ts:function|YvAFg9GXnq34f45BMN68gpzAAf04CHxoKfBz_NFVYjI",
@@ -1759,6 +1760,7 @@
       "importIGES [value]": "import,types|src/io/iges-import.ts:function|ZvXr8ZkM_awKGsVBnB0QXAtpEovEBgrLDOQzquDHgmE",
       "importStep [value]": "import,types|src/io/step-import.ts:function|4baCLT-BwO8GaFQfQgNmRuJs9IGIc8Yccj1AJ6zb-yk",
       "importStepAssembly [value]": "import,types|src/io/step-assembly.ts:function|gVekQXu51O3ET0uQEWs99bQPOaxHZgSr103-iSQuBYU",
+      "importStepAssemblyAsync [value]": "import,types|src/io/step-assembly.ts:function|chwUfWRB92Pdn-YDP_wN-15BjP4hNNDnS5XFAzdNkSA",
       "includedBendAngle [value]": "import,types|src/frame-sheet/sheet-flat.ts:function|PdGZep_hHnMmgaMuz7kITMAFOX-9HAwwPGtqqETHSVM",
       "insertCurveKnot [value]": "import,types|src/nurbs/curves/curve-knot-insertion.ts:function|cGb1OGqiymvg779Yze85Scq0U9r9W_waGixy5d0FSzs",
       "insertEdgeLoop [value]": "import,types|src/features/subd-cage.ts:function|9oVsYAOVyl4l3p4mauM0ZvfziCC2vtqtAK2c_TDS7oA",
@@ -1900,6 +1902,7 @@
       "readStl [value]": "import,types|src/mesh/mesh-brep.ts:function|B2oC211XxmwJHwmukrO6pOMI-z9ljuBBA9N_oweDtWw",
       "rebindCadGeometryReference [value]": "import,types|src/document/cad-document-reference.ts:function|2CRNGNSDXRM4Gu3vN3pojFK3PPVcO58twlVUuXgfBjY",
       "reevaluate [value]": "import,types|src/part/part-model.ts:function|MCHYA1GoF9681chm6WKo-igM-2uOb_ZS0dmjgMU3j5Y",
+      "reevaluateAsync [value]": "import,types|src/part/part-model.ts:function|PLukwECZeB-RrUWnOMkinHqrOXvv7qXfDpWKbz0GlxU",
       "refineCurveWide [value]": "import,types|src/nurbs/source-wide/curve-wide-refinement.ts:function|EolSmlj2EtZwcyIihmBDv69D1zevrazyeMi9AZzRIro",
       "refusalCodeOf [value]": "import,types|src/core/error-codes.ts:function|R5E4ZDmTWxjYwdzl0hB3AmZ8Ewo5tou6RYR1ILgDITw",
       "regionInteriorPoint [value]": "import,types|src/brep/curved-arrangement.ts:function|c6tsqcR08ovAX7o2Ni-U8iyF3loPln4D2Hnq7HJLHa8",
@@ -2465,6 +2468,7 @@
       "importIGES [value]": "import,types|src/io/iges-import.ts:function|ZvXr8ZkM_awKGsVBnB0QXAtpEovEBgrLDOQzquDHgmE",
       "importStep [value]": "import,types|src/io/step-import.ts:function|4baCLT-BwO8GaFQfQgNmRuJs9IGIc8Yccj1AJ6zb-yk",
       "importStepAssembly [value]": "import,types|src/io/step-assembly.ts:function|gVekQXu51O3ET0uQEWs99bQPOaxHZgSr103-iSQuBYU",
+      "importStepAssemblyAsync [value]": "import,types|src/io/step-assembly.ts:function|chwUfWRB92Pdn-YDP_wN-15BjP4hNNDnS5XFAzdNkSA",
       "isDxfWriteError [value]": "import,types|src/io/dxf-writer.ts:function|2HT2rdcDGdp1aWHCjnWhiUtRXqHUybHp2QI0f_ZcG8Y",
       "isStepAssembly [value]": "import,types|src/io/step-assembly.ts:function|Hp0AgOuFQ6UlTECBYwpRemOna4NbIwmZyBpOqF5EZQE",
       "stepGeometryRecipeKey [value]": "import,types|src/io/step-import.ts:function|kVxTwyJ7rtCPAUt4iGnhkU-_3e5eWmhC_L8js4kRK8Q",
@@ -8053,10 +8057,13 @@
       "emptyDirect [value]": "|src/engine/directModel.ts:function|o4NOz3UY-S69gpO5tVvSzt5qgM8u8DkEmcvPPX8nSBI",
       "evaluateConstructionPlaneNode [value]": "|src/engine/constructionPlanes.ts:function|3mhL69uhSeKKa0DQ2E3veQpHkslGXy-CBLJQQv7Vb3s",
       "evaluateDoc [value]": "|src/engine/evaluate.ts:function|5WT41wpkaPzxzKNP7f7bI29z-dsQwBIYifGZEW-7BdY",
+      "evaluateDocAsync [value]": "|src/engine/evaluate.ts:function|8eiRYVrm5KEMs3Gxw5O2BP3PXwh2MZAK0BH0Wp7PS50",
       "evaluatePart [value]": "|src/engine/evaluate.ts:function|jnaCR6Fguxb2h038rSctezlkxynOWAyMKfDDBO69-GM",
+      "evaluatePartAsync [value]": "|src/engine/evaluate.ts:function|uuSbCEzBBcF6YSFJ4h2OytMfEjm8T_3OVuqoIdgZqew",
       "evaluatePlaced [value]": "|src/engine/evaluate.ts:function|7tLPKIPOCcUJzAE_mL33VrBbEJtAPWPS__aR5WqxLqE",
       "evaluatePlaneAlongPathNode [value]": "|src/engine/planeAlongPath.ts:function|d95ZhiUtyUPkofzOOqFEWxhAJSFJu6PKsED4IQxZJt4",
       "evaluatePreview [value]": "|src/engine/evaluate.ts:function|dINlrN1S7sszexYxlg55k8v7I3jpsfp8YI64UKT743o",
+      "evaluatePreviewAsync [value]": "|src/engine/evaluate.ts:function|9de47jAl4uDi1SvnQ2N363O1iyzS5H8qNiOXzQcfDXc",
       "evaluateVolumes [value]": "|src/engine/evaluate.ts:function|eO86e7sD0WL1xw5VRkOIskvH4Vy_016bC3qVcubNpqs",
       "evaluationKey [value]": "|src/engine/evalMemo.ts:function|gx2b3W3Uo27YnCyL78M_69vZZXS7UI-mi9qsDjh2CVA",
       "exportStudioStep [value]": "|src/engine/evaluate.ts:function|TMRdNnY14bvpQu9NNak5UJUBXYtS-a59FaLd2qg47FU",
@@ -8092,6 +8099,7 @@
       "partBuildProblem [value]": "|src/engine/evaluate.ts:function|_mZQ_jXKekEr0fVxHTOCnaAeoOJR08xM3-GJMeQbkWI",
       "partElements [value]": "|src/engine/evaluate.ts:function|QHiJgSW3idDKG5T3JUP8v4RQjRyTUh-Xe6CcKlbcMnw",
       "partSnapshot [value]": "|src/engine/part.ts:function|8qrBdhsf1GBNGyFfgdQaowuvr3feRCCLwTgtXLIHz00",
+      "partSnapshotAsync [value]": "|src/engine/part.ts:function|MRf96ychyboe-tjzitgLQ5kZiHe_Ypgp3lsj9Slaa9I",
       "placeBody [value]": "|src/engine/evaluate.ts:function|gq9mLQiQ7Wnm0bktiil8Kg-fauC0Z7Ano_Dzz4dguBI",
       "placedMassFields [value]": "|src/engine/evaluate.ts:function|DxrQVvEEXIg6VWg3r5tV5DTU07fyMOODvGZrOHtC-Xs",
       "planeAlongPathDocumentProblem [value]": "|src/engine/planeAlongPath.ts:function|fHnzgbXMf8rpA8kD08AX5i3Wejc5xE2uDJ6zYB2q85U",
@@ -8114,6 +8122,7 @@
       "shareMeshes [value]": "|src/engine/evaluate.ts:function|8VY6QoKIDfbMqoRGMtw0tJC-UbRu9TTGYa0n9iJZTuA",
       "signaturesOf [value]": "|src/engine/rematch.ts:function|1ObotJMxl4R9ZJr1Zuce_J27-zOBIyid7SJyLf_UeXc",
       "snapshotOf [value]": "|src/engine/evaluate.ts:function|KJuQ-yeHeMlOcOz9_fEPj5WDtZS6LOnxcFvO4qm5klw",
+      "snapshotOfAsync [value]": "|src/engine/evaluate.ts:function|t-_GypdRUcK17_tBrY13EFCFGa606iZ_G-q2XjXimgk",
       "stepDirectGeometryLoss [value]": "|src/engine/evaluate.ts:const|3K922E6r-lB4TEFJ1clhXTDJ63wAHIQ60Ja5LBRtVBI",
       "stlFor [value]": "|src/engine/evaluate.ts:function|LRA1dvDqWPPiAwHoneOU-2TwxrNRQaNdKjzLX-DMsKU",
       "sub [value]": "|src/engine/vec3.ts:function|26MPz3VPJEl396bwoY1A02_mCYjGBElW5kgoV3E4LDg",
@@ -8126,6 +8135,7 @@
       "verifyReferences [value]": "|src/engine/references.ts:function|rhGcDlxo5o9UN3DTYpkGB6Zg9NV1Bcpig58YYKg9QvI",
       "volumeBasisOf [value]": "|src/engine/evaluate.ts:function|dwRj-chxwjVFE2Zp_xpFO1QV5sjQarENos_YlE0NHAA",
       "withBeadRetry [value]": "|src/engine/part.ts:function|NIAntcZDphkPOs-d32M3IXGwNs2y-H91koUB0Rb_vJw",
+      "withBeadRetryAsync [value]": "|src/engine/part.ts:function|c1DbPz7NCxR259tzJwhk1aL0hQ7yysgdL55HZKymHBc",
       "withoutNativeFaces [value]": "|src/engine/mesh.ts:function|SV0NUjbsUJES0jiwdHZ1NQjzVPyAfvaAL79GnMsOOQY"
     },
     "@barocss/cad-model ./engine/alignPlacement": {
@@ -8711,9 +8721,12 @@
       "brepsFor [value]": "|src/engine/evaluate.ts:function|523wxcJEU1T4NBHoaU2GinWm5tmDEGnpj2rj2GT8J0Q",
       "deferMasses [value]": "|src/engine/evaluate.ts:function|8VY6QoKIDfbMqoRGMtw0tJC-UbRu9TTGYa0n9iJZTuA",
       "evaluateDoc [value]": "|src/engine/evaluate.ts:function|5WT41wpkaPzxzKNP7f7bI29z-dsQwBIYifGZEW-7BdY",
+      "evaluateDocAsync [value]": "|src/engine/evaluate.ts:function|8eiRYVrm5KEMs3Gxw5O2BP3PXwh2MZAK0BH0Wp7PS50",
       "evaluatePart [value]": "|src/engine/evaluate.ts:function|jnaCR6Fguxb2h038rSctezlkxynOWAyMKfDDBO69-GM",
+      "evaluatePartAsync [value]": "|src/engine/evaluate.ts:function|uuSbCEzBBcF6YSFJ4h2OytMfEjm8T_3OVuqoIdgZqew",
       "evaluatePlaced [value]": "|src/engine/evaluate.ts:function|7tLPKIPOCcUJzAE_mL33VrBbEJtAPWPS__aR5WqxLqE",
       "evaluatePreview [value]": "|src/engine/evaluate.ts:function|dINlrN1S7sszexYxlg55k8v7I3jpsfp8YI64UKT743o",
+      "evaluatePreviewAsync [value]": "|src/engine/evaluate.ts:function|9de47jAl4uDi1SvnQ2N363O1iyzS5H8qNiOXzQcfDXc",
       "evaluateVolumes [value]": "|src/engine/evaluate.ts:function|eO86e7sD0WL1xw5VRkOIskvH4Vy_016bC3qVcubNpqs",
       "exportStudioStep [value]": "|src/engine/evaluate.ts:function|TMRdNnY14bvpQu9NNak5UJUBXYtS-a59FaLd2qg47FU",
       "forgetPlacedOutputs [value]": "|src/engine/evaluate.ts:function|30xizg7PoWKJddHd3O_mLSZ_m6VcBubC9Y5TWOdJKmQ",
@@ -8729,6 +8742,7 @@
       "rebuildFromScratch [value]": "|src/engine/evaluate.ts:function|ZSLMY8PWpJmF9ENbTWdK4uSJ2jmaO2xvBhBx2ieGqyI",
       "shareMeshes [value]": "|src/engine/evaluate.ts:function|8VY6QoKIDfbMqoRGMtw0tJC-UbRu9TTGYa0n9iJZTuA",
       "snapshotOf [value]": "|src/engine/evaluate.ts:function|KJuQ-yeHeMlOcOz9_fEPj5WDtZS6LOnxcFvO4qm5klw",
+      "snapshotOfAsync [value]": "|src/engine/evaluate.ts:function|t-_GypdRUcK17_tBrY13EFCFGa606iZ_G-q2XjXimgk",
       "stepDirectGeometryLoss [value]": "|src/engine/evaluate.ts:const|3K922E6r-lB4TEFJ1clhXTDJ63wAHIQ60Ja5LBRtVBI",
       "stlFor [value]": "|src/engine/evaluate.ts:function|LRA1dvDqWPPiAwHoneOU-2TwxrNRQaNdKjzLX-DMsKU",
       "volumeBasisOf [value]": "|src/engine/evaluate.ts:function|dwRj-chxwjVFE2Zp_xpFO1QV5sjQarENos_YlE0NHAA"
@@ -9115,10 +9129,12 @@
       "featureOf [value]": "|src/engine/part.ts:function|C_tXB08GngsVzJ1zTwqE3lEaBxYHEdUXf9ouk1Kx2vc",
       "helixOf [value]": "|src/engine/part.ts:function|CjfHBLYfwp6ZhhZa0xOc-wzcCLoL-sgVdNR5iEU3xTo",
       "partSnapshot [value]": "|src/engine/part.ts:function|8qrBdhsf1GBNGyFfgdQaowuvr3feRCCLwTgtXLIHz00",
+      "partSnapshotAsync [value]": "|src/engine/part.ts:function|MRf96ychyboe-tjzitgLQ5kZiHe_Ypgp3lsj9Slaa9I",
       "resolveAssociativeSketch [value]": "|src/engine/part.ts:function|MG9ZZGCpOsfgS93UYTErzQiXk9Dkq-WaYhjmle8w4K8",
       "resolveFitMeshSectionSketch [value]": "|src/engine/part.ts:function|MG9ZZGCpOsfgS93UYTErzQiXk9Dkq-WaYhjmle8w4K8",
       "toPartDocument [value]": "|src/engine/part.ts:function|ZwKy-KsqvYr5sP6HmNZa6HWdntBb_1xVFV0baCBZYsk",
-      "withBeadRetry [value]": "|src/engine/part.ts:function|NIAntcZDphkPOs-d32M3IXGwNs2y-H91koUB0Rb_vJw"
+      "withBeadRetry [value]": "|src/engine/part.ts:function|NIAntcZDphkPOs-d32M3IXGwNs2y-H91koUB0Rb_vJw",
+      "withBeadRetryAsync [value]": "|src/engine/part.ts:function|c1DbPz7NCxR259tzJwhk1aL0hQ7yysgdL55HZKymHBc"
     },
     "@barocss/cad-model ./engine/pivotStock": {
       "PivotStockMode [type]": "|src/engine/pivotStock.ts:type|PFc1IOb7-SfPfVzrko4Y2M0cyP0Pa3ZXse403iVYNtk",
@@ -9485,7 +9501,8 @@
     "@barocss/cad-model ./engine/stepAssembly": {
       "StudioStepAssemblyImport [type]": "|src/engine/stepAssembly.ts:interface|Yxv5zFAzuKDNlaT_ULAePGNbPvELTBpcCE1NkaW_tmk",
       "eulerOfExact [value]": "|src/engine/stepAssembly.ts:function|g175V08hlT9qa32mqYRFOv6iVdIbezmzBhwpygiKPgk",
-      "importStudioStepAssembly [value]": "|src/engine/stepAssembly.ts:function|6dKUYrE6jxTmeKPAW2KjXglqwwx4N9xwcYZwNQkNx90"
+      "importStudioStepAssembly [value]": "|src/engine/stepAssembly.ts:function|6dKUYrE6jxTmeKPAW2KjXglqwwx4N9xwcYZwNQkNx90",
+      "importStudioStepAssemblyAsync [value]": "|src/engine/stepAssembly.ts:function|Ux91r1W89fbMP8niDVbk6bAS_qD2amIGpUutJLrZM5c"
     },
     "@barocss/cad-model ./engine/stepOutputAdmission": {
       "requireStepGeometry [value]": "|src/engine/stepOutputAdmission.ts:function|S91NAZL4SQtVyhwMJPo2Th-BMnogUDBoTM86Q0eYF6U"
