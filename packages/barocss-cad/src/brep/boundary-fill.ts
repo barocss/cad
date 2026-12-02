@@ -5,7 +5,7 @@
 // and materializes user-selected cell(s) into a watertight `strict: true` B-rep solid.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, sub, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
 import {
@@ -26,8 +26,16 @@ function reverseArr<T>(arr: readonly T[]): T[] {
   for (let i = 0; i < arr.length; i++) out[i] = arr[arr.length - 1 - i];
   return out;
 }
-import { segAt as segAtAny, type CurveSegment2 } from './curved-arrangement.js';
-import { to3 } from './analytic-surface.js';
+import { locateInRegion, segAt as segAtAny, type CurveSegment2 } from './curved-arrangement.js';
+import { to2, to3 } from './analytic-surface.js';
+
+const ALT_AXIS_X: P3 = [1, 0, 0];
+const ALT_AXIS_Y: P3 = [0, 1, 0];
+const RAY_DIRS: readonly P3[] = [
+  unit([0.371390676, 0.557086015, 0.742781353]),
+  unit([0.742781353, -0.371390676, 0.557086015]),
+  unit([-0.557086015, 0.742781353, 0.371390676]),
+];
 
 export type BoundaryFillInput =
   | { readonly kind: 'brep'; readonly id?: string; readonly brep: Brep }
@@ -90,37 +98,68 @@ interface Arrangement {
   readonly cells: readonly HalfFaceCell[];
 }
 
-/** Triangulate a single subdivided piece in UV and return its triangles in 3D for exact cell volume/area/centroid. */
-function pieceMeshMoments(piece: SubdividedPiece, tol: number): { signedVol: number; area: number; volMoment: P3; areaMoment: P3; min: P3; max: P3 } {
-  const sampleRing3 = (ring: readonly CurveSegment2[]): [number, number][] => {
+/** Triangulate a subdivided piece in UV (with 1-to-4 UV midpoint refinement for curved surfaces) and lift to 3D. */
+function pieceTriangles3D(
+  piece: SubdividedPiece,
+  curveSamples: number,
+  curvedSubdividePasses: number,
+): { verts3: P3[]; tris: [number, number, number][]; flip: boolean } {
+  const nonPlanar = piece.face.surf.kind !== 'plane';
+  const sampleRing2 = (ring: readonly CurveSegment2[]): [number, number][] => {
     const out: [number, number][] = [];
     for (const seg of ring) {
-      const n = seg.kind === 'line' ? 1 : 12;
+      const n = !nonPlanar && seg.kind === 'line' ? 1 : seg.kind === 'line' ? Math.min(curveSamples, 6) : curveSamples;
       for (let k = 0; k < n; k++) out.push(segAtAny(seg, k / n));
     }
     return out;
   };
-  const polyArea = (pts: readonly [number, number][]): number => {
-    let a = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i], q = pts[(i + 1) % pts.length];
-      a += p[0] * q[1] - q[0] * p[1];
-    }
-    return a * 0.5;
-  };
-  let outer = sampleRing3(piece.region.outer);
-  let holes = piece.region.holes.map(sampleRing3);
-  const flip = polyArea(outer) < 0;
-  if (flip) {
-    outer = outer.slice().reverse();
-    holes = holes.map(h => h.slice().reverse());
+  let outer = sampleRing2(piece.region.outer);
+  let holes = piece.region.holes.map(sampleRing2);
+  let area2 = 0;
+  for (let i = 0; i < outer.length; i++) {
+    const p = outer[i], q = outer[(i + 1) % outer.length];
+    area2 += p[0] * q[1] - q[0] * p[1];
   }
-  const verts2 = outer.concat(holes.flat());
+  const flip = area2 < 0;
+  if (flip) {
+    outer = reverseArr(outer);
+    holes = holes.map(h => reverseArr(h));
+  }
+  const verts2: [number, number][] = outer.concat(holes.flat());
+  let tris: [number, number, number][] = verts2.length >= 3 ? triangulatePolygonWithHoles(outer, holes) : [];
+  if (nonPlanar && tris.length > 0 && curvedSubdividePasses > 0) {
+    const midCache = new Map<string, number>();
+    const midpoint = (i0: number, i1: number): number => {
+      const key = i0 < i1 ? `${i0}|${i1}` : `${i1}|${i0}`;
+      const hit = midCache.get(key);
+      if (hit !== undefined) return hit;
+      const a = verts2[i0], b = verts2[i1];
+      const idx = verts2.length;
+      verts2.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+      midCache.set(key, idx);
+      return idx;
+    };
+    for (let pass = 0; pass < curvedSubdividePasses; pass++) {
+      const next: [number, number, number][] = [];
+      for (const [i0, i1, i2] of tris) {
+        const m01 = midpoint(i0, i1);
+        const m12 = midpoint(i1, i2);
+        const m20 = midpoint(i2, i0);
+        next.push([i0, m01, m20], [m01, i1, m12], [m20, m12, i2], [m01, m12, m20]);
+      }
+      tris = next;
+    }
+  }
   const verts3 = verts2.map(uv => to3(piece.face, uv));
-  const tris = verts2.length >= 3 ? triangulatePolygonWithHoles(outer, holes) : [];
+  return { verts3, tris, flip };
+}
+
+/** Triangulate a single subdivided piece in UV and return its triangles in 3D for exact cell volume/area/centroid. */
+function pieceMeshMoments(piece: SubdividedPiece): { signedVol: number; area: number; volMoment: P3; min: P3; max: P3 } {
+  const { verts3, tris, flip } = pieceTriangles3D(piece, 12, 2);
   let signedVol = 0, area = 0;
   let vx = 0, vy = 0, vz = 0;
-  let ax = 0, ay = 0, az = 0;
+  let normDot = 0;
   const min: P3 = [Infinity, Infinity, Infinity];
   const max: P3 = [-Infinity, -Infinity, -Infinity];
   for (const p of verts3) {
@@ -130,12 +169,8 @@ function pieceMeshMoments(piece: SubdividedPiece, tol: number): { signedVol: num
   for (const [i0, i1, i2] of tris) {
     const a = verts3[i0], b = verts3[i1], c = verts3[i2];
     const cr = cross(sub(b, a), sub(c, a));
-    const triArea = 0.5 * len(cr);
-    area += triArea;
-    const cx = (a[0] + b[0] + c[0]) / 3;
-    const cy = (a[1] + b[1] + c[1]) / 3;
-    const cz = (a[2] + b[2] + c[2]) / 3;
-    ax += triArea * cx; ay += triArea * cy; az += triArea * cz;
+    area += 0.5 * len(cr);
+    normDot += dot(cr, piece.normal3);
     const tet6 = dot(a, cross(b, c));
     const signed = flip ? -tet6 / 6 : tet6 / 6;
     signedVol += signed;
@@ -143,86 +178,101 @@ function pieceMeshMoments(piece: SubdividedPiece, tol: number): { signedVol: num
     vy += signed * (a[1] + b[1] + c[1]) * 0.25;
     vz += signed * (a[2] + b[2] + c[2]) * 0.25;
   }
-  // Ensure winding matches piece normal3 at interior sample.
-  if (tris.length > 0 && Math.abs(signedVol) > 0) {
-    const [i0, i1, i2] = tris[0];
-    const cr = cross(sub(verts3[i1], verts3[i0]), sub(verts3[i2], verts3[i0]));
-    if ((flip ? -1 : 1) * dot(cr, piece.normal3) < 0) {
-      signedVol = -signedVol;
-      vx = -vx; vy = -vy; vz = -vz;
-    }
+  // Ensure winding matches piece normal3 across the triangulated region.
+  if (tris.length > 0 && Math.abs(signedVol) > 0 && (flip ? -1 : 1) * normDot < 0) {
+    signedVol = -signedVol;
+    vx = -vx; vy = -vy; vz = -vz;
   }
-  return { signedVol, area, volMoment: [vx, vy, vz], areaMoment: [ax, ay, az], min, max };
+  return { signedVol, area, volMoment: [vx, vy, vz], min, max };
 }
 
-/** Ray-triangle parity test against closed solid B-rep mesh to classify whether a centroid is inside a solid input. */
+/** Triangulate faces once and classify point inside closed cell via majority vote across 3 non-collinear rays. */
 function isPointInsideBrep(point: P3, faces: readonly SubdividedPiece[], tol: number): boolean {
-  // Cast ray along irrational tilt direction so coplanar/edge grazes are vanishingly rare.
-  const dir: P3 = unit([0.371390676, 0.557086015, 0.742781353]);
-  const triHits: number[] = [];
+  const faceTris: { face: GFace; verts3: P3[]; tris: readonly [number, number, number][] }[] = [];
   for (const p of faces) {
-    if (point[0] < p.face.min[0] - tol || point[0] > p.face.max[0] + tol ||
-        point[1] < p.face.min[1] - tol || point[1] > p.face.max[1] + tol ||
-        point[2] < p.face.min[2] - tol || point[2] > p.face.max[2] + tol) {
-      // Quick ray vs box miss check: only check ray slab intersection for +dir.
-      let tMax = Infinity;
-      let tMin = 0;
-      let miss = false;
-      for (let k = 0; k < 3; k++) {
-        const a = p.face.min[k] - tol, b = p.face.max[k] + tol;
-        const t0 = (a - point[k]) / dir[k], t1 = (b - point[k]) / dir[k];
-        tMin = Math.max(tMin, Math.min(t0, t1));
-        tMax = Math.min(tMax, Math.max(t0, t1));
-        if (tMin > tMax) { miss = true; break; }
-      }
-      if (miss) continue;
-    }
-    const sampleRing = (ring: readonly CurveSegment2[]): [number, number][] => {
-      const out: [number, number][] = [];
-      for (const s of ring) {
-        const n = s.kind === 'line' ? 1 : 8;
-        for (let i = 0; i < n; i++) out.push(segAtAny(s, i / n));
-      }
-      return out;
-    };
-    let outer = sampleRing(p.region.outer);
-    let holes = p.region.holes.map(sampleRing);
-    let a2 = 0;
-    for (let i = 0; i < outer.length; i++) {
-      const q0 = outer[i], q1 = outer[(i + 1) % outer.length];
-      a2 += q0[0] * q1[1] - q1[0] * q0[1];
-    }
-    if (a2 < 0) {
-      outer = reverseArr(outer);
-      holes = holes.map(h => reverseArr(h));
-    }
-    const flatHoles = holes.flat();
-    const all2 = outer.concat(flatHoles);
-    const verts3 = all2.map(uv => to3(p.face, uv));
-    const tris = triangulatePolygonWithHoles(outer, holes);
-    for (const [i0, i1, i2] of tris) {
-      const v0 = verts3[i0], v1 = verts3[i1], v2 = verts3[i2];
-      const e1 = sub(v1, v0), e2 = sub(v2, v0);
-      const h = cross(dir, e2);
-      const det = dot(e1, h);
-      if (Math.abs(det) < 1e-14) continue;
-      const inv = 1 / det;
-      const s = sub(point, v0);
-      const u = inv * dot(s, h);
-      if (u < 0 || u > 1) continue;
-      const q = cross(s, e1);
-      const v = inv * dot(dir, q);
-      if (v < 0 || u + v > 1) continue;
-      const t = inv * dot(e2, q);
-      if (t > 1e-9) triHits.push(t);
-    }
+    const { verts3, tris } = pieceTriangles3D(p, 12, 2);
+    if (tris.length) faceTris.push({ face: p.face, verts3, tris });
   }
-  triHits.sort((a, b) => a - b);
-  let count = 0;
-  for (let i = 0; i < triHits.length; i++) {
-    if (i === 0 || triHits[i] - triHits[i - 1] > 1e-7) count++;
+
+  let insideVotes = 0;
+  for (const dir of RAY_DIRS) {
+    const triHits: number[] = [];
+    for (const ft of faceTris) {
+      const f = ft.face;
+      if (point[0] < f.min[0] - tol || point[0] > f.max[0] + tol ||
+          point[1] < f.min[1] - tol || point[1] > f.max[1] + tol ||
+          point[2] < f.min[2] - tol || point[2] > f.max[2] + tol) {
+        let tMax = Infinity;
+        let tMin = 0;
+        let miss = false;
+        for (let k = 0; k < 3; k++) {
+          const a = f.min[k] - tol, b = f.max[k] + tol;
+          const t0 = (a - point[k]) / dir[k], t1 = (b - point[k]) / dir[k];
+          tMin = Math.max(tMin, Math.min(t0, t1));
+          tMax = Math.min(tMax, Math.max(t0, t1));
+          if (tMin > tMax) { miss = true; break; }
+        }
+        if (miss) continue;
+      }
+      for (const [i0, i1, i2] of ft.tris) {
+        const v0 = ft.verts3[i0], v1 = ft.verts3[i1], v2 = ft.verts3[i2];
+        const e1 = sub(v1, v0), e2 = sub(v2, v0);
+        const h = cross(dir, e2);
+        const det = dot(e1, h);
+        if (Math.abs(det) < 1e-14) continue;
+        const inv = 1 / det;
+        const s = sub(point, v0);
+        const u = inv * dot(s, h);
+        if (u < 0 || u > 1) continue;
+        const q = cross(s, e1);
+        const v = inv * dot(dir, q);
+        if (v < 0 || u + v > 1) continue;
+        const t = inv * dot(e2, q);
+        if (t > 1e-9) triHits.push(t);
+      }
+    }
+    triHits.sort((a, b) => a - b);
+    let count = 0;
+    for (let i = 0; i < triHits.length; i++) {
+      if (i === 0 || triHits[i] - triHits[i - 1] > 1e-7) count++;
+    }
+    if ((count & 1) === 1) insideVotes++;
   }
-  return (count & 1) === 1;
+  return insideVotes >= 2;
+}
+
+interface DihedralUse {
+  readonly idx: number;
+  readonly inward3: P3;
+  readonly normal3: P3;
+}
+
+interface DihedralIncident {
+  readonly idx: number;
+  readonly theta: number;
+  readonly incSign: 1 | -1; // half-face (+incSign) faces toward increasing theta (next in cyclic order)
+}
+
+/** Sort half-face uses around an edge in CCW radial dihedral order around edge tangent `Te`. */
+function sortEdgeIncidents(
+  eRec: CanonicalTopology['edges'][number],
+  uses: readonly DihedralUse[],
+): DihedralIncident[] {
+  const [et0, et1] = curveDomain(eRec.curve);
+  const Te = curveTangentAt(eRec.curve, (et0 + et1) * 0.5);
+  const alt = Math.abs(Te[0]) < 0.8 ? ALT_AXIS_X : ALT_AXIS_Y;
+  const U = unit(cross(alt, Te));
+  const V = unit(cross(Te, U));
+  const incidents: DihedralIncident[] = [];
+  for (const u of uses) {
+    const wProj = sub(u.inward3, scaleVec(Te, dot(u.inward3, Te)));
+    const W = len(wProj) > 1e-12 ? unit(wProj) : U;
+    const theta = Math.atan2(dot(W, V), dot(W, U));
+    const cwTest = dot(u.normal3, cross(Te, W));
+    incidents.push({ idx: u.idx, theta, incSign: cwTest >= 0 ? 1 : -1 });
+  }
+  incidents.sort((a, b) => a.theta - b.theta);
+  return incidents;
 }
 
 /** Build full arrangement graph across inputs, peel open boundary fins, and extract all enclosed minimal 3D cells. */
@@ -233,30 +283,65 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   // First pass: estimate geometric extent from B-rep inputs so infinite planes can be bounded tightly past everything.
   const bMin: P3 = [Infinity, Infinity, Infinity];
   const bMax: P3 = [-Infinity, -Infinity, -Infinity];
+  const growPoint = (p: Point) => {
+    if (p[0] < bMin[0]) bMin[0] = p[0]; if (p[0] > bMax[0]) bMax[0] = p[0];
+    if (p[1] < bMin[1]) bMin[1] = p[1]; if (p[1] > bMax[1]) bMax[1] = p[1];
+    if (p[2] < bMin[2]) bMin[2] = p[2]; if (p[2] > bMax[2]) bMax[2] = p[2];
+  };
   const growBrep = (brep: Brep) => {
-    for (const v of brep.vertices) {
-      bMin[0] = Math.min(bMin[0], v.point[0]); bMin[1] = Math.min(bMin[1], v.point[1]); bMin[2] = Math.min(bMin[2], v.point[2]);
-      bMax[0] = Math.max(bMax[0], v.point[0]); bMax[1] = Math.max(bMax[1], v.point[1]); bMax[2] = Math.max(bMax[2], v.point[2]);
-    }
-    for (const e of brep.edges) {
-      for (const cp of e.curve.controlPoints) {
-        bMin[0] = Math.min(bMin[0], cp[0]); bMin[1] = Math.min(bMin[1], cp[1]); bMin[2] = Math.min(bMin[2], cp[2]);
-        bMax[0] = Math.max(bMax[0], cp[0]); bMax[1] = Math.max(bMax[1], cp[1]); bMax[2] = Math.max(bMax[2], cp[2]);
-      }
-    }
+    for (const v of brep.vertices) growPoint(v.point);
+    for (const e of brep.edges) for (const cp of e.curve.controlPoints) growPoint(cp);
   };
   let hasBrep = false;
-  for (const inp of inputs) {
+  const planeInfos: { ti: number; id: string; o: Point; n: P3 }[] = [];
+  for (let ti = 0; ti < inputs.length; ti++) {
+    const inp = inputs[ti];
     if (inp.kind === 'brep') { growBrep(inp.brep); hasBrep = true; }
     else {
-      bMin[0] = Math.min(bMin[0], inp.origin[0]); bMin[1] = Math.min(bMin[1], inp.origin[1]); bMin[2] = Math.min(bMin[2], inp.origin[2]);
-      bMax[0] = Math.max(bMax[0], inp.origin[0]); bMax[1] = Math.max(bMax[1], inp.origin[1]); bMax[2] = Math.max(bMax[2], inp.origin[2]);
+      const nLen = len(inp.normal);
+      if (!(nLen > 1e-12)) throw new BoundaryFillError('INPUT', `plane #${ti} normal cannot be zero`);
+      planeInfos.push({ ti, id: inp.id ?? `${id}_p${ti}`, o: inp.origin, n: scaleVec(inp.normal, 1 / nLen) });
     }
   }
-  const scale = hasBrep ? Math.max(10, len(sub(bMax, bMin))) : 200;
-  const tol = Math.max(options.tolerance ?? 0, linearToleranceMM(scale));
-  const span = Math.max(50, scale * 2.5);
-  const center: P3 = hasBrep ? scaleVec(add(bMin, bMax), 0.5) : [0, 0, 0];
+  // Intersect triples of non-coplanar planes to locate pure-plane enclosed cells anywhere in space.
+  let hasTriple = false;
+  const maxPlaneTriples = Math.min(planeInfos.length, 32);
+  for (let i = 0; i < maxPlaneTriples; i++) {
+    const p1 = planeInfos[i], d1 = dot(p1.n, p1.o);
+    for (let j = i + 1; j < maxPlaneTriples; j++) {
+      const p2 = planeInfos[j], d2 = dot(p2.n, p2.o);
+      const n23_base = cross(p1.n, p2.n);
+      if (len(n23_base) <= 1e-6) continue;
+      for (let k = j + 1; k < maxPlaneTriples; k++) {
+        const p3 = planeInfos[k], d3 = dot(p3.n, p3.o);
+        const n2x3 = cross(p2.n, p3.n);
+        const det = dot(p1.n, n2x3);
+        if (Math.abs(det) <= 1e-3) continue;
+        const n3x1 = cross(p3.n, p1.n);
+        const n1x2 = n23_base;
+        growPoint([
+          (d1 * n2x3[0] + d2 * n3x1[0] + d3 * n1x2[0]) / det,
+          (d1 * n2x3[1] + d2 * n3x1[1] + d3 * n1x2[1]) / det,
+          (d1 * n2x3[2] + d2 * n3x1[2] + d3 * n1x2[2]) / det,
+        ]);
+        hasTriple = true;
+      }
+    }
+  }
+  if (hasBrep && !hasTriple) {
+    const brepCenter = scaleVec(add(bMin, bMax), 0.5);
+    for (const p of planeInfos) {
+      growPoint(sub(brepCenter, scaleVec(p.n, dot(sub(brepCenter, p.o), p.n))));
+    }
+  } else if (!hasBrep && !hasTriple) {
+    for (const p of planeInfos) growPoint(p.o);
+  }
+  const hasBounds = bMin[0] <= bMax[0];
+  const extentLen = hasBounds ? len(sub(bMax, bMin)) : 0;
+  const coordScale = hasBounds ? Math.max(10, extentLen, geometryScaleMM([bMin, bMax])) : 200;
+  const tol = Math.max(options.tolerance ?? 0, linearToleranceMM(coordScale));
+  const span = Math.max(50, extentLen * 2.5);
+  const center: P3 = hasBounds ? scaleVec(add(bMin, bMax), 0.5) : [0, 0, 0];
 
   const faceEntries: { face: GFace; tool: number }[] = [];
   const solidToolFaces = new Map<number, SubdividedPiece[]>();
@@ -272,14 +357,12 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
         solidToolIndices.push(ti);
         solidToolFaces.set(ti, subdivideGFaces(converted.map(c => ({ face: c.face, tool: ti })), tol));
       }
-    } else {
-      const nLen = len(inp.normal);
-      if (!(nLen > 1e-12)) throw new BoundaryFillError('INPUT', `plane #${ti} normal cannot be zero`);
-      const n = scaleVec(inp.normal, 1 / nLen);
-      // Center the bounded plane patch around the projection of `center` onto the plane so all solids are covered.
-      const projCenter = sub(center, scaleVec(n, dot(sub(center, inp.origin), n)));
-      faceEntries.push({ face: boundedPlaneGFace(inp.id ?? `${id}_p${ti}`, projCenter, n, span, ti), tool: ti });
     }
+  }
+  for (const p of planeInfos) {
+    // Center the bounded plane patch around the projection of `center` onto the plane so all solids/cells are covered.
+    const projCenter = sub(center, scaleVec(p.n, dot(sub(center, p.o), p.n)));
+    faceEntries.push({ face: boundedPlaneGFace(p.id, projCenter, p.n, span, p.ti), tool: p.ti });
   }
 
   // Pairwise surface-surface intersection between faces from distinct tools (and within same multi-sheet tool if separate faces).
@@ -298,18 +381,31 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   const topo0 = buildCanonicalTopology(id, rawPieces, tol);
 
   // Deduplicate duplicate/coincident pieces (e.g. coplanar box face and capping plane) that share identical edge sets.
-  const sigMap = new Map<string, number>();
+  const sigMap = new Map<string, number[]>();
   const uniqueMask = new Array<boolean>(rawPieces.length).fill(true);
+  const dupTol = Math.max(tol * 100, 1e-4);
   for (let pi = 0; pi < rawPieces.length; pi++) {
     const edgeSet = topo0.pieceLoops[pi].flat().map(u => u.edgeIdx).sort((a, b) => a - b).join(',');
-    if (sigMap.has(edgeSet)) {
-      const prevIdx = sigMap.get(edgeSet)!;
-      if (len(sub(rawPieces[pi].point3, rawPieces[prevIdx].point3)) <= tol * 100) {
+    const cands = sigMap.get(edgeSet);
+    let duplicate = false;
+    if (cands) {
+      for (const prevIdx of cands) {
+        if (Math.abs(dot(rawPieces[pi].normal3, rawPieces[prevIdx].normal3)) <= 0.99) continue;
+        const uv = to2(rawPieces[prevIdx].face, rawPieces[pi].point3);
+        const proj = to3(rawPieces[prevIdx].face, uv);
+        if (len(sub(proj, rawPieces[pi].point3)) <= dupTol && locateInRegion(uv, rawPieces[prevIdx].region, dupTol) !== 'out') {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
         uniqueMask[pi] = false;
         continue;
       }
+      cands.push(pi);
+    } else {
+      sigMap.set(edgeSet, [pi]);
     }
-    sigMap.set(edgeSet, pi);
   }
   const pieces = rawPieces.filter((_, i) => uniqueMask[i]);
   const topo = pieces.length === rawPieces.length ? topo0 : buildCanonicalTopology(id, pieces, tol);
@@ -366,50 +462,23 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
     if (ra !== rb) parent[rb] = ra;
   };
 
-  interface EdgeIncident {
-    readonly pi: number;
-    readonly theta: number;
-    readonly incSign: 1 | -1; // half-face (+incSign) faces toward increasing theta (next in cyclic order)
-  }
-
   for (let ei = 0; ei < topo.edges.length; ei++) {
     const eRec = topo.edges[ei];
-    const usesAtEdge: { pi: number; inward3: P3 }[] = [];
+    const usesAtEdge: DihedralUse[] = [];
     for (const pi of edgePieces[ei]) {
       if (!activePiece[pi]) continue;
       for (const r of topo.pieceLoops[pi]) for (const u of r) {
-        if (u.edgeIdx === ei) usesAtEdge.push({ pi, inward3: u.inward3 });
+        if (u.edgeIdx === ei) usesAtEdge.push({ idx: pi, inward3: u.inward3, normal3: u.normal3 });
       }
     }
     if (usesAtEdge.length < 2) continue;
-    // Remove exact duplicate entries on same (pi, inward3)? Usually 1 unless seam edge used twice.
-    const [et0, et1] = curveDomain(eRec.curve);
-    const Te = curveTangentAt(eRec.curve, (et0 + et1) * 0.5);
-    const axisFrame = (() => {
-      const alt: P3 = Math.abs(Te[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-      const U = unit(cross(alt, Te));
-      const V = unit(cross(Te, U));
-      return { U, V };
-    })();
-
-    const incidents: EdgeIncident[] = usesAtEdge.map(u => {
-      // Project inward3 orthogonal to Te cleanly.
-      const wProj = sub(u.inward3, scaleVec(Te, dot(u.inward3, Te)));
-      const W = len(wProj) > 1e-12 ? unit(wProj) : axisFrame.U;
-      const theta = Math.atan2(dot(W, axisFrame.V), dot(W, axisFrame.U));
-      const normalPlus = pieces[u.pi].normal3;
-      const cwTest = dot(normalPlus, cross(Te, W));
-      const incSign: 1 | -1 = cwTest >= 0 ? 1 : -1;
-      return { pi: u.pi, theta, incSign };
-    });
-
-    incidents.sort((a, b) => a.theta - b.theta);
+    const incidents = sortEdgeIncidents(eRec, usesAtEdge);
     const k = incidents.length;
     for (let idx = 0; idx < k; idx++) {
       const cur = incidents[idx];
       const nxt = incidents[(idx + 1) % k];
-      const curHF = cur.pi * 2 + (cur.incSign > 0 ? 0 : 1);
-      const nxtHF = nxt.pi * 2 + (-nxt.incSign > 0 ? 0 : 1);
+      const curHF = cur.idx * 2 + (cur.incSign > 0 ? 0 : 1);
+      const nxtHF = nxt.idx * 2 + (-nxt.incSign > 0 ? 0 : 1);
       if (hfActive[curHF] && hfActive[nxtHF]) {
         unite(curHF, nxtHF);
       }
@@ -426,7 +495,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
     else comps.set(r, [hf]);
   }
 
-  const pieceMoments = pieces.map((p, pi) => (activePiece[pi] ? pieceMeshMoments(p, tol) : null));
+  const pieceMoments = pieces.map((p, pi) => (activePiece[pi] ? pieceMeshMoments(p) : null));
   const rawCells: HalfFaceCell[] = [];
 
   for (const members of comps.values()) {
@@ -456,7 +525,6 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
 
     let vol = 0, area = 0;
     let vx = 0, vy = 0, vz = 0;
-    let ax = 0, ay = 0, az = 0;
     const min: P3 = [Infinity, Infinity, Infinity];
     const max: P3 = [-Infinity, -Infinity, -Infinity];
     for (const hf of members) {
@@ -468,9 +536,6 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
       vy += side * m.volMoment[1];
       vz += side * m.volMoment[2];
       area += m.area;
-      ax += m.areaMoment[0];
-      ay += m.areaMoment[1];
-      az += m.areaMoment[2];
       min[0] = Math.min(min[0], m.min[0]); min[1] = Math.min(min[1], m.min[1]); min[2] = Math.min(min[2], m.min[2]);
       max[0] = Math.max(max[0], m.max[0]); max[1] = Math.max(max[1], m.max[1]); max[2] = Math.max(max[2], m.max[2]);
     }
@@ -524,9 +589,12 @@ function resolveCellSelection(arr: Arrangement, select: BoundaryFillSelect): num
     if (!added.length) throw new BoundaryFillError('GEOMETRY', 'no newly added enclosed cells outside input solids');
     return added;
   }
+  if (!select || typeof select !== 'object') {
+    throw new BoundaryFillError('INPUT', 'select must be "largest", "all", "outer-added", { indices }, or { seedPoints }');
+  }
   if ('indices' in select) {
+    if (!Array.isArray(select.indices) || !select.indices.length) throw new BoundaryFillError('INPUT', 'cellIndices cannot be empty');
     const uniq = [...new Set(select.indices)];
-    if (!uniq.length) throw new BoundaryFillError('INPUT', 'cellIndices cannot be empty');
     for (const idx of uniq) {
       if (!Number.isInteger(idx) || idx < 0 || idx >= cells.length) {
         throw new BoundaryFillError('SELECTION', `cell index ${idx} out of range [0..${cells.length - 1}]`);
@@ -534,32 +602,34 @@ function resolveCellSelection(arr: Arrangement, select: BoundaryFillSelect): num
     }
     return uniq;
   }
+  if (!('seedPoints' in select) || !Array.isArray(select.seedPoints) || !select.seedPoints.length) {
+    throw new BoundaryFillError('INPUT', 'seedPoints cannot be empty');
+  }
   // Seed points: classify point against each cell's half-faces!
-  if (!select.seedPoints.length) throw new BoundaryFillError('INPUT', 'seedPoints cannot be empty');
   const chosen = new Set<number>();
   for (const pt of select.seedPoints) {
-    let best = -1;
-    let bestDist = Infinity;
+    if (!Array.isArray(pt) || pt.length !== 3 || !pt.every(n => typeof n === 'number' && Number.isFinite(n))) {
+      throw new BoundaryFillError('INPUT', 'each seedPoint must be a finite [x, y, z] point');
+    }
+    const seedPt: Point = [pt[0], pt[1], pt[2]];
+    let matched = false;
     for (let ci = 0; ci < cells.length; ci++) {
       const c = cells[ci];
       if (
-        pt[0] >= c.bounds.min[0] - arr.tol && pt[0] <= c.bounds.max[0] + arr.tol &&
-        pt[1] >= c.bounds.min[1] - arr.tol && pt[1] <= c.bounds.max[1] + arr.tol &&
-        pt[2] >= c.bounds.min[2] - arr.tol && pt[2] <= c.bounds.max[2] + arr.tol
+        seedPt[0] >= c.bounds.min[0] - arr.tol && seedPt[0] <= c.bounds.max[0] + arr.tol &&
+        seedPt[1] >= c.bounds.min[1] - arr.tol && seedPt[1] <= c.bounds.max[1] + arr.tol &&
+        seedPt[2] >= c.bounds.min[2] - arr.tol && seedPt[2] <= c.bounds.max[2] + arr.tol
       ) {
         const cellFaces = c.halfFaces.map(hf => arr.pieces[hf >> 1]);
-        if (isPointInsideBrep(pt, cellFaces, arr.tol)) {
+        if (isPointInsideBrep(seedPt, cellFaces, arr.tol)) {
           chosen.add(ci);
-          best = ci;
+          matched = true;
           break;
         }
       }
-      const d = len(sub(pt, c.centroid));
-      if (d < bestDist) { bestDist = d; best = ci; }
     }
-    if (!chosen.has(best) && best >= 0) {
-      // Only accept nearest fallback if strictly requested inside its bounds
-      throw new BoundaryFillError('SELECTION', `seed point (${pt.map(v => +v.toFixed(2)).join(', ')}) does not lie inside any enclosed cell`);
+    if (!matched) {
+      throw new BoundaryFillError('SELECTION', `seed point (${seedPt.map(v => +v.toFixed(2)).join(', ')}) does not lie inside any enclosed cell`);
     }
   }
   return [...chosen];
@@ -633,8 +703,8 @@ export function boundaryFillSolid(
     const baseRings = arr.topo.pieceLoops[pieceIdx];
     const oriented = baseRings.map(ring =>
       side > 0
-        ? ring.map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense }))
-        : reverseArr(ring).map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense === 'forward' ? ('reversed' as const) : ('forward' as const) })),
+        ? ring.map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense, inward3: u.inward3, normal3: u.normal3 }))
+        : reverseArr(ring).map(u => ({ edgeIdx: u.edgeIdx, sense: u.sense === 'forward' ? ('reversed' as const) : ('forward' as const), inward3: u.inward3, normal3: u.normal3 })),
     );
     for (const ring of oriented) for (const u of ring) {
       const list = edgeToKept.get(u.edgeIdx);
@@ -644,16 +714,35 @@ export function boundaryFillSolid(
     return oriented;
   });
 
-  // Connectivity BFS across shared kept edges to separate outer shells & inner cavity shells cleanly.
+  // Connectivity via dihedral wedge pairing at non-manifold edges (e.g. diagonal checkerboard cells touching along an edge).
   const kRoot = Array.from({ length: keptHalfFaces.length }, (_, i) => i);
   const findShell = (x: number): number => {
     while (kRoot[x] !== x) x = kRoot[x] = kRoot[kRoot[x]];
     return x;
   };
-  for (const inc of edgeToKept.values()) {
-    for (let i = 1; i < inc.length; i++) {
-      const a = findShell(inc[0]), b = findShell(inc[i]);
-      if (a !== b) kRoot[b] = a;
+  const uniteShell = (a: number, b: number): void => {
+    const ra = findShell(a), rb = findShell(b);
+    if (ra !== rb) kRoot[rb] = ra;
+  };
+  for (const [edgeIdx, inc] of edgeToKept) {
+    if (inc.length === 2) {
+      uniteShell(inc[0], inc[1]);
+    } else if (inc.length > 2) {
+      const uses: DihedralUse[] = [];
+      for (const ki of inc) {
+        for (const ring of keptLoops[ki]) for (const u of ring) {
+          if (u.edgeIdx === edgeIdx) uses.push({ idx: ki, inward3: u.inward3, normal3: u.normal3 });
+        }
+      }
+      const incidents = sortEdgeIncidents(arr.topo.edges[edgeIdx], uses);
+      for (let i = 0; i < incidents.length; i++) {
+        const cur = incidents[i];
+        const nxt = incidents[(i + 1) % incidents.length];
+        // Solid lies inside wedge (cur -> nxt) when cur faces -theta and nxt faces +theta.
+        if (keptHalfFaces[cur.idx].side === -cur.incSign && keptHalfFaces[nxt.idx].side === nxt.incSign) {
+          uniteShell(cur.idx, nxt.idx);
+        }
+      }
     }
   }
   const shellsByRoot = new Map<number, number[]>();
@@ -663,9 +752,69 @@ export function boundaryFillSolid(
     if (arrK) arrK.push(ki);
     else shellsByRoot.set(r, [ki]);
   }
+  const shellIndexOfKept = new Int32Array(keptHalfFaces.length);
+  const shellGroups = [...shellsByRoot.values()];
+  for (let si = 0; si < shellGroups.length; si++) {
+    for (const ki of shellGroups[si]) shellIndexOfKept[ki] = si;
+  }
 
-  const usedEdges = new Set<number>();
-  const usedVerts = new Set<number>();
+  // When distinct shells/bodies touch along a shared edge or vertex, clone per-shell edge/vertex records so every shell stays manifold.
+  const edgeShellSets = new Map<number, Set<number>>();
+  const vertShellSets = new Map<number, Set<number>>();
+  for (let ki = 0; ki < keptHalfFaces.length; ki++) {
+    const si = shellIndexOfKept[ki];
+    for (const ring of keptLoops[ki]) for (const u of ring) {
+      let es = edgeShellSets.get(u.edgeIdx);
+      if (!es) { es = new Set(); edgeShellSets.set(u.edgeIdx, es); }
+      es.add(si);
+      const eRec = arr.topo.edges[u.edgeIdx];
+      for (const vi of [eRec.v0, eRec.v1]) {
+        let vs = vertShellSets.get(vi);
+        if (!vs) { vs = new Set(); vertShellSets.set(vi, vs); }
+        vs.add(si);
+      }
+    }
+  }
+  const vertexOutByKey = new Map<string, BrepVertexInput>();
+  const vertIdFor = (vi: number, si: number): string => {
+    const multi = (vertShellSets.get(vi)?.size ?? 0) > 1;
+    const key = multi ? `${vi}@${si}` : `${vi}`;
+    if (!vertexOutByKey.has(key)) {
+      const base = arr.topo.vertices[vi];
+      vertexOutByKey.set(key, {
+        id: multi ? `${base.id}_s${si}` : base.id,
+        point: base.point,
+        tolerance: base.tolerance,
+      });
+    }
+    return vertexOutByKey.get(key)!.id;
+  };
+  const edgeOutByKey = new Map<string, BrepEdgeInput>();
+  const edgeIdFor = (ei: number, si: number): string => {
+    const multi = (edgeShellSets.get(ei)?.size ?? 0) > 1;
+    const key = multi ? `${ei}@${si}` : `${ei}`;
+    if (!edgeOutByKey.has(key)) {
+      const base = arr.topo.edges[ei];
+      const eid = multi ? `${base.id}_s${si}` : base.id;
+      const curve = multi ? {
+        kind: base.curve.kind,
+        id: eid,
+        degree: base.curve.degree,
+        knots: base.curve.knots,
+        controlPoints: base.curve.controlPoints,
+        weights: base.curve.weights,
+      } : base.curve;
+      edgeOutByKey.set(key, {
+        id: eid,
+        name: eid,
+        curve,
+        vertices: [vertIdFor(base.v0, si), vertIdFor(base.v1, si)],
+        tolerance: base.tolerance,
+      });
+    }
+    return edgeOutByKey.get(key)!.id;
+  };
+
   const nameCounts = new Map<string, number>();
   const uniqueFaceName = (base: string): string => {
     const n = (nameCounts.get(base) ?? 0) + 1;
@@ -674,12 +823,8 @@ export function boundaryFillSolid(
   };
   const builtFacesPerKept: BrepFaceInput[] = keptHalfFaces.map(({ pieceIdx, side }, ki) => {
     const piece = arr.pieces[pieceIdx];
+    const si = shellIndexOfKept[ki];
     const rings = keptLoops[ki];
-    for (const ring of rings) for (const u of ring) {
-      usedEdges.add(u.edgeIdx);
-      usedVerts.add(arr.topo.edges[u.edgeIdx].v0);
-      usedVerts.add(arr.topo.edges[u.edgeIdx].v1);
-    }
     const fitted = fitSurfaceForPiece(`${arr.id}_s${ki}`, piece.face.surf, side, rings, arr.topo.edges, piece.origFace);
     return buildFaceInput(
       `${arr.id}_f${ki}`,
@@ -689,16 +834,16 @@ export function boundaryFillSolid(
       fitted.analytic,
       rings.map((r, li) => ({
         kind: li === 0 ? ('outer' as const) : ('inner' as const),
-        uses: r.map(u => ({ edge: arr.topo.edges[u.edgeIdx].id, sense: u.sense })),
+        uses: r.map(u => ({ edge: edgeIdFor(u.edgeIdx, si), sense: u.sense })),
       })),
     );
   });
 
   // Separate outer shells (positive signed volume) and cavity shells (negative signed volume).
-  const shellInfos = [...shellsByRoot.values()].map(members => {
+  const shellInfos = shellGroups.map(members => {
     let signedVol = 0;
     for (const ki of members) {
-      const m = pieceMeshMoments(arr.pieces[keptHalfFaces[ki].pieceIdx], arr.tol);
+      const m = pieceMeshMoments(arr.pieces[keptHalfFaces[ki].pieceIdx]);
       signedVol += keptHalfFaces[ki].side * m.signedVol;
     }
     return { members, signedVol };
@@ -744,14 +889,8 @@ export function boundaryFillSolid(
     };
   });
 
-  const vertices: BrepVertexInput[] = [...usedVerts].map(vi => arr.topo.vertices[vi]);
-  const edges: BrepEdgeInput[] = [...usedEdges].map(ei => ({
-    id: arr.topo.edges[ei].id,
-    name: arr.topo.edges[ei].id,
-    curve: arr.topo.edges[ei].curve,
-    vertices: [arr.topo.vertices[arr.topo.edges[ei].v0].id, arr.topo.vertices[arr.topo.edges[ei].v1].id],
-    tolerance: arr.topo.edges[ei].tolerance,
-  }));
+  const vertices: BrepVertexInput[] = [...vertexOutByKey.values()];
+  const edges: BrepEdgeInput[] = [...edgeOutByKey.values()];
 
   const brep = buildBrep({
     source: { family: 'boundary-fill', id: arr.id },

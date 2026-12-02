@@ -4,7 +4,7 @@
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import {
   curveDomain, curveEvaluator, evaluateCurve, evaluateSurface,
-  surfaceD1Into, surfaceDomain, surfaceEvaluator, validateCurve, validateSurface,
+  surfaceD1Into, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -12,11 +12,11 @@ import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { intersectPatches, type Patch } from '../intersect/surface-intersection.js';
 import type { Curve, Point, Surface } from '../types.js';
 import {
-  arcAt, canonicalFrame, normalOut, nurbsNormal, nurbsParam, paramAt, surfaceOf,
+  arcAt, canonicalFrame, normalOut, nurbsParam, paramAt, surfaceOf,
   to2, to3, to3Extended, TWO_PI, wrap,
   type Curve3, type Cylinder, type GFace, type Nurbs, type P3, type Plane, type Surf,
 } from './analytic-surface.js';
-import { analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from './analytic-descriptor.js';
+import { analyticCylinder, analyticPlane } from './analytic-descriptor.js';
 import {
   BrepError, buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace,
   type AnalyticSurfaceDescriptor, type Brep, type BrepBuildInput,
@@ -778,7 +778,8 @@ export function boundedPlaneGFace(
   toolTag = 1,
 ): GFace {
   const n = unit(normal);
-  const { e1, e2 } = canonicalFrame(n);
+  const { e1 } = canonicalFrame(n);
+  const e2 = unit(cross(n, e1));
   const surf: Plane = { kind: 'plane', o: origin, n, e1, e2 };
   const s = Math.max(10, halfExtent);
   const p0: XY = [-s, -s], p1: XY = [s, -s], p2: XY = [s, s], p3: XY = [-s, s];
@@ -955,12 +956,23 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     fa.cuts.push(curve3ToSegment2(fa, k, tol));
     fb.cuts.push(curve3ToSegment2(fb, k, tol));
   };
+  const ovMinX = Math.max(fa.min[0], fb.min[0]) - pad;
+  const ovMinY = Math.max(fa.min[1], fb.min[1]) - pad;
+  const ovMinZ = Math.max(fa.min[2], fb.min[2]) - pad;
+  const ovMaxX = Math.min(fa.max[0], fb.max[0]) + pad;
+  const ovMaxY = Math.min(fa.max[1], fb.max[1]) + pad;
+  const ovMaxZ = Math.min(fa.max[2], fb.max[2]) + pad;
+  const ovMid: P3 = [(ovMinX + ovMaxX) * 0.5, (ovMinY + ovMaxY) * 0.5, (ovMinZ + ovMaxZ) * 0.5];
+  const ovDiag = Math.hypot(ovMaxX - ovMinX, ovMaxY - ovMinY, ovMaxZ - ovMinZ);
   const lineCuts = (p: P3, d: P3) => {
-    const ia = intervalsOnGFace(fa, { kind: 'line', p, d, lo: -span, hi: span }, tol);
+    const d2 = dot(d, d);
+    const pRef = d2 > 0 ? add(p, scale(d, dot(sub(ovMid, p), d) / d2)) : p;
+    const halfSpan = Math.max(span, d2 > 0 ? ovDiag / Math.sqrt(d2) : span);
+    const ia = intervalsOnGFace(fa, { kind: 'line', p: pRef, d, lo: -halfSpan, hi: halfSpan }, tol);
     if (!ia.length) return;
-    const ib = intervalsOnGFace(fb, { kind: 'line', p, d, lo: -span, hi: span }, tol);
+    const ib = intervalsOnGFace(fb, { kind: 'line', p: pRef, d, lo: -halfSpan, hi: halfSpan }, tol);
     for (const [lo, hi] of overlapIntervals(ia, ib)) {
-      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: add(p, scale(d, lo)), q: add(p, scale(d, hi)) });
+      if ((hi - lo) * len(d) > tol) addCut({ kind: 'line', p: add(pRef, scale(d, lo)), q: add(pRef, scale(d, hi)) });
     }
   };
   const circleCuts = (c: P3, n: P3, e1: P3, r: number, lo: number) => {
@@ -1167,6 +1179,8 @@ export interface PieceLoopUse {
   readonly sense: 'forward' | 'reversed';
   /** Inward unit tangent vector of the piece orthogonal to edge tangent at edge midpoint. */
   readonly inward3: P3;
+  /** Outward surface normal of the piece at the edge midpoint. */
+  readonly normal3: P3;
 }
 
 export interface CanonicalTopology {
@@ -1365,7 +1379,14 @@ export function buildCanonicalTopology(
       for (const ei of cands) {
         const rec = edges[ei];
         if (len(sub(rec.mid3, mid)) <= snapTol) {
-          return { edgeIdx: ei, sense: rec.v0 === v0 && rec.v1 === v1 ? 'forward' : 'reversed' };
+          let sameDir = rec.v0 === v0 && rec.v1 === v1;
+          if (v0 === v1) {
+            const [rt0, rt1] = curveDomain(rec.curve);
+            const rTan = curveTangentAt(rec.curve, (rt0 + rt1) * 0.5);
+            const kTan = sub(curve3Point(k, 0.51), curve3Point(k, 0.49));
+            sameDir = dot(rTan, kTan) >= 0;
+          }
+          return { edgeIdx: ei, sense: sameDir ? 'forward' : 'reversed' };
         }
       }
     }
@@ -1399,15 +1420,18 @@ export function buildCanonicalTopology(
           if (v0 === v1 && len(sub(curve3Point(subK, 0.5), vertices[v0].point)) <= mergeTol) continue;
           const { edgeIdx, sense } = ensureEdge(v0, v1, subK);
           const edgeMid = curve3Point(subK, 0.5);
+          const edgeNormRaw = normalOut(p.face, edgeMid);
+          const edgeNorm = len(edgeNormRaw) > 1e-12 ? unit(edgeNormRaw) : p.normal3;
           const dEnd = curve3Point(subK, 0.51);
           const dStart = curve3Point(subK, 0.49);
           const tanSub = unit(sub(dEnd, dStart));
-          // Piece normal is p.normal3 and segment traverses CCW around outer material -> inward = p.normal3 x tanSub.
-          const inward = cross(p.normal3, tanSub);
+          // Piece normal is edgeNorm and segment traverses CCW around outer material -> inward = edgeNorm x tanSub.
+          const inward = cross(edgeNorm, tanSub);
           ringOut.push({
             edgeIdx,
             sense,
             inward3: len(inward) > 1e-12 ? unit(inward) : FALLBACK_DIR_X,
+            normal3: edgeNorm,
           });
         }
       }

@@ -5,6 +5,7 @@ import { commandById, type Ctx, type Values } from '../src/app/commands';
 import { ruledSurfaceCommand } from '../src/app/freeformSurfaceCommands';
 import { CHAT_COMMANDS } from '../src/chat/part/features';
 import { checkNode } from '../src/chat/features';
+import { dispatchTool, type ChatState } from '../src/chat/tools';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, featureLabel, leafBodies, parentsOf, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc, exportStudioStep, type BodyResult } from '../src/engine/evaluate';
@@ -224,4 +225,95 @@ test('interactive commands, trim-surface body preservation, DAG parents, and val
   assert.ok(badRuled && badRuled.includes('length'));
   const badFill = checkNode({ kind: 'boundary-fill', version: 1, tools: [{ kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1] }] } as unknown as ModelNode, trimDoc.nodes, {});
   assert.ok(badFill && badFill.includes('at least 2'));
+  const badFillSelect = checkNode({
+    kind: 'boundary-fill',
+    version: 1,
+    tools: [
+      { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1] },
+      { kind: 'plane', origin: [0, 0, 10], normal: [0, 0, 1] },
+    ],
+    select: { seedPoints: [] },
+  } as unknown as ModelNode, trimDoc.nodes, {});
+  assert.ok(badFillSelect && badFillSelect.includes('seedPoints'));
+});
+
+test('#1293: 7-plane boundary-fill partition cells, .bcad roundtrip, controls, and refusal body preservation', async () => {
+  const box6Tools = [
+    { kind: 'plane' as const, id: 'xmin', origin: [0, 0, 0] as [number, number, number], normal: [-1, 0, 0] as [number, number, number] },
+    { kind: 'plane' as const, id: 'ymin', origin: [0, 0, 0] as [number, number, number], normal: [0, -1, 0] as [number, number, number] },
+    { kind: 'plane' as const, id: 'zmin', origin: [0, 0, 0] as [number, number, number], normal: [0, 0, -1] as [number, number, number] },
+    { kind: 'plane' as const, id: 'xmax', origin: [10, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] },
+    { kind: 'plane' as const, id: 'ymax', origin: [0, 20, 0] as [number, number, number], normal: [0, 1, 0] as [number, number, number] },
+    { kind: 'plane' as const, id: 'zmax', origin: [0, 0, 30] as [number, number, number], normal: [0, 0, 1] as [number, number, number] },
+  ];
+  const box7Tools = [
+    ...box6Tools,
+    { kind: 'plane' as const, id: 'divide', origin: [4, 0, 0] as [number, number, number], normal: [1, 0, 0] as [number, number, number] },
+  ];
+
+  // inspectStudioBoundaryFillCells discovers both cells
+  const cells7 = inspectStudioBoundaryFillCells(emptyDoc(), box7Tools);
+  assert.equal(cells7.length, 2);
+  assert.ok(Math.abs(cells7[0].volume - 3600) < 1e-4);
+  assert.ok(Math.abs(cells7[1].volume - 2400) < 1e-4);
+
+  // Control: 6-plane box -> 6000 mm^3, area 2200 mm^2, centroid [5, 10, 15], strict valid
+  const doc6 = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box6Tools, select: 'largest' });
+  const b6 = evalBodies(doc6);
+  assert.equal(b6.length, 1);
+  assert.ok(Math.abs((b6[0].volume ?? 0) - 6000) < 1e-4);
+  assert.ok(Math.abs((b6[0].area ?? 0) - 2200) < 1e-4);
+  assert.ok(Math.abs((b6[0].centroid?.[0] ?? 0) - 5) < 1e-4);
+
+  // 7-plane seedPoints [[2, 10, 15]] -> left cell 2400 mm^3, strict valid, .bcad save/open roundtrip
+  const docLeft = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: { seedPoints: [[2, 10, 15]] } });
+  const leftBodies = evalBodies(docLeft);
+  assert.equal(leftBodies.length, 1);
+  assert.ok(Math.abs((leftBodies[0].volume ?? 0) - 2400) < 1e-4);
+  assert.equal(leftBodies[0].topology?.kind, 'solid');
+  const partLeft = evaluateCadPart(toPartDocument(docLeft));
+  assert.equal(checkBrep(partLeft.outputs[0].brep, { strict: true }).valid, true);
+
+  const bcadBytes = encodeStudioFile(docLeft);
+  const opened = await readStudioFile(bcadBytes);
+  assert.ok('doc' in opened);
+  const parsed = readStudioDoc(JSON.stringify(opened.doc));
+  assert.ok('doc' in parsed);
+  const reopenedBodies = evalBodies(parsed.doc);
+  assert.ok(Math.abs((reopenedBodies[0].volume ?? 0) - 2400) < 1e-4);
+
+  // 7-plane seedPoints [[7, 10, 15]] & "largest" -> right cell 3600 mm^3
+  const docRight = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: { seedPoints: [[7, 10, 15]] } });
+  assert.ok(Math.abs((evalBodies(docRight)[0].volume ?? 0) - 3600) < 1e-4);
+  const docLargest = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: 'largest' });
+  assert.ok(Math.abs((evalBodies(docLargest)[0].volume ?? 0) - 3600) < 1e-4);
+
+  // indices [0] and [1] sum to 6000; [0, 1] reunites to 6000
+  const docIdx0 = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: { indices: [0] } });
+  const docIdx1 = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: { indices: [1] } });
+  const v0 = evalBodies(docIdx0)[0].volume ?? 0;
+  const v1 = evalBodies(docIdx1)[0].volume ?? 0;
+  assert.ok(Math.abs(v0 + v1 - 6000) < 1e-4);
+  const docMerged = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7Tools, select: { indices: [0, 1] } });
+  assert.ok(Math.abs((evalBodies(docMerged)[0].volume ?? 0) - 6000) < 1e-4);
+
+  // Reversed divider normal [-1, 0, 0] produces identical two cells
+  const box7RevTools = [
+    ...box6Tools,
+    { kind: 'plane' as const, id: 'divide', origin: [4, 0, 0] as [number, number, number], normal: [-1, 0, 0] as [number, number, number] },
+  ];
+  const docRevLeft = withNode(emptyDoc(), { kind: 'boundary-fill', version: 1, tools: box7RevTools, select: { seedPoints: [[2, 10, 15]] } });
+  assert.ok(Math.abs((evalBodies(docRevLeft)[0].volume ?? 0) - 2400) < 1e-4);
+
+  // Adding a refused 5-plane (open) boundary-fill to an existing document via add_features leaves existing bodies cleanly intact
+  const evaluate = async (d: StudioDoc) => evaluateDoc(d, 1);
+  const state: ChatState = { doc: docLeft, bodies: leftBodies };
+  const badOutcome = await dispatchTool(state, 'add_features', {
+    features: [{ kind: 'boundary-fill', version: 1, tools: box6Tools.slice(0, 5), select: 'largest' }],
+  }, evaluate);
+  assert.equal(badOutcome.isError, true);
+  assert.equal(badOutcome.changed, false);
+  assert.equal(badOutcome.state.doc.nodes.length, 1);
+  assert.equal(badOutcome.state.bodies.length, 1);
+  assert.ok(Math.abs((badOutcome.state.bodies[0].volume ?? 0) - 2400) < 1e-4);
 });
