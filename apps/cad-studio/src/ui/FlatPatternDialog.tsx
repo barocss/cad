@@ -1,12 +1,12 @@
 // A sheet-metal body's flat pattern (R12.2, D117; D2026 #199 DXF roles & bend/included angles):
 // drawn to scale — outer/inner cut contours, optional dashed bend centerlines and notes — and exported
 // as DXF (2000 or R12) through the kernel's flat document and writer without mutating document state or Undo.
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   bendAllowance, bendDeduction, flatPatternDxf, includedBendAngle, writeDxf,
   type DxfVersion, type FlatPattern, type FlatPatternDxfOptions, type FlatPatternDxfProfile,
 } from '@barocss/cad';
-import { flatLoopPath } from './flatPatternPath';
+import { flatLoopPath, flatOpenPath } from './flatPatternPath';
 import { downloadBytes } from './files';
 import { Icon } from './atoms';
 import { CONTROL, TICK } from './panelStyles';
@@ -98,14 +98,41 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
         <path d={flat.loops.map(l => flatLoopPath(l.segments, h)).join('')} fillRule="evenodd" fill="currentColor" fillOpacity={0.08} stroke="currentColor" strokeWidth={Math.max(w, h) / 400} />
         {flat.bends.map((b, k) => {
           const owner = bendActions.find(action => action.bend === b);
-          const [p, q] = b.centre, up = b.direction === 'up', mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+          const [p, q] = b.centre, up = b.direction === 'up', mid = b.arc
+            ? [(b.arc.start[0] + b.arc.end[0]) / 2, (b.arc.start[1] + b.arc.end[1]) / 2]
+            : [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
           const incl = typeof b.includedAngle === 'number' ? b.includedAngle : includedBendAngle(b.angle);
           const noteText = includeIncludedAngle
             ? `${owner ? owner.featureId + ' · ' : ''}${b.direction.toUpperCase()} BEND ${fDeg(b.angle)}° (INCL ${fDeg(incl)}°) R${f2(b.radius)}`
             : `${owner ? owner.featureId + ' · ' : ''}${b.direction.toUpperCase()} ${fDeg(b.angle)}° R${f2(b.radius)}`;
+          let bendGeom: ReactNode = null;
+          if (showBendLines) {
+            if (b.arc) {
+              const a0 = Math.atan2(b.arc.start[1] - b.arc.center[1], b.arc.start[0] - b.arc.center[0]);
+              const a1 = Math.atan2(b.arc.end[1] - b.arc.center[1], b.arc.end[0] - b.arc.center[0]);
+              let sw = a1 - a0;
+              if (b.arc.ccw) { while (sw <= 0) sw += 2 * Math.PI; } else { while (sw >= 0) sw -= 2 * Math.PI; }
+              const arcD = `M${f2(b.arc.start[0])} ${f2(h - b.arc.start[1])}A${f2(b.arc.radius)} ${f2(b.arc.radius)} 0 ${Math.abs(sw) > Math.PI ? 1 : 0} ${b.arc.ccw ? 0 : 1} ${f2(b.arc.end[0])} ${f2(h - b.arc.end[1])}`;
+              bendGeom = <path d={arcD} fill="none" stroke={up ? '#3fb950' : '#f85149'} strokeWidth={Math.max(w, h) / 400} strokeDasharray={`${f2(Math.max(w, h) / 80)} ${f2(Math.max(w, h) / 160)}`} />;
+            } else {
+              bendGeom = <line x1={f2(p[0])} y1={f2(h - p[1])} x2={f2(q[0])} y2={f2(h - q[1])} stroke={up ? '#3fb950' : '#f85149'} strokeWidth={Math.max(w, h) / 400} strokeDasharray={`${f2(Math.max(w, h) / 80)} ${f2(Math.max(w, h) / 160)}`} />;
+            }
+          }
           return <g key={k} aria-label={owner ? `Bend ${b.direction}, Flange ${owner.featureId}` : `Bend ${b.direction}`}>
-            {showBendLines && <line x1={f2(p[0])} y1={f2(h - p[1])} x2={f2(q[0])} y2={f2(h - q[1])} stroke={up ? '#3fb950' : '#f85149'} strokeWidth={Math.max(w, h) / 400} strokeDasharray={`${f2(Math.max(w, h) / 80)} ${f2(Math.max(w, h) / 160)}`} />}
+            {bendGeom}
             {showBendNotes && <text x={f2(mid[0])} y={f2(h - mid[1])} fontSize={f2(Math.max(w, h) / 42)} textAnchor="middle" fill={up ? '#3fb950' : '#f85149'} dy="-0.4em">{noteText}</text>}
+          </g>;
+        })}
+        {(flat.forms ?? []).map((fm, k) => {
+          const color = fm.direction === 'up' ? '#58a6ff' : '#d29922';
+          const centerPath = flatOpenPath(fm.centerline, h);
+          const outlinePath = fm.outline.map(segs => flatLoopPath(segs, h)).join('');
+          const lancePath = (fm.lanceCuts ?? []).map(segs => flatOpenPath(segs, h)).join('');
+          return <g key={`form-${k}`} aria-label={`Form ${fm.id} ${fm.endCondition} ${fm.direction}`}>
+            {outlinePath && <path d={outlinePath} fill={color} fillOpacity={0.12} stroke={color} strokeWidth={Math.max(w, h) / 450} />}
+            {centerPath && <path d={centerPath} fill="none" stroke={color} strokeWidth={Math.max(w, h) / 500} strokeDasharray={`${f2(Math.max(w, h) / 100)} ${f2(Math.max(w, h) / 140)}`} />}
+            {lancePath && <path d={lancePath} fill="none" stroke="#f85149" strokeWidth={Math.max(w, h) / 380} />}
+            {showBendNotes && <text x={f2(fm.labelAt[0])} y={f2(h - fm.labelAt[1])} fontSize={f2(Math.max(w, h) / 46)} textAnchor="middle" fill={color} dy="-0.4em">{`FORM ${fm.direction.toUpperCase()} · ${fm.endCondition.toUpperCase()} ${f2(fm.width)}×${f2(fm.depth)}`}</text>}
           </g>;
         })}
       </svg>
@@ -123,6 +150,15 @@ export function FlatPatternDialog({ flat, name, onClose, onEditSharedRules, bend
               </div>
             );
           })}
+        </div>
+      )}
+      {(flat.forms ?? []).length > 0 && (
+        <div role="list" aria-label="Flat formed features" style={{ marginBottom: 6, fontSize: 11, opacity: 0.9 }}>
+          {(flat.forms ?? []).map((fm, k) => (
+            <div key={k} role="listitem" data-form-row={fm.id}>
+              Form <b>{fm.id}</b>: {fm.endCondition} bead {f2(fm.width)} × {f2(fm.depth)} mm · depth {fm.direction.toUpperCase()} · {fm.closed ? 'closed loop' : 'open path'}
+            </div>
+          ))}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2" style={{ marginBottom: 6 }}>

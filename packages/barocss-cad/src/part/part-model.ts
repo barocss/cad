@@ -123,8 +123,9 @@ export {
   profiling, brepOf, exactVolume, faceVertices, obliqueHalf, facetTriangles,
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
-export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
+export type { Frame };
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -1756,7 +1757,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'frame-member': case 'frame': case 'gusset': case 'end-cap': case 'weld-bead': return frameOperation(f, t);
-    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': return sheetOperation(f, t, HELPERS);
+    case 'sheet-base': case 'sheet-contour': case 'sheet-corner-relief': case 'sheet-flange': case 'sheet-path-flange': case 'sheet-bead': return sheetOperation(f, t, HELPERS);
     case 'tab-and-slot': case 'finger-joint': case 'dogbone': return joineryOperation(f, t);
     case 'import': case 'subd': case 'sew': case 'mesh': case 'decimate': case 'separate': case 'convert-mesh-to-cad': return meshOperation(f, t, HELPERS);
 
@@ -2030,7 +2031,15 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
   const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}`;
   const hit = st.flats.get(key); if (hit) return hit;
   try {
-    const flat = sheetFlatPattern(output.brep, { thickness: s.thickness, ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }), fixedFace: options.fixedFace ?? s.fixedFace, bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })) });
+    const flat = sheetFlatPattern(output.brep, {
+      thickness: s.thickness,
+      ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }),
+      fixedFace: options.fixedFace ?? s.fixedFace,
+      bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })),
+      bends: s.bends,
+      ...(s.curvedBends?.length ? { curvedBends: s.curvedBends } : {}),
+      ...(s.forms?.length ? { forms: s.forms } : {}),
+    });
     st.flats.set(key, flat); return flat;
   } catch (cause) {
     if (isFlatPatternError(cause)) throw new CadPartError(cause.code === 'CUT_ACROSS_BEND' ? 'CAPABILITY' : 'GEOMETRY', id, cause.message);

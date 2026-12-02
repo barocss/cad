@@ -184,6 +184,18 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     }
     case 'chamfer': case 'fillet': return { ...node, parent: ref(node.parent), edges: node.edges.map(name) };
     case 'sheet-flange': case 'sheet-corner-relief': return { ...node, parent: ref(node.parent), edges: [name(node.edges[0])] };
+    case 'sheet-path-flange': return {
+      ...node,
+      ...(node.parent ? { parent: ref(node.parent) } : {}),
+      ...(node.edges ? { edges: node.edges.map(name) } : {}),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+    };
+    case 'sheet-bead': return {
+      ...node,
+      parent: ref(node.parent),
+      face: name(node.face),
+      ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
+    };
     case 'tab-and-slot': return { ...node, plateA: ref(node.plateA), edges: [name(node.edges[0])], plateB: ref(node.plateB), faces: [name(node.faces[0])] };
     case 'finger-joint': return { ...node, plateA: ref(node.plateA), plateB: ref(node.plateB) };
     case 'dogbone': return { ...node, parent: ref(node.parent), ...(node.edges ? { edges: node.edges.map(name) } : {}), ...(node.faces ? { faces: node.faces.map(name) } : {}) };

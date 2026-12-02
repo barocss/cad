@@ -1,6 +1,6 @@
 // Pure AST / feature-node schema types for barocss-cad-model documents.
 import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
-import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type { BendTable, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, CadPartPathSegment, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -555,6 +555,44 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
   | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | {
+      kind: 'sheet-path-flange';
+      parent?: BodyRef;
+      edges?: string[];
+      sketch?: number;
+      segments?: CadPartPathSegment[];
+      path?: [Dim, Dim][];
+      closed?: boolean;
+      plane?: DocPlane;
+      side?: 'left' | 'right';
+      direction?: 'up' | 'down';
+      width?: Dim;
+      height?: Dim;
+      length?: Dim;
+      angle?: number;
+      angleDegrees?: number;
+      thickness?: Dim;
+      bendRadius?: Dim;
+      kFactor?: number;
+      bendTable?: BendTable;
+      measure?: 'outer' | 'inner' | 'tangent';
+      position?: 'material-inside' | 'material-outside' | 'bend-outside';
+    }
+  | {
+      kind: 'sheet-bead';
+      parent: BodyRef;
+      face: string;
+      sketch?: number;
+      segments?: CadPartPathSegment[];
+      path?: [Dim, Dim][];
+      closed?: boolean;
+      width: Dim;
+      depth: Dim;
+      draftAngle?: number;
+      filletRadius?: Dim;
+      endCondition?: 'rounded' | 'lance' | 'flat';
+      direction?: 'up' | 'down';
+    }
   | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
   | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }
   | { kind: 'dogbone'; parent: BodyRef; edges?: string[]; faces?: string[]; bitDiameter: Dim; style?: 'classic-dogbone' | 't-bone' | 'minimal'; flip?: boolean }

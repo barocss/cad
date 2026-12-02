@@ -6,7 +6,16 @@ import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import type { DxfDocument, DxfEntity, DxfLayer } from '../io/dxf-writer.js';
-import { lookupBend, type BendTable, type BendTableUse } from './sheet-metal.js';
+import { lookupBend, type BendTable, type BendTableUse, type SheetBendReport, type SheetCurvedBendReport, type SheetFormFeature } from './sheet-metal.js';
+import {
+  augmentFlatPatternDxf,
+  makeFaceDevTransform,
+  projectSheetForms,
+  unfoldCurvedPathFlanges,
+  type FlatFormFeature,
+  type PlanarDevTransform,
+} from './sheet-flat-extensions.js';
+export type { FlatFormFeature } from './sheet-flat-extensions.js';
 import { add, cross, dot, len, scale as scl, sub } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 
@@ -42,6 +51,8 @@ export interface FlatBend {
   /** The developed width θ(R + K·T). */
   readonly allowance: number;
   readonly centre: readonly [XY, XY]; readonly tangents: readonly [readonly [XY, XY], readonly [XY, XY]];
+  /** Present on curved path-flange bends whose centerline in flat space is a circular arc. */
+  readonly arc?: { readonly center: XY; readonly radius: number; readonly start: XY; readonly end: XY; readonly ccw: boolean };
   readonly faces: readonly string[];
   /** Its K from a bend table (R12.4, D120): the rows used. */
   readonly table?: BendTableUse;
@@ -52,6 +63,8 @@ export interface FlatPattern {
   /** The face the flat lies in the plane of (its outside towards the viewer). */
   readonly fixedFace: string;
   readonly loops: readonly FlatLoop[]; readonly bends: readonly FlatBend[];
+  /** Formed features (beads, lances) projected into flat coordinates, present when the body carries forms. */
+  readonly forms?: readonly FlatFormFeature[];
   /** The flat's area (outer loop less holes) and its box (the flat is moved so its box starts at 0, 0). */
   readonly area: number; readonly box: { readonly min: XY; readonly max: XY };
 }
@@ -67,6 +80,12 @@ export interface FlatPatternOptions {
   readonly fixedFace?: string;
   /** Names for the bends, matched by a face of theirs (the sheet report's: `bend<k>` for others). */
   readonly bendNames?: readonly { readonly name: string; readonly faces: readonly string[] }[];
+  /** Full bend reports (for curved path flanges sharing K/bendTable rules). */
+  readonly bends?: readonly SheetBendReport[];
+  /** Curved path flange kinematics for toroidal bend unfolding. */
+  readonly curvedBends?: readonly SheetCurvedBendReport[];
+  /** Formed stiffening bead features to project & annotate onto the flat pattern. */
+  readonly forms?: readonly SheetFormFeature[];
 }
 
 // ---- vectors -----------------------------------------------------------------------------------------------------------
@@ -162,20 +181,125 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
   if (brep.bodies.length !== 1) throw flatPatternError('NOT_A_SHEET', `the body is in ${brep.bodies.length} pieces: a flat is one piece of sheet`);
 
   const fixed = pickFixed(c, options.fixedFace);
+  const skipWalkFaces = new Set<string>(), skipThicknessFaces = new Set<string>(), formBoundaryFaces = new Set<string>();
+  const matchFaceByNames = (targets: readonly string[], dest: Set<string>) => {
+    const exact = new Set(targets), base = new Set(targets.map(baseName));
+    for (const f of brep.faces) {
+      const fn = f.name ?? f.id;
+      if (exact.has(fn) || base.has(baseName(fn))) dest.add(f.id);
+    }
+  };
+  if (options.curvedBends?.length) {
+    for (const cb of options.curvedBends) {
+      const br = options.bends?.find(b => b.name === cb.name);
+      const targets = [...cb.legFaces, ...(br ? [br.inner, br.outer] : [])];
+      matchFaceByNames(targets, skipWalkFaces);
+      matchFaceByNames(targets, skipThicknessFaces);
+    }
+  }
+  if (options.forms?.length) {
+    for (const fm of options.forms) {
+      matchFaceByNames(fm.faceNames, skipWalkFaces);
+      matchFaceByNames(fm.faceNames, skipThicknessFaces);
+      matchFaceByNames(fm.faceNames, formBoundaryFaces);
+    }
+  }
+  const hasCurvedOrForm = skipWalkFaces.size > 0;
+
   // (A table: each bend's angle and inner radius found first — they do not depend on K — then its K looked up.)
-  const maps = developSkin(c, fixed, table ? kOfBends(c, developSkin(c, fixed, null), table) : null);
+  const maps = developSkin(c, fixed, table ? kOfBends(c, developSkin(c, fixed, null, skipWalkFaces), table) : null, skipWalkFaces);
   const skin = new Set(maps.keys());
-  checkThickness(c, skin);
+  checkThickness(c, skin, skipThicknessFaces);
   // The outline through the B-rep's loops; each piece an exact image.
-  const devArea = new Map<string, number>(), loops = outline(c, skin, maps, devArea);
-  checkVolume(c, skin, maps, devArea);
-  const bends = bendsOf(c, skin, maps, options.bendNames ?? []);
+  const devArea = new Map<string, number>();
+  let loops = outline(c, skin, maps, devArea, formBoundaryFaces);
+  if (!hasCurvedOrForm) checkVolume(c, skin, maps, devArea);
+  let bends = bendsOf(c, skin, maps, options.bendNames ?? []);
   checkOverlaps(c, skin, maps, loops);
+
+  if (options.curvedBends?.length) {
+    const gFixed = c.geo.get(fixed) as Extract<FaceGeometry, { kind: 'plane' }>;
+    const fixedMap = maps.get(fixed)!;
+    const baseDev = makeFaceDevTransform(gFixed.o, fixedMap.kind === 'plane' ? fixedMap.e1 : [1, 0, 0], fixedMap.kind === 'plane' ? fixedMap.e2 : [0, 1, 0], p => develop(fixedMap, p));
+    const res = unfoldCurvedPathFlanges({
+      baseLoops: loops,
+      bends: options.bends ?? [],
+      curvedBends: options.curvedBends,
+      thickness: T,
+      ...(table ? { bendTable: table } : { kFactor: K }),
+      baseDev,
+      fail: (code, msg) => { throw flatPatternError(code, msg); },
+    });
+    loops = res.loops;
+    bends = [...bends, ...res.curvedFlatBends];
+  }
+
+  let flatForms: FlatFormFeature[] | undefined;
+  if (options.forms?.length) {
+    const faceDevByName = new Map<string, PlanarDevTransform>();
+    const basisForNormal = (n: V): readonly [V, V] => {
+      const seed: V = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+      const x = unit(sub(seed, scl(n, dot(seed, n))));
+      return [x, unit(cross(n, x))];
+    };
+    for (const [fid, m] of maps) {
+      if (m.kind !== 'plane') continue;
+      const g = c.geo.get(fid) as Extract<FaceGeometry, { kind: 'plane' }>;
+      const [ex, ey] = basisForNormal(g.n);
+      const dt = makeFaceDevTransform(g.o, ex, ey, p => develop(m, p));
+      const fn = nameOf(c, fid);
+      faceDevByName.set(fn, dt);
+      faceDevByName.set(baseName(fn), dt);
+      // Also map opposing planar skin face T away in case a form sits on the opposite sheet side!
+      for (const of of brep.faces) {
+        if (faceDevByName.has(of.name ?? of.id)) continue;
+        const og = c.geo.get(of.id)!;
+        if (og.kind === 'plane' && dot(og.n, g.n) < -1 + 1e-12 && Math.abs(dot(sub(og.o, g.o), g.n) + T) <= c.tol) {
+          const [ox, oy] = basisForNormal(og.n);
+          const odt = makeFaceDevTransform(og.o, ox, oy, p => develop(m, add(p, scl(g.n, dot(sub(g.o, p), g.n)))));
+          const on = nameOf(c, of.id);
+          faceDevByName.set(on, odt);
+          faceDevByName.set(baseName(on), odt);
+        }
+      }
+    }
+    flatForms = projectSheetForms(options.forms, faceDevByName);
+    for (const fm of flatForms) {
+      if (!fm.lanceCuts) continue;
+      for (const slitSegs of fm.lanceCuts) {
+        const area = slitSegs.reduce((s, x) => s + green(x), 0);
+        const oriented = area <= 0 ? slitSegs : [...slitSegs].reverse().map(s => s.kind === 'line' ? { kind: 'line' as const, a: s.b, b: s.a } : s);
+        loops = [...loops, { outer: false, segments: oriented, area: -Math.abs(area) }];
+      }
+    }
+  }
+
   // Moved so its box starts at 0, 0.
   const box = boxOf(loops), dx = -box.min[0], dy = -box.min[1];
   const moved = loops.map(l => ({ ...l, segments: l.segments.map(s => shift(s, dx, dy)) }));
-  const movedBends = bends.map(b => ({ ...b, centre: [sh(b.centre[0], dx, dy), sh(b.centre[1], dx, dy)] as const, tangents: [[sh(b.tangents[0][0], dx, dy), sh(b.tangents[0][1], dx, dy)] as const, [sh(b.tangents[1][0], dx, dy), sh(b.tangents[1][1], dx, dy)] as const] as const }));
-  return { thickness: T, ...(table ? {} : { kFactor: K }), fixedFace: nameOf(c, fixed), loops: moved, bends: movedBends, area: loops.reduce((s, l) => s + l.area, 0), box: { min: [0, 0], max: [box.max[0] + dx, box.max[1] + dy] } };
+  const movedBends = bends.map(b => ({
+    ...b,
+    centre: [sh(b.centre[0], dx, dy), sh(b.centre[1], dx, dy)] as const,
+    tangents: [[sh(b.tangents[0][0], dx, dy), sh(b.tangents[0][1], dx, dy)] as const, [sh(b.tangents[1][0], dx, dy), sh(b.tangents[1][1], dx, dy)] as const] as const,
+    ...(b.arc ? { arc: { ...b.arc, center: sh(b.arc.center, dx, dy), start: sh(b.arc.start, dx, dy), end: sh(b.arc.end, dx, dy) } } : {}),
+  }));
+  const movedForms = flatForms?.map(fm => ({
+    ...fm,
+    centerline: fm.centerline.map(s => shift(s, dx, dy)),
+    outline: fm.outline.map(lp => lp.map(s => shift(s, dx, dy))),
+    ...(fm.lanceCuts ? { lanceCuts: fm.lanceCuts.map(lp => lp.map(s => shift(s, dx, dy))) } : {}),
+    labelAt: sh(fm.labelAt, dx, dy),
+  }));
+  return {
+    thickness: T,
+    ...(table ? {} : { kFactor: K }),
+    fixedFace: nameOf(c, fixed),
+    loops: moved,
+    bends: movedBends,
+    ...(movedForms?.length ? { forms: movedForms } : {}),
+    area: loops.reduce((s, l) => s + l.area, 0),
+    box: { min: [0, 0], max: [box.max[0] + dx, box.max[1] + dy] },
+  };
 }
 
 /** The fixed face: the named one (its largest piece), else the largest planar face. */
@@ -237,13 +361,13 @@ function kOfBends(c: Ctx, maps: Map<string, DevMap>, table: BendTable): KOf {
   return gc => { const g = groups.find(x => sameCylinder(c, x.m, gc)); if (!g) throw flatPatternError('NOT_A_SHEET', 'a bend was not found again'); return g.k!; };
 }
 /** The skin from the fixed face across smooth edges, each face's development (each bend's K from `kOf`, else the flat's). */
-function developSkin(c: Ctx, fixed: string, kOf: KOf | null): Map<string, DevMap> {
+function developSkin(c: Ctx, fixed: string, kOf: KOf | null, skipFaces?: ReadonlySet<string>): Map<string, DevMap> {
   const g0 = c.geo.get(fixed)! as Extract<FaceGeometry, { kind: 'plane' }>, maps = new Map<string, DevMap>([[fixed, planeMap(g0.o, g0.n)]]), queue = [fixed];
   while (queue.length) {
     const fid = queue.shift()!, m = maps.get(fid)!, gF = c.geo.get(fid)!;
     for (const lid of c.faces.get(fid)!.loops) for (const cid of c.loopsOf.get(lid)!) {
       const e = c.edges.get(c.co.get(cid)!.edge)!, other = c.usedBy.get(e.id)!.find(f => f !== fid);
-      if (other === undefined || maps.has(other) || !smoothAcross(c, fid, other, e)) continue;
+      if (other === undefined || maps.has(other) || skipFaces?.has(other) || !smoothAcross(c, fid, other, e)) continue;
       const gO = c.geo.get(other)!;
       if (gO.kind === 'other') throw flatPatternError('BEND_NOT_CYLINDRICAL', `${nameOf(c, other)} continues the sheet smoothly but is not a plane or a cylinder: only cylindrical bends unfold`);
       // Coplanar pieces and pieces of one cylinder share a development.
@@ -285,10 +409,10 @@ function faceInner(c: Ctx, fid: string, A: V, u: V): V {
  * The opposite skin T away, the rest square to the skins. A face of neither skin is a side face: it meets every skin face
  * it touches at right angles (a normal cut), else NON_NORMAL_CUT; one touching no skin, NOT_A_SHEET.
  */
-function checkThickness(c: Ctx, skin: Set<string>): void {
+function checkThickness(c: Ctx, skin: Set<string>, skipFaces?: ReadonlySet<string>): void {
   const other = new Set<string>();
   for (const f of c.brep.faces) {
-    if (skin.has(f.id)) continue;
+    if (skin.has(f.id) || skipFaces?.has(f.id)) continue;
     const g = c.geo.get(f.id)!;
     let opposite = false;
     for (const a of skin) {
@@ -303,7 +427,7 @@ function checkThickness(c: Ctx, skin: Set<string>): void {
     for (const lid of c.faces.get(fid)!.loops) for (const cid of c.loopsOf.get(lid)!) {
       const e = c.edges.get(c.co.get(cid)!.edge)!;
       for (const s of c.usedBy.get(e.id)!) {
-        if (s === fid || other.has(s)) continue;
+        if (s === fid || other.has(s) || skipFaces?.has(s)) continue;
         touches = true;
         const F = c.faces.get(fid)!, S = c.faces.get(s)!;
         for (const p of samples(e, 4).slice(1, 4)) {
@@ -343,7 +467,7 @@ function checkVolume(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devAr
 
 // ---- the outline -------------------------------------------------------------------------------------------------------
 /** Each coedge of a skin face as an image, and the skin's boundary walked into loops. `devArea`: each face's developed area. */
-function outline(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devArea: Map<string, number>): FlatLoop[] {
+function outline(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devArea: Map<string, number>, formBoundaryFaces?: ReadonlySet<string>): FlatLoop[] {
   const image = new Map<string, FlatSegment>();
   for (const f of skin) {
     let area = 0;
@@ -357,15 +481,20 @@ function outline(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devArea: 
   for (const start of image.keys()) {
     if (seen.has(start) || internal(c, skin, start)) continue;
     const segs: FlatSegment[] = [];
-    let cid = start;
+    let cid = start, touchesForm = false;
     for (let guard = 0; guard < 100000; guard++) {
       seen.add(cid); segs.push(image.get(cid)!);
+      if (formBoundaryFaces?.size) {
+        const edgeId = c.co.get(cid)!.edge;
+        if (c.usedBy.get(edgeId)?.some(fid => formBoundaryFaces.has(fid))) touchesForm = true;
+      }
       let next = c.co.get(cid)!.next;
       while (internal(c, skin, next)) next = c.co.get(c.co.get(next)!.twin!)!.next;
       cid = next;
       if (cid === start) break;
       if (seen.has(cid)) throw flatPatternError('NOT_A_SHEET', 'the skin\'s boundary does not close into loops');
     }
+    if (touchesForm) continue;
     const merged = mergeRuns(segs, c.tol);
     loops.push({ outer: false, segments: merged, area: merged.reduce((s, x) => s + green(x), 0) });
   }
@@ -706,6 +835,14 @@ export function flatPatternDxf(flat: FlatPattern, options: FlatPatternDxfOptions
     ? [{ name: 'DASHED', description: 'Dashed __ __ __', pattern: [5, -2.5] }]
     : [];
 
-  return { units: 'mm', layers, linetypes, entities };
+  return augmentFlatPatternDxf({
+    doc: { units: 'mm', layers, linetypes, entities },
+    bends: flat.bends,
+    forms: flat.forms,
+    includeBendLines,
+    includeBendNotes,
+    profile,
+    textHeight: h,
+  });
 }
 const norm360 = (d: number) => { const x = ((d % 360) + 360) % 360; return Math.abs(x - 360) < 1e-9 ? 0 : +x.toFixed(12); };

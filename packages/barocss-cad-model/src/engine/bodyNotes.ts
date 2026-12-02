@@ -99,9 +99,9 @@ export function sheetOf(o: CadPartSnapshot['outputs'][number]): Pick<BodyResult,
   if (!f) { try { f = { flat: flatPatternOf(o) }; } catch (e) { f = { refused: e instanceof Error ? e.message.replace(/^[^:]*: /, '') : String(e) }; } flats.set(o.brep, f); }
   const notes = sheetNotes(o.sheet!), sheet = { thickness: o.sheet!.thickness, bendRadius: o.sheet!.bendRadius, ...(o.sheet!.bendTable ? { bendTable: o.sheet!.bendTable.id } : { kFactor: o.sheet!.kFactor }) };
   if ('flat' in f) {
-    const b = f.flat.box.max, n = f.flat.bends.length;
+    const b = f.flat.box.max, n = f.flat.bends.length, fm = f.flat.forms?.length ?? 0;
     const owners = authoredFlangeOwners(o, f.flat);
-    return { notes: [...notes, { text: `Flat pattern ${+b[0].toFixed(3)} × ${+b[1].toFixed(3)} mm, ${n} bend${n === 1 ? '' : 's'}` }], flat: f.flat, sheet, ...(owners.length ? { sheetBendOwners: owners } : {}) };
+    return { notes: [...notes, { text: `Flat pattern ${+b[0].toFixed(3)} × ${+b[1].toFixed(3)} mm, ${n} bend${n === 1 ? '' : 's'}${fm > 0 ? `, ${fm} form${fm === 1 ? '' : 's'}` : ''}` }], flat: f.flat, sheet, ...(owners.length ? { sheetBendOwners: owners } : {}) };
   }
   return { notes: [...notes, { text: `No flat pattern: ${f.refused}`, warning: true }], flatRefused: f.refused, sheet };
 }
@@ -119,6 +119,7 @@ function sheetNotes(s: NonNullable<CadPartSnapshot['outputs'][number]['sheet']>)
     { text: `Sheet metal: ${mm(s.thickness)} thick, bends of inner radius ${mm(s.bendRadius)}, ${t ? `K from bend table ${t.id} (${t.rows.length} rows)` : `K-factor ${s.kFactor}`}` },
     ...(s.kFactor === 0.5 ? [{ text: 'K 0.5 is an estimate (the sheet\u2019s middle, no material data): real air bends lie lower, so the flat is long. Use your shop\u2019s value.', warning: true }] : []),
     ...s.bends.map(b => ({ text: `${bendLabel(b.name, short)}: ${+b.angle.toFixed(3)}°, allowance ${mm(b.allowance)}, setback ${mm(b.setback)}, deduction ${mm(b.deduction)}${b.table ? `; K ${+b.kFactor.toFixed(4)} from ${b.table.how === 'exact' ? 'row' : 'rows'} ${b.table.rows.join(', ')}${b.table.how === 'interpolated' ? ' (interpolated)' : ''}${b.table.estimate ? ', an estimate among them' : ''}` : ''}`, ...(b.table?.estimate ? { warning: true } : {}) })),
+    ...(s.forms ?? []).map(fm => ({ text: `Form ${fm.id}: ${fm.endCondition} bead ${mm(fm.width)} × ${mm(fm.depth)} (${fm.direction})` })),
   ];
 }
 

@@ -190,7 +190,38 @@ function carryRigidSheet(result: Result, brepOf: TransformHelpers['brepOf'], at:
     delete carried.authoredFlange;
     return carried;
   });
-  return { kind: 'solid', parts: [{ ...part, sheet: { ...sheet, bends } }] };
+  const movePt = (p: readonly [number, number, number]): Point => add(orient([p[0], p[1], p[2]]), o);
+  const detSign = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]) < 0;
+  const curvedBends = sheet.curvedBends?.map(cb => ({
+    ...cb,
+    center: movePt(cb.center),
+    axis: orient([cb.axis[0], cb.axis[1], cb.axis[2]]),
+    spanStart: movePt(cb.spanStart),
+    spanEnd: movePt(cb.spanEnd),
+    sweepRad: detSign ? -cb.sweepRad : cb.sweepRad,
+  }));
+  const mapSegs = (segs: NonNullable<SheetReport['forms']>[number]['centerline3D']) =>
+    segs.map(s => s.kind === 'line'
+      ? { kind: 'line' as const, from: movePt(s.from), to: movePt(s.to) }
+      : { kind: 'arc' as const, from: movePt(s.from), to: movePt(s.to), center: movePt(s.center), normal: orient([s.normal[0], s.normal[1], s.normal[2]]), radius: s.radius, ccw: detSign ? !s.ccw : s.ccw });
+  const forms = sheet.forms?.map(fm => ({
+    ...fm,
+    centerline3D: mapSegs(fm.centerline3D),
+    footprint3D: fm.footprint3D.map(mapSegs),
+    ...(fm.lanceCuts3D ? { lanceCuts3D: fm.lanceCuts3D.map(mapSegs) } : {}),
+  }));
+  return {
+    kind: 'solid',
+    parts: [{
+      ...part,
+      sheet: {
+        ...sheet,
+        bends,
+        ...(curvedBends ? { curvedBends } : {}),
+        ...(forms ? { forms } : {}),
+      },
+    }],
+  };
 }
 
 /** Resolve the same inputs now and return the same deferred operation closure. */

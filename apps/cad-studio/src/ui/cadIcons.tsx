@@ -248,6 +248,10 @@ export const CAD_ICONS: Record<string, ReactNode> = {
     const pts: XY[] = [[0, 0], ...arc(c, r + t, 270, 360, 6), [1, 0.95], [1 - t, 0.95], ...arc(c, r, 0, -90, 6), [0, t]];
     return prism(pts, 0, 1, { accent: i => i >= 1 && i < 10 });
   })()}</>,
+  // Swept path flange along connected line and tangent arc edges.
+  'cad-sheet-path-flange': <>{face(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]), TONE.top)}{line(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]))}{face(isoPath([[0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.45, 0.72], [0.65, 0.1, 0.72]]), 0, true)}{face(isoPath([[0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.95, 0.95, 0.72], [0.95, 0.45, 0.72]]), 0, true)}{ac(isoPath([[0.65, 0.1, 0.15], [0.65, 0.1, 0.72], [0.95, 0.45, 0.72], [0.95, 0.95, 0.72], [0.95, 0.95, 0.15]], false))}</>,
+  // Formed stiffening bead raised on a sheet metal plate.
+  'cad-sheet-bead': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.36, 0.34], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.22, 0.64, 0.34]]), TONE.right)}{face(isoPath([[0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.72, 0.58, 0.56], [0.28, 0.58, 0.56]]), 0, true)}{ac(isoPath([[0.22, 0.36, 0.34], [0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.72, 0.58, 0.56], [0.72, 0.42, 0.56]], false))}</>,
   // A plate with its corner cut away in the accent colour.
   'cad-sheet-corner': <>{prism([[0, 0.3], [0.62, 0.3], [0.62, 0.44], [0, 0.44]], 0, 1)}{prism([[0.62, 0.3], [1, 0.3], [1, 0.44], [0.62, 0.44]], 0.38, 1)}{face(isoPath([[0.62, 0, 0.44], [1, 0, 0.44], [1, 0.38, 0.44], [0.62, 0.38, 0.44]]), 0, true)}</>,
   // Tab & Slot joinery: base plate with two accent slots and mating vertical wall with tabs above.
