@@ -30,6 +30,50 @@ import { installStudioOriginRoutes } from './flow-network.mjs';
 /** sha256 hex digest of a string or buffer. */
 export const sha256 = value => createHash('sha256').update(value).digest('hex');
 
+const STUDIO_APP_DIR = resolve(import.meta.dirname, '..');
+let studioFileCodecPromise = null;
+
+async function loadStudioFileCodec() {
+  if (!studioFileCodecPromise) {
+    studioFileCodecPromise = (async () => {
+      const built = await build({
+        stdin: {
+          contents: "export { isContainer, readStudioFile } from '@barocss/cad-model/doc';",
+          resolveDir: STUDIO_APP_DIR,
+          sourcefile: 'flow-studio-file-codec.ts',
+          loader: 'ts',
+        },
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node22',
+        write: false,
+      });
+      const moduleUrl = `data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`;
+      return import(moduleUrl);
+    })().catch(error => {
+      studioFileCodecPromise = null;
+      throw error;
+    });
+  }
+  return studioFileCodecPromise;
+}
+
+/** Decode saved `.bcad` bytes (legacy JSON or `BCADPACK` v1 container) via the Studio `readStudioFile` codec; throws when invalid or refused. */
+export async function readSavedStudioFile(bytes) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const { isContainer, readStudioFile } = await loadStudioFileCodec();
+  const read = await readStudioFile(input);
+  if ('error' in read) {
+    throw new Error(`Invalid saved Studio file: ${read.error}`);
+  }
+  return {
+    doc: read.doc,
+    notes: read.notes,
+    container: isContainer(input),
+  };
+}
+
 /** Hash every file (repo-relative, de-duplicated, sorted) and write source-<label>.json into output; returns { relativeFile: sha256 }. */
 export async function capsule(repo, output, label, files) {
   const unique = [...new Set(files.map(file => relative(repo, resolve(repo, file)).split(sep).join('/')))].sort();
@@ -199,7 +243,9 @@ export async function createFlow(options) {
     });
     try {
       const [download] = await Promise.all([f.page.waitForEvent('download'), f.page.getByRole('button', { name: 'Save', exact: true }).click()]);
-      const file = join(output, `${label}.bcad`); await download.saveAs(file); const bytes = await readFile(file); assert.deepEqual(JSON.parse(bytes), accepted);
+      const file = join(output, `${label}.bcad`); await download.saveAs(file); const bytes = await readFile(file);
+      const decoded = await readSavedStudioFile(bytes);
+      assert.deepEqual(decoded.doc, accepted);
       report.files.push({ file, hash: sha256(bytes), semanticEquality: true }); return { file, doc: accepted };
     } finally {
       await f.page.evaluate(() => {
