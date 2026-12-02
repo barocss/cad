@@ -1264,6 +1264,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[SHELL_WALL_UNION]` | `blend`, `core/error-codes.ts (declared)` | the wall's … slabs do not join in any order tried: … |
 | `[SKELETON_OVERLAP]` | `core/error-codes.ts (declared)`, `part` | segments … and … lie on one line and share … mm of it |
 | `[SLAB]` | `core/error-codes.ts (declared)` | — |
+| `[SLOTS_OVERLAP]` | `core/error-codes.ts (declared)`, `frame-sheet` | clearance-expanded slots touch or overlap at pitch … mm (tab length … mm, clearance … mm, remaining web … mm): reduce tab length or clearance, or increase pitch |
 | `[SLOT_OUTSIDE_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | tab … does not land inside plate B face … |
 | `[SLOT_TOO_DEEP]` | `core/error-codes.ts (declared)`, `frame-sheet` | blind slotDepth (… mm) must be strictly less than plate B thickness (… mm) |
 | `[SOLID]` | `core/error-codes.ts (declared)` | — |

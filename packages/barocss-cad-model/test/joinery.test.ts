@@ -105,6 +105,80 @@ test('tab-and-slot: command builder, leafBodies, lookKey inheritance, History ed
   assert.ok(Math.abs(reopened[0].volume! - editedBodies[0].volume!) < 1e-3);
 });
 
+test('#1281: tab-and-slot refuses clearance-expanded slot merge atomically without history mutation', async () => {
+  let doc: StudioDoc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 2 });
+  doc = withNode(doc, { kind: 'sketch', plane: { origin: [0, 28, 2], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [10, 0], max: [90, 30] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 2 });
+
+  const baseBodies = await evalOk(doc);
+  const evalFn = async (d: StudioDoc) => evaluatePart(d, 1);
+  const baseState = { doc, bodies: baseBodies };
+  const beforeNodes = structuredClone(doc.nodes);
+
+  // Refused cases (8.90 mm -> 0 mm web, 9.00 mm -> -0.10 mm web) leave doc/history completely unchanged
+  for (const length of [8.90, 9.00]) {
+    const refusedCmd = await runTool(baseState, 'run_command', {
+      command: 'tab-and-slot',
+      edges: ['n3.bottom|n3.side0'],
+      faces: ['n1.top'],
+      values: { length, height: 2, spacingMode: 'pitch', pitch: 9.1, edgeOffset: 5, clearance: 0.1, slotType: 'through' },
+    }, evalFn);
+    assert.equal(refusedCmd.isError, true, `run_command length ${length} must be refused`);
+    assert.equal(refusedCmd.changed, false);
+    assert.equal(refusedCmd.state, baseState);
+    assert.deepEqual(refusedCmd.state.doc.nodes, beforeNodes);
+    assert.match(refusedCmd.content, /SLOTS_OVERLAP/);
+
+    const refusedExplicit = await runTool(baseState, 'add_features', {
+      features: [{
+        kind: 'tab-and-slot',
+        plateA: { node: 3, side: 'solid' },
+        edges: ['n3.bottom|n3.side0'],
+        plateB: { node: 1, side: 'solid' },
+        faces: ['n1.top'],
+        length,
+        height: 2,
+        count: 3,
+        pitch: 9.1,
+        edgeOffset: 5,
+        clearance: 0.1,
+        through: true,
+      }],
+    }, evalFn);
+    assert.equal(refusedExplicit.isError, true, `length ${length} must be refused`);
+    assert.equal(refusedExplicit.changed, false);
+    assert.equal(refusedExplicit.state, baseState);
+    assert.deepEqual(refusedExplicit.state.doc.nodes, beforeNodes);
+    assert.match(refusedExplicit.content, /SLOTS_OVERLAP/);
+    assert.match(refusedExplicit.content, /Clearance-expanded slots touch or overlap/);
+  }
+
+  // Thin positive control (8.89 mm -> +0.01 mm web) succeeds with 3 independent openings (genus 3)
+  const accepted = await runTool(baseState, 'add_features', {
+    features: [{
+      kind: 'tab-and-slot',
+      plateA: { node: 3, side: 'solid' },
+      edges: ['n3.bottom|n3.side0'],
+      plateB: { node: 1, side: 'solid' },
+      faces: ['n1.top'],
+      length: 8.89,
+      height: 2,
+      count: 3,
+      pitch: 9.1,
+      edgeOffset: 5,
+      clearance: 0.1,
+      through: true,
+    }],
+  }, evalFn);
+  assert.equal(accepted.isError, false, accepted.content);
+  assert.equal(accepted.changed, true);
+  const snap = assertDocStrictValid(accepted.state.doc, 2);
+  const repB = checkOutput(outputOf(snap, 'n4/1'));
+  assert.equal(repB.topology[0].genus, 3);
+});
+
 test('finger-joint + dogbone: commands, History edit, AI run_command & add_features, zero interference, and .bcad roundtrip', async () => {
   // Crossing corner plates (plate 1 in XY, plate 3 in YZ)
   let doc = emptyDoc();
