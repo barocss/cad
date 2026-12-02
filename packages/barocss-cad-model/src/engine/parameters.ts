@@ -4,8 +4,11 @@ import { bindSketchLengthNode, unbindSketchLengthNode } from '../sketch/driven';
 // value. The studio's Parameters panel, the agent's features.parameters action and the facade's withParameters call
 // these. Pure: the document is evaluated by whoever uses it. The codes and texts are the facade's
 // (packages/barocss-cad/src/api/part.ts): PARAMETER_UNKNOWN, PARAMETER_NAME, VALUE, PARAMETER_UNBINDABLE.
-import { dimUsesParameter, isDimObject, renameDimParameter, type DrivenDimensionSpec, type ModelNode, type StudioDoc } from '../doc/types';
-import { nodeIndexOf } from '../doc/ids';
+import {
+  dimUsesParameter, isDimExpr, isDimObject, isValidDimExpr, renameDimParameter,
+  type DrivenDimensionSpec, type ModelNode, type StudioDoc,
+} from '../doc/types';
+import { featureId, nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
 import { collectDrivenEntries, parameterUsages, type ParameterUsage } from './drivenDimensions';
@@ -57,9 +60,34 @@ export function renameParameter(doc: StudioDoc, from: string, to: string): Studi
   if (drivenNames.has(to)) throw refusal('PARAMETER_EXISTS', `there is a driven dimension ${to} already`);
   const collision = Object.entries(doc.configurations ?? {}).find(([, values]) => Object.hasOwn(values, to));
   if (collision) throw refusal('PARAMETER_EXISTS', `configuration ${JSON.stringify(collision[0])} already contains parameter ${to}`);
-  const parameters = Object.fromEntries(Object.entries(doc.parameters).map(([k, v]) => [k === from ? to : k, v]));
-  const configurations = doc.configurations && Object.fromEntries(Object.entries(doc.configurations).map(([c, vs]) => [c, Object.fromEntries(Object.entries(vs).map(([k, v]) => [k === from ? to : k, v]))]));
-  return { ...doc, parameters, nodes: referencesRenamed(doc.nodes, from, to), ...(configurations ? { configurations } : {}) };
+  const parameters = Object.fromEntries(
+    Object.entries(doc.parameters).map(([k, v]) => [
+      k === from ? to : k,
+      isDimObject(v) ? (renamedChecked(v, from, to, `parameter ${k}`) as number) : v,
+    ]),
+  );
+  const configurations = doc.configurations && Object.fromEntries(
+    Object.entries(doc.configurations).map(([c, vs]) => [
+      c,
+      Object.fromEntries(
+        Object.entries(vs).map(([k, v]) => [
+          k === from ? to : k,
+          isDimObject(v) ? (renamedChecked(v, from, to, `configuration ${JSON.stringify(c)} parameter ${k}`) as number) : v,
+        ]),
+      ),
+    ]),
+  );
+  const nodes = referencesRenamed(doc.nodes, from, to);
+  const sections = doc.frames?.sections;
+  const nextSections = sections ? renamedChecked(sections, from, to, 'frame sections') : undefined;
+  const frames = doc.frames && nextSections && nextSections !== sections ? { ...doc.frames, sections: nextSections } : doc.frames;
+  return {
+    ...doc,
+    parameters,
+    nodes,
+    ...(configurations ? { configurations } : {}),
+    ...(frames !== undefined && frames !== doc.frames ? { frames } : {}),
+  };
 }
 
 /** Add or replace one named 3D driven dimension measurement (face distance or edge length). */
@@ -170,17 +198,100 @@ export function bindParameter(doc: StudioDoc, b: Binding): StudioDoc {
 /** How many features use a parameter (a walk of each node: no JSON of a mesh's or a file's data). */
 export const parameterUses = (nodes: readonly ModelNode[], name: string) => nodes.filter(n => uses(n, name)).length;
 
+/** Maximum `{ expr }` length accepted by `doc/dim.ts` and the kernel expression parser. */
+const MAX_DIM_EXPR_LENGTH = 256;
+
+class DimExprValidationError extends Error {
+  constructor(readonly expr: string, readonly from: string, readonly to: string | number) {
+    super('Invalid substituted dimension expression');
+  }
+}
+
+function isInvalidSubstitutedExpr(v: unknown, next: unknown): next is { expr: string } {
+  return next !== v && isDimExpr(next) && (next.expr.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(next.expr));
+}
+
+function exprValidationRefusal(expr: string, from: string, to: string | number, where?: string) {
+  const action = typeof to === 'string'
+    ? `renaming ${from} to ${to}`
+    : `substituting ${from} = ${to}`;
+  const at = where ? ` in ${where}` : '';
+  if (expr.length > MAX_DIM_EXPR_LENGTH) {
+    const fix = typeof to === 'string'
+      ? 'use a shorter parameter name or simplify the expression'
+      : 'simplify the expression first';
+    return refusal(
+      'VALUE',
+      `${action} would expand expression${at} to ${expr.length} characters, exceeding the ${MAX_DIM_EXPR_LENGTH}-character limit; ${fix}`,
+    );
+  }
+  return refusal(
+    'VALUE',
+    `${action} would produce an invalid expression${at} (exceeding parser syntax, token, or nesting limits)`,
+  );
+}
+
+function firstFailingDimFieldPath(v: unknown, from: string, to: string | number, prefix = ''): string | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  if (isDimObject(v)) {
+    const next = renameDimParameter(v, from, to);
+    return isInvalidSubstitutedExpr(v, next) ? (prefix || 'value') : undefined;
+  }
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const child = v[i];
+      if (!child || typeof child !== 'object') continue;
+      const hit = firstFailingDimFieldPath(child, from, to, prefix ? `${prefix}[${i}]` : `[${i}]`);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  for (const [k, child] of Object.entries(v)) {
+    if (k === 'id' || k === 'kind' || k === 'sigs' || k === 'rematched') continue;
+    if (!child || typeof child !== 'object') continue;
+    const hit = firstFailingDimFieldPath(child, from, to, prefix ? `${prefix}.${k}` : k);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
+function renamedChecked<T>(v: T, from: string, to: string | number, where?: string): T {
+  try {
+    return renamed(v, from, to) as T;
+  } catch (err) {
+    if (err instanceof DimExprValidationError) {
+      throw exprValidationRefusal(err.expr, err.from, err.to, where);
+    }
+    throw err;
+  }
+}
+
 /**
  * The nodes with every reference to `from` made `to` (a name, or a number: the reference dropped). Copied only
  * along the way to a reference (PERF3 B13): a node without one is the same object, so undo, the worker's wire and
  * the evaluation memo still see it unchanged — and a mesh's or a STEP file's data is not written out and read back.
  */
 export function referencesRenamed(nodes: readonly ModelNode[], from: string, to: string | number): ModelNode[] {
-  return nodes.map(n => renamed(n, from, to) as ModelNode);
+  return nodes.map((n, i) => {
+    try {
+      return renamed(n, from, to) as ModelNode;
+    } catch (err) {
+      if (err instanceof DimExprValidationError) {
+        const field = firstFailingDimFieldPath(n, from, to);
+        const owner = `${featureId(nodes, i)} (${n.kind})`;
+        throw exprValidationRefusal(err.expr, err.from, err.to, field ? `${owner}.${field}` : owner);
+      }
+      throw err;
+    }
+  });
 }
 function renamed(v: unknown, from: string, to: string | number): unknown {
   if (!v || typeof v !== 'object') return v;
-  if (isDimObject(v)) return renameDimParameter(v, from, to);
+  if (isDimObject(v)) {
+    const next = renameDimParameter(v, from, to);
+    if (isInvalidSubstitutedExpr(v, next)) throw new DimExprValidationError(next.expr, from, to);
+    return next;
+  }
   if (Array.isArray(v)) {
     let out: unknown[] | null = null;
     for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= v.slice())[i] = y; }

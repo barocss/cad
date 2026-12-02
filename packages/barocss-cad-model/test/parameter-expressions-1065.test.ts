@@ -2,15 +2,18 @@
 // across box (non-zero x/y), cylinder (r, h, union tool callback), and hole (d, depth).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { part, param } from '../src/api';
+import { part, param, sketch } from '../src/api';
 import {
   dimParameterNames, dimUsesParameter, formatDim, isValidDimExpr, makeLinearDim,
   renameDimParameter, resolveDim, type StudioDoc,
 } from '../src/doc/types';
 import { featureLabel } from '../src/doc/labels';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { evaluatePart } from '../src/engine/evaluate';
 import { flattenAssembly } from '../src/engine/flatten';
-import { bindParameter, parameterUses, removeParameter, renameParameter, withParameters } from '../src/engine/parameters';
+import { addParameters, bindParameter, parameterUses, removeParameter, renameDrivenDimension, renameParameter, setDrivenDimension, withParameters } from '../src/engine/parameters';
+import { isRefusal } from '../src/engine/refusal';
+import { runTool, type ChatState, type Evaluate } from '../src/chat/tools';
 import { editFields, type BindableField } from '../src/app/editFields';
 import { DimSchema, dimWithParametersSchema } from '../src/schema/primitives';
 
@@ -231,4 +234,226 @@ test('#1065 lifecycle: renameParameter, removeParameter, parameterUses, flattenA
   const diaField = editFields(doc.nodes, 2, doc.parameters).find(f => f.key === 'dia') as BindableField;
   assert.equal(diaField.get(doc.nodes), 20);
   assert.equal(diaField.param(doc.nodes), 'HoleDia');
+});
+
+function rectExtrudeWithHeightExpr(height: number, expr: string): StudioDoc {
+  const base = part('rect-1143')
+    .parameter('H', height)
+    .extrude(sketch().rectangle({ w: 40, d: 30 }), { h: height })
+    .doc;
+  const extrudeNode = base.nodes[1];
+  if (extrudeNode?.kind !== 'extrude') throw new Error('expected extrude node at index 1');
+  return {
+    ...base,
+    nodes: [base.nodes[0], { ...extrudeNode, height: { expr } }],
+  };
+}
+
+function assertSingleBodyBoxMetrics(doc: StudioDoc, revision: number, expectedHeight: number, expectedVolume: number): void {
+  const ev = evaluatePart(doc, revision);
+  assert.equal(ev.ok, true, ev.ok ? '' : ev.error.title);
+  assert.equal(ev.bodies.length, 1);
+  const body = ev.bodies[0];
+  assert.ok(Math.abs(body.mesh.bounds.max[2] - expectedHeight) < 1e-6, `height ${body.mesh.bounds.max[2]} !== ${expectedHeight}`);
+  assert.ok(body.volume !== null && Math.abs(body.volume - expectedVolume) < 1e-3, `volume ${body.volume} !== ${expectedVolume}`);
+}
+
+test('Issue #1143: 7-term rename (235 chars <= 256) succeeds and survives .bcad roundtrip', async () => {
+  const expr7 = Array(7).fill('H').join(' + ');
+  const targetName = 'HeightIncrementForExtrusionInMM';
+  const expectedExpr = Array(7).fill(targetName).join(' + ');
+  assert.equal(expectedExpr.length, 235);
+
+  const doc = rectExtrudeWithHeightExpr(1.5, expr7);
+  assertSingleBodyBoxMetrics(doc, 1, 10.5, 12_600);
+
+  const renamed = renameParameter(doc, 'H', targetName);
+  assert.deepEqual(renamed.parameters, { [targetName]: 1.5 });
+  const extrudeNode = renamed.nodes[1];
+  assert.equal(extrudeNode.kind, 'extrude');
+  if (extrudeNode.kind === 'extrude') {
+    assert.deepEqual(extrudeNode.height, { expr: expectedExpr });
+  }
+  assertSingleBodyBoxMetrics(renamed, 2, 10.5, 12_600);
+
+  const bytes = encodeStudioFile(renamed);
+  const reopened = await readStudioFile(bytes);
+  assert.equal('error' in reopened, false, 'error' in reopened ? reopened.error : '');
+  if (!('error' in reopened)) {
+    assertSingleBodyBoxMetrics(reopened.doc, 3, 10.5, 12_600);
+  }
+});
+
+test('Issue #1143: 8-term rename (269 chars > 256) is refused cleanly and leaves original doc intact', () => {
+  const expr8 = Array(8).fill('H').join(' + ');
+  const targetName = 'HeightIncrementForExtrusionInMM';
+  assert.equal(Array(8).fill(targetName).join(' + ').length, 269);
+
+  const doc = rectExtrudeWithHeightExpr(1.5, expr8);
+  assertSingleBodyBoxMetrics(doc, 1, 12, 14_400);
+
+  assert.throws(
+    () => renameParameter(doc, 'H', targetName),
+    err => isRefusal(err, 'VALUE')
+      && err.message.includes('269 characters')
+      && err.message.includes('256-character'),
+  );
+
+  // Original document remains completely unchanged and still evaluates cleanly.
+  assert.deepEqual(doc.parameters, { H: 1.5 });
+  const extrudeNode = doc.nodes[1];
+  assert.equal(extrudeNode.kind, 'extrude');
+  if (extrudeNode.kind === 'extrude') {
+    assert.deepEqual(extrudeNode.height, { expr: expr8 });
+  }
+  assertSingleBodyBoxMetrics(doc, 2, 12, 14_400);
+});
+
+test('Issue #1143: validates sketch dims, multi-node atomicity, 256/257 boundary, and param-to-param expressions', () => {
+  const targetName = 'HeightIncrementForExtrusionInMM';
+  const expr8 = Array(8).fill('H').join(' + ');
+
+  // 1. Sketch dimension overflow leaves original sketch + extrude untouched and evaluable.
+  const baseSketch = part('sketch-1143')
+    .parameter('H', 5)
+    .extrude(sketch().rectangle({ w: 40, d: 30 }), { h: 10 })
+    .doc;
+  const s0 = baseSketch.nodes[0];
+  assert.equal(s0.kind, 'sketch');
+  if (s0.kind !== 'sketch' || s0.profile !== 'rectangle') throw new Error('expected rectangle sketch');
+  const docWithSketchExpr: StudioDoc = {
+    ...baseSketch,
+    nodes: [{ ...s0, max: [{ expr: expr8 }, 30] }, baseSketch.nodes[1]],
+  };
+  assertSingleBodyBoxMetrics(docWithSketchExpr, 1, 10, 12_000);
+  assert.throws(
+    () => renameParameter(docWithSketchExpr, 'H', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('256'),
+  );
+  assert.deepEqual(docWithSketchExpr.parameters, { H: 5 });
+  assertSingleBodyBoxMetrics(docWithSketchExpr, 2, 10, 12_000);
+
+  // 2. Earlier safe node (7-term = 235 chars) must not be mutated if a later node overflows (8-term = 269 chars).
+  const expr7 = Array(7).fill('H').join(' + ');
+  const twoBody = part('two-node-1143')
+    .parameter('H', 1.5)
+    .extrude(sketch().rectangle({ w: 40, d: 30 }), { h: 10.5 })
+    .extrude(sketch().rectangle({ w: 40, d: 30 }), { h: 12 })
+    .doc;
+  const e1 = twoBody.nodes[1], e3 = twoBody.nodes[3];
+  if (e1?.kind !== 'extrude' || e3?.kind !== 'extrude') throw new Error('expected two extrude nodes');
+  const multiDoc: StudioDoc = {
+    ...twoBody,
+    nodes: [twoBody.nodes[0], { ...e1, height: { expr: expr7 } }, twoBody.nodes[2], { ...e3, height: { expr: expr8 } }],
+  };
+  assert.throws(
+    () => renameParameter(multiDoc, 'H', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('269'),
+  );
+  const firstExtrudeAfter = multiDoc.nodes[1];
+  assert.equal(firstExtrudeAfter.kind, 'extrude');
+  if (firstExtrudeAfter.kind === 'extrude') {
+    assert.deepEqual(firstExtrudeAfter.height, { expr: expr7 });
+  }
+  assert.deepEqual(multiDoc.parameters, { H: 1.5 });
+
+  // 3. Exact 256 vs 257 character boundary:
+  // ' + '.length === 3, 7 * 31 + 6 * 3 = 235; ' + 1.' + '0'.repeat(16) adds 21 chars => 256, 17 zeros => 257.
+  const pad21 = ' + 1.' + '0'.repeat(16);
+  const doc256 = rectExtrudeWithHeightExpr(1.5, expr7 + pad21);
+  const renamed256 = renameParameter(doc256, 'H', targetName);
+  const extrude256 = renamed256.nodes[1];
+  assert.equal(extrude256.kind, 'extrude');
+  if (extrude256.kind === 'extrude' && typeof extrude256.height === 'object' && 'expr' in extrude256.height) {
+    assert.equal(extrude256.height.expr.length, 256);
+  } else {
+    assert.fail('expected renamed extrude height expr at 256 chars');
+  }
+  assertSingleBodyBoxMetrics(renamed256, 3, 11.5, 40 * 30 * 11.5);
+
+  const pad22 = ' + 1.' + '0'.repeat(17);
+  const doc257 = rectExtrudeWithHeightExpr(1.5, expr7 + pad22);
+  assert.throws(
+    () => renameParameter(doc257, 'H', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('257 characters'),
+  );
+
+  // 4. Multi-parameter expression (W + H + ...) and parameter-referencing-parameter expression overflow.
+  const multiParamBase = addParameters(doc256, { W: 2 });
+  const multiParamExtrude = multiParamBase.nodes[1];
+  assert.equal(multiParamExtrude.kind, 'extrude');
+  const multiParamDoc: StudioDoc = {
+    ...multiParamBase,
+    nodes: [
+      multiParamBase.nodes[0],
+      { ...(multiParamExtrude as Extract<StudioDoc['nodes'][number], { kind: 'extrude' }>), height: { expr: `W + ${expr8}` } },
+    ],
+  };
+  assert.throws(
+    () => renameParameter(multiParamDoc, 'H', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('273 characters'),
+  );
+  assert.deepEqual(multiParamDoc.parameters, { H: 1.5, W: 2 });
+
+  // Runtime parameter-expression object inside doc.parameters (defensive check before kernel/schema sees it).
+  const baseParamRef = rectExtrudeWithHeightExpr(1.5, 'H');
+  const runtimeParamExprDoc = {
+    ...baseParamRef,
+    parameters: { H: 1.5, Derived: { expr: expr8 } },
+  } as unknown as StudioDoc;
+  assert.throws(
+    () => renameParameter(runtimeParamExprDoc, 'H', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('parameter Derived') && err.message.includes('269'),
+  );
+});
+
+test('Issue #1143: renameDrivenDimension and set_parameters refuse overflow cleanly without mutating state', async () => {
+  const expr8 = Array(8).fill('H').join(' + ');
+  const targetName = 'HeightIncrementForExtrusionInMM';
+
+  // Driven dimension rename uses the same checked substitution path.
+  const baseDriven = part('driven-1143')
+    .extrude(sketch().rectangle({ w: 40, d: 30 }), { h: 10 })
+    .extrude(sketch().rectangle({ w: 10, d: 10 }), { h: 5 })
+    .doc;
+  const baseDrivenEv = evaluatePart(baseDriven, 1);
+  assert.equal(baseDrivenEv.ok, true);
+  const edgeName = baseDrivenEv.ok ? baseDrivenEv.bodies[0].mesh.edges[0].names[0] : '';
+  assert.ok(edgeName.length > 0);
+  const drivenDoc = setDrivenDimension(
+    baseDriven,
+    'DrivenH',
+    { kind: 'edge-length', target: { body: { node: 1, side: 'solid' }, edge: edgeName } },
+  );
+  const downstream = drivenDoc.nodes[3];
+  assert.equal(downstream.kind, 'extrude');
+  const docWithDrivenExpr: StudioDoc = {
+    ...drivenDoc,
+    nodes: [
+      drivenDoc.nodes[0],
+      drivenDoc.nodes[1],
+      drivenDoc.nodes[2],
+      { ...(downstream as Extract<StudioDoc['nodes'][number], { kind: 'extrude' }>), height: { expr: Array(8).fill('DrivenH').join(' + ') } },
+    ],
+  };
+  assert.throws(
+    () => renameDrivenDimension(docWithDrivenExpr, 'DrivenH', targetName),
+    err => isRefusal(err, 'VALUE') && err.message.includes('269 characters') && err.message.includes('256-character'),
+  );
+
+  // Chat tool `set_parameters` catches refusal cleanly and preserves state/geometry.
+  const doc = rectExtrudeWithHeightExpr(1.5, expr8);
+  const ev = evaluatePart(doc, 1);
+  assert.equal(ev.ok, true);
+  const evaluate: Evaluate = async candidate => evaluatePart(candidate, 99);
+  const state: ChatState = { doc, bodies: ev.ok ? ev.bodies : [] };
+  const outcome = await runTool(state, 'set_parameters', { rename: { H: targetName } }, evaluate);
+  assert.equal(outcome.isError, true);
+  assert.equal(outcome.changed, false);
+  assert.equal(outcome.state.doc, doc);
+  const parsed = JSON.parse(outcome.content) as { error?: string; kept?: string };
+  assert.match(parsed.error ?? '', /269 characters/);
+  assert.match(parsed.error ?? '', /256-character/);
+  assert.equal(parsed.kept, 'the part is unchanged');
+  assertSingleBodyBoxMetrics(outcome.state.doc, 2, 12, 14_400);
 });
