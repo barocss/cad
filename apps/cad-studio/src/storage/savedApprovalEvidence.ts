@@ -111,7 +111,7 @@ export async function keepEvidence(store: ProjectStore, path: string, bytes: Uin
       throw refusal('STORAGE_CHANGED', 'Different evidence already exists for these versions.');
     }
     try {
-      await store.write(path, bytes, { expect: prior?.tag ?? null });
+      await store.write(path, bytes, { expect: prior?.tag ?? null, expectSha256: prior?.sha256 ?? null });
     } catch (error) {
       if (!(error instanceof BarocssError) || error.code !== 'STORAGE_CHANGED') throw error;
       const stored = await store.read(path);

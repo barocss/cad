@@ -2,7 +2,7 @@
 // (showDirectoryPicker); otherwise a project in the browser's own private file system, which every current browser has.
 // The last folder's handle is kept in IndexedDB, so Reopen finds it after a reload; the browser asks the person again
 // for access (on a click) before it is read.
-import { handleStore, type DirHandle } from './handleStore';
+import { handleStore, type DirHandle, type HandleStoreScope } from './handleStore';
 import type { ProjectStore } from './store';
 
 type Permission = 'granted' | 'denied' | 'prompt';
@@ -21,7 +21,8 @@ export async function pickFolder(): Promise<ProjectStore | null> {
   try { dir = await (window as unknown as PickerWindow).showDirectoryPicker!({ mode: 'readwrite', id: 'barocss-project' }); }
   catch (e) { if ((e as { name?: string })?.name === 'AbortError') return null; throw e; }
   await remember(dir);
-  return handleStore(dir, 'folder');
+  const scope = await resolveFolderScope(dir);
+  return handleStore(dir, 'folder', scope);
 }
 
 const PROJECTS = 'projects';
@@ -71,5 +72,95 @@ export async function reopenFolder(dir: DirHandle): Promise<ProjectStore | null>
   const h = dir as unknown as PermissionHandle, mode = { mode: 'readwrite' as const };
   let state = await h.queryPermission?.(mode) ?? 'granted';
   if (state === 'prompt') state = await h.requestPermission?.(mode) ?? 'denied';
-  return state === 'granted' ? handleStore(dir, 'folder') : null;
+  if (state !== 'granted') return null;
+  const scope = await resolveFolderScope(dir);
+  return handleStore(dir, 'folder', scope);
+}
+
+// ——— canonical same-origin native folder lock scopes (by FileSystemHandle.isSameEntry)
+const SCOPE_DB = 'studio.folderScopes', SCOPE_STORE = 'scopes', MAX_FOLDER_SCOPES = 64;
+interface StoredFolderScope { id: string; handle: DirHandle; usedAt: number }
+const memoryFolderScopes: StoredFolderScope[] = [];
+
+function openScopeDb(): Promise<IDBDatabase | null> {
+  return new Promise(resolve => {
+    try {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      const r = indexedDB.open(SCOPE_DB, 1);
+      r.onupgradeneeded = () => {
+        if (!r.result.objectStoreNames.contains(SCOPE_STORE)) {
+          r.result.createObjectStore(SCOPE_STORE, { keyPath: 'id' });
+        }
+      };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => resolve(null);
+      r.onblocked = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+
+async function readFolderScopes(db: IDBDatabase): Promise<StoredFolderScope[]> {
+  try {
+    return await new Promise<StoredFolderScope[]>(resolve => {
+      const req = db.transaction(SCOPE_STORE, 'readonly').objectStore(SCOPE_STORE).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result as StoredFolderScope[] : []);
+      req.onerror = () => resolve([]);
+    });
+  } catch { return []; }
+}
+
+async function writeFolderScopes(db: IDBDatabase, put: StoredFolderScope[], removeIds: readonly string[]): Promise<boolean> {
+  try {
+    return await new Promise<boolean>(resolve => {
+      const tx = db.transaction(SCOPE_STORE, 'readwrite');
+      const store = tx.objectStore(SCOPE_STORE);
+      for (const entry of put) store.put(entry);
+      for (const id of removeIds) store.delete(id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = tx.onabort = () => resolve(false);
+    });
+  } catch { return false; }
+}
+
+const freshFolderId = () => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+async function resolveFolderScope(dir: DirHandle): Promise<HandleStoreScope | undefined> {
+  if (typeof dir.isSameEntry !== 'function') return undefined;
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks?.request) return { folder: null };
+  return locks.request('barocss:folder:scope-registry', async () => {
+    const db = await openScopeDb();
+    try {
+      if (db) {
+        const entries = (await readFolderScopes(db)).sort((a, b) => b.usedAt - a.usedAt);
+        for (const entry of entries) {
+          try {
+            if (await dir.isSameEntry!(entry.handle)) {
+              await writeFolderScopes(db, [{ id: entry.id, handle: dir, usedAt: Date.now() }], []);
+              return { folder: entry.id };
+            }
+          } catch { /* Stale or revoked stored handle: skip and check remaining entries. */ }
+        }
+        const id = freshFolderId();
+        const expiredIds = entries.slice(MAX_FOLDER_SCOPES - 1).map(entry => entry.id);
+        if (await writeFolderScopes(db, [{ id, handle: dir, usedAt: Date.now() }], expiredIds)) {
+          return { folder: id };
+        }
+      }
+      for (const entry of memoryFolderScopes) {
+        try {
+          if (await dir.isSameEntry!(entry.handle)) {
+            entry.usedAt = Date.now();
+            return { folder: entry.id };
+          }
+        } catch { /* Ignore non-comparable mock handle. */ }
+      }
+      const id = freshFolderId();
+      memoryFolderScopes.unshift({ id, handle: dir, usedAt: Date.now() });
+      if (memoryFolderScopes.length > MAX_FOLDER_SCOPES) memoryFolderScopes.length = MAX_FOLDER_SCOPES;
+      return { folder: id };
+    } finally { db?.close(); }
+  });
 }
