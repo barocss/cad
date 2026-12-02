@@ -333,7 +333,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
   const host = hostOf;
   // Static checks: both parts present and different, the moving one free, both faces there and suited.
   // (`faces`: each mate's two faces as solved — an edge or a cone as a radius-0 round face, solvedFaces.)
-  const valid: Mate[] = [], linkCandidates: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>();
+  const valid: Mate[] = [], linkCandidates: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>(), unposedFaces = new Map<string, ReturnType<typeof solvedFaces>>();
   for (const m of mates) {
     if (m.a.part !== BASE && !byId.has(host(m.a.part)) || !byId.has(host(m.b.part)) && m.b.part !== BASE) { problems.push({ mate: m.id, reason: 'One of its parts was removed.' }); continue; }
     // (A part inside a sub-assembly: named by its path, so a path that leads nowhere now is said, never re-aimed.)
@@ -347,6 +347,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     if (isLinkMateKind(m.kind) && (m.a.part === BASE || byId.get(host(m.a.part))?.grounded)) {
       problems.push({ mate: m.id, reason: `${name(host(m.a.part))} is fixed, so this ${m.kind} mate cannot drive it.` }); continue;
     }
+    const instA = m.a.part === BASE ? undefined : byId.get(host(m.a.part));
     const instB = byId.get(host(m.b.part));
     if (m.b.part === BASE || (instB?.grounded && !isFlexibleChildPart(instB, m.b.part))) { problems.push({ mate: m.id, reason: `${name(host(m.b.part))} is fixed, so this mate cannot move it.` }); continue; }
     if ((m.a.at !== undefined || m.b.at !== undefined) && (m.kind === 'lock' || m.kind === 'cam')) { problems.push({ mate: m.id, reason: '[CONNECTOR_KIND] A cam or lock mate cannot carry connectors.' }); continue; }
@@ -367,7 +368,15 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     if (m.kind === 'cylindrical' && mates.some(other => other !== m && host(other.b.part) === host(m.b.part) && other.kind !== 'lock' && other.kind !== 'cam' && !isLinkMateKind(other.kind))) {
       problems.push({ mate: m.id, reason: 'A cylindrical combined with other mates needs an unsupported coupled solve.' }); continue;
     }
-    const sf = mateFacesOf(m, { a: ta[m.a.face], b: tb[m.b.face] });
+    const fa0 = instA && isFlexibleChildPart(instA, m.a.part) ? unposeFlexibleFace(instA, m.a.part, ta[m.a.face]) : ta[m.a.face];
+    const fb0 = instB && isFlexibleChildPart(instB, m.b.part) ? unposeFlexibleFace(instB, m.b.part, tb[m.b.face]) : tb[m.b.face];
+    const sf0 = mateFacesOf(m, { a: fa0, b: fb0 });
+    unposedFaces.set(m.id, sf0);
+    const sf = {
+      as: sf0.as,
+      a: instA && isFlexibleChildPart(instA, m.a.part) ? reposeFlexibleFace(instA, m.a.part, sf0.a, instA.joints) : sf0.a,
+      b: instB && isFlexibleChildPart(instB, m.b.part) ? reposeFlexibleFace(instB, m.b.part, sf0.b, instB.joints) : sf0.b,
+    };
     faces.set(m.id, sf);
     if (isLinkMateKind(m.kind)) { linkCandidates.push(m); continue; }
     // Same-sense connector Z axes; only a connector's own flip may reverse its Z. This derived flip is
@@ -389,7 +398,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       return true;
     })();
     if (same) return f;
-    return reposeFlexibleFace(currA, m.a.part, unposeFlexibleFace(origA, m.a.part, f), currA.joints);
+    return reposeFlexibleFace(currA, m.a.part, unposedFaces.get(m.id)!.a, currA.joints);
   };
   const beforeById = before ? new Map(before.map(i => [i.id, i])) : undefined;
   const placementInBefore = (part: string): { R: Mat3; t: Vec3 } | undefined => {
@@ -466,9 +475,19 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       let baseHinge: Vec3 | null = null;
       let baseInst = curInst;
       let allowHostFreeDof = !curInst.grounded;
+      let baseProblemsCount = 0;
       const toFlexTerm = (m: Mate): FlexibleTermInput => {
         const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
-        return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: unposeFlexibleFace(curInst, m.b.part, movingFace(m)), label: label(m) };
+        let mate = m;
+        if (m.kind === 'path' && m.orientation === 'up-locked') {
+          const currA = out.get(host(m.a.part));
+          const localUp: Vec3 = m.upVector ?? [0, 0, 1];
+          const posedUp = currA && currA.joints && isFlexibleInstance(currA) && isFlexibleChildPart(currA, m.a.part)
+            ? (reposeFlexibleFace(currA, m.a.part, { kind: 'plane', point: [0, 0, 0], normal: localUp }, currA.joints) as Plane).normal
+            : localUp;
+          mate = { ...m, upVector: apply(ref.R, posedUp) };
+        }
+        return { mate, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: unposedFaces.get(m.id)!.b, label: label(m) };
       };
       if (!curInst.grounded) {
         const anchorOwn = baseOwn.length ? baseOwn : childOwn.filter(m => linkOfPart(m.b.part) === linkOfPart(childOwn[0].b.part));
@@ -486,11 +505,12 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
             return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
           }), label, name(id));
           problems.push(...rb.problems);
+          baseProblemsCount = rb.problems.length;
           RRoot = rb.R; tRoot = rb.t; baseFreedom = rb.freedom; baseSlides = rb.freeSlides; baseHinge = rb.hinge;
           allowHostFreeDof = !anchorOwn.some(m => m.kind === 'lock') && (baseOwn.length === 0 || baseFreedom.turns > 0 || baseFreedom.slides > 0);
         }
       }
-      const solveTargets = baseOwn.length ? childOwn : childOwn;
+      const solveTargets = childOwn;
       const baseConstraintTerms = baseOwn.filter(m => m.kind !== 'lock').map(toFlexTerm);
       const flexRes = solveFlexibleOccurrenceMates({
         inst: baseInst,
@@ -506,10 +526,12 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       freedom[id] = baseFreedom;
       if (baseHinge) hinges.set(id, baseHinge);
       freeSlides.set(id, baseSlides);
-      const nextOut: PartInstance = { ...baseInst, rotation: eulerOf(flexRes.R), position: flexRes.t.map(v => clean(v)) as Vec3 };
-      if (flexRes.joints !== undefined) nextOut.joints = flexRes.joints;
-      else delete nextOut.joints;
-      out.set(id, nextOut);
+      if ((!curInst.grounded && baseOwn.length > baseProblemsCount) || flexRes.problems.length < solveTargets.length) {
+        const nextOut: PartInstance = { ...baseInst, rotation: eulerOf(flexRes.R), position: flexRes.t.map(v => clean(v)) as Vec3 };
+        if (flexRes.joints !== undefined) nextOut.joints = flexRes.joints;
+        else delete nextOut.joints;
+        out.set(id, nextOut);
+      }
     }
     waiting = waiting.filter(id => !ready.includes(id));
   }

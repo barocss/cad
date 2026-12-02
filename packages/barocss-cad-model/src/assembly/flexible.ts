@@ -13,10 +13,10 @@ import { refusal } from '../engine/refusal';
 import { clean, eulerOf, placementOf, rotationMatrix, axisAngle, matMul, type Mat3 } from '../engine/placement';
 import { hostOf, splitPart } from '../engine/occurrences';
 import { add, cross, dot, len, sub, type Vec3 } from '../engine/vec3';
-import { BASE, planesAligned, type FaceTable, type Mate, type MateFace } from './mates';
+import { BASE, mateCurveSegments, planesAligned, type FaceTable, type Mate, type MateFace } from './mates';
 import { solveDoc, type Edited } from './edit';
 import { tablesFor } from './faces';
-import { transformCurveSegment } from './pathCurve';
+import { evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathSample } from './pathCurve';
 import { jointTreeOf, type Joint, type JointTree } from '../robot/joints';
 import { forwardKinematics, invert, type Motion } from '../robot/fk';
 import { jointValuesIn, jointValuesOut } from '../robot/units';
@@ -366,10 +366,68 @@ const DIR_WEIGHT = 50;
 const DIR_SOLVE_TOL = 1e-4;
 const POS_SOLVE_TOL = 1e-3;
 
-function evalMateError(term: FlexibleTermInput, worldMoving: MateFace, flipOverride?: 1 | -1): { residuals: number[]; dirErr: number; posErr: number } {
+interface PreparedPath {
+  segs: CurveSegment[] | null;
+  fixedSample?: PathSample;
+}
+
+function preparePathTerm(term: FlexibleTermInput): PreparedPath {
+  const segs = mateCurveSegments(term.fixed);
+  if (!segs || !segs.length) return { segs: null };
+  if (term.mate.pathDistance === undefined && term.mate.pathRatio === undefined) return { segs };
+  const totalLen = segmentsLength(segs);
+  const s = term.mate.pathDistance !== undefined
+    ? clamp(term.mate.pathDistance, 0, totalLen)
+    : clamp(term.mate.pathRatio!, 0, 1) * totalLen;
+  const orient = term.mate.orientation ?? 'free';
+  const worldUp: Vec3 = term.mate.upVector ?? [0, 0, 1];
+  return {
+    segs,
+    fixedSample: evaluatePathAtArcLength(segs, s, orient, worldUp, !!term.mate.flip),
+  };
+}
+
+function evalPathError(
+  term: FlexibleTermInput,
+  worldMoving: MateFace,
+  prepared?: PreparedPath,
+): { residuals: number[]; dirErr: number; posErr: number } {
+  const mp = worldMoving as Extract<MateFace, { kind: 'plane' }>;
+  const prep = prepared ?? preparePathTerm(term);
+  const segs = prep.segs;
+  if (!segs || !segs.length) {
+    const dp = sub(mp.point, term.fixed.point);
+    return { residuals: [dp[0], dp[1], dp[2]], dirErr: 0, posErr: len(dp) };
+  }
+  const orient = term.mate.orientation ?? 'free';
+  const sample = prep.fixedSample ?? (() => {
+    const proj = projectPointOntoSegments(segs, mp.point);
+    const worldUp: Vec3 = term.mate.upVector ?? [0, 0, 1];
+    return evaluatePathAtArcLength(segs, proj.s, orient, worldUp, !!term.mate.flip);
+  })();
+  const dp = sub(mp.point, sample.point);
+  const res: number[] = [dp[0], dp[1], dp[2]];
+  let dirErr = 0;
+  if (orient !== 'free') {
+    const dn = sub(mp.normal, sample.normal);
+    const dx = mp.x ? sub(mp.x, sample.tangent) : [0, 0, 0] as Vec3;
+    res.push(
+      dn[0] * DIR_WEIGHT, dn[1] * DIR_WEIGHT, dn[2] * DIR_WEIGHT,
+      dx[0] * DIR_WEIGHT, dx[1] * DIR_WEIGHT, dx[2] * DIR_WEIGHT,
+    );
+    dirErr = Math.max(len(dn), len(dx));
+  }
+  return { residuals: res, dirErr, posErr: len(dp) };
+}
+
+function evalMateError(term: FlexibleTermInput, worldMoving: MateFace, flipOverride?: 1 | -1, preparedPath?: PreparedPath): { residuals: number[]; dirErr: number; posErr: number } {
   const f = term.fixed, m = worldMoving, k = term.mate.kind;
   const res: number[] = [];
   let dirErr = 0, posErr = 0;
+
+  if (k === 'path') {
+    return evalPathError(term, m, preparedPath);
+  }
 
   if (k === 'fastened') {
     const fp = f as Extract<MateFace, { kind: 'plane' }>, mp = m as Extract<MateFace, { kind: 'plane' }>;
@@ -520,6 +578,11 @@ export function solveFlexibleOccurrenceMates(params: {
   const activeJoints = freeJoints.filter(j => activeKeySet.has(j.key));
   if (!activeJoints.length) return { R, t, joints: inst.joints, problems: [] };
 
+  const preparedPaths = new Map<FlexibleTermInput, PreparedPath>();
+  for (const term of [...baseTerms, ...childTerms]) {
+    if (term.mate.kind === 'path') preparedPaths.set(term, preparePathTerm(term));
+  }
+
   const evalAll = (RCur: Mat3, tCur: Vec3, qVec: readonly number[], terms: readonly FlexibleTermInput[], flips?: (1 | -1 | undefined)[]) => {
     const qMap: Record<string, number> = { ...qBase };
     for (let i = 0; i < activeJoints.length; i++) qMap[activeJoints[i].key] = qVec[i];
@@ -531,7 +594,7 @@ export function solveFlexibleOccurrenceMates(params: {
       const dR: Mat3 = m ? [m.R[0], m.R[1], m.R[2], m.R[3], m.R[4], m.R[5], m.R[6], m.R[7], m.R[8]] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
       const dt: Vec3 = m ? [m.t[0], m.t[1], m.t[2]] : [0, 0, 0];
       const wR = matMul(RCur, dR), wt = add(applyM(RCur, dt), tCur);
-      const ev = evalMateError(term, transformFace(term.moving, wR, wt), flips?.[ti]);
+      const ev = evalMateError(term, transformFace(term.moving, wR, wt), flips?.[ti], preparedPaths.get(term));
       for (const r of ev.residuals) { allRes.push(r); cost += r * r; }
       if (ev.dirErr > maxDir) maxDir = ev.dirErr;
       if (ev.posErr > maxPos) maxPos = ev.posErr;
@@ -682,11 +745,13 @@ export function solveFlexibleOccurrenceMates(params: {
       : `${Math.round((term.mate.kind === 'angle' ? ev.dirErr / DEG : Math.min(180, Math.asin(Math.min(1, ev.dirErr / 2)) * 2 / DEG)) * 1000) / 1000}°`;
     const reason = hitLimit
       ? `Conflicts with ${partName}'s joint "${hitLimit.key}" limits: ${term.mate.b.part} cannot reach ${term.label} (${gap} away).`
-      : `Conflicts with the mates before it: articulating ${partName}'s internal joints leaves ${term.mate.b.part} ${gap} from ${term.label}.`;
+      : inst.grounded && baseTerms.length === 0 && i === 0
+        ? `${partName} is fixed: articulating ${partName}'s internal joints cannot reach ${term.label} (${term.mate.b.part} stays ${gap} away).`
+        : `Conflicts with the mates before it: articulating ${partName}'s internal joints leaves ${term.mate.b.part} ${gap} from ${term.label}.`;
     problems.push({ mate: term.mate.id, reason });
   }
 
-  if (problems.length && childTerms.length === problems.length && !inst.joints) {
+  if (problems.length && childTerms.length === problems.length) {
     return { R, t, joints: inst.joints, problems };
   }
 

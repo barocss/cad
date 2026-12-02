@@ -4,7 +4,7 @@ import { evaluatePart, evaluateDoc } from '../src/engine/evaluate';
 import { emptyDoc, placedBase, placedDoc, rectanglePart, withNode, type PartInstance, type StudioDoc } from '../src/engine/doc';
 import { flattenAssembly } from '../src/engine/flatten';
 import { faceTableOf, tablesFor } from '../src/assembly/faces';
-import { addMate, placePart, solveDoc } from '../src/assembly/edit';
+import { addMate, editMate, placePart, solveDoc } from '../src/assembly/edit';
 import { bodyDocOf, instanceJointsOf, instanceRigidity, isFlexibleInstance, jointProblemsOf, poseOf, setInstanceJoints, setInstanceRigidity } from '../src/assembly/flexible';
 import { editDefinition } from '../src/assembly/definitions';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -12,7 +12,7 @@ import { readStudioDoc } from '../src/engine/migrate';
 import { addInstancePattern } from '../src/assembly/patterns';
 import { flatFaceOf, faceOriginOf } from '../src/engine/occurrences';
 import { axisAngle, matMul, rotationMatrix } from '../src/engine/placement';
-import type { Mate } from '../src/assembly/mates';
+import { BASE, mateFacesOf, solveAssembly, type Mate } from '../src/assembly/mates';
 import { bomViewOf } from '../src/bom/core';
 import { dispatchTool } from '../src/chat/tools';
 import { assembly, part, BarocssError } from '../src/api';
@@ -383,4 +383,250 @@ test('#1342: rigidity defaults to rigid, flexible: true solves internal DOFs liv
   assert.ok(!toolRes.isError, toolRes.content);
   assert.equal(JSON.parse(toolRes.content).rigidity, 'flexible');
   assert.equal(JSON.parse(toolRes.content).flexible, true);
+});
+
+test('#1397: refuses unsatisfied Path Mate on grounded flexible child while preserving satisfied flexible & rigid Path Mates', async () => {
+  const rail400 = rectanglePart(400, 20, 10);
+  const railTable = faceTableOf(rail400);
+  const railEdge = railTable['n1.side0|n1.top'];
+  assert.ok(railEdge && railEdge.kind === 'line', 'expected n1.side0|n1.top line edge on 400x20x10 rail');
+  nearAll(railEdge.point, [0, 0, 10], 'rail edge start', 1e-6);
+  nearAll(railEdge.axis, [1, 0, 0], 'rail edge dir', 1e-6);
+
+  const worldConnectorOf = (doc: StudioDoc, partRef: string, face: string) => {
+    const [hostId] = partRef.split('/');
+    const hostInst = hostId === BASE ? null : doc.instances!.find(i => i.id === hostId)!;
+    const f = tablesFor(doc)(partRef)![face];
+    const sf = mateFacesOf({ id: '_probe', kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: partRef, face }, orientation: 'free' }, { a: railEdge, b: f });
+    if (!hostInst) return sf.b.point;
+    const R = rotationMatrix(hostInst.rotation);
+    return [0, 1, 2].map(r => R[r * 3] * sf.b.point[0] + R[r * 3 + 1] * sf.b.point[1] + R[r * 3 + 2] * sf.b.point[2] + hostInst.position[r]) as [number, number, number];
+  };
+  const dist3 = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+  // 1. Exact #1397 repro: grounded flexible hinge at [0,0,-5] cannot reach [350,0,10].
+  const sub1 = inst('sub1', 'Hinge 1', sub, [0, 0, -5], [0, 0, 0], { grounded: true, rigidity: 'flexible', flexible: true });
+  const baseAsm: StudioDoc = { ...rail400, instances: [sub1] };
+  const lidWorld0 = worldConnectorOf(baseAsm, 'sub1/lid', 'n1.top');
+  nearAll(lidWorld0, [41.400671, 20, 10], 'lid world connector at q=0', 1e-5);
+  near(dist3(lidWorld0, [350, 0, 10]), 309.24674, 'exact #1397 gap at q=0', 1e-4);
+
+  const beforeSnap = JSON.stringify(baseAsm);
+  assert.throws(
+    () => addMate(baseAsm, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET' && /sub1\/lid/.test(e.message) && /mm/.test(e.message),
+  );
+  assert.equal(JSON.stringify(baseAsm), beforeSnap, 'refused addMate leaves baseAsm snapshot untouched');
+
+  // Pre-existing internal joint state & earlier mates are also preserved when addMate is refused.
+  const prePosed = setInstanceJoints(baseAsm, { part: 'sub1', joints: { 'base~lid': 45 } }).doc;
+  const preSnap = JSON.stringify(prePosed);
+  assert.throws(
+    () => addMate(prePosed, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathRatio: 0.875, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+  assert.equal(JSON.stringify(prePosed), preSnap, 'refused addMate preserves mates, host transform, joints, and undo snapshot');
+  near(instanceJointsOf(prePosed, 'sub1').joints[0].value, 45, 'joints preserved on refusal', 1e-9);
+
+  // Facade & chat tool also refuse atomically.
+  const FacAsm = (await import('../src/api/assembly')).Assembly;
+  const apiBase = new FacAsm('repro', baseAsm);
+  assert.throws(
+    () => apiBase.addMate('path', { part: BASE, face: 'n1.side0|n1.top' }, { part: 'sub1/lid', face: 'n1.top' }, { pathDistance: 350, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+  const toolBad = await dispatchTool(
+    { doc: prePosed, bodies: [] as never[] },
+    'add_mate',
+    { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' },
+    async d => evaluatePart(d, 1),
+  );
+  assert.ok(toolBad.isError);
+  assert.equal(JSON.stringify(toolBad.state.doc), preSnap);
+
+  // Free-along-path (no pathDistance/pathRatio) on an unreachable rail edge at Y=-30 is also refused.
+  const farRailDoc: StudioDoc = {
+    ...emptyDoc(),
+    direct: {
+      sources: { s0: '@model track { version: 0; length-unit: mm; @curve #far { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[0,-30,10],[400,-30,10]]; weights: [1,1]; } }' },
+      objects: [{ id: 'far_rail', name: 'Far Rail', source: 's0', geometry: 'far' }],
+    },
+    instances: [sub1],
+  };
+  assert.throws(
+    () => addMate(farRailDoc, { kind: 'path', a: { part: BASE, face: 'curve:far_rail' }, b: { part: 'sub1/lid', face: 'n1.top' }, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+
+  // Non-line curve (NURBS S-curve) at unreachable target is also refused (was previously silent 0-residual!).
+  const scurveDoc: StudioDoc = {
+    ...emptyDoc(),
+    direct: {
+      sources: { s0: '@model track { version: 0; length-unit: mm; @curve #sc { type: nurbs; degree: 3; knots: [0,0,0,0,1,1,1,1]; control-points: [[100,0,10],[150,40,10],[250,-40,10],[350,0,10]]; weights: [1,1,1,1]; } }' },
+      objects: [{ id: 's_track', name: 'S Track', source: 's0', geometry: 'sc' }],
+    },
+    instances: [sub1],
+  };
+  assert.throws(
+    () => addMate(scurveDoc, { kind: 'path', a: { part: BASE, face: 'curve:s_track' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathRatio: 0.5, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+
+  // 2. Native .bcad save/reopen and diagnostic parity on an already-saved invalid mate.
+  const invalidDoc: StudioDoc = {
+    ...baseAsm,
+    mates: [mate('m1', 'path', [BASE, 'n1.side0|n1.top'], ['sub1/lid', 'n1.top'], { pathDistance: 350, orientation: 'free' })],
+  };
+  const directSolved = solveDoc(invalidDoc);
+  assert.equal(directSolved.problems.length, 1);
+  assert.equal(directSolved.problems[0].mate, 'm1');
+  assert.match(directSolved.problems[0].reason, /sub1\/lid/);
+  assert.deepEqual(directSolved.doc.instances![0].position, [0, 0, -5]);
+  assert.deepEqual(directSolved.doc.instances![0].rotation, [0, 0, 0]);
+  assert.equal(directSolved.doc.instances![0].joints, undefined);
+
+  // Saved invalid mate when joints already held a manual value: joints stay preserved, problem reported.
+  const invalidPosedDoc: StudioDoc = {
+    ...prePosed,
+    mates: invalidDoc.mates,
+  };
+  const posedSolved = solveDoc(invalidPosedDoc);
+  assert.equal(posedSolved.problems.length, 1);
+  near(instanceJointsOf(posedSolved.doc, 'sub1').joints[0].value, 45, 'saved pose preserved on failed solveDoc', 1e-9);
+
+  const bytes = encodeStudioFile(invalidDoc);
+  const reopened = await readStudioFile(bytes);
+  assert.ok('doc' in reopened, 'error' in reopened ? reopened.error : '');
+  const reopenedSolved = solveDoc(reopened.doc);
+  assert.deepEqual(reopenedSolved.problems, directSolved.problems, 'native reopen diagnostic parity');
+  assert.deepEqual(reopenedSolved.doc.instances![0].position, [0, 0, -5]);
+  assert.equal(reopenedSolved.doc.instances![0].joints, undefined);
+
+  // 3. Independent floating lid positive control places selected connector at [350, 0, 10].
+  const floatingLidDoc: StudioDoc = { ...rail400, instances: [inst('lid', 'Lid', LID, [0, 0, 0])] };
+  const lidMated = addMate(floatingLidDoc, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' });
+  assert.deepEqual(lidMated.problems, []);
+  nearAll(worldConnectorOf(lidMated.doc, 'lid', 'n1.top'), [350, 0, 10], 'independent floating lid connector', 1e-6);
+
+  // 4. Already-aligned grounded flexible child succeeds without joint drift.
+  const alignedRailDoc: StudioDoc = {
+    ...emptyDoc(),
+    direct: {
+      sources: { s0: `@model rail { version: 0; length-unit: mm; @curve #aligned { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[0,${lidWorld0[1]},10],[400,${lidWorld0[1]},10]]; weights: [1,1]; } }` },
+      objects: [{ id: 'aligned', name: 'Aligned Rail', source: 's0', geometry: 'aligned' }],
+    },
+    instances: [sub1],
+  };
+  const alignedRes = addMate(alignedRailDoc, { kind: 'path', a: { part: BASE, face: 'curve:aligned' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: lidWorld0[0], orientation: 'tangent' });
+  assert.deepEqual(alignedRes.problems, []);
+  nearAll(worldConnectorOf(alignedRes.doc, 'sub1/lid', 'n1.top'), lidWorld0, 'already-aligned grounded flexible child', 1e-5);
+  assert.equal(alignedRes.doc.instances![0].joints, undefined);
+
+  // 5. Reachable grounded flexible child articulates internal joint to hit path target (and editMate to unreachable refuses).
+  // Rotating lid +90 deg about [20, 20] puts n1.top connector at [20, 20 + (lidWorld0[0] - 20), 10] = [20, 41.400671, 10].
+  const target90Y = 20 + (lidWorld0[0] - 20);
+  const reachDoc: StudioDoc = {
+    ...emptyDoc(),
+    direct: {
+      sources: { s0: '@model rail { version: 0; length-unit: mm; @curve #reach { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[20,0,10],[20,100,10]]; weights: [1,1]; } }' },
+      objects: [{ id: 'reach', name: 'Reachable Rail', source: 's0', geometry: 'reach' }],
+    },
+    instances: [sub1],
+  };
+  const reachSolved = addMate(reachDoc, { kind: 'path', a: { part: BASE, face: 'curve:reach' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: target90Y, orientation: 'free' });
+  assert.deepEqual(reachSolved.problems, []);
+  near(instanceJointsOf(reachSolved.doc, 'sub1').joints[0].value, 90, 'hinge turns 90 deg to meet reachable path target', 1e-2);
+  nearAll(worldConnectorOf(reachSolved.doc, 'sub1/lid', 'n1.top'), [20, target90Y, 10], 'articulated connector hits target', 1e-3);
+
+  // Tangent orientation at that 90 deg pose also aligns (connector X turns +90 deg from +X to +Y, normal stays +Z), while incompatible orientation refuses.
+  const reachTan = addMate(reachDoc, { kind: 'path', a: { part: BASE, face: 'curve:reach' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: target90Y, orientation: 'tangent' });
+  assert.deepEqual(reachTan.problems, []);
+  nearAll(worldConnectorOf(reachTan.doc, 'sub1/lid', 'n1.top'), [20, target90Y, 10], 'tangent-aligned articulated connector', 1e-3);
+  assert.throws(
+    () => addMate(reachDoc, { kind: 'path', a: { part: BASE, face: 'curve:reach' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: target90Y, orientation: 'tangent', flip: true }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+
+  // Editing reachable path mate to an unreachable distance refuses atomically.
+  const reachBefore = JSON.stringify(reachSolved.doc);
+  assert.throws(
+    () => editMate(reachSolved.doc, { id: reachSolved.mate.id, pathDistance: 95 }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+  assert.equal(JSON.stringify(reachSolved.doc), reachBefore);
+
+  // Rigid grounded occurrence also refuses Path Mate on child (both on addMate and solveAssembly).
+  const rigidDoc: StudioDoc = { ...rail400, instances: [inst('sub1', 'Hinge 1', sub, [0, 0, -5], [0, 0, 0], { grounded: true, rigidity: 'rigid', flexible: false })] };
+  assert.throws(
+    () => addMate(rigidDoc, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_BOTH_FIXED',
+  );
+  const rigidSaved = solveAssembly(rigidDoc.instances!, [mate('m1', 'path', [BASE, 'n1.side0|n1.top'], ['sub1/lid', 'n1.top'], { pathDistance: 350, orientation: 'free' })], tablesFor(rigidDoc));
+  assert.equal(rigidSaved.problems.length, 1);
+  assert.match(rigidSaved.problems[0].reason, /fixed/);
+
+  // Joint limits on grounded flexible child: 45 deg reachable target succeeds, 90 deg outside [0, 60] refuses with limit diagnostic.
+  const limitedHinge = { ...sub, robot: { version: 1 as const, joints: { 'base~lid': { lower: 0, upper: 60 } } } };
+  const limitedSub1 = inst('sub1', 'Limited Hinge', limitedHinge, [0, 0, -5], [0, 0, 0], { grounded: true, rigidity: 'flexible', flexible: true });
+  const rLim = lidWorld0[0] - 20;
+  const target45: [number, number, number] = [20 + rLim * Math.SQRT1_2, 20 + rLim * Math.SQRT1_2, 10];
+  const limitCurveDoc: StudioDoc = {
+    ...emptyDoc(),
+    direct: {
+      sources: {
+        s0: `@model rail { version: 0; length-unit: mm; @curve #lim { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[${target45[0] - 20},${target45[1] - 20},10],[${target45[0] + 20},${target45[1] + 20},10]]; weights: [1,1]; } }`,
+        s1: '@model rail2 { version: 0; length-unit: mm; @curve #lim90 { type: nurbs; degree: 1; knots: [0,0,1,1]; control-points: [[20,0,10],[20,100,10]]; weights: [1,1]; } }',
+      },
+      objects: [
+        { id: 'lim', name: 'Limit 45', source: 's0', geometry: 'lim' },
+        { id: 'lim90', name: 'Limit 90', source: 's1', geometry: 'lim90' },
+      ],
+    },
+    instances: [limitedSub1],
+  };
+  const limitOk = addMate(limitCurveDoc, { kind: 'path', a: { part: BASE, face: 'curve:lim' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathRatio: 0.5, orientation: 'up-locked', upVector: [0, 0, 1] });
+  assert.deepEqual(limitOk.problems, []);
+  near(instanceJointsOf(limitOk.doc, 'sub1').joints[0].value, 45, '45 deg within [0,60] limits succeeds', 1e-2);
+  nearAll(worldConnectorOf(limitOk.doc, 'sub1/lid', 'n1.top'), target45, 'up-locked 45 deg connector', 1e-3);
+  assert.throws(
+    () => addMate(limitCurveDoc, { kind: 'path', a: { part: BASE, face: 'curve:lim90' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: target90Y, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET' && /joint "base~lid" limits/.test(e.message),
+  );
+
+  // Circular arc and straight slot path targets at unreachable distance also refuse cleanly.
+  const arcBase = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [300, 0],
+    radius: 50,
+  });
+  const arcDoc: StudioDoc = { ...arcBase, instances: [sub1] };
+  assert.throws(
+    () => addMate(arcDoc, { kind: 'path', a: { part: BASE, face: 'n0.curve' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathRatio: 0.25, orientation: 'free' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
+  const directSolvedRaw = solveAssembly(invalidDoc.instances!, invalidDoc.mates!, tablesFor(invalidDoc));
+  assert.deepEqual(directSolvedRaw.problems, directSolved.problems);
+  assert.deepEqual(directSolvedRaw.freedom.sub1, { turns: 0, slides: 0 });
+
+  // 6. Free / ungrounded flexible subassembly satisfies Path Mate at [350, 0, 10] (both standalone & with free-XY base mate).
+  const freeSub1 = inst('sub1', 'Hinge 1', sub, [0, 0, -5], [0, 0, 0], { rigidity: 'flexible', flexible: true });
+  const freeAlone = addMate({ ...rail400, instances: [freeSub1] }, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' });
+  assert.deepEqual(freeAlone.problems, []);
+  nearAll(worldConnectorOf(freeAlone.doc, 'sub1/lid', 'n1.top'), [350, 0, 10], 'ungrounded flexible child standalone path', 1e-5);
+
+  const freeWithBase = addMate(
+    addMate({ ...rail400, instances: [freeSub1] }, { kind: 'distance', a: { part: BASE, face: 'n1.top' }, b: { part: 'sub1', face: 'n1.top' }, distance: -5, flip: true }).doc,
+    { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'tangent' },
+  );
+  assert.deepEqual(freeWithBase.problems, []);
+  near(freeWithBase.doc.instances![0].position[2], -5, 'base distance mate keeps host at Z=-5', 1e-3);
+  nearAll(worldConnectorOf(freeWithBase.doc, 'sub1/lid', 'n1.top'), [350, 0, 10], 'ungrounded flexible child + base mate reaches [350,0,10]', 1e-3);
+
+  // Over-constrained ungrounded flexible child whose base mate locks Z away from the rail refuses cleanly.
+  const freeConflictBase = addMate({ ...rail400, instances: [freeSub1] }, { kind: 'distance', a: { part: BASE, face: 'n1.top' }, b: { part: 'sub1', face: 'n1.top' }, distance: 0, flip: true }).doc;
+  assert.throws(
+    () => addMate(freeConflictBase, { kind: 'path', a: { part: BASE, face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'tangent' }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'MATE_UNMET',
+  );
 });
