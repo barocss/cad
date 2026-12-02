@@ -1,4 +1,4 @@
-import { holeAlignment } from '../src/analysis/alignment';
+import { holeAlignment, holesOf, screwAxesOf } from '../src/analysis/alignment';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc } from '../src/engine/evaluate';
@@ -182,13 +182,142 @@ test('R6b.2 PCB standoffs and hole alignment: four standoffs on a floor under an
   const offset = holeAlignment(off, 'p1'); assert.ok(typeof offset !== 'string');
   assert.ok(offset.maxOffset !== null && Math.abs(offset.maxOffset - 0.3) < 1e-9);
   assert.ok(!('maxOffsetMM' in offset));
+  const reversed = { ...doc, instances: doc.instances!.map(i => ({ ...i, position: [6, 46, 9.6] as [number, number, number], rotation: [180, 0, 0] as [number, number, number] })) };
+  const revHoles = holesOf(reversed, 'p1'); assert.ok(Array.isArray(revHoles) && revHoles.every(h => Math.abs(h.axis[2] + 1) < 1e-12));
+  const revAlign = holeAlignment(reversed, 'p1'); assert.ok(typeof revAlign !== 'string');
+  assert.ok(revAlign.maxOffset !== null && Math.abs(revAlign.maxOffset) < 1e-9);
+  assert.deepEqual(revAlign.unmatched, []);
+  const revCheck = await runCheck(reversed, bodies(reversed), (async () => evaluateDoc(reversed, 1)) as never, { op: '<=', query: { fn: 'hole_alignment', board: 'p1' }, value: 0.05, unit: 'mm' });
+  assert.equal(revCheck.status, 'pass', JSON.stringify(revCheck));
+  assert.ok(Math.abs(revCheck.measured as number) < 1e-9);
   const before = JSON.stringify(doc), transverse = { ...doc, instances: doc.instances!.map(i => ({ ...i, rotation: [90, 0, 0] as [number, number, number] })) };
   const unmatched = holeAlignment(transverse, 'p1'); assert.ok(typeof unmatched !== 'string');
   assert.equal(unmatched.maxOffset, null); assert.equal(unmatched.unmatched.length, 4);
   assert.ok(unmatched.pairs.every(p => p.offset === null)); assert.ok(!('maxOffsetMM' in unmatched));
+  const perpCheck = await runCheck(transverse, bodies(transverse), (async () => evaluateDoc(transverse, 1)) as never, { op: '<=', query: { fn: 'hole_alignment', board: 'p1' }, value: 0.05, unit: 'mm' });
+  assert.equal(perpCheck.status, 'unknown');
+  assert.match(perpCheck.why!, /1e-6 rad/);
   assert.equal(JSON.stringify(doc), before);
   const none = await runCheck(doc, b, ev as never, { op: '<=', query: { fn: 'hole_alignment', board: 'p9' }, value: 0.05 });
   assert.equal(none.status, 'unknown'); assert.match(none.why!, /no part p9/);
+});
+
+test('R6b.2 / #1320 hole_alignment angular gate: rotated-at-entrance STEP block passes at 0 deg and stays unmatched/unknown at 0.05 deg and 0.09 deg after save/reopen', async () => {
+  const { evaluateCadPart, exportStep } = await import('@barocss/cad');
+  const { emptyDoc, withNode } = await import('../src/engine/doc');
+  const { encodeStudioFile, readStudioFileWithCache } = await import('../src/engine/container');
+  const { checkSpec, newPolicy, runCheck, updatePolicy } = await import('../src/chat/spec');
+  const block = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+      { id: 'blk', kind: 'extrude', sketch: 's', height: 100 },
+      { id: 'h0', kind: 'hole', target: 'blk', center: [10, 10], radius: 1.6 },
+    ],
+  } as never).outputs.find(o => o.id === 'h0')!.brep;
+  const step = exportStep([block], { name: 'block' });
+  const floor = { ...rectanglePart(70, 60, 2), process: 'injection' };
+  const added = addLibraryPartToBody(floor, 'enclosure', 'pcb-standoff', { variant: 'M2.5', params: { h: 6 } }, { body: bodies(floor)[0].ref!, face: 'n1.top', point: [16, 16, 2], normal: [0, 0, 1] });
+  assert.ok(!('error' in added), JSON.stringify(added));
+  const baseDoc = (added as { doc: StudioDoc }).doc;
+  const [screw] = screwAxesOf(baseDoc);
+  assert.deepEqual(screw.point, [16, 16, 8]);
+  assert.deepEqual(screw.axis, [0, 0, 1]);
+
+  const check = { op: '<=' as const, query: { fn: 'hole_alignment' as const, board: 'p1' }, value: 0.05, unit: 'mm' };
+  const requirement = { id: 'ALIGN', source: 'standoff aligns with board hole within 0.05 mm', hard: true, basis: 'stated' as const, check };
+  const placeAtEntrance = (deg: number): StudioDoc => {
+    const rad = deg * Math.PI / 180;
+    return {
+      ...baseDoc,
+      requirements: [requirement],
+      instances: [{
+        id: 'p1', name: 'Block',
+        doc: withNode(emptyDoc(), { kind: 'import', name: 'block', step }),
+        // Rotate around X and translate local hole entrance [10, 10, 0] back onto [16, 16, 8].
+        position: [6, 16 - 10 * Math.cos(rad), 8 - 10 * Math.sin(rad)],
+        rotation: [deg, 0, 0],
+      }],
+    };
+  };
+
+  for (const [deg, expectPass] of [[0, true], [0.00005, true], [0.00006, false], [0.05, false], [0.09, false]] as const) {
+    const authored = placeAtEntrance(deg);
+    const evalAuthored = evaluateDoc(authored, 1);
+    assert.ok(evalAuthored.ok, evalAuthored.ok ? '' : `${evalAuthored.error.title} ${evalAuthored.error.hint}`);
+    const bytes = encodeStudioFile(authored, { cachedBodies: evalAuthored.bodies });
+    const reopened = await readStudioFileWithCache(bytes);
+    assert.ok('doc' in reopened, 'error' in reopened ? reopened.error : 'missing doc');
+    assert.ok(reopened.cachedBodies && reopened.cachedBodies.length > 0);
+    const doc = reopened.doc, cached = reopened.cachedBodies!, fresh = bodies(doc), ev = async () => evaluateDoc(doc, 1);
+    const rad = deg * Math.PI / 180;
+    const holes = holesOf(doc, 'p1');
+    assert.ok(Array.isArray(holes) && holes.length === 1);
+    assert.ok(Math.abs(holes[0].axis[0]) < 1e-12);
+    assert.ok(Math.abs(holes[0].axis[1] + Math.sin(rad)) < 1e-12);
+    assert.ok(Math.abs(holes[0].axis[2] - Math.cos(rad)) < 1e-12);
+
+    const alignment = holeAlignment(doc, 'p1');
+    assert.ok(typeof alignment !== 'string');
+    if (expectPass) {
+      assert.ok(alignment.maxOffset !== null && Math.abs(alignment.maxOffset) < 1e-9, `${deg}°: ${JSON.stringify(alignment)}`);
+      assert.deepEqual(alignment.unmatched, []);
+      for (const b of [cached, fresh]) {
+        const outcome = await runCheck(doc, b, ev as never, check);
+        assert.equal(outcome.status, 'pass', `${deg}°: ${JSON.stringify(outcome)}`);
+        assert.ok(Math.abs(outcome.measured as number) < 1e-9);
+        const { outcomes, ...report } = await checkSpec(doc, b, ev as never);
+        assert.deepEqual(report.summary, { pass: 1, fail: 0, unknown: 0, hard_failing: 0 });
+        assert.equal(outcomes.get('ALIGN')?.status, 'pass');
+      }
+    } else {
+      assert.equal(alignment.maxOffset, null, `${deg}° must not report zero-offset coaxial: ${JSON.stringify(alignment)}`);
+      assert.deepEqual(alignment.unmatched, [screw.feature]);
+      assert.deepEqual(alignment.pairs, [{ feature: screw.feature, hole: null, offset: null }]);
+      for (const b of [cached, fresh]) {
+        const outcome = await runCheck(doc, b, ev as never, check);
+        assert.equal(outcome.status, 'unknown', `${deg}° must not pass: ${JSON.stringify(outcome)}`);
+        assert.match(outcome.why!, new RegExp(`no hole of p1 runs parallel to ${screw.feature} within 1e-6 rad.*parallel axes only`));
+        const { outcomes, ...report } = await checkSpec(doc, b, ev as never);
+        assert.deepEqual(report.summary, { pass: 0, fail: 0, unknown: 1, hard_failing: 0 });
+        assert.equal(report.unknowns[0].req_id, 'ALIGN');
+        assert.equal(report.unknowns[0].why, outcome.why);
+        const pol = updatePolicy(newPolicy(), doc, report, outcomes);
+        assert.equal(pol.out.best && (pol.out.best as { hard_fulfilled: boolean }).hard_fulfilled, false);
+      }
+    }
+  }
+
+  // Partial match: one aligned standoff + one 0.05° nonparallel standoff still stays unmatched/unknown (never PASS).
+  const withSecond = addLibraryPartToBody(baseDoc, 'enclosure', 'pcb-standoff', { variant: 'M2.5', params: { h: 6 } }, { body: bodies(baseDoc)[0].ref!, face: 'n1.top', point: [50, 16, 2], normal: [0, 0, 1] });
+  assert.ok(!('error' in withSecond), JSON.stringify(withSecond));
+  const twoStandoffs = (withSecond as { doc: StudioDoc }).doc;
+  const twoIds = screwAxesOf(twoStandoffs).map(a => a.feature);
+  assert.equal(twoIds.length, 2);
+  const partialDoc: StudioDoc = {
+    ...twoStandoffs,
+    nodes: twoStandoffs.nodes.map((n, i) => i === twoStandoffs.nodes.length - 1 && n.kind === 'library' && n.placement
+      ? { ...n, placement: { ...n.placement, rotation: [0.05, 0, 0] as [number, number, number] } }
+      : n),
+    requirements: [requirement],
+    instances: [{
+      id: 'p1', name: 'Block',
+      doc: withNode(emptyDoc(), { kind: 'import', name: 'block', step }),
+      position: [6, 6, 8],
+      rotation: [0, 0, 0],
+    }],
+  };
+  const partialAlign = holeAlignment(partialDoc, 'p1');
+  assert.ok(typeof partialAlign !== 'string');
+  assert.equal(partialAlign.pairs.length, 2);
+  assert.ok(partialAlign.pairs[0].offset !== null && Math.abs(partialAlign.pairs[0].offset) < 1e-9);
+  assert.deepEqual(partialAlign.pairs[1], { feature: twoIds[1], hole: null, offset: null });
+  assert.deepEqual(partialAlign.unmatched, [twoIds[1]]);
+  const partialOutcome = await runCheck(partialDoc, bodies(partialDoc), (async () => evaluateDoc(partialDoc, 1)) as never, check);
+  assert.equal(partialOutcome.status, 'unknown');
+  assert.match(partialOutcome.why!, new RegExp(`no hole of p1 runs parallel to ${twoIds[1]} within 1e-6 rad`));
+  const partialSpec = await checkSpec(partialDoc, bodies(partialDoc), (async () => evaluateDoc(partialDoc, 1)) as never);
+  assert.deepEqual(partialSpec.summary, { pass: 0, fail: 0, unknown: 1, hard_failing: 0 });
 });
 
 test('R6b.7 materials and process profiles: the data checked (every value sourced, the densities as before); the boss\'s thresholds from the process — FDM allows what moulding warns, no process leaves them unknown, said; a material value read from the body\'s material, unknown while it is assumed', async () => {

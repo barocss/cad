@@ -249,7 +249,10 @@ async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: 
     case 'hole_alignment': {
       const r = holeAlignment(doc, q.board, q.features);
       if (typeof r === 'string') return { unknown: r };
-      if (r.unmatched.length || r.maxOffset === null) return { unknown: `no hole of ${q.board} runs parallel to ${r.unmatched.join(', ')}` };
+      if (r.unmatched.length || r.maxOffset === null) {
+        const who = r.unmatched.length ? r.unmatched.join(', ') : (q.features?.join(', ') || 'placed screw axes');
+        return { unknown: `no hole of ${q.board} runs parallel to ${who} within 1e-6 rad (hole_alignment measures offset between parallel axes only)` };
+      }
       const worst = r.pairs.reduce((a, b) => (b.offset ?? 0) > (a.offset ?? 0) ? b : a);
       return { x: r.maxOffset, entities: r.pairs.map(p => p.feature), hint: `${r.pairs.length} axes against ${r.holes} holes; the worst ${worst.feature} off ${worst.hole} by ${+r.maxOffset.toFixed(4)} mm` };
     }
