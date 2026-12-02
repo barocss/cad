@@ -354,6 +354,7 @@ export function StudioStageOverlays({
           wheelZoom: modelWheelZoom,
           sketchReopenCamera: sketchSession.sketchReopenCamera,
           autoScaleSketchOnFirstDimension: sketchSession.autoScaleSketchOnFirstDimension,
+          sketchAlignmentGuides: sketchSession.sketchAlignmentGuides,
           quickMeasurement,
           navigationPreferences: {
             presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,

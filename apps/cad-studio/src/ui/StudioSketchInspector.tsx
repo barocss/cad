@@ -31,7 +31,7 @@ interface Props {
     setSketch: Dispatch<SetStateAction<SketchState | null>>;
   };
   constraints: Panel['constraintInspection'];
-  tools: Pick<SnapControls, 'twoPoint' | 'extension' | 'objectKinds' | 'crossingToolSupported' | 'placedRotationLimited'> & {
+  tools: Pick<SnapControls, 'twoPoint' | 'extension' | 'objectKinds' | 'alignmentGuides' | 'crossingToolSupported' | 'placedRotationLimited'> & {
     circle: ComponentProps<typeof CircleChordControls>['circle'];
     gap: ComponentProps<typeof PathGapControls>['gap'];
     scan: ComponentProps<typeof OverlaidLinesControls>['scan'];
@@ -55,7 +55,7 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
   const doc = document.shown;
   const { coordinateFeedback, sketchIssue, renderedSketch, liveShape, generation, pickerGeneration,
     updateShape, setActiveOutline, setSketch, finishError } = draft;
-  const { twoPoint, circle, extension, objectKinds, gap, scan, openEnds } = tools;
+  const { twoPoint, circle, extension, objectKinds, alignmentGuides, gap, scan, openEnds } = tools;
   const ownsPanelEdit = () => ownsPanelDrivingDimension(doc, document.live.current, sketch,
     renderedSketch.current.draft, pickerGeneration, generation.current);
   const ellipse = sketchIssue?.ellipse;
@@ -90,7 +90,7 @@ export function StudioSketchInspector({ sketch, document, draft, constraints, to
     coordinateFeedback={currentCoordinateFeedback(coordinateFeedback, doc, sketch.shape, generation.current)}
     toolControls={<>
       <SketchSnapControls twoPoint={{ ...twoPoint, begin: () => { circle.cancel(); twoPoint.begin(); } }} extension={extension}
-        objectKinds={objectKinds} crossingToolSupported={tools.crossingToolSupported} placedRotationLimited={tools.placedRotationLimited}
+        objectKinds={objectKinds} alignmentGuides={alignmentGuides} crossingToolSupported={tools.crossingToolSupported} placedRotationLimited={tools.placedRotationLimited}
         onToggleObjectKind={kind => tools.setObjectKinds(kinds => toggleObjectSnapKind(kinds, kind))}
         onExitObjectKinds={sketch.editDim ? tools.closeDimension : undefined} />
       <PathGapControls gap={gap} />

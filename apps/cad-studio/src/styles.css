@@ -711,9 +711,23 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .section-bar .section-plane .mono { margin-right: 4px; color: var(--text-2); }
 .section-bar button:disabled { opacity: 0.4; cursor: default; }
 
-/* Sketch object snaps (sketch/osnap.ts). */
+/* Sketch object snaps (sketch/osnap.ts) and live H/V alignment guides (sketch/sketchAlignmentGuides.ts). */
 .vp-overlay .sk-osnap rect, .vp-overlay .sk-osnap polygon, .vp-overlay .sk-osnap circle { fill: none; stroke: #4fd1c5; stroke-width: 1.6; }
 .vp-overlay .sk-osnap text { fill: #4fd1c5; font: 600 10px var(--sans); paint-order: stroke; stroke: rgba(0, 0, 0, 0.55); stroke-width: 3px; }
+.vp-overlay .sk-alignment-line { fill: none; stroke: #38bdf8; stroke-width: 1.25; stroke-dasharray: 4 3; stroke-linecap: round; opacity: 0.92; }
+.vp-overlay .sk-alignment-anchor rect,
+.vp-overlay .sk-alignment-anchor polygon,
+.vp-overlay .sk-alignment-anchor circle,
+.vp-overlay .sk-alignment-anchor line { fill: none; stroke: #38bdf8; stroke-width: 1.4; opacity: 0.95; }
+.vp-overlay .sk-alignment-point { fill: #38bdf8; stroke: #0f172a; stroke-width: 1; }
+.vp-overlay .sk-alignment-label { fill: #38bdf8; font: 600 10px var(--mono); paint-order: stroke; stroke: rgba(0, 0, 0, 0.65); stroke-width: 3px; }
+:root[data-theme='light'] .vp-overlay .sk-alignment-line { stroke: #0284c7; }
+:root[data-theme='light'] .vp-overlay .sk-alignment-anchor rect,
+:root[data-theme='light'] .vp-overlay .sk-alignment-anchor polygon,
+:root[data-theme='light'] .vp-overlay .sk-alignment-anchor circle,
+:root[data-theme='light'] .vp-overlay .sk-alignment-anchor line { stroke: #0284c7; }
+:root[data-theme='light'] .vp-overlay .sk-alignment-point { fill: #0284c7; stroke: #ffffff; }
+:root[data-theme='light'] .vp-overlay .sk-alignment-label { fill: #0284c7; stroke: rgba(255, 255, 255, 0.85); }
 .ol.clash { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
 .ol.clash .ui-icon { color: #f0ad4e; }
 .vp-overlay .sk-shape.construction { stroke-dasharray: 5 4; fill: none !important; opacity: 0.75; }

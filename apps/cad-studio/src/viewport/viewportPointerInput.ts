@@ -54,6 +54,12 @@ import { advanceSketchPointPress, pointDragOutline, type SketchPointPress } from
 import { closedSplineOf, draggedSpline, sameSplineDef, splineDragStarted, splineHandleHit, type SplineHandleHit } from './splineHandles';
 import { arcExtensionPoint, uniqueArcTerminal } from '../sketch/arcExtension';
 import { enabledObjectSnaps, type ObjectSnapKinds } from '../sketch/objectSnapKinds';
+import {
+  collectSketchAlignmentAnchors,
+  createAlignmentReferenceRegistry,
+  inferSketchAlignment,
+  type SketchAlignmentResult,
+} from '../sketch/sketchAlignmentGuides';
 import { planPathGap } from '../sketch/pathGap';
 import type { ArcExtensionInput } from '../sketch/useArcExtensionSnap';
 import type { CircleChordDraft, CircleChordInput } from '../sketch/useCircleFromChord';
@@ -107,6 +113,8 @@ export interface ViewportPointerProps {
   /** Grid step in mm for sketch points, placing and gizmo moves (0: off). */
   snapStep?: number;
   sketch: SketchState | null;
+  sketchParameters?: Readonly<Record<string, number>>;
+  sketchAlignmentGuides?: boolean;
   sketchSnaps?: { twoPoint: TwoPointSnapInput; extension: ArcExtensionInput; crossingBodies?: readonly (BodyResult | undefined)[]; placed?: PlacedSketchSnapInput; objectKinds?: ObjectSnapKinds };
   /** Move / turn handles on the selection (see viewport/gizmo.ts), and arrows that drag one feature dimension. */
   gizmo: TransformGizmo | null;
@@ -476,26 +484,32 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   };
   const livePolygonMiddle = useRef(false);
   const twoPointHover = useRef<{ points: readonly SnapPoint[]; hit: SnapPoint | null } | null>(null);
+  const alignmentRegistry = useRef(createAlignmentReferenceRegistry());
   const modelSnapCache = useRef<ModelSketchSnaps | null>(null);
   const placedSnapCache = useRef<{ sources: readonly PlacedSketchSnapSource[]; plane: SketchState['plane']; points: PlacedBoxSnapPoint[] } | null>(null);
   const { bodies: snapBodies, hiddenBodies: rawSnapHidden, nonPickableBodies: snapNonPickable } = propsRef.current;
   const snapHidden = snapNonPickable ?? rawSnapHidden;
   const snapPlaneKey = sketch ? JSON.stringify(sketch.plane) : null;
+  const alignmentGuidesEnabled = propsRef.current.sketchAlignmentGuides !== false;
   const { crossingBodies, objectKinds, placed } = propsRef.current.sketchSnaps ?? {};
   const placedSources = placed?.current() ? placed.sources : undefined;
   const extensionDraft = propsRef.current.sketchSnaps?.extension.read(sketch);
   const chordActive = !!propsRef.current.circleChord?.read(sketch);
   const clearSketchSnap = useCallback(() => {
     const draft = sketchDraft.current;
-    if (!draft.snap) return;
+    if (!draft.snap && !draft.alignment) return;
     draft.snap = null;
+    draft.alignment = null;
     draft.cursor = null;
     draft.extension = false;
     livePolygonMiddle.current = false;
     propsRef.current.onCursor(null);
     requestRef.current();
   }, [propsRef, requestRef]);
-  useLayoutEffect(clearSketchSnap, [clearSketchSnap, snapPlaneKey, sketch?.plane, sketch?.done, sketch?.hideConstruction, sketch?.tool, extensionDraft]);
+  useLayoutEffect(() => {
+    alignmentRegistry.current.clear();
+  }, [snapPlaneKey, alignmentGuidesEnabled]);
+  useLayoutEffect(clearSketchSnap, [clearSketchSnap, snapPlaneKey, sketch?.plane, sketch?.done, sketch?.hideConstruction, sketch?.tool, extensionDraft, alignmentGuidesEnabled]);
   useLayoutEffect(() => {
     if (chordActive && sketchDraft.current.snap?.kind === 'crossing') clearSketchSnap();
   }, [chordActive, clearSketchSnap]);
@@ -532,8 +546,16 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     placedSnapCache.current = { sources, plane, points };
     return points;
   };
-  /** The sketch point for the pointer: an eligible object snap within 8 px, then grid fallback. */
-  const sketchSnap = (x: number, y: number, w: number, h: number, sk: SketchState, p: [number, number]): { at: [number, number]; snap: SnapPoint | null; liveMiddle?: boolean; extension?: boolean; terminal?: boolean } => {
+  /** The sketch point for the pointer: an eligible object snap within 8 px, then H/V alignment guides, then grid fallback. */
+  const sketchSnap = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    sk: SketchState,
+    p: [number, number],
+    options?: { bypassAlignment?: boolean },
+  ): { at: [number, number]; snap: SnapPoint | null; alignment?: SketchAlignmentResult | null; liveMiddle?: boolean; extension?: boolean; terminal?: boolean } => {
     const { bodies, hiddenBodies, nonPickableBodies, sketchSnaps, circleChord } = propsRef.current;
     const model = modelSnapCache.current = modelSketchSnaps(modelSnapCache.current, bodies, nonPickableBodies ?? hiddenBodies, sk.plane, sketchSnaps?.crossingBodies);
     const live = liveShape.current;
@@ -590,11 +612,59 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const extensionPoint = !ordinary && guide?.stage === 'guide' ? arcExtensionPoint(guide.arc, p) : null;
     const extension = extensionPoint && nearestSnap([{ at: extensionPoint, kind: 'calculated' }], project, [x, y]);
     const hit = ordinary ?? extension;
+
+    if (propsRef.current.sketchAlignmentGuides !== false && !guide) {
+      const placedAlignmentPoints = placed.filter(point => point.kind === 'end' || point.kind === 'mid');
+      const anchors = collectSketchAlignmentAnchors({
+        sketch: sk,
+        liveShape: live,
+        drafting: drafting.current,
+        modelPoints: model.points,
+        placedPoints: placedAlignmentPoints,
+        bezierPoles: sk.tool === 'bezier' ? bezierDraft.current.poles : undefined,
+        ellipseDraft: sk.tool === 'ellipse' ? ellipseDraft.current : undefined,
+        centreArcDraft: sk.tool === 'carc' ? carc.current : undefined,
+        splineFitPoints: sk.tool === 'spline' ? splineFit.current : undefined,
+        parameters: propsRef.current.sketchParameters,
+        objectKinds: sketchSnaps?.objectKinds,
+      });
+      alignmentRegistry.current.prune(anchors);
+      if (ordinary && (ordinary.kind === 'end' || ordinary.kind === 'mid' || ordinary.kind === 'centre' || ordinary.kind === 'origin')) {
+        alignmentRegistry.current.register({ at: ordinary.at, kind: ordinary.kind });
+      } else {
+        alignmentRegistry.current.registerNear(anchors, project, [x, y], 8);
+      }
+
+      const alignmentAllowed = !options?.bypassAlignment && !arcBend && !(sk.tool === 'slot' && slotStage.current === 2);
+      if (!hit && alignmentAllowed) {
+        let alignment = inferSketchAlignment({
+          cursorPlane: p,
+          pointerScreen: [x, y],
+          anchors,
+          registeredRanks: alignmentRegistry.current.registeredRanks(),
+          project,
+          snapCoord: snap,
+          viewportBounds: { width: w, height: h },
+        });
+        if (alignment && sk.tool === 'circle' && drafting.current && live?.kind === 'circle') {
+          const radius = circleRadiusAt(live.c, alignment.point, true);
+          const startX = live.c[0] + radius;
+          if (!(radius <= CadPartLimits.length && Math.abs(startX) <= ExtrudedProfileLimits.coordinateMM
+            && startX - live.c[0] >= ExtrudedProfileLimits.minimumRadiusMM)) {
+            alignment = null;
+          }
+        }
+        if (alignment) {
+          return { at: alignment.point, snap: null, alignment };
+        }
+      }
+    }
+
     return hit ? {
       at: exactEnds.has(hit) ? hit.at : authoredSnapPoint(hit.at),
-      snap: hit, liveMiddle: live?.kind === 'polygon' && hit.kind === 'mid' && livePoints.includes(hit), extension: !!extension,
+      snap: hit, alignment: null, liveMiddle: live?.kind === 'polygon' && hit.kind === 'mid' && livePoints.includes(hit), extension: !!extension,
       terminal: guide?.stage === 'end' && uniqueArcTerminal(guide.arc.end, ordinary, points, project, [x, y]),
-    } : { at: [snap(p[0]), snap(p[1])], snap: null };
+    } : { at: [snap(p[0]), snap(p[1])], snap: null, alignment: null };
   };
   /** Plane coordinates of the sketch → canvas pixels. */
   const sketchProject = (plane: SketchPlane) => { const w = canvas.current!.clientWidth, h = canvas.current!.clientHeight; return (u: number, v: number) => camera.current.project(toWorld(plane, [u, v]), w, h); };
@@ -742,10 +812,63 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const draft = sketchDraft.current;
     draft.cursor = target?.at ?? (point ? [snap(point[0]), snap(point[1])] : null);
     draft.snap = target?.snap ?? null;
+    draft.alignment = target?.alignment ?? null;
     draft.extension = !!target?.extension;
     livePolygonMiddle.current = !!target?.liveMiddle;
     propsRef.current.onCursor(draft.cursor ? toWorld(sk.plane, draft.cursor) : null);
   };
+  const previousAlignmentGuides = useRef(alignmentGuidesEnabled);
+  useLayoutEffect(() => {
+    const previous = previousAlignmentGuides.current;
+    previousAlignmentGuides.current = alignmentGuidesEnabled;
+    if (previous === alignmentGuidesEnabled) return;
+    const pointer = sketchHoverPointer.current;
+    if (!alignmentGuidesEnabled || !pointer || !sketch || extensionDraft || chordActive
+      || picking(sketch) || cutting(sketch) || banding(sketch) || drag.current.mode
+      || propsRef.current.sketchSnaps?.twoPoint.read()
+      || document.elementFromPoint(pointer.clientX, pointer.clientY) !== canvas.current) {
+      clearSketchSnap();
+      return;
+    }
+    const { x, y, w, h } = local(pointer);
+    const point = sketchPoint(x, y, w, h, sketch.plane);
+    if (!point) { clearSketchSnap(); return; }
+    const target = sketchSnap(x, y, w, h, sketch, point);
+    showSketchSnap(sketch, target, point);
+    const shape = liveShape.current;
+    if (sketch.tool === 'rectangle' && drafting.current && shape?.kind === 'rectangle'
+      && (shape.b[0] !== target.at[0] || shape.b[1] !== target.at[1])) emit({ ...shape, b: target.at }, false, 'rectangle-preview');
+    requestRef.current();
+  }, [alignmentGuidesEnabled, sketch, extensionDraft, chordActive, canvas, clearSketchSnap, propsRef, requestRef]);
+  useEffect(() => {
+    if (!sketch) return;
+    const onAltKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Alt') return;
+      const sk = propsRef.current.sketch;
+      const pointer = sketchHoverPointer.current;
+      if (!sk || !pointer || drag.current.mode || pointPress.current || picking(sk) || cutting(sk) || banding(sk)
+        || propsRef.current.sketchSnaps?.twoPoint.read() || propsRef.current.sketchSnaps?.extension.read(sk)
+        || propsRef.current.circleChord?.read(sk)
+        || document.elementFromPoint(pointer.clientX, pointer.clientY) !== canvas.current) return;
+      const { x, y, w, h } = local(pointer);
+      const point = sketchPoint(x, y, w, h, sk.plane);
+      if (!point) return;
+      const target = sketchSnap(x, y, w, h, sk, point, { bypassAlignment: event.type === 'keydown' });
+      showSketchSnap(sk, target, point);
+      const shape = liveShape.current;
+      if (shape && target.at) {
+        if (shape.kind === 'rectangle' && drafting.current) emit({ ...shape, b: target.at }, false, 'rectangle-preview');
+        else if (shape.kind === 'circle' && drafting.current) emit({ ...shape, r: circleRadiusAt(shape.c, target.at, !!(target.snap || target.alignment)) }, false, 'circle-preview');
+      }
+      requestRef.current();
+    };
+    window.addEventListener('keydown', onAltKey);
+    window.addEventListener('keyup', onAltKey);
+    return () => {
+      window.removeEventListener('keydown', onAltKey);
+      window.removeEventListener('keyup', onAltKey);
+    };
+  }, [Boolean(sketch), canvas, propsRef, requestRef]);
   const previousObjectKinds = useRef(objectKinds);
   useLayoutEffect(() => {
     const previous = previousObjectKinds.current;
@@ -1100,6 +1223,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const press = pointPress.current;
     if (!press) return;
     pointPress.current = null;
+    sketchDraft.current.alignment = null;
     if (cancelled) {
       drag.current = { mode: null, x: 0, y: 0, moved: true };
       if (canvas.current?.hasPointerCapture(press.pointer)) canvas.current.releasePointerCapture(press.pointer);
@@ -1118,8 +1242,57 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const at = sketchPoint(x, y, w, h, press.owner.plane);
     if (!at) { endPointPress(true); return; }
     const started = press.active;
-    advanceSketchPointPress(press, [x, y], at, p.snapStep ?? 1, fine);
+    let alignment: SketchAlignmentResult | null = null;
+    if (p.sketchAlignmentGuides !== false && !fine && (press.active || Math.hypot(x - press.pixel[0], y - press.pixel[1]) > 5)) {
+      const from = press.outline.points[press.point];
+      const rawTarget: [number, number] = [from[0] + (at[0] - press.at[0]), from[1] + (at[1] - press.at[1])];
+      const model = modelSnapCache.current = modelSketchSnaps(
+        modelSnapCache.current, p.bodies, p.nonPickableBodies ?? p.hiddenBodies,
+        press.owner.plane, p.sketchSnaps?.crossingBodies,
+      );
+      const anchors = collectSketchAlignmentAnchors({
+        sketch: press.owner,
+        modelPoints: model.points,
+        parameters: p.sketchParameters,
+        objectKinds: p.sketchSnaps?.objectKinds,
+        draggingVertex: {
+          outline: press.outline,
+          pointIndex: press.point,
+          currentPoints: press.last?.points,
+        },
+      });
+      alignmentRegistry.current.prune(anchors);
+      const project = (q: [number, number]): [number, number] => {
+        const v = camera.current.project(toWorld(press.owner.plane, q), w, h);
+        return [v[0], v[1]];
+      };
+      const rawScreen = project(rawTarget);
+      alignment = inferSketchAlignment({
+        cursorPlane: rawTarget,
+        pointerScreen: [rawScreen[0], rawScreen[1]],
+        anchors,
+        registeredRanks: alignmentRegistry.current.registeredRanks(),
+        project,
+        viewportBounds: { width: w, height: h },
+      });
+    }
+    advanceSketchPointPress(press, [x, y], at, p.snapStep ?? 1, fine, alignment);
     if (!press.active) return;
+    if (alignment) {
+      const resolved = (press.last ?? press.outline).points[press.point];
+      const hMatch = alignment.horizontal && Math.abs(resolved[1] - alignment.horizontal.anchor.at[1]) <= 1e-6
+        ? alignment.horizontal : null;
+      const vMatch = alignment.vertical && Math.abs(resolved[0] - alignment.vertical.anchor.at[0]) <= 1e-6
+        ? alignment.vertical : null;
+      sketchDraft.current.alignment = hMatch || vMatch ? {
+        point: [resolved[0], resolved[1]],
+        snappedAxes: hMatch && vMatch ? 'hv' : hMatch ? 'h' : 'v',
+        horizontal: hMatch,
+        vertical: vMatch,
+      } : null;
+    } else {
+      sketchDraft.current.alignment = null;
+    }
     if (!started) {
       p.onSketchDragChange?.(true);
       if (canvas.current) canvas.current.style.cursor = 'grabbing';
@@ -1470,7 +1643,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         request();
         return;
       }
-      const p = sketchPoint(x, y, w, h, sk.plane), at = p && !picking(sk) && !cutting(sk) && !banding(sk) ? sketchSnap(x, y, w, h, sk, p) : null;
+      const p = sketchPoint(x, y, w, h, sk.plane), at = p && !picking(sk) && !cutting(sk) && !banding(sk) ? sketchSnap(x, y, w, h, sk, p, { bypassAlignment: e.altKey }) : null;
       showSketchSnap(sk, at, p);
       if (propsRef.current.circleChord?.read(sk)) { request(); return; }
       const s = liveShape.current; const c = sketchDraft.current.cursor;
@@ -1517,10 +1690,10 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       else if (s && c) {
         if (s.kind === 'rectangle' && drafting.current) emit({ ...s, b: c }, false, 'rectangle-preview');
-        if (s.kind === 'circle' && drafting.current) emit({ ...s, r: circleRadiusAt(s.c, c, !!at?.snap) }, false, 'circle-preview');
+        if (s.kind === 'circle' && drafting.current) emit({ ...s, r: circleRadiusAt(s.c, c, !!(at?.snap || at?.alignment)) }, false, 'circle-preview');
         if (s.kind === 'slot' && drafting.current) {
           if (slotStage.current === 1) emit({ ...s, b: c }, false, 'slot-preview');
-          else emit({ ...s, r: slotRadiusAt(s.a, s.b, c, !!at?.snap) }, false, 'slot-preview');
+          else emit({ ...s, r: slotRadiusAt(s.a, s.b, c, !!(at?.snap || at?.alignment)) }, false, 'slot-preview');
         }
         if (s.kind === 'polygon' && s.pending && p) {
           const n = s.points.length, i = s.closed ? n - 1 : n - 2;
@@ -1612,7 +1785,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         || d.circleChord.frame !== pointerFrame() || !sketch || circleChord?.read(sketch) !== d.circleChord.draft) return;
       const point = sketchPoint(x, y, w, h, sketch.plane);
       if (!point) return;
-      const at = sketchSnap(x, y, w, h, sketch, point)?.at ?? [snap(point[0]), snap(point[1])];
+      const at = sketchSnap(x, y, w, h, sketch, point, { bypassAlignment: e.altKey })?.at ?? [snap(point[0]), snap(point[1])];
       circleChord.pick(sketch, d.circleChord.draft, at);
       request();
       return;
@@ -1728,7 +1901,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (input && reference) { input.pick(referenceSnap(reference.points, sk.plane, x, y)); return; }
       const guide = snaps?.extension.read(sk);
       const p = sketchPoint(x, y, w, h, sk.plane); if (!p) return;
-      const target = picking(sk) ? null : sketchSnap(x, y, w, h, sk, p);
+      const target = picking(sk) ? null : sketchSnap(x, y, w, h, sk, p, { bypassAlignment: e.altKey });
       if (guide?.stage === 'end') {
         if (target?.terminal) snaps?.extension.arm(sk);
         return;
@@ -1746,7 +1919,14 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         request();
         return;
       }
+      if (propsRef.current.sketchAlignmentGuides !== false) {
+        alignmentRegistry.current.register({
+          at: c,
+          kind: sk.tool === 'circle' || sk.tool === 'carc' || sk.tool === 'ellipse' || sk.tool === 'slot' ? 'centre' : 'end',
+        });
+      }
       if (sk.tool === 'text') {
+        sketchDraft.current.alignment = null;
         propsRef.current.onSketchTextPlace?.(c);
         request();
         return;
@@ -1754,7 +1934,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       if (sk.tool === 'spline') {
         // Its points so far, the curve through them redrawn (closed when the first point is clicked again).
         const fit = splineFit.current ?? [], fresh = !fit.length;
-        if (fit.length >= 3 && c[0] === fit[0][0] && c[1] === fit[0][1]) { const o = splineOutline(fit, true); emit({ kind: 'polygon', points: o.points, bulges: o.bulges, closed: true, fromSpline: true, spline: { fit: [...fit], closed: true } }); splineFit.current = null; request(); return; }
+        if (fit.length >= 3 && c[0] === fit[0][0] && c[1] === fit[0][1]) { const o = splineOutline(fit, true); sketchDraft.current.alignment = null; emit({ kind: 'polygon', points: o.points, bulges: o.bulges, closed: true, fromSpline: true, spline: { fit: [...fit], closed: true } }); splineFit.current = null; request(); return; }
         if (fit.length && c[0] === fit[fit.length - 1][0] && c[1] === fit[fit.length - 1][1]) return;
         splineFit.current = [...fit, c];
         const o = splineOutline(splineFit.current, false); emit({ kind: 'polygon', points: o.points, bulges: o.bulges, closed: false, fromSpline: true, spline: { fit: [...splineFit.current], closed: false } }, fresh); request(); return;
@@ -1767,6 +1947,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
           if (same(s.poles[2])) return;
           const next: SketchShape = { ...s, poles: [...s.poles, c] };
           if (bezierError(next.poles)) { propsRef.current.onSketchShape(next); return; }
+          sketchDraft.current.alignment = null;
           bezierDraft.current = { poles: [], open: false }; emit(next); request(); return;
         }
         if (same(bd.poles[bd.poles.length - 1])) return;
@@ -1780,7 +1961,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         // Centre, end of the first axis, then a point whose distance from that axis is the other semi-axis (the draft is cleared when the ellipse is made; a refusal is then shown in the panel and the sketch keeps its shape).
         if (!ellipseDraft.current && startSketchPrimitiveAt(sk, c)) return;
         const r = ellipseClick(ellipseDraft.current, c); ellipseDraft.current = r.draft;
-        if (r.def) { ellipseDraft.current = null; propsRef.current.onSketchShape(ellipseShape(r.def), true, 'ellipse-finish'); }
+        if (r.def) { sketchDraft.current.alignment = null; ellipseDraft.current = null; propsRef.current.onSketchShape(ellipseShape(r.def), true, 'ellipse-finish'); }
         request(); return;
       }
       if (sk.tool === 'carc') {
@@ -1798,6 +1979,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
           if (sw < 1e-3 || sw > 2 * Math.PI - 1e-3) { request(); return; }
           d.sweep = sg * sw;
           const e = carcEnd(d); carc.current = null;
+          sketchDraft.current.alignment = null;
           // Keep the quarter-turn coefficient so Make curves can retain the exact circular arc.
           const bulge = Math.tan(d.sweep / 4);
           const storedBulge = sw === Math.PI / 2 ? bulge : Math.round(bulge * 1e9) / 1e9;
@@ -1807,13 +1989,14 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       if (sk.tool === 'rectangle') {
         if (!drafting.current) startSketchPrimitiveAt(sk, c);
-        else { drafting.current = false; if (s && s.kind === 'rectangle') emit({ ...s, b: c }, false, 'rectangle-finish'); }
+        else { drafting.current = false; sketchDraft.current.alignment = null; if (s && s.kind === 'rectangle') emit({ ...s, b: c }, false, 'rectangle-finish'); }
       } else if (sk.tool === 'circle') {
         if (!drafting.current) startSketchPrimitiveAt(sk, c);
         else {
           drafting.current = false;
+          sketchDraft.current.alignment = null;
           if (s?.kind === 'circle') {
-            const r = circleRadiusAt(s.c, c, !!target?.snap);
+            const r = circleRadiusAt(s.c, c, !!(target?.snap || target?.alignment));
             emit({ ...s, r }, false, 'circle-finish');
           }
         }
@@ -1828,8 +2011,9 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         } else {
           drafting.current = false;
           slotStage.current = 0;
+          sketchDraft.current.alignment = null;
           if (s?.kind === 'slot') {
-            const r = slotRadiusAt(s.a, s.b, c, !!target?.snap);
+            const r = slotRadiusAt(s.a, s.b, c, !!(target?.snap || target?.alignment));
             emit({ ...s, r }, false, 'slot-finish');
           }
         }
@@ -1837,13 +2021,13 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         // Line (polygon) and arc tools share one open chain; an arc's bulge follows the cursor until the next click.
         if (sk.tool === 'polygon' && !s && startSketchPrimitiveAt(sk, c)) return;
         const open = s && s.kind === 'polygon' && !s.closed ? s : null;
-        if (s?.kind === 'polygon' && s.pending) { emit({ ...s, pending: false }, false, 'arc-finish'); return; }
+        if (s?.kind === 'polygon' && s.pending) { sketchDraft.current.alignment = null; emit({ ...s, pending: false }, false, 'arc-finish'); return; }
         const pts = open ? open.points : [], bulges = open?.bulges ?? pts.map(() => 0);
         const arc = sk.tool === 'arc' && pts.length > 0;
         const closing = pts.length >= 2 && pts[0][0] === c[0] && pts[0][1] === c[1];
         const origin = arc ? 'arc-start' : 'line-point';
         if (arc && sketchDraft.current.snap?.kind === 'crossing') clearSketchSnap();
-        if (closing && (pts.length >= 3 || arc || bulges.some(Boolean))) emit({ kind: 'polygon', points: pts, closed: true, bulges, pending: arc }, false, origin);
+        if (closing && (pts.length >= 3 || arc || bulges.some(Boolean))) { sketchDraft.current.alignment = null; emit({ kind: 'polygon', points: pts, closed: true, bulges, pending: arc }, false, origin); }
         else if (!closing) emit({ kind: 'polygon', points: [...pts, c], closed: false, bulges: [...bulges, 0], pending: arc }, !open, origin);
       }
       return;

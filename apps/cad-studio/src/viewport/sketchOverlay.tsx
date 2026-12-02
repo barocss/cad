@@ -18,6 +18,8 @@ import type { ScreenBox } from '../ui/sketchConstraintMarkLayout';
 import type { OrbitCamera } from './camera';
 import type { DragTrimPreview } from './dragTrimStroke';
 import type { CircleChordDraft } from '../sketch/useCircleFromChord';
+import type { SketchAlignmentResult } from '../sketch/sketchAlignmentGuides';
+import { AlignmentGuideMarks } from './AlignmentGuideMarks';
 import { CircleChordMarks } from './CircleChordMarks';
 import type { PathGapDraft } from '../sketch/usePathGap';
 import type { OverlaidLine } from '../sketch/overlaidLines';
@@ -50,6 +52,7 @@ export interface SketchOverlayDraft {
   hover?: SketchViewportPick | null;
   bandHover?: number | null;
   snap?: SnapPoint | null;
+  alignment?: SketchAlignmentResult | null;
   extension?: boolean;
   trim?: { kind: 'trim' | 'extend' | 'split'; points: P2[]; owner: SketchState; gap?: PathGapDraft; ends?: [P2, P2] } | null;
 }
@@ -95,6 +98,7 @@ interface SketchOverlayInputs {
   picking: boolean;
   cutting: boolean;
   banding: boolean;
+  pointDragging?: boolean;
   dimensions: MarkHandlers;
   parameters?: Readonly<Record<string, number>>;
   lengthLabelLayout: SketchLengthLabelLayout;
@@ -103,7 +107,7 @@ interface SketchOverlayInputs {
 
 /** Add the active sketch's SVG marks and return its separate HTML dimension editor. */
 export function drawSketchOverlay({
-  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, dimensions, parameters = {}, lengthLabelLayout, items,
+  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, pointDragging = false, dimensions, parameters = {}, lengthLabelLayout, items,
 }: SketchOverlayInputs): ReactNode {
   let editor: ReactNode = null;
   const P = (u: number, v: number) => cam.project(toWorld(sk.plane, [u, v]), w, h);
@@ -462,6 +466,10 @@ export function drawSketchOverlay({
         })}
       </g>,
     );
+  }
+  const showAlignment = !!draft.alignment && !cutting && !banding && !circleChord?.second && (!picking || pointDragging);
+  if (showAlignment && draft.alignment) {
+    items.push(<AlignmentGuideMarks key="alignment-guides" alignment={draft.alignment} project={P} />);
   }
   const cur = picking || circleChord?.second ? null : draft.cursor;
   if (cur) { const p = P(cur[0], cur[1]); items.push(<g key="cur"><line x1={p[0] - 8} y1={p[1]} x2={p[0] + 8} y2={p[1]} className="sk-cursor" /><line x1={p[0]} y1={p[1] - 8} x2={p[0]} y2={p[1] + 8} className="sk-cursor" /></g>); }

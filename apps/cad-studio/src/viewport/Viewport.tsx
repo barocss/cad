@@ -1234,7 +1234,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         corners: inspection.corners, shape: 'display' in inspection.result && inspection.result.display !== sk.shape
           ? inspection.result.display : undefined,
       } : undefined,
-      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), parameters: props.sketchParameters, lengthLabelLayout, items,
+      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), pointDragging: !!pointDrag, parameters: props.sketchParameters, lengthLabelLayout, items,
       dimensions: { onDimClick: props.onDimClick, onDimEdit: props.onDimEdit, onDimCommit: props.onDimCommit },
     }) : null;
     const bb = props.boundsBox;

@@ -151,6 +151,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               extension: sketchSession.arcExtensionSnap,
               objectKinds: objectSnapKinds,
               setObjectKinds: setObjectSnapKinds,
+              alignmentGuides: sketchSession.sketchAlignmentGuides,
               crossingToolSupported: usesNativeCrossings,
               placedRotationLimited: placedSketchSnaps?.sources.some(({ instance }) => !supportsPlacedBoxSnapRotation(instance.rotation)),
               closeDimension: () => sketchSession.sketchViewportActions.onDimEdit?.(null),
