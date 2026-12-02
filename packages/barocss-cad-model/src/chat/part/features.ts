@@ -21,7 +21,7 @@ import type { ModelNode, StudioDoc } from '../../doc/types';
 import { snapshotOf } from '../../engine/evaluate';
 import { detachFaceEndExtrude } from '../../engine/faceEndExtrude';
 import { currentFaceEndDistance } from '../../engine/part';
-import { canonicalizeShellCornerNode } from '../../engine/shellCornerPolicy';
+import { canonicalizeShellCornerNode, isShellNode } from '../../engine/shellCornerPolicy';
 import { isExactThickenEdit } from '../../engine/exactThickenEdit';
 import { DIRECT_RULED_COMMAND, proposeDirectRuledCommand } from '../directRuledProposal';
 import { DIRECT_GUIDED_FILL_COMMAND, proposeDirectGuidedFillCommand } from '../directGuidedFillProposal';
@@ -608,6 +608,11 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   }
   return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), ...(cutSource ? { cutSource } : {}), added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
 }
+const canonicalizeFeatureShell = (node: ModelNode): ModelNode =>
+  isShellNode(node)
+    ? (canonicalizeShellCornerNode(node as unknown as Record<string, unknown>) as ModelNode)
+    : node;
+
 async function addFeaturesTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const list = Array.isArray(args.features) ? args.features : null;
   if (!list?.length) return fail(state, '"features" is a non-empty list of feature nodes.');
@@ -626,7 +631,7 @@ async function addFeaturesTool(state: ChatState, args: Record<string, unknown>, 
     try { solved = solvedSkeleton(node as ModelNode, doc.parameters); }
     catch (e) { if (isRefusal(e, ...SKELETON_CODES)) return fail(state, `Feature ${k + 1} of ${list.length}: ${e.message}`, { kept: 'nothing was added' }); throw e; }
     if (solved.solve) solves.push({ feature: doc.nodes.length, ...solved.solve });
-    doc = withNode(doc, canonicalizeShellCornerNode({ ...withFollowed(doc, solved.node), id: undefined } as Record<string, unknown>) as ModelNode);
+    doc = withNode(doc, canonicalizeFeatureShell({ ...withFollowed(doc, solved.node), id: undefined }));
   }
   return accept(state, doc, evaluate, options, `added ${list.length} feature${list.length > 1 ? 's' : ''}`, { added: doc.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, doc.nodes)}`), ...(solves.length ? { skeletons: solves } : {}) });
 }
@@ -870,7 +875,7 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
     const why = checkNode(replacement, nodes.slice(0, index), state.doc.parameters, state.doc.frames?.sections, state.partOf ? null : state.doc.instances ?? []);
     if (why) return fail(state, `Feature ${index}: ${why}`);
     // (The replacement is the same feature: it keeps its id, so the names of its faces stay.)
-    next = nodes.map((n, i) => i === index ? canonicalizeShellCornerNode({ ...withFollowed(state.doc, replacement as ModelNode), id: n.id } as Record<string, unknown>) as ModelNode : n);
+    next = nodes.map((n, i) => i === index ? canonicalizeFeatureShell({ ...withFollowed(state.doc, replacement as ModelNode), id: n.id }) : n);
     if (retainBox) {
       const updated = updateBoxFootprint(nodes, next, index);
       if (updated === next) return fail(state, 'Change a Box extent while retaining its minimum corner and command limits.');
