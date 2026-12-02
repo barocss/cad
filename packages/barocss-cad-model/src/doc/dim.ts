@@ -5,6 +5,7 @@ import {
   parseSafeExpression,
   renameSafeExpressionIdentifier,
   SAFE_EXPR_CONSTANTS,
+  SAFE_EXPR_FUNCTIONS,
   type ParsedSafeExpression,
   type SafeExpressionOptions,
 } from '@barocss/cad';
@@ -266,4 +267,43 @@ export function resolveDimTree(
     return copy ?? v;
   };
   return walk(value);
+}
+
+const DIM_PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+const RESERVED_FN_NAMES = new Set<string>(SAFE_EXPR_FUNCTIONS);
+const RESERVED_UNIT_NAMES = new Set<string>([
+  'mm', 'cm', 'm', 'in', 'inch', 'inches', '"', 'ft',
+  'deg', '°', 'rad',
+]);
+
+/** Whether `name` is a built-in constant, safe math function, or unit keyword that cannot be shadowed. */
+export function isReservedParameterIdentifier(name: string): boolean {
+  return (
+    Object.hasOwn(SAFE_EXPR_CONSTANTS, name)
+    || RESERVED_FN_NAMES.has(name)
+    || RESERVED_UNIT_NAMES.has(name)
+  );
+}
+
+/** Extract bare identifier if `dim` is bound directly to a single parameter with unit scale & zero offset. */
+export function singleParameterOfDim(dim: Dim): string | null {
+  if (isDimLinear(dim)) {
+    const scale = dim.scale ?? 1;
+    const offset = dim.offset ?? 0;
+    return scale === 1 && offset === 0 ? dim.parameter : null;
+  }
+  if (isDimExpr(dim)) {
+    const t = dim.expr.trim();
+    return DIM_PARAM_NAME_RE.test(t) && !isReservedParameterIdentifier(t) ? t : null;
+  }
+  return null;
+}
+
+/** Convert an expression string into an appropriate `Dim` (single `{ parameter }` or `{ expr }`). */
+export function dimFromExpression(expr: string): Dim {
+  const trimmed = expr.trim();
+  if (DIM_PARAM_NAME_RE.test(trimmed) && !isReservedParameterIdentifier(trimmed)) {
+    return { parameter: trimmed };
+  }
+  return { expr: trimmed };
 }

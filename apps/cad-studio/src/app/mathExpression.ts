@@ -86,6 +86,23 @@ export function isExpressionTriggerKey(key: string): boolean {
   return key === '=' || key === '*' || key === '/' || key === '+' || key === '(' || key === '^';
 }
 
+/** Keystrokes that promote a feature dialog number box (supporting inline `name = expr` identifiers). */
+export function isFeatureExpressionTriggerKey(
+  key: string,
+  currentValue = '',
+  selectionStart: number | null = null,
+  selectionEnd: number | null = null,
+): boolean {
+  if (isExpressionTriggerKey(key)) return true;
+  if (!/^[A-Za-z_]$/.test(key)) return false;
+  // Preserve scientific notation typing (`1e-5`) when typing `e` after digits without replacing all.
+  const fullSelect = selectionStart === 0 && selectionEnd === currentValue.length;
+  if (!fullSelect && key.toLowerCase() === 'e' && selectionStart !== null && selectionStart > 0 && /\d/.test(currentValue.slice(0, selectionStart))) {
+    return false;
+  }
+  return true;
+}
+
 /** Whether a pasted string contains an expression rather than a plain decimal number. */
 export function isExpressionText(raw: string): boolean {
   const trimmed = raw.trim();

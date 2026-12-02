@@ -364,6 +364,16 @@ function collectDimRefsFromObject(
   if ((value as { kind?: unknown }).kind === 'mesh' || (value as { kind?: unknown }).kind === 'point-cloud') return;
   for (const [k, child] of Object.entries(value)) {
     if (k === 'id' || k === 'kind' || k === 'sigs' || k === 'rematched') continue;
+    if (k === 'expressions' && child && typeof child === 'object' && !Array.isArray(child)) {
+      for (const [dimKey, expr] of Object.entries(child as Record<string, unknown>)) {
+        if (typeof expr !== 'string') continue;
+        const field = prefix ? `${prefix}.${dimKey}` : dimKey;
+        for (const dep of expressionParameterNames(expr)) {
+          out.push({ dep, field, expression: expr });
+        }
+      }
+      continue;
+    }
     if (child && typeof child === 'object') {
       collectDimRefsFromObject(child, prefix ? `${prefix}.${k}` : k, out);
     }

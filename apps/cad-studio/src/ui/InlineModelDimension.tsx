@@ -1,44 +1,71 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { StudioDoc } from '@barocss/cad-model/doc';
 import { inlineDimensionLayout } from './inlineDimensionLayout';
 import type { ScreenBox } from './sketchConstraintMarkLayout';
 import {
+  dimSupportsParameters,
+  fixedNumericCalloutParameterRefusal,
   formatModelDimNumber,
-  parseCalloutDimensionInput,
   type ModelSketchDimCallout,
 } from '../viewport/modelSketchDimensions';
+import {
+  allocateNextDimensionSymbol,
+  evaluateInlineFieldInput,
+  wouldReferenceCreateCycle,
+} from '../app/inlineDimensionHelper';
+import {
+  registerActiveExpressionEditor,
+  restoreInputCaret,
+  spliceTokenAtSelection,
+  type StagedDimensionPromotion,
+} from '../app/expressionReferenceBridge';
 
 export interface InlineModelDimensionProps {
   callout: ModelSketchDimCallout;
   at: readonly [number, number];
   area: ScreenBox;
   parameters?: Readonly<Record<string, number>>;
+  doc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
   error?: string | null;
-  onCommit(raw: string): boolean | void | Promise<boolean | void>;
+  onCommit(raw: string, promotions?: readonly StagedDimensionPromotion[]): boolean | void | Promise<boolean | void>;
   onCancel(): void;
 }
 
 /**
- * Compact inline numeric / formula / unit popover rendered over a 3D viewport
+ * Compact inline numeric / formula / assignment popover rendered over a 3D viewport
  * driving sketch dimension callout. Escape or outside focus loss cancels cleanly;
- * Enter applies once after model validation.
+ * Enter applies once after model validation. Supports Click-to-Reference from other
+ * visible dimensions and parameter chips while preserving focus & caret position.
  */
 export function InlineModelDimension({
   callout,
   at,
   area,
   parameters = {},
+  doc,
   error = null,
   onCommit,
   onCancel,
 }: InlineModelDimensionProps) {
   const [text, setText] = useState(callout.editText);
   const [localError, setLocalError] = useState<string | null>(error);
+  const [stagedPromotions, setStagedPromotions] = useState<ReadonlyMap<string, StagedDimensionPromotion>>(() => new Map());
   const inputRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const stagedRef = useRef(stagedPromotions);
+  stagedRef.current = stagedPromotions;
   const doneRef = useRef(false);
+
+  const effectiveDoc = useMemo(
+    () => doc ?? { parameters, parameterExpressions: undefined, drivenDimensions: undefined, nodes: [] },
+    [doc, parameters],
+  );
 
   useEffect(() => {
     setText(callout.editText);
     setLocalError(error);
+    setStagedPromotions(new Map());
     doneRef.current = false;
   }, [callout.id, callout.editText]);
 
@@ -54,29 +81,108 @@ export function InlineModelDimension({
     return () => cancelAnimationFrame(id);
   }, [callout.id]);
 
+  const supportsParameters = callout.supportsParameters ?? dimSupportsParameters(callout.key);
+
+  useEffect(() => {
+    const editorId = `model-dim:${callout.id}`;
+    return registerActiveExpressionEditor({
+      editorId,
+      editingSourceId: `model:${callout.id}`,
+      targetParameterName: callout.boundParameter ?? null,
+      targetUnitKind: callout.kind,
+      getInput: () => inputRef.current,
+      isCycleDependency: (symbol, deps) =>
+        wouldReferenceCreateCycle(effectiveDoc, callout.boundParameter, symbol, deps),
+      resolveOrAllocateSymbol: source => {
+        for (const p of stagedRef.current.values()) {
+          if (p.sourceId === source.sourceId) return p.symbol;
+        }
+        return allocateNextDimensionSymbol(effectiveDoc, stagedRef.current.keys());
+      },
+      insertReference: (token, promotion) => {
+        if (!supportsParameters) {
+          setLocalError(`${callout.label} uses a fixed numeric dimension and cannot bind parameters.`);
+          return;
+        }
+        const input = inputRef.current;
+        const current = textRef.current;
+        const { nextText, nextCaret } = spliceTokenAtSelection(
+          current,
+          input?.selectionStart ?? current.length,
+          input?.selectionEnd ?? current.length,
+          token,
+        );
+        if (promotion) {
+          setStagedPromotions(prev => {
+            const next = new Map(prev);
+            next.set(promotion.symbol, promotion);
+            return next;
+          });
+        }
+        setText(nextText);
+        setLocalError(null);
+        restoreInputCaret(input, nextCaret);
+      },
+      reportError: msg => setLocalError(msg),
+    });
+  }, [callout.id, callout.kind, callout.label, callout.boundParameter, supportsParameters, effectiveDoc]);
+
+  const evalState = useMemo(() => {
+    if (!text.trim()) return null;
+    return evaluateInlineFieldInput({
+      raw: text,
+      doc: effectiveDoc,
+      unitKind: callout.kind,
+      targetParameterName: callout.boundParameter ?? null,
+      extraParameters: parameters,
+      stagedPromotions,
+      allowNegative: !!callout.allowSigned,
+    });
+  }, [text, effectiveDoc, parameters, stagedPromotions, callout.kind, callout.boundParameter, callout.allowSigned]);
+
+  const fixedParamError = useMemo(() => {
+    if (supportsParameters || !evalState || evalState.error) return null;
+    return fixedNumericCalloutParameterRefusal(callout.label, evalState.parsed, parameters, evalState.usedPromotions);
+  }, [supportsParameters, evalState, callout.label, parameters]);
+
   const preview = useMemo(() => {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
-    const parsed = parseCalloutDimensionInput(callout, trimmed, parameters);
-    if (!parsed.ok) return null;
-    if (!parsed.expr && trimmed === callout.editText) return null;
-    return `= ${formatModelDimNumber(parsed.value)} ${callout.unit}`;
-  }, [text, callout, parameters]);
+    if (!evalState || evalState.error || fixedParamError) return null;
+    if (!evalState.previewText) return null;
+    if (text.trim() === callout.editText && evalState.parsed.kind !== 'assign') return null;
+    return evalState.previewText;
+  }, [evalState, fixedParamError, text, callout.editText]);
 
   const layout = inlineDimensionLayout(text || callout.text, false, at, area);
   const shownError = localError;
 
   const submit = async () => {
     if (doneRef.current) return;
-    const parsed = parseCalloutDimensionInput(callout, text, parameters);
-    if (!parsed.ok) {
-      setLocalError(parsed.error);
+    const result = evaluateInlineFieldInput({
+      raw: text,
+      doc: effectiveDoc,
+      unitKind: callout.kind,
+      targetParameterName: callout.boundParameter ?? null,
+      extraParameters: parameters,
+      stagedPromotions,
+      allowNegative: !!callout.allowSigned,
+    });
+    if (result.parsed.kind === 'empty' || result.parsed.kind === 'error') {
+      setLocalError(result.error ?? result.parsed.error);
+      inputRef.current?.focus();
+      inputRef.current?.select();
+      return;
+    }
+    const guardError = supportsParameters
+      ? null
+      : fixedNumericCalloutParameterRefusal(callout.label, result.parsed, parameters, result.usedPromotions);
+    if (guardError) {
+      setLocalError(guardError);
       inputRef.current?.focus();
       inputRef.current?.select();
       return;
     }
     doneRef.current = true;
-    const ok = await onCommit(text);
+    const ok = await onCommit(text, result.usedPromotions);
     if (ok === false) {
       doneRef.current = false;
       inputRef.current?.focus();

@@ -647,7 +647,52 @@ function renamed(v: unknown, from: string, to: string | number): unknown {
   }
   if ((v as { kind?: unknown }).kind === 'mesh' || (v as { kind?: unknown }).kind === 'point-cloud') return v;
   let out: Record<string, unknown> | null = null;
-  for (const [k, x] of Object.entries(v)) { if (!x || typeof x !== 'object') continue; const y = renamed(x, from, to); if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y; }
+  for (const [k, x] of Object.entries(v)) {
+    if (!x || typeof x !== 'object') continue;
+    if (k === 'expressions' && !Array.isArray(x)) {
+      const exprs = x as Record<string, unknown>;
+      let nextExprs: Record<string, string> | null = null;
+      let removedAll = false;
+      for (const [ek, ev] of Object.entries(exprs)) {
+        if (typeof ev !== 'string') continue;
+        const nextDim = renameDimParameter({ expr: ev }, from, to);
+        if (typeof nextDim === 'number') {
+          if (!nextExprs) {
+            nextExprs = {};
+            for (const [pk, pv] of Object.entries(exprs)) {
+              if (pk !== ek && typeof pv === 'string') nextExprs[pk] = pv;
+            }
+          } else {
+            delete nextExprs[ek];
+          }
+          removedAll = true;
+          continue;
+        }
+        if (!isDimExpr(nextDim)) continue;
+        const rewritten = nextDim.expr;
+        if (rewritten !== ev) {
+          if (rewritten.length > MAX_DIM_EXPR_LENGTH || !isValidDimExpr(rewritten)) {
+            throw new DimExprValidationError(rewritten, from, to);
+          }
+          if (!nextExprs) {
+            nextExprs = {};
+            for (const [pk, pv] of Object.entries(exprs)) {
+              if (typeof pv === 'string') nextExprs[pk] = pv;
+            }
+          }
+          nextExprs[ek] = rewritten;
+        }
+      }
+      if (nextExprs || removedAll) {
+        const copy = (out ??= { ...(v as Record<string, unknown>) });
+        if (nextExprs && Object.keys(nextExprs).length) copy[k] = nextExprs;
+        else delete copy[k];
+      }
+      continue;
+    }
+    const y = renamed(x, from, to);
+    if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y;
+  }
   if (isEquationCurveFormulaOwner(v)) {
     if (v.mode === 'parametric' && typeof v.xExpr === 'string') {
       const nextX = renameEquationCurveFormula(v.xExpr, 'parametric', from, to);
@@ -670,7 +715,16 @@ function uses(v: unknown, name: string): boolean {
   if (isEquationCurveFormulaOwner(v) && equationCurveParameters({ mode: v.mode, xExpr: v.xExpr, yExpr: v.yExpr }).includes(name)) return true;
   if (Array.isArray(v)) { for (const x of v) if (x && typeof x === 'object' && uses(x, name)) return true; return false; }
   if ((v as { kind?: unknown }).kind === 'mesh' || (v as { kind?: unknown }).kind === 'point-cloud') return false;
-  for (const x of Object.values(v)) if (x && typeof x === 'object' && uses(x, name)) return true;
+  for (const [k, x] of Object.entries(v)) {
+    if (!x || typeof x !== 'object') continue;
+    if (k === 'expressions' && !Array.isArray(x)) {
+      for (const expr of Object.values(x as Record<string, unknown>)) {
+        if (typeof expr === 'string' && dimUsesParameter({ expr }, name)) return true;
+      }
+      continue;
+    }
+    if (uses(x, name)) return true;
+  }
   return false;
 }
 

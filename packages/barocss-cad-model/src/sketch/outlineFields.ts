@@ -1,3 +1,4 @@
+import { evaluateSafeExpression } from '@barocss/cad';
 import { refusal } from '../engine/refusal';
 // The feature editor's fields for a sketch drawn as a constrained outline: one per driving dimension kept
 // in the sketch node. Changing one re-solves the outline with all its constraints and rewrites the
@@ -80,6 +81,43 @@ export function outlineFields(nodes: Nodes, s: number, prefix: string, params: R
     const field: EditField = {
       kind: 'number', key: prefix + 'o' + key, label: prefix + label, unit: key.startsWith('ang') ? '°' : 'mm',
       get: n => drivingValue(outline(n), key) ?? dimensionValue(outlinePolygon(outline(n)), key) ?? NaN,
+      expr: n => {
+        const node = n[s];
+        if (node?.kind === 'driven-sketch') return node.bindings[0].value.parameter;
+        return node?.kind === 'sketch' ? (node.outline?.expressions?.[key] ?? null) : null;
+      },
+      bindExpr: (n, rawExpr) => {
+        const old = n[s];
+        if (!old || old.kind !== 'sketch' || !old.outline) return null;
+        if (rawExpr === null) {
+          const prevExprs = old.outline.expressions;
+          if (!prevExprs || !Object.hasOwn(prevExprs, key)) return [...n];
+          const copyExprs = { ...prevExprs };
+          delete copyExprs[key];
+          const nextOutline = { ...old.outline };
+          if (Object.keys(copyExprs).length) nextOutline.expressions = copyExprs;
+          else delete nextOutline.expressions;
+          return n.map((x, k) => k === s ? { ...old, outline: nextOutline } : x);
+        }
+        const trimmed = rawExpr.trim();
+        if (!trimmed) return null;
+        const ev = evaluateSafeExpression(trimmed, params, { maxLength: 256, maxTokens: 96, maxDepth: 16 });
+        if (!ev.ok || !Number.isFinite(ev.value)) return null;
+        let reopened: ReturnType<typeof sketchShapes>;
+        try { reopened = sketchShapes(old, params); } catch { return null; }
+        const { shape, done } = reopened;
+        if (!shape || shape.kind !== 'polygon') return null;
+        const r = commitDimension(shape, key, ev.value);
+        if (!r.ok) return null;
+        const withExprShape = { ...r.shape, expressions: { ...(old.outline.expressions ?? {}), [key]: trimmed } };
+        const next = profileOf([withExprShape, ...done]);
+        if ('error' in next) return null;
+        const replaced = replaceSketchProfile(old, rebindDims(old, next.node, params).node);
+        if (replaced.outline) {
+          replaced.outline = { ...replaced.outline, expressions: { ...(old.outline.expressions ?? {}), [key]: trimmed } };
+        }
+        return n.map((x, k) => k === s ? replaced : x);
+      },
       set: (n, v) => {
         // The reopened main shape: the outline with its side ids and attached circles' ids, so the edit renumbers nothing.
         const old = n[s] as SketchNode;
@@ -90,10 +128,23 @@ export function outlineFields(nodes: Nodes, s: number, prefix: string, params: R
         if (!shape || shape.kind !== 'polygon') return n as ModelNode[];
         const r = commitDimension(shape, key, v);
         if (!r.ok) return n as ModelNode[];
+        const prevExprs = old.outline?.expressions;
+        let nextExprs: Record<string, string> | undefined;
+        if (prevExprs) {
+          const copy = { ...prevExprs };
+          delete copy[key];
+          if (Object.keys(copy).length) nextExprs = copy;
+        }
+        const cleanedShape = nextExprs ? { ...r.shape, expressions: nextExprs } : (() => { const s2 = { ...r.shape }; delete s2.expressions; return s2; })();
         // The whole profile again: the re-solved outline (its circles with it) and the sketch's other loops.
-        const next = profileOf([r.shape, ...done]);
+        const next = profileOf([cleanedShape, ...done]);
         if ('error' in next) return n as ModelNode[];
-        return n.map((x, k) => k === s ? replaceSketchProfile(old, rebindDims(old, next.node, params).node) : x);
+        const replaced = replaceSketchProfile(old, rebindDims(old, next.node, params).node);
+        if (replaced.outline) {
+          if (nextExprs) replaced.outline = { ...replaced.outline, expressions: nextExprs };
+          else if (replaced.outline.expressions) delete replaced.outline.expressions;
+        }
+        return n.map((x, k) => k === s ? replaced : x);
       },
     };
     const match = /^len(\d+)$/.exec(key), index = match ? Number(match[1]) : -1, entity = sk.sideTags?.outer[index];

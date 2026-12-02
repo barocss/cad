@@ -1,8 +1,14 @@
 // The part's named parameters (H1 = 20 …), derived expressions, reverse "Used by" lookup,
 // expression-aware filter, optional batch Apply mode, and saved configurations.
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { newParameterInput, type NewParameterInput } from './newParameterInput';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { expressionParameterNames } from '@barocss/cad-model/engine';
+import {
+  getActiveExpressionEditorId,
+  subscribeActiveExpressionEditor,
+  tryInsertDimensionReference,
+} from '../app/expressionReferenceBridge';
 import {
   evaluateDrivenDimensionsFromBodies,
   type DrivenBodyInput,
@@ -116,6 +122,11 @@ export function ParametersPanel({
   const params = doc.parameters;
   const exprs = doc.parameterExpressions ?? {};
   const configs = doc.configurations ?? {};
+  const activeExprEditorId = useSyncExternalStore(
+    subscribeActiveExpressionEditor,
+    getActiveExpressionEditorId,
+    () => null,
+  );
 
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [exprDraft, setExprDraft] = useState<Record<string, string | null>>({});
@@ -639,6 +650,33 @@ export function ParametersPanel({
               >
                 {totalUses}×
               </button>
+              {activeExprEditorId && (
+                <button
+                  type="button"
+                  className="chip param-ref-chip"
+                  data-dim-ref-source={`param:${name}`}
+                  aria-label={`Insert parameter ${name}`}
+                  title={`Click to insert "${name}" at caret`}
+                  onMouseDown={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const deps = effectiveExpr ? [name, ...expressionParameterNames(effectiveExpr)] : [name];
+                    tryInsertDimensionReference({
+                      sourceId: `param:${name}`,
+                      symbol: name,
+                      value,
+                      unitKind: 'neutral',
+                      dependsOnParameters: deps,
+                    });
+                  }}
+                >
+                  +{name}
+                </button>
+              )}
               <Button variant="ghost" size="xs" aria-label={`Delete ${name}`} data-tip="Delete" data-tip-desc="Its uses keep its value as a number" onClick={() => remove(name)}>
                 <Icon name="close" small />
               </Button>
@@ -748,6 +786,32 @@ export function ParametersPanel({
                     {val !== undefined ? `${Number(val.toFixed(3))}` : '—'}
                   </span>
                   <span className="param-driven-badge" title={entry.sourceSummary}>Driven</span>
+                  {activeExprEditorId && val !== undefined && Number.isFinite(val) && (
+                    <button
+                      type="button"
+                      className="chip param-ref-chip"
+                      data-dim-ref-source={`param:${entry.name}`}
+                      aria-label={`Insert parameter ${entry.name}`}
+                      title={`Click to insert driven dimension "${entry.name}" at caret`}
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        tryInsertDimensionReference({
+                          sourceId: `param:${entry.name}`,
+                          symbol: entry.name,
+                          value: val,
+                          unitKind: 'neutral',
+                          dependsOnParameters: [entry.name],
+                        });
+                      }}
+                    >
+                      +{entry.name}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={'param-uses-btn' + (isOpen ? ' is-open' : '')}

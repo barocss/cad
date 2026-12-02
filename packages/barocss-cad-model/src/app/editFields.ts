@@ -1,7 +1,8 @@
 // The editable dimensions of a feature, including those of the sketch it is made from: each field
 // reads its value from the document's nodes and writes a changed copy of them using a pure per-call
 // DimContext (zero module-global mutable state).
-import { dimToExprString, isDimLinear, isDimObject, makeLinearDim, type Dim, type ModelNode } from '../doc/types';
+import { evaluateSafeExpression, SAFE_EXPR_CONSTANTS, SAFE_EXPR_FUNCTIONS } from '@barocss/cad';
+import { dimToExprString, isDimExpr, isDimLinear, isDimObject, makeLinearDim, type Dim, type ModelNode } from '../doc/types';
 import type { BearingAssemblyInput } from '../engine/bearingContext';
 import {
   changedLeaf, createDimContext, getAt, replace, setAt, toPlainEditField,
@@ -80,6 +81,114 @@ function composeBoundDim(
   return makeLinearDim(name, scale, offset);
 }
 
+const BARE_PARAM_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+const RESERVED_FN_SET = new Set<string>(SAFE_EXPR_FUNCTIONS);
+
+function isBareParamName(expr: string, params: Readonly<Record<string, number>>): boolean {
+  return BARE_PARAM_RE.test(expr)
+    && !Object.hasOwn(SAFE_EXPR_CONSTANTS, expr)
+    && !RESERVED_FN_SET.has(expr)
+    && Object.hasOwn(params, expr);
+}
+
+function probeSingleLinearLeaf(
+  n: Nodes,
+  f: Extract<RawEditField, { kind: 'number' }>,
+  params: Record<string, number>,
+  baseValue: number,
+  optionScale = 1,
+): { where: (string | number)[] | null; at1: (string | number)[]; scale: number; offset: number; next: ModelNode[] } | null {
+  const delta = baseValue < 0 ? -1 : 1;
+  const p1 = baseValue + delta;
+  const p2 = baseValue + 2 * delta;
+
+  const next = f.set(n, baseValue * optionScale, createDimContext(params));
+  const where = changedLeaf(n, next);
+  if (where === 'many') return null;
+
+  const probe1 = f.set(n, p1 * optionScale, createDimContext(params));
+  const at1 = changedLeaf(n, probe1);
+  if (!at1 || at1 === 'many') return null;
+  if (where !== null && !samePath(where, at1)) return null;
+
+  const probe2 = f.set(n, p2 * optionScale, createDimContext(params));
+  const at2 = changedLeaf(n, probe2);
+  if (!at2 || at2 === 'many' || !samePath(at1, at2)) return null;
+
+  const y0 = getAt(next, at1);
+  const y1 = getAt(probe1, at1);
+  const y2 = getAt(probe2, at1);
+  if (typeof y0 !== 'number' || typeof y1 !== 'number' || typeof y2 !== 'number') return null;
+  if (!Number.isFinite(y0) || !Number.isFinite(y1) || !Number.isFinite(y2)) return null;
+
+  const scale = (y1 - y0) / delta;
+  if (!Number.isFinite(scale) || Math.abs(scale) <= 1e-12) return null;
+  const offset = y0 - scale * baseValue;
+  if (!Number.isFinite(offset)) return null;
+  if (Math.abs((scale * p2 + offset) - y2) > 1e-9 * Math.max(1, Math.abs(y2))) return null;
+
+  return { where, at1, scale, offset, next };
+}
+
+function composeBoundExprDim(
+  nodes: Nodes,
+  at: readonly (string | number)[],
+  expr: string,
+  scale: number,
+  offset: number,
+): Dim {
+  let inner = scale === 1 && offset === 0
+    ? expr
+    : offset === 0
+      ? `(${expr}) * ${scale}`
+      : `(${expr}) * ${scale} + ${offset}`;
+  if (at.length === 3 && typeof at[0] === 'number' && at[1] === 'max' && (at[2] === 0 || at[2] === 1)) {
+    const sk = nodes[at[0]];
+    if (sk?.kind === 'sketch' && sk.profile === 'rectangle') {
+      const minDim = sk.min[at[2]];
+      if (isDimObject(minDim)) {
+        const rhs = scale === 1 ? expr : `(${expr}) * ${scale}`;
+        inner = `${dimToExprString(minDim)} + ${rhs}`;
+      }
+    }
+  }
+  return { expr: inner };
+}
+
+function readLeafExprForField(
+  n: Nodes,
+  i: number,
+  f: Extract<RawEditField, { kind: 'number' }>,
+  params: Record<string, number>,
+): string | null {
+  const cur = f.get(n, createDimContext(params));
+  if (!Number.isFinite(cur)) return null;
+  const probed = probeSingleLinearLeaf(n, f, params, cur, 1);
+  if (!probed) return null;
+  const leaf = getAt(n, probed.at1);
+  if (!isDimObject(leaf)) return null;
+  if (isDimLinear(leaf)) {
+    const ls = leaf.scale ?? 1;
+    const lo = leaf.offset ?? 0;
+    if (Math.abs(ls - probed.scale) <= 1e-9 && Math.abs(lo - probed.offset) <= 1e-9) {
+      return leaf.parameter;
+    }
+    return dimToExprString(leaf);
+  }
+  if (isDimExpr(leaf)) {
+    const raw = leaf.expr.trim();
+    if (probed.offset === 0 && probed.scale !== 1) {
+      const suffix = ` * ${probed.scale}`;
+      if (raw.startsWith('(') && raw.endsWith(`)${suffix}`)) {
+        return raw.slice(1, raw.length - suffix.length - 1);
+      }
+    }
+    return raw;
+  }
+  void i;
+  return null;
+}
+
 export function editFields(
   nodes: Nodes,
   i: number,
@@ -115,6 +224,33 @@ export function editFields(
         f.get(n, ctx);
         return ctx.seen.length === 1 ? ctx.seen[0] : null;
       },
+      expr: (n: Nodes) => readLeafExprForField(n, i, f, params),
+      bindExpr: (n: Nodes, rawExpr: string | null) => {
+        if (rawExpr === null) {
+          const val = f.get(n, createDimContext(params));
+          return Number.isFinite(val) ? f.set(n, val, createDimContext(params)) : null;
+        }
+        if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
+          || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
+        if (n[i]?.kind === 'fill-feature-pattern' && (f.key === 'anchorX' || f.key === 'anchorY')) return null;
+        if (n[i]?.kind === 'extrude' && f.key === 'draft' && isSketchAnchoredCut(n, i)) return null;
+        const trimmed = rawExpr.trim();
+        if (!trimmed) return null;
+        if (isBareParamName(trimmed, params)) {
+          const probed = probeSingleLinearLeaf(n, f, params, params[trimmed], 1);
+          if (!probed) return null;
+          const dim = composeBoundDim(n, probed.at1, trimmed, probed.scale, probed.offset);
+          const base = probed.where === null ? n : probed.next;
+          return setAt(base, probed.at1, dim) as ModelNode[];
+        }
+        const ev = evaluateSafeExpression(trimmed, params, { maxLength: 256, maxTokens: 96, maxDepth: 16 });
+        if (!ev.ok || !Number.isFinite(ev.value)) return null;
+        const probed = probeSingleLinearLeaf(n, f, params, ev.value, 1);
+        if (!probed) return null;
+        const dim = composeBoundExprDim(n, probed.at1, trimmed, probed.scale, probed.offset);
+        const base = probed.where === null ? n : probed.next;
+        return setAt(base, probed.at1, dim) as ModelNode[];
+      },
       bind: (n: Nodes, name: string, optionScale = 1) => {
         if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
           || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
@@ -123,39 +259,11 @@ export function editFields(
         if (!Object.hasOwn(params, name)) return null;
         if (!Number.isFinite(optionScale) || optionScale === 0) return null;
 
-        const p0 = params[name];
-        const delta = p0 < 0 ? -1 : 1;
-        const p1 = p0 + delta;
-        const p2 = p0 + 2 * delta;
-
-        const next = f.set(n, p0 * optionScale, createDimContext(params));
-        const where = changedLeaf(n, next);
-        if (where === 'many') return null;
-
-        const probe1 = f.set(n, p1 * optionScale, createDimContext(params));
-        const at1 = changedLeaf(next, probe1);
-        if (!at1 || at1 === 'many') return null;
-        if (where !== null && !samePath(where, at1)) return null;
-
-        const probe2 = f.set(n, p2 * optionScale, createDimContext(params));
-        const at2 = changedLeaf(next, probe2);
-        if (!at2 || at2 === 'many' || !samePath(at1, at2)) return null;
-
-        const y0 = getAt(next, at1);
-        const y1 = getAt(probe1, at1);
-        const y2 = getAt(probe2, at1);
-        if (typeof y0 !== 'number' || typeof y1 !== 'number' || typeof y2 !== 'number') return null;
-        if (!Number.isFinite(y0) || !Number.isFinite(y1) || !Number.isFinite(y2)) return null;
-
-        const scale = (y1 - y0) / delta;
-        if (!Number.isFinite(scale) || Math.abs(scale) <= 1e-12) return null;
-        const offset = y0 - scale * p0;
-        if (!Number.isFinite(offset)) return null;
-        if (Math.abs((scale * p2 + offset) - y2) > 1e-9 * Math.max(1, Math.abs(y2))) return null;
-
-        const dim = composeBoundDim(n, at1, name, scale, offset);
-        const base = where === null ? n : next;
-        return setAt(base, at1, dim) as ModelNode[];
+        const probed = probeSingleLinearLeaf(n, f, params, params[name], optionScale);
+        if (!probed) return null;
+        const dim = composeBoundDim(n, probed.at1, name, probed.scale, probed.offset);
+        const base = probed.where === null ? n : probed.next;
+        return setAt(base, probed.at1, dim) as ModelNode[];
       },
     } as BindableField;
   });

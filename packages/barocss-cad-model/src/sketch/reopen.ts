@@ -1,11 +1,12 @@
 // A finished sketch node back as sketcher shapes, to edit it in place: the main profile as the current
 // shape (its kept outline with all constraints when it has one), more regions and holes beside it.
-import { dimParameterNames, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOffsetSpec, type SketchOutline } from '../doc/types';
+import { evaluateSafeExpression } from '@barocss/cad';
+import { dimParameterNames, isDimExpr, isDimLinear, isDimObject, NODE_EXTRA_FIELDS, resolveDim, type DimExpr, type DimLinear, type LoopSegment, type SketchBand, type SketchNode, type SketchOffsetSpec, type SketchOutline } from '../doc/types';
 import type { SketchShape } from './types';
-import { slotSegments, type P2 } from './profile';
+import { outlineSegments, slotSegments, type P2 } from './profile';
 import { toLocal, xyPlane } from './plane';
-import { rulesWithoutCircle, type Polygon } from './rules';
-import { loopOf } from './loops';
+import { commitDimension, dimensionValue, drivingDimensionValue, rulesWithoutCircle, type Polygon } from './rules';
+import { loopOf, outlineOf } from './loops';
 import { nextIdOf, tagsOf } from './entityIds';
 import { wellFormedBezier } from './bezier';
 import { wellFormedEquationCurve } from './equationCurve';
@@ -68,7 +69,78 @@ function resolveBaseSketchDims(node: SketchNode, params: Params = {}): SketchNod
   if (resolved.profile === 'loop' && node.profile === 'loop' && Object.hasOwn(node, 'slot')) resolved.slot = node.slot;
   if (Object.hasOwn(node, 'regionLengths')) resolved.regionLengths = node.regionLengths;
   if (Object.hasOwn(node, 'holeOutlines')) resolved.holeOutlines = node.holeOutlines;
-  return resolved;
+  return resolveSketchExpressions(resolved, params);
+}
+
+function evalSketchParamExpr(expr: string, params: Params): number {
+  const trimmed = expr.trim();
+  const res = evaluateSafeExpression(trimmed, params, { maxLength: 256, maxTokens: 96, maxDepth: 16 });
+  if (res.ok && Number.isFinite(res.value)) return res.value;
+  const names = dimParameterNames({ expr: trimmed });
+  const missing = names.find(name => !Object.hasOwn(params, name));
+  if (missing) throw refusal('PARAMETER_UNKNOWN', `the sketch uses parameter ${missing}, which this document does not have`);
+  throw refusal('PARAMETER_UNKNOWN', `the sketch uses expression ${JSON.stringify(trimmed)}, which has no finite value`);
+}
+
+function resolveSketchExpressions(node: SketchNode, params: Params): SketchNode {
+  let out = node;
+  if (out.outline?.expressions && Object.keys(out.outline.expressions).length) {
+    const exprs = out.outline.expressions;
+    const isClosed = (out.profile === 'polygon' || out.profile === 'loop') ? out.closed !== false : true;
+    let poly = outlinePolygon(out.outline, isClosed);
+    let dirty = false;
+    for (const [key, expr] of Object.entries(exprs)) {
+      if (typeof expr !== 'string' || !expr.trim()) continue;
+      const targetVal = evalSketchParamExpr(expr, params);
+      const current = drivingDimensionValue(poly, key) ?? dimensionValue(poly, key);
+      if (current !== null && current !== undefined && Math.abs(current - targetVal) <= 1e-9) continue;
+      const edited = commitDimension(poly, key, targetVal);
+      if (!edited.ok) throw refusal('VALUE', `Cannot solve sketch constraint ${key} = ${targetVal}: ${edited.reason}`);
+      poly = edited.shape;
+      dirty = true;
+    }
+    if (dirty) {
+      const nextOutline = outlineOf(poly);
+      if (nextOutline) nextOutline.expressions = { ...exprs };
+      if (out.profile === 'rectangle') {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const p of poly.points) {
+          if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+          if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+        }
+        out = { ...out, min: [minX, minY], max: [maxX, maxY], ...(nextOutline ? { outline: nextOutline } : {}) };
+      } else if (out.profile === 'polygon') {
+        out = { ...out, points: poly.points.map(p => [p[0], p[1]]), ...(nextOutline ? { outline: nextOutline } : {}) };
+      } else if (out.profile === 'loop') {
+        out = { ...out, segments: outlineSegments(poly.points as P2[], poly.bulges), ...(nextOutline ? { outline: nextOutline } : {}) };
+      }
+    }
+  }
+  if (out.profile === 'loop' && out.slot?.expressions && (out.slot.expressions.length || out.slot.expressions.width)) {
+    const { a, b, r, expressions } = out.slot;
+    const curLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const curWidth = r * 2;
+    const nextLen = expressions.length ? evalSketchParamExpr(expressions.length, params) : curLen;
+    const nextWidth = expressions.width ? evalSketchParamExpr(expressions.width, params) : curWidth;
+    if (!(nextLen > 0 && nextWidth > 0)) {
+      throw refusal('VALUE', 'Slot dimensions must be greater than zero.');
+    }
+    if (Math.abs(nextLen - curLen) > 1e-9 || Math.abs(nextWidth - curWidth) > 1e-9) {
+      const ux = curLen > 0 ? (b[0] - a[0]) / curLen : 1;
+      const uy = curLen > 0 ? (b[1] - a[1]) / curLen : 0;
+      const mx = (a[0] + b[0]) * 0.5;
+      const my = (a[1] + b[1]) * 0.5;
+      const a2: [number, number] = [mx - ux * nextLen * 0.5, my - uy * nextLen * 0.5];
+      const b2: [number, number] = [mx + ux * nextLen * 0.5, my + uy * nextLen * 0.5];
+      const r2 = nextWidth * 0.5;
+      out = {
+        ...out,
+        segments: slotSegments(a2, b2, r2),
+        slot: { a: a2, b: b2, r: r2, expressions: { ...expressions } },
+      };
+    }
+  }
+  return out;
 }
 
 /** The sketch node with every parameterized `Dim` reference/expression replaced by its value now and associative offsets recomputed. */
@@ -219,6 +291,7 @@ export const outlinePolygon = (o: SketchOutline, closed = true): Polygon => {
     kind: 'polygon', closed, points: o.points.map(p => [p[0], p[1]] as [number, number]), bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
     ...(o.lengths ? { lengths: o.lengths } : {}), ...(o.radii ? { radii: o.radii } : {}), ...(o.tangents ? { tangents: o.tangents } : {}),
     ...(o.equalRadii ? { equalRadii: o.equalRadii } : {}), ...(o.concentric ? { concentric: o.concentric } : {}), ...(o.hv ? { hv: o.hv } : {}), ...(o.rules ? { rules: o.rules } : {}),
+    ...(o.expressions && Object.keys(o.expressions).length ? { expressions: { ...o.expressions } } : {}),
     ...(o.references?.length ? { references: o.references.map(r => ({ ...r })) } : {}),
     ...(wellFormedSpline(o.spline) ? { spline: wellFormedSpline(o.spline)!, fromSpline: true as const } : {}),
     ...(o.circles ? { circles: o.circles.map(c => ({ c: [c.c[0], c.c[1]] as [number, number], r: c.r })) } : {}),
@@ -289,7 +362,7 @@ function authoredSlot(node: SketchNode): Extract<SketchShape, { kind: 'slot' }> 
     if (actual.kind === 'line') return want.kind === 'line';
     return actual.kind === 'arc' && want.kind === 'arc' && actual.direction === want.direction && samePoint(actual.center, want.center);
   })) return null;
-  return { kind: 'slot', a: [...a], b: [...b], r };
+  return { kind: 'slot', a: [...a], b: [...b], r, ...(node.slot.expressions ? { expressions: { ...node.slot.expressions } } : {}) };
 }
 
 /** The node's main profile as a shape. */
@@ -429,6 +502,33 @@ function extractSketchShapes(
     authoredOuter = remapped;
   }
   let shape: SketchShape | null = main && { ...main, ids: authoredOuter };
+  if (shape?.kind === 'circle' && stored.profile === 'circle' && isDimObject(stored.radius)) {
+    const r = stored.radius;
+    if (isDimLinear(r) && (r.offset ?? 0) === 0 && Math.abs((r.scale ?? 1) - 0.5) < 1e-9) {
+      shape = { ...shape, dimHints: { diameter: r.parameter } };
+    } else if (isDimLinear(r) && (r.offset ?? 0) === 0 && (r.scale ?? 1) === 1) {
+      shape = { ...shape, dimHints: { radius: r.parameter, diameter: `${r.parameter} * 2` } };
+    } else if (isDimExpr(r)) {
+      shape = { ...shape, dimHints: { radius: r.expr, diameter: `(${r.expr}) * 2` } };
+    }
+  } else if (shape?.kind === 'rectangle' && stored.profile === 'rectangle') {
+    const rectHints: Record<string, string> = {};
+    const extractSpan = (lo: unknown, hi: unknown): string | null => {
+      if (isDimLinear(lo) && isDimLinear(hi) && lo.parameter === hi.parameter && (lo.offset ?? 0) === (hi.offset ?? 0) && Math.abs((lo.scale ?? 1) + 0.5) < 1e-9 && Math.abs((hi.scale ?? 1) - 0.5) < 1e-9) {
+        return hi.parameter;
+      }
+      if (typeof lo === 'number' && lo === 0 && isDimLinear(hi) && (hi.offset ?? 0) === 0 && (hi.scale ?? 1) === 1) {
+        return hi.parameter;
+      }
+      if (typeof lo === 'number' && lo === 0 && isDimExpr(hi)) return hi.expr;
+      return null;
+    };
+    const wExpr = extractSpan(stored.min[0], stored.max[0]);
+    const hExpr = extractSpan(stored.min[1], stored.max[1]);
+    if (wExpr) rectHints.width = wExpr;
+    if (hExpr) rectHints.height = hExpr;
+    if (Object.keys(rectHints).length) shape = { ...shape, dimHints: rectHints };
+  }
   if (shape?.kind === 'polygon' && attached.length) shape = { ...shape, circleIds: attached.map(c => loops.find(x => sameCircle(x.s, c))?.ids[0] ?? `e${k++}`) };
   const done = loops.filter(x => !!x.s
     && !attached.some(c => sameCircle(x.s, c))

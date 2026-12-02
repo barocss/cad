@@ -10,17 +10,23 @@ import {
   parsePatternCopyKey, resolveReferenceDimension, samePick, type Polygon, type SketchPick,
 } from '@barocss/cad-model/sketch/rules';
 import type { Project } from '@barocss/cad-model/sketch/select';
-import { InlineSketchDimension, type DimensionAxis } from './InlineSketchDimension';
+import { isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import { hasActiveExpressionEditor } from '../app/expressionReferenceBridge';
+import { InlineSketchDimension, type DimensionAxis, type InlineSketchDimensionConfirmMeta } from './InlineSketchDimension';
 import { constraintMarkSize, placeConstraintMarksDetailed, type ScreenBox } from './sketchConstraintMarkLayout';
 import type { SketchLengthLabel, SketchLengthLabelLayout } from '../viewport/sketchLengthLabelLayout';
 import './constraints.css';
 
 export interface MarkHandlers {
-  onDimClick?(key: string): void;
+  onDimClick?(key: string, source?: SketchShape): void;
   onDimEdit?(key: string | null): void;
-  onDimCommit?(key: string, value: number, source: Polygon | Extract<SketchShape, { kind: 'circle' }>): void;
+  onDimCommit?(key: string, value: number, source: Polygon | Extract<SketchShape, { kind: 'circle' }>, meta?: InlineSketchDimensionConfirmMeta): void;
 }
 interface Args extends MarkHandlers { shape: Polygon; project: Project; outlinePath(index: number): readonly XY[]; view: { width: number; height: number }; dimensionArea?: ScreenBox; outlineLabels: readonly ScreenBox[]; referenceAnchors: ReadonlyMap<string, XY>; rail?: ScreenBox; picked: readonly SketchPick[]; inspected?: readonly SketchPick[]; hover: SketchPick | null; editDim: string | null | undefined;
+  doc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
+  extraParameters?: Readonly<Record<string, number>>;
+  extraExpressions?: Readonly<Record<string, string>>;
   lengthLabelLayout?: SketchLengthLabelLayout;
   canDragLengthLabels?: boolean;
   /** The sketch's finished shapes (a finished circle can be hovered and picked to dimension it). */
@@ -41,7 +47,7 @@ export function drivingKeys(s: Polygon): Set<string> {
   return keys;
 }
 
-export function sketchMarks({ shape: s, project, outlinePath, view, dimensionArea, outlineLabels, referenceAnchors, rail, picked, inspected = [], hover, editDim, done = [], lengthLabelLayout, canDragLengthLabels, onDimClick, onDimEdit, onDimCommit }: Args): Marks {
+export function sketchMarks({ shape: s, project, outlinePath, view, dimensionArea, outlineLabels, referenceAnchors, rail, picked, inspected = [], hover, editDim, done = [], doc, extraParameters, extraExpressions, lengthLabelLayout, canDragLengthLabels, onDimClick, onDimEdit, onDimCommit }: Args): Marks {
   const n = s.points.length, P = (p: readonly number[]): XY => { const q = project(p[0], p[1]); return [q[0], q[1]]; };
   const pts = s.points.map(P), centroid: XY = [pts.reduce((a, p) => a + p[0], 0) / n, pts.reduce((a, p) => a + p[1], 0) / n];
   const svg: ReactNode[] = [], under: ReactNode[] = [], anchors = new Map(referenceAnchors);
@@ -93,21 +99,35 @@ export function sketchMarks({ shape: s, project, outlinePath, view, dimensionAre
   const dimensionBoxes = [...outlineLabels];
   const resets: ReactNode[] = [];
   const chip = (at: XY, text: string, key: string, driving: boolean, lengthLabel?: SketchLengthLabel, manual = false) => {
-    const w = Math.max(40, text.length * 7.4 + 14);
+    const boundExpr = s.expressions?.[key] ?? s.dimHints?.[key];
+    const displayText = boundExpr ? `${boundExpr} = ${text}` : text;
+    const w = Math.max(40, displayText.length * 7.4 + 14);
     const box = { x: at[0] - w / 2, y: at[1] - 11, width: w, height: 22 };
     dimensionBoxes.push(box);
     anchors.set(key, at);
     const label = dimensionLabel(s, key);
     const layout = lengthLabelLayout;
     const positionable = canDragLengthLabels && layout && lengthLabel;
-    const events = positionable ? layout.handlers(lengthLabel, () => onDimClick?.(key), () => onDimEdit?.(key)) : {
-      onPointerDown(e: PointerEvent<SVGGElement>) { e.stopPropagation(); e.preventDefault(); onDimClick?.(key); },
-      onDoubleClick(e: MouseEvent<SVGGElement>) { e.stopPropagation(); onDimEdit?.(key); },
+    const editingOther = hasActiveExpressionEditor('sk-dim:' + key);
+    const events = positionable && !editingOther ? layout.handlers(
+      lengthLabel,
+      () => onDimClick?.(key, s),
+      () => {
+        if (hasActiveExpressionEditor('sk-dim:' + key)) onDimClick?.(key, s);
+        else onDimEdit?.(key);
+      },
+    ) : {
+      onPointerDown(e: PointerEvent<SVGGElement>) { e.stopPropagation(); e.preventDefault(); onDimClick?.(key, s); },
+      onDoubleClick(e: MouseEvent<SVGGElement>) {
+        e.stopPropagation();
+        if (hasActiveExpressionEditor('sk-dim:' + key)) { e.preventDefault(); return; }
+        onDimEdit?.(key);
+      },
     };
-    svg.push(<g key={'dd' + key} className={'dim' + (driving ? ' driving' : '') + (positionable ? ' label-positionable' : '')} data-dim={key} {...events}>
-      <title>{`${label} · ${positionable ? 'drag to move · ' : ''}double-click to edit`}</title>
+    svg.push(<g key={'dd' + key} className={'dim' + (driving ? ' driving' : '') + (positionable ? ' label-positionable' : '')} data-dim={key} data-dim-ref-source={'sk-dim:' + key} {...events}>
+      <title>{`${label}${boundExpr ? ` (${boundExpr})` : ''} · ${positionable ? 'drag to move · ' : ''}double-click to edit`}</title>
       <rect {...box} rx={4} className="dim-chip" />
-      <text x={at[0]} y={at[1] + 4} textAnchor="middle" className="dim-text">{text}</text></g>);
+      <text x={at[0]} y={at[1] + 4} textAnchor="middle" className="dim-text">{displayText}</text></g>);
     if (layout && lengthLabel && manual && editDim !== key && at[0] >= 0 && at[0] <= view.width && at[1] >= 0 && at[1] <= view.height) {
       const size = 22, gap = 4, right = box.x + w + gap;
       const left = right + size <= view.width ? right : box.x - size - gap;
@@ -372,9 +392,14 @@ export function sketchMarks({ shape: s, project, outlinePath, view, dimensionAre
     if (v !== null && at && dimensionArea) {
       const pair = d ?? cd ?? cc;
       const axes = cc ? { a: 'ccdist', h: 'ccdx', v: 'ccdy' } : cd ? { a: 'cdist', h: 'cdx', v: 'cdy' } : { a: 'dist', h: 'dx', v: 'dy' };
+      const initialExpr = s.expressions?.[editDim] ?? s.dimHints?.[editDim] ?? null;
+      const rawTrim = initialExpr?.trim() ?? '';
+      const boundParameter = rawTrim && PARAMETER_NAME.test(rawTrim) && !isReservedParameterIdentifier(rawTrim) ? rawTrim : null;
       html = <InlineSketchDimension key={editDim} at={at} area={dimensionArea} value={v} label={dimensionLabel(s, editDim)}
         driving={authored !== undefined} arc={editDim.startsWith('rad')}
-        onConfirm={value => onDimCommit?.(editDim, value, s)} onClose={() => onDimEdit?.(null)}
+        sourceId={'sk-dim:' + editDim} doc={doc} extraParameters={extraParameters} extraExpressions={extraExpressions}
+        initialExpr={initialExpr} boundParameter={boundParameter}
+        onConfirm={(value, meta) => onDimCommit?.(editDim, value, s, meta)} onClose={() => onDimEdit?.(null)}
         onAxis={pair ? (axis: DimensionAxis) => onDimEdit?.(axes[axis] + pair[1] + '_' + pair[2]) : undefined} />;
     }
   }

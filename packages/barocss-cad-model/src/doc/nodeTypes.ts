@@ -212,6 +212,8 @@ export type LoopSegment =
 export interface SketchOutline {
   points: [number, number][]; bulges?: number[]; lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
   equalRadii?: [number, number][]; concentric?: [number, number][]; hv?: { h: number[]; v: number[] }; rules?: SketchRule[];
+  /** Optional parameter/formula expressions keyed by outline dimension key (e.g. "len0", "rad1", "dist0_1", "ang0_1", "cdia0"). */
+  expressions?: Record<string, string>;
   /** Read-only persistent reference dimensions bound by stable side IDs (never emit solver equations). */
   references?: SketchReferenceDimension[];
   /** Circles dimensioned from the outline (they are also the profile's holes or regions). */
@@ -265,7 +267,7 @@ export type SketchNode =
   | ({ kind: 'sketch'; profile: 'rectangle'; min: [Dim, Dim]; max: [Dim, Dim] } & OnPlane)
   | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
   | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][]; closed?: false } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; end?: [Dim, Dim]; closed?: false; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; end?: [Dim, Dim]; closed?: false; slot?: { a: [number, number]; b: [number, number]; r: number; expressions?: { length?: string; width?: string } } } & OnPlane)
   | ({ kind: 'sketch'; profile: 'curve'; curves: ThinExtrudeCurveInput[]; closed?: boolean } & OnPlane)
   | ({
       kind: 'sketch';

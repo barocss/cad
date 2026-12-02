@@ -5,14 +5,27 @@ import {
   type Selection,
 } from '@barocss/cad-model/app';
 import {
+  dimParameterNames,
   dropStaleMade,
   featureId,
+  isDimExpr,
+  isDimLinear,
+  resolveDim,
   type Dim,
   type ModelNode,
   type SketchNode,
   type StudioDoc,
 } from '@barocss/cad-model/doc';
-import { evaluateDoc, type BodyResult, type Vec3 } from '@barocss/cad-model/engine';
+import {
+  applyInlineParameterBatch,
+  dimFromExpression,
+  evaluateDoc,
+  evaluateInlineExpression,
+  parseInlineParameterInput,
+  singleParameterOfDim,
+  type BodyResult,
+  type Vec3,
+} from '@barocss/cad-model/engine';
 import {
   commitDimension,
   dimensionLabel,
@@ -35,10 +48,12 @@ import {
   type SketchPlane,
 } from '@barocss/cad-model/sketch';
 
-function authoredSlot(sketch: SketchNode): { a: [number, number]; b: [number, number]; r: number } | null {
+function authoredSlot(sketch: SketchNode): { a: [number, number]; b: [number, number]; r: number; expressions?: { length?: string; width?: string } } | null {
   return sketch.profile === 'loop' && !sketch.outline && sketch.slot && sketch.segments.length === 4 ? sketch.slot : null;
 }
-import { evaluateNumericExpressionDetailed, expressionReferencedParameters } from '../app/mathExpression';
+import { expressionReferencedParameters } from '../app/mathExpression';
+import { evaluateInlineFieldInput } from '../app/inlineDimensionHelper';
+import type { StagedDimensionPromotion } from '../app/expressionReferenceBridge';
 import { isRectangleFinishResize, proveRectangleFinishResize } from '../state/rectangleFinishResize';
 
 export type ModelDimValueKind = 'linear' | 'angle';
@@ -53,6 +68,12 @@ export interface ModelSketchDimCallout {
   text: string;
   /** Initial string placed in the inline editor input. */
   editText: string;
+  /** Bound parameter name when directly referencing a single user/driven parameter (used by Click-to-Reference). */
+  boundParameter?: string;
+  /** Current symbolic expression backing this dimension, if any. */
+  expr?: string;
+  /** Referenced parameter names for cycle checks when clicked from another dimension editor. */
+  dependsOn?: readonly string[];
   value: number;
   kind: ModelDimValueKind;
   allowSigned?: boolean;
@@ -80,22 +101,6 @@ export interface RejectedModelDimInput {
 
 const SIGNED_OR_ANGLE_PREFIXES = ['dx', 'dy', 'ang', 'cdx', 'cdy', 'ccdx', 'ccdy', 'pcdx', 'pcdy'] as const;
 const PARAMETERIZED_MODEL_DIM_KEYS = new Set(['rect:width', 'rect:depth', 'circle:dia']);
-const LINEAR_UNITS: ReadonlyArray<readonly [RegExp, number]> = [
-  [/^(.+?)\s*inches$/i, 25.4],
-  [/^(.+?)\s*inch$/i, 25.4],
-  [/^(.+?)\s*in$/i, 25.4],
-  [/^(.+?)\s*"$/, 25.4],
-  [/^(.+?)\s*mm$/i, 1],
-  [/^(.+?)\s*cm$/i, 10],
-  [/^(.+?)\s*m$/i, 1000],
-];
-const ANGLE_UNITS: ReadonlyArray<readonly [RegExp, number]> = [
-  [/^(.+?)\s*deg$/i, 1],
-  [/^(.+?)\s*°$/, 1],
-  [/^(.+?)\s*rad$/i, 180 / Math.PI],
-];
-const PURE_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function formatModelDimNumber(value: number): string {
   if (!Number.isFinite(value)) return '0';
@@ -104,12 +109,8 @@ export function formatModelDimNumber(value: number): string {
 }
 
 function resolveDimNumber(dim: Dim, parameters: Readonly<Record<string, number>>): number {
-  if (typeof dim === 'number') return dim;
-  if ('parameter' in dim) return parameters[dim.parameter] ?? NaN;
-  if ('expr' in dim) {
-    const res = evaluateNumericExpressionDetailed(dim.expr, parameters);
-    return res.ok ? res.value : NaN;
-  }
+  const resolved = resolveDim(dim, parameters);
+  if (resolved !== null && Number.isFinite(resolved)) return resolved;
   return NaN;
 }
 
@@ -124,12 +125,6 @@ function allowsSignedValue(key: string): boolean {
   return SIGNED_OR_ANGLE_PREFIXES.some(prefix => key.startsWith(prefix));
 }
 
-function normalizeLinearExpr(rawExpr: string, scale: number): string {
-  const trimmed = rawExpr.trim();
-  if (scale === 1) return trimmed;
-  return `(${trimmed}) * ${scale}`;
-}
-
 export function parseModelDimensionInput(
   raw: string,
   kind: ModelDimValueKind,
@@ -141,47 +136,51 @@ export function parseModelDimensionInput(
   const body = (trimmed.startsWith('=') ? trimmed.slice(1) : trimmed).trim();
   if (!body) return { ok: false, error: 'Enter a numeric value or expression.' };
 
-  let value = NaN;
-  let expr: string | undefined;
+  const res = evaluateInlineExpression(body, parameters, {
+    unitKind: kind,
+    allowNegative: allowSigned,
+  });
+  if (!res.ok) return { ok: false, error: res.error };
 
-  const direct = evaluateNumericExpressionDetailed(body, parameters);
-  if (direct.ok && Number.isFinite(direct.value)) {
-    value = direct.value;
-    if (!PURE_NUMBER_RE.test(body)) expr = body;
-  } else {
-    const table = kind === 'angle' ? ANGLE_UNITS : LINEAR_UNITS;
-    let matched = false;
-    for (const [pattern, factor] of table) {
-      const m = pattern.exec(body);
-      if (!m) continue;
-      const inner = m[1].trim();
-      const innerEval = evaluateNumericExpressionDetailed(inner, parameters);
-      if (!innerEval.ok || !Number.isFinite(innerEval.value)) {
-        return { ok: false, error: innerEval.ok ? 'Dimension value is not finite.' : innerEval.error };
-      }
-      matched = true;
-      value = innerEval.value * factor;
-      if (!PURE_NUMBER_RE.test(inner)) expr = normalizeLinearExpr(inner, factor);
-      break;
-    }
-    if (!matched) {
-      return { ok: false, error: direct.ok ? 'Dimension value is not finite.' : direct.error };
-    }
-  }
-
-  if (!Number.isFinite(value)) return { ok: false, error: 'Dimension value must be finite.' };
-  if (kind === 'linear' && !allowSigned && value <= 0) {
-    return { ok: false, error: 'Dimension must be greater than zero.' };
-  }
-  if (kind === 'angle' && Math.abs(value) >= 360 && !allowSigned) {
+  if (kind === 'angle' && Math.abs(res.value) >= 360 && !allowSigned) {
     return { ok: false, error: 'Angle must be within (-360°, 360°).' };
   }
-  return { ok: true, value, ...(expr ? { expr } : {}) };
+
+  const isPlainNumberOrUnit = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*(?:mm|cm|m|inches|inch|in|ft|deg|rad|°|"))?$/i.test(body);
+  if (isPlainNumberOrUnit) {
+    return { ok: true, value: res.value };
+  }
+  return { ok: true, value: res.value, expr: res.isSymbolic ? res.normalizedExpr : body };
 }
 
 /** Whether a 3D model sketch dimension key persists symbolic parameter formulas. */
 export function dimSupportsParameters(dimKey: string): boolean {
   return PARAMETERIZED_MODEL_DIM_KEYS.has(dimKey);
+}
+
+/** Parses and validates a 3D callout dimension edit, rejecting parameter bindings on numeric-only callouts. */
+/** Returns a refusal message when a numeric-only 3D callout attempts to assign or reference parameters. */
+export function fixedNumericCalloutParameterRefusal(
+  label: string,
+  parsed: ReturnType<typeof evaluateInlineFieldInput>['parsed'],
+  parameters: Readonly<Record<string, number>> = {},
+  promotions: readonly StagedDimensionPromotion[] = [],
+): string | null {
+  if (parsed.kind === 'assign') {
+    const refParams = expressionReferencedParameters(parsed.expr ?? '', parameters);
+    const names = Array.from(new Set([parsed.name, ...refParams]));
+    return `${label} uses a fixed numeric dimension and cannot bind parameter${names.length === 1 ? '' : 's'} (${names.join(', ')}).`;
+  }
+  if (parsed.kind === 'expr') {
+    const names = Array.from(new Set([
+      ...expressionReferencedParameters(parsed.expr, parameters),
+      ...promotions.map(p => p.symbol),
+    ]));
+    if (names.length > 0) {
+      return `${label} uses a fixed numeric dimension and cannot bind parameter${names.length === 1 ? '' : 's'} (${names.join(', ')}).`;
+    }
+  }
+  return null;
 }
 
 /** Parses and validates a 3D callout dimension edit, rejecting parameter bindings on numeric-only callouts. */
@@ -291,15 +290,37 @@ export function resolveTargetSketchEntries(
   return out;
 }
 
-function rectAxisEditText(minDim: Dim, maxDim: Dim, currentVal: number): string {
+function rectAxisBindingInfo(minDim: Dim, maxDim: Dim, currentVal: number): {
+  editText: string;
+  boundParameter?: string;
+  expr?: string;
+  dependsOn?: readonly string[];
+} {
+  if (isDimLinear(minDim) && isDimLinear(maxDim) && minDim.parameter === maxDim.parameter
+    && (minDim.offset ?? 0) === (maxDim.offset ?? 0)
+    && Math.abs((minDim.scale ?? 1) + 0.5) < 1e-9 && Math.abs((maxDim.scale ?? 1) - 0.5) < 1e-9) {
+    return { editText: maxDim.parameter, boundParameter: maxDim.parameter, expr: maxDim.parameter, dependsOn: [maxDim.parameter] };
+  }
+  const deps = Array.from(new Set([...dimParameterNames(minDim), ...dimParameterNames(maxDim)]));
   const maxExpr = dimRawExpression(maxDim);
-  if (minDim === 0 && maxExpr) return maxExpr;
+  if (minDim === 0 && maxExpr) {
+    const single = singleParameterOfDim(maxDim);
+    return { editText: maxExpr, ...(single ? { boundParameter: single } : {}), expr: maxExpr, dependsOn: deps };
+  }
   if (typeof minDim === 'object' && 'expr' in minDim && maxExpr) {
     const mMin = /^-\((.+)\)\s*\/\s*2$/.exec(minDim.expr.trim());
     const mMax = /^\((.+)\)\s*\/\s*2$/.exec(maxExpr.trim());
-    if (mMin && mMax && mMin[1].trim() === mMax[1].trim()) return mMax[1].trim();
+    if (mMin && mMax && mMin[1].trim() === mMax[1].trim()) {
+      const inner = mMax[1].trim();
+      const single = singleParameterOfDim({ expr: inner });
+      return { editText: inner, ...(single ? { boundParameter: single } : {}), expr: inner, dependsOn: deps };
+    }
   }
-  return formatModelDimNumber(currentVal);
+  return { editText: formatModelDimNumber(currentVal), ...(deps.length ? { dependsOn: deps } : {}) };
+}
+
+function rectAxisEditText(minDim: Dim, maxDim: Dim, currentVal: number): string {
+  return rectAxisBindingInfo(minDim, maxDim, currentVal).editText;
 }
 
 function polygonSignedArea(points: readonly (readonly [number, number])[]): number {
@@ -467,13 +488,17 @@ export function extractModelSketchDimensions(
       const h = y1 - y0;
       const off = Math.max(8, Math.min(20, Math.min(w, h) * 0.28));
 
+      const widthInfo = rectAxisBindingInfo(sketch.min[0], sketch.max[0], w);
       callouts.push({
         id: `${skId}:rect:width`,
         sketchIndex,
         key: 'rect:width',
         label: 'Width',
         text: formatModelDimNumber(w),
-        editText: rectAxisEditText(sketch.min[0], sketch.max[0], w),
+        editText: widthInfo.editText,
+        ...(widthInfo.boundParameter ? { boundParameter: widthInfo.boundParameter } : {}),
+        ...(widthInfo.expr ? { expr: widthInfo.expr } : {}),
+        ...(widthInfo.dependsOn ? { dependsOn: widthInfo.dependsOn } : {}),
         value: w,
         kind: 'linear',
         supportsParameters: true,
@@ -486,13 +511,17 @@ export function extractModelSketchDimensions(
         anchor: toWorld(plane, [(x0 + x1) / 2, y0 - off]),
       });
 
+      const depthInfo = rectAxisBindingInfo(sketch.min[1], sketch.max[1], h);
       callouts.push({
         id: `${skId}:rect:depth`,
         sketchIndex,
         key: 'rect:depth',
         label: 'Depth',
         text: formatModelDimNumber(h),
-        editText: rectAxisEditText(sketch.min[1], sketch.max[1], h),
+        editText: depthInfo.editText,
+        ...(depthInfo.boundParameter ? { boundParameter: depthInfo.boundParameter } : {}),
+        ...(depthInfo.expr ? { expr: depthInfo.expr } : {}),
+        ...(depthInfo.dependsOn ? { dependsOn: depthInfo.dependsOn } : {}),
         value: h,
         kind: 'linear',
         supportsParameters: true,
@@ -515,10 +544,19 @@ export function extractModelSketchDimensions(
       const dia = r * 2;
       const lead = r + Math.max(8, Math.min(18, r * 0.5));
       const rExpr = dimRawExpression(sketch.radius);
+      const deps = dimParameterNames(sketch.radius);
       let editText = formatModelDimNumber(dia);
-      if (rExpr) {
-        const halfMatch = /^\((.+)\)\s*\/\s*2$/.exec(rExpr.trim());
+      let boundParameter: string | undefined;
+      let expr: string | undefined;
+      if (isDimLinear(sketch.radius) && (sketch.radius.offset ?? 0) === 0 && Math.abs((sketch.radius.scale ?? 1) - 0.5) < 1e-9) {
+        editText = sketch.radius.parameter;
+        boundParameter = sketch.radius.parameter;
+        expr = sketch.radius.parameter;
+      } else if (rExpr) {
+        const halfMatch = /^\((.+)\)\s*(?:\/\s*2|\*\s*0\.5)$/.exec(rExpr.trim());
         editText = halfMatch ? halfMatch[1].trim() : `(${rExpr}) * 2`;
+        expr = editText;
+        boundParameter = singleParameterOfDim({ expr: editText }) ?? undefined;
       }
       callouts.push({
         id: `${skId}:circle:dia`,
@@ -527,6 +565,9 @@ export function extractModelSketchDimensions(
         label: 'Diameter',
         text: `Ø ${formatModelDimNumber(dia)}`,
         editText,
+        ...(boundParameter ? { boundParameter } : {}),
+        ...(expr ? { expr } : {}),
+        ...(deps.length ? { dependsOn: deps } : {}),
         value: dia,
         kind: 'linear',
         supportsParameters: true,
@@ -551,13 +592,19 @@ export function extractModelSketchDimensions(
       if (len > 1e-6) {
         const p0: [number, number] = [ax + nx * off, ay + ny * off];
         const p1: [number, number] = [bx + nx * off, by + ny * off];
+        const lenExpr = slot.expressions?.length;
+        const lenBound = lenExpr ? singleParameterOfDim({ expr: lenExpr }) ?? undefined : undefined;
+        const lenDeps = lenExpr ? dimParameterNames({ expr: lenExpr }) : [];
         callouts.push({
           id: `${skId}:slot:length`,
           sketchIndex,
           key: 'slot:length',
           label: 'Slot length',
           text: formatModelDimNumber(len),
-          editText: formatModelDimNumber(len),
+          editText: lenExpr ?? formatModelDimNumber(len),
+          ...(lenBound ? { boundParameter: lenBound } : {}),
+          ...(lenExpr ? { expr: lenExpr } : {}),
+          ...(lenDeps.length ? { dependsOn: lenDeps } : {}),
           value: len,
           kind: 'linear',
           supportsParameters: false,
@@ -573,13 +620,19 @@ export function extractModelSketchDimensions(
       const wa: [number, number] = [bx - nx * slot.r, by - ny * slot.r];
       const wb: [number, number] = [bx + nx * slot.r, by + ny * slot.r];
       const anchor2: [number, number] = [bx + ux * (slot.r + off * 0.7), by + uy * (slot.r + off * 0.7)];
+      const widthExpr = slot.expressions?.width;
+      const widthBound = widthExpr ? singleParameterOfDim({ expr: widthExpr }) ?? undefined : undefined;
+      const widthDeps = widthExpr ? dimParameterNames({ expr: widthExpr }) : [];
       callouts.push({
         id: `${skId}:slot:width`,
         sketchIndex,
         key: 'slot:width',
         label: 'Slot width',
         text: formatModelDimNumber(w),
-        editText: formatModelDimNumber(w),
+        editText: widthExpr ?? formatModelDimNumber(w),
+        ...(widthBound ? { boundParameter: widthBound } : {}),
+        ...(widthExpr ? { expr: widthExpr } : {}),
+        ...(widthDeps.length ? { dependsOn: widthDeps } : {}),
         value: w,
         kind: 'linear',
         supportsParameters: false,
@@ -600,6 +653,9 @@ export function extractModelSketchDimensions(
         if (!geom) continue;
         const isAngle = dimKey.startsWith('ang');
         const label = dimensionLabel(poly, dimKey);
+        const rawExpr = sketch.outline.expressions?.[dimKey];
+        const boundParameter = rawExpr ? singleParameterOfDim({ expr: rawExpr }) ?? undefined : undefined;
+        const deps = rawExpr ? dimParameterNames({ expr: rawExpr }) : [];
         const text = dimKey.startsWith('rad')
           ? `R ${formatModelDimNumber(val)}`
           : dimKey.startsWith('cdia') || dimKey.startsWith('adia')
@@ -613,7 +669,10 @@ export function extractModelSketchDimensions(
           key: `outline:${dimKey}`,
           label,
           text,
-          editText: formatModelDimNumber(val),
+          editText: rawExpr ?? formatModelDimNumber(val),
+          ...(boundParameter ? { boundParameter } : {}),
+          ...(rawExpr ? { expr: rawExpr } : {}),
+          ...(deps.length ? { dependsOn: deps } : {}),
           value: val,
           kind: isAngle ? 'angle' : 'linear',
           allowSigned: allowsSignedValue(dimKey),
@@ -630,10 +689,6 @@ export function extractModelSketchDimensions(
   return callouts;
 }
 
-function exprDimForSingle(expr: string): Dim {
-  return IDENTIFIER_RE.test(expr) ? { parameter: expr } : { expr };
-}
-
 function updateRectSketchAxis(
   sketch: Extract<SketchNode, { profile: 'rectangle' }>,
   axis: 0 | 1,
@@ -648,14 +703,20 @@ function updateRectSketchAxis(
 
   if (centered) {
     if (parsed.expr) {
-      min[axis] = { expr: `-(${parsed.expr}) / 2` };
-      max[axis] = { expr: `(${parsed.expr}) / 2` };
+      const single = singleParameterOfDim({ expr: parsed.expr });
+      if (single) {
+        min[axis] = { parameter: single, scale: -0.5 };
+        max[axis] = { parameter: single, scale: 0.5 };
+      } else {
+        min[axis] = { expr: `-(${parsed.expr}) / 2` };
+        max[axis] = { expr: `(${parsed.expr}) / 2` };
+      }
     } else {
       min[axis] = -parsed.value / 2;
       max[axis] = parsed.value / 2;
     }
   } else if (min[axis] === 0) {
-    max[axis] = parsed.expr ? exprDimForSingle(parsed.expr) : parsed.value;
+    max[axis] = parsed.expr ? dimFromExpression(parsed.expr) : parsed.value;
   } else {
     max[axis] = parsed.expr ? { expr: `${typeof min[axis] === 'number' ? min[axis] : v0} + (${parsed.expr})` } : v0 + parsed.value;
   }
@@ -666,6 +727,89 @@ function updateRectSketchAxis(
     if (shape?.kind === 'polygon') next.outline = outlineOf(shape) ?? undefined;
   }
   return next;
+}
+
+function applySingleModelDimToSketch(
+  sketch: SketchNode,
+  dimKey: string,
+  parsed: { value: number; expr?: string },
+  parameters: Readonly<Record<string, number>>,
+): { ok: true; sketch: SketchNode } | { ok: false; error: string } {
+  const outlineKey = dimKey.startsWith('outline:') ? dimKey.slice('outline:'.length) : null;
+  if (dimKey === 'rect:width' && sketch.profile === 'rectangle') {
+    return { ok: true, sketch: updateRectSketchAxis(sketch, 0, { ok: true, ...parsed }, parameters) };
+  }
+  if (dimKey === 'rect:depth' && sketch.profile === 'rectangle') {
+    return { ok: true, sketch: updateRectSketchAxis(sketch, 1, { ok: true, ...parsed }, parameters) };
+  }
+  if (dimKey === 'circle:dia' && sketch.profile === 'circle') {
+    let radius: Dim = parsed.value / 2;
+    if (parsed.expr) {
+      const single = singleParameterOfDim({ expr: parsed.expr });
+      radius = single ? { parameter: single, scale: 0.5 } : { expr: `(${parsed.expr}) / 2` };
+    }
+    return { ok: true, sketch: { ...sketch, radius } };
+  }
+  if (dimKey === 'slot:length') {
+    const slot = authoredSlot(sketch);
+    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
+    const dx = slot.b[0] - slot.a[0], dy = slot.b[1] - slot.a[1], d = Math.hypot(dx, dy);
+    const ux = d > 1e-6 ? dx / d : 1, uy = d > 1e-6 ? dy / d : 0;
+    const mx = (slot.a[0] + slot.b[0]) / 2, my = (slot.a[1] + slot.b[1]) / 2;
+    const a: [number, number] = [mx - ux * parsed.value / 2, my - uy * parsed.value / 2];
+    const b: [number, number] = [mx + ux * parsed.value / 2, my + uy * parsed.value / 2];
+    const nextExprs = { ...(slot.expressions ?? {}) };
+    if (parsed.expr) nextExprs.length = parsed.expr;
+    else delete nextExprs.length;
+    const hasExprs = !!(nextExprs.length || nextExprs.width);
+    return {
+      ok: true,
+      sketch: { ...sketch, segments: slotSegments(a, b, slot.r), slot: { a, b, r: slot.r, ...(hasExprs ? { expressions: nextExprs } : {}) } },
+    };
+  }
+  if (dimKey === 'slot:width') {
+    const slot = authoredSlot(sketch);
+    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
+    const r = parsed.value / 2;
+    const nextExprs = { ...(slot.expressions ?? {}) };
+    if (parsed.expr) nextExprs.width = parsed.expr;
+    else delete nextExprs.width;
+    const hasExprs = !!(nextExprs.length || nextExprs.width);
+    return {
+      ok: true,
+      sketch: { ...sketch, segments: slotSegments(slot.a, slot.b, r), slot: { a: slot.a, b: slot.b, r, ...(hasExprs ? { expressions: nextExprs } : {}) } },
+    };
+  }
+  if (outlineKey && (sketch.profile === 'loop' || sketch.profile === 'polygon') && sketch.outline) {
+    let reopened: ReturnType<typeof sketchShapes>;
+    try {
+      reopened = sketchShapes(sketch, parameters);
+    } catch {
+      return { ok: false, error: 'Could not reopen sketch outline constraints.' };
+    }
+    const { shape, done } = reopened;
+    if (!shape || shape.kind !== 'polygon') return { ok: false, error: 'Sketch outline could not be resolved.' };
+    const committed = commitDimension(shape, outlineKey, parsed.value);
+    if (!committed.ok) return { ok: false, error: 'Constraint rejected this dimension value.' };
+    const nextExprs = { ...(sketch.outline.expressions ?? {}) };
+    if (parsed.expr) nextExprs[outlineKey] = parsed.expr;
+    else delete nextExprs[outlineKey];
+    const hasExprs = Object.keys(nextExprs).length > 0;
+    const shapeWithExprs = hasExprs ? { ...committed.shape, expressions: nextExprs } : (() => { const s2 = { ...committed.shape }; delete s2.expressions; return s2; })();
+    const prof = profileOf([shapeWithExprs, ...done]);
+    if ('error' in prof) return { ok: false, error: prof.error };
+    const nextSketch = replaceSketchProfile(sketch, rebindDims(sketch, prof.node, parameters).node);
+    if (nextSketch.outline) {
+      if (hasExprs) nextSketch.outline = { ...nextSketch.outline, expressions: nextExprs };
+      else if (nextSketch.outline.expressions) {
+        const cleaned = { ...nextSketch.outline };
+        delete cleaned.expressions;
+        nextSketch.outline = cleaned;
+      }
+    }
+    return { ok: true, sketch: nextSketch };
+  }
+  return { ok: false, error: 'Dimension cannot be edited on this sketch.' };
 }
 
 export type ApplyModelDimEditResult =
@@ -694,84 +838,120 @@ export function applyModelSketchDimensionEdit({
   sketchIndex,
   dimKey,
   rawInput,
+  extraParameters,
+  promotions,
 }: {
   doc: StudioDoc;
   bodies: readonly BodyResult[];
   sketchIndex: number;
   dimKey: string;
   rawInput: string;
+  extraParameters?: Readonly<Record<string, number>>;
+  promotions?: readonly StagedDimensionPromotion[];
 }): ApplyModelDimEditResult {
   const sketch = doc.nodes[sketchIndex];
   if (!sketch || sketch.kind !== 'sketch') {
     return { ok: false, error: 'Target sketch no longer exists.' };
   }
-  const parameters = doc.parameters ?? {};
   const outlineKey = dimKey.startsWith('outline:') ? dimKey.slice('outline:'.length) : null;
   const kind: ModelDimValueKind = outlineKey?.startsWith('ang') ? 'angle' : 'linear';
   const allowSigned = outlineKey ? allowsSignedValue(outlineKey) : false;
 
-  const parsed = parseCalloutDimensionInput(
-    {
-      key: dimKey,
-      label: calloutLabelForDimKey(sketch, dimKey),
-      kind,
-      allowSigned,
-      supportsParameters: dimSupportsParameters(dimKey),
-    },
-    rawInput,
-    parameters,
+  const supportsParameters = dimSupportsParameters(dimKey);
+  const currentCallout = extractModelSketchDimensions(
+    doc,
+    bodies,
+    { faces: [], edges: [], bodies: [], sketches: [sketchIndex] },
+    null,
+  ).find(
+    d => d.sketchIndex === sketchIndex && d.key === dimKey,
   );
-  if (!parsed.ok) return parsed;
+  const promoMap = new Map<string, StagedDimensionPromotion>();
+  if (promotions) {
+    for (const p of promotions) promoMap.set(p.symbol, p);
+  }
 
-  let nextSketch: SketchNode | null = null;
-  if (dimKey === 'rect:width' && sketch.profile === 'rectangle') {
-    nextSketch = updateRectSketchAxis(sketch, 0, parsed, parameters);
-  } else if (dimKey === 'rect:depth' && sketch.profile === 'rectangle') {
-    nextSketch = updateRectSketchAxis(sketch, 1, parsed, parameters);
-  } else if (dimKey === 'circle:dia' && sketch.profile === 'circle') {
-    nextSketch = {
-      ...sketch,
-      radius: parsed.expr ? { expr: `(${parsed.expr}) / 2` } : parsed.value / 2,
-    };
-  } else if (dimKey === 'slot:length') {
-    const slot = authoredSlot(sketch);
-    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
-    const dx = slot.b[0] - slot.a[0], dy = slot.b[1] - slot.a[1], d = Math.hypot(dx, dy);
-    const ux = d > 1e-6 ? dx / d : 1, uy = d > 1e-6 ? dy / d : 0;
-    const mx = (slot.a[0] + slot.b[0]) / 2, my = (slot.a[1] + slot.b[1]) / 2;
-    const a: [number, number] = [mx - ux * parsed.value / 2, my - uy * parsed.value / 2];
-    const b: [number, number] = [mx + ux * parsed.value / 2, my + uy * parsed.value / 2];
-    nextSketch = { ...sketch, segments: slotSegments(a, b, slot.r), slot: { a, b, r: slot.r } };
-  } else if (dimKey === 'slot:width') {
-    const slot = authoredSlot(sketch);
-    if (!slot || sketch.profile !== 'loop') return { ok: false, error: 'Slot geometry could not be edited.' };
-    const r = parsed.value / 2;
-    nextSketch = { ...sketch, segments: slotSegments(slot.a, slot.b, r), slot: { a: slot.a, b: slot.b, r } };
-  } else if (outlineKey && (sketch.profile === 'loop' || sketch.profile === 'polygon') && sketch.outline) {
-    let reopened: ReturnType<typeof sketchShapes>;
+  const evalDraft = evaluateInlineFieldInput({
+    raw: rawInput,
+    doc,
+    unitKind: kind,
+    targetParameterName: currentCallout?.boundParameter ?? null,
+    extraParameters,
+    stagedPromotions: promoMap,
+    allowNegative: allowSigned,
+  });
+
+  if (evalDraft.parsed.kind === 'empty' || evalDraft.parsed.kind === 'error') {
+    return { ok: false, error: evalDraft.parsed.error };
+  }
+
+  if (!supportsParameters) {
+    const mergedParams = { ...(doc.parameters ?? {}), ...(extraParameters ?? {}) };
+    const guardError = fixedNumericCalloutParameterRefusal(
+      calloutLabelForDimKey(sketch, dimKey),
+      evalDraft.parsed,
+      mergedParams,
+      evalDraft.usedPromotions,
+    );
+    if (guardError) return { ok: false, error: guardError };
+  }
+
+  const paramBatch: { name: string; value: number; expr: string | null }[] = [];
+  for (const promo of evalDraft.usedPromotions) {
+    paramBatch.push({ name: promo.symbol, value: promo.value, expr: null });
+  }
+  if (evalDraft.parsed.kind === 'assign') {
+    paramBatch.push({
+      name: evalDraft.parsed.name,
+      value: evalDraft.parsed.value,
+      expr: evalDraft.parsed.expr,
+    });
+  }
+
+  let workingDoc = doc;
+  if (paramBatch.length > 0) {
     try {
-      reopened = sketchShapes(sketch, parameters);
-    } catch {
-      return { ok: false, error: 'Could not reopen sketch outline constraints.' };
+      workingDoc = applyInlineParameterBatch(doc, paramBatch);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Parameter update failed.' };
     }
-    const { shape, done } = reopened;
-    if (!shape || shape.kind !== 'polygon') return { ok: false, error: 'Sketch outline could not be resolved.' };
-    const committed = commitDimension(shape, outlineKey, parsed.value);
-    if (!committed.ok) return { ok: false, error: 'Constraint rejected this dimension value.' };
-    const prof = profileOf([committed.shape, ...done]);
-    if ('error' in prof) return { ok: false, error: prof.error };
-    nextSketch = replaceSketchProfile(sketch, rebindDims(sketch, prof.node, parameters).node);
   }
 
-  if (!nextSketch) {
-    return { ok: false, error: 'Dimension cannot be edited on this sketch.' };
+  const workingParams = workingDoc.parameters ?? {};
+  let workingNodes = workingDoc.nodes;
+
+  for (const promo of evalDraft.usedPromotions) {
+    const payload = promo.payload as { sketchIndex?: number; key?: string } | undefined;
+    if (!payload || typeof payload.sketchIndex !== 'number' || typeof payload.key !== 'string') continue;
+    const pSketch = workingNodes[payload.sketchIndex];
+    if (!pSketch || pSketch.kind !== 'sketch') continue;
+    const bound = applySingleModelDimToSketch(pSketch, payload.key, { value: promo.value, expr: promo.symbol }, workingParams);
+    if (!bound.ok) return bound;
+    workingNodes = workingNodes.map((n, i) => (i === payload.sketchIndex ? bound.sketch : n));
   }
+
+  const targetSketch = workingNodes[sketchIndex];
+  if (!targetSketch || targetSketch.kind !== 'sketch') {
+    return { ok: false, error: 'Target sketch no longer exists.' };
+  }
+  const boundExpr = evalDraft.parsed.kind === 'assign'
+    ? evalDraft.parsed.name
+    : evalDraft.parsed.kind === 'expr'
+      ? evalDraft.parsed.expr
+      : undefined;
+  const targetUpdate = applySingleModelDimToSketch(
+    targetSketch,
+    dimKey,
+    { value: evalDraft.parsed.value, ...(boundExpr ? { expr: boundExpr } : {}) },
+    workingParams,
+  );
+  if (!targetUpdate.ok) return targetUpdate;
 
   const editedNodes = dropStaleMade(
-    doc.nodes,
-    doc.nodes.map((n, i) => (i === sketchIndex ? nextSketch : n)),
+    workingNodes,
+    workingNodes.map((n, i) => (i === sketchIndex ? targetUpdate.sketch : n)),
   );
-  let candidateDoc: StudioDoc = { ...doc, nodes: editedNodes };
+  let candidateDoc: StudioDoc = { ...workingDoc, nodes: editedNodes };
 
   let evaluated = evaluateDoc(candidateDoc, 1);
   if (!evaluated.ok) {
@@ -789,5 +969,30 @@ export function applyModelSketchDimensionEdit({
     }
   }
 
-  return { ok: true, doc: candidateDoc, value: parsed.value };
+  return { ok: true, doc: candidateDoc, value: evalDraft.parsed.value };
+}
+
+/** Bind promoted Click-to-Reference source dimensions (`d1`, `d2`, ...) onto `nodes` cleanly. */
+export function applyPromotedModelDimsToNodes(
+  nodes: readonly ModelNode[],
+  promotions: readonly StagedDimensionPromotion[],
+  parameters: Readonly<Record<string, number>>,
+): ModelNode[] {
+  let workingNodes = [...nodes];
+  for (const promo of promotions) {
+    const payload = promo.payload as { sketchIndex?: number; key?: string } | undefined;
+    if (!payload || typeof payload.sketchIndex !== 'number' || typeof payload.key !== 'string') continue;
+    const pSketch = workingNodes[payload.sketchIndex];
+    if (!pSketch || pSketch.kind !== 'sketch') continue;
+    const bound = applySingleModelDimToSketch(
+      pSketch,
+      payload.key,
+      { value: promo.value, expr: promo.symbol },
+      parameters,
+    );
+    if (bound.ok) {
+      workingNodes = workingNodes.map((n, i) => (i === payload.sketchIndex ? bound.sketch : n));
+    }
+  }
+  return workingNodes;
 }

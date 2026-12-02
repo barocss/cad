@@ -16,7 +16,7 @@ import { draftShapeOrder, sketchRegion, detachSketchLink, sketchCutInputs, sketc
 import { emptySel } from '../app/studioConstants';
 import { useCallback, useRef, useState } from 'react';
 import { currentPocketSketch, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
-import { evaluateConstructionPlaneNode } from '@barocss/cad-model/engine';
+import { applyInlineParameterBatch, evaluateConstructionPlaneNode } from '@barocss/cad-model/engine';
 import { partBreps } from '@barocss/cad-model/engine/evaluate';
 import { dropStaleMade, parentsOf, prefixDoc, withNode, NODE_EXTRA_FIELDS, type ModelNode, type SketchNode } from '@barocss/cad-model/engine/doc';
 import { bodyNodeOf, featureId } from '@barocss/cad-model/engine/ids';
@@ -625,6 +625,28 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       return;
     }
     const shapes = withIds(joined, undefined, protectedShapes);
+    const pendingAssignments: { name: string; value: number; expr: string | null }[] = [];
+    const seenPending = new Set<string>();
+    for (const s of shapes) {
+      for (const [name, p] of Object.entries(s.pendingParams ?? {})) {
+        if (seenPending.has(name)) continue;
+        seenPending.add(name);
+        pendingAssignments.push({ name, value: p.value, expr: p.expr });
+      }
+    }
+    let docWithParams = doc;
+    if (pendingAssignments.length > 0) {
+      try {
+        docWithParams = applyInlineParameterBatch(doc, pendingAssignments);
+      } catch (error) {
+        publishRefusal({
+          title: 'Cannot finish sketch parameters',
+          hint: error instanceof Error ? error.message : String(error),
+          detail: '',
+        });
+        return;
+      }
+    }
     // A band sketch holds the band and its construction sources only (the model refuses anything else, and a band that cannot be made).
     const banded = sketch.band ? bandSketchNode(shapes, sketch.band) : null;
     if (banded && 'error' in banded) { publishRefusal({ title: 'Cannot finish the band', hint: banded.error, detail: '' }); return; }
@@ -642,8 +664,8 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     if (!banded && !hasGeometry && textItems.length > 0) {
       baseProfileNode = { kind: 'sketch', profile: 'text', texts: textItems } as SketchNode;
     } else {
-      const allowNested = hasMultiInstanceOffset(sketch.offsets, doc.parameters);
-      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters, { allowNested }));
+      const allowNested = hasMultiInstanceOffset(sketch.offsets, docWithParams.parameters);
+      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, docWithParams.parameters) : profileOf(shapes, docWithParams.parameters, { allowNested }));
       if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
       profileKindForBezier = profile.node.profile;
       joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
@@ -652,7 +674,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     // Construction shapes, Béziers, and standalone open Equation Curves are kept with the sketch. A joined open Equation Curve consumed by profile: 'loop' is not duplicated into construction.
     let refs = banded ? [] : shapes
       .filter(x => (x.construction && x.kind !== 'text') || (x.kind === 'bezier' && profileKindForBezier !== 'curve')
-        || (x.kind === 'equation-curve' && !shapeNode(x, doc.parameters) && !joinedEquationCurveUsed))
+        || (x.kind === 'equation-curve' && !shapeNode(x, docWithParams.parameters) && !joinedEquationCurveUsed))
       .map(x => {
         const clean = x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x;
         if ('offsetOf' in clean) {
@@ -679,10 +701,10 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     if (sketch.editNode !== undefined) {
       const at = sketch.editNode;
       // Each bound value the person did not change keeps its parameter.
-      const stored = doc.nodes[at], rebound = stored.kind === 'sketch' && placedNode.kind === 'sketch' ? rebindDims(stored, placedNode, doc.parameters) : { node: placedNode, dropped: [] as string[] };
+      const stored = doc.nodes[at], rebound = stored.kind === 'sketch' && placedNode.kind === 'sketch' ? rebindDims(stored, placedNode, docWithParams.parameters) : { node: placedNode, dropped: [] as string[] };
       const replacement = { ...rebound.node, ...keptFields(stored, placedNode) } as ModelNode;
       // A tool change or an undone draft edit can rebuild the same authored sketch.
-      if (!sketch.positional && stored.kind === 'sketch' && canonical(replacement) === canonical(stored)) {
+      if (!sketch.positional && pendingAssignments.length === 0 && stored.kind === 'sketch' && canonical(replacement) === canonical(stored)) {
         setSketch(null);
         const sel: Selection = { ...emptySel, sketches: [at] };
         if (options?.onFinished) {
@@ -691,7 +713,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
         }
         return;
       }
-      const edited = { ...doc, nodes: dropStaleMade(doc.nodes, doc.nodes.map((n, k) => k === at ? replacement : n)) };
+      const edited = { ...docWithParams, nodes: dropStaleMade(docWithParams.nodes, docWithParams.nodes.map((n, k) => k === at ? replacement : n)) };
       // (A sketch from before R10a getting its side ids: the features on it keep their references, by the new names.)
       const tags = (placedNode as SketchNode).sideTags, next = sketch.positional && tags && !(doc.nodes[at] as SketchNode).sideTags ? renameToTagged(edited, at, sketch.positional, tags, featureId) : edited;
       const usesLinkedAxis = next.nodes.some(node => node.kind === 'revolve' && node.axisRef && !node.suppressed);
@@ -712,7 +734,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     }
     // A finished sketch is a feature of its own (it remembers the body it was drawn on): picked, ready
     // for Extrude, Revolve, Pipe or Loft.
-    const base = sketch.base ?? null, next = withNode(doc, { ...placedNode, ...(base ? { on: base } : {}) } as SketchNode);
+    const base = sketch.base ?? null, next = withNode(docWithParams, { ...placedNode, ...(base ? { on: base } : {}) } as SketchNode);
     const sketchIndex = next.nodes.length - 1;
     const nextSelection: Selection = { ...emptySel, sketches: [sketchIndex] };
     if (sketch.association || pocketFloor) {

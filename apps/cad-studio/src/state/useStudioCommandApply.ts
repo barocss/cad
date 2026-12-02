@@ -12,6 +12,7 @@ import type { StudioNotice } from '../app/studioNotice';
 import { commandApplyReadiness, type createCommandApplyQueue } from './commandApply';
 import type { useCommandPreview } from './useCommandPreview';
 import type { ValueStore } from './valueStore';
+import { buildCommandDocWithInlineBindings } from './commandExprBindings';
 
 interface StudioCommandApplyOptions {
   command: {
@@ -90,7 +91,13 @@ export function useStudioCommandApply({ command, model, view, draft }: StudioCom
     if (readiness.kind === 'source-changed') { setToast({ title: 'Source changed', hint: readiness.hint, detail: '' }); return; }
     const independentPreview = readiness.preview;
     // Keep the accepted preview visible while the committed document evaluates.
-    const next = independentPreview?.doc ?? active.cmd.build(active.ctx, active.values);
+    let next = independentPreview?.doc ?? active.cmd.build(active.ctx, active.values);
+    const withBindings = buildCommandDocWithInlineBindings(active, next);
+    if (!withBindings.ok) {
+      setToast({ title: 'Invalid parameter expression', hint: withBindings.error, detail: '' });
+      return;
+    }
+    next = withBindings.doc;
     if (active.cmd.id === SHARED_HOLE_LAYOUT_EDIT && next === doc) {
       commandApply.clear(); setActive(null); setPreviewBodies(null); return;
     }
