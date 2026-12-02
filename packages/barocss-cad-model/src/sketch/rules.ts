@@ -635,18 +635,30 @@ export function constraintEntries(s: Polygon): ConstraintEntry[] {
 export function removeConstraint(s: Polygon, id: string): Polygon {
   const [kind, arg = ''] = id.split(':'), i = Number(arg), hv = hvOf(s);
   const without = <T extends Record<number, number>>(rec: T | undefined) => { const next = { ...(rec ?? {}) } as Record<number, number>; delete next[i]; return next; };
+  const dropDimExpr = (key: string | null) => {
+    if (!key || !s.expressions || !Object.hasOwn(s.expressions, key)) return s.expressions;
+    const next = { ...s.expressions };
+    delete next[key];
+    return Object.keys(next).length ? next : undefined;
+  };
+  const dimKey = constraintDimensionKey(s, id);
+  const nextExprs = dropDimExpr(dimKey);
   const pair = arg.split('_').map(Number) as ArcPair;
+  let next: Polygon;
   switch (kind) {
-    case 'h': return { ...s, hv: { ...hv, h: hv.h.filter(x => x !== i) } };
-    case 'v': return { ...s, hv: { ...hv, v: hv.v.filter(x => x !== i) } };
-    case 'len': return { ...s, hv, lengths: without(s.lengths) };
-    case 'rad': return { ...s, hv, radii: without(s.radii) };
-    case 'tan': return { ...s, hv, tangents: (s.tangents ?? []).filter(x => x !== i) };
-    case 'eqr': return { ...s, hv, equalRadii: (s.equalRadii ?? []).filter(p => !samePair(p, pair)) };
-    case 'con': return { ...s, hv, concentric: (s.concentric ?? []).filter(p => !samePair(p, pair)) };
-    case 'rule': return { ...s, hv, rules: (s.rules ?? []).filter((_, k) => k !== i) };
+    case 'h': next = { ...s, hv: { ...hv, h: hv.h.filter(x => x !== i) } }; break;
+    case 'v': next = { ...s, hv: { ...hv, v: hv.v.filter(x => x !== i) } }; break;
+    case 'len': next = { ...s, hv, lengths: without(s.lengths) }; break;
+    case 'rad': next = { ...s, hv, radii: without(s.radii) }; break;
+    case 'tan': next = { ...s, hv, tangents: (s.tangents ?? []).filter(x => x !== i) }; break;
+    case 'eqr': next = { ...s, hv, equalRadii: (s.equalRadii ?? []).filter(p => !samePair(p, pair)) }; break;
+    case 'con': next = { ...s, hv, concentric: (s.concentric ?? []).filter(p => !samePair(p, pair)) }; break;
+    case 'rule': next = { ...s, hv, rules: (s.rules ?? []).filter((_, k) => k !== i) }; break;
     default: return s;
   }
+  if (nextExprs) next.expressions = nextExprs;
+  else if ('expressions' in next) delete next.expressions;
+  return next;
 }
 
 /** Maps an exact constraint ID (from `constraintEntries`) to its editable driving dimension key, or null for geometric constraints. */

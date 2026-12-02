@@ -63,7 +63,7 @@ function StudioShell() {
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
     constraintInspection, regions, threads, profiles,
-    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim,
+    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim, effectiveParameters, shownDoc,
     cageInputActive, cageEd,
     routeGizmo, gizmo, distanceMatePreview, ghost, placedPreviewEnabled, instGizmo,
     poleEditor, skel, skeletonBounds, sectionDrag, handles, instancePreview, render, viewAnalysis,
@@ -158,7 +158,8 @@ function StudioShell() {
       profiles={active ? [] : profiles}
       modelDims={active ? [] : modelDims}
       modelDimEdit={editingModelDim}
-      modelDimParams={doc.parameters}
+      modelDimParams={effectiveParameters}
+      modelDimDoc={shownDoc}
       onOpenModelDim={openModelDim}
       onCommitModelDim={commitModelDim}
       onCancelModelDim={cancelModelDim}

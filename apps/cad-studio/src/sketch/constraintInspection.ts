@@ -34,5 +34,5 @@ export function clearConstraintInspection(store: ConstraintInspectionStore, owne
 
 /** A dimension draft stays open while focus moves between its editor and constraint inspection. */
 export function keepsDimensionDraft(target: EventTarget | null): boolean {
-  return target instanceof Element && !!target.closest('[data-sketch-dimension-focus]');
+  return target instanceof Element && (!!target.closest('[data-sketch-dimension-focus]') || !!target.closest('[data-dim-ref-source]'));
 }

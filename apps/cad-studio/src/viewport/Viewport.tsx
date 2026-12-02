@@ -1,5 +1,6 @@
 import { pmiGpuTextBounds, type PmiGpuCommit } from './pmiGpuBounds';
-import { canvasPlaneToWorld, type DocPlane } from '@barocss/cad-model/doc';
+import { canvasPlaneToWorld, type DocPlane, type StudioDoc } from '@barocss/cad-model/doc';
+import { hasActiveExpressionEditor, tryInsertDimensionReference, type StagedDimensionPromotion } from '../app/expressionReferenceBridge';
 import type { SketchShape } from '@barocss/cad-model/sketch';
 import type { FilletEndpoints } from '../app/filletEndpoints';
 import type { FilletPickedEdgeHighlight } from '../app/filletPickedEdgeHighlight';
@@ -250,8 +251,9 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   modelDims?: readonly ModelSketchDimCallout[];
   modelDimEdit?: { sketchIndex: number; key: string; error?: string | null } | null;
   modelDimParams?: Readonly<Record<string, number>>;
+  modelDimDoc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
   onOpenModelDim?(callout: ModelSketchDimCallout): void;
-  onCommitModelDim?(callout: ModelSketchDimCallout, raw: string): boolean | void | Promise<boolean | void>;
+  onCommitModelDim?(callout: ModelSketchDimCallout, raw: string, promotions?: readonly StagedDimensionPromotion[]): boolean | void | Promise<boolean | void>;
   onCancelModelDim?(): void;
 }
 export type ViewportProps = Props;
@@ -1237,7 +1239,20 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         corners: inspection.corners, shape: 'display' in inspection.result && inspection.result.display !== sk.shape
           ? inspection.result.display : undefined,
       } : undefined,
-      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), pointDragging: !!pointDrag, parameters: props.sketchParameters, lengthLabelLayout, items,
+      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), pointDragging: !!pointDrag, parameters: props.sketchParameters,
+      doc: props.modelDimDoc,
+      ...(() => {
+        const extraParameters: Record<string, number> = {};
+        const extraExpressions: Record<string, string> = {};
+        for (const item of [...(sk.done ?? []), ...(sk.shape ? [sk.shape] : [])]) {
+          for (const [k, v] of Object.entries(item.pendingParams ?? {})) {
+            extraParameters[k] = v.value;
+            if (v.expr) extraExpressions[k] = v.expr;
+          }
+        }
+        return { extraParameters, extraExpressions };
+      })(),
+      lengthLabelLayout, items,
       dimensions: { onDimClick: props.onDimClick, onDimEdit: props.onDimEdit, onDimCommit: props.onDimCommit },
     }) : null;
     const bb = props.boundsBox;
@@ -1451,10 +1466,38 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
           data-model-dim-key={d.key}
           data-model-dim-sketch={String(d.sketchIndex)}
           data-model-dim-label={d.label}
-          onPointerDown={e => e.stopPropagation()}
-          onMouseDown={e => e.stopPropagation()}
-          onClick={e => { e.stopPropagation(); e.preventDefault(); props.onOpenModelDim?.(d); }}
-          onDoubleClick={e => { e.stopPropagation(); e.preventDefault(); props.onOpenModelDim?.(d); }}
+          data-model-dim-param={d.boundParameter ?? undefined}
+          data-model-dim-expr={d.expr ?? undefined}
+          data-dim-ref-source={`model:${d.id}`}
+          onPointerDown={e => {
+            e.stopPropagation();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) e.preventDefault();
+          }}
+          onMouseDown={e => {
+            e.stopPropagation();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) e.preventDefault();
+          }}
+          onClick={e => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (tryInsertDimensionReference({
+              sourceId: `model:${d.id}`,
+              symbol: d.boundParameter ?? null,
+              value: d.value,
+              unitKind: d.kind,
+              dependsOnParameters: d.dependsOn,
+              payload: { sketchIndex: d.sketchIndex, key: d.key },
+            })) {
+              return;
+            }
+            props.onOpenModelDim?.(d);
+          }}
+          onDoubleClick={e => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) return;
+            props.onOpenModelDim?.(d);
+          }}
         >
           <rect
             className="dim-chip"
@@ -1529,8 +1572,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         at={[modelDimPoint[0], modelDimPoint[1]]}
         area={modelDimArea}
         parameters={props.modelDimParams}
+        doc={props.modelDimDoc}
         error={props.modelDimEdit?.error ?? null}
-        onCommit={raw => props.onCommitModelDim?.(editingModelDim, raw)}
+        onCommit={(raw, promotions) => props.onCommitModelDim?.(editingModelDim, raw, promotions)}
         onCancel={() => props.onCancelModelDim?.()}
       />
     ) : null;

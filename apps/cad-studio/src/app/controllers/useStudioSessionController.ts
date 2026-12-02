@@ -17,6 +17,7 @@ import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewp
 import type { SelectOtherCandidate } from '../../viewport/selectOther';
 import type { SelectOtherMenuState } from '../../ui/SelectOtherMenu';
 import { resolveFaceSourceFeature } from '@barocss/cad-model/app';
+import type { StagedDimensionPromotion } from '../expressionReferenceBridge';
 import { applyModelSketchDimensionEdit, extractModelSketchDimensions, type ModelSketchDimCallout } from '../../viewport/modelSketchDimensions';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
@@ -2855,13 +2856,19 @@ export function useStudioSessionController() {
   const cancelModelDim = useCallback(() => {
     setEditingModelDim(null);
   }, []);
-  const commitModelDim = useCallback((callout: ModelSketchDimCallout, raw: string) => {
+  const commitModelDim = useCallback((
+    callout: ModelSketchDimCallout,
+    raw: string,
+    promotions?: readonly StagedDimensionPromotion[],
+  ) => {
     const res = applyModelSketchDimensionEdit({
       doc,
       bodies,
       sketchIndex: callout.sketchIndex,
       dimKey: callout.key,
       rawInput: raw,
+      extraParameters: effectiveParameters,
+      promotions,
     });
     if (!res.ok) {
       setEditingModelDim({ sketchIndex: callout.sketchIndex, key: callout.key, error: res.error });
@@ -2870,7 +2877,7 @@ export function useStudioSessionController() {
     commit(res.doc);
     setEditingModelDim(null);
     return true;
-  }, [doc, bodies, commit]);
+  }, [doc, bodies, effectiveParameters, commit]);
 
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 

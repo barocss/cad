@@ -1,5 +1,5 @@
 import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
-import { isValidDimExpr, resolveDim } from '../doc/dim';
+import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
 import { shellWallFieldsProblem } from './shellWalls';
@@ -221,6 +221,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (drivenProblem) return { error: drivenProblem };
   const exprProblem = parameterExpressionsDocumentProblem(o, parameters);
   if (exprProblem) return { error: exprProblem };
+  const sketchExprProblem = sketchExpressionsDocumentProblem(o, parameters);
+  if (sketchExprProblem) return { error: sketchExprProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
   try {
     assertRouteBundleDocument(doc);
@@ -558,6 +560,61 @@ function parameterExpressionsDocumentProblem(o: Record<string, unknown>, paramet
     evaluateParameterExpressions(parameters, exprs, externalScope);
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
+  }
+  return null;
+}
+
+function validateSketchExprMap(
+  raw: unknown,
+  where: string,
+  knownNames: ReadonlySet<string>,
+): string | null {
+  if (raw === undefined) return null;
+  if (!record(raw)) return `${where} must be an object mapping dimension keys to expression strings.`;
+  for (const [k, expr] of Object.entries(raw)) {
+    if (!k || typeof expr !== 'string' || !expr.trim() || !isValidDimExpr(expr.trim())) {
+      return `${where}[${JSON.stringify(k)}] has invalid formula ${JSON.stringify(expr)}.`;
+    }
+    for (const dep of dimParameterNames({ expr: expr.trim() })) {
+      if (!knownNames.has(dep)) return `${where}[${JSON.stringify(k)}] references unknown parameter "${dep}".`;
+    }
+  }
+  return null;
+}
+
+function sketchExpressionsDocumentProblem(o: Record<string, unknown>, parameters: Record<string, number>): string | null {
+  if (!Array.isArray(o.nodes)) return null;
+  const knownNames = new Set<string>(Object.keys(parameters));
+  if (record(o.drivenDimensions)) for (const k of Object.keys(o.drivenDimensions)) knownNames.add(k);
+  if (record(o.parameterExpressions)) for (const k of Object.keys(o.parameterExpressions)) knownNames.add(k);
+  for (let i = 0; i < o.nodes.length; i++) {
+    const n = o.nodes[i];
+    if (!record(n) || n.kind !== 'sketch') continue;
+    if (Array.isArray(n.references)) for (const r of n.references) if (record(r) && typeof r.name === 'string') knownNames.add(r.name);
+    if (record(n.outline) && Array.isArray(n.outline.references)) for (const r of n.outline.references) if (record(r) && typeof r.name === 'string') knownNames.add(r.name);
+  }
+  for (let i = 0; i < o.nodes.length; i++) {
+    const n = o.nodes[i];
+    if (!record(n) || n.kind !== 'sketch') continue;
+    if (record(n.outline)) {
+      const p = validateSketchExprMap(n.outline.expressions, `nodes[${i}].outline.expressions`, knownNames);
+      if (p) return p;
+    }
+    if (record(n.slot)) {
+      const p = validateSketchExprMap(n.slot.expressions, `nodes[${i}].slot.expressions`, knownNames);
+      if (p) return p;
+    }
+    for (const listKey of ['holes', 'regions'] as const) {
+      const list = n[listKey];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j++) {
+        const entry = list[j];
+        if (record(entry) && record(entry.outline)) {
+          const p = validateSketchExprMap(entry.outline.expressions, `nodes[${i}].${listKey}[${j}].outline.expressions`, knownNames);
+          if (p) return p;
+        }
+      }
+    }
   }
   return null;
 }

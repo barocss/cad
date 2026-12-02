@@ -1,11 +1,24 @@
 import type { Dispatch, RefObject, SetStateAction } from 'react';
+import {
+  expressionParameterNames,
+  isReservedParameterIdentifier,
+  PARAMETER_NAME,
+} from '@barocss/cad-model/engine';
 import { toggleBandPick } from '@barocss/cad-model/sketch/band';
 import type { SketchNode } from '@barocss/cad-model/engine/doc';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { isDefaultPlane } from '@barocss/cad-model/sketch/plane';
 import { commitDimension, commitInlineDimension, dimensionLabel, dimensionValue, drivingDimensionValue, isSettled, isVerifiedFixedTriangleEdit, type EditRefusalClassification, type Polygon } from '@barocss/cad-model/sketch/rules';
 import { sketchClick } from '@barocss/cad-model/sketch/select';
+import type { SketchPendingParam } from '@barocss/cad-model/sketch';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
+import {
+  hasActiveExpressionEditor,
+  tryInsertDimensionReference,
+  type DimensionReferenceSource,
+  type StagedDimensionPromotion,
+} from '../app/expressionReferenceBridge';
+import type { InlineSketchDimensionConfirmMeta } from '../ui/InlineSketchDimension';
 import { circleAxisPairConflict, circleDistanceConflict, concentricCircleDistanceConflict, edgeCircleDistanceConflict, equalArcRadiusConflict, fixedArcRadiusConflict, fixedPointDistanceConflict, opposingLengthConflict } from '../sketch/constraintList';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
 import { matchesStoredTriangle } from '../sketch/fixedTriangleEditor';
@@ -19,6 +32,70 @@ const outlinePickIssues = {
 };
 export const isOutlinePickIssue = (reason: string | undefined) =>
   reason === outlinePickIssues.dimension || reason === outlinePickIssues.select || reason === outlinePickIssues.inactive;
+
+function bareSketchParamSymbol(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return PARAMETER_NAME.test(trimmed) && !isReservedParameterIdentifier(trimmed) ? trimmed : null;
+}
+
+function resolveSketchDimRefSource(
+  key: string,
+  shape: SketchShape,
+): DimensionReferenceSource | null {
+  const exprMap = (shape as { expressions?: Record<string, string>; dimHints?: Record<string, string> });
+  const exprKey = key === 'slot-length' ? 'length' : key === 'slot-width' ? 'width' : key;
+  const rawExpr = exprMap.expressions?.[exprKey] ?? exprMap.dimHints?.[exprKey] ?? null;
+  const symbol = bareSketchParamSymbol(rawExpr);
+  const dependsOnParameters = rawExpr ? expressionParameterNames(rawExpr) : undefined;
+
+  let value = NaN;
+  if (shape.kind === 'polygon') {
+    const drv = drivingDimensionValue(shape, key);
+    value = drv ?? dimensionValue(shape, key) ?? NaN;
+  } else if (shape.kind === 'circle') {
+    value = key === 'radius' ? shape.r : 2 * shape.r;
+  } else if (shape.kind === 'rectangle') {
+    value = key === 'height' ? Math.abs(shape.b[1] - shape.a[1]) : Math.abs(shape.b[0] - shape.a[0]);
+  } else if (shape.kind === 'slot') {
+    value = key === 'slot-width' ? shape.r * 2 : Math.hypot(shape.b[0] - shape.a[0], shape.b[1] - shape.a[1]);
+  }
+  if (!Number.isFinite(value)) return null;
+  return {
+    sourceId: 'sk-dim:' + key,
+    symbol,
+    value,
+    unitKind: 'linear',
+    dependsOnParameters,
+    payload: { surface: 'sketch', shape, key: exprKey },
+  };
+}
+
+function attachShapeExprAndPending<T extends SketchShape>(
+  target: T,
+  key: string,
+  expr: string | null | undefined,
+  pendingAdditions: Record<string, SketchPendingParam>,
+): T {
+  const baseExprs: Record<string, string> = { ...((target as { expressions?: Record<string, string> }).expressions ?? {}) };
+  if (expr === null) delete baseExprs[key];
+  else if (typeof expr === 'string' && expr.trim().length > 0) baseExprs[key] = expr.trim();
+
+  const baseHints = target.dimHints ? { ...target.dimHints } : undefined;
+  if (baseHints) delete baseHints[key];
+
+  const basePending: Record<string, SketchPendingParam> = {
+    ...(target.pendingParams ?? {}),
+    ...pendingAdditions,
+  };
+
+  return {
+    ...target,
+    ...(Object.keys(baseExprs).length ? { expressions: baseExprs } : { expressions: undefined }),
+    ...(baseHints !== undefined ? { dimHints: Object.keys(baseHints).length ? baseHints : undefined } : {}),
+    ...(Object.keys(basePending).length ? { pendingParams: basePending } : {}),
+  } as T;
+}
 
 /** A panel input may outlive the render that owned its draft. */
 export function ownsPanelDrivingDimension<T>(doc: T, currentDoc: T, owner: SketchState | null,
@@ -69,10 +146,39 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
   const reportEqualArcConflict = (source: Polygon, key: string, value: number, conflict: NonNullable<ReturnType<typeof equalArcRadiusConflict>>) => {
     setConstraintConflict(`${dimensionLabel(source, key)} = ${value} mm conflicts with equal-radius arc ${conflict.otherArc + 1} locked at R${conflict.radius} mm.`, source, conflict.ids);
   };
-  const applyDimension = (opened: ReopenedSketchSource | undefined, source: Polygon, key: string, value: number) => {
+  const applyDimension = (
+    opened: ReopenedSketchSource | undefined,
+    source: Polygon,
+    key: string,
+    value: number,
+    meta?: InlineSketchDimensionConfirmMeta,
+  ) => {
+    let workingSource: Polygon = source;
+    const sameShapePromos: StagedDimensionPromotion[] = [];
+    const donePromos: { shape: SketchShape; key: string; symbol: string }[] = [];
+    const pendingAdditions: Record<string, SketchPendingParam> = {};
+    if (meta?.assignment) {
+      pendingAdditions[meta.assignment.name] = { value: meta.assignment.value, expr: meta.assignment.expr };
+    }
+    for (const promo of meta?.usedPromotions ?? []) {
+      pendingAdditions[promo.symbol] = { value: promo.value, expr: null };
+      const payload = promo.payload as { surface?: string; shape?: SketchShape; key?: string } | undefined;
+      if (payload?.surface === 'sketch' && payload.key) {
+        if (!payload.shape || payload.shape === source) {
+          sameShapePromos.push(promo);
+          if ((payload.key.startsWith('len') || payload.key.startsWith('rad')) && drivingDimensionValue(workingSource, payload.key) === null) {
+            const locked = commitDimension(workingSource, payload.key, promo.value, { autoScale: false });
+            if (locked.ok) workingSource = locked.shape;
+          }
+        } else {
+          donePromos.push({ shape: payload.shape, key: payload.key, symbol: promo.symbol });
+        }
+      }
+    }
+
     const result = opened
-      ? commitInlineDimension(source, key, value, { autoScale: autoScaleOnFirstDimension })
-      : commitDimension(source, key, value, { autoScale: autoScaleOnFirstDimension });
+      ? commitInlineDimension(workingSource, key, value, { autoScale: autoScaleOnFirstDimension })
+      : commitDimension(workingSource, key, value, { autoScale: autoScaleOnFirstDimension });
     if (!result.ok) {
       const arc = fixedArcRadiusConflict(source, key, value);
       if (arc) {
@@ -108,8 +214,24 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       else setSketchError(result.reason, result.classification);
       return;
     }
-    if (opened && isVerifiedFixedTriangleEdit(result.shape, source)) opened.recoveredLengths.add(result.shape);
-    updateShape(result.shape);
+    if (donePromos.length > 0) {
+      setSketch(current => current ? {
+        ...current,
+        done: (current.done ?? []).map(d => {
+          const hit = donePromos.find(p => p.shape === d);
+          return hit ? attachShapeExprAndPending(d, hit.key, hit.symbol, {}) : d;
+        }),
+      } : current);
+    }
+    let nextShape: Polygon = attachShapeExprAndPending(result.shape, key, meta?.expr, pendingAdditions);
+    for (const promo of sameShapePromos) {
+      const payload = promo.payload as { key?: string } | undefined;
+      if (payload?.key) {
+        nextShape = attachShapeExprAndPending(nextShape, payload.key, promo.symbol, {});
+      }
+    }
+    if (opened && isVerifiedFixedTriangleEdit(nextShape, source)) opened.recoveredLengths.add(nextShape);
+    updateShape(nextShape);
   };
   return {
     recoverPanelCoordinate(intent) {
@@ -210,7 +332,15 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       setSketch(current => current && sketchClick(current, hit, additive));
     },
     onSketchBandPick: index => setSketch(sketch => sketch && index !== null ? toggleBandPick(sketch, index) : sketch),
-    onDimClick(key) {
+    onDimClick(key, clickedShape) {
+      if (hasActiveExpressionEditor()) {
+        const candidateShape = clickedShape ?? liveShape.current;
+        if (candidateShape) {
+          const refSource = resolveSketchDimRefSource(key, candidateShape);
+          if (refSource && tryInsertDimensionReference(refSource)) return;
+        }
+      }
+      if (typeof document === 'undefined') return;
       const input = document.getElementById('sk-' + key) as HTMLInputElement | null;
       input?.focus();
       input?.select();
@@ -219,13 +349,18 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       if (editDim === null && liveShape.current?.kind === 'circle' && liveShape.current !== sketch?.shape) return;
       setSketch(sketch => sketch && { ...sketch, editDim });
     },
-    onDimCommit(key, value, source) {
+    onDimCommit(key, value, source, meta) {
       if (liveShape.current !== source) return;
+      const hasMetaChange = !!(meta?.assignment || meta?.expr !== undefined || meta?.usedPromotions?.length);
       if (source.kind === 'circle') {
         if (key !== 'diameter' || sketch?.shape !== source || sketch.editDim !== key) return;
         const valid = Number.isFinite(value) && value >= 0.5;
-        if (valid && value !== 2 * source.r) {
-          updateCircleDiameter(source, value);
+        if (valid && (value !== 2 * source.r || hasMetaChange)) {
+          const pendingAdditions: Record<string, SketchPendingParam> = {};
+          if (meta?.assignment) pendingAdditions[meta.assignment.name] = { value: meta.assignment.value, expr: meta.assignment.expr };
+          for (const promo of meta?.usedPromotions ?? []) pendingAdditions[promo.symbol] = { value: promo.value, expr: null };
+          const nextCircle = attachShapeExprAndPending(source, 'diameter', meta?.expr, pendingAdditions);
+          updateCircleDiameter(nextCircle, value);
           return;
         }
         if (!valid) setSketchError('Diameter must be at least 0.5 mm.');
@@ -234,10 +369,10 @@ export function studioSketchViewportActions({ liveShape, sketch, currentSketchSo
       }
       const opened = key === 'len2' ? currentSketchSource() : undefined;
       setSketch(sketch => sketch && { ...sketch, editDim: null });
-      if (value === drivingDimensionValue(source, key)) return;
+      if (!hasMetaChange && value === drivingDimensionValue(source, key)) return;
       // An attached circle already stores its size. Confirming it adds no constraint.
-      if (key.startsWith('cdia') && value === dimensionValue(source, key)) return;
-      applyDimension(canRecoverLength(sketch, opened, source) ? opened : undefined, source, key, value);
+      if (!hasMetaChange && key.startsWith('cdia') && value === dimensionValue(source, key)) return;
+      applyDimension(canRecoverLength(sketch, opened, source) ? opened : undefined, source, key, value, meta);
     },
   };
 }

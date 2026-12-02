@@ -4,7 +4,17 @@ import type { ModelNode } from './types';
 export type Nodes = readonly ModelNode[];
 
 export type EditField =
-  | { kind: 'number'; key: string; label: string; unit?: 'mm' | '°' | '%'; integerRange?: { min: number; max: number }; get(nodes: Nodes): number; set(nodes: Nodes, value: number): ModelNode[] }
+  | {
+      kind: 'number';
+      key: string;
+      label: string;
+      unit?: 'mm' | '°' | '%';
+      integerRange?: { min: number; max: number };
+      get(nodes: Nodes): number;
+      set(nodes: Nodes, value: number): ModelNode[];
+      expr?(nodes: Nodes): string | null;
+      bindExpr?(nodes: Nodes, expr: string | null): ModelNode[] | null;
+    }
   | { kind: 'choice'; key: string; label: string; options: { value: string; label: string }[]; get(nodes: Nodes): string; set(nodes: Nodes, value: string): ModelNode[] }
   | { kind: 'toggle'; key: string; label: string; get(nodes: Nodes): boolean; set(nodes: Nodes, value: boolean): ModelNode[] };
 

@@ -11,14 +11,25 @@ import { SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresen
 import { sketchStatus } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
-import { constructionPlaneIndices } from '@barocss/cad-model/engine';
+import { constructionPlaneIndices, expressionParameterNames, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
 import { bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
-import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
-import { evaluateNumericExpressionDetailed } from '../app/mathExpression';
-import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
+import { commitDimension, evaluateEquationCurveShape, wellFormedEquationCurve, type SketchPendingParam } from '@barocss/cad-model/sketch';
+import { evaluateNumericExpressionDetailed, isFeatureExpressionTriggerKey } from '../app/mathExpression';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { SketchAnchor, SketchShape, SketchState } from '../viewport/Viewport';
 import { arcOf, arcPairs, canBeTangent, inferredHV, radiusToBulge, samePair, type ArcPair, type P2 } from '@barocss/cad-model/sketch/profile';
 import { isSettled, solveShape, type EditRefusalClassification, type SketchPick } from '@barocss/cad-model/sketch/rules';
+import {
+  registerActiveExpressionEditor,
+  restoreInputCaret,
+  spliceTokenAtSelection,
+  type StagedDimensionPromotion,
+} from '../app/expressionReferenceBridge';
+import {
+  allocateNextDimensionSymbol,
+  evaluateInlineFieldInput,
+  wouldReferenceCreateCycle,
+} from '../app/inlineDimensionHelper';
 import { respline, splineAutoHandles, splineEditError, splineMatches, type SplineDef } from '@barocss/cad-model/sketch/spline';
 import { ellipseMatches, type EllipseDef } from '@barocss/cad-model/sketch/ellipse';
 import { applyEllipse, ellipseConstraintRows } from './ellipsePanel';
@@ -62,9 +73,138 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   const s = sketch.shape;
   const [blankField, setBlankField] = useState<{ id: string; owner: SketchShape | SketchState } | null>(null);
   const [edgeDraft, setEdgeDraft] = useState<{ owner: SketchShape; index: number; text: string } | null>(null);
+  const [exprField, setExprField] = useState<{
+    id: string;
+    exprKey: string;
+    owner: SketchShape;
+    text: string;
+    boundParam: string | null;
+    error: string | null;
+  } | null>(null);
+  const exprInputRef = useRef<HTMLInputElement>(null);
+  const stagedPromotionsRef = useRef<Map<string, StagedDimensionPromotion>>(new Map());
+  const exprTextRef = useRef('');
+  exprTextRef.current = exprField?.text ?? '';
+
   // Undo can restore a previously rendered outline or placement draft.
   if (blankField && blankField.owner !== s && blankField.owner !== sketch) setBlankField(null);
   if (edgeDraft && edgeDraft.owner !== s) setEdgeDraft(null);
+  if (exprField && exprField.owner !== s) setExprField(null);
+
+  const { extraParameters, extraExpressions } = useMemo(() => {
+    const p: Record<string, number> = {};
+    const e: Record<string, string> = {};
+    for (const item of [...(sketch.done ?? []), ...(s ? [s] : [])]) {
+      for (const [k, v] of Object.entries(item.pendingParams ?? {})) {
+        p[k] = v.value;
+        if (v.expr) e[k] = v.expr;
+      }
+    }
+    return { extraParameters: p, extraExpressions: e };
+  }, [sketch.done, s]);
+
+  const shapeExprOf = (shape: SketchShape | null | undefined, exprKey: string): string | null => {
+    if (!shape) return null;
+    const bag = shape as { expressions?: Record<string, string>; dimHints?: Record<string, string> };
+    return bag.expressions?.[exprKey] ?? bag.dimHints?.[exprKey] ?? null;
+  };
+
+  const singleParamSymbol = (raw: string | null): string | null => {
+    if (!raw) return null;
+    const t = raw.trim();
+    return PARAMETER_NAME.test(t) && !isReservedParameterIdentifier(t) ? t : null;
+  };
+
+  const evalExprText = useCallback((rawText: string, boundParam: string | null) => evaluateInlineFieldInput({
+    raw: rawText,
+    doc: constraintDocument,
+    unitKind: 'linear',
+    targetParameterName: boundParam,
+    extraParameters,
+    extraExpressions,
+    stagedPromotions: stagedPromotionsRef.current,
+    allowZero: false,
+    allowNegative: false,
+  }), [constraintDocument, extraParameters, extraExpressions]);
+
+  useEffect(() => {
+    if (!exprField) return;
+    return registerActiveExpressionEditor({
+      editorId: 'sk-panel:' + exprField.id,
+      editingSourceId: 'sk-dim:' + exprField.exprKey,
+      targetParameterName: exprField.boundParam,
+      targetUnitKind: 'linear',
+      getInput: () => exprInputRef.current,
+      isCycleDependency: (candidateSymbol, sourceDeps) =>
+        wouldReferenceCreateCycle(constraintDocument, exprField.boundParam, candidateSymbol, sourceDeps, extraExpressions),
+      resolveOrAllocateSymbol: source => {
+        const existing = stagedPromotionsRef.current.get(source.sourceId);
+        if (existing) return existing.symbol;
+        const taken = new Set<string>(Object.keys(extraParameters));
+        for (const promo of stagedPromotionsRef.current.values()) taken.add(promo.symbol);
+        return allocateNextDimensionSymbol(constraintDocument, taken);
+      },
+      insertReference: (token, promotion) => {
+        if (promotion) stagedPromotionsRef.current.set(promotion.sourceId, promotion);
+        const input = exprInputRef.current;
+        const { nextText, nextCaret } = spliceTokenAtSelection(
+          exprTextRef.current,
+          input?.selectionStart ?? null,
+          input?.selectionEnd ?? null,
+          token,
+        );
+        setExprField(curr => curr ? { ...curr, text: nextText, error: null } : curr);
+        restoreInputCaret(input, nextCaret);
+      },
+      reportError: msg => setExprField(curr => curr ? { ...curr, error: msg } : curr),
+    });
+  }, [exprField?.id, exprField?.exprKey, exprField?.boundParam, constraintDocument, extraParameters, extraExpressions]);
+
+  const openPanelExpr = (id: string, exprKey: string, initialText: string) => {
+    if (!s) return;
+    stagedPromotionsRef.current.clear();
+    const existingExpr = shapeExprOf(s, exprKey);
+    setExprField({
+      id,
+      exprKey,
+      owner: s,
+      text: initialText || existingExpr || '',
+      boundParam: singleParamSymbol(existingExpr),
+      error: null,
+    });
+    setBlankField(null);
+    setEdgeDraft(null);
+  };
+
+  const applyPanelExprMeta = <T extends SketchShape>(
+    target: T,
+    exprKey: string,
+    expr: string | null,
+    assignment?: { name: string; value: number; expr: string | null },
+    usedPromotions?: readonly StagedDimensionPromotion[],
+  ): T => {
+    const nextExprs = { ...((target as { expressions?: Record<string, string> }).expressions ?? {}) };
+    if (expr === null) delete nextExprs[exprKey];
+    else nextExprs[exprKey] = expr;
+    const nextHints = target.dimHints ? { ...target.dimHints } : undefined;
+    if (nextHints) delete nextHints[exprKey];
+    const nextPending: Record<string, SketchPendingParam> = { ...(target.pendingParams ?? {}) };
+    if (assignment) nextPending[assignment.name] = { value: assignment.value, expr: assignment.expr };
+    for (const promo of usedPromotions ?? []) {
+      nextPending[promo.symbol] = { value: promo.value, expr: null };
+      const payload = promo.payload as { surface?: string; shape?: SketchShape; key?: string } | undefined;
+      if (payload?.surface === 'sketch' && payload.key && (!payload.shape || payload.shape === s || payload.shape === target)) {
+        nextExprs[payload.key] = promo.symbol;
+        if (nextHints) delete nextHints[payload.key];
+      }
+    }
+    return {
+      ...target,
+      expressions: Object.keys(nextExprs).length ? nextExprs : undefined,
+      ...(nextHints !== undefined ? { dimHints: Object.keys(nextHints).length ? nextHints : undefined } : {}),
+      pendingParams: Object.keys(nextPending).length ? nextPending : undefined,
+    } as T;
+  };
   const openLineEditable = canEditOpenLineLength(s) && !sketch.association && !sketch.band && !sketch.anchor?.face?.linkSource;
   const terminalLineEditable = canEditOpenPolylineTerminalDraft(sketch);
   const outlines = onActivateOutline ? sketchCutInputs(sketch).shapes.flatMap((shape, index) =>
@@ -89,10 +229,135 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
       setBlankField(current => current?.id === id && current.owner === owner ? null : current);
     },
   });
-  const num = (id: string, label: string, value: number, set: (v: number) => void, min?: number) => (
-    <label className={FIELD} key={id}><span>{label}</span>
-      <span className={NUM}><Input id={'sk-' + id} type="number" step="any" min={min} {...liveNumber(id, value, set)} /><em>mm</em></span>
-    </label>);
+  const commitPanelExpr = (
+    commitFn: (
+      value: number,
+      expr: string | null,
+      assignment?: { name: string; value: number; expr: string | null },
+      usedPromotions?: readonly StagedDimensionPromotion[],
+    ) => string | null,
+    onUnlock?: () => void,
+  ) => {
+    if (!exprField) return;
+    const raw = exprField.text.trim();
+    if (raw === '' && onUnlock) {
+      setExprField(null);
+      onUnlock();
+      return;
+    }
+    const ev = evalExprText(exprField.text, exprField.boundParam);
+    if (ev.error || ev.parsed.kind === 'empty' || ev.parsed.kind === 'error') {
+      setExprField(curr => curr ? { ...curr, error: ev.error ?? 'Enter a valid number or expression.' } : curr);
+      return;
+    }
+    let err: string | null = null;
+    if (ev.parsed.kind === 'assign') {
+      err = commitFn(
+        ev.parsed.value,
+        ev.parsed.name,
+        { name: ev.parsed.name, value: ev.parsed.value, expr: ev.parsed.expr },
+        ev.usedPromotions,
+      );
+    } else if (ev.parsed.kind === 'expr') {
+      err = commitFn(ev.parsed.value, ev.parsed.expr, undefined, ev.usedPromotions);
+    } else {
+      err = commitFn(ev.parsed.value, null, undefined, []);
+    }
+    if (err) {
+      setExprField(curr => curr ? { ...curr, error: err } : curr);
+      return;
+    }
+    setExprField(null);
+  };
+
+  const num = (
+    id: string,
+    label: string,
+    value: number,
+    set: (v: number) => void,
+    min?: number,
+    exprSpec?: {
+      exprKey: string;
+      commit: (
+        value: number,
+        expr: string | null,
+        assignment?: { name: string; value: number; expr: string | null },
+        usedPromotions?: readonly StagedDimensionPromotion[],
+      ) => string | null;
+    },
+  ) => {
+    const editingExpr = !!exprSpec && exprField?.id === id;
+    const boundExpr = exprSpec ? shapeExprOf(s, exprSpec.exprKey) : null;
+    const liveEval = editingExpr && exprField ? evalExprText(exprField.text, exprField.boundParam) : null;
+    return (
+      <label className={FIELD} key={id}><span>{label}</span>
+        <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+          <span className={NUM}>
+            {editingExpr && exprSpec ? (
+              <Input
+                ref={exprInputRef}
+                id={'sk-' + id}
+                data-expression-input="true"
+                type="text"
+                autoFocus
+                aria-label={label}
+                value={exprField.text}
+                onChange={e => setExprField(curr => curr ? { ...curr, text: e.target.value, error: null } : curr)}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setExprField(null);
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitPanelExpr(exprSpec.commit);
+                  }
+                }}
+              />
+            ) : (
+              <Input
+                id={'sk-' + id}
+                type="number"
+                step="any"
+                min={min}
+                title={exprSpec ? 'Enter number, or press = to create parameter / formula' : undefined}
+                {...liveNumber(id, value, set)}
+                onKeyDown={exprSpec ? e => {
+                  if (isFeatureExpressionTriggerKey(e.key)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const prefix = e.key === '=' ? '' : `${e.currentTarget.value || round(value)}${e.key}`;
+                    openPanelExpr(id, exprSpec.exprKey, prefix);
+                  }
+                } : undefined}
+              />
+            )}
+            <em>mm</em>
+          </span>
+          {editingExpr && (exprField.error || liveEval?.previewText) && (
+            <span className={exprField.error ? 'warn small' : 'muted small'} role={exprField.error ? 'alert' : 'status'}>
+              {exprField.error ?? liveEval?.previewText}
+            </span>
+          )}
+          {!editingExpr && boundExpr && exprSpec && (
+            <button
+              type="button"
+              className="param-expr-pill mono"
+              title="Click to edit expression or assign name = expr"
+              onClick={e => {
+                e.preventDefault();
+                openPanelExpr(id, exprSpec.exprKey, boundExpr);
+              }}
+            >
+              = {boundExpr}
+            </button>
+          )}
+        </span>
+      </label>
+    );
+  };
   const solved = useMemo(() => isSettled(s) ? solveShape(s) : null, [s]);
   const status = sketchStatus(s, solved, sketch.tool, constraintDocument.parameters);
   // A matching ellipse is edited by its definition: its 192 outline points, joints and arc pairs are not listed, and its constraint list is one summary row (plus any non-arc constraint).
@@ -212,29 +477,72 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
         onDimEdit={editDim => onUi?.({ editDim })} />}
       {s?.kind === 'rectangle' && (() => {
         const x0 = Math.min(s.a[0], s.b[0]), y0 = Math.min(s.a[1], s.b[1]), w = Math.abs(s.b[0] - s.a[0]), h = Math.abs(s.b[1] - s.a[1]);
-        const put = (nx: number, ny: number, nw: number, nh: number) => onShape({ kind: 'rectangle', a: [nx, ny], b: [nx + nw, ny + nh] });
+        const put = (nx: number, ny: number, nw: number, nh: number) => onShape({ ...s, a: [nx, ny], b: [nx + nw, ny + nh] });
         return <>{num('x', 'Corner X', x0, v => put(v, y0, w, h))}{num('y', 'Corner Y', y0, v => put(x0, v, w, h))}
-          {num('width', 'Width', w, v => put(x0, y0, Math.max(0.5, v), h), 0.5)}{num('height', 'Height', h, v => put(x0, y0, w, Math.max(0.5, v)), 0.5)}</>;
+          {num('width', 'Width', w, v => put(x0, y0, Math.max(0.5, v), h), 0.5, {
+            exprKey: 'width',
+            commit: (v, expr, assign, promos) => {
+              if (!(v >= 0.5)) return 'Width must be at least 0.5 mm.';
+              const next = applyPanelExprMeta({ ...s, a: [x0, y0], b: [x0 + v, y0 + h] }, 'width', expr, assign, promos);
+              onShape(next);
+              return null;
+            },
+          })}
+          {num('height', 'Height', h, v => put(x0, y0, w, Math.max(0.5, v)), 0.5, {
+            exprKey: 'height',
+            commit: (v, expr, assign, promos) => {
+              if (!(v >= 0.5)) return 'Height must be at least 0.5 mm.';
+              const next = applyPanelExprMeta({ ...s, a: [x0, y0], b: [x0 + w, y0 + v] }, 'height', expr, assign, promos);
+              onShape(next);
+              return null;
+            },
+          })}</>;
       })()}
       {s?.kind === 'circle' && <>
         {num('cx', 'Centre X', s.c[0], v => onShape({ ...s, c: [v, s.c[1]] }))}{num('cy', 'Centre Y', s.c[1], v => onShape({ ...s, c: [s.c[0], v] }))}
-        {num('diameter', 'Diameter', s.r * 2, v => onShape({ ...s, r: Math.max(0.25, v / 2) }), 0.5)}</>}
+        {num('diameter', 'Diameter', s.r * 2, v => onShape({ ...s, r: Math.max(0.25, v / 2) }), 0.5, {
+          exprKey: 'diameter',
+          commit: (v, expr, assign, promos) => {
+            if (!(v >= 0.5)) return 'Diameter must be at least 0.5 mm.';
+            const next = applyPanelExprMeta({ ...s, r: v / 2 }, 'diameter', expr, assign, promos);
+            onShape(next);
+            return null;
+          },
+        })}</>}
       {s?.kind === 'slot' && (() => {
         const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]), angle = Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]) * 180 / Math.PI;
         const put = (len: number, deg: number) => onShape(slotEndpoint(s, len, deg));
         return <>{num('slot-x', 'Centre X', s.a[0], v => onShape(slotCentre(s, 0, v)))}{num('slot-y', 'Centre Y', s.a[1], v => onShape(slotCentre(s, 1, v)))}
-          {num('slot-length', 'Length', l, v => put(Math.max(0.5, v), angle), 0.5)}
+          {num('slot-length', 'Length', l, v => put(Math.max(0.5, v), angle), 0.5, {
+            exprKey: 'length',
+            commit: (v, expr, assign, promos) => {
+              if (!(v >= 0.5)) return 'Slot length must be at least 0.5 mm.';
+              const next = applyPanelExprMeta(slotEndpoint(s, v, angle), 'length', expr, assign, promos);
+              onShape(next);
+              return null;
+            },
+          })}
           <label className={FIELD}><span>Angle</span><span className={NUM}><Input id="sk-slot-angle" type="number" step="any"
             {...liveNumber('slot-angle', angle, deg => put(l, deg))} /><em>°</em></span></label>
-          {num('slot-width', 'Width', s.r * 2, v => onShape(slotWidth(s, v)), 0.5)}</>;
+          {num('slot-width', 'Width', s.r * 2, v => onShape(slotWidth(s, v)), 0.5, {
+            exprKey: 'width',
+            commit: (v, expr, assign, promos) => {
+              if (!(v >= 0.5)) return 'Slot width must be at least 0.5 mm.';
+              const next = applyPanelExprMeta(slotWidth(s, v), 'width', expr, assign, promos);
+              onShape(next);
+              return null;
+            },
+          })}</>;
       })()}
-      {s?.kind === 'polygon' && !ell && <div className="pts pts-4" role="group" aria-label="Outline points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr) minmax(112px, 1.1fr)' }}>
+      {s?.kind === 'polygon' && !ell && <><div className="pts pts-4" role="group" aria-label="Outline points" style={{ gridTemplateColumns: '18px minmax(0, 1fr) minmax(0, 1fr) minmax(112px, 1.1fr)' }}>
         <span /><span>X</span><span>Y</span><span>Edge</span>
         {s.points.map((p, i) => {
           const n = s.points.length, b = s.bulges?.[i] ?? 0, hasEdge = s.closed || i < n - 1;
           const q = s.points[(i + 1) % n], edge = b ? arcOf(p as P2, q as P2, b).radius : Math.hypot(q[0] - p[0], q[1] - p[1]);
           const driving = b ? s.radii?.[i] : s.lengths?.[i];
           const locked = driving !== undefined;
+          const dimKey = (b ? 'rad' : 'len') + i;
+          const editingEdgeExpr = exprField?.id === dimKey;
           return [
             <span key={'n' + i}>{i + 1}</span>,
             ...([0, 1] as const).map(k => {
@@ -248,37 +556,96 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
                 })} />;
             }),
             hasEdge ? <span key={'e' + i} className="edge-cell">{b ? <em>R</em> : null}
-              <Input id={'sk-' + (b ? 'rad' : 'len') + i} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : (driving ?? round(edge))}
-                aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
-                readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
-                title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock` : `Type ${b ? 'radius' : 'length'} + Enter to lock`}
-                onKeyDown={e => {
-                  // Enter locks the value as shown instead of finishing the sketch.
-                  if (e.key !== 'Enter' || !s.closed) return;
-                  e.preventDefault(); e.stopPropagation();
-                  const raw = e.currentTarget.value.trim();
-                  setEdgeDraft(null);
-                  if (raw === '') { lock(s, b ? 'radii' : 'lengths', i, null); return; }
-                  const nVal = Number(raw);
-                  if (Number.isFinite(nVal) && nVal > 0) lock(s, b ? 'radii' : 'lengths', i, nVal);
-                }}
-                onBlur={() => {
-                  if (edgeDraft?.owner === s && edgeDraft.index === i) {
-                    const empty = edgeDraft.text.trim() === '';
+              {editingEdgeExpr ? (
+                <Input
+                  ref={exprInputRef}
+                  id={'sk-' + dimKey}
+                  data-expression-input="true"
+                  type="text"
+                  autoFocus
+                  className={locked ? 'locked' : ''}
+                  aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
+                  value={exprField.text}
+                  onChange={e => setExprField(curr => curr ? { ...curr, text: e.target.value, error: null } : curr)}
+                  onKeyDown={e => {
+                    e.stopPropagation();
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setExprField(null);
+                      return;
+                    }
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    commitPanelExpr((val, expr, assign, promos) => {
+                      const res = commitDimension(s, dimKey, val, { autoScale: false });
+                      if (!res.ok) return res.reason;
+                      const next = applyPanelExprMeta(res.shape, dimKey, expr, assign, promos);
+                      onShape(next);
+                      return null;
+                    }, () => lock(s, b ? 'radii' : 'lengths', i, null));
+                  }}
+                />
+              ) : (
+                <Input id={'sk-' + dimKey} type="number" step="any" min={0.5} className={locked ? 'locked' : ''} value={edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : (driving ?? round(edge))}
+                  aria-label={b ? `Arc ${i + 1} radius` : `Edge ${i + 1} length`}
+                  readOnly={!s.closed && !b && !openLineEditable && !(terminalLineEditable && i === s.points.length - 2)}
+                  title={!s.closed && !b ? openLineEditable ? 'Moves second point along line (unlocked)' : terminalLineEditable && i === s.points.length - 2 ? 'Moves last point along segment (unlocked)' : 'Read-only segment on open polyline' : locked ? `Locked ${b ? 'radius' : 'length'} · clear to unlock · press = for formula` : `Type ${b ? 'radius' : 'length'} + Enter to lock · press = for name = value`}
+                  onKeyDown={e => {
+                    if (s.closed && isFeatureExpressionTriggerKey(e.key)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const curVal = edgeDraft?.owner === s && edgeDraft.index === i ? edgeDraft.text : String(driving ?? round(edge));
+                      openPanelExpr(dimKey, dimKey, e.key === '=' ? '' : `${curVal}${e.key}`);
+                      return;
+                    }
+                    // Enter locks the value as shown instead of finishing the sketch.
+                    if (e.key !== 'Enter' || !s.closed) return;
+                    e.preventDefault(); e.stopPropagation();
+                    const raw = e.currentTarget.value.trim();
                     setEdgeDraft(null);
-                    if (empty && s.closed) lock(s, b ? 'radii' : 'lengths', i, null);
-                  }
-                }}
-                onChange={e => {
-                  const text = e.target.value;
-                  setEdgeDraft({ owner: s, index: i, text });
-                  if (text === '') return;
-                  const v = Number(text); if (!Number.isFinite(v) || v <= 0) return;
-                  if (s.closed) lock(s, b ? 'radii' : 'lengths', i, v); else if (b) bendOpenArc(s, i, v); else if (openLineEditable) { const next = openLineLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); } else if (terminalLineEditable && i === s.points.length - 2) { const next = openPolylineTerminalLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); }
-                }} /></span> : <span key={'e' + i} />,
+                    if (raw === '') { lock(s, b ? 'radii' : 'lengths', i, null); return; }
+                    const nVal = Number(raw);
+                    if (Number.isFinite(nVal) && nVal > 0) lock(s, b ? 'radii' : 'lengths', i, nVal);
+                  }}
+                  onBlur={() => {
+                    if (edgeDraft?.owner === s && edgeDraft.index === i) {
+                      const empty = edgeDraft.text.trim() === '';
+                      setEdgeDraft(null);
+                      if (empty && s.closed) lock(s, b ? 'radii' : 'lengths', i, null);
+                    }
+                  }}
+                  onChange={e => {
+                    const text = e.target.value;
+                    setEdgeDraft({ owner: s, index: i, text });
+                    if (text === '') return;
+                    const v = Number(text); if (!Number.isFinite(v) || v <= 0) return;
+                    if (s.closed) lock(s, b ? 'radii' : 'lengths', i, v); else if (b) bendOpenArc(s, i, v); else if (openLineEditable) { const next = openLineLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); } else if (terminalLineEditable && i === s.points.length - 2) { const next = openPolylineTerminalLength(s, v); if (next && next !== s) onShape(next, undefined, { kind: 'open-line-length', source: s, doc: constraintDocument }); }
+                  }} />
+              )}</span> : <span key={'e' + i} />,
           ];
         })}
-      </div>}
+      </div>
+      {exprField && exprField.owner === s && (exprField.id.startsWith('len') || exprField.id.startsWith('rad')) && (() => {
+        const liveEval = evalExprText(exprField.text, exprField.boundParam);
+        const msg = exprField.error ?? liveEval.previewText;
+        return msg ? (
+          <div className={exprField.error ? 'warn small' : 'muted small'} role={exprField.error ? 'alert' : 'status'}>
+            {exprField.id}: {msg}
+          </div>
+        ) : null;
+      })()}
+      {(() => {
+        const boundRows = Object.entries({ ...(s.dimHints ?? {}), ...(s.expressions ?? {}) }).filter(([k]) => k.startsWith('len') || k.startsWith('rad'));
+        return boundRows.length > 0 ? (
+          <div className="param-badges-row">
+            {boundRows.map(([k, ex]) => (
+              <button key={k} type="button" className="param-expr-pill mono" title={`Edit ${k} expression`} onClick={() => openPanelExpr(k, k, ex)}>
+                {k} = {ex}
+              </button>
+            ))}
+          </div>
+        ) : null;
+      })()}</>}
       {s?.kind === 'polygon' && !s.closed && !openLineEditable && s.points.some((_, i) => i < s.points.length - 1 && !(s.bulges?.[i] ?? 0)) && (
         <div className="cad-scope-row muted small">
           <span>Open polyline</span>

@@ -9,6 +9,7 @@ import { OFFSET_FACE_EDIT } from '@barocss/cad-model/app/offsetFaceEdit';
 import { DRAFT_EDIT } from '@barocss/cad-model/app/draftEdit';
 import type { ValueStore } from '../state/valueStore';
 import { extrudeJoinContext, type Active, type HudExpressionDraft } from './commandState';
+import type { StagedDimensionPromotion } from './expressionReferenceBridge';
 import { currentExtrudeJoin } from '@barocss/cad-model/app/profileCommands';
 import type { StudioNotice } from './studioNotice';
 import { SHARED_HOLE_LAYOUT_EDIT } from './sharedHoleLayout';
@@ -53,7 +54,16 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     const next = withHudExpressionDraft(current, key, draft);
     if (next !== current) setActive(next);
   };
-  const changeHudValue = (key: string, value: number | string, owner?: Active) => {
+  const changeHudValue = (
+    key: string,
+    value: number | string,
+    owner?: Active,
+    binding?: {
+      expr?: string | null;
+      assignment?: { name: string; value: number; expr: string | null };
+      usedPromotions?: readonly StagedDimensionPromotion[];
+    } | null,
+  ) => {
     const current = activeStore.get();
     if (!current) return;
     if (current.independentExtrude && key === 'op') {
@@ -74,7 +84,37 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
       retire();
     }
     typed();
-    const cleared = withHudExpressionDraft(current, key, null);
+    let cleared = withHudExpressionDraft(current, key, null);
+    if (binding !== undefined) {
+      const nextExprs = { ...(cleared.fieldExprBindings ?? {}) };
+      if (binding === null || binding.expr === null) {
+        delete nextExprs[key];
+      } else if (binding.expr) {
+        nextExprs[key] = binding.expr;
+      }
+      const nextParams = { ...(cleared.pendingParameters ?? {}) };
+      if (binding?.assignment) {
+        nextParams[binding.assignment.name] = {
+          value: binding.assignment.value,
+          expr: binding.assignment.expr,
+        };
+      }
+      const prevPromos = cleared.pendingPromotions ?? [];
+      const promoMap = new Map(prevPromos.map(p => [p.symbol, p]));
+      for (const promo of binding?.usedPromotions ?? []) {
+        promoMap.set(promo.symbol, promo);
+      }
+      cleared = {
+        ...cleared,
+        fieldExprBindings: Object.keys(nextExprs).length ? nextExprs : undefined,
+        pendingParameters: Object.keys(nextParams).length ? nextParams : undefined,
+        pendingPromotions: promoMap.size ? Array.from(promoMap.values()) : undefined,
+      };
+    } else if (cleared.fieldExprBindings && key in cleared.fieldExprBindings) {
+      const nextExprs = { ...cleared.fieldExprBindings };
+      delete nextExprs[key];
+      cleared = { ...cleared, fieldExprBindings: Object.keys(nextExprs).length ? nextExprs : undefined };
+    }
     const values = patchValues(current.cmd, current.ctx, current.values, { [key]: value });
     if (hasFilletInteriorProblem({ ...cleared, values }) || filletSectionNumberProblem({ ...cleared, values })) { clearApply(); clearRepeat(); }
     publishValues(values);
