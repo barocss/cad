@@ -38,6 +38,7 @@ import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circul
 import { blindDrillHoleOperation } from './part-blind-drill-hole.js';
 import { prismaticDetailOperation } from './part-prismatic-detail.js';
 import { enclosureOperation } from './part-enclosure.js';
+import { cellGridPartOperation } from './part-cell-grid.js';
 import { profileSolidOperation } from './part-profile-solid.js';
 import { faceFinishOperation } from './part-face-finish.js';
 import type { RotatedPivotStock } from './part-rotated-polygon-draft.js';
@@ -1069,7 +1070,7 @@ function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail
 /** A point of a sketch's own XYZ in the part. */
 const framed = (frame: Frame | undefined, p: Point): Point => !frame ? p : [frame.m[0] * p[0] + frame.m[1] * p[1] + frame.m[2] * p[2] + frame.o[0], frame.m[3] * p[0] + frame.m[4] * p[1] + frame.m[5] * p[2] + frame.o[1], frame.m[6] * p[0] + frame.m[7] * p[1] + frame.m[8] * p[2] + frame.o[2]];
 const ADMITTED_PATTERN_TARGET_KINDS: ReadonlySet<CadPartFeature['kind']> = new Set([
-  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent',
+  'difference', 'union', 'hole', 'blind-drill-hole', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid',
 ]);
 
 function coaxialHoleAxes(a: HoleAxisSpec | undefined, b: HoleAxisSpec): boolean {
@@ -1394,6 +1395,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     }
     case 'rib': case 'profile-relief': case 'rectangular-relief': return prismaticDetailOperation(f, t, PRISMATIC_DETAIL_HELPERS);
     case 'mounting-boss': case 'lip-groove': case 'snap-fit': case 'vent': return enclosureOperation(f, t, ENCLOSURE_HELPERS);
+    case 'cell-grid': return cellGridPartOperation(f, t);
     case 'cylindrical-wrap': {
       const target = solids(f.target, 'target'), selected = f.faces, rectangle = f.rectangle as { u?: unknown; v?: unknown } | undefined;
       if (target.length !== 1) fail('REFERENCE', 'cylindrical wrap target must be one nonempty solid');

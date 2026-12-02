@@ -44,6 +44,7 @@ function isNonBindableField(node: ModelNode | undefined, f: RawEditField): boole
     || (node?.kind === 'mounting-boss' && (f.key === 'draft' || f.key === 'ribCount'))
     || (node?.kind === 'snap-fit' && (f.key === 'entryAngle' || f.key === 'retentionAngle' || f.key === 'direction'))
     || (node?.kind === 'vent' && (f.key === 'spokeCount' || f.key === 'angle'))
+    || (node?.kind === 'cell-grid' && (f.key === 'draft' || f.key === 'angle' || f.key === 'maxCells'))
     || (node?.kind === 'profile-relief' && f.key === 'clearance');
 }
 

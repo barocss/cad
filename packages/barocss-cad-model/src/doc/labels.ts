@@ -200,6 +200,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'lip-groove': return `${node.mode === 'groove' ? 'Groove' : 'Lip'} ${n(node.lipHeight)} × ${n(node.lipThickness)} (${node.side ?? 'inner'})`;
     case 'snap-fit': return `Snap-fit ${n(node.beamLength)} × ${n(node.width)} · ${n(node.hookUndercut)}`;
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
+    case 'cell-grid': return `Cell grid (${node.mode} ${node.cellShape})`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;
     case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;

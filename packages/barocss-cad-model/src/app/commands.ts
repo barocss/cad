@@ -36,6 +36,7 @@ import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { surfaceEmbossCommand } from './surfaceEmbossCommand';
+import { cellGridCommand } from './cellGridCommand';
 import {
   surfacePatchCommand,
   ruledSurfaceCommand,
@@ -1309,6 +1310,7 @@ const allCommands: Command[] = [
   invertSelectionCommand,
   ATTACHED_RIB,
   ...enclosureCommands,
+  cellGridCommand,
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,

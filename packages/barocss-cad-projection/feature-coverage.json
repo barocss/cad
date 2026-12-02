@@ -107,6 +107,7 @@
     "shell": "test/body-operations.test.ts",
     "shell-walls": "test/authored-features.test.ts",
     "chamfer": "test/operations.test.ts",
-    "fillet": "test/operations.test.ts"
+    "fillet": "test/operations.test.ts",
+    "cell-grid": "test/cell-grid.test.ts"
   }
 }
