@@ -8,8 +8,10 @@ import {
   flatPatternDxf,
   flatPatternOf,
   importStep,
+  loadCadPart,
   massPropertiesOf,
   outputOf,
+  saveCadPart,
   tessellateBrep,
   writeDxf,
 } from '../dist/index.js';
@@ -332,4 +334,107 @@ test('sheet-perforate refuses degenerate, off-face, overlapping-pitch, and zero-
     ])),
     e => e.code === 'NOT_A_SHEET',
   );
+});
+
+test('Issue #1404: sheet-perforate enforces exact round margin along oblique straight sketch and face edges', () => {
+  const rotatedSquare = (size, angleDeg, cx = 30, cy = 30) => {
+    const h = size / 2;
+    const rad = (angleDeg * Math.PI) / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return [[-h, -h], [h, -h], [h, h], [-h, h]].map(([lx, ly]) => ({
+      kind: 'line',
+      start: [cx + lx * c - ly * s, cy + lx * s + ly * c],
+    }));
+  };
+
+  const baseSheet = [
+    { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 60] },
+    { id: 'p', kind: 'sheet-base', sketch: 'bs', thickness: 2, bendRadius: 2, kFactor: 0.4 },
+  ];
+
+  // Below-margin controls (true circle-to-edge clearance < 2.0 mm) must refuse via boundarySketch, inline profiles, and whole-face oblique edges:
+  for (const [size, angleDeg] of [[13.96, 7.5], [13.96, 0], [13.90, 7.5], [13.96, 22.5], [13.96, 37]]) {
+    const segs = rotatedSquare(size, angleDeg);
+    assert.throws(
+      () => evaluateCadPart(doc([
+        ...baseSheet,
+        { id: 'sqSk', kind: 'sketch', profile: 'loop', segments: segs },
+        { id: 'perf', kind: 'sheet-perforate', target: 'p', face: 'p.top', boundarySketch: 'sqSk', pattern: 'round', holeSize: 10, pitch: 20, margin: 2, angle: 0 },
+      ])),
+      e => e.code === 'PERFORATE_NO_HOLES',
+      `boundarySketch ${size}mm @ ${angleDeg}deg must refuse PERFORATE_NO_HOLES`,
+    );
+    assert.throws(
+      () => evaluateCadPart(doc([
+        ...baseSheet,
+        { id: 'perf', kind: 'sheet-perforate', target: 'p', face: 'p.top', profiles: [segs], pattern: 'round', holeSize: 10, pitch: 20, margin: 2, angle: 0 },
+      ])),
+      e => e.code === 'PERFORATE_NO_HOLES',
+      `inline profiles ${size}mm @ ${angleDeg}deg must refuse PERFORATE_NO_HOLES`,
+    );
+  }
+
+  // Whole-face perforation without boundarySketch on a rotated 13.96×13.96 plate also refuses:
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 'rotPlateSk', kind: 'sketch', profile: 'loop', segments: rotatedSquare(13.96, 7.5) },
+      { id: 'rotPlate', kind: 'sheet-base', sketch: 'rotPlateSk', thickness: 2, bendRadius: 2, kFactor: 0.4 },
+      { id: 'perf', kind: 'sheet-perforate', target: 'rotPlate', face: 'rotPlate.top', pattern: 'round', holeSize: 10, pitch: 20, margin: 2, angle: 0 },
+    ])),
+    e => e.code === 'PERFORATE_NO_HOLES',
+  );
+
+  // Passing rotated and unrotated controls (14.04 mm -> 2.02 mm exact clearance):
+  for (const angleDeg of [0, 7.5]) {
+    const segs = rotatedSquare(14.04, angleDeg);
+    const snap = evaluateCadPart(doc([
+      ...baseSheet,
+      { id: 'sqSk', kind: 'sketch', profile: 'loop', segments: segs },
+      { id: 'perf', kind: 'sheet-perforate', target: 'p', face: 'p.top', boundarySketch: 'sqSk', pattern: 'round', holeSize: 10, pitch: 20, margin: 2, angle: 0 },
+    ]));
+    const out = outputOf(snap, 'perf');
+    assertValidSolid(out, `14.04mm @ ${angleDeg}deg`);
+    assert.equal(out.sheet.perforations?.[0]?.holeCount, 1);
+
+    // Native Kernel save/load round-trip agrees:
+    const loaded = loadCadPart(saveCadPart(snap));
+    const loadedOut = outputOf(loaded, 'perf');
+    assertValidSolid(loadedOut, `loaded 14.04mm @ ${angleDeg}deg`);
+    assert.equal(loadedOut.sheet.perforations?.[0]?.holeCount, 1);
+    assert.deepEqual(loadedOut.brep, out.brep);
+
+    // Flat pattern and DXF cut entities agree (one INNER_CUT circle at (30,30), r=5):
+    const flat = flatPatternOf(out);
+    assert.equal(flat.loops.length, 2);
+    assert.equal(flat.loops.filter(l => !l.outer).length, 1);
+    const dxf = flatPatternDxf(flat, { profile: 'shop' });
+    const innerCuts = dxf.entities.filter(e => e.layer === 'INNER_CUT');
+    assert.equal(innerCuts.length, 1);
+    assert.equal(innerCuts[0].type, 'circle');
+    near(innerCuts[0].center[0], 30, 1e-6, 'DXF circle cx');
+    near(innerCuts[0].center[1], 30, 1e-6, 'DXF circle cy');
+    near(innerCuts[0].radius, 5, 1e-6, 'DXF circle radius');
+  }
+
+  // Slotted end-cap midpoint control (11.25° lies halfway between old 22.5° cap samples):
+  const slotRad = (11.25 * Math.PI) / 180;
+  const slotHalfShift = 3 * Math.cos(slotRad);
+  const slotFailSize = 2 * (slotHalfShift + 6.98); // true clearance 1.98 mm < 2 mm
+  const slotPassSize = 2 * (slotHalfShift + 7.02); // true clearance 2.02 mm >= 2 mm
+  assert.throws(
+    () => evaluateCadPart(doc([
+      ...baseSheet,
+      { id: 'slotFailSk', kind: 'sketch', profile: 'loop', segments: rotatedSquare(slotFailSize, 11.25) },
+      { id: 'perf', kind: 'sheet-perforate', target: 'p', face: 'p.top', boundarySketch: 'slotFailSk', pattern: 'slotted', holeSize: 10, slotLength: 16, pitch: 30, margin: 2, angle: 0 },
+    ])),
+    e => e.code === 'PERFORATE_NO_HOLES',
+  );
+  const slotPassSnap = evaluateCadPart(doc([
+    ...baseSheet,
+    { id: 'slotPassSk', kind: 'sketch', profile: 'loop', segments: rotatedSquare(slotPassSize, 11.25) },
+    { id: 'perf', kind: 'sheet-perforate', target: 'p', face: 'p.top', boundarySketch: 'slotPassSk', pattern: 'slotted', holeSize: 10, slotLength: 16, pitch: 30, margin: 2, angle: 0 },
+  ]));
+  const slotPassOut = outputOf(slotPassSnap, 'perf');
+  assertValidSolid(slotPassOut, 'slotted pass 11.25deg');
+  assert.equal(slotPassOut.sheet.perforations?.[0]?.holeCount, 1);
 });

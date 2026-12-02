@@ -47,9 +47,9 @@ export interface SheetPerforateResult {
 }
 
 type HoleShape =
-  | { readonly kind: 'round'; readonly center: XY; readonly radius: number; readonly pts: readonly XY[] }
-  | { readonly kind: 'square'; readonly center: XY; readonly half: number; readonly angleRad: number; readonly corners: readonly XY[]; readonly pts: readonly XY[] }
-  | { readonly kind: 'hex'; readonly center: XY; readonly circumR: number; readonly angleRad: number; readonly corners: readonly XY[]; readonly pts: readonly XY[] }
+  | { readonly kind: 'round'; readonly center: XY; readonly radius: number }
+  | { readonly kind: 'square'; readonly center: XY; readonly half: number; readonly angleRad: number; readonly corners: readonly XY[] }
+  | { readonly kind: 'hex'; readonly center: XY; readonly circumR: number; readonly angleRad: number; readonly corners: readonly XY[] }
   | {
       readonly kind: 'slotted';
       readonly center: XY;
@@ -59,7 +59,6 @@ type HoleShape =
       readonly uAxis: XY;
       readonly vAxis: XY;
       readonly corners: readonly [XY, XY, XY, XY];
-      readonly pts: readonly XY[];
     };
 
 interface Loop2DData {
@@ -71,6 +70,37 @@ function pointSegDist(p: XY, a: XY, b: XY): number {
   const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
   const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function cross2(o: XY, a: XY, b: XY): number {
+  return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+
+function segmentsProperlyIntersect(a0: XY, a1: XY, b0: XY, b1: XY): boolean {
+  if (
+    Math.max(a0[0], a1[0]) < Math.min(b0[0], b1[0])
+    || Math.max(b0[0], b1[0]) < Math.min(a0[0], a1[0])
+    || Math.max(a0[1], a1[1]) < Math.min(b0[1], b1[1])
+    || Math.max(b0[1], b1[1]) < Math.min(a0[1], a1[1])
+  ) {
+    return false;
+  }
+  const d1 = cross2(b0, b1, a0);
+  const d2 = cross2(b0, b1, a1);
+  if (!((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))) return false;
+  const d3 = cross2(a0, a1, b0);
+  const d4 = cross2(a0, a1, b1);
+  return (d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0);
+}
+
+function segSegDist(a0: XY, a1: XY, b0: XY, b1: XY): number {
+  if (segmentsProperlyIntersect(a0, a1, b0, b1)) return 0;
+  return Math.min(
+    pointSegDist(a0, b0, b1),
+    pointSegDist(a1, b0, b1),
+    pointSegDist(b0, a0, a1),
+    pointSegDist(b1, a0, a1),
+  );
 }
 
 function distToSegs(p: XY, segs: readonly { readonly a: XY; readonly b: XY }[]): number {
@@ -97,6 +127,52 @@ function pointToHoleSignedDist(p: XY, hole: HoleShape): number {
     if (d < best) best = d;
   }
   return inside ? -best : best;
+}
+
+/**
+ * Exact signed clearance from a candidate hole boundary to a straight segment [a, b]:
+ * negative if the segment enters the hole interior, 0 if touching/crossing, or exact Euclidean gap.
+ */
+function holeToSegSignedDist(hole: HoleShape, a: XY, b: XY): number {
+  if (hole.kind === 'round') {
+    return pointSegDist(hole.center, a, b) - hole.radius;
+  }
+  if (hole.kind === 'slotted') {
+    return segSegDist(hole.cNeg, hole.cPos, a, b) - hole.radius;
+  }
+  const corners = hole.corners;
+  if (pointInPolygon(a, corners) || pointInPolygon(b, corners)) {
+    return Math.min(pointToHoleSignedDist(a, hole), pointToHoleSignedDist(b, hole));
+  }
+  let best = Infinity;
+  for (let i = 0; i < corners.length; i++) {
+    const d = segSegDist(corners[i], corners[(i + 1) % corners.length], a, b);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function hasClearanceToSegs(
+  hole: HoleShape,
+  segs: readonly { readonly a: XY; readonly b: XY }[],
+  holeMaxRadius: number,
+  minClear: number,
+): boolean {
+  const threshold = minClear - 1e-5;
+  const rLimit = holeMaxRadius + minClear;
+  const cx = hole.center[0], cy = hole.center[1];
+  for (const s of segs) {
+    if (
+      Math.max(s.a[0], s.b[0]) < cx - rLimit
+      || Math.min(s.a[0], s.b[0]) > cx + rLimit
+      || Math.max(s.a[1], s.b[1]) < cy - rLimit
+      || Math.min(s.a[1], s.b[1]) > cy + rLimit
+    ) {
+      continue;
+    }
+    if (holeToSegSignedDist(hole, s.a, s.b) < threshold) return false;
+  }
+  return true;
 }
 
 function extractFaceLoopsAndBends(
@@ -391,20 +467,11 @@ export function buildSheetPerforate(input: SheetPerforateInput): SheetPerforateR
   const oppClear = 0.05;
   const bendClear = Math.max(bendMargin, 0.05);
   const allBendSegs = [...topLoops.bendSegs, ...botLoops.bendSegs];
-  const boundaryVerts = boundarySegs.map(s => s.a);
-  const topVerts = topLoops.allSegs.map(s => s.a);
-  const botVerts = botLoops.allSegs.map(s => s.a);
-  const bendVerts = allBendSegs.flatMap(s => [s.a, s.b]);
 
   const makeCandidate = (cx: number, cy: number): HoleShape => {
     if (pattern === 'round') {
       const r = holeSize / 2;
-      const pts: XY[] = [];
-      for (let k = 0; k < 24; k++) {
-        const a = (2 * Math.PI * k) / 24;
-        pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
-      }
-      return { kind: 'round', center: [cx, cy], radius: r, pts };
+      return { kind: 'round', center: [cx, cy], radius: r };
     }
     if (pattern === 'square') {
       const half = holeSize / 2;
@@ -413,12 +480,7 @@ export function buildSheetPerforate(input: SheetPerforateInput): SheetPerforateR
         cx + lu * cosA - lv * sinA,
         cy + lu * sinA + lv * cosA,
       ]);
-      const pts: XY[] = [];
-      for (let i = 0; i < 4; i++) {
-        const a = corners[i], b = corners[(i + 1) % 4];
-        pts.push(a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
-      }
-      return { kind: 'square', center: [cx, cy], half, angleRad, corners, pts };
+      return { kind: 'square', center: [cx, cy], half, angleRad, corners };
     }
     if (pattern === 'hex') {
       const circumR = holeSize / Math.sqrt(3);
@@ -428,12 +490,7 @@ export function buildSheetPerforate(input: SheetPerforateInput): SheetPerforateR
         const a = angleRad + Math.PI / 6 + (k * Math.PI) / 3;
         corners.push([cx + circumR * Math.cos(a), cy + circumR * Math.sin(a)]);
       }
-      const pts: XY[] = [];
-      for (let i = 0; i < 6; i++) {
-        const a = corners[i], b = corners[(i + 1) % 6];
-        pts.push(a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
-      }
-      return { kind: 'hex', center: [cx, cy], circumR, angleRad, corners, pts };
+      return { kind: 'hex', center: [cx, cy], circumR, angleRad, corners };
     }
     const r = holeSize / 2;
     const halfSpan = (slotLength! - holeSize) / 2;
@@ -443,18 +500,7 @@ export function buildSheetPerforate(input: SheetPerforateInput): SheetPerforateR
     const p1: XY = [cPos[0] + r * vAxis[0], cPos[1] + r * vAxis[1]];
     const p2: XY = [cNeg[0] + r * vAxis[0], cNeg[1] + r * vAxis[1]];
     const p3: XY = [cNeg[0] - r * vAxis[0], cNeg[1] - r * vAxis[1]];
-    const pts: XY[] = [];
-    for (let k = 0; k <= 8; k++) {
-      const a = angleRad - Math.PI / 2 + (Math.PI * k) / 8;
-      pts.push([cPos[0] + r * Math.cos(a), cPos[1] + r * Math.sin(a)]);
-    }
-    pts.push([(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2]);
-    for (let k = 0; k <= 8; k++) {
-      const a = angleRad + Math.PI / 2 + (Math.PI * k) / 8;
-      pts.push([cNeg[0] + r * Math.cos(a), cNeg[1] + r * Math.sin(a)]);
-    }
-    pts.push([(p3[0] + p0[0]) / 2, (p3[1] + p0[1]) / 2]);
-    return { kind: 'slotted', center: [cx, cy], cPos, cNeg, radius: r, uAxis, vAxis, corners: [p0, p1, p2, p3], pts };
+    return { kind: 'slotted', center: [cx, cy], cPos, cNeg, radius: r, uAxis, vAxis, corners: [p0, p1, p2, p3] };
   };
 
   const holeMaxRadius = pattern === 'round'
@@ -466,39 +512,15 @@ export function buildSheetPerforate(input: SheetPerforateInput): SheetPerforateR
         : slotLength! / 2;
 
   const isHoleAccepted = (hole: HoleShape): boolean => {
-    const samplesToTest = [hole.center, ...hole.pts];
-    for (const pt of samplesToTest) {
-      if (activePolys) {
-        if (!activePolys.some(poly => insideLoopData(pt, poly.outer, poly.holes))) return false;
-        if (distToSegs(pt, boundarySegs) < sketchClear - 1e-5) return false;
-      }
-      if (!insideLoopData(pt, topLoops.outer, topLoops.holes)) return false;
-      if (!insideLoopData(pt, botLoops.outer, botLoops.holes)) return false;
-      if (distToSegs(pt, topLoops.allSegs) < faceClear - 1e-5) return false;
-      if (distToSegs(pt, botLoops.allSegs) < oppClear - 1e-5) return false;
-      if (allBendSegs.length && distToSegs(pt, allBendSegs) < bendClear - 1e-5) return false;
+    if (activePolys) {
+      if (!activePolys.some(poly => insideLoopData(hole.center, poly.outer, poly.holes))) return false;
+      if (!hasClearanceToSegs(hole, boundarySegs, holeMaxRadius, sketchClear)) return false;
     }
-    // Reciprocal vertex clearance checks prevent concave fingers/notches entering a hole between perimeter samples.
-    const rLimitS = holeMaxRadius + sketchClear;
-    for (const v of boundaryVerts) {
-      if (Math.abs(v[0] - hole.center[0]) > rLimitS || Math.abs(v[1] - hole.center[1]) > rLimitS) continue;
-      if (pointToHoleSignedDist(v, hole) < sketchClear - 1e-5) return false;
-    }
-    const rLimitF = holeMaxRadius + faceClear;
-    for (const v of topVerts) {
-      if (Math.abs(v[0] - hole.center[0]) > rLimitF || Math.abs(v[1] - hole.center[1]) > rLimitF) continue;
-      if (pointToHoleSignedDist(v, hole) < faceClear - 1e-5) return false;
-    }
-    const rLimitB = holeMaxRadius + oppClear;
-    for (const v of botVerts) {
-      if (Math.abs(v[0] - hole.center[0]) > rLimitB || Math.abs(v[1] - hole.center[1]) > rLimitB) continue;
-      if (pointToHoleSignedDist(v, hole) < oppClear - 1e-5) return false;
-    }
-    const rLimitBend = holeMaxRadius + bendClear;
-    for (const v of bendVerts) {
-      if (Math.abs(v[0] - hole.center[0]) > rLimitBend || Math.abs(v[1] - hole.center[1]) > rLimitBend) continue;
-      if (pointToHoleSignedDist(v, hole) < bendClear - 1e-5) return false;
-    }
+    if (!insideLoopData(hole.center, topLoops.outer, topLoops.holes)) return false;
+    if (!insideLoopData(hole.center, botLoops.outer, botLoops.holes)) return false;
+    if (!hasClearanceToSegs(hole, topLoops.allSegs, holeMaxRadius, faceClear)) return false;
+    if (!hasClearanceToSegs(hole, botLoops.allSegs, holeMaxRadius, oppClear)) return false;
+    if (allBendSegs.length && !hasClearanceToSegs(hole, allBendSegs, holeMaxRadius, bendClear)) return false;
     return true;
   };
 
