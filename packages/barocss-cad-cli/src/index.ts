@@ -2,11 +2,22 @@ export { runCli, CLI_USAGE } from './cli.ts';
 export { checkDocument, type BrepOutputCheck, type CheckReport } from './check.ts';
 export {
   comparePictureAgainstModel,
+  decodePreAlignmentMask,
   extractForegroundSilhouette,
+  type BinaryMaskInput,
   type ComparePictureOptions,
   type ComparePictureReport,
+  type ExtractedMask,
+  type ExtractSilhouetteOptions,
   type PictureAlignMode,
   type PixelBoundingBox,
+  type PreAlignmentMask,
+  type PreAlignmentSegmentationProvenance,
+  type SegmentationBackgroundStats,
+  type SegmentationConfidence,
+  type SegmentationMode,
+  type SegmentationProvenance,
+  type SilhouetteComparisonFraming,
 } from './comparePicture.ts';
 export { decodeJpeg, decodePng, decodeReferenceImage, detectImageFormat, type DecodedRgbaImage } from './imageCodec.ts';
 export { exportDocument, EXPORT_FORMATS, type ExportFormat, type ExportOptions, type ExportResult } from './export.ts';

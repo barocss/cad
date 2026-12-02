@@ -453,7 +453,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'compare_picture',
     title: 'Compare Model Silhouette Against Reference Image',
-    description: 'Render an unbadged orthogonal/isometric/camera model silhouette, align against a reference PNG/JPEG, compute IoU, Chamfer & Hausdorff edge distances, bbox fit, and optional diff PNG.',
+    description:
+      'Render an unbadged orthogonal/isometric/camera model silhouette, extract the reference silhouette with ambiguity guards and provenance (or an explicit alpha/backgroundColor/mask override), align the selected 2D silhouettes, and compute IoU, Chamfer & Hausdorff edge distances, bbox fit, and optional diff PNG. Metrics evaluate selected 2D silhouette overlap only and are not dimensional proof of photo-derived CAD geometry.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -481,6 +482,64 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
         hiddenLines: { type: 'boolean', description: 'Include dashed hidden interior edges when rendering (default: false).' },
         alignMode: { type: 'string', enum: ['bbox-fit', 'pixel'], description: 'Alignment mode: aspect-preserving centered bbox-fit (default) or raw pixel resize.' },
         threshold: { type: 'number', minimum: 0, maximum: 255, description: 'Foreground RGB distance threshold against background (default: 18).' },
+        segmentationMode: {
+          type: 'string',
+          enum: ['auto', 'alpha', 'color', 'mask'],
+          description: 'Foreground segmentation override: "auto" (default: confirmed alpha or unambiguous border color; refuses ambiguous tight-crops), "alpha" (preserve alpha>=128 foreground even when perimeter is majority opaque), "color" (RGB distance against backgroundColor or border median), or "mask" (use caller-supplied binary mask).',
+        },
+        backgroundColor: {
+          type: 'array',
+          items: { type: 'number', minimum: 0, maximum: 255 },
+          minItems: 3,
+          maxItems: 3,
+          description: 'Optional explicit [r, g, b] background color (0..255) overriding border-median estimation in color segmentation.',
+        },
+        mask: {
+          oneOf: [
+            {
+              type: 'array',
+              items: {
+                oneOf: [
+                  { type: 'integer', enum: [0, 1] },
+                  { type: 'boolean' },
+                ],
+              },
+            },
+            {
+              type: 'object',
+              properties: {
+                width: { type: 'integer', minimum: 1 },
+                height: { type: 'integer', minimum: 1 },
+                encoding: { type: 'string', enum: ['rle', 'array', 'rows', 'base64', 'base64-1bpp'] },
+                data: {
+                  type: 'array',
+                  items: {
+                    oneOf: [
+                      { type: 'integer', enum: [0, 1] },
+                      { type: 'boolean' },
+                    ],
+                  },
+                },
+                rle: {
+                  type: 'array',
+                  items: {
+                    type: 'array',
+                    items: { type: 'integer', minimum: 0 },
+                    minItems: 2,
+                    maxItems: 2,
+                  },
+                },
+                rows: {
+                  type: 'array',
+                  items: { type: 'string', minLength: 1 },
+                },
+                base64: { type: 'string', minLength: 1 },
+              },
+              additionalProperties: true,
+            },
+          ],
+          description: 'Optional explicit pre-alignment binary foreground mask override matching reference image dimensions (flat 0/1 array or { width, height, rle | data | rows | base64 }).',
+        },
         diffOut: { type: 'string', description: 'Optional output PNG file path for visual overlay diff (red=model-only, blue=reference-only, gray=overlap).' },
         includeDiffImage: { type: 'boolean', description: 'Include base64-encoded diff PNG bytes in diffImage (default: false).' },
       },
@@ -489,12 +548,71 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     outputSchema: wrapOutput({
       view: { type: 'string' },
       alignMode: { type: 'string', enum: ['bbox-fit', 'pixel'] },
-      rendered: { type: 'object' },
-      reference: { type: 'object' },
-      metrics: {
+      silhouetteFraming: {
         type: 'object',
         properties: {
-          silhouetteIoU: { type: 'number' },
+          kind: { type: 'string', const: 'selected-silhouette-comparison' },
+          notDimensionalProof: { type: 'boolean', const: true },
+          alignMode: { type: 'string', enum: ['bbox-fit', 'pixel'] },
+          summary: { type: 'string' },
+        },
+        required: ['kind', 'notDimensionalProof', 'alignMode', 'summary'],
+      },
+      segmentation: {
+        type: 'object',
+        properties: {
+          requestedMode: { type: 'string', enum: ['auto', 'alpha', 'color', 'mask'] },
+          mode: { type: 'string', enum: ['alpha', 'color', 'mask'] },
+          method: { type: 'string' },
+          overrideApplied: { type: 'boolean' },
+          background: { type: 'object' },
+          confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+          confidenceScore: { type: 'number' },
+          ambiguityFlags: { type: 'array', items: { type: 'string' } },
+          notes: { type: 'array', items: { type: 'string' } },
+          rawForegroundPixels: { type: 'integer' },
+          rawForegroundRatio: { type: 'number' },
+          rawBbox: { type: 'object' },
+          alignedForegroundPixels: { type: 'integer' },
+          alignedForegroundRatio: { type: 'number' },
+          alignedBbox: { type: 'object' },
+          alignmentPixelScaleRatio: { type: 'number' },
+        },
+        required: [
+          'requestedMode',
+          'mode',
+          'method',
+          'overrideApplied',
+          'background',
+          'confidence',
+          'confidenceScore',
+          'ambiguityFlags',
+          'rawForegroundPixels',
+          'alignedForegroundPixels',
+        ],
+      },
+      rendered: { type: 'object' },
+      reference: {
+        type: 'object',
+        properties: {
+          format: { type: 'string', enum: ['png', 'jpeg'] },
+          width: { type: 'integer' },
+          height: { type: 'integer' },
+          foregroundPixels: { type: 'integer' },
+          foregroundRatio: { type: 'number' },
+          bbox: { type: 'object' },
+          preAlignmentMask: { type: 'object' },
+          alignedForegroundPixels: { type: 'integer' },
+          alignedForegroundRatio: { type: 'number' },
+          alignedEdgePixels: { type: 'integer' },
+          alignedBbox: { type: 'object' },
+        },
+      },
+      metrics: {
+        type: 'object',
+        description: 'Comparison metrics over the selected and aligned 2D silhouettes only (not dimensional proof of photo-derived CAD geometry).',
+        properties: {
+          silhouetteIoU: { type: 'number', description: 'IoU of the selected and aligned 2D silhouettes only (not dimensional proof of CAD geometry).' },
           silhouetteOverlap: { type: 'number' },
           silhouettePrecision: { type: 'number' },
           silhouetteRecall: { type: 'number' },
@@ -516,7 +634,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       diffImageSha256: { type: 'string' },
       diffOut: { type: 'string' },
       diffImage: { type: 'string' },
-    }, ['view', 'alignMode', 'rendered', 'reference', 'metrics']),
+    }, ['view', 'alignMode', 'silhouetteFraming', 'segmentation', 'rendered', 'reference', 'metrics']),
     annotations: { title: 'Compare Picture Silhouette Diff', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ];

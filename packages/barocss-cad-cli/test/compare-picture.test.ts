@@ -9,9 +9,11 @@ import { evaluatePart } from '@barocss/cad-model/engine/evaluate';
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { encodePngBytes, renderPictureView } from '@barocss/cad-model/chat/views';
 import {
+  CliRefusalError,
   comparePictureAgainstModel,
   decodeJpeg,
   decodePng,
+  decodePreAlignmentMask,
   decodeReferenceImage,
   detectImageFormat,
   extractForegroundSilhouette,
@@ -462,4 +464,183 @@ test('comparePictureAgainstModel scores identical PNG & JPEG self-renders high a
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+// -----------------------------------------------------------------------------
+// Issue #1373 Regression Fixtures: Tight-Crop Cutout Ambiguity, Alpha & Overrides
+// -----------------------------------------------------------------------------
+
+function encodeRgbaPng(width: number, height: number, fillPixel: (x: number, y: number) => [number, number, number, number]): Uint8Array {
+  const scanlines = new Uint8Array(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * 4);
+    scanlines[rowOff] = 0; // filter 0
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = fillPixel(x, y);
+      const p = rowOff + 1 + x * 4;
+      scanlines[p] = r;
+      scanlines[p + 1] = g;
+      scanlines[p + 2] = b;
+      scanlines[p + 3] = a;
+    }
+  }
+  return encodeCustomPng(width, height, 6, scanlines);
+}
+
+test('#1373: comparePictureAgainstModel refuses ambiguous opaque tight-crops, preserves tight alpha parts, exposes provenance + preAlignmentMask, and supports overrides', async () => {
+  const evalFn = async (doc: StudioDoc) => evaluatePart(doc, 1);
+  const rBox = await dispatchTool({ doc: emptyDoc(), bodies: [] }, 'run_command', {
+    command: 'box',
+    values: { w: 50, d: 50, h: 5, x: 0, y: 0, z: 0 },
+  }, evalFn);
+  assert.ok(!rBox.isError);
+  const boxDoc = rBox.state.doc;
+  const boxEv = evaluatePart(boxDoc, 1);
+  assert.ok(boxEv.ok);
+
+  const isInNotch = (x: number, y: number) => x >= 80 && x <= 99 && y >= 0 && y <= 19;
+
+  // Fixture 1: Tight opaque, notched (100x100 dark (35,44,60) except top-right 20x20 white notch)
+  const tightOpaqueNotched = encodeRgbaPng(100, 100, (x, y) =>
+    isInNotch(x, y) ? [255, 255, 255, 255] : [35, 44, 60, 255],
+  );
+  // Fixture 2: Padded opaque, notched (+ 2px white border -> 104x104)
+  const paddedOpaqueNotched = encodeRgbaPng(104, 104, (x, y) => {
+    const ix = x - 2;
+    const iy = y - 2;
+    if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100 || isInNotch(ix, iy)) return [255, 255, 255, 255];
+    return [35, 44, 60, 255];
+  });
+  // Fixture 3: Tight alpha, notched (9,600 opaque dark + 400 transparent notch)
+  const tightAlphaNotched = encodeRgbaPng(100, 100, (x, y) =>
+    isInNotch(x, y) ? [0, 0, 0, 0] : [35, 44, 60, 255],
+  );
+  // Fixture 4: Padded alpha, notched (+ 2px transparent border -> 104x104)
+  const paddedAlphaNotched = encodeRgbaPng(104, 104, (x, y) => {
+    const ix = x - 2;
+    const iy = y - 2;
+    if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100 || isInNotch(ix, iy)) return [0, 0, 0, 0];
+    return [35, 44, 60, 255];
+  });
+  // Fixture 5: Full square + 2px white border (positive control)
+  const fullSquareWhiteBorder = encodeRgbaPng(104, 104, (x, y) => {
+    const ix = x - 2;
+    const iy = y - 2;
+    if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100) return [255, 255, 255, 255];
+    return [35, 44, 60, 255];
+  });
+  // Extra adversarial cases: dark plate with interior white hole, and tight light-gray plate with white corner notch
+  const interiorHoleDarkPlate = encodeRgbaPng(100, 100, (x, y) =>
+    x >= 40 && x <= 59 && y >= 40 && y <= 59 ? [255, 255, 255, 255] : [35, 44, 60, 255],
+  );
+  const tightLightGrayNotched = encodeRgbaPng(100, 100, (x, y) =>
+    isInNotch(x, y) ? [255, 255, 255, 255] : [205, 210, 215, 255],
+  );
+
+  // 1. Tight opaque notched + interior hole + light-gray tight-crop MUST be refused in default mode
+  for (const bytes of [tightOpaqueNotched, interiorHoleDarkPlate, tightLightGrayNotched]) {
+    await assert.rejects(
+      () => comparePictureAgainstModel(boxDoc, boxEv.bodies, { referenceBytes: bytes, view: 'top' }),
+      err => {
+        assert.ok(err instanceof CliRefusalError);
+        assert.equal(err.refusal.code, 'AMBIGUOUS_SILHOUETTE');
+        assert.ok(err.refusal.hint && err.refusal.hint.includes('backgroundColor'));
+        const seg = err.refusal.details?.segmentation as { ambiguityFlags?: string[] } | undefined;
+        assert.ok(Array.isArray(seg?.ambiguityFlags) && seg.ambiguityFlags.length > 0);
+        return true;
+      },
+    );
+  }
+
+  // 2. Padded opaque notched -> 9,600px foreground, ~0.96 IoU + provenance + framing
+  const r2 = await comparePictureAgainstModel(boxDoc, boxEv.bodies, { referenceBytes: paddedOpaqueNotched, view: 'top' });
+  assert.equal(r2.reference.foregroundPixels, 9600);
+  assert.ok(r2.metrics.silhouetteIoU > 0.955 && r2.metrics.silhouetteIoU < 0.965, `IoU=${r2.metrics.silhouetteIoU}`);
+  assert.equal(r2.segmentation.mode, 'color');
+  assert.equal(r2.segmentation.method, 'border-median-color');
+  assert.equal(r2.segmentation.background.classification, 'border-median-light');
+  assert.equal(r2.segmentation.confidence, 'high');
+  assert.deepEqual(r2.segmentation.ambiguityFlags, []);
+  assert.equal(r2.silhouetteFraming.kind, 'selected-silhouette-comparison');
+  assert.equal(r2.silhouetteFraming.notDimensionalProof, true);
+
+  // 3. Tight alpha notched -> preserves 9,600px opaque part (NOT EMPTY_SILHOUETTE)
+  const r3 = await comparePictureAgainstModel(boxDoc, boxEv.bodies, { referenceBytes: tightAlphaNotched, view: 'top' });
+  assert.equal(r3.reference.foregroundPixels, 9600);
+  assert.ok(r3.metrics.silhouetteIoU > 0.955 && r3.metrics.silhouetteIoU < 0.965, `IoU=${r3.metrics.silhouetteIoU}`);
+  assert.equal(r3.segmentation.mode, 'alpha');
+  assert.equal(r3.segmentation.background.perimeterMajorityOpaque, true);
+  assert.equal(r3.reference.preAlignmentMask.width, 100);
+  assert.equal(r3.reference.preAlignmentMask.height, 100);
+  assert.equal(r3.reference.preAlignmentMask.foregroundPixels, 9600);
+  const decodedR3Mask = decodePreAlignmentMask(r3.reference.preAlignmentMask);
+  assert.equal(decodedR3Mask[0], 1);
+  assert.equal(decodedR3Mask[99], 0); // inside top-right corner notch
+  assert.equal(decodedR3Mask[19 * 100 + 80], 0);
+  assert.equal(decodedR3Mask[20 * 100 + 80], 1);
+
+  // 4. Padded alpha notched -> 9,600px foreground, ~0.96 IoU
+  const r4 = await comparePictureAgainstModel(boxDoc, boxEv.bodies, { referenceBytes: paddedAlphaNotched, view: 'top' });
+  assert.equal(r4.reference.foregroundPixels, 9600);
+  assert.ok(r4.metrics.silhouetteIoU > 0.955 && r4.metrics.silhouetteIoU < 0.965);
+  assert.equal(r4.segmentation.mode, 'alpha');
+  assert.equal(r4.segmentation.background.perimeterMajorityOpaque, false);
+
+  // 5. Full square + white border (positive control) -> 10,000px foreground, IoU 1.0
+  const r5 = await comparePictureAgainstModel(boxDoc, boxEv.bodies, { referenceBytes: fullSquareWhiteBorder, view: 'top' });
+  assert.equal(r5.reference.foregroundPixels, 10000);
+  assert.equal(r5.metrics.silhouetteIoU, 1);
+
+  // 6. Explicit overrides: backgroundColor & binary mask on tight opaque notched, and explicit alpha
+  const rBgOverride = await comparePictureAgainstModel(boxDoc, boxEv.bodies, {
+    referenceBytes: tightOpaqueNotched,
+    view: 'top',
+    segmentationMode: 'color',
+    backgroundColor: [255, 255, 255],
+  });
+  assert.equal(rBgOverride.reference.foregroundPixels, 9600);
+  assert.ok(rBgOverride.metrics.silhouetteIoU > 0.955 && rBgOverride.metrics.silhouetteIoU < 0.965);
+  assert.equal(rBgOverride.segmentation.overrideApplied, true);
+  assert.equal(rBgOverride.segmentation.method, 'explicit-background-color');
+
+  const rMaskOverride = await comparePictureAgainstModel(boxDoc, boxEv.bodies, {
+    referenceBytes: tightOpaqueNotched,
+    view: 'top',
+    mask: r3.reference.preAlignmentMask,
+  });
+  assert.equal(rMaskOverride.reference.foregroundPixels, 9600);
+  assert.equal(rMaskOverride.segmentation.mode, 'mask');
+  assert.equal(rMaskOverride.segmentation.method, 'supplied-binary-mask');
+  assert.equal(rMaskOverride.reference.preAlignmentMask.sha256, r3.reference.preAlignmentMask.sha256);
+
+  // Explicit alpha on opaque image refuses rather than matching 100% solid square
+  await assert.rejects(
+    () => comparePictureAgainstModel(boxDoc, boxEv.bodies, {
+      referenceBytes: tightOpaqueNotched,
+      view: 'top',
+      segmentationMode: 'alpha',
+    }),
+    err => err instanceof CliRefusalError && err.refusal.code === 'AMBIGUOUS_SILHOUETTE',
+  );
+
+  // Invalid mask dimensions refuse cleanly
+  await assert.rejects(
+    () => comparePictureAgainstModel(boxDoc, boxEv.bodies, {
+      referenceBytes: tightOpaqueNotched,
+      view: 'top',
+      mask: { width: 10, height: 10, data: new Array(100).fill(1) },
+    }),
+    err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_MASK',
+  );
+
+  // padding: 0 on rendered model view works cleanly in pixel mode against tight alpha notched
+  const rTightPixel = await comparePictureAgainstModel(boxDoc, boxEv.bodies, {
+    referenceBytes: tightAlphaNotched,
+    view: 'top',
+    size: 100,
+    padding: 0,
+    alignMode: 'pixel',
+  });
+  assert.equal(rTightPixel.reference.foregroundPixels, 9600);
+  assert.equal(rTightPixel.metrics.silhouetteIoU, 0.96);
 });
