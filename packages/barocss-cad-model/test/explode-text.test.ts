@@ -2,20 +2,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { checkBrep, evaluateCurve } from '@barocss/cad';
+import { BarocssError, checkBrep, evaluateCadPart, evaluateCurve, massPropertiesOf, outputOf } from '@barocss/cad';
 import { commandById, type Ctx } from '../src/app/commands';
 import { explodeTextCommand, explodeTextNodeInDoc } from '../src/app/explodeTextCommand';
+import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, withNode, type ModelNode, type SketchNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { fontFromBytes, type FontSource } from '../src/engine/font/source';
-import { pinBlobs } from '../src/engine/blobs';
+import { dropBlobs, pinBlobs } from '../src/engine/blobs';
+import { toPartDocument } from '../src/engine/part';
 import { captureSignatures } from '../src/engine/references';
+import { CommandStack } from '../src/history/commandStack';
 import { SketchNodeSchema, StudioDocEnvelopeSchema } from '../src/schema';
 import { sketchDxf } from '../src/sketch/dxf';
 import {
   createSketchTextShape,
   explodeSketchDraftText,
   explodeSketchTextShape,
+  sketchTextsToShapes,
   textShapePreviewOutlines,
 } from '../src/sketch/explodeText';
 import { offsetShape } from '../src/sketch/offset';
@@ -281,4 +285,202 @@ test('explodeTextNodeInDoc converts standalone TextNode (with downstream parent 
   assert.equal(shiftedUnion.right.node, 1); // remapped from replaced TextNode (0) -> new ExtrudeNode (1)
   const evConverted = evaluateDoc(converted.doc, 0, 8, true);
   assert.equal(evConverted.ok, true, `converted doc failed: ${evConverted.ok ? '' : JSON.stringify(evConverted.error)}`);
+});
+
+test('Issue #1398: Korean Explode Text is invariant across NFC and NFD for Nanum Gothic and Nanum Myeongjo', async t => {
+  const gothic = await loadFixtureFont('nanum-gothic/NanumGothic-Regular.ttf', 'NanumGothic-Regular.ttf');
+  t.after(gothic.release);
+  const myeongjo = await loadFixtureFont('nanum-myeongjo/NanumMyeongjo-Regular.ttf', 'NanumMyeongjo-Regular.ttf');
+  t.after(myeongjo.release);
+
+  const nfc = '한글';
+  const nfd = nfc.normalize('NFD');
+  assert.notEqual(nfd, nfc);
+  assert.equal(nfd.length, 6);
+
+  for (const { label, font } of [
+    { label: 'NanumGothic', font: gothic.font },
+    { label: 'NanumMyeongjo', font: myeongjo.font },
+  ]) {
+    const nfcShape = createSketchTextShape({ text: nfc, font, size: 14, at: [8, 12], tolerance: 0.02 });
+    const nfdShape = createSketchTextShape({ text: nfd, font, size: 14, at: [8, 12], tolerance: 0.02 });
+    assert.equal(nfcShape.text, nfc, `${label}: NFC input preserved`);
+    assert.equal(nfdShape.text, nfd, `${label}: stored NFD authored text is not rewritten`);
+
+    // 1. Production preview matches identically: 7 outer contours, 1 hole, identical bounds & coordinates
+    const nfcPreview = textShapePreviewOutlines(nfcShape);
+    const nfdPreview = textShapePreviewOutlines(nfdShape);
+    assert.ok(nfcPreview, `${label}: NFC preview available`);
+    assert.ok(nfdPreview, `${label}: NFD preview available`);
+    assert.equal(nfcPreview.outer.length, 7, `${label}: NFC 7 outer contours`);
+    assert.equal(nfcPreview.holes.length, 1, `${label}: NFC 1 hole`);
+    assert.deepEqual(nfdPreview, nfcPreview, `${label}: NFD preview matches NFC outer/holes/bounds exactly`);
+
+    // 2. Editable sketch curves & cubic NURBS curves match identically
+    const nfcExploded = explodeSketchTextShape(nfcShape);
+    const nfdExploded = explodeSketchTextShape(nfdShape);
+    assert.deepEqual(nfdExploded, nfcExploded, `${label}: NFD exploded curves & bounds match NFC`);
+    assert.equal(nfdShape.text, nfd, `${label}: explodeSketchTextShape does not mutate input shape.text`);
+
+    // 3. Persisted text sketch, native .bcad save/reopen before explode, and explode-text command
+    const makeUnexplodedDoc = (text: string): StudioDoc =>
+      withNode(emptyDoc(), {
+        kind: 'sketch',
+        profile: 'text',
+        texts: [{ text, font, size: 14, at: [8, 12], tolerance: 0.02 }],
+      } as SketchNode);
+
+    const nfcDoc = makeUnexplodedDoc(nfc);
+    const nfdDoc = makeUnexplodedDoc(nfd);
+    assert.equal(StudioDocEnvelopeSchema.safeParse(nfdDoc).success, true);
+    assert.equal(SketchNodeSchema.safeParse(nfdDoc.nodes[0]).success, true);
+
+    // Unexploded .bcad save/reopen preserves authored NFD string and allows preview + explode-text
+    const encodedUnexplodedNfd = encodeStudioFile(nfdDoc);
+    dropBlobs([font.blob]);
+    const reopenedUnexploded = await readStudioFile(encodedUnexplodedNfd);
+    assert.ok('doc' in reopenedUnexploded, `${label}: reopened unexploded NFD .bcad`);
+    const reopenedTextNode = reopenedUnexploded.doc.nodes[0] as Extract<SketchNode, { profile: 'text' }>;
+    assert.equal(reopenedTextNode.texts[0].text, nfd, `${label}: .bcad reopen preserves authored NFD string`);
+    const reopenedShapes = sketchTextsToShapes(reopenedTextNode.texts, reopenedUnexploded.doc.parameters);
+    assert.equal(reopenedShapes.length, 1);
+    assert.equal(reopenedShapes[0].text, nfd);
+    assert.deepEqual(textShapePreviewOutlines(reopenedShapes[0]), nfcPreview);
+
+    // Run actual explode-text Model command via CommandStack for one-step Undo check
+    const explodeViaCommand = (inputDoc: StudioDoc) => {
+      const stack = new CommandStack(inputDoc);
+      stack.apply(doc => {
+        const ctx: Ctx = { doc, bodies: [], selection: { faces: [], edges: [], bodies: [], sketches: [0] } };
+        assert.equal(explodeTextCommand.available(ctx).ok, true);
+        return explodeTextCommand.build!(ctx, explodeTextCommand.defaults!(ctx));
+      }, 'Explode text');
+      return stack;
+    };
+
+    const nfcStack = explodeViaCommand(nfcDoc);
+    const nfdStack = explodeViaCommand(reopenedUnexploded.doc);
+    const explodedNfcNode = nfcStack.doc.nodes[0] as Extract<SketchNode, { profile: 'loop' }>;
+    const explodedNfdNode = nfdStack.doc.nodes[0] as Extract<SketchNode, { profile: 'loop' }>;
+
+    assert.equal(explodedNfcNode.profile, 'loop');
+    assert.equal(explodedNfdNode.profile, 'loop');
+    assert.equal(explodedNfdNode.regions?.length ?? 0, 6, `${label}: 1 main + 6 regions = 7 outer contours`);
+    assert.equal(explodedNfdNode.holes?.length ?? 0, 1, `${label}: 1 inner hole`);
+    assert.deepEqual(explodedNfdNode, explodedNfcNode, `${label}: exploded loop sketch identical between NFC and NFD`);
+    assert.equal(SketchNodeSchema.safeParse(explodedNfdNode).success, true);
+
+    // Native .bcad save/reopen of exploded loop sketch preserves all nodes
+    const encodedExploded = encodeStudioFile(nfdStack.doc);
+    const reopenedExploded = await readStudioFile(encodedExploded);
+    assert.ok('doc' in reopenedExploded, `${label}: reopened exploded .bcad`);
+    assert.deepEqual(reopenedExploded.doc, nfdStack.doc);
+    const reopenedPolys = sketchShapes(reopenedExploded.doc.nodes[0] as SketchNode, reopenedExploded.doc.parameters);
+    const polyCount = (reopenedPolys.shape ? 1 : 0) + reopenedPolys.done.filter(s => s.kind === 'polygon').length;
+    assert.equal(polyCount, 8, `${label}: 7 outers + 1 hole reopened`);
+
+    // One-step Undo restores original unexploded text sketch with original NFD string
+    nfdStack.undo();
+    const undoneNode = nfdStack.doc.nodes[0] as Extract<SketchNode, { profile: 'text' }>;
+    assert.equal(undoneNode.profile, 'text');
+    assert.equal(undoneNode.texts[0].text, nfd, `${label}: one-step Undo restores original NFD string`);
+    nfdStack.redo();
+    assert.deepEqual(nfdStack.doc.nodes[0], explodedNfcNode);
+
+    // Direct unexploded toPartDocument & DXF parity
+    assert.deepEqual(toPartDocument(nfdDoc), toPartDocument(nfcDoc), `${label}: unexploded toPartDocument identical`);
+    assert.deepEqual(
+      sketchDxf(nfdDoc.nodes[0] as SketchNode, nfdDoc.parameters).bytes,
+      sketchDxf(nfcDoc.nodes[0] as SketchNode, nfcDoc.parameters).bytes,
+      `${label}: sketchDxf identical`,
+    );
+
+    // Downstream Extrude parity + strict B-rep + mass volume parity
+    const extrudeNfc = withNode(nfcStack.doc, { kind: 'extrude', sketch: 0, height: 4 } as ModelNode);
+    const extrudeNfd = withNode(nfdStack.doc, { kind: 'extrude', sketch: 0, height: 4 } as ModelNode);
+    const evNfc = evaluateDoc(extrudeNfc, 0, 8, true);
+    const evNfd = evaluateDoc(extrudeNfd, 0, 8, true);
+    assert.equal(evNfc.ok, true);
+    assert.equal(evNfd.ok, true);
+    const brepsNfd = partBreps(extrudeNfd);
+    assert.equal(brepsNfd.length, 1);
+    assert.equal(checkBrep(brepsNfd[0].brep, { strict: true }).valid, true);
+    const partNfc = toPartDocument(extrudeNfc);
+    const partNfd = toPartDocument(extrudeNfd);
+    const outNfc = outputOf(evaluateCadPart(partNfc), extrudeNfc.nodes[1].id!);
+    const outNfd = outputOf(evaluateCadPart(partNfd), extrudeNfd.nodes[1].id!);
+    const volNfc = massPropertiesOf(outNfc).volume;
+    const volNfd = massPropertiesOf(outNfd).volume;
+    assert.ok(volNfc > 0);
+    assert.equal(volNfd, volNfc, `${label}: extruded solid volume identical`);
+  }
+});
+
+test('Issue #1398: mixed NFC/NFD Hangul, positive Latin controls, and strict missing-glyph / no-compatibility-folding boundaries', async t => {
+  const gothic = await loadFixtureFont('nanum-gothic/NanumGothic-Regular.ttf', 'NanumGothic-Regular.ttf');
+  t.after(gothic.release);
+  const abeezee = await loadFixtureFont('abeezee/ABeeZee-Regular.ttf', 'ABeeZee-Regular.ttf');
+  t.after(abeezee.release);
+
+  // Mixed NFC + NFD Hangul and <LV, T> partial composition
+  const mixed = `\ud55c${'글'.normalize('NFD')}`;
+  assert.deepEqual(
+    textShapePreviewOutlines(createSketchTextShape({ text: mixed, font: gothic.font, size: 14, at: [8, 12], tolerance: 0.02 })),
+    textShapePreviewOutlines(createSketchTextShape({ text: '한글', font: gothic.font, size: 14, at: [8, 12], tolerance: 0.02 })),
+  );
+  assert.deepEqual(
+    textShapePreviewOutlines(createSketchTextShape({ text: '\uac00\u11ab', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 })),
+    textShapePreviewOutlines(createSketchTextShape({ text: '간', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 })),
+  );
+
+  // Mixed Korean + Latin NFD vs NFC
+  const mixedLatinKoNfc = 'CAD 한글 8O';
+  const mixedLatinKoNfd = mixedLatinKoNfc.normalize('NFD');
+  assert.deepEqual(
+    explodeSketchTextShape(createSketchTextShape({ text: mixedLatinKoNfd, font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 })),
+    explodeSketchTextShape(createSketchTextShape({ text: mixedLatinKoNfc, font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 })),
+  );
+
+  // Positive Latin control on ABeeZee
+  const latinPreview = textShapePreviewOutlines(createSketchTextShape({ text: 'AB8O', font: abeezee.font, size: 14, at: [8, 12], tolerance: 0.02 }));
+  assert.ok(latinPreview);
+  assert.equal(latinPreview.outer.length, 4);
+  assert.equal(latinPreview.holes.length, 6);
+
+  // No compatibility folding: Hangul compat jamo 'ㅎㅏㄴ' (U+314E U+314F U+3134) != '한'
+  const compatShape = createSketchTextShape({ text: 'ㅎㅏㄴ', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 });
+  const syllableShape = createSketchTextShape({ text: '한', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 });
+  const compatRes = explodeSketchTextShape(compatShape);
+  const syllableRes = explodeSketchTextShape(syllableShape);
+  assert.notEqual(compatRes.advance, syllableRes.advance);
+  assert.notDeepEqual(compatRes.bounds, syllableRes.bounds);
+
+  // No compatibility folding: '²' (U+00B2) != '2' (U+0032), and 'ﬁ' (U+FB01) still throws TTF_MISSING_GLYPH
+  const sup2 = explodeSketchTextShape(createSketchTextShape({ text: '²', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 }));
+  const digit2 = explodeSketchTextShape(createSketchTextShape({ text: '2', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 }));
+  assert.notDeepEqual(sup2.bounds, digit2.bounds);
+  assert.throws(
+    () => explodeSketchTextShape(createSketchTextShape({ text: 'ﬁ', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 })),
+    error => error instanceof BarocssError && error.code === 'TTF_MISSING_GLYPH' && error.message.includes('U+FB01'),
+  );
+
+  // Singleton U+2126 (OHM SIGN) remains covered in Nanum Gothic (no blind singleton NFC rewrite to missing U+03A9)
+  const ohm = textShapePreviewOutlines(createSketchTextShape({ text: '\u2126', font: gothic.font, size: 14, at: [0, 0], tolerance: 0.02 }));
+  assert.ok(ohm && ohm.outer.length >= 1);
+
+  // Legitimate missing-glyph diagnostics preserved for lone / uncomposable jamo and missing Hangul in Latin font
+  for (const [font, badText, expectedScalar] of [
+    [gothic.font, '\u1112', 'U+1112'],
+    [gothic.font, '\u1112\u11ab', 'U+1112'],
+    [gothic.font, '한\u11ab', 'U+11AB'],
+    [abeezee.font, '한글', 'U+D55C'],
+    [abeezee.font, '한글'.normalize('NFD'), 'U+D55C'],
+  ] as const) {
+    const badShape = createSketchTextShape({ text: badText, font, size: 14, at: [8, 12], tolerance: 0.02 });
+    assert.equal(textShapePreviewOutlines(badShape), null);
+    assert.throws(
+      () => explodeSketchTextShape(badShape),
+      error => error instanceof BarocssError && error.code === 'TTF_MISSING_GLYPH' && error.message.includes(expectedScalar),
+    );
+  }
 });
