@@ -4,6 +4,7 @@ import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import { ellipseError } from '@barocss/cad-model/sketch/ellipse';
 import { shapeNode } from '@barocss/cad-model/sketch/loops';
 import { isSettled, type EditRefusalClassification } from '@barocss/cad-model/sketch/rules';
+import { autoScalePendingFirstDimension } from '@barocss/cad-model/sketch';
 import { settleShape } from '@barocss/cad-model/sketch/settle';
 import { joinOpen } from '@barocss/cad-model/sketch/trim';
 import { bezierEdit, detachSketchLink, draftShapeOrder, equationCurveEdit } from '../app/sketchControls';
@@ -20,6 +21,7 @@ interface SketchDraftHistoryOptions {
   sketch: SketchState | null;
   sketchGeneration: RefObject<number>;
   setSketch: Dispatch<SetStateAction<SketchState | null>>;
+  autoScaleOnFirstDimension?: boolean;
 }
 
 type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'
@@ -27,7 +29,7 @@ type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open
   | `${'rectangle' | 'circle' | 'slot' | 'arc'}-${'start' | 'preview' | 'finish'}`;
 
 /** Draft shape changes and their history belong to the current document and sketch session. */
-export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration }: SketchDraftHistoryOptions) {
+export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration, autoScaleOnFirstDimension = true }: SketchDraftHistoryOptions) {
   const [coordinateFeedback, setCoordinateFeedback] = useState<CoordinateFeedback | null>(null);
   const [sketchIssue, setSketchIssue] = useState<{ reason: string; classification?: EditRefusalClassification; ellipse?: { doc: StudioDoc; draft: SketchState }; conflict?: { doc: StudioDoc; source: SketchShape; ids: readonly string[] } } | null>(null);
   const setSketchError = useCallback((reason: string | null, classification?: EditRefusalClassification) =>
@@ -81,7 +83,8 @@ export function useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGe
       if ('error' in eq) { setSketchError(eq.error); return; }
       shape = eq.shape;
     } else if (shape) { const c = !prev || fresh ? constructRef.current : !!prev.construction; shape = c ? { ...shape, construction: true } : shape.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(shape) : shape; }
-    const r = settleShape(shape, keep ? null : prev); liveShape.current = r.shape;
+    const preScaled = shape && !keep && !fresh && autoScaleOnFirstDimension ? autoScalePendingFirstDimension(prev, shape) : shape;
+    const r = settleShape(preScaled, keep ? null : prev); liveShape.current = r.shape;
     const coordinateReason = fromPanel && renderedSketch.current.draft?.shape === prev
       && renderedSketch.current.generation === sketchGeneration.current ? coordinateMessage(coordinate, prev, r.shape, r.error) : null;
     setCoordinateFeedback(coordinateReason && r.shape ? { doc: docNow.current, shape: r.shape,

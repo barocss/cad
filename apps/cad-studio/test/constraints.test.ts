@@ -332,6 +332,14 @@ test('a Rectangle-tool rectangle stays a rectangle after Select / Dimension whil
   const wide = (commitDimension(outline, 'len0', 55) as { shape: Polygon }).shape;
   const node = shapeNode(wide)!;
   assert.deepEqual(node, {
+    kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [55, 27.5],
+    outline: {
+      points: [[0, 0], [55, 0], [55, 27.5], [0, 27.5]],
+      lengths: { 0: 55 }, hv: { h: [0, 2], v: [1, 3] },
+    },
+  });
+  const optOutWide = (commitDimension(outline, 'len0', 55, { autoScale: false }) as { shape: Polygon }).shape;
+  assert.deepEqual(shapeNode(optOutWide), {
     kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [55, 20],
     outline: {
       points: [[0, 0], [55, 0], [55, 20], [0, 20]],

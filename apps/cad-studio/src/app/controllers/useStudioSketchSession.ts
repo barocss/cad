@@ -13,6 +13,7 @@ import { usePathGap } from '../../sketch/usePathGap';
 import { useSketchActions } from '../../sketch/useSketchActions';
 import { useSketchDraftHistory } from '../../sketch/useSketchDraftHistory';
 import { useSketchOpenEnds } from '../../sketch/useSketchOpenEnds';
+import { useSketchFirstDimAutoScale } from '../../sketch/useSketchFirstDimAutoScale';
 import { useSketchReopenCamera } from '../../sketch/useSketchReopenCamera';
 import { useTwoPointSnap } from '../../sketch/useTwoPointSnap';
 import { isBodyEyeVisibilityOnly } from '../../state/bodyVisibilityReferenceProblems';
@@ -62,7 +63,16 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     setSelection, setEditNode, setActive, setPreviewBodies, setToast,
   } = params;
 
-  const draftHistory = useSketchDraftHistory({ doc, docNow, sketch, setSketch, sketchGeneration });
+  const autoScaleSketchOnFirstDimension = useSketchFirstDimAutoScale();
+
+  const draftHistory = useSketchDraftHistory({
+    doc,
+    docNow,
+    sketch,
+    setSketch,
+    sketchGeneration,
+    autoScaleOnFirstDimension: autoScaleSketchOnFirstDimension.enabled,
+  });
   const {
     coordinateFeedback, sketchIssue, setSketchIssue, setSketchError, liveShape, renderedSketch,
     updateShape, recordSketchDraft, setActiveOutline, sketchHistoryAvailable, replaySketchHistory,
@@ -133,6 +143,7 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
       setConstraintConflict: (reason, source, ids) => setSketchIssue({ reason, classification: 'inconsistent', conflict: { doc, source, ids } }),
       updateShape,
       trimSketch: sketchActions.trimSketch,
+      autoScaleOnFirstDimension: autoScaleSketchOnFirstDimension.enabled,
     }),
     dragTrim: { doc, scope: acceptanceScope, apply: sketchActions.dragTrim },
     pathGap: pathGap.input,
@@ -152,6 +163,7 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     setActiveOutline,
     sketchHistoryAvailable,
     replaySketchHistory,
+    autoScaleSketchOnFirstDimension,
     sketchReopenCamera,
     sketchActions,
     circleChord,

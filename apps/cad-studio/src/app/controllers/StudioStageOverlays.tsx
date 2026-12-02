@@ -286,6 +286,7 @@ export function StudioStageOverlays({
           sketching: !!sketch,
           wheelZoom: modelWheelZoom,
           sketchReopenCamera: sketchSession.sketchReopenCamera,
+          autoScaleSketchOnFirstDimension: sketchSession.autoScaleSketchOnFirstDimension,
           quickMeasurement,
           navigationPreferences: {
             presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,
