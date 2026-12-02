@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { starterDoc } from '@barocss/cad-model/engine/doc';
-import { isAbortError } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, isAbortError } from '@barocss/cad';
 import {
   EngineClient,
   Lanes,
@@ -105,7 +105,7 @@ test('createSyncEnginePort supports mid-operation AbortSignal cancellation and p
       signal: ac.signal,
       onProgress: () => ac.abort('cancelled by user'),
     }),
-    err => isAbortError(err) && err.name === 'AbortError',
+    err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR',
   );
 
   // Port remains usable after an aborted evaluation.
@@ -154,7 +154,7 @@ test('EngineClient emits progress messages and posts cancel on mid-flight AbortS
   assert.equal(progress[0].stage, 'Boolean');
 
   ac.abort('stop');
-  await assert.rejects(pending, err => isAbortError(err) && err.name === 'AbortError');
+  await assert.rejects(pending, err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR');
   assert.deepEqual(posted[1], { type: 'cancel', id: reqId });
   assert.equal(terminated, 0);
 
@@ -163,7 +163,7 @@ test('EngineClient emits progress messages and posts cancel on mid-flight AbortS
   const stepPending = client.stepAssembly('ISO-10303-21;', 'part', { signal: stepAc.signal });
   const stepId = (posted[2] as { id: number; type: string }).id;
   stepAc.abort();
-  await assert.rejects(stepPending, err => isAbortError(err));
+  await assert.rejects(stepPending, err => isAbortError(err) && err instanceof BarocssError && err instanceof CadOperationAbortError && err.name === 'AbortError' && err.code === 'ABORT_ERR');
   assert.deepEqual(posted[3], { type: 'cancel', id: stepId });
 
   client.dispose();

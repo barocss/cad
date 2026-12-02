@@ -11564,6 +11564,7 @@ when it is raised. A code raised in several places has more messages than the on
 
 | Code | Declared or raised in | For example |
 |---|---|---|
+| `[ABORT_ERR]` | `core/error-codes.ts (declared)` | — |
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
 | `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates intersect in … disconnected regions instead of a single seam |
 | `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
