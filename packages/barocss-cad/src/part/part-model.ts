@@ -962,8 +962,12 @@ function frameOf(plane: CadPartSketchPlane, xyz: Tools['xyz'], fail: Tools['fail
     if (!(l > 1e-12)) fail('INPUT', `plane ${what} must not be zero`);
     return (v as number[]).map(c => c / l) as unknown as Point;
   };
-  // Components within rounding of 0 or ±1 are exactly that, so axis-aligned planes stay exact.
-  const snap = (v: Point): Point => v.map(c => Math.abs(c) < 1e-12 ? 0 : Math.abs(Math.abs(c) - 1) < 1e-12 ? Math.sign(c) : c) as unknown as Point;
+  // Zero rounding noise (< 1e-12) and renormalize so axis-aligned planes stay exact without flattening shallow tilts.
+  const snap = (v: Point): Point => {
+    const zeroed = v.map(c => (Math.abs(c) < 1e-12 ? 0 : c)) as Point;
+    const l = Math.hypot(zeroed[0], zeroed[1], zeroed[2]);
+    return (l > 0 ? zeroed.map(c => (c / l === 0 ? 0 : c / l)) : zeroed) as Point;
+  };
   const n = snap(direction(plane.normal, 'normal')), x0 = direction(plane.xAxis, 'xAxis');
   if (Math.abs(dot(x0, n)) > 1e-9) fail('INPUT', 'plane xAxis must be perpendicular to its normal');
   const x = snap(unit(sub(x0, scale(n, dot(x0, n))))), y = snap(cross(n, x));

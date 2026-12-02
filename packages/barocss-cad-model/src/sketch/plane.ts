@@ -6,8 +6,16 @@ import { cross, dot, len, sub, unit } from '../engine/vec3';
 
 export interface SketchPlane { origin: Vec3; normal: Vec3; xAxis: Vec3 }
 
-/** Rounding noise off: components near 0 or ±1 become exactly that. */
-const clean = (v: Vec3): Vec3 => v.map(c => Math.abs(c) < 1e-9 ? 0 : Math.abs(Math.abs(c) - 1) < 1e-9 ? Math.sign(c) : c) as Vec3;
+/** Rounding noise off: near-zero components (< 1e-9) become 0 and the vector is renormalized so shallow tilts stay exact. */
+const clean = (v: Vec3): Vec3 => {
+  const zeroed = v.map(c => (Math.abs(c) < 1e-9 ? 0 : c)) as Vec3;
+  const l = Math.hypot(zeroed[0], zeroed[1], zeroed[2]);
+  if (!(l > 0)) return zeroed;
+  return zeroed.map(c => {
+    const u = c / l;
+    return u === 0 ? 0 : u;
+  }) as Vec3;
+};
 /** Compact coordinates for plane labels. */
 const displayMm = (x: number) => Math.round(x * 1000) / 1000 || 0;
 

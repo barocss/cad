@@ -29,6 +29,7 @@ import {
 import { commands, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { checkNode, deleteFeature } from '../src/chat/features';
+import { planeOfFace } from '../src/sketch/plane';
 
 const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub3 = (a: readonly number[], b: readonly number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -278,4 +279,115 @@ test('Studio commands, editFields, checkNode, usesOf, and deleteFeature guards f
   // Deleting unreferenced construction plane (node 7) succeeds
   const delOk = deleteFeature(doc, 7);
   assert.equal('error' in delOk, false);
+});
+
+test('#1272: shallow nonparallel Midplane (0.0005 deg) drives downstream sketch->extrude and survives .bcad save/reopen after upstream angle edit', async () => {
+  const deg = (d: number) => (d * Math.PI) / 180;
+  let doc: StudioDoc = emptyDoc();
+  doc = { ...doc, parameters: { TiltDeg: 0.0005, SepZ: 10 } };
+
+  // 0-1: Plate A (6000x3000 mm, Z in [-10, 0], top face at Z=0)
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [-3000, -1500], max: [3000, 1500] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, from: -10, height: 10 });
+
+  // 2-4: Tilted construction plane at [0, 0, SepZ] -> sketch -> Plate B (6000x3000x10 mm)
+  doc = withNode(doc, {
+    kind: 'plane-at-angle',
+    name: 'TiltB',
+    axis: { kind: 'line', origin: [0, 0, { parameter: 'SepZ' }], direction: [0, -1, 0] },
+    angleDeg: { parameter: 'TiltDeg' },
+  });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', planeRef: 2, min: [-1500, -3000], max: [1500, 3000] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 3, height: 10 });
+
+  // 5: Midplane between Plate A top (n1.top) and Plate B bottom (n4.bottom)
+  doc = withNode(doc, {
+    kind: 'midplane',
+    name: 'PlatesMid',
+    a: { kind: 'face', parent: { node: 1, side: 'solid' }, faces: ['n1.top'] },
+    b: { kind: 'face', parent: { node: 4, side: 'solid' }, faces: ['n4.bottom'] },
+  });
+
+  // 6-7: Downstream sketch -> extrude on Midplane
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', planeRef: 5, min: [-1500, -3000], max: [1500, 3000] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 6, height: 2 });
+
+  const verifyDoc = (d: StudioDoc, rev: number, expectedTiltDeg: number, expectedSepZ: number) => {
+    const ev = evaluateDoc(d, rev);
+    assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+
+    const breps = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
+    for (const b of partBreps(d)) {
+      const ref = bodyNodeOf(d.nodes, b.key);
+      const fid = ref ? featureId(d.nodes, ref.node) : b.key;
+      breps.set(fid, b.brep);
+    }
+
+    const midEval = evaluateConstructionPlaneNode(d, 5, undefined, breps);
+    if (midEval.kind !== 'midplane') assert.fail(`expected midplane, got ${midEval.kind}`);
+    assertOrthonormal(midEval.plane, 1e-12);
+    assert.equal(midEval.parallel, expectedTiltDeg === 0);
+
+    const theta = deg(expectedTiltDeg);
+    const planeA = { origin: [0, 0, 0], normal: [0, 0, 1] };
+    const planeB = { origin: [0, 0, expectedSepZ], normal: [-Math.sin(theta), 0, Math.cos(theta)] };
+
+    // Verify Midplane plane equation gives equal analytic distances at X=-3000 and X=+3000
+    for (const x of [-3000, 3000]) {
+      const n = midEval.plane.normal;
+      const z = (dot3(midEval.plane.origin, n) - n[0] * x) / n[2];
+      const dA = distToPlane([x, 0, z], planeA);
+      const dB = distToPlane([x, 0, z], planeB);
+      assert.ok(Math.abs(dA - dB) <= 1e-9, `plane x=${x}: dA=${dA} vs dB=${dB}`);
+    }
+
+    // Verify downstream extruded solid bottom vertices at X=+-3000 are equidistant to A and B
+    const midBrep = breps.get('n7');
+    assert.ok(midBrep, 'downstream extruded plate n7 brep must exist');
+    const bottomFace = midBrep.faces.find(f => f.name === 'n7.bottom');
+    assert.ok(bottomFace, 'n7.bottom face must exist');
+    const loopIds = new Set(bottomFace.loops);
+    const edgeIds = new Set(midBrep.coedges.filter(c => loopIds.has(c.loop)).map(c => c.edge));
+    const vertIds = new Set(midBrep.edges.filter(e => edgeIds.has(e.id)).flatMap(e => e.vertices));
+    const corners = midBrep.vertices.filter(v => vertIds.has(v.id)).map(v => v.point);
+    assert.equal(corners.length, 4);
+    for (const pt of corners) {
+      const dA = distToPlane(pt, planeA);
+      const dB = distToPlane(pt, planeB);
+      assert.ok(Math.abs(dA - dB) <= 1e-7, `n7 corner ${JSON.stringify(pt)}: dA=${dA} vs dB=${dB}`);
+    }
+  };
+
+  // 1. Initial 0.0005 deg / 10 mm separation
+  verifyDoc(doc, 1, 0.0005, 10);
+
+  // 2. Shared origin Z=0 with 0.0005 deg tilt succeeds cleanly
+  verifyDoc({ ...doc, parameters: { TiltDeg: 0.0005, SepZ: 0 } }, 2, 0.0005, 0);
+
+  // 3. Truly coincident 0 deg / 0 mm refuses with MIDPLANE_COINCIDENT
+  const coincRes = evaluateDoc({ ...doc, parameters: { TiltDeg: 0, SepZ: 0 } }, 3);
+  assert.equal(coincRes.ok, false);
+  if (!coincRes.ok) assert.match(coincRes.error.detail + coincRes.error.hint, /coincident|MIDPLANE_COINCIDENT/i);
+
+  // 4. Edit upstream angle (0.0005 -> 0.03 deg), save to native .bcad, reopen, and verify
+  const editedDoc: StudioDoc = { ...doc, parameters: { TiltDeg: 0.03, SepZ: 10 } };
+  verifyDoc(editedDoc, 4, 0.03, 10);
+
+  const encoded = encodeStudioFile(editedDoc);
+  const reopened = await readStudioFile(encoded);
+  assert.ok('doc' in reopened, 'error' in reopened ? reopened.error : '');
+  verifyDoc(reopened.doc, 5, 0.03, 10);
+
+  // Also test .bcad save/reopen directly at 0.0005 deg
+  const encoded0005 = encodeStudioFile(doc);
+  const reopened0005 = await readStudioFile(encoded0005);
+  assert.ok('doc' in reopened0005, 'error' in reopened0005 ? reopened0005.error : '');
+  verifyDoc(reopened0005.doc, 6, 0.0005, 10);
+
+  // 5. planeOfFace at 0.0005 deg tilt retains tilt (does not snap to [0, 0, 1])
+  const shallowNormal: [number, number, number] = [-Math.sin(deg(0.0005)), 0, Math.cos(deg(0.0005))];
+  const facePlane = planeOfFace(shallowNormal, [0, 0, 10]);
+  assert.ok(facePlane);
+  assert.ok(Math.abs(facePlane.normal[0] - shallowNormal[0]) <= 1e-12);
+  assert.ok(Math.abs(facePlane.normal[2] - shallowNormal[2]) <= 1e-12);
 });
