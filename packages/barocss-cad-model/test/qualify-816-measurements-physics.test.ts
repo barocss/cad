@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   brepEnclosingBounds,
+  brepMassProperties,
   convertCadDocumentPoint,
   createCadDocument,
   createCadGeometryReference,
@@ -25,7 +26,7 @@ import {
 } from '@barocss/cad';
 import { MATERIALS } from '../src/doc/materials';
 import { cylinderPart, emptyDoc, rectanglePart, withNode } from '../src/engine/doc';
-import { evaluateDoc, partBreps, placeBody } from '../src/engine/evaluate';
+import { evaluateDoc, partBreps, placeBody, type BodyResult } from '../src/engine/evaluate';
 import { bodyMesh } from '../src/engine/mesh';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { bodyBounds, nativeBoundsOf } from '../src/engine/bounds';
@@ -252,11 +253,26 @@ test('816: independent analytical verification of distance, angle, radius, bound
   nearVec3(holeBody.centroid!, [expectedXc, 20, 5], 1e-6);
   const boreFace = holeBody.mesh.faces.findIndex(f => f.kind === 'curved');
   assert.ok(boreFace >= 0 && near(holeBody.mesh.faces[boreFace].radius!, 6, 1e-6));
-  // Native SI inertia check from @barocss/cad
+  // Native SI inertia provenance from @barocss/cad (closed-form solid box vs boolean-difference holed plate)
+  const boxBrep = partBreps(boxDoc)[0].brep;
+  const boxNativeSI = readNativeSIInertia(brepMassProperties(boxBrep, steelMat.density));
+  assert.equal(boxNativeSI.ok, true);
+  if (boxNativeSI.ok) {
+    assert.equal(boxNativeSI.density, steelMat.density);
+    nearMat3(boxNativeSI.inertia, siInertia, 1e-12, 1e-18);
+  }
   const holeBrep = partBreps(holeDoc)[0].brep;
-  const siCheck = readNativeSIInertia(holeBrep, steelMat.density);
-  if ('massKg' in siCheck) {
-    assert.ok(near(siCheck.massKg, massGOf(plateVol, steelMat.density) * 1e-3, 1e-6));
+  const holeNativeSI = readNativeSIInertia(brepMassProperties(holeBrep, steelMat.density));
+  assert.equal(holeNativeSI.ok, true);
+  if (holeNativeSI.ok) {
+    assert.equal(holeNativeSI.density, steelMat.density);
+    const mP = 60 * 40 * 10 * steelMat.density / 1000;
+    const mH = Math.PI * 36 * 10 * steelMat.density / 1000;
+    const dxP = 30 - expectedXc, dxH = 25 - expectedXc;
+    const ixx = (mP / 12) * (40 * 40 + 10 * 10) - (mH / 12) * (3 * 36 + 100);
+    const iyy = ((mP / 12) * (60 * 60 + 10 * 10) + mP * dxP * dxP) - ((mH / 12) * (3 * 36 + 100) + mH * dxH * dxH);
+    const izz = ((mP / 12) * (60 * 60 + 40 * 40) + mP * dxP * dxP) - ((mH / 2) * 36 + mH * dxH * dxH);
+    nearMat3(holeNativeSI.inertia, inertiaGmm2ToKgM2([[ixx, 0, 0], [0, iyy, 0], [0, 0, izz]]), 1e-6, 1e-18);
   }
 });
 
@@ -332,23 +348,14 @@ test('816: rigid placement preserves exact nativeBounds for 90-degree orthogonal
 test('816: source/applied units, material/unresolved provenance, and Reference + body identity survive Save & fresh .bcad Open', async () => {
   // Build an inch-scaled STEP import + parametric pocket + STL mesh body + unresolved material + locked inch STEP Reference
   const [{ brep }] = partBreps(rectanglePart(2, 1, 0.5)); // "2 x 1 x 0.5" raw STEP in inches -> 50.8 x 25.4 x 12.7 mm
-  const rawStep = exportStep(brep, 'InchBracket', { schema: 'AP214' })
-    .replace(/MILLI\)\s*,/g, '$,') // avoid modifying unknown structure blindly: inject explicit CONVERSION_BASED_UNIT('INCH') if needed
-    .replace(/#(\d+)=\(LENGTH_UNIT\(\)NAMED_UNIT\(\*\)SI_UNIT\(\.MILLI\.\,\.METRE\.\)\);/, '#$1=(CONVERSION_BASED_UNIT(\'INCH\',#99990)LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#99990=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#99991);\n#99991=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));');
+  const stepMm = exportStep(brep);
 
   // Construct clean StudioDoc with inch STEP import + scale(25.4), explicit material, plus an STL cm body and locked STEP Reference
   const inchStep = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('inch fixture'),'2;1');\nFILE_NAME('inch.step','2026-01-01T00:00:00',('u'),('o'),'x','x','x');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#10=(CONVERSION_BASED_UNIT('INCH',#11)LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\nENDSEC;\nEND-ISO-10303-21;\n";
-  void rawStep;
 
-  let doc = withNode(emptyDoc(), { kind: 'import', name: 'FixtureStep', step: exportStep(brep, 'Fixture', { schema: 'AP214' }) });
-  // Also craft a doc matching real importedFile inch pattern (import + scale factor 25.4) with raw AP214 inch header replacement
-  const ap214InchStep = exportStep(brep, 'FixtureInch', { schema: 'AP214' }).replace(
-    /SI_UNIT\(\s*\.MILLI\.\s*,\s*\.METRE\.\s*\)/gi,
-    "CONVERSION_BASED_UNIT('INCH',#9999)SI_UNIT($,.METRE.)",
-  );
+  let doc = withNode(emptyDoc(), { kind: 'import', name: 'FixtureStep', step: stepMm });
   // Check stepLengthUnit on pure standard inch STEP statement
   const inchRefStep = "ISO-10303-21;\nDATA;\n#1=(LENGTH_UNIT()NAMED_UNIT(*)CONVERSION_BASED_UNIT('INCH',#2));\nENDSEC;\nEND-ISO-10303-21;";
-  void ap214InchStep;
 
   // Part doc with two bodies (Steel parametric boss + imported STEP + CM mesh) and locked inch Reference + Datum + Keepout
   doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] });
@@ -374,7 +381,7 @@ test('816: source/applied units, material/unresolved provenance, and Reference +
         at: { position: [10, 20, 0], rotation: [0, 0, 0] },
       }],
       datums: [{ id: 'dat-1', name: 'Base Datum', kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }],
-      keepouts: [{ id: 'ko-1', name: 'Probe Clearance', frame: 'xy', shape: { kind: 'box', size: [20, 20, 10] }, clearance: 2 }],
+      keepouts: [{ id: 'ko-1', name: 'Probe Clearance', frame: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, shape: { kind: 'box', size: [20, 20, 10] }, clearance: 2 }],
     },
   };
 
@@ -422,9 +429,11 @@ test('816: source/applied units, material/unresolved provenance, and Reference +
   assert.equal(reopened.doc.references?.keepouts[0].id, 'ko-1');
   assert.deepEqual(referenceUnitProvenance(reopened.doc.references!.references[0]), refProv);
 
-  for (let i = 0; i < evalBefore.bodies.length; i++) {
-    const beforeB = evalBefore.bodies[i];
-    const afterB = reopenedEval.bodies[i];
+  const beforeBodies: readonly BodyResult[] = evalBefore.bodies;
+  const afterBodies: readonly BodyResult[] = reopenedEval.bodies;
+  for (let i = 0; i < beforeBodies.length; i++) {
+    const beforeB: BodyResult = beforeBodies[i];
+    const afterB: BodyResult = afterBodies[i];
     assert.equal(afterB.key, beforeB.key);
     assert.deepEqual(afterB.ref, beforeB.ref);
     assert.equal(afterB.area, beforeB.area);
