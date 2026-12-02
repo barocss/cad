@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -22,9 +22,9 @@ class StdioMcpClient {
   private nextId = 1;
   private pending = new Map<number, { resolve: (r: RpcResponse) => void; reject: (e: Error) => void }>();
 
-  constructor(args: string[]) {
+  constructor(args: string[], cwd = REPO_ROOT) {
     this.proc = spawn(process.execPath, [BIN_PATH, 'mcp', '--structured', ...args], {
-      cwd: REPO_ROOT,
+      cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -281,6 +281,161 @@ test('Structured MCP E2E: initialize -> tools/list -> create -> modify -> check 
     } finally {
       await roundClient.close();
     }
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Structured MCP E2E (#1282): failed doc_create and doc_open preserve active unsaved and bound documents', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-cad-mcp-1282-')));
+  writeFileSync(join(dir, 'regular-file'), 'not a directory\n', 'utf8');
+  writeFileSync(join(dir, 'existing.bcad'), 'sentinel-do-not-overwrite\n', 'utf8');
+  writeFileSync(join(dir, 'corrupt.bcad'), '{"broken": true', 'utf8');
+
+  const client = new StdioMcpClient([], dir);
+  try {
+    await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1282-regression', version: '1.0.0' },
+    });
+    client.notify('notifications/initialized');
+
+    // 1. Create unsaved document and add a 40x30x10 mm box
+    const created = await client.callTool('doc_create', { units: 'mm' });
+    assert.equal(created.isError, false);
+    assert.equal(created.structuredContent.ok, true);
+    assert.equal(created.structuredContent.path, null);
+
+    const added = await client.callTool('feature_add', {
+      command: 'box',
+      values: { w: 40, d: 30, h: 10, x: 0, y: 0, z: 0 },
+    });
+    assert.equal(added.isError, false);
+    assert.equal(added.structuredContent.featureCount, 2);
+    assert.deepEqual(added.structuredContent.bodyKeys, ['b1']);
+
+    // 2. Capture baseline snapshot (1 body, 12000 mm^3)
+    const snapBeforeCall = await client.callTool('export_snapshot');
+    assert.equal(snapBeforeCall.isError, false);
+    const snapBefore = snapBeforeCall.structuredContent as {
+      ok: boolean;
+      document: { revision: string; digest: string };
+      totals: { bodyCount: number; volumeMm3: number; bboxMm: { min: number[]; max: number[] } };
+      snapshotSha256: string;
+    };
+    assert.equal(snapBefore.ok, true);
+    assert.equal(snapBefore.totals.bodyCount, 1);
+    assert.equal(snapBefore.totals.volumeMm3, 12000);
+    assert.deepEqual(snapBefore.totals.bboxMm, { min: [0, 0, 0], max: [40, 30, 10] });
+
+    // 3. Failed doc_create into an ordinary file path (mkdir EEXIST) must preserve the active unsaved box
+    const failedCreate = await client.callTool('doc_create', {
+      path: 'regular-file/refused.bcad',
+      units: 'mm',
+    });
+    assert.equal(failedCreate.isError, true);
+    assert.equal(failedCreate.structuredContent.ok, false);
+    const createRefusal = failedCreate.structuredContent.refusal as { code: string; message: string };
+    assert.equal(createRefusal.code, 'MCP_TOOL_ERROR');
+    assert.match(createRefusal.message, /EEXIST/);
+
+    const snapAfterFailedCreateCall = await client.callTool('export_snapshot');
+    assert.equal(snapAfterFailedCreateCall.isError, false);
+    const snapAfterFailedCreate = snapAfterFailedCreateCall.structuredContent as typeof snapBefore;
+    assert.equal(snapAfterFailedCreate.totals.bodyCount, 1);
+    assert.equal(snapAfterFailedCreate.totals.volumeMm3, 12000);
+    assert.equal(snapAfterFailedCreate.snapshotSha256, snapBefore.snapshotSha256);
+    assert.equal(snapAfterFailedCreate.document.revision, snapBefore.document.revision);
+    assert.equal(snapAfterFailedCreate.document.digest, snapBefore.document.digest);
+
+    // 4. Failed doc_create due to existing file without overwrite: true must also preserve active doc
+    const failedOverwrite = await client.callTool('doc_create', {
+      path: 'existing.bcad',
+      units: 'mm',
+    });
+    assert.equal(failedOverwrite.isError, true);
+    assert.equal((failedOverwrite.structuredContent.refusal as { code: string }).code, 'FILE_EXISTS');
+    assert.equal(readFileSync(join(dir, 'existing.bcad'), 'utf8'), 'sentinel-do-not-overwrite\n');
+
+    const snapAfterOverwriteCall = await client.callTool('export_snapshot');
+    assert.equal(snapAfterOverwriteCall.isError, false);
+    assert.equal((snapAfterOverwriteCall.structuredContent as typeof snapBefore).snapshotSha256, snapBefore.snapshotSha256);
+
+    // 5. Failed doc_open (missing file, corrupt document, and directory) must preserve active doc
+    for (const badOpenCase of [
+      { path: 'missing.bcad', expectedCode: 'DOCUMENT_NOT_FOUND' },
+      { path: 'corrupt.bcad', expectedCode: 'INVALID_DOCUMENT' },
+      { path: dir, expectedCode: 'INVALID_DOCUMENT' },
+    ]) {
+      const badOpen = await client.callTool('doc_open', { path: badOpenCase.path });
+      assert.equal(badOpen.isError, true);
+      assert.equal(badOpen.structuredContent.ok, false);
+      assert.equal((badOpen.structuredContent.refusal as { code: string }).code, badOpenCase.expectedCode);
+
+      const snapAfterBadOpen = await client.callTool('export_snapshot');
+      assert.equal(snapAfterBadOpen.isError, false);
+      assert.equal(
+        (snapAfterBadOpen.structuredContent as typeof snapBefore).snapshotSha256,
+        snapBefore.snapshotSha256,
+      );
+    }
+
+    // 5b. Failed doc_save and failed import_step must preserve active unsaved doc
+    const failedSave = await client.callTool('doc_save', { path: 'regular-file/refused-save.bcad' });
+    assert.equal(failedSave.isError, true);
+    assert.equal(failedSave.structuredContent.ok, false);
+    assert.equal((failedSave.structuredContent.refusal as { code: string }).code, 'MCP_TOOL_ERROR');
+
+    const failedImportMissing = await client.callTool('import_step', { path: 'missing.step' });
+    assert.equal(failedImportMissing.isError, true);
+    assert.equal((failedImportMissing.structuredContent.refusal as { code: string }).code, 'DOCUMENT_NOT_FOUND');
+
+    const failedImportInvalid = await client.callTool('import_step', { content: 'NOT-A-VALID-STEP' });
+    assert.equal(failedImportInvalid.isError, true);
+
+    const snapAfterOtherRefusals = await client.callTool('export_snapshot');
+    assert.equal(snapAfterOtherRefusals.isError, false);
+    assert.equal(
+      (snapAfterOtherRefusals.structuredContent as typeof snapBefore).snapshotSha256,
+      snapBefore.snapshotSha256,
+    );
+
+    // 6. Original unsaved box still saves cleanly to a valid path
+    const savedPath = join(dir, 'saved-box.bcad');
+    const saved = await client.callTool('doc_save', { path: 'saved-box.bcad' });
+    assert.equal(saved.isError, false);
+    assert.equal(saved.structuredContent.ok, true);
+    assert.equal(saved.structuredContent.path, savedPath);
+    assert.equal(saved.structuredContent.revision, snapBefore.document.revision);
+    assert.equal(saved.structuredContent.digest, snapBefore.document.digest);
+
+    // 7. Failed doc_create / doc_open after binding docPath preserves bound docPath and document
+    const failedCreateBound = await client.callTool('doc_create', {
+      path: 'regular-file/refused-bound.bcad',
+      units: 'mm',
+    });
+    assert.equal(failedCreateBound.isError, true);
+
+    const failedOpenBound = await client.callTool('doc_open', { path: 'corrupt.bcad' });
+    assert.equal(failedOpenBound.isError, true);
+
+    const savedImplicit = await client.callTool('doc_save');
+    assert.equal(savedImplicit.isError, false);
+    assert.equal(savedImplicit.structuredContent.path, savedPath);
+
+    // 8. Reopening saved-box.bcad in a fresh session matches the original 40x30x10 snapshot hash
+    const diskSnap = await client.callTool('export_snapshot', { path: savedPath });
+    assert.equal(diskSnap.isError, false);
+    const diskSnapContent = diskSnap.structuredContent as typeof snapBefore;
+    assert.equal(diskSnapContent.totals.bodyCount, 1);
+    assert.equal(diskSnapContent.totals.volumeMm3, 12000);
+    assert.equal(diskSnapContent.snapshotSha256, snapBefore.snapshotSha256);
+
+    const diskCheck = await client.callTool('check', { path: savedPath });
+    assert.equal(diskCheck.isError, false);
+    assert.equal(diskCheck.structuredContent.ok, true);
   } finally {
     await client.close();
     rmSync(dir, { recursive: true, force: true });
