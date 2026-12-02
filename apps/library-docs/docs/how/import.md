@@ -228,8 +228,9 @@ parameters are packed into 64 columns, every number in its shortest exact decima
     frustum, a sphere, a cylinder with a pocket across from its seam, a prism with an extruded B-spline side and a
     revolved B-spline profile. Each is valid, with the expected face names (`wall#1`, `wall#2` …) and volume within
     5 × 10⁻⁴, no closed edges, and is valid again when written and read back. Imported bodies take a hole, a fillet and
-    a chamfer. Unsupported `OFFSET_SURFACE` bases are refused as `CAPABILITY`; a hole across the seam and a profile off its axis plane
-    are refused by name.
+    a chamfer. Supported `OFFSET_SURFACE` bases, `VERTEX_LOOP` pole/apex bounds, seam-crossing holes, spline edge
+    splits, `TRIMMED_CURVE` spline trims and once-round swept/revolution carriers import cleanly; unsupported bases,
+    pinholes, folds and separated boundaries are refused by name.
   - *a STEP file with several solids: one body by default, each solid its own part with each*.
   - *curved bodies read back from STEP keep their exact volume*: a torus, a bent pipe, a torus joined to a rod, to
     10⁻⁹ by quadrature over the read surfaces.
@@ -246,29 +247,22 @@ parameters are packed into 64 columns, every number in its shortest exact decima
   a file it cannot read is refused*.
 - `packages/barocss-cad-model/test/step-units.test.ts`: millimetres, metres and inches declared, and none.
 
-No test file yet uses an `EDGE_CURVE` or a `FACE_BOUND` flag of `.F.`, an `ELLIPSE`, a `TOROIDAL_SURFACE` written by
-another system, a `TRIMMED_CURVE` or a `FACE_SURFACE`. The orientation figure's eight cases were run by hand on the
-built kernel.
+Tests now cover `EDGE_CURVE` / `FACE_BOUND` `.F.` orientation flags, `ELLIPSE`, `TOROIDAL_SURFACE`, `TRIMMED_CURVE`
+B-spline trims, `FACE_SURFACE`, `OPEN_SHELL` / `ORIENTED_OPEN_SHELL`, `VERTEX_LOOP`, seam-crossing holes, spline edge
+splits, nonzero cone / torus / NURBS `OFFSET_SURFACE` bases, and once-round swept/revolution carriers.
 
 ## Limits
 
-- **Refused by name**, as a `BrepError` with code `INPUT` and the message `STEP: …`. The part's `import` feature
-  reports a message saying *not supported* as `CAPABILITY`, anything else as `INPUT`:
-  - other surfaces, curves, edges, faces, shells, and bounds that are not edge loops;
-  - `OFFSET_SURFACE` except one level over a direct plane or cylinder, with analytically checked line/conic
-    boundaries for planes and coaxial circle/axis-parallel line boundaries for cylinders, or the literal-zero offset
-    of a supported regular cone frustum. Nested offsets, other boundary families and collapsed or crossed cylinder
-    offsets remain unsupported. Offset distance follows the
-    basis normal; face orientation and the informational `self_intersect` flag do not change that sign.
-    Reductions whose normalization/arithmetic error leaves no tolerance budget are refused;
-  - a hole across a seam, and holes that leave no angle to cut;
-  - a B-spline edge that a seam cut or a closed edge would have to split;
-  - a face once round a swept circle, a face of revolution bounded by two meridians only, and a face once round
-    without a seam;
+- **Refused by name**, as a `BrepError` with code `INPUT` (or `GEOMETRY` for proved boundary separation) and message
+  `STEP: …`. The part's `import` feature reports a message saying *not supported* as `CAPABILITY`:
+  - unsupported surface/curve entities, nested offsets, binary64 cone-offset underflow tokens, collapsed or pinched
+    offsets, curvature-folding NURBS offsets (`[OFFSET_FOLDS]`), missed approximation budgets
+    (`[APPROX_TOLERANCE_NOT_MET]`), and separated offset boundaries;
+  - non-singular `VERTEX_LOOP` pinholes (on planes, cylinders, non-pinched toruses, extrusions, or interior B-spline points);
+  - un-splittable seam-grazing holes (orthogonal single crossings or disconnected hole cuts);
   - a profile of revolution off a plane through its axis, on the axis, or a line square to it;
   - a file with no DATA section or no solid.
-- **Not read:** the file's length units (Studio scales lengths), the product structure and assemblies, colours, layers
-  and PMI. See [Angles](#4-units-tolerances-and-repair) for the supported cone unit. A void's `ORIENTED_CLOSED_SHELL`
-  flag and a trimmed curve's trim parameters are not applied.
+- **Not read:** colours, layers and PMI. Length units, multi-level assemblies, void `ORIENTED_CLOSED_SHELL` orientation,
+  `OPEN_SHELL` / `ORIENTED_OPEN_SHELL` surface models, cone radian units and `TRIMMED_CURVE` parameter trims are read.
 - **No healing:** faces are not sewn and gaps are not closed, except that each curve's ends are set to its vertices.
 - **IGES** is read only as the kernel's writer writes it: curves and surfaces, never a solid.

@@ -25,13 +25,15 @@ import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { classifyPointInFacets } from '../mesh/facet-bvh.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, surfaceEvaluator, validateCurve, validateSurface } from '../core/math.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { CadNurbsLimits } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
-import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type OffsetSupport } from './step-offset-internal.js';
+import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type ConeOffsetSupport, type OffsetSupport, type TorusOffsetSupport } from './step-offset-internal.js';
+import { buildNurbsOffsetSurface, checkNurbsOffsetBoundary, type NurbsOffsetSurfaceResult } from './step-nurbs-offset-internal.js';
+import { periodicCoords, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
 import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement } from './step-assembly-graph-internal.js';
 import { chooseSplitParameter, rankSplitCandidates, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
@@ -560,8 +562,9 @@ function geoPart(g: Geo, u0: number, u1: number, p: Point, q: Point): Geo {
   if (g.kind === 'line') return { kind: 'line', p, q };
   if (g.kind === 'conic') return { ...g, t0: g.t0 + g.sweep * u0, sweep: g.sweep * (u1 - u0) };
   const [t0, t1] = curveDomain(g.c);
-  const a = t0 + (t1 - t0) * u0;
-  const b = t0 + (t1 - t0) * u1;
+  const a = Math.max(t0, Math.min(t1, t0 + (t1 - t0) * u0));
+  const b = Math.max(t0, Math.min(t1, t0 + (t1 - t0) * u1));
+  if (!(b - a > 1e-13 * (t1 - t0))) refuse('cannot split a B-spline edge at a zero-length interval');
   const trimmed = trimCurveDomainExact(g.c, a, b, `${g.c.id}_p`);
   trimmed.controlPoints[0] = [p[0], p[1], p[2]];
   trimmed.controlPoints[trimmed.controlPoints.length - 1] = [q[0], q[1], q[2]];
@@ -592,15 +595,7 @@ function reverseCurve(c: Curve): Curve {
 }
 
 /** A surface's natural coordinates of a point (u: angle about the axis; v: height or latitude). */
-function natural(sd: SurfDef, p: Point): [number, number] {
-  if (sd.kind === 'plane' || sd.kind === 'bspline' || sd.kind === 'extrusion') return [0, 0];
-  if (sd.kind === 'revolution') { const d = sub(p, sd.f.o); return [Math.atan2(dot(d, sd.f.y), dot(d, sd.f.x)), dot(d, sd.f.z)]; }
-  const d = sub(p, sd.f.o), u = Math.atan2(dot(d, sd.f.y), dot(d, sd.f.x)), h = dot(d, sd.f.z), rho = Math.hypot(dot(d, sd.f.x), dot(d, sd.f.y));
-  if (sd.kind === 'cylinder' || sd.kind === 'cone') return [u, h];
-  if (sd.kind === 'sphere') return [u, Math.atan2(h, rho)];
-  return [u, Math.atan2(h, rho - sd.R)];
-}
-const periodic = (sd: SurfDef) => sd.kind === 'cylinder' || sd.kind === 'cone' || sd.kind === 'sphere' || sd.kind === 'torus' || sd.kind === 'revolution';
+const natural = (sd: SurfDef, p: Point, overrideFrame?: Frame): [number, number] => periodicCoords(sd, p, overrideFrame);
 
 // Swept curves.
 const sweptAt = (w: Swept, t: number): Point => w.kind === 'curve' ? evaluateCurve(w.c, t) : add(w.f.o, add(scale(w.f.x, w.a * Math.cos(t)), scale(w.f.y, w.b * Math.sin(t))));
@@ -640,28 +635,51 @@ function sweptCoords(sd: Extract<SurfDef, { kind: 'extrusion' } | { kind: 'revol
   const f = sd.f, q = sub(p, f.o), h = dot(q, f.z), rho = Math.hypot(dot(q, f.x), dot(q, f.y)), m = add(f.o, add(scale(f.x, rho), scale(f.z, h)));
   return [nearestOn(sd.swept, x => len(sub(x, m))), Math.atan2(dot(q, f.y), dot(q, f.x))];
 }
-/** The smallest arc holding these angles (by the widest gap between them): its start and span. */
-function arcHolding(angles: number[]): { start: number; span: number; ties: boolean } {
-  const a = [...new Set(angles.map(wrap))].sort((x, y) => x - y);
-  const gaps = a.map((x, i) => ({ size: i ? x - a[i - 1] : x + TAU - a[a.length - 1], start: x })).sort((x, y) => y.size - x.size);
-  return { start: gaps[0].start, span: TAU - gaps[0].size, ties: gaps.length > 1 && gaps[0].size - gaps[1].size < 1e-6 };
-}
 /** A surface swept by a curve over the face's extent (its points `pts`), parametrized as STEP has it. */
-function sweptPatch(sd: Extract<SurfDef, { kind: 'extrusion' } | { kind: 'revolution' }>, pts: readonly Point[], id: string, name: string): Surface {
+function sweptPatch(
+  sd: Extract<SurfDef, { kind: 'extrusion' } | { kind: 'revolution' }>,
+  pts: readonly Point[],
+  rings: readonly (readonly Point[])[],
+  same: boolean,
+  id: string,
+  name: string,
+): Surface {
   const coords = pts.map(p => sweptCoords(sd, p)), w = sd.swept;
   // The swept curve: a B-spline whole; a conic over the arc holding the face (a little more).
   let K: Curve;
   if (w.kind === 'curve') K = w.c;
-  else { const h = arcHolding(coords.map(c => c[0])), m = Math.min(1e-3, (TAU - h.span) / 4); if (h.span > TAU - 1e-6) refuse(`a face once round a swept circle is not supported yet (${name})`); K = sweptCurve(w, h.start - m, h.start + h.span + m); }
+  else {
+    const h = resolveCircularGap(coords.map(c => c[0]), rings, same, (start, span) => {
+      const mid = start + span / 2;
+      const dx = add(scale(w.f.x, -w.a * Math.sin(mid)), scale(w.f.y, w.b * Math.cos(mid)));
+      if (sd.kind === 'extrusion') return unit(cross(dx, sd.d));
+      const p = sweptAt(w, mid), q = sub(p, sd.f.o);
+      const revU = cross(sd.f.z, sub(q, scale(sd.f.z, dot(q, sd.f.z))));
+      return len(revU) > 1e-12 ? unit(cross(revU, dx)) : unit(dx);
+    });
+    const m = Math.min(1e-3, (TAU - h.span) / 4);
+    if (h.span > TAU - 1e-6) refuse(`a face once round a swept circle is not supported yet (${name})`);
+    K = sweptCurve(w, h.start - m, h.start + h.span + m);
+  }
   const cps = K.controlPoints as Point[];
   if (sd.kind === 'extrusion') {
     const vs = coords.map(c => c[1]), lo = Math.min(...vs), hi = Math.max(...vs), pad = Math.max(1e-6, 0.01 * (hi - lo)), v0 = lo - pad, v1 = hi + pad;
     return { kind: 'surface', id, degreeU: K.degree, degreeV: 1, knotsU: [...K.knots], knotsV: [0, 0, 1, 1], controlPoints: cps.map(P => [add(P, scale(sd.d, v0)), add(P, scale(sd.d, v1))]), weights: K.weights.map(x => [x, x]) };
   }
-  const h = arcHolding(coords.map(c => c[1]));
-  if (h.ties) refuse(`a face of revolution bounded by two meridians only is not supported yet (${name})`);
+  const f = sd.f;
+  const h = resolveCircularGap(coords.map(c => c[1]), rings, same, (start, span) => {
+    const midAngle = start + span / 2;
+    const [k0, k1] = curveDomain(K), km = (k0 + k1) / 2, eps = 1e-4 * Math.max(1, k1 - k0);
+    const pMid = evaluateCurve(K, km), dv = sub(evaluateCurve(K, Math.min(k1, km + eps)), evaluateCurve(K, Math.max(k0, km - eps)));
+    const rad = sub(pMid, f.o), rhoVec = add(scale(f.x, Math.cos(midAngle)), scale(f.y, Math.sin(midAngle)));
+    const pOn = add(f.o, add(scale(f.z, dot(rad, f.z)), scale(rhoVec, dot(rad, f.x))));
+    const du = cross(f.z, sub(pOn, f.o));
+    const dvRot = add(scale(f.z, dot(dv, f.z)), scale(rhoVec, dot(dv, f.x)));
+    const nVec = cross(du, dvRot);
+    return len(nVec) > 1e-12 ? unit(nVec) : [0, 0, 0];
+  });
   if (h.span > TAU - 1e-6) refuse(`a face of revolution going once round without a seam is not supported (${name})`);
-  const m = Math.min(1e-3, (TAU - h.span) / 4), f = sd.f;
+  const m = Math.min(1e-3, (TAU - h.span) / 4);
   const ring = conicCurve({ kind: 'conic', f: { o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, a: 1, b: 1, t0: h.start - m, sweep: h.span + 2 * m }, 'r');
   // Each control point turns on its own circle: its radial part along the ring's (cos, sin)/w points.
   const at = (r: Point, P: Point): Point => { const q = sub(P, f.o), x = dot(q, f.x), z = dot(q, f.z); return add(f.o, add(scale(f.z, z), add(scale(f.x, x * r[0]), scale(f.y, x * r[1])))); };
@@ -884,7 +902,7 @@ function assertConeIdentityRepresentation(surface: Surface): void {
 interface IEdge { id: string; geo: Geo; v: [string, string]; name?: string }
 interface IUse { edge: string; fwd: boolean }
 interface ILoop { outer: boolean; uses: IUse[] }
-interface IFace { id: string; sd: SurfDef; same: boolean; loops: ILoop[]; name?: string }
+interface IFace { id: string; sd: SurfDef; same: boolean; loops: ILoop[]; vertexPoles?: string[]; effectiveFrame?: Frame; name?: string }
 
 /** Read an AXIS2_PLACEMENT_3D reference into a right-handed orthonormal frame. */
 export function stepFrameOf(data: ReadonlyMap<number, Entity>, v: unknown): Frame {
@@ -1001,6 +1019,17 @@ export interface StepPatchSplitReport {
   readonly maxSurfacePoles: number;
   readonly splits: readonly StepPatchSplitEntry[];
 }
+export interface StepOffsetApproximationEntry {
+  readonly faceId: string;
+  readonly faceName?: string;
+  readonly basisType: string;
+  readonly distance: number;
+  readonly maxDeviationMM: number;
+  readonly targetMM: number;
+  readonly polesU: number;
+  readonly polesV: number;
+  readonly exact: false;
+}
 export interface StepImportOptions {
   readonly id?: string;
   readonly signal?: AbortSignal;
@@ -1058,27 +1087,34 @@ export function importStep(
   return importStepWithReport(source, options).brep;
 }
 
-/** Reads the solids of a STEP file together with any optional knot-insertion patch-split report. */
+/** Reads the solids of a STEP file together with any optional knot-insertion patch-split report and disclosed offset approximations. */
 export function importStepWithReport(
   source: string,
   options: StepImportOptions = {},
-): { readonly brep: Brep; readonly splitReport: StepPatchSplitReport | null } {
+): {
+  readonly brep: Brep;
+  readonly splitReport: StepPatchSplitReport | null;
+  readonly offsetApproximations: readonly StepOffsetApproximationEntry[];
+} {
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
+  const offsetApproximations: StepOffsetApproximationEntry[] = [];
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source), id = options.id ?? 'step';
     if (hasStepAssemblyStructure(data)) {
       const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
-      const cache = new Map<number, Brep | null>();
-      const defBrep = (key: number): Brep | null => {
+      const cache = new Map<number, { brep: Brep; approx: StepOffsetApproximationEntry[] } | null>();
+      const defBrep = (key: number): { brep: Brep; approx: StepOffsetApproximationEntry[] } | null => {
         throwIfCancelled();
         if (cache.has(key)) return cache.get(key)!;
         const node = graph.nodes.get(key)!;
         if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
-        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector);
-        cache.set(key, b);
-        return b;
+        const approx: StepOffsetApproximationEntry[] = [];
+        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector, approx);
+        const entry = { brep: b, approx };
+        cache.set(key, entry);
+        return entry;
       };
       const placed: Brep[] = [];
       let occIndex = 0;
@@ -1091,8 +1127,15 @@ export function importStepWithReport(
         const own = defBrep(key);
         if (own) {
           const suffix = occIndex++;
-          const moved = transformBrep(own, { matrix: world.matrix, offset: world.offset });
-          placed.push(suffix === 0 ? moved : prefixBrepIds(moved, `i${suffix}_`));
+          const moved = transformBrep(own.brep, { matrix: world.matrix, offset: world.offset });
+          if (suffix === 0) {
+            placed.push(moved);
+            offsetApproximations.push(...own.approx);
+          } else {
+            const pfx = `i${suffix}_`;
+            placed.push(prefixBrepIds(moved, pfx));
+            for (const item of own.approx) offsetApproximations.push({ ...item, faceId: `${pfx}${item.faceId}` });
+          }
         }
         for (const occ of node.occurrences) visit(occ.childKey, composeStepPlacement(world, occ.placement));
       };
@@ -1101,13 +1144,13 @@ export function importStepWithReport(
       reportStageProgress('Complete', totalDefs, totalDefs);
       return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
-    const result = importStepSolidsFromData(data, id, undefined, collector);
+    const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations);
     reportStageProgress('Complete', 1, 1);
     return result;
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  return { brep, splitReport };
+  return { brep, splitReport, offsetApproximations };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
@@ -1116,6 +1159,7 @@ export function importStepSolidsFromData(
   id: string,
   filter?: { readonly solids?: ReadonlySet<number>; readonly meshes?: ReadonlySet<number> },
   splitCollector?: SplitCollector,
+  offsetApproximations?: StepOffsetApproximationEntry[],
 ): Brep {
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
@@ -1188,29 +1232,62 @@ export function importStepSolidsFromData(
   const generatedEdges = new Set<string>();
   const isCurveWrapper = (e: Entity): boolean =>
     e.type === 'SURFACE_CURVE' || e.type === 'SEAM_CURVE' || e.type === 'TRIMMED_CURVE';
-  const curveEntity = (source: Value): Entity => {
-    let ref = source, e = get(ref);
+  const unwrapChain = (source: Value): { e: Entity; trimmed?: Entity } => {
+    let ref = source, e = get(ref), trimmed: Entity | undefined;
     let seen: Set<Entity> | undefined;
     while (isCurveWrapper(e)) {
       seen ??= new Set();
       if (seen.has(e)) refuse(`cyclic curve wrapper #${refNo(ref)} (${e.type})`);
       seen.add(e);
+      if (e.type === 'TRIMMED_CURVE') trimmed = e;
       ref = e.args[1];
       e = get(ref);
     }
-    return e;
+    return { e, trimmed };
   };
-  const offsetCurveEntity = (raw: Entity, coneIdentity = false): Entity => {
-    const seen = new Set<Entity>(); let e = raw;
+  const offsetCurveChain = (raw: Entity, coneIdentity = false): { e: Entity; trimmed?: Entity } => {
+    const seen = new Set<Entity>();
+    let e = raw, trimmed: Entity | undefined;
     while (isCurveWrapper(e)) {
       if (seen.has(e) || seen.size >= 32) refuse('OFFSET_SURFACE boundary wrapper cycle or depth is not supported yet');
       if (coneIdentity) coneWrapper(e);
-      seen.add(e); e = get(e.args[1]);
+      if (e.type === 'TRIMMED_CURVE') trimmed = e;
+      seen.add(e);
+      e = get(e.args[1]);
     }
-    return e;
+    return { e, trimmed };
+  };
+  const offsetCurveEntity = (raw: Entity, coneIdentity = false): Entity => offsetCurveChain(raw, coneIdentity).e;
+  const trimParam = (trimList: Value): number | undefined => {
+    if (!Array.isArray(trimList)) return undefined;
+    for (const item of trimList) {
+      if (item && typeof item === 'object' && 'type' in item && item.type === 'PARAMETER_VALUE' && Array.isArray(item.args) && typeof item.args[0] === 'number' && Number.isFinite(item.args[0])) {
+        return item.args[0];
+      }
+    }
+    return undefined;
+  };
+  const applyBsplineTrim = (c: Curve, trimmed: Entity | undefined, a?: Point, b?: Point): Curve => {
+    if (!trimmed || trimmed.args.length < 5) return c;
+    const t1 = trimParam(trimmed.args[2]), t2 = trimParam(trimmed.args[3]);
+    if (t1 === undefined || t2 === undefined || Math.abs(t2 - t1) <= 1e-13) return c;
+    const [dom0, dom1] = curveDomain(c), tLo = Math.min(t1, t2), tHi = Math.max(t1, t2), eps = 1e-12 * (dom1 - dom0);
+    if (tLo < dom0 - eps || tHi > dom1 + eps) return c;
+    const senseAgree = trimmed.args[4] && typeof trimmed.args[4] === 'object' && 'enum' in trimmed.args[4] ? (trimmed.args[4] as { enum: string }).enum !== 'F' : true;
+    const pLo = Math.max(dom0, tLo), pHi = Math.min(dom1, tHi);
+    const subCurve = (pLo <= dom0 + eps && pHi >= dom1 - eps) ? c : trimCurveDomainExact(c, pLo, pHi, `${c.id}_tr`);
+    const forwardInDir = (t2 >= t1) === senseAgree;
+    const oriented = forwardInDir ? subCurve : reverseCurve(subCurve);
+    if (a && b) {
+      const [o0, o1] = curveDomain(oriented);
+      const errTrim = len(sub(evaluateCurve(oriented, o0), a)) + len(sub(evaluateCurve(oriented, o1), b));
+      const errFull = len(sub(evaluateCurve(c, dom0), a)) + len(sub(evaluateCurve(c, dom1), b));
+      if (errFull < 1e-6 && errTrim > errFull + 1e-6) return c;
+    }
+    return oriented;
   };
   const geoOf = (source: Value, a: Point, b: Point, same: boolean): Geo => {
-    const e = trackOffsets ? offsetCurveEntity(get(source)) : curveEntity(source);
+    const { e, trimmed } = trackOffsets ? offsetCurveChain(get(source)) : unwrapChain(source);
     if (e.type === 'LINE') return { kind: 'line', p: a, q: b };
     if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') {
       const f = frameOf(e.args[1]), ra = num(e.args[2]), rb = e.type === 'ELLIPSE' ? num(e.args[3]) : ra;
@@ -1220,9 +1297,10 @@ export function importStepSolidsFromData(
       if (Math.abs(sweep) <= 1e-12) sweep = same ? TAU : -TAU; // a closed edge goes once round
       return { kind: 'conic', f, a: ra, b: rb, t0, sweep };
     }
-    const c = bsplineOf(e);
-    if (!c) return refuse(`${e.type} curves are not supported yet`);
-    return { kind: 'curve', c: same ? c : reverseCurve(c) };
+    const rawCurve = bsplineOf(e);
+    if (!rawCurve) return refuse(`${e.type} curves are not supported yet`);
+    const c = same ? applyBsplineTrim(rawCurve, trimmed, a, b) : reverseCurve(applyBsplineTrim(rawCurve, trimmed, b, a));
+    return { kind: 'curve', c };
   };
   function bsplineOf(e: Entity): Curve | null {
     let c: Curve | null = null;
@@ -1239,16 +1317,17 @@ export function importStepSolidsFromData(
     }
     return c;
   }
-  /** A swept curve; a line gives an analytic surface instead (a plane, cylinder or cone), or null. */
+  /** A swept curve; a line gives an analytic surface instead (a plane, cylinder or cone). */
   const sweptOf = (source: Value): Swept | { line: Point; dir: Point } => {
-    const e = curveEntity(source);
+    const { e, trimmed } = unwrapChain(source);
     if (e.type === 'LINE') return { line: pointOf(e.args[1]), dir: dirOf(get(e.args[2]).args[1]) };
     if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') { const ra = num(e.args[2]); return { kind: 'conic', f: frameOf(e.args[1]), a: ra, b: e.type === 'ELLIPSE' ? num(e.args[3]) : ra }; }
-    const c = bsplineOf(e);
-    if (!c) return refuse(`surfaces swept by ${e.type} curves are not supported yet`);
-    return { kind: 'curve', c };
+    const rawCurve = bsplineOf(e);
+    if (!rawCurve) return refuse(`surfaces swept by ${e.type} curves are not supported yet`);
+    return { kind: 'curve', c: applyBsplineTrim(rawCurve, trimmed) };
   };
-  const offsetPrimitive = (edge: Entity, sphere = false, coneIdentity = false): void => {
+  type OffsetBasisKind = 'plane' | 'cylinder' | 'sphere' | 'cone' | 'torus' | 'bspline';
+  const offsetPrimitive = (edge: Entity, basisKind: OffsetBasisKind, coneIdentity = false): void => {
     if (coneIdentity) coneEdge(edge, get);
     if (edge.args.length !== 5) refuse('OFFSET_SURFACE source EDGE_CURVE requires five attributes');
     for (let i = 1; i <= 2; i++) {
@@ -1258,7 +1337,8 @@ export function importStepSolidsFromData(
     }
     const raw = offsetCurveEntity(get(edge.args[3]), coneIdentity), sense = edge.args[4];
     if (coneIdentity) conePrimitive(raw, get);
-    if (sphere && raw.type !== 'CIRCLE') refuse(`OFFSET_SURFACE spherical boundary ${raw.type} is not supported yet`);
+    if ((basisKind === 'sphere' || basisKind === 'torus') && raw.type !== 'CIRCLE') refuse(`OFFSET_SURFACE ${basisKind === 'sphere' ? 'spherical' : 'toroidal'} boundary ${raw.type} is not supported yet`);
+    if (basisKind === 'cone' && raw.type !== 'LINE' && raw.type !== 'CIRCLE') refuse(`OFFSET_SURFACE conical boundary ${raw.type} is not supported yet`);
     if (!sense || typeof sense !== 'object' || !('enum' in sense) || sense.enum !== 'T' && sense.enum !== 'F') refuse('OFFSET_SURFACE source EDGE_CURVE same_sense must be BOOLEAN');
     if (raw.type === 'LINE') {
       offsetPoint(raw.args[1]); const v = get(raw.args[2]);
@@ -1267,12 +1347,14 @@ export function importStepSolidsFromData(
     } else if (raw.type === 'CIRCLE' || raw.type === 'ELLIPSE') {
       offsetFrameOf(raw.args[1]);
       for (let i = 2; i < (raw.type === 'CIRCLE' ? 3 : 4); i++) if (typeof raw.args[i] !== 'number' || !Number.isFinite(raw.args[i]) || !(raw.args[i] as number > 0)) refuse('OFFSET_SURFACE source conic requires finite positive radii');
-    } else refuse(`OFFSET_SURFACE boundary ${raw.type} is not supported yet`);
+    } else if (!(basisKind === 'bspline' && bsplineOf(raw) !== null)) {
+      refuse(`OFFSET_SURFACE boundary ${raw.type} is not supported yet`);
+    }
   };
-  const edgeOf = (v: Value, offset = false, sphere = false, coneIdentity = false): IEdge => {
+  const edgeOf = (v: Value, offsetBasis?: OffsetBasisKind, coneIdentity = false): IEdge => {
     const n = refNo(v), eid = `${id}_e${n}`; let x = edges.get(eid);
     const e = get(v); if (e.type !== 'EDGE_CURVE') refuse(`${e.type} edges are not supported`);
-    if (offset) offsetPrimitive(e, sphere, coneIdentity);
+    if (offsetBasis) offsetPrimitive(e, offsetBasis, coneIdentity);
     if (x) return x;
     const a = vertexOf(e.args[1]), b = vertexOf(e.args[2]);
     x = { id: eid, geo: geoOf(e.args[3], points.get(a)!, points.get(b)!, flag(e.args[4])), v: [a, b], ...(e.args[0] ? { name: e.args[0] as string } : {}) };
@@ -1281,8 +1363,37 @@ export function importStepSolidsFromData(
   };
 
   // Surfaces.
+  // File distance accuracy is scanned upfront so NURBS offset fitting uses declared model precision when present.
+  let accuracy = 0;
+  for (const e of data.values()) {
+    if (e.type === 'UNCERTAINTY_MEASURE_WITH_UNIT' && e.args[2] === 'distance_accuracy_value') {
+      const m = e.args[0] as { type?: string; args?: Value[] } | number;
+      const x = typeof m === 'number' ? m : Array.isArray(m?.args) ? m.args[0] as number : NaN;
+      if (Number.isFinite(x)) accuracy = Math.max(accuracy, x);
+    }
+  }
+  interface NurbsOffsetMeta { readonly result: NurbsOffsetSurfaceResult; readonly basisType: string; readonly distance: number }
   const offsetDefinitions = new Set<SurfDef>(), offsetPatches = new Map<Surface, OffsetSupport>();
+  const offsetBasisKinds = new Map<SurfDef, OffsetBasisKind>();
+  const nurbsOffsets = new Map<SurfDef, NurbsOffsetMeta>(), nurbsOffsetPatches = new Map<Surface, NurbsOffsetMeta>();
   const coneIdentities = new Set<SurfDef>(), coneIdentityPatches = new WeakSet<Surface>();
+  const bsplineSurfaceOf = (e: Entity): Surface | null => {
+    let s: Surface | null = null;
+    if (e.type === 'B_SPLINE_SURFACE_WITH_KNOTS') {
+      const g = e.args, rows = list(g[3]).map(r => list(r).map(pointOf));
+      s = { kind: 'surface', id: 's', degreeU: num(g[1]), degreeV: num(g[2]), controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num)), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num)), weights: rows.map(r => r.map(() => 1)) };
+    } else {
+      const spline = splineParts(e, 'SURFACE');
+      if (spline) {
+        const { base: bs, knots: kn, weights: w } = spline, rows = list(bs[2]).map(r => list(r).map(pointOf));
+        s = { kind: 'surface', id: 's', degreeU: num(bs[0]), degreeV: num(bs[1]), controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num)), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num)), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
+      }
+    }
+    if (s) {
+      try { validateSurface(s); } catch (err) { refuse((err as Error).message); }
+    }
+    return s;
+  };
   const surfDefOf = (e: Entity, solid: number): SurfDef => {
     if (e.type === 'OFFSET_SURFACE') {
       if (e.args.length !== 4 || typeof e.args[0] !== 'string' || typeof e.args[2] !== 'number' || !Number.isFinite(e.args[2])) refuse('OFFSET_SURFACE requires a string name, finite numeric distance and four attributes');
@@ -1299,32 +1410,69 @@ export function importStepSolidsFromData(
         offsetFrameOf(base.args[1]); // Validate, but retain the legacy construction's normalization order.
         const sd: Extract<SurfDef, { kind: 'cone' }> = { kind: 'cone', f: frameOf(base.args[1]), r: num(base.args[2]), tan: Math.tan(num(base.args[3])) };
         if (!Number.isFinite(sd.tan) || !(sd.tan > 0)) coneIdentityUnsupported('the cone slope is not finite and positive');
-        offsetDefinitions.add(sd); coneIdentities.add(sd); return sd;
+        offsetDefinitions.add(sd); offsetBasisKinds.set(sd, 'cone'); coneIdentities.add(sd); return sd;
       }
-      if (base.type !== 'PLANE' && base.type !== 'CYLINDRICAL_SURFACE' && base.type !== 'SPHERICAL_SURFACE') refuse(`OFFSET_SURFACE basis ${base.type} is not supported yet (direct plane, cylinder or sphere only)`);
-      if (base.args.length !== (base.type === 'PLANE' ? 2 : 3)) refuse('OFFSET_SURFACE basis has invalid attributes');
-      const f = offsetFrameOf(base.args[1]), distance = e.args[2] as number;
-      const input = { origin: f.o, axis: offsetAxes.get(f)!, distance }; let sd: OffsetSupport;
-      if (base.type === 'PLANE') {
-        const o = add(f.o, scale(f.z, distance));
-        if (!o.every(Number.isFinite)) refuse('OFFSET_SURFACE plane origin is not finite');
-        sd = { kind: 'plane', f: { ...f, o }, input };
-      } else if (base.type === 'SPHERICAL_SURFACE') {
-        const value = base.args[2];
-        if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) refuse('OFFSET_SURFACE sphere basis radius must be finite and positive');
-        const r = value as number, result = r + distance;
-        if (!Number.isFinite(result) || !(result > 0)) refuse('OFFSET_SURFACE sphere radius at or beyond collapse is not supported yet');
-        sd = { kind: 'sphere', f, r: result, input: { ...input, radius: r } };
-      } else {
-        const value = base.args[2];
-        if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) refuse('OFFSET_SURFACE cylinder basis radius must be finite and positive');
-        const r = value as number;
-        const result = r + distance;
-        if (!Number.isFinite(result) || !(result > 0)) refuse('OFFSET_SURFACE cylinder radius at or beyond collapse is not supported yet');
-        sd = { kind: 'cylinder', f, r: result, input: { ...input, radius: r } };
+      const distance = e.args[2] as number;
+      if (base.type === 'CONICAL_SURFACE') {
+        if (distance === 0) refuse('OFFSET_SURFACE basis CONICAL_SURFACE is not supported yet (nonzero distance underflowed to zero in binary64)');
+        requireRadianCone(solid);
+        if (base.args.length !== 4) refuse('OFFSET_SURFACE basis has invalid attributes');
+        const f = offsetFrameOf(base.args[1]), radiusVal = base.args[2], angleVal = base.args[3];
+        if (typeof radiusVal !== 'number' || !Number.isFinite(radiusVal) || !(radiusVal > 0)) return refuse('OFFSET_SURFACE cone basis radius must be finite and positive');
+        if (typeof angleVal !== 'number' || !Number.isFinite(angleVal) || !(angleVal > 0 && angleVal < Math.PI / 2)) return refuse('OFFSET_SURFACE cone basis semi-angle must lie in (0, pi/2)');
+        const radius = radiusVal, angle = angleVal;
+        const tan = Math.tan(angle), result = radius + distance / Math.cos(angle);
+        if (!Number.isFinite(tan) || !(tan > 0) || !Number.isFinite(result)) refuse('OFFSET_SURFACE cone offset geometry is not finite');
+        const sd: ConeOffsetSupport = { kind: 'cone', f, r: result, tan, input: { origin: f.o, axis: offsetAxes.get(f)!, distance, radius, angle } };
+        offsetDefinitions.add(sd); offsetBasisKinds.set(sd, 'cone'); return sd;
       }
-      // self_intersect is advisory; ADVANCED_FACE.same_sense does not change the offset sign.
-      offsetDefinitions.add(sd); return sd;
+      if (base.type === 'TOROIDAL_SURFACE') {
+        if (base.args.length !== 4) refuse('OFFSET_SURFACE basis has invalid attributes');
+        const f = offsetFrameOf(base.args[1]), majorVal = base.args[2], minorVal = base.args[3];
+        if (typeof majorVal !== 'number' || !Number.isFinite(majorVal) || !(majorVal > 0) || typeof minorVal !== 'number' || !Number.isFinite(minorVal) || !(minorVal > 0)) return refuse('OFFSET_SURFACE torus basis radii must be finite and positive');
+        const majorRadius = majorVal, minorRadius = minorVal;
+        if (!(majorRadius > minorRadius)) refuse('OFFSET_SURFACE torus basis requires major radius larger than minor radius (not supported yet)');
+        const result = minorRadius + distance;
+        if (!Number.isFinite(result) || !(result > 0)) refuse('OFFSET_SURFACE torus minor radius at or beyond collapse is not supported yet');
+        if (!(majorRadius > result)) refuse('OFFSET_SURFACE torus offset reaches spindle self-intersection (not supported yet)');
+        const sd: TorusOffsetSupport = { kind: 'torus', f, R: majorRadius, r: result, input: { origin: f.o, axis: offsetAxes.get(f)!, distance, majorRadius, minorRadius } };
+        offsetDefinitions.add(sd); offsetBasisKinds.set(sd, 'torus'); return sd;
+      }
+      if (base.type === 'PLANE' || base.type === 'CYLINDRICAL_SURFACE' || base.type === 'SPHERICAL_SURFACE') {
+        if (base.args.length !== (base.type === 'PLANE' ? 2 : 3)) refuse('OFFSET_SURFACE basis has invalid attributes');
+        const f = offsetFrameOf(base.args[1]);
+        const input = { origin: f.o, axis: offsetAxes.get(f)!, distance }; let sd: OffsetSupport;
+        if (base.type === 'PLANE') {
+          const o = add(f.o, scale(f.z, distance));
+          if (!o.every(Number.isFinite)) refuse('OFFSET_SURFACE plane origin is not finite');
+          sd = { kind: 'plane', f: { ...f, o }, input };
+          offsetBasisKinds.set(sd, 'plane');
+        } else if (base.type === 'SPHERICAL_SURFACE') {
+          const value = base.args[2];
+          if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) refuse('OFFSET_SURFACE sphere basis radius must be finite and positive');
+          const r = value as number, result = r + distance;
+          if (!Number.isFinite(result) || !(result > 0)) refuse('OFFSET_SURFACE sphere radius at or beyond collapse is not supported yet');
+          sd = { kind: 'sphere', f, r: result, input: { ...input, radius: r } };
+          offsetBasisKinds.set(sd, 'sphere');
+        } else {
+          const value = base.args[2];
+          if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) refuse('OFFSET_SURFACE cylinder basis radius must be finite and positive');
+          const r = value as number, result = r + distance;
+          if (!Number.isFinite(result) || !(result > 0)) refuse('OFFSET_SURFACE cylinder radius at or beyond collapse is not supported yet');
+          sd = { kind: 'cylinder', f, r: result, input: { ...input, radius: r } };
+          offsetBasisKinds.set(sd, 'cylinder');
+        }
+        // self_intersect is advisory; ADVANCED_FACE.same_sense does not change the offset sign.
+        offsetDefinitions.add(sd); return sd;
+      }
+      const baseSurface = bsplineSurfaceOf(base);
+      if (baseSurface) {
+        const result = buildNurbsOffsetSurface(baseSurface, distance, (e.args[0] as string) || base.type, accuracy > 0 ? accuracy : undefined);
+        const sd: SurfDef = { kind: 'bspline', s: result.surface };
+        nurbsOffsets.set(sd, { result, basisType: base.type, distance });
+        offsetDefinitions.add(sd); offsetBasisKinds.set(sd, 'bspline'); return sd;
+      }
+      refuse(`OFFSET_SURFACE basis ${base.type} is not supported yet`);
     }
     if (e.type === 'PLANE') return { kind: 'plane', f: frameOf(e.args[1]) };
     if (e.type === 'CYLINDRICAL_SURFACE') return { kind: 'cylinder', f: frameOf(e.args[1]), r: num(e.args[2]) };
@@ -1334,19 +1482,8 @@ export function importStepSolidsFromData(
     }
     if (e.type === 'SPHERICAL_SURFACE') return { kind: 'sphere', f: frameOf(e.args[1]), r: num(e.args[2]) };
     if (e.type === 'TOROIDAL_SURFACE') return { kind: 'torus', f: frameOf(e.args[1]), R: num(e.args[2]), r: num(e.args[3]) };
-    if (e.type === 'B_SPLINE_SURFACE_WITH_KNOTS') {
-      const g = e.args, rows = list(g[3]).map(r => list(r).map(pointOf));
-      const s: Surface = { kind: 'surface', id: 's', degreeU: num(g[1]), degreeV: num(g[2]), controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num)), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num)), weights: rows.map(r => r.map(() => 1)) };
-      try { validateSurface(s); } catch (err) { refuse((err as Error).message); }
-      return { kind: 'bspline', s };
-    }
-    const spline = splineParts(e, 'SURFACE');
-    if (spline) {
-      const { base: bs, knots: kn, weights: w } = spline, rows = list(bs[2]).map(r => list(r).map(pointOf));
-      const s: Surface = { kind: 'surface', id: 's', degreeU: num(bs[0]), degreeV: num(bs[1]), controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num)), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num)), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
-      try { validateSurface(s); } catch (err) { refuse((err as Error).message); }
-      return { kind: 'bspline', s };
-    }
+    const bspline = bsplineSurfaceOf(e);
+    if (bspline) return { kind: 'bspline', s: bspline };
     if (e.type === 'SURFACE_OF_LINEAR_EXTRUSION') {
       const vec = get(e.args[2]), d = scale(dirOf(vec.args[1]), 1), w = sweptOf(e.args[1]);
       // σ = C(u) + v·V with V the vector (its magnitude scales v only: the patch spans the face).
@@ -1381,26 +1518,55 @@ export function importStepSolidsFromData(
   const faceOf = (v: Value, k: number, solid: number): IFace => {
     const e = get(v); if (e.type !== 'ADVANCED_FACE' && e.type !== 'FACE_SURFACE') refuse(`${e.type} faces are not supported`);
     const sd = surfDefOf(get(e.args[2]), solid), offset = offsetDefinitions.has(sd), coneIdentity = coneIdentities.has(sd);
+    const offsetBasis = offset ? offsetBasisKinds.get(sd) : undefined;
     if (coneIdentity) { coneRecord(e, e.type, 4); if (!Array.isArray(e.args[1])) refuse('OFFSET_SURFACE exact-zero cone face requires a bound list'); }
     if (offset) {
       const sense = e.args[3];
       if (!sense || typeof sense !== 'object' || !('enum' in sense) || sense.enum !== 'T' && sense.enum !== 'F') refuse('OFFSET_SURFACE face same_sense must be BOOLEAN T or F');
     }
-    const loops = list(e.args[1]).map(bv => {
+    const loops: ILoop[] = [];
+    const vertexLoopInfos: { vid: string; outer: boolean }[] = [];
+    for (const bv of list(e.args[1])) {
       const b = get(bv), loop = get(b.args[1]);
       if (coneIdentity) {
         if (b.type !== 'FACE_OUTER_BOUND' || loop.type !== 'EDGE_LOOP') coneIdentityUnsupported('one FACE_OUTER_BOUND with an EDGE_LOOP is required');
         coneRecord(b, 'FACE_OUTER_BOUND', 3); coneBoolean(b.args[2]); coneRecord(loop, 'EDGE_LOOP', 2);
         if (!Array.isArray(loop.args[1])) refuse('OFFSET_SURFACE exact-zero cone loop requires an oriented edge list');
       }
+      if (loop.type === 'VERTEX_LOOP') {
+        if (loop.args.length !== 2) refuse('VERTEX_LOOP requires a name and a VERTEX_POINT');
+        vertexLoopInfos.push({ vid: vertexOf(loop.args[1]), outer: b.type === 'FACE_OUTER_BOUND' });
+        continue;
+      }
       if (loop.type !== 'EDGE_LOOP') refuse(`${loop.type} bounds are not supported yet`);
-      let uses = list(loop.args[1]).map(ov => { const o = get(ov); if (coneIdentity) { coneRecord(o, 'ORIENTED_EDGE', 5); coneBoolean(o.args[4]); if (o.args[1] !== DERIVED || o.args[2] !== DERIVED) refuse('OFFSET_SURFACE exact-zero cone ORIENTED_EDGE endpoints must be derived'); } return { edge: edgeOf(o.args[3], offset, offset && sd.kind === 'sphere', coneIdentity).id, fwd: flag(o.args[4]) }; });
+      let uses = list(loop.args[1]).map(ov => { const o = get(ov); if (coneIdentity) { coneRecord(o, 'ORIENTED_EDGE', 5); coneBoolean(o.args[4]); if (o.args[1] !== DERIVED || o.args[2] !== DERIVED) refuse('OFFSET_SURFACE exact-zero cone ORIENTED_EDGE endpoints must be derived'); } return { edge: edgeOf(o.args[3], offsetBasis, coneIdentity).id, fwd: flag(o.args[4]) }; });
       if (!flag(b.args[2])) uses = [...uses].reverse().map(u => ({ edge: u.edge, fwd: !u.fwd }));
-      return { outer: b.type === 'FACE_OUTER_BOUND', uses };
-    });
+      loops.push({ outer: b.type === 'FACE_OUTER_BOUND', uses });
+    }
+    const vertexPoles: string[] = [];
+    for (const info of vertexLoopInfos) {
+      if (info.outer) refuse('VERTEX_LOOP cannot be an outer face bound');
+      const { keepPole } = validateVertexLoopOnSurface(
+        sd,
+        points.get(info.vid)!,
+        info.vid,
+        loops,
+        edges,
+        accuracy > 1e-6 ? accuracy : 1e-6,
+        (e.args[0] as string) || `face_${k}`,
+      );
+      if (keepPole && !vertexPoles.includes(info.vid)) vertexPoles.push(info.vid);
+    }
     if (coneIdentity) coneFrustumLoop(loops, edges);
     if (loops.length && !loops.some(l => l.outer)) loops[0].outer = true;
-    return { id: `${id}_f${k}_${refNo(v)}`, sd, same: flag(e.args[3]), loops, ...(e.args[0] ? { name: e.args[0] as string } : {}) };
+    return {
+      id: `${id}_f${k}_${refNo(v)}`,
+      sd,
+      same: flag(e.args[3]),
+      loops,
+      ...(vertexPoles.length ? { vertexPoles } : {}),
+      ...(e.args[0] ? { name: e.args[0] as string } : {}),
+    };
   };
   const bodies: { id: string; kind: 'solid' | 'sheet'; shells: { id: string; ref: number; closed: boolean; voidShell: boolean; flip: boolean; faces: IFace[] }[] }[] = [];
   let k = 0;
@@ -1537,90 +1703,8 @@ export function importStepSolidsFromData(
     return vid;
   };
 
-  // Seams: a face once round its axis is cut in two at the opposite angle.
-  const faceReplacements = new Map<IFace, readonly [IFace, IFace]>();
-  for (const f of faces) {
-    if (!periodic(f.sd)) continue;
-    const li = f.loops.findIndex(l => { const ids = l.uses.map(u => u.edge); return ids.some((x, i) => ids.indexOf(x) !== i); });
-    if (li < 0) continue;
-    const loop = f.loops[li], holes = f.loops.filter((_, k) => k !== li);
-    const ids = loop.uses.map(u => u.edge), seam = ids.find((x, i) => ids.indexOf(x) !== i)!, i1 = ids.indexOf(seam), i2 = ids.lastIndexOf(seam);
-    const n = loop.uses.length, rot = [...loop.uses.slice(i1), ...loop.uses.slice(0, i1)], j = (i2 - i1 + n) % n;
-    const sPlus = rot[0], c1 = rot.slice(1, j), c2 = rot.slice(j + 1);
-    const sd = f.sd, seamAngle = natural(sd, geoAt(edges.get(seam)!.geo, 0.5))[0];
-    // The cut goes half round from the seam, or where it is clearest of the face's holes.
-    const extents = holes.map(h => arcHolding(h.uses.flatMap(us => Array.from({ length: 9 }, (_, i) => natural(sd, geoAt(edges.get(us.edge)!.geo, i / 8))[0]))));
-    const inside = (a: number, x: { start: number; span: number }) => wrap(a - x.start) <= x.span;
-    if (extents.some(x => inside(seamAngle, x))) refuse(`a hole across the seam of a face once round its axis is not supported yet (${f.name || f.id})`);
-    const clearance = (a: number) => Math.min(wrap(a - seamAngle), wrap(seamAngle - a), ...extents.map(x => inside(a, x) ? -1 : Math.min(wrap(x.start - a), wrap(a - x.start - x.span))));
-    let cut = seamAngle + Math.PI;
-    if (extents.length && extents.some(x => inside(cut, x) || clearance(cut) < 1e-3)) {
-      let best = -Infinity;
-      for (let k = 1; k < 720; k++) { const a = seamAngle + TAU * k / 720, c = clearance(a); if (c > best) { best = c; cut = a; } }
-      if (!(best > 1e-6)) refuse(`the holes of a face once round its axis leave no room to cut it (${f.name || f.id})`);
-    }
-    // Where a chain crosses the cut angle (by bisection on the edge holding it): a vertex there.
-    const meet = (chain: IUse[]): string | null => {
-      if (!chain.length) return null; // the chain is a point (a pole)
-      for (const us of chain) {
-        const e = edges.get(us.edge)!, g = (u: number) => { const d = wrap(natural(sd, geoAt(e.geo, u))[0] - cut + Math.PI) - Math.PI; return d; };
-        const N = 64; let prev = g(0);
-        for (let s = 1; s <= N; s++) {
-          const cur = g(s / N);
-          if (Math.abs(cur) < 1e-12) return s === N ? e.v[1] : splitEdge(e.id, s / N);
-          if (prev * cur < 0 && Math.abs(prev - cur) < Math.PI) {
-            let lo = (s - 1) / N, hi = s / N; for (let it = 0; it < 80; it++) { const m = (lo + hi) / 2; if (g(m) * prev > 0) lo = m; else hi = m; }
-            const u = (lo + hi) / 2;
-            if (u * len(sub(points.get(e.v[1])!, points.get(e.v[0])!)) < 1e-9 && u < 1e-9) return e.v[0];
-            return splitEdge(e.id, u);
-          }
-          prev = cur;
-        }
-      }
-      return refuse(`a face once round its axis whose boundary never reaches the opposite side (${f.name || f.id})`);
-    };
-    const seamFrom = (us: IUse) => { const e = edges.get(us.edge)!; return us.fwd ? e.v[0] : e.v[1]; };
-    const seamTo = (us: IUse) => { const e = edges.get(us.edge)!; return us.fwd ? e.v[1] : e.v[0]; };
-    const Q1 = seamFrom(sPlus), Q2 = seamTo(sPlus);
-    const P2 = meet(c1) ?? Q2, P1 = meet(c2) ?? Q1;
-    // The chains again (split edges replaced), each cut at its new vertex.
-    const fresh1 = f.loops[li].uses, s1 = fresh1.findIndex(u => u.edge === seam && u.fwd === sPlus.fwd);
-    const R = [...fresh1.slice(s1), ...fresh1.slice(0, s1)], jj = R.findIndex((u, i) => i > 0 && u.edge === seam);
-    const C1 = R.slice(1, jj), C2 = R.slice(jj + 1);
-    const cutAt = (chain: IUse[], P: string) => { const at = chain.findIndex(u => seamFrom(u) === P); return at < 0 ? [chain, []] : [chain.slice(0, at), chain.slice(at)]; };
-    const [C1a, C1b] = cutAt(C1, P2), [C2a, C2b] = cutAt(C2, P1);
-    // The new edge along the cut, from P1 to P2: a generator, or an arc of the profile (sphere, torus).
-    const p1 = points.get(P1)!, p2 = points.get(P2)!, sid = `${f.id}_cut`;
-    let geo: Geo;
-    if (sd.kind === 'revolution') {
-      // The seam turned onto the cut: its ends turn onto P1 and P2.
-      const sg = edges.get(seam)!, forward = seamFrom(sPlus) === sg.v[0], g = turned(sg.geo, sd.f.o, sd.f.z, cut - seamAngle);
-      geo = forward ? g : g.kind === 'line' ? { kind: 'line', p: g.q, q: g.p } : g.kind === 'conic' ? { ...g, t0: g.t0 + g.sweep, sweep: -g.sweep } : { kind: 'curve', c: reverseCurve(g.c) };
-      if (len(sub(geoAt(geo, 0), p1)) > 1e-6 * Math.max(1, len(p1)) || len(sub(geoAt(geo, 1), p2)) > 1e-6 * Math.max(1, len(p2))) refuse(`a face of revolution whose seam does not turn onto its opposite side is not supported yet (${f.name || f.id})`);
-    } else if (sd.kind === 'cylinder' || sd.kind === 'cone') geo = { kind: 'line', p: p1, q: p2 };
-    else {
-      const s = sd as Extract<SurfDef, { kind: 'sphere' } | { kind: 'torus' }>, e1 = add(scale(s.f.x, Math.cos(cut)), scale(s.f.y, Math.sin(cut))), centre = s.kind === 'sphere' ? s.f.o : add(s.f.o, scale(e1, s.R)), r = s.r;
-      const fr: Frame = { o: centre, x: e1, y: s.f.z, z: cross(e1, s.f.z) }, ang = (p: Point) => Math.atan2(dot(sub(p, centre), fr.y), dot(sub(p, centre), fr.x));
-      const t0 = ang(p1), t1 = ang(p2), mid = natural(sd, geoAt(edges.get(seam)!.geo, 0.5))[1];
-      // The arc through the seam's own latitude range.
-      const ccw = wrap(t1 - t0), via = wrap(mid - t0);
-      geo = { kind: 'conic', f: fr, a: r, b: r, t0, sweep: via <= ccw ? ccw : ccw - TAU };
-    }
-    edges.set(sid, { id: sid, geo, v: [P1, P2] });
-    if (trackOffsets) generatedEdges.add(sid);
-    // The halves are named as any face split in two: name#1, name#2.
-    const half = (uses: IUse[], suffix: string, k: number): IFace => ({ ...f, id: `${f.id}${suffix}`, loops: [{ outer: true, uses }], ...(f.name ? { name: `${f.name}#${k}` } : {}) });
-    const A = half([R[0], ...C1a, { edge: sid, fwd: false }, ...C2b], '_a', 1), B = half([{ edge: sid, fwd: true }, ...C1b, R[jj], ...C2a], '_b', 2);
-    // Each hole goes with the half on its side of the cut (the half from the seam towards A's chain).
-    if (holes.length) {
-      const relCut = wrap(cut - seamAngle), probe = [...C1a, ...C2b][0], aLow = probe ? wrap(natural(sd, geoAt(edges.get(probe.edge)!.geo, 0.5))[0] - seamAngle) < relCut : true;
-      holes.forEach((h, k) => { const x = extents[k], mid = x.start + x.span / 2, low = wrap(mid - seamAngle) < relCut; (low === aLow ? A : B).loops.push({ outer: false, uses: h.uses }); });
-    }
-    for (const l of f.loops) unindexLoop(l);
-    for (const l of A.loops) indexLoop(l);
-    for (const l of B.loops) indexLoop(l);
-    faceReplacements.set(f, [A, B]);
-  }
+
+
   const replaceFaces = (replacements: ReadonlyMap<IFace, readonly IFace[]>): void => {
     if (!replacements.size) return;
     const nextFaces: IFace[] = [];
@@ -1644,7 +1728,33 @@ export function importStepSolidsFromData(
       }
     }
   };
-  replaceFaces(faceReplacements);
+
+  // Seams and periodic closed carriers (seamed faces, seam holes, two-pole/cap faces, multi-seam toruses).
+  const periodicCtx = {
+    edges,
+    points,
+    trackOffsets,
+    generatedEdges,
+    edgeToLoops,
+    indexLoop,
+    unindexLoop,
+    splitEdge,
+    turnedGeo: turned,
+    reverseCurve,
+    sweptAt,
+    sweptCurve,
+    nextId: (prefix: string) => (!edges.has(prefix) ? prefix : `${prefix}_${fresh++}`),
+  };
+  const periodicQueue: { face: IFace; depth: number }[] = faces.map(face => ({ face, depth: 0 }));
+  while (periodicQueue.length > 0) {
+    const { face: cur, depth } = periodicQueue.shift()!;
+    if (depth >= 4) refuse(`periodic carrier split exceeded maximum recursion depth on ${cur.name || cur.id}`);
+    const split = trySplitPeriodicFace(cur, periodicCtx) as readonly [IFace, IFace] | null;
+    if (!split) continue;
+    const [A, B] = split;
+    replaceFaces(new Map([[cur, [A, B]]]));
+    periodicQueue.push({ face: A, depth: depth + 1 }, { face: B, depth: depth + 1 });
+  }
   // Closed edges (one vertex at both ends) are split in two.
   for (const e of [...edges.values()]) if (e.v[0] === e.v[1]) splitEdge(e.id, 0.5);
 
@@ -1736,6 +1846,8 @@ export function importStepSolidsFromData(
         const keepLeft = outerRange[1] <= cut + snap;
         const kept = keepLeft ? leftS : rightS;
         const trimmedFace: IFace = { ...cur, sd: { kind: 'bspline', s: kept } };
+        const nurbsMeta = nurbsOffsets.get(cur.sd);
+        if (nurbsMeta) nurbsOffsets.set(trimmedFace.sd, nurbsMeta);
         replaceFaces(new Map([[cur, [trimmedFace]]]));
         emitSplit({
           kind: 'surface',
@@ -1834,6 +1946,7 @@ export function importStepSolidsFromData(
       isoSegment.controlPoints[0] = [p1Coord[0], p1Coord[1], p1Coord[2]];
       isoSegment.controlPoints[isoSegment.controlPoints.length - 1] = [p2Coord[0], p2Coord[1], p2Coord[2]];
       edges.set(cutEdgeId, { id: cutEdgeId, geo: { kind: 'curve', c: isoSegment }, v: [P1, P2] });
+      if (trackOffsets) generatedEdges.add(cutEdgeId);
       const [leftS, rightS] = splitSurfaceAtParameterExact(S, axis, cut, `${cur.id}_a_s`, `${cur.id}_b_s`);
       const A: IFace = {
         ...cur,
@@ -1847,6 +1960,8 @@ export function importStepSolidsFromData(
         sd: { kind: 'bspline', s: rightS },
         loops: [{ outer: true, uses: [...chainRight, { edge: cutEdgeId, fwd: leftIsChain1 }] }],
       };
+      const nurbsMeta = nurbsOffsets.get(cur.sd);
+      if (nurbsMeta) { nurbsOffsets.set(A.sd, nurbsMeta); nurbsOffsets.set(B.sd, nurbsMeta); }
       holes.forEach((h, hi) => {
         const [lo, hiVal] = holeRanges[hi];
         const mid = (lo + hiVal) / 2;
@@ -1922,9 +2037,14 @@ export function importStepSolidsFromData(
   const surfaceFor = (f: IFace): { surface: Surface; sense: 'forward' | 'reversed' } => {
     const sd = f.sd, pts = boundaryOf(f), sid = `${f.id}_s`;
     let surface: Surface;
-    if (sd.kind === 'bspline') return { surface: { ...sd.s, id: sid }, sense: f.same ? 'forward' : 'reversed' };
+    if (sd.kind === 'bspline') {
+      const surfaceCopy: Surface = { ...sd.s, id: sid };
+      const nurbsMeta = nurbsOffsets.get(sd);
+      if (nurbsMeta) nurbsOffsetPatches.set(surfaceCopy, nurbsMeta);
+      return { surface: surfaceCopy, sense: f.same ? 'forward' : 'reversed' };
+    }
     // Swept surfaces are parametrized as STEP has them, so the face's sense is its own.
-    if (sd.kind === 'extrusion' || sd.kind === 'revolution') return { surface: sweptPatch(sd, pts, sid, f.name || f.id), sense: f.same ? 'forward' : 'reversed' };
+    if (sd.kind === 'extrusion' || sd.kind === 'revolution') return { surface: sweptPatch(sd, pts, loopPoints(f), f.same, sid, f.name || f.id), sense: f.same ? 'forward' : 'reversed' };
     if (sd.kind === 'plane') {
       const p = sd.f, uv = pts.map(q => [dot(sub(q, p.o), p.x), dot(sub(q, p.o), p.y)]);
       const pad = 1 + 0.01 * Math.max(1, ...uv.flat().map(Math.abs)), u0 = Math.min(...uv.map(q => q[0])) - pad, u1 = Math.max(...uv.map(q => q[0])) + pad, v0 = Math.min(...uv.map(q => q[1])) - pad, v1 = Math.max(...uv.map(q => q[1])) + pad;
@@ -1932,11 +2052,50 @@ export function importStepSolidsFromData(
       surface = { kind: 'surface', id: sid, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
     } else {
       // Angles: the smallest arc holding every boundary point (by the widest gap between them).
-      const nat = pts.map(p => natural(sd, p)), angles = [...new Set(nat.map(q => wrap(q[0])))].sort((a, b) => a - b);
-      const gaps = angles.map((a, i) => ({ size: (i ? a - angles[i - 1] : a + TAU - angles[angles.length - 1]), start: a })).sort((x, y) => y.size - x.size), an = sd as Analytic;
-      const vs = nat.map(q => q[1]), vlo = Math.min(...vs), vhi = Math.max(...vs), dv = Math.max(1e-6, (vhi - vlo) * 0.01);
-      let v0 = vlo - dv, v1 = vhi + dv;
+      const effective = f.effectiveFrame ?? sd.f;
+      const nat = pts.map(p => natural(sd, p, effective)), angles = [...new Set(nat.map(q => wrap(q[0])))].sort((a, b) => a - b);
+      const gaps = angles.map((a, i) => ({ size: (i ? a - angles[i - 1] : a + TAU - angles[angles.length - 1]), start: a })).sort((x, y) => y.size - x.size);
+      const an = (effective !== sd.f ? { ...sd, f: effective } : sd) as Analytic;
+      const vs = nat.map(q => q[1]);
+      let vlo: number, vhi: number, v0: number, v1: number;
+      if (sd.kind === 'torus') {
+        // Torus tube angle v is periodic mod 2pi; unwrap across the widest empty gap so ±pi seams never flip inside-out.
+        const vWrapped = [...new Set(vs.map(wrap))].sort((a, b) => a - b);
+        const vGaps = vWrapped.map((a, i) => ({ size: i ? a - vWrapped[i - 1] : a + TAU - vWrapped[vWrapped.length - 1], start: a })).sort((x, y) => y.size - x.size);
+        let vPick = vGaps[0];
+        if (vGaps.length > 1 && vGaps[0].size - vGaps[1].size < 1e-6) {
+          const avgSin = pts.reduce((acc, pt) => acc + dot(sub(pt, effective.o), effective.z), 0);
+          const mid0 = vGaps[0].start + (TAU - vGaps[0].size) / 2;
+          const mid1 = vGaps[1].start + (TAU - vGaps[1].size) / 2;
+          if (Math.sin(mid1) * avgSin > Math.sin(mid0) * avgSin) vPick = vGaps[1];
+        }
+        vlo = vPick.start;
+        vhi = vPick.start + (TAU - vPick.size);
+        const dv = Math.min(1e-3, vPick.size / 4, Math.max(1e-6, (vhi - vlo) * 0.01));
+        v0 = vlo - dv;
+        v1 = vhi + dv;
+      } else {
+        vlo = Math.min(...vs); vhi = Math.max(...vs);
+        const dv = Math.max(1e-6, (vhi - vlo) * 0.01);
+        v0 = vlo - dv; v1 = vhi + dv;
+      }
       if (sd.kind === 'sphere') { v0 = Math.max(-Math.PI / 2, v0); v1 = Math.min(Math.PI / 2, v1); }
+      if (sd.kind === 'cone' && !coneIdentities.has(sd) && Math.abs(sd.tan) > 1e-12) {
+        const vApex = -sd.r / sd.tan;
+        const rLo = sd.r + vlo * sd.tan, rHi = sd.r + vhi * sd.tan;
+        const rMin = Math.min(rLo, rHi), rMax = Math.max(rLo, rHi);
+        const rTol = Math.max(1e-6, accuracy) / Math.max(1e-6, Math.cos(Math.atan(Math.abs(sd.tan))));
+        if (offsetDefinitions.has(sd) && (rMax <= 1e-12 || rMin < -rTol)) {
+          refuse(`OFFSET_SURFACE cone offset crosses apex or collapses to opposite nappe (${f.name || f.id}, not supported yet)`);
+        }
+        if (sd.tan > 0 && rLo >= -rTol) {
+          if (Math.abs(rLo) <= rTol) v0 = vApex;
+          else if (sd.r + v0 * sd.tan <= 0) v0 = (vlo + vApex) / 2;
+        } else if (sd.tan < 0 && rHi >= -rTol) {
+          if (Math.abs(rHi) <= rTol) v1 = vApex;
+          else if (sd.r + v1 * sd.tan <= 0) v1 = (vhi + vApex) / 2;
+        }
+      }
       // The face lies across the widest gap's complement; two equal gaps (a half bounded only by two
       // meridians) are told apart by the loops' turning about the surface's normal.
       let pick = gaps[0];
@@ -1959,9 +2118,21 @@ export function importStepSolidsFromData(
     if (coneIdentities.has(sd)) { assertConeIdentityRepresentation(surface); coneIdentityPatches.add(surface); }
     // The face's sense: its surface's outward normal (or the reverse) against the patch's own.
     const S = surface, P = S.controlPoints as Point[][], m = Math.floor(P.length / 2), n2 = Math.floor(P[0].length / 2);
-    const own = cross(sub(P[Math.min(P.length - 1, m + 1)][n2], P[Math.max(0, m - 1)][n2]), sub(P[m][Math.min(P[0].length - 1, n2 + 1)], P[m][Math.max(0, n2 - 1)]));
-    const natN = naturalNormal(sd, P[m][n2]);
-    if (offsetDefinitions.has(sd) && (sd.kind === 'plane' || sd.kind === 'cylinder' || sd.kind === 'sphere')) offsetPatches.set(surface, sd as OffsetSupport);
+    let own = cross(sub(P[Math.min(P.length - 1, m + 1)][n2], P[Math.max(0, m - 1)][n2]), sub(P[m][Math.min(P[0].length - 1, n2 + 1)], P[m][Math.max(0, n2 - 1)]));
+    let samplePt = P[m][n2];
+    if (!(len(own) > 1e-12)) {
+      const du0 = S.knotsU[S.degreeU], du1 = S.knotsU[S.controlPoints.length];
+      const dv0 = S.knotsV[S.degreeV], dv1 = S.knotsV[S.controlPoints[0].length];
+      const uc = du0 + 0.37 * (du1 - du0), vc = dv0 + 0.37 * (dv1 - dv0);
+      const hu = 1e-5 * Math.max(1e-6, du1 - du0), hv = 1e-5 * Math.max(1e-6, dv1 - dv0);
+      const ev = surfaceEvaluator(S);
+      samplePt = ev(uc, vc);
+      own = cross(sub(ev(uc + hu, vc), ev(uc - hu, vc)), sub(ev(uc, vc + hv), ev(uc, vc - hv)));
+    }
+    const natN = naturalNormal(sd, samplePt);
+    if (offsetDefinitions.has(sd) && !coneIdentities.has(sd) && (sd.kind === 'plane' || sd.kind === 'cylinder' || sd.kind === 'sphere' || sd.kind === 'cone' || sd.kind === 'torus')) {
+      offsetPatches.set(surface, sd as OffsetSupport);
+    }
     return { surface, sense: (dot(own, natN) >= 0) === f.same ? 'forward' : 'reversed' };
   };
 
@@ -1973,8 +2144,6 @@ export function importStepSolidsFromData(
   for (const e of edges.values()) { const n = edgeNames[ei++]; if (n !== undefined) e.name = n; }
   // The file's distance accuracy, where it is larger than the 1e-6 mm this writer gives exact bodies (a tolerant B-rep's,
   // D110): its entities' tolerance, at most 1e-5 of the model's size.
-  let accuracy = 0;
-  for (const e of data.values()) if (e.type === 'UNCERTAINTY_MEASURE_WITH_UNIT' && e.args[2] === 'distance_accuracy_value') { const m = e.args[0] as { type?: string; args?: Value[] } | number; const x = typeof m === 'number' ? m : Array.isArray(m?.args) ? m.args[0] as number : NaN; if (Number.isFinite(x)) accuracy = Math.max(accuracy, x); }
   let extent = 0;
   for (const p of points.values()) for (const x of p) extent = Math.max(extent, Math.abs(x));
   const tolerant = accuracy > 1e-6 * (1 + 1e-9) ? Math.min(accuracy, 1e-5 * Math.max(1, extent)) : undefined;
@@ -1985,9 +2154,15 @@ export function importStepSolidsFromData(
       return analyticPlane(origin, outwardPositive ? sd.f.z : scale(sd.f.z, -1), sd.f.x, outwardPositive ? sd.f.y : scale(sd.f.y, -1));
     }
     if (sd.kind === 'cylinder' && sd.r > 0) return analyticCylinder(sd.f.o, sd.f.z, sd.r, out);
-    if (sd.kind === 'cone' && sd.r >= 0 && Number.isFinite(sd.tan) && Math.abs(sd.tan) > 1e-12) {
+    if (sd.kind === 'cone' && Number.isFinite(sd.tan) && Math.abs(sd.tan) > 1e-12) {
       const halfAngle = Math.atan(Math.abs(sd.tan));
-      if (halfAngle > 0 && halfAngle < Math.PI / 2) return analyticCone(sd.f.o, sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), sd.r, halfAngle, out);
+      if (halfAngle > 0 && halfAngle < Math.PI / 2) {
+        if (sd.r >= 0) return analyticCone(sd.f.o, sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), sd.r, halfAngle, out);
+        const hApex = -sd.r / sd.tan;
+        if (Number.isFinite(hApex)) {
+          return analyticCone(add(sd.f.o, scale(sd.f.z, hApex)), sd.tan >= 0 ? sd.f.z : scale(sd.f.z, -1), 0, halfAngle, out);
+        }
+      }
     }
     if (sd.kind === 'sphere' && sd.r > 0) return analyticSphere(sd.f.o, sd.r, out);
     if (sd.kind === 'torus' && sd.R > 0 && sd.r > 0) return analyticTorus(sd.f.o, sd.f.z, sd.R, sd.r, out);
@@ -2008,17 +2183,47 @@ export function importStepSolidsFromData(
       })), ...(f.name ? { name: f.name } : {}) };
     }) })) })),
   });
-  // New offsets alone get a bounded analytic binding preflight. Legacy import families are unchanged.
+  // Offsets get bounded analytic or curvature/closest-point binding preflight; legacy import families are unchanged.
   if (offsetDefinitions.size) {
   const offsetEdges = new Map(brep.edges.map(e => [e.id, e])), byLoop = new Map(brep.loops.map(l => [l.id, l])), byCoedge = new Map(brep.coedges.map(c => [c.id, c]));
   for (const face of brep.faces) {
     const support = face.surface.kind === 'surface' ? offsetPatches.get(face.surface) : undefined;
+    const nurbsMeta = face.surface.kind === 'surface' ? nurbsOffsetPatches.get(face.surface) : undefined;
     const coneIdentity = face.surface.kind === 'surface' && coneIdentityPatches.has(face.surface);
-    if (!support && !coneIdentity) continue;
+    if (!support && !nurbsMeta && !coneIdentity) continue;
     if (support?.kind === 'sphere') checkSphereOffsetPatch(support, face.surface as Surface, face.id);
+    if (nurbsMeta) {
+      offsetApproximations?.push({
+        faceId: face.id,
+        ...(face.name ? { faceName: face.name } : {}),
+        basisType: nurbsMeta.basisType,
+        distance: nurbsMeta.distance,
+        maxDeviationMM: nurbsMeta.result.deviationMM,
+        targetMM: nurbsMeta.result.targetMM,
+        polesU: nurbsMeta.result.polesU,
+        polesV: nurbsMeta.result.polesV,
+        exact: false,
+      });
+    }
     for (const lid of face.loops) for (const cid of byLoop.get(lid)?.coedges ?? []) {
       const edge = offsetEdges.get(byCoedge.get(cid)!.edge)!, source = sourceCurves.get(edge.id);
-      if (support?.kind === 'sphere' && source && source.type !== 'CIRCLE') refuse(`OFFSET_SURFACE spherical boundary ${source.type} is not supported yet`);
+      if ((support?.kind === 'sphere' || support?.kind === 'torus') && source && source.type !== 'CIRCLE') refuse(`OFFSET_SURFACE ${support.kind === 'sphere' ? 'spherical' : 'toroidal'} boundary ${source.type} is not supported yet`);
+      if (support?.kind === 'cone' && source && source.type !== 'LINE' && source.type !== 'CIRCLE') refuse(`OFFSET_SURFACE conical boundary ${source.type} is not supported yet`);
+      if (nurbsMeta) {
+        if (source && source.type !== 'LINE' && source.type !== 'CIRCLE' && source.type !== 'ELLIPSE' && bsplineOf(source) === null) refuse(`OFFSET_SURFACE NURBS boundary ${source.type} is not supported yet`);
+        if (!source && !generatedEdges.has(edge.id)) refuse('OFFSET_SURFACE boundary derived edge is not supported yet');
+        checkNurbsOffsetBoundary(
+          nurbsMeta.result.surface,
+          nurbsMeta.result.deviationMM,
+          edge.curve,
+          [edge.curve.controlPoints[0], edge.curve.controlPoints[edge.curve.controlPoints.length - 1]],
+          source ? unpinnedEnds.get(edge.id) : undefined,
+          edge.tolerance,
+          face.id,
+          edge.id,
+        );
+        continue;
+      }
       if (!source && !generatedEdges.has(edge.id) || source && source.type !== 'LINE' && source.type !== 'CIRCLE' && !(support?.kind === 'plane' && source.type === 'ELLIPSE')) refuse(`OFFSET_SURFACE boundary ${source?.type ?? 'derived edge'} is not supported yet`);
       const a = edge.curve.controlPoints[0], b = edge.curve.controlPoints[edge.curve.controlPoints.length - 1];
       if (source?.type === 'LINE') {

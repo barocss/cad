@@ -53,13 +53,19 @@ export function prepareDxf(drawing: DxfDocument) {
 - **Reading.** `importStep(text)`, or the `import` feature in a part, reads B-rep solids:
   - **surfaces:** planes, cylinders, cones, spheres and tori as exact rational patches, B-spline surfaces as they are,
     and surfaces of linear extrusion and of revolution;
-  - **offset surfaces:** one `OFFSET_SURFACE` over a direct plane or cylinder. The signed distance follows the basis
-    normal. Plane boundaries are lines or conics; cylinder boundaries are coaxial circles and axis-parallel lines.
-    This profile checks boundary binding and reduction precision before admission and does not change authored curves or tolerance;
-  - **curves:** lines, circles and ellipses as rational arcs, and B-spline curves.
+  - **offset surfaces:** one level of `OFFSET_SURFACE` over direct `PLANE`, `CYLINDRICAL_SURFACE`, `SPHERICAL_SURFACE`,
+    `CONICAL_SURFACE` (including exact-zero identity and nonzero cone offsets away from apex collapse/crossing),
+    `TOROIDAL_SURFACE` (away from collapse and spindle pinch), and `B_SPLINE_SURFACE*` bases. Analytic offsets
+    certify boundary curves explicitly; NURBS offsets check curvature fold bounds and disclose fitted deviation in
+    `importStepWithReport(...).offsetApproximations`;
+  - **curves and periodic bounds:** lines, circles and ellipses as rational arcs, B-spline curves (including
+    exact domain splits and `TRIMMED_CURVE` bounds), `VERTEX_LOOP` pole/apex bounds on singular carriers, seam-crossing
+    holes, and once-round swept/revolution/periodic carriers.
 
-  A face that goes once round its axis is cut along a new edge. Other offset bases, nested offsets, unsupported boundary curves and singular cylinder offsets are refused by name.
-  A non-positive resulting cylinder radius is not repaired. `stepMeshes(text)` reads a file of AP242 tessellated meshes only.
+  A face that goes once round its axis is cut into seamless halves. Other offset bases, nested offsets, binary64
+  cone-offset underflows, pinched/collapsed offsets, non-singular `VERTEX_LOOP` pinholes and separated boundary
+  curves are explicitly refused by name (`GEOMETRY` for proved boundary separation, `CAPABILITY` / `INPUT` otherwise).
+  `stepMeshes(text)` reads a file of AP242 tessellated meshes only.
 
 - **Multi-level STEP assemblies.** STEP import and export preserve multi-level assembly definitions, shared part instances, and rigid placement transforms across round-trips rather than flattening every occurrence into unlinked bodies.
 - **Zero-RegExp Part 21 parsing.** STEP real/point formatting and Part 21 token parsing run on a dedicated scanner with zero RegExp backtracking overhead for large assemblies.
