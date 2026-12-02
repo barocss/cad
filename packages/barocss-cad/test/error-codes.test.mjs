@@ -133,3 +133,32 @@ test('refusal catalogue audit ignores comments, unbracketed status literals and 
   ].join('\n');
   assert.deepEqual(auditedCodes(source), []);
 });
+
+test('Issue #1306: Project Curve refusal codes and CHAMFER_ANGLE_EXCEEDS_CORNER are published and preserved by refusalCodeOf and evaluateCadPart', () => {
+  const projectCodes = [
+    'PROJECT_CURVE_CURVE',
+    'PROJECT_CURVE_DIRECTION',
+    'PROJECT_CURVE_FACES',
+    'PROJECT_CURVE_MISS',
+    'PROJECT_CURVE_OFF_FACE',
+    'PROJECT_CURVE_UNSUPPORTED_FACE',
+  ];
+  for (const code of [...projectCodes, 'CHAMFER_ANGLE_EXCEEDS_CORNER']) {
+    assert.equal(CAD_REFUSAL_CODES.includes(code), true, `${code} must be in CAD_REFUSAL_CODES`);
+    assert.equal(CAD_ERROR_CODES.includes(code), true, `${code} must be in CAD_ERROR_CODES`);
+    assert.equal(refusalCodeOf(`[${code}] detail`), code, `refusalCodeOf must resolve ${code}`);
+  }
+  const base = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 5 },
+  ];
+  const doc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  assert.throws(
+    () => evaluateCadPart(doc([...base, { id: 'p', kind: 'project-curve', target: 'e', faces: ['e.top'], curves: [], mode: 'along-direction', direction: [0, 0, -1] }])),
+    e => e instanceof CadPartError && e.code === 'PROJECT_CURVE_CURVE' && e.details.category === 'INPUT' && refusalCodeOf(e.message) === 'PROJECT_CURVE_CURVE',
+  );
+  assert.throws(
+    () => evaluateCadPart(doc([...base, { id: 'p', kind: 'project-curve', target: 'e', faces: [], curves: [{ degree: 1, knots: [0, 0, 1, 1], controlPoints: [[2, 2, 8], [8, 8, 8]], weights: [1, 1] }], mode: 'along-direction', direction: [0, 0, -1] }])),
+    e => e instanceof CadPartError && e.code === 'PROJECT_CURVE_FACES' && e.details.category === 'INPUT' && refusalCodeOf(e.message) === 'PROJECT_CURVE_FACES',
+  );
+});

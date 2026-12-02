@@ -23,13 +23,15 @@ import type { Curve, Point, Surface } from '../types.js';
 
 export type ProjectCurveMode = 'along-direction' | 'closest-point';
 
-export type ProjectCurveErrorCode =
+export type ProjectCurveRefusal =
   | 'PROJECT_CURVE_CURVE'
   | 'PROJECT_CURVE_FACES'
   | 'PROJECT_CURVE_DIRECTION'
   | 'PROJECT_CURVE_UNSUPPORTED_FACE'
   | 'PROJECT_CURVE_MISS'
   | 'PROJECT_CURVE_OFF_FACE';
+
+export type ProjectCurveErrorCode = ProjectCurveRefusal;
 
 export class ProjectCurveError extends KernelError {
   constructor(

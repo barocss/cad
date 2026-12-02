@@ -30,7 +30,15 @@ type XY = readonly [number, number];
 
 const DEFAULT_EPS = 1e-12;
 
-function refuse(kind: 'INPUT' | 'GEOMETRY', code: 'SELECTION' | 'CAPABILITY' | 'PARAMETER' | 'GEOMETRY', bracketCode: string, detail: string): never {
+type TransformFaceRefusal =
+  | 'TRANSFORM_FACE_DEGENERATE'
+  | 'TRANSFORM_FACE_INPUT'
+  | 'TRANSFORM_FACE_INVALID'
+  | 'TRANSFORM_FACE_PARALLEL'
+  | 'TRANSFORM_FACE_TOPOLOGY'
+  | 'TRANSFORM_FACE_UNSUPPORTED';
+
+function refuse(kind: 'INPUT' | 'GEOMETRY', code: 'SELECTION' | 'CAPABILITY' | 'PARAMETER' | 'GEOMETRY', bracketCode: TransformFaceRefusal, detail: string): never {
   throw new BrepError(kind, `${code}: [${bracketCode}] ${detail}`);
 }
 
