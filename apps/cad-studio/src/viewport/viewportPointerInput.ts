@@ -142,6 +142,10 @@ export interface ViewportPointerProps {
   onLassoSelect?(result: LassoEnclosedResult, mode: LassoSelectionMode, subHits: { faces: FaceRef[]; edges: EdgeRef[] }): void;
   onSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive: boolean): void;
   onContextMenu(at: { x: number; y: number }, hit: { face: FaceRef | null; edge: EdgeRef | null; point: Vec3 | null; instance?: string; instanceFace?: FaceRef; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; selectOtherCandidates?: SelectOtherCandidate[] }): void;
+  /** Right-click in sketch mode: opens the sketch context menu with anchor coordinates on the sketch plane. */
+  onSketchContextMenu?(at: { x: number; y: number }, point: [number, number] | null): void;
+  /** Text tool click on the sketch plane at snapped `at` (plane mm). */
+  onSketchTextPlace?(at: [number, number]): void;
   /** Select / Dimension tool clicks on the outline (null: empty space); opening and committing the dimension editor. */
   onSketchPick?(hit: SketchViewportPick | null, additive: boolean): void;
   /** Band tool clicks: the index (in done, then the current shape) of the closed shape under the pointer, or null. */
@@ -1587,6 +1591,12 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
       }
       return;
     }
+    if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && propsRef.current.sketch) {
+      const sk = propsRef.current.sketch;
+      const p = sketchPoint(x, y, w, h, sk.plane);
+      propsRef.current.onSketchContextMenu?.({ x: e.clientX, y: e.clientY }, p ? [snap(p[0]), snap(p[1])] : null);
+      return;
+    }
     if (e.button === 2 && !d.moved && !e.shiftKey && !e.altKey && !e.ctrlKey && !propsRef.current.sketch) {
       const r = renderer.current;
       if (!r) return;
@@ -1668,6 +1678,11 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
         if (input && gap) input.apply(sk, gap, pathGapAt(gap, sk, [p[0], p[1]], x, y));
         else propsRef.current.onSketchTrim?.(sk.tool as 'trim' | 'extend' | 'split', [p[0], p[1]], trimReach(x, y, w, h, sk));
         sketchDraft.current.trim = null;
+        request();
+        return;
+      }
+      if (sk.tool === 'text') {
+        propsRef.current.onSketchTextPlace?.(c);
         request();
         return;
       }

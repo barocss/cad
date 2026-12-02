@@ -94,6 +94,7 @@ export const TOOLS: { tool: SketchTool; key: string; label: string; icon: string
   { tool: 'spline', key: 'P', label: 'Spline', icon: 'cad-sk-spline', hint: 'Click points the curve runs smoothly through · click the first point to close it · it is kept as tangent arcs' },
   { tool: 'bezier', key: 'B', label: 'Bézier', icon: 'cad-sk-bezier', hint: 'Click control points: three make a quadratic, a fourth a cubic; the curve does not pass through the middle points' },
   { tool: 'equation-curve', key: 'U', label: 'Equation curve', icon: 'cad-sk-equation', hint: 'Parametric x(t), y(t) or explicit y = f(x) equations in the Sketch panel · supports trig, hyperbolic functions, and parameters' },
+  { tool: 'text', key: 'G', label: 'Text', icon: 'cad-sk-text', hint: 'Click an anchor point, configure text & font in the panel, then Explode text into editable curves' },
   { tool: 'band', key: 'M', label: 'Band', icon: 'cad-sk-band', hint: 'Click closed shapes (construction circles, slots, polygons) to pick them, then Make band · one outline wraps them all; it follows when they move' },
   { tool: 'trim', key: 'T', label: 'Trim', icon: 'cad-sk-trim', hint: 'Click to trim one piece, or drag across up to three straight lines' },
   { tool: 'extend', key: 'E', label: 'Extend', icon: 'cad-sk-extend', hint: 'Click near the open end of a line or arc to run it on to the next piece it meets' },
@@ -124,11 +125,11 @@ export const switchTool = (s: SketchState, tool: SketchTool): SketchState => {
   if (chain && s.shape?.kind === 'polygon') return { ...s, tool, shape: s.shape.pending ? { ...s.shape, pending: false } : s.shape };
   // A closed shape stays in the sketch beside the next one; so does a construction line (open or not).
   // (So do open lines and arcs: pieces meeting end to end join into an outline, and Trim works on them.)
-  const keep = s.shape && (shapeNode(s.shape) || ((s.shape.construction || s.shape.kind === 'bezier' || s.shape.kind === 'equation-curve' || s.shape.kind === 'polygon') && (s.shape.kind !== 'polygon' || s.shape.points.length > 1)));
+  const keep = s.shape && (shapeNode(s.shape) || ((s.shape.construction || s.shape.kind === 'bezier' || s.shape.kind === 'equation-curve' || s.shape.kind === 'text' || s.shape.kind === 'polygon') && (s.shape.kind !== 'polygon' || s.shape.points.length > 1)));
   if (!keep) return { ...s, tool, shape: null, activeOutlineIndex: undefined };
   const protectedShapes = s.hideConstruction && (tool === 'trim' || tool === 'extend' || tool === 'split')
     ? new Set((s.done ?? []).filter(shape => shape.construction)) : undefined;
-  const active = (s.shape!.kind === 'rectangle' || s.shape!.kind === 'circle' || s.shape!.kind === 'slot' || s.shape!.kind === 'equation-curve') ? s.shape! : { ...s.shape!, ...(s.shape!.kind === 'polygon' ? { pending: false } : {}) };
+  const active = (s.shape!.kind === 'rectangle' || s.shape!.kind === 'circle' || s.shape!.kind === 'slot' || s.shape!.kind === 'equation-curve' || s.shape!.kind === 'text') ? s.shape! : { ...s.shape!, ...(s.shape!.kind === 'polygon' ? { pending: false } : {}) };
   const done = joinOpen(draftShapeOrder({ ...s, shape: active }), undefined, protectedShapes);
   return { ...s, tool, shape: null, done, activeOutlineIndex: undefined };
 };

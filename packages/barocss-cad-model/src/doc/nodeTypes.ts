@@ -213,7 +213,18 @@ export interface SketchBand { version: 1; id: string; sources: string[]; offset?
 /** Driving lengths and axis locks for a secondary material loop, in its native side order. */
 export interface RegionLengths { sides: string[]; points: [number, number][]; lengths: Record<number, number>; hv: { h: number[]; v: number[] } }
 export interface HoleOutline { sides: string[]; outline: Pick<SketchOutline, 'points' | 'bulges' | 'lengths' | 'radii' | 'tangents' | 'hv'> }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+export interface SketchTextItem {
+  text: string;
+  font: FontSource;
+  size: Dim;
+  at: [Dim, Dim];
+  angle?: number;
+  tracking?: Dim;
+  tolerance: number;
+  construction?: true;
+  id?: string;
+}
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];
@@ -246,7 +257,8 @@ export type SketchNode =
       samples?: number;
       close?: EquationCurveCloseMode;
     } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane);
+  | ({ kind: 'sketch'; profile: 'band'; band: SketchBand } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'text'; texts: SketchTextItem[] } & OnPlane);
 
 /** Numeric authored geometry for the one-line named driving-length contract. */
 type NumericSketchValue<T> = T extends Dim ? number : T extends readonly unknown[] ? { [K in keyof T]: NumericSketchValue<T[K]> } : T extends object ? { [K in keyof T]: NumericSketchValue<T[K]> } : T;

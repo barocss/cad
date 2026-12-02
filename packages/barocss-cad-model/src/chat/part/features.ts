@@ -317,6 +317,14 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   union: { selection: 'bodies: [two bodies]', values: {} },
   difference: { selection: 'bodies: [body to cut, tool body]', values: {} },
   intersect: { selection: 'bodies: [two bodies]', values: {} },
+  'explode-text': {
+    selection: 'Select a text feature or a sketch containing unexploded text (or omit selection when target is given).',
+    values: {
+      target: 'node index (stringified integer) of a text node or text-bearing sketch node',
+      curveMode: 'arcs-and-lines (default smooth G1 circular arcs and lines) | lines (chord segments)',
+      tolerance: 'optional curve flatness tolerance override in mm (0 keeps existing tolerance)',
+    },
+  },
 };
 
 /**
@@ -447,7 +455,10 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   if (toPlane && (sel.names.faces.length !== 2 || selection.faces.length !== 2 ||
       sel.names.faces.some(name => state.bodies.flatMap(body => body.mesh.faces.filter(face => face.name === name && face.nativePlaneName === name)).length !== 1)))
     return fail(state, `${cmd.id === 'offset-face' ? 'Offset face to plane' : cmd.label} needs two unique native face names in source, reference order.`);
-  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: toPlane ? { ...selection, faces: [sourceFace] } : selection, ...(instanceTargets ? { instanceSelection: rawBodies as string[] } : {}), pick: point };
+  const rawSketches = Array.isArray(args.sketches)
+    ? args.sketches.filter((i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < state.doc.nodes.length)
+    : undefined;
+  let ctx: Ctx = { doc: state.doc, bodies: state.bodies, selection: { ...(toPlane ? { ...selection, faces: [sourceFace] } : selection), ...(rawSketches?.length ? { sketches: rawSketches } : {}) }, ...(instanceTargets ? { instanceSelection: rawBodies as string[] } : {}), pick: point };
   let cutSource: { source: string; target: string; body: string } | undefined;
   let rotatePivot: { edge: string; endpoint?: 'from' | 'to' } | undefined;
   let moveReferences: Values | undefined;

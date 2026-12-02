@@ -1,9 +1,10 @@
-import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
+import type { SketchTextShape } from '@barocss/cad-model/sketch';
 import type { EngineClient } from '../../engine/client';
 import { clearConstraintInspection, type ConstraintInspectionStore } from '../../sketch/constraintInspection';
 import { useArcExtensionSnap } from '../../sketch/useArcExtensionSnap';
@@ -20,6 +21,7 @@ import { isBodyEyeVisibilityOnly } from '../../state/bodyVisibilityReferenceProb
 import { isOutlinePickIssue, studioSketchViewportActions } from '../../viewport/studioSketchViewportActions';
 import type { SketchState, ViewportHandle } from '../../viewport/Viewport';
 import type { Active } from '../commandState';
+import { switchTool } from '../sketchControls';
 import { sketchOffsetTarget } from '../sketchOffsetTarget';
 import type { StudioNotice } from '../studioNotice';
 
@@ -84,6 +86,13 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     }
   }, [sketch, setToast]);
 
+  const [textAnchor, setTextAnchor] = useState<[number, number]>([0, 0]);
+  const [sketchMenu, setSketchMenu] = useState<{ at: { x: number; y: number }; point: [number, number] | null } | null>(null);
+
+  useEffect(() => {
+    if (!sketch) setSketchMenu(null);
+  }, [sketch]);
+
   const sketchReopenCamera = useSketchReopenCamera();
 
   const sketchActions = useSketchActions({
@@ -126,6 +135,32 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
   const overlaidLines = useOverlaidLines(doc, sketch, docNow, sketchGeneration, setActiveOutline, sketchActions.trimSelectedEdge);
   const openEnds = useSketchOpenEnds(doc, sketch, sketchActions.finishOpenChainToken);
 
+  const addAnotherText = (current: SketchTextShape) => {
+    if (!sketch || docNow.current !== doc) return;
+    const before = sketch;
+    const next: SketchState = {
+      ...before,
+      tool: 'text',
+      shape: null,
+      done: [...(before.done ?? []), current],
+    };
+    setTextAnchor([current.at[0], current.at[1] - current.size * 1.4]);
+    setSketch(next);
+    recordSketchDraft(before, next);
+  };
+
+  const placeTextAt = (point: [number, number]) => {
+    setTextAnchor(point);
+    if (!sketch || docNow.current !== doc) return;
+    if (sketch.shape?.kind === 'text') {
+      updateShape({ ...sketch.shape, at: point }, false, 'text-anchor');
+      return;
+    }
+    if (sketch.tool !== 'text') {
+      setSketch(current => (current ? switchTool(current, 'text') : current));
+    }
+  };
+
   const sketchViewportActions = {
     ...studioSketchViewportActions({
       liveShape,
@@ -145,6 +180,10 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
       trimSketch: sketchActions.trimSketch,
       autoScaleOnFirstDimension: autoScaleSketchOnFirstDimension.enabled,
     }),
+    onSketchContextMenu: (at: { x: number; y: number }, point: [number, number] | null) => {
+      if (sketch) setSketchMenu({ at, point });
+    },
+    onSketchTextPlace: (point: [number, number]) => placeTextAt(point),
     dragTrim: { doc, scope: acceptanceScope, apply: sketchActions.dragTrim },
     pathGap: pathGap.input,
     circleChord: circleChord.input,
@@ -175,6 +214,11 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     bezierPickerOwner,
     overlaidLines,
     openEnds,
+    textAnchor,
+    addAnotherText,
+    placeTextAt,
+    sketchMenu,
+    setSketchMenu,
     sketchViewportActions,
   };
 }

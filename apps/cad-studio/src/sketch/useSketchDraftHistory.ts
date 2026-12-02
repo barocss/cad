@@ -25,7 +25,7 @@ interface SketchDraftHistoryOptions {
 }
 
 type SketchEditOrigin = 'panel' | 'open-line-length' | 'open-arc-radius' | 'open-spline-fit-point'
-  | 'line-point' | 'chord-circle' | 'ellipse-finish' | 'centre-arc-finish'
+  | 'line-point' | 'chord-circle' | 'ellipse-finish' | 'centre-arc-finish' | 'text-anchor'
   | `${'rectangle' | 'circle' | 'slot' | 'arc'}-${'start' | 'preview' | 'finish'}`;
 
 /** Draft shape changes and their history belong to the current document and sketch session. */

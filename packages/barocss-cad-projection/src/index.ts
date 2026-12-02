@@ -56,6 +56,8 @@ export { projectGeometry, projectGeometryFourViews, ProjectionSceneError } from 
 export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
 export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
+export { explodedTextProjectionItems, projectExplodedText } from './text-curves.js';
+export type { ExplodedTextProjectionItemsOptions, ExplodedTextProjectionItemsResult, ProjectExplodedTextResult } from './text-curves.js';
 export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from './inspect.js';
 export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
 export { renderVisualDiff } from './diff.js';

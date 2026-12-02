@@ -806,7 +806,9 @@ export function smoothSpansOf(curve: Curve): { readonly t0: number; readonly t1:
           const left = evaluateCurveD1(curve, Math.max(dom0, k - eps)).derivative;
           const right = evaluateCurveD1(curve, Math.min(dom1, k + eps)).derivative;
           const ll = len(left), rl = len(right);
-          if (ll > 1e-12 && rl > 1e-12 && dot(left, right) / (ll * rl) < 0.9999) {
+          const normDot = ll > 1e-12 && rl > 1e-12 ? dot(left, right) / (ll * rl) : 0;
+          const speedJump = ll > 1e-12 && rl > 1e-12 && Math.abs(ll - rl) > 1e-4 * Math.max(ll, rl);
+          if (normDot < 0.9999 || speedJump) {
             splits.push(k);
           }
         } catch {

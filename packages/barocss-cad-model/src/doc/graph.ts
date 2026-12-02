@@ -216,7 +216,7 @@ export function withNode(doc: StudioDoc, node: ModelNode): StudioDoc {
  * `scale` times the sketch about the centre of its outline's box.
  */
 export function loftTop(sketch: SketchNode, shape: 'scaled' | 'circle' | 'rectangle', scale: number): SketchNode {
-  if (sketch.profile === 'band') throw docRefusal('VALUE', 'A loft top needs a plain sketch: a band sketch must be resolved first.');
+  if (sketch.profile === 'band' || sketch.profile === 'text') throw docRefusal('VALUE', 'A loft top needs a plain sketch: resolve or explode the sketch first.');
   if (sketch.profile === 'equation-curve') throw docRefusal('VALUE', 'A loft top needs a plain rectangle, circle, polygon, or line/arc loop sketch.');
   if (/"(parameter|expr)":/.test(JSON.stringify(sketch))) throw docRefusal('VALUE', 'A loft top needs a sketch with plain sizes: resolve its parameters first.');
   const pts: [number, number][] = sketch.profile === 'rectangle' ? [sketch.min, sketch.max].map(p => p.map(Number) as [number, number])

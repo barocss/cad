@@ -31,6 +31,7 @@ import type { SewSnapshot } from '../engine/sew';
 import { thickenCommand } from './thickenCommand';
 import type { ThickenSnapshot } from '../engine/thicken';
 import { textCommand } from './textCommand';
+import { explodeTextCommand } from './explodeTextCommand';
 import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
@@ -608,6 +609,7 @@ const allCommands: Command[] = [
   ...connectorCommands,
   ...weldmentCommands,
   textCommand,
+  explodeTextCommand,
   thickenCommand,
   sewCommand,
   textReliefCommand,

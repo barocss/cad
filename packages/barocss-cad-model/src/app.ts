@@ -7,6 +7,7 @@ export * from './app/bodyRef';
 export * from './app/profileCommands';
 export * from './app/editFields';
 export * from './app/editCommand';
+export * from './app/explodeTextCommand';
 export * from './app/measure';
 export * from './app/mass';
 export * from './app/fasteners';

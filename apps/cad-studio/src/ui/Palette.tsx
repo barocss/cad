@@ -15,7 +15,7 @@ export function Palette({ ctx, onRun, onClose, extra, execution, activeDomainPac
   ctx: Ctx; execution: PaletteExecutionContext; onRun(c: StudioCommand): void; onClose(): void; extra?: readonly StudioCommand[];
   activeDomainPacks?: ReadonlySet<DomainPackId>;
   onActivateDomainPack?(id: DomainPackId): void;
-  autoFinishSketch?: { hasGeometry: boolean };
+  autoFinishSketch?: { hasGeometry: boolean; hasText?: boolean };
 }) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null), reasonId = useId();

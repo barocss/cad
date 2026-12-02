@@ -4,6 +4,7 @@ import { bandShapes, liveBand } from '@barocss/cad-model/sketch/band';
 import { bezierSamples } from '@barocss/cad-model/sketch/bezier';
 import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import { ellipseError, ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
+import { textShapePreviewOutlines } from '@barocss/cad-model/sketch';
 import { shapeOutline } from '@barocss/cad-model/sketch/loops';
 import type { SnapPoint } from '@barocss/cad-model/sketch/osnap';
 import { isDefaultPlane, toLocal, toWorld } from '@barocss/cad-model/sketch/plane';
@@ -159,6 +160,25 @@ export function drawSketchOverlay({
     const m = P((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
     items.push(<g key={'g' + key}><rect x={m[0] - 8} y={m[1] - 26} width={16} height={15} rx={3} className="cons-chip" /><text x={m[0]} y={m[1] - 15} textAnchor="middle" className="cons-text">{kind}</text></g>);
   };
+  const renderTextShape = (key: string, shapeText: Extract<SketchShape, { kind: 'text' }>, cls: string, activeBox: boolean) => {
+    const out: ReactNode[] = [];
+    const preview = textShapePreviewOutlines(shapeText);
+    const anchorPt = P(shapeText.at[0], shapeText.at[1]);
+    if (preview) {
+      const pathD = [...preview.outer, ...preview.holes]
+        .filter(ring => ring.length >= 2)
+        .map(ring => 'M' + ring.map(q => { const pt = P(q[0], q[1]); return `${pt[0]},${pt[1]}`; }).join('L') + 'Z')
+        .join('');
+      if (pathD) out.push(<path key={key} d={pathD} fillRule="evenodd" className={cls} data-sketch-text={shapeText.text} />);
+      if (activeBox) {
+        const minP = P(preview.bounds.min[0], preview.bounds.min[1]);
+        const maxP = P(preview.bounds.max[0], preview.bounds.max[1]);
+        out.push(<rect key={key + '-box'} x={Math.min(minP[0], maxP[0])} y={Math.min(minP[1], maxP[1])} width={Math.max(4, Math.abs(maxP[0] - minP[0]))} height={Math.max(4, Math.abs(maxP[1] - minP[1]))} className="sk-guide" fill="none" />);
+      }
+    }
+    out.push(<circle key={key + '-anchor'} cx={anchorPt[0]} cy={anchorPt[1]} r={3.5} className="sk-point" />);
+    return out;
+  };
   // Shapes finished earlier in this sketch (regions and holes of one profile).
   // (Open pieces — a trimmed shape's rest — as lines with their ends.)
   (sk.done ?? []).forEach((d, i) => {
@@ -180,6 +200,7 @@ export function drawSketchOverlay({
       }
       return;
     }
+    if (d.kind === 'text') { items.push(...renderTextShape('done' + i, d, cls, false)); return; }
     if (d.kind === 'polygon' && !d.closed) {
       items.push(<polyline key={'done' + i} points={sampleOutline(d.points, d.bulges, false).map(q => { const p = P(q[0], q[1]); return p[0] + ',' + p[1]; }).join(' ')} className={cls + ' open'} />);
       for (const [k, q] of [d.points[0], d.points[d.points.length - 1]].entries()) { const p = P(q[0], q[1]); items.push(<circle key={'de' + i + '.' + k} cx={p[0]} cy={p[1]} r={3} className="sk-end" />); }
@@ -256,6 +277,8 @@ export function drawSketchOverlay({
         }
       }
     }
+  } else if (s?.kind === 'text') {
+    items.push(...renderTextShape('active-txt', s, 'sk-shape' + (s.construction ? ' construction' : ''), true));
   } else if (s?.kind === 'polygon') {
     const pts = s.points.map(p => P(p[0], p[1])); const cur = draft.cursor;
     const scale = orthographicSketchScale(cam, w, h);
