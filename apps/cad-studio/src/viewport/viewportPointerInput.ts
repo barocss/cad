@@ -118,6 +118,7 @@ export interface ViewportPointerProps {
   placing?: boolean;
   placeSkip?: ReadonlySet<string>;
   onSpot?(spot: Spot | null, done: boolean): void;
+  onDropFiles?(files: readonly File[], spot: Spot | null): void;
   /** Place on Face / Drag-on-Surface real-time surface raycast controller (#1185). */
   placeOnFace?: PlaceOnFaceViewportInput | null;
   /** A double-click on a body's face: pick the whole body; on an edge: its chain (`onPickChain`). */
@@ -1959,14 +1960,26 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
   const onContextMenu = (e: MouseEvent<HTMLCanvasElement>) => e.preventDefault();
 
   const onDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    const isCommandDrag = e.dataTransfer.types.includes(DRAG_TYPE);
+    const hasFiles = e.dataTransfer.types.includes('Files') && !!propsRef.current.onDropFiles;
+    if (!isCommandDrag && !hasFiles) return;
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
-    const l = local(e); propsRef.current.onSpot?.(spotAt(l.x, l.y, l.w, l.h), false);
+    if (isCommandDrag) {
+      const l = local(e); propsRef.current.onSpot?.(spotAt(l.x, l.y, l.w, l.h), false);
+    }
   };
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    const isCommandDrag = e.dataTransfer.types.includes(DRAG_TYPE);
+    const files = e.dataTransfer.files?.length ? Array.from(e.dataTransfer.files) : [];
+    if (!isCommandDrag && (!files.length || !propsRef.current.onDropFiles)) return;
     e.preventDefault();
-    const l = local(e); propsRef.current.onSpot?.(spotAt(l.x, l.y, l.w, l.h), true);
+    const l = local(e);
+    const spot = spotAt(l.x, l.y, l.w, l.h);
+    if (isCommandDrag) {
+      propsRef.current.onSpot?.(spot, true);
+    } else if (files.length) {
+      propsRef.current.onDropFiles?.(files, spot);
+    }
   };
 
   return {

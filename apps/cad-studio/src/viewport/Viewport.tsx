@@ -1,4 +1,6 @@
 import { pmiGpuTextBounds, type PmiGpuCommit } from './pmiGpuBounds';
+import { canvasPlaneToWorld, type DocPlane } from '@barocss/cad-model/doc';
+import type { SketchShape } from '@barocss/cad-model/sketch';
 import type { FilletEndpoints } from '../app/filletEndpoints';
 import type { FilletPickedEdgeHighlight } from '../app/filletPickedEdgeHighlight';
 import { useViewportSketchFraming } from './useViewportSketchFraming';
@@ -38,7 +40,7 @@ import { sweepCylinderScale } from './cylinderProjection';
 import { modelFitArea } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
-import type { IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
+import type { CanvasVisual, IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
 import type { HiddenCursorHit } from './hiddenUnderCursor';
 import type { ScalarMap } from './scalarMaps';
 import { analysisKeyOf } from './analysis';
@@ -202,6 +204,12 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   regions?: ToolRegion[];
   /** A workspace map's voxel centres (RM9b), each with its manipulability as a share of the best, 0…1: dots coloured by it. */
   cloud?: { at: Vec3; t: number }[] | null;
+  /** Parametric Reference Canvases (PNG/JPEG/SVG images anchored on origin/construction/planar faces). */
+  canvases?: readonly CanvasVisual[];
+  /** Live Canvas-to-Sketch contour preview shapes drawn over the canvas plane. */
+  tracePreview?: { plane: DocPlane; shapes: readonly SketchShape[] } | null;
+  /** Drag-and-drop external files onto the viewport (for example PNG/JPEG/SVG Reference Canvas images). */
+  onDropFiles?: (files: readonly File[], spot: Spot | null) => void;
   /** Drawings' reference underlays (O68), in the world: polylines and texts (each with its baseline and up directions), drawn thin and grey, not picked. */
   underlays?: { id: string; lines: Vec3[][]; texts: { at: Vec3; dir: Vec3; up: Vec3; text: string; height: number }[] }[];
   pickedPole?: string | null;
@@ -776,12 +784,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
-  useEffect(() => { request(); }, [props.sketch, overlayKey, props.tool, props.skeletonBounds]);
+  useEffect(() => { request(); }, [props.sketch, overlayKey, props.tool, props.tracePreview, props.skeletonBounds]);
   useEffect(() => { renderer.current?.setRender?.(props.render ?? null); request(); }, [props.render, backend]);
   useEffect(() => { renderer.current?.setAnalysis?.(props.analysis ?? null); request(); }, [analysisKeyOf(props.analysis ?? null), backend]);
   useEffect(() => { renderer.current?.setThreads?.(props.threads ?? new Float32Array()); request(); }, [props.threads, backend]);
   useEffect(() => { renderer.current?.setRegions?.(props.regions?.length ? regionMesh(props.regions) : null); request(); }, [props.regions, backend]);
   useEffect(() => { const r = renderer.current; if (r) syncDirect(r); request(); }, [props.direct, props.directSelection, backend]);
+  useEffect(() => { renderer.current?.setCanvases?.(props.canvases ?? null); request(); }, [props.canvases, backend]);
   useEffect(() => { renderer.current?.setClearanceDisplay?.(props.clearance ?? null); request(); }, [props.clearance, backend]);
   useEffect(() => {
     const r = renderer.current; if (!r) return;
@@ -1301,6 +1310,47 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       }
       // All axes and leaders precede every opaque chip and text, so no line can paint over a frame name.
       items.push(...leaders, ...labels);
+    }
+    if (props.tracePreview?.shapes.length) {
+      const { plane, shapes } = props.tracePreview;
+      const proj2d = (uv: readonly [number, number]): [number, number] | null => {
+        const q = camera.current.project(canvasPlaneToWorld(plane, uv), w, h);
+        return Number.isFinite(q[0]) && Number.isFinite(q[1]) ? [q[0], q[1]] : null;
+      };
+      const tracePaths: React.ReactNode[] = [];
+      shapes.forEach((shape, idx) => {
+        if (shape.kind !== 'polygon' || shape.points.length < 2) return;
+        const pts: [number, number][] = [];
+        for (let i = 0; i < shape.points.length; i++) {
+          const p0 = shape.points[i];
+          const p1 = shape.points[(i + 1) % shape.points.length];
+          const q0 = proj2d(p0);
+          if (q0) pts.push(q0);
+          const bulge = shape.bulges?.[i] ?? 0;
+          if (Math.abs(bulge) > 1e-6 && (shape.closed || i + 1 < shape.points.length)) {
+            const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+            const chord = Math.hypot(dx, dy);
+            if (chord > 1e-6) {
+              const theta = 4 * Math.atan(bulge);
+              const d = chord / (2 * Math.tan(theta / 2));
+              const mx = (p0[0] + p1[0]) * 0.5 - (dy / chord) * d;
+              const my = (p0[1] + p1[1]) * 0.5 + (dx / chord) * d;
+              for (let s = 1; s < 8; s++) {
+                const qb = proj2d([
+                  mx + (p0[0] - mx) * Math.cos((theta * s) / 8) - (p0[1] - my) * Math.sin((theta * s) / 8),
+                  my + (p0[0] - mx) * Math.sin((theta * s) / 8) + (p0[1] - my) * Math.cos((theta * s) / 8),
+                ]);
+                if (qb) pts.push(qb);
+              }
+            }
+          }
+        }
+        if (pts.length >= 2) {
+          const dStr = pts.map((p, k) => `${k === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ') + (shape.closed ? ' Z' : '');
+          tracePaths.push(<path key={`trace:${idx}`} d={dStr} fill="rgba(34, 211, 238, 0.12)" stroke="#22d3ee" strokeWidth={2} />);
+        }
+      });
+      if (tracePaths.length) items.push(<g key="canvas-trace-preview">{tracePaths}</g>);
     }
     if (props.tool) items.push(<g key="tool" className="vp-tool">{props.tool.marks(toolView())}</g>);
     const dr = drag.current;

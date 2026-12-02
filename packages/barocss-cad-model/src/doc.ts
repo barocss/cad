@@ -7,6 +7,7 @@ export * from './engine/migrate';
 export * from './engine/blobs';
 export * from './engine/render';
 export * from './engine/sectionViews';
+export * from './engine/canvases';
 export * from './engine/rowFiles';
 export * from './engine/bounds';
 export * from './history/commandStack';

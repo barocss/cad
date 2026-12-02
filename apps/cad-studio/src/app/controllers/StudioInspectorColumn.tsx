@@ -23,6 +23,7 @@ import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
 import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
 import { NamedSectionViews } from '../../ui/NamedSectionViews';
+import { ReferenceCanvasPanel } from '../../ui/ReferenceCanvasPanel';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
@@ -80,7 +81,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
-    stepAsk, routePanelOpen, sectionViews,
+    stepAsk, routePanelOpen, sectionViews, referenceCanvases,
   } = c;
 
   const surface = resolveInspectorSurface({
@@ -127,6 +128,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         )}
 
         {surface === 'sketch' && sketch && (
+          <>
           <StudioSketchInspector
             sketch={sketch}
             document={{ shown: doc, live: docNow }}
@@ -175,6 +177,10 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               },
             }}
           />
+          {referenceCanvases.canvases.length > 0 && (
+            <ReferenceCanvasPanel controller={referenceCanvases} inSketch />
+          )}
+          </>
         )}
 
         {surface === 'render' && (
@@ -470,6 +476,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
 
         {surface === 'selection' && (
           <>
+          <ReferenceCanvasPanel controller={referenceCanvases} />
           <SelectionInspector
             model={{ doc, evaluated, bodies, fresh, busy, massReady }}
             selection={selection}

@@ -35,7 +35,7 @@ export type CadModelCode =
   // assembly inputs and variants
   | 'INPUT_RANGE' | 'INPUT_TYPE' | 'INPUT_TARGET' | 'INPUT_CHOICE' | 'INPUT_NAME' | 'INPUT_CONFLICT' | 'INPUT_DEFAULT' | 'VARIANT_UNKNOWN'
   // print preview, named inspection views & named section views
-  | 'PRINT_PREVIEW_INPUT' | 'INSPECTION_VIEW_INPUT' | 'SECTION_VIEW_INPUT'
+  | 'PRINT_PREVIEW_INPUT' | 'INSPECTION_VIEW_INPUT' | 'SECTION_VIEW_INPUT' | 'CANVAS_INPUT'
   // bearings and their housings
   | 'BEARING_HOUSING_REFERENCE' | 'BEARING_HOUSING_SCOPE' | 'BEARING_HOUSING_CYCLE' | 'BEARING_HOUSING_POSE' | 'BEARING_HOUSING_EVALUATION'
   // rows

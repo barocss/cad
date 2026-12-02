@@ -347,6 +347,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     if (cur.printPreview === undefined) delete next.printPreview; else next.printPreview = cur.printPreview;
     if (cur.inspectionViews === undefined) delete next.inspectionViews; else next.inspectionViews = cur.inspectionViews;
     if (cur.sectionViews === undefined) delete next.sectionViews; else next.sectionViews = cur.sectionViews;
+    if (cur.canvases === undefined) delete next.canvases; else next.canvases = cur.canvases;
     rememberRefProblems(next, v.problems);
     setDocState(next); setDirty(true);
   };

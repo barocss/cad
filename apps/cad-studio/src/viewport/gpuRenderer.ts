@@ -25,9 +25,11 @@ import { CamOverlayGeometry } from './camOverlayGeometry';
 import { overlayTriangles, type OverlayDrawing } from './overlayDrawing';
 
 import { materialShader, showScene, type MaterialShaderResult, type SceneView } from '@barocss/gpu';
+import { canvasWorldQuad, getBlob } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { workerMeshVersion } from '@barocss/cad-model/engine/meshWire';
 import { appearanceOf, tiledUVs, validateRenderShadowLights, type Appearance, type RenderSettings, type StudioKind } from '@barocss/cad-model/engine/render';
+import { loadCanvasRaster } from './canvasImageLoader';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { OrbitCamera } from './camera';
@@ -68,6 +70,7 @@ import {
   vec3Key,
   viewportPixelRatio,
   type BodyStateSnapshot,
+  type CanvasVisual,
   type DisplayModeStatus,
   type EdgeRef,
   type FaceRef,
@@ -236,6 +239,9 @@ export class GpuRenderer implements ViewRenderer {
   private analysisKey: string | null = null;
   /** Colour maps by image (null while one loads), and the tiling each instance surface has. */
   private maps = new Map<string, ImageTexture | null>();
+  private canvasTextures = new Map<string, ImageTexture | null>();
+  private canvasEntries: { id: string; geomKey: string; texKey: string; opacity: number; mesh: Mesh; outline: Mesh }[] = [];
+  private disposed = false;
   private instanceTiles = new WeakMap<Mesh, { tile?: number }>();
   /** What each instance surface's vertex colours show (the display mesh and its structural paint snapshot). */
   private instancePainted = new WeakMap<Mesh, InstancePaintState>();
@@ -1375,6 +1381,127 @@ export class GpuRenderer implements ViewRenderer {
     this.applyClip(); this.viewer.requestRender();
   }
 
+  /** Render parametric Reference Canvases as textured quads in world plane coordinates. */
+  setCanvases(canvases: readonly CanvasVisual[] | null): void {
+    const nextList = canvases ?? [];
+    const oldById = new Map<string, (typeof this.canvasEntries)[number]>();
+    for (const e of this.canvasEntries) oldById.set(e.id, e);
+    const kept: (typeof this.canvasEntries) = [];
+
+    for (const c of nextList) {
+      const texKey = `${c.blob}:${c.mimeType}`;
+      const geomKey = JSON.stringify([
+        c.resolvedPlane, c.widthPx, c.heightPx, c.offsetX, c.offsetY, c.rotationDeg, c.scale, !!c.flipX, !!c.flipY,
+      ]);
+      // Opacity stays strictly < 1 so unlit surface rendering enters the blended transparency pass (supports PNG/SVG alpha).
+      const effOpacity = Math.min(0.999, Math.max(0.01, c.opacity));
+      const tex = this.canvasTextureFor(c, texKey);
+      const borderColor = c.selected ? '#4ea6ff' : '#7b8aa0';
+      const borderOpacity = c.selected ? 0.92 : 0.45;
+      const borderWidth = c.selected ? 1.8 : 1.0;
+
+      const existing = oldById.get(c.id);
+      if (existing && existing.geomKey === geomKey) {
+        oldById.delete(c.id);
+        existing.texKey = texKey;
+        existing.opacity = effOpacity;
+        existing.mesh.material = tex
+          ? { color: '#ffffff', unlit: true, doubleSided: true, opacity: effOpacity, map: tex }
+          : { color: '#dce4ef', unlit: true, doubleSided: true, opacity: effOpacity * 0.3 };
+        existing.outline.material = { color: borderColor, unlit: true, lineWidth: borderWidth, opacity: borderOpacity };
+        kept.push(existing);
+        continue;
+      }
+
+      const quad = canvasWorldQuad(
+        {
+          id: c.id,
+          name: c.id,
+          blob: c.blob,
+          mimeType: c.mimeType,
+          widthPx: c.widthPx,
+          heightPx: c.heightPx,
+          plane: c.resolvedPlane,
+          offsetX: c.offsetX,
+          offsetY: c.offsetY,
+          rotationDeg: c.rotationDeg,
+          scale: c.scale,
+          flipX: c.flipX,
+          flipY: c.flipY,
+          opacity: c.opacity,
+        },
+        c.resolvedPlane,
+      );
+      const positions = new Float32Array([
+        ...quad.topLeft,
+        ...quad.topRight,
+        ...quad.bottomRight,
+        ...quad.bottomLeft,
+      ]);
+      const normals = new Float32Array([
+        ...quad.normal,
+        ...quad.normal,
+        ...quad.normal,
+        ...quad.normal,
+      ]);
+      const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+      const indices = new Uint32Array([0, 3, 2, 0, 2, 1]);
+      const opts = { pickable: false, castShadow: false, receiveShadow: false, bounded: false, clipped: false } as const;
+      const mesh = this.viewer.add(
+        { positions, normals, uvs, indices, topology: 'triangles' },
+        {
+          ...opts,
+          name: `ref-canvas-${c.id}`,
+          material: tex
+            ? { color: '#ffffff', unlit: true, doubleSided: true, opacity: effOpacity, map: tex }
+            : { color: '#dce4ef', unlit: true, doubleSided: true, opacity: effOpacity * 0.3 },
+        },
+      );
+      mesh.pickTransparent = true;
+      const outlinePos = new Float32Array([
+        ...quad.topLeft, ...quad.topRight,
+        ...quad.topRight, ...quad.bottomRight,
+        ...quad.bottomRight, ...quad.bottomLeft,
+        ...quad.bottomLeft, ...quad.topLeft,
+      ]);
+      const outline = this.viewer.add(
+        { positions: outlinePos, indices: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7]), topology: 'lines' },
+        { ...opts, name: `ref-canvas-border-${c.id}`, material: { color: borderColor, unlit: true, lineWidth: borderWidth, opacity: borderOpacity } },
+      );
+      outline.pickTransparent = true;
+      kept.push({ id: c.id, geomKey, texKey, opacity: effOpacity, mesh, outline });
+    }
+
+    for (const stale of oldById.values()) {
+      stale.mesh.remove();
+      stale.mesh.geometry.dispose();
+      stale.outline.remove();
+      stale.outline.geometry.dispose();
+    }
+    this.canvasEntries = kept;
+    this.viewer.requestRender();
+  }
+
+  private canvasTextureFor(c: CanvasVisual, texKey: string): ImageTexture | null {
+    if (this.canvasTextures.has(texKey)) return this.canvasTextures.get(texKey) ?? null;
+    const raw = getBlob(c.blob);
+    if (!(raw instanceof Uint8Array)) return null;
+    this.canvasTextures.set(texKey, null);
+    void loadCanvasRaster(c.blob, raw, c.mimeType).then(raster => {
+      if (this.disposed) return;
+      const tex = this.viewer.createTexture(raster.source);
+      this.canvasTextures.set(texKey, tex);
+      let updated = false;
+      for (const entry of this.canvasEntries) {
+        if (entry.texKey !== texKey) continue;
+        entry.mesh.material = { color: '#ffffff', unlit: true, doubleSided: true, opacity: entry.opacity, map: tex };
+        updated = true;
+      }
+      if (updated) this.viewer.requestRender();
+    }).catch(() => { /* invalid image bytes: keep fallback wireframe quad without throwing */ });
+    return null;
+  }
+
   /** Direct geometry: surfaces as two-sided meshes, curves as lines; the selected ones outlined with their control nets. */
   setDirect(items: DirectDisplay[], selected: readonly string[]): void {
     for (const d of this.direct) { d.mesh.remove(); d.mesh.geometry.dispose(); }
@@ -1715,7 +1842,16 @@ export class GpuRenderer implements ViewRenderer {
     }
   }
 
-  dispose(): void { this.recovery.dispose(); this.setPrintDisplay(null); this.setCamDisplay(null); this.setAnnotationDrawings(null); this.viewer.dispose(); }
+  dispose(): void {
+    this.disposed = true;
+    this.recovery.dispose();
+    this.setPrintDisplay(null);
+    this.setCamDisplay(null);
+    this.setAnnotationDrawings(null);
+    this.setCanvases(null);
+    this.canvasTextures.clear();
+    this.viewer.dispose();
+  }
 }
 
 /** Texture coordinates by box projection: each vertex across the body's box on its face's two other axes. */

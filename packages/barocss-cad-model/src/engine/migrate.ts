@@ -33,6 +33,7 @@ import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentSectionViews } from './sectionViews';
+import { checkDocumentCanvases } from './canvases';
 import { checkDocumentBearingHousing } from './bearingContext';
 import { firstProblem, refusal } from './refusal';
 import { patternsProblem, savedPatternOrientationProblem } from '../assembly/patternCheck';
@@ -72,6 +73,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (inspectionProblem) return { error: inspectionProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
+  const canvasProblem = firstProblem(checkDocumentCanvases(o));
+  if (canvasProblem) return { error: canvasProblem };
   const housingProblem = firstProblem(checkDocumentBearingHousing(o));
   if (housingProblem) return { error: housingProblem };
   const ownershipError = documentBeadOwnershipError(o);

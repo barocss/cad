@@ -36,7 +36,7 @@ export type MergeDocsResult = { doc: StudioDoc; dropped: string[] } | { conflict
 /** Records merged key by key. */
 const RECORDS = ['parameters', 'configurations', 'bodies', 'pendingParts'] as const;
 /** Lists of items with ids, merged item by item. */
-const LISTS = ['mates', 'instances', 'underlays', 'proposals', 'history'] as const;
+const LISTS = ['mates', 'instances', 'underlays', 'canvases', 'proposals', 'history'] as const;
 /** Fields the merge makes itself. */
 const MADE = new Set(['format', 'schema', 'units', 'nodes', 'outputs', 'nextId']);
 

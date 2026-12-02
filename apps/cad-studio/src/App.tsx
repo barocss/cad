@@ -53,7 +53,7 @@ function StudioShell() {
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
     active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout, drivenState,
     open, save, saveShared, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
-    sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
+    sketchSession, referenceCanvases, workspaceModeExit, libraryOpen, setLibraryOpen,
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
@@ -155,7 +155,10 @@ function StudioShell() {
       gizmo={cageInputActive ? cageEd.gizmo : routeGizmo ?? gizmo ?? (distanceMatePreview && ghost?.after && placedPreviewEnabled ? null : instGizmo) ?? poleEditor.gizmo}
       cage={cageInputActive ? cageEd.overlay : null}
       onPickCage={cageInputActive ? cageEd.onPick : undefined}
-      tool={skel.tool}
+      tool={referenceCanvases.tool ?? skel.tool}
+      canvases={referenceCanvases.viewportCanvases}
+      tracePreview={referenceCanvases.tracePreview}
+      onDropFiles={referenceCanvases.dropFilesOnViewport}
       skeletonBounds={skeletonBounds}
       handles={sectionDrag.length ? sectionDrag : handles}
       instancePreview={instancePreview}
@@ -424,6 +427,11 @@ function StudioShell() {
               panels={{ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen }}
               domainPacks={{ active: activeDomainPacks, toggle: toggleDomainPack }}
               openPalette={() => setPalette(true)}
+              referenceCanvases={{
+                count: referenceCanvases.canvases.length,
+                hasSelection: !!referenceCanvases.selected,
+                addFromFile: file => void referenceCanvases.addFromFile(file),
+              }}
               assembleActions={{
                 openSteps,
                 clearanceActive: previewMode === 'clearance',
