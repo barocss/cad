@@ -8,9 +8,8 @@ import { nestCutList } from '@barocss/cad-model/frames/nesting';
 import { onBlockRender } from '../../devRenders';
 import { MeshFileDialogs } from '../../files/MeshFileDialogs';
 import { ModelExportDialogs } from '../../files/ModelExportDialogs';
-import { resolveStatusBarReadout } from '../../ui/studioBodyReadout';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
-import { CursorReadout } from '../../ui/CursorReadout';
+import { ViewportStatusBar } from '../../ui/ViewportStatusBar';
 import { CutListDialog } from '../../ui/CutListDialog';
 import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
 import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
@@ -56,7 +55,7 @@ export function StudioStageOverlays({
     isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
     isolationContextMode, setIsolationContextMode, peekHiddenActive, peekHit,
     togglePeekHidden, toggleIsolateSelection, restoreHiddenUnderCursor,
-    modelWheelZoom, sketchSession, ao, setAo, theme, setTheme,
+    modelWheelZoom, quickMeasurement, sketchSession, ao, setAo, theme, setTheme,
     printing, viewBackend, section, setSection, sectionHatchOn, setSectionHatchOn,
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
@@ -234,29 +233,25 @@ export function StudioStageOverlays({
         </div>
       )}
 
-      <div className="corner-left">
-        {(() => {
-          const statusText = resolveStatusBarReadout({
-            ortho,
-            busy,
-            slow,
-            modelUnavailable,
-            rootBodiesCount: bodies.length,
-            shownBodies,
-            lastMs,
-            hasInstances: (doc.instances?.length ?? 0) > 0,
-            viewportInstances,
-            instanceEntries: sceneInstanceBodies,
-            placedBusy,
-          });
-          return (
-            <span className="mono muted" title={statusText}>
-              {statusText}
-              {!modelUnavailable && <CursorReadout sink={cursorSink} />}
-            </span>
-          );
-        })()}
-      </div>
+      <ViewportStatusBar
+        ortho={ortho}
+        busy={busy}
+        slow={slow}
+        modelUnavailable={modelUnavailable}
+        fresh={fresh}
+        doc={doc}
+        bodies={bodies}
+        shownBodies={shownBodies}
+        selection={selection}
+        lastMs={lastMs}
+        hasInstances={(doc.instances?.length ?? 0) > 0}
+        viewportInstances={viewportInstances}
+        instanceEntries={sceneInstanceBodies}
+        placedBusy={placedBusy}
+        quickMeasurementEnabled={quickMeasurement.enabled}
+        hideQuickMeasurement={Boolean(sketch || rendering || drawing)}
+        cursorSink={cursorSink}
+      />
 
       <ViewDisplayControls
         inspection={inspection}
@@ -282,6 +277,7 @@ export function StudioStageOverlays({
           sketching: !!sketch,
           wheelZoom: modelWheelZoom,
           sketchReopenCamera: sketchSession.sketchReopenCamera,
+          quickMeasurement,
           fitActiveSketch: sketchSession.sketchActions.fitActiveSketch,
           ao,
           setAo,

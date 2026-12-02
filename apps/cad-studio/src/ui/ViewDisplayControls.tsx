@@ -59,6 +59,7 @@ export interface ViewCameraControls {
   sketching: boolean;
   wheelZoom?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   sketchReopenCamera?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
+  quickMeasurement?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   fitActiveSketch?(): void;
   ao: boolean;
   setAo: StateSetter<boolean>;
@@ -137,7 +138,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
       setIsolatedBodyKeys?.(() => isolationBodySelection);
     }
   };
-  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, fitActiveSketch } = view;
+  const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, quickMeasurement, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
   const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
@@ -185,6 +186,11 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
             onClick={() => sketchCameraAction(() => sketchReopenCamera.set(!sketchReopenCamera.enabled))}>Auto-frame reopened sketches</Button>}
           {sketchReopenCamera && !sketchReopenCamera.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Sketch camera preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="sketch-camera-session-only" /></span>}
+          {quickMeasurement && <Button size="sm" variant={quickMeasurement.enabled ? 'default' : 'ghost'} aria-label="Quick measurement" aria-pressed={quickMeasurement.enabled}
+            title="Live selection metrics in viewport status bar"
+            onPointerDown={event => event.preventDefault()} onKeyDown={keepViewToggleKeys}
+            onClick={() => quickMeasurement.set(!quickMeasurement.enabled)}>Quick measurement</Button>}
+          {quickMeasurement && !quickMeasurement.persistent && <span className="cad-scope-row muted small" role="status" aria-label="Quick measurement preference">Session only <InfoTip title="Session only" desc="Browser storage unavailable; applies to this session." auditId="quick-measurement-session-only" /></span>}
           <label className="cad-display-control"><span className="sr">CAD display mode</span>
             <select aria-label="CAD display mode" aria-describedby={displayModeNotice ? 'cad-display-mode-status' : undefined} value={effectiveDisplayMode} disabled={!!displayScopeReason}
               data-display-mode-requested={displayMode} data-display-mode-effective={effectiveDisplayMode} data-display-mode-supported={!displayModeReason}
