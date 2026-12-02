@@ -1,6 +1,14 @@
 import { useRef } from 'react';
-import type { ReferenceCanvasesController } from '../state/useReferenceCanvases';
+import type { CanvasTraceChannelSummary, ReferenceCanvasesController } from '../state/useReferenceCanvases';
 import { Icon } from './atoms';
+
+function traceChannelLabel(channel: 'alpha' | 'luminance'): string {
+  return channel === 'alpha' ? 'Transparency' : 'Brightness';
+}
+
+function formatTraceLoops(outerCount: number, holeCount: number): string {
+  return `${outerCount} outer, ${holeCount} hole${holeCount === 1 ? '' : 's'}`;
+}
 
 export function ReferenceCanvasPanel({
   controller,
@@ -312,6 +320,22 @@ export function ReferenceCanvasPanel({
       {isTracingThis && traceSession && (
         <div className="mt-2 rounded border border-[var(--line)] bg-[var(--bg)] p-2 text-xs" aria-label="Canvas to sketch controls">
           <div className="grid grid-cols-2 gap-1.5">
+            <label className="col-span-2 flex flex-col gap-0.5">
+              <span>Channel</span>
+              <select
+                aria-label="Trace channel"
+                value={traceSession.options.channel}
+                onChange={e => {
+                  const val = e.target.value;
+                  const channel = val === 'alpha' || val === 'luminance' ? val : 'auto';
+                  updateTraceOptions({ channel });
+                }}
+              >
+                <option value="auto">Auto</option>
+                <option value="alpha">Transparency</option>
+                <option value="luminance">Brightness</option>
+              </select>
+            </label>
             <label>
               Curve mode
               <select
@@ -402,13 +426,88 @@ export function ReferenceCanvasPanel({
             </label>
           </div>
 
-          <div className="mt-2">
+          <div className="mt-2 space-y-1.5">
             {traceSession.running && <p className="muted small">Tracing contours…</p>}
-            {traceSession.error && <p className="warn small" role="status">{traceSession.error}</p>}
+            {traceSession.error && (
+              <div className="rounded border border-[var(--warn)] bg-[var(--warn-soft)] p-1.5 text-[11px] leading-snug" role="status">
+                <p>{traceSession.error}</p>
+                {traceSession.options.channel === 'luminance'
+                  && traceSession.alphaSummary
+                  && traceSession.alphaSummary.contourCount > 0 && (
+                    <button
+                      type="button"
+                      className="ghost tiny mt-1"
+                      aria-label="Use Transparency channel"
+                      onClick={() => updateTraceOptions({ channel: 'alpha' })}
+                    >
+                      Use Transparency ({formatTraceLoops(traceSession.alphaSummary.outerCount, traceSession.alphaSummary.holeCount)})
+                    </button>
+                  )}
+              </div>
+            )}
             {traceSession.preview && !traceSession.error && (
               <p className="muted small" role="status">
-                Preview: {traceSession.preview.outerCount} outer, {traceSession.preview.holeCount} hole loop{traceSession.preview.holeCount === 1 ? '' : 's'} ({traceSession.preview.shapes.length} total).
+                Preview ({traceSession.options.channel === 'auto'
+                  ? `Auto · ${traceChannelLabel(traceSession.preview.channelUsed)}`
+                  : traceChannelLabel(traceSession.preview.channelUsed)}): {traceSession.preview.outerCount} outer, {traceSession.preview.holeCount} hole loop{traceSession.preview.holeCount === 1 ? '' : 's'} ({traceSession.preview.shapes.length} total).
               </p>
+            )}
+            {!traceSession.running && traceSession.disagreement && (() => {
+              const d = traceSession.disagreement;
+              const holeDiff = d.alpha.holeCount !== d.luminance.holeCount;
+              const badgeCount = (summary: CanvasTraceChannelSummary) =>
+                holeDiff
+                  ? `${summary.holeCount} hole${summary.holeCount === 1 ? '' : 's'}`
+                  : `${summary.outerCount} outer`;
+              return (
+                <div
+                  className={traceSession.options.channel === 'alpha'
+                    ? 'rounded border border-[var(--line)] bg-[var(--panel-solid)] p-1.5 text-[11px] leading-snug'
+                    : 'rounded border border-[var(--warn)] bg-[var(--warn-soft)] p-1.5 text-[11px] leading-snug'}
+                  aria-label="Trace channel choice notice"
+                >
+                  <p>
+                    {traceSession.options.channel === 'auto'
+                      ? `Transparent artwork has light/dark regions: Transparency keeps ${formatTraceLoops(d.alpha.outerCount, d.alpha.holeCount)} (opaque art solid); Brightness cuts ${formatTraceLoops(d.luminance.outerCount, d.luminance.holeCount)}.`
+                      : traceSession.options.channel === 'luminance'
+                        ? `Brightness cuts ${formatTraceLoops(d.luminance.outerCount, d.luminance.holeCount)} (treats opaque light areas as openings). Transparency keeps ${formatTraceLoops(d.alpha.outerCount, d.alpha.holeCount)}.`
+                        : `Tracing Transparency (${formatTraceLoops(d.alpha.outerCount, d.alpha.holeCount)}). Brightness cuts ${formatTraceLoops(d.luminance.outerCount, d.luminance.holeCount)}.`}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      className={'ghost tiny' + (traceSession.preview?.channelUsed === 'alpha' ? ' sel border-[var(--accent)]! text-[var(--accent)]!' : '')}
+                      aria-label="Use Transparency channel"
+                      aria-pressed={traceSession.options.channel === 'alpha'}
+                      onClick={() => updateTraceOptions({ channel: 'alpha' })}
+                    >
+                      Transparency ({badgeCount(d.alpha)})
+                    </button>
+                    <button
+                      type="button"
+                      className={'ghost tiny' + (traceSession.preview?.channelUsed === 'luminance' ? ' sel border-[var(--accent)]! text-[var(--accent)]!' : '')}
+                      aria-label="Use Brightness channel"
+                      aria-pressed={traceSession.options.channel === 'luminance'}
+                      onClick={() => updateTraceOptions({ channel: 'luminance' })}
+                    >
+                      Brightness ({badgeCount(d.luminance)})
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+            {!traceSession.running && !traceSession.error && traceSession.options.channel === 'alpha' && !traceSession.hasTransparency && (
+              <div className="rounded border border-[var(--line)] bg-[var(--panel-solid)] p-1.5 text-[11px] leading-snug" aria-label="Opaque image channel hint">
+                <p className="muted">Image has no transparent pixels; Transparency traces its outer boundary.</p>
+                <button
+                  type="button"
+                  className="ghost tiny mt-1"
+                  aria-label="Use Brightness channel"
+                  onClick={() => updateTraceOptions({ channel: 'luminance' })}
+                >
+                  Use Brightness
+                </button>
+              </div>
             )}
           </div>
 

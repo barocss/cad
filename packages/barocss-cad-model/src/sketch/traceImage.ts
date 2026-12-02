@@ -62,34 +62,31 @@ type P2 = [number, number];
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
-function resolveChannel(image: TraceImageInput, mode: TraceChannelMode, threshold: number, invert: boolean): 'luminance' | 'alpha' {
-  if (mode === 'luminance' || mode === 'alpha') return mode;
-  if (invert) return 'luminance';
+function hasTransparencyMask(image: TraceImageInput, threshold: number, minAreaPx: number): boolean {
   const total = image.width * image.height;
-  if (total === 0) return 'luminance';
-  const step = Math.max(1, Math.floor(total / 4096));
+  if (total === 0 || image.data.length < total * 4) return false;
+  const minCount = Math.min(Math.max(1, Math.round(minAreaPx)), Math.max(1, Math.floor(total * 0.25)));
+  const alphaCutoff = Math.max(1, Math.min(threshold, 128));
   let transparentCount = 0;
   let opaqueCount = 0;
-  let opaqueLumSum = 0;
-  let sampled = 0;
-  for (let i = 0; i < total; i += step) {
-    const o = i * 4;
-    const a = image.data[o + 3];
-    sampled++;
-    if (a < 32) {
-      transparentCount++;
-    } else {
-      opaqueCount++;
-      opaqueLumSum += 0.299 * image.data[o] + 0.587 * image.data[o + 1] + 0.114 * image.data[o + 2];
-    }
+  const byteLen = total * 4;
+  for (let o = 3; o < byteLen; o += 4) {
+    if (image.data[o] < alphaCutoff) transparentCount++;
+    else opaqueCount++;
+    if (transparentCount >= minCount && opaqueCount >= minCount) return true;
   }
-  const fracTransparent = transparentCount / Math.max(1, sampled);
-  const avgOpaqueLum = opaqueCount > 0 ? opaqueLumSum / opaqueCount : 0;
-  // Bright or white opaque foreground sitting over transparency cannot be separated after compositing on white; use alpha directly.
-  if (fracTransparent > 0.05 && opaqueCount > 0 && avgOpaqueLum > Math.max(threshold, 175)) {
-    return 'alpha';
-  }
-  return 'luminance';
+  return false;
+}
+
+function resolveChannel(
+  image: TraceImageInput,
+  mode: TraceChannelMode,
+  threshold: number,
+  minAreaPx: number,
+): 'luminance' | 'alpha' {
+  if (mode === 'luminance' || mode === 'alpha') return mode;
+  // Any image with meaningful transparent and opaque regions traces alpha directly so mixed interior colors never become holes.
+  return hasTransparencyMask(image, threshold, minAreaPx) ? 'alpha' : 'luminance';
 }
 
 function buildNormalizedField(
@@ -450,7 +447,7 @@ export function traceImageContours(image: TraceImageInput, options: CanvasTraceO
     options.curveMode === 'spline' ? 28 : 56,
   );
   const includeHoles = options.includeHoles !== false;
-  const channelUsed = resolveChannel(image, options.channel ?? 'auto', threshold, invert);
+  const channelUsed = resolveChannel(image, options.channel ?? 'auto', threshold, minAreaPx);
   const field = buildNormalizedField(image, channelUsed, threshold, invert, smoothing);
   const rawLoops = extractMarchingSquareLoops(field, image.width, image.height);
 
