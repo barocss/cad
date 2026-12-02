@@ -24,6 +24,7 @@ import { constructionPlaneDocumentProblem } from './constructionPlanes';
 import { assertRouteBundleDocument } from './routeBundle';
 import { assertSavedDrawingDocument } from './savedDrawing';
 import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
+import { shellCornerSaveProblem } from './shellCornerPolicy';
 import { canonical, fnv64 } from '../util/revision';
 
 const MAGIC = 'BCADPACK', VERSION = 1;
@@ -112,6 +113,10 @@ function validateSerializedDocRoundTrip(docJson: string, format: 'json' | 'bcadp
       `Cannot save .bcad: round-trip read validation failed so the file would not reopen (${roundTrip.error}).`,
       { readError: roundTrip.error },
     );
+  }
+  const serializedShellProblem = shellCornerSaveProblem(JSON.parse(decodedJson));
+  if (serializedShellProblem) {
+    throw saveRefusalError('VALUE', 'doc-roundtrip', format, serializedShellProblem);
   }
   const missing = missingBlobs(roundTrip.doc);
   if (missing.length) {
@@ -401,6 +406,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (regionProblem) throw refusal('BAD_REFERENCE', `Extrude region: ${regionProblem}`);
   const planeProblem = constructionPlaneDocumentProblem(doc);
   if (planeProblem) throw refusal('BAD_REFERENCE', planeProblem);
+  const shellCornerProblem = shellCornerSaveProblem(doc);
+  if (shellCornerProblem) throw refusal('VALUE', shellCornerProblem);
 }
 
 /** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
@@ -576,7 +583,12 @@ function snapshotDocument(input: unknown, expectedKey: string): StudioDoc {
   return rawDocument(input);
 }
 /** Save the original canonical document under its original key; this does not promise original file bytes. */
-export function encodeStudioSnapshot(doc: StudioDoc, expectedKey: string): Uint8Array { return encodeDocument(snapshotDocument(doc, expectedKey)); }
+export function encodeStudioSnapshot(doc: StudioDoc, expectedKey: string): Uint8Array {
+  const checked = snapshotDocument(doc, expectedKey);
+  const shellCornerProblem = shellCornerSaveProblem(checked);
+  if (shellCornerProblem) throw refusal('VALUE', shellCornerProblem);
+  return encodeDocument(checked);
+}
 /** Raw snapshot only: key before admission, unchanged fields after admission. Original bytes belong to the caller. */
 export async function readStudioSnapshot(bytes: Uint8Array, expectedKey: string): Promise<{ doc: StudioDoc; notes: string[] } | { error: string }> {
   try {

@@ -1,6 +1,7 @@
 import { featureLabel, usesOf, type ModelNode } from '@barocss/cad-model/engine/doc';
 import { featureId, nodeIndexOf } from '@barocss/cad-model/engine/ids';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
+import { isShellKind } from '@barocss/cad-model/engine';
 
 export type FeatureFailure = FriendlyError & { failedFeature?: string; historyField?: string };
 
@@ -42,7 +43,7 @@ export function failedFeatureText(id: string | undefined, evaluated: readonly Mo
   if (historyIndex < 0 && evaluated[evaluatedIndex]?.kind === 'hole' && featureId(evaluated, evaluatedIndex) === id) return;
   // An exact appended Shell or Replace face belongs to the preview.
   if (historyIndex < 0 && evaluatedIndex === history.length && evaluated.length === history.length + 1
-    && (evaluated[evaluatedIndex]?.kind === 'shell' || evaluated[evaluatedIndex]?.kind === 'replace-face')
+    && (isShellKind(evaluated[evaluatedIndex]?.kind) || evaluated[evaluatedIndex]?.kind === 'replace-face')
     && featureId(evaluated, evaluatedIndex) === id
     && history.every((node, i) => node === evaluated[i])) return;
   // A newly previewed Sew has copied source surfaces, but no accepted History step yet.

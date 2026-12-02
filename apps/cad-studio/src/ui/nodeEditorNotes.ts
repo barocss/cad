@@ -2,6 +2,7 @@
 // instead of stacking always-visible manual paragraphs inside the feature form.
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { circularPatternOverlapDiagnostic } from '@barocss/cad-model/engine/circularPatternSpan';
+import { isShellKind } from '@barocss/cad-model/engine';
 
 export interface NodeEditorNote {
   id: string;
@@ -20,7 +21,7 @@ export function collectNodeEditorNotes(
   if (!node) return [];
   const notes: NodeEditorNote[] = [];
 
-  if (node.kind === 'shell' && fieldKeys.has('shellOpening')) {
+  if (isShellKind(node.kind) && fieldKeys.has('shellOpening')) {
     notes.push({
       id: 'shell-opening',
       label: 'Shell opening',

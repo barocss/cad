@@ -143,7 +143,7 @@ await f.run(async () => {
   assert.deepEqual([approved.proposals[0].status, approved.proposals[0].decided.by], ['accepted', 'user']);
   assert.deepEqual(approved.nodes.slice(0, 2), stock.nodes);
   assert.deepEqual(approved.nodes[2], {
-    id: 'n2', kind: 'shell', parent: { node: 1, side: 'solid' }, thickness: 2, open: opening, join: 'arc',
+    id: 'n2', kind: 'shell-corner', version: 1, parent: { node: 1, side: 'solid' }, thickness: 2, open: opening, join: 'arc',
     ...(capName ? { sigs: { [capName]: { d: [0, 0, direction], k: 'plane', p: [15, 10, capZ], s: 600 } } } : {}),
   });
   const native = await f.inspect('accepted-round-shell', approved);

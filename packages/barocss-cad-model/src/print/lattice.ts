@@ -8,6 +8,7 @@ import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
 import { positionsArray } from '../engine/blobs';
 import type { Vec3 } from '../engine/mesh';
+import { isShellKind } from '../engine/shellCornerPolicy';
 import { cavityField, depthAt, depthBins, meshPieces, putNow, type DepthBins, type Grid } from './hollow';
 import { refusal } from '../engine/refusal';
 
@@ -171,7 +172,7 @@ export function snapToWall(mesh: { positions: number[]; edges: Float64Array }, g
 
 /** The hollowing a part has, from its features: the shell (its thickness and the body it hollows), the drains after it. */
 function hollowOf(doc: StudioDoc): { shell: number; t: number; original: BodyRef; holes: { center: [number, number]; radius: number; depth: number }[] } | null {
-  const s = doc.nodes.findIndex(n => n.kind === 'shell' && Array.isArray((n as { open?: unknown[] }).open) && (n as { open: unknown[] }).open.length === 0);
+  const s = doc.nodes.findIndex(n => isShellKind(n.kind) && Array.isArray((n as { open?: unknown[] }).open) && (n as { open: unknown[] }).open.length === 0);
   if (s < 0) return null;
   const sh = doc.nodes[s] as unknown as { parent: BodyRef; thickness: number }, holes: { center: [number, number]; radius: number; depth: number }[] = [];
   for (let i = s + 1; i < doc.nodes.length; i++) { const n = doc.nodes[i] as unknown as { kind: string; center: [number, number]; radius: number; depth: number }; if (n.kind === 'hole') holes.push({ center: n.center, radius: n.radius, depth: n.depth }); }

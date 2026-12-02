@@ -227,7 +227,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.names !== undefined ? { names: node.names.map(name) } : {}),
       ...(node.curveNode !== undefined ? { curveNode: node.curveNode + k } : {}),
     };
-    case 'shell': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
+    case 'shell': case 'shell-corner': return { ...node, parent: ref(node.parent), open: node.open.map(name) };
     case 'shell-walls': return { ...node, parent: ref(node.parent), opening: node.opening === null ? null : name(node.opening),
       ...(node.secondOpening === undefined ? {} : { secondOpening: name(node.secondOpening) }),
       ...(node.thirdOpening === undefined ? {} : { thirdOpening: name(node.thirdOpening) }),

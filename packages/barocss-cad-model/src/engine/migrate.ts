@@ -2,6 +2,7 @@ import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
 import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { shellCornerDocumentProblem, upgradeLegacyShellCorners } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
 import { splitOutputDocumentProblem } from './splitOutput';
@@ -53,7 +54,7 @@ import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/
 // Only schemas 3 and 4 are read; explicit route bundles require reader support for 4.
 export const SCHEMA = 3;
 const MAX_READ_SCHEMA = 4;
-const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'point-cloud', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-perforate', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
+const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'point-cloud', 'thread', 'shell', 'shell-corner', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-perforate', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
 
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
@@ -96,6 +97,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
   const unknown = [...new Set((o.nodes as Record<string, unknown>[]).map(n => String(n?.kind)).filter(k => !KINDS.has(k)))];
   if (unknown.length) return { error: `This model has features this cad-studio does not know: ${unknown.join(', ')}.` };
+  const shellCornerProblem = shellCornerDocumentProblem(o);
+  if (shellCornerProblem) return { error: shellCornerProblem };
   const params = record(o.parameters) ? o.parameters as Record<string, number> : {};
   for (let i = 0; i < o.nodes.length; i++) {
     const node = o.nodes[i];
@@ -137,19 +140,6 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
       if (node.names !== undefined && (!Array.isArray(node.names) || node.names.some(v => typeof v !== 'string' || !v.trim()))) {
         return { error: 'Split face names must be an array of non-empty strings.' };
       }
-    }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'join') && node.join !== 'sharp' && node.join !== 'arc') {
-      return { error: 'A Shell inner corner must be Sharp or Round.' };
-    }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'floorThickness') &&
-      (typeof node.floorThickness !== 'number' || !Number.isFinite(node.floorThickness) || node.floorThickness <= 0)) {
-      return { error: 'A separate Shell floor needs a positive finite thickness.' };
-    }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'ceilingThickness')) {
-      if (Object.hasOwn(node, 'floorThickness') && (!Array.isArray(node.open) || node.open.length))
-        return { error: 'A Shell with separate floor and ceiling thickness needs no open faces.' };
-      if (typeof node.ceilingThickness !== 'number' || !Number.isFinite(node.ceilingThickness) || node.ceilingThickness <= 0)
-        return { error: 'A separate Shell ceiling needs a positive finite thickness.' };
     }
     if (record(node) && node.kind === 'shell-walls') {
       const problem = shellWallFieldsProblem(node);
@@ -224,16 +214,17 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   const sketchExprProblem = sketchExpressionsDocumentProblem(o, parameters);
   if (sketchExprProblem) return { error: sketchExprProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
+  const upgradedDoc = upgradeLegacyShellCorners(doc, notes);
   try {
-    assertRouteBundleDocument(doc);
-    assertPocketFloorBindings(doc);
-    assertRevolveAxisBindings(doc);
-    for (const node of doc.nodes) {
-      if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
+    assertRouteBundleDocument(upgradedDoc);
+    assertPocketFloorBindings(upgradedDoc);
+    assertRevolveAxisBindings(upgradedDoc);
+    for (const node of upgradedDoc.nodes) {
+      if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(upgradedDoc, node);
     }
   }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
-  return { doc: { ...doc, outputs: prefixDoc(doc, doc.nodes.length).outputs }, notes };
+  return { doc: { ...upgradedDoc, outputs: prefixDoc(upgradedDoc, upgradedDoc.nodes.length).outputs }, notes };
 }
 
 // Raw skeleton structure only: no solving, defaults or coordinate changes.

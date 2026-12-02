@@ -220,7 +220,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'decimate': return `Simplify mesh ${node.triangles !== undefined ? `to ${node.triangles.toLocaleString('en-US')} triangles` : node.ratio !== undefined ? `to ${+(100 * node.ratio).toPrecision(3)}%` : `within ${fmt(node.maxError ?? 0)} mm`}`;
     case 'convert-mesh-to-cad': return 'Convert mesh to B-Rep';
     case 'fit-mesh-section': return `Section curves${node.offset !== undefined ? ` @ ${n(node.offset)}` : ''}`;
-    case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
+    case 'shell': case 'shell-corner': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
     case 'shell-walls': return 'Shell · Per face';
     case 'import': return `Import ${node.name}`;
     case 'base-feature': return node.name ? `Base feature (${node.name})` : 'Base feature';

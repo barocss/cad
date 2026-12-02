@@ -11,6 +11,7 @@ import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import { EMPTY_DIM_CONTEXT, replace, type EditField, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
 import { ANCHORS } from './frameCommands';
 import { sectionLabel } from '../doc/labels';
+import { canonicalizeShellCornerNode, isShellNode } from '../engine/shellCornerPolicy';
 import { shellCornerOptions } from './shellCorner';
 
 /** A member section's dimensions as the feature editor names them (FR1, D123). */
@@ -56,14 +57,12 @@ export function shellCornerField(index: number): EditField {
     kind: 'choice', key: 'join', label: 'Inner corner', options: shellCornerOptions,
     get: nodes => {
       const node = nodes[index];
-      return node?.kind === 'shell' ? node.join ?? 'default' : 'default';
+      return isShellNode(node) ? node.join ?? 'default' : 'default';
     },
     set: (nodes, value) => {
       const node = nodes[index];
-      if (node?.kind !== 'shell' || (value !== 'default' && value !== 'sharp' && value !== 'arc')) return [...nodes];
-      const next = { ...node };
-      if (value === 'default') delete next.join;
-      else next.join = value;
+      if (!isShellNode(node) || (value !== 'default' && value !== 'sharp' && value !== 'arc')) return [...nodes];
+      const next = canonicalizeShellCornerNode(node as unknown as Record<string, unknown>, value) as ModelNode;
       return nodes.map((n, i) => i === index ? next : n);
     },
   };

@@ -1,5 +1,7 @@
 import { withNode } from '../doc/graph';
+import type { ModelNode } from '../doc/types';
 import { refusal } from '../engine/refusal';
+import { canonicalizeShellCornerNode } from '../engine/shellCornerPolicy';
 import { oneBody, refOf, selectedBodies } from './bodyRef';
 import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';
 import type { Command, Field, Values } from './commands';
@@ -63,13 +65,14 @@ export const shellCommand: Command = {
     const body = ctx.bodies[selectedBodies(ctx.selection)[0]];
     const open = shellOpenFaces(ctx, body);
     const parent = refOf(body);
+    const shellNode = (extra: Record<string, unknown> = {}) =>
+      canonicalizeShellCornerNode({ kind: 'shell', parent, thickness: Number(v.t), open, ...extra }, join) as ModelNode;
     if (v.wallMode === 'separate-caps') {
       if (open.length || !canSetClosedShellCaps(ctx.doc.nodes, parent))
         throw refusal('BAD_REFERENCE', 'Select one original upright L or cylindrical body with no open faces for a separate Shell floor and ceiling.');
       if (join !== undefined && !canSetClosedShellCorner(ctx.doc.nodes, parent))
         throw refusal('BAD_REFERENCE', 'An explicit Shell inner corner needs an original upright L-shaped extrusion.');
-      return withNode(ctx.doc, { kind: 'shell', parent, thickness: Number(v.t), open,
-        floorThickness: Number(v.floorThickness), ceilingThickness: Number(v.ceilingThickness), ...(join === undefined ? {} : { join }) });
+      return withNode(ctx.doc, shellNode({ floorThickness: Number(v.floorThickness), ceilingThickness: Number(v.ceilingThickness) }));
     }
     if (v.wallMode === 'separate-floor' || v.wallMode === 'separate-ceiling') {
       const cap = v.wallMode === 'separate-floor' ? 'floor' : 'ceiling';
@@ -80,11 +83,10 @@ export const shellCommand: Command = {
       if (join !== undefined && !canSetShellCorner(ctx.doc.nodes, parent, open))
         throw refusal('BAD_REFERENCE', 'An explicit Shell inner corner needs an original upright L-shaped extrusion.');
       const capThickness = cap === 'floor' ? { floorThickness: Number(v.floorThickness) } : { ceilingThickness: Number(v.ceilingThickness) };
-      return withNode(ctx.doc, { kind: 'shell', parent, thickness: Number(v.t), open, ...capThickness,
-        ...(join === undefined ? {} : { join }) });
+      return withNode(ctx.doc, shellNode(capThickness));
     }
     if (join !== undefined && !canSetShellCorner(ctx.doc.nodes, parent, open))
       throw refusal('BAD_REFERENCE', 'Choose an inner corner on an original upright L-shaped extrusion, closed or with one end cap open.');
-    return withNode(ctx.doc, { kind: 'shell', parent, thickness: Number(v.t), open, ...(join === undefined ? {} : { join }) });
+    return withNode(ctx.doc, shellNode());
   },
 };
