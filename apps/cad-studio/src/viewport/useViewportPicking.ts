@@ -21,6 +21,8 @@ import { captureMeasureTarget, capturePlacedMeasureFace, readMeasureTarget, same
 import { bindNativeVertexPick } from './vertexPick';
 import type { SectionPick } from './useSectionSelection';
 import type { ScenePickingActions } from './sceneSelection';
+import { applyLassoSelectionUpdate, type LassoEnclosedResult, type LassoSelectionMode } from './lassoSelection';
+import type { SelectOtherCandidate } from './selectOther';
 
 export interface ViewportMenu {
   at: { x: number; y: number };
@@ -28,6 +30,7 @@ export interface ViewportMenu {
   title: string;
   viewOnly?: true;
   measureSource?: { doc: StudioDoc; target: MeasureTarget };
+  selectOtherCandidates?: SelectOtherCandidate[];
 }
 
 export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState, sectionPickRef, sectionVertexPick, activeStore, setActive, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
@@ -62,10 +65,12 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
     bodies: BodyResult[];
     commandDoc: StudioDoc;
     selection: Selection;
+    instanceSelection?: readonly string[];
     setMenu(menu: ViewportMenu): void;
+    openSelectOther?(at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive: boolean): void;
   };
 }) {
-  const onPick = useCallback((hit: RevolveAxisHit & { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; point: Vec3 | null; direct?: string; instance?: string; instanceFace?: { body: number; face: number }; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean) => {
+  const onPick = useCallback((hit: RevolveAxisHit & { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; edgeMesh?: BodyResult['mesh']; faceMesh?: BodyResult['mesh']; point: Vec3 | null; direct?: string; instance?: string; instanceFace?: { body: number; face: number }; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean) => {
     if (meshCirclePick?.current?.(hit)) return;
     if (modelUnavailable || sectionVertexPick.current.pick(hit)) return;
     const blocked = !!sectionRef.current || halvesShownRef.current;
@@ -224,6 +229,19 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
         return { faces: [], edges: [], bodies: [...new Set([...base, ...picked])] };
       });
     },
+    onLassoSelect(hit: LassoEnclosedResult, mode: LassoSelectionMode, subHits: { faces: { body: number; face: number }[]; edges: { body: number; edge: number }[] }) {
+      if (meshCirclePick?.current?.({})) return;
+      if (modelUnavailable || scene.active) return;
+      if (mode === 'replace') setDirectSel([]);
+      const next = applyLassoSelectionUpdate(scene.selection, scene.instanceSelection ?? [], hit, pickFilterRef.current, mode, subHits);
+      setSelection(next.selection);
+      if (next.instanceSelection !== undefined) setInstanceSel(next.instanceSelection);
+    },
+    onSelectOther(at, candidates, additive) {
+      if (meshCirclePick?.current?.({})) return;
+      if (modelUnavailable || scene.sketch) return;
+      scene.openSelectOther?.(at, candidates, additive);
+    },
     onContextMenu(at, hit) {
       if (meshCirclePick?.current?.({})) return;
       if (modelUnavailable || scene.active || scene.sketch) return;
@@ -232,7 +250,8 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
         const target = hit.instanceFace && hit.instanceMesh && placed?.bodies[hit.instanceFace.body]?.mesh === hit.instanceMesh
           ? capturePlacedMeasureFace(hit.instanceFace, doc, placed) : null;
         scene.setMenu({ at, selection: emptySel, title: target ? 'PLACED FACE' : hit.instanceCap ? 'SECTION CAP' : 'VIEW', viewOnly: true,
-          ...(target ? { measureSource: { doc, target } } : {}) });
+          ...(target ? { measureSource: { doc, target } } : {}),
+          ...(hit.selectOtherCandidates?.length ? { selectOtherCandidates: hit.selectOtherCandidates } : {}) });
         return;
       }
       if (scene.section) {
@@ -265,7 +284,13 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
       const measurePick = hit.edge ?? hit.face;
       const source = scene.section ? scene.bodies : viewBodiesRef.current;
       const target = measurePick && captureMeasureTarget(measurePick, doc, source[measurePick.body], !scene.section && measureNativeReady.current);
-      scene.setMenu({ at, selection: next, title, ...(target ? { measureSource: { doc, target } } : {}) });
+      scene.setMenu({
+        at,
+        selection: next,
+        title,
+        ...(target ? { measureSource: { doc, target } } : {}),
+        ...(hit.selectOtherCandidates?.length ? { selectOtherCandidates: hit.selectOtherCandidates } : {}),
+      });
     },
   } satisfies ScenePickingActions;
 

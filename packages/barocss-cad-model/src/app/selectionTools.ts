@@ -1,6 +1,7 @@
 // Topology-graph smart selection tools (B-rep / display mesh):
 // - Select Edge Loop (`L`): closed rim, open-sheet boundary loop, tangent chain, valence-4 loop, or face boundary loop.
 // - Select Boundary Edges (`Shift B`): perimeter edges of selected face(s) or open boundary edges of open sheets.
+// - Select Sharp Edges: edges whose adjacent faces meet above a dihedral angle threshold (default 30°).
 // - Invert Selection (`Shift I`): invert faces/edges within owning body(ies), visible bodies, or visible placed instances.
 import type { DisplayEdge, DisplayMesh, Vec3 } from '../engine/mesh';
 import { dot, len, sub, unit } from '../engine/vec3';
@@ -398,8 +399,198 @@ export function invertSelection(ctx: Ctx): { selection: Selection; instanceSelec
   return { selection: { ...EMPTY_SEL } };
 }
 
+export const DEFAULT_SHARP_EDGE_ANGLE_DEG = 30;
+
+function safeUnit(v: Vec3): Vec3 | null {
+  const l = len(v);
+  return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+}
+
+function buildFaceVertexMap(mesh: DisplayMesh): Map<number, number[]> {
+  const map = new Map<number, number[]>();
+  const vertCount = Math.floor(mesh.positions.length / 3);
+  const limit = Math.min(vertCount, mesh.faceOfVertex.length);
+  for (let v = 0; v < limit; v++) {
+    const f = mesh.faceOfVertex[v];
+    if (f < 0 || f >= mesh.faces.length) continue;
+    let list = map.get(f);
+    if (!list) {
+      list = [];
+      map.set(f, list);
+    }
+    list.push(v);
+  }
+  return map;
+}
+
+function faceNormalAtPoint(mesh: DisplayMesh, faceVerts: Map<number, number[]>, faceIdx: number, p: Vec3): Vec3 | null {
+  const face = mesh.faces[faceIdx];
+  if (!face) return null;
+  if (face.kind === 'plane') {
+    const planar = safeUnit(face.normal);
+    if (planar) return planar;
+  }
+  const verts = faceVerts.get(faceIdx);
+  if (verts?.length) {
+    let bestSq = Infinity;
+    let bestNormal: Vec3 | null = null;
+    for (const v of verts) {
+      const i3 = v * 3;
+      const nx = mesh.normals[i3];
+      const ny = mesh.normals[i3 + 1];
+      const nz = mesh.normals[i3 + 2];
+      const nLenSq = nx * nx + ny * ny + nz * nz;
+      if (!(nLenSq > 1e-12)) continue;
+      const dx = mesh.positions[i3] - p[0];
+      const dy = mesh.positions[i3 + 1] - p[1];
+      const dz = mesh.positions[i3 + 2] - p[2];
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        const inv = 1 / Math.sqrt(nLenSq);
+        bestNormal = [nx * inv, ny * inv, nz * inv];
+      }
+    }
+    if (bestNormal) return bestNormal;
+  }
+  return safeUnit(face.normal);
+}
+
+function sampleEdgePoints(edge: DisplayEdge, rawSegs: readonly [Vec3, Vec3][] | undefined): Vec3[] {
+  const pts = orderedEdgePolyline(edge, rawSegs);
+  if (pts.length <= 2) {
+    const a = pts[0] ?? edge.a;
+    const b = pts[pts.length - 1] ?? edge.b;
+    return [a, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5], b];
+  }
+  if (pts.length <= 16) return pts;
+  const out: Vec3[] = [];
+  for (let i = 0; i < 16; i++) {
+    const idx = Math.min(pts.length - 1, Math.round((i * (pts.length - 1)) / 15));
+    out.push(pts[idx]);
+  }
+  return out;
+}
+
+function computeEdgeDihedralAngleDeg(
+  mesh: DisplayMesh,
+  edge: DisplayEdge,
+  segsByEdge: Map<number, [Vec3, Vec3][]>,
+  faceVerts: Map<number, number[]>,
+): number | null {
+  if (edge.boundary || edge.faces.length < 2) return null;
+  const [fa, fb] = edge.faces;
+  if (fa < 0 || fb < 0 || fa === fb || !mesh.faces[fa] || !mesh.faces[fb]) return null;
+
+  const faceA = mesh.faces[fa];
+  const faceB = mesh.faces[fb];
+  if (faceA.kind === 'plane' && faceB.kind === 'plane') {
+    const na = safeUnit(faceA.normal);
+    const nb = safeUnit(faceB.normal);
+    if (na && nb) {
+      const c = Math.max(-1, Math.min(1, dot(na, nb)));
+      return Math.acos(c) * (180 / Math.PI);
+    }
+  }
+
+  let maxDeg = -1;
+  for (const p of sampleEdgePoints(edge, segsByEdge.get(edge.index))) {
+    const na = faceNormalAtPoint(mesh, faceVerts, fa, p);
+    const nb = faceNormalAtPoint(mesh, faceVerts, fb, p);
+    if (!na || !nb) continue;
+    const c = Math.max(-1, Math.min(1, dot(na, nb)));
+    const deg = Math.acos(c) * (180 / Math.PI);
+    if (deg > maxDeg) maxDeg = deg;
+  }
+  return maxDeg >= 0 ? maxDeg : null;
+}
+
+/** Dihedral angle in degrees between the two faces meeting at `edgeIndex`, or `null` for boundary/seam edges. */
+export function edgeDihedralAngleDeg(mesh: DisplayMesh, edgeIndex: number): number | null {
+  const edge = mesh.edges[edgeIndex];
+  if (!edge) return null;
+  return computeEdgeDihedralAngleDeg(mesh, edge, edgePolylineSegments(mesh), buildFaceVertexMap(mesh));
+}
+
+/**
+ * Sharp edges of `mesh` whose adjacent faces meet above `thresholdDeg` (default `30°`),
+ * optionally filtered to edges incident to `faceIndices`.
+ */
+export function sharpEdgesOf(
+  mesh: DisplayMesh,
+  thresholdDeg = DEFAULT_SHARP_EDGE_ANGLE_DEG,
+  faceIndices?: readonly number[],
+): number[] {
+  const cutoff = Number.isFinite(thresholdDeg) ? Math.max(0, Math.min(180, thresholdDeg)) : DEFAULT_SHARP_EDGE_ANGLE_DEG;
+  const faceSet = faceIndices && faceIndices.length > 0
+    ? new Set(faceIndices.filter(f => Number.isInteger(f) && f >= 0 && f < mesh.faces.length))
+    : null;
+  if (faceIndices && faceIndices.length > 0 && (!faceSet || faceSet.size === 0)) return [];
+
+  const segsByEdge = edgePolylineSegments(mesh);
+  const faceVerts = buildFaceVertexMap(mesh);
+  const out: number[] = [];
+  for (const edge of mesh.edges) {
+    if (edge.boundary || edge.faces.length < 2) continue;
+    if (faceSet && !faceSet.has(edge.faces[0]) && !faceSet.has(edge.faces[1])) continue;
+    const deg = computeEdgeDihedralAngleDeg(mesh, edge, segsByEdge, faceVerts);
+    if (deg !== null && deg > cutoff + 1e-6) out.push(edge.index);
+  }
+  return out;
+}
+
+/** Resolve Sharp Edges selection on selected face(s), selected/owning body(ies), or all visible bodies. */
+export function selectSharpEdges(ctx: Ctx, thresholdDeg = DEFAULT_SHARP_EDGE_ANGLE_DEG): Selection | null {
+  const byBody = new Map<number, Set<number>>();
+  let hasTarget = false;
+  if (ctx.selection.faces.length > 0) {
+    const facesByBody = new Map<number, number[]>();
+    for (const sel of ctx.selection.faces) {
+      const list = facesByBody.get(sel.body) ?? [];
+      list.push(sel.face);
+      facesByBody.set(sel.body, list);
+    }
+    for (const [bodyIdx, faceIndices] of facesByBody) {
+      const body = ctx.bodies[bodyIdx];
+      if (!body) continue;
+      hasTarget = true;
+      const sharp = sharpEdgesOf(body.mesh, thresholdDeg, faceIndices);
+      if (sharp.length) byBody.set(bodyIdx, new Set(sharp));
+    }
+  } else {
+    const pickedBodies = selectedBodies(ctx.selection);
+    const candidateBodies = pickedBodies.length > 0
+      ? pickedBodies
+      : ctx.selection.edges.length > 0
+        ? [...new Set(ctx.selection.edges.map(e => e.body))]
+        : visibleBodyIndices(ctx);
+    for (const bodyIdx of candidateBodies) {
+      const body = ctx.bodies[bodyIdx];
+      if (!body) continue;
+      hasTarget = true;
+      const sharp = sharpEdgesOf(body.mesh, thresholdDeg);
+      if (sharp.length) byBody.set(bodyIdx, new Set(sharp));
+    }
+  }
+  if (!hasTarget) return null;
+  const edges: EdgeSel[] = [];
+  for (const [body, set] of [...byBody.entries()].sort((a, b) => a[0] - b[0])) {
+    for (const edge of [...set].sort((a, b) => a - b)) edges.push({ body, edge });
+  }
+  return { faces: [], edges, bodies: [] };
+}
+
+export interface SelectCommandOptions {
+  /** Dihedral angle threshold in degrees used by `select-sharp-edges` (default `30`). */
+  sharpEdgeAngleDeg?: number;
+}
+
 /** Execute a built-in `'select'` action command against `ctx`. */
-export function applySelectCommand(commandId: string, ctx: Ctx): { selection: Selection; instanceSelection?: string[] } | null {
+export function applySelectCommand(
+  commandId: string,
+  ctx: Ctx,
+  options?: SelectCommandOptions,
+): { selection: Selection; instanceSelection?: string[] } | null {
   switch (commandId) {
     case 'select-edge-loop': {
       const next = selectEdgeLoop(ctx);
@@ -407,6 +598,10 @@ export function applySelectCommand(commandId: string, ctx: Ctx): { selection: Se
     }
     case 'select-boundary-edges': {
       const next = selectBoundaryEdges(ctx);
+      return next ? { selection: next } : null;
+    }
+    case 'select-sharp-edges': {
+      const next = selectSharpEdges(ctx, options?.sharpEdgeAngleDeg);
       return next ? { selection: next } : null;
     }
     case 'invert-selection':
@@ -442,6 +637,25 @@ export const selectBoundaryEdgesCommand: Command = {
   available: ctx => selectBoundaryEdges(ctx)
     ? ok
     : no('Pick one or more faces, or select an open sheet body to select its boundary edges.'),
+};
+
+export const selectSharpEdgesCommand: Command = {
+  id: 'select-sharp-edges',
+  label: 'Select Sharp Edges',
+  icon: 'cad-sharp-edges',
+  shortcut: 'Shift S',
+  group: 'inspect',
+  keywords: 'select sharp crease dihedral angle bevel chamfer edge threshold',
+  hint: 'Select all sharp edges whose adjacent faces meet above the dihedral angle threshold (30° default)',
+  action: 'select',
+  available: ctx => (
+    visibleBodyIndices(ctx).length > 0
+    || ctx.selection.faces.length > 0
+    || selectedBodies(ctx.selection).length > 0
+    || ctx.selection.edges.length > 0
+  )
+    ? ok
+    : no('Pick a face or body (or show a body) to select its sharp edges.'),
 };
 
 export const invertSelectionCommand: Command = {

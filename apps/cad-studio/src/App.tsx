@@ -128,6 +128,8 @@ function StudioShell() {
       onBackend={setViewBackend}
       modelUnavailable={modelUnavailable}
       bodies={cageInputActive ? cageEd.shown(shownBodies) : viewBodies}
+      bodyNames={c.bodyNames}
+      dragSelectMode={c.dragSelectMode}
       modelSelection={modelSelection}
       ghost={viewportGhost}
       docGhostBodies={docGhostBodies}

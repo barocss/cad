@@ -20,6 +20,7 @@ import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
 import { Palette } from '../../ui/Palette';
 import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
 import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
+import { SelectOtherMenu } from '../../ui/SelectOtherMenu';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
 import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
 import { presetDefinitionOf } from '../../viewport/navigationPreferences';
@@ -62,13 +63,15 @@ export function StudioStageOverlays({
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
     mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
-    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, robotMotion,
+    pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
+    snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
     navigationPreferences, navPrefsOpen, setNavPrefsOpen, spacePanActive,
     historyMenu, readFeatureTransitionDraft, exportSketchDxf, cancel, skel,
     toggleSuppress, reorder, deleteNode,
     placedMeasureContext, liveMeasurement, placedMeasureContextReady, nativeVertexReady,
     shownDoc, previewMode, measure, ownsEvaluatedSource, menu, setMenu, deleteSelection,
+    selectOther, setSelectOther, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate,
     cutListView, setCutListView, material, flatPattern, meshImport, modelExports,
     recovery, recoveryActions, toast, cascade, setCascade, deleteCascade, meshAsk, repairAsk,
     stepAsk, stlAsk,
@@ -315,7 +318,22 @@ export function StudioStageOverlays({
           vertexMove: sectionVertex.controls,
         }}
         analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
-        picking={{ pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, setSelection }}
+        picking={{
+          pickFilter,
+          setPickFilter,
+          cyclePickFilter,
+          dragSelectMode,
+          setDragSelectMode,
+          sharpEdgeAngle,
+          setSharpEdgeAngle,
+          selectionCtx: ctx,
+          hasSelection: selection.faces.length > 0 || selection.edges.length > 0 || selection.bodies.length > 0 || instanceSel.length > 0,
+          onRunCommand: start,
+          snapStep,
+          cycleSnapStep,
+          contactStop,
+          setSelection,
+        }}
         explodeStore={robotMotion.explodeStore}
       />
 
@@ -403,12 +421,19 @@ export function StudioStageOverlays({
         viewport={viewport}
         onAskAi={spatialPinPrompt.openFromContextMenu}
         onShowHiddenUnderCursor={restoreHiddenUnderCursor}
+        onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
         isolation={{
           canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
           active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
           toggle: toggleIsolateSelection,
         }}
         changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }}
+      />
+      <SelectOtherMenu
+        menu={modelUnavailable ? null : selectOther}
+        onPick={pickSelectOtherCandidate}
+        onHover={setSelectOtherHover}
+        onClose={() => { setSelectOther(null); setSelectOtherHover(null); }}
       />
 
       {cutListView && (() => {

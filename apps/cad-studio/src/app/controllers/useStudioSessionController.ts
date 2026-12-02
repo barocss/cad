@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
-import { lookOf } from '@barocss/cad-model/app/bodies';
+import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
+import type { SelectOtherCandidate } from '../../viewport/selectOther';
+import type { SelectOtherMenuState } from '../../ui/SelectOtherMenu';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -421,8 +423,14 @@ export function useStudioSessionController() {
   const clearanceEnabled = previewMode === 'clearance';
   const printEnabled = previewMode === 'print';
   const camEnabled = previewMode === 'cnc';
-  const { theme, setTheme, pickFilter, pickFilterRef, cyclePickFilter, snapStep, cycleSnapStep, browserOpen,
-    setBrowserOpen, toggleBrowser, material, setMaterial } = useStudioPreferences(viewport);
+  const {
+    theme, setTheme,
+    pickFilter, setPickFilter, pickFilterRef, cyclePickFilter,
+    dragSelectMode, setDragSelectMode,
+    sharpEdgeAngle, setSharpEdgeAngle,
+    snapStep, cycleSnapStep, browserOpen,
+    setBrowserOpen, toggleBrowser, material, setMaterial,
+  } = useStudioPreferences(viewport);
   useEffect(() => { if (analysis || mapKind) setPreviewMode('analysis'); else setPreviewMode(m => (m === 'analysis' ? 'none' : m)); }, [analysis, mapKind, setPreviewMode]);
   useEffect(() => { if (previewMode !== 'analysis') { setAnalysis(null); setMapKind(null); } }, [previewMode, setAnalysis, setMapKind]);
   const choosePreview = useCallback((m: PreviewMode) => { setPreviewMode(m); if (m === 'analysis' && !mapKind) setAnalysis(a => a ?? 'zebra'); }, [setPreviewMode, setAnalysis, mapKind]);
@@ -797,6 +805,7 @@ export function useStudioSessionController() {
       },
       view: {
         closePalette: () => setPalette(false), notice: setToast,
+        sharpEdgeAngle,
         closeWorkspaceDrafts: c => {
           discardRouteRef.current(); setRoutePanelOpen(false);
           if (c.action !== 'assembly-cut') setCutDraft(null);
@@ -869,7 +878,7 @@ export function useStudioSessionController() {
         activate: setActive,
       },
     });
-  }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
+  }, [activateDomainPack, ctx, doc, selection, instanceSel, bodies, engine, commit, evaluated, shownDoc, variants.showing, setSketch, acceptanceScope, openCut, commandApply, commandPreview.retire, discardFeatureDraft, fresh, busy, modelUnavailable, nativeVertexReady, checkInterference, midpointSketch.start, cancelNativeReview, snapStep, sharpEdgeAngle, directSel, marker, ownsEvaluatedSource, project.opening, openSteps, rememberOpener]);
 
   const sheetRuleSource = {
     doc, evaluated, bodies, open: openIntent.current, worker: workerSession,
@@ -977,10 +986,19 @@ export function useStudioSessionController() {
   const placedMeasureContextReady = () => placedMeasureContext && docNow.current === doc
     && workerSessionNow.current === workerSession && explodeStore.get() === 0 && !sectionRef.current
     && !activeStore.get() && !halvesShownRef.current;
+  const [selectOther, setSelectOther] = useState<SelectOtherMenuState | null>(null);
+  const [selectOtherHover, setSelectOtherHover] = useState<SelectOtherCandidate | null>(null);
+  useEffect(() => { setSelectOther(null); setSelectOtherHover(null); }, [doc, marker]);
+  const openSelectOther = useCallback((at: { x: number; y: number }, candidates: SelectOtherCandidate[], additive = false) => {
+    setMenu(null);
+    setSelectOtherHover(null);
+    setSelectOther({ at, candidates, additive });
+  }, [setMenu]);
+
   const { onPick, picking } = useViewportPicking({
     meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
-    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, setMenu },
+    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
   const finishEdgePick = finishEdgeEditor.current ? finishEdgeEditor.pick : undefined;
   const pickProfile = picking.onPickProfile;
@@ -1675,6 +1693,7 @@ export function useStudioSessionController() {
       hoverBody: shownPreviewBodies ? null : rowHover,
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
       instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
+      selectOtherPreview: shownPreviewBodies || modelUnavailable ? null : selectOtherHover,
     },
     actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
     historyPreview: !!historyPreviewBodies,
@@ -1850,6 +1869,100 @@ export function useStudioSessionController() {
   }, [setPeekHiddenActive]);
 
   viewActionsRef.current = { restoreHiddenUnderCursor, peekFromKeyboard, togglePeekHidden, toggleIsolateSelection };
+
+  const bodyNames = useMemo(
+    () => (cageInputActive ? cageEd.shown(shownBodies) : viewBodies).map(b => bodyName(namesDoc, b)),
+    [cageInputActive, cageEd, shownBodies, viewBodies, namesDoc],
+  );
+
+  const pickSelectOtherCandidate = useCallback((candidate: SelectOtherCandidate, additive: boolean) => {
+    setSelectOther(null);
+    setSelectOtherHover(null);
+    if (candidate.hidden && candidate.bodyIndex !== undefined && candidate.bodyKey) {
+      restoreHiddenTarget(
+        candidate.kind === 'instance-face' && candidate.instanceId
+          ? {
+              kind: 'instance-body',
+              instanceId: candidate.instanceId,
+              bodyIndex: candidate.bodyIndex,
+              bodyKey: candidate.bodyKey,
+              state: 'hidden',
+              distance: candidate.depth,
+              point: candidate.worldPoint,
+              name: candidate.instanceName,
+            }
+          : {
+              kind: 'body',
+              bodyIndex: candidate.bodyIndex,
+              bodyKey: candidate.bodyKey,
+              state: 'hidden',
+              distance: candidate.depth,
+              point: candidate.worldPoint,
+            },
+      );
+    }
+    if (candidate.kind === 'body' && candidate.bodyIndex !== undefined) {
+      setDirectSel([]);
+      setInstanceSel([]);
+      setPick(candidate.worldPoint);
+      setSelection(prev => {
+        const bi = candidate.bodyIndex!;
+        if (!additive) return { faces: [], edges: [], bodies: [bi] };
+        const list = selectedBodies(prev);
+        return { faces: [], edges: [], bodies: list.includes(bi) ? list.filter(x => x !== bi) : [...list, bi] };
+      });
+      return;
+    }
+    if (candidate.kind === 'face' && candidate.bodyIndex !== undefined && candidate.faceIndex !== undefined) {
+      const body = viewBodiesRef.current[candidate.bodyIndex] ?? bodiesRef.current[candidate.bodyIndex];
+      if (candidate.hidden) {
+        setDirectSel([]);
+        setInstanceSel([]);
+        setPick(candidate.worldPoint);
+        setSelection(prev => {
+          const hit = { body: candidate.bodyIndex!, face: candidate.faceIndex! };
+          if (!additive) return { faces: [hit], edges: [], bodies: [] };
+          const has = prev.faces.some(f => f.body === hit.body && f.face === hit.face);
+          return { ...emptySel, faces: has ? prev.faces.filter(f => f.body !== hit.body || f.face !== hit.face) : [...prev.faces, hit], edges: prev.edges };
+        });
+      } else {
+        onPick({ face: { body: candidate.bodyIndex, face: candidate.faceIndex }, edge: null, faceMesh: body?.mesh, point: candidate.worldPoint }, additive);
+      }
+      return;
+    }
+    if (candidate.kind === 'edge' && candidate.bodyIndex !== undefined && candidate.edgeIndex !== undefined) {
+      const body = viewBodiesRef.current[candidate.bodyIndex] ?? bodiesRef.current[candidate.bodyIndex];
+      if (candidate.hidden) {
+        setDirectSel([]);
+        setInstanceSel([]);
+        setPick(candidate.worldPoint);
+        setSelection(prev => {
+          const hit = { body: candidate.bodyIndex!, edge: candidate.edgeIndex! };
+          if (!additive) return { faces: [], edges: [hit], bodies: [] };
+          const has = prev.edges.some(e => e.body === hit.body && e.edge === hit.edge);
+          return { ...emptySel, faces: prev.faces, edges: has ? prev.edges.filter(e => e.body !== hit.body || e.edge !== hit.edge) : [...prev.edges, hit] };
+        });
+      } else {
+        onPick({ face: null, edge: { body: candidate.bodyIndex, edge: candidate.edgeIndex }, edgeMesh: body?.mesh, point: candidate.worldPoint }, additive);
+      }
+      return;
+    }
+    if (candidate.kind === 'vertex' && candidate.bodyIndex !== undefined && candidate.vertexAt) {
+      onPick({ face: null, edge: null, vertex: { body: candidate.bodyIndex, at: candidate.vertexAt }, point: candidate.worldPoint }, additive);
+      return;
+    }
+    if (candidate.kind === 'instance-face' && candidate.instanceId && candidate.bodyIndex !== undefined && candidate.faceIndex !== undefined) {
+      const inst = viewportInstances.find(it => it.id === candidate.instanceId) ?? hiddenCursorInstances.find(it => it.id === candidate.instanceId);
+      onPick({
+        face: null,
+        edge: null,
+        point: candidate.worldPoint,
+        instance: candidate.instanceId,
+        instanceFace: { body: candidate.bodyIndex, face: candidate.faceIndex },
+        instanceMesh: inst?.bodies[candidate.bodyIndex]?.mesh,
+      }, additive);
+    }
+  }, [bodiesRef, hiddenCursorInstances, onPick, restoreHiddenTarget, setDirectSel, setInstanceSel, setPick, setSelection, viewBodiesRef, viewportInstances]);
 
   const browserPlacement = BROWSER_PLACEMENT;
   const dockEdge = dockHidden || dockDocked ? 0 : (layout.dockSheet ? layout.dockWidth : 0);
@@ -2337,11 +2450,13 @@ export function useStudioSessionController() {
     docGhostBodies, bodyOpacities, viewportGhost,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
     inertiaAt, setInertiaAt, showBox, setShowBox, menu, setMenu, benchCloud,
+    selectOther, setSelectOther, selectOtherHover, setSelectOtherHover, openSelectOther, pickSelectOtherCandidate, bodyNames,
     paramsOpen, setParamsOpen, libraryOpen, setLibraryOpen, bomOpen, setBomOpen,
     rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen, versionsOpen, cutListView, setCutListView,
     help, setHelp, palette, setPalette, historyOpen, setHistoryOpen, failingOnly, setFailingOnly,
     decidedShown, setDecidedShown, browserOpen, toggleBrowser, theme, setTheme,
-    pickFilter, cyclePickFilter, snapStep, cycleSnapStep, contactStop, material, setMaterial,
+    pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
+    snapStep, cycleSnapStep, contactStop, material, setMaterial,
     // Command, sketch, notices
     active, activeStore, setActive, sketch, setSketch, sketchGeneration, sketchModeButton,
     previewBodies, setPreviewBodies, cutDraft, historyMenu, setHistoryMenu,

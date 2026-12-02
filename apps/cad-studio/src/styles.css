@@ -421,6 +421,58 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 
 .marquee { fill: rgba(79, 143, 247, 0.10); stroke: #4f8ff7; stroke-width: 1; }
 .marquee.crossing { fill: rgba(87, 178, 107, 0.10); stroke: #57b26b; stroke-dasharray: 5 4; }
+.lasso { fill: rgba(79, 143, 247, 0.12); stroke: #4f8ff7; stroke-width: 1.5; stroke-dasharray: 4 3; stroke-linejoin: round; }
+.lasso.add { fill: rgba(87, 178, 107, 0.14); stroke: #57b26b; }
+.lasso.remove { fill: rgba(229, 83, 75, 0.14); stroke: #e5534b; }
+.viewport[data-drag-select-mode='lasso'] .vp-canvas { cursor: crosshair; }
+
+.select-other-preview { pointer-events: none; }
+.select-other-face { fill: rgba(232, 194, 90, 0.24); stroke: none; }
+.select-other-edge { stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 5 3; }
+.select-other-vertex { fill: rgba(232, 194, 90, 0.35); stroke: var(--accent); stroke-width: 2; }
+
+.select-other-menu {
+  position: fixed; z-index: 30; padding: 6px; display: flex; flex-direction: column; gap: 4px;
+  max-height: min(320px, 60vh); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+.select-other-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 4px; border-bottom: 1px solid var(--line); }
+.select-other-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.select-other-item {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text-2); text-align: left; cursor: pointer; width: 100%;
+}
+.select-other-item:hover, .select-other-item.hot, .select-other-item:focus-visible { background: #34363b; color: var(--text); outline: none; }
+.select-other-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.select-other-label { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-other-meta { font-size: 10px; color: var(--muted); }
+.select-other-badge {
+  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+  padding: 1px 5px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); flex: none;
+}
+.select-other-badge.is-hidden { border-color: rgba(232, 194, 90, 0.55); color: var(--accent); }
+.select-other-badge.is-occluded { border-color: rgba(79, 143, 247, 0.5); color: #7db0ff; }
+.select-other-badge.is-ghost { border-color: rgba(160, 170, 185, 0.45); color: var(--muted); }
+.select-other-foot {
+  display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 1px;
+  border-top: 1px solid var(--line); font-size: 10px;
+}
+
+.select-menu {
+  width: 268px; padding: 8px; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+.select-menu-section { display: flex; flex-direction: column; gap: 4px; }
+.select-menu-row, .select-menu-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.select-menu-row button.on, .select-menu-pills button.on { background: var(--accent); color: var(--accent-ink); }
+.select-menu-sharp { display: flex; align-items: center; gap: 6px; }
+.select-angle-field { display: inline-flex; align-items: center; gap: 4px; }
+.select-angle-field input {
+  width: 48px; height: 24px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--bg); color: var(--text); font: 500 11px var(--mono); text-align: right;
+}
+.select-menu-actions { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 4px; }
+.select-menu-cmd { width: 100%; height: 26px; font-size: 11px; }
+.select-menu-cmd:disabled { opacity: 0.45; cursor: not-allowed; }
 /* (G12f: the menus are shadcn's DropdownMenu — Radix places them; a right-click's is anchored at the click.) */
 .menu-anchor { position: fixed; width: 0; height: 0; pointer-events: none; }
 .ctx-menu { width: 224px; display: flex; flex-direction: column; }
@@ -449,7 +501,7 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 :root[data-theme='light'] .topbar { background: rgba(247, 248, 250, 0.94); }
 :root[data-theme='light'] .doc-tab, :root[data-theme='light'] .mode, :root[data-theme='light'] .chip, :root[data-theme='light'] .hs, :root[data-theme='light'] .status { background: #eef1f4; }
 :root[data-theme='light'] .mode button.on { background: #ffffff; }
-:root[data-theme='light'] .tool:hover:not(:disabled), :root[data-theme='light'] .ol:hover, :root[data-theme='light'] .views button:hover, :root[data-theme='light'] .ctx-item:hover, :root[data-theme='light'] .palette-list .pl-item[data-selected='true'] { background: #e3e8ee; }
+:root[data-theme='light'] .tool:hover:not(:disabled), :root[data-theme='light'] .ol:hover, :root[data-theme='light'] .views button:hover, :root[data-theme='light'] .ctx-item:hover, :root[data-theme='light'] .select-other-item:hover, :root[data-theme='light'] .select-other-item.hot, :root[data-theme='light'] .palette-list .pl-item[data-selected='true'] { background: #e3e8ee; }
 :root[data-theme='light'] .ol.sel { background: var(--selection-soft); color: var(--selection); }
 :root[data-theme='light'] .hs.edit { background: var(--accent-soft); color: #7a5a08; }
 :root[data-theme='light'] .kv b { color: var(--text); }

@@ -372,6 +372,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-boundary-edges': <>{face('M4 8l8-4 8 4-8 8-8-8z', TONE.top)}{ac('M4 8l8-4 8 4-8 8z')}{dots([[4, 8], [12, 4], [20, 8], [12, 16]])}</>,
   // Invert selection: swapping selected and unselected entities.
   'cad-invert-selection': <>{face('M3.5 4.5h7.5v15H3.5z', TONE.left)}{line('M3.5 4.5h7.5v15H3.5z')}{face('M13 4.5h7.5v15H13z', 0, true)}{ac('M13 4.5h7.5v15H13z')}{arrow([9, 9.5], [15, 9.5])}{arrow([15, 14.5], [9, 14.5])}</>,
+  // Select sharp edges: sharp dihedral crease edges highlighted across a faceted block corner.
+  'cad-sharp-edges': <>{block(0.08, 0.08, 0.08, 0.92, 0.92, 0.85)}{ac(isoPath([[0.08, 0.08, 0.85], [0.92, 0.08, 0.85], [0.92, 0.92, 0.85]]))}{dots([iso([0.92, 0.08, 0.85])])}</>,
 };
 
 export function CadIcon({ name, small }: { name: string; small?: boolean }) {

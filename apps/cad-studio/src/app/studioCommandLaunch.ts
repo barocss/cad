@@ -47,6 +47,7 @@ interface StudioCommandLaunch {
     closeWorkspaceDrafts(cmd: Command): void;
     notice(message: StudioNotice): void;
     clearInputNotice(cmd: Command): void;
+    sharpEdgeAngle?: number;
   };
   entry: {
     derived(request: number): Parameters<typeof launchDerivedSketch>[2];
@@ -133,7 +134,10 @@ export function launchStudioCommand(cmd: Command, initial: Values | undefined, {
     return true;
   }
   if (cmd.action === 'select') {
-    const next = applySelectCommand(cmd.id, ctx);
+    const sharpEdgeAngleDeg = initial && typeof initial.thresholdDeg === 'number'
+      ? initial.thresholdDeg
+      : view.sharpEdgeAngle;
+    const next = applySelectCommand(cmd.id, ctx, { sharpEdgeAngleDeg });
     if (next) entry.select(next.selection, next.instanceSelection);
     view.closePalette();
     return true;
