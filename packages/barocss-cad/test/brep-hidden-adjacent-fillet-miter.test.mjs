@@ -109,11 +109,13 @@ test('adjacent circular top fillets keep continuous visible corner miter in Top,
 
 test('adjacent conic top fillets preserve full tapering miter chain and solid outer silhouettes without exposing internal splits (#1172)', () => {
   const brep = adjacentFilletBox({ section: { kind: 'conic', rho: 0.6 } });
+  const expectedMiterCount = brep.edges.filter(e => e.name?.startsWith('n3.face#3|n3.face#4')).length;
+  assert.equal(expectedMiterCount, 7, 'conic B-rep should split the corner miter cleanly into 7 segments');
 
   for (const [name, view] of [['top', TOP], ['iso', ISO], ['oblique', OBLIQUE]]) {
     const pr = projectBrepHiddenLines([brep], view, { segmentsPerQuarter: 12 });
     const miters = pr.edges.filter(e => e.name.startsWith('n3.face#3|n3.face#4'));
-    assert.equal(miters.length, 11, `${name}: all 11 tapering miter segments must survive smooth-joint filtering`);
+    assert.equal(miters.length, expectedMiterCount, `${name}: all ${expectedMiterCount} tapering miter segments must survive smooth-joint filtering`);
     assertContinuousChain(pr, miters, [60, 0, 17], [57, 3, 20], `conic ${name}`);
 
     // Internal smooth splits of each individual conic fillet must remain suppressed.

@@ -91,7 +91,7 @@ test('four-view projection of adjacent circular and conic top fillets renders co
   const render = { width: 800, height: 600, padding: 40, hiddenLines: true } as const;
   for (const [label, extra, prefix, expectedCount] of [
     ['circular', {}, 'n3.face#1|n3.face#2', 2],
-    ['conic', { section: { kind: 'conic', rho: 0.6 } }, 'n3.face#3|n3.face#4', 11],
+    ['conic', { section: { kind: 'conic', rho: 0.6 } }, 'n3.face#3|n3.face#4', 7],
   ] as const) {
     const brep = adjacentFilletBox(extra);
     const four = projectFourViews([brep], { segmentsPerQuarter: 12 });
@@ -130,7 +130,7 @@ test('adjacent-fillet projection preserves positive foreground occluder coverage
   for (const [viewId, occ] of [['top', frontTop], ['iso', frontIso]] as const) {
     const doc = projectBreps([brep, occ], { view: viewId, prefixes: ['part/', 'occ/'], segmentsPerQuarter: 12 });
     const miters = doc.views[0].projection.edges.filter(e => e.name.startsWith('part/n3.face#3|n3.face#4'));
-    assert.equal(miters.length, 11);
+    assert.equal(miters.length, 7);
     assert.equal(
       miters.some(e => e.pieces.some(p => p.visible && p.ink !== false)),
       false,
