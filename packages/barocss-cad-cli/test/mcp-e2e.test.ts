@@ -6,7 +6,9 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { deflateSync } from 'node:zlib';
 import { resolveFitMeshSectionSketch } from '@barocss/cad-model/engine';
+import { decodePreAlignmentMask } from '../src/index.ts';
 import { loadBcadDocument } from '../src/refusal.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -855,6 +857,334 @@ test('Structured MCP E2E (#1321): fit-mesh-section on analytic Box solid resolve
     const snap = await client.callTool('export_snapshot');
     assert.equal(snap.isError, false);
     assert.ok(Math.abs(((snap.structuredContent.totals as { volumeMm3: number }).volumeMm3) - 7200) < 1e-3);
+  } finally {
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function crc32Mcp(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c ^= bytes[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunkMcp(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32Mcp(out.subarray(4, 8 + data.length)), false);
+  return out;
+}
+
+function encodeRgbaPngMcp(width: number, height: number, pixel: (x: number, y: number) => [number, number, number, number]): Uint8Array {
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, width, false);
+  iv.setUint32(4, height, false);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const scanlines = new Uint8Array(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * 4);
+    scanlines[rowOff] = 0;
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = pixel(x, y);
+      const p = rowOff + 1 + x * 4;
+      scanlines[p] = r;
+      scanlines[p + 1] = g;
+      scanlines[p + 2] = b;
+      scanlines[p + 3] = a;
+    }
+  }
+  const sig = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return new Uint8Array(
+    Buffer.concat([
+      sig,
+      makePngChunkMcp('IHDR', ihdr),
+      makePngChunkMcp('IDAT', new Uint8Array(deflateSync(scanlines))),
+      makePngChunkMcp('IEND', new Uint8Array(0)),
+    ]),
+  );
+}
+
+test('Structured MCP E2E (#1373): compare_picture handles all 5 silhouette fixtures across bbox-fit and pixel modes with provenance, preAlignmentMask, and overrides', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cad-mcp-1373-'));
+  const client = new StdioMcpClient([]);
+  try {
+    await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'mcp-1373-test', version: '1.0.0' },
+    });
+    client.notify('notifications/initialized');
+
+    const listed = await client.request('tools/list');
+    const tools = (listed.result as { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> }; outputSchema: { properties: Record<string, unknown> } }> }).tools;
+    const cmpSpec = tools.find(t => t.name === 'compare_picture');
+    assert.ok(cmpSpec);
+    assert.ok(cmpSpec.inputSchema.properties.segmentationMode);
+    assert.ok(cmpSpec.inputSchema.properties.backgroundColor);
+    assert.ok(cmpSpec.inputSchema.properties.mask);
+    assert.ok(cmpSpec.outputSchema.properties.segmentation);
+    assert.ok(cmpSpec.outputSchema.properties.silhouetteFraming);
+
+    const created = await client.callTool('doc_create', { units: 'mm' });
+    assert.equal(created.isError, false);
+    const added = await client.callTool('feature_add', {
+      command: 'box',
+      values: { w: 50, d: 50, h: 5, x: 0, y: 0, z: 0 },
+    });
+    assert.equal(added.isError, false);
+
+    const isInNotch = (x: number, y: number) => x >= 80 && x <= 99 && y >= 0 && y <= 19;
+    const toDataUri = (bytes: Uint8Array) => `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`;
+
+    const tightOpaquePath = join(dir, '1-tight-opaque-notched.png');
+    const paddedOpaquePath = join(dir, '2-padded-opaque-notched.png');
+    const tightAlphaPath = join(dir, '3-tight-alpha-notched.png');
+    const paddedAlphaPath = join(dir, '4-padded-alpha-notched.png');
+    const fullSquarePath = join(dir, '5-full-square-white-border.png');
+
+    writeFileSync(
+      tightOpaquePath,
+      encodeRgbaPngMcp(100, 100, (x, y) => (isInNotch(x, y) ? [255, 255, 255, 255] : [35, 44, 60, 255])),
+    );
+    writeFileSync(
+      paddedOpaquePath,
+      encodeRgbaPngMcp(104, 104, (x, y) => {
+        const ix = x - 2;
+        const iy = y - 2;
+        if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100 || isInNotch(ix, iy)) return [255, 255, 255, 255];
+        return [35, 44, 60, 255];
+      }),
+    );
+    const tightAlphaBytes = encodeRgbaPngMcp(100, 100, (x, y) =>
+      isInNotch(x, y) ? [0, 0, 0, 0] : [35, 44, 60, 255],
+    );
+    writeFileSync(tightAlphaPath, tightAlphaBytes);
+    writeFileSync(
+      paddedAlphaPath,
+      encodeRgbaPngMcp(104, 104, (x, y) => {
+        const ix = x - 2;
+        const iy = y - 2;
+        if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100 || isInNotch(ix, iy)) return [0, 0, 0, 0];
+        return [35, 44, 60, 255];
+      }),
+    );
+    writeFileSync(
+      fullSquarePath,
+      encodeRgbaPngMcp(104, 104, (x, y) => {
+        const ix = x - 2;
+        const iy = y - 2;
+        if (ix < 0 || ix >= 100 || iy < 0 || iy >= 100) return [255, 255, 255, 255];
+        return [35, 44, 60, 255];
+      }),
+    );
+
+    // 1. Tight opaque notched -> refused in BOTH bbox-fit (default) and pixel modes with actionable ambiguity guidance
+    for (const alignMode of ['bbox-fit', 'pixel'] as const) {
+      const res = await client.callTool('compare_picture', {
+        referencePath: tightOpaquePath,
+        view: 'top',
+        alignMode,
+      });
+      assert.equal(res.isError, true, `expected refusal for tight opaque notched in ${alignMode}`);
+      const refusal = res.structuredContent.refusal as {
+        code: string;
+        message: string;
+        hint?: string;
+        details?: { segmentation?: { ambiguityFlags?: string[] } };
+      };
+      assert.equal(refusal.code, 'AMBIGUOUS_SILHOUETTE');
+      assert.ok(refusal.hint && refusal.hint.length > 20);
+      assert.ok(refusal.details?.segmentation?.ambiguityFlags?.includes('DARK_PERIMETER_BRIGHT_FOREGROUND'));
+      assert.ok(refusal.details?.segmentation?.ambiguityFlags?.includes('TIGHT_CROP_BORDER_CUTOUT'));
+    }
+
+    // 2. Padded opaque notched -> 9,600px foreground, ~0.96 IoU in bbox-fit, preserves 9,600px in pixel
+    const r2Fit = await client.callTool('compare_picture', { referencePath: paddedOpaquePath, view: 'top', alignMode: 'bbox-fit' });
+    assert.equal(r2Fit.isError, false, JSON.stringify(r2Fit.structuredContent));
+    assert.equal((r2Fit.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.ok(Math.abs(((r2Fit.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) - 0.960179) < 0.005);
+    assert.equal((r2Fit.structuredContent.segmentation as { mode: string }).mode, 'color');
+    assert.equal((r2Fit.structuredContent.silhouetteFraming as { notDimensionalProof: boolean }).notDimensionalProof, true);
+
+    const r2PixelDefault = await client.callTool('compare_picture', {
+      referencePath: paddedOpaquePath,
+      view: 'top',
+      alignMode: 'pixel',
+    });
+    assert.equal(r2PixelDefault.isError, false, JSON.stringify(r2PixelDefault.structuredContent));
+    assert.equal((r2PixelDefault.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.ok(((r2PixelDefault.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) > 0.8);
+
+    const r2Pixel = await client.callTool('compare_picture', {
+      referencePath: paddedOpaquePath,
+      view: 'top',
+      alignMode: 'pixel',
+      size: 520,
+      padding: 10,
+    });
+    assert.equal(r2Pixel.isError, false, JSON.stringify(r2Pixel.structuredContent));
+    assert.equal((r2Pixel.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    const r2PixelIoU = (r2Pixel.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU;
+    assert.ok(r2PixelIoU > 0.95 && r2PixelIoU < 0.965, `r2PixelIoU=${r2PixelIoU}`);
+
+    // 3. Tight alpha notched -> preserves 9,600px opaque part (NOT EMPTY_SILHOUETTE!) in BOTH bbox-fit & pixel
+    const r3Fit = await client.callTool('compare_picture', {
+      referenceImage: toDataUri(tightAlphaBytes),
+      view: 'top',
+      alignMode: 'bbox-fit',
+    });
+    assert.equal(r3Fit.isError, false, JSON.stringify(r3Fit.structuredContent));
+    const r3Ref = r3Fit.structuredContent.reference as {
+      foregroundPixels: number;
+      preAlignmentMask: Parameters<typeof decodePreAlignmentMask>[0];
+    };
+    assert.equal(r3Ref.foregroundPixels, 9600);
+    assert.ok(Math.abs(((r3Fit.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) - 0.960179) < 0.005);
+    const r3Seg = r3Fit.structuredContent.segmentation as {
+      mode: string;
+      background: { perimeterMajorityOpaque: boolean };
+      rawForegroundPixels: number;
+      alignedForegroundPixels: number;
+    };
+    assert.equal(r3Seg.mode, 'alpha');
+    assert.equal(r3Seg.background.perimeterMajorityOpaque, true);
+    assert.equal(r3Seg.rawForegroundPixels, 9600);
+    assert.ok(r3Seg.alignedForegroundPixels > 100_000);
+    const decodedR3 = decodePreAlignmentMask(r3Ref.preAlignmentMask);
+    assert.equal(decodedR3.length, 10000);
+    assert.equal(decodedR3[0], 1);
+    assert.equal(decodedR3[99], 0);
+
+    const r3PixelDefault = await client.callTool('compare_picture', {
+      referencePath: tightAlphaPath,
+      view: 'top',
+      alignMode: 'pixel',
+    });
+    assert.equal(r3PixelDefault.isError, false);
+    assert.equal((r3PixelDefault.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+
+    const r3PixelMatched = await client.callTool('compare_picture', {
+      referencePath: tightAlphaPath,
+      view: 'top',
+      alignMode: 'pixel',
+      size: 100,
+      padding: 0,
+    });
+    assert.equal(r3PixelMatched.isError, false);
+    assert.equal((r3PixelMatched.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU, 0.96);
+
+    // 4. Padded alpha notched -> 9,600px foreground, ~0.96 IoU in both modes
+    const r4Fit = await client.callTool('compare_picture', { referencePath: paddedAlphaPath, view: 'top', alignMode: 'bbox-fit' });
+    assert.equal(r4Fit.isError, false);
+    assert.equal((r4Fit.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.ok(Math.abs(((r4Fit.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) - 0.960179) < 0.005);
+    assert.equal((r4Fit.structuredContent.segmentation as { background: { perimeterMajorityOpaque: boolean } }).background.perimeterMajorityOpaque, false);
+
+    const r4Pixel = await client.callTool('compare_picture', {
+      referencePath: paddedAlphaPath,
+      view: 'top',
+      alignMode: 'pixel',
+      size: 520,
+      padding: 10,
+    });
+    assert.equal(r4Pixel.isError, false);
+    assert.equal((r4Pixel.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    const r4PixelIoU = (r4Pixel.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU;
+    assert.ok(r4PixelIoU > 0.95 && r4PixelIoU < 0.965, `r4PixelIoU=${r4PixelIoU}`);
+
+    // 5. Full square + white border (positive control) -> 10,000px foreground, IoU 1.0
+    const r5Fit = await client.callTool('compare_picture', { referencePath: fullSquarePath, view: 'top', alignMode: 'bbox-fit' });
+    assert.equal(r5Fit.isError, false);
+    assert.equal((r5Fit.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 10000);
+    assert.equal((r5Fit.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU, 1);
+
+    const r5PixelDefault = await client.callTool('compare_picture', {
+      referencePath: fullSquarePath,
+      view: 'top',
+      alignMode: 'pixel',
+    });
+    assert.equal(r5PixelDefault.isError, false);
+    assert.equal((r5PixelDefault.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 10000);
+
+    const r5Pixel = await client.callTool('compare_picture', {
+      referencePath: fullSquarePath,
+      view: 'top',
+      alignMode: 'pixel',
+      size: 520,
+      padding: 10,
+    });
+    assert.equal(r5Pixel.isError, false);
+    assert.equal((r5Pixel.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 10000);
+    assert.ok(((r5Pixel.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) > 0.99);
+
+    // 6. Explicit alpha & supplied binary mask & backgroundColor overrides via MCP
+    const rExplicitAlpha = await client.callTool('compare_picture', {
+      referencePath: tightAlphaPath,
+      view: 'top',
+      segmentationMode: 'alpha',
+    });
+    assert.equal(rExplicitAlpha.isError, false);
+    assert.equal((rExplicitAlpha.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.equal((rExplicitAlpha.structuredContent.segmentation as { method: string }).method, 'explicit-alpha-threshold');
+    assert.equal((rExplicitAlpha.structuredContent.segmentation as { overrideApplied: boolean }).overrideApplied, true);
+
+    const flatMask = Array.from({ length: 10000 }, (_, idx) => {
+      const x = idx % 100;
+      const y = Math.floor(idx / 100);
+      return isInNotch(x, y) ? 0 : 1;
+    });
+    for (const alignMode of ['bbox-fit', 'pixel'] as const) {
+      const rFlatMask = await client.callTool('compare_picture', {
+        referencePath: tightOpaquePath,
+        view: 'top',
+        alignMode,
+        mask: flatMask,
+        ...(alignMode === 'pixel' ? { size: 100, padding: 0 } : {}),
+      });
+      assert.equal(rFlatMask.isError, false, JSON.stringify(rFlatMask.structuredContent));
+      assert.equal((rFlatMask.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+      assert.equal((rFlatMask.structuredContent.segmentation as { mode: string }).mode, 'mask');
+      assert.equal((rFlatMask.structuredContent.segmentation as { method: string }).method, 'supplied-binary-mask');
+      const expectedIoU = alignMode === 'pixel' ? 0.96 : 0.960179;
+      assert.ok(Math.abs(((rFlatMask.structuredContent.metrics as { silhouetteIoU: number }).silhouetteIoU) - expectedIoU) < 0.005);
+    }
+
+    const rMaskRle = await client.callTool('compare_picture', {
+      referencePath: tightOpaquePath,
+      view: 'top',
+      segmentationMode: 'mask',
+      mask: r3Ref.preAlignmentMask,
+    });
+    assert.equal(rMaskRle.isError, false, JSON.stringify(rMaskRle.structuredContent));
+    assert.equal((rMaskRle.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.equal((rMaskRle.structuredContent.segmentation as { mode: string }).mode, 'mask');
+
+    const rExplicitBg = await client.callTool('compare_picture', {
+      referencePath: tightOpaquePath,
+      view: 'top',
+      segmentationMode: 'color',
+      backgroundColor: [255, 255, 255],
+    });
+    assert.equal(rExplicitBg.isError, false);
+    assert.equal((rExplicitBg.structuredContent.reference as { foregroundPixels: number }).foregroundPixels, 9600);
+    assert.equal((rExplicitBg.structuredContent.segmentation as { method: string }).method, 'explicit-background-color');
+
+    const rBadMask = await client.callTool('compare_picture', {
+      referencePath: tightOpaquePath,
+      view: 'top',
+      mask: [1, 0, 1],
+    });
+    assert.equal(rBadMask.isError, true);
+    assert.equal((rBadMask.structuredContent.refusal as { code: string }).code, 'INVALID_MASK');
   } finally {
     await client.close();
     rmSync(dir, { recursive: true, force: true });

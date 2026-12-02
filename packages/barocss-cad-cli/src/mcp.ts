@@ -17,7 +17,12 @@ import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/ca
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
-import { comparePictureAgainstModel, type PictureAlignMode } from './comparePicture.ts';
+import {
+  comparePictureAgainstModel,
+  type BinaryMaskInput,
+  type PictureAlignMode,
+  type SegmentationMode,
+} from './comparePicture.ts';
 import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
@@ -855,6 +860,40 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'VALUE', message: '`alignMode` must be "bbox-fit" or "pixel".' });
         }
 
+        const segmentationMode = args.segmentationMode === undefined ? undefined
+          : args.segmentationMode === 'auto' || args.segmentationMode === 'alpha' || args.segmentationMode === 'color' || args.segmentationMode === 'mask'
+            ? args.segmentationMode as SegmentationMode
+            : null;
+        if (segmentationMode === null) {
+          return toolRefusal({ code: 'VALUE', message: '`segmentationMode` must be "auto", "alpha", "color", or "mask".' });
+        }
+
+        let backgroundColor: [number, number, number] | undefined;
+        if (args.backgroundColor !== undefined) {
+          if (
+            !Array.isArray(args.backgroundColor) ||
+            args.backgroundColor.length !== 3 ||
+            args.backgroundColor.some(c => typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 255)
+          ) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: '`backgroundColor` must be an [r, g, b] triple of finite numbers between 0 and 255.',
+            });
+          }
+          backgroundColor = [args.backgroundColor[0], args.backgroundColor[1], args.backgroundColor[2]];
+        }
+
+        let mask: BinaryMaskInput | undefined;
+        if (args.mask !== undefined) {
+          if (!Array.isArray(args.mask) && !isRecord(args.mask)) {
+            return toolRefusal({
+              code: 'INVALID_MASK',
+              message: '`mask` must be a binary array or mask object ({ width, height, rle | data | rows | base64 }).',
+            });
+          }
+          mask = args.mask as BinaryMaskInput;
+        }
+
         const report = await comparePictureAgainstModel(target.doc, ev.bodies, {
           referenceBytes,
           ...(view ? { view } : {}),
@@ -864,6 +903,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.hiddenLines === 'boolean' ? { hiddenLines: args.hiddenLines } : {}),
           ...(alignMode ? { alignMode } : {}),
           ...(typeof args.threshold === 'number' ? { threshold: args.threshold } : {}),
+          ...(segmentationMode ? { segmentationMode } : {}),
+          ...(backgroundColor ? { backgroundColor } : {}),
+          ...(mask !== undefined ? { mask } : {}),
           ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: args.diffOut } : {}),
           ...(typeof args.includeDiffImage === 'boolean' ? { includeDiffImage: args.includeDiffImage } : {}),
         });
