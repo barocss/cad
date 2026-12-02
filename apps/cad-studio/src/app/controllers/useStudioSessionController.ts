@@ -136,7 +136,7 @@ import { launchStudioCommand } from '../studioCommandLaunch';
 import { BROWSER_PLACEMENT, emptySel } from '../studioConstants';
 import { createStudioDocumentEntryActions } from '../studioDocumentEntryActions';
 import { createStudioFilletPicking } from '../studioFilletPicking';
-import { retireStudioNotice, type StudioNotice } from '../studioNotice';
+import { retireDocumentOpenNotice, retireStudioNotice, type StudioNotice } from '../studioNotice';
 import { createStudioParameterActions } from '../studioParameterActions';
 import { useStudioPartInsertion } from '../studioPartInsertion';
 import { createStudioProjectCallbacks } from '../studioProjectCallbacks';
@@ -304,6 +304,9 @@ export function useStudioSessionController() {
     clipboard.current = null;
     setToast(current => (current?.bodyCopy ? null : current));
   }, [clipboard, setToast]);
+  const clearDocumentOpenNotice = useCallback(() => {
+    setToast(retireDocumentOpenNotice);
+  }, [setToast]);
   const clearOwnedNotice = useCallback((owned: FriendlyError) => setToast(current => retireStudioNotice(current, owned)), [setToast]);
 
   const documentOwner = {
@@ -1006,8 +1009,8 @@ export function useStudioSessionController() {
   const toast = workerFailure ? { ...workerFailure, action: { label: 'Retry engine', run: retryWorker } } : activeNotice;
 
   const clearHistoryBoundaryDraft = useCallback(() => {
-    setCheckpointReview(null); clearBodyClipboard(); resetDocumentDraft();
-  }, [clearBodyClipboard, resetDocumentDraft, setCheckpointReview]);
+    setCheckpointReview(null); clearBodyClipboard(); clearDocumentOpenNotice(); resetDocumentDraft();
+  }, [clearBodyClipboard, clearDocumentOpenNotice, resetDocumentDraft, setCheckpointReview]);
   const resetHistoryBoundaryView = useCallback(() => {
     cancelStlExportRef.current(); resetDocumentSection(); clearPinnedFaces();
   }, [clearPinnedFaces, resetDocumentSection]);
@@ -1052,7 +1055,7 @@ export function useStudioSessionController() {
     intent: replacement, currentScope: () => workOwnership.current.scope, documentIdentity: currentDocumentIdentity, project,
     invalidateDocumentWork, commit: next => commit(next, false, true),
     cancelStepExport: () => cancelStepExportRef.current(),
-    clearAcceptedDrafts: () => { cancelStlExportRef.current(); resetDocumentSection(); clearBodyClipboard(); resetDocumentDraft(); },
+    clearAcceptedDrafts: () => { cancelStlExportRef.current(); resetDocumentSection(); clearBodyClipboard(); clearDocumentOpenNotice(); resetDocumentDraft(); },
     clearCheckpointReview: () => setCheckpointReview(null), clearCompareBase: () => setCompareBase(null), setFileName,
     resetAcceptedView: () => {
       cancel(); setCutDraft(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
