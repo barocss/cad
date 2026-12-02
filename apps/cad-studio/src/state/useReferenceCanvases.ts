@@ -7,10 +7,12 @@ import {
   canvasRayOnPlane,
   createDocCanvas,
   DEFAULT_CANVAS_EXTENT_MM,
+  detachCanvasPlane,
   featureId,
   getBlob,
   isConstructionPlaneNode,
   isPlanePointOnCanvas,
+  reattachCanvasPlane,
   removeCanvas,
   setCanvasHidden,
   updateCanvas,
@@ -83,9 +85,11 @@ const planeEquals = (a: DocPlane, b: DocPlane) =>
   && Math.hypot(a.normal[0] - b.normal[0], a.normal[1] - b.normal[1], a.normal[2] - b.normal[2]) < 1e-5
   && Math.hypot(a.xAxis[0] - b.xAxis[0], a.xAxis[1] - b.xAxis[1], a.xAxis[2] - b.xAxis[2]) < 1e-5;
 
-function resolveConstructionPlaneMap(doc: StudioDoc): Map<number, DocPlane> {
+/** Evaluate active construction plane frames in `doc` when at least one reference canvas exists. */
+export function resolveConstructionPlaneMap(doc: StudioDoc): Map<number, DocPlane> {
   const out = new Map<number, DocPlane>();
-  const needed = (doc.canvases ?? []).some(c => c.planeRef !== undefined);
+  const needed = (doc.canvases ?? []).length > 0
+    && doc.nodes.some(n => isConstructionPlaneNode(n) && !n.suppressed);
   if (!needed) return out;
   try {
     const brepMap = new Map<string, ReturnType<typeof partBreps>[number]['brep']>();
@@ -100,13 +104,96 @@ function resolveConstructionPlaneMap(doc: StudioDoc): Map<number, DocPlane> {
       brepMap.set(feature, item.brep);
     }
     for (let i = 0; i < doc.nodes.length; i++) {
-      if (!isConstructionPlaneNode(doc.nodes[i])) continue;
+      const node = doc.nodes[i];
+      if (!isConstructionPlaneNode(node) || node.suppressed) continue;
       try {
         out.set(i, evaluateConstructionPlaneNode(doc, i, undefined, brepMap).plane);
       } catch { /* fallback to saved canvas.plane */ }
     }
   } catch { /* fallback to saved canvas.plane */ }
   return out;
+}
+
+/** Resolve a canvas's effective world plane from `doc` using its `planeRef` when valid. */
+export function resolveCanvasPlaneForDoc(
+  doc: StudioDoc,
+  canvas: DocCanvas,
+  planeMap?: ReadonlyMap<number, DocPlane>,
+): DocPlane {
+  if (canvas.planeRef !== undefined && isConstructionPlaneNode(doc.nodes[canvas.planeRef])) {
+    return planeMap?.get(canvas.planeRef) ?? canvas.plane;
+  }
+  return canvas.plane;
+}
+
+/** Build placement choices for a canvas dropdown (origin planes, active construction planes, optional face). */
+export function canvasPlaneChoicesForDoc(
+  doc: StudioDoc,
+  planeMap?: ReadonlyMap<number, DocPlane>,
+  selectedFaceChoice?: CanvasPlaneChoice | null,
+): CanvasPlaneChoice[] {
+  const out: CanvasPlaneChoice[] = [
+    { key: 'xy', label: 'XY Plane', kind: 'xy', plane: standardPlane('xy') },
+    { key: 'xz', label: 'XZ Plane', kind: 'xz', plane: standardPlane('xz') },
+    { key: 'yz', label: 'YZ Plane', kind: 'yz', plane: standardPlane('yz') },
+  ];
+  for (let i = 0; i < doc.nodes.length; i++) {
+    const n = doc.nodes[i];
+    if (!isConstructionPlaneNode(n) || n.suppressed) continue;
+    const resolved = planeMap?.get(i);
+    if (!resolved) continue;
+    const planeName = 'name' in n && typeof n.name === 'string' && n.name.trim() ? n.name.trim() : '';
+    out.push({
+      key: `planeRef:${i}`,
+      label: planeName ? `Construction Plane #${i + 1} (${planeName})` : `Construction Plane #${i + 1}`,
+      kind: 'construction',
+      plane: resolved,
+      planeRef: i,
+    });
+  }
+  if (selectedFaceChoice) out.push(selectedFaceChoice);
+  return out;
+}
+
+/** Stable `<select>` key representing a canvas's plane assignment. */
+export function canvasPlaneKeyFor(
+  canvas: DocCanvas,
+  selectedFaceChoice?: CanvasPlaneChoice | null,
+): string {
+  if (canvas.planeRef !== undefined) return `planeRef:${canvas.planeRef}`;
+  if (canvas.planeKind === 'construction') return 'detached-construction';
+  if (canvas.planeKind === 'face') {
+    if (selectedFaceChoice && planeEquals(canvas.plane, selectedFaceChoice.plane)) return selectedFaceChoice.key;
+    return 'custom-face';
+  }
+  if (canvas.planeKind === 'xz') return 'xz';
+  if (canvas.planeKind === 'yz') return 'yz';
+  return 'xy';
+}
+
+/**
+ * Append a traced sketch node onto the live document from the current `canvasId` state, failing
+ * closed if the canvas was removed or its bound `planeRef` no longer points to a construction plane.
+ */
+export function buildTracedSketchDocFromCanvas(
+  doc: StudioDoc,
+  canvasId: string,
+  shapes: readonly SketchShape[],
+  planeMap?: ReadonlyMap<number, DocPlane>,
+): { doc: StudioDoc; sketchIndex: number; plane: DocPlane } | { error: string } {
+  const target = doc.canvases?.find(c => c.id === canvasId);
+  if (!target) return { error: `Reference canvas "${canvasId}" is no longer in the document.` };
+  if (target.planeRef !== undefined && !isConstructionPlaneNode(doc.nodes[target.planeRef])) {
+    return {
+      error: `Reference canvas "${target.name}" points to an invalid construction plane (#${target.planeRef + 1}). Reattach or detach it first.`,
+    };
+  }
+  const liveMap = planeMap ?? resolveConstructionPlaneMap(doc);
+  const plane = resolveCanvasPlaneForDoc(doc, target, liveMap);
+  const built = tracedSketchNodeFromShapes(shapes, plane, target.planeRef !== undefined ? { planeRef: target.planeRef } : {});
+  if ('error' in built) return built;
+  const nextDoc = withNode(doc, built.node);
+  return { doc: nextDoc, sketchIndex: nextDoc.nodes.length - 1, plane };
 }
 
 export interface UseReferenceCanvasesParams {
@@ -153,12 +240,8 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
 
   const constructionPlaneMap = useMemo(() => resolveConstructionPlaneMap(doc), [doc]);
 
-  const resolveCanvasPlane = useCallback((canvas: DocCanvas): DocPlane => {
-    if (canvas.planeRef !== undefined && isConstructionPlaneNode(doc.nodes[canvas.planeRef])) {
-      return constructionPlaneMap.get(canvas.planeRef) ?? canvas.plane;
-    }
-    return canvas.plane;
-  }, [constructionPlaneMap, doc.nodes]);
+  const resolveCanvasPlane = useCallback((canvas: DocCanvas): DocPlane =>
+    resolveCanvasPlaneForDoc(doc, canvas, constructionPlaneMap), [constructionPlaneMap, doc]);
 
   const selectedFaceChoice = useMemo<CanvasPlaneChoice | null>(() => {
     if (selection.faces.length !== 1) return null;
@@ -171,28 +254,8 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     return { key: 'selected-face', label: 'Selected Planar Face', kind: 'face', plane: fp };
   }, [bodies, selection.faces]);
 
-  const planeChoices = useMemo<CanvasPlaneChoice[]>(() => {
-    const out: CanvasPlaneChoice[] = [
-      { key: 'xy', label: 'XY Plane', kind: 'xy', plane: standardPlane('xy') },
-      { key: 'xz', label: 'XZ Plane', kind: 'xz', plane: standardPlane('xz') },
-      { key: 'yz', label: 'YZ Plane', kind: 'yz', plane: standardPlane('yz') },
-    ];
-    for (let i = 0; i < doc.nodes.length; i++) {
-      const n = doc.nodes[i];
-      if (!isConstructionPlaneNode(n)) continue;
-      const resolved = constructionPlaneMap.get(i);
-      if (!resolved) continue;
-      out.push({
-        key: `planeRef:${i}`,
-        label: `Construction Plane #${i + 1}`,
-        kind: 'construction',
-        plane: resolved,
-        planeRef: i,
-      });
-    }
-    if (selectedFaceChoice) out.push(selectedFaceChoice);
-    return out;
-  }, [constructionPlaneMap, doc.nodes, selectedFaceChoice]);
+  const planeChoices = useMemo<CanvasPlaneChoice[]>(() =>
+    canvasPlaneChoicesForDoc(doc, constructionPlaneMap, selectedFaceChoice), [constructionPlaneMap, doc, selectedFaceChoice]);
 
   const effectiveSelected = useMemo<DocCanvas | null>(() => {
     if (!selected) return null;
@@ -232,8 +295,17 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
       return { plane: selectedFaceChoice.plane, planeKind: 'face' };
     }
     if (sketch) {
-      if (sketch.anchor?.kind === 'construction' && sketch.anchor.planeRef !== undefined && isConstructionPlaneNode(doc.nodes[sketch.anchor.planeRef])) {
+      if (
+        sketch.anchor?.kind === 'construction'
+        && sketch.anchor.planeRef !== undefined
+        && !sketch.anchor.offset
+        && !sketch.anchor.angle
+        && isConstructionPlaneNode(doc.nodes[sketch.anchor.planeRef])
+      ) {
         return { plane: sketch.plane, planeRef: sketch.anchor.planeRef, planeKind: 'construction' };
+      }
+      if (sketch.anchor?.offset || sketch.anchor?.angle) {
+        return { plane: sketch.plane, planeKind: 'face' };
       }
       const kind: CanvasPlaneKind = sketch.anchor?.kind === 'xz' ? 'xz'
         : sketch.anchor?.kind === 'yz' ? 'yz'
@@ -343,12 +415,38 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
   const setPlaneChoice = useCallback((id: string, choiceKey: string) => {
     const choice = planeChoices.find(c => c.key === choiceKey);
     if (!choice) return false;
-    return commitPatch(id, {
+    setDraftTransform(null);
+    if (!canChangeDocument()) return false;
+    const currentDoc = docNow.current;
+    if (choice.planeRef !== undefined) {
+      const reattached = reattachCanvasPlane(currentDoc, id, choice.planeRef, choice.plane);
+      if ('error' in reattached) return false;
+      return commit(reattached.doc, true);
+    }
+    const next = updateCanvas(currentDoc, id, {
       plane: choice.plane,
-      planeRef: choice.planeRef,
+      planeRef: undefined,
       planeKind: choice.kind,
     });
-  }, [commitPatch, planeChoices]);
+    if (next === currentDoc) return false;
+    return commit(next, true);
+  }, [canChangeDocument, commit, docNow, planeChoices]);
+
+  const detachPlane = useCallback((id: string) => {
+    if (!canChangeDocument()) return false;
+    const currentDoc = docNow.current;
+    const target = currentDoc.canvases?.find(c => c.id === id);
+    if (!target || target.planeRef === undefined) return false;
+    const liveMap = currentDoc === doc ? constructionPlaneMap : resolveConstructionPlaneMap(currentDoc);
+    const next = detachCanvasPlane(currentDoc, id, resolveCanvasPlaneForDoc(currentDoc, target, liveMap));
+    if (next === currentDoc || !commit(next, true)) return false;
+    setToast({
+      title: `Detached ${target.name} from construction plane`,
+      hint: 'Canvas stays fixed in world coordinates so the construction plane can be modified or deleted.',
+      detail: '',
+    });
+    return true;
+  }, [canChangeDocument, commit, constructionPlaneMap, doc, docNow, setToast]);
 
   const startCalibration = useCallback((id: string) => {
     const target = canvases.find(c => c.id === id);
@@ -590,15 +688,14 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
 
     if (!canChangeDocument()) return false;
     const currentDoc = docNow.current;
-    const plane = resolveCanvasPlane(target);
-    const useRef = target.planeRef !== undefined && isConstructionPlaneNode(currentDoc.nodes[target.planeRef]);
-    const built = tracedSketchNodeFromShapes(shapes, plane, useRef ? { planeRef: target.planeRef } : {});
+    const liveMap = currentDoc === doc ? constructionPlaneMap : resolveConstructionPlaneMap(currentDoc);
+    const built = buildTracedSketchDocFromCanvas(currentDoc, traceSession.canvasId, shapes, liveMap);
     if ('error' in built) {
       setToast({ title: 'Could not build sketch from trace', hint: built.error, detail: '' });
       return false;
     }
-    const nextDoc = withNode(currentDoc, built.node);
-    const newSketchIndex = nextDoc.nodes.length - 1;
+    const nextDoc = built.doc;
+    const newSketchIndex = built.sketchIndex;
     if (!commit(nextDoc, true)) return false;
 
     closeTrace();
@@ -614,23 +711,17 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
       });
     }
     return true;
-  }, [canChangeDocument, canvases, closeTrace, commit, docNow, openExistingSketch, recordSketchDraft, resolveCanvasPlane, setEditNode, setSelection, setSketch, setToast, sketch, traceSession]);
+  }, [canChangeDocument, canvases, closeTrace, commit, constructionPlaneMap, doc, docNow, openExistingSketch, recordSketchDraft, setEditNode, setSelection, setSketch, setToast, sketch, traceSession]);
 
   const tracePreview = useMemo<{ plane: DocPlane; shapes: readonly SketchShape[] } | null>(() => {
     if (!traceSession?.preview?.shapes.length) return null;
-    return { plane: traceSession.plane, shapes: traceSession.preview.shapes };
-  }, [traceSession]);
+    const liveTarget = canvases.find(c => c.id === traceSession.canvasId);
+    const plane = liveTarget ? resolveCanvasPlane(liveTarget) : traceSession.plane;
+    return { plane, shapes: traceSession.preview.shapes };
+  }, [canvases, resolveCanvasPlane, traceSession]);
 
-  const planeKeyFor = useCallback((canvas: DocCanvas): string => {
-    if (canvas.planeRef !== undefined) return `planeRef:${canvas.planeRef}`;
-    if (canvas.planeKind === 'face') {
-      if (selectedFaceChoice && planeEquals(canvas.plane, selectedFaceChoice.plane)) return selectedFaceChoice.key;
-      return 'custom-face';
-    }
-    if (canvas.planeKind === 'xz') return 'xz';
-    if (canvas.planeKind === 'yz') return 'yz';
-    return 'xy';
-  }, [selectedFaceChoice]);
+  const planeKeyFor = useCallback((canvas: DocCanvas): string =>
+    canvasPlaneKeyFor(canvas, selectedFaceChoice), [selectedFaceChoice]);
 
   return {
     canvases,
@@ -653,6 +744,7 @@ export function useReferenceCanvases(params: UseReferenceCanvasesParams) {
     setHidden,
     remove,
     setPlaneChoice,
+    detachPlane,
     startCalibration,
     cancelCalibration,
     setCalibrationTargetText,

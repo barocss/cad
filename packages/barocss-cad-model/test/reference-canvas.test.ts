@@ -1,22 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import {
   applyCommand,
+  attachedCanvasPlaneError,
   calibrateCanvasScale,
   calibrateDocCanvas,
   canvasMimeFromFile,
   canvasPixelToPlane,
   canvasRayOnPlane,
   canvasWorldQuad,
+  checkCanvases,
   checkDocumentCanvases,
   createCommandStack,
   createDocCanvas,
   currentDoc,
   decodeStudioFile,
+  detachCanvasPlane,
   emptyDoc,
   encodeStudioFile,
   evictBlobs,
+  findAttachedCanvasPlanes,
   getBlob,
   hasBlob,
   isContainer,
@@ -26,7 +32,9 @@ import {
   putBlob,
   readStudioDoc,
   readStudioFile,
+  reattachCanvasPlane,
   redo,
+  remapDocCanvasPlaneRefs,
   removeCanvas,
   revisionOf,
   saveRecoveryBlobs,
@@ -42,9 +50,16 @@ import {
   type BlobType,
   type DocCanvas,
   type DocPlane,
+  type ModelNode,
+  type StudioDoc,
 } from '../src/doc';
-import { evaluatePart } from '../src/engine';
+import { evaluateConstructionPlaneNode, evaluatePart } from '../src/engine';
+import { fontFromBytes } from '../src/engine/font/source';
 import { evaluatedPart } from '../src/engine/wireDoc';
+import { deleteFeature, deleteFeatures, moveFeature, replaceRange } from '../src/chat/features';
+import { captureOp, mergeTurn } from '../src/chat/merge';
+import { analyzeRemoveHistory, applyRemoveHistory } from '../src/app/removeHistoryCommand';
+import { explodeTextNodeInDoc } from '../src/app/explodeTextCommand';
 import { mergeDocs } from '../src/versions';
 import { traceCanvasToSketchShapes, traceImageContours, tracedSketchNodeFromShapes } from '../src/sketch';
 
@@ -425,4 +440,494 @@ test('canvas-to-sketch traces rectangular plate with hole, L-bracket, and spline
   assert.equal(edited.canvases![0].opacity, 0.4);
   assert.equal(edited.canvases![0].rotationDeg, 90);
   assert.equal(edited.canvases![0].hidden, undefined);
+});
+
+function zBoundsOfPositions(positions: ArrayLike<number>): { minZ: number; maxZ: number } {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 2; i < positions.length; i += 3) {
+    const z = positions[i];
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minZ, maxZ };
+}
+
+function makeThreePointPlaneNode(name: string, z: number): ModelNode {
+  return {
+    kind: 'three-point-plane',
+    name,
+    points: [
+      { kind: 'point', point: [0, 0, z] },
+      { kind: 'point', point: [10, 0, z] },
+      { kind: 'point', point: [0, 10, z] },
+    ],
+  };
+}
+
+function traceCanvasAndExtrudeZ(
+  doc: StudioDoc,
+  canvasId: string,
+  png: { rgba: Uint8ClampedArray; width: number; height: number },
+  extrudeHeight = 5,
+) {
+  const canvas = doc.canvases?.find(c => c.id === canvasId);
+  assert.ok(canvas, `missing canvas ${canvasId}`);
+  const plane = canvas.planeRef !== undefined
+    ? evaluateConstructionPlaneNode(doc, canvas.planeRef).plane
+    : canvas.plane;
+  const traced = traceCanvasToSketchShapes(
+    { width: png.width, height: png.height, data: png.rgba },
+    canvas,
+    { threshold: 128, smoothing: 0, simplifyPx: 1, minAreaPx: 16, includeHoles: false, curveMode: 'polyline' },
+  );
+  assert.equal(traced.shapes.length, 1);
+  const built = tracedSketchNodeFromShapes(
+    traced.shapes,
+    plane,
+    canvas.planeRef !== undefined ? { planeRef: canvas.planeRef } : {},
+  );
+  assert.ok(!('error' in built), 'error' in built ? built.error : '');
+  const withSketch = withNode(doc, built.node);
+  const sketchIndex = withSketch.nodes.length - 1;
+  const withExtrude = withNode(withSketch, { kind: 'extrude', sketch: sketchIndex, height: extrudeHeight });
+  const evaluated = evaluatePart(withExtrude, withExtrude.nodes.length);
+  assert.ok(evaluated.ok, evaluated.ok ? '' : evaluated.error.title);
+  assert.equal(evaluated.bodies.length, 1);
+  return {
+    doc: withExtrude,
+    plane,
+    zBounds: zBoundsOfPositions(evaluated.bodies[0].mesh.positions),
+  };
+}
+
+test('issue #1392 two-plane probe: preserve construction-plane identity across unrelated deletion, Undo/Redo, and save/reopen', async () => {
+  evictBlobs([]);
+  // 64x48 PNG with 44x28 dark rectangle inside.
+  const png = makeSolidRgbaPng(64, 48, (x, y) =>
+    x >= 10 && x < 54 && y >= 10 && y < 38 ? [15, 15, 15, 255] : [255, 255, 255, 255],
+  );
+  const blob = await putBlob(png.bytes);
+
+  // 0: unrelated sketch, 1: Intended plane Z=10, 2: Other plane Z=40.
+  let baseDoc: StudioDoc = emptyDoc();
+  baseDoc = withNode(baseDoc, { kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [5, 5] });
+  baseDoc = withNode(baseDoc, makeThreePointPlaneNode('Intended', 10));
+  baseDoc = withNode(baseDoc, makeThreePointPlaneNode('Other', 40));
+
+  const intendedPlane = evaluateConstructionPlaneNode(baseDoc, 1).plane;
+  assert.ok(Math.abs(intendedPlane.origin[2] - 10) < 1e-6);
+
+  const intendedCanvas = createDocCanvas({
+    id: 'canvas-intended',
+    name: 'intended-ref.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 64,
+    heightPx: 48,
+    plane: intendedPlane,
+    planeRef: 1,
+    planeKind: 'construction',
+    scale: 1,
+    offsetX: 3,
+    offsetY: -2,
+    rotationDeg: 15,
+    opacity: 0.75,
+  });
+  const xyControlCanvas = createDocCanvas({
+    id: 'canvas-xy-control',
+    name: 'xy-control.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 64,
+    heightPx: 48,
+    plane: XY_PLANE,
+    planeKind: 'xy',
+    scale: 0.5,
+    offsetX: 1,
+    offsetY: 2,
+    rotationDeg: 0,
+    opacity: 0.5,
+  });
+
+  const preTraceDoc = withCanvas(withCanvas(baseDoc, intendedCanvas), xyControlCanvas);
+
+  // Baseline round-trip + trace -> Extrude 5 mm: world Z = 10..15.
+  const reopenedBefore = await readStudioFile(encodeStudioFile(preTraceDoc));
+  assert.ok('doc' in reopenedBefore, 'error' in reopenedBefore ? reopenedBefore.error : '');
+  assert.equal(reopenedBefore.doc.canvases![0].planeRef, 1);
+  const extrudedBefore = traceCanvasAndExtrudeZ(reopenedBefore.doc, 'canvas-intended', { rgba: png.rgba, width: 64, height: 48 }, 5);
+  assert.ok(Math.abs(extrudedBefore.zBounds.minZ - 10) < 1e-4, `expected minZ=10, got ${extrudedBefore.zBounds.minZ}`);
+  assert.ok(Math.abs(extrudedBefore.zBounds.maxZ - 15) < 1e-4, `expected maxZ=15, got ${extrudedBefore.zBounds.maxZ}`);
+
+  // Delete ONLY the unrelated sketch at index 0; Intended shifts 1 -> 0, Other shifts 2 -> 1.
+  const del = deleteFeature(preTraceDoc, 0);
+  assert.ok('doc' in del, 'error' in del ? del.error : '');
+  const afterDoc = del.doc;
+  assert.equal(afterDoc.nodes.length, 2);
+  assert.equal((afterDoc.nodes[0] as { name?: string }).name, 'Intended');
+  assert.equal((afterDoc.nodes[1] as { name?: string }).name, 'Other');
+
+  const remappedCanvas = afterDoc.canvases!.find(c => c.id === 'canvas-intended')!;
+  const untouchedXy = afterDoc.canvases!.find(c => c.id === 'canvas-xy-control')!;
+  assert.equal(remappedCanvas.planeRef, 0, 'canvas planeRef must remap from 1 to 0 alongside Intended');
+  assert.equal(remappedCanvas.blob, intendedCanvas.blob);
+  assert.equal(remappedCanvas.scale, intendedCanvas.scale);
+  assert.equal(remappedCanvas.offsetX, intendedCanvas.offsetX);
+  assert.equal(remappedCanvas.offsetY, intendedCanvas.offsetY);
+  assert.equal(remappedCanvas.rotationDeg, intendedCanvas.rotationDeg);
+  assert.deepEqual(remappedCanvas.plane, intendedCanvas.plane);
+  assert.deepEqual(untouchedXy, xyControlCanvas, 'unbound XY control canvas must stay unchanged');
+  assert.deepEqual(checkDocumentCanvases(afterDoc), []);
+
+  // Verify Undo/Redo preserves exact planeRef identity.
+  let stack = createCommandStack(preTraceDoc);
+  stack = pushSnapshot(stack, afterDoc, 'Delete unrelated sketch');
+  assert.equal(currentDoc(stack).canvases![0].planeRef, 0);
+  stack = undo(stack);
+  assert.equal(currentDoc(stack).nodes.length, 3);
+  assert.equal(currentDoc(stack).canvases![0].planeRef, 1);
+  assert.equal((currentDoc(stack).nodes[1] as { name?: string }).name, 'Intended');
+  stack = redo(stack);
+  assert.equal(currentDoc(stack).nodes.length, 2);
+  assert.equal(currentDoc(stack).canvases![0].planeRef, 0);
+  assert.equal((currentDoc(stack).nodes[0] as { name?: string }).name, 'Intended');
+
+  // Fresh save + reopen after deletion -> trace + extrude 5 mm MUST stay at Z = 10..15 (NOT 40..45).
+  const reopenedAfter = await readStudioFile(encodeStudioFile(currentDoc(stack)));
+  assert.ok('doc' in reopenedAfter, 'error' in reopenedAfter ? reopenedAfter.error : '');
+  assert.equal(reopenedAfter.doc.canvases![0].planeRef, 0);
+  const extrudedAfter = traceCanvasAndExtrudeZ(reopenedAfter.doc, 'canvas-intended', { rgba: png.rgba, width: 64, height: 48 }, 5);
+  assert.ok(Math.abs(extrudedAfter.plane.origin[2] - 10) < 1e-6);
+  assert.ok(Math.abs(extrudedAfter.zBounds.minZ - 10) < 1e-4, `expected minZ=10, got ${extrudedAfter.zBounds.minZ}`);
+  assert.ok(Math.abs(extrudedAfter.zBounds.maxZ - 15) < 1e-4, `expected maxZ=15, got ${extrudedAfter.zBounds.maxZ}`);
+});
+
+test('issue #1392 one-plane control, atomic refusal on plane deletion, and explicit detach/reattach', async () => {
+  evictBlobs([]);
+  const png = makeSolidRgbaPng(64, 48, (x, y) =>
+    x >= 10 && x < 54 && y >= 10 && y < 38 ? [20, 20, 20, 255] : [255, 255, 255, 255],
+  );
+  const blob = await putBlob(png.bytes);
+
+  // One-plane control: sketch at 0, Intended at 1.
+  let onePlaneDoc: StudioDoc = emptyDoc();
+  onePlaneDoc = withNode(onePlaneDoc, { kind: 'sketch', profile: 'rectangle', min: [-4, -4], max: [4, 4] });
+  onePlaneDoc = withNode(onePlaneDoc, makeThreePointPlaneNode('Intended', 10));
+  const intendedPlane = evaluateConstructionPlaneNode(onePlaneDoc, 1).plane;
+  onePlaneDoc = withCanvas(onePlaneDoc, createDocCanvas({
+    id: 'canvas-solo',
+    name: 'SoloBlueprint.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 64,
+    heightPx: 48,
+    plane: intendedPlane,
+    planeRef: 1,
+    planeKind: 'construction',
+    scale: 1,
+  }));
+
+  // Deleting unrelated sketch 0 shifts Intended 1 -> 0 and keeps native save valid.
+  const delUnrelated = deleteFeature(onePlaneDoc, 0);
+  assert.ok('doc' in delUnrelated, 'error' in delUnrelated ? delUnrelated.error : '');
+  assert.equal(delUnrelated.doc.canvases![0].planeRef, 0);
+  const reopenedOne = await readStudioFile(encodeStudioFile(delUnrelated.doc));
+  assert.ok('doc' in reopenedOne, 'error' in reopenedOne ? reopenedOne.error : '');
+  const extrudedOne = traceCanvasAndExtrudeZ(reopenedOne.doc, 'canvas-solo', { rgba: png.rgba, width: 64, height: 48 }, 5);
+  assert.ok(Math.abs(extrudedOne.zBounds.minZ - 10) < 1e-4);
+  assert.ok(Math.abs(extrudedOne.zBounds.maxZ - 15) < 1e-4);
+
+  // Attempting to delete Intended itself while canvas-solo is attached refuses atomically and identifies canvas.
+  const delPlane = deleteFeature(delUnrelated.doc, 0);
+  assert.ok('error' in delPlane);
+  assert.match(delPlane.error, /SoloBlueprint\.png/);
+  assert.match(delPlane.error, /canvas-solo/);
+  assert.deepEqual(checkDocumentCanvases(delUnrelated.doc), []);
+  // Still saves cleanly because failed deletion left doc untouched.
+  assert.ok('doc' in await readStudioFile(encodeStudioFile(delUnrelated.doc)));
+
+  // Multiple canvases attached to the same plane report both atomically.
+  const twoAttached = withCanvas(delUnrelated.doc, createDocCanvas({
+    id: 'canvas-second',
+    name: 'Overlay2.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 64,
+    heightPx: 48,
+    plane: intendedPlane,
+    planeRef: 0,
+    planeKind: 'construction',
+    scale: 1,
+  }));
+  const multiRefuse = deleteFeature(twoAttached, 0);
+  assert.ok('error' in multiRefuse);
+  assert.match(multiRefuse.error, /SoloBlueprint\.png.*canvas-solo/);
+  assert.match(multiRefuse.error, /Overlay2\.png.*canvas-second/);
+  assert.equal(findAttachedCanvasPlanes(twoAttached, new Set([0])).length, 2);
+  assert.ok(attachedCanvasPlaneError(twoAttached, new Set([0]))?.includes('Overlay2.png'));
+
+  // Explicit detach preserves Z=10 world plane, clears planeRef, allows plane deletion, and still traces/saves cleanly.
+  const detachedDoc = detachCanvasPlane(delUnrelated.doc, 'canvas-solo', intendedPlane);
+  assert.equal(detachedDoc.canvases![0].planeRef, undefined);
+  assert.equal(detachedDoc.canvases![0].planeKind, 'construction');
+  assert.ok(Math.abs(detachedDoc.canvases![0].plane.origin[2] - 10) < 1e-6);
+  const delAfterDetach = deleteFeature(detachedDoc, 0);
+  assert.ok('doc' in delAfterDetach, 'error' in delAfterDetach ? delAfterDetach.error : '');
+  assert.equal(delAfterDetach.doc.nodes.length, 0);
+  const reopenedDetached = await readStudioFile(encodeStudioFile(delAfterDetach.doc));
+  assert.ok('doc' in reopenedDetached, 'error' in reopenedDetached ? reopenedDetached.error : '');
+  const extrudedDetached = traceCanvasAndExtrudeZ(reopenedDetached.doc, 'canvas-solo', { rgba: png.rgba, width: 64, height: 48 }, 5);
+  assert.ok(Math.abs(extrudedDetached.zBounds.minZ - 10) < 1e-4);
+  assert.ok(Math.abs(extrudedDetached.zBounds.maxZ - 15) < 1e-4);
+
+  // Explicit reattach to a valid construction plane & invalid target guard.
+  const withOther = withNode(delAfterDetach.doc, makeThreePointPlaneNode('Other', 40));
+  const otherPlane = evaluateConstructionPlaneNode(withOther, 0).plane;
+  const badReattach = reattachCanvasPlane(withOther, 'canvas-solo', 99, otherPlane);
+  assert.ok('error' in badReattach);
+  const goodReattach = reattachCanvasPlane(withOther, 'canvas-solo', 0, otherPlane);
+  assert.ok('doc' in goodReattach, 'error' in goodReattach ? goodReattach.error : '');
+  assert.equal(goodReattach.doc.canvases![0].planeRef, 0);
+  assert.equal(goodReattach.doc.canvases![0].planeKind, 'construction');
+  assert.ok(Math.abs(goodReattach.doc.canvases![0].plane.origin[2] - 40) < 1e-6);
+
+  // Removing the canvas also unblocks deleting the plane via deleteFeatures.
+  const delRemoved = deleteFeatures(removeCanvas(goodReattach.doc, 'canvas-solo'), [0]);
+  assert.ok('doc' in delRemoved, 'error' in delRemoved ? delRemoved.error : '');
+  assert.equal(delRemoved.doc.nodes.length, 0);
+
+  // checkCanvases rejects mismatched planeRef + non-construction planeKind.
+  assert.ok(checkCanvases([{ ...intendedCanvasLike(blob, intendedPlane), planeRef: 0, planeKind: 'xy' }], 'canvases', withOther.nodes).length > 0);
+});
+
+function intendedCanvasLike(blob: string, plane: DocPlane): DocCanvas {
+  return createDocCanvas({
+    id: 'canvas-check',
+    name: 'check.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 10,
+    heightPx: 10,
+    plane,
+    scale: 1,
+  });
+}
+
+test('moveFeature, replaceRange, removeHistory, explodeText, mergeDocs, and mergeTurn preserve canvas planeRef', async () => {
+  evictBlobs([]);
+  const blob = await putBlob(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+
+  // 1. moveFeature: swap Intended (1) and Other (2) -> planeRef updates 1 -> 2.
+  let base = emptyDoc();
+  base = withNode(base, { kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [5, 5] });
+  base = withNode(base, makeThreePointPlaneNode('Intended', 10));
+  base = withNode(base, makeThreePointPlaneNode('Other', 40));
+  const pIntended = evaluateConstructionPlaneNode(base, 1).plane;
+  const docMove = withCanvas(base, createDocCanvas({
+    id: 'canvas-m',
+    name: 'MoveRef.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: pIntended,
+    planeRef: 1,
+    planeKind: 'construction',
+  }));
+  const moved = moveFeature(docMove, 1, 1);
+  assert.ok('doc' in moved, 'error' in moved ? moved.error : '');
+  assert.equal(moved.doc.canvases![0].planeRef, 2);
+  assert.equal((moved.doc.nodes[2] as { name?: string }).name, 'Intended');
+
+  // 2. replaceRange: expanding upstream node count shifts downstream Intended 1 -> 2.
+  const replaced = replaceRange(docMove, 0, 1, [
+    { kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6] },
+    { kind: 'extrude', sketch: 0, height: 8 },
+  ]);
+  assert.equal(replaced.canvases![0].planeRef, 2);
+  assert.equal((replaced.nodes[2] as { name?: string }).name, 'Intended');
+  // Replacing the referenced plane itself with a non-plane refuses cleanly.
+  assert.throws(() => replaceRange(docMove, 1, 1, [{ kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 }]), /MoveRef\.png/);
+
+  // 3. Remove History: collapsing an upstream body removes its sketch (0) before independent Intended plane (2 -> 1).
+  let rhDoc = emptyDoc();
+  rhDoc = withNode(rhDoc, { kind: 'sketch', profile: 'rectangle', min: [-4, -4], max: [4, 4] });
+  rhDoc = withNode(rhDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  rhDoc = withNode(rhDoc, makeThreePointPlaneNode('Intended', 10));
+  rhDoc = withCanvas(rhDoc, createDocCanvas({
+    id: 'canvas-rh',
+    name: 'RhRef.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: pIntended,
+    planeRef: 2,
+    planeKind: 'construction',
+  }));
+  const rhEval = evaluatePart(rhDoc, rhDoc.nodes.length);
+  assert.ok(rhEval.ok);
+  const rhAnalysis = analyzeRemoveHistory(rhDoc, { node: 1, side: 'solid' }, rhEval.bodies[0].family);
+  assert.equal(rhAnalysis.ok, true);
+  const rhApplied = applyRemoveHistory(rhDoc, rhEval.bodies, 0);
+  assert.equal(rhApplied.canvases![0].planeRef, 1);
+  assert.equal((rhApplied.nodes[1] as { name?: string }).name, 'Intended');
+  // If an attached plane IS in toRemove (0: plane -> 1: sketch -> 2: extrude with canvas on planeRef: 0), analyzeRemoveHistory refuses!
+  let rhBlockDoc = emptyDoc();
+  rhBlockDoc = withNode(rhBlockDoc, makeThreePointPlaneNode('BasePlane', 10));
+  rhBlockDoc = withNode(rhBlockDoc, { kind: 'sketch', profile: 'rectangle', planeRef: 0, min: [-5, -5], max: [5, 5] });
+  rhBlockDoc = withNode(rhBlockDoc, { kind: 'extrude', sketch: 1, height: 10 });
+  rhBlockDoc = withCanvas(rhBlockDoc, createDocCanvas({
+    id: 'canvas-rh-block',
+    name: 'RhBlocked.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: pIntended,
+    planeRef: 0,
+    planeKind: 'construction',
+  }));
+  const rhBlockEval = evaluatePart(rhBlockDoc, rhBlockDoc.nodes.length);
+  assert.ok(rhBlockEval.ok);
+  const rhBlocked = analyzeRemoveHistory(rhBlockDoc, { node: 2, side: 'solid' }, rhBlockEval.bodies[0].family);
+  assert.equal(rhBlocked.ok, false);
+  if (!rhBlocked.ok) {
+    assert.equal(rhBlocked.code, 'REMOVE_HISTORY_DEPENDENCY');
+    assert.match(rhBlocked.reason, /RhBlocked\.png.*canvas-rh-block/);
+  }
+  assert.throws(() => applyRemoveHistory(rhBlockDoc, rhBlockEval.bodies, 0), /RhBlocked\.png.*canvas-rh-block/);
+  const forcedRemap = remapDocCanvasPlaneRefs(rhDoc, {
+    beforeNodes: rhDoc.nodes,
+    afterNodes: rhDoc.nodes.slice(1),
+    mapIndex: old => (old === 2 ? undefined : old),
+    removed: new Set([2]),
+  });
+  assert.ok('error' in forcedRemap);
+  assert.match(forcedRemap.error, /RhRef\.png.*canvas-rh/);
+
+  // Also test upstream plane-with-canvas blocking deleteFeatures when deleting parent body.
+  let depDoc = emptyDoc();
+  depDoc = withNode(depDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 });
+  depDoc = withNode(depDoc, { kind: 'extrude', sketch: 0, height: 12 });
+  depDoc = withNode(depDoc, {
+    kind: 'tangent-plane',
+    name: 'CylTan',
+    source: { parent: { node: 1, side: 'solid' }, faces: ['n1.side0'] },
+    angleDeg: 0,
+  });
+  const evalDep = evaluatePart(depDoc, depDoc.nodes.length);
+  assert.ok(evalDep.ok);
+  depDoc = withCanvas(depDoc, createDocCanvas({
+    id: 'canvas-dep',
+    name: 'CylTanBlueprint.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: { origin: [10, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+    planeRef: 2,
+    planeKind: 'construction',
+  }));
+  const cascadeDel = deleteFeatures(depDoc, [1, 2]);
+  assert.ok('error' in cascadeDel);
+  assert.match(cascadeDel.error, /CylTanBlueprint\.png.*canvas-dep/);
+
+  // 4. explodeTextNodeInDoc: expanding a TextNode at 0 that has a downstream reference shifts Intended 2 -> 3.
+  const fontBytes = new Uint8Array(readFileSync(resolve(import.meta.dirname, '../../../apps/cad-studio/test/fixtures/fonts/abeezee/ABeeZee-Regular.ttf')));
+  const font = await fontFromBytes(fontBytes, { filename: 'ABeeZee-Regular.ttf' });
+  let textDoc = emptyDoc();
+  textDoc = withNode(textDoc, { kind: 'text', text: 'A', font, size: 10, height: 2, tolerance: 0.02 });
+  textDoc = withNode(textDoc, { kind: 'fillet', parent: { node: 0, side: 'solid' }, edges: ['n0.top'], radius: 0.5 });
+  textDoc = withNode(textDoc, makeThreePointPlaneNode('Intended', 10));
+  textDoc = withCanvas(textDoc, createDocCanvas({
+    id: 'canvas-txt',
+    name: 'TextAfter.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: pIntended,
+    planeRef: 2,
+    planeKind: 'construction',
+  }));
+  const exploded = explodeTextNodeInDoc(textDoc, 0);
+  assert.equal(exploded.doc.canvases![0].planeRef, 3);
+  assert.equal((exploded.doc.nodes[3] as { name?: string }).name, 'Intended');
+
+  // 5. Three-way merge (versions/mergeDocs): ours deletes sketch 0 (shifting Intended 1 -> 0);
+  //    theirs edits parameter -> merged doc keeps canvas bound to Intended at 0 with zero conflicts!
+  const mergeBase: StudioDoc = { ...docMove, parameters: { W: 10 } };
+  const mergeOurs = deleteFeature(mergeBase, 0);
+  assert.ok('doc' in mergeOurs);
+  const mergeTheirs: StudioDoc = { ...mergeBase, parameters: { W: 20 } };
+  const merged = mergeDocs(mergeBase, mergeOurs.doc, mergeTheirs);
+  assert.ok('doc' in merged, 'conflicts' in merged ? merged.conflicts.map(c => c.message).join('; ') : '');
+  assert.equal(merged.doc.canvases![0].planeRef, 0);
+  assert.equal((merged.doc.nodes[0] as { name?: string }).name, 'Intended');
+  assert.equal(merged.doc.parameters?.W, 20);
+
+  // If one branch deletes Intended while the other attaches a canvas on it, mergeDocs reports MERGE_DANGLING citing canvas.
+  const withoutIntended = deleteFeature(base, 1);
+  assert.ok('doc' in withoutIntended);
+  const conflictMerge = mergeDocs(base, withoutIntended.doc, docMove);
+  assert.ok('conflicts' in conflictMerge);
+  assert.equal(conflictMerge.conflicts[0].code, 'MERGE_DANGLING');
+  assert.match(conflictMerge.conflicts[0].message, /MoveRef\.png.*canvas-m/);
+});
+
+test('chat mergeTurn resolves canvas planeRef across concurrent deletion and blocks plane deletion', async () => {
+  evictBlobs([]);
+  const blob = await putBlob(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+  let turnBase = emptyDoc();
+  turnBase = withNode(turnBase, { kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [5, 5] });
+  turnBase = withNode(turnBase, makeThreePointPlaneNode('Intended', 10));
+  turnBase = withNode(turnBase, makeThreePointPlaneNode('Other', 40));
+  const pIntended = evaluateConstructionPlaneNode(turnBase, 1).plane;
+  turnBase = withCanvas(turnBase, createDocCanvas({
+    id: 'canvas-turn',
+    name: 'TurnCanvas.png',
+    blob,
+    mimeType: 'image/png',
+    widthPx: 32,
+    heightPx: 32,
+    plane: pIntended,
+    planeRef: 1,
+    planeKind: 'construction',
+  }));
+
+  // Case 1: human deletes unrelated sketch 0 while AI adds a new cylinder -> both keep & canvas points to Intended at 0.
+  const aiDoc = withNode(
+    withNode(turnBase, { kind: 'sketch', profile: 'circle', center: [30, 0], radius: 4 }),
+    { kind: 'extrude', sketch: turnBase.nodes.length, height: 6 },
+  );
+  const aiOp = captureOp(turnBase, aiDoc, 'add_cyl', {});
+  const humanDoc = deleteFeature(turnBase, 0);
+  assert.ok('doc' in humanDoc);
+  const merged = await mergeTurn(
+    turnBase,
+    humanDoc.doc,
+    { id: 't1', by: { agent: 'ai' }, base: revisionOf(turnBase), nextId: turnBase.nextId ?? turnBase.nodes.length, ops: [aiOp] },
+    async d => evaluatePart(d, d.nodes.length),
+  );
+  assert.deepEqual(merged.applied, [0]);
+  assert.equal(merged.doc.canvases![0].planeRef, 0);
+  assert.equal((merged.doc.nodes[0] as { name?: string }).name, 'Intended');
+
+  // Case 2: human attaches a canvas to Intended while AI deletes Intended -> TURN_NODE_GONE defers AI deletion!
+  const noCanvasBase = removeCanvas(turnBase, 'canvas-turn');
+  const aiDelIntended = deleteFeature(noCanvasBase, 1);
+  assert.ok('doc' in aiDelIntended);
+  const delOp = captureOp(noCanvasBase, aiDelIntended.doc, 'delete_feature', { index: 1 });
+  const deferred = await mergeTurn(
+    noCanvasBase,
+    turnBase,
+    { id: 't2', by: { agent: 'ai' }, base: revisionOf(noCanvasBase), nextId: noCanvasBase.nextId ?? noCanvasBase.nodes.length, ops: [delOp] },
+    async d => evaluatePart(d, d.nodes.length),
+  );
+  assert.deepEqual(deferred.applied, []);
+  assert.equal(deferred.deferred.length, 1);
+  assert.equal(deferred.deferred[0].code, 'TURN_NODE_GONE');
+  assert.equal(deferred.doc.canvases![0].planeRef, 1);
 });

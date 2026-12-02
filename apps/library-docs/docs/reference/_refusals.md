@@ -526,7 +526,7 @@
 | `[MERGE_DANGLING]` | `versions` | … uses …, which the other branch deleted: keep …, or drop what uses it |
 | `[MERGE_MISSING]` | `chat` | The merged part names …, which it does not have. |
 | `[MERGE_NO_BASE]` | `versions` | “…” and “…” share no version |
-| `[MERGE_ORDER]` | `versions` | … would use n…, which comes after it in the merged tree: merge these branches by hand |
+| `[MERGE_ORDER]` | `versions` | … refers to deleted construction plane …: detach, reattach, or remove it first |
 | `[MERGE_SAME]` | `versions` | “…” is the branch being worked on |
 | `[MERGE_SUPERSEDED]` | `chat` | The evaluation was superseded while the chat turn was merged. |
 | `[MERGE_UP_TO_DATE]` | `versions` | “…” already has everything on “…” |
