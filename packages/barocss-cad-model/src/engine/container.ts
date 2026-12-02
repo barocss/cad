@@ -11,6 +11,7 @@
 // file's inline mesh arrays stay as they are.
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
 import { readStudioDoc } from './migrate';
+import { withIds } from '../doc/ids';
 import type { StudioDoc } from '../doc/types';
 import { decodeDisplayMeshSnapshot, encodeDisplayMeshSnapshot } from './meshSnapshot';
 import type { BodyResult } from './evaluate';
@@ -368,7 +369,7 @@ function encodeDocumentWithReport(doc: StudioDoc, cachedBodies?: readonly BodyRe
     if (hasCache) {
       chunks.push({
         header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
-        payload: encodeDisplayMeshSnapshot(cachedBodies!, doc),
+        payload: encodeDisplayMeshSnapshot(cachedBodies!, withIds(doc)),
       });
     }
     let size = 16; for (const c of chunks) size += 8 + pad8(c.header.length) + pad8(c.payload.length);

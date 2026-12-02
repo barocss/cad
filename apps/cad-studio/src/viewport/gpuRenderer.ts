@@ -1304,6 +1304,7 @@ export class GpuRenderer implements ViewRenderer {
       Math.abs(right[2]) > 1e-4 ||
       up[2] <= 0 ||
       Math.hypot(forward[0], forward[1]) <= 1e-5;
+    const farTarget = Math.max(Math.abs(camera.target[0]), Math.abs(camera.target[1]), Math.abs(camera.target[2])) >= 65536;
     this.tiltedUpActive = tilted;
     Object.assign(this.viewer.camera, {
       position: eye,
@@ -1314,13 +1315,21 @@ export class GpuRenderer implements ViewRenderer {
     });
     const grid = this.viewer.grid;
     const show = Boolean(this.desiredGridVisible);
-    if (tilted) {
+    if (tilted && !farTarget) {
       if (grid?.visible) grid.visible = false;
       const gridMeshes = show ? this.ensureTiltedGroundGrid() : this.tiltedGroundGrid;
       if (gridMeshes) for (const m of gridMeshes) if (m.visible !== show) m.visible = show;
     } else {
       if (grid && grid.visible !== show) grid.visible = show;
-      if (this.tiltedGroundGrid) for (const m of this.tiltedGroundGrid) if (m.visible) m.visible = false;
+      if (this.tiltedGroundGrid) {
+        if (farTarget) {
+          // Remove world-origin grid meshes when target is far from origin so relative-raster precision stays active.
+          for (const m of this.tiltedGroundGrid) { m.remove(); m.geometry.dispose(); }
+          this.tiltedGroundGrid = null;
+        } else {
+          for (const m of this.tiltedGroundGrid) if (m.visible) m.visible = false;
+        }
+      }
     }
   }
 
@@ -1346,7 +1355,9 @@ export class GpuRenderer implements ViewRenderer {
     const c = this.clip && { ...this.clip.planes[0], planes: this.clip.planes, bodies: this.clip.bodies, cutout: !!this.clip.cutout };
     for (const [index, body] of this.bodies.entries()) {
       if (visibleOnly && this.view?.hiddenBodies?.has(index)) continue;
-      const box = visibleOnly ? (body.analysisSurface ?? body.surface).bounds : body.result.mesh.bounds;
+      const box = visibleOnly
+        ? ((body.points ?? body.analysisSurface ?? body.surface).bounds ?? body.result.mesh.bounds)
+        : body.result.mesh.bounds;
       const kept = c?.bodies ? clipBox(box, c) : box;
       if (kept) growBounds(min, max, kept);
     }

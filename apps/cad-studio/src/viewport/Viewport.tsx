@@ -944,31 +944,33 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // G7: the bounding box, the measure line, the underlays' polylines and the SubD cage's edges as engine lines on WebGPU —
   // made when they change (keyed by their content: the App hands new objects each render), not projected every frame;
   // WebGL2 keeps them SVG. Their looks as styles.css drew them.
+  const isFarOverlay = (coords: readonly number[]) => coords.some((v) => Math.abs(v) >= 65536);
   const sketching = !!props.sketch, bb = props.boundsBox, bbKey = bb && !sketching ? [...bb.min, ...bb.max].join(',') : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLines) return;
-    r.setOverlayLines('bbox', bbKey ? { segments: boxSegments(bbKey.split(',').map(Number)), ...BBOX_LOOK } : null); request();
+    r.setOverlayLines('bbox', bbKey ? { segments: new Float64Array(boxSegments(bbKey.split(',').map(Number))), ...BBOX_LOOK } : null); request();
   }, [bbKey, backend]);
   const ml = props.measureLine, mlKey = ml ? [...ml.a, ...ml.b].join(',') : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLines) return;
-    r.setOverlayLines('measure', mlKey ? { segments: mlKey.split(',').map(Number), ...MEASURE_LOOK, color: ACCENT_OF[themeName] } : null); request();
+    r.setOverlayLines('measure', mlKey ? { segments: new Float64Array(mlKey.split(',').map(Number)), ...MEASURE_LOOK, color: ACCENT_OF[themeName] } : null); request();
   }, [mlKey, themeName, backend]);
   // G15: the box's size and the measure's readout as chips (the SVG's colours a theme), engine labels on WebGPU — over the
   // scene at full strength, as the SVG drew them (G15-D2: a readout anchored between two faces is inside the body).
+  // Far-from-origin overlays (>= 65536 mm) keep label chips in SVG so GPU relative raster stays active for lines/points.
   const bbLabel = bb && !sketching ? bb.label : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLabels) return;
     const b = bbKey ? bbKey.split(',').map(Number) : null;
     // (Above the box in the world — 0.4 of its diagonal over its top's centre, clear of its far corner — as the SVG chip sat above it on screen.)
     const lift = b ? 0.4 * Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) : 0;
-    r.setOverlayLabels('bbox:label', b ? { labels: [{ text: bbLabel, at: [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + lift], size: 12, align: [0.5, 1], offset: [0, -4] }], ...chipLook(themeName), over: true } : null); request();
+    r.setOverlayLabels('bbox:label', b && !isFarOverlay(b) ? { labels: [{ text: bbLabel, at: [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + lift], size: 12, align: [0.5, 1], offset: [0, -4] }], ...chipLook(themeName), over: true } : null); request();
   }, [bbKey, bbLabel, themeName, backend]);
   const mlLabel = ml ? ml.label : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLabels) return;
     const m = mlKey ? mlKey.split(',').map(Number) : null;
-    r.setOverlayLabels('measure:label', m ? { labels: [{ text: mlLabel, at: [(m[0] + m[3]) / 2, (m[1] + m[4]) / 2, (m[2] + m[5]) / 2], size: 12, align: [0.5, 1], offset: [0, -8] }], ...chipLook(themeName), over: true } : null); request();
+    r.setOverlayLabels('measure:label', m && !isFarOverlay(m) ? { labels: [{ text: mlLabel, at: [(m[0] + m[3]) / 2, (m[1] + m[4]) / 2, (m[2] + m[5]) / 2], size: 12, align: [0.5, 1], offset: [0, -8] }], ...chipLook(themeName), over: true } : null); request();
   }, [mlKey, mlLabel, themeName, backend]);
   // G13: the frames' triads and names as engine lines and labels on WebGPU, over the scene; made when the pose moves them
   // (keyed by their content).
@@ -1260,8 +1262,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       const c = (i: number): Vec3 => [i & 1 ? bb.max[0] : bb.min[0], i & 2 ? bb.max[1] : bb.min[1], i & 4 ? bb.max[2] : bb.min[2]], q = Array.from({ length: 8 }, (_, i) => cam.project(c(i), w, h));
       const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
       const top = q.reduce((b, p) => p[1] < b[1] ? p : b, q[0]), tw = Math.max(60, bb.label.length * 7 + 14);
+      const showChip = !engineLines || isFarOverlay([...bb.min, ...bb.max]);
       items.push(<g key="bbox" data-engine-lines={engineLines ? 12 : undefined}>{!engineLines && edges.map(([a, b]) => <line key={a + '-' + b} x1={q[a][0]} y1={q[a][1]} x2={q[b][0]} y2={q[b][1]} className="bbox-line" />)}
-        {!engineLines && <><rect x={top[0] - tw / 2} y={top[1] - 30} width={tw} height={20} rx={4} className="dim-chip" /><text x={top[0]} y={top[1] - 16} textAnchor="middle" className="dim-text">{bb.label}</text></>}</g>);
+        {showChip && <><rect x={top[0] - tw / 2} y={top[1] - 30} width={tw} height={20} rx={4} className="dim-chip" /><text x={top[0]} y={top[1] - 16} textAnchor="middle" className="dim-text">{bb.label}</text></>}</g>);
     }
     // The cage being edited: the mirrored half faint, faces picked (n-gons tinted), edges (creases heavier, open
     // and non-manifold ones marked), vertices (poles ringed), all over the body.
@@ -1300,7 +1303,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       const isScanPoint = props.bodies[hoveredVertex.body]?.family === 'point-cloud';
       if (isScanPoint) {
         const label = `${hoveredVertex.at[0].toFixed(1)}, ${hoveredVertex.at[1].toFixed(1)}, ${hoveredVertex.at[2].toFixed(1)} mm`;
-        const tw = Math.max(76, label.length * 6.4 + 14);
+        const tw = Math.max(76, label.length * 7.2 + 18);
         items.push(
           <g key="vertex-hover" className="scan-snap-mark" aria-label="Snapped scan point">
             <circle cx={q[0]} cy={q[1]} r={7} className="vertex-mark hover" />
@@ -1319,9 +1322,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const ml = props.measureLine;
     if (ml) {
       const a = cam.project(ml.a, w, h), b = cam.project(ml.b, w, h), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, tw = Math.max(52, ml.label.length * 7 + 14);
+      const showChip = !engineLines || isFarOverlay([...ml.a, ...ml.b]);
       items.push(<g key="measure" className="measure" data-engine-lines={engineLines ? 1 : undefined}>{!engineLines && <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} className="measure-line" />}
         <circle cx={a[0]} cy={a[1]} r={3.5} className="measure-point" /><circle cx={b[0]} cy={b[1]} r={3.5} className="measure-point" />
-        {!engineLines && <><rect x={mx - tw / 2} y={my - 24} width={tw} height={20} rx={4} className="dim-chip" /><text x={mx} y={my - 10} textAnchor="middle" className="dim-text">{ml.label}</text></>}</g>);
+        {showChip && <><rect x={mx - tw / 2} y={my - 24} width={tw} height={20} rx={4} className="dim-chip" /><text x={mx} y={my - 10} textAnchor="middle" className="dim-text">{ml.label}</text></>}</g>);
     }
     // A proposal's volume chips (G12), where the renderer draws no labels (WebGL2, G16): at each material's box top, as the GPU's.
     const pr = props.proposal;

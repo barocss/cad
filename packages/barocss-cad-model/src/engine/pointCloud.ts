@@ -31,7 +31,7 @@ import type {
   PointCloudNode,
   StudioDoc,
 } from '../doc/types';
-import { getBlob, pointCloudNodeBlobs } from './blobs';
+import { getBlob, pointCloudNodeBlobs, positionsArray } from './blobs';
 import type { DisplayMesh } from './mesh';
 import { refusal } from './refusal';
 
@@ -73,10 +73,10 @@ export interface PointCloudBodyData {
   readonly effectiveColorMode: PointCloudColorMode;
   readonly valueRange: readonly [number, number] | null;
   readonly display: PointCloudBodyDisplay;
-  readonly rawPositions: Float32Array;
+  readonly rawPositions: Float32Array | Float64Array;
   readonly rawIntensity?: Float32Array;
-  readonly rawScalars?: Readonly<Record<string, Float32Array>>;
-  readonly positions: Float32Array;
+  readonly rawScalars?: Readonly<Record<string, Float32Array | Float64Array>>;
+  readonly positions: Float32Array | Float64Array;
   readonly colors: Float32Array;
   readonly sourceIndices: Uint32Array;
 }
@@ -123,7 +123,7 @@ export async function importPointCloudFile(
     throw err;
   }
 
-  const scalarArrays: Record<string, Float32Array> = {};
+  const scalarArrays: Record<string, Float32Array | Float64Array> = {};
   const scalarRanges: Record<string, [number, number]> = {};
   const scalarChannels: PointCloudScalarSummary[] = [];
   for (const [k, ch] of Object.entries(parsed.scalars)) {
@@ -176,14 +176,14 @@ export async function importPointCloudFile(
 
 function loadRawPointCloudData(node: PointCloudNode): {
   data: PointCloudDataLike;
-  rawScalars: Record<string, Float32Array>;
+  rawScalars: Record<string, Float32Array | Float64Array>;
   scalarChannels: PointCloudScalarSummary[];
 } {
-  let positions: Float32Array | undefined;
+  let positions: Float32Array | Float64Array | undefined;
   let colors: Uint8Array | undefined;
   let normals: Float32Array | undefined;
   let intensity: Float32Array | undefined;
-  const rawScalars: Record<string, Float32Array> = {};
+  const rawScalars: Record<string, Float32Array | Float64Array> = {};
   const scalars: Record<string, PointCloudScalarChannel> = {};
   const scalarChannels: PointCloudScalarSummary[] = [];
 
@@ -192,7 +192,7 @@ function loadRawPointCloudData(node: PointCloudNode): {
     if (!(pos instanceof Float32Array || pos instanceof Float64Array)) {
       throw refusal('MESH_NOT_LOADED', `Point cloud data (${node.blob.positions.slice(0, 12)}…) is not loaded: reopen the file it was saved in.`);
     }
-    positions = pos instanceof Float32Array ? pos : Float32Array.from(pos);
+    positions = pos;
 
     if (node.blob.colors) {
       const col = getBlob(node.blob.colors);
@@ -209,11 +209,11 @@ function loadRawPointCloudData(node: PointCloudNode): {
     if (node.blob.scalars) {
       for (const [k, hash] of Object.entries(node.blob.scalars)) {
         const arr = getBlob(hash);
-        if (arr instanceof Float32Array) rawScalars[k] = arr;
+        if (arr instanceof Float32Array || arr instanceof Float64Array) rawScalars[k] = arr;
       }
     }
   } else {
-    positions = Float32Array.from(node.positions ?? []);
+    positions = positionsArray(node.positions ?? []);
     if (node.colors) colors = Uint8Array.from(node.colors);
     if (node.normals) normals = Float32Array.from(node.normals);
     if (node.intensity) intensity = Float32Array.from(node.intensity);
@@ -349,7 +349,7 @@ export function evaluatePointCloudBodies(doc: StudioDoc): EvaluatedPointCloudEnt
   return out;
 }
 
-const octreeCache = new WeakMap<Float32Array, PointCloudOctree>();
+const octreeCache = new WeakMap<Float32Array | Float64Array, PointCloudOctree>();
 
 /** Return the lazily built and cached spatial octree over a point cloud's full scan points. */
 export function pointCloudOctreeOf(pc: PointCloudBodyData): PointCloudOctree {

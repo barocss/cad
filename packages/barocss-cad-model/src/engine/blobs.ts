@@ -62,11 +62,11 @@ export const hasBlob = (hash: string): boolean => store.has(hash);
 export async function pointCloudNodeBlobs<N extends object>(
   node: N,
   arrays: {
-    positions: Float32Array;
+    positions: Float32Array | Float64Array;
     colors?: Uint8Array;
     normals?: Float32Array;
     intensity?: Float32Array;
-    scalars?: Readonly<Record<string, Float32Array>>;
+    scalars?: Readonly<Record<string, Float32Array | Float64Array>>;
   },
 ): Promise<N & {
   blob: {

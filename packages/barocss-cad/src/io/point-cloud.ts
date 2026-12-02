@@ -1,6 +1,7 @@
 // Point cloud parsers and spatial preparation for PLY (ASCII & binary LE/BE), XYZ/CSV, PTS, and ASTM E57.
 import {
   buildPointCloudOctree,
+  compactPointPositions,
   computePointCloudBounds,
   type PointCloudBounds,
   type PointCloudOctree,
@@ -34,8 +35,8 @@ export interface PointCloudParsed {
   readonly format: PointCloudFormat;
   readonly pointCount: number;
   readonly unit: PointCloudUnit;
-  /** XYZ coordinates scaled into millimetres, flat [x0, y0, z0, ...]. */
-  readonly positions: Float32Array;
+  /** XYZ coordinates scaled into millimetres, flat [x0, y0, z0, ...]. Retains Float64Array whenever Float32 would lose precision. */
+  readonly positions: Float32Array | Float64Array;
   /** Optional sRGB byte colors [r0, g0, b0, ...] in 0..255. */
   readonly colors?: Uint8Array;
   /** Optional unit normals [nx0, ny0, nz0, ...]. */
@@ -85,7 +86,7 @@ function toText(input: string | ArrayBuffer | Uint8Array): string {
 function finalizePointCloud(
   format: PointCloudFormat,
   unit: PointCloudUnit,
-  positions: Float32Array,
+  positions: Float64Array,
   colors: Uint8Array | undefined,
   normals: Float32Array | undefined,
   rawScalars: ReadonlyMap<string, Float32Array>,
@@ -126,17 +127,18 @@ function finalizePointCloud(
       max: Number.isFinite(max) ? max : 0,
     };
   }
-  const intensity = scalars.intensity?.values;
+  const intensity = scalars.intensity ? rawScalars.get('intensity') : undefined;
+  const bounds = computePointCloudBounds(positions, pointCount);
   return {
     format,
     pointCount,
     unit,
-    positions,
+    positions: compactPointPositions(positions),
     ...(colors ? { colors } : {}),
     ...(normals ? { normals } : {}),
     ...(intensity ? { intensity } : {}),
     scalars,
-    bounds: computePointCloudBounds(positions, pointCount),
+    bounds,
     warnings,
   };
 }
@@ -307,7 +309,7 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
   const n = vertexEl.count;
   const ch = resolvePlyChannels(vertexEl.properties);
 
-  const positions = new Float32Array(n * 3);
+  const positions = new Float64Array(n * 3);
   const colors = ch.hasColors ? new Uint8Array(n * 3) : undefined;
   const normals = ch.hasNormals ? new Float32Array(n * 3) : undefined;
   const rawScalars = new Map<string, Float32Array>();
@@ -504,7 +506,7 @@ export function parseXyzPointCloud(input: string | ArrayBuffer | Uint8Array, opt
 
   const hasRgb = rCol >= 0 && gCol >= 0 && bCol >= 0;
   const hasNormals = nxCol >= 0 && nyCol >= 0 && nzCol >= 0;
-  const positions = new Float32Array(n * 3);
+  const positions = new Float64Array(n * 3);
   const normals = hasNormals ? new Float32Array(n * 3) : undefined;
   const rawRgb: number[] | undefined = hasRgb ? new Array<number>(n * 3) : undefined;
   const rawScalars = new Map<string, Float32Array>();
@@ -593,7 +595,7 @@ export function parsePtsPointCloud(input: string | ArrayBuffer | Uint8Array, opt
   const rgbOffset = colCount === 6 || colCount === 9 ? 3 : 4;
   const normOffset = colCount === 9 ? 6 : 7;
 
-  const positions = new Float32Array(n * 3);
+  const positions = new Float64Array(n * 3);
   const normals = hasNormals ? new Float32Array(n * 3) : undefined;
   const rawRgb = hasRgb ? new Array<number>(n * 3) : undefined;
   const rawScalars = new Map<string, Float32Array>();
@@ -936,7 +938,7 @@ export function parseE57PointCloud(
   const packetView = new DataView(packetBytes.buffer, packetBytes.byteOffset, packetBytes.byteLength);
 
   const n = scan.recordCount;
-  const positions = new Float32Array(n * 3);
+  const positions = new Float64Array(n * 3);
   const rField = fieldIndex.get('colorRed');
   const gField = fieldIndex.get('colorGreen');
   const bField = fieldIndex.get('colorBlue');
@@ -1076,26 +1078,50 @@ export function encodeBinaryE57(input: {
   const pageSize = Math.max(128, Math.floor(input.pageSize ?? 1024));
   const payloadPerPage = pageSize - 4;
   const invScale = 1 / unitScaleToMM(input.unit ?? 'm');
+  const useDouble = input.positions instanceof Float64Array;
+  const coordPrecision = useDouble ? 'double' : 'single';
+  const coordBytes = useDouble ? 8 : 4;
 
-  const fieldDefs: { name: string; tagXml: string; bytesPerRecord: number; pack(dst: DataView, rec: number): void }[] = [
-    { name: 'cartesianX', tagXml: '<cartesianX type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r) => d.setFloat32(r * 4, input.positions[3 * r] * invScale, true) },
-    { name: 'cartesianY', tagXml: '<cartesianY type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r) => d.setFloat32(r * 4, input.positions[3 * r + 1] * invScale, true) },
-    { name: 'cartesianZ', tagXml: '<cartesianZ type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r) => d.setFloat32(r * 4, input.positions[3 * r + 2] * invScale, true) },
+  const fieldDefs: { name: string; tagXml: string; bytesPerRecord: number; pack(dst: DataView, dstRec: number, srcRec: number): void }[] = [
+    {
+      name: 'cartesianX',
+      tagXml: `<cartesianX type="Float" precision="${coordPrecision}"/>`,
+      bytesPerRecord: coordBytes,
+      pack: useDouble
+        ? (d, r, s) => d.setFloat64(r * 8, input.positions[3 * s] * invScale, true)
+        : (d, r, s) => d.setFloat32(r * 4, input.positions[3 * s] * invScale, true),
+    },
+    {
+      name: 'cartesianY',
+      tagXml: `<cartesianY type="Float" precision="${coordPrecision}"/>`,
+      bytesPerRecord: coordBytes,
+      pack: useDouble
+        ? (d, r, s) => d.setFloat64(r * 8, input.positions[3 * s + 1] * invScale, true)
+        : (d, r, s) => d.setFloat32(r * 4, input.positions[3 * s + 1] * invScale, true),
+    },
+    {
+      name: 'cartesianZ',
+      tagXml: `<cartesianZ type="Float" precision="${coordPrecision}"/>`,
+      bytesPerRecord: coordBytes,
+      pack: useDouble
+        ? (d, r, s) => d.setFloat64(r * 8, input.positions[3 * s + 2] * invScale, true)
+        : (d, r, s) => d.setFloat32(r * 4, input.positions[3 * s + 2] * invScale, true),
+    },
   ];
   if (input.colors && input.colors.length >= n * 3) {
     fieldDefs.push(
-      { name: 'colorRed', tagXml: '<colorRed type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r) => d.setUint8(r, input.colors![3 * r]) },
-      { name: 'colorGreen', tagXml: '<colorGreen type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r) => d.setUint8(r, input.colors![3 * r + 1]) },
-      { name: 'colorBlue', tagXml: '<colorBlue type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r) => d.setUint8(r, input.colors![3 * r + 2]) },
+      { name: 'colorRed', tagXml: '<colorRed type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r, s) => d.setUint8(r, input.colors![3 * s]) },
+      { name: 'colorGreen', tagXml: '<colorGreen type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r, s) => d.setUint8(r, input.colors![3 * s + 1]) },
+      { name: 'colorBlue', tagXml: '<colorBlue type="Integer" minimum="0" maximum="255"/>', bytesPerRecord: 1, pack: (d, r, s) => d.setUint8(r, input.colors![3 * s + 2]) },
     );
   }
   if (input.intensity && input.intensity.length >= n) {
-    fieldDefs.push({ name: 'intensity', tagXml: '<intensity type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r) => d.setFloat32(r * 4, input.intensity![r], true) });
+    fieldDefs.push({ name: 'intensity', tagXml: '<intensity type="Float" precision="single"/>', bytesPerRecord: 4, pack: (d, r, s) => d.setFloat32(r * 4, input.intensity![s], true) });
   }
   if (input.scalars) {
     for (const [k, vals] of Object.entries(input.scalars)) {
       if (k === 'intensity' || vals.length < n) continue;
-      fieldDefs.push({ name: k, tagXml: `<${k} type="Float" precision="single"/>`, bytesPerRecord: 4, pack: (d, r) => d.setFloat32(r * 4, vals[r], true) });
+      fieldDefs.push({ name: k, tagXml: `<${k} type="Float" precision="single"/>`, bytesPerRecord: 4, pack: (d, r, s) => d.setFloat32(r * 4, vals[s], true) });
     }
   }
 
@@ -1121,7 +1147,7 @@ export function encodeBinaryE57(input: {
       const len = f.bytesPerRecord * count;
       dv.setUint16(6 + fIdx * 2, len, true);
       const subView = new DataView(pkt.buffer, streamOff, len);
-      for (let r = 0; r < count; r++) f.pack(subView, start + r);
+      for (let r = 0; r < count; r++) f.pack(subView, r, start + r);
       streamOff += len;
     }
     packetChunks.push(pkt);

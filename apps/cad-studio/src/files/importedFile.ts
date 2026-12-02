@@ -157,7 +157,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         const imported = await importPointCloudFile(bytes, { filename: file.name, name: baseName });
         if (!ownership.isCurrent()) return;
         setStage(null);
-        const nextDoc: StudioDoc = { ...doc, nodes: [...doc.nodes, imported.node] };
+        const nextDoc: StudioDoc = withNode(doc, imported.node);
         const notify = () => {
           const modeLabel = imported.node.display?.colorMode ?? 'elevation';
           const warn = imported.warnings.length ? ` ${imported.warnings[0]}` : '';
@@ -169,7 +169,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
           });
         };
         if (doc.nodes.length === 0 || !commitDoc) {
-          onOpened({ ...emptyDoc(), nodes: [imported.node] }, baseName, () => { notify(); fitLater(); });
+          onOpened(withNode(emptyDoc(), imported.node), baseName, () => { notify(); fitLater(); });
         } else if (commitDoc(nextDoc)) {
           notify();
           fitLater();

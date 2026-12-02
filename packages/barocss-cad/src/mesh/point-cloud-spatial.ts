@@ -14,14 +14,14 @@ export type PointCloudAxis = 'x' | 'y' | 'z';
 
 export interface PointCloudScalarChannel {
   readonly name: string;
-  readonly values: Float32Array;
+  readonly values: Float32Array | Float64Array;
   readonly min: number;
   readonly max: number;
 }
 
 export interface PointCloudDataLike {
   readonly pointCount: number;
-  readonly positions: Float32Array;
+  readonly positions: Float32Array | Float64Array;
   readonly colors?: Uint8Array;
   readonly normals?: Float32Array;
   readonly intensity?: Float32Array;
@@ -41,8 +41,8 @@ export interface PointCloudOctree {
   readonly bounds: PointCloudBounds;
   /** Permutation of point indices grouped contiguously per octree leaf. */
   readonly order: Uint32Array;
-  /** Tight AABB per node: 6 floats [minX, minY, minZ, maxX, maxY, maxZ]. */
-  readonly nodeBounds: Float32Array;
+  /** Tight AABB per node: 6 doubles [minX, minY, minZ, maxX, maxY, maxZ]. */
+  readonly nodeBounds: Float64Array;
   /** Offset into `order` for leaf nodes, -1 for internal nodes. */
   readonly leafStart: Int32Array;
   readonly leafCount: Int32Array;
@@ -87,7 +87,7 @@ export interface PointCloudDisplayOptions {
 }
 
 export interface PointCloudDisplayBuffers {
-  readonly positions: Float32Array;
+  readonly positions: Float32Array | Float64Array;
   /** Normalized sRGB floats (0..1, 3 components per displayed point) ready for GPU upload. */
   readonly colors: Float32Array;
   /** Original point indices in the full cloud corresponding to each displayed point. */
@@ -132,7 +132,7 @@ function readPoint(positions: ArrayLike<number>, index: number): PointCloudVec3 
 }
 
 /** Build a compact octree index with tight per-node bounds over 3D point coordinates. */
-export function buildPointCloudOctree(positions: Float32Array, options: PointCloudOctreeOptions = {}): PointCloudOctree {
+export function buildPointCloudOctree(positions: Float32Array | Float64Array, options: PointCloudOctreeOptions = {}): PointCloudOctree {
   const pointCount = Math.floor(positions.length / 3);
   const maxLeafPoints = Math.max(4, Math.floor(options.maxLeafPoints ?? DEFAULT_MAX_LEAF_POINTS));
   const maxDepth = Math.max(1, Math.min(20, Math.floor(options.maxDepth ?? DEFAULT_MAX_DEPTH)));
@@ -146,7 +146,7 @@ export function buildPointCloudOctree(positions: Float32Array, options: PointClo
       root: 0,
       bounds,
       order,
-      nodeBounds: new Float32Array([bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2]]),
+      nodeBounds: new Float64Array([bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2]]),
       leafStart: new Int32Array([0]),
       leafCount: new Int32Array([0]),
       childStart: new Int32Array([-1]),
@@ -261,7 +261,7 @@ export function buildPointCloudOctree(positions: Float32Array, options: PointClo
     root,
     bounds,
     order,
-    nodeBounds: Float32Array.from(nodeBoundsList),
+    nodeBounds: Float64Array.from(nodeBoundsList),
     leafStart: Int32Array.from(leafStartList),
     leafCount: Int32Array.from(leafCountList),
     childStart: Int32Array.from(childStartList),
@@ -270,7 +270,7 @@ export function buildPointCloudOctree(positions: Float32Array, options: PointClo
   };
 }
 
-function pointBoxDistSq(nodeBounds: Float32Array, nodeId: number, x: number, y: number, z: number): number {
+function pointBoxDistSq(nodeBounds: Float32Array | Float64Array, nodeId: number, x: number, y: number, z: number): number {
   const b = nodeId * 6;
   const dx = x < nodeBounds[b] ? nodeBounds[b] - x : x > nodeBounds[b + 3] ? x - nodeBounds[b + 3] : 0;
   const dy = y < nodeBounds[b + 1] ? nodeBounds[b + 1] - y : y > nodeBounds[b + 4] ? y - nodeBounds[b + 4] : 0;
@@ -281,7 +281,7 @@ function pointBoxDistSq(nodeBounds: Float32Array, nodeId: number, x: number, y: 
 /** Find the closest scan point in 3D Euclidean distance using branch-and-bound octree traversal. */
 export function queryNearestToPoint(
   tree: PointCloudOctree,
-  positions: Float32Array,
+  positions: Float32Array | Float64Array,
   target: readonly [number, number, number],
   options: { maxDistance?: number; filterMask?: Uint8Array | null } = {},
 ): PointCloudNearestHit | null {
@@ -344,7 +344,7 @@ export function queryNearestToPoint(
 /** Find all scan point indices within `radius` mm of `center`. */
 export function queryPointsWithinRadius(
   tree: PointCloudOctree,
-  positions: Float32Array,
+  positions: Float32Array | Float64Array,
   center: readonly [number, number, number],
   radius: number,
   options: { filterMask?: Uint8Array | null } = {},
@@ -382,7 +382,7 @@ export function queryPointsWithinRadius(
 }
 
 function rayIntersectsExpandedBox(
-  nodeBounds: Float32Array,
+  nodeBounds: Float32Array | Float64Array,
   nodeId: number,
   ox: number, oy: number, oz: number,
   dx: number, dy: number, dz: number,
@@ -416,7 +416,7 @@ function rayIntersectsExpandedBox(
 /** Find the scan point nearest a 3D world ray within `maxPerpDistance` mm. */
 export function queryRayPointCloud(
   tree: PointCloudOctree,
-  positions: Float32Array,
+  positions: Float32Array | Float64Array,
   origin: readonly [number, number, number],
   direction: readonly [number, number, number],
   maxPerpDistance: number,
@@ -476,7 +476,7 @@ export function queryRayPointCloud(
 }
 
 function nodeScreenOverlaps(
-  nodeBounds: Float32Array,
+  nodeBounds: Float32Array | Float64Array,
   nodeId: number,
   project: (point: readonly [number, number, number]) => readonly number[],
   cursorX: number,
@@ -504,7 +504,7 @@ function nodeScreenOverlaps(
 /** Pick the scan point nearest a screen-space cursor position within `pixelRadius` CSS pixels. */
 export function queryScreenPointCloud(
   tree: PointCloudOctree,
-  positions: Float32Array,
+  positions: Float32Array | Float64Array,
   project: (point: readonly [number, number, number]) => readonly number[],
   cursorX: number,
   cursorY: number,
@@ -532,7 +532,7 @@ export function queryScreenPointCloud(
     const q = project([x, y, z]);
     if (!Number.isFinite(q[0]) || !Number.isFinite(q[1])) return;
     const depth = q.length > 2 && Number.isFinite(q[2]) ? q[2] : 0;
-    if (depth < 0) return;
+    if (depth < -1) return;
     const dist = Math.hypot(q[0] - cursorX, q[1] - cursorY);
     if (dist > bestScreenDist + 0.35) return;
     if (dist < bestScreenDist - 0.35 || (Math.abs(dist - bestScreenDist) <= 0.35 && depth < bestDepth)) {
@@ -578,7 +578,9 @@ export function resolveScalarChannel(
   const key = property?.trim() || 'z';
   if (key === 'x' || key === 'y' || key === 'z') {
     const axis = key === 'x' ? 0 : key === 'y' ? 1 : 2;
-    const values = new Float32Array(data.pointCount);
+    const values = data.positions instanceof Float64Array
+      ? new Float64Array(data.pointCount)
+      : new Float32Array(data.pointCount);
     let min = Infinity, max = -Infinity;
     for (let i = 0; i < data.pointCount; i++) {
       const v = data.positions[3 * i + axis];
@@ -628,7 +630,7 @@ export function computePointCloudFilterMask(
 
 /** Deterministic spatial voxel / stratified LOD downsampler preserving overall point-cloud silhouette. */
 export function downsamplePointCloudIndices(
-  positions: Float32Array,
+  positions: Float32Array | Float64Array,
   pointCount: number,
   options: {
     readonly filterMask?: Uint8Array | null;
@@ -769,6 +771,18 @@ function parseHexRgb01(hex: string | undefined): [number, number, number] {
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 
+/**
+ * Downcast Float64 point coordinates to Float32 only when every component survives `Math.fround`
+ * bit-for-bit identically, preserving precision on large world offsets.
+ */
+export function compactPointPositions(positions: Float32Array | Float64Array): Float32Array | Float64Array {
+  if (positions instanceof Float32Array) return positions;
+  for (let i = 0; i < positions.length; i++) {
+    if (Math.fround(positions[i]) !== positions[i]) return positions;
+  }
+  return Float32Array.from(positions);
+}
+
 /** Build filtered, downsampled, and property-colored point cloud GPU buffers. */
 export function buildPointCloudDisplayBuffers(
   data: PointCloudDataLike,
@@ -791,7 +805,9 @@ export function buildPointCloudDisplayBuffers(
   }
 
   const displayedCount = sourceIndices.length;
-  const positions = new Float32Array(displayedCount * 3);
+  const positions = data.positions instanceof Float64Array
+    ? new Float64Array(displayedCount * 3)
+    : new Float32Array(displayedCount * 3);
   const colors = new Float32Array(displayedCount * 3);
 
   const requestedMode: PointCloudColorMode = options.colorMode
@@ -863,7 +879,7 @@ export function buildPointCloudDisplayBuffers(
   }
 
   return {
-    positions,
+    positions: compactPointPositions(positions),
     colors,
     sourceIndices,
     activeCount,
