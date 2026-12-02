@@ -7999,7 +7999,7 @@
       "DirectDisplay [type]": "|src/engine/direct.ts:interface|Uby3kmDNSVTqGb2Qc2VQp6g0ENY-_-xwkRHgRtFb5yI",
       "DirectGeometry [type]": "|src/doc/renderTypes.ts:interface|GnJ3bK7U_DryJ4NlutUhyxMmDfr44XIc3T-NCAEJ7qw",
       "DirectObject [type]": "|src/doc/renderTypes.ts:interface|jiEOPbtMRCtfkjaPbmAVd7z6niOd3LAVtOi0Ph5umiI",
-      "DisplayEdge [type]": "|src/engine/mesh.ts:interface|OxNRSALRuFTRRQ1pgahMSmulPk9xunMlTidjxJrlXaY",
+      "DisplayEdge [type]": "|src/engine/mesh.ts:interface|IgXQEw30NimsW_gXRD991dKBH9sQgzYbZac9hUfVC8I",
       "DisplayFace [type]": "|src/engine/mesh.ts:interface|uEy7FwA-FZfH1j5vMMWB9VCzr0LlU824uWpeO8yUTrs",
       "DisplayMesh [type]": "|src/engine/mesh.ts:interface|tat4EHzcYjUYgmswldPW1-Tvll9_QAVM2IMykXyMrJY",
       "EvalOperationOptions [type]": "|src/engine/evaluate.ts:interface|VAmuof0NrhNB4mXjmZCBPyVd_2Nwt68thMSTVc_eXFs",
@@ -8960,7 +8960,7 @@
       "BoundedDisplayMesh [type]": "|src/engine/mesh.ts:type|KPyti-sjPJ85HRez96TFakqMR20qgVZpeTfGzYNhXHw",
       "CHORD_SAFETY [value]": "|src/engine/mesh.ts:const|4RVXPCDXboEgCxMNldf2imwB-t5vA9zkeK5pgLdePyY",
       "CylinderDisplayTier [type]": "|src/engine/mesh.ts:type|nLI8YzTl2V-9Bwy7vT18Pcm6Ks7N4DgVUIvrjh5qt1M",
-      "DisplayEdge [type]": "|src/engine/mesh.ts:interface|OxNRSALRuFTRRQ1pgahMSmulPk9xunMlTidjxJrlXaY",
+      "DisplayEdge [type]": "|src/engine/mesh.ts:interface|IgXQEw30NimsW_gXRD991dKBH9sQgzYbZac9hUfVC8I",
       "DisplayFace [type]": "|src/engine/mesh.ts:interface|uEy7FwA-FZfH1j5vMMWB9VCzr0LlU824uWpeO8yUTrs",
       "DisplayMesh [type]": "|src/engine/mesh.ts:interface|tat4EHzcYjUYgmswldPW1-Tvll9_QAVM2IMykXyMrJY",
       "LoftDisplayMesh [type]": "|src/engine/mesh.ts:type|uBFHjrGE_VFRcDQcGbY3D4VBzRKTQOdQl1KKT_mJNVA",
@@ -9038,6 +9038,10 @@
     },
     "@barocss/cad-model ./engine/nativeClosedCircularFilletRim": {
       "nativeClosedCircularFilletRim [value]": "|src/engine/nativeClosedCircularFilletRim.ts:function|mnOkHT2vV0iELIP3_lVQuzKdXTbdYy6JPPXJiugmR1c"
+    },
+    "@barocss/cad-model ./engine/nativeCurveLength": {
+      "measureNativeCurveLength [value]": "|src/engine/nativeCurveLength.ts:function|acnCldEgRYD5IRRHvWOn49tSYM7c0ybJkQzsEgqHjzI",
+      "tryMeasureNativeCurveLength [value]": "|src/engine/nativeCurveLength.ts:function|e-kFvnYQIjpFVPFGQs3KpIJWdBxxJnibrajoA-R2RqU"
     },
     "@barocss/cad-model ./engine/nativeCylinderArea": {
       "nativeCylinderAreaReader [value]": "|src/engine/nativeCylinderArea.ts:function|7f_3SDj5CVOszC1FJc6dMsSzN7mSp4lgSQohOhMMMrc"
