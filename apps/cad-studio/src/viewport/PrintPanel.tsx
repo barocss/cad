@@ -7,8 +7,20 @@ const directions: { label: string; value: Vec3 }[] = [
   { label: '+Z', value: [0, 0, 1] }, { label: '+X', value: [1, 0, 0] }, { label: '+Y', value: [0, 1, 0] },
   { label: '−Z', value: [0, 0, -1] }, { label: '−X', value: [-1, 0, 0] }, { label: '−Y', value: [0, -1, 0] },
 ];
+export interface PrintFaceEntryView {
+  readonly bodyKey: string;
+  readonly bodyName: string;
+  readonly face: string;
+  readonly normal: readonly [number, number, number];
+  readonly seated?: boolean;
+  readonly faceBedZ?: number;
+  readonly obstructedBy?: readonly string[];
+}
+
 export interface PrintFaceControls {
-  readonly activeFaces: readonly { readonly bodyKey: string; readonly bodyName: string; readonly face: string; readonly normal: readonly [number, number, number] }[];
+  readonly activeFaces: readonly PrintFaceEntryView[];
+  readonly placementStatus?: 'none' | 'seated' | 'obstructed' | 'conflict' | 'invalid';
+  readonly placementMessage?: string;
   readonly canApplySelection: boolean;
   readonly selectedFaceLabel?: string;
   onApplySelection(): void;
@@ -63,9 +75,32 @@ export function PrintPanel({ options, onOptions, onDirection, state, reason, war
           </div>
         </div>
         {printFace.activeFaces.length > 0 ? (
-          <div className="muted" aria-label="Active Print Faces" style={{ fontSize: 12 }}>
-            {printFace.activeFaces.map(f => `${f.bodyName}: ${f.face} → bed Z=0`).join(' · ')}
-          </div>
+          <>
+            <div className="muted" aria-label="Active Print Faces" style={{ fontSize: 12 }}>
+              {printFace.activeFaces.map(f => {
+                if (printFace.placementStatus === 'conflict') {
+                  return `${f.bodyName}: ${f.face} (conflict — cannot orient together)`;
+                }
+                if (f.seated === false) {
+                  const blocker = f.obstructedBy?.length
+                    ? `obstructed by ${f.obstructedBy.join(', ')}`
+                    : `+${Math.round((f.faceBedZ ?? 0) * 1000) / 1000} mm above Z=0`;
+                  return `${f.bodyName}: ${f.face} → group orientation only (${blocker})`;
+                }
+                return `${f.bodyName}: ${f.face} → bed Z=0`;
+              }).join(' · ')}
+            </div>
+            {printFace.placementStatus && printFace.placementStatus !== 'none' && printFace.placementStatus !== 'seated' && printFace.placementMessage ? (
+              <div
+                className="alert warn"
+                role="alert"
+                aria-label="Print Face Placement Warning"
+                style={{ fontSize: 12, marginTop: 4 }}
+              >
+                {printFace.placementMessage}
+              </div>
+            ) : null}
+          </>
         ) : (
           <div className="muted" style={{ fontSize: 12 }}>Select a planar face and press Ctrl+B to rest flat on Z=0.</div>
         )}
