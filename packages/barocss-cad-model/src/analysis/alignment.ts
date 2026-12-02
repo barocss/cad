@@ -8,9 +8,17 @@ import { BASE, type Vec3 } from '../assembly/mates';
 import { rotationMatrix } from '../engine/placement';
 import { featureId } from '../doc/ids';
 
+const PARALLEL_AXIS_RAD = 1e-6;
 type LibraryNode = Extract<ModelNode, { kind: 'library' }>;
 const apply = (R: readonly number[], p: readonly number[], t: readonly number[] = [0, 0, 0]): Vec3 => [0, 1, 2].map(i => R[3 * i] * p[0] + R[3 * i + 1] * p[1] + R[3 * i + 2] * p[2] + t[i]) as Vec3;
-const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return l > 0 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 0]; };
+const axesParallel = (a: readonly number[], b: readonly number[]): boolean => {
+  const la = Math.hypot(a[0], a[1], a[2]), lb = Math.hypot(b[0], b[1], b[2]);
+  if (!Number.isFinite(la) || !Number.isFinite(lb) || la <= 0 || lb <= 0) return false;
+  const cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];
+  const angle = Math.atan2(Math.hypot(cx, cy, cz), Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+  return Number.isFinite(angle) && angle <= PARALLEL_AXIS_RAD;
+};
 
 export interface HoleAxis { readonly point: Vec3; readonly axis: Vec3; readonly radius: number; readonly face: string }
 /** A part's holes (inner cylinders up to `maxRadius`) in the assembly's coordinates: the base part's as they are, an instance's moved into place. */
@@ -50,10 +58,10 @@ export function holeAlignment(doc: StudioDoc, board: string, features?: readonly
   const pairs = axes.map(s => {
     let best: { hole: string; d: number } | null = null;
     for (const h of holes) {
-      if (Math.abs(Math.abs(h.axis[0] * s.axis[0] + h.axis[1] * s.axis[1] + h.axis[2] * s.axis[2]) - 1) > 1e-6) continue;
+      if (!axesParallel(h.axis, s.axis)) continue;
       const w = [h.point[0] - s.point[0], h.point[1] - s.point[1], h.point[2] - s.point[2]], along = w[0] * s.axis[0] + w[1] * s.axis[1] + w[2] * s.axis[2];
       const d = Math.hypot(w[0] - along * s.axis[0], w[1] - along * s.axis[1], w[2] - along * s.axis[2]);
-      if (!best || d < best.d) best = { hole: h.face, d };
+      if (Number.isFinite(d) && (!best || d < best.d)) best = { hole: h.face, d };
     }
     return { feature: s.feature, hole: best?.hole ?? null, offset: best ? best.d : null };
   });
