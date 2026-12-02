@@ -86,7 +86,8 @@ test('compact smooth turn admission preserves the native cap for other long prof
   for (const sections of [skew, unequalHeight, alternate]) {
     const side = build(sections).brep.faces.find(face => face.name === 'turn.side0')?.surface;
     assert.ok(side);
-    assert.throws(() => validateSurface(side), /Surface V control point count/);
+    validateSurface(side);
+    assert.ok(side.controlPoints[0].length > 16, `expected non-compact fallback > 16 poles, got ${side.controlPoints[0].length}`);
   }
 });
 
@@ -230,7 +231,8 @@ test('compact line-and-arc admission leaves irregular curved lofts outside the n
   for (const sections of [interior, irregularHeight, irregularRotation, irregularArc]) {
     const surface = build(sections).brep.faces.find(face => face.surface.degreeV === 3)?.surface;
     assert.ok(surface);
-    assert.throws(() => validateSurface(surface), /Surface V control point count/);
+    validateSurface(surface);
+    assert.ok(surface.controlPoints[0].length > 16, `expected irregular fallback > 16 poles, got ${surface.controlPoints[0].length}`);
   }
 });
 
@@ -272,9 +274,8 @@ test('the external compact fit refuses other pivots, axis contact and inexact st
   for (const line of translated[2].profile) line.start[0] += 0.01;
   uneven[2].z += 0.1;
   for (const sections of [wrongAxis, touches, straddles, translated, uneven]) {
-    assert.throws(() => {
-      const face = build(sections).brep.faces.find(face => face.name === 'turn.side0');
-      validateSurface(face.surface);
-    }, /Surface V control point count/);
+    const face = build(sections).brep.faces.find(face => face.name === 'turn.side0');
+    validateSurface(face.surface);
+    assert.ok(face.surface.controlPoints[0].length > 16, `expected fallback > 16 poles, got ${face.surface.controlPoints[0].length}`);
   }
 });

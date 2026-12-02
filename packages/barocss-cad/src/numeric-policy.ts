@@ -2,6 +2,20 @@
 // Phase 1 of the unification: values every module already uses, plus the "exact or one-rounding
 // certified" rule for stored chart parameters. Later phases move per-module literals onto it.
 
+/** NURBS curve, surface, weight, model and sampling bounds shared across math, B-rep and interchange validators. */
+export const CadNurbsLimits = Object.freeze({
+  minDegree: 1,
+  maxDegree: 9,
+  minPoles: 2,
+  maxCurvePoles: 1024,
+  maxAxisPoles: 1024,
+  maxSurfacePoles: 65536,
+  minWeight: 1e-6,
+  maxWeight: 1e6,
+  maxModelObjects: 16,
+  maxSamples: 4096,
+} as const);
+
 /** Shared numeric rules. Values match what the kernel modules already apply locally. */
 export const CadNumericPolicy = Object.freeze({
   version: 1 as const,
@@ -23,6 +37,8 @@ export const CadNumericPolicy = Object.freeze({
   relativeComparison: 1e-7,
   /** Normalized parameter bracket width for root refinement. */
   parameterWidth: 1e-12,
+  /** NURBS curve and surface degree, pole count, weight, model object, and sampling limits. */
+  limits: CadNurbsLimits,
   /**
    * A stored binary64 parameter derived from exact geometry is computed exactly and rounded once to
    * nearest. Proofs accept it when it is exact, or when its 3D deviation is within the bound that one

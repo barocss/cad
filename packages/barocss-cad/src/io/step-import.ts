@@ -25,13 +25,16 @@ import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { classifyPointInFacets } from '../mesh/facet-bvh.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
+import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
+import { CadNurbsLimits } from '../numeric-policy.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch, type OffsetSupport } from './step-offset-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
 import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement } from './step-assembly-graph-internal.js';
+import { chooseSplitParameter, rankSplitCandidates, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
 
 // ---- Part 21 -----------------------------------------------------------------------------------------
 const DERIVED = Object.freeze({ derived: true } as const);
@@ -552,11 +555,17 @@ function geoAt(g: Geo, u: number): Point {
   if (g.kind === 'conic') return conicAt(g, g.t0 + g.sweep * u);
   const [t0, t1] = curveDomain(g.c); return evaluateCurve(g.c, t0 + (t1 - t0) * u);
 }
-/** The part of an edge's geometry from fraction u0 to u1 (lines and conics; B-splines are not split). */
+/** The part of an edge's geometry from fraction u0 to u1. */
 function geoPart(g: Geo, u0: number, u1: number, p: Point, q: Point): Geo {
   if (g.kind === 'line') return { kind: 'line', p, q };
   if (g.kind === 'conic') return { ...g, t0: g.t0 + g.sweep * u0, sweep: g.sweep * (u1 - u0) };
-  return refuse('a B-spline edge would have to be split (not supported yet)');
+  const [t0, t1] = curveDomain(g.c);
+  const a = t0 + (t1 - t0) * u0;
+  const b = t0 + (t1 - t0) * u1;
+  const trimmed = trimCurveDomainExact(g.c, a, b, `${g.c.id}_p`);
+  trimmed.controlPoints[0] = [p[0], p[1], p[2]];
+  trimmed.controlPoints[trimmed.controlPoints.length - 1] = [q[0], q[1], q[2]];
+  return { kind: 'curve', c: trimmed };
 }
 /** Rational quadratic arc points of a conic from t0 through sweep (spans of at most a quarter turn). */
 function conicCurve(g: Extract<Geo, { kind: 'conic' }>, id: string): Curve {
@@ -569,7 +578,13 @@ function conicCurve(g: Extract<Geo, { kind: 'conic' }>, id: string): Curve {
 function toCurve(g: Geo, id: string): Curve {
   if (g.kind === 'line') return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [g.p, g.q], weights: [1, 1] };
   if (g.kind === 'conic') return conicCurve(g, id);
-  return { ...g.c, id };
+  return {
+    ...g.c,
+    id,
+    knots: [...g.c.knots],
+    controlPoints: g.c.controlPoints.map(pt => [pt[0], pt[1], pt[2]] as Point),
+    weights: [...g.c.weights],
+  };
 }
 function reverseCurve(c: Curve): Curve {
   const [t0, t1] = curveDomain(c);
@@ -961,12 +976,97 @@ function renumberDuplicateNames(brep: Brep): Brep {
   };
 }
 
+export interface StepPatchSplitProfile {
+  readonly maxDegree?: number;
+  readonly maxPolesPerDirection?: number;
+  readonly maxCurvePoles?: number;
+  readonly maxSurfacePoles?: number;
+}
+export interface StepPatchSplitEntry {
+  readonly kind: 'surface' | 'curve';
+  readonly id: string;
+  readonly name?: string;
+  readonly axis?: 'u' | 'v';
+  readonly parameter: number;
+  readonly beforePoles: number | readonly [number, number];
+  readonly leftPoles: number | readonly [number, number];
+  readonly rightPoles: number | readonly [number, number];
+  readonly resultIds: readonly [string, string];
+}
+export interface StepPatchSplitReport {
+  readonly profile: 'gpu' | 'viewer' | 'custom';
+  readonly maxDegree: number;
+  readonly maxPolesPerDirection: number;
+  readonly maxCurvePoles: number;
+  readonly maxSurfacePoles: number;
+  readonly splits: readonly StepPatchSplitEntry[];
+}
+export interface StepImportOptions {
+  readonly id?: string;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: CadOperationProgress) => void;
+  readonly splitPatches?: 'gpu' | 'viewer' | StepPatchSplitProfile;
+  readonly onPatchSplit?: (split: StepPatchSplitEntry) => void;
+  readonly onPatchSplitReport?: (report: StepPatchSplitReport) => void;
+}
+interface ResolvedPatchSplitProfile {
+  readonly profile: 'gpu' | 'viewer' | 'custom';
+  readonly maxDegree: number;
+  readonly maxPolesPerDirection: number;
+  readonly maxCurvePoles: number;
+  readonly maxSurfacePoles: number;
+}
+interface SplitCollector {
+  readonly profile: ResolvedPatchSplitProfile;
+  readonly splits: StepPatchSplitEntry[];
+  readonly onPatchSplit?: (split: StepPatchSplitEntry) => void;
+}
+
+function resolveSplitProfile(option: NonNullable<StepImportOptions['splitPatches']>): ResolvedPatchSplitProfile {
+  const { minDegree, maxDegree, minPoles, maxAxisPoles, maxCurvePoles, maxSurfacePoles } = CadNurbsLimits;
+  const profile: 'gpu' | 'viewer' | 'custom' = option === 'gpu' || option === 'viewer' ? option : 'custom';
+  const raw: StepPatchSplitProfile =
+    option === 'gpu'
+      ? { maxDegree: 5, maxPolesPerDirection: 16, maxCurvePoles: 64, maxSurfacePoles: 256 }
+      : option === 'viewer'
+        ? { maxDegree, maxPolesPerDirection: 16, maxCurvePoles: 64, maxSurfacePoles: 256 }
+        : option;
+  const degree = raw.maxDegree ?? maxDegree;
+  const perDir = raw.maxPolesPerDirection ?? 16;
+  const curvePoles = raw.maxCurvePoles ?? 64;
+  const surfacePoles = raw.maxSurfacePoles ?? 256;
+  if (!Number.isInteger(degree) || degree < minDegree || degree > maxDegree) {
+    refuse(`splitPatches maxDegree must be an integer in ${minDegree}..${maxDegree}`);
+  }
+  if (!Number.isInteger(perDir) || perDir < minPoles || perDir > maxAxisPoles) {
+    refuse(`splitPatches maxPolesPerDirection must be an integer in ${minPoles}..${maxAxisPoles}`);
+  }
+  if (!Number.isInteger(curvePoles) || curvePoles < minPoles || curvePoles > maxCurvePoles) {
+    refuse(`splitPatches maxCurvePoles must be an integer in ${minPoles}..${maxCurvePoles}`);
+  }
+  if (!Number.isInteger(surfacePoles) || surfacePoles < 4 || surfacePoles > maxSurfacePoles) {
+    refuse(`splitPatches maxSurfacePoles must be an integer in 4..${maxSurfacePoles}`);
+  }
+  return { profile, maxDegree: degree, maxPolesPerDirection: perDir, maxCurvePoles: curvePoles, maxSurfacePoles: surfacePoles };
+}
+
 /** Reads the solids of a STEP file as one B-rep. */
 export function importStep(
   source: string,
-  options: { readonly id?: string; readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void } = {},
+  options: StepImportOptions = {},
 ): Brep {
-  return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
+  return importStepWithReport(source, options).brep;
+}
+
+/** Reads the solids of a STEP file together with any optional knot-insertion patch-split report. */
+export function importStepWithReport(
+  source: string,
+  options: StepImportOptions = {},
+): { readonly brep: Brep; readonly splitReport: StepPatchSplitReport | null } {
+  const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
+  const splits: StepPatchSplitEntry[] = [];
+  const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
+  const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source), id = options.id ?? 'step';
     if (hasStepAssemblyStructure(data)) {
       const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
@@ -976,7 +1076,7 @@ export function importStep(
         if (cache.has(key)) return cache.get(key)!;
         const node = graph.nodes.get(key)!;
         if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
-        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) });
+        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector);
         cache.set(key, b);
         return b;
       };
@@ -1001,10 +1101,13 @@ export function importStep(
       reportStageProgress('Complete', totalDefs, totalDefs);
       return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
-    const result = importStepSolidsFromData(data, id);
+    const result = importStepSolidsFromData(data, id, undefined, collector);
     reportStageProgress('Complete', 1, 1);
     return result;
   });
+  const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
+  if (splitReport) options.onPatchSplitReport?.(splitReport);
+  return { brep, splitReport };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
@@ -1012,6 +1115,7 @@ export function importStepSolidsFromData(
   data: Map<number, Entity>,
   id: string,
   filter?: { readonly solids?: ReadonlySet<number>; readonly meshes?: ReadonlySet<number> },
+  splitCollector?: SplitCollector,
 ): Brep {
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
@@ -1130,6 +1234,9 @@ export function importStepSolidsFromData(
         c = { kind: 'curve', id: 'c', degree: num(bc[0]), controlPoints: list(bc[1]).map(pointOf), knots: expand(list(kn[1]).map(num), list(kn[0]).map(num)), weights: w ? list(w.args[0]).map(num) : list(bc[1]).map(() => 1) };
       }
     }
+    if (c) {
+      try { validateCurve(c); } catch (err) { refuse((err as Error).message); }
+    }
     return c;
   }
   /** A swept curve; a line gives an analytic surface instead (a plane, cylinder or cone), or null. */
@@ -1229,12 +1336,16 @@ export function importStepSolidsFromData(
     if (e.type === 'TOROIDAL_SURFACE') return { kind: 'torus', f: frameOf(e.args[1]), R: num(e.args[2]), r: num(e.args[3]) };
     if (e.type === 'B_SPLINE_SURFACE_WITH_KNOTS') {
       const g = e.args, rows = list(g[3]).map(r => list(r).map(pointOf));
-      return { kind: 'bspline', s: { kind: 'surface', id: 's', degreeU: num(g[1]), degreeV: num(g[2]), controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num)), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num)), weights: rows.map(r => r.map(() => 1)) } };
+      const s: Surface = { kind: 'surface', id: 's', degreeU: num(g[1]), degreeV: num(g[2]), controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num)), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num)), weights: rows.map(r => r.map(() => 1)) };
+      try { validateSurface(s); } catch (err) { refuse((err as Error).message); }
+      return { kind: 'bspline', s };
     }
     const spline = splineParts(e, 'SURFACE');
     if (spline) {
       const { base: bs, knots: kn, weights: w } = spline, rows = list(bs[2]).map(r => list(r).map(pointOf));
-      return { kind: 'bspline', s: { kind: 'surface', id: 's', degreeU: num(bs[0]), degreeV: num(bs[1]), controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num)), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num)), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) } };
+      const s: Surface = { kind: 'surface', id: 's', degreeU: num(bs[0]), degreeV: num(bs[1]), controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num)), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num)), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
+      try { validateSurface(s); } catch (err) { refuse((err as Error).message); }
+      return { kind: 'bspline', s };
     }
     if (e.type === 'SURFACE_OF_LINEAR_EXTRUSION') {
       const vec = get(e.args[2]), d = scale(dirOf(vec.args[1]), 1), w = sweptOf(e.args[1]);
@@ -1510,32 +1621,292 @@ export function importStepSolidsFromData(
     for (const l of B.loops) indexLoop(l);
     faceReplacements.set(f, [A, B]);
   }
-  if (faceReplacements.size > 0) {
+  const replaceFaces = (replacements: ReadonlyMap<IFace, readonly IFace[]>): void => {
+    if (!replacements.size) return;
     const nextFaces: IFace[] = [];
     for (const f of faces) {
-      const pair = faceReplacements.get(f);
-      if (pair) nextFaces.push(pair[0], pair[1]);
+      const rep = replacements.get(f);
+      if (rep) nextFaces.push(...rep);
       else nextFaces.push(f);
     }
     faces.length = 0;
     for (const f of nextFaces) faces.push(f);
     for (const b of bodies) {
       for (const sh of b.shells) {
-        let changed = false;
-        for (const f of sh.faces) { if (faceReplacements.has(f)) { changed = true; break; } }
-        if (!changed) continue;
+        if (!sh.faces.some(f => replacements.has(f))) continue;
         const nextShellFaces: IFace[] = [];
         for (const f of sh.faces) {
-          const pair = faceReplacements.get(f);
-          if (pair) nextShellFaces.push(pair[0], pair[1]);
+          const rep = replacements.get(f);
+          if (rep) nextShellFaces.push(...rep);
           else nextShellFaces.push(f);
         }
         sh.faces = nextShellFaces;
       }
     }
-  }
+  };
+  replaceFaces(faceReplacements);
   // Closed edges (one vertex at both ends) are split in two.
   for (const e of [...edges.values()]) if (e.v[0] === e.v[1]) splitEdge(e.id, 0.5);
+
+  // Optional knot-insertion patch/curve splitting for bounded profiles (Increment 2).
+  if (splitCollector) {
+    const profile = splitCollector.profile;
+    const emitSplit = (entry: StepPatchSplitEntry): void => {
+      splitCollector.splits.push(entry);
+      splitCollector.onPatchSplit?.(entry);
+    };
+    const queue = [...faces];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur.sd.kind !== 'bspline') continue;
+      const S = cur.sd.s;
+      const nu = S.controlPoints.length, nv = S.controlPoints[0].length;
+      if (S.degreeU > profile.maxDegree || S.degreeV > profile.maxDegree) {
+        refuse(`surface ${cur.name ?? cur.id} degree ${S.degreeU}x${S.degreeV} exceeds maxDegree ${profile.maxDegree}`);
+      }
+      if (nu <= profile.maxPolesPerDirection && nv <= profile.maxPolesPerDirection && nu * nv <= profile.maxSurfacePoles) continue;
+      const axesOrder: ('u' | 'v')[] =
+        nu > profile.maxPolesPerDirection && nv <= profile.maxPolesPerDirection
+          ? (S.degreeU + 1 < nu ? ['u'] : ['v'])
+          : nv > profile.maxPolesPerDirection && nu <= profile.maxPolesPerDirection
+            ? (S.degreeV + 1 < nv ? ['v'] : ['u'])
+            : nu >= nv ? ['u', 'v'] : ['v', 'u'];
+      const grid = surfaceSeedGrid(S, Math.min(48, Math.max(24, Math.max(nu, nv))));
+      const uvCache = new Map<string, readonly [number, number]>();
+      const uvOfPoint = (pt: Point): readonly [number, number] => {
+        const key = `${pt[0]},${pt[1]},${pt[2]}`;
+        let cached = uvCache.get(key);
+        if (!cached) {
+          const q = closestPointOnSurface(S, pt, { grid });
+          cached = [q.u, q.v];
+          uvCache.set(key, cached);
+        }
+        return cached;
+      };
+      const outerIdx = cur.loops.findIndex(l => l.outer);
+      if (outerIdx < 0) refuse(`B-spline face ${cur.name ?? cur.id} has no outer loop`);
+      const outerLoop = cur.loops[outerIdx];
+      const holes = cur.loops.filter((_, li) => li !== outerIdx);
+      const loopRanges = (loop: ILoop, axisIdx: 0 | 1): readonly [number, number] => {
+        let minC = Infinity, maxC = -Infinity;
+        for (const us of loop.uses) {
+          const e = edges.get(us.edge)!;
+          for (let s = 0; s <= 4; s++) {
+            const pt = s === 0 ? points.get(e.v[0])! : s === 4 ? points.get(e.v[1])! : geoAt(e.geo, s / 4);
+            const c = uvOfPoint(pt)[axisIdx];
+            if (c < minC) minC = c;
+            if (c > maxC) maxC = c;
+          }
+        }
+        return [minC, maxC];
+      };
+      let chosenAxis: 'u' | 'v' | null = null;
+      let cut = 0;
+      let holeRanges: readonly (readonly [number, number])[] = [];
+      let outerRange: readonly [number, number] = [0, 0];
+      let snap = 0;
+      for (const axis of axesOrder) {
+        const axisIdx: 0 | 1 = axis === 'u' ? 0 : 1;
+        const deg = axis === 'u' ? S.degreeU : S.degreeV;
+        const knots = axis === 'u' ? S.knotsU : S.knotsV;
+        const count = axis === 'u' ? nu : nv;
+        const domSpan = knots[count] - knots[deg];
+        const axisSnap = 1e-9 * domSpan;
+        const cands = rankSplitCandidates(knots, deg, count);
+        if (!cands.length) continue;
+        const hRanges = holes.map(h => loopRanges(h, axisIdx));
+        const pick = cands.find(c => hRanges.every(([lo, hi]) => !(lo < c.parameter - axisSnap && hi > c.parameter + axisSnap)));
+        if (!pick) continue;
+        chosenAxis = axis;
+        cut = pick.parameter;
+        holeRanges = hRanges;
+        outerRange = loopRanges(outerLoop, axisIdx);
+        snap = axisSnap;
+        break;
+      }
+      if (!chosenAxis) {
+        throw refuse(`surface ${cur.name ?? cur.id} (${nu}x${nv}, degree ${S.degreeU}x${S.degreeV}) cannot be split within maxPolesPerDirection ${profile.maxPolesPerDirection} / maxSurfacePoles ${profile.maxSurfacePoles}`);
+      }
+      const axis = chosenAxis;
+      const axisIdx: 0 | 1 = axis === 'u' ? 0 : 1;
+      const otherIdx: 0 | 1 = axis === 'u' ? 1 : 0;
+      // Fast path when a trimmed face lies wholly on one side of `cut`.
+      if (outerRange[1] <= cut + snap || outerRange[0] >= cut - snap) {
+        const [leftS, rightS] = splitSurfaceAtParameterExact(S, axis, cut, `${cur.id}_a_s`, `${cur.id}_b_s`);
+        const keepLeft = outerRange[1] <= cut + snap;
+        const kept = keepLeft ? leftS : rightS;
+        const trimmedFace: IFace = { ...cur, sd: { kind: 'bspline', s: kept } };
+        replaceFaces(new Map([[cur, [trimmedFace]]]));
+        emitSplit({
+          kind: 'surface',
+          id: cur.id,
+          ...(cur.name ? { name: cur.name } : {}),
+          axis,
+          parameter: cut,
+          beforePoles: [nu, nv],
+          leftPoles: [leftS.controlPoints.length, leftS.controlPoints[0].length],
+          rightPoles: [rightS.controlPoints.length, rightS.controlPoints[0].length],
+          resultIds: [trimmedFace.id, trimmedFace.id],
+        });
+        queue.push(trimmedFace);
+        continue;
+      }
+      // Split every boundary edge crossing `cut`.
+      for (;;) {
+        let didSplit = false;
+        for (const us of [...outerLoop.uses]) {
+          const e = edges.get(us.edge)!;
+          const N = 16;
+          const vals = new Array<number>(N + 1);
+          for (let s = 0; s <= N; s++) {
+            const pt = s === 0 ? points.get(e.v[0])! : s === N ? points.get(e.v[1])! : geoAt(e.geo, s / N);
+            vals[s] = uvOfPoint(pt)[axisIdx] - cut;
+          }
+          let splitU: number | null = null;
+          let i = 0;
+          while (i < N) {
+            if (Math.abs(vals[i]) <= snap) { i++; continue; }
+            let j = i + 1;
+            while (j <= N && Math.abs(vals[j]) <= snap) j++;
+            if (j <= N && Math.sign(vals[i]) !== Math.sign(vals[j])) {
+              let lo = i / N, hi = j / N, fl = vals[i];
+              for (let it = 0; it < 80; it++) {
+                const m = (lo + hi) / 2;
+                const fm = uvOfPoint(geoAt(e.geo, m))[axisIdx] - cut;
+                if (fm === 0 || (hi - lo) <= 1e-14) { lo = hi = m; break; }
+                if (Math.sign(fm) === Math.sign(fl)) { lo = m; fl = fm; }
+                else hi = m;
+              }
+              const uMid = (lo + hi) / 2;
+              if (uMid > 1e-12 && uMid < 1 - 1e-12) { splitU = uMid; break; }
+            }
+            i = j;
+          }
+          if (splitU !== null) {
+            splitEdge(e.id, splitU);
+            didSplit = true;
+            break;
+          }
+          if (didSplit) break;
+        }
+        if (!didSplit) break;
+      }
+      const startVertex = (us: IUse): string => { const e = edges.get(us.edge)!; return us.fwd ? e.v[0] : e.v[1]; };
+      const cutIndices: number[] = [];
+      for (let i = 0; i < outerLoop.uses.length; i++) {
+        const vid = startVertex(outerLoop.uses[i]);
+        if (Math.abs(uvOfPoint(points.get(vid)!)[axisIdx] - cut) <= snap * 10) {
+          cutIndices.push(i);
+        }
+      }
+      if (cutIndices.length !== 2) {
+        refuse(`surface ${cur.name ?? cur.id} cut along ${axis}=${cut} crossed outer loop ${cutIndices.length} times (expected 2)`);
+      }
+      const [i1, i2] = cutIndices;
+      const rot = [...outerLoop.uses.slice(i1), ...outerLoop.uses.slice(0, i1)];
+      const splitAt = i2 - i1;
+      const chain1 = rot.slice(0, splitAt);
+      const chain2 = rot.slice(splitAt);
+      const P1 = startVertex(outerLoop.uses[i1]), P2 = startVertex(outerLoop.uses[i2]);
+      const avgOffset = (chain: readonly IUse[]): number => {
+        let sum = 0, cnt = 0;
+        for (const us of chain) {
+          const e = edges.get(us.edge)!;
+          sum += uvOfPoint(geoAt(e.geo, 0.5))[axisIdx] - cut;
+          cnt++;
+        }
+        return cnt ? sum / cnt : 0;
+      };
+      const leftIsChain1 = avgOffset(chain1) <= avgOffset(chain2);
+      const chainLeft = leftIsChain1 ? chain1 : chain2;
+      const chainRight = leftIsChain1 ? chain2 : chain1;
+      const cutEdgeId = `${id}_ps${fresh++}`;
+      const isoCurve = surfaceIsoCurveExact(S, axis, cut, `${cutEdgeId}_iso`);
+      const [wMin, wMax] = curveDomain(isoCurve);
+      const w1 = Math.max(wMin, Math.min(wMax, uvOfPoint(points.get(P1)!)[otherIdx]));
+      const w2 = Math.max(wMin, Math.min(wMax, uvOfPoint(points.get(P2)!)[otherIdx]));
+      if (!(Math.abs(w2 - w1) > 1e-12 * (wMax - wMin))) {
+        refuse(`surface ${cur.name ?? cur.id} cut along ${axis}=${cut} produced a degenerate isoparametric edge`);
+      }
+      let isoSegment = trimCurveDomainExact(isoCurve, Math.min(w1, w2), Math.max(w1, w2), cutEdgeId);
+      if (w1 > w2) isoSegment = reverseCurve(isoSegment);
+      const p1Coord = points.get(P1)!, p2Coord = points.get(P2)!;
+      isoSegment.controlPoints[0] = [p1Coord[0], p1Coord[1], p1Coord[2]];
+      isoSegment.controlPoints[isoSegment.controlPoints.length - 1] = [p2Coord[0], p2Coord[1], p2Coord[2]];
+      edges.set(cutEdgeId, { id: cutEdgeId, geo: { kind: 'curve', c: isoSegment }, v: [P1, P2] });
+      const [leftS, rightS] = splitSurfaceAtParameterExact(S, axis, cut, `${cur.id}_a_s`, `${cur.id}_b_s`);
+      const A: IFace = {
+        ...cur,
+        id: `${cur.id}_a`,
+        sd: { kind: 'bspline', s: leftS },
+        loops: [{ outer: true, uses: [...chainLeft, { edge: cutEdgeId, fwd: !leftIsChain1 }] }],
+      };
+      const B: IFace = {
+        ...cur,
+        id: `${cur.id}_b`,
+        sd: { kind: 'bspline', s: rightS },
+        loops: [{ outer: true, uses: [...chainRight, { edge: cutEdgeId, fwd: leftIsChain1 }] }],
+      };
+      holes.forEach((h, hi) => {
+        const [lo, hiVal] = holeRanges[hi];
+        const mid = (lo + hiVal) / 2;
+        (mid <= cut ? A : B).loops.push({ outer: false, uses: h.uses });
+      });
+      for (const l of cur.loops) unindexLoop(l);
+      for (const l of A.loops) indexLoop(l);
+      for (const l of B.loops) indexLoop(l);
+      replaceFaces(new Map([[cur, [A, B]]]));
+      emitSplit({
+        kind: 'surface',
+        id: cur.id,
+        ...(cur.name ? { name: cur.name } : {}),
+        axis,
+        parameter: cut,
+        beforePoles: [nu, nv],
+        leftPoles: [leftS.controlPoints.length, leftS.controlPoints[0].length],
+        rightPoles: [rightS.controlPoints.length, rightS.controlPoints[0].length],
+        resultIds: [A.id, B.id],
+      });
+      queue.push(A, B);
+    }
+    const edgeQueue = [...edges.keys()];
+    while (edgeQueue.length > 0) {
+      const eid = edgeQueue.shift()!;
+      const e = edges.get(eid);
+      if (!e || e.geo.kind !== 'curve') continue;
+      const c = e.geo.c;
+      if (c.degree > profile.maxDegree) {
+        refuse(`edge ${e.name ?? e.id} degree ${c.degree} exceeds maxDegree ${profile.maxDegree}`);
+      }
+      if (c.controlPoints.length <= profile.maxCurvePoles) continue;
+      const cand = chooseSplitParameter(c.knots, c.degree, c.controlPoints.length);
+      if (!cand) {
+        throw refuse(`edge ${e.name ?? e.id} (${c.controlPoints.length} poles, degree ${c.degree}) cannot be split within maxCurvePoles ${profile.maxCurvePoles}`);
+      }
+      const [t0, t1] = curveDomain(c);
+      const u = (cand.parameter - t0) / (t1 - t0);
+      const expectedBefore = c.controlPoints.length;
+      const prevIds = new Set(edges.keys());
+      splitEdge(e.id, u);
+      const created: IEdge[] = [];
+      for (const [kEdge, edgeObj] of edges) {
+        if (!prevIds.has(kEdge)) created.push(edgeObj);
+      }
+      const leftEdge = created[0], rightEdge = created[1];
+      emitSplit({
+        kind: 'curve',
+        id: e.id,
+        ...(e.name ? { name: e.name } : {}),
+        parameter: cand.parameter,
+        beforePoles: expectedBefore,
+        leftPoles: leftEdge?.geo.kind === 'curve' ? leftEdge.geo.c.controlPoints.length : cand.leftPoles,
+        rightPoles: rightEdge?.geo.kind === 'curve' ? rightEdge.geo.c.controlPoints.length : cand.rightPoles,
+        resultIds: [leftEdge?.id ?? `${e.id}_a`, rightEdge?.id ?? `${e.id}_b`],
+      });
+      if (leftEdge) edgeQueue.push(leftEdge.id);
+      if (rightEdge) edgeQueue.push(rightEdge.id);
+    }
+  }
 
   // Patches over each face's extent.
   const curves = new Map<string, Curve>();

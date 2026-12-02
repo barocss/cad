@@ -1,24 +1,30 @@
 import type { Curve, CurveSample, Model, Point, Surface, SurfaceSample } from '../types.js';
+import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
+import { KernelError } from './barocss-error.js';
 
-export const MAX_SAMPLES = 4096;
+export const MAX_SAMPLES = CadNurbsLimits.maxSamples;
 
 function requireValue(condition: boolean, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new KernelError(message, { code: 'INPUT' });
 }
 
 function validatePoint(point: Point): void {
+  const maxCoord = CadNumericPolicy.geometryCoordinateAbs;
   requireValue(Array.isArray(point) && point.length === 3, 'A control point must have three coordinates');
   for (let axis = 0; axis < 3; axis++) {
-    requireValue(Number.isFinite(point[axis]) && Math.abs(point[axis]) <= 1e6, 'Coordinates must be finite and within 1e6 mm');
+    requireValue(Number.isFinite(point[axis]) && Math.abs(point[axis]) <= maxCoord, `Coordinates must be finite and within 1e6 mm (must not exceed ${maxCoord})`);
   }
 }
 
 function validateWeight(weight: number): void {
-  requireValue(Number.isFinite(weight) && weight >= 1e-6 && weight <= 1e6, 'Weights must be in [1e-6, 1e6]');
+  const { minWeight, maxWeight } = CadNurbsLimits;
+  requireValue(Number.isFinite(weight) && weight >= minWeight && weight <= maxWeight, `Weights must be in [${minWeight}, ${maxWeight}]`);
 }
 
 function validateKnots(knots: number[], degree: number, count: number): void {
-  requireValue(Number.isInteger(degree) && degree >= 1 && degree <= 5 && degree < count, 'Degree must be in 1..5 and smaller than the control point count');
+  const { minDegree, maxDegree } = CadNurbsLimits;
+  requireValue(Number.isInteger(degree) && degree >= minDegree && degree <= maxDegree && degree < count,
+    `Degree must be in ${minDegree}..${maxDegree} and smaller than the control point count`);
   requireValue(Array.isArray(knots) && knots.length === count + degree + 1, 'Knot count must equal control point count + degree + 1');
   for (let i = 0; i < knots.length; i++) {
     requireValue(Number.isFinite(knots[i]), 'Knots must be finite');
@@ -46,9 +52,11 @@ function validateId(id: string): void {
 }
 
 export function validateCurve(curve: Curve): void {
+  const { minPoles, maxCurvePoles } = CadNurbsLimits;
   requireValue(curve !== null && typeof curve === 'object' && curve.kind === 'curve', 'Expected a curve');
   validateId(curve.id);
-  requireValue(Array.isArray(curve.controlPoints) && curve.controlPoints.length >= 2 && curve.controlPoints.length <= 64, 'Curve control point count must be in 2..64');
+  requireValue(Array.isArray(curve.controlPoints) && curve.controlPoints.length >= minPoles && curve.controlPoints.length <= maxCurvePoles,
+    `Curve control point count must be in ${minPoles}..${maxCurvePoles}`);
   validateKnots(curve.knots, curve.degree, curve.controlPoints.length);
   requireValue(Array.isArray(curve.weights) && curve.weights.length === curve.controlPoints.length, 'Curve weights must match control points');
   for (let index = 0; index < curve.controlPoints.length; index++) {
@@ -58,14 +66,17 @@ export function validateCurve(curve: Curve): void {
 }
 
 export function validateSurface(surface: Surface): void {
+  const { minPoles, maxAxisPoles, maxSurfacePoles } = CadNurbsLimits;
   requireValue(surface !== null && typeof surface === 'object' && surface.kind === 'surface', 'Expected a surface');
   validateId(surface.id);
-  requireValue(Array.isArray(surface.controlPoints) && surface.controlPoints.length >= 2 && surface.controlPoints.length <= 16, 'Surface U control point count must be in 2..16');
+  requireValue(Array.isArray(surface.controlPoints) && surface.controlPoints.length >= minPoles && surface.controlPoints.length <= maxAxisPoles,
+    `Surface U control point count must be in ${minPoles}..${maxAxisPoles}`);
   const countU = surface.controlPoints.length;
   const firstRow = surface.controlPoints[0];
-  requireValue(Array.isArray(firstRow) && firstRow.length >= 2 && firstRow.length <= 16, 'Surface V control point count must be in 2..16');
+  requireValue(Array.isArray(firstRow) && firstRow.length >= minPoles && firstRow.length <= maxAxisPoles,
+    `Surface V control point count must be in ${minPoles}..${maxAxisPoles}`);
   const countV = firstRow.length;
-  requireValue(countU * countV <= 256, 'Surface must have at most 256 control points');
+  requireValue(countU * countV <= maxSurfacePoles, `Surface must have at most ${maxSurfacePoles} control points`);
   validateKnots(surface.knotsU, surface.degreeU, countU);
   validateKnots(surface.knotsV, surface.degreeV, countV);
   requireValue(Array.isArray(surface.weights) && surface.weights.length === countU, 'Surface weight rows must match control points');
@@ -82,15 +93,17 @@ export function validateSurface(surface: Surface): void {
 }
 
 export function validateModel(model: Model): void {
+  const { maxModelObjects } = CadNurbsLimits;
   requireValue(model !== null && typeof model === 'object', 'Expected a model');
   requireValue(typeof model.name === 'string' && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(model.name), 'Model name must be a supported identifier');
   requireValue(model.version === 0 && model.lengthUnit === 'mm', 'Only version 0 and mm units are supported');
-  requireValue(Array.isArray(model.objects) && model.objects.length >= 1 && model.objects.length <= 16, 'Model object count must be in 1..16');
+  requireValue(Array.isArray(model.objects) && model.objects.length >= 1 && model.objects.length <= maxModelObjects,
+    `Model object count must be in 1..${maxModelObjects}`);
   const ids = new Set<string>();
   for (const object of model.objects) {
     if (object?.kind === 'curve') validateCurve(object);
     else if (object?.kind === 'surface') validateSurface(object);
-    else throw new Error('Only curves and surfaces are supported');
+    else throw new KernelError('Only curves and surfaces are supported', { code: 'INPUT' });
     requireValue(!ids.has(object.id), 'Object IDs must be unique');
     ids.add(object.id);
   }
@@ -819,7 +832,7 @@ export function surfaceEvaluator(surface: Surface): (u: number, v: number) => Po
 }
 
 function sampleCount(count: number): void {
-  requireValue(Number.isInteger(count) && count >= 2 && count <= MAX_SAMPLES, 'Sample count must be an integer in 2..4096');
+  requireValue(Number.isInteger(count) && count >= 2 && count <= MAX_SAMPLES, `Sample count must be an integer in 2..${MAX_SAMPLES}`);
 }
 
 function parameterAt(left: number, right: number, index: number, count: number): number {
@@ -844,7 +857,7 @@ export function sampleCurve(curve: Curve, count: number): CurveSample[] {
 export function sampleSurface(surface: Surface, countU: number, countV: number): SurfaceSample[][] {
   sampleCount(countU);
   sampleCount(countV);
-  requireValue(countU * countV <= MAX_SAMPLES, 'Surface sample count must not exceed 4096');
+  requireValue(countU * countV <= MAX_SAMPLES, `Surface sample count must not exceed ${MAX_SAMPLES}`);
   const domain = surfaceDomain(surface);
   const [u0, u1] = domain.u;
   const [v0, v1] = domain.v;

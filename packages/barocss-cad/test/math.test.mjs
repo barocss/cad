@@ -103,7 +103,7 @@ test('nonuniform linear spans and quadratic repeated knots', () => {
 
 test('curve bounds and malformed geometry reject before evaluation', () => {
   const bad = [
-    { degree: 0 }, { degree: 6 }, { degree: 3 }, { id: 'bad id' },
+    { degree: 0 }, { degree: 10 }, { degree: 3 }, { id: 'bad id' },
     { knots: [] }, { knots: [0, 0, 0, 0, 0, 0] },
     { knots: [0, 0, 0, 1, 0.5, 1] }, { knots: [0, 0, 0, 1, 1, Infinity] },
     { knots: [-1, 0, 0, 1, 1, 1] }, { weights: [1, 1] },
@@ -111,14 +111,17 @@ test('curve bounds and malformed geometry reject before evaluation', () => {
     { weights: [1, NaN, 1] }, { controlPoints: [[10, 0], [1, 2, 3], [0, 10, 0]] },
     { controlPoints: [[Infinity, 0, 0], [1, 2, 3], [0, 10, 0]] },
     { controlPoints: [[1e6 + 1, 0, 0], [1, 2, 3], [0, 10, 0]] },
-    { controlPoints: Array(65).fill([0, 0, 0]) },
+    { controlPoints: Array(1025).fill([0, 0, 0]) },
     { controlPoints: Array(3) }, { weights: Array(3) },
     { controlPoints: [Array(3), [1, 2, 3], [0, 10, 0]] },
   ];
-  for (const change of bad) assert.throws(() => validateCurve({ ...circle, ...change }));
+  for (const change of bad) assert.throws(() => validateCurve({ ...circle, ...change }), err => err.code === 'INPUT');
   for (const parameter of [-0.001, 1.001, NaN, Infinity]) assert.throws(() => evaluateCurve(circle, parameter));
   const tooRepeated = { ...circle, degree: 1, controlPoints: Array(4).fill([0, 0, 0]), weights: Array(4).fill(1), knots: [0, 0, 0.5, 0.5, 1, 1] };
   assert.throws(() => validateCurve(tooRepeated));
+  const knots = (n, p) => [...Array(p + 1).fill(0), ...Array.from({ length: n - p - 1 }, (_, i) => i + 1), ...Array(p + 1).fill(n - p)];
+  assert.throws(() => validateCurve({ kind: 'curve', id: 'over_deg', degree: 10, knots: knots(12, 10), controlPoints: Array(12).fill([0, 0, 0]), weights: Array(12).fill(1) }), err => err.code === 'INPUT' && /1\.\.9/.test(err.message));
+  assert.throws(() => validateCurve({ kind: 'curve', id: 'over_poles', degree: 9, knots: knots(1025, 9), controlPoints: Array(1025).fill([0, 0, 0]), weights: Array(1025).fill(1) }), err => err.code === 'INPUT' && /1024/.test(err.message));
 });
 
 test('finite tiny and large knot domains avoid intermediate overflow', () => {
@@ -128,12 +131,24 @@ test('finite tiny and large knot domains avoid intermediate overflow', () => {
 });
 
 test('surface, model and sample bounds reject invalid data', () => {
+  const knots = (n, p) => [...Array(p + 1).fill(0), ...Array.from({ length: n - p - 1 }, (_, i) => i + 1), ...Array(p + 1).fill(n - p)];
+  const row2 = [[0, 0, 0], [0, 0, 0]];
+  const row513 = Array.from({ length: 513 }, (_, j) => [j, 0, 0]);
+  const wRow513 = Array(513).fill(1);
   for (const change of [
-    { controlPoints: [] }, { controlPoints: Array(17).fill([[0, 0, 0], [0, 0, 0]]) },
+    { controlPoints: [] }, { controlPoints: Array(1025).fill(row2) },
     { controlPoints: [cylinder.controlPoints[0], []] },
     { weights: [[1, 1], [1, 1]] }, { weights: [[1], [1], [1]] },
     { degreeV: 2 }, { knotsV: [0, 0, 0, 0] },
-  ]) assert.throws(() => validateSurface({ ...cylinder, ...change }));
+  ]) assert.throws(() => validateSurface({ ...cylinder, ...change }), err => err.code === 'INPUT');
+  assert.throws(() => validateSurface({
+    kind: 'surface', id: 'over_total', degreeU: 1, degreeV: 1, knotsU: knots(128, 1), knotsV: knots(513, 1),
+    controlPoints: Array(128).fill(row513), weights: Array(128).fill(wRow513),
+  }), err => err.code === 'INPUT' && /65536/.test(err.message));
+  assert.throws(() => validateSurface({
+    kind: 'surface', id: 'over_axis', degreeU: 1, degreeV: 1, knotsU: knots(1025, 1), knotsV: [0, 0, 1, 1],
+    controlPoints: Array(1025).fill(row2), weights: Array(1025).fill([1, 1]),
+  }), err => err.code === 'INPUT' && /1024/.test(err.message));
   assert.throws(() => evaluateSurface(cylinder, 1.1, 0));
   assert.throws(() => evaluateSurface(cylinder, 0, -1));
   const model = { name: 'test', version: 0, lengthUnit: 'mm', objects: [circle, cylinder] };
@@ -161,8 +176,10 @@ test('planar and weighted nonplanar patches match independent bilinear controls'
 });
 test('maximum pole/degree/weight/coordinate bounds are accepted', () => {
   const knots=(n,p)=>[...Array(p+1).fill(0),...Array.from({length:n-p-1},(_,i)=>i+1),...Array(p+1).fill(n-p)];
-  const curve={kind:'curve',id:'maximum',degree:5,knots:knots(64,5),controlPoints:Array.from({length:64},(_,i)=>[i%2?1e6:-1e6,0,0]),weights:Array.from({length:64},(_,i)=>i%2?1e6:1e-6)};
+  const curve={kind:'curve',id:'maximum',degree:9,knots:knots(1024,9),controlPoints:Array.from({length:1024},(_,i)=>[i%2?1e6:-1e6,0,0]),weights:Array.from({length:1024},(_,i)=>i%2?1e6:1e-6)};
   validateCurve(curve); assert.ok(evaluateCurve(curve,29).every(Number.isFinite));
-  const surface={kind:'surface',id:'maximum',degreeU:5,degreeV:5,knotsU:knots(16,5),knotsV:knots(16,5),controlPoints:Array.from({length:16},(_,i)=>Array.from({length:16},(_,j)=>[i,j,0])),weights:Array.from({length:16},()=>Array(16).fill(1))};
+  const surface={kind:'surface',id:'maximum_axis',degreeU:9,degreeV:9,knotsU:knots(1024,9),knotsV:knots(64,9),controlPoints:Array.from({length:1024},(_,i)=>Array.from({length:64},(_,j)=>[i,j,0])),weights:Array.from({length:1024},()=>Array(64).fill(1))};
   validateSurface(surface); pointClose(evaluateSurface(surface,0,0),[0,0,0]);
+  const squareMax={kind:'surface',id:'maximum_square',degreeU:9,degreeV:9,knotsU:knots(256,9),knotsV:knots(256,9),controlPoints:Array.from({length:256},(_,i)=>Array.from({length:256},(_,j)=>[i,j,0])),weights:Array.from({length:256},()=>Array(256).fill(1))};
+  validateSurface(squareMax); pointClose(evaluateSurface(squareMax,0,0),[0,0,0]);
 });

@@ -1162,8 +1162,9 @@ function nearBoundary(
 function patchIntegrals(face: BrepFace, I: number[]): boolean {
   const S = face.surface as Surface, sign = face.sense === 'forward' ? 1 : -1, { u: U, v: V } = surfaceDomain(S);
   const rational = S.weights.some(row => row.some(w => w !== 1));
-  const uRule = gaussOf(Math.min(20, Math.ceil(5 * S.degreeU / 2) + (rational ? 8 : 0)));
-  const vRule = gaussOf(Math.min(20, Math.ceil(5 * S.degreeV / 2) + (rational ? 8 : 0)));
+  const gaussOrder = (degree: number) => Math.min(degree <= 5 ? 20 : 32, Math.ceil(5 * degree / 2) + (rational ? 8 : 0));
+  const uRule = gaussOf(gaussOrder(S.degreeU));
+  const vRule = gaussOf(gaussOrder(S.degreeV));
   // Balance the whole quadratic-by-linear patch when the weights only vary along its quadratic direction.
   const gu = rational && S.degreeU === 2 && S.degreeV === 1 && S.weights.length === 3 && S.weights[0].length === 2 && S.weights.every(row => row[0] === row[1])
     ? balancedQuadraticRule({ degree: S.degreeU, knots: S.knotsU, weights: S.weights.map(row => row[0]) }, uRule) : uRule;
