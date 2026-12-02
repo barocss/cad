@@ -1706,8 +1706,13 @@ export class GpuRenderer implements ViewRenderer {
   /** The frame as drawn, as a PNG. */
   async capture(): Promise<Blob> {
     const img = await this.viewer.capture(), c = new OffscreenCanvas(img.width, img.height);
-    c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
-    return c.convertToBlob({ type: 'image/png' });
+    try {
+      c.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+      return await c.convertToBlob({ type: 'image/png' });
+    } finally {
+      c.width = 0;
+      c.height = 0;
+    }
   }
 
   dispose(): void { this.recovery.dispose(); this.setPrintDisplay(null); this.setCamDisplay(null); this.setAnnotationDrawings(null); this.viewer.dispose(); }

@@ -51,7 +51,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     libraryOpen, setLibraryOpen, paramsOpen,
     stepsShown, stepsPanel,
-    render, renderGeometryReady, commitRender, exportImage, fov, setFov,
+    render, renderGeometryReady, renderShots, commitRender, exportImage, fov, setFov,
     measurementReadouts, cutDraft, cutEditor, nestedPartPanel, groupMoveBlocked,
     canChangeDocument, commit, commitInstances, commitParts, commitAssembly, commitDirect,
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
@@ -176,6 +176,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         {surface === 'render' && (
           <Suspense fallback={null}>
             <RenderPanel
+              key={docGeneration}
               render={render}
               lookDisabled={renderKeysOf(instanceSel).mode === 'disabled' && !selectedBodies(selection).length}
               note={renderKeysOf(instanceSel).nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined}
@@ -187,6 +188,15 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               selectedKeys={[...selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k), ...renderKeysOf(instanceSel).keys]}
               onChange={commitRender}
               onExport={exportImage}
+              shots={{
+                count: renderShots.shots.length,
+                max: renderShots.maxShots,
+                capturing: renderShots.capturing,
+                compareActive: renderShots.compare.active,
+                onCapture: () => { void renderShots.captureLiveShot(); },
+                onRecordShot: (blob, options) => renderShots.recordRenderedShot(blob, options),
+                onToggleCompare: () => renderShots.toggleCompare(),
+              }}
               fov={fov}
               onPickFocus={done => viewport.current?.pickRenderFocus(done)}
               onCreatePathTrace={() => viewport.current?.createRenderPathTrace() ?? Promise.reject(new Error('The viewport is not ready.'))}

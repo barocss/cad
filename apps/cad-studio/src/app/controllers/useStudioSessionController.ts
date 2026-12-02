@@ -66,6 +66,7 @@ import { useInterferenceCheck } from '../../state/useInterferenceCheck';
 import { useLiveMeasurement } from '../../state/useLiveMeasurement';
 import { useModelChecks } from '../../state/useModelChecks';
 import { useProposalPreview } from '../../state/useProposalPreview';
+import { useRenderShots } from '../../state/useRenderShots';
 import { useRouteBundleEditor } from '../../state/useRouteBundleEditor';
 import { useScenePoses } from '../../state/useScenePoses';
 import { useSpecificationActions } from '../../state/useSpecificationActions';
@@ -729,6 +730,7 @@ export function useStudioSessionController() {
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
   });
   const { play, animatedAt, videoBusy, recordVideo, exportRenderVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
+  const renderShots = useRenderShots({ docGeneration, rendering, render, viewport, fileName, setFov, onNotice: setToast });
   const { rememberOpener, restoreOpener, holeCloseFocus } = useStudioCommandEntry(openIntent, activeStore.get, restoreEditorFocusAfterClose);
 
   const cancel = useCallback(() => {
@@ -2492,7 +2494,7 @@ export function useStudioSessionController() {
     insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
-    render, renderGeometryReady, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
+    render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
     routePanelOpen, setRoutePanelOpen, routeAvailable, routeContext, routeViewDoc, routePhase,
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, routeGizmo,
     openRoute, discardRoute, discardRouteRef, setRoutePhase, changeRouteMove, selectRouteBundle,

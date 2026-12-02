@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy } from 'react';
+import { Profiler, Suspense, lazy, useState } from 'react';
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
 import { partCutList } from '@barocss/cad-model/app/cutList';
@@ -20,6 +20,8 @@ import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
 import { Palette } from '../../ui/Palette';
 import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
 import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
+import { RenderCompareOverlay } from '../../ui/RenderCompareOverlay';
+import { RenderShotsStrip } from '../../ui/RenderShotsStrip';
 import { SelectOtherMenu } from '../../ui/SelectOtherMenu';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
 import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
@@ -49,7 +51,7 @@ export function StudioStageOverlays({
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
-    dockDocked, hud, render, time, setTime, playing, setPlaying, play, videoBusy,
+    dockDocked, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
     exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
@@ -83,8 +85,22 @@ export function StudioStageOverlays({
     requestSketchWorkspace,
   } = c;
 
+  const [shotsStripCollapsed, setShotsStripCollapsed] = useState(false);
+  const [shotsStripBottom, setShotsStripBottom] = useState(156);
+
   return (
     <>
+      {rendering && !sketch && renderShots.compare.active && (
+        <RenderCompareOverlay
+          compare={renderShots.compare}
+          shots={renderShots.shots}
+          stripCollapsed={shotsStripCollapsed}
+          labelsTop={shotsStripBottom + 10}
+          onSplitChange={renderShots.setCompareSplit}
+          onExit={() => renderShots.toggleCompare(false)}
+        />
+      )}
+
       {drawing && (
         <Suspense fallback={null}>
           <DrawingWorkspace
@@ -109,6 +125,17 @@ export function StudioStageOverlays({
       )}
 
       {!dockDocked && hud}
+
+      {rendering && !sketch && (
+        <RenderShotsStrip
+          controller={renderShots}
+          available={viewBackend === 'webgpu'}
+          geometryReady={renderGeometryReady}
+          collapsed={shotsStripCollapsed}
+          onCollapsedChange={setShotsStripCollapsed}
+          onBottomChange={setShotsStripBottom}
+        />
+      )}
 
       {rendering && !sketch && (() => {
         const i = selectedBodies(selection)[0], b = i !== undefined ? bodies[i] : undefined;
