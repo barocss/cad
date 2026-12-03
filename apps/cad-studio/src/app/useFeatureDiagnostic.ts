@@ -7,7 +7,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Active } from './commandState';
 import type { FeatureFailure } from './failedFeature';
 import type { ValueStore } from '../state/valueStore';
-import { heldPreviewOf, presentedPreview } from '../state/heldPreview';
+import { heldAnswer, heldPreviewOf, presentedPreview } from '../state/heldPreview';
 import type { ChatOutboxMessage } from '../ui/ChatPanel';
 import {
   buildDiagnosticAiHandoff,
@@ -57,13 +57,14 @@ export function useFeatureDiagnostic({
     // mounting and unmounting the callout on every move.)
     const held = heldPreviewOf(activeStore);
     const sync = () => {
-      const a = activeStore.get();
-      const next: CapturedHudError | null = a && presentedPreview(a, held.get()) === 'error' && a.error
-        ? { error: a.error, commandId: a.cmd.id, values: a.values, selection: a.ctx.selection, owner: a }
+      const a = activeStore.get(), hold = held.get();
+      const answer = a && presentedPreview(a, hold) === 'error' ? heldAnswer(a, hold) ?? a : null;
+      const next: CapturedHudError | null = answer?.error
+        ? { error: answer.error, commandId: answer.cmd.id, values: answer.values, selection: answer.ctx.selection, owner: answer }
         : null;
       setHudError(prev => {
         if (!prev && !next) return prev;
-        if (prev && next && prev.error === next.error && prev.commandId === next.commandId && prev.values === next.values) {
+        if (prev && next && prev.error === next.error && prev.owner.cmd === next.owner.cmd && prev.owner.ctx === next.owner.ctx && prev.values === next.values) {
           return prev;
         }
         return next;
@@ -107,10 +108,12 @@ export function useFeatureDiagnostic({
 
   const applySafeRepair = useCallback((repair: SafeLimitRepair) => {
     const owner = activeStore.get();
-    if (!owner) return;
+    const answered = hudError?.owner;
+    if (!owner || !answered || owner.preview !== 'error' || owner.error !== answered.error
+      || owner.cmd !== answered.cmd || owner.ctx !== answered.ctx || owner.values !== answered.values) return;
     onChangeHudValue(repair.fieldKey, repair.value, owner);
     onNotice(`Applied safe value (${repair.value}${repair.unit === 'deg' ? '°' : ` ${repair.unit}`}) to ${owner.cmd.label}.`);
-  }, [activeStore, onChangeHudValue, onNotice]);
+  }, [activeStore, hudError, onChangeHudValue, onNotice]);
 
   const focusEntity = useCallback((entity: ResolvedDiagnosticEntity) => {
     if (entity.faceRef) {

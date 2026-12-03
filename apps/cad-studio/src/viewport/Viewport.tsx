@@ -39,7 +39,7 @@ import { OrbitCamera } from './camera';
 import { copyInspectionCamera } from '../app/namedInspection';
 import { orthographicSketchScale } from './sketchOutlinePick';
 import { sweepCylinderScale } from './cylinderProjection';
-import { modelFitArea } from './modelFitArea';
+import { modelFitArea, stageVisibleBox } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
 import type { CanvasVisual, ConnectionHighlights, IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
@@ -1601,7 +1601,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         : hit.kind === 'turn-along' ? `${g.gizmo?.turnAlong?.label ?? ''} ${fmtLen(g.degrees ?? 0)}°`
         : hit.kind === 'plane' ? hit.axes.map(a => `Δ${'XYZ'[a]} ${fmtLen(g.delta?.[a] ?? 0)}`).join('  ') + ' mm'
         : hit.kind === 'scale' ? `relative × ${String(Math.round((g.factor ?? 1) * 100) / 100)}` : `${'XYZ'[hit.axis]} ${fmtLen(g.degrees ?? 0)}°` };
-      items.push(...gizmoMarks(props.gizmo, props.handles ?? [], projector(), g ? hit ?? null : gizmoHot.current, readout, g?.hit ? { hit: g.hit, degrees: g.degrees } : null));
+      // (The readout chip stays inside the part of the canvas not under the docked panel.)
+      const shows = !!readout || gizmoHot.current?.kind === 'handle';
+      items.push(...gizmoMarks(props.gizmo, props.handles ?? [], projector(), g ? hit ?? null : gizmoHot.current, readout, g?.hit ? { hit: g.hit, degrees: g.degrees } : null, shows ? stageVisibleBox(c) : null));
     }
     // The last handle let go, while its command runs and no drag is on: its value in a box beside its tip (roadmap 20 ④ ⑥).
     // (Only the command whose handle was let go: another command started over it, with a handle of the same id, gets none.)
