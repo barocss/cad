@@ -114,6 +114,14 @@ export interface BodyResult {
   /** B2: a band surface's report — exact ruled patches, closed or open, the measured boundary deviation, and the sentence shown (kernel `band`). */
   band?: CadPartOutput['band'];
   sweepFit?: CadPartOutput['sweepFit'];
+  /** G1 setback corner patch deviation and declared angular bound from native FilletReport corners. */
+  filletFit?: {
+    readonly cornerCount: number;
+    readonly maxNormalDevDeg: number;
+    readonly angularBoundDeg: number;
+    readonly maxEdgeGapMM: number;
+    readonly poleGrid: readonly [number, number];
+  };
   /** 'infill' (O60): a print infill body (its node's role) — in the mass and 3MF, left out of STEP. */
   role?: 'infill';
   volume: number | null; mass: number | null;
@@ -365,6 +373,14 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   // (Every source's notes, in one list: a library part's and a member's, a gear's and its mesh's … — O142: before, a later
   // source's replaced an earlier one's.)
   const node = at.ref ? doc.nodes[at.ref.node] : undefined, sheet = o.sheet ? sheetOf(o) : null;
+  const filletCorners = o.fillet?.flatMap(r => r.corners ?? []) ?? [];
+  const filletFit = filletCorners.length ? {
+    cornerCount: filletCorners.length,
+    maxNormalDevDeg: filletCorners.reduce((m, c) => Math.max(m, c.maxNormalDevDeg), 0),
+    angularBoundDeg: filletCorners[0].angularBoundDeg,
+    maxEdgeGapMM: filletCorners.reduce((m, c) => Math.max(m, c.maxEdgeGapMM), 0),
+    poleGrid: filletCorners[0].poleGrid,
+  } : undefined;
   const notes: NonNullable<BodyResult['notes']> = [
     ...(libNotes ?? []),
     ...(o.cylindricalWrap ? [{ text: 'Wrap mass uses the closed reference. Surface joins follow the model tolerance.' }] : []),
@@ -394,6 +410,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     ...(node?.kind === 'circular-pattern' ? (() => { const diag = circularPatternOverlapDiagnostic(node); return diag ? [{ text: diag.text, warning: true }] : []; })() : []),
     ...(o.diagnostics?.length ? o.diagnostics.map(d => ({ text: d.message, warning: d.warning })) : []),
     ...(sheet?.notes ?? []),
+    ...(filletFit ? [{ text: `Setback corners (${filletFit.cornerCount}, ${filletFit.poleGrid[0]}x${filletFit.poleGrid[1]} poles): G1 deviation ${+filletFit.maxNormalDevDeg.toFixed(3)}° / ${+filletFit.angularBoundDeg.toFixed(2)}° bound (edge gap ${+filletFit.maxEdgeGapMM.toExponential(2)} mm).` }] : []),
     ...(o.member ? memberNotes(o.member, lib ?? node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
   ];
   const element = elementOf(o, node);
@@ -419,7 +436,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
