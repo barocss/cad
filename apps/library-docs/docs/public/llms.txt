@@ -4,7 +4,7 @@
 
 ## Quick AI Context Endpoints
 - [SDK Reference & Runnable Samples](/llms-sdk.txt): `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-react/sdk`, `@barocss/gpu`, `@barocss/viewer`
-- [MCP & Agent Tool Contract](/llms-mcp.txt): All 132 `cad-mcp` / `cad-cli` / WebMCP actions, autonomy levels (L1–L4), and refusal patterns
+- [MCP & Agent Tool Contract](/llms-mcp.txt): File-bound MCP actions, autonomy levels (L1–L4), Studio WebMCP proposals, and refusal patterns
 - [Full Documentation Corpus](/llms-full.txt): Consolidated public markdown documentation
 
 ## Interactive Browser Apps

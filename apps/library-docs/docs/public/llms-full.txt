@@ -11427,6 +11427,12 @@ At any level, some changes are always proposals that only you can accept:
 - the robot's settings;
 - a part locked to its source file.
 
+## Browser tools (WebMCP)
+
+Open **AI Copilot → Integrations → WebMCP** to share a part. Choose **Box** on an empty part or **Propose** on a supported Extrude to allow one proposal for the current revision. Use **Preview** to inspect it. Choose **Accept** to change the part, or **Reject** to keep the current geometry.
+
+This approval applies at every chat autonomy level. File-bound `cad-mcp --autonomy 2` can apply the first Box or a single numeric height edit on a rectangular sketch Extrude directly. Browser tools require the Studio decision for both operations.
+
 ## The proposal card
 
 A proposal waits in the chat column, over the conversation, under **Proposals**, with a count of the open ones. While
@@ -11519,7 +11525,7 @@ BaroCSS CAD documentation is structured for both human engineers and AI coding a
 | --- | --- | --- |
 | [`/llms.txt`](/llms.txt) | Compact documentation router & package map | Initial agent discovery and low-token routing |
 | [`/llms-sdk.txt`](/llms-sdk.txt) | TypeScript & React CAD SDK index + verified sample code | Writing `@barocss/cad`, `cad-model`, `cad-react/sdk`, `gpu`, and `viewer` code |
-| [`/llms-mcp.txt`](/llms-mcp.txt) | Complete 132-action MCP tool contract & autonomy/refusal guide | Directing `cad-mcp`, `cad-cli`, or Browser WebMCP agents |
+| [`/llms-mcp.txt`](/llms-mcp.txt) | MCP tool contract, autonomy levels and WebMCP approval guide | Choosing a file-bound tool or a Studio browser proposal |
 | [`/llms-full.txt`](/llms-full.txt) | Full consolidated Markdown documentation corpus | Long-context reasoning across Studio, kernel, and verification contracts |
 
 All four files are generated deterministically by `apps/library-docs/scripts/generate-llms.mjs` and verified in CI by `pnpm --filter @barocss/library-docs check:docs`.
