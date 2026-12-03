@@ -51,17 +51,27 @@ async function subtract(doc, name) {
 async function saveAndReopen(label) {
   // Give the native Save command a real writable file handle in this test origin.
   await f.page.evaluate(() => {
-    window.showSaveFilePicker = async () => (await navigator.storage.getDirectory()).getFileHandle('control.bcad', { create: true });
+    window.showSaveFilePicker = async () => {
+      const handle = await (await navigator.storage.getDirectory()).getFileHandle('control.bcad', { create: true });
+      return { createWritable: async () => {
+        const stream = await handle.createWritable();
+        return {
+          write: data => stream.write(data),
+          abort: () => stream.abort(),
+          close: async () => {
+            await stream.close();
+            const file = await handle.getFile();
+            window.__contactSaved = Array.from(new Uint8Array(await file.arrayBuffer()));
+          },
+        };
+      } };
+    };
   });
   await button('Save').click();
-  await f.page.waitForFunction(async () => {
-    const entry = await (await navigator.storage.getDirectory()).getFileHandle('control.bcad').catch(() => null);
-    return entry && (await entry.getFile()).size > 0;
-  });
-  const bytes = Buffer.from(await f.page.evaluate(async () => {
-    const entry = await (await navigator.storage.getDirectory()).getFileHandle('control.bcad');
-    return Array.from(new Uint8Array(await (await entry.getFile()).arrayBuffer()));
-  }));
+  await f.page.waitForFunction(() => window.__contactSaved?.length > 0);
+  const bytes = Buffer.from(await f.page.evaluate(() => window.__contactSaved));
+  assert.ok(bytes[0] === 0x7b || bytes.subarray(0, 8).toString() === 'BCADPACK',
+    'Unexpected Studio save header ' + bytes.subarray(0, 24).toString('hex'));
   const decoded = await readSavedStudioFile(bytes);
   const file = { name: 'control.bcad', mimeType: 'application/octet-stream', buffer: bytes };
   await f.freshOpen(file, decoded.doc, label + '-fresh-open');
@@ -135,6 +145,13 @@ await f.run(async () => {
   await button('Section view').click();
   await button('Section across Z').click();
   await f.page.waitForFunction(() => window.__studioSection()?.planes?.[0]?.axis === 'z');
+  const plane = await f.page.evaluate(() => window.__studioSection().planes[0]);
+  if (plane.normal[2] > 0) await button('Flip the section').click();
+  await f.page.mouse.move(40, 100);
+  await f.page.waitForFunction(() => {
+    const section = window.__studioSection();
+    return section.exact && section.planes[0].normal[2] < 0;
+  });
   await f.snapshot('reopened-cavity-section');
   assert.deepEqual(f.report.downloads, []);
   f.report.observations.push({ expected: material, volume: body.volume });

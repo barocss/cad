@@ -38,7 +38,7 @@ export const facetBooleanError = (code: 'CAPABILITY' | 'GEOMETRY', detail: strin
 export const isFacetBooleanError = (e: unknown): e is KernelError & { readonly code: 'CAPABILITY' | 'GEOMETRY' } => isFrom<'CAPABILITY' | 'GEOMETRY'>(e, 'facet-boolean');
 
 /** Where a face came from: its name, and its exact surface (null for a mesh face). */
-interface Source { readonly name: string; readonly surface: Surface | null }
+interface Source { readonly name: string; readonly surface: Surface | null; readonly originalGroup?: number }
 /** Triangles (outward), each with its source's index. */
 interface Soup { P: number[]; I: number[]; G: number[] }
 const CAP = /^cap$/;
@@ -112,10 +112,20 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
   if (op !== 'intersection') for (const piece of outside) addSoup(soup, piece);
   if (!soup.I.length) return mergeBreps([], { family: 'mesh', id });
   mendTJunctions(soup, planes);
-  let body: Brep;
-  try { body = materialBody(soup.P, soup.I, { id, groups: soup.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
-  catch (cause) { if (isMeshBrepError(cause)) { throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); } throw cause; }
-  return restore(body, sources);
+  const rebuild = (groups: number[]): Brep => {
+    let body: Brep;
+    try { body = materialBody(soup.P, soup.I, { id, groups, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
+    catch (cause) { if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); throw cause; }
+    return restore(body, sources);
+  };
+  if (!sources.some(source => source.originalGroup !== undefined)) return rebuild(soup.G);
+  // Keep a valid original chart, including its rim tolerance and existing tessellation.
+  // A merged turn can require the retained analytic chart to pass the orientation check.
+  try { return rebuild(soup.G.map(group => sources[group].originalGroup ?? group)); }
+  catch (cause) {
+    if (!isFacetBooleanError(cause) || cause.code !== 'GEOMETRY') throw cause;
+    return rebuild(soup.G);
+  }
 }
 
 /** Reattach inward components of the Boolean boundary to the nearest enclosing material shell. */
@@ -198,7 +208,7 @@ function addTessellated(soup: Soup, brep: Brep, q: number, sources: Source[], to
     if (group >= toolStart && face.surface.kind === 'surface') {
       const source = sources[group];
       if (source.surface && exceedsControlHull(source.surface, mesh.positions, mf.vertexOffset, mf.vertexCount)) {
-        group = sources.push({ name: source.name, surface: face.surface }) - 1;
+        group = sources.push({ name: source.name, surface: face.surface, originalGroup: group }) - 1;
       }
     }
     appendMeshFace(soup, mesh.positions, mesh.indices, mf, group);
