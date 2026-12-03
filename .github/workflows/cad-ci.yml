@@ -32,7 +32,12 @@ jobs:
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
             tsbuildinfo-${{ runner.os }}-
       - run: pnpm check:deps
-      - run: pnpm type-check
+      - run: /usr/bin/time -f 'Peak RSS of the largest type-check process = %M KiB' pnpm type-check
+        env:
+          # The full model test project exceeds the default 4 GiB old-space limit.
+          # Limit overlap so two compiler processes fit on the 16 GB runner.
+          NODE_OPTIONS: --max-old-space-size=6144
+          TYPECHECK_CONCURRENCY: '2'
 
   build:
     runs-on: ubuntu-latest
