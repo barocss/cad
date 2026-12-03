@@ -38,7 +38,7 @@ print(json.dumps({'status': 'PASS', 'productImports': 0, 'sheet1Views': v1, 'she
 `;
 
 const SHEET = 'svg[aria-label="Drawing sheet"]';
-const f = await createFlow({ name: 'drawing-sheets', envFrozen: 'DRAWING_SHEETS_SOURCE_FROZEN', output: process.argv[2], qualification: 'DRAWING_SHEETS_CG5_DR8', oracleSource,
+const f = await createFlow({ name: 'drawing-sheets', envFrozen: 'DRAWING_SHEETS_SOURCE_FROZEN', output: process.argv[2], qualification: 'DRAWING_SHEETS_CG5_DR8', oracleSource, studioOriginOnly: true,
   limits: ['Two A4 sheets of a 30 x 12 x 6 box (the top view moved); details/sections across sheets are unit-tested.', 'The PDF is checked for its page count and media boxes; its drawing is judged from the SVG of each sheet.'],
   initialFiles: ['apps/cad-studio/test/drawing-sheets-browser.mjs', 'apps/cad-studio/test/flow-helper.mjs', 'apps/cad-studio/test/fixtures/bracket.bcad', 'apps/cad-studio/src/ui/drawing/SheetSet.tsx',
     'packages/barocss-cad-model/src/drawing/sheets.ts', 'packages/barocss-cad-model/src/drawing/sheetSet.ts', 'packages/barocss-cad-model/src/io/pdf.ts'],
@@ -47,8 +47,10 @@ const f = await createFlow({ name: 'drawing-sheets', envFrozen: 'DRAWING_SHEETS_
 await f.run(async () => {
   const fixture = resolve(f.app, 'test/fixtures/bracket.bcad');
   const sheetReady = () => f.page.waitForFunction(() => !!window.__studioDrawing?.() && !!document.querySelector('svg[aria-label="Drawing sheet"]'), null, { timeout: 60000 });
-  const enterDrawing = async () => { if (!(await f.page.locator(SHEET).count())) await f.page.click('.mode button:text-is("Drawing")'); await sheetReady(); };
+  const enterDrawing = async () => { if (!(await f.page.locator(SHEET).count())) await f.page.getByRole('button', { name: 'Draw', exact: true }).click(); await sheetReady(); };
+  const inspectorTab = name => f.page.getByRole('complementary', { name: 'Drawing settings' }).getByRole('tab', { name, exact: true }).click();
   const download = async (name, label, ext) => {
+    await inspectorTab('Export');
     const [dl] = await Promise.all([f.page.waitForEvent('download', { timeout: 30000 }), f.page.getByRole('button', { name, exact: true }).click()]);
     const file = join(f.output, `${label}.${ext}`); await dl.saveAs(file); return readFile(file, ext === 'pdf' ? 'latin1' : 'utf8');
   };
@@ -56,10 +58,12 @@ await f.run(async () => {
   const tab = name => f.page.getByRole('tablist', { name: 'Sheets', exact: true }).getByRole('tab').filter({ hasText: name }).first();
 
   await f.newPage(); f.phase = 'open, drawing, auto-dimension'; await f.openFile(fixture, 2); await enterDrawing(); const original = await f.doc();
+  await inspectorTab('Inspect');
   await edit(() => f.page.getByRole('button', { name: 'Auto-dimension', exact: true }).click());
 
   f.phase = 'add sheet 2, move the top view'; const twoSheets = await edit(() => f.page.getByRole('button', { name: 'Add sheet', exact: true }).click());
   assert.equal(twoSheets.drawing.sheets?.length, 1, 'one sheet after the first');
+  await inspectorTab('Sheet');
   const panel = f.page.locator('details[aria-label="Sheets"]'); if (!(await panel.evaluate(e => e.open))) await panel.locator('summary').first().click();
   const moved = await edit(() => f.page.getByLabel('Move Top view to sheet', { exact: true }).selectOption('2'));
   assert.deepEqual(moved.drawing.sheets[0].views, ['top']); assert.deepEqual(moved.nodes, original.nodes, 'the model never changes'); await f.snapshot('02-sheet2');

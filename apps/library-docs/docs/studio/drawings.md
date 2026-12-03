@@ -431,7 +431,7 @@ layout, issues — applies to the sheet shown, and each edit is one undo step.
   section that is not removed are refused with `DRAWING_OPTIONS`, in words that name the sheet and the view. The tool's own
   description is only a short hint, so use `describe` on the tool for the shape above.
 - Not yet: tables and balloons on a later sheet, a sheet-1 entry in the list, reordering sheets, an
-  all-sheets DXF, and a different title block on later sheets. Also `pdfTextMode` (`text` default vs `outlines`) selects between selectable Type 1 Helvetica PDF text (which prints unsupported glyphs as `?`) and outline strokes.
+  all-sheets DXF, and a different title block on later sheets. Also `pdfTextMode` (`text` default vs `outline`) selects between selectable Type 1 Helvetica PDF text (which prints unsupported glyphs as `?`) and single-stroke outline glyph paths (printable ASCII and core engineering/punctuation symbols, with unsupported characters drawn as fallback boxes).
 
 ## Issues
 
