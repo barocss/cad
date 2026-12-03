@@ -107,7 +107,7 @@ test('shuffled setback stations edit the radius at the displayed coordinates', (
   const [x, y, z] = node.radii;
   const shuffled = { ...doc, nodes: [...doc.nodes.slice(0, 2), { ...node, radii: [z, x, y] }] };
   const fields = editFields(shuffled.nodes, 2);
-  const field = fields.find(candidate => candidate.label === 'Radius at (20, 20, 10)');
+  const field = fields.find(candidate => candidate.label === 'Radius at 20, 20, 10');
   assert.ok(field?.kind === 'number', fields.map(candidate => candidate.label).join(', '));
   assert.equal(field.get(shuffled.nodes), 4);
   const nodes = field.set(shuffled.nodes, 3.5), edited = nodes[2];

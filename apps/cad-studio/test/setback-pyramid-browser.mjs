@@ -100,7 +100,10 @@ await f.run(async () => {
   await openFixture(cube, 'cube-shuffled');
   const before = await checkCurrent('cube-before', cube, 10);
   await f.openFeatureEditor(2, 'shuffled cube radius');
-  const radiusLabel = 'Radius at (20, 20, 10)';
+  const radiusLabel = 'Radius at 20, 20, 10';
+  for (const point of cube.nodes[2].radii) {
+    await f.editor().getByText('Radius at ' + point.at.join(', '), { exact: true }).waitFor({ state: 'visible' });
+  }
   const field = f.editor().getByLabel(radiusLabel, { exact: true });
   assert.equal(Number(await field.inputValue()), 4);
   await field.fill('3.5');
