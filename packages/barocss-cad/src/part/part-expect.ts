@@ -110,7 +110,8 @@ export function edgeSignatures(brep: Brep): Map<string, Sig> {
 }
 
 /** Each face name's signature on a body: planar or curved, its area centroid and normal over its tessellation, its radius. */
-export function faceSignatures(brep: Brep, nativePlanar = false): Map<string, Sig> {
+export function faceSignatures(brep: Brep, nativePlanar = false, logicalFaces?: ReadonlyMap<string, { readonly name: string }>): Map<string, Sig> {
+  const groupAreas = new Map<string, number>();
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 }), byId = new Map(brep.faces.map(f => [f.id, f])), P = mesh.positions, out = new Map<string, Sig>();
   for (const mf of mesh.faces) {
     const face = byId.get(mf.faceId); if (!face?.name) continue;
@@ -126,6 +127,21 @@ export function faceSignatures(brep: Brep, nativePlanar = false): Map<string, Si
     const nl = Math.hypot(n[0], n[1], n[2]) || 1;
     const radius = planar || mf.kind === 'facet' ? undefined : radiusOf(face);
     const sig: Sig = { kind: planar ? 'plane' : 'curved', at: (area > 0 ? c.map(x => x / area) : [P[3 * mf.vertexOffset], P[3 * mf.vertexOffset + 1], P[3 * mf.vertexOffset + 2]]) as unknown as Point, dir: draftedPlane ?? (planar ? [n[0] / nl, n[1] / nl, n[2] / nl] : null), ...(radius !== undefined ? { radius } : {}) };
+    if (logicalFaces) {
+      // Studio stores the centroid of the selected logical face. Its adjacent native pieces share
+      // one support and contribute area to that centroid. They are not alternative references.
+      const name = logicalFaces.get(face.id)!.name;
+      const previous = out.get(name);
+      const total = (groupAreas.get(name) ?? 0) + area;
+      if (previous && total > 0) {
+        const fraction = area / total;
+        const blend = (axis: number) => previous.at[axis] + fraction * (sig.at[axis] - previous.at[axis]);
+        sig.at = [blend(0), blend(1), blend(2)];
+      }
+      out.set(name, sig);
+      groupAreas.set(name, total);
+      continue;
+    }
     // (Under its name, and its base name as the display shows a face numbered #k when it is the only one.)
     for (const name of face.name.split('+')) { out.set(name, sig); const base = name.replace(/#\d+$/, ''); if (!out.has(base)) out.set(base, sig); }
   }
@@ -149,8 +165,8 @@ function radiusOf(face: BrepFace): number | undefined {
  * expectation, or (b) another one alike it is clearly nearer the expectation (at half the named one's distance or less).
  * A name not on the body is left to the feature's own refusal.
  */
-export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edges: boolean, kind: string, fail: (code: CadPartErrorCode, detail: string) => never): void {
-  const sigs = edges ? edgeSignatures(brep) : faceSignatures(brep, kind === 'offset-face' || kind === 'replace-face' || kind === 'transform-face'), what = edges ? 'edge' : 'face';
+export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edges: boolean, kind: string, fail: (code: CadPartErrorCode, detail: string) => never, logicalFaces?: ReadonlyMap<string, { readonly name: string }>): void {
+  const sigs = edges ? edgeSignatures(brep) : faceSignatures(brep, kind === 'offset-face' || kind === 'replace-face' || kind === 'transform-face', logicalFaces), what = edges ? 'edge' : 'face';
   for (const [name, old] of expect) {
     const now = sigs.get(name); if (!now) continue;
     if (!alike(old, now, edges)) fail('REFERENCE', moved(kind, what, name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way'));

@@ -60,11 +60,14 @@ function logicalSignaturesFromDisplayFaces(faces: readonly DisplayFace[]): {
       names.push(name);
       sigs[name] = sig;
     } else {
-      // Combine area across split non-merged display faces carrying the same logical name.
+      // Preserve the centroid of the whole logical face when its members span display faces.
       const prev = sigs[name]!;
+      const area = prev.s + sig.s;
+      const centroid = (axis: number) => prev.p[axis]! + (sig.p[axis]! - prev.p[axis]!) * (sig.s / area);
       sigs[name] = {
         ...prev,
-        s: prev.s + sig.s,
+        p: [centroid(0), centroid(1), centroid(2)],
+        s: area,
         n: (prev.n ?? 1) + (sig.n ?? 1),
       };
     }

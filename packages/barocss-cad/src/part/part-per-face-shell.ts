@@ -139,7 +139,7 @@ export function perFaceShellOperation(
 
   return () => {
     const worldBrep = brepOf(part, f.target);
-    if (expect) checkExpected(worldBrep, expect, false, 'shell-walls', fail);
+    if (expect) checkExpected(worldBrep, expect, false, 'shell-walls', fail, groupLogicalFaces(worldBrep).faceToGroup);
 
     // Unwrap pure rigid / uniform-scaled placed boxes so all 0..4 box openings reuse exact cardinal construction!
     const moved = unwrapMovedAffine(part);

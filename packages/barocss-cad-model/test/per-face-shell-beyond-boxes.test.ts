@@ -299,3 +299,35 @@ test('upstream geometry rematch updates both open and walls keys in shell-walls 
   const legacyAllowed = new Set(['kind', 'parent', 'opening', 'secondOpening', 'thirdOpening', 'fourthOpening', 'walls', 'id', 'suppressed', 'held', 'rematched', 'sigs', 'made']);
   assert.ok(Object.keys(built.nodes[2]).some(k => !legacyAllowed.has(k)), 'version 2 shell-walls must carry fields rejected by pre-#800 readers');
 });
+
+test('a closed Shell rebuilds the signed logical wall of a notched block after Save/Open', () => {
+  const doc = docOf([
+    { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+    { id: 'n1', kind: 'extrude', sketch: 0, height: 30 },
+    { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [15, 15], max: [40, 40] },
+    { id: 'n3', kind: 'extrude', sketch: 2, from: 15, height: 25 },
+    { id: 'n4', kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' } },
+  ], { outputs: { b4: { node: 4, side: 'solid' } } });
+  const stock = evaluateDoc(doc, 1);
+  assert.ok(stock.ok);
+  const shell = commandById('shell')!;
+  const ctx = { doc, bodies: stock.bodies, selection: { bodies: [0], edges: [], faces: [] } };
+  const values = patchValues(shell, ctx, shell.defaults!(ctx), { t: 1, wallMode: 'per-face' });
+  const built = shell.build!(ctx, { ...values, join: 'sharp', [perFaceWallKey('n3.bottom')]: 2 });
+  const opened = readStudioDoc(JSON.stringify(built));
+  assert.ok('doc' in opened);
+  const feature = opened.doc.nodes[5];
+  assert.ok(feature.kind === 'shell-walls' && 'version' in feature && feature.version === 2);
+  const back = feature.sigs['n1.side2'];
+  near(back.s, 675);
+  [12.5, 30, 12.5].forEach((value, i) => near(back.p[i], value));
+  const result = evaluateDoc(opened.doc, 2);
+  assert.ok(result.ok, result.ok ? '' : result.error.detail);
+  near(result.bodies[0]?.volume, 5273);
+
+  // The parallel notch wall is another logical face with its own material boundary.
+  const moved = { ...feature, sigs: { ...feature.sigs, 'n1.side2': feature.sigs['n3.side0'] } };
+  const refused = evaluateDoc({ ...opened.doc, nodes: [...opened.doc.nodes.slice(0, 5), moved] }, 3);
+  assert.ok(!refused.ok);
+  assert.match(refused.error.detail, /REFERENCE_MOVED.*n1\.side2/);
+});
