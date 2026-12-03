@@ -330,6 +330,16 @@ test('a 0.1 mm end cap blocks the specified passage after exact STEP reimport', 
   assert.ok(Math.abs(mh1.passage.overlapVolumeMM3 - capVolume) < 1e-8);
   assert.deepEqual(blocked.mountingHoles.slice(1).map(h => h.passage.status), ['pass', 'pass', 'pass']);
 
+  // Moving only MH1's probe into the open MH2 bore must not clear MH1.
+  const redirected = check(spec.mountingHoles.map((h, i) => i ? h : {
+    ...h, passage: { ...h.passage!, centerBoardMM: [46, 4] },
+  }));
+  assert.equal(redirected.summary.holesPass, 4);
+  assert.deepEqual(redirected.mountingHoles[0].pcbCenterMM, [51, 34]);
+  assert.equal(redirected.fitStatus, 'untested');
+  assert.equal(redirected.mountingHoles[0].passage.status, 'untested');
+  assert.deepEqual(redirected.mountingHoles.slice(1).map(h => h.passage.status), ['pass', 'pass', 'pass']);
+
   const meshBodies = new Map(evaluated.instanceBodies);
   meshBodies.set(pcb.id, meshBodies.get(pcb.id)!.map(body => ({
     ...body, volumeBasis: { method: 'tessellated', bound: 0.1 }, areaBasis: 'display mesh',

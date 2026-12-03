@@ -967,7 +967,7 @@ function boardPassageGeometry(pose: StepPlacement | null, world: readonly Brep[]
   try {
     const solids = world.map(solid => transformBrep(solid, { matrix, offset }));
     const bounds = solids.map(brepEnclosingBounds);
-    return { solids, bottom: Math.min(...bounds.map(b => b.min[2])), top: Math.max(...bounds.map(b => b.max[2])) };
+    return { solids, pose, bottom: Math.min(...bounds.map(b => b.min[2])), top: Math.max(...bounds.map(b => b.max[2])) };
   } catch {
     return null;
   }
@@ -976,9 +976,22 @@ function boardPassageGeometry(pose: StepPlacement | null, world: readonly Brep[]
 function checkMountingPassage(
   envelope: MountingPassageEnvelope | undefined,
   geometry: ReturnType<typeof boardPassageGeometry>,
+  matchedWorldCenter: readonly [number, number] | undefined,
 ): MountingPassageResult {
   if (!envelope) return { status: 'not-requested' };
   if (!geometry) return { status: 'untested', reason: 'Exact placed board solid unavailable.' };
+  const { matrix: m, offset: t } = geometry.pose;
+  // The alignment matcher returns centers of vertical world-space bores. Transform its
+  // actual match into board XY. A tilted board needs an axis match the matcher cannot supply.
+  if (!matchedWorldCenter || Math.hypot(m[2], m[5]) > 1e-8) {
+    return { status: 'untested', reason: 'Matched board bore axis unavailable.' };
+  }
+  const dx = matchedWorldCenter[0] - t[0], dy = matchedWorldCenter[1] - t[1];
+  const boardX = m[0] * dx + m[3] * dy;
+  const boardY = m[1] * dx + m[4] * dy;
+  if (Math.hypot(boardX - envelope.centerBoardMM[0], boardY - envelope.centerBoardMM[1]) > 1e-6) {
+    return { status: 'untested', reason: 'Passage center does not match the assigned board bore.' };
+  }
   const [bottom, top] = envelope.zSpanBoardMM;
   if (Math.abs(bottom - geometry.bottom) > 1e-6 || Math.abs(top - geometry.top) > 1e-6) {
     return { status: 'untested', reason: 'Declared passage ends do not match the board faces.' };
@@ -1260,7 +1273,7 @@ export function checkPcbEnclosureFit(
     boardHasUnsupportedCurvedBore,
     boardSupported,
   ).map((hole, i) => {
-    const passage = checkMountingPassage(fitSpec.mountingHoles[i].passage, geometry);
+    const passage = checkMountingPassage(fitSpec.mountingHoles[i].passage, geometry, hole.pcbCenterMM);
     if (passage.status === 'untested') untestedReasons.push(`${hole.id} passage: ${passage.reason}`);
     return { ...hole, passage };
   });
