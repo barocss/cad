@@ -31,6 +31,7 @@ export {
 } from './engine/stepAssembly';
 export {
   parsePcbStepManifest,
+  pcbPopulationManifestProblem,
   hasImportedStepAssembly,
   extractVerticalCircularBores,
   extractVerticalCircularBosses,
@@ -78,6 +79,7 @@ export {
 export {
   resolvePcbTargetInDoc,
   computePcbBoardContentKey,
+  computePcbFitBoardKey,
   computePcbFitSpecKey,
   createPcbFitInspectionLedger,
   recordPcbFitInspection,

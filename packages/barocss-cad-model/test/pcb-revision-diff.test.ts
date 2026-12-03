@@ -395,7 +395,7 @@ test('applyPcbRevisionReplacement invalidates stale fit ledger, preserves enclos
   assert.equal(fitReloaded.fitLabel, 'FIT FAIL');
   assert.equal(fitReloaded.summary.holesPass, 3);
 
-  // Compatible Rev 2b (ref-board-v2-fit-pass.step): invalidates stale first -> re-check passes!
+  // Passing geometry alone cannot establish which components should be present.
   const candidatePass = importStepDoc(REVISION_DIR, 'ref-board-v2-fit-pass.step', '2.1-pass');
   const replacedPass = applyPcbRevisionReplacement({
     currentDoc: docA,
@@ -410,7 +410,45 @@ test('applyPcbRevisionReplacement invalidates stale fit ledger, preserves enclos
     true,
   );
   const fitPass2 = checkPcbEnclosureFit(replacedPass.doc, evaluateAssembly(replacedPass.doc), fitSpec, manifestA);
-  assert.equal(fitPass2.fitStatus, 'pass');
-  assert.equal(fitPass2.fitLabel, 'FIT PASS');
+  assert.equal(fitPass2.fitStatus, 'untested');
+  assert.match(fitPass2.untestedReasons.join(' '), /completeness unknown/);
   assert.ok((fitPass2.lidClearance.clearanceMM ?? -Infinity) >= 2.15);
+});
+
+test('replacement pairs the population manifest with revision 2b across re-check and native Open', async () => {
+  const currentDoc = await loadBcad();
+  const candidateDoc = importStepDoc(REVISION_DIR, 'ref-board-v2-fit-pass.step');
+  const fitSpec = loadFitSpec();
+  const manifest = loadManifest(KICAD_DIR, 'ref-board-v1.manifest.json');
+  const dnp = loadManifest(REVISION_DIR, 'ref-board-v2.manifest.json');
+  const populated = {
+    ...dnp,
+    components: dnp.components.map(c => c.refdes === 'J2' ? { ...c, populated: true, dnp: false } : c),
+  };
+  const input = { currentDoc, candidateDoc, fitSpec, manifest, candidateRevision: '2b' };
+  for (const incompatible of [
+    manifest,
+    { ...dnp, board: { ...dnp.board, productId: 'different-board' } },
+    { ...dnp, specimen: { ...dnp.specimen, populationRevisions: ['3'] } },
+  ]) {
+    assert.equal(comparePcbRevisions({ ...input, candidateManifest: incompatible }).canApply, false);
+    assert.throws(() => applyPcbRevisionReplacement({ ...input, candidateManifest: incompatible }));
+  }
+
+  let ledger = createPcbFitInspectionLedger();
+  for (const candidateManifest of [dnp, populated, null]) {
+    const applied = applyPcbRevisionReplacement({ ...input, candidateManifest });
+    const opened = await readStudioWorkingCopy(encodeStudioFile(applied.doc));
+    assert.ok(!('error' in opened));
+    for (const doc of [applied.doc, opened.doc]) {
+      const report = checkPcbEnclosureFit(doc, evaluateAssembly(doc), fitSpec, manifest);
+      assert.equal(report.fitStatus, candidateManifest === dnp ? 'pass' : 'untested');
+      assert.deepEqual(report.missingManifestComponents, candidateManifest === populated ? ['J2'] : []);
+      assert.equal(report.summary.holesPass, 4);
+      assert.equal(doc.pcbFitBinding?.revision, '2b');
+      assert.deepEqual(doc.pcbFitBinding?.manifest, candidateManifest);
+      if (candidateManifest === dnp) ledger = recordPcbFitInspection(ledger, doc, fitSpec, report);
+      else assert.equal(resolvePcbFitValidity(ledger, doc, fitSpec).stale, true);
+    }
+  }
 });

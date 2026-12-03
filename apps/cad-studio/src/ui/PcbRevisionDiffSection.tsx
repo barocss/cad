@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type { PcbRevisionDiffReport, PcbRevisionResolution } from '@barocss/cad-model/assembly';
 import { fmt } from '@barocss/cad-model/doc';
 import type { PcbRevisionCandidate } from '../app/controllers/usePcbRevisionController';
@@ -9,6 +10,7 @@ interface Props {
   readonly resolution: PcbRevisionResolution;
   readonly diff: PcbRevisionDiffReport | null;
   readonly placedBusy: boolean;
+  readonly onLoadManifest?: (file: File | null) => void;
   readonly onClear: () => void;
   readonly onSelectTarget?: (targetInstanceId: string) => void;
   readonly onConfirmOriginOffset?: (offsetMM: readonly [number, number, number]) => void;
@@ -40,12 +42,14 @@ export function PcbRevisionDiffSection({
   diff,
   placedBusy,
   onClear,
+  onLoadManifest,
   onSelectTarget,
   onConfirmOriginOffset,
   onSetComponentIdentity,
   onClearResolution,
   onApply,
 }: Props) {
+  const manifestInput = useRef<HTMLInputElement>(null);
   if (!candidate && !diff && !busy && !error) return null;
 
   const pill = revStatusPill(busy, diff);
@@ -86,6 +90,27 @@ export function PcbRevisionDiffSection({
           {candidate ? <b>{candidate.fileName}</b> : null}
           {diff ? ` · Rev ${diff.revisionFrom} → ${diff.revisionTo}` : null}
           {diff?.targetInstanceId ? ` · Target: ${diff.targetInstanceId}` : null}
+        </div>
+      )}
+
+      {candidate && onLoadManifest && (
+        <div className="small">
+          <button type="button" className="ghost small" disabled={busy} onClick={() => manifestInput.current?.click()}>
+            {candidate.candidateManifest ? 'Replace candidate manifest…' : 'Load candidate manifest…'}
+          </button>
+          <input ref={manifestInput} hidden type="file" accept=".json,application/json"
+            aria-label={`Load Rev ${candidate.revisionLabel} population manifest`} data-testid="pcb-rev-manifest-input"
+            onChange={e => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) onLoadManifest(file);
+            }} />
+          <div data-testid="pcb-rev-population">
+            Rev {candidate.revisionLabel} · {candidate.candidateManifest?.specimen.id ?? 'Component completeness unknown'}
+            {(candidate.candidateManifest || error) && (
+              <button type="button" className="ghost small" onClick={() => onLoadManifest(null)}>Clear</button>
+            )}
+          </div>
         </div>
       )}
 
@@ -283,7 +308,7 @@ export function PcbRevisionDiffSection({
             type="button"
             className="primary"
             data-testid="pcb-rev-apply"
-            disabled={placedBusy || busy || !diff || diff.blocked || !diff.canApply}
+            disabled={placedBusy || busy || Boolean(error) || !diff || diff.blocked || !diff.canApply}
             onClick={onApply}
           >
             Replace board
