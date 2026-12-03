@@ -243,6 +243,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       target: ref(node.parent),
       faces: [...node.faces],
       mode: node.mode,
+      ...(node.distance !== undefined ? { distance: node.distance } : {}),
       ...(node.offset !== undefined ? { offset: [...node.offset] as [Dim, Dim, Dim] } : {}),
       ...(node.pivot !== undefined ? { pivot: [...node.pivot] as [Dim, Dim, Dim] } : {}),
       ...(node.axis !== undefined ? { axis: Array.isArray(node.axis) ? [...node.axis] as [Dim, Dim, Dim] : node.axis } : {}),

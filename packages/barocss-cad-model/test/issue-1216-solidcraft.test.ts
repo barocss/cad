@@ -155,3 +155,45 @@ test('cad-model thread: 90 deg flankAngle, toleranceClass, and startOffset via S
   assert.ok(fields.some(f => f.key === 'flankAngle'));
   assert.ok(fields.some(f => f.key === 'startOffset'));
 });
+
+test('adjacent normal offset moves the two supports and extends their native trims', async () => {
+  const doc = part('stock').box({ w: 20, d: 12, h: 8 }).doc;
+  const original = structuredClone(doc);
+  const { body, brep: stock } = strictFirstBrep(doc, 'stock');
+  const faces = body.mesh.faces;
+  const top = faces.findIndex(f => f.normal[2] > .99);
+  const end = faces.findIndex(f => f.normal[0] > .99);
+  const ctx = { doc, bodies: [body], selection: { faces: [top, end].map(face => ({ body: 0, face })), edges: [], bodies: [] } };
+  const command = commandById('transform-face')!;
+  for (const distance of [2, -2]) {
+    const changed = command.build!(ctx, { mode: 'normal-offset', distance });
+    const feature = changed.nodes.at(-1)!;
+    assert.ok(feature.kind === 'transform-face');
+    assert.deepEqual(feature.parent, { node: 1, side: 'solid' });
+    assert.deepEqual(feature.faces, [faces[top].nativePlaneName, faces[end].nativePlaneName]);
+    assert.deepEqual(Object.keys(feature.sigs ?? {}).sort(), [...feature.faces].sort());
+    const opened = await readStudioFile(encodeStudioFile(changed));
+    assert.ok('doc' in opened);
+    assert.deepEqual(opened.doc.nodes, changed.nodes);
+    const result = strictFirstBrep(opened.doc, 'reopened offset');
+    assert.ok(result.brep.lineage?.entries.some(entry => entry.opId === feature.id && entry.opKind === 'transform-face'));
+    assert.ok(result.brep.coedges.every(co => co.pcurve));
+    assert.ok(Math.abs(result.body.volume! - (20 + distance) * 12 * (8 + distance)) < 1e-7);
+    const hi = body.mesh.bounds.max;
+    for (const vertex of stock.vertices) {
+      const [x, y, z] = vertex.point;
+      const expected = [x === hi[0] ? x + distance : x, y, z === hi[2] ? z + distance : z];
+      const actual = result.brep.vertices.find(v => v.id === vertex.id)!.point;
+      assert.ok(actual.every((p, k) => Math.abs(p - expected[k]) < 1e-7));
+    }
+    for (const key of ['faces', 'edges', 'coedges', 'loops'] as const) {
+      assert.deepEqual(result.brep[key].map(x => x.id), stock[key].map(x => x.id));
+    }
+  }
+  const values = { mode: 'normal-offset', distance: 2 };
+  assert.throws(() => command.build!({ ...ctx, bodies: [body, body] }, values), /individually named/);
+  const bottom = faces.findIndex(f => f.normal[2] < -.99);
+  const opposite = command.build!({ ...ctx, selection: { ...ctx.selection, faces: [top, bottom].map(face => ({ body: 0, face })) } }, values);
+  assert.equal(evaluateDoc(opposite, 1).ok, false);
+  assert.deepEqual(doc, original);
+});

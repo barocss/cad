@@ -40,7 +40,10 @@ export function transformFaceOperation(
   }
 
   let spec: TransformFaceSpec;
-  if (f.mode === 'translate') {
+  if (f.mode === 'normal-offset') {
+    if (f.distance === undefined) return fail('INPUT', 'normal offset requires distance');
+    spec = { faces, mode: f.mode, distance: dim(f.distance, 'distance') };
+  } else if (f.mode === 'translate') {
     if (f.offset === undefined) return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode="translate" requires offset: [dx, dy, dz]');
     const offset = xyz(f.offset, 'offset') as Point;
     spec = { faces, mode: 'translate', offset };
@@ -59,7 +62,7 @@ export function transformFaceOperation(
     }
     spec = { faces, mode: 'rotate', pivot, axis, angle };
   } else {
-    return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode must be "translate" or "rotate"');
+    return fail('INPUT', '[TRANSFORM_FACE_INPUT] transform-face mode must be "translate", "rotate", or "normal-offset"');
   }
 
   const [part] = target;

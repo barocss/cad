@@ -4,7 +4,7 @@ import { refusal } from '../engine/refusal';
 import type { Command, Ctx } from './commands';
 import { refOf } from './bodyRef';
 
-const SELECT_REASON = 'Select one or more faces of one solid body to translate or rotate.';
+const SELECT_REASON = 'Select one or more faces of one solid body to transform.';
 
 function selectedFaceNames(ctx: Ctx) {
   const { faces, edges, bodies, sketches, vertices, profileRegions } = ctx.selection;
@@ -30,14 +30,15 @@ export const transformFaceCommand: Command = {
   label: 'Transform face',
   icon: 'cad-offset-face',
   group: 'modify',
-  hint: 'Translate or rotate one or more selected solid faces about a pivot and axis, re-intersecting adjacent faces.',
+  hint: 'Move or rotate selected faces, or offset two adjacent planes along their normals.',
   keywords: 'transform face move rotate tilt slant offset direct edit',
   available: ctx => selectedFaceNames(ctx) ? { ok: true } : { ok: false, reason: SELECT_REASON },
   fields: () => [
-    { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'translate', label: 'Translate' }, { value: 'rotate', label: 'Rotate' }] },
-    { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode !== 'rotate' },
-    { key: 'dy', label: 'Offset Y', kind: 'mm', step: 1, when: v => v.mode !== 'rotate' },
-    { key: 'dz', label: 'Offset Z', kind: 'mm', step: 1, when: v => v.mode !== 'rotate' },
+    { key: 'mode', label: 'Mode', kind: 'choice', options: [{ value: 'translate', label: 'Translate' }, { value: 'rotate', label: 'Rotate' }, { value: 'normal-offset', label: 'Normal offset' }] },
+    { key: 'distance', label: 'Normal distance', kind: 'mm', step: 1, when: v => v.mode === 'normal-offset' },
+    { key: 'dx', label: 'Offset X', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
+    { key: 'dy', label: 'Offset Y', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
+    { key: 'dz', label: 'Offset Z', kind: 'mm', step: 1, when: v => v.mode === 'translate' },
     { key: 'px', label: 'Pivot X', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
     { key: 'py', label: 'Pivot Y', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
     { key: 'pz', label: 'Pivot Z', kind: 'mm', step: 1, when: v => v.mode === 'rotate' },
@@ -51,6 +52,7 @@ export const transformFaceCommand: Command = {
     const first = picked ? picked.body.mesh.faces[ctx.selection.faces[0].face]?.centroid : undefined;
     return {
       mode: 'translate',
+      distance: 2,
       dx: 0, dy: 0, dz: 5,
       px: first ? +first[0].toFixed(3) : 0,
       py: first ? +first[1].toFixed(3) : 0,
@@ -66,6 +68,22 @@ export const transformFaceCommand: Command = {
   build: (ctx, v) => {
     const picked = selectedFaceNames(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', SELECT_REASON);
+    if (v.mode === 'normal-offset') {
+      const targets = ctx.selection.faces.map(pick => picked.body.mesh.faces[pick.face]);
+      const parent = picked.body.ref;
+      if (!parent || parent.side !== 'solid') throw refusal('BAD_REFERENCE', 'Select two planes owned by one solid.');
+      const owners = ctx.bodies.filter(body => {
+        const ref = refOf(body);
+        return ref.node === parent.node && ref.side === parent.side;
+      });
+      if (targets.length !== 2 || picked.names.length !== 2 || targets.some(face => face.facet || face.exact?.kind !== 'plane' || face.nativePlaneName !== face.name || face.name.includes('+'))
+        || owners.length !== 1) {
+        throw refusal('BAD_REFERENCE', 'Select two individually named planar faces on one solid.');
+      }
+      const distance = Number(v.distance);
+      if (!Number.isFinite(distance) || distance === 0) throw refusal('VALUE', 'Enter a finite nonzero normal distance.');
+      return captureSignatures(withNode(ctx.doc, { kind: 'transform-face', parent, faces: picked.names, mode: 'normal-offset', distance }), ctx.bodies);
+    }
     const mode = v.mode === 'rotate' ? 'rotate' : 'translate';
     if (mode === 'translate') {
       const offset: [number, number, number] = [Number(v.dx ?? 0), Number(v.dy ?? 0), Number(v.dz ?? 0)];
