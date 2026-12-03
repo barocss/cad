@@ -9,16 +9,18 @@ const pins = [
   'apps/cad-studio/src/ui/ChatPanel.tsx', 'packages/barocss-cad-model/src/chat/browserProposalTargets.ts',
   'packages/barocss-cad-model/src/chat/tools.ts', 'packages/barocss-cad-model/src/chat/part/proposals.ts',
 ];
+const boxGrantLifetime = process.argv.includes('--box-grant-lifetime');
 const firstBox = process.argv.includes('--box');
 const cylinderEdit = process.argv.includes('--cylinder');
 const firstCylinder = process.argv.includes('--first-cylinder');
 const axialHole = process.argv.includes('--hole');
 const f = await createFlow({
-  name: axialHole ? 'browser-hole-proposal' : firstBox ? 'browser-box-proposal' :
+  name: boxGrantLifetime ? 'browser-box-grant-lifetime' : axialHole ? 'browser-hole-proposal' : firstBox ? 'browser-box-proposal' :
     firstCylinder || cylinderEdit ? 'browser-cylinder-proposal' : 'browser-extrude-proposal',
   output: process.argv[2], envFrozen: 'BROWSER_EXTRUDE_FROZEN',
   initialFiles: pins, requiredFrozen: pins,
-  qualification: 'Call a real browser WebMCP tool and verify native Studio preview, rejection, approval, history and project persistence.',
+  studioOriginOnly: boxGrantLifetime,
+  qualification: boxGrantLifetime ? 'Refuse stale, expired, cancelled and cross-document first Box calls.' : 'Call a real browser WebMCP tool and verify native Studio preview, rejection, approval, history and project persistence.',
   limits: ['First Box, first Cylinder, standalone Extrude height change or centred through Hole with WebMCP testing flags in desktop Chrome.'],
   async createContext(options) {
     if (!f.browser) {
@@ -95,7 +97,7 @@ function holdNextAgentReply() {
     configurable: true, get: handler.get,
     set(listener) {
       handler.set.call(this, listener && function (event) {
-        if (target?.worker === this && target.id === event.data?.id) {
+        if (target?.worker === this && target.id === event.data?.id && event.data.result) {
           target = undefined;
           held = { ok: event.data.result.ok, deliver: () => listener.call(this, event) };
         } else listener.call(this, event);
@@ -150,6 +152,79 @@ async function assertBox(height) {
   const [body] = (await f.bodies()).bodies;
   assert.equal(body.key, 'b1');
   assert.ok(Math.abs(body.volume - 80 * 50 * height) < 1e-7);
+}
+
+async function verifyBoxGrantLifetime() {
+  await f.newPage();
+  async function toolbar(name) {
+    if (await button(name).isVisible()) return button(name).click();
+    await button('More tools').click();
+    await f.page.getByRole('menuitem', { name, exact: true }).click();
+  }
+  await toolbar('New part');
+  await f.page.waitForFunction(() => window.__studioDoc?.nodes.length === 0);
+  await f.ready();
+  const empty = await f.doc();
+  if (!await chat().isVisible()) await toolbar('AI Copilot');
+  assert.equal(await chat().getByLabel('Autonomy', { exact: true }).inputValue(), '2');
+  const dialog = f.page.getByRole('dialog', { name: 'Chat integrations' });
+  const grant = button('Allow one browser Box proposal', dialog);
+  async function integrations() {
+    if (!await dialog.isVisible()) await button('Integrations', chat()).click();
+  }
+  async function shareEmpty() {
+    await integrations();
+    await button('Share part summary and plane measurements with browser tools', dialog).click();
+    await toolsReady(summaryName, true);
+    return invoke(await getTool(summaryName));
+  }
+  const source = await shareEmpty();
+  async function allowBox() {
+    await grant.click();
+    await toolsReady(boxName, true);
+    return getTool(boxName);
+  }
+  async function stillEmpty() {
+    await f.same(empty);
+    assert.equal((await f.bodies()).bodies.length, 0);
+  }
+  const args = { width: 80, depth: 50, height: 10, expectedRevision: source.revision };
+  const tool = await allowBox();
+  f.phase = 'Stale first Box revision';
+  assert.equal((await invoke(tool, { ...args, expectedRevision: '0'.repeat(16) })).error.code, 'stale_part');
+  await stillEmpty();
+  f.phase = 'Real first Box evaluation deadline';
+  const started = performance.now();
+  await holdProposal(tool, args);
+  await f.snapshot('01-first-box-evaluating');
+  const timeout = await f.page.evaluate(() => window.__browserExtrudeCheck.pending);
+  const elapsedMs = Math.round(performance.now() - started);
+  assert.equal(timeout.error.code, 'proposal_timeout');
+  assert.ok(elapsedMs >= 30000);
+  await f.page.evaluate(() => window.__browserExtrudeCheck.release());
+  await stillEmpty();
+  f.phase = 'Cancel retry on the unspent grant';
+  await holdProposal(tool, args);
+  await grant.filter({ hasText: 'Evaluating…' }).click();
+  await toolsReady(boxName, false);
+  const cancelled = await releaseProposal();
+  await assert.rejects(invoke(tool, args));
+  await stillEmpty();
+  f.phase = 'Open a different empty file during evaluation';
+  const renewed = await allowBox();
+  await holdProposal(renewed, args);
+  await open(empty, 'other-empty-part.bcad');
+  await toolsReady(boxName, false);
+  await toolsReady(summaryName, false);
+  const afterOpen = await releaseProposal();
+  await assert.rejects(invoke(renewed, args));
+  await stillEmpty();
+  assert.equal((await shareEmpty()).revision, source.revision);
+  await toolsReady(boxName, false);
+  await f.snapshot('02-other-empty-part');
+  f.report.observations.push({ actor: 'Playwright operated Studio controls', approvals: 0,
+    chrome: f.browser.version(), node: process.version, revision: source.revision,
+    stale: 'stale_part', timeout: timeout.error.code, elapsedMs, cancelled, afterOpen });
 }
 
 async function verifyFirstBox() {
@@ -484,7 +559,7 @@ async function verifyAxialHole() {
   f.report.observations.push({ chrome: f.browser.version(), original: summary, staged, reopened });
 }
 
-await f.run(axialHole ? verifyAxialHole : firstBox ? verifyFirstBox : firstCylinder || cylinderEdit ? verifyCylinder : async () => {
+await f.run(boxGrantLifetime ? verifyBoxGrantLifetime : axialHole ? verifyAxialHole : firstBox ? verifyFirstBox : firstCylinder || cylinderEdit ? verifyCylinder : async () => {
   const original = box(10);
   await f.newPage();
   await open(original);
