@@ -7,12 +7,13 @@
     "dev": "vitepress dev docs",
     "build": "vitepress build docs",
     "preview": "vitepress preview docs",
-    "check:docs": "node scripts/check-docs.mjs",
+    "check:docs": "node scripts/check-docs.mjs && node --test scripts/llms-links.test.mjs",
     "generate:llms": "node scripts/generate-llms.mjs",
     "capture": "node scripts/capture.mjs",
     "test:samples": "node samples/run.mjs"
   },
   "devDependencies": {
+    "@lezer/markdown": "^1.6.3",
     "vitepress": "^1.6.4"
   }
 }
