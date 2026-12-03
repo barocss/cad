@@ -71,7 +71,7 @@ function StudioShell() {
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
-    clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
+    clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, onStepCameraInteract, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
     peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
@@ -132,6 +132,7 @@ function StudioShell() {
       <SceneViewport
       inspectionTransaction={inspection.transaction}
       onInspectionCamera={inspection.observeCamera}
+      onUserCameraInteract={onStepCameraInteract}
       reverseWheelZoom={modelWheelZoom?.enabled}
       navigationPreferences={navigationPreferences.preferences}
       mouseGesturePreferences={mouseGesturePreferences.preferences}

@@ -154,6 +154,51 @@ export const clampStep = (index: number, count: number): number => count > 0 ? M
 /** The position after moving `by` steps, kept among the steps (Prev and Next stop at the ends). */
 export const stepAfter = (index: number, by: number, count: number): number => clampStep(index + by, count);
 
+export const STEP_PLAYBACK_INTERVAL_MS = 1200;
+export const STEP_PLAYBACK_SPEEDS = [0.5, 1, 2] as const;
+export type StepPlaybackSpeed = (typeof STEP_PLAYBACK_SPEEDS)[number];
+
+/** Interval in milliseconds for one discrete timed playback step at `speed`. */
+export function playbackIntervalMs(speed: StepPlaybackSpeed): number {
+  return Math.round(STEP_PLAYBACK_INTERVAL_MS / speed);
+}
+
+/** Starting position and active state when starting playback from `index` over `count` steps. */
+export function stepPlaybackStart(index: number, count: number): { nextIndex: number; playing: boolean } {
+  if (count <= 1) return { nextIndex: clampStep(index, count), playing: false };
+  const current = clampStep(index, count);
+  return { nextIndex: current >= count - 1 ? 0 : current, playing: true };
+}
+
+/** Next step and continuation state for one timed playback tick (discrete, no physics/tour interpolation). */
+export function stepPlaybackNext(index: number, count: number, repeat: boolean): { nextIndex: number; keepPlaying: boolean } {
+  if (count <= 1) return { nextIndex: clampStep(index, count), keepPlaying: false };
+  const current = clampStep(index, count);
+  if (current + 1 < count) return { nextIndex: current + 1, keepPlaying: true };
+  return repeat ? { nextIndex: 0, keepPlaying: true } : { nextIndex: current, keepPlaying: false };
+}
+
+/** Map a step navigation key to the target step index, or null when the key does not navigate steps. */
+export function stepKeyNavigation(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null;
+  if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp') return stepAfter(current, -1, count);
+  if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown') return stepAfter(current, 1, count);
+  if (key === 'Home') return 0;
+  if (key === 'End') return clampStep(count - 1, count);
+  return null;
+}
+
+/** Whether the host environment currently requests reduced motion (safe in SSR/Node). */
+export function prefersReducedMotion(
+  win: { matchMedia?(query: string): { matches: boolean } } | undefined = typeof window !== 'undefined' ? window : undefined,
+): boolean {
+  try {
+    return win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The orbit camera a recommended view means: the eye's distance and direction from the target. (The orbit camera does not roll, so `up` is kept in the file but the viewer's own up, +Z, is used.) */
 export function cameraOfView(view: NonNullable<AssemblyStep['view']>, now: Pick<RenderCamera, 'fovY' | 'ortho'>): RenderCamera {
   const d: Vec3 = [view.eye[0] - view.target[0], view.eye[1] - view.target[1], view.eye[2] - view.target[2]], distance = Math.max(1, Math.hypot(d[0], d[1], d[2]));

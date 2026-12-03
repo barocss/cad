@@ -751,7 +751,7 @@ export function useStudioSessionController() {
   }, [doc, setDirectSel, setInstanceEdit, setInstanceSel, setSelection]);
 
   const expandBrowserAncestorsRef = useRef<(path: string) => void>(() => {});
-  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, connections: stepConnections, panelProps: stepsPanel } = useAssemblyStepReview({
+  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, connections: stepConnections, onUserCameraInteract: onStepCameraInteract, keyboardActions: stepKeyboardActions, panelProps: stepsPanel } = useAssemblyStepReview({
     doc, docGeneration, viewport, explodeStore, commit, onNotice: setToast,
     assembly: { problems: assembly.problems, tables: assembly.tables, tableFor: assembly.tableFor },
     selection: {
@@ -1902,6 +1902,10 @@ export function useStudioSessionController() {
     hiddenUnderCursor: {
       peek: on => viewActionsRef.current.peekFromKeyboard(on),
       restore: () => viewActionsRef.current.restoreHiddenUnderCursor(),
+    },
+    assemblySteps: {
+      ...stepKeyboardActions,
+      active: stepKeyboardActions.active && !cageEd.session && !skel.session && !skel.tool,
     },
     printFace: () => { void applyPrintFaceSelection(); },
     measurement: {
@@ -3057,7 +3061,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals,
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
