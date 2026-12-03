@@ -544,7 +544,7 @@ export {
 } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
-export { CadOperationAbortError, isAbortError, type CadOperationProgress } from './core/cancel.js';
+export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';
 export { faceGeometry } from './brep/analytic-boolean.js';

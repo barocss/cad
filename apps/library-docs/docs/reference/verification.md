@@ -40,6 +40,32 @@ Studio and documentation checks are separate from these six libraries:
 - `pnpm --filter @barocss/library-docs test:samples` runs the site's executable samples through package sources and
   the real `cad-mcp` and `cad-cli`. It does not establish browser or external-reader acceptance.
 
+### Local CAD and Model tarballs
+
+Build CAD, projection, physics and CAD React in that order using each package’s `build:library` command.
+Then run `sh packages/barocss-cad/scripts/check-packed-capabilities.sh` with Node 22 and the workspace build tools.
+The check runs the workspace version of `pnpm pack` for the five CAD-family packages. It packs the installed React
+and Zod dependencies locally with npm and prints the archive hashes. The temporary consumer extracts the archives.
+For CAD, projection, physics and CAD React it removes the source directories. Model exposes TypeScript source.
+Node imports all five CAD and three projection entries. A separate esbuild consumer checks the Model and React paths.
+The check traces bundle inputs back to the archives. It covers runtime resolution after extraction. Dependency
+installation, SDK rendering and published registry versions have separate requirements.
+
+Use `pnpm pack` to produce a distribution archive. With plain `npm pack`, projection keeps its workspace
+`./src/*.ts` export targets and `workspace:*` CAD dependency, while the archive contains only distribution files.
+The workspace pack command applies the compiled export map and rewrites the CAD dependency to its package version.
+
+| Profile | Accepted input and observation | Refusal or boundary |
+|---|---|---|
+| CAD part and exchange | A 60 × 40 × 8 mm plate has 19,200 mm³ volume, the specified bounds, a closed mesh and a STEP solid entity. | Zero density gives `DENSITY`. STEP text inspection covers the writer only. |
+| Model object API | The same plate in `al6061` weighs 51.84 g. Its document uses the Model format. | Zero density gives the shared `DENSITY` refusal. |
+| React root and DSL | The root compiler lowers a 6 mm blind Hole. The headless DSL evaluates a 19,200 mm³ box. | A zero Hole radius gives `INVALID_PARAMETER` and preserves the previous result. |
+| Native edge continuity | Eight samples on a rectangular plate edge measure 90°. | Curvature at this sharp joint is unavailable with reason `non-tangent`. |
+| CAD Model sketch with the CAD kernel | A 2 mm outward offset changes a circle of radius 5 mm to 7 mm and preserves the center and input. | A 5 mm inward offset gives `OFFSET_COLLAPSE`. |
+| Model sketch solver | The constrained rectangle height changes from 30 to 40 mm. | Opposite horizontal edges constrained to 60 and 50 mm give a proven conflict. |
+| Model equation curve to CAD | Native evaluation of the lifted XY curve matches `y = 2x + 1` at the start, middle and end. | The Model evaluator reports the missing formula parameter by name. |
+| Rational cubic on domain [2, 6] | Reversal, interval extraction and one knot insertion preserve the analytical position at three stations under their respective parameter maps. | Extracting a descending interval returns the interval diagnostic. This fixture covers four poles and one weight pattern. |
+
 ### Optional checks
 
 | Command | Separate check and requirements |

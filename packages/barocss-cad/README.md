@@ -23,6 +23,9 @@ const stepText = plate.step();
 | --- | --- |
 | `@barocss/cad/api` | Immutable part builder, sketches, named face and edge selectors, parameters, and typed refusals. |
 | `@barocss/cad` | Feature-document evaluation, B-rep and NURBS operations, mass properties, tessellation, and supported exchange formats. |
+| `@barocss/cad/brep` | B-rep measurements, bounds and face or edge capability queries. |
+| `@barocss/cad/io` | Exchange operations, including STEP, IGES, STL and DXF. |
+| `@barocss/cad/mesh` | Triangle mesh queries, diagnosis and repair. |
 
 Lengths in the part API are in millimetres, angles are in degrees, and density is in g/cm³. Geometry support depends on the input topology and surface types. Check the operation's documented limits and handle typed refusals. Use native results for geometry and mass checks. Use the mesh for display or mesh export.
 

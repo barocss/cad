@@ -26,9 +26,12 @@ Use `@barocss/cad` from the repository workspace.
 - **From the repository.** Use it from a checkout, as a workspace package.
 - **TypeScript sources.** Its entry point is the TypeScript source itself (`./src/index.ts`). Use it with a bundler or
   a TypeScript-aware runtime; there is no build step to run first.
-- **Two entry points.**
+- **Public entry points.**
   - `@barocss/cad` is the core: the part document, its evaluation, and everything else the kernel does.
   - `@barocss/cad/api` is the [object facade](/packages/api) over it, for writing parts in code.
+  - `@barocss/cad/brep` exposes B-rep measurements, bounds and face or edge capability queries.
+  - `@barocss/cad/io` exposes exchange operations, including STEP, IGES, STL and DXF.
+  - `@barocss/cad/mesh` exposes triangle mesh queries, diagnosis and repair.
 
 <<< @/../samples/cad-part.test.mjs#import
 
