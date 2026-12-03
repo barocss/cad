@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   booleanAnalytic,
   brepFromPrismatic,
+  brepMassProperties,
   checkBrep,
   evaluateCadPart,
   faceGeometry,
@@ -11,6 +12,10 @@ import {
   measureFaceWallThicknesses,
   perFaceShell,
   prismaticFromProfile,
+  rayHit,
+  tessellateBrep,
+  transformBrep,
+  triangleBvh,
 } from '../dist/index.js';
 
 const partDoc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -486,13 +491,17 @@ test('chamfered block (Route 4 slab union + #6 reintersection) and conical frust
 // 6. Alternating / Invalid Inputs
 // ============================================================================
 
-test('general shell refuses a round concave corner with unequal walls on a notched solid', () => {
+function notchedCube() {
   const cube = (lo, hi, id) => {
     const outer = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(start => ({ kind: 'line', start }));
     return brepFromPrismatic(prismaticFromProfile({ outer, from: lo, height: hi - lo, tag: id }), { id });
   };
   // The notch stops halfway along all three axes, so there is no single extrusion axis.
-  const notched = booleanAnalytic(cube(0, 30, 'block'), cube(15, 40, 'corner'), 'difference', { id: 'notch' });
+  return booleanAnalytic(cube(0, 30, 'block'), cube(15, 40, 'corner'), 'difference', { id: 'notch' });
+}
+
+test('general shell refuses a round concave corner with unequal walls on a notched solid', () => {
+  const notched = notchedCube();
   assertStrictSolid({ brep: notched }, 1);
   const walls = Object.fromEntries(groupLogicalFaces(notched).groups.map(({ name }) => [name, 1]));
   assert.equal(walls['corner.bottom'], 1);
@@ -501,6 +510,75 @@ test('general shell refuses a round concave corner with unequal walls on a notch
   assert.throws(() => perFaceShell(notched, walls, [], { join: 'arc' }), err =>
     err.details?.diagnostic?.diagnosticCode === 'CAPABILITY'
       && /Round inner corner requires equal wall thickness across concave edges/.test(err.message));
+});
+
+// Sections below the offset notch floor are full squares. Those above it are L-shaped.
+for (const { label, posed, notch } of [
+  { label: 'original', posed: false, notch: [14, 14, 13] },
+  { label: 'tilted and translated', posed: true, notch: [11, 13, 12] },
+]) {
+  test(`closed Sharp shell on the ${label} notched cube preserves both cavity sections`, () => {
+    const stock = notchedCube();
+    const body = posed
+      ? transformBrep(stock, { matrix: [1, 0, 0, 0, 0.8, -0.6, 0, 0.6, 0.8], offset: [11, -8, 4] })
+      : stock;
+    const [x, y, z] = notch;
+    const walls = Object.fromEntries(groupLogicalFaces(body).groups.map(({ name }) => [name, 1]));
+    walls['corner.side3'] = 15 - x;
+    walls['corner.side0'] = 15 - y;
+    walls['corner.bottom'] = 15 - z;
+    const shell = perFaceShell(body, walls, [], { join: 'sharp' });
+    assertStrictSolid(shell, 2);
+    const lowerArea = 28 ** 2;
+    const upperArea = lowerArea - (29 - x) * (29 - y);
+    const volume = 30 ** 3 - 15 ** 3 - (lowerArea * (z - 1) + upperArea * (29 - z));
+    near(brepMassProperties(shell.brep, 1).volume, volume, 1e-6, 'notched shell volume');
+
+    const local = posed
+      ? transformBrep(shell.brep, { matrix: [1, 0, 0, 0, 0.8, 0.6, 0, -0.6, 0.8], offset: [-11, 4, -8] })
+      : shell.brep;
+    const mesh = tessellateBrep(local);
+    const tree = triangleBvh(mesh.positions, mesh.indices);
+    // From inside the cavity, opposite sides of each step must hit the intended wall.
+    for (const [origin, direction, distance] of [
+      [[2, y + 0.25, z - 0.25], [1, 0, 0], 29 - 2],
+      [[2, y + 0.25, z + 0.25], [1, 0, 0], x - 2],
+      [[x - 0.25, 2, z + 0.25], [0, 1, 0], 29 - 2],
+      [[x + 0.25, 2, z + 0.25], [0, 1, 0], y - 2],
+      [[x + 0.25, y + 0.25, 2], [0, 0, 1], z - 2],
+      [[x - 0.25, y + 0.25, 2], [0, 0, 1], 29 - 2],
+    ]) {
+      near(rayHit(tree, origin, direction), distance, 1e-6, `cavity ray from ${origin} along ${direction}`);
+    }
+  });
+}
+
+test('opening the outer notch cap preserves the L-shaped rim and the two cavity sections', () => {
+  const stock = notchedCube();
+  const walls = Object.fromEntries(groupLogicalFaces(stock).groups.map(({ name }) => [name, 1]));
+  walls['corner.bottom'] = 2;
+  delete walls['block.top'];
+  const shell = perFaceShell(stock, walls, ['block.top'], { join: 'sharp' });
+  assertStrictSolid(shell, 1);
+  const cavity = 28 ** 2 * 12 + (28 ** 2 - 15 ** 2) * 17;
+  near(brepMassProperties(shell.brep, 1).volume, 23625 - cavity, 1e-6, 'open notch volume');
+  const mesh = tessellateBrep(shell.brep);
+  const tree = triangleBvh(mesh.positions, mesh.indices);
+  near(rayHit(tree, [5, 5, 31], [0, 0, -1]), 30, 1e-6, 'ray through open cap');
+  near(rayHit(tree, [0.5, 5, 31], [0, 0, -1]), 1, 1e-6, 'ray into outer rim');
+
+  const reentrantWalls = { ...walls, 'block.top': 1 };
+  delete reentrantWalls['corner.bottom'];
+  assert.throws(() => perFaceShell(stock, reentrantWalls, ['corner.bottom'], { join: 'sharp' }),
+    err => err.details?.diagnostic?.diagnosticCode === 'CAPABILITY');
+});
+
+test('closed Sharp shell refuses a notch floor that meets the outer floor offset', () => {
+  const stock = notchedCube();
+  const walls = Object.fromEntries(groupLogicalFaces(stock).groups.map(({ name }) => [name, 1]));
+  walls['corner.bottom'] = 14; // Both offset floors would lie at z = 1.
+  assert.throws(() => perFaceShell(stock, walls, [], { join: 'sharp' }),
+    err => err.details?.diagnostic?.diagnosticCode === 'SHELL_NO_HOLLOW');
 });
 
 test('direct perFaceShell refuses non-positive, NaN, missing, disconnected, and handles checkerboard openings cleanly', () => {

@@ -44,6 +44,7 @@ import { revolveMassProperties, revolveProfile, type RevolveInput } from '../fea
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { ShellJoin } from './general-shell.js';
+import { shiftShellStations, solvePlaneTriple, type ShellPlane } from './shell-plane-stations.js';
 
 export interface PerFaceShellOptions {
   readonly id?: string;
@@ -1182,21 +1183,8 @@ function tryPerFaceRevolvedShell(
 }
 
 // ============================================================================================================
-// Route 2: Convex Valence-3 Planar Polyhedra (Rotated/Placed/Drafted Boxes, Frusta, Wedges, Convex Prisms)
+// Route 2: Convex Trivalent Polyhedra and Solids with Three Ordered Plane Families
 // ============================================================================================================
-
-function solvePlaneTriple(
-  n1: Point, d1: number,
-  n2: Point, d2: number,
-  n3: Point, d3: number,
-): Point | null {
-  const c23 = cross(n2, n3);
-  const det = dot(n1, c23);
-  if (Math.abs(det) <= 1e-11) return null;
-  const c31 = cross(n3, n1);
-  const c12 = cross(n1, n2);
-  return scale(add(add(scale(c23, d1), scale(c31, d2)), scale(c12, d3)), 1 / det);
-}
 
 function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[], normal: Point): { surface: Surface; chart: NonNullable<ReturnType<typeof affineChart>> } {
   const c0 = affineChart(face.surface, face.sense);
@@ -1232,19 +1220,27 @@ function makePlanarFaceSurface(id: string, face: BrepFace, pts: readonly Point[]
   return { surface, chart };
 }
 
+function intersectShiftedFaces(faces: readonly BrepFace[], planes: ReadonlyMap<string, ShellPlane>): Point | null {
+  const [a, b, c] = faces.map(f => planes.get(f.id)!);
+  return solvePlaneTriple(a.n, a.d - a.shift, b.n, b.d - b.shift, c.n, c.d - c.shift);
+}
+
 function tryPerFacePolyhedralShell(
   brep: Brep,
   resolved: ResolvedInput,
   at: string,
 ): PerFaceShellResult | null {
-  // Admit strictly planar simple convex polyhedra where every vertex has valence 3 (all boxes, drafted boxes, wedges, convex prisms/frusta).
+  // The cavity builder retains the source incidence and one outer loop per planar face.
   if (brep.faces.some(f => f.loops.length !== 1)) return null;
-  const planes = new Map<string, { face: BrepFace; n: Point; d: number }>();
+  const planes = new Map<string, ShellPlane>();
+  const groupName = (face: BrepFace) => resolved.faceToGroup.get(face.id)!.name;
   for (const face of brep.faces) {
     try {
       const g = faceGeometry(face);
       if (g.kind !== 'plane') return null;
-      planes.set(face.id, { face, n: g.n, d: dot(g.o, g.n) });
+      const name = groupName(face);
+      const shift = resolved.openSet.has(name) ? 0 : resolved.wallMap.get(name)!;
+      planes.set(face.id, { face, n: g.n, d: dot(g.o, g.n), shift });
     } catch { return null; }
   }
   if (brep.edges.some(e => e.curve.degree !== 1)) return null;
@@ -1258,11 +1254,11 @@ function tryPerFacePolyhedralShell(
   // Convexity check: every vertex lies on negative/zero side of every face plane.
   const tol = resolved.tol;
   const convexSlack = Math.max(1e-5, 64 * Number.EPSILON * Math.max(1, resolved.extent));
-  for (const p of planes.values()) {
-    for (const v of brep.vertices) {
-      if (dot(p.n, v.point) - p.d > convexSlack) return null; // Non-convex polyhedron (L-prism, notched block) uses Route 3 or 4!
-    }
-  }
+  const convex = !brep.faces.some(f => {
+    const p = planes.get(f.id)!;
+    return brep.vertices.some(v => dot(p.n, v.point) - p.d > convexSlack);
+  });
+
 
   // Vertex -> incident faces (`== 3`).
   const vertFaces = new Map<string, BrepFace[]>();
@@ -1279,13 +1275,30 @@ function tryPerFacePolyhedralShell(
       if (!list.includes(f1)) list.push(f1);
     }
   }
-  for (const list of vertFaces.values()) if (list.length !== 3) return null;
+  if (convex && [...vertFaces.values()].some(list => list.length !== 3)) return null;
+  let stationVertices: ReadonlyMap<string, Point> | undefined;
+
+  if (!convex) {
+    // Preserve the profile-based construction for single-slab extrusions.
+    const prism = tryPerFaceExtrudedPrismShell(brep, resolved, 'sharp', at);
+    if (prism) return prism;
+    // A rim with an inner loop is valid on a supporting plane. An opening on a
+    // reentrant step would instead need separate patches around the cut.
+    for (const p of planes.values()) {
+      if (resolved.openSet.has(groupName(p.face)) && brep.vertices.some(v => dot(p.n, v.point) - p.d > tol)) return null;
+    }
+    const order = shiftShellStations(brep, planes, vertFaces, resolved.extent, tol);
+    if (order === 'unsupported') return null;
+    if (order === 'ambiguous') failShell('CAPABILITY', 'Per-face Shell cannot move indistinguishable plane stations independently.');
+    if (order === 'collapsed') failShell('PARAMETER', '[SHELL_NO_HOLLOW] Wall thicknesses collapse or cross parallel face planes.');
+    stationVertices = order;
+  }
 
   // For closed shells or open shells where NO two opened faces share an edge (1 opening or opposite pair of openings),
   // solve exact 3x3 vertex reintersection directly without Booleans!
   const openEdgeExists = brep.edges.some(e => {
     const [f0, f1] = edgeFacePair.get(e.id)!;
-    return resolved.openSet.has(f0.name!) && resolved.openSet.has(f1.name!);
+    return resolved.openSet.has(groupName(f0)) && resolved.openSet.has(groupName(f1));
   });
   if (openEdgeExists) return null; // Adjacent multiple openings fall cleanly to Route 3 (prisms) or Route 4 (general slabs)!
 
@@ -1293,23 +1306,16 @@ function tryPerFacePolyhedralShell(
   const shiftedVertex = new Map<string, Point>();
   for (const v of brep.vertices) {
     const inc = vertFaces.get(v.id)!;
-    const eq = inc.map(f => {
-      const p = planes.get(f.id)!;
-      const shift = resolved.openSet.has(f.name!) ? 0 : resolved.wallMap.get(f.name!)!;
-      return { n: p.n, d: p.d - shift, name: f.name! };
-    });
-    const pt = solvePlaneTriple(eq[0].n, eq[0].d, eq[1].n, eq[1].d, eq[2].n, eq[2].d);
+    const pt = stationVertices ? stationVertices.get(v.id) : intersectShiftedFaces(inc, planes);
     if (!pt || pt.some(x => !Number.isFinite(x)) || geometryScaleMM([pt]) > CadNumericPolicy.coordinateAbs) {
       failShell('PARAMETER', '[SHELL_NO_HOLLOW] Wall thicknesses produce degenerate or unbounded face reintersection.');
     }
-    // Non-incident faces must remain strictly on the outside (`n_j . pt < d_j - t_j`).
-    const incIds = new Set(inc.map(f => f.id));
-    for (const f of brep.faces) {
-      if (incIds.has(f.id)) continue;
-      const p = planes.get(f.id)!;
-      const tOther = resolved.openSet.has(f.name!) ? 0 : resolved.wallMap.get(f.name!)!;
-      if (dot(p.n, pt) - (p.d - tOther) >= -tol) {
-        failShell('PARAMETER', `[SHELL_NO_HOLLOW] Wall thicknesses cross or collapse face "${f.name}" inside this polyhedron.`);
+    // For convex solids all shifted vertices must also lie inside every other half-space.
+    if (convex) {
+      for (const p of planes.values()) {
+        if (!inc.includes(p.face) && dot(p.n, pt) - (p.d - p.shift) >= -tol) {
+          failShell('PARAMETER', `[SHELL_NO_HOLLOW] Wall thicknesses cross or collapse face "${p.face.name}" inside this polyhedron.`);
+        }
       }
     }
     shiftedVertex.set(v.id, pt);
@@ -1399,7 +1405,7 @@ function tryPerFacePolyhedralShell(
     const fk = fKey.get(f.id)!;
     const origLoop = loops.get(f.loops[0])!;
     const p = planes.get(f.id)!;
-    if (resolved.openSet.has(f.name!)) {
+    if (resolved.openSet.has(groupName(f))) {
       // Opened face: keeps original outer loop + adds reversed inner rim hole loop on the SAME planar surface!
       const outerCorners = origLoop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
@@ -1451,7 +1457,7 @@ function tryPerFacePolyhedralShell(
   });
 
   for (const f of brep.faces) {
-    if (resolved.openSet.has(f.name!)) continue;
+    if (resolved.openSet.has(groupName(f))) continue;
     const fk = fKey.get(f.id)!;
     const origLoop = loops.get(f.loops[0])!;
     const p = planes.get(f.id)!;
@@ -1890,7 +1896,7 @@ function tryPerFaceExtrudedPrismShell(
 }
 
 // ============================================================================================================
-// Route 4: General 3D Slab Union + Asymmetric Concave Corner Reintersection (#11 + #6)
+// Route 4: Wall Slab Union for Remaining Analytic Faces (#11 + #6)
 // ============================================================================================================
 
 function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: number, openMargin: number, isOpenEdge: (edgeId: string) => boolean, id: string): Brep | null {
@@ -1944,59 +1950,6 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
   });
 }
 
-function concaveCornerPrism(
-  edge: BrepEdge,
-  faceA: BrepFace, tA: number,
-  faceB: BrepFace, tB: number,
-  vertices: ReadonlyMap<string, BrepVertex>,
-  padAlongEdge: number,
-  id: string,
-): Brep | null {
-  try {
-    const gA = faceGeometry(faceA), gB = faceGeometry(faceB);
-    if (gA.kind !== 'plane' || gB.kind !== 'plane') return null;
-    const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
-    const edgeLen = dist(p0, p1);
-    if (!(edgeLen > 0)) return null;
-    // Dihedral check: edge is concave iff nA . (dir_around_A_away_from_edge?) -> check interior cross product!
-    // Midpoint inward from faces: average `-nA - nB` vs cross of edge normals. More cleanly: test point `pMid + eps*(cross(nA, eDir)...)`?
-    // Even simpler: in cross-section orthogonal to `dir`: solve corners `[nA, nB]`:
-    // inner vertex `(-tA, -tB)`, over-A `(overlap, -tB)`, outer `(overlap, overlap)`, over-B `(-tA, overlap)`.
-    const detVec = cross(gA.n, gB.n);
-    if (len(detVec) <= 1e-6) return null;
-    const axis = unit(detVec);
-    // Perpendicular plane frame: `e1 = axis` (`u = dir` along edge), project face normals to 2D.
-    const ref: Point = Math.abs(axis[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
-    const b1 = unit(cross(ref, axis)), b2 = unit(cross(axis, b1));
-    const dA = dot(gA.o, gA.n), dB = dot(gB.o, gB.n);
-    const overlapA = Math.min(0.25 * tA, 0.5), overlapB = Math.min(0.25 * tB, 0.5);
-    const pts3 = [
-      solvePlaneTriple(gA.n, dA - tA, gB.n, dB - tB, axis, dot(p0, axis)),
-      solvePlaneTriple(gA.n, dA + overlapA, gB.n, dB - tB, axis, dot(p0, axis)),
-      solvePlaneTriple(gA.n, dA + overlapA, gB.n, dB + overlapB, axis, dot(p0, axis)),
-      solvePlaneTriple(gA.n, dA - tA, gB.n, dB + overlapB, axis, dot(p0, axis)),
-    ];
-    if (pts3.some(p => !p)) return null;
-    const pts2: XY[] = pts3.map(p => [dot(sub(p!, p0), b1), dot(sub(p!, p0), b2)]);
-    const signed = pts2.reduce((acc, q, i) => {
-      const r = pts2[(i + 1) % pts2.length];
-      return acc + (q[0] * r[1] - r[0] * q[1]);
-    }, 0);
-    if (Math.abs(signed) <= 1e-9) return null;
-    const loopPts = signed > 0 ? pts2 : [...pts2].reverse();
-    const s0 = Math.min(dot(sub(p0, p0), axis), dot(sub(p1, p0), axis));
-    const s1 = Math.max(dot(sub(p0, p0), axis), dot(sub(p1, p0), axis));
-    const localCorner = brepFromPrismatic(
-      prismaticFromProfile({ outer: loopPts.map(p => ({ kind: 'line', start: p })), from: s0 - padAlongEdge, height: (s1 - s0) + 2 * padAlongEdge }),
-      { id },
-    );
-    return transformBrep(localCorner, {
-      matrix: [b1[0], b2[0], axis[0], b1[1], b2[1], axis[1], b1[2], b2[2], axis[2]],
-      offset: p0,
-    });
-  } catch { return null; }
-}
-
 function perFaceGeneralShell(
   brep: Brep,
   resolved: ResolvedInput,
@@ -2024,6 +1977,34 @@ function perFaceGeneralShell(
     const inc = edgeIncident.get(edgeId) ?? [];
     return inc.some(item => resolved.openSet.has(resolved.faceToGroup.get(item.f.id)!.name));
   };
+
+  // Extending convex wall slabs across a reentrant edge adds material inside the cavity.
+  let hasReentrantEdge = false;
+  for (const edge of brep.edges) {
+    const inc = edgeIncident.get(edge.id) ?? [];
+    if (inc.length !== 2) continue;
+    const fA = inc[0].f, fB = inc[1].f;
+    const gA = resolved.faceToGroup.get(fA.id)!, gB = resolved.faceToGroup.get(fB.id)!;
+    if (gA.name === gB.name) continue;
+    let pA, pB;
+    try {
+      pA = faceGeometry(fA);
+      pB = faceGeometry(fB);
+    } catch { continue; }
+    if (pA.kind !== 'plane' || pB.kind !== 'plane') continue;
+    const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
+    const eTan = inc[0].sense === 'forward' ? unit(sub(p1, p0)) : unit(sub(p0, p1));
+    // The tangent into face A points to the positive side of plane B at a concave edge.
+    if (dot(cross(pA.n, eTan), pB.n) > 1e-6) {
+      const tA = resolved.wallMap.get(gA.name)!, tB = resolved.wallMap.get(gB.name)!;
+      if (join === 'arc' && tA !== undefined && tB !== undefined && Math.abs(tA - tB) > resolved.tol) {
+        failShell('CAPABILITY', 'Round inner corner requires equal wall thickness across concave edges; use Sharp join instead.');
+      }
+      hasReentrantEdge = true;
+    }
+  }
+
+  if (hasReentrantEdge) failShell('CAPABILITY', 'Per-face Shell cannot construct this reentrant wall junction.');
 
   const slabs: Brep[] = [];
   for (const g of resolved.groups) {
@@ -2069,32 +2050,6 @@ function perFaceGeneralShell(
         failShell('CAPABILITY', `Per-face Shell could not offset general face "${g.name}" in this configuration yet.`);
       }
       slabs.push(slab);
-    }
-  }
-
-  // Add asymmetric sharp concave corner prisms across concave kept-to-kept edges.
-  for (const edge of brep.edges) {
-    const inc = edgeIncident.get(edge.id) ?? [];
-    if (inc.length !== 2) continue;
-    const fA = inc[0].f, fB = inc[1].f;
-    const gA = resolved.faceToGroup.get(fA.id)!, gB = resolved.faceToGroup.get(fB.id)!;
-    if (gA.name === gB.name || resolved.openSet.has(gA.name) || resolved.openSet.has(gB.name)) continue;
-    let pA, pB;
-    try {
-      pA = faceGeometry(fA);
-      pB = faceGeometry(fB);
-    } catch { continue; }
-    if (pA.kind !== 'plane' || pB.kind !== 'plane') continue;
-    const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
-    const eTan = inc[0].sense === 'forward' ? unit(sub(p1, p0)) : unit(sub(p0, p1));
-    // The tangent into face A points to the positive side of plane B at a concave edge.
-    if (dot(cross(pA.n, eTan), pB.n) > 1e-6) {
-      const tA = resolved.wallMap.get(gA.name)!, tB = resolved.wallMap.get(gB.name)!;
-      if (join === 'arc' && Math.abs(tA - tB) > resolved.tol) {
-        failShell('CAPABILITY', 'Round inner corner requires equal wall thickness across concave edges; use Sharp join instead.');
-      }
-      const corner = concaveCornerPrism(edge, fA, tA, fB, tB, vertices, maxT, `${at}_cc_${slabs.length}`);
-      if (corner) slabs.push(corner);
     }
   }
 
