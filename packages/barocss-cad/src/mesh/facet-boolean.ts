@@ -14,7 +14,9 @@
 import { booleanAnalytic, type AnalyticBooleanOperation } from '../brep/analytic-boolean.js';
 import { BrepError, checkBrep, isFacetFace, mergeBreps, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { facetBrepsFromTriangles, weldVertices } from './facet-brep.js';
+import { withCavities } from '../brep/brep-glue.js';
+import { classifyPointInFacets } from './facet-bvh.js';
+import { orientedFacetPieces, weldVertices, type FacetBrepOptions } from './facet-brep.js';
 import { facetSoup, splitSoup } from './facet-split.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { brepFromTriangles, isMeshBrepError } from './mesh-brep.js';
@@ -86,16 +88,61 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
   let result: Brep;
   try { result = booleanAnalytic(planar, bTok, op, { id }); }
   catch (cause) { if (cause instanceof BrepError) throw facetBooleanError(/not supported/.test(cause.message) ? 'CAPABILITY' : 'GEOMETRY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, '')); throw cause; }
+  // The capped near cell contains no stock boundary. If the complete tool lies
+  // strictly within that cell, keep its exact trims as a cavity. Rebuilding a
+  // circular cap from sampled chords changes the first moment of the material.
+  if (op === 'difference' && near === 0 && a.bodies.length === 1 && a.faces.every(isFacetFace)
+    && b.bodies.length === 1 && b.bodies[0].kind === 'solid' && b.shells.length === 1
+    && result.bodies.length === 1 && result.shells.length === 2) {
+    const cell = boundsOf(inside.P);
+    if (b.faces.every(face => {
+      if (face.surface.kind !== 'surface') return false;
+      const hull = controlHull(face.surface);
+      return hull && hull.min.every((x, k) => x > cell[k] + weld && hull.max[k] < cell[k + 3] - weld);
+    })) {
+      const material = withCavities(a, b, { family: 'mesh', id });
+      const report = checkBrep(material);
+      if (!report.valid) throw facetBooleanError('GEOMETRY', `the result is not valid: ${report.issues[0]}`);
+      return material;
+    }
+  }
   // One soup again: the near result tessellated (caps dropped) and, unless intersecting, the far mesh.
   const soup: Soup = { P: [], I: [], G: [] };
-  addTessellated(soup, result, q);
+  addTessellated(soup, result, q, sources, a.faces.length);
   if (op !== 'intersection') for (const piece of outside) addSoup(soup, piece);
   if (!soup.I.length) return mergeBreps([], { family: 'mesh', id });
   mendTJunctions(soup, planes);
-  let pieces: Brep[];
-  try { pieces = facetBrepsFromTriangles(soup.P, soup.I, { id, groups: soup.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
+  let body: Brep;
+  try { body = materialBody(soup.P, soup.I, { id, groups: soup.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
   catch (cause) { if (isMeshBrepError(cause)) { throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); } throw cause; }
-  return restore(pieces.length === 1 ? pieces[0] : mergeBreps(pieces, { family: 'mesh', id }), sources);
+  return restore(body, sources);
+}
+
+/** Reattach inward components of the Boolean boundary to the nearest enclosing material shell. */
+function materialBody(positions: ArrayLike<number>, indices: ArrayLike<number>, options: FacetBrepOptions & { id: string }, sourceId = options.id): Brep {
+  const pieces = orientedFacetPieces(positions, indices, options);
+  const source = { family: 'mesh', id: sourceId } as const;
+  const outers = pieces.filter(piece => piece.signedVolume > 0);
+  const holes = new Map<Brep, Brep[]>();
+  for (const piece of pieces) {
+    if (piece.signedVolume > 0) continue;
+    if (!(piece.signedVolume < 0)) throw facetBooleanError('GEOMETRY', 'a result shell has no signed volume');
+    let owner: typeof piece | undefined;
+    for (const outer of outers) {
+      const relation = classifyPointInFacets(outer.brep, piece.brep.vertices[0].point);
+      if (relation === 'on') throw facetBooleanError('GEOMETRY', 'a cavity touches another result shell');
+      if (relation === 'inside' && (!owner || outer.signedVolume < owner.signedVolume)) owner = outer;
+    }
+    if (!owner) throw facetBooleanError('GEOMETRY', 'a cavity has no enclosing material shell');
+    const cavities = holes.get(owner.brep) ?? [];
+    cavities.push(piece.brep);
+    holes.set(owner.brep, cavities);
+  }
+  const bodies = outers.map(({ brep }) => {
+    const cavities = holes.get(brep);
+    return cavities ? withCavities(brep, mergeBreps(cavities, source), source) : brep;
+  });
+  return bodies.length === 1 ? bodies[0] : mergeBreps(bodies, source);
 }
 
 /** A mesh body as one welded soup (P, I, G), each triangle grouped by its source (sources gets one per face). */
@@ -138,14 +185,53 @@ function planarOf(inside: Soup, id: string): Brep {
 }
 
 /** A Boolean's result tessellated into the soup, each face under its source (t<k>, a piece's #n left off); caps left out. */
-function addTessellated(soup: Soup, brep: Brep, q: number): void {
-  const mesh = tessellateBrep(brep, { segmentsPerQuarter: q }), names = new Map(brep.faces.map(f => [f.id, f.name ?? '']));
+function addTessellated(soup: Soup, brep: Brep, q: number, sources: Source[], toolStart: number): void {
+  const mesh = tessellateBrep(brep, { segmentsPerQuarter: q }), faces = new Map(brep.faces.map(f => [f.id, f]));
   for (const mf of mesh.faces) {
-    const name = names.get(mf.faceId)!.replace(/#\d+$/, '');
+    const face = faces.get(mf.faceId)!;
+    const name = (face.name ?? '').replace(/#\d+$/, '');
     if (CAP.test(name)) continue;
     const m = /^t(\d+)$/.exec(name); if (!m) throw facetBooleanError('GEOMETRY', `a face of the result has no source (${name})`);
-    appendMeshFace(soup, mesh.positions, mesh.indices, mf, Number(m[1]));
+    let group = Number(m[1]);
+    // The analytic Boolean can join adjacent cylinder charts. Its retained face then
+    // extends beyond the original half-cylinder identified by the source name.
+    if (group >= toolStart && face.surface.kind === 'surface') {
+      const source = sources[group];
+      if (source.surface && exceedsControlHull(source.surface, mesh.positions, mf.vertexOffset, mf.vertexCount)) {
+        group = sources.push({ name: source.name, surface: face.surface }) - 1;
+      }
+    }
+    appendMeshFace(soup, mesh.positions, mesh.indices, mf, group);
   }
+}
+/** Positive rational weights enclose the source patch in the box of its control net. */
+function controlHull(surface: Surface): { min: number[]; max: number[] } | null {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < surface.controlPoints.length; i++) {
+    for (let j = 0; j < surface.controlPoints[i].length; j++) {
+      if (!(surface.weights[i][j] > 0)) return null;
+      const point = surface.controlPoints[i][j];
+      for (let k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k], point[k]);
+        hi[k] = Math.max(hi[k], point[k]);
+      }
+    }
+  }
+  return { min: lo, max: hi };
+}
+
+function exceedsControlHull(surface: Surface, positions: Float64Array, start: number, count: number): boolean {
+  const hull = controlHull(surface);
+  if (!hull) return false;
+  const { min: lo, max: hi } = hull;
+  for (let k = 0; k < 3; k++) {
+    const roundoff = 128 * Number.EPSILON * Math.max(1, Math.abs(lo[k]), Math.abs(hi[k]));
+    for (let v = start; v < start + count; v++) {
+      const x = positions[3 * v + k];
+      if (x < lo[k] - roundoff || x > hi[k] + roundoff) return true;
+    }
+  }
+  return false;
 }
 function appendMeshFace(soup: Soup, P: Float64Array, I: Uint32Array, mf: { vertexOffset: number; vertexCount: number; indexOffset: number; indexCount: number }, g: number): void {
   const base = soup.P.length / 3;
@@ -340,8 +426,8 @@ export function splitMixedBrep(a: Brep, normal: Point, offset: number, at: strin
   for (let k = 0; k < 2; k++) {
     if (!r.tris[k].length) { sides.push(null); continue; }
     const part = compact(r.P, r.tris[k], r.groups[k].map(g => g === CAP_GROUP ? (k ? capBottom : capTop) : g));
-    const pieces = facetBrepsFromTriangles(part.P, part.I, { id: `${at}${k ? '_above' : '_below'}`, groups: part.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(part) });
-    sides.push(restore(pieces.length === 1 ? pieces[0] : mergeBreps(pieces, { family: 'mesh', id: at }), sources));
+    const body = materialBody(part.P, part.I, { id: `${at}${k ? '_above' : '_below'}`, groups: part.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(part) }, at);
+    sides.push(restore(body, sources));
   }
   return { below: sides[0], above: sides[1] };
 }
@@ -353,7 +439,6 @@ export function splitMixedBrep(a: Brep, normal: Point, offset: number, at: strin
  */
 export function facetedCopy(a: Brep, segmentsPerQuarter = 32): Brep {
   const sources: Source[] = [], mesh = soupOf(a, sources, segmentsPerQuarter), id = a.bodies[0]?.id ?? a.source.id;
-  const pieces = facetBrepsFromTriangles(mesh.P, mesh.I, { id, groups: mesh.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(mesh) });
-  const out = pieces.length === 1 ? pieces[0] : mergeBreps(pieces, { family: 'mesh', id });
+  const out = materialBody(mesh.P, mesh.I, { id, groups: mesh.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(mesh) });
   return restore(out, sources.map(x => ({ name: x.name, surface: null })));
 }
