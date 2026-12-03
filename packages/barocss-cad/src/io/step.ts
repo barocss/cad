@@ -17,6 +17,7 @@ import {
   replaceNameControls,
   text,
   unicodeNameText,
+  writeStepApplicationContext,
   writeValidationProperties,
 } from './step-internal.js';
 
@@ -68,8 +69,8 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   const { lines, add_, placement } = b;
 
   // Product structure, units and the representation context.
-  const appContext = add_(`APPLICATION_CONTEXT('core data for automotive mechanical design processes')`);
-  add_(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${appContext})`);
+  const schema = meshes.some(mesh => mesh.bodies.length > 0) ? AP242 : AP214;
+  const appContext = writeStepApplicationContext(add_, schema);
   const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
   const productLabel = unicodeNameText(name);
   const product = add_(`PRODUCT(${productLabel},${productLabel},'',(${productContext}))`);
@@ -114,7 +115,7 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
   const description = (options.description?.length ? options.description : ['BaroCSS CAD part']).map(text).join(',');
   return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
-    `FILE_SCHEMA(('${meshRep ? AP242 : AP214}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
+    `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
 }
 
 export {

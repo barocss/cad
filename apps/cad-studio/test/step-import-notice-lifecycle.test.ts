@@ -2,11 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement, type MouseEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
-import type { Selection } from '@barocss/cad-model/app/commands';
-import { emptyDoc, rectanglePart, withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import { encodeStudioFile } from '@barocss/cad-model/engine/container';
-import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine/evaluate';
-import { importStudioStepAssembly } from '@barocss/cad-model/engine/stepAssembly';
+import type { Selection } from '@barocss/cad-model/app';
+import { emptyDoc, encodeStudioFile, rectanglePart, withNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
+import { importStudioStepAssembly } from '@barocss/cad-model/assembly';
 import { createDocumentReplacement } from '../src/app/documentReplacement';
 import { retireDocumentOpenNotice, retireStudioNotice, type StudioNotice } from '../src/app/studioNotice';
 import { createStudioDocumentEntryActions } from '../src/app/studioDocumentEntryActions';
@@ -422,6 +421,31 @@ test('retireDocumentOpenNotice clears only document-scoped open/import notices w
 
   // Explicit single-controller retirement still leaves documentOpen notice untouched if not exact reference.
   assert.equal(retireStudioNotice(stepNotice, errorNotice), stepNotice);
+});
+
+test('mixed STEP export declares its protocol and Open distinguishes solids from the open sheet', async () => {
+  const options = { name: 'Panel Ω', timestamp: '2026-12-03T00:00:00' };
+  const sheet = withNode(boxDoc(15, 10, 5), { kind: 'subd', name: 'Open panel', cage: {
+    positions: [20, 0, 0, 33, 0, 0, 33, 12, 4, 20, 12, 4], faces: [[0, 1, 2, 3]],
+  } });
+  const mixed = withNode(sheet, { kind: 'mesh', name: 'Mesh coupon', unit: 'mm', representation: 'facets',
+    positions: [40, 0, 0, 52, 0, 0, 40, 12, 0, 40, 0, 10], indices: [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3] });
+  const tessellated = exportStudioStep(mixed, { ...options, meshes: 'tessellated' }).text;
+  assert.match(tessellated, /FILE_SCHEMA\(\('AP242_/);
+  assert.match(tessellated, /APPLICATION_PROTOCOL_DEFINITION\('international standard','ap242_managed_model_based_3d_engineering',2014,/);
+  assert.match(tessellated, /=MANIFOLD_SOLID_BREP\(/);
+  assert.match(tessellated, /=SHELL_BASED_SURFACE_MODEL\(/);
+  assert.match(tessellated, /=OPEN_SHELL\(/);
+  assert.match(tessellated, /=TESSELLATED_SOLID\(/);
+
+  const h = createStudioNoticeHarness();
+  await h.files.open(makeFile('Panel Ω.step', tessellated, 'model/step'));
+  assert.equal(h.notice?.title, 'STEP opened');
+  assert.match(h.notice?.hint ?? '', /^2 solids · 1 open surface, in millimetres/);
+
+  const planar = exportStudioStep(mixed, { ...options, meshes: 'planar' }).text;
+  assert.match(planar, /FILE_SCHEMA\(\('AUTOMOTIVE_DESIGN/);
+  assert.match(planar, /APPLICATION_PROTOCOL_DEFINITION\('international standard','automotive_design',2000,/);
 });
 
 test('opening a STEP file sets STEP opened notice and opening a .bcad document clears it', async () => {

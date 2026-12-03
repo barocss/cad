@@ -15,6 +15,15 @@ export const STEP_BASE_ACCURACY_MM = 1e-6;
 export const AP214 = 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }';
 export const AP242 = 'AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }';
 
+export function writeStepApplicationContext(add: (entity: string) => string, schema: typeof AP214 | typeof AP242): string {
+  const context = schema === AP242
+    ? add("APPLICATION_CONTEXT('managed model based 3d engineering')")
+    : add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
+  const protocol = schema === AP242 ? "'ap242_managed_model_based_3d_engineering',2014" : "'automotive_design',2000";
+  add(`APPLICATION_PROTOCOL_DEFINITION('international standard',${protocol},${context})`);
+  return context;
+}
+
 export const real = (x: number): string => {
   if (!Number.isFinite(x)) throw new BrepError('INPUT', 'STEP: a coordinate is not finite');
   if (x === 0) return '0.';
