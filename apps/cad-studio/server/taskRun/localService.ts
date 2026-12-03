@@ -348,12 +348,14 @@ export async function runLocalTaskDecision(root: string, request: unknown, decis
       : current.state.operations.some(operation => operation.id === operationId && operation.phase === 'completed' && operation.code === expectedCode);
     if (decided) return result(current);
     const guard = (record: RunRecord) => {
-      const receipt = candidateReviewFor(record, request.taskId);
-      if (record.runId !== request.runId || record.state.controlRevision !== request.controlRevision
-        || record.accepted.modelDigest !== request.baselineDigest || receipt.attemptId !== request.attemptId
-        || receipt.candidateDigest !== request.candidateDigest || request.reviewRevision > receipt.revision
-        || digestOf({ ...receipt, revision: request.reviewRevision }) !== request.receiptDigest)
-        throw new LocalRunRequestError(409, `The reviewed candidate changed. Review it again before ${approved ? 'approving' : 'rejecting'}.`);
+      for (const pin of [request, ...(request.companion ? [request.companion] : [])]) {
+        const receipt = candidateReviewFor(record, pin.taskId);
+        if (record.runId !== pin.runId || record.state.controlRevision !== pin.controlRevision
+          || record.accepted.modelDigest !== pin.baselineDigest || receipt.attemptId !== pin.attemptId
+          || receipt.candidateDigest !== pin.candidateDigest || pin.reviewRevision > receipt.revision
+          || digestOf({ ...receipt, revision: pin.reviewRevision }) !== pin.receiptDigest)
+          throw new LocalRunRequestError(409, `The reviewed candidate changed. Review it again before ${approved ? 'approving' : 'rejecting'}.`);
+      }
     };
     guard(current);
     const refused = (reason: string, reviewRequired: boolean): LocalRunReply => ({
@@ -365,7 +367,9 @@ export async function runLocalTaskDecision(root: string, request: unknown, decis
     let revision = 0;
     host = await TaskRunHost.open(directory, evaluate ?? (async doc => evaluatePart(doc, ++revision)), undefined, guard);
     const { runId, epoch, state } = host.snapshot;
-    const outcome = await host.decide({ operationId, runId, epoch, taskId: request.taskId, attemptId: request.attemptId,
+    const outcome = request.companion
+      ? await host.decidePair(operationId, [request, request.companion], approved, userToken(new Date().toISOString()))
+      : await host.decide({ operationId, runId, epoch, taskId: request.taskId, attemptId: request.attemptId,
       specRevision: state.specRevision, candidateDigest: request.candidateDigest, approved }, userToken(new Date().toISOString()));
     if (outcome.code !== expectedCode) {
       // A recorded refusal is final for this decision receipt. A new review gets a new operation ID.

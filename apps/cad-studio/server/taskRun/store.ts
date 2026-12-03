@@ -66,7 +66,7 @@ export type CommitIntent = {
   operationId: string;
   taskId: string;
   specRevision: string;
-} & ({ kind?: 'task'; candidateDigest: string } | { kind: 'spec'; questionDigest: string });
+} & ({ kind?: 'task'; candidateDigest: string; pair?: CandidateReviewReceipt[] } | { kind: 'spec'; questionDigest: string });
 type CommitReceipt = CommitIntent & { epoch: number; from: NativeRef; to: NativeRef; plan?: TaskPlanRequest };
 export interface RunRecord {
   version: 1;
@@ -260,10 +260,17 @@ function checkpointFromCommit(record: RunRecord, commit: Exclude<CommitReceipt, 
       candidate.candidateDigest !== commit.candidateDigest || operation?.phase !== 'completed' ||
       operation.code !== 'RUN_ACCEPTED' || operation.epoch !== commit.epoch)
     return issue('RUN_CORRUPT', 'The committed task and its durable receipt disagree.');
+  if (commit.pair && (commit.pair.length !== 2 || commit.pair.some(receipt => {
+    const member = record.state.tasks.find(t => t.id === receipt.submission.taskId);
+    return member?.phase !== 'completed' || member.attempt?.id !== receipt.attemptId ||
+      member.candidate?.candidateDigest !== receipt.candidateDigest || receipt.runId !== record.runId ||
+      receipt.submission.specRevision !== commit.specRevision || !sameNative(receipt.baseline, commit.from) ||
+      digestOf(member.submission) !== digestOf(receipt.submission);
+  }))) return issue('RUN_CORRUPT', 'The paired approval and its worker attempts disagree.');
   const receipt: TaskCheckpoint = { runId: record.runId, revision: record.revision, taskId: commit.taskId,
     operationId: commit.operationId, plan: commit.plan ?? record.state.plan,
     specRevision: commit.specRevision, candidateDigest: commit.candidateDigest,
-    proposalId: candidate.proposalId, scope: candidate.scope, from: commit.from, accepted: commit.to };
+    proposalId: candidate.proposalId, scope: candidate.scope, from: commit.from, accepted: commit.to, ...(commit.pair && { pair: commit.pair }) };
   return receipt;
 }
 
@@ -404,6 +411,9 @@ export class TaskRunStore {
       ? ['ready', 'stale', 'failed'].includes(task.phase)
       : task.phase === 'awaiting-decision' && task.candidate?.candidateDigest === intent.candidateDigest
         && task.candidate.specRevision === intent.specRevision);
+    if (intent.kind !== 'spec' && intent.pair && !intent.pair.every(r =>
+      r.revision <= record.revision && digestOf({ ...candidateReviewFor(record, r.submission.taskId), revision: r.revision }) === digestOf(r) &&
+      state.tasks.some(t => t.id === r.submission.taskId && t.phase === 'committing'))) issue('RUN_STALE', 'The reviewed pair changed.');
     if (record.epoch !== this.epoch || record.state.phase !== 'active' || state.phase !== 'active'
       || record.state.controlRevision !== state.controlRevision || record.pending || !validTask || !id(intent.operationId)
       || !state.tasks.some(item => item.id === intent.taskId && item.phase === 'committing')
@@ -429,12 +439,15 @@ export class TaskRunStore {
       || !sameNative(pending.base, record.accepted)) {
       return issue('RUN_STALE', 'The candidate no longer owns publication.');
     }
+    if (pending.kind !== 'spec' && pending.pair && !pending.pair.every(r =>
+      record.state.tasks.some(t => t.id === r.submission.taskId && t.phase === 'committing') &&
+      state.tasks.some(t => t.id === r.submission.taskId && t.phase === 'completed'))) issue('RUN_STALE', 'The pair lost publication.');
     const accepted = this.writeNative(doc);
     if (sameNative(accepted, record.accepted)) issue('RUN_STALE', 'The candidate made no accepted change.');
     const { operationId: committed, taskId, specRevision, base } = pending;
     const common = { operationId: committed, taskId, specRevision, epoch: this.epoch, from: base, to: accepted };
     const receipt: CommitReceipt = pending.kind === 'spec' ? { ...common, kind: 'spec', questionDigest: pending.questionDigest }
-      : { ...common, candidateDigest: pending.candidateDigest, plan: record.state.plan };
+      : { ...common, candidateDigest: pending.candidateDigest, plan: record.state.plan, ...(pending.pair && { pair: pending.pair }) };
     this.advance(record, { accepted, state, pending: undefined, commits: [...record.commits, receipt] });
   }
   close(): void {

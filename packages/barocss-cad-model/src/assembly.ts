@@ -1,4 +1,5 @@
 // Curated domain entrypoint (`@barocss/cad-model/assembly`): mates, assembly edits, patterns, faces, cuts, definitions, drag, and explode.
+export { checkAssembly } from './team/assembly';
 export * from './assembly/mates';
 export * from './assembly/edit';
 export * from './assembly/looks';

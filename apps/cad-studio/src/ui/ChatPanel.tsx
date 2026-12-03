@@ -101,7 +101,7 @@ export interface ChatPanelProps {
     prepareWorkingRepair(review: CheckpointReview, report: RequirementEvidence, version: object, current: () => boolean): Promise<SavedTaskRunPlan | undefined>;
     checkWorkingApproval(review: CheckpointReview, current: () => boolean): Promise<WorkingApprovalChecks | undefined>;
     readApproval(request: TaskRunCheckpointRequest, current: () => boolean): Promise<CheckpointReview | undefined>;
-    review(candidate: Omit<TaskRunReviewRequest, 'baselineDigest'>): Promise<void>;
+    review(candidate: Omit<TaskRunReviewRequest, 'baselineDigest'>, companion?: Omit<TaskRunReviewRequest, 'baselineDigest'>): Promise<void>;
     modelViewBlocked: boolean;
   };
   /** The document a turn runs on (an edited part, roadmap 10 ⑧, is another from the assembly): a turn that ends on a different one is dropped, not merged. */
@@ -480,14 +480,15 @@ function TaskRunActions({ plan, initialRun, actions, blocked, statuses, repair =
     catch (error) { setError(error instanceof Error ? error.message : `Could not open the local run ${kind}.`); }
     finally { busy.current = false; setWorking(undefined); }
   }
-  async function review(task: TaskRunLaunch['tasks'][number]) {
+  async function review(task: TaskRunLaunch['tasks'][number], companion?: TaskRunLaunch['tasks'][number]) {
     if (busy.current || refreshing.current || !result || !task.review) return;
     busy.current = true;
     setWorking({ taskId: task.id, action: 'review' });
     setError('');
     try {
       const { attemptId, candidateDigest } = task.review;
-      await actions.review({ runKey: result.runKey, runId: result.runId, taskId: task.id, attemptId, candidateDigest });
+      await actions.review({ runKey: result.runKey, runId: result.runId, taskId: task.id, attemptId, candidateDigest },
+        companion?.review && { runKey: result.runKey, runId: result.runId, taskId: companion.id, ...companion.review });
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not review the local worker candidate.');
     } finally { busy.current = false; setWorking(undefined); }
@@ -548,6 +549,8 @@ function TaskRunActions({ plan, initialRun, actions, blocked, statuses, repair =
         disabled={disabled || actions.modelViewBlocked} onClick={() => void openRunFile('checkpoint')}>
         {working === 'checkpoint' ? 'Verifying checkpoint…' : 'Open approved checkpoint'}
       </button>}
+      {result.tasks.length === 2 && result.tasks.every(task => task.review) && <button className="ghost" type="button"
+        disabled={disabled || actions.modelViewBlocked} onClick={() => void review(result.tasks[0], result.tasks[1])}>Review both candidates</button>}
       <ul>{result.tasks.map(task => <li key={task.id}><span>{task.id + ' · ' + task.phase.replaceAll('-', ' ') + (task.reason ? ' · ' + task.reason : '')}</span>
         {task.review && <button className="ghost" type="button" aria-label={`Review candidate ${task.id}`}
           disabled={disabled || actions.modelViewBlocked}

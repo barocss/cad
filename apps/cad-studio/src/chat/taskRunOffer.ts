@@ -64,6 +64,7 @@ export interface TaskRunReviewRequest extends TaskRunBaselineRequest, TaskRunCan
 }
 
 export interface TaskRunDecisionRequest extends TaskRunReviewRequest {
+  companion?: TaskRunDecisionRequest;
   reviewRevision: number;
   controlRevision: number;
   receiptDigest: string;
@@ -129,6 +130,13 @@ export function isTaskRunStopRequest(value: unknown): value is TaskRunStopReques
 }
 
 export function isTaskRunDecisionRequest(value: unknown): value is TaskRunDecisionRequest {
+  if (isObj(value) && 'companion' in value) {
+    const { companion, ...first } = value;
+    return isObj(companion) && !('companion' in companion) && isTaskRunDecisionRequest(first) && isTaskRunDecisionRequest(companion)
+      && first.taskId !== companion.taskId && first.attemptId !== companion.attemptId && first.runKey === companion.runKey
+      && first.runId === companion.runId && first.baselineDigest === companion.baselineDigest
+      && first.reviewRevision === companion.reviewRevision && first.controlRevision === companion.controlRevision;
+  }
   return isObj(value) && Object.keys(value).length === 9 && isTaskRunLocator(value)
     && hash(value.baselineDigest) && label(value.taskId) && label(value.attemptId)
     && hash(value.candidateDigest) && hash(value.receiptDigest)

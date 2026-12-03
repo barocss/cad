@@ -1,3 +1,4 @@
+import { checkAssembly } from '@barocss/cad-model/assembly';
 import { useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { stripHistory } from '@barocss/cad-model/chat/proposals';
 import { readDrawing } from '@barocss/cad-model/drawing/types';
@@ -25,7 +26,7 @@ import { stageInstantOpenBodies } from './instantOpenCache';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { isImportedFile, openImportedFile } from './importedFile';
 import { MAX_TASK_CHECKPOINT_BYTES, readTaskCheckpoint, TASK_CHECKPOINT_EXT, verifyTaskCheckpoint, type CheckpointReview } from './taskCheckpoint';
-import { candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
+import { pairedCandidateReview, candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
 import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT } from './taskRunHandoffConstants';
 import { useMeshImport } from './useMeshImport';
 import { downloadBytes, type SaveFileOutcome } from '../ui/files';
@@ -33,7 +34,7 @@ import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvi
 import { planWorkingTaskReplacement } from './workingTaskReplacement';
 import { planWorkingApprovalRepair, readWorkingApprovalChecks } from './workingApprovalChecks';
 import { CandidateReviewRequiredError, localTaskBaselineBytes, localTaskCheckpointBytes, localTaskRunJSON } from '../chat/localTaskRun';
-import { isLocalTaskRunHost, isTaskRunDecisionRequest, isTaskRunStatus, matchesTaskRunReplan, sameTaskRunCheckpoint, retiresTaskRunReview, taskRunDecisionId, type TaskRunLaunch, type TaskRunOffer,
+import { isLocalTaskRunHost, isTaskRunDecisionRequest, isTaskRunStatus, matchesTaskRunReplan, sameTaskRunCheckpoint, retiresTaskRunReview, taskRunDecisionId, type TaskRunDecisionRequest, type TaskRunLaunch, type TaskRunOffer,
   type TaskRunBaselineRequest, type TaskRunCheckpointRequest, type TaskRunDecision, type TaskRunLocator, type SavedTaskRunPlan, type TaskRunRebuildRequest, type TaskRunReplanSelection, type TaskRunReviewRequest, type TaskRunStatus } from '../chat/taskRunOffer';
 
 interface StudioDocumentFileOptions {
@@ -550,7 +551,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     }
   };
 
-  const reviewTaskRun = async (selection: Omit<TaskRunReviewRequest, 'baselineDigest'>) => {
+  const reviewTaskRun = async (selection: Omit<TaskRunReviewRequest, 'baselineDigest'>, companion?: Omit<TaskRunReviewRequest, 'baselineDigest'>) => {
     if (!isLocalTaskRunHost(window.location.hostname)) throw new Error('Open Studio on this computer to review a local task run.');
     if (sessionBlocked('reviewing a worker candidate')) return;
     const requireView = (occurrence?: string) => {
@@ -563,31 +564,56 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     candidateIntent.current = intent;
     const current = () => owner.isCurrent() && candidateIntent.current === intent && docNow.current === baseline;
     changes.onLocalCandidateReviewIntent();
-    const read = async () => {
-      const value = await localTaskRunJSON('review', JSON.stringify(request));
+    const read = async (pin: TaskRunReviewRequest): Promise<{ receipt: CandidateReviewReceipt; decision: TaskRunDecisionRequest }> => {
+      const value = await localTaskRunJSON('review', JSON.stringify(pin));
       if (typeof value?.review !== 'string') throw new Error('The local candidate service returned an invalid result.');
       const receipt = decodeCandidateReview(value.review);
-      if ('error' in receipt || receipt.runId !== request.runId || receipt.submission.taskId !== request.taskId
-        || receipt.attemptId !== request.attemptId || receipt.candidateDigest !== request.candidateDigest
-        || receipt.baseline.modelDigest !== request.baselineDigest)
+      if ('error' in receipt || receipt.runId !== pin.runId || receipt.submission.taskId !== pin.taskId
+        || receipt.attemptId !== pin.attemptId || receipt.candidateDigest !== pin.candidateDigest
+        || receipt.baseline.modelDigest !== pin.baselineDigest)
         throw new Error('The local run returned a different worker candidate.');
-      const decision = { ...request, reviewRevision: receipt.revision, controlRevision: value.controlRevision, receiptDigest: digestOf(receipt) };
+      const decision = { ...pin, reviewRevision: receipt.revision, controlRevision: value.controlRevision, receiptDigest: digestOf(receipt) };
       if (!isTaskRunDecisionRequest(decision)) throw new Error('The local candidate service returned an invalid review pin.');
       return { receipt, decision };
     };
     try {
-      const { receipt, decision } = await read();
+      const otherRequest = companion && { ...companion, baselineDigest: request.baselineDigest };
+      const other = otherRequest && await read(otherRequest);
+      const { receipt, decision } = await read(request);
+      if (other && current()) {
+        const pair = pairedCandidateReview(receipt, other.receipt, baseline);
+        const assembly = await checkAssembly(pair.doc, d => current() ? engine.part(d, nextRevision(), 'read') : Promise.resolve(null),
+          { requireComplete: true });
+        if (assembly.verdict !== 'pass') throw new Error('Combined assembly: ' + assembly.findings.map(f => f.message).join(' '));
+      }
       if (!current()) return;
       const review = await prepareCandidate(receipt, baseline, current);
       if (!review || !current()) return;
       // A terminal operator can retire the attempt while Studio evaluates the geometry.
-      const latest = await read();
+      const otherReview = other && await prepareCandidate(other.receipt, baseline, current);
+      if (other && (!otherReview || !current())) return;
+      const latest = await read(request);
+      if (other && otherReview && otherRequest) {
+        const latestOther = await read(otherRequest);
+        pairedCandidateReview(latest.receipt, latestOther.receipt, baseline);
+        if (!matchesCurrentCandidateReview(other.receipt, latestOther.receipt) ||
+            other.decision.controlRevision !== latestOther.decision.controlRevision ||
+            latestOther.decision.controlRevision !== latest.decision.controlRevision) throw new Error('The candidate pair changed during review.');
+        requireView(otherReview.occurrence);
+        review.companion = { ...otherReview, localRun: { request: otherRequest, revision: latestOther.receipt.revision,
+          receipt: latestOther.receipt, decision: latestOther.decision } };
+        const delta = review.preview.volumeChange, otherDelta = otherReview.preview.volumeChange;
+        review.preview = { kind: 'ready', bodies: new Map([...review.preview.bodies, ...otherReview.preview.bodies]),
+          volumeChange: delta === null || otherDelta === null ? null : delta + otherDelta };
+        latest.decision.companion = latestOther.decision;
+      }
       if (!current()) return;
       if (latest.decision.controlRevision !== decision.controlRevision || !matchesCurrentCandidateReview(receipt, latest.receipt))
         throw new Error('The worker candidate changed during review.');
       requireView(review.occurrence);
       const status = intent.local.status;
-      if (status && retiresTaskRunReview(status, request, latest.receipt.revision))
+      if (status && (retiresTaskRunReview(status, request, latest.receipt.revision) ||
+          (otherRequest && retiresTaskRunReview(status, otherRequest, latest.receipt.revision))))
         throw new Error('The worker candidate changed during review.');
       showCandidateReview({ ...review, localRun: { request, revision: latest.receipt.revision, receipt: latest.receipt, decision: latest.decision } });
     } catch (error) {
@@ -597,9 +623,9 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
 
   const decideTaskRunCandidate = async (review: CandidateReview, action: TaskRunDecision) => {
     const local = review.localRun, intent = candidateIntent.current?.local;
-    if (!local || !intent || local.request !== intent.request || !ownership.canReviewLocalCandidate(review.occurrence)
+    if ((review.companion && !ownership.canReviewLocalCandidate(review.companion.occurrence)) || !local || !intent || local.request !== intent.request || !ownership.canReviewLocalCandidate(review.occurrence)
       || digestOf(docNow.current) !== local.request.baselineDigest
-      || (intent.status && retiresTaskRunReview(intent.status, local.request, local.revision)))
+      || (intent.status && [local, review.companion?.localRun].some(run => run && retiresTaskRunReview(intent.status!, run.request, run.revision))))
       throw new Error('The worker candidate review moved. Review it again before making a decision.');
     const { decision, revision } = local;
     let status: TaskRunStatus;
