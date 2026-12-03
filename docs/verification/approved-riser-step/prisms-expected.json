@@ -1,0 +1,5 @@
+{
+  "productCount":3,"solidCount":2,
+  "bounds":{"min":[0,0,0],"max":[28,14,6]},
+  "solidBounds":[{"min":[0,0,0],"max":[28,14,6]},{"min":[0,0,0],"max":[12,8,3]}]
+}
