@@ -61,6 +61,7 @@ await f.run(async () => {
   await f.page.waitForFunction(() => window.__studioSelection?.selection?.faces.length === 1);
   await button('Iso').click();
   await frame();
+  await f.page.evaluate(() => document.activeElement?.blur());
   await f.command('Shell');
   const hud = f.page.getByRole('dialog', { name: 'Shell', exact: true });
   await hud.getByLabel('Wall thickness', { exact: true }).selectOption('per-face');
