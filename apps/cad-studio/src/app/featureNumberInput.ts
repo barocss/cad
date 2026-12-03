@@ -44,6 +44,7 @@ export function commandNumberRule(command: string, key: string, operation?: unkn
   if (command === 'vent' && (key === 'width' || key === 'height' || key === 'sparWidth' || key === 'slotWidth')) return 'positive';
   if (command === 'vent' && key === 'rimWidth') return 'nonnegative-mm';
   if (command === 'cell-grid' && (key === 'pitch' || key === 'cellSize' || key === 'wallWidth' || key === 'ribWidth' || key === 'depth' || key === 'width' || key === 'height')) return 'positive';
+  if (command === 'shell' && key.startsWith('wall:')) return 'positive';
   if (command === 'cell-grid' && key === 'margin') return 'nonnegative-mm';
 }
 
@@ -83,6 +84,7 @@ export function historyNumberRule(nodes: readonly ModelNode[], index: number, ke
   if (node?.kind === 'thin-extrude' && (key === 'wallThickness' || key === 'h' || key === 'height2')) return commandNumberRule('thin-extrude', key);
   if (node?.kind === 'extrude' && node.made?.command === 'box') return commandNumberRule('box', key);
   if (node?.kind === 'fillet' && !node.radii?.length && key === 'r') return commandNumberRule('fillet', 'radius');
+  if (node?.kind === 'shell-walls' && key.startsWith('wall:')) return 'positive';
 }
 
 export function featureNumberInvalid(value: string | number, rule: FeatureNumberRule): boolean {

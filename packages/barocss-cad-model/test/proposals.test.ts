@@ -470,6 +470,6 @@ test('a three-opening Shell can rebase only an unchanged original stock with a r
   assert.ok('state' in accepted, JSON.stringify(accepted));
   assert.deepEqual(accepted.state.doc.nodes.slice(0, 4), changed.doc.nodes);
   const shell = accepted.state.doc.nodes[4];
-  assert.ok(shell.kind === 'shell-walls' && shell.thirdOpening === 'n1.side0');
+  assert.ok(shell.kind === 'shell-walls' && 'opening' in shell && shell.thirdOpening === 'n1.side0');
   for (const volume of [800, 6684]) assert.ok(accepted.state.bodies.some(body => Math.abs(body.volume! - volume) < 1e-7));
 });

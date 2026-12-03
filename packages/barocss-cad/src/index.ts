@@ -505,6 +505,14 @@ export type { BrepAffine } from './brep/brep-transform.js';
 export { prismaticMassProperties, brepMassProperties, brepSurfaceArea, combineMassProperties, solidMassFromIntegrals, solidMassError, isSolidMassError } from './brep/solid-mass.js';
 export { loftSolid, type LoftInput, type LoftQuadraticGuide, type LoftSectionInput, type LoftSectionFrame } from './features/loft.js';
 export { generalShell } from './blend/general-shell.js';
+export {
+  perFaceShell,
+  groupLogicalFaces,
+  measureFaceWallThicknesses,
+  type PerFaceShellOptions,
+  type PerFaceShellResult,
+  type LogicalFaceGroup,
+} from './blend/per-face-shell.js';
 export { revolutionOf, type Revolution } from './nurbs/surfaces/surface-revolution.js';
 export type { MassProperties } from './brep/solid-mass.js';
 export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';

@@ -122,6 +122,7 @@ const SPECS: Record<string, Spec> = {
   thicken: { name: 'text', surface: 'any', thickness: 'dim', 'side?': 'enum:normal|reverse|both', 'mode?': 'enum:sampled|exact-planar|exact-cylinder' },
   shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
   'shell-corner': { version: 'num', parent: 'ref', thickness: 'dim', open: 'names', join: 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
+  'shell-walls': { 'version?': 'num', parent: 'ref', 'opening?': 'any', 'secondOpening?': 'text', 'thirdOpening?': 'text', 'fourthOpening?': 'text', 'open?': 'names', walls: 'any', 'join?': 'enum:sharp|arc', 'sigs?': 'any' },
   draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
@@ -689,14 +690,23 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'tab-and-slot') return withExtras({ ...node, edges: [r(node.edges[0])], faces: [r(node.faces[0])] });
   if (node.kind === 'dogbone') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}), ...(node.faces ? { faces: node.faces.map(r) } : {}) });
   if (node.kind === 'shell' || node.kind === 'shell-corner') return withExtras({ ...node, open: node.open.map(r) });
-  if (node.kind === 'shell-walls') return withExtras({
-    ...node,
-    opening: node.opening === null ? null : r(node.opening),
-    ...(node.secondOpening !== undefined ? { secondOpening: r(node.secondOpening) } : {}),
-    ...(node.thirdOpening !== undefined ? { thirdOpening: r(node.thirdOpening) } : {}),
-    ...(node.fourthOpening !== undefined ? { fourthOpening: r(node.fourthOpening) } : {}),
-    walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
-  });
+  if (node.kind === 'shell-walls') {
+    if ('version' in node && node.version === 2) {
+      return withExtras({
+        ...node,
+        open: node.open.map(r),
+        walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
+      });
+    }
+    return withExtras({
+      ...node,
+      opening: node.opening === null ? null : r(node.opening),
+      ...(node.secondOpening !== undefined ? { secondOpening: r(node.secondOpening) } : {}),
+      ...(node.thirdOpening !== undefined ? { thirdOpening: r(node.thirdOpening) } : {}),
+      ...(node.fourthOpening !== undefined ? { fourthOpening: r(node.fourthOpening) } : {}),
+      walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
+    });
+  }
   if (node.kind === 'delete-face') return withExtras({ ...node, faces: [r(node.faces[0])] });
   if (node.kind === 'transform-face') return withExtras({ ...node, faces: node.faces.map(r) });
   if (node.kind === 'replace-face') return withExtras({
@@ -729,7 +739,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' || n.kind === 'shell-corner' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' || n.kind === 'sheet-perforate' || n.kind === 'vent' || n.kind === 'cell-grid' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' || n.kind === 'shell-corner' ? n.open : n.kind === 'shell-walls' ? ('version' in n && n.version === 2 ? [...n.open, ...Object.keys(n.walls)] : [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)]) : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' || n.kind === 'sheet-perforate' || n.kind === 'vent' || n.kind === 'cell-grid' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {

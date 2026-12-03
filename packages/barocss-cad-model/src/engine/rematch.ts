@@ -25,8 +25,11 @@ export const SAME_DIRECTION = Math.cos(Math.PI / 180);
 /** How much nearer the chosen match must be than the next (as near as half the next, or nearer). */
 export const CLEARLY_NEARER = 2;
 
+const isShellWallsV2 = (n: ModelNode): n is Extract<ModelNode, { kind: 'shell-walls'; version: 2 }> =>
+  n.kind === 'shell-walls' && 'version' in n && n.version === 2;
+
 const named = (n: ModelNode): { key: 'edges' | 'open' | 'faces'; edge: boolean } | null =>
-  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' || (n.kind === 'sheet-path-flange' && n.parent && n.edges?.length) ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : isShellKind(n.kind) ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'profile-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' ? { key: 'faces', edge: false } : null;
+  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' || (n.kind === 'sheet-path-flange' && n.parent && n.edges?.length) ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : isShellKind(n.kind) || isShellWallsV2(n) ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'profile-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' ? { key: 'faces', edge: false } : null;
 
 /** Face and edge signatures by name. The planar mode keeps only unmerged native faces. */
 export function signaturesOf(body: BodyResult, nativeFaces: boolean | 'plane' | 'individual' = false): { faces: Map<string, Signature>; edges: Map<string, Signature> } {
@@ -173,7 +176,7 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
     let listChanged = false;
     let sigsChanged = false;
     let rematchedChanged = false;
-    for (const name of list) {
+    const resolveOneName = (name: string): { resolved: string } | { error: string } => {
       const authored = rematched[name] ?? name;
       const splitOpening = checkSplitShellFace(next, node, authored);
       if (splitOpening !== undefined) {
@@ -181,12 +184,11 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
           return { error: `[BAD_REFERENCE] Shell: the original face "${authored}" is unavailable on the selected Split output.` };
         if (name !== authored)
           return { error: `[BAD_REFERENCE] Shell: confirm the opening on the original face "${authored}" before editing the Split.` };
-        out.push(name);
         if (nextSigs && nextSigs[name] && !rematched[name]) {
           const live = now.get(name);
           if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
         }
-        continue;
+        return { resolved: name };
       }
       if (node.kind === 'offset-face' || node.kind === 'replace-face' || node.kind === 'delete-face') {
         const sig = old.get(name);
@@ -194,18 +196,16 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
           const label = node.kind === 'offset-face' ? 'Offset face' : node.kind === 'replace-face' ? 'Replace face' : 'Delete face';
           return { error: `[BAD_REFERENCE] ${label}: the original selected face ${name} is no longer available. Select it again.` };
         }
-        out.push(name);
-        continue;
+        return { resolved: name };
       }
       if (!what.edge && isSplitCapFace(prev.nodes, name)) {
         if (hasSplitShellCapAmbiguity(nodes, node, after, name)) return { error: `[BAD_REFERENCE] Feature ${k}: the Split cap "${name}" is ambiguous on its body after this edit.` };
         if (!now.has(name)) return { error: `[BAD_REFERENCE] Feature ${k}: the Split cap "${name}" is gone from its body after this edit.` };
-        out.push(name);
         if (nextSigs && nextSigs[name] && !rematched[name]) {
           const live = now.get(name);
           if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
         }
-        continue;
+        return { resolved: name };
       }
       const sig = old.get(name);
       // 1st priority: kernel B-Rep topology lineage (TNP v2).
@@ -223,9 +223,7 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
         if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
           return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
-        out.push(m);
         if (m !== name) {
-          listChanged = true;
           changes.push({ node: k, from: name, to: m });
           if (rematched[name]) {
             rematched[m] = rematched[name];
@@ -243,26 +241,23 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
             if (live && (oldStored || m !== name)) { nextSigs[m] = toStoredSig(live); sigsChanged = true; }
           }
         }
-        continue;
+        return { resolved: m };
       }
       if (stableNames) {
-        out.push(name);
         if (nextSigs && nextSigs[name] && !rematched[name]) {
           const live = now.get(name);
           if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
         }
-        continue;
+        return { resolved: name };
       }
-      if (!sig) { out.push(name); continue; }
+      if (!sig) return { resolved: name };
       // Fallback: geometric signature matching (`CLEARLY_NEARER = 2`).
       const m = matchSignature(sig, now, what.edge);
       if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
       if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
         return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
       if (typeof m !== 'string') return { error: m.length ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.` : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).` };
-      out.push(m);
       if (m !== name) {
-        listChanged = true;
         changes.push({ node: k, from: name, to: m });
         rematched[m] = rematched[name] ?? name;
         delete rematched[name];
@@ -276,9 +271,34 @@ export async function rematchNames(prev: StudioDoc, next: StudioDoc, evaluate: (
         const live = now.get(name);
         if (live) { nextSigs[name] = toStoredSig(live); sigsChanged = true; }
       }
+      return { resolved: m };
+    };
+
+    for (const name of list) {
+      const step = resolveOneName(name);
+      if ('error' in step) return step;
+      if (step.resolved !== name) listChanged = true;
+      out.push(step.resolved);
     }
-    if (listChanged || sigsChanged || rematchedChanged) {
-      const updated = { ...node, [what.key]: out } as ModelNode & { rematched?: Record<string, string>; sigs?: Record<string, StoredSig> };
+
+    let nextWalls: Record<string, number> | undefined;
+    let wallsChanged = false;
+    if (isShellWallsV2(node)) {
+      nextWalls = {};
+      for (const [wallName, thickness] of Object.entries(node.walls)) {
+        const step = resolveOneName(wallName);
+        if ('error' in step) return step;
+        if (step.resolved !== wallName) wallsChanged = true;
+        nextWalls[step.resolved] = thickness;
+      }
+    }
+
+    if (listChanged || wallsChanged || sigsChanged || rematchedChanged) {
+      const updated = {
+        ...node,
+        [what.key]: out,
+        ...(nextWalls ? { walls: nextWalls } : {}),
+      } as ModelNode & { rematched?: Record<string, string>; sigs?: Record<string, StoredSig> };
       if (Object.keys(rematched).length) updated.rematched = rematched;
       else if (rematchedChanged) delete updated.rematched;
       if (nextSigs && sigsChanged) updated.sigs = nextSigs;

@@ -392,6 +392,19 @@ export const ShellCornerNodeSchema = NodeExtrasSchema.extend({
   ceilingThickness: PositiveNumberSchema.optional(),
 });
 
+export const ShellWallsNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('shell-walls'),
+  version: z.literal(2).optional(),
+  parent: BodyRefSchema,
+  opening: z.string().min(1).nullable().optional(),
+  secondOpening: z.string().min(1).optional(),
+  thirdOpening: z.string().min(1).optional(),
+  fourthOpening: z.string().min(1).optional(),
+  open: z.array(z.string().min(1)).optional(),
+  walls: z.record(z.string().min(1), PositiveNumberSchema),
+  join: z.enum(['sharp', 'arc']).optional(),
+});
+
 export const DraftNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('draft'),
   parent: BodyRefSchema,
@@ -855,6 +868,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ChamferNodeSchema,
   ShellNodeSchema,
   ShellCornerNodeSchema,
+  ShellWallsNodeSchema,
   DraftNodeSchema,
   SplitNodeSchema,
   RibNodeSchema,
