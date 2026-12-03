@@ -27,6 +27,7 @@ export {
 } from './io/kicadPcb';
 export {
   importStudioStepAssembly,
+  type StudioStepAssemblyImport,
 } from './engine/stepAssembly';
 export {
   parsePcbStepManifest,
@@ -74,3 +75,28 @@ export {
   type AssemblyInterferencePairResult,
   type PcbEnclosureFitReport,
 } from './io/pcbEnclosureFit';
+export {
+  resolvePcbTargetInDoc,
+  computePcbBoardContentKey,
+  computePcbFitSpecKey,
+  createPcbFitInspectionLedger,
+  recordPcbFitInspection,
+  resolvePcbFitValidity,
+  comparePcbRevisions,
+  applyPcbRevisionReplacement,
+  type PcbRevisionAmbiguityCode,
+  type PcbRevisionAmbiguity,
+  type PcbRevisionResolution,
+  type PcbRevisionBoardDiff,
+  type PcbRevisionHoleChangeKind,
+  type PcbRevisionHoleDiff,
+  type PcbRevisionComponentChangeKind,
+  type PcbRevisionComponentDiff,
+  type PcbRevisionDiffReport,
+  type ComparePcbRevisionsInput,
+  type ApplyPcbRevisionOptions,
+  type ApplyPcbRevisionResult,
+  type PcbFitInspectionLedger,
+  type PcbFitValidityStatus,
+  type PcbTargetResolution,
+} from './io/pcbRevision';
