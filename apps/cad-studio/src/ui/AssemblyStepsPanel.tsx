@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { BASE } from '@barocss/cad-model/assembly/mates';
-import { MAX_STEP_EXPLODE, resolveOccurrence, stepsOf } from '@barocss/cad-model/assembly/steps';
+import { BASE, MAX_STEP_EXPLODE, resolveOccurrence, stepsOf } from '@barocss/cad-model/assembly';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -57,7 +56,13 @@ function CommitText({ value, onCommit, required, multiline, owner, onDraftChange
   }, [value, owner]);
   const change = (next: string) => { if (!current()) return; draftChanged.current?.(next !== value); setDraft(next); };
   const done = () => { if (!current() || draft === value) return; if (required && !draft.trim()) { setDraft(value); draftChanged.current?.(false); return; } onCommit(draft); };
-  if (multiline) return <textarea {...rest} className={'rounded-md border border-input bg-transparent px-1 text-[11px] ' + (rest.className ?? '')} value={draft} onChange={e => change(e.target.value)} onBlur={done} />;
+  if (multiline) return <textarea {...rest} className={'rounded-md border border-input bg-transparent px-1 text-[11px] ' + (rest.className ?? '')} value={draft} onChange={e => change(e.target.value)} onBlur={done}
+    onKeyDown={e => {
+      if (e.key !== 'Escape' || e.nativeEvent.isComposing || draft === value) return;
+      e.preventDefault();
+      e.stopPropagation();
+      change(value);
+    }} />;
   return <Input {...rest} type="text" value={draft} onChange={e => change(e.target.value)} onBlur={done} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />;
 }
 
@@ -308,7 +313,12 @@ export function AssemblyStepsPanel({ doc, index, offer, batchOffer, takeOutOffer
           <Button size="xs" variant="ghost" aria-label="Delete step" title="Delete this step: its parts are in no step, nothing is moved" onClick={() => onDelete(step.id)}><Icon name="delete" small /></Button>
         </div>
         <Collapsible>
-          <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-1 bg-transparent p-0 text-left text-[11px] text-foreground hover:text-[var(--accent)] [&[data-state=open]_.ui-icon]:rotate-90" aria-label={problems.length ? `Details: ${problems.length} notice${problems.length === 1 ? '' : 's'}` : 'Details'}><Icon name="chevron_right" small />Details{problems.length ? ` · ${problems.length} notice${problems.length === 1 ? '' : 's'}` : ''}</CollapsibleTrigger>
+          <CollapsibleTrigger
+            // Blurring the Note removes the pending-edit notice above this trigger.
+            // Keep it in place through mouseup, then commit by focusing the activated trigger.
+            onMouseDown={event => { if (event.button === 0 && drafts.current.note) event.preventDefault(); }}
+            onClick={event => { if (drafts.current.note) event.currentTarget.focus(); }}
+            className="flex w-full cursor-pointer items-center gap-1 bg-transparent p-0 text-left text-[11px] text-foreground hover:text-[var(--accent)] [&[data-state=open]_.ui-icon]:rotate-90" aria-label={problems.length ? `Details: ${problems.length} notice${problems.length === 1 ? '' : 's'}` : 'Details'}><Icon name="chevron_right" small />Details{problems.length ? ` · ${problems.length} notice${problems.length === 1 ? '' : 's'}` : ''}</CollapsibleTrigger>
           <CollapsibleContent className="flex flex-col gap-1 pt-1">
             <label className={FIELD}><span>Note</span><CommitText key={step.id} owner={textDraftScope} onDraftChange={pending => draftChange('note', pending)} multiline aria-label="Step note" className="h-12 w-40 min-w-0" maxLength={500} value={step.note ?? ''} onCommit={v => onNote(step.id, v)} /></label>
             <label className={FIELD}><span>Show waiting parts faded</span><input type="checkbox" className={TICK} aria-label="Show waiting parts faded" checked={faded} onChange={e => onFaded(e.target.checked)} /></label>
