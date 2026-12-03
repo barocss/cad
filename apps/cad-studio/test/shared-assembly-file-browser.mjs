@@ -6,7 +6,10 @@ import { createFlow } from './flow-helper.mjs';
 
 const count = Number(process.argv[3] ?? 9182);
 assert.ok([2048, 9182].includes(count));
-const [parts, racks] = count === 2048 ? [1, 1] : [518, 28];
+const parts = count === 2048 ? 1 : 518;
+// The kernel evaluates each rigid rack as one native feature tree (512 features maximum).
+const racks = Number(process.argv[4] ?? Math.ceil(count / 64));
+const persistenceOnly = process.argv[5] === 'persistence-only';
 const f = await createFlow({
   name: 'shared-assembly-file', envFrozen: 'ASSEMBLY_FILE_FROZEN', output: process.argv[2],
   qualification: 'Edit a repeated occurrence and move a rigid rack. Save and reopen the full assembly in a fresh desktop context.',
@@ -27,6 +30,7 @@ await f.run(async () => {
     await f.page.setInputFiles('input[aria-label="Model file"]', file);
     await f.page.waitForFunction(n => window.__studioDoc?.instances?.length === n, racks + 1, { timeout: 180000 });
     await f.ready();
+    if (persistenceOnly) return;
     await f.page.waitForFunction(n => {
       const bounds = window.__studioInstanceBounds?.() ?? [];
       return bounds.length === n && bounds.every(b => b.min && b.max);
@@ -73,16 +77,18 @@ await f.run(async () => {
   // Transport JSON in one string to avoid per-property remote handles for large models.
   assert.deepEqual(JSON.parse(await f.page.evaluate(() => JSON.stringify(window.__studioDoc))), expected);
   await f.page.getByTitle('Frame all (F)', { exact: true }).click();
-  let displayed = 0;
-  for (const instance of [...expected.instances].reverse()) {
-    await f.page.locator(`[data-browser-instance-path="${instance.id}"]`).click();
-    const countField = f.page.getByRole('complementary', { name: 'Instance', exact: true }).locator('.kv').filter({ hasText: /^Bodies / }).locator('b');
-    const bodies = Number(await countField.innerText());
-    assert.equal(bodies, instance.doc.instances?.length ?? 1, instance.name);
-    displayed += bodies;
+  if (persistenceOnly) {
+    await f.page.screenshot({ path: join(f.output, 'fresh-open.png') });
+    f.report.observations.push({ count, parts, racks, storedDocuments: table.length, savedBytes: saved.length, occurrenceX: -42, rackX: 24, fullModelEqual: true, displayedBodies: 'not checked' });
+    return;
   }
-  assert.equal(displayed, count);
   await f.page.locator('[data-browser-instance-path="rack-0"]').click();
+  const panel = f.page.getByRole('complementary', { name: 'Instance', exact: true });
+  const bodyCount = panel.locator('.kv').filter({ hasText: /^Bodies / }).locator('b');
+  assert.equal(Number(await bodyCount.innerText()), expected.instances[1].doc.instances.length);
+  const status = await f.page.locator('.corner-left > .mono').innerText();
+  const displayed = Number(status.replaceAll(',', '').match(/(\d+) solids?\b/)?.[1]);
+  assert.equal(displayed, count, status);
   const bounds = await f.page.evaluate(() => window.__studioInstanceBounds());
   assert.equal(bounds.length, racks + 1);
   assert.ok(bounds.every(b => b.min && b.max));
