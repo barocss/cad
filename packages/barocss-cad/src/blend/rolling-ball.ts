@@ -352,6 +352,8 @@ export interface FilletReport {
   readonly contact: number; readonly normal: number;
   /** The lofted sections against the true ones (at the stations between), and the solved balls' |c − p| − r. */
   readonly section: number; readonly ball: number;
+  /** Native stock face ids on sides A and B of each loft patch when contact crosses onto a smooth neighbour. */
+  readonly patchSupportFaces?: readonly (readonly [string, string])[];
   /** Qualified local-trim G1 setback corner patches generated on multi-edge or unequal-radius corners. */
   readonly corners?: readonly FilletCornerReport[];
 }
@@ -751,6 +753,7 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   // An exact terminal break starts no stretch: the preceding stretch still includes s1.
   // Do not loft repeated endpoint sections into a zero-length patch.
   if (!closed) while (breaks.length > 1 && breaks.at(-1)!.s === s1) breaks.pop();
+  const crossedSupport = breaks.some(({ a, b }) => a >= input.sideA.length || b >= input.sideB.length);
   // 2. Stations evenly within each stretch between breaks (an even count, about N in all by length; an open chain ends
   //    with one more at its end), each solved on its stretch's faces; refined as the h⁴ rate predicts.
   for (let N = fixedStations ?? N0, tries = 0; ; tries++) {
@@ -777,7 +780,9 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
       throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
     }
     const { brep, report, contactFaces, contactStations } = loftTool(sections as Section[], id, cuts, closed);
-    const { contact, turn } = contactsOf(brep, id, As, Bs, []);
+    const patchSupportFaces = crossedSupport ? contactStations.map(index => ownersOf[index]) : undefined;
+    const patchSheets = crossedSupport ? contactStations.map(index => sheetsOf[index]) : undefined;
+    const { contact, turn } = contactsOf(brep, id, As, Bs, [], patchSheets);
     const fit = quarterContact ? quarterSweepContactFit(brep, id, quarterContact, contactStations.map(index => ownersOf[index])) : undefined;
     if (quarterContact && !fit) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM, contactTangent: fit?.tangent });
@@ -785,7 +790,7 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));
-    const candidate = { brep, contactFaces, sides: [...As, ...Bs].map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
+    const candidate = { brep, contactFaces, sides: [...As, ...Bs].map(sd => sd.face.name ?? sd.face.id), report: { ...(patchSupportFaces && { patchSupportFaces }), edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
     const finish = () => {
       const contacts = [...As, ...Bs].flatMap(side => side.finiteContact?.used ? [side.finiteContact] : []);
       registerFiniteRuledRollingTool(brep, body, contacts);
@@ -802,16 +807,24 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   }
 }
 /**
- * The lofted contacts against their faces, halfway between lofted stations: the distance to the nearest face, and the
+ * The lofted contacts against their supports halfway between stations. At a smooth transition each patch uses its
+ * solved pair; where no pair is supplied the nearest side surface is used. Measure the distance and the
  * angle between the fillet's normal and that face's there (G1 to within it). A contact on one of `edges` (where the ball
  * rolls round an edge, R10.3) has no face to be tangent to: its distance counts, its angle does not.
  */
-function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Side[], edges: readonly Curve[]): { contact: number; turn: number } {
+function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Side[], edges: readonly Curve[], patchSheets?: readonly (readonly [Sheet, Sheet])[]): { contact: number; turn: number } {
   let contact = 0, turn = 0;
-  for (const f of brep.faces) if (f.name === `${id}.face`) {
+  const allA = As.map(side => side.sheet), allB = Bs.map(side => side.sheet);
+  const faces = brep.faces.filter(face => face.name === `${id}.face`);
+  for (const [index, f] of faces.entries()) {
     const sheet = sheetOf(f.surface as Surface, 'forward'), spans = (f.surface as Surface).controlPoints[0].length - 3;
-    for (let k = 0; k < spans; k++) for (const [u, sides] of [[0, Bs], [1, As]] as [number, readonly Side[]][]) {
-      const v = (k + 0.5) / spans, x = pointOn(sheet, u, v), near = sides.map(sd => { const q = invertOn(sd.sheet, x); return { d: len(sub(pointOn(sd.sheet, ...q), x)), n: normalOn(sd.sheet, ...q) }; }).sort((a, b) => a.d - b.d)[0];
+    const owners = patchSheets?.[index];
+    const supports = owners ? [[owners[1]], [owners[0]]] : [allB, allA];
+    for (let k = 0; k < spans; k++) for (const [u, sides] of supports.entries()) {
+      const v = (k + 0.5) / spans, x = pointOn(sheet, u, v), near = sides.map(side => {
+        const q = invertOn(side, x);
+        return { d: len(sub(pointOn(side, ...q), x)), n: normalOn(side, ...q) };
+      }).sort((a, b) => a.d - b.d)[0];
       contact = Math.max(contact, near.d);
       if (edges.some(c => curveDistance(c, x) <= 1e-6)) continue;
       turn = Math.max(turn, Math.acos(Math.min(1, Math.abs(dot(normalOn(sheet, u, v), near.n)))));
