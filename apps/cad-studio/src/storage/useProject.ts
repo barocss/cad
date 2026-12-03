@@ -67,7 +67,7 @@ export function useProject(cb: ProjectCallbacks) {
   const [recent, setRecent] = useState<DirHandle | null>(null);
   // (The tags read with — not shown, so not state — and the view as the async actions see it.)
   const tags = useRef<ProjectTags>({ part: null, partSha256: null, sourceSHA256: null, log: null, logSha256: null });
-  const opening = useRef({ serial: 0 }), projectSession = useRef<object>({}), reading = useRef(0);
+  const opening = useRef({ serial: 0 }), projectSession = useRef<object>({}), reading = useRef(0), linkedCheck = useRef(0), fileRead = useRef(0);
   const saves = useRef({ path: null as string | null, next: 0, success: 0 });
   const restoring = useRef(0);
   const autosaves = useRef<{ owner: OpenOwner; next: number; settled: number; warned: boolean; checkpoint?: StoreFile; boundary?: { through: number; saved: StoreFile } } | null>(null);
@@ -78,6 +78,8 @@ export function useProject(cb: ProjectCallbacks) {
 
   const actions = useMemo(() => {
     const beginOpen = (): OpenOwner => {
+      linkedCheck.current++;
+      fileRead.current++;
       const request = { serial: opening.current.serial + 1 }; opening.current = request;
       return { request, scope: call.current.onOpenIntent?.() };
     };
@@ -231,7 +233,7 @@ export function useProject(cb: ProjectCallbacks) {
             if (!current()) return false;
             call.current.onError('The recovery copy could not be read', `${say(e)} The project file is open. The recovery copy has not been applied.`);
           }
-          if (!(await checkLinked(r.doc, store, current, scope => { owner.scope = scope; })) || !current()) return false;
+          if (!(await checkLinked(targetDoc, store, current, scope => { owner.scope = scope; })) || !current()) return false;
           if (owner.scope) call.current.onOpenReady?.(owner.scope);
           return true;
         } catch (e) { if (!current()) return false; return fail(`Could not open ${path}`, e); }
@@ -364,15 +366,26 @@ export function useProject(cb: ProjectCallbacks) {
       /** Placed parts referenced by their project path checked against their files (storage/linked.ts). */
       async checkLinked(doc: StudioDoc) {
         const store = live.current.store; if (!store || !doc.instances?.length) return;
+        const check = ++linkedCheck.current;
         const owner: OpenOwner = { request: opening.current, session: projectSession.current, store,
           path: live.current.part, scope: call.current.currentOpenScope?.() };
-        await checkLinked(doc, store, () => currentOpen(owner));
+        await checkLinked(doc, store, () => check === linkedCheck.current && currentOpen(owner));
       },
       /** A document of the project as a file (to insert it as a placed part). */
       async fileOf(path: string): Promise<File | null> {
         const store = live.current.store; if (!store) return null;
-        const f = await store.read(path).catch(e => { fail(`Could not read ${path}`, e); return null; });
-        return f ? new File([f.bytes as BlobPart], path.split('/').pop()!) : null;
+        const request = ++fileRead.current;
+        const owner: OpenOwner = { request: opening.current, session: projectSession.current, store,
+          path: live.current.part, scope: call.current.currentOpenScope?.() };
+        const current = () => request === fileRead.current && currentOpen(owner);
+        try {
+          const f = await store.read(path);
+          if (!current() || !f) return null;
+          return new File([f.bytes as BlobPart], path.split('/').pop()!);
+        } catch (e) {
+          if (current()) fail(`Could not read ${path}`, e);
+          return null;
+        }
       },
       /** Validate a proposed version before saving its document. Publish the version after the Save succeeds. */
       async makeVersion(doc: StudioDoc, name: string, o: { versionName?: string; note?: string; onSaved?: () => void } = {}) {

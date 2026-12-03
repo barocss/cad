@@ -1,4 +1,4 @@
-import { useRef, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { freshPartId, revisionOf } from '@barocss/cad-model/assembly/definitions';
 import { nextInstanceId } from '@barocss/cad-model/assembly/takenIds';
 import { readStudioFile } from '@barocss/cad-model/engine/container';
@@ -8,8 +8,16 @@ import { refusal } from '@barocss/cad-model/engine/refusal';
 import { insertedCurvePartProblem } from './directCurveCandidate';
 import { retireStudioNotice, type StudioNotice } from './studioNotice';
 
+interface PartInsertionOwner {
+  docNow: { readonly current: StudioDoc };
+  openIntent: { readonly current: object };
+  workerSessionNow: { readonly current: number };
+  inPlaceNow: { readonly current: unknown };
+}
+
 interface PartInsertionOptions {
   doc: StudioDoc;
+  owner: PartInsertionOwner;
   bodies: readonly BodyResult[];
   instanceBodies: ReadonlyMap<string, { bodies: readonly BodyResult[] }>;
   commitInstances(instances: PartInstance[], selection: string[]): boolean;
@@ -18,13 +26,39 @@ interface PartInsertionOptions {
   setNotice: Dispatch<SetStateAction<StudioNotice | null>>;
 }
 
-export function useStudioPartInsertion({ doc, bodies, instanceBodies, commitInstances, clearSelection, fit, setNotice }: PartInsertionOptions) {
+export function useStudioPartInsertion({
+  doc, owner, bodies, instanceBodies, commitInstances, clearSelection, fit, setNotice,
+}: PartInsertionOptions) {
   const failed = useRef<StudioNotice | null>(null);
+  const requestRef = useRef(0);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    requestRef.current++;
+    if (fitTimerRef.current !== null) {
+      clearTimeout(fitTimerRef.current);
+      fitTimerRef.current = null;
+    }
+  }, []);
   // A project document uses its link source, whereas an independently chosen file uses its file name.
   return async function insertPart(file: File, source = file.name) {
+    const startDoc = doc;
+    const startOpen = owner.openIntent.current;
+    const startWorker = owner.workerSessionNow.current;
+    const startInPlace = owner.inPlaceNow.current;
+    const request = ++requestRef.current;
+    const current = () =>
+      request === requestRef.current
+      && owner.docNow.current === startDoc
+      && owner.openIntent.current === startOpen
+      && owner.workerSessionNow.current === startWorker
+      && owner.inPlaceNow.current === startInPlace;
+    if (!current()) return;
     const retried = failed.current;
     try {
-      const read = await readStudioFile(new Uint8Array(await file.arrayBuffer()));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!current()) return;
+      const read = await readStudioFile(bytes);
+      if (!current()) return;
       if ('error' in read) throw new Error(read.error);
       const parsed = read.doc;
       const pathProblem = insertedCurvePartProblem(parsed);
@@ -45,13 +79,25 @@ export function useStudioPartInsertion({ doc, bodies, instanceBodies, commitInst
         part: { id: freshPartId(doc), rev: revisionOf(parsed), source },
       };
       if (!commitInstances([...(doc.instances ?? []), instance], [instance.id])) return;
-      if (retried && failed.current === retried) {
+      if (request === requestRef.current && retried && failed.current === retried) {
         failed.current = null;
         setNotice(notice => retireStudioNotice(notice, retried));
       }
       clearSelection();
-      setTimeout(fit, 600);
+      if (fitTimerRef.current !== null) clearTimeout(fitTimerRef.current);
+      const fitOpen = owner.openIntent.current;
+      const fitWorker = owner.workerSessionNow.current;
+      const fitInPlace = owner.inPlaceNow.current;
+      fitTimerRef.current = setTimeout(() => {
+        fitTimerRef.current = null;
+        if (request !== requestRef.current
+          || owner.openIntent.current !== fitOpen
+          || owner.workerSessionNow.current !== fitWorker
+          || owner.inPlaceNow.current !== fitInPlace) return;
+        fit();
+      }, 600);
     } catch (error) {
+      if (!current()) return;
       const notice = { title: 'Could not insert this part', hint: error instanceof Error ? error.message : String(error), detail: '' };
       failed.current = notice;
       setNotice(notice);
