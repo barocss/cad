@@ -50,7 +50,7 @@ export function StudioStageOverlays({
 }) {
   const {
     doc, evaluated, bodies, shownBodies, fresh, busy, slow, modelUnavailable, workerFailure,
-    viewportInstances, sceneInstanceBodies, placedBusy,
+    meshAssembly, viewportInstances, sceneInstanceBodies, placedBusy,
     workerSession, marker, setMarker, docGeneration, fileName, variants, engine,
     drawing, rendering, sketch, setSketch, activeStore, selection, setSelection,
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
@@ -311,7 +311,7 @@ export function StudioStageOverlays({
         hasInstances={(doc.instances?.length ?? 0) > 0}
         viewportInstances={viewportInstances}
         instanceEntries={sceneInstanceBodies}
-        placedBusy={placedBusy}
+        placedBusy={placedBusy} meshOccurrences={meshAssembly.count}
         quickMeasurementEnabled={quickMeasurement.enabled}
         hideQuickMeasurement={Boolean(sketch || rendering || drawing)}
         cursorSink={cursorSink}

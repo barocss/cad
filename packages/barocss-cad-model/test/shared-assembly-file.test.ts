@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeStudioFile, encodeStudioFile, matchesStudioFileDigest, readStudioFileWithCache, validateSafeSave } from '../src/engine/container';
+import { WireSender, WireReceiver } from '../src/engine/wireDoc';
 import { flattenShopView } from '../src/engine/shopRows';
 import { sha256Hex } from '../src/util/sha256';
 import { sharedAssembly } from './fixtures/shared-assembly';
@@ -66,4 +67,20 @@ test('the resolved shop view keeps identical child definitions shared for placed
   const rack = sharedAssembly(2048, 1, 1).instances![1].doc;
   const view = flattenShopView(rack);
   assert.equal(new Set(view.instances!.map(part => part.doc)).size, 1);
+});
+
+
+test('worker transport retains shared definitions and independent placements', () => {
+  const doc = sharedAssembly(2050, 1, 2);
+  const sender = new WireSender();
+  try {
+    const received = new WireReceiver().unpack(structuredClone(sender.pack(doc)));
+    const loose = received.instances![0];
+    for (const rack of received.instances!.slice(1)) {
+      for (const child of rack.doc.instances!) assert.equal(child.doc, loose.doc);
+    }
+    assert.deepEqual(received.instances![1].doc.instances![0].position, doc.instances![1].doc.instances![0].position);
+  } finally {
+    sender.dispose();
+  }
 });

@@ -223,6 +223,7 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   pickedPole?: string | null;
   /** Placed instances of other parts, and the selected ones. */
   instances?: InstanceItem[];
+  meshAssembly?: readonly import('./meshAssembly').MeshAssemblyBatch[];
   /** Instances shown moved (posed by the joints, exploded) by a matrix each (column-major 4 × 4), the rest as placed (G1). */
   instanceTransforms?: ReadonlyMap<string, Float64Array>;
   /** The hatch on the cut as lines (G19.3): WebGL2's clipped caps, the exact section's cut faces. */
@@ -856,6 +857,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     r.setOverlayLabels('pmi:text', l?.plain.labels.length ? l.plain : null); r.setOverlayLabels('pmi:text:selected', l?.selected ?? null);
     pmiGpuCommit.current = l && p.annotations && canvas.current ? { items: p.annotations, selected: p.annotationSelected ?? null, renderer: r, canvas: canvas.current, facingKey: pmiFacing.current, owners: l.owners } : null;
   };
+  useEffect(() => {
+    const r = renderer.current;
+    if (r instanceof GpuRenderer) { r.setMeshAssembly(props.meshAssembly ?? []); request(); }
+  }, [props.meshAssembly, backend]);
   useEffect(() => { applyPmiLabels(); request(); }, [props.annotations, props.annotationSelected, backend]);
   useEffect(() => {
     const r = renderer.current, instances = props.instances ?? [];

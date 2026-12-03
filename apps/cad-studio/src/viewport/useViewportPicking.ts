@@ -90,6 +90,14 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
       else setToast({ title: 'Not a flat face', hint: 'A section plane is taken from a flat face.', detail: '' });
       return;
     }
+    if (hit.instance?.includes('/') && !activeStore.get() && !measure && !sectionRef.current) {
+      const [hostId, leafId] = hit.instance.split('/');
+      const host = doc.instances?.find(inst => inst.id === hostId && !inst.hidden && !inst.ghost);
+      if (host?.doc.instances?.some(inst => inst.id === leafId && !inst.hidden && !inst.ghost)) {
+        setPick(null); setInstanceSel([hit.instance]); setSelection(emptySel); setDirectSel([]);
+      }
+      return;
+    }
     const validInstance = !!hit.instance && !!doc.instances?.some(inst => inst.id === hit.instance && !inst.hidden && !inst.ghost);
     if (hit.instance && !validInstance) return;
     if (sectionRef.current && !validInstance) {

@@ -711,11 +711,11 @@ export function useStudioSessionController() {
     canChangeDocument, pushUndo, setDoc, markDirty: () => setDirty(true), selectInstances: setInstanceSel,
   }), [doc, marker, acceptanceScope]);
   const { patternEdit, deleteCut } = createStudioAssemblyFeatureActions(doc, commit, setToast);
-  const { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy, beginPlacedOpen, cancelOpenFit } = usePlacedBodyEvaluation({
+  const { meshAssembly, instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy, beginPlacedOpen, cancelOpenFit } = usePlacedBodyEvaluation({
     model: { doc, shown: shownDoc, current: docNow, currentShown: shownDocNow },
     worker: { client: engine, lanes, revision, session: workerSession, currentSession: workerSessionNow },
     accepted: { bodies: instanceBodies, update: setInstanceBodies },
-    draft: cutDraft, rendering, onNotice: setToast,
+    draft: cutDraft, rendering, meshDisplay: viewBackend === 'webgpu' && !section && !rendering && !drawing && !cutDraft && !isolatedInstances && !sketch, onNotice: setToast,
   });
   const cutEditor = useAssemblyCutEditor({
     doc, draft: cutDraft, setDraft: setCutDraft, instanceSelection: instanceSel, instanceBodies,
@@ -2133,9 +2133,14 @@ export function useStudioSessionController() {
     instances: { selection: instanceSel, bodies: instanceBodies, sources: instanceSources },
     view: { rendering, drawing, sketching: !!sketch, measuring: !!measure, cutting: !!cutDraft },
     approval: { enabled: approvalAttachmentsEnabled, working: marker === null, chatRunning, project: project.view.store, owner: () => (project.opening() ? undefined : openIntent.current), openChat: () => setChat(true) },
+    placementEdit: meshAssembly.plan && shownDoc === doc && marker === null && !inPlace && !workingComparison
+      ? { hosts: meshAssembly.plan.hosts, commit: commitInstances } : undefined,
     onEditHostInPlace: !inPlace ? startInPlace : undefined,
   });
-  const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
+  const viewportInstanceSel = useMemo(() => meshAssembly.plan
+    ? [...viewportInstanceSelection(instanceSel.filter(id => !meshAssembly.plan?.hosts.has(id.split('/')[0])), host => instanceBodies.get(host)),
+      ...instanceSel.filter(id => meshAssembly.plan?.hosts.has(id.split('/')[0]))]
+    : viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies, meshAssembly.plan]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({
     doc, nodes: evaluated.nodes, bodies, instances: instancesShown, instanceBodies, looks: instanceLooks,
     display: { rendering, previewBodies, steps: stepsDisp },
@@ -3108,7 +3113,7 @@ export function useStudioSessionController() {
     viewportSelection, modelSelection, regions, threads, profiles,
     modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim,
     gizmo, handles, dragTransforms,
-    viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
+    meshAssembly, viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
     applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,

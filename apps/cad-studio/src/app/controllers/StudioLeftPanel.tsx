@@ -58,7 +58,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   };
 
   const paramCount = Object.keys(doc.parameters).length + drivenState.entries.length;
-  const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances);
+  const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances) + c.meshAssembly.bodyCount;
   const browserReadout = resolveBrowserBodyReadout({
     rootBodyCount: bodies.length,
     instanceCount: doc.instances?.length ?? 0,

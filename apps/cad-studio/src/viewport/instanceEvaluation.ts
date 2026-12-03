@@ -11,8 +11,8 @@ export const WORKER_CANDIDATE_TINT: Vec3 = [0.42, 0.58, 0.85];
 
 export type InstanceEvaluationSource = { ok: true; key: string; base: StudioDoc } | { ok: false; error: string };
 /** Use the Model's parent-row view and evaluation key; keep authored instance identity separate. */
-export function instanceEvaluationSources(doc: StudioDoc): Map<string, InstanceEvaluationSource> {
-  return new Map<string, InstanceEvaluationSource>((doc.instances ?? []).map((inst): [string, InstanceEvaluationSource] => {
+export function instanceEvaluationSources(doc: StudioDoc, separate?: ReadonlySet<string>): Map<string, InstanceEvaluationSource> {
+  return new Map<string, InstanceEvaluationSource>((doc.instances ?? []).filter(inst => !separate?.has(inst.id)).map((inst): [string, InstanceEvaluationSource] => {
     try {
       const base = placedBase(inst, doc);
       return [inst.id, { ok: true, base, key: evaluationKey(base) }];
