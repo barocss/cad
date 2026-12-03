@@ -21,6 +21,7 @@ import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution }
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
+import { coincidentShellVertexIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace } from './brep-lineage.js';
@@ -708,7 +709,15 @@ function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly 
       // (Past it: the pole behind the last point, as the march ran.)
       let k = i;
       const march = points, behind = (j: number, from: number) => dot(sub(march[j], march[from]), sub(pole.point, march[j])) < 0;
-      if (len(sub(x, pole.point)) <= broadPhasePadTol) { if (end) while (k > 1 && behind(k, k - 1)) k--; else while (k < points.length - 2 && behind(k, k + 1)) k++; }
+      const overshootStep = (j: number, from: number) => len(sub(march[j], pole.point)) <= reach
+        && (len(sub(march[from], pole.point)) <= len(sub(march[j], pole.point)) || dot(sub(march[from], pole.point), sub(march[j], pole.point)) <= 0);
+      if (len(sub(x, pole.point)) <= broadPhasePadTol) {
+        if (end) while (k > 1 && behind(k, k - 1)) k--;
+        else while (k < points.length - 2 && behind(k, k + 1)) k++;
+      } else {
+        if (end) while (k > 1 && behind(k, k - 1) && overshootStep(k, k - 1)) k--;
+        else while (k < points.length - 2 && behind(k, k + 1) && overshootStep(k, k + 1)) k++;
+      }
       const own = (f === fa ? uvA : uvB)[k], at: XY = pole.along === 0 ? [own[0], pole.at] : [pole.at, own[1]], other = to2(g, pole.point);
       const [pa, pb] = f === fa ? [at, other] : [other, at];
       if (!inBox(pa, boxA, tol) || !inBox(pb, boxB, tol)) continue;
@@ -2154,7 +2163,14 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
  * left) is returned. (`touchedAt`: the touch points; none, no check.)
  */
 function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
-  if (!touchedAt.length) return result;
+  if (!touchedAt.length) {
+    const pinch = coincidentShellVertexIssue(result);
+    if (pinch) {
+      const report = checkBrep(result);
+      throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });
+    }
+    return result;
+  }
   const strict = checkBrep(result, { strict: true });
   if (!strict.valid) throw new Refused(`the inputs touch at (${touchedAt[0].map(v => +v.toFixed(4)).join(', ')}), where their curve crosses itself, and the result there is not a manifold solid: ${strict.issues[0]}`);
   return result;
@@ -3020,7 +3036,7 @@ function unspike(ring: { index: number; sense: string }[], keep: number, seamOf?
       if (seamOf && edges) {
         const rec = edges[ring[i].index];
         const mid = rec.mid ?? (rec.mid = midOf(rec.k ?? (rec.k = curve3(rec.curve!, true))));
-        if (onCylinderSeam(seamOf, mid, seamTol)) continue;
+        if (onFaceSeam(seamOf, mid, seamTol)) continue;
       }
       if (j > i) ring.splice(i, 2); else { ring.splice(i, 1); ring.splice(0, 1); }
       again = true; break;
@@ -3060,6 +3076,19 @@ function onCylinderSeam(f: { surf: Surf }, x: P3, seamTol: number): boolean {
   const s = f.surf; if (s.kind !== 'cylinder') return false;
   const d = sub(x, s.c), th = Math.atan2(dot(d, s.e2), dot(d, s.e1));
   return (Math.PI - Math.abs(wrap(th - s.ref))) * s.r <= seamTol;
+}
+/** Whether x lies on a face's closed periodic seam where the same face meets both sides of the edge. */
+function onFaceSeam(f: { surf: Surf }, x: P3, seamTol: number): boolean {
+  if (f.surf.kind === 'cylinder') return onCylinderSeam(f, x, seamTol);
+  if (f.surf.kind !== 'nurbs') return false;
+  const s = f.surf;
+  const closesU = INNER_QUARTERS.every(t => len(sub(s.ev(s.U[0], s.V[0] + t * (s.V[1] - s.V[0])), s.ev(s.U[1], s.V[0] + t * (s.V[1] - s.V[0])))) <= seamTol);
+  const closesV = INNER_QUARTERS.every(t => len(sub(s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[0]), s.ev(s.U[0] + t * (s.U[1] - s.U[0]), s.V[1]))) <= seamTol);
+  if (!closesU && !closesV) return false;
+  const p = nurbsParam(s, x);
+  if (closesU && len(sub(s.ev(s.U[0], p[1]), x)) <= seamTol) return true;
+  if (closesV && len(sub(s.ev(p[0], s.V[0]), x)) <= seamTol) return true;
+  return false;
 }
 /**
  * Hierarchically sorts indices by 3D coordinates (x, then y, then z) using transitive gap clustering
@@ -3273,8 +3302,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // a slit up the wall; the commutativity check's 20261024 #96, D273.)
   loops.forEach((ls, pi) => {
     const f = pieces[pi].face;
-    if (frozenAt[pi] || (f.surf.kind !== 'plane' && f.surf.kind !== 'cylinder')) return;
-    ls.forEach((ring, k) => unspike(ring, k > 0 ? 0 : 3, f.surf.kind === 'cylinder' ? f : undefined, edges, marchTol));
+    if (frozenAt[pi]) return;
+    ls.forEach((ring, k) => unspike(ring, k > 0 ? 0 : 3, f.surf.kind !== 'plane' ? f : undefined, edges, marchTol));
     for (let k = ls.length - 1; k > 0; k--) if (!ls[k].length) ls.splice(k, 1);
   });
   // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
