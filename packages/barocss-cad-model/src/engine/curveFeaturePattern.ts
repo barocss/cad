@@ -1,3 +1,4 @@
+import { assemblyDocumentCountProblem } from '../doc/validateHelpers';
 import { planCurveFeaturePatternPath, type CurveFeaturePatternPath, type RawNurbsPath } from '@barocss/cad/api';
 import { modelOf } from './directModel';
 import { finiteBinary64Integer } from './binary64';
@@ -242,7 +243,8 @@ export function curvePatternDocumentProblem(input: unknown): string | null {
     const { value, nested } = stack.pop()!;
     if (!record(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return '[VALUE] Path cut pattern document budget exceeded.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
       const node = value.nodes[i];
       if (!record(node) || node.kind !== 'curve-feature-pattern') continue;

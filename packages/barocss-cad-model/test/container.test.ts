@@ -6,7 +6,7 @@ import { evaluateDoc } from '../src/engine/evaluate';
 import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { meshInMM, readMeshFile } from '../src/engine/meshImport';
 import { blobRefs, blobsAsBase64, blobsFromBase64, getBlob, inlineMeshes, meshNodeBlobs, putKnownBlob, sha256 } from '../src/engine/blobs';
-import { decodeStudioFile, encodeStudioFile, isContainer, readStudioFile } from '../src/engine/container';
+import { decodeStudioFile, encodeStudioFile, isContainer, readStudioFile, readStudioFileWithCache } from '../src/engine/container';
 import { WireReceiver, WireSender } from '../src/engine/wireDoc';
 
 // M1 (R3.3): mesh arrays as blobs named by SHA-256; the .bcad container; plain JSON when there are none.
@@ -83,4 +83,23 @@ test('fixture pair: block-inline.bcad (inline arrays, as before M1) and block-co
   assert.ok(isContainer(new Uint8Array(readFileSync(join(resolve(import.meta.dirname, '..'), 'test/fixtures/block-container.bcad')))));
   assert.deepEqual(summary(packed), summary(inline));
   assert.ok(Math.abs(summary(packed)[0].volume! - 7000) < 1e-6);
+});
+
+test('Open and Save count the assembly root against the 2048-document limit (#1448)', async () => {
+  const sketch = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [8, 8] });
+  const block = withNode(sketch, { kind: 'extrude', sketch: 0, height: 4 });
+  const instances: NonNullable<StudioDoc['instances']> = Array.from({ length: 2048 }, (_, i) => ({
+    id: `p${i}`, name: `Block ${i + 1}`, doc: block,
+    position: [10 * (i % 64), 10 * Math.floor(i / 64), 0], rotation: [0, 0, 0],
+  }));
+  const accepted = { ...emptyDoc(), instances: instances.slice(0, -1) };
+  const reopened = await readStudioFileWithCache(encodeStudioFile(accepted));
+  assert.ok('doc' in reopened);
+  assert.equal(reopened.doc.instances?.length, 2047);
+
+  const oversized = { ...emptyDoc(), instances };
+  const message = 'Assembly validation reached 2049 documents. The limit is 2048 documents, including the root.';
+  const opened = await readStudioFileWithCache(new TextEncoder().encode(JSON.stringify(oversized)));
+  assert.deepEqual(opened, { error: `[VALUE] ${message}` });
+  assert.throws(() => encodeStudioFile(oversized), error => error instanceof Error && error.message.includes(message));
 });
