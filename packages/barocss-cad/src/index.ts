@@ -312,6 +312,18 @@ export type { SourceCurveDegreeElevationRequest, SourceCurveDegreeElevationPatch
 export { elevateSourceSurfaceAxisDegree, validateSourceSurfaceAxisDegreeElevation, SourceSurfaceDegreeElevationError, SourceSurfaceDegreeElevationDiagnosticCode } from './nurbs/source-wide/source-surface-degree-elevation.js';
 export type { SourceSurfaceDegreeElevationRequest, SourceSurfaceDegreeElevationPatch, SourceSurfaceDegreeElevationReport, SourceSurfaceDegreeElevationResult } from './nurbs/source-wide/source-surface-degree-elevation.js';
 
+export { removeSourceCurveKnot, validateSourceCurveKnotRemoval, SourceCurveKnotRemovalError, SourceCurveKnotRemovalDiagnosticCode } from './nurbs/source-wide/source-curve-knot-removal.js';
+export type { SourceCurveKnotRemovalRequest, SourceCurveKnotRemovalReport, SourceCurveKnotRemovalResult } from './nurbs/source-wide/source-curve-knot-removal.js';
+
+export { removeSourceSurfaceKnot, validateSourceSurfaceKnotRemoval, SourceSurfaceKnotRemovalError, SourceSurfaceKnotRemovalDiagnosticCode } from './nurbs/source-wide/source-surface-knot-removal.js';
+export type { SourceSurfaceKnotRemovalRequest, SourceSurfaceKnotRemovalReport, SourceSurfaceKnotRemovalResult } from './nurbs/source-wide/source-surface-knot-removal.js';
+
+export { reduceSourceCurveDegree, validateSourceCurveDegreeReduction, SourceCurveDegreeReductionError, SourceCurveDegreeReductionDiagnosticCode } from './nurbs/source-wide/source-curve-degree-reduction.js';
+export type { SourceCurveDegreeReductionRequest, SourceCurveDegreeReductionReport, SourceCurveDegreeReductionResult } from './nurbs/source-wide/source-curve-degree-reduction.js';
+
+export { reduceSourceSurfaceAxisDegree, validateSourceSurfaceAxisDegreeReduction, SourceSurfaceDegreeReductionError, SourceSurfaceDegreeReductionDiagnosticCode } from './nurbs/source-wide/source-surface-degree-reduction.js';
+export type { SourceSurfaceDegreeReductionRequest, SourceSurfaceDegreeReductionReport, SourceSurfaceDegreeReductionResult } from './nurbs/source-wide/source-surface-degree-reduction.js';
+
 export { importIGES, validateIGESImport, IGESImportError, IGESImportDiagnosticCode } from './io/iges-import.js';
 export type { IGESImportOptions, IGESImportEntity, IGESImportReport, IGESImportResult } from './io/iges-import.js';
 

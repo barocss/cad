@@ -177,7 +177,9 @@ function CurveTools({ id, direct, run, added }: { id: string; direct: DirectGeom
     {curveDraftInput({ label: 'Within mm', value: tolText, onChange: setTolText, invalid: tol === null, errorId: tolErrorId, min: 0 })}
     {tol === null && <span id={tolErrorId} role="status" className="warn small">Enter a finite non-negative tolerance.</span>}
     <Button variant="ghost" aria-label="Remove the knot" title="Remove knot nearest t within tolerance" disabled={knotRemoveBlocked}
-      aria-describedby={knotRemoveDescribedBy} onClick={() => { if (at !== null && tol !== null) run(() => directOps.removeCurveKnot(direct, id, at, tol), added); }}>Remove knot near t</Button>
+      aria-describedby={knotRemoveDescribedBy} onClick={() => { if (at !== null && tol !== null) run(() => directOps.removeCurveKnot(direct, id, at, tol)); }}>Remove knot near t</Button>
+    <Button variant="ghost" aria-label="Lower degree" title="Reduce curve degree by 1 within tolerance" disabled={tol === null}
+      aria-describedby={tol === null ? tolErrorId : undefined} onClick={() => { if (tol !== null) run(() => directOps.reduceCurveDegree(direct, id, tol)); }}>Lower degree</Button>
     {curveDraftInput({ label: 'Poles', value: polesText, onChange: setPolesText, invalid: poles === null, errorId: polesErrorId })}
     {poles === null && <span id={polesErrorId} role="status" className="warn small">Enter a finite pole count.</span>}
     <Button variant="ghost" aria-label="Refit the curve" title="Least-squares cubic refit with given poles" disabled={poles === null}
@@ -231,6 +233,9 @@ function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direc
   const range = axis === 'u' ? u : v, mid = (range[0] + range[1]) / 2;
   const [atText, setAtText] = useDirectDraft(direct, id, `split-${axis}-${range.join(',')}`, String(mid));
   const at = finiteParameter(atText), splitAllowed = at !== null && at > range[0] && at < range[1];
+  const [tolText, setTolText] = useDirectDraft(direct, id, 'tol', '0.01');
+  const tolValue = finiteParameter(tolText), tol = tolValue !== null && tolValue >= 0 ? tolValue : null;
+  const tolErrorId = `direct-surface-tol-${encodeURIComponent(id)}`;
   const regionScope = `region-${u.join(',')}-${v.join(',')}`;
   const uFrom = useDirectDraft(direct, id, `${regionScope}-u-from`, String(u[0]));
   const uTo = useDirectDraft(direct, id, `${regionScope}-u-to`, String(u[1]));
@@ -253,6 +258,17 @@ function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direc
       <Button variant="ghost" onClick={() => run(() => directOps.reverseSurface(direct, id, axis), added)}>Reverse</Button>
     </div>
     <SurfacePoint id={id} direct={direct} u={u} v={v} />
+    <div className="card-title" style={{ marginTop: 8 }}>SIMPLIFY</div>
+    {curveDraftInput({ label: 'Within mm', value: tolText, onChange: setTolText, invalid: tol === null, errorId: tolErrorId, min: 0 })}
+    {tol === null && <span id={tolErrorId} role="status" className="warn small">Enter a finite non-negative tolerance.</span>}
+    <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Remove the surface knot" title={`Remove ${axis} knot nearest value within tolerance`}
+        disabled={at === null || tol === null} aria-describedby={tol === null ? tolErrorId : undefined}
+        onClick={() => { if (at !== null && tol !== null) run(() => directOps.removeSurfaceKnot(direct, id, axis, at, tol)); }}>{`Remove knot near ${axis}`}</Button>
+      <Button variant="ghost" aria-label="Lower surface degree" title={`Reduce surface ${axis} degree by 1 within tolerance`}
+        disabled={tol === null} aria-describedby={tol === null ? tolErrorId : undefined}
+        onClick={() => { if (tol !== null) run(() => directOps.reduceDegree(direct, id, axis, tol)); }}>Lower degree</Button>
+    </div>
     <div className="card-title" style={{ marginTop: 8 }}>EXTEND</div>
     <label className={FIELD}><span>Edge</span><NativeSelect className={CONTROL} aria-label="Extend edge" value={edge} onChange={e => setEdge(e.target.value as typeof edge)}>
       <option value="u-max">u end</option><option value="u-min">u start</option><option value="v-max">v end</option><option value="v-min">v start</option></NativeSelect></label>

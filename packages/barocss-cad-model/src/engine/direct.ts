@@ -3,7 +3,7 @@
 // sources and objects; an operation that makes new objects hides the ones it was made from (so they
 // can be shown again), one that refines an object's own source (poles, knots, degree, interval) moves the
 // object to the refined source.
-import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, removeCurveKnotPlain, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
+import { approximateCurvePlain, buildAlignedRationalRuledSurface, buildBezierCoonsSurface, buildMultiSectionLoftSurface, buildTranslationalSweepSurface, type CadAffineMatrix3x4, CadNumericPolicy, chordParameters, type Curve, curveDomain, elevateSourceCurveDegree, elevateSourceSurfaceAxisDegree, evaluateCurve, evaluateCurveCurvature, evaluateCurveD1, evaluateSurface, evaluateSurfaceCurvature, exportIGES, type IGESExportReport, extractSourceCurveInterval, extractSurfaceIsoCurve, extractSurfaceRegion, extractTrimmedSurfaceRegion, type IGESImportEntity, IGESImportError, type IGESImportReport, importIGES, insertSourceCurveKnot, insertSourceSurfaceKnot, interpolateSurfacePlain, intersectPatches, joinCurves, type Model, plainBasis, plainFindSpan, type PlainPoint, reduceSourceCurveDegree, reduceSourceSurfaceAxisDegree, removeSourceCurveKnot, removeSourceSurfaceKnot, reverseCurveWide, reverseSurfaceAxis, reverseTrimmedSurfaceAxis, sampleCurve, SourceCurveDegreeReductionError, SourceCurveKnotRemovalError, SourceSurfaceDegreeReductionError, SourceSurfaceKnotRemovalError, splitCurveAtParameter, splitSurfaceAtParameter, splitTrimmedSurfaceAtParameter, type Surface, surfaceD1Evaluator, type SurfaceD1Result, surfaceDomain, surfaceEvaluator, SurfaceIntersectionError, transformNativeGeometryAffine, TrimmedSurfaceAxisReversalError, TrimmedSurfaceParameterSplitError, TrimmedSurfaceRegionError, validateIGESImport } from '@barocss/cad';
 import { curvesSource, surfacesSource } from './curveSource';
 import { keptAt, projectLoop, trimmedMesh, type TrimLoop } from './trim';
 import { nextFreeId } from '../util/ids';
@@ -11,9 +11,9 @@ import { refusal } from './refusal';
 import { measureCurveCurvature } from './edgeCurvature';
 import { buildPlanarTangentFill } from './planarTangentFill';
 import { buildGuidedJunction, measureGuidedJunction } from './guidedJunction';
-import { editCurvePole, editSurfacePole, emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject } from './directModel';
+import { editCurvePole, editSurfacePole, editSurfacePoles, emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject, type SurfaceControlNetPoleEdit } from './directModel';
 
-export { emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject };
+export { editSurfacePoles, emptyDirect, geometryOf, modelOf, movePole, polesOf, type DirectGeometry, type DirectObject, type SurfaceControlNetPoleEdit };
 
 /** Every geometry id of every source (new ids must not collide with any). */
 function usedIds(d: DirectGeometry): Set<string> {
@@ -479,12 +479,41 @@ export const directOps = {
     const r = elevateSourceCurveDegree({ source: d.sources[o.source], sourceVersion: 0, curveId: o.geometry, targetDegree: c.degree + 1, maximumObservations: 128 } as Parameters<typeof elevateSourceCurveDegree>[0]);
     return refine(d, id, r.source);
   },
+  reduceCurveDegree(d: DirectGeometry, id: string, tol = 1e-6) {
+    if (!Number.isFinite(tol) || tol < 0) throw refusal('DIRECT_VALUE', 'Enter a non-negative tolerance in millimetres.');
+    const o = object(d, id), c = curveOf(d, id);
+    if (c.degree <= 1) throw refusal('DIRECT_DEGREE', 'The curve is already degree 1, the lowest.');
+    try {
+      const r = reduceSourceCurveDegree({ source: d.sources[o.source], sourceVersion: 0, curveId: o.geometry, toleranceMM: tol, targetDegree: c.degree - 1, maximumObservations: 128 });
+      return refine(d, id, r.source);
+    } catch (error) {
+      if (error instanceof SourceCurveDegreeReductionError) throw refusal('DIRECT_DEGREE', error.message);
+      throw error;
+    }
+  },
   elevateDegree(d: DirectGeometry, id: string, axis: 'u' | 'v') {
-    const o = object(d, id), s = surfaceOf(d, id), targetDegree = (axis === 'u' ? s.degreeU : s.degreeV) + 1;
-    const r = (elevateSourceSurfaceAxisDegree as (req: unknown) => { source: string })({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, axis, targetDegree, maximumObservations: 1024 });
+    const o = object(d, id), s = surfaceOf(d, id), currentDegree = axis === 'u' ? s.degreeU : s.degreeV;
+    if (currentDegree >= 5) throw refusal('DIRECT_DEGREE', 'The curve is already degree 5, the highest raised to.');
+    const r = (elevateSourceSurfaceAxisDegree as (req: unknown) => { source: string })({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, axis, targetDegree: currentDegree + 1, maximumObservations: 1024 });
     return refine(d, id, r.source);
   },
+  reduceDegree(d: DirectGeometry, id: string, axis: 'u' | 'v', tol = 1e-6) {
+    if (!Number.isFinite(tol) || tol < 0) throw refusal('DIRECT_VALUE', 'Enter a non-negative tolerance in millimetres.');
+    const o = object(d, id), s = surfaceOf(d, id), currentDegree = axis === 'u' ? s.degreeU : s.degreeV;
+    if (currentDegree <= 1) throw refusal('DIRECT_DEGREE', 'The curve is already degree 1, the lowest.');
+    try {
+      const r = reduceSourceSurfaceAxisDegree({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, axis, toleranceMM: tol, targetDegree: currentDegree - 1, maximumObservations: 1024 });
+      return refine(d, id, r.source);
+    } catch (error) {
+      if (error instanceof SourceSurfaceDegreeReductionError) throw refusal('DIRECT_DEGREE', error.message);
+      throw error;
+    }
+  },
   editSurfacePole,
+  editSurfacePoles(d: DirectGeometry, id: string, poleEdits: readonly SurfaceControlNetPoleEdit[]) {
+    if (poleEdits.length === 0) throw refusal('DIRECT_PICK', 'Select at least one surface control pole to edit.');
+    return editSurfacePoles(d, id, poleEdits);
+  },
   ruledSurface(d: DirectGeometry, a: string, b: string) {
     const originalFirst = curveOf(d, a), originalSecond = curveOf(d, b);
     if (mixedPolynomialDegreeCompatible(originalFirst, originalSecond)) {
@@ -605,9 +634,32 @@ export const directOps = {
   },
   /** The curve without its interior knot nearest `u`, when it stays within `tol` mm; refused when the knot carries shape. */
   removeCurveKnot(d: DirectGeometry, id: string, u: number, tol: number) {
-    const c = curveOf(d, id), r = removeCurveKnotPlain({ degree: c.degree, knots: [...c.knots], points: c.controlPoints.map(p => [p[0], p[1], p[2]] as [number, number, number]), weights: [...c.weights] }, u, tol);
-    if (!r) throw refusal('DIRECT_KNOT', `That knot cannot come out without moving the curve more than ${tol} mm (or it has none inside).`);
-    return add(d, [id], curvesSource('knot', [r]), [{ geometry: 'c1', name: `${nameOf(d, id)} · knot removed` }]);
+    if (!Number.isFinite(u) || !Number.isFinite(tol) || tol < 0) throw refusal('DIRECT_VALUE', 'Enter a finite interior knot and non-negative tolerance in millimetres.');
+    const o = object(d, id);
+    curveOf(d, id);
+    try {
+      const r = removeSourceCurveKnot({ source: d.sources[o.source], sourceVersion: 0, curveId: o.geometry, knot: u, toleranceMM: tol, maximumObservations: 128 });
+      return refine(d, id, r.source);
+    } catch (error) {
+      if (error instanceof SourceCurveKnotRemovalError && (error.code === 'REMOVAL' || error.code === 'BOUND' || error.code === 'RANGE')) {
+        throw refusal('DIRECT_KNOT', `That knot cannot come out without moving the curve more than ${tol} mm (or it has none inside).`);
+      }
+      throw error;
+    }
+  },
+  removeSurfaceKnot(d: DirectGeometry, id: string, axis: 'u' | 'v', u: number, tol: number) {
+    if (!Number.isFinite(u) || !Number.isFinite(tol) || tol < 0) throw refusal('DIRECT_VALUE', 'Enter a finite interior knot and non-negative tolerance in millimetres.');
+    const o = object(d, id);
+    surfaceOf(d, id);
+    try {
+      const r = removeSourceSurfaceKnot({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, axis, knot: u, toleranceMM: tol, maximumObservations: 1024 });
+      return refine(d, id, r.source);
+    } catch (error) {
+      if (error instanceof SourceSurfaceKnotRemovalError && (error.code === 'REMOVAL' || error.code === 'BOUND' || error.code === 'RANGE')) {
+        throw refusal('DIRECT_KNOT', `That knot cannot come out without moving the curve more than ${tol} mm (or it has none inside).`);
+      }
+      throw error;
+    }
   },
   /** Move, turn or scale objects in place: each to a new source with its transformed geometry. */
   transform(d: DirectGeometry, ids: string[], matrixOf: (centre: [number, number, number]) => CadAffineMatrix3x4) {

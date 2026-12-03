@@ -61,15 +61,34 @@ export function useDirectPoleEditor({ doc, generation, selectedObjects, tools, r
       setSelection(key === null ? null : { direct, generation, id: objectId, key });
     },
     edit(key, patch) {
-      if (!owner || owner.key !== key || !tools || !isCurrent(owner)) return;
+      if (!owner || owner.key !== key || !tools || !isCurrent(owner)) return false;
       try {
         const [i, j] = key.split(',').map(Number);
         const next = key.includes(',')
           ? tools.directOps.editSurfacePole(owner.direct, owner.id, i, j, patch)
           : tools.directOps.editCurvePole(owner.direct, owner.id, i, patch);
-        if (commit(next, [owner.id])) setSelection({ ...owner, direct: next });
+        if (commit(next, [owner.id])) {
+          setSelection({ ...owner, direct: next });
+          return true;
+        }
+        return false;
       } catch (error) {
         onNotice({ title: 'The pole could not be changed', hint: error instanceof Error ? error.message : String(error), detail: '' });
+        return false;
+      }
+    },
+    editNet(poleEdits) {
+      if (currentDocument() !== doc || !direct || !objectId || !tools || !enabled) return false;
+      try {
+        const next = tools.directOps.editSurfacePoles(direct, objectId, poleEdits);
+        if (commit(next, [objectId])) {
+          if (selected) setSelection({ direct: next, generation, id: objectId, key: selected.key });
+          return true;
+        }
+        return false;
+      } catch (error) {
+        onNotice({ title: 'The control net could not be changed', hint: error instanceof Error ? error.message : String(error), detail: '' });
+        return false;
       }
     },
   };

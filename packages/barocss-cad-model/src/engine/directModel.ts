@@ -52,9 +52,30 @@ export function editCurvePole(d: DirectGeometry, id: string, index: number, pole
   return refineSource(d, id, r.source);
 }
 
+export interface SurfaceControlNetPoleEdit {
+  uIndex: number;
+  vIndex: number;
+  xMM?: number;
+  yMM?: number;
+  zMM?: number;
+  weight?: number;
+}
+
 export function editSurfacePole(d: DirectGeometry, id: string, uIndex: number, vIndex: number, pole: { xMM?: number; yMM?: number; zMM?: number; weight?: number }): DirectGeometry {
   const o = directObject(d, id);
   const r = editSourceSurfaceControlNetWide({ source: d.sources[o.source], sourceVersion: 0, surfaceId: o.geometry, edits: { poleEdits: [{ uIndex, vIndex, ...pole }] } });
+  return refineSource(d, id, r.source);
+}
+
+/** Edit multiple surface control-net poles (row, column, or local region) in one atomic Source0 edit. */
+export function editSurfacePoles(d: DirectGeometry, id: string, poleEdits: readonly SurfaceControlNetPoleEdit[]): DirectGeometry {
+  const o = directObject(d, id);
+  const r = editSourceSurfaceControlNetWide({
+    source: d.sources[o.source],
+    sourceVersion: 0,
+    surfaceId: o.geometry,
+    edits: { poleEdits: poleEdits.map(edit => ({ ...edit })) },
+  });
   return refineSource(d, id, r.source);
 }
 
