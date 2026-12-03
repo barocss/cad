@@ -4,7 +4,7 @@ import { readDrawing } from '@barocss/cad-model/drawing/types';
 import { collectRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
-import { encodeStudioFile, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
+import { matchesStudioFileDigest, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
 import { placedDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { placementOf } from '@barocss/cad-model/engine/placement';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
@@ -431,7 +431,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     const decoded = await readStudioWorkingCopy(bytes);
     if (!current()) return;
     if ('error' in decoded || digestOf(decoded.doc) !== request.baselineDigest ||
-        sha256Hex(encodeStudioFile(decoded.doc)) !== sha256Hex(bytes))
+        !matchesStudioFileDigest(decoded.doc, sha256Hex(bytes)))
       throw new Error('The native model does not match the selected run baseline.');
     return decoded.doc;
   };

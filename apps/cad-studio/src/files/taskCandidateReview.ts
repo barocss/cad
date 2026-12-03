@@ -1,9 +1,9 @@
 import type { Evaluate } from '@barocss/cad-model/chat/toolKit';
-import { encodeStudioFile } from '@barocss/cad-model/engine/container';
+import { matchesStudioFileDigest } from '@barocss/cad-model/engine/container';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { readTaskSubmission, taskSubmissionValue, verifyProtectedTaskChecks, verifyTaskGeometry, type TaskCandidate, type TaskSubmission } from '@barocss/cad-model/team/taskExecution';
 import { compileTaskPlan, isPositiveTaskValue, isTaskDimension, taskDimensionEdit, taskTarget, type TaskPlanRequest, type TaskValue } from '@barocss/cad-model/team/taskPlan';
-import { digestOf, sha256Hex } from '@barocss/cad-model/util/digest';
+import { digestOf } from '@barocss/cad-model/util/digest';
 import { isObj } from '@barocss/cad-model/util/guards';
 import { canonical } from '@barocss/cad-model/util/revision';
 import type { PlacedProposalPreview } from '../viewport/instanceEvaluation';
@@ -86,7 +86,7 @@ export function matchesCurrentCandidateReview(review: CandidateReviewReceipt, cu
 }
 
 export function candidateReviewOnBaseline(receipt: CandidateReviewReceipt, baseline: StudioDoc) {
-  if (digestOf(baseline) !== receipt.baseline.modelDigest || sha256Hex(encodeStudioFile(baseline)) !== receipt.baseline.sha256)
+  if (digestOf(baseline) !== receipt.baseline.modelDigest || !matchesStudioFileDigest(baseline, receipt.baseline.sha256))
     return refusal('Open the exact native baseline of this worker candidate first.');
   const plan = compileTaskPlan(baseline, receipt.plan), { submission, scope } = receipt;
   if ('error' in plan || plan.specRevision !== submission.specRevision)

@@ -271,7 +271,11 @@ export function resolveShopTree(doc: StudioDoc, parent?: StudioDoc, ownerPart?: 
 }
 
 /** Resolve section references before existing flattening drops each child's row registry. */
-export function flattenShopView(doc: StudioDoc): StudioDoc {
+export function flattenShopView(doc: StudioDoc, views = new WeakMap<StudioDoc, StudioDoc>()): StudioDoc {
+  // The input already includes its effective shop rows. Keep repeated placements of
+  // that same definition shared while checking each child against its own parent.
+  const cached = views.get(doc);
+  if (cached) return cached;
   const section = (s: import('./doc').MemberSection): import('./doc').MemberSection => {
     if (s.kind !== 'library') return s;
     const row = doc.frames?.sections?.find(r => r.id === s.id);
@@ -305,9 +309,11 @@ export function flattenShopView(doc: StudioDoc): StudioDoc {
     const classes = new Set((child.fits?.faces ?? []).map(f => f.class));
     for (const n of child.nodes) for (const [key, value] of Object.entries(n)) if (key.endsWith('Class') && typeof value === 'string') classes.add(value);
     for (const t of child.fits?.tables ?? []) if (t.rows.some(r => classes.has(r.class))) check('fits', t.id);
-    return { ...inst, doc: flattenShopView(child) };
+    return { ...inst, doc: flattenShopView(child, views) };
   });
-  return { ...doc, nodes, ...(instances ? { instances } : {}) };
+  const view = { ...doc, nodes, ...(instances ? { instances } : {}) };
+  views.set(doc, view);
+  return view;
 }
 
 /** Recover the authored input. Never persist a derived shop view as the edit target. */
