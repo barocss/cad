@@ -26,7 +26,7 @@ const browser = await chromium.launch({
 const errors = [];
 const stale = 'STALE · 미재검사';
 const untested = 'UNTESTED · 미검사';
-const pass = 'FIT PASS';
+const pass = 'ALIGNMENT AND CLEARANCE PASS';
 
 async function openModel(file) {
   const page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, acceptDownloads: false });
@@ -53,6 +53,7 @@ async function checkFit(page, verdict, mode) {
   await status(page, 'pcb-fit-status', verdict);
   const results = await page.getByTestId('pcb-enclosure-fit-section').innerText();
   assert.match(results, /4\/4 aligned/);
+  assert.match(await page.getByTestId('pcb-fit-hole-MH1').innerText(), /Passage · Not requested/);
   assert.match(results, /Rev 2b/);
   if (mode === 'missing') assert.match(results, /missing 3D geometry \(J2\)/);
   if (mode === 'unknown') assert.match(results, /completeness unknown/);

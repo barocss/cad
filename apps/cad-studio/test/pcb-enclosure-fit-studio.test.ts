@@ -65,7 +65,7 @@ function renderPanel(doc: StudioDoc, spec: ReturnType<typeof parsePcbEnclosureFi
 
 test('Stage 2 Studio panel and 3D fit overlay render PASS, scope audit, holes, lid clearance, and 3.5 mm plug', () => {
   const doc = loadFitDoc('enclosure-ref-v1.bcad');
-  const spec = parsePcbEnclosureFitSpec(readFileSync(join(FIT_FIXTURE_DIR, 'enclosure-fit-nominal.fit.json'), 'utf8'));
+  const spec = parsePcbEnclosureFitSpec(readFileSync(join(FIT_FIXTURE_DIR, 'enclosure-fit-passage.fit.json'), 'utf8'));
   const manifest = parsePcbStepManifest(readFileSync(join(KICAD_FIXTURE_DIR, 'ref-board-v1.manifest.json'), 'utf8'));
 
   const { fitReport, html } = renderPanel(doc, spec, manifest);
@@ -74,6 +74,7 @@ test('Stage 2 Studio panel and 3D fit overlay render PASS, scope audit, holes, l
   assert.match(html, /FIT PASS/);
   assert.match(html, /existing Interference covers base only/);
   assert.match(html, /4\/4 aligned/);
+  assert.match(html, /Passage · PASS · 0 mm³/);
   assert.match(html, /Lid clearance.*U1/);
   assert.match(html, /\+2\.9 mm/);
   assert.match(html, /Open 10×6 mm at \(30, 7\.2\)/);

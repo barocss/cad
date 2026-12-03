@@ -304,11 +304,11 @@ test('applyPcbRevisionReplacement invalidates stale fit ledger, preserves enclos
   const manifestB = loadManifest(REVISION_DIR, 'ref-board-v2.manifest.json');
   const fitSpec = loadFitSpec();
 
-  // Stage 2 on Rev 1 -> FIT PASS and record into inspection ledger
+  // Stage 2 on Rev 1 -> ALIGNMENT AND CLEARANCE PASS and record into inspection ledger
   const evalA = evaluateAssembly(docA);
   const fitA = checkPcbEnclosureFit(docA, evalA, fitSpec, manifestA);
   assert.equal(fitA.fitStatus, 'pass');
-  assert.equal(fitA.fitLabel, 'FIT PASS');
+  assert.equal(fitA.fitLabel, 'ALIGNMENT AND CLEARANCE PASS');
 
   let ledger = createPcbFitInspectionLedger();
   ledger = recordPcbFitInspection(ledger, docA, fitSpec, fitA, {
@@ -356,7 +356,7 @@ test('applyPcbRevisionReplacement invalidates stale fit ledger, preserves enclos
   assert.equal(staleStatus.valid, false);
   assert.equal(staleStatus.stale, true);
   if (staleStatus.stale) {
-    assert.equal(staleStatus.previousFitLabel, 'FIT PASS');
+    assert.equal(staleStatus.previousFitLabel, 'ALIGNMENT AND CLEARANCE PASS');
     assert.match(staleStatus.reason, /invalidated/i);
   }
 

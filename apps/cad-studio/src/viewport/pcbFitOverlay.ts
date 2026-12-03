@@ -149,7 +149,9 @@ export function buildPcbEnclosureFitOverlayDrawings(report: PcbEnclosureFitRepor
   const holeFailLines: number[] = [];
   const holeUntestedLines: number[] = [];
   for (const h of report.mountingHoles) {
-    const target = h.status === 'pass' ? holePassLines : h.status === 'fail' ? holeFailLines : holeUntestedLines;
+    const failed = h.status === 'fail' || h.passage.status === 'fail';
+    const untested = h.status === 'untested' || h.passage.status === 'untested';
+    const target = failed ? holeFailLines : untested ? holeUntestedLines : holePassLines;
     const datumR = h.expectedBoardDiameterMM / 2;
     appendCircleRing(target, h.enclosureDatumCenterMM[0], h.enclosureDatumCenterMM[1], standoffZ + 0.04, datumR);
     if (h.pcbCenterMM && h.pcbDiameterMM) {
@@ -256,10 +258,12 @@ export function buildPcbEnclosureFitOverlayLabels(report: PcbEnclosureFitReport 
   const boardTopZ = report.datumCheck.boardWorldBoundsMM?.max[2] ?? ((report.datumCheck.standoffTopZMM ?? 4.0) + 1.6);
 
   for (const h of report.mountingHoles) {
-    if (h.status !== 'fail') continue;
+    if (h.status !== 'fail' && h.passage.status !== 'fail') continue;
     const at = h.pcbCenterMM ?? h.enclosureDatumCenterMM;
     labels.push({
-      text: h.centerOffsetMM !== undefined ? `${h.id} Δ${h.centerOffsetMM.toFixed(2)} mm` : `${h.id} FAIL`,
+      text: h.passage.status === 'fail' && h.status !== 'fail'
+        ? `${h.id} passage blocked`
+        : h.centerOffsetMM !== undefined ? `${h.id} Δ${h.centerOffsetMM.toFixed(2)} mm` : `${h.id} FAIL`,
       at: [at[0], at[1], boardTopZ + 0.8],
     });
   }
