@@ -216,7 +216,7 @@ export interface ApplyPcbRevisionResult {
 export interface PcbFitInspectionLedger {
   readonly inspectedKeys: ReadonlySet<string>;
   readonly lastInspectedBoardDigest?: string;
-  readonly lastInspectedFitLabel?: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
+  readonly lastInspectedFitLabel?: PcbEnclosureFitReport['fitLabel'];
   readonly lastInspectedFitStatus?: PcbFitCheckStatus;
   readonly lastInspectedRevision?: string;
 }
@@ -234,7 +234,7 @@ export type PcbFitValidityStatus =
       readonly boardDigest: string;
       readonly specKey: string;
       readonly reason: string;
-      readonly previousFitLabel?: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
+      readonly previousFitLabel?: PcbEnclosureFitReport['fitLabel'];
       readonly previousRevision?: string;
     };
 
