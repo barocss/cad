@@ -27,8 +27,72 @@ export function oppositeKeptWalls(walls: readonly { normal: readonly number[] }[
   return walls.length === 2 && walls[0].normal.every((component, axis) => component === -walls[1].normal[axis]);
 }
 
+export const PER_FACE_WALL_KEY_PREFIX = 'wall:';
+
+export function perFaceWallKey(faceName: string): string {
+  return `${PER_FACE_WALL_KEY_PREFIX}${faceName}`;
+}
+
+export function perFaceWallLabel(faceName: string, allNames: readonly string[]): string {
+  const short = (name: string) => {
+    const dot = name.indexOf('.');
+    return dot >= 0 && dot + 1 < name.length ? name.slice(dot + 1) : name;
+  };
+  const labelName = allNames.filter(other => short(other) === short(faceName)).length === 1
+    ? short(faceName)
+    : faceName;
+  return `${labelName} wall`;
+}
+
+function perFaceSignatureProblem(sig: unknown): string | null {
+  if (!isObj(sig) || (sig.k !== 'plane' && sig.k !== 'curved') || !isVec3(sig.p)
+    || typeof sig.s !== 'number' || !Number.isFinite(sig.s) || !(sig.s > 0)) {
+    return 'Per-face Shell needs one valid planar or curved signature per face.';
+  }
+  if (sig.k === 'plane' && !isVec3(sig.d)) return 'Per-face Shell planar signature needs a valid unit normal.';
+  if (sig.k === 'curved' && sig.d !== undefined && sig.d !== null) return 'Per-face Shell curved signature must omit normal.';
+  if (sig.r !== undefined && (typeof sig.r !== 'number' || !Number.isFinite(sig.r) || !(sig.r > 0))) {
+    return 'Per-face Shell signature radius must be positive and finite.';
+  }
+  if (sig.n !== undefined && (!Number.isInteger(sig.n) || Number(sig.n) < 1)) {
+    return 'Per-face Shell signature piece count must be a positive integer.';
+  }
+  return null;
+}
+
 /** Preserve the stored ownership of the kept faces and every original opening. */
 export function shellWallFieldsProblem(node: Record<string, unknown>): string | null {
+  if (Object.hasOwn(node, 'version')) {
+    if (node.version !== 2) return 'Per-face Shell has an unsupported version.';
+    const allowedV2 = new Set(['kind', 'version', 'parent', 'open', 'walls', 'join', ...NODE_EXTRA_FIELDS]);
+    if (Object.keys(node).some(key => !allowedV2.has(key))) return 'Per-face Shell has an unsupported field.';
+    const { parent, open, walls, join, sigs } = node;
+    if (!isObj(parent) || !Number.isInteger(parent.node) || Number(parent.node) < 0 || parent.side !== 'solid' ||
+      Object.keys(parent).length !== 2) {
+      return 'Per-face Shell needs a valid solid parent body.';
+    }
+    if (!Array.isArray(open) || open.some(name => typeof name !== 'string' || !name || name.includes('+') || /#\d+$/.test(name)) ||
+      new Set(open).size !== open.length) {
+      return 'Per-face Shell needs distinct logical face names without seam halves.';
+    }
+    if (join !== undefined && join !== 'sharp' && join !== 'arc') {
+      return 'Per-face Shell join must be Sharp or Round.';
+    }
+    if (!isObj(walls) || Object.keys(walls).length === 0 ||
+      Object.keys(walls).some(name => !name || name.includes('+') || /#\d+$/.test(name) || open.includes(name)) ||
+      !Object.values(walls).every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+      return 'Per-face Shell needs positive finite wall thicknesses for every kept logical face.';
+    }
+    const names = [...open, ...Object.keys(walls)];
+    if (!isObj(sigs) || Object.keys(sigs).length !== names.length || names.some(name => !Object.hasOwn(sigs, name))) {
+      return 'Per-face Shell needs one signature for every opened and kept face.';
+    }
+    for (const name of names) {
+      const problem = perFaceSignatureProblem(sigs[name]);
+      if (problem) return problem;
+    }
+    return null;
+  }
   const allowed = new Set(['kind', 'parent', 'opening', 'secondOpening', 'thirdOpening', 'fourthOpening', 'walls', ...NODE_EXTRA_FIELDS]);
   if (Object.keys(node).some(key => !allowed.has(key))) return 'Per-face Shell has an unsupported field.';
   const { parent, opening, secondOpening, thirdOpening, fourthOpening, walls, sigs } = node;

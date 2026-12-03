@@ -4,6 +4,7 @@ import { refusal } from '../engine/refusal';
 import { canonicalizeShellCornerNode } from '../engine/shellCornerPolicy';
 import { oneBody, refOf, selectedBodies } from './bodyRef';
 import { boxShellSelection, buildBoxWallShell } from './boxShellSelection';
+import { buildPerFaceWallShell, perFaceShellSelection } from './perFaceShellSelection';
 import type { Command, Field, Values } from './commands';
 import { canSetClosedShellCaps, canSetClosedShellCorner, canSetShellCorner, separateShellCap, shellCornerOptions, shellOpenFaces } from './shellCorner';
 
@@ -23,13 +24,30 @@ export const shellCommand: Command = {
       const parent = refOf(body), open = shellOpenFaces(ctx, body);
       const hasCorner = canSetShellCorner(ctx.doc.nodes, parent, open);
       const cap = separateShellCap(ctx.doc.nodes, parent, open);
-      if (!hasCorner && !cap && (open.length || !canSetClosedShellCaps(ctx.doc.nodes, parent))) return [wall];
+      const canCaps = !open.length && canSetClosedShellCaps(ctx.doc.nodes, parent);
+      const perFace = perFaceShellSelection(ctx);
+      if (!hasCorner && !cap && !canCaps && !perFace) return [wall];
       const corner: Field = { key: 'join', label: 'Inner corner', kind: 'choice', options: shellCornerOptions };
-      const separate = cap ? `separate-${cap}` : 'separate-caps';
-      const mode: Field = { key: 'wallMode', label: 'Wall thickness', kind: 'choice',
-        options: [{ value: 'uniform', label: 'Uniform' }, { value: separate, label: cap ? `Separate ${cap}` : 'Separate floor and ceiling' }] };
+      const separate = cap ? `separate-${cap}` : cap === undefined && canCaps ? 'separate-caps' : undefined;
+      const mode: Field = {
+        key: 'wallMode',
+        label: 'Wall thickness',
+        kind: 'choice',
+        options: [
+          { value: 'uniform', label: 'Uniform' },
+          ...(separate ? [{ value: separate, label: cap ? `Separate ${cap}` : 'Separate floor and ceiling' }] : []),
+          ...(perFace ? [{ value: 'per-face', label: 'Per face' }] : []),
+        ],
+      };
+      if (perFace && values?.wallMode === 'per-face') {
+        return [
+          mode,
+          ...perFace.walls.map(side => ({ key: side.key, label: side.label, kind: 'mm' as const, min: 0.1 })),
+          ...(perFace.hasConcaveCorner || hasCorner ? [corner] : []),
+        ];
+      }
       const caps = cap === 'floor' ? [floorField] : cap === 'ceiling' ? [ceilingField] : [floorField, ceilingField];
-      return [mode, wall, ...(hasCorner ? [corner] : []), ...(values?.wallMode === separate ? caps : [])];
+      return [mode, wall, ...(hasCorner ? [corner] : []), ...(separate && values?.wallMode === separate ? caps : [])];
     }
     const mode: Field = { key: 'wallMode', label: 'Wall thickness', kind: 'choice',
       options: [{ value: 'uniform', label: 'Uniform' }, { value: 'per-face', label: 'Per face' }] };
@@ -43,10 +61,24 @@ export const shellCommand: Command = {
     if (!body) return { t: 2 };
     const parent = refOf(body), open = shellOpenFaces(ctx, body);
     const cap = separateShellCap(ctx.doc.nodes, parent, open);
-    const corner: Values = canSetShellCorner(ctx.doc.nodes, parent, open) ? { join: 'default' } : {};
+    const canCaps = !open.length && canSetClosedShellCaps(ctx.doc.nodes, parent);
+    const perFace = perFaceShellSelection(ctx);
+    const corner: Values = canSetShellCorner(ctx.doc.nodes, parent, open) || perFace?.hasConcaveCorner ? { join: 'default' } : {};
     if (cap) return { t: 2, ...corner, wallMode: 'uniform', [`${cap}Thickness`]: 2 };
-    if (open.length || !canSetClosedShellCaps(ctx.doc.nodes, parent)) return { t: 2 };
+    if (!canCaps) return perFace ? { t: 2, ...corner, wallMode: 'uniform' } : { t: 2, ...corner };
     return { t: 2, ...corner, wallMode: 'uniform', floorThickness: 2, ceilingThickness: 2 };
+  },
+  derive: (ctx, next, changed) => {
+    if (!changed.includes('wallMode') || next.wallMode !== 'per-face' || boxShellSelection(ctx, 'shell')) return next;
+    const perFace = perFaceShellSelection(ctx);
+    if (!perFace) return next;
+    const base = Number(next.t);
+    const fallback = Number.isFinite(base) && base > 0 ? base : 2;
+    const seeded: Values = { ...next };
+    for (const side of perFace.walls) {
+      if (seeded[side.key] === undefined) seeded[side.key] = fallback;
+    }
+    return seeded;
   },
   // The wall: an arrow into the body from the (first) open face; deeper is thicker.
   handles: (ctx, v) => {
@@ -59,6 +91,13 @@ export const shellCommand: Command = {
     const join = v.join === 'default' ? undefined : v.join;
     if (join !== undefined && join !== 'sharp' && join !== 'arc') throw refusal('VALUE', 'Choose Default, Sharp, or Round for the Shell inner corner.');
     if (v.wallMode === 'per-face') {
+      if (boxShellSelection(ctx, 'shell')) {
+        if (join !== undefined) throw refusal('BAD_REFERENCE', 'An explicit Shell inner corner requires uniform wall thickness.');
+        return buildBoxWallShell(ctx, v);
+      }
+      if (perFaceShellSelection(ctx)) {
+        return buildPerFaceWallShell(ctx, v, join);
+      }
       if (join !== undefined) throw refusal('BAD_REFERENCE', 'An explicit Shell inner corner requires uniform wall thickness.');
       return buildBoxWallShell(ctx, v);
     }

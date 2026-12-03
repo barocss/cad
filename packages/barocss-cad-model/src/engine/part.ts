@@ -529,6 +529,17 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'shell-walls': {
       const problem = shellWallFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);
+      if ('version' in node && node.version === 2) {
+        return {
+          ...at,
+          kind: 'shell-walls',
+          target: ref(node.parent),
+          open: [...node.open],
+          walls: { ...node.walls },
+          ...(node.join === undefined ? {} : { join: node.join }),
+          ...expectOf(node, [...node.open, ...Object.keys(node.walls)]),
+        };
+      }
       return { ...at, kind: 'shell-walls', target: ref(node.parent), opening: node.opening, walls: node.walls,
         ...(node.secondOpening === undefined ? {} : { secondOpening: node.secondOpening }),
         ...(node.thirdOpening === undefined ? {} : { thirdOpening: node.thirdOpening }),

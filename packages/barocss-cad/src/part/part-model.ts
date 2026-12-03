@@ -127,7 +127,7 @@ export {
 } from './part-runtime.js';
 export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
 export type { Frame };
-import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
+import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Part, PatternStep, HoleAxisSpec, Result, Frame, CadPartEvaluationOptions, CadPartFeatureProfile } from './part-types.js';
 
 // ---- representation ------------------------------------------------------------------------------
 
@@ -932,7 +932,8 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
       } else {
         const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
         // (O19: stored names checked against what they named before the feature builds on them, D277.)
-        const expect = f.kind === 'shell' ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'project-curve' && f.kind !== 'surface-patch' && f.kind !== 'ruled-surface' ? expectedThen(f, tools, expect, run) : run;
+        const shellChecksOwnReferences = f.kind === 'shell' || (f.kind === 'shell-walls' && Array.isArray(f.open));
+        const expect = shellChecksOwnReferences ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'project-curve' && f.kind !== 'surface-patch' && f.kind !== 'ruled-surface' ? expectedThen(f, tools, expect, run) : run;
         // Named results belong to their feature: equal geometry under another id has different persistent names.
         const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
         const reused = lookup(key, inputs);

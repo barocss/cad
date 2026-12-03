@@ -6,7 +6,7 @@ import { eligibleCurvePatternPaths } from '../engine/curveFeaturePattern';
 import { eligibleFillPatternRegions, fillRegionSnapshot } from '../engine/fillFeaturePattern';
 import { isJoinedBossPatternSource } from '../engine/joinedBossPattern';
 import { SEW_TOLERANCE_LABEL, sewTolerance } from '../engine/sew';
-import { boxShellWalls, sameWallNormal } from '../engine/shellWalls';
+import { boxShellWalls, perFaceWallKey, perFaceWallLabel, sameWallNormal } from '../engine/shellWalls';
 import { setSplitOutputSide } from '../engine/splitOutput';
 import { add, dot, scale, sub } from '../engine/vec3';
 import { circularPatternDirection, setCircularPatternDirection } from './circularPatternDirection';
@@ -26,7 +26,7 @@ import {
   sweepFrameOptions, sweepGuideChoices, sweepMidpointScale, sweepMidpointTwist, sweepPath,
 } from './profileCommands';
 import type { StudioDoc } from '../engine/doc';
-import { canSetShellCorner } from './shellCorner';
+import { canSetShellCorner, shellCornerOptions } from './shellCorner';
 import { smoothLoftHeightField } from './smoothLoftHeight';
 import { hasExternalScrewSections, hasTriangularTurnSections, smoothLoftTurnAngleField, smoothLoftTurnWidthField } from './smoothLoftTurn';
 import { splitNormalComponentsField } from './splitNormalComponents';
@@ -740,6 +740,44 @@ export function editFieldsCore(
       if (node.join !== undefined || canSetShellCorner(nodes, node.parent, node.open)) out.push(shellCornerField(i));
       break;
     case 'shell-walls':
+      if ('version' in node && node.version === 2) {
+        const wallNames = Object.keys(node.walls);
+        for (const faceName of wallNames) {
+          number(
+            perFaceWallKey(faceName),
+            perFaceWallLabel(faceName, wallNames),
+            'mm',
+            n => (n as Extract<ModelNode, { kind: 'shell-walls'; version: 2 }>).walls[faceName],
+            (n, value) => {
+              const cur = n as Extract<ModelNode, { kind: 'shell-walls'; version: 2 }>;
+              return { ...cur, walls: { ...cur.walls, [faceName]: value } };
+            },
+          );
+        }
+        if (node.join !== undefined || canSetShellCorner(nodes, node.parent, node.open)) {
+          out.push({
+            kind: 'choice',
+            key: 'join',
+            label: 'Inner corner',
+            options: shellCornerOptions,
+            get: n => {
+              const cur = self<ModelNode>(n);
+              return cur.kind === 'shell-walls' && 'version' in cur && cur.version === 2 ? cur.join ?? 'default' : 'default';
+            },
+            set: (n, value) => {
+              const cur = self<ModelNode>(n);
+              if (cur.kind !== 'shell-walls' || !('version' in cur) || cur.version !== 2 || (value !== 'default' && value !== 'sharp' && value !== 'arc')) {
+                return [...n];
+              }
+              const next = { ...cur };
+              if (value === 'default') delete next.join;
+              else next.join = value;
+              return replace(n, i, next);
+            },
+          });
+        }
+        break;
+      }
       for (const side of boxShellWalls) {
         const face = Object.keys(node.walls).find(name => sameWallNormal(node.sigs[name]?.d, side.normal));
         if (!face) continue;

@@ -18,7 +18,7 @@ test('a selected original rectangular body has six closed Shell walls and round-
   assert.deepEqual(uniform.open, []);
   const values = { ...defaults, wallMode: 'per-face', leftWall: 3, rightWall: 5, frontWall: 2, backWall: 4, bottomWall: 2, topWall: 3 };
   const created = shell.build!(ctx, values), feature = created.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.equal(feature.opening, null);
   assert.deepEqual(feature.walls, { 'n1.side3': 3, 'n1.side1': 5, 'n1.side0': 2, 'n1.side2': 4, 'n1.bottom': 2, 'n1.top': 3 });
   const input = readStudioDoc(JSON.stringify(created));
@@ -52,7 +52,7 @@ test('Shell saves and edits all original box-wall names and refuses absent or ch
   assert.equal(uniform.nodes.at(-1)?.kind, 'shell');
   const created = shell.build!(ctx, { ...defaults, wallMode: 'per-face', bottomWall: 4 });
   const node = created.nodes[2];
-  assert.ok(node.kind === 'shell-walls');
+  assert.ok(node.kind === 'shell-walls' && 'opening' in node);
   assert.equal(node.walls['n1.bottom'], 4);
   assert.equal(Object.hasOwn(node, 'secondOpening'), false);
   assert.deepEqual(Object.keys(node.sigs).sort(), [node.opening, ...Object.keys(node.walls)].sort());
@@ -96,7 +96,7 @@ test('top and vertical per-face Shell stores both openings and keeps only four e
   const expectedFields = ['bottomWall', 'rightWall', 'backWall', 'leftWall'];
   assert.deepEqual(shell.fields!(context, values).map(field => field.key), ['wallMode', ...expectedFields]);
   const built = shell.build!(context, values), node = built.nodes[2];
-  assert.ok(node.kind === 'shell-walls');
+  assert.ok(node.kind === 'shell-walls' && 'opening' in node);
   assert.deepEqual([node.opening, node.secondOpening, node.walls], ['n1.top', 'n1.side0', {
     'n1.side3': 3, 'n1.side1': 5, 'n1.side2': 4, 'n1.bottom': 2,
   }]);
@@ -141,7 +141,7 @@ test('opposite caps form a through Shell with four independent side walls', () =
   const opened = readStudioDoc(JSON.stringify(made));
   assert.ok('doc' in opened);
   const node = opened.doc.nodes[2];
-  assert.ok(node.kind === 'shell-walls');
+  assert.ok(node.kind === 'shell-walls' && 'opening' in node);
   assert.deepEqual([node.opening, node.secondOpening, node.walls], ['n1.top', 'n1.bottom', {
     'n1.side0': 2, 'n1.side1': 5, 'n1.side2': 4, 'n1.side3': 3,
   }]);
@@ -170,7 +170,7 @@ test('a lateral per-face Shell exposes its five retained walls and keeps the top
   };
   assert.deepEqual(shell.fields!(ctx, values).map(field => field.key), ['wallMode', 'bottomWall', 'frontWall', 'backWall', 'leftWall', 'topWall']);
   const built = shell.build!(ctx, values), node = built.nodes[2];
-  assert.ok(node.kind === 'shell-walls');
+  assert.ok(node.kind === 'shell-walls' && 'opening' in node);
   assert.equal(node.opening, 'n1.side1');
   assert.deepEqual(node.walls, { 'n1.bottom': 4, 'n1.side0': 2, 'n1.side2': 4, 'n1.side3': 3, 'n1.top': 6 });
   const read = readStudioDoc(JSON.stringify(built));
@@ -184,7 +184,7 @@ test('a lateral per-face Shell exposes its five retained walls and keeps the top
   const result = evaluateDoc(edited, 3);
   assert.ok(result.ok && Math.abs(result.bodies[0].volume! - 16008) < 1e-7);
   const wrong = structuredClone(built), invalid = wrong.nodes[2];
-  assert.ok(invalid.kind === 'shell-walls');
+  assert.ok(invalid.kind === 'shell-walls' && 'opening' in invalid);
   invalid.sigs['n1.top'].d = [1, 0, 0];
   assert.match((readStudioDoc(JSON.stringify(wrong)) as { error?: string }).error ?? '', /five cardinal walls/);
   const bottom = pick('z', -1);
@@ -196,7 +196,7 @@ test('a lateral per-face Shell exposes its five retained walls and keeps the top
   const opened = readStudioDoc(JSON.stringify(bottomDoc));
   assert.ok('doc' in opened);
   const bottomFeature = opened.doc.nodes[2];
-  assert.ok(bottomFeature.kind === 'shell-walls');
+  assert.ok(bottomFeature.kind === 'shell-walls' && 'opening' in bottomFeature);
   assert.equal(bottomFeature.opening, 'n1.bottom');
   assert.ok(!Object.hasOwn(bottomFeature.walls, 'n1.bottom'));
   const bottomResult = evaluateDoc(opened.doc, 4);
@@ -215,7 +215,7 @@ test('the revision-pinned local Shell tool keeps both original lateral openings 
   const result = await dispatchTool(state, 'features', args, evaluate);
   assert.ok(result.changed && !result.isError, result.content);
   const feature = result.state.doc.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.deepEqual([feature.opening, feature.secondOpening].sort(), ['n1.side1', 'n1.side3']);
   assert.ok(Math.abs(result.state.bodies[0].volume! - 12040) < 1e-7);
   const duplicate = await dispatchTool(state, 'features', { ...args, faces: ['n1.side3', 'n1.side3'] }, evaluate);
@@ -248,7 +248,7 @@ test('the local Shell tool requires one explicit current body key and six finite
   const result = await dispatchTool(state, 'features', args, evaluate);
   assert.ok(result.changed && !result.isError, result.content);
   const feature = result.state.doc.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.equal(feature.opening, null);
   assert.equal(Object.keys(feature.sigs).length, 6);
   assert.ok(Math.abs(result.state.bodies[0].volume! - 12480) < 1e-7);
@@ -267,7 +267,7 @@ test('a corner Shell preserves three original opening names and refuses ambiguou
   const ctx = { doc, bodies: original.bodies, selection: { bodies: [], edges: [], faces: picks(selected) } };
   const values = { wallMode: 'per-face', bottomWall: 2, backWall: 4, leftWall: 3 };
   const built = shell.build!(ctx, values), feature = built.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.deepEqual([feature.opening, feature.secondOpening, feature.thirdOpening], ['n1.top', 'n1.side1', 'n1.side0']);
   assert.deepEqual(feature, shell.build!({ ...ctx, selection: { ...ctx.selection, faces: picks([...selected].reverse()) } }, values).nodes[2]);
   assert.deepEqual(editFields(built.nodes, 2).map(field => field.key), ['bottomWall', 'backWall', 'leftWall']);
@@ -316,7 +316,7 @@ test('three openings with an opposite pair have one canonical manual and revisio
   const values = { wallMode: 'per-face', leftWall: 3, rightWall: 5, backWall: 4 };
   const ctx = { doc, bodies: original.bodies, selection };
   const built = shell.build!(ctx, values), feature = built.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.deepEqual([feature.opening, feature.secondOpening, feature.thirdOpening], ['n1.top', 'n1.bottom', 'n1.side0']);
   assert.deepEqual(feature, shell.build!({ ...ctx, selection: { ...selection, faces: [...picks].reverse() } }, values).nodes[2]);
   assert.deepEqual(editFields(built.nodes, 2).map(field => field.key), ['rightWall', 'backWall', 'leftWall']);
@@ -350,7 +350,7 @@ test('four original openings retain two named walls in manual, native file and l
   const selection = { faces: picks(names), bodies: [], edges: [] };
   const ctx = { doc, bodies: original.bodies, selection };
   const built = shell.build!(ctx, values), feature = built.nodes[2];
-  assert.ok(feature.kind === 'shell-walls');
+  assert.ok(feature.kind === 'shell-walls' && 'opening' in feature);
   assert.deepEqual([feature.opening, feature.secondOpening, feature.thirdOpening, feature.fourthOpening],
     ['n1.top', 'n1.bottom', 'n1.side1', 'n1.side2']);
   assert.deepEqual(feature, shell.build!({ ...ctx, selection: { ...selection, faces: [...selection.faces].reverse() } }, values).nodes[2]);

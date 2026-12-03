@@ -19,6 +19,7 @@ import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
 import { closedBoxShellWithWalls, threeOrFourOpeningBoxShellWithWalls, twoOpeningBoxShellWithWalls, boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
 import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomOpenCylinderCeiling } from './part-cylinder-shell-caps.js';
 import { openRevolvedCapsuleShell } from './part-capsule-shell.js';
+import { perFaceShellOperation } from './part-per-face-shell.js';
 import { offsetCavity, offsetShell, smoothOffsetBody } from '../blend/offset-cavity.js';
 import { regionShell } from '../blend/region-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
@@ -223,7 +224,11 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
     }
     case 'shell-walls': {
       const target = solids(f.target, 'target'), part = target[0];
-      if (target.length !== 1 || t.featureKind(f.target) !== 'extrude' || part.solid.kind !== 'upright')
+      if (target.length !== 1) return fail('REFERENCE', 'Per-face Shell needs one target body (name it as id/k).');
+      if (f.open !== undefined || f.join !== undefined) {
+        return perFaceShellOperation(part, f as Extract<CadPartFeature, { kind: 'shell-walls' }>, t);
+      }
+      if (t.featureKind(f.target) !== 'extrude' || part.solid.kind !== 'upright')
         return fail('CAPABILITY', 'Per-face Shell needs one original upright box extrusion.');
       const { opening, secondOpening, thirdOpening, fourthOpening, walls } = f;
       if ((opening !== null && (typeof opening !== 'string' || !opening)) || !isRecord(walls))

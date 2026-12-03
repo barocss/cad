@@ -105,6 +105,7 @@ function writable(d: StudioDoc): StudioDoc {
     if (n.kind === 'surface-patch' && n.sides) return { ...n, sides: n.sides.map(s => ({ ...s, edges: [...s.edges] })) };
     if (n.kind === 'ruled-surface' && n.edges) return { ...n, edges: [...n.edges] };
     if (n.kind === 'extend-surface' && n.edges) return { ...n, edges: [...n.edges] };
+    if (n.kind === 'shell-walls' && 'version' in n && n.version === 2) return { ...n, open: [...n.open], walls: { ...n.walls } };
     const key = refKey(n); return key ? { ...n, [key]: [...(n as unknown as Record<string, string[]>)[key]] } as ModelNode : n;
   }) };
   if (d.mates) out.mates = d.mates.map(m => ({ ...m, a: { ...m.a }, b: { ...m.b } }));
@@ -144,6 +145,39 @@ function writable(d: StudioDoc): StudioDoc {
 export function referencesOf(source: StudioDoc, readOnly = false): { doc: StudioDoc; refs: Ref[] } {
   const doc = readOnly ? source : writable(source), refs: Ref[] = [];
   doc.nodes.forEach((node, k) => {
+    if (node.kind === 'shell-walls' && 'version' in node && node.version === 2) {
+      const n = node as unknown as Record<string, unknown> & Named;
+      const pushWallRef = (name: string, renameFn: (to: string) => void) => refs.push({
+        where: `feature ${k}`, edge: false, node: k, parent: node.parent, name, sig: n.sigs?.[name],
+        rematched: !!n.rematched?.[name], was: n.rematched?.[name],
+        rename(to, mark) {
+          const from = name, sig = n.sigs?.[from];
+          renameFn(to);
+          if (sig) { n.sigs = { ...n.sigs }; delete n.sigs[from]; n.sigs[to] = sig; }
+          if (mark) { n.rematched = { ...n.rematched, [to]: n.rematched?.[from] ?? from }; delete n.rematched[from]; }
+          name = to;
+        },
+        setSig(sig) { n.sigs = { ...n.sigs, [name]: sig }; },
+        clear() {
+          if (n.rematched) {
+            n.rematched = { ...n.rematched };
+            delete n.rematched[name];
+            if (!Object.keys(n.rematched).length) delete n.rematched;
+          }
+        },
+      });
+      node.open.forEach((_, i) => pushWallRef(node.open[i], to => { node.open[i] = to; }));
+      for (const wallName of Object.keys(node.walls)) {
+        pushWallRef(wallName, to => {
+          const updated: Record<string, number> = {};
+          for (const [keyName, val] of Object.entries(node.walls)) {
+            updated[keyName === wallName ? to : keyName] = val;
+          }
+          node.walls = updated;
+        });
+      }
+      return;
+    }
     const key = refKey(node), groups = bandGroups(node) ?? (key && 'parent' in node ? [{ parent: node.parent, list: (node as unknown as Record<string, string[]>)[key], edge: key === 'edges' }] : null);
     if (!groups) return;
     const n = node as unknown as Record<string, unknown> & Named;
@@ -284,6 +318,10 @@ function pointed(where: string, edge: boolean, at: Pointed, get: () => string, s
 /** Whether any stored reference has no signature (without copying the document). */
 function unsigned(doc: StudioDoc): boolean {
   for (const n of doc.nodes) {
+    if (n.kind === 'shell-walls' && 'version' in n && n.version === 2) {
+      if ([...n.open, ...Object.keys(n.walls)].some(name => !n.sigs?.[name])) return true;
+      continue;
+    }
     if (n.kind === 'draft' && n.hingeEdge !== undefined && !n.sigs?.[n.hingeEdge]) return true;
     if (n.kind === 'band-surface') { if ([...n.a.edges, ...n.b.edges].some(name => !n.sigs?.[name])) return true; continue; }
     if (n.kind === 'tab-and-slot') { if ([...n.edges, ...n.faces].some(name => !n.sigs?.[name])) return true; continue; }
