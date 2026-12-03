@@ -49,9 +49,9 @@ export interface BrepCoedge {
 export interface BrepLoop { readonly id: string; readonly face: string; readonly kind: 'outer' | 'inner'; readonly coedges: readonly string[] }
 /** `sense: 'forward'` means the outward normal is ∂S/∂u × ∂S/∂v. */
 /** `name` (optional) is a persistent name: it follows the authored feature that made the face, not its id. */
-export interface BrepFace { readonly id: string; readonly shell: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly string[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
+export interface BrepFace { readonly color?: string; readonly id: string; readonly shell: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly string[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
 export interface BrepShell { readonly id: string; readonly body: string; readonly faces: readonly string[]; readonly closed: boolean }
-export interface BrepBody { readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly string[] }
+export interface BrepBody { readonly color?: string; readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly string[] }
 export interface Brep {
   readonly format: 'barocss-brep'; readonly version: 0; readonly lengthUnit: 'mm';
   /** Which body family and native result this B-rep was converted from (provenance only). */
@@ -657,14 +657,14 @@ export function assertValidBrep(brep: Brep): BrepCheckReport {
 // pairs twins by edge and fills tolerances.
 
 export interface BrepLoopInput { readonly kind: 'outer' | 'inner'; readonly uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed'; readonly pcurve?: Curve | null }[] }
-export interface BrepFaceInput { readonly id: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly BrepLoopInput[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
+export interface BrepFaceInput { readonly color?: string; readonly id: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly BrepLoopInput[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
 export interface BrepShellInput { readonly id: string; readonly faces: readonly BrepFaceInput[]; readonly closed: boolean }
 export interface BrepBuildInput {
   readonly source: Brep['source'];
   /** (`tolerance` on a vertex or an edge: its own, for one that is tolerant — a fitted offset's, D110; else the B-rep's.) */
   readonly vertices: readonly { readonly id: string; readonly point: Point; readonly tolerance?: number }[];
   readonly edges: readonly { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly name?: string; readonly tolerance?: number }[];
-  readonly bodies: readonly { readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly BrepShellInput[] }[];
+  readonly bodies: readonly { readonly id: string; readonly color?: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly BrepShellInput[] }[];
   /** Entity tolerance; defaults to CadNumericPolicy.linearTolerance at the geometry's scale. */
   readonly tolerance?: number;
   readonly lineage?: BrepLineageTable;
@@ -690,11 +690,11 @@ export function buildBrep(input: BrepBuildInput): Brep {
           l.uses.forEach((u, ci) => mutable.push({ id: ids[ci], edge: u.edge, sense: u.sense, loop: loopId, next: ids[(ci + 1) % ids.length], prev: ids[(ci - 1 + ids.length) % ids.length], twin: null, pcurve: u.pcurve ?? null }));
           loops.push({ id: loopId, face: faceId, kind: l.kind, coedges: ids });
         });
-        faces.push({ id: faceId, shell: shellId, surface: f.surface, sense: f.sense, loops: loopIds, ...(f.name === undefined ? {} : { name: f.name }), ...(f.analytic === undefined ? {} : { analytic: f.analytic }) });
+        faces.push({ ...(f.color ? { color: f.color } : {}), id: faceId, shell: shellId, surface: f.surface, sense: f.sense, loops: loopIds, ...(f.name === undefined ? {} : { name: f.name }), ...(f.analytic === undefined ? {} : { analytic: f.analytic }) });
       }
       shells.push({ id: shellId, body: b.id, faces: faceIds, closed: s.closed });
     }
-    bodies.push({ id: b.id, kind: b.kind, shells: shellIds });
+    bodies.push({ ...(b.color ? { color: b.color } : {}), id: b.id, kind: b.kind, shells: shellIds });
   }
   // Twins: the two uses of each edge (only when there are exactly two).
   const byEdge = new Map<string, typeof mutable>();

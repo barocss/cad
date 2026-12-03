@@ -1,3 +1,4 @@
+import type { BodyLook } from '../doc/types';
 import { lookKey } from '../doc/lookKey';
 import { printBedTransformOf, printFaceDirection } from './printBed';
 import { bearingContextOf } from './bearingContext';
@@ -73,7 +74,15 @@ export interface VolumeBasis { method: 'tessellated'; bound: number | null }
 export function volumeBasisOf(m: { readonly method?: string; readonly volumeBound?: number }): VolumeBasis | undefined {
   return m.method === 'tessellated' ? { method: 'tessellated', bound: m.volumeBound ?? null } : undefined;
 }
+function importedSurfaceLook(brep: Brep): BodyLook | undefined {
+  const color = brep.bodies[0]?.color;
+  const faces = Object.fromEntries(brep.faces.flatMap(f => f.color && f.name ? [[f.name, f.color]] : []));
+  if (!color && !Object.keys(faces).length) return undefined;
+  return { ...(color ? { color } : {}), ...(Object.keys(faces).length ? { faces } : {}) };
+}
+
 export interface BodyResult {
+  importedLook?: BodyLook;
   /** Native body/shell metadata; absent on legacy/custom results means unknown, never inferred from mass. */
   topology?: NativeBodyTopology;
   /** Serializable B-Rep topology lineage table (TNP v2) propagated from kernel operations. */
@@ -436,7 +445,8 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  const importedLook = node?.kind === 'import' ? importedSurfaceLook(o.brep) : undefined;
+  return { ...at, ...(importedLook ? { importedLook } : {}), topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
@@ -1292,7 +1302,7 @@ function stepNativeNameLosses(breps: readonly Brep[]): string[] {
 export const stepDirectGeometryLoss = 'Direct curves and surfaces are not included.';
 
 // These losses describe this exporter, not STEP's full format capabilities. They do not affect bytes or revision.
-function stepProfileLosses(doc: StudioDoc): string[] {
+function stepProfileLosses(doc: StudioDoc, written: ReadonlyMap<BodyLook, Set<string | undefined>>): string[] {
   let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
   const visit = (part: StudioDoc) => {
     history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh' && node.kind !== 'base-feature');
@@ -1302,7 +1312,8 @@ function stepProfileLosses(doc: StudioDoc): string[] {
     datums ||= !!part.references?.datums.length;
     for (const look of Object.values(part.bodies ?? {})) {
       bodyLabels ||= !!look.name;
-      appearance ||= !!(look.color || look.material || Object.keys(look.faces ?? {}).length);
+      const included = written.get(look);
+      appearance ||= !!(look.material || (look.color && !included?.has(undefined)) || Object.keys(look.faces ?? {}).some(face => !included?.has(face)));
     }
     for (const occurrence of part.instances ?? []) if (!occurrence.hidden) {
       for (const look of Object.values(occurrence.looks ?? {})) appearance ||= !!(look.color || look.material || Object.keys(look.faces ?? {}).length);
@@ -1315,7 +1326,7 @@ function stepProfileLosses(doc: StudioDoc): string[] {
     ...(parameters ? ['Native parameters and expressions are not included.'] : []),
     ...(directGeometry ? [stepDirectGeometryLoss] : []),
     ...(bodyLabels ? ['User body and occurrence labels are not included; the file/product name and generated face names are separate.'] : []),
-    ...(appearance ? ['Body, face and occurrence colours and materials are not included.'] : []),
+    ...(appearance ? [written.size ? 'Some colours or materials are not included.' : 'Body, face and occurrence colours and materials are not included.'] : []),
     ...(pmi ? ['Drawing sheets, dimensions, annotations and semantic PMI are not included.'] : []),
     ...(datums ? ['Named reference datums and their coordinate systems are not included.'] : []),
   ];
@@ -1334,6 +1345,19 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   const rootBreps: Brep[] = [], left: string[] = [], sheets: string[] = [];
   const scope: StudioStepScope = { rootBodies: 0, hiddenRootBodies: 0, placedBodies: 0, occurrences: 0, nativeBodies: 0 };
   let excludedHiddenRootBodies = 0;
+  const rootLooks = new Map<Brep, BodyLook>();
+  const written = new Map<BodyLook, Set<string | undefined>>();
+  function surfaceColour(brep: Brep, face?: Brep['faces'][number]) {
+    const look = rootLooks.get(brep);
+    if (!look) return undefined;
+    const key = face ? face.name ?? face.id : undefined;
+    const hex = key === undefined ? look.color : look.faces?.[key];
+    if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return undefined;
+    const fields = written.get(look) ?? new Set();
+    fields.add(key);
+    written.set(look, fields);
+    return hex;
+  }
 
   const collectOwnOutputs = (d: StudioDoc, keyPrefix: string, displayPrefix: string, isRoot: boolean): { breps: Brep[]; outputs: number; nativeBodies: number } => {
     const own: Brep[] = [];
@@ -1349,6 +1373,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         if (isRoot && rootScope === 'visible' && hidden) { excludedHiddenRootBodies++; continue; }
         const label = d.bodies?.[look]?.name;
         requireStepGeometry(o.brep, `${displayPrefix}${label ? label + ' ' : ''}(${keyPrefix}${at.key})`, !!r && d.nodes[r.node]?.kind === 'scale');
+        if (isRoot && d.bodies?.[look]) rootLooks.set(o.brep, d.bodies[look]);
         own.push(o.brep);
         outputs++;
         nativeBodies += o.brep.bodies.length;
@@ -1511,12 +1536,13 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         },
       )
     : exportStep(rootBreps, {
+        surfaceColour,
         name,
         description: ['BaroCSS CAD part', `source revision ${source}`],
         ...(meshes ? { meshes } : {}),
         ...(options.timestamp ? { timestamp: options.timestamp } : {}),
       });
-  const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc), ...stepNameLosses(name), ...nativeNameLosses];
+  const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc, written), ...stepNameLosses(name), ...nativeNameLosses];
   // This inspects only our writer's fixed record; text() removes newlines from names.
   // A quoted product name therefore cannot forge a whole bbox record.
   if (!/^#\d+=REPRESENTATION\('bounding box',\(#\d+,#\d+\),#\d+\);$/m.test(text)) omitted.push('Bounding-box validation is not included in this STEP file.');

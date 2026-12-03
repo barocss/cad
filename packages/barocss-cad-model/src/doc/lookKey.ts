@@ -34,7 +34,7 @@ export function bodyLookRef(nodes: readonly ModelNode[], ref: BodyRef): BodyRef 
     if (!parent || parent.node >= source.node) break;
     source = parent;
   }
-  const side = source.side === 'negative' ? 'negative' : ref.side.startsWith('part') ? ref.side : 'solid';
+  const side = source.side === 'negative' ? 'negative' : source.side.startsWith('part') ? source.side : 'solid';
   return { node: rootOf(nodes, ref.node), side };
 }
 

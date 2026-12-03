@@ -112,10 +112,13 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         let next = withNode(emptyDoc(), { kind: 'import', name, step, ...(read.bodies.length > 1 ? { solids: read.bodies.length } : {}) });
         // In other units than millimetres: each solid scaled about the origin to its true size.
         const n = read.bodies.length;
+        const bodies = Object.fromEntries(read.bodies.flatMap(b => b.importedLook ? [[n === 1 ? 'b0' : b.key, b.importedLook]] : []));
+        const hasColours = Object.keys(bodies).length > 0;
+        if (hasColours) next = { ...next, bodies };
         if (unit.to !== 1) for (let k = 0; k < n; k++) next = withNode(next, { kind: 'scale', parent: { node: 0, side: n > 1 ? `part${k}` as Side : 'solid' }, factor: unit.to, pivot: [0, 0, 0] });
         onOpened(next, name, () => {
           const vol = read.bodies.reduce((t, b) => t + (b.volume ?? 0), 0) * unit.to ** 3;
-          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. Product and body labels, colours and assembly structure are omitted.`, detail: '', documentOpen: true });
+          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. ${hasColours ? 'Surface colours restored. Product and body labels and assembly structure are omitted.' : 'Product and body labels, colours and assembly structure are omitted.'}`, detail: '', documentOpen: true });
         });
         return;
       }
