@@ -29,7 +29,7 @@ import {
 } from '../brep/curved-arrangement.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
 import { ExtrudedProfileLimits, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { affineChart, uvPoint } from '../features/prism-wall-offset.js';
