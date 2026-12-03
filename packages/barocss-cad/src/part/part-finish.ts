@@ -116,7 +116,19 @@ function atChainEnds(radii: readonly { at: Point; radius: number; atEnd: boolean
   if (ends.length !== 2) fail('SELECTION', 'a radius at the chain\'s end needs the edges to make one open chain');
   const d = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   if (ending.length === 1) { const p = radii[ending[0]].at; plain[ending[0]].at = [...(d(p, ends[0]) <= d(p, ends[1]) ? ends[0] : ends[1])]; return plain; }
-  const [i, j] = ending, keep = d(radii[i].at, ends[0]) + d(radii[j].at, ends[1]) <= d(radii[i].at, ends[1]) + d(radii[j].at, ends[0]);
+  const [i, j] = ending;
+  const forward = d(radii[i].at, ends[0]) + d(radii[j].at, ends[1]);
+  const backward = d(radii[i].at, ends[1]) + d(radii[j].at, ends[0]);
+  let keep = forward <= backward;
+  // A straight edge moved beyond both authored points gives equal distance sums.
+  // Recover the endpoint order from the authored and live directions in this tie.
+  if (names.length === 1 && Math.abs(forward - backward) <= 4 * Number.EPSILON * Math.max(forward, backward)) {
+    const edge = brep.edges.find(e => e.name === names[0]);
+    if (edge && isStraightCurve(edge.curve)) {
+      const alignment = dot(sub(radii[j].at, radii[i].at), sub(ends[1], ends[0]));
+      if (alignment !== 0) keep = alignment > 0;
+    }
+  }
   plain[i].at = [...ends[keep ? 0 : 1]]; plain[j].at = [...ends[keep ? 1 : 0]];
   return plain;
 }
