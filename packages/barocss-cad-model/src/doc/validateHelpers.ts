@@ -3,6 +3,13 @@ import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { resolveDim } from './dim';
 import { fontSourceError } from './fontSource';
 
+const MAX_ASSEMBLY_DOCUMENTS = 2048;
+
+export function assemblyDocumentCountProblem(visited: number): string | null {
+  if (visited <= MAX_ASSEMBLY_DOCUMENTS) return null;
+  return `[VALUE] Assembly validation reached ${visited} documents. The limit is ${MAX_ASSEMBLY_DOCUMENTS} documents, including the root.`;
+}
+
 export function textRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value);
 }

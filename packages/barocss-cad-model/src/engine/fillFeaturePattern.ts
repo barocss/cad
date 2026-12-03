@@ -1,3 +1,4 @@
+import { assemblyDocumentCountProblem } from '../doc/validateHelpers';
 import { fillFeaturePatternSpec, type FillFeaturePatternRegion } from '@barocss/cad/api';
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
 import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
@@ -116,7 +117,8 @@ export function fillPatternDocumentProblem(input: unknown): string | null {
     const value = stack.pop();
     if (!record(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return '[VALUE] Fill cut pattern document budget exceeded.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
       const node = value.nodes[i];
       if (!record(node) || node.kind !== 'fill-feature-pattern') continue;

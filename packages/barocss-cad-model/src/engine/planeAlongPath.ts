@@ -1,4 +1,5 @@
 // Model-layer resolution, validation, and viewport/downstream helpers for `plane-along-path` construction planes.
+import { assemblyDocumentCountProblem } from '../doc/validateHelpers';
 import {
   CadPartLimits,
   equationCurveToNurbs3D,
@@ -754,7 +755,8 @@ export function planeAlongPathDocumentProblem(input: unknown): string | null {
     const value = stack.pop();
     if (!record(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return 'Plane along path: document tree exceeds traversal budget.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     const parameters = record(value.parameters) ? (value.parameters as Record<string, number>) : {};
     if (Array.isArray(value.nodes)) {
       for (let i = 0; i < value.nodes.length; i++) {
