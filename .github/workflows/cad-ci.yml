@@ -42,11 +42,6 @@ jobs:
           else
             echo "Runner cgroup memory peak unavailable"
           fi
-        env:
-          # The full model test project exceeds the default 4 GiB old-space limit.
-          # Limit overlap so two compiler processes fit on the 16 GB runner.
-          NODE_OPTIONS: --max-old-space-size=6144
-          TYPECHECK_CONCURRENCY: '2'
 
   build:
     runs-on: ubuntu-latest

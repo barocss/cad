@@ -43,7 +43,8 @@
     "lint": "eslint src test bench && node ../../scripts/check-deps.mjs --check --pkg @barocss/cad-model",
     "check:imports": "node scripts/cad-model-imports-guard.mjs --check",
     "check:deps": "node ../../scripts/check-deps.mjs --check --pkg @barocss/cad-model",
-    "type-check": "tsc --noEmit -p .",
+    "type-check": "pnpm run type-check:src",
+    "type-check:tests-bench": "node ../../scripts/type-check.mjs --model-tests-bench",
     "type-check:src": "tsc --noEmit -p tsconfig.src.json",
     "test": "node scripts/test.mjs",
     "test:affected": "node scripts/test.mjs --affected"

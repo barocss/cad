@@ -18,6 +18,7 @@
     "build:site": "node scripts/build-static-site.mjs",
     "build:library": "pnpm -r run build:library",
     "type-check": "node scripts/type-check.mjs",
+    "type-check:model-tests-bench": "node scripts/type-check.mjs --model-tests-bench",
     "type-check:direct": "pnpm -r --no-sort --workspace-concurrency=4 run type-check",
     "test": "pnpm -r run test",
     "lint": "pnpm -r run lint",
