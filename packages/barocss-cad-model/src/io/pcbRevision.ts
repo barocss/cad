@@ -11,6 +11,7 @@
  *   results whenever the board content changes until fresh Stage 2 fit re-inspection completes.
  * - Strictly read-only toward enclosure geometry & PCB traces/circuits (never mutates enclosures or routes).
  */
+import { boardOutline, sameBoardOutline, type PcbOutlineOverlay } from './pcbBoardOutline';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { solveDoc, type SolveProblem } from '../assembly/edit';
 import { tableOf } from '../assembly/faces';
@@ -37,6 +38,7 @@ export type PcbRevisionAmbiguityCode =
   | 'candidate_manifest_incompatible'
   | 'board_identity_missing'
   | 'board_identity_ambiguous'
+  | 'board_outline_unverified'
   | 'board_origin_mismatch'
   | 'board_orientation_mismatch'
   | 'board_units_mismatch'
@@ -78,6 +80,7 @@ export interface PcbRevisionBoardDiff {
   readonly originDeltaMM: readonly [number, number, number] | null;
   readonly thicknessDeltaMM: number | null;
   readonly outlineChanged: boolean;
+  readonly outlineOverlay?: PcbOutlineOverlay;
 }
 
 export type PcbRevisionHoleChangeKind =
@@ -1224,15 +1227,21 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     }
 
     const thicknessDeltaMM = sA && sB ? sB[2] - sA[2] : null;
-    const outlineChanged = Boolean(
-      sA && sB && (
-        Math.abs(sB[0] - sA[0]) > tol
-        || Math.abs(sB[1] - sA[1]) > tol
-        || Math.abs(sB[2] - sA[2]) > tol
-        || (boardA.occurrence.volumeMM3 !== null && boardB.occurrence.volumeMM3 !== null
-          && Math.abs(boardB.occurrence.volumeMM3 - boardA.occurrence.volumeMM3) > 0.25 && boresA.length === boresB.length)
-      ),
-    );
+    const outlineA = boardOutline(boardA.bodies, [0, 0, 0]);
+    const outlineB = boardOutline(boardB.bodies, originOffset);
+    const extentChanged = Boolean(sA && sB && sA.some((v, axis) => Math.abs(sB[axis] - v) > tol));
+    const perimeterChanged = Boolean(outlineA && outlineB && !sameBoardOutline(outlineA, outlineB, tol));
+    const { volumeMM3: volumeA } = boardA.occurrence;
+    const { volumeMM3: volumeB } = boardB.occurrence;
+    const volumeChanged = volumeA !== null && volumeB !== null && boresA.length === boresB.length && Math.abs(volumeB - volumeA) > 0.25;
+    const outlineChanged = extentChanged || perimeterChanged || volumeChanged;
+    if (!extentChanged && (!outlineA || !outlineB)) {
+      ambiguities.push({
+        code: 'board_outline_unverified',
+        severity: 'blocker',
+        message: 'Could not establish outline equivalence. Comparison requires a flat board with a straight-sided exterior.',
+      });
+    }
 
     boardDiff = {
       boardName: boardA.occurrence.name,
@@ -1245,6 +1254,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
       originDeltaMM: effDelta,
       thicknessDeltaMM,
       outlineChanged,
+      ...(perimeterChanged && outlineA && outlineB ? { outlineOverlay: { revA: outlineA, revB: outlineB } } : {}),
     };
 
     // Mounting hole comparison
