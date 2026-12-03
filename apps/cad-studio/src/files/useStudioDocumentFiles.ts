@@ -81,6 +81,7 @@ interface StudioDocumentFileOptions {
   getCachedBodies?(): readonly BodyResult[] | undefined;
   getUnappliedSaveHint?(): string | null;
   onUnconfirmedSave?(): void;
+  beginPlacedOpen(doc: StudioDoc, fit: () => void): boolean;
   fit(): void;
   onNotice: Dispatch<SetStateAction<StudioNotice | null>>;
 }
@@ -91,7 +92,7 @@ const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 
 /** File actions use the App's current document, dispatch and Worker ownership. */
-export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getCachedBodies, getUnappliedSaveHint, onUnconfirmedSave, fit, onNotice: setToast }: StudioDocumentFileOptions) {
+export function useStudioDocumentFiles({ document, ownership, worker, changes, validateSave, getCachedBodies, getUnappliedSaveHint, onUnconfirmedSave, beginPlacedOpen, fit, onNotice: setToast }: StudioDocumentFileOptions) {
   const { doc, docNow, fileNameNow, recoveryDoc, project } = document;
   const { saveAcceptanceScope, saveDocumentToken, beginOpenIntent, currentOpenScope, isOpenCurrent, sessionBlocked, canOpenImport } = ownership;
   const { engine, workerSessionNow, nextRevision, stopImport } = worker;
@@ -691,7 +692,8 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
         } else {
           setToast(retireDocumentOpenNotice);
         }
-        setTimeout(() => { if (isOpenCurrent(accepted)) fit(); }, 300);
+        const fitOpened = () => { if (isOpenCurrent(accepted)) fit(); };
+        if (!beginPlacedOpen(acceptedDoc, fitOpened)) setTimeout(fitOpened, 300);
         if (!prepared) void verifyOpened(acceptedDoc, accepted, dispatch);
       }, focus);
     } catch (e) { if (owner.isCurrent()) { meshImport.setStage(null); setToast({ title: 'Could not open this file', hint: String(e instanceof Error ? e.message : e), detail: '' }); } }
