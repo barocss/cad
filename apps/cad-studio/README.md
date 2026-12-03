@@ -34,6 +34,7 @@ Click one proposal control to allow one proposal for the shared part. At every c
 
 ```sh
 pnpm --filter @barocss/cad-studio-app type-check
+pnpm --filter @barocss/cad-studio-app type-check:tests
 pnpm build
 ```
 
