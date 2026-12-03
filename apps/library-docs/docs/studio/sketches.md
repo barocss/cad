@@ -194,7 +194,7 @@ outline become plain numbers. Finish says which. A driving dimension edited from
 follows the same rule, without a notice. If the sketch uses a parameter the document no longer has, or one with no finite value,
 it won't reopen and says which one.
 
-Driving dimensions and geometric constraints are qualified beyond bounded XY profiles across offset, tilted, and face-attached sketch planes as well as mixed line-arc profiles. Dimension fields accept linear and arithmetic parameter expressions (`Dim` expressions), surface structured solver diagnostics when constraints over-constrain or conflict, and block Apply whenever a HUD formula draft is invalid or uncommitted.
+Driving dimensions and geometric constraints are qualified beyond bounded XY profiles across offset, tilted, and face-attached sketch planes as well as mixed line-arc profiles. Dimension fields accept linear and arithmetic parameter expressions, surface structured solver diagnostics when constraints over-constrain or conflict, and block Apply whenever a HUD formula draft is invalid or uncommitted.
 
 Additional parametric sketch tools:
 

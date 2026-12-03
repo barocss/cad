@@ -56,9 +56,9 @@ See [Shop rows](/studio/rows) for all supported manufacturing tables.
 
 Studio ships a provider-agnostic AI runtime with three connection modes in the Chat header:
 
-1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini) including multimodal visual self-verification via `query.render`.
-2. **Local CLI bridge (`pnpm chat`).** Start `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to route turns through your local CLI session.
-3. **WebMCP & `cad-mcp`.** Connect external coding agents like Claude Code or Cursor directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/).
+1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini), including automatic multi-angle visual self-verification.
+2. **Local CLI bridge.** Connect Studio to your local CLI session for workspace-assisted workflows.
+3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/) or the [Headless CLI & MCP guide](/agent/cli).
 
 Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D Spatial Pin** inline prompt, or open **Chat** to describe larger changes:
 
@@ -73,4 +73,4 @@ Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D
 
 ![The Draw workspace: orthographic views, title block, and sheet settings](/shots/guide/getting-started/drawing.jpg)
 
-- **BaroCSS Review.** Share read-only `.bcad` files and approval diffs with teammates via `pnpm dev:viewer` — see [BaroCSS Review](/studio/review).
+- **BaroCSS Review.** Share read-only `.bcad` files and Before/After approval diffs with teammates right in the browser — see [BaroCSS Review](/studio/review).

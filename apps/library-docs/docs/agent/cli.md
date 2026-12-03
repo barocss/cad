@@ -8,6 +8,8 @@ The studio's tools also run outside the browser:
 Both use the same tool layer as the studio's chat, with the same gates and the same proposals, and the same tool
 contract (see [Tools](/agent/tools)). Both work on local files only.
 
+<McpSetupTabs />
+
 ## cad-mcp: the tools over MCP
 
 ```bash

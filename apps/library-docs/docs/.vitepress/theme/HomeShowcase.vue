@@ -2,7 +2,6 @@
 import { computed, defineAsyncComponent, ref } from 'vue';
 import { withBase } from 'vitepress';
 import heroScenes from './hero-brep-scenes.json';
-import McpSetupTabs from './McpSetupTabs.vue';
 import StudioEmbed from './StudioEmbed.vue';
 
 const BooleanMeshView = defineAsyncComponent(() => import('../components/BooleanMeshView.vue'));
@@ -12,21 +11,21 @@ const HERO_STEPS = [
     id: 'pilot',
     chip: '1 · NEMA-17 Flange + Ø22',
     prompt: 'Create a 48 × 48 × 6 mm NEMA-17 aluminum flange with a Ø22 mm pilot bore',
-    code: "part('NEMA17').box({ w: 48, d: 48, h: 6 }).hole(b => b.faces().facing('+z'), { d: 22, x: 24, y: 24 })",
+    summary: '48 × 48 × 6 mm aluminum flange · Ø22 mm center pilot bore · exact cylindrical face',
     badge: '8 analytic faces · B-Rep',
   },
   {
     id: 'bolts',
     chip: '2 · ⌘K 4× M3.5 Bolt Circle',
     prompt: 'Add 4× Ø3.5 mm M3 clearance holes on the 31 mm NEMA-17 bolt pattern',
-    code: ".hole(top, { d: 3.5, x: 8.5, y: 8.5 }) /* ×4 corners on 31 mm NEMA-17 pattern */",
+    summary: '4× Ø3.5 mm M3 clearance holes on standard 31 mm NEMA-17 mounting pattern',
     badge: '16 faces · Spatial Pin',
   },
   {
     id: 'fillet',
     chip: '3 · ⌘K Fillet Corners R4',
     prompt: 'Round all four outer vertical corners with a 4 mm rolling-ball fillet',
-    code: ".fillet(b => b.edges().along('z'), { radius: 4 }) // exact STEP AP242 ready",
+    summary: '4× R4 mm rolling-ball corner fillets · watertight analytic solid · STEP AP242 ready',
     badge: '20 faces · STEP Ready',
   },
 ] as const;
@@ -76,7 +75,7 @@ const WORKSPACES = [
     bullets: [
       'Exact analytic & NURBS B-Rep in pure TypeScript — zero WASM startup',
       'Freeform surfacing (Patch, Ruled, Boundary Fill), Mesh → Analytic B-Rep, Enclosure & CNC Joinery',
-      'Extended construction planes, direct transform-face, Quick-Fit sliders & SubD',
+      'Extended construction planes, direct face editing, Quick-Fit sliders & SubD',
     ],
   },
   {
@@ -88,7 +87,7 @@ const WORKSPACES = [
     bullets: [
       'Rigid, revolute, path, slot, gear, rack-and-pinion, screw & cam mates with coupled DOF checks',
       'Collision-aware contact stop during drag, ghost pass-through & gravity holding torque readouts',
-      'One-click URDF, MJCF, SDF & USD robot export with `.source.json` provenance',
+      'One-click URDF, MJCF, SDF & USD robot export with revision-pinned source records',
     ],
   },
   {
@@ -155,21 +154,18 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">
               Launch Studio →
             </a>
-            <a class="bc-btn bc-btn-secondary" :href="withBase('/guide/getting-started')">
-              60s Quickstart
-            </a>
             <a class="bc-btn bc-btn-secondary" href="#quickfit-live">
               Try Live Quick-Fit
             </a>
-            <a class="bc-btn bc-btn-ghost" :href="withBase('/llms.txt')" target="_blank" rel="noopener">
-              /llms.txt
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/guide/getting-started')">
+              60s Quickstart
             </a>
           </div>
           <div class="bc-hero-stats">
-            <div><strong>0 ms</strong><span>WASM load</span></div>
+            <div><strong>0 ms</strong><span>WASM wait</span></div>
             <div><strong>5</strong><span>Task workspaces</span></div>
-            <div><strong>132</strong><span>MCP agent actions</span></div>
-            <div><strong>77</strong><span>Interactive kernel demos</span></div>
+            <div><strong>Exact</strong><span>B-Rep &amp; 2D HLR</span></div>
+            <div><strong>MIT</strong><span>Open source</span></div>
           </div>
         </div>
 
@@ -218,7 +214,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
                 <strong>BaroCSS Exact B-Rep</strong>
                 <ul>
                   <li>{{ topologyText }} — true cylinders &amp; planes</li>
-                  <li>Persistent TNP v2 topology survives edits</li>
+                  <li>Persistent face &amp; edge naming survives edits</li>
                   <li>Direct STEP AP242, 2D HLR drawings &amp; URDF</li>
                 </ul>
               </div>
@@ -252,7 +248,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
               </button>
             </div>
             <div class="bc-stage-telemetry">
-              <code class="bc-stage-code">{{ activeStep.code }}</code>
+              <div class="bc-stage-summary">{{ activeStep.summary }}</div>
               <div class="bc-stage-metrics">
                 <span>B-Rep <strong>{{ topologyText }}</strong></span>
                 <span>Vol <strong>{{ volumeText }}</strong></span>
@@ -298,17 +294,17 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <div class="bc-card-tag">⌘K Spatial Pin</div>
             <h3>Inline 3D Prompts &amp; Floating Proposals</h3>
             <p>
-              Click any face or edge, press <code>⌘K</code>, and describe the change. Structural edits return
-              to the Floating Proposal Review Bar with live preview, Accept/Reject, and L1–L4 autonomy guardrails.
+              Click any face or edge, press <strong>⌘K</strong>, and describe the change. Structural edits return
+              to the Floating Proposal Review Bar with live preview, Accept/Reject, and configurable autonomy guardrails.
             </p>
             <span class="bc-card-link">Explore AI Copilot →</span>
           </a>
           <a class="bc-card" :href="withBase('/agent/variants')">
-            <div class="bc-card-tag">Parallel Workers</div>
+            <div class="bc-card-tag">Parallel Exploration</div>
             <h3>Generative Variant Explorer</h3>
             <p>
-              Spin up multiple parameter &amp; topology candidates side-by-side via <code>@barocss/cad-worker</code>.
-              Scrub live sliders, compare mass/volume trade-offs, and promote the winning variant in one click.
+              Evaluate multiple parameter and topology candidates side-by-side in background workers.
+              Scrub live sliders, compare mass and volume trade-offs, and promote the winning design in one click.
             </p>
             <span class="bc-card-link">Explore Variant Explorer →</span>
           </a>
@@ -316,8 +312,8 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <div class="bc-card-tag">Closed-Loop Quality</div>
             <h3>Visual Self-Verification &amp; 1-Click Repair</h3>
             <p>
-              The Browser AI Runner inspects its own multi-angle <code>query.render</code> views, while the
-              Design Health Pill pins failing edges in 3D with deterministic or AI-guided 1-click repair.
+              The AI Copilot visually inspects its own multi-angle renders before proposing changes, while the
+              Design Health indicator pins failing edges in 3D with 1-click guided repair.
             </p>
             <span class="bc-card-link">See Verification Loop →</span>
           </a>
@@ -405,15 +401,14 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           <span class="bc-kicker">BaroCSS Review &amp; Version Diff</span>
           <h2>Review hardware like a pull request — in 3D and 2D.</h2>
           <p class="bc-p">
-            Share read-only <code>.bcad</code> documents and approval bundles in <strong>BaroCSS Review</strong>
-            (built on <code>@barocss/cad-react/sdk</code>). Inspect Before/After geometry diffs,
-            volume/mass/BBox deltas, interactive 2D HLR drawings, and Quick-Fit sliders before clicking
-            <em>Open in Studio</em>.
+            Share read-only design snapshots and approval bundles in <strong>BaroCSS Review</strong>.
+            Inspect Before/After geometry diffs, volume/mass/bounding-box deltas, interactive 2D drawings,
+            and Quick-Fit sliders right in any browser — with automatic 2D hidden-line fallback when WebGPU is unavailable.
           </p>
           <div class="bc-pill-list">
             <span>Before / After 3D Overlay</span>
-            <span>Interactive 2D HLR Hit Highlighting</span>
-            <span>Live checkSpec &amp; Evidence Inspector</span>
+            <span>Interactive 2D Hit Highlighting</span>
+            <span>Live Specification &amp; Evidence Checks</span>
             <span>Non-Mutating Quick-Fit Preview</span>
           </div>
           <div class="bc-ws-links">
@@ -429,7 +424,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
       </div>
     </section>
 
-    <!-- 6. DUAL TRACK: ROBOTICS & DEVELOPERS / AI AGENTS -->
+    <!-- 6. DUAL TRACK: ROBOTICS & DEVELOPER SDK BRIDGE -->
     <section class="bc-section">
       <div class="bc-wrap bc-grid-2">
         <div class="bc-track-card">
@@ -438,25 +433,28 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           <p>
             Turn mated assemblies into kinematic joint trees automatically. Scrub joints, check gravity holding
             torques, sweep collision paths, and export <strong>URDF, MJCF, SDF, and USD</strong> with revision-pinned
-            <code>.source.json</code> records.
+            source provenance.
           </p>
           <img class="bc-track-img" :src="withBase('/shots/studio/robots/arm-6r-motion.jpg')" alt="6-DOF robot arm with live joint sliders and gravity torque" />
           <a class="bc-card-link" :href="withBase('/studio/robots')">Read Robotics &amp; Export Guide →</a>
         </div>
 
-        <div class="bc-track-card">
-          <span class="bc-kicker">Developer &amp; AI Agent Platform</span>
-          <h3>Embed the Pure-TS Engine or connect MCP in 1 command.</h3>
+        <div class="bc-track-card bc-dev-bridge">
+          <span class="bc-kicker">For Developers &amp; AI Teams</span>
+          <h3>Need the CAD engine inside your own app or agent?</h3>
           <p>
-            Build parametric parts in TypeScript (<code>@barocss/cad/api</code>), embed
-            <code>&lt;CadViewport /&gt;</code> and <code>&lt;CadDrawing /&gt;</code> in React, or connect Claude Code
-            and Cursor to 132 verified modeling tools.
+            Every part of BaroCSS CAD is also available as modular, zero-WASM TypeScript &amp; React libraries —
+            plus a headless CLI, structured MCP server for coding agents, and iframe embedding for web portals.
           </p>
-          <McpSetupTabs />
-          <div class="bc-dev-links">
-            <a :href="withBase('/packages/cad/')">@barocss/cad →</a>
-            <a :href="withBase('/packages/cad-react/')">@barocss/cad-react/sdk →</a>
-            <a :href="withBase('/agent/ai-ready')">AI-Ready (/llms.txt) →</a>
+          <ul class="bc-bridge-list">
+            <li>Pure-TypeScript B-Rep &amp; NURBS modeling engine with live browser playground</li>
+            <li>Embeddable 3D viewport, 2D HLR drawing, and Three.js / Babylon.js / GLB adapters</li>
+            <li>Off-thread Web Worker pool, headless CLI, and structured MCP automation</li>
+          </ul>
+          <div class="bc-ws-links">
+            <a class="bc-btn bc-btn-primary" :href="withBase('/packages/cad/')">Explore SDK &amp; API →</a>
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/agent/cli')">MCP &amp; Headless CLI</a>
+            <a class="bc-btn bc-btn-secondary" :href="withBase('/guide/embedding')">Embedding Guide</a>
           </div>
         </div>
       </div>
@@ -466,10 +464,10 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
     <section class="bc-section bc-section-alt">
       <div class="bc-wrap">
         <div class="bc-sec-head">
-          <span class="bc-kicker">Kernel Engineering Deep Dive</span>
+          <span class="bc-kicker">Transparent Geometry Engine</span>
           <h2>Inspect every algorithm — 77 interactive visualizers built from the real kernel.</h2>
           <p>
-            No black-box C++ binary. Explore step-by-step interactive diagrams of curved B-Rep Booleans,
+            No black-box binary. Explore step-by-step interactive diagrams of curved B-Rep Booleans,
             rolling-ball fillets, NURBS knot refinement, exact planar arithmetic, and hidden-line removal.
           </p>
         </div>
@@ -489,7 +487,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           <a class="bc-card" :href="withBase('/how/hidden-lines')">
             <div class="bc-card-tag">2D Engineering HLR</div>
             <h3>Hidden Lines &amp; Exact NURBS</h3>
-            <p>Analytic silhouette extraction, visibility intervals, and exact projection powering Studio drawings and <code>cad-projection</code>.</p>
+            <p>Analytic silhouette extraction, visibility intervals, and exact projection powering Studio sheets and vector export.</p>
             <span class="bc-card-link">Explore All 27 Deep Dives →</span>
           </a>
         </div>
@@ -929,15 +927,29 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
   flex-direction: column;
   gap: 6px;
 }
-.bc-stage-code {
-  display: block;
-  padding: 6px 10px;
+.bc-stage-summary {
+  padding: 7px 10px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.35);
-  color: #7dd3fc;
-  font-size: 11.5px;
-  overflow-x: auto;
-  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.bc-bridge-list {
+  margin: 0 0 22px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--bc-muted);
+}
+.bc-dev-bridge {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 .bc-stage-metrics {
   display: flex;

@@ -187,25 +187,25 @@ output alone does not carry that provider.
 
 - Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
 - Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces, and planar B-spline SubD/NURBS faces are recognized directly by Hole.
-- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including G2 curvature-continuous fillets with canonical face numbering and tangent miters, fillet rollover, `keepTopEdge`, L-shape closed top-loop miters, and custom 90° threads).
+- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including G2 curvature-continuous fillets with canonical face numbering and tangent miters, fillet rollover with top-edge preservation, L-shape closed top-loop miters, and custom 90° threads).
 - Thin Extrude builds uniform-wall solids from both open and closed sketch profiles, including drafted terminations onto oblique target planes.
 - Remove History freezes a solid body into a clean base feature when you want to detach or simplify upstream history.
 - Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces; Shell after Fillet is also supported on drafted extrusions.
-- Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history; both Sweep and Loft accept multi-loop (holed) sketches, and Loft also accepts flat solid faces directly.
+- Open NURBS sweeps and general 3D sweep curves emit smooth B-spline skins and support in-place path edits from feature history; both Sweep and Loft accept multi-loop (holed) sketches, and Loft also accepts flat solid faces directly.
 - Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains, with minimum-twist seam alignment on mixed-profile circular lofts.
-- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips and assembly flattening.
-- Feature patterns and transformed copies generalize beyond difference cuts with zero-effect diagnostics and 360° circular-pattern overlap warnings; curve-driven body patterns support RMF follow-tangent, surface-normal, and bank twist.
-- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, sheet metal supports Path Flange and Formed Beads alongside standard bends, and profile-relief and weld-bead nodes are wired directly into `.bcad` documents and Studio.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving split-face references across save/open round-trips and assembly flattening.
+- Feature patterns and transformed copies generalize beyond difference cuts with zero-effect diagnostics and 360° circular-pattern overlap warnings; curve-driven body patterns support tangent-following, surface-normal, and bank-twist alignment.
+- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, sheet metal supports Path Flange and Formed Beads alongside standard bends, and profile reliefs and weld beads are stored natively in `.bcad` documents.
 
 ### Extended construction planes
 
-Beyond the default XY/XZ/YZ planes and flat face sketches, Studio supports five extended construction planes: tangent plane, plane at angle, 3-point plane, midplane (preserving shallow nonparallel tilts), and plane along path (handling translated and scaled NURBS knot domains).
+Beyond the default XY/XZ/YZ planes and flat face sketches, Studio supports five extended construction planes: tangent plane, plane at angle, 3-point plane, midplane (preserving shallow nonparallel tilts), and plane along path.
 
 ### Freeform surfacing, direct editing and reverse engineering
 
-- Freeform surfacing tools build and edit open B-Rep sheets with surface patch, ruled surface, trim/extend surface, boundary fill (preserving right-handed plane frames), and STEP `OPEN_SHELL` round-trip support.
+- Freeform surfacing tools build and edit open B-Rep sheets with surface patch, ruled surface, trim/extend surface, boundary fill, and open-sheet STEP round-trip support.
 - Project curve onto surface creates exact 3D wall-riding curves, while conformal surface emboss, deboss, and split-face project features cleanly onto curved faces (refusing partial solid intersections).
-- Direct `transform-face` edits move or rotate faces with translation-invariant loop checks, and SubD surfaces expose a configurable `steps` refinement option.
+- Direct face transform edits move or rotate faces while validating adjacent loops, and SubD surfaces expose configurable refinement steps.
 - Reverse engineering converts imported triangle meshes into analytic B-Rep solids and fits exact section curves directly in the browser.
 
 ### Injection-molded enclosure features and CNC joinery

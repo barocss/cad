@@ -18,25 +18,25 @@ BaroCSS CAD's AI Copilot works directly on the live `.bcad` document using the e
 
 Switch runtimes directly from the Chat header without restarting Studio:
 
-1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with multimodal visual self-verification (`query.render`) — ideal for static web deployments.
-2. **Local CLI bridge (`pnpm chat`).** Run `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to proxy turns through your signed-in local CLI without exposing credentials to the browser.
-3. **External Agent via MCP / WebMCP.** Connect Claude Code, Cursor, Windsurf, or browser-native **WebMCP** to all 132 CAD actions.
+1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with automatic multi-angle visual self-verification.
+2. **Local CLI bridge.** Connect Studio to your signed-in local CLI session without exposing credentials to the browser.
+3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [Headless CLI & MCP Server](/agent/cli) for 1-command setup.
 
 ## ⌘K 3D Spatial Pin & Floating Proposal Bar
 
 You do not need to type coordinates or feature IDs in a sidebar chat:
 
 1. Select any face, edge, or body in the 3D viewport and press <kbd>⌘K</kbd> (`Ctrl+K`).
-2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically injecting its persistent face/edge name and surrounding `StudioTurnContext` plus a live viewport capture.
+2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically attaching its persistent face/edge identity, surrounding model context, and a live viewport capture.
 3. Describe the edit (for example, `"add 2 mm fillets around this pocket"` or `"mount four M5 holes 8 mm from the corners"`).
 4. Review structural edits right on the canvas in the **Floating Proposal Review Bar** with **Preview**, **Accept**, and **Reject**.
 
-Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel worker candidates with live parameter sliders.
+Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel candidates with live parameter sliders.
 
 ## What the agent can do
 
-- **Model & edit parametrically:** Run any Studio command, author full parametric scripts, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages. See [Tools (132 actions)](/agent/tools).
-- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge names, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle `query.render` screenshots.
+- **Model & edit parametrically:** Run any Studio command, author parametric features, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages.
+- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge references, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle renders.
 - **Maintain the design brief:** Track user-stated vs. agent-assumed parameters and run hard/soft requirement checks automatically. User-stated values are never silently overwritten.
 - **Work from images & drawings:** Attach up to four PNG, JPEG, WebP, or GIF files per turn to trace profiles into solids or create confirmable draft features.
 - **Load verified Shop Rows:** Attach a JSON rows file and ask the agent to load it (see [Shop rows](/studio/rows)).
@@ -67,35 +67,35 @@ Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/vari
 
 # Generative Variant Explorer and Visual Self-Verification
 
-BaroCSS CAD pairs its pure-TypeScript B-Rep worker pool with closed-loop multimodal inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
+BaroCSS CAD combines parallel background evaluation with closed-loop visual inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
 
 ## Generative Variant Explorer
 
-Instead of committing to a single AI guess, the **Generative Variant Explorer** evaluates multiple parametric and topological candidates in parallel across dedicated `@barocss/cad-worker` instances (`variantPool`):
+Instead of committing to a single AI guess, the **Generative Variant Explorer** evaluates multiple parametric and topological candidates in parallel without blocking your viewport:
 
-- **Parallel comparison cards:** View 3D previews of candidate designs side by side without blocking the main UI thread.
-- **Live parameter sliders:** Scrub exposed dimensions across variants and watch exact B-Rep volume, mass, and bounding boxes update in real time.
+- **Parallel comparison cards:** View 3D previews of candidate designs side by side while continuing to orbit or inspect.
+- **Live parameter sliders:** Scrub exposed dimensions across variants and watch exact volume, mass, and bounding boxes update in real time.
 - **Requirement & DFM scoring:** Compare each candidate against active design brief constraints before promoting one to the active document.
 - **Non-destructive promotion:** Accepting a variant writes a single undoable step into the feature history.
 
 ## Visual self-verification and 1-click repair
 
-### Multimodal `query.render` loop
+### Multi-angle visual inspection loop
 
-In the Browser AI Runner, the agent does not stop after calling a modeling tool:
+In the Browser AI Runner, the agent does not stop after making a modeling edit:
 
-1. After authoring or modifying geometry, the agent invokes `query.render` to capture multi-angle visual views of the evaluated B-Rep solid.
-2. The multimodal model inspects those renders alongside exact kernel telemetry (mass properties, bounds, interference, and requirement checks) to catch misplaced holes, inverted extrusions, or unintended intersections before presenting a proposal.
+1. After authoring or modifying geometry, the agent captures multi-angle visual views of the evaluated 3D solid.
+2. The multimodal model inspects those views alongside exact mass properties, bounds, interference, and requirement checks to catch misplaced holes, inverted extrusions, or unintended intersections before presenting a proposal.
 
-### Design Health Pill & 3D error callout
+### Design Health & 3D error callout
 
 When a parametric edit invalidates a downstream feature (for example, an oversized fillet radius or a missing face reference):
 
-- The **Design Health** status pill in the top bar highlights the exact failure count and diagnostic category.
+- The **Design Health** indicator in the top bar highlights the exact failure count and diagnostic category.
 - Clicking an issue focuses a **3D error callout** directly on the affected face or edge in the viewport.
-- Choose **1-click repair** to apply a deterministic fix (such as clamping a radius to geometric bounds) or hand the structured `KernelDiagnostic` payload straight to the AI Copilot for a guided proposal.
+- Choose **1-click repair** to apply a deterministic fix (such as clamping a radius to geometric bounds) or send the structured diagnostic straight to the AI Copilot for a guided proposal.
 
-See [AI Copilot & Spatial Pin](/agent/), [Proposals and autonomy](/agent/proposals), and [583 Refusal Codes](/reference/refusals).
+See [AI Copilot & Spatial Pin](/agent/), [Proposals and autonomy](/agent/proposals), and [Refusal Codes](/reference/refusals).
 
 ---
 
