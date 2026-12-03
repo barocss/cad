@@ -585,13 +585,19 @@ export function StepAssemblyCheckPanel({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span className="small"><b>{h.id}</b> · Ø{r2(h.pcbDiameterMM ?? h.expectedBoardDiameterMM)} mm</span>
                   <span style={{ color: fitStatusColor(h.status), fontSize: 11, fontWeight: 600 }}>
-                    {fitStatusWord(h.status)}
+                    Alignment · {fitStatusWord(h.status)}
                   </span>
                 </div>
                 <div className="muted small">
                   {h.pcbCenterMM
                     ? `PCB (${r2(h.pcbCenterMM[0])}, ${r2(h.pcbCenterMM[1])}) vs Datum (${r2(h.enclosureDatumCenterMM[0])}, ${r2(h.enclosureDatumCenterMM[1])}) · Δ ${r2(h.centerOffsetMM ?? 0)} mm`
                     : h.reason}
+                </div>
+                {h.pcbCenterMM && h.status === 'fail' && <div className="small">{h.reason}</div>}
+                <div className="small" style={{ color: h.passage.status === 'not-requested' ? 'var(--muted)' : fitStatusColor(h.passage.status) }}>
+                  Passage · {h.passage.status === 'not-requested' ? 'Not requested'
+                    : h.passage.status === 'untested' ? `UNTESTED · ${h.passage.reason}`
+                    : `${h.passage.status === 'fail' ? 'BLOCKED' : 'PASS'} · ${Number(h.passage.overlapVolumeMM3.toPrecision(7))} mm³`}
                 </div>
               </div>
             ))}

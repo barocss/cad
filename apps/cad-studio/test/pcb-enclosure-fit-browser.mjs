@@ -130,7 +130,7 @@ try {
   await loadManifestAndFit(
     s1.page,
     join(KICAD_FIXTURES, 'ref-board-v1.manifest.json'),
-    join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
+    join(FIT_FIXTURES, 'enclosure-fit-passage.fit.json'),
   );
 
   assert.equal(await s1.page.locator('[data-testid="pcb-step-status"]').textContent(), 'VERIFIED');
@@ -160,7 +160,7 @@ try {
   await loadManifestAndFit(
     s2.page,
     join(KICAD_FIXTURES, 'ref-board-v1.manifest.json'),
-    join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
+    join(FIT_FIXTURES, 'enclosure-fit-passage.fit.json'),
   );
   assert.equal(await s2.page.locator('[data-testid="pcb-fit-status"]').textContent(), 'FIT PASS');
   const reopenedText = await s2.page.locator('[data-testid="pcb-enclosure-fit-section"]').textContent();
@@ -258,7 +258,7 @@ try {
   await loadManifestAndFit(
     s3.page,
     join(KICAD_FIXTURES, 'ref-board-v1.manifest.json'),
-    join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
+    join(FIT_FIXTURES, 'enclosure-fit-passage.fit.json'),
   );
   await s3.page.waitForFunction(
     () => /OCCLUDED · FAIL/.test(document.querySelector('[data-testid="pcb-fit-port-J1_USB_C"]')?.textContent ?? ''),
@@ -275,7 +275,7 @@ try {
   await loadManifestAndFit(
     s4.page,
     join(KICAD_FIXTURES, 'ref-board-v1.manifest.json'),
-    join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
+    join(FIT_FIXTURES, 'enclosure-fit-passage.fit.json'),
   );
   const missingStatus = await s4.page.locator('[data-testid="pcb-fit-status"]').textContent();
   assert.match(missingStatus ?? '', /UNTESTED · 미검사/);

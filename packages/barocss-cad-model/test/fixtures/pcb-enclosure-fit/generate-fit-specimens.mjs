@@ -241,6 +241,14 @@ const nominalSpec = makeFitSpec({
   },
 });
 
+const passageCenters = [[4, 4], [46, 4], [4, 31], [43, 28]];
+const passageSpec = structuredClone(nominalSpec);
+passageSpec.specimen.id = 'barocss-pcb-enclosure-fit-through-v1';
+passageSpec.specimen.name = 'Enclosure fit with four mounting passages';
+passageSpec.mountingHoles.forEach((hole, i) => {
+  hole.passage = { centerBoardMM: passageCenters[i], zSpanBoardMM: [0, 1.6], diameterMM: 3 };
+});
+
 const shortNoseSpec = makeFitSpec({
   id: 'barocss-pcb-enclosure-fit-short-nose-v1',
   name: 'Enclosure Fit Spec · 2.0 mm Plug Nose Contrast (SHOULDER BLOCKED)',
@@ -270,6 +278,7 @@ const outputs = {
   'enclosure-fit-nominal.fit.json': JSON.stringify(nominalSpec, null, 2) + '\n',
   'enclosure-fit-short-nose.fit.json': JSON.stringify(shortNoseSpec, null, 2) + '\n',
   'enclosure-fit-no-plug.fit.json': JSON.stringify(noPlugSpec, null, 2) + '\n',
+  'enclosure-fit-passage.fit.json': JSON.stringify(passageSpec, null, 2) + '\n',
 };
 
 const hashesSha256 = {};
