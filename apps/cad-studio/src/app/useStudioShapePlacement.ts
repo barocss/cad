@@ -1,6 +1,7 @@
 import { useCallback, useRef, type DragEvent } from 'react';
 import { commands, patchValues, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import type { ValueStore } from '../state/valueStore';
+import { placementHoverUpdate } from '../state/heldPreview';
 import type { Spot } from '../viewport/Viewport';
 import { DRAG_TYPE } from '../viewport/viewportPointerInput';
 import type { Active } from './commandState';
@@ -38,6 +39,7 @@ export function useStudioShapePlacement(ctx: Ctx, setActive: ValueStore<Active |
         if (Object.keys(placed).some(key => placed[key] !== previous[key])) {
           const values = patchValues(current.cmd, current.ctx, previous, placed);
           current = { ...current, values, preview: 'busy' };
+          if (!done) placementHoverUpdate(current);
         }
       }
       return done ? { ...current, placing: false } : current;

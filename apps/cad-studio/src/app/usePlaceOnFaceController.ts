@@ -12,6 +12,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { SurfaceRayHit } from '@barocss/cad-model/engine/placeOnFace';
 import type { ValueStore } from '../state/valueStore';
 import { useStoreValue } from '../state/valueStore';
+import { heldPreviewOf, placementHoverUpdate, presentedActive } from '../state/heldPreview';
 import {
   placeOnFaceIndicatorOf,
   placeOnFaceInstanceTransform,
@@ -74,7 +75,7 @@ export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, do
         && next.tnx === current.values.tnx && next.tny === current.values.tny && next.tnz === current.values.tnz
         && next.targetFace === current.values.targetFace && next.targetBodyKey === current.values.targetBodyKey
       ) return current;
-      return { ...current, values: next, preview: 'busy', error: undefined };
+      return placementHoverUpdate({ ...current, values: next, preview: 'busy', error: undefined });
     });
   }, [activeStore]);
 
@@ -138,7 +139,10 @@ export function usePlaceOnFaceController({ activeStore, bodies, hiddenBodies, do
     };
   }, [isPlaceOnFace, active, source, bodies, hiddenBodyKeys, isolatedBodies, isolatedInstances, onHover, onClick, spinBy]);
 
-  const indicator = useMemo(() => placeOnFaceIndicatorOf(isPlaceOnFace ? active : null), [isPlaceOnFace, active]);
+  // (The indicator hides on a refused target: it reads the shared presented state, so a hover move's brief busy keeps
+  // the last answer instead of showing and hiding it on every move.)
+  const hold = useStoreValue(heldPreviewOf(activeStore), isPlaceOnFace);
+  const indicator = useMemo(() => placeOnFaceIndicatorOf(isPlaceOnFace && active ? presentedActive(active, hold) : null), [isPlaceOnFace, active, hold]);
   const instanceTransforms = useMemo(() => placeOnFaceInstanceTransform(isPlaceOnFace ? active : null), [isPlaceOnFace, active]);
 
   const hudActions = useMemo<PlaceOnFaceHudActions>(() => ({
