@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, tessellateBrep, checkBrep, checkOutput, massPropertiesOf } from '../dist/index.js';
 import { oracle } from '../scripts/rb/fuzz-oracle.mjs';
-import { documentOf } from '../scripts/rb/fuzz-gen.mjs';
+import { random } from '../scripts/rb/property.mjs';
+import { caseOf, documentOf } from '../scripts/rb/fuzz-gen.mjs';
 
 // The commutativity check's findings (scripts/rb/commute.mjs, D271): union nodes of the L4 fuzz's trees whose bodies
 // failed the strict check, built both ways round (A ∪ B and B ∪ A).
@@ -69,4 +70,47 @@ test('case 20261023:51@r.a builds the sphere and three cylinders in either union
       b: { leaf: { kind: 'cyl', r: 1, h: 7, rot: [{ axis: 'y', deg: 180 }], move: [3, -1, -1] } },
     },
   });
+});
+
+function seed20261024(index) {
+  const rng = random(20261024);
+  let seed;
+  for (let i = 0; i <= index; i++) seed = caseOf(rng);
+  return seed.tree;
+}
+
+test('20261024:27@r.b retains both closed solids at external point contact', () => {
+  const seed = seed20261024(27);
+  // Integrate XY disk sections. The cap is clipped at x >= -1, y <= 4 and z >= -1.
+  // In the overlap subtract the clipped disk of the smaller section radius.
+  const tangentVolume = 37.6835318686;
+  for (const [dz, count, volume] of [[0, 2, tangentVolume], [0.01, 2, tangentVolume], [-0.01, 1, 37.6833435197]]) {
+    const node = structuredClone(seed.b);
+    node.a.leaf.move[2] += dz;
+    for (const tree of [node, swapped(node)]) {
+      const { document, root } = documentOf(tree);
+      const output = evaluateCadPart(document).outputs.find(o => o.id === root);
+      assert.equal(output.bodyCount, count);
+      assert.equal(output.brep.shells.length, count);
+      const report = checkBrep(output.brep, { strict: true });
+      assert.deepEqual(report.issues, []);
+      assert.ok(report.topology.every(body => body.genus === 0));
+      assert.equal(openEdges(output), 0);
+      assert.ok(Math.abs(massPropertiesOf(output).volume - volume) < 1e-6);
+    }
+  }
+});
+
+test('20261024:147@r.a keeps a sphere tangent to the edge of a box in either order', () => {
+  const node = seed20261024(147).a;
+  // The box encloses the cone, and the cylinder misses the unit sphere.
+  const expected = 8 * 7 * 6 + 4 * Math.PI / 3;
+  for (const tree of [node, swapped(node)]) {
+    const { document, root } = documentOf(tree);
+    const output = evaluateCadPart(document).outputs.find(o => o.id === root);
+    assert.equal(output.bodyCount, 2);
+    assert.deepEqual(checkBrep(output.brep, { strict: true }).issues, []);
+    assert.equal(openEdges(output), 0);
+    assert.ok(Math.abs(massPropertiesOf(output).volume - expected) < 1e-7);
+  }
 });
