@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { CadOperationProgress } from '@barocss/cad';
 import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
 import {
-  checkPcbEnclosureFit,
   type PcbEnclosureFitSpec,
   type PcbStepManifest,
 } from '@barocss/cad-model/assembly';
+import { usePcbRevisionController } from './usePcbRevisionController';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
@@ -2984,12 +2984,18 @@ export function useStudioSessionController() {
     (spec: PcbEnclosureFitSpec | null) => setPcbFitSpecState({ gen: docGeneration, spec }),
     [docGeneration],
   );
-  const pcbEnclosureFitReport = useMemo(() => {
-    if (!pcbFitSpec || placedBusy) return null;
-    const flatBodies = new Map<string, readonly BodyResult[]>();
-    for (const [id, entry] of instanceBodies) flatBodies.set(id, entry.bodies);
-    return checkPcbEnclosureFit(doc, { rootBodies: bodies, instanceBodies: flatBodies }, pcbFitSpec, pcbStepManifest);
-  }, [pcbFitSpec, placedBusy, doc, bodies, instanceBodies, pcbStepManifest]);
+  const pcbRevision = usePcbRevisionController({
+    doc,
+    docGeneration,
+    bodies,
+    instanceBodies,
+    placedBusy,
+    manifest: pcbStepManifest,
+    fitSpec: pcbFitSpec,
+    engine,
+    commit,
+    onNotice: setToast,
+  });
 
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
@@ -3124,7 +3130,21 @@ export function useStudioSessionController() {
     setPcbFitSpec,
     pcbFitOverlayEnabled,
     setPcbFitOverlayEnabled,
-    pcbEnclosureFitReport,
+    pcbEnclosureFitReport: pcbRevision.pcbEnclosureFitReport,
+    pcbFitValidity: pcbRevision.pcbFitValidity,
+    pcbRevisionCandidate: pcbRevision.pcbRevisionCandidate,
+    pcbRevisionBusy: pcbRevision.pcbRevisionBusy,
+    pcbRevisionError: pcbRevision.pcbRevisionError,
+    pcbRevisionResolution: pcbRevision.pcbRevisionResolution,
+    pcbRevisionDiff: pcbRevision.pcbRevisionDiff,
+    loadPcbRevisionFile: pcbRevision.loadPcbRevisionFile,
+    clearPcbRevisionCandidate: pcbRevision.clearPcbRevisionCandidate,
+    setPcbRevisionTarget: pcbRevision.setPcbRevisionTarget,
+    confirmPcbRevisionOriginOffset: pcbRevision.confirmPcbRevisionOriginOffset,
+    setPcbRevisionComponentIdentity: pcbRevision.setPcbRevisionComponentIdentity,
+    clearPcbRevisionResolution: pcbRevision.clearPcbRevisionResolution,
+    applyPcbRevision: pcbRevision.applyPcbRevision,
+    rerunPcbFitInspection: pcbRevision.rerunPcbFitInspection,
     embedConfig,
     hud,
   };

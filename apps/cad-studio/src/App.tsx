@@ -32,7 +32,12 @@ import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
 import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
-import { buildPcbEnclosureFitOverlayDrawings, buildPcbEnclosureFitOverlayLabels } from './viewport/pcbFitOverlay';
+import {
+  buildPcbEnclosureFitOverlayDrawings,
+  buildPcbEnclosureFitOverlayLabels,
+  buildPcbRevisionDiffOverlayDrawings,
+  buildPcbRevisionDiffOverlayLabels,
+} from './viewport/pcbFitOverlay';
 import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
@@ -115,17 +120,22 @@ function StudioShell() {
     [evaluated, active, editNode],
   );
 
-  const activeFitReport = c.pcbFitOverlayEnabled ? c.pcbEnclosureFitReport : null;
+  const activeFitReport = c.pcbFitOverlayEnabled && !c.pcbFitValidity?.stale ? c.pcbEnclosureFitReport : null;
+  const activeRevisionDiff = c.pcbFitOverlayEnabled ? c.pcbRevisionDiff : null;
   const pcbDrawings = useMemo(
     () => [
       ...buildKicadPcbOverlayDrawings(doc),
       ...buildPcbEnclosureFitOverlayDrawings(activeFitReport),
+      ...buildPcbRevisionDiffOverlayDrawings(activeRevisionDiff),
     ],
-    [doc, activeFitReport],
+    [doc, activeFitReport, activeRevisionDiff],
   );
   const pcbFitLabels = useMemo(
-    () => buildPcbEnclosureFitOverlayLabels(activeFitReport),
-    [activeFitReport],
+    () => [
+      ...buildPcbEnclosureFitOverlayLabels(activeFitReport),
+      ...buildPcbRevisionDiffOverlayLabels(activeRevisionDiff),
+    ],
+    [activeFitReport, activeRevisionDiff],
   );
   const viewportElement = (
     <ViewportErrorBoundary>

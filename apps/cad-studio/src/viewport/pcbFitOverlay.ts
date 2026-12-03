@@ -1,4 +1,9 @@
-import type { PcbEnclosureFitReport, PcbFitCheckStatus, PcbStepBoundsMM } from '@barocss/cad-model/assembly';
+import type {
+  PcbEnclosureFitReport,
+  PcbFitCheckStatus,
+  PcbRevisionDiffReport,
+  PcbStepBoundsMM,
+} from '@barocss/cad-model/assembly';
 import type { OverlayDrawing } from './overlayDrawing';
 
 export interface PcbFitOverlayLabel {
@@ -288,6 +293,150 @@ export function buildPcbEnclosureFitOverlayLabels(report: PcbEnclosureFitReport 
     } else {
       labels.push({ text: `${port.connectorRefdes} · Plug UNTESTED`, at });
     }
+  }
+
+  return labels;
+}
+
+const COLOR_REV_PREV: [number, number, number] = [0.68, 0.72, 0.78];
+const COLOR_REV_HOLE_MOVE: [number, number, number] = [0.96, 0.62, 0.16];
+const COLOR_REV_HEIGHT: [number, number, number] = [0.95, 0.32, 0.85];
+
+function boundsCenter3(b: PcbStepBoundsMM): [number, number, number] {
+  return [
+    (b.min[0] + b.max[0]) / 2,
+    (b.min[1] + b.max[1]) / 2,
+    (b.min[2] + b.max[2]) / 2,
+  ];
+}
+
+function resolveDiffBoardTopWorldZ(diff: PcbRevisionDiffReport): number {
+  const localTopZ = diff.board?.revBBoundsMM?.max[2] ?? diff.board?.revABoundsMM?.max[2] ?? 1.6;
+  const baseZ = diff.targetInstancePlacement?.position[2] ?? 0;
+  return baseZ + localTopZ;
+}
+
+/**
+ * Build 3D diff preview overlay primitives for a non-blocked Stage 3 revision comparison
+ * (moved holes, moved connectors, and changed component heights in world space).
+ */
+export function buildPcbRevisionDiffOverlayDrawings(diff: PcbRevisionDiffReport | null): OverlayDrawing[] {
+  if (!diff || diff.blocked) return [];
+  const out: OverlayDrawing[] = [];
+  const topZ = resolveDiffBoardTopWorldZ(diff);
+
+  for (const h of diff.holes) {
+    if (h.kind === 'unchanged') continue;
+    const radA = Math.max(0.4, (h.revADiameterMM ?? h.revBDiameterMM ?? 3.2) / 2);
+    const radB = Math.max(0.4, (h.revBDiameterMM ?? h.revADiameterMM ?? 3.2) / 2);
+    if (h.revAWorldCenterMM) {
+      const prevLines: number[] = [];
+      appendCircleRing(prevLines, h.revAWorldCenterMM[0], h.revAWorldCenterMM[1], topZ + 0.12, radA);
+      out.push({
+        name: `revdiff:hole:${h.id}:prev`,
+        positions: Float32Array.from(prevLines),
+        topology: 'lines',
+        color: COLOR_REV_PREV,
+        opacity: 0.75,
+        width: 1.5,
+      });
+    }
+    if (h.revBWorldCenterMM) {
+      const nextLines: number[] = [];
+      appendCircleRing(nextLines, h.revBWorldCenterMM[0], h.revBWorldCenterMM[1], topZ + 0.16, radB);
+      if (h.revAWorldCenterMM) {
+        appendSegment(
+          nextLines,
+          [h.revAWorldCenterMM[0], h.revAWorldCenterMM[1], topZ + 0.16],
+          [h.revBWorldCenterMM[0], h.revBWorldCenterMM[1], topZ + 0.16],
+        );
+      }
+      out.push({
+        name: `revdiff:hole:${h.id}:next`,
+        positions: Float32Array.from(nextLines),
+        topology: 'lines',
+        color: COLOR_REV_HOLE_MOVE,
+        opacity: 1,
+        width: 2.5,
+      });
+    }
+  }
+
+  for (const c of diff.components) {
+    if (c.kind === 'unchanged') continue;
+    const accent = c.isConnector
+      ? COLOR_CONN
+      : c.kind === 'height_changed' || c.kind === 'moved_and_height_changed'
+        ? COLOR_REV_HEIGHT
+        : COLOR_REV_HOLE_MOVE;
+
+    if (c.revAWorldBoundsMM) {
+      const prevWire: number[] = [];
+      appendWireBox(prevWire, c.revAWorldBoundsMM);
+      out.push({
+        name: `revdiff:comp:${c.refdes}:prev`,
+        positions: Float32Array.from(prevWire),
+        topology: 'lines',
+        color: COLOR_REV_PREV,
+        opacity: 0.75,
+        width: 1.5,
+      });
+    }
+    if (c.revBWorldBoundsMM) {
+      const nextWire: number[] = [];
+      appendWireBox(nextWire, c.revBWorldBoundsMM);
+      if (c.revAWorldBoundsMM) {
+        appendSegment(nextWire, boundsCenter3(c.revAWorldBoundsMM), boundsCenter3(c.revBWorldBoundsMM));
+      }
+      out.push(makeBoxDrawing(`revdiff:comp:${c.refdes}:mesh`, c.revBWorldBoundsMM, accent, 0.28));
+      out.push({
+        name: `revdiff:comp:${c.refdes}:next`,
+        positions: Float32Array.from(nextWire),
+        topology: 'lines',
+        color: accent,
+        opacity: 1,
+        width: 2.2,
+      });
+    }
+  }
+
+  return out;
+}
+
+/** Build concise 3D diff labels for moved holes, moved connectors, and changed component heights. */
+export function buildPcbRevisionDiffOverlayLabels(diff: PcbRevisionDiffReport | null): PcbFitOverlayLabel[] {
+  if (!diff || diff.blocked) return [];
+  const labels: PcbFitOverlayLabel[] = [];
+  const topZ = resolveDiffBoardTopWorldZ(diff);
+
+  for (const h of diff.holes) {
+    if (h.kind === 'unchanged') continue;
+    const at = h.revBWorldCenterMM ?? h.revAWorldCenterMM;
+    if (!at) continue;
+    const delta = h.offsetMM !== undefined ? `Δ${h.offsetMM.toFixed(2)} mm` : h.kind;
+    labels.push({
+      text: `${h.id} ${delta}`,
+      at: [at[0], at[1], topZ + 1.0],
+    });
+  }
+
+  for (const c of diff.components) {
+    if (c.kind === 'unchanged') continue;
+    const b = c.revBWorldBoundsMM ?? c.revAWorldBoundsMM;
+    if (!b) continue;
+    const center = boundsCenter3(b);
+    const parts: string[] = [c.refdes];
+    if (c.kind === 'moved' || c.kind === 'moved_and_height_changed') {
+      parts.push(`Δ${(c.moveDistanceMM ?? 0).toFixed(2)} mm`);
+    }
+    if (c.kind === 'height_changed' || c.kind === 'moved_and_height_changed') {
+      const hd = c.heightDeltaMM ?? 0;
+      parts.push(`Z ${hd >= 0 ? '+' : ''}${hd.toFixed(2)} mm`);
+    }
+    labels.push({
+      text: parts.join(' '),
+      at: [center[0], center[1], b.max[2] + 1.0],
+    });
   }
 
   return labels;

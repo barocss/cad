@@ -86,6 +86,11 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     stepAsk, routePanelOpen, sectionViews, referenceCanvases,
     pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
     pcbFitOverlayEnabled, setPcbFitOverlayEnabled, pcbEnclosureFitReport,
+    pcbFitValidity, pcbRevisionCandidate, pcbRevisionBusy, pcbRevisionError,
+    pcbRevisionResolution, pcbRevisionDiff, loadPcbRevisionFile,
+    clearPcbRevisionCandidate, setPcbRevisionTarget, confirmPcbRevisionOriginOffset,
+    setPcbRevisionComponentIdentity, clearPcbRevisionResolution, applyPcbRevision,
+    rerunPcbFitInspection,
   } = c;
 
   const surface = resolveInspectorSurface({
@@ -507,8 +512,22 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               fitSpec={pcbFitSpec}
               onFitSpecChange={setPcbFitSpec}
               fitReport={pcbEnclosureFitReport}
+              fitValidity={pcbFitValidity}
+              onRerunFitCheck={rerunPcbFitInspection}
               fitOverlayEnabled={pcbFitOverlayEnabled}
               onFitOverlayToggle={setPcbFitOverlayEnabled}
+              revisionCandidate={pcbRevisionCandidate}
+              revisionBusy={pcbRevisionBusy}
+              revisionError={pcbRevisionError}
+              revisionResolution={pcbRevisionResolution}
+              revisionDiff={pcbRevisionDiff}
+              onLoadRevisionFile={loadPcbRevisionFile}
+              onClearRevision={clearPcbRevisionCandidate}
+              onSelectRevisionTarget={setPcbRevisionTarget}
+              onConfirmRevisionOriginOffset={confirmPcbRevisionOriginOffset}
+              onSetRevisionComponentIdentity={setPcbRevisionComponentIdentity}
+              onClearRevisionResolution={clearPcbRevisionResolution}
+              onApplyRevision={applyPcbRevision}
               onSelectInstance={id => pickInstanceRow(id, false)}
               onNotice={setToast}
             />

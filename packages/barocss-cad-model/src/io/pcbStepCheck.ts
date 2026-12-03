@@ -354,7 +354,7 @@ export function parsePcbStepManifest(input: string | unknown): PcbStepManifest {
 export function hasImportedStepAssembly(doc: StudioDoc): boolean {
   if (!doc.instances?.length) return false;
   const visit = (d: StudioDoc): boolean =>
-    d.nodes.some(n => n.kind === 'import') || (d.instances ?? []).some(inst => visit(inst.doc));
+    (d.nodes ?? []).some(n => n.kind === 'import') || (d.instances ?? []).some(inst => visit(inst.doc));
   return (doc.instances ?? []).some(inst => visit(inst.doc));
 }
 
@@ -1079,7 +1079,7 @@ export function evaluateStepAssemblyBodies(doc: StudioDoc): {
   readonly rootBodies: readonly BodyResult[];
   readonly instanceBodies: ReadonlyMap<string, readonly BodyResult[]>;
 } {
-  const rootEval = doc.nodes.length ? evaluateDoc(doc, 0) : null;
+  const rootEval = doc.nodes?.length ? evaluateDoc(doc, 0) : null;
   const rootBodies = rootEval && rootEval.ok ? rootEval.bodies : [];
   const instanceBodies = new Map<string, readonly BodyResult[]>();
   for (const inst of doc.instances ?? []) {

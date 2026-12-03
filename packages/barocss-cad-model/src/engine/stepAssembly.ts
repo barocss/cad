@@ -20,6 +20,8 @@ export interface StudioStepAssemblyImport {
   readonly doc: StudioDoc;
   readonly schema: StepSchema;
   readonly rootId: string;
+  readonly rootName?: string;
+  readonly rootRevision?: string;
   readonly unit: StepUnit;
   /** Total product definitions in the imported STEP assembly DAG. */
   readonly definitionCount: number;
@@ -223,11 +225,14 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
   };
   walkStats(asm.rootId, true);
 
+  const rootDef = byId.get(asm.rootId);
   const partDefinitionCount = asm.definitions.filter(d => d.breps.length > 0).length;
   return {
     doc: rootDoc,
     schema: asm.schema,
     rootId: asm.rootId,
+    ...(rootDef?.name ? { rootName: rootDef.name } : {}),
+    ...(rootDef?.revision !== undefined ? { rootRevision: rootDef.revision } : {}),
     unit,
     definitionCount: asm.definitions.length,
     partDefinitionCount,

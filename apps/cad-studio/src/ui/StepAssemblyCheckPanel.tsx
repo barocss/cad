@@ -9,13 +9,18 @@ import {
   type PcbEnclosureFitReport,
   type PcbEnclosureFitSpec,
   type PcbFitCheckStatus,
+  type PcbFitValidityStatus,
+  type PcbRevisionDiffReport,
+  type PcbRevisionResolution,
   type PcbStepBoundsMM,
   type PcbStepManifest,
   type PcbStepVerificationReport,
 } from '@barocss/cad-model/assembly';
 import { fmt, type StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
+import type { PcbRevisionCandidate } from '../app/controllers/usePcbRevisionController';
 import type { StudioNotice } from '../app/studioNotice';
+import { PcbRevisionDiffSection } from './PcbRevisionDiffSection';
 
 interface Props {
   doc: StudioDoc;
@@ -27,8 +32,22 @@ interface Props {
   fitSpec?: PcbEnclosureFitSpec | null;
   onFitSpecChange?(next: PcbEnclosureFitSpec | null): void;
   fitReport?: PcbEnclosureFitReport | null;
+  fitValidity?: PcbFitValidityStatus | null;
+  onRerunFitCheck?: () => void;
   fitOverlayEnabled?: boolean;
   onFitOverlayToggle?(enabled: boolean): void;
+  revisionCandidate?: PcbRevisionCandidate | null;
+  revisionBusy?: boolean;
+  revisionError?: string | null;
+  revisionResolution?: PcbRevisionResolution;
+  revisionDiff?: PcbRevisionDiffReport | null;
+  onLoadRevisionFile?: (file: File) => void | Promise<void>;
+  onClearRevision?: () => void;
+  onSelectRevisionTarget?: (targetInstanceId: string) => void;
+  onConfirmRevisionOriginOffset?: (offsetMM: readonly [number, number, number]) => void;
+  onSetRevisionComponentIdentity?: (occurrencePath: string, refdes: string) => void;
+  onClearRevisionResolution?: () => void;
+  onApplyRevision?: () => void;
   onSelectInstance?(id: string): void;
   onNotice(notice: StudioNotice): void;
 }
@@ -89,14 +108,36 @@ export function StepAssemblyCheckPanel({
   fitSpec = null,
   onFitSpecChange,
   fitReport: externalFitReport = null,
+  fitValidity = null,
+  onRerunFitCheck,
   fitOverlayEnabled = true,
   onFitOverlayToggle,
+  revisionCandidate = null,
+  revisionBusy = false,
+  revisionError = null,
+  revisionResolution = {},
+  revisionDiff = null,
+  onLoadRevisionFile,
+  onClearRevision,
+  onSelectRevisionTarget,
+  onConfirmRevisionOriginOffset,
+  onSetRevisionComponentIdentity,
+  onClearRevisionResolution,
+  onApplyRevision,
   onSelectInstance,
   onNotice,
 }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const fitFileInput = useRef<HTMLInputElement>(null);
-  const visible = hasImportedStepAssembly(doc) || manifest !== null || fitSpec !== null;
+  const revFileInput = useRef<HTMLInputElement>(null);
+  const visible = hasImportedStepAssembly(doc)
+    || manifest !== null
+    || fitSpec !== null
+    || revisionCandidate !== null
+    || revisionDiff !== null
+    || revisionBusy
+    || revisionError !== null;
+  const isFitStale = Boolean(fitValidity?.stale);
 
   const flatBodies = useMemo(() => {
     const map = new Map<string, readonly BodyResult[]>();
@@ -110,10 +151,11 @@ export function StepAssemblyCheckPanel({
   }, [visible, doc, rootBodies, flatBodies, manifest]);
 
   const fitReport: PcbEnclosureFitReport | null = useMemo(() => {
+    if (isFitStale) return null;
     if (externalFitReport) return externalFitReport;
     if (!fitSpec || placedBusy) return null;
     return checkPcbEnclosureFit(doc, { rootBodies, instanceBodies: flatBodies }, fitSpec, manifest);
-  }, [externalFitReport, fitSpec, placedBusy, doc, rootBodies, flatBodies, manifest]);
+  }, [isFitStale, externalFitReport, fitSpec, placedBusy, doc, rootBodies, flatBodies, manifest]);
 
   if (!visible || !report) return null;
 
@@ -261,7 +303,50 @@ export function StepAssemblyCheckPanel({
             />
           </>
         )}
+        {onLoadRevisionFile && (
+          <>
+            <button
+              type="button"
+              className="ghost small"
+              data-testid="pcb-rev-load"
+              disabled={revisionBusy}
+              onClick={() => revFileInput.current?.click()}
+            >
+              {revisionBusy ? 'Comparing…' : revisionCandidate ? 'Load other rev…' : 'Compare revision…'}
+            </button>
+            <input
+              ref={revFileInput}
+              type="file"
+              accept=".step,.stp,.bcad"
+              aria-label="Load PCB revision B file"
+              data-testid="pcb-rev-file-input"
+              hidden
+              onChange={e => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void onLoadRevisionFile(file);
+              }}
+            />
+          </>
+        )}
       </div>
+
+      {onClearRevision && (
+        <PcbRevisionDiffSection
+          candidate={revisionCandidate}
+          busy={revisionBusy}
+          error={revisionError}
+          resolution={revisionResolution}
+          diff={revisionDiff}
+          placedBusy={placedBusy}
+          onClear={onClearRevision}
+          onSelectTarget={onSelectRevisionTarget}
+          onConfirmOriginOffset={onConfirmRevisionOriginOffset}
+          onSetComponentIdentity={onSetRevisionComponentIdentity}
+          onClearResolution={onClearRevisionResolution}
+          onApply={onApplyRevision}
+        />
+      )}
 
       {!report.manifestApplied && (
         <div className="muted small" data-testid="pcb-step-unknown-note" role="status">
@@ -388,7 +473,7 @@ export function StepAssemblyCheckPanel({
           )}
         </>
       )}
-      {fitReport && (
+      {fitSpec && (fitReport || isFitStale) && (
         <div
           data-testid="pcb-enclosure-fit-section"
           style={{
@@ -405,11 +490,49 @@ export function StepAssemblyCheckPanel({
             <span
               className="pill"
               data-testid="pcb-fit-status"
-              style={{ whiteSpace: 'nowrap', color: fitStatusColor(fitReport.fitStatus) }}
+              style={{
+                whiteSpace: 'nowrap',
+                color: isFitStale ? '#f59e0b' : fitReport ? fitStatusColor(fitReport.fitStatus) : 'var(--muted)',
+              }}
             >
-              {placedBusy ? 'CHECKING…' : fitReport.fitLabel}
+              {placedBusy ? 'CHECKING…' : isFitStale ? 'STALE · 미재검사' : fitReport!.fitLabel}
             </span>
           </div>
+          {isFitStale ? (
+            <div
+              data-testid="pcb-fit-stale-banner"
+              role="alert"
+              style={{
+                display: 'grid',
+                gap: 6,
+                padding: '6px 8px',
+                borderRadius: 4,
+                border: '1px solid rgba(245, 158, 11, 0.55)',
+                background: 'rgba(245, 158, 11, 0.10)',
+              }}
+            >
+              <div style={{ fontSize: '0.76rem', color: '#f59e0b', fontWeight: 600 }}>
+                Prior enclosure fit result invalidated ({fitValidity?.stale && fitValidity.previousFitLabel ? `previously ${fitValidity.previousFitLabel}` : 'board updated'}).
+              </div>
+              <div className="muted small">
+                {fitValidity?.stale ? fitValidity.reason : 'Re-run Stage 2 fit inspection to inspect the updated board.'}
+              </div>
+              {onRerunFitCheck && (
+                <div>
+                  <button
+                    type="button"
+                    className="primary"
+                    data-testid="pcb-fit-rerun"
+                    disabled={placedBusy}
+                    onClick={onRerunFitCheck}
+                  >
+                    {placedBusy ? 'Evaluating board…' : 'Re-run fit check'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : fitReport ? (
+            <>
 
           <div className="muted small" data-testid="pcb-fit-scope-audit">
             Read-only · {fitReport.scopeAudit.rootBodyCount} base + {fitReport.scopeAudit.placedInstanceCount} placed ({fitReport.scopeAudit.resolvedOccurrenceCount} occurrences) · existing Interference covers base only
@@ -529,6 +652,8 @@ export function StepAssemblyCheckPanel({
               ))}
             </div>
           )}
+            </>
+          ) : null}
         </div>
       )}
     </section>
