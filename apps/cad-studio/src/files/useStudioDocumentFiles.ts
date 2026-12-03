@@ -81,7 +81,7 @@ interface StudioDocumentFileOptions {
   getCachedBodies?(): readonly BodyResult[] | undefined;
   getUnappliedSaveHint?(): string | null;
   onUnconfirmedSave?(): void;
-  beginPlacedOpen(doc: StudioDoc, fit: () => void): boolean;
+  beginPlacedOpen?(doc: StudioDoc, fit: () => void): boolean;
   fit(): void;
   onNotice: Dispatch<SetStateAction<StudioNotice | null>>;
 }
@@ -693,7 +693,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
           setToast(retireDocumentOpenNotice);
         }
         const fitOpened = () => { if (isOpenCurrent(accepted)) fit(); };
-        if (!beginPlacedOpen(acceptedDoc, fitOpened)) setTimeout(fitOpened, 300);
+        if (!beginPlacedOpen?.(acceptedDoc, fitOpened)) setTimeout(fitOpened, 300);
         if (!prepared) void verifyOpened(acceptedDoc, accepted, dispatch);
       }, focus);
     } catch (e) { if (owner.isCurrent()) { meshImport.setStage(null); setToast({ title: 'Could not open this file', hint: String(e instanceof Error ? e.message : e), detail: '' }); } }
