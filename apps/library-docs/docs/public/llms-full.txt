@@ -9265,7 +9265,7 @@ layout, issues — applies to the sheet shown, and each edit is one undo step.
   section that is not removed are refused with `DRAWING_OPTIONS`, in words that name the sheet and the view. The tool's own
   description is only a short hint, so use `describe` on the tool for the shape above.
 - Not yet: tables and balloons on a later sheet, a sheet-1 entry in the list, reordering sheets, an
-  all-sheets DXF, and a different title block on later sheets. Also `pdfTextMode` (`text` default vs `outlines`) selects between selectable Type 1 Helvetica PDF text (which prints unsupported glyphs as `?`) and outline strokes.
+  all-sheets DXF, and a different title block on later sheets. Also `pdfTextMode` (`text` default vs `outline`) selects between selectable Type 1 Helvetica PDF text (which prints unsupported glyphs as `?`) and single-stroke outline glyph paths (printable ASCII and core engineering/punctuation symbols, with unsupported characters drawn as fallback boxes).
 
 ## Issues
 
@@ -12839,7 +12839,7 @@ The wider roadmap does not clear recorded manufacturing holds, missing material 
 
 - **Auto-dimension** works on a part's sheet. An assembly's sheet keeps its BOM table and balloons.
   ([Drawings](/studio/drawings))
-- **Drawing standards & exports.** Choosing **ISO**, **ASME**, or **Not set** applies styling, text height (`3.5` mm vs `3` mm), arrowhead ratio, unidirectional vs aligned text, ISO 5459 vs ASME Y14.5 datum line targets, and `FRAME_RULE` advice, but does not certify external standards compliance. Selectable vector PDF text (`text` mode) substitutes characters outside the Type 1 Helvetica encoding with `?` (SVG and `outlines` PDF mode keep them). DXF coordinates stay in sheet mm and write defaults without forcing external readers to regenerate display units on edit.
+- **Drawing standards & exports.** Choosing **ISO**, **ASME**, or **Not set** applies styling, text height (`3.5` mm vs `3` mm), arrowhead ratio, unidirectional vs aligned text, ISO 5459 vs ASME Y14.5 datum line targets, and `FRAME_RULE` advice, but does not certify external standards compliance. Selectable vector PDF text (`text` mode) substitutes characters outside the Type 1 Helvetica encoding with `?`; `outline` PDF mode renders printable ASCII and core drawing symbols (`Ø`, `ø`, `°`, `±`, `×`, `…`, `·`, `–`, `—`, `−`, `○`) as vector strokes and draws fallback boxes for unsupported scripts while SVG preserves all valid XML 1.0 text. DXF coordinates stay in sheet mm and write defaults without forcing external readers to regenerate display units on edit; AutoCAD R12 (`AC1009`) converts ellipses/splines to polylines within `0.001 mm` chord tolerance (`section` DXF exports at `1:1` model mm).
 - **Section forms & 3D section views.** Removed and revolved sections cannot also be half or offset. An aligned section can be removed,
   but cannot be revolved. Turning the drawing with any of these four forms is refused with `SECTION_KIND`. Offset sections allow up to `20` increasing steps; changing sections referenced by dimensions, frames, or child details (or removing sections referenced by dimensions or frames) is refused with `DRAWING_SECTION_REFERENCES`, while removing a section referenced by a child detail is refused with `DRAWING_DETAIL_PARENT`. Viewport persisted 3D `sectionViews` are display-only (`1` to `6` finite planes, at most `32` views).
 - **Section & detail placement.** A removed section with no free room reports `SECTION_NO_ROOM`. A revolved section with no

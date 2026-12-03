@@ -11,7 +11,7 @@ import { snapPoints } from '../src/drawing/dimensions';
 import { buildSheet, hatch, type Mark } from '../src/drawing/sheet';
 import { sectionOf } from '../src/drawing/section';
 import { sheetSvg } from '../src/io/svg';
-import { arcEntity, sectionDxfDocument, sheetDxf, sheetDxfDocument } from '../src/io/dxf';
+import { arcEntity, sectionDxf, sectionDxfDocument, sheetDxf, sheetDxfDocument } from '../src/io/dxf';
 import { sketchDxfDocument } from '../src/sketch/dxf';
 import { defaultDrawing, type DrawingDimension, type DrawingSettings, type DrawingViews } from '../src/drawing/types';
 
@@ -173,4 +173,54 @@ test('section A–A alone at 1:1 and a sketch with arcs, holes and construction 
   assert.ok(slot.type === 'lwpolyline' && slot.layer === 'CONSTRUCTION' && slot.bulges!.filter(b => b !== 0).length === 2);
   assert.throws(() => sketchDxfDocument(sketch, {}), /parameter “w”/);
   assert.equal(writeDxf(sk, { version: 'AC1009' }).report.modelSpace.POLYLINE, 3);
+});
+
+test('a standalone elliptical section keeps model mm in the R2000 ellipse and the R12 polyline', () => {
+  const section: Parameters<typeof sectionDxf>[0] = {
+    rings: [],
+    projection: {
+      right: [1, 0, 0], up: [0, 1, 0], toward: [0, 0, 1], min: [3, -3], max: [15, 0],
+      edges: [{ name: 'rim', kind: 'curve', ends: null, circle: null, pieces: [{ visible: true,
+        curve: { kind: 'arc', center: [3, -3], u: [12, 0], v: [0, 3], t0: 0, t1: Math.PI / 2 } }] }],
+    },
+  };
+  // Inspect the delivered bytes and their group codes independently of the writer's report.
+  const records = (bytes: Uint8Array) => {
+    const lines = new TextDecoder().decode(bytes).trimEnd().split(/\r?\n/);
+    const entities: { type: string; groups: Map<number, string> }[] = [];
+    let inside = false;
+    for (let i = 0; i < lines.length; i += 2) {
+      const code = Number(lines[i]), value = lines[i + 1].trim();
+      if (code === 2 && value === 'ENTITIES') inside = true;
+      else if (code === 0 && value === 'ENDSEC') inside = false;
+      else if (inside && code === 0) entities.push({ type: value, groups: new Map() });
+      else if (inside) entities.at(-1)?.groups.set(code, value);
+    }
+    return entities;
+  };
+  const modern = records(sectionDxf(section).bytes);
+  assert.deepEqual(modern.map(e => e.type), ['ELLIPSE']);
+  for (const [code, want] of [[10, 3], [20, -3], [11, 12], [21, 0], [40, 0.25], [41, 0], [42, Math.PI / 2]]) {
+    assert.ok(Math.abs(Number(modern[0].groups.get(code)) - want) < 1e-10);
+  }
+  const r12 = sectionDxf(section, 'AC1009'), legacy = records(r12.bytes);
+  assert.equal(r12.report.r12?.ellipses, 1);
+  assert.equal(legacy[0].type, 'POLYLINE');
+  assert.equal(legacy.at(-1)?.type, 'SEQEND');
+  const points = legacy.slice(1, -1).map(e => {
+    assert.equal(e.type, 'VERTEX');
+    return [Number(e.groups.get(10)), Number(e.groups.get(20))];
+  });
+  assert.ok(points.length > 2);
+  assert.deepEqual(points[0], [15, -3]);
+  const end = points.at(-1)!;
+  assert.ok(Math.hypot(end[0] - 3, end[1]) < 1e-10);
+  const phase = ([x, y]: number[]) => Math.atan2((y + 3) / 3, (x - 3) / 12);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    assert.ok(phase(a) < phase(b));
+    const mid = (phase(a) + phase(b)) / 2;
+    const error = Math.hypot(3 + 12 * Math.cos(mid) - (a[0] + b[0]) / 2, -3 + 3 * Math.sin(mid) - (a[1] + b[1]) / 2);
+    assert.ok(error <= 0.001, `R12 chord midpoint error ${error} mm`);
+  }
 });

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { writeDxf, type DxfVersion } from '@barocss/cad';
+import type { DxfVersion, DxfWriteResult } from '@barocss/cad';
 import { currentSheetDimensionsCsv } from '@barocss/cad-model/drawing/currentSheetDimensionsCsv';
 import { MIN_HOLE_ON_PAPER_MM, autoLayout, frontByInformation } from '@barocss/cad-model/drawing/layout';
 import { reorient, turnSections } from '@barocss/cad-model/drawing/reorient';
@@ -11,7 +11,7 @@ import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { scaleLabel, type Orientation } from '@barocss/cad-model/drawing/views';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
-import { sectionDxfDocument, sheetDxf } from '@barocss/cad-model/io/dxf';
+import { sectionDxf, sheetDxf } from '@barocss/cad-model/io/dxf';
 import { pdfMissing, sheetsPdf, type PdfTextMode } from '@barocss/cad-model/io/pdf';
 import { sheetSvg } from '@barocss/cad-model/io/svg';
 import type { EngineClient } from '../../engine/client';
@@ -136,8 +136,11 @@ export function useDrawingExports({
       .map(loss => `${sheetName(wholeSettings, index)} · ${occurrenceLossText(loss)}`)) : [];
     confirmExport('PDF', losses, () => {
       downloadBytes(sheetsPdf(all, title, { textMode: pdfTextMode }), `${fileName}.pdf`, 'application/pdf');
-      const missing = pdfTextMode === 'text' ? [...new Set(all.flatMap(pdfMissing))] : [];
-      if (missing.length) onToast({ title: 'PDF written, with some characters as ?', hint: `The PDF's standard fonts cannot show ${missing.map(c => `“${c}”`).join(' ')}: they print as ?. The SVG export keeps them.`, detail: '' });
+      const missing = [...new Set(all.flatMap(page => pdfMissing(page, { textMode: pdfTextMode })))];
+      if (missing.length) {
+        const replacement = pdfTextMode === 'outline' ? 'boxes' : 'question marks';
+        onToast({ title: 'PDF written with substituted characters', hint: `The PDF shows ${missing.map(c => `“${c}”`).join(' ')} as ${replacement}. SVG keeps the original text.`, detail: '' });
+      }
     });
   };
 
@@ -185,6 +188,11 @@ export function useDrawingExports({
   };
 
   const dxfFailed = (e: unknown) => onToast({ title: 'Could not write the DXF', hint: 'Nothing was downloaded.', detail: e instanceof Error ? e.message : String(e) });
+  const notifyR12Report = (report: DxfWriteResult['report']) => {
+    if (!report.r12) return;
+    const x = report.r12, n = x.ellipses + x.splines;
+    onToast({ title: 'DXF R12 written', hint: `${n ? `${n} curve${n > 1 ? 's' : ''} as polylines within 0.001 mm; ` : ''}${x.hatches ? 'hatching as lines; ' : ''}no line weights or units in R12 (the drawing is in mm).`, detail: '' });
+  };
 
   const exportDxf = () => {
     if (!exportableSheet || !layout) return;
@@ -192,10 +200,7 @@ export function useDrawingExports({
       try {
         const r = sheetDxf(exportableSheet, layout, dxfVersion);
         downloadBytes(r.bytes, `${fileName}${sheetSuffix}.dxf`, 'image/vnd.dxf');
-        if (r.report.r12) {
-          const x = r.report.r12, n = x.ellipses + x.splines;
-          onToast({ title: 'DXF R12 written', hint: `${n ? `${n} curve${n > 1 ? 's' : ''} as polylines within 0.001 mm; ` : ''}${x.hatches ? 'hatching as lines; ' : ''}no line weights or units in R12 (the drawing is in mm).`, detail: '' });
-        }
+        notifyR12Report(r.report);
       } catch (e) { dxfFailed(e); }
     });
   };
@@ -203,7 +208,11 @@ export function useDrawingExports({
   const dxfCut = cuts.find(c => c.id === dxfSection) ?? cuts[0];
   const exportSectionDxf = () => {
     if (!dxfCut) return;
-    try { downloadBytes(writeDxf(sectionDxfDocument(dxfCut), { version: dxfVersion }).bytes, `${fileName}-section-${dxfCut.id}-${dxfCut.id}.dxf`, 'image/vnd.dxf'); } catch (e) { dxfFailed(e); }
+    try {
+      const r = sectionDxf(dxfCut, dxfVersion);
+      downloadBytes(r.bytes, `${fileName}-section-${dxfCut.id}-${dxfCut.id}.dxf`, 'image/vnd.dxf');
+      notifyR12Report(r.report);
+    } catch (e) { dxfFailed(e); }
   };
 
   return {

@@ -197,3 +197,21 @@ test('createDetailView and renderSvg output parent callout shapes, clipped HLR c
   assert.ok(svg.includes('<circle '), 'circular detail border/callout ring');
   assert.ok(svg.includes('<rect '), 'rectangular detail border/callout rect');
 });
+
+test('detail labels keep their display text and resolve to distinct SVG clips', () => {
+  const doc = projectFourViews(makePlateBreps());
+  const labels = ['Detail A (top)', 'Detail A [top]'];
+  const svg = renderSvg(doc, {
+    details: labels.map(id => ({
+      id,
+      parentId: 'top',
+      region: { shape: 'circle', center: [0, 0], radius: 10 },
+      scale: 2,
+    })),
+  });
+  const definitions = [...svg.matchAll(/<clipPath id="([^"]+)">/g)].map(match => match[1]);
+  const references = [...svg.matchAll(/clip-path="url\(#([\w-]+)\)"/g)].map(match => match[1]);
+  assert.equal(new Set(definitions).size, labels.length);
+  assert.deepEqual(references, definitions);
+  for (const label of labels) assert.ok(svg.includes('data-detail="' + label + '"'));
+});
