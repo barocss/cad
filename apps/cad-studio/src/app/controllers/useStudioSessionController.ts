@@ -784,7 +784,7 @@ export function useStudioSessionController() {
     return stepConnectionVisuals(stepConnections, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap);
   }, [stepsDisp, stepConnections, sketch, section, rendering, drawing, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap]);
   const insertPart = useStudioPartInsertion({
-    doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
+    doc, owner: { docNow, openIntent, workerSessionNow, inPlaceNow }, bodies, instanceBodies, commitInstances, setNotice: setToast,
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
   });
   const { play, animatedAt, videoBusy, recordVideo, exportRenderVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });

@@ -126,8 +126,8 @@ export function InstanceInspector({ model, bearing, assembly, changes, onNotice:
         if (current()) setToast({ title: 'Could not read that part', hint: error instanceof Error ? error.message : String(error), detail: '' });
       }
     }}
-    onAccept={() => { let next: StudioDoc; try { next = acceptRevision(doc, inst.part!.id); } catch (e) { setToast({ title: 'Revision not accepted', hint: e instanceof Error ? e.message : String(e), detail: '' }); return; } const held = heldLooks(next); commitParts(next);
-      if (held.length) setToast({ title: `${held.length} look${held.length > 1 ? 's' : ''} held`, hint: held.map(h => h.problem).join(' '), detail: '' }); }} onDismiss={() => commitParts(dismissRevision(doc, inst.part!.id))}
+    onAccept={() => { let next: StudioDoc; try { next = acceptRevision(doc, inst.part!.id); } catch (e) { setToast({ title: 'Revision not accepted', hint: e instanceof Error ? e.message : String(e), detail: '' }); return; } const held = heldLooks(next); if (commitParts(next) && held.length) {
+      setToast({ title: `${held.length} look${held.length > 1 ? 's' : ''} held`, hint: held.map(h => h.problem).join(' '), detail: '' }); } }} onDismiss={() => commitParts(dismissRevision(doc, inst.part!.id))}
     onRemove={() => {
       const held = patternDeleteRefusal(doc, inst.id); if (held) { setToast({ title: 'Can’t remove this part', hint: held.message, detail: '' }); return; }
       const followed = firstProblem(checkPartDelete(doc, inst.id)); if (followed) { setToast({ title: 'Can’t remove this part', hint: followed, detail: '' }); return; }
