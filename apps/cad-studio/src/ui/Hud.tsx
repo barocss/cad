@@ -37,6 +37,7 @@ import {
 import { evaluateExpressionDraft, activeHudExpressionDrafts, withHudExpressionDraft } from '../app/hudExpressionDraft';
 import { isExpressionText, isFeatureExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
+import { heldPreviewOf, presentedPreview } from '../state/heldPreview';
 import type { Field, Values } from '@barocss/cad-model/app/commands';
 import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active, type HudExpressionDraft } from '../app/commandState';
 import { commandNumberRule, featureNumberBounds, featureNumberInvalid, featureNumberRange, filletSectionNumberProblem } from '../app/featureNumberInput';
@@ -96,10 +97,15 @@ interface Props {
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
 export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
+  // (Steady through a viewport handle drag: each move's brief 'busy' keeps showing the last answer, see holdHudPreview.)
+  const hold = useStoreValue(heldPreviewOf(store));
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
   // (Ended before the App unmounts it.)
   if (!active) return null;
+  const preview = presentedPreview(active, hold);
+  // (The command as presented — the held preview — for what the HUD shows; handlers, owners and guards keep `active`.)
+  const view: Active = preview === active.preview ? active : { ...active, preview };
   const exprDrafts = activeHudExpressionDrafts(active, extraParameters);
   const hasExprDraft = Object.keys(exprDrafts).length > 0;
   const hasVisibleExprError = Object.values(exprDrafts).some(entry => !!entry.error);
@@ -112,26 +118,26 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
         : current);
     }
   };
-  const faceSelectionFeedback = filletFaceSelectionFeedback(active);
+  const faceSelectionFeedback = filletFaceSelectionFeedback(view);
   const interiorProblems = filletInteriorProblems(active);
   const interiorInvalid = Object.keys(interiorProblems).length > 0;
   const sectionProblem = filletSectionNumberProblem(active);
   const draftAngleInvalid = commandNumberRule(active.cmd.id, 'deg') === 'draft-angle' && featureNumberInvalid(active.values.deg, 'draft-angle');
-  const sectionRecovery = active.cmd.id === 'fillet' && active.preview === 'error' && active.error?.historyField === 'shape'
+  const sectionRecovery = active.cmd.id === 'fillet' && preview === 'error' && active.error?.historyField === 'shape'
     && (active.values.shape === 'conic' || active.values.shape === 'g2') ? active.error : undefined;
-  const guideFeedback = loftGuideFeedback(active);
-  const twoGuideFeedback = loftTwoGuideFeedback(active);
-  const pathFeedback = sweepPathFeedback(active);
-  const planePickFeedback = offsetPlanePickFeedback(active);
-  const collapseFeedback = offsetCollapseFeedback(active);
-  const neutralFeedback = draftNeutralFeedback(active);
-  const extrudeFeedback = extrudeDraftFeedback(active);
-  const dependentHoleFeedback = draftDependentHoleFeedback(active);
-  const edgeScope = active.preview === 'ok' ? active.filletScope ?? active.chamferScope : undefined;
-  const flangeFlatWarning = active.cmd.id === 'sheet-flange' && active.preview === 'ok'
+  const guideFeedback = loftGuideFeedback(view);
+  const twoGuideFeedback = loftTwoGuideFeedback(view);
+  const pathFeedback = sweepPathFeedback(view);
+  const planePickFeedback = offsetPlanePickFeedback(view);
+  const collapseFeedback = offsetCollapseFeedback(view);
+  const neutralFeedback = draftNeutralFeedback(view);
+  const extrudeFeedback = extrudeDraftFeedback(view);
+  const dependentHoleFeedback = draftDependentHoleFeedback(view);
+  const edgeScope = preview === 'ok' ? active.filletScope ?? active.chamferScope : undefined;
+  const flangeFlatWarning = active.cmd.id === 'sheet-flange' && preview === 'ok'
     && active.flangeFlatWarning?.ctx === active.ctx && active.flangeFlatWarning.values === active.values ? active.flangeFlatWarning : null;
   const shapedSourceScope = active.cmd.id === 'fillet' && active.fillet?.type === 'edge'
-    && active.preview === 'ok' && !edgeScope && (active.values.shape === 'conic' || active.values.shape === 'g2');
+    && preview === 'ok' && !edgeScope && (active.values.shape === 'conic' || active.values.shape === 'g2');
   const replacingAxis = active.cmd.id === REVOLVE_AXIS_EDIT;
   const pickingMirrorPlane = awaitingMirrorPlane(active.cmd.id, active.values);
   const alignTargetBody = active.cmd.id === 'align' ? active.ctx.bodies[Number(active.values.targetBody)] : undefined;
@@ -143,8 +149,11 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
     active.ctx.rectangularCutSource?.node ?? selectedCutPatternSource(active.ctx)) : null;
   const fields = shownFields(active.cmd.fields?.(extrudeJoinContext(active), active.values) ?? [], active.values).filter(f =>
     !(active.fillet?.type === 'edge' && active.fillet.radiusMode === 'constant' && (f.key === 'endRadius' || f.key.startsWith('station'))));
-  const applyBlocked = active.preview !== 'ok' || interiorInvalid || !!sectionProblem || draftAngleInvalid || hasExprDraft
+  const applyInputBlocked = interiorInvalid || !!sectionProblem || draftAngleInvalid || hasExprDraft
     || ((active.independentExtrude || selectedExtrudeJoin(active)) && !currentIndependentExtrudePreview(active));
+  const applyBlocked = active.preview !== 'ok' || applyInputBlocked;
+  // (What the button shows; its click still checks applyBlocked.)
+  const applyShownBlocked = preview !== 'ok' || applyInputBlocked;
   const captureFirst = (element: HTMLInputElement | HTMLSelectElement | null) => { first.current = element; };
   const changeValue = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const input = event.currentTarget, key = input.dataset.key;
@@ -308,11 +317,11 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
       {suggestion && <span className="muted small col-span-2" id={suggestionId}>Suggested · {suggestion}</span>}
     </label>;
   };
-  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : active.preview;
+  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : preview;
   const statusContract = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'stale'
-    : active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty';
+    : preview === 'ok' ? 'ready' : preview === 'error' ? 'invalid' : preview === 'busy' ? 'busy' : 'empty';
   const statusLabel = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'formula'
-    : active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
+    : preview === 'busy' ? 'evaluating…' : preview === 'ok' ? 'preview' : preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
       <div className="hud-title"><Icon name={commandIconName(active.cmd.id, active.cmd.icon)} small className="accent" />{active.fillet ? 'Fillet' : active.cmd.label}
@@ -324,7 +333,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           if (edgeScope && step.label === 'Edges') return false;
           if (active.cmd.id !== 'loft') return true;
           if (step.label === 'Guide' && step.done && active.values.guide) return false;
-          if (step.label === 'Guides' && (twoGuideFeedback || (step.done && active.preview === 'ok'))) return false;
+          if (step.label === 'Guides' && (twoGuideFeedback || (step.done && preview === 'ok'))) return false;
           return true;
         }).map(step => {
           const endFace = step.label === 'End face' && isExtrudeToFace(active.cmd.id, active.values);
@@ -332,9 +341,9 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           const requiresPreview = guideStep || endFace || (step.label === 'Move' && (active.cmd.id === 'offset-face' || active.cmd.id === 'offset-face-edit')) || (step.label === 'Reference plane' && isReferencePlaneEdit(active.cmd.id, active.values))
             || (step.label === 'Axis' && replacingAxis);
           const pathError = step.label === 'Faces' ? faceSelectionFeedback?.text : step.label === 'Path' ? pathFeedback : step.label === 'Reference plane' ? planePickFeedback : undefined;
-          const done = step.done && !(pathError && step.label !== 'Faces') && (!requiresPreview || active.preview === 'ok');
+          const done = step.done && !(pathError && step.label !== 'Faces') && (!requiresPreview || preview === 'ok');
           return <div key={step.label} className={'hud-step' + (done ? ' done' : '')}>
-            <Icon name={done ? 'check_circle' : 'radio_button_unchecked'} small /><b>{shapedSourceScope && step.label === 'Edges' ? 'Selected source edges' : step.label}</b><span role={pathError ? 'status' : undefined}>{pathError ?? (guideStep && step.done && active.preview !== 'ok' ? active.preview === 'error' ? 'Guide geometry was not accepted. Review the error below.' : 'Validating guide geometry…' : step.text)}</span>
+            <Icon name={done ? 'check_circle' : 'radio_button_unchecked'} small /><b>{shapedSourceScope && step.label === 'Edges' ? 'Selected source edges' : step.label}</b><span role={pathError ? 'status' : undefined}>{pathError ?? (guideStep && step.done && preview !== 'ok' ? preview === 'error' ? 'Guide geometry was not accepted. Review the error below.' : 'Validating guide geometry…' : step.text)}</span>
           </div>;
         })}
       </div>}
@@ -354,7 +363,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
       </div>}
       {active.fillet?.type === 'edge' && onRemoveFilletEdge && active.ctx.selection.edges.length > 0
         && <FilletPickedEdges active={active} onRemove={onRemoveFilletEdge} onLocate={onLocateFilletEdge} />}
-      {active.preview === 'ok' && active.extrudeResult && <div className="hud-steps" aria-label="Extrude result">
+      {preview === 'ok' && active.extrudeResult && <div className="hud-steps" aria-label="Extrude result">
         <div className="field"><span>Target</span><span>{active.extrudeResult.target}</span></div>
         <div className="field"><span>Result</span><span>{active.extrudeResult.pieces}{active.extrudeResult.solid ? ' solid' : ''} piece{active.extrudeResult.pieces === 1 ? '' : 's'}</span></div>
       </div>}
@@ -394,7 +403,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           <div className="small muted">R: +90° · F: Flip · C: Clamp · Alt+Scroll: Spin</div>
         </div>
       )}
-      {active.preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
+      {preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
       <div className="hud-actions">
         {active.cmd.id === 'align' && active.values.target === 'face' && (
           <>
@@ -425,9 +434,9 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           onClick={() => onChange('pickPlane', pickingMirrorPlane ? '' : 'yes')}>{pickingMirrorPlane ? 'Cancel plane pick' : 'Pick plane'}</Button>}
         <span className="grow" />
         {/* Keep native button activation from also reaching the window's Apply shortcut. */}
-        {active.cmd.id === 'retaining-ring' && onFramePreview && <Button variant="ghost" disabled={active.preview !== 'ok'} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={() => onFramePreview(active)}>View preview</Button>}
+        {active.cmd.id === 'retaining-ring' && onFramePreview && <Button variant="ghost" disabled={preview !== 'ok'} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={() => onFramePreview(active)}>View preview</Button>}
         <Button variant="ghost" onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={onCancel}>Cancel</Button>
-        <Button variant="default" disabled={applyBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
+        <Button variant="default" disabled={applyShownBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
       </div>
     </div>
   );
