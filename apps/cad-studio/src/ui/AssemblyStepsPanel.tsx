@@ -55,7 +55,16 @@ function CommitText({ value, onCommit, required, multiline, owner, onDraftChange
     return () => { changed?.(false); };
   }, [value, owner]);
   const change = (next: string) => { if (!current()) return; draftChanged.current?.(next !== value); setDraft(next); };
-  const done = () => { if (!current() || draft === value) return; if (required && !draft.trim()) { setDraft(value); draftChanged.current?.(false); return; } onCommit(draft); };
+  const done = () => {
+    if (!current() || draft === value) return;
+    const trimmed = draft.trim();
+    const next = multiline && trimmed ? draft : trimmed;
+    if ((required && !next) || next === value) {
+      change(value);
+      return;
+    }
+    onCommit(next);
+  };
   if (multiline) return <textarea {...rest} className={'rounded-md border border-input bg-transparent px-1 text-[11px] ' + (rest.className ?? '')} value={draft} onChange={e => change(e.target.value)} onBlur={done}
     onKeyDown={e => {
       if (e.key !== 'Escape' || e.nativeEvent.isComposing || draft === value) return;

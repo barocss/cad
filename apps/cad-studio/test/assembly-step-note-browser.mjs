@@ -155,6 +155,22 @@ await flow.run(async () => {
   await flow.undo();
   await same(original);
 
+  flow.phase = 'normalized text with no change preserves Redo';
+  const redo = flow.page.getByRole('button', { name: 'Redo', exact: true });
+  assert.equal(await redo.isEnabled(), true);
+  await button('Next step').click();
+  await note().fill('   ');
+  await note().press('Tab');
+  assert.equal(await note().inputValue(), '');
+  const name = panel().getByRole('textbox', { name: 'Step name', exact: true });
+  await name.fill('  Fit post and cap  ');
+  await name.press('Enter');
+  assert.equal(await name.inputValue(), original.assemblySteps[1].name);
+  assert.equal(await pending().count(), 0);
+  await same(original);
+  assert.equal(await redo.isEnabled(), true);
+  await button('Previous step').click();
+
   flow.phase = 'discard an unmounted draft';
   await note().fill('Unmounted draft');
   // Activate the panel command without a pointer blur to isolate unmount.
