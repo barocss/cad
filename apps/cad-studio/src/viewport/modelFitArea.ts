@@ -20,3 +20,15 @@ export function modelFitArea(canvas: HTMLCanvasElement): CameraFitArea | undefin
   return { left: (left - box.left) / box.width, right: (right - box.left) / box.width,
     top: (top - box.top) / box.height, bottom: (bottom - box.top) / box.height };
 }
+
+/** The canvas-pixel box not covered by the docked panel (or its strip), inset by `inset`: where on-canvas chips stay readable. */
+export function stageVisibleBox(canvas: HTMLCanvasElement, inset = 4): { left: number; top: number; right: number; bottom: number } {
+  const box = canvas.getBoundingClientRect(), w = canvas.clientWidth, h = canvas.clientHeight;
+  const studio = canvas.closest('.studio');
+  let right = w;
+  if (studio) for (const element of studio.querySelectorAll('.dock, .dock-strip')) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.left > box.left && rect.left < box.right && rect.top < box.bottom && rect.bottom > box.top) right = Math.min(right, rect.left - box.left);
+  }
+  return { left: inset, top: inset, right: right - inset, bottom: h - inset };
+}

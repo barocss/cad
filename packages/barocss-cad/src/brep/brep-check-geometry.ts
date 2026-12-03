@@ -390,6 +390,21 @@ function checkCoincidentShellVertices(
   }
 }
 
+/** Returns the first closed-shell coincident non-adjacent vertex self-touch detail, or null if manifold. */
+export function coincidentShellVertexIssue(brep: Brep): string | null {
+  const loops = new Map<string, Brep['loops'][number]>();
+  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
+  const coedges = new Map<string, Brep['coedges'][number]>();
+  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
+  const edges = new Map<string, Brep['edges'][number]>();
+  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
+  let issue: string | null = null;
+  checkCoincidentShellVertices(brep, { loops, coedges, edges }, (_kind, detail) => {
+    if (issue === null) issue = detail;
+  });
+  return issue;
+}
+
 /**
  * A face of one loop of two edges joining the same two vertices that lie within 1e-2 of their chord of each other, one
  * of them a seam to a face tangent to it (normals within 1e-4 rad at its middle).

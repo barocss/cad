@@ -20,7 +20,21 @@ function cone(from: XY, to: XY, len: number, half: number): XY[] {
 }
 const same = (a: GizmoHit | null, b: GizmoHit) => !!a && JSON.stringify(a) === JSON.stringify(b);
 
-export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHandle[], P: Projector, hot: GizmoHit | null, readout: { at: XY; text: string } | null, drag: { hit: GizmoHit; degrees?: number } | null = null): React.ReactNode[] {
+/** Canvas-pixel box the viewport actually shows (not under the docked panel). */
+export interface VisibleBox { left: number; top: number; right: number; bottom: number }
+export const READOUT_H = 20;
+/** Where the readout chip goes: 16 px right of and 32 px above `at`, moved back inside `bounds` when it would run past an edge. */
+export function placeReadout(at: XY, width: number, bounds?: VisibleBox | null): XY {
+  let x = at[0] + 16, y = at[1] - 32;
+  if (bounds) {
+    if (x + width > bounds.right) x = Math.min(at[0] - 16 - width, bounds.right - width);
+    x = Math.max(bounds.left, x);
+    y = Math.min(Math.max(bounds.top, y), bounds.bottom - READOUT_H);
+  }
+  return [x, y];
+}
+
+export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHandle[], P: Projector, hot: GizmoHit | null, readout: { at: XY; text: string } | null, drag: { hit: GizmoHit; degrees?: number } | null = null, bounds: VisibleBox | null = null): React.ReactNode[] {
   const items: React.ReactNode[] = [];
   if (g) {
     const L = layout(g, P);
@@ -131,9 +145,9 @@ export function gizmoMarks(g: TransformGizmo | null, handles: readonly FeatureHa
     }
   }
   if (effectiveReadout) {
-    const w = Math.max(48, effectiveReadout.text.length * 7 + 16);
-    items.push(<g key="gread" className="gizmo-readout"><rect x={effectiveReadout.at[0] + 16} y={effectiveReadout.at[1] - 32} width={w} height={20} rx={4} className="dim-chip" />
-      <text x={effectiveReadout.at[0] + 16 + w / 2} y={effectiveReadout.at[1] - 18} textAnchor="middle" className="dim-text">{effectiveReadout.text}</text></g>);
+    const w = Math.max(48, effectiveReadout.text.length * 7 + 16), [x, y] = placeReadout(effectiveReadout.at, w, bounds);
+    items.push(<g key="gread" className="gizmo-readout"><rect x={x} y={y} width={w} height={READOUT_H} rx={4} className="dim-chip" />
+      <text x={x + w / 2} y={y + 14} textAnchor="middle" className="dim-text">{effectiveReadout.text}</text></g>);
   }
   return items;
 }

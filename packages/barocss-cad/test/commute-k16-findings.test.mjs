@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, tessellateBrep, checkOutput, massPropertiesOf } from '../dist/index.js';
+import { evaluateCadPart, tessellateBrep, checkBrep, checkOutput, massPropertiesOf } from '../dist/index.js';
 import { oracle } from '../scripts/rb/fuzz-oracle.mjs';
 import { documentOf } from '../scripts/rb/fuzz-gen.mjs';
 
@@ -21,6 +21,7 @@ function builds(name, node) {
   for (const [order, n] of [['A ∪ B', node], ['B ∪ A', swapped(node)]]) {
     const { document, root } = documentOf(n), o = evaluateCadPart(document).outputs.find(x => x.id === root), report = checkOutput(o), m = massPropertiesOf(o);
     assert.equal(report.valid, true, `${name}, ${order}: ${report.issues[0]}`);
+    assert.deepEqual(checkBrep(o.brep, { strict: true }).issues, [], `${name}, ${order}: native topology`);
     assert.equal(openEdges(o), 0, `${name}, ${order}: watertight`);
     assert.ok(Math.abs(m.volume - q.volumeMM3) <= 3 * q.e + 1e-4 * q.volumeMM3, `${name}, ${order}: ${m.volume} vs the oracle ${q.volumeMM3} ± ${q.e}`);
   }
@@ -52,4 +53,20 @@ test('a union whose parts touch along a line from outside each other is refused,
   // Boolean, and the prismatic solids where both sides of the line are solid — not the crescent, D195.)
   refuses('two cones tangent from outside, joined through a third part', {"op":"union","a":{"pattern":{"kind":"linear","axis":"y","spacing":8,"count":4},"child":{"leaf":{"kind":"cone","r1":4,"r2":2,"h":2,"rot":[{"axis":"z","deg":90},{"axis":"z","deg":180}],"move":[1,-2,0]}}},"b":{"op":"intersect","a":{"leaf":{"kind":"sphere","r":3,"rot":[],"move":[0,1,0]}},"b":{"leaf":{"kind":"hbox","w":3,"d":4,"h":4,"t":0.5,"open":false,"rot":[],"move":[2,0,0]}}}}, /touches itself at/);
   refuses('two upright cylinders tangent from outside, joined through a third', {"op":"union","a":{"op":"union","a":{"leaf":{"kind":"cyl","r":3,"h":7,"rot":[],"move":[-2,-3,0]}},"b":{"leaf":{"kind":"cyl","r":2,"h":5,"rot":[],"move":[2,-1,0]}}},"b":{"op":"difference","a":{"leaf":{"kind":"cyl","r":3,"h":4,"rot":[],"move":[-2,2,0]}},"b":{"leaf":{"kind":"hbox","w":4,"d":4,"h":4,"t":0.5,"open":true,"rot":[{"axis":"y","deg":180}],"move":[-3,0,2]}}}}, /touches itself along the vertical line/);
+});
+
+test('case 20261023:51@r.a builds the sphere and three cylinders in either union order (#798)', () => {
+  builds('20261023:51@r.a', {
+    op: 'union',
+    a: {
+      op: 'union',
+      a: { leaf: { kind: 'sphere', r: 1, rot: [{ axis: 'y', deg: 90 }, { axis: 'z', deg: 180 }], move: [3, -2, 0] } },
+      b: { leaf: { kind: 'cyl', r: 4, h: 1, rot: [{ axis: 'z', deg: 180 }, { axis: 'z', deg: 180 }], move: [-2, -1, 2] } },
+    },
+    b: {
+      op: 'union',
+      a: { leaf: { kind: 'cyl', r: 2, h: 5, rot: [{ axis: 'z', deg: 270 }, { axis: 'z', deg: 90 }], move: [2, 0, -2] } },
+      b: { leaf: { kind: 'cyl', r: 1, h: 7, rot: [{ axis: 'y', deg: 180 }], move: [3, -1, -1] } },
+    },
+  });
 });

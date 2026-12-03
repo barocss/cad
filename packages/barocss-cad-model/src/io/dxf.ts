@@ -131,13 +131,14 @@ function dimensionEntity(r: Extract<Resolved, { ok: true; kind: 'linear' | 'angl
 /** The sheet as a DXF document (sheet millimetres, y up from the bottom edge). */
 export function sheetDxfDocument(sheet: Sheet, layout: SheetLayout, version: DxfVersion = 'AC1015'): DxfDocument {
   const H = sheet.size[1], solidFills = version === 'AC1009', title: DxfEntity[] = [], entities: DxfEntity[] = [];
+  const dxfPreset = presetFor({ ...(sheet.units ?? {}), ...(sheet.standard ? { standard: sheet.standard } : {}) });
   for (const g of sheet.groups) {
     if (g.role === 'frame' || g.role === 'title') { for (const m of g.marks) markEntities(m, H, title, solidFills); continue; }
     if (g.role === 'dimension') {
       const r = sheet.dimensions.find((x): x is Extract<Resolved, { ok: true }> => x.ok && x.dim.id === g.id);
       // (Pitch circles, arc-length, chamfer, radial-thickness, cylinder-diameter, and circle-separation dimensions have no DXF R12/2000 native DIMENSION type: export their exact drawn marks.)
       const v = r && placementOf(layout, sheet, r.dim.view);
-      if (r && v && r.kind !== 'pcd' && r.kind !== 'arc-length' && r.kind !== 'chamfer' && r.kind !== 'radial-thickness' && r.kind !== 'cylinder-diameter' && r.kind !== 'circle-separation') { entities.push(dimensionEntity(r, v, g, H, solidFills, presetFor(sheet.units ?? {}))); continue; }
+      if (r && v && r.kind !== 'pcd' && r.kind !== 'arc-length' && r.kind !== 'chamfer' && r.kind !== 'radial-thickness' && r.kind !== 'cylinder-diameter' && r.kind !== 'circle-separation') { entities.push(dimensionEntity(r, v, g, H, solidFills, dxfPreset)); continue; }
     }
     const first = entities.length;
     for (const m of g.marks) markEntities(m, H, entities, solidFills);
@@ -150,6 +151,11 @@ export function sheetDxfDocument(sheet: Sheet, layout: SheetLayout, version: Dxf
 /** The sheet as a DXF file (AC1015 by default; R12 with its curves as polylines within 0.001 mm of the paper). */
 export function sheetDxf(sheet: Sheet, layout: SheetLayout, version: DxfVersion = 'AC1015'): DxfWriteResult {
   return writeDxf(sheetDxfDocument(sheet, layout, version), version === 'AC1009' ? { version, r12ChordTolerance: 1e-3 } : { version });
+}
+
+/** Standalone section view as a DXF file (1:1 model mm; R12 approximates ellipses/splines within 0.001 mm). */
+export function sectionDxf(section: Parameters<typeof sectionDxfDocument>[0], version: DxfVersion = 'AC1015'): DxfWriteResult {
+  return writeDxf(sectionDxfDocument(section), version === 'AC1009' ? { version, r12ChordTolerance: 1e-3 } : { version });
 }
 
 /** A projected curve (view coordinates, mm, y up) as a DXF entity. */

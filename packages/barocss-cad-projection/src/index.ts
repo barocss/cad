@@ -289,7 +289,8 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       const centerY = cursorY + hPx / 2 + 12;
       const dox = centerX - cx * detailScale;
       const doy = centerY + cy * detailScale;
-      const clipId = `detail-clip-${xml(built.id)}-${idx}`;
+      const safeId = built.id.replace(/[^A-Za-z0-9_-]/g, '_');
+      const clipId = `detail-clip-${safeId}-${idx}`;
       const clipGeom = isRectDetailRegion(built.region)
         ? `<rect x="${cx - built.region.width / 2}" y="${cy - built.region.height / 2}" width="${built.region.width}" height="${built.region.height}"/>`
         : `<circle cx="${cx}" cy="${cy}" r="${built.region.radius}"/>`;

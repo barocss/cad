@@ -56,8 +56,8 @@ const outlinerBundle = await (async () => {
           import { createElement } from 'react';
           import { renderToStaticMarkup } from 'react-dom/server.edge';
           import { ModelBrowser } from './src/ui/ModelBrowser.tsx';
-          import { SkeletonBrowserRows } from './src/ui/BrowserGeometryRows.tsx';
-          export { SkeletonBrowserRows };
+          import { SkeletonBrowserRows, SkeletonRow } from './src/ui/BrowserGeometryRows.tsx';
+          export { SkeletonRow };
           export const renderModelBrowser = (props) => renderToStaticMarkup(createElement(ModelBrowser, props));
           export const renderSkeletonRows = (props) => renderToStaticMarkup(createElement(SkeletonBrowserRows, props));
         `,
@@ -81,7 +81,7 @@ const outlinerBundle = await (async () => {
       ],
     });
     return await import(pathToFileURL(outfile).href) as {
-      SkeletonBrowserRows(props: unknown): ReactElement | null;
+      SkeletonRow(props: unknown): ReactElement | null;
       renderModelBrowser(props: unknown): string;
       renderSkeletonRows(props: unknown): string;
     };
@@ -345,8 +345,8 @@ test('ModelBrowser and SkeletonBrowserRows render SKELETONS section with selecti
   const picks: Array<[number, boolean]> = [];
   const toggles: string[] = [];
   const edits: number[] = [];
-  const tree = outlinerBundle.SkeletonBrowserRows({
-    items,
+  const tree = outlinerBundle.SkeletonRow({
+    item: items[0],
     selected: [0],
     onPick: (index: number, additive: boolean) => picks.push([index, additive]),
     onToggleHidden: (key: string) => toggles.push(key),
