@@ -2,7 +2,7 @@
 // face's boundary from its display triangles (edges of one triangle only), on the face's sketch plane,
 // with runs of points on one circle turned back into arcs and straight runs into single lines. The
 // outer loop is the profile; the loops inside it are its holes.
-import type { DisplayMesh, Vec3 } from '../engine/mesh';
+import type { DisplayMesh } from '../engine/mesh';
 import { faceBoundary } from '../engine/faceBoundary';
 export { completeFaceBoundary, faceBoundary } from '../engine/faceBoundary';
 import type { SketchNode } from '../doc/types';
