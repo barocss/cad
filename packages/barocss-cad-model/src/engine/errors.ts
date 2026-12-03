@@ -895,7 +895,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
     case 'VERTEX_BLEND_UNSUPPORTED':
       return {
         title: 'These fillets meet at a corner',
-        hint: 'At most 3 filleted edges can meet at a corner; split extra edges into a second Fillet.',
+        hint: diagnostic.recoveryHint ?? 'At most 3 filleted edges can meet at a corner; split extra edges into a second Fillet.',
       };
     default:
       return null;

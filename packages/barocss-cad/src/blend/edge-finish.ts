@@ -50,6 +50,7 @@ import {
   chamferLegs, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
   type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
+import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 export { halfRingFilletReferenceRims } from '../brep/exact-ring-intersect.js';
 export { faceReach, type ChamferProfile, type EdgeFinishKind };
@@ -90,7 +91,7 @@ function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
     }
     if (!(dot(sides[0].w, sides[1].w) < -1 + 1e-9 && dot(sides[0].n, sides[1].n) > 1 - 1e-6)) return;
   }
-  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`);
+  refuseFillet('TANGENT_FACES', `edge ${e.name ?? e.id}: its faces meet tangentially; there is no corner to finish`, { diagnosticCode: 'TANGENT_FACES', entityIds: [e.name ?? e.id] });
 }
 
 /**
@@ -148,6 +149,9 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
   // (Where a closed-form tool cut at a cylinder its end runs across — R10.3c — leaves the analytic Boolean a result it
   // cannot close, the finish is made again with those ends stopped at their vertices, as before R10.3c, D94.)
   // (An edge whose closed form would run past a smooth edge onto another surface is the rolling ball's, R10.4a, D95.)
+  if (options.cornerBoundDeg !== undefined && !(Number.isFinite(options.cornerBoundDeg) && options.cornerBoundDeg >= 0 && options.cornerBoundDeg <= 180)) {
+    refuse('PARAMETER', 'The setback angle bound must be finite and between 0 and 180 degrees.');
+  }
   const n0 = options.reports?.length ?? 0;
   // (A variable radius has no closed form: every chain is the rolling ball's, R10.5, D100.)
   // (A conic or G2 section likewise: the rolling ball's sections, R10.5b, D103.)
@@ -206,7 +210,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -307,6 +311,20 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (uses.length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
     refuseIfTangentEdge(e, uses);
   }
+  // (A variable radius: each of its points on one of the edges finished, D100.)
+  for (const p of options.radii ?? []) if (![...chain.values()].some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM))) refuse('SELECTION', `the radius point (${p.at.map(q => +q.toFixed(6)).join(', ')}) lies on none of the edges filleted`);
+  const perEdgeRadii = kind === 'fillet' ? resolvePerEdgeRadii(body, chain, size, options) : null;
+  if (options.edgeRadii) {
+    const keys = new Set([...chain.values()].flatMap(edge => [edge.name, edge.id]));
+    if (kind !== 'fillet' || options.radii || !perEdgeRadii || Object.keys(options.edgeRadii).some(key => !keys.has(key))) {
+      refuse('PARAMETER', 'Specify per-edge radii only for selected fillet edges, without a radius schedule.');
+    }
+    const values = new Set(perEdgeRadii!.values());
+    if (values.size === 1) {
+      size = [...values][0];
+      options = { ...options, edgeRadii: undefined };
+    }
+  }
   if (options.singleConvexEdge && chain.size !== 1)
     refuse('SELECTION', 'two interior fillet stations need one edge without tangent continuations.');
   const halfRing = kind === 'fillet' && !options.radii && !options.shape && (chain.size === 2 || chain.size === 4)
@@ -344,9 +362,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // R10.3b (D93): a corner where three finished edges meet the two ways round — a boss's upright edge and its foot, an
   // L-plate's inner upright edge and its top — is blended in two passes: the odd one out first (rounding the boss's
   // upright edge down to the plate), then the others, which now run tangentially round the first's round (the foot round
-  // the rounded corner: R10.1's or the rolling ball's). More edges at a corner, or an edge odd at one corner and not at
-  // another, are refused.
-  if (kind === 'fillet' && !options.phased && !options.radii && !(options.shape && options.shape.kind !== 'circular')) {
+  // the rounded corner: R10.1's or the rolling ball's). More edges at a corner (always refused regardless of shape/radii),
+  // or an edge odd at one corner and not at another, are refused.
+  if (kind === 'fillet' && !options.phased) {
     const convexOf = new Map<string, boolean>(), convex = (e: Brep['edges'][number]) => {
       let c = convexOf.get(e.id);
       if (c === undefined) { const [E0] = ends(e); c = convexAt((usesOf.get(e.id) ?? []).map(u => { const n = sheetNormal(u.face, E0.x); return { n, w: unit(cross(n, u.sense === 'forward' ? E0.out : scale(E0.out, -1))) }; })); convexOf.set(e.id, c); }
@@ -369,8 +387,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         location: [+pt[0].toFixed(3), +pt[1].toFixed(3), +pt[2].toFixed(3)],
         recoveryHint: 'Up to three rounded edges can meet at a corner. Leave one edge out and round it in a second fillet.',
       });
-      const odd = nConvex === 1 ? cs.indexOf(true) : cs.indexOf(false);
-      here.forEach((e, k) => (k === odd ? first : later).add(e.id));
+      if (perEdgeRadii && (options.edgeRadii || options.radii)) {
+        refuse('CAPABILITY', 'Unequal radii on a mixed convex/concave corner are unsupported.', vertexBlendDiagnostic(here[0].name));
+      }
+      if (!options.radii && (!options.shape || options.shape.kind === 'circular')) {
+        const odd = nConvex === 1 ? cs.indexOf(true) : cs.indexOf(false);
+        here.forEach((e, k) => (k === odd ? first : later).add(e.id));
+      }
     }
     if (first.size) {
       for (const x of first) if (later.has(x)) {
@@ -386,6 +409,28 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       if (!names2.length) return pass1;
       return finishBrepEdges(pass1, names2, size, kind, id, { ...options, phased: true });
     }
+  }
+
+  // Local-trim shared-topology setback corners for unequal-radius N>=3 or same-convexity N>=4 planar corners.
+  if (kind === 'fillet' && (!options.shape || options.shape.kind === 'circular')) {
+    const setback = tryBuildLocalSetbackSolid(
+      body,
+      chain,
+      size,
+      id,
+      { usesOf, atVertex, ends, facesOf, geom, convexAt: sides => convexAt([...sides]) },
+      {
+        ...(options.edgeRadii ? { edgeRadii: options.edgeRadii } : {}),
+        ...(options.radii ? { radii: options.radii } : {}),
+        ...(options.cornerBoundDeg !== undefined ? { cornerBoundDeg: options.cornerBoundDeg } : {}),
+        ...(options.reports ? { reports: options.reports } : {}),
+      },
+    );
+    if (setback) return setback;
+  }
+
+  if (options.edgeRadii) {
+    refuse('CAPABILITY', 'The selected edges do not support a per-edge setback fillet.', vertexBlendDiagnostic(names[0]));
   }
 
   // Arcs covering a whole circle make one closed-form tool when its supports admit one.
@@ -405,8 +450,6 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const sides = intoFaces(e, us, E0.x, E0.out).map(x => [dot(x.w, radial), dot(x.w, a), dot(x.n, radial), dot(x.n, a)].map(q).join(':')).sort();
     return ['coaxial', ...k.c.map(r), r(k.r), ...a.map(q), ...sides].join(',');
   };
-  // (A variable radius: each of its points on one of the edges finished, D100.)
-  for (const p of options.radii ?? []) if (![...chain.values()].some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM))) refuse('SELECTION', `the radius point (${p.at.map(q => +q.toFixed(6)).join(', ')}) lies on none of the edges filleted`);
   const groups = new Map<string, Brep['edges'][number][]>();
   if (!options.general) for (const e of chain.values()) { const key = circleKey(e); if (key) groups.set(key, [...(groups.get(key) ?? []), e]); }
   for (const list of groups.values()) {
@@ -620,14 +663,18 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         const tangent = sub(E1.x, E0.x), sides = intoFaces(e, uses, end.x, len(tangent) > 0 ? unit(tangent) : end.out);
         for (const o of meeting) {
           const shared = uses.findIndex(u => facesOf(o).includes(u.face.id)), oe = ends(o).find(x => x.v === end.v)!;
-          if (dot(oe.out, sides[shared].w) < 1e-9) refuse('CAPABILITY', `edges ${e.name} and ${o.name} meet at an inside corner of their face; finishing both there is not supported yet`);
+          if (dot(oe.out, sides[shared].w) < 1e-9) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${e.name} and ${o.name} meet at an inside corner of their face; finishing both there is not supported yet`, vertexBlendDiagnostic(e.name ?? o.name));
         }
         sharedCorner[i] = true; return 1;
       }
       // (Not the edge's faces, nor their smooth continuations past the end — the same normal there, D90.)
       const own = uses.map(u => outwardNormal(u.geometry, end.x) ?? normalOf(u.geometry, end.x));
       const others = new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(f => !facesOf(e).includes(f)).filter(f => { const n = outwardNormal(geom(f), end.x); return !n || !own.some(m => m && len(sub(m, n)) < 1e-9); }));
-      if (!others.size) return 0;
+      if (!others.size) {
+        if (kind === 'fillet' && isStraightCurve(e.curve) && uses.every(u => u.geometry.kind === 'plane')
+          && convexAt(intoFaces(e, uses, E0.x, E0.out)) && curvedEndTurnsAcrossVertex(e, end, geom, facesOf, atVertex, ends, continues)) return 1;
+        return 0;
+      }
       let worst = Infinity;
       for (const f of others) { const n = outwardNormal(geom(f), end.x); if (!n) return 0; worst = Math.min(worst, -dot(n, end.out)); }
       // (One plane across the edge there — faces running along it aside — oblique to it: where the tool must stop at
@@ -780,6 +827,35 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
 }
 
 type Edge = Brep['edges'][number];
+/**
+ * True when an edge's free vertex touches only curved non-own faces (e.g., earlier tangent fillet cylinders
+ * without a smooth continuation edge) that turn across `-end.out` so the tool must run past rather than cap flat.
+ */
+function curvedEndTurnsAcrossVertex(
+  e: Edge,
+  end: { v: string; x: Point; out: Point },
+  geom: (fid: string) => Geo,
+  facesOf: (edge: Edge) => string[],
+  atVertex: ReadonlyMap<string, Edge[]>,
+  ends: (edge: Edge) => { v: string; x: Point; out: Point }[],
+  continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
+): boolean {
+  if (continues(e, end).length > 0) return false;
+  const incident = atVertex.get(end.v) ?? [];
+  const eFaces = facesOf(e);
+  const extraFaces = new Set<string>();
+  for (const o of incident) {
+    for (const f of facesOf(o)) if (!eFaces.includes(f)) extraFaces.add(f);
+  }
+  if (!extraFaces.size) return false;
+  for (const f of extraFaces) {
+    const g = geom(f);
+    if (g.kind !== 'cylinder') return false;
+    if (Math.abs(dot(unit(g.a), end.out)) > 1 - 1e-6) return false;
+  }
+  return incident.some(o => o.id !== e.id && ends(o).some(oe => oe.v === end.v && -dot(oe.out, end.out) > 1e-6));
+}
+
 function straightEndRuns(
   e: Edge,
   uses: readonly Use[],
@@ -789,6 +865,7 @@ function straightEndRuns(
   chain: ReadonlyMap<string, Edge>,
   atVertex: ReadonlyMap<string, Edge[]>,
   facesOf: (edge: Edge) => string[],
+  ends: (edge: Edge) => { v: string; x: Point; out: Point }[],
   continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
   geom: (fid: string) => Geo,
 ): [number, number] {
@@ -815,7 +892,10 @@ function straightEndRuns(
         if (!n || (!(own0 && len(sub(own0, n)) < 1e-9) && !(own1 && len(sub(own1, n)) < 1e-9))) others.add(f);
       }
     }
-    if (!others.size) { runs[i] = 0; continue; }
+    if (!others.size) {
+      runs[i] = convex && curvedEndTurnsAcrossVertex(e, end, geom, facesOf, atVertex, ends, continues) ? 1 : 0;
+      continue;
+    }
     let worst = Infinity;
     let missingNormal = false;
     for (const f of others) {
@@ -923,7 +1003,7 @@ function validateStraightPlanarFillets(
       }
     }
 
-    const run = straightEndRuns(e, uses, E0, E1, convex, chain, atVertex, facesOf, continues, geom);
+    const run = straightEndRuns(e, uses, E0, E1, convex, chain, atVertex, facesOf, ends, continues, geom);
     for (let k = 0; k < 2; k++) {
       const faceId = uses[k].face.id;
       if (cliff && faceId === cliff.narrowFaceId) continue;
