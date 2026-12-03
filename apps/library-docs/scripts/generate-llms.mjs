@@ -8,6 +8,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rebaseMarkdownLinks } from './llms-links.mjs';
 import { sidebar } from '../docs/.vitepress/sidebar.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -71,7 +72,7 @@ function cleanMarkdown(filePath) {
     return '```js\n' + inner + '\n```';
   });
   raw = raw.replace(/<[A-Z][A-Za-z0-9]*\b[^>]*\/>/g, '');
-  return raw.replace(/\n{3,}/g, '\n\n').trim();
+  return rebaseMarkdownLinks(raw.replace(/\n{3,}/g, '\n\n').trim(), basePrefix);
 }
 
 function firstParagraph(md) {
