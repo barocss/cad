@@ -6,7 +6,7 @@ import type { Curve, Point } from '../types.js';
 import { isStraightCurve } from './edge-finish-reach.js';
 import { fitCornerHeightGraph } from './setback-graph.js';
 import type { FilletCornerReport } from './rolling-ball.js';
-import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from './setback-audit.js';
+import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from '../brep/setback-audit.js';
 import { type BoundarySegmentInfo, fitSetbackG1Patch } from './setback-fit.js';
 import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, pointKey, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface } from './setback-strip.js';
 

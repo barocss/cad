@@ -2,7 +2,7 @@ import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/f
 import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { SETBACK_MAX_POLE_GRID, unitSurfaceNormal } from './setback-audit.js';
+import { SETBACK_MAX_POLE_GRID, unitSurfaceNormal } from '../brep/setback-audit.js';
 
 export interface BoundarySegmentInfo {
   readonly curve: Curve;

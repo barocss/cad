@@ -6,7 +6,7 @@ import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { isStraightCurve, type Geo } from './edge-finish-reach.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
-import { unitSurfaceNormal } from './setback-audit.js';
+import { unitSurfaceNormal } from '../brep/setback-audit.js';
 
 export interface SetbackTopologyContext {
   readonly usesOf: ReadonlyMap<string, readonly { readonly face: BrepFace; readonly geometry: Geo; readonly sense: 'forward' | 'reversed' }[]>;

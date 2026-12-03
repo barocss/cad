@@ -27,7 +27,7 @@ export {
 } from './boundary-fill.js';
 export { finishBrepEdges, type EdgeFinishKind } from '../blend/edge-finish.js';
 export type { FilletCornerReport, FilletReport } from '../blend/rolling-ball.js';
-export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackCornerAuditEntry, type SetbackCornerAuditResult } from '../blend/setback-audit.js';
+export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackCornerAuditEntry, type SetbackCornerAuditResult } from './setback-audit.js';
 export { generalShell } from '../blend/general-shell.js';
 export { booleanPolygons, planarArrangementCounts, planarArrangementError, isPlanarArrangementError } from './planar-arrangement.js';
 export type { PolygonWithHoles, PlanarBooleanOperation } from './planar-arrangement.js';

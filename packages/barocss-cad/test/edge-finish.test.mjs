@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { sphericalTrimAreas } from '../dist/brep/spherical-trim-area.js';
 import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdgesByBody } from '../scripts/rb/stages.mjs';
@@ -177,6 +178,34 @@ test('every edge of a box filleted: strictly valid, watertight, volume and area 
   }
 });
 
+// Rebuild the public q=8 result from the two uncorrected numerical passes. The three
+// integration groups are fixed, second-order near poles, and third-order along other trims.
+function checkRoundedBoxQuadrature(body, inner, r, expectedArea) {
+  const coarse = brepQuadratureIntegrals(body, 8);
+  const fine = brepQuadratureIntegrals(body, 16);
+  assert.ok(coarse?.meshed && fine?.meshed);
+  const extrapolate = k => fine.integrals[k] - fine.squared[k] - fine.cubed[k]
+    + (4 * fine.squared[k] - coarse.squared[k]) / 3 + (8 * fine.cubed[k] - coarse.cubed[k]) / 7;
+  const area = extrapolate(10), volume = extrapolate(0);
+  const [a, b, c] = inner;
+  const expectedVolume = a * b * c + 2 * r * (a * b + b * c + c * a)
+    + pi * r ** 2 * (a + b + c) + 4 * pi * r ** 3 / 3;
+  assert.ok(near(area, expectedArea, 1e-9));
+  assert.ok(near(volume, expectedVolume, 1e-9));
+  // Copies lose the registered box formula. The default uses native spherical trims.
+  for (const defaultFirst of [false, true]) {
+    const copy = structuredClone(body);
+    if (defaultFirst) assert.ok(near(brepSurfaceArea(copy), expectedArea, 1e-9));
+    assert.equal(brepSurfaceArea(copy, { quadratureSegments: 8 }), area);
+    const mass = brepMassProperties(copy, 1);
+    assert.equal(mass.method, 'quadrature');
+    assert.equal(mass.volume, volume);
+    assert.ok(near(brepSurfaceArea(copy), expectedArea, 1e-9));
+    assert.equal(brepSurfaceArea(copy, { quadratureSegments: 8 }), area);
+  }
+  assert.equal(brepSurfaceArea(body, { quadratureSegments: 8 }), area);
+}
+
 test('the exact spherical area belongs to the current complete circular cube Fillet', () => {
   const side = 20, stock = prism(rect(0, 0, side, side), side, 'e');
   const all = stock.edges.map(edge => edge.name);
@@ -189,8 +218,7 @@ test('the exact spherical area belongs to the current complete circular cube Fil
     assert.ok(near(brepSurfaceArea(result), area, 1e-9));
     const inner = side - 2 * radius;
     assert.equal(brepSurfaceArea(result), 6 * inner ** 2 + 6 * pi * inner * radius + 4 * pi * radius ** 2);
-    const quadrature = brepSurfaceArea(result, { quadratureSegments: 8 });
-    assert.ok(!near(quadrature, area, 1e-9));
+    checkRoundedBoxQuadrature(result, [inner, inner, inner], radius, area);
     assert.ok(near(brepSurfaceArea({ ...result }), area, 1e-9));
     const moved = transformBrep(result, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [11, 13, 17] });
     assert.ok(near(brepSurfaceArea(moved), area, 1e-9));
@@ -207,9 +235,9 @@ test('a complete unequal cuboid Fillet measures its analytic area without changi
     const fillet = finishBrepEdges(stock, edges, radius, 'fillet', 'f');
     const [a, b, c] = [width, depth, height].map(length => length - 2 * radius);
     const expected = 2 * (a * b + b * c + c * a) + 2 * pi * radius * (a + b + c) + 4 * pi * radius ** 2;
-    const exact = brepSurfaceArea(fillet), quadrature = brepSurfaceArea(fillet, { quadratureSegments: 8 });
+    const exact = brepSurfaceArea(fillet);
     assert.ok(near(exact, expected, 1e-9));
-    assert.ok(!near(quadrature, expected, 1e-6));
+    checkRoundedBoxQuadrature(fillet, [a, b, c], radius, expected);
     assert.ok(near(brepSurfaceArea({ ...fillet }), expected, 1e-9));
     const report = checkBrep(fillet, { strict: true });
     assert.ok(report.valid && report.counts.faces === 34);

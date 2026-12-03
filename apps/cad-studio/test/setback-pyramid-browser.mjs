@@ -3,7 +3,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFlow } from './flow-helper.mjs';
 
-const pins = ['corner', 'graph', 'fit', 'strip', 'audit'].map(name => `packages/barocss-cad/src/blend/setback-${name}.ts`);
+const pins = ['corner', 'graph', 'fit', 'strip'].map(name => `packages/barocss-cad/src/blend/setback-${name}.ts`);
+pins.push('packages/barocss-cad/src/brep/setback-audit.ts');
 const f = await createFlow({
   name: 'setback-pyramid', output: process.argv[2], envFrozen: 'SETBACK_PYRAMID_FROZEN',
   initialFiles: pins, requiredFrozen: pins,

@@ -1,4 +1,4 @@
-import type { Brep } from '../brep/brep-core.js';
+import type { Brep } from './brep-core.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, scale, sub } from '../core/vec3.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
