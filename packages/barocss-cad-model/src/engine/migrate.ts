@@ -35,6 +35,7 @@ import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentSectionViews } from './sectionViews';
+import { parsePcbFitBinding } from '../doc/pcbStepManifest';
 import { checkDocumentCanvases } from './canvases';
 import { checkDocumentBearingHousing } from './bearingContext';
 import { firstProblem, refusal } from './refusal';
@@ -82,6 +83,10 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (inspectionProblem) return { error: inspectionProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
+  if (o.pcbFitBinding !== undefined) {
+    try { o.pcbFitBinding = parsePcbFitBinding(o.pcbFitBinding); }
+    catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
+  }
   const canvasProblem = firstProblem(checkDocumentCanvases(o));
   if (canvasProblem) return { error: canvasProblem };
   const housingProblem = firstProblem(checkDocumentBearingHousing(o));

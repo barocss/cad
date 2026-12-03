@@ -209,6 +209,8 @@ export interface AssemblyInterferencePairResult {
 }
 
 export interface PcbEnclosureFitReport {
+  readonly populationRevision?: string;
+  readonly populationManifestId?: string;
   readonly fitStatus: PcbFitCheckStatus;
   readonly fitLabel: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
   readonly readOnly: true;
@@ -1069,6 +1071,8 @@ export function checkPcbEnclosureFit(
   fitSpec: PcbEnclosureFitSpec,
   manifest?: PcbStepManifest | null,
 ): PcbEnclosureFitReport {
+  const binding = doc.pcbFitBinding;
+  if (binding) manifest = binding.manifest;
   const rootBodies = evaluated.rootBodies ?? [];
   const instanceBodies = evaluated.instanceBodies ?? new Map<string, readonly BodyResult[]>();
   const details = collectStepOccurrenceDetails(doc, rootBodies, instanceBodies, { includeRootWithInstances: true });
@@ -1091,9 +1095,20 @@ export function checkPcbEnclosureFit(
   const boardDetail = findDetailByTarget(details, boardName);
   const baseDetail = findDetailByTarget(details, baseName);
   const lidDetail = findDetailByTarget(details, lidName);
-  const missingManifestComponents = collectPopulatedMissingFromManifest(manifest, details);
+  const populationDetails = binding?.targetInstanceId
+    ? details.filter(d => d.occurrence.path.startsWith(binding.targetInstanceId + '/'))
+    : details;
+  const hostId = binding?.targetInstanceId ?? boardDetail?.occurrence.path.split('/')[0];
+  const host = doc.instances?.find(instance => instance.id === hostId);
+  const populationRevision = binding && !binding.targetInstanceId ? binding.revision : host?.part?.rev;
+  if (binding?.targetInstanceId && populationRevision !== binding.revision) manifest = null;
+  if (manifest?.specimen.populationRevisions && (!populationRevision || !manifest.specimen.populationRevisions.includes(populationRevision))) {
+    manifest = null;
+  }
+  const missingManifestComponents = collectPopulatedMissingFromManifest(manifest, populationDetails);
   const untestedReasons: string[] = [];
 
+  if (!manifest) untestedReasons.push('Component completeness unknown: no compatible population manifest.');
   if (missingManifestComponents.length > 0) {
     untestedReasons.push(
       `Populated component(s) missing 3D geometry (${missingManifestComponents.join(', ')}): unrepresented parts cannot be verified clear.`,
@@ -1659,6 +1674,8 @@ export function checkPcbEnclosureFit(
   return {
     fitStatus,
     fitLabel,
+    populationRevision,
+    populationManifestId: manifest?.specimen.id,
     readOnly: true,
     specimen: fitSpec.specimen,
     scopeAudit,

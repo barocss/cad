@@ -15,7 +15,7 @@ import { BODY_COLOURS, bodyMaterialOf, bodyName, lookOf, withLook } from '@baroc
 import { bodyIdentityProvenance, bodyUnitProvenance, inertiaGmm2ToKgM2, massGToKg } from '@barocss/cad-model/app';
 import { inertiaAbout, sig3 } from '@barocss/cad-model/app/mass';
 import { measureItem } from '@barocss/cad-model/app/measure';
-import { bodyBounds, boundsOf, nativeBoundsOf } from '@barocss/cad-model/engine/bounds';
+import { bodyBounds, nativeBoundsOf } from '@barocss/cad-model/engine/bounds';
 import { MATERIALS } from '@barocss/cad-model/library/materials';
 import { briefMaterial } from '@barocss/cad-model/chat/brief';
 import { fastenerName, fastenerThread } from '@barocss/cad-model/app/fasteners';
@@ -315,6 +315,7 @@ export function SelectionInspector({ model, selection, materialSettings, display
             <div className="kv" aria-label="Body units" title={`Applied system: ${idProv.units.appliedSystem}; source unit: ${idProv.units.sourceUnit}`}>Units <b>{idProv.units.summary}</b></div>
             <div className="kv muted" aria-label="Native boundaries">{nativeBoundaryLabel(b)}</div>
             {b.sweepFit && <div className="kv" aria-label="Sweep sampled deviation">Sweep fit · sampled <b>{sig3(b.sweepFit.sampledDeviationMM)} / {sig3(b.sweepFit.fitTargetMM)} mm</b></div>}
+            {b.filletFit && <div className="kv" aria-label="Fillet setback G1 fit" title={`Corner patches (${b.filletFit.poleGrid[0]}×${b.filletFit.poleGrid[1]} poles), boundary gap ${sig3(b.filletFit.maxEdgeGapMM)} mm`}>Fillet setback · G1 <b>{sig3(b.filletFit.maxNormalDevDeg)}° / {sig3(b.filletFit.angularBoundDeg)}°</b> ({b.filletFit.cornerCount})</div>}
             {/* (O18: a mass still being worked out reads "…", never 0 or the last revision's.) */}
             {b.volume !== null ? <div className="kv">Volume <b>{quantityText(b.volume, fmt(Math.round(b.volume)))} mm³</b></div> : b.massRef !== undefined ? <div className="kv">Volume <b aria-label="Mass pending">…</b></div> : null}
             {/* (O179: a volume the kernel found from the mesh, said so with its bound — its mass is as good.) */}

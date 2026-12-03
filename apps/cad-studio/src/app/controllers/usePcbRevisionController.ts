@@ -4,7 +4,9 @@ import {
   checkPcbEnclosureFit,
   comparePcbRevisions,
   computePcbBoardContentKey,
+  computePcbFitBoardKey,
   computePcbFitSpecKey,
+  parsePcbStepManifest,
   createPcbFitInspectionLedger,
   recordPcbFitInspection,
   resolvePcbFitValidity,
@@ -58,7 +60,7 @@ interface CandidateState {
 interface FitLedgerState {
   readonly gen: number;
   readonly ledger: PcbFitInspectionLedger;
-  readonly staleDigests: ReadonlySet<string>;
+  readonly staleBoardKeys: ReadonlySet<string>;
   readonly replacedFromLabel?: { readonly from: string; readonly to: string };
 }
 
@@ -147,7 +149,7 @@ export function usePcbRevisionController({
   const [ledgerState, setLedgerState] = useState<FitLedgerState>({
     gen: docGeneration,
     ledger: createPcbFitInspectionLedger(),
-    staleDigests: new Set<string>(),
+    staleBoardKeys: new Set<string>(),
   });
 
   const loadTokenRef = useRef(0);
@@ -158,7 +160,7 @@ export function usePcbRevisionController({
 
   const activeLedgerState = ledgerState.gen === docGeneration
     ? ledgerState
-    : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleDigests: new Set<string>() };
+    : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleBoardKeys: new Set<string>() };
 
   const flatBodies = useMemo(() => {
     const out = new Map<string, readonly BodyResult[]>();
@@ -171,18 +173,19 @@ export function usePcbRevisionController({
     return checkPcbEnclosureFit(doc, { rootBodies: bodies, instanceBodies: flatBodies }, fitSpec, manifest);
   }, [fitSpec, placedBusy, doc, bodies, flatBodies, manifest]);
 
-  const currentBoardDigest = useMemo(
-    () => computePcbBoardContentKey(doc, {
-      manifest,
-      fitSpec,
-      targetInstanceId: activeCandidateState.resolution.targetInstanceId,
-    }),
+  const currentBoardKey = useMemo(
+    () => {
+      const digest = computePcbBoardContentKey(doc, {
+        manifest, fitSpec, targetInstanceId: activeCandidateState.resolution.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
+      });
+      return computePcbFitBoardKey(digest, manifest);
+    },
     [doc, manifest, fitSpec, activeCandidateState.resolution.targetInstanceId],
   );
 
   // Determine whether Stage 2 fit results are valid for the current board or invalidated (stale).
   // Before any revision replacement has occurred in this document session (`inspectedKeys.size === 0`
-  // and `currentBoardDigest` is not marked awaiting re-inspection), an initial `fitSpec` load computes
+  // and `currentBoardKey` is not marked awaiting re-inspection), an initial `fitSpec` load computes
   // cleanly once geometry finishes evaluating instead of flashing a spurious stale state.
   const pcbFitValidity = useMemo<PcbFitValidityStatus | null>(() => {
     if (!fitSpec) return null;
@@ -190,7 +193,7 @@ export function usePcbRevisionController({
       manifest,
       targetInstanceId: activeCandidateState.resolution.targetInstanceId,
     });
-    if (activeLedgerState.staleDigests.has(baseValidity.boardDigest)) {
+    if (activeLedgerState.staleBoardKeys.has(currentBoardKey)) {
       if (baseValidity.stale) return baseValidity;
       return {
         valid: false,
@@ -221,8 +224,9 @@ export function usePcbRevisionController({
   }, [
     fitSpec,
     activeLedgerState.ledger,
-    activeLedgerState.staleDigests,
+    activeLedgerState.staleBoardKeys,
     activeLedgerState.replacedFromLabel,
+    currentBoardKey,
     doc,
     manifest,
     activeCandidateState.resolution.targetInstanceId,
@@ -234,21 +238,17 @@ export function usePcbRevisionController({
   // matches either initial session load (`inspectedKeys.size === 0`) or an already-inspected board.
   useEffect(() => {
     if (!fitSpec || placedBusy || !rawFitReport) return;
-    if (activeLedgerState.staleDigests.has(currentBoardDigest)) return;
+    if (activeLedgerState.staleBoardKeys.has(currentBoardKey)) return;
     const specKey = computePcbFitSpecKey(fitSpec);
-    const key = `${currentBoardDigest}|${specKey}`;
+    const key = `${currentBoardKey}|${specKey}`;
     if (activeLedgerState.ledger.inspectedKeys.has(key)) return;
-    if (
-      activeLedgerState.ledger.inspectedKeys.size > 0
-      && activeLedgerState.ledger.lastInspectedBoardDigest !== currentBoardDigest
-    ) {
-      return;
-    }
+    const inspected = activeLedgerState.ledger.inspectedKeys;
+    if (inspected.size && ![...inspected].some(k => k.startsWith(currentBoardKey + '|'))) return;
     setLedgerState(prev => {
       const cur = prev.gen === docGeneration
         ? prev
-        : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleDigests: new Set<string>() };
-      if (cur.staleDigests.has(currentBoardDigest)) return prev;
+        : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleBoardKeys: new Set<string>() };
+      if (cur.staleBoardKeys.has(currentBoardKey)) return prev;
       return {
         ...cur,
         ledger: recordPcbFitInspection(cur.ledger, doc, fitSpec, rawFitReport, { manifest }),
@@ -261,8 +261,8 @@ export function usePcbRevisionController({
     doc,
     manifest,
     docGeneration,
-    currentBoardDigest,
-    activeLedgerState.staleDigests,
+    currentBoardKey,
+    activeLedgerState.staleBoardKeys,
     activeLedgerState.ledger,
   ]);
 
@@ -329,7 +329,8 @@ export function usePcbRevisionController({
         if ('error' in working) {
           throw new Error(working.error);
         }
-        const resolved = resolvePcbTargetInDoc(working.doc, { manifest, fitSpec });
+        const bound = working.doc.pcbFitBinding;
+        const resolved = resolvePcbTargetInDoc(working.doc, { manifest: bound?.manifest, fitSpec, targetInstanceId: bound?.targetInstanceId });
         if (resolved.mode === 'ambiguous') {
           candidate = {
             fileName: file.name,
@@ -349,9 +350,9 @@ export function usePcbRevisionController({
         } else {
           candidate = {
             fileName: file.name,
-            revisionLabel: resolved.targetInstance?.part?.rev ?? inferRevisionLabelFromFileName(file.name),
+            revisionLabel: resolved.targetInstance?.part?.rev ?? bound?.revision ?? inferRevisionLabelFromFileName(file.name),
             candidateDoc: resolved.boardDoc,
-            candidateManifest: null,
+            candidateManifest: bound?.manifest ?? null,
           };
         }
       } else {
@@ -393,7 +394,25 @@ export function usePcbRevisionController({
       setCandidateState({ gen, candidate: null, resolution: {}, busy: false, error: msg });
       onNotice({ title: 'Could not load board revision', hint: msg, detail: '' });
     }
-  }, [docGeneration, engine, fitSpec, manifest, onNotice]);
+  }, [docGeneration, engine, fitSpec, onNotice]);
+
+  const loadPcbRevisionManifest = useCallback(async (file: File | null) => {
+    const candidate = activeCandidateState.candidate;
+    if (!candidate) return;
+    const token = ++loadTokenRef.current;
+    setCandidateState(prev => ({ ...prev, busy: true }));
+    let candidateManifest: PcbStepManifest | null = null;
+    let error: string | null = null;
+    try {
+      if (file) candidateManifest = parsePcbStepManifest(await file.text());
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    if (token !== loadTokenRef.current) return;
+    setCandidateState(prev => ({
+      ...prev, busy: false, error, candidate: { ...candidate, candidateManifest },
+    }));
+  }, [activeCandidateState.candidate]);
 
   const clearPcbRevisionCandidate = useCallback(() => {
     loadTokenRef.current++;
@@ -446,7 +465,7 @@ export function usePcbRevisionController({
       return;
     }
     const cand = activeCandidateState.candidate;
-    if (!cand) return;
+    if (!cand || activeCandidateState.busy || activeCandidateState.error) return;
     if (!pcbRevisionDiff || pcbRevisionDiff.blocked || !pcbRevisionDiff.canApply) {
       const msg = pcbRevisionDiff?.ambiguities.map(a => a.message).join('; ') ?? 'Revision diff is blocked by ambiguity checks.';
       onNotice({ title: 'Board replacement refused', hint: msg, detail: '' });
@@ -469,12 +488,14 @@ export function usePcbRevisionController({
       // Snapshot the current Stage 2 inspection result (if valid) BEFORE committing Rev B so single
       // Undo cleanly restores both the previous board geometry and its valid Stage 2 verdict, while
       // marking Rev B stale until explicit Stage 2 re-inspection completes.
+      const previousKey = computePcbFitBoardKey(result.previousBoardDigest, manifest);
+      const nextKey = computePcbFitBoardKey(result.nextBoardDigest, cand.candidateManifest);
       setLedgerState(prev => {
         const cur = prev.gen === docGeneration
           ? prev
-          : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleDigests: new Set<string>() };
+          : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleBoardKeys: new Set<string>() };
         let nextLedger = cur.ledger;
-        if (fitSpec && rawFitReport && !cur.staleDigests.has(result.previousBoardDigest)) {
+        if (fitSpec && rawFitReport && !isFitStale) {
           nextLedger = recordPcbFitInspection(nextLedger, doc, fitSpec, rawFitReport, {
             manifest,
             targetInstanceId: result.targetInstanceId,
@@ -482,18 +503,18 @@ export function usePcbRevisionController({
           });
         }
         const prunedKeys = new Set<string>();
-        const targetPrefix = `${result.nextBoardDigest}|`;
+        const targetPrefix = `${nextKey}|`;
         for (const k of nextLedger.inspectedKeys) {
           if (!k.startsWith(targetPrefix)) prunedKeys.add(k);
         }
         nextLedger = { ...nextLedger, inspectedKeys: prunedKeys };
-        const nextStale = new Set(cur.staleDigests);
-        nextStale.delete(result.previousBoardDigest);
-        nextStale.add(result.nextBoardDigest);
+        const nextStale = new Set(cur.staleBoardKeys);
+        nextStale.delete(previousKey);
+        nextStale.add(nextKey);
         return {
           gen: docGeneration,
           ledger: nextLedger,
-          staleDigests: nextStale,
+          staleBoardKeys: nextStale,
           replacedFromLabel: { from: result.diff.revisionFrom, to: result.diff.revisionTo },
         };
       });
@@ -514,9 +535,12 @@ export function usePcbRevisionController({
     }
   }, [
     placedBusy,
+    activeCandidateState.busy,
+    activeCandidateState.error,
     activeCandidateState.candidate,
     activeCandidateState.resolution,
     pcbRevisionDiff,
+    isFitStale,
     doc,
     bodies,
     flatBodies,
@@ -538,15 +562,15 @@ export function usePcbRevisionController({
     const boardDigest = computePcbBoardContentKey(doc, {
       manifest,
       fitSpec,
-      targetInstanceId: activeCandidateState.resolution.targetInstanceId,
+      targetInstanceId: activeCandidateState.resolution.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
     });
     const rev = resolvePcbTargetInDoc(doc, { manifest, fitSpec }).targetInstance?.part?.rev;
     setLedgerState(prev => {
       const cur = prev.gen === docGeneration
         ? prev
-        : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleDigests: new Set<string>() };
-      const nextStale = new Set(cur.staleDigests);
-      nextStale.delete(boardDigest);
+        : { gen: docGeneration, ledger: createPcbFitInspectionLedger(), staleBoardKeys: new Set<string>() };
+      const nextStale = new Set(cur.staleBoardKeys);
+      nextStale.delete(computePcbFitBoardKey(boardDigest, manifest));
       return {
         gen: docGeneration,
         ledger: recordPcbFitInspection(cur.ledger, doc, fitSpec, freshReport, {
@@ -554,7 +578,7 @@ export function usePcbRevisionController({
           targetInstanceId: activeCandidateState.resolution.targetInstanceId,
           revisionLabel: rev,
         }),
-        staleDigests: nextStale,
+        staleBoardKeys: nextStale,
       };
     });
     onNotice({
@@ -583,6 +607,7 @@ export function usePcbRevisionController({
     pcbRevisionResolution: activeCandidateState.resolution,
     pcbRevisionDiff,
     loadPcbRevisionFile,
+    loadPcbRevisionManifest,
     clearPcbRevisionCandidate,
     setPcbRevisionTarget,
     confirmPcbRevisionOriginOffset,

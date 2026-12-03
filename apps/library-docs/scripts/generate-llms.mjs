@@ -99,7 +99,7 @@ const llmsLines = [
   '',
   '## Quick AI Context Endpoints',
   `- [SDK Reference & Runnable Samples](${withSiteBase('/llms-sdk.txt')}): \`@barocss/cad\`, \`@barocss/cad-model\`, \`@barocss/cad-react/sdk\`, \`@barocss/gpu\`, \`@barocss/viewer\``,
-  `- [MCP & Agent Tool Contract](${withSiteBase('/llms-mcp.txt')}): All 132 \`cad-mcp\` / \`cad-cli\` / WebMCP actions, autonomy levels (L1–L4), and refusal patterns`,
+  `- [MCP & Agent Tool Contract](${withSiteBase('/llms-mcp.txt')}): File-bound MCP actions, autonomy levels (L1–L4), Studio WebMCP proposals, and refusal patterns`,
   `- [Full Documentation Corpus](${withSiteBase('/llms-full.txt')}): Consolidated public markdown documentation`,
   '',
   '## Interactive Browser Apps',
@@ -141,7 +141,7 @@ for (const e of entries) {
 const mcpSections = [
   '# BaroCSS CAD — AI Agent & MCP Tool Contract',
   '',
-  '> 132 structured CAD actions for `cad-mcp`, `cad-cli`, Browser AI Runner, and WebMCP, plus autonomy guardrails (L1–L4) and typed refusal codes.',
+  '> Structured CAD actions and autonomy levels for file-bound MCP. Studio WebMCP exposes scoped reads and proposals that a person reviews.',
   '',
 ];
 for (const e of entries) {

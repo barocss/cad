@@ -44,6 +44,7 @@ function full(): StudioDoc {
     robot: { version: 1, base: 'i1', joints: { 'base~i1': { lower: -1, upper: 1 } } },
     underlays: [{ id: 'u1', name: 'plate', draft: 'D1', polylines: [[[0, 0], [10, 0]]], texts: [{ at: [0, 0], text: 'A', height: 2.5, angle: 0 }], counts: { LINE: 1, TEXT: 1 } }],
     canvases: [{ id: 'canvas-1', name: 'ref.png', blob: '0'.repeat(64), mimeType: 'image/png', widthPx: 200, heightPx: 100, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, planeKind: 'xy', offsetX: 5, offsetY: -3, rotationDeg: 15, scale: 0.5, flipX: true, opacity: 0.7 }],
+    pcbFitBinding: { revision: '1.0', boardProduct: 'carrier', manifest: null },
     pcb: {
       version: 1,
       fileName: 'carrier.kicad_pcb',

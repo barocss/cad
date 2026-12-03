@@ -79,7 +79,6 @@ export function prismaticMassProperties(solid: PrismaticSolid, density: number):
 interface LocalQuadrature {
   readonly integrals: number[];
   readonly origin: Point | null;
-  readonly sphericalArea?: number | null;
 }
 const quadratures = new WeakMap<Brep, Map<number, LocalQuadrature | null>>();
 const sphericalQuadratures = new WeakMap<Brep, Map<number, LocalQuadrature | null>>();
@@ -99,27 +98,12 @@ function quadratureOrigin(brep: Brep): Point | null {
   return origin[0] === 0 && origin[1] === 0 && origin[2] === 0 ? null : origin;
 }
 function quadrature(brep: Brep, q: number, sphericalAreas?: ReadonlyMap<string, number>): LocalQuadrature | null {
-  if (sphericalAreas?.size) {
-    let byQ = sphericalQuadratures.get(brep);
-    if (!byQ) { byQ = new Map(); sphericalQuadratures.set(brep, byQ); }
-    if (byQ.has(q)) return byQ.get(q)!;
-    const existing = quadratures.get(brep)?.get(q);
-    // Notice `sphericalAreas` only overrides I[10] (face surface area), leaving I[0..9] identical.
-    const out = quadratureOf(brep, q, sphericalAreas);
-    byQ.set(q, out);
-    if (!existing) {
-      let plainByQ = quadratures.get(brep);
-      if (!plainByQ) { plainByQ = new Map(); quadratures.set(brep, plainByQ); }
-      plainByQ.set(q, out);
-    }
-    return out;
-  }
-  let byQ = quadratures.get(brep);
-  if (!byQ) { byQ = new Map(); quadratures.set(brep, byQ); }
+  // The spherical boundary correction changes the area integral. Cache each area mode separately.
+  const cache = sphericalAreas?.size ? sphericalQuadratures : quadratures;
+  let byQ = cache.get(brep);
+  if (!byQ) { byQ = new Map(); cache.set(brep, byQ); }
   if (byQ.has(q)) return byQ.get(q)!;
-  const sphericalExisting = sphericalQuadratures.get(brep)?.get(q);
-  if (sphericalExisting !== undefined) { byQ.set(q, sphericalExisting); return sphericalExisting; }
-  const out = quadratureOf(brep, q);
+  const out = quadratureOf(brep, q, sphericalAreas);
   byQ.set(q, out);
   return out;
 }
@@ -187,7 +171,8 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
   const curved = brep.faces.some(f => f.surface.kind === 'surface' && (f.surface.degreeU > 1 || f.surface.degreeV > 1));
   const q = options.quadratureSegments ?? 8;
   if (curved && q > 0) {
-    const Q = quadrature(brep, q);
+    // The spherical correction leaves volume and inertia unchanged. Mass can reuse either mode.
+    const Q = sphericalQuadratures.get(brep)?.get(q) ?? quadrature(brep, q);
     if (Q && Q.integrals[0] > 0) {
       const props = solidMassFromIntegrals(Q.integrals, density, 'quadrature');
       if (!Q.origin) return props;
