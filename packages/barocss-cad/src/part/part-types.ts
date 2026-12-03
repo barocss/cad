@@ -1165,7 +1165,7 @@ export type Result =
   | { readonly kind: 'solid'; readonly parts: readonly Part[] }
   | { readonly kind: 'curve'; readonly curves: readonly Curve[]; readonly report: ProjectCurveReport };
 
-import type { CadOperationProgress } from '../core/cancel.js';
+import type { CadAbortSignal, CadOperationProgress } from '../core/cancel.js';
 
 /**
  * `facetExplodeTriangles`: the F0 planar-path limit for this evaluation (FACET_PREVIEW_TRIANGLES for a preview; default
@@ -1174,7 +1174,7 @@ import type { CadOperationProgress } from '../core/cancel.js';
 export interface CadPartEvaluationOptions {
   readonly facetExplodeTriangles?: number;
   readonly profile?: boolean;
-  readonly signal?: AbortSignal;
+  readonly signal?: CadAbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
 }
 /**

@@ -94,10 +94,25 @@ export async function check(brep: Brep): Promise<[string, Uint8Array, number]> {
     include: ['check.ts'],
   }));
 
+  // Check the public cancellation option both with and without ambient host declarations.
+  writeFileSync(join(temp, 'cancel.mts'), `
+import type { CadPartEvaluationOptions } from '@barocss/cad';
+export const cancelled: CadPartEvaluationOptions = { signal: { aborted: true, reason: 'stop' } };
+`);
+
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, stdio: 'inherit' });
   const tsc = require.resolve('typescript/bin/tsc');
   execFileSync(process.execPath, [tsc, '-p', 'tsconfig.json'], { cwd: temp, stdio: 'inherit' });
-  console.log('Packed TypeScript declarations check passed.');
+  const checkSignal = lib => execFileSync(process.execPath, [tsc, '--noEmit', '--strict', '--module', 'NodeNext',
+    '--target', 'ES2022', '--lib', lib, 'cancel.mts'], { cwd: temp, stdio: 'inherit' });
+  checkSignal('ES2022');
+  writeFileSync(join(temp, 'cancel.mts'), `
+import type { CadPartEvaluationOptions } from '@barocss/cad';
+const options: CadPartEvaluationOptions = { signal: new AbortController().signal };
+export const signal: AbortSignal | undefined = options.signal;
+`);
+  checkSignal('ES2022,DOM');
+  console.log('Packed declarations passed with ES2022 alone and with the host AbortSignal.');
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

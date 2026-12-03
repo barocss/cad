@@ -1,6 +1,11 @@
 // Cooperative cancellation & progress reporting across heavy kernel operations (Fillet, SubD, Boolean, Shell, STEP import).
 import { KernelError } from './barocss-error.js';
 
+/** Keep the host's full AbortSignal type when available. The kernel only reads these two fields. */
+export type CadAbortSignal = typeof globalThis extends { AbortSignal: { prototype: infer Signal } }
+  ? Signal
+  : { readonly aborted: boolean; readonly reason?: unknown };
+
 export interface CadOperationProgress {
   readonly stage: string;
   readonly completed: number;
@@ -23,7 +28,7 @@ export function isAbortError(error: unknown): boolean {
 }
 
 interface CancelScope {
-  readonly signal?: AbortSignal;
+  readonly signal?: CadAbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
 }
 
@@ -35,7 +40,7 @@ function reasonText(reason: unknown): string {
   return 'Operation aborted';
 }
 
-export function throwIfCancelled(signal: AbortSignal | undefined = activeScope?.signal): void {
+export function throwIfCancelled(signal: CadAbortSignal | undefined = activeScope?.signal): void {
   if (signal?.aborted) throw new CadOperationAbortError(reasonText(signal.reason));
 }
 

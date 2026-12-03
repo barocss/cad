@@ -29,7 +29,7 @@ import {
 } from './step-assembly-graph-internal.js';
 import { importStepSolidsFromData, parseStepData, stepFrameOf, stepRefuse } from './step-import.js';
 import type { StepExportOptions } from './step.js';
-import { reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
+import { reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadAbortSignal, type CadOperationProgress } from '../core/cancel.js';
 
 export { composeStepPlacement, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepSchema };
 
@@ -85,7 +85,7 @@ export interface StepAssemblyExportOptions extends StepExportOptions {
 export interface StepAssemblyImportOptions {
   /** Base id prefix for imported B-rep topology ids (default: 'step'). */
   readonly id?: string;
-  readonly signal?: AbortSignal;
+  readonly signal?: CadAbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
 }
 

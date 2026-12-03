@@ -20,7 +20,7 @@ import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type 
 import { transformBrep } from '../brep/brep-transform.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus } from '../brep/analytic-descriptor.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
-import { reportStageProgress, throwIfCancelled, withOperationCancel, type CadOperationProgress } from '../core/cancel.js';
+import { reportStageProgress, throwIfCancelled, withOperationCancel, type CadAbortSignal, type CadOperationProgress } from '../core/cancel.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { classifyPointInFacets } from '../mesh/facet-bvh.js';
@@ -1032,7 +1032,7 @@ export interface StepOffsetApproximationEntry {
 }
 export interface StepImportOptions {
   readonly id?: string;
-  readonly signal?: AbortSignal;
+  readonly signal?: CadAbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
   readonly splitPatches?: 'gpu' | 'viewer' | StepPatchSplitProfile;
   readonly onPatchSplit?: (split: StepPatchSplitEntry) => void;
@@ -2316,7 +2316,7 @@ function tessellatedBreps(data: Map<number, Entity>, id: string, only?: Readonly
  */
 export function stepMeshes(
   source: string,
-  options: { readonly signal?: AbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void } = {},
+  options: { readonly signal?: CadAbortSignal; readonly onProgress?: (progress: CadOperationProgress) => void } = {},
 ): { name: string; positions: Float64Array; indices: Uint32Array }[] | null {
   return withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source);

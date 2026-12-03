@@ -1,10 +1,27 @@
 # CAD Model to React support map
 
+## Current public entry points
+
+| Import | Supported path | Boundary |
+|---|---|---|
+| `@barocss/cad-react` | The legacy root exports the 19 D509 elements below plus `Hole`. Its composition compiler lowers one solid input, center and positive radius to a Model hole. A blind hole can specify a positive depth. | A zero radius gives `INVALID_PARAMETER` and preserves the previous accepted result. |
+| `@barocss/cad-react/dsl` | A separate headless compiler lowers JSX to a kernel part document. It exposes operations such as `Box`, `Intersect`, `Fillet` and `Shell`. | The D509 Model-node inventory describes the legacy root only. |
+
+The legacy compiler produces sketch, extrude, revolve, union, difference, translate, rotate and hole nodes. The shape
+and segment elements produce sketch data. Other Model node kinds have no direct operation element on this entry.
+The `/engine` and `/viewer` entries connect hosts. The `/sdk` entry provides hooks, a drawing and a viewport.
+
+The [packed consumer check](/reference/verification#local-cad-and-model-tarballs) exercises both entries. See the [package README](https://github.com/barocss/cad/tree/main/packages/barocss-cad-react#entry-points) for the SDK, engine and viewer entries.
+
+## D509 historical baseline
+
+The counts, source hashes, line references, proposed bridges and qualification results below describe D509. The current Model node declarations are in `packages/barocss-cad-model/src/doc/nodeTypes.ts`.
+
 CAD React is the first adapter subset, not a complete React facade over CAD Model. The D509 implementation has nineteen logical elements: six operation adapters (Extrude, Revolve, Union, Difference, Translate, Rotate), five profile producers (Rectangle, Circle, Polygon, Loop, Profile), two segment descriptors (LineSegment, ArcSegment) and six structural elements (Part, Target, Tools, Definitions, Outer, Voids). The prior thirteen remain. Current76controls/types/lint/semanticmutants and selected native/Viewer proof pass; Studio Open/F and current Worker binding pass and freshdocs proof is NOT_RUN. This count is not a CAD-completeness percentage.
 
 All three packages currently identify as `0.0.0`. This map reads `packages/barocss-cad-model/src/engine/doc.ts` (`ModelNode = ModelNodeBase & NodeExtras`), current React `src/index.ts`/`components.tsx`/`compiler.ts`, and the existing public tests. The exact Model source SHA256 is `b35d4dedc69cb4921489084cd1c52e6fe0770b03916fd5000553b6728fdbe799`. A source AST inventory finds 75 distinct top-level ModelNode kind strings. That is a schema inventory, not 75 independently runtime-qualified capabilities. It excludes nested path/parameter tags from the count.
 
-## Read the status correctly
+### Read the D509 status
 
 - ADAPTER: a named current React element lowers to the existing operation. It does not extend backend support or independently qualify all parameters.
 - PARTIAL: only a bounded part of a Model node's input vocabulary is exposed.
@@ -13,9 +30,9 @@ All three packages currently identify as `0.0.0`. This map reads `packages/baroc
 
 `Part`, `Target`, `Tools` and `Definitions` are logical structure, not extra native feature kinds. Rectangle/Circle/Polygon are profiles lowered into sketch storage; there is no public Sketch-only prop or `<Sketch>` component. Conversely, a normal user function returning geometry is React composition, not an additional shipped element.
 
-## Complete current ModelNode-kind inventory
+### D509 ModelNode-kind inventory
 
-Every top-level kind appears exactly once below. Source locations refer to the current `packages/barocss-cad-model/src/engine/doc.ts`; they identify declarations, not validation receipts.
+The table lists the D509 top-level kinds. Historical line numbers refer to the former `packages/barocss-cad-model/src/engine/doc.ts`; they identify declarations, not validation receipts.
 
 | Model family | Existing Model kinds | React bridge | Boundary / missing contract | Declaration lines |
 |---|---|---|---|---|
@@ -35,7 +52,7 @@ Every top-level kind appears exactly once below. Source locations refer to the c
 
 The sketch kind has rectangle/circle/polygon/loop/band variants; current baseline JSX exposes Rectangle/Circle numeric inputs and ordered Polygon points; D509 implements exact Loop segments and Profile outer/void composition. D504 Polygon has current tests and selected width-60/80 pentagon native/Worker/Viewer and returned-document Studio evidence. Other outlines remain outside that finite physical proof. The React package also does not expose general Model parameters (`Dim`), NodeExtras suppression/held/rematch fields or a source-code restoration system. Assemblies, mates, BOM, drawings, versions and robot settings are additional document APIs outside this ModelNode table; their existence is not a React API.
 
-## Proposed bridge backlog, not new exports
+### Proposed bridges at D509
 
 The existing D445 order remains C1 everyday parts, C2 ordinary robustness, C3 handoff, C4 static assemblies, then later/gated breadth. A reproduced C1/C2 blocker can change the order. The following is source-grounded selection guidance, not a promise to implement all candidates now.
 
@@ -49,7 +66,7 @@ The existing D445 order remains C1 everyday parts, C2 ordinary robustness, C3 ha
 
 The unexposed candidates describe possible bridges, not current exports. Revolve is now an export with the narrower qualification status stated above. Select the next bridge through the CAD roadmap and source audit after the present item; ordinary implementation is already authorized. Existing HOLD releases and gated downloads retain their specific owner requirements. There is no authority here to create dozens of placeholder components or call source inspection a runtime PASS.
 
-## Holds and proof limits
+### Recorded holds and proof limits
 
 #2258 public-thicken/fitter, #2266 widening, manufacturing P2/PG11, new Physics/Motion, schema widening, browser CI, downloads and release retain their recorded gates. Existing accepted workflows and research history stay intact. The owner-authorized React example inspector does not lift the separate Studio UI redesign hold.
 
