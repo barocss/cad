@@ -94,7 +94,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 - [React CAD SDK (/sdk)](/packages/cad-react/sdk): While the root `@barocss/cad-react` entry provides declarative JSX geometry authoring (`<Part>`, `<Extrude>`, `<Hole>`), **`@barocss/cad-react/sdk`** ships ready-to-mount React components and hooks fo
 - [Engine and Viewer](/packages/cad-react/engine-viewer): The package does not create a Worker or ship an engine client. Supply an existing implementation of `EnginePort`, a provenance-aware mass merger and a Viewer sink. Give one ModelHost exclusive evaluat
 - [Examples](/packages/cad-react/examples): These examples use current public package exports. The repository examples provide the complete injected-engine application: `packages/barocss-cad-react/examples/App.tsx`, `Bracket.tsx`, `TransformApp
-- [CAD Model support map](/packages/cad-react/support-map): CAD React is the first adapter subset, not a complete React facade over CAD Model. The D509 implementation has nineteen logical elements: six operation adapters (Extrude, Revolve, Union, Difference, T
+- [CAD Model support map](/packages/cad-react/support-map): The legacy compiler produces sketch, extrude, revolve, union, difference, translate, rotate and hole nodes. The shape and segment elements produce sketch data. Other Model node kinds have no direct op
 - [Support boundaries](/packages/cad-react/limits): The package is private workspace source, version `0.0.0`. Current code accepts more parameter combinations than have independent actual geometry evidence. Keep declaration support, controlled tests, r
 
 ### Physics
