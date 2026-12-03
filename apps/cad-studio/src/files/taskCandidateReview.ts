@@ -21,6 +21,7 @@ export interface CandidateReviewReceipt {
   candidateDigest: string;
 }
 export interface CandidateReview {
+  companion?: CandidateReview;
   localRun?: { request: TaskRunReviewRequest; revision: number; receipt: CandidateReviewReceipt; decision: TaskRunDecisionRequest };
   taskId: string;
   attemptId: string;
@@ -43,7 +44,7 @@ const sha = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.te
 const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 160;
 const refusal = (error: string) => ({ error });
 
-function isReceipt(value: unknown): value is CandidateReviewReceipt {
+export function isReceipt(value: unknown): value is CandidateReviewReceipt {
   if (!isObj(value) || Object.keys(value).length !== 8 || !isObj(value.plan) || !isObj(value.baseline) ||
       !isObj(value.scope) || !isObj(value.submission)) return false;
   const { baseline, scope } = value, submission = readTaskSubmission(value.submission);
@@ -114,4 +115,23 @@ export async function verifyCandidateReview(candidate: Exclude<ReturnType<typeof
     if (protection) return refusal(protection.error.message);
   }
   return verified;
+}
+
+/** Recover both owned changes independently from the same native source. */
+export function pairedCandidateReview(first: CandidateReviewReceipt, second: CandidateReviewReceipt, baseline: StudioDoc) {
+  if (first.runId !== second.runId || first.revision !== second.revision || first.attemptId === second.attemptId ||
+      first.scope.occurrence === second.scope.occurrence || first.submission.taskId === second.submission.taskId ||
+      digestOf(first.plan) !== digestOf(second.plan) || first.submission.specRevision !== second.submission.specRevision)
+    throw new Error('The two candidates require independent ownership on the same run revision.');
+  const edits = [first, second].map(receipt => {
+    const edit = candidateReviewOnBaseline(receipt, baseline);
+    if ('error' in edit) throw new Error(edit.error);
+    return edit;
+  });
+  const locals = new Map(edits.map(edit => [edit.task.occurrence, edit.local]));
+  return {
+    title: 'Tasks ' + edits.map(edit => edit.task.id).join(' + '),
+    ops: edits.map(edit => ({ ...edit.op, args: { part: edit.task.occurrence, ...edit.op.args } })),
+    doc: { ...baseline, instances: baseline.instances!.map(part => locals.has(part.id) ? { ...part, doc: locals.get(part.id)! } : part) },
+  };
 }

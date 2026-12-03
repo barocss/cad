@@ -1437,8 +1437,8 @@ export function useStudioSessionController() {
       onCandidateOpened: review => { setCandidateReview({ review, shown: !!review.localRun }); setVersionsOpen(true); setLeftPanelTab('versions'); setBrowserOpen(true); if (review.localRun) layout.setDockSheet(true); },
       onLocalCandidateReviewIntent: () => setCandidateReview(value => (value?.review.localRun ? null : value)),
       onTaskRunStatus: status => setCandidateReview(value => {
-        const local = value?.review.localRun;
-        return local && retiresTaskRunReview(status, local.request, local.revision) ? null : value;
+        return [value?.review.localRun, value?.review.companion?.localRun].some(local =>
+          local && retiresTaskRunReview(status, local.request, local.revision)) ? null : value;
       }),
       rememberRefProblems: (source, problems) => { referenceProblems.current.set(source, problems); clearReferenceChoices(); },
       commit, commitDirect,

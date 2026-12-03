@@ -1,3 +1,8 @@
+import { runTool, acceptProposal } from '@barocss/cad-model/chat/tools';
+import { checkAssembly } from '@barocss/cad-model/assembly';
+import { verifyProtectedTaskChecks } from '@barocss/cad-model/team/taskExecution';
+import { pairedCandidateReview } from '../../src/files/taskCandidateReview';
+import type { TaskRunDecisionRequest } from '../../src/chat/taskRunOffer';
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { encodeStudioFile, readStudioFile } from '@barocss/cad-model/engine/container';
@@ -12,9 +17,9 @@ import {
   type TaskContext, type TaskSubmission,
 } from '@barocss/cad-model/team/taskExecution';
 import { isPositiveTaskValue, compileTaskPlan, type BoundTask, type TaskPlan, type TaskPlanRequest } from '@barocss/cad-model/team/taskPlan';
-import { digestOf } from '@barocss/cad-model/util/digest';
+import { digestOf, requirementEvidenceRevision } from '@barocss/cad-model/util/digest';
 import type { TaskRunReplacementProvenance } from '../../src/chat/taskRunOffer';
-import { TaskRunStore, RunStoreError, type RunLimits, type RunOperation, type RunRecord, type RunState, type RunTask, type TaskAttempt, type WritePoint } from './store';
+import { candidateReviewFor, TaskRunStore, RunStoreError, type RunLimits, type RunOperation, type RunRecord, type RunState, type RunTask, type TaskAttempt, type WritePoint } from './store';
 
 export interface WorkerTicket {
   runId: string;
@@ -111,7 +116,7 @@ function recoverState(record: RunRecord): RunState {
     ...state,
     budget: { ...state.budget, unknown },
     tasks: state.tasks.map(task => activeAttempt(task) ? { ...task, phase: 'stale', reason: 'RUN_INTERRUPTED' }
-      : task.phase === 'committing' && record.pending?.taskId === task.id
+      : task.phase === 'committing' && record.pending && (record.pending.taskId === task.id || (record.pending.kind !== 'spec' && record.pending.pair?.some(r => r.submission.taskId === task.id)))
         ? { ...task, phase: record.pending.priorPhase, reason: 'RUN_INTERRUPTED' } : task),
     operations: state.operations.map(op => op.phase === 'reserved' ? { ...op, phase: 'interrupted', code: 'RUN_INTERRUPTED' } : op),
   };
@@ -287,6 +292,76 @@ export class TaskRunHost {
     } catch (error) {
       if (error instanceof RunStoreError) throw error;
       return this.conclude(ticket, op, { phase: 'failed', reason: error instanceof RunTimeout ? 'RUN_TIMEOUT' : 'RUN_NATIVE_FAILED' }, usage);
+    }
+  }
+
+  async decidePair(operationId: string, pins: [TaskRunDecisionRequest, TaskRunDecisionRequest], approved: boolean, user: UserToken): Promise<HostOutcome> {
+    const record = this.store.snapshot, state = record.state, plan = this.plan, doc = this.doc;
+    const op = this.request(record, operationId, ['pair', pins, approved]);
+    if (!isUserToken(user) || typeof approved !== 'boolean') return this.refusal(op, 'RUN_USER_REQUIRED');
+    if (op.phase !== 'reserved' || op.duplicate) return op;
+    if (state.phase !== 'active' || record.pending || pins[0].taskId === pins[1].taskId ||
+        pins.some(pin => state.tasks.find(t => t.id === pin.taskId)?.phase !== 'awaiting-decision')) return this.refusal(op, 'RUN_DECISION_STALE');
+    const receipts = pins.map(pin => ({ ...candidateReviewFor(record, pin.taskId), revision: pin.reviewRevision }));
+    if (pins.some((pin, i) => pin.runId !== record.runId || pin.baselineDigest !== record.accepted.modelDigest ||
+      pin.controlRevision !== state.controlRevision || pin.attemptId !== receipts[i].attemptId ||
+      pin.candidateDigest !== receipts[i].candidateDigest || pin.reviewRevision > record.revision ||
+      digestOf(receipts[i]) !== pin.receiptDigest)) return this.refusal(op, 'RUN_DECISION_STALE');
+    const pair = pairedCandidateReview(receipts[0], receipts[1], doc);
+    if (!claimTaskUserToken(user)) return this.refusal(op, 'RUN_USER_REQUIRED');
+    const ids = new Set(pins.map(pin => pin.taskId));
+    const phase = (current: RunState, next: RunTask['phase'], reason?: string): RunState => ({
+      ...current, tasks: current.tasks.map(task => ids.has(task.id) ? { ...task, phase: next, reason } : task),
+    });
+    const result: RunOperation = { ...op, phase: 'completed', code: approved ? 'RUN_ACCEPTED' : 'RUN_REJECTED' };
+    if (!approved) {
+      this.store.checkpoint(record.revision, withOperation(phase(state, 'cancelled', 'RUN_REJECTED'), result));
+      return result;
+    }
+    this.store.reserveCommit(record.revision, { operationId, taskId: pins[0].taskId, specRevision: plan.specRevision,
+      candidateDigest: pins[0].candidateDigest, pair: receipts }, withOperation(phase(state, 'committing'), op));
+    const refuse = (code: string) => {
+      const latest = this.store.snapshot, outcome = this.refusal(op, code);
+      if (latest.pending?.operationId === operationId) this.store.discardCommit(latest.revision, operationId,
+        withOperation(phase(latest.state, 'awaiting-decision', code), outcome));
+      return outcome;
+    };
+    try {
+      const verified = await until(performance.now() + state.limits.timeoutMs, async () => {
+        for (const receipt of receipts) {
+          const bound = plan.tasks.find(task => task.id === receipt.submission.taskId)!;
+          const attempt = state.tasks.find(task => task.id === bound.id)!.attempt!;
+          const context = taskContext(plan, doc, bound, state.sequence, attempt.leaseUntil);
+          const candidate = await buildTaskCandidate(plan, { doc, bodies: [] }, receipt.submission, { ...context, worker: bound.holder }, this.evaluate);
+          if ('error' in candidate || candidate.candidateDigest !== receipt.candidateDigest) throw new Error('RUN_CANDIDATE_MOVED');
+        }
+        const staged = await runTool({ doc, bodies: [] }, 'proposals', { action: 'propose', title: pair.title, ops: pair.ops }, this.evaluate);
+        const proposal = staged.state.doc.proposals?.at(-1);
+        if (staged.isError || !proposal) throw new Error('TASK_PROPOSAL_REFUSED');
+        const accepted = await acceptProposal(staged.state, proposal.id, this.evaluate, { by: { agent: 'user' } });
+        if ('error' in accepted) throw new Error('TASK_PROPOSAL_REFUSED');
+        const next = accepted.state.doc;
+        if (requirementEvidenceRevision(next) !== requirementEvidenceRevision(pair.doc))
+          throw new Error('RUN_CANDIDATE_MOVED');
+        const assembly = await checkAssembly(next, this.evaluate, { requireComplete: true });
+        if (assembly.verdict !== 'pass' || await verifyProtectedTaskChecks(next, [...receipts.map(r => r.scope.occurrence), ...(plan.protectedOccurrences ?? [])], this.evaluate))
+          throw new Error('TASK_NATIVE_GATE');
+        return readNative(encodeStudioFile(next), digestOf(next));
+      });
+      const current = this.store.snapshot;
+      if (current.pending?.operationId !== operationId || current.state.phase !== 'active' ||
+          current.state.controlRevision !== state.controlRevision || state.tasks.some(t => ids.has(t.id) && current.state.sequence > t.attempt!.leaseUntil))
+        return refuse('RUN_DECISION_MOVED');
+      const nextPlan = admitted(verified, current.state.plan);
+      const next = phase(current.state, 'completed');
+      next.tasks = next.tasks.map(t => t.phase === 'awaiting-decision' ? { ...t, phase: 'stale', reason: 'RUN_SPEC_MOVED' } : t);
+      this.store.publish(current.revision, operationId, verified, withOperation({ ...next, specRevision: nextPlan.specRevision }, result));
+      this.doc = verified;
+      this.plan = nextPlan;
+      return result;
+    } catch (error) {
+      if (error instanceof RunStoreError) throw error;
+      return refuse(error instanceof RunTimeout ? 'RUN_TIMEOUT' : error instanceof Error ? error.message : 'RUN_NATIVE_FAILED');
     }
   }
 

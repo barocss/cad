@@ -19,7 +19,7 @@ interface Inputs {
   placements: ReturnType<typeof useScenePoses>['instancesPlaced'];
   isolatedInstances?: readonly string[];
   proposal?: Extract<PlacedProposalPreview, { kind: 'ready' }>;
-  reviewTaskRun: (request: Omit<TaskRunReviewRequest, 'baselineDigest'>) => Promise<unknown>;
+  reviewTaskRun: (request: Omit<TaskRunReviewRequest, 'baselineDigest'>, companion?: Omit<TaskRunReviewRequest, 'baselineDigest'>) => Promise<unknown>;
   setToast: (notice: StudioNotice) => void;
 }
 
@@ -31,7 +31,7 @@ export function usePlacedCandidatePreview({
     && instances.some(instance => instance.id === occurrence && instance.bodies.length > 0);
   localCandidateView.current = occurrence => reviewView && (occurrence === undefined || visible(occurrence));
   const occurrence = candidate?.review.occurrence;
-  const candidateAvailable = showInVersions && occurrence !== undefined && visible(occurrence)
+  const candidateAvailable = showInVersions && occurrence !== undefined && visible(occurrence) && (!candidate?.review.companion || visible(candidate.review.companion.occurrence))
     && (!candidate?.review.localRun || (reviewView && dockVisible));
 
   const hideCandidatePreview = useCallback(() => setCandidate(value => value?.shown ? { ...value, shown: false } : value), [setCandidate]);
@@ -42,7 +42,7 @@ export function usePlacedCandidatePreview({
   const toggleCandidatePreview = () => {
     const request = candidate?.review.localRun?.request;
     if (request && !candidate?.shown) {
-      void reviewTaskRun(request).catch(error => setToast({
+      void reviewTaskRun(request, candidate?.review.companion?.localRun?.request).catch(error => setToast({
         title: 'Could not review the worker candidate',
         hint: error instanceof Error ? error.message : String(error),
         detail: '',

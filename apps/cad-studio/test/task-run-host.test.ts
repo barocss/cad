@@ -11,19 +11,21 @@ import { readStudioFile } from '@barocss/cad-model/engine/container';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluatePart } from '@barocss/cad-model/engine/evaluate';
 import { compileTaskPlan } from '@barocss/cad-model/team/taskPlan';
+import { checkAssembly } from '@barocss/cad-model/assembly';
 import { userToken } from '@barocss/cad-model/team/ecr';
 import { fixtureDoc, fixturePlan, fixtureLimits, sharedHoleDoc, threeOccurrenceDoc } from './task-run-fixture';
 import { serveTaskThread, threadWorker, type ThreadFinish, type ThreadStart } from '../server/taskRun/thread';
 import { LocalRunRequestError, readLocalTaskApproval, readLocalTaskBaseline, readLocalTaskCandidate, readLocalTaskCheckpoint, readLocalTaskRunStatus, runLocalTaskRebuild } from '../server/taskRun/localService';
 import { isTaskRunStatus, retiresTaskRunReview } from '../src/chat/taskRunOffer';
 import { readTaskCheckpoint } from '../src/files/taskCheckpoint';
-import { decodeCandidateReview } from '../src/files/taskCandidateReview';
+import { candidateReviewOnBaseline, pairedCandidateReview, decodeCandidateReview } from '../src/files/taskCandidateReview';
 import { dispatchInitialTasks } from '../server/taskRun/start';
 import { deriveLocalRunPlan } from '../server/taskRun/localPlan';
 import { serveMcp } from '../server/cadMcp';
 import { validate } from '@barocss/cad-model/chat/contract';
 import { readSelectedNativeCheck, selectedNativeCheckTool } from '../server/taskRun/nativeEvidence';
-import { TaskRunStore } from '../server/taskRun/store';
+import { type TaskRunDecisionRequest } from '../src/chat/taskRunOffer';
+import { candidateReviewFor, TaskRunStore } from '../server/taskRun/store';
 import { TaskRunHost, type AnswerRequest, type DecisionRequest, type TaskWorker, type WorkerTicket } from '../server/taskRun/host';
 
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
@@ -64,15 +66,88 @@ async function facts(host: TaskRunHost) {
   }
   return parts;
 }
-async function withRun(fn: (host: TaskRunHost, dir: string) => Promise<void>, budget = 8, source = fixtureDoc(), limits = fixtureLimits) {
+async function withRun(fn: (host: TaskRunHost, dir: string) => Promise<void>, budget = 8, source = fixtureDoc(), limits = fixtureLimits, plan = fixturePlan) {
   const dir = mkdtempSync(join(tmpdir(), 'barocss-run-host-'));
   try {
-    const host = await TaskRunHost.create(dir, 'housing', source, fixturePlan, limits, budget, evaluate);
+    const host = await TaskRunHost.create(dir, 'housing', source, plan, limits, budget, evaluate);
     try { await fn(host, dir); } finally { host.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 if (!(await serveTaskThread(evaluate))) {
+  for (const action of ['reject', 'stop', 'stop during approval', 'stale', 'conflict'] as const) {
+    test('A reviewed pair cannot publish after ' + action, async () => {
+      const source = fixtureDoc();
+      let plan = fixturePlan;
+      if (action === 'conflict') {
+        const instruction = 'The base p1 and lid p2 must not interpenetrate in the accepted assembly.';
+        source.brief = { ...source.brief, version: 1, interfaces: { value: [instruction], basis: 'stated', source: instruction } };
+        // The lid clears the base in X until it widens, and in Z until the base rises.
+        const lid = source.instances![1];
+        lid.position = [-13, 2, 5.5];
+        lid.doc.requirements = [{ id: 'width', source: 'Widen the lid to 16 mm.', hard: true, basis: 'stated',
+          check: { query: { fn: 'bbox', axis: 'x' }, op: '==', value: 16, unit: 'mm', tol: 0.001 } }];
+        plan = { ...fixturePlan, tasks: [fixturePlan.tasks[0], { ...fixturePlan.tasks[1],
+          feature: 'n0', capability: 'rectangle-width', frame: 'part-local-x' }] };
+      }
+      await withRun(async (host, dir) => {
+        await host.dispatch('base-job', 'base', async ticket => reply(ticket, 6));
+        await host.dispatch('lid-job', 'lid', async ticket => {
+          const result = reply(ticket, 4);
+          if (action !== 'conflict') return result;
+          return { ...result, submission: { taskId: ticket.task.id, specRevision: ticket.attempt.specRevision,
+            inputDigest: ticket.attempt.inputDigest, widthMm: 16 } };
+        });
+        const record = host.snapshot;
+        const pin = (id: string): TaskRunDecisionRequest => {
+          const receipt = candidateReviewFor(record, id);
+          return { runKey: 'a'.repeat(64), runId: record.runId, taskId: id, attemptId: receipt.attemptId,
+            candidateDigest: receipt.candidateDigest, receiptDigest: digestOf(receipt), baselineDigest: record.accepted.modelDigest,
+            reviewRevision: receipt.revision, controlRevision: record.state.controlRevision };
+        };
+        const pins: [TaskRunDecisionRequest, TaskRunDecisionRequest] = [pin('base'), pin('lid')];
+        if (action === 'conflict') {
+          const original = host.acceptedBytes, ledger = readFileSync(join(dir, 'run.json'));
+          const opened = await readStudioFile(original);
+          assert.ok(!('error' in opened));
+          const first = candidateReviewFor(record, 'base'), second = candidateReviewFor(record, 'lid');
+          const admitted = compileTaskPlan(opened.doc, first.plan);
+          assert.ok(!('error' in admitted));
+          assert.equal(admitted.specRevision, first.submission.specRevision);
+          assert.deepEqual(admitted.specification.brief?.interfaces, source.brief!.interfaces);
+          for (const receipt of [first, second]) {
+            const edit = candidateReviewOnBaseline(receipt, opened.doc);
+            assert.ok(!('error' in edit));
+            assert.equal((await checkAssembly(edit.doc, evaluate, { requireComplete: true })).verdict, 'pass');
+          }
+          const pair = pairedCandidateReview(first, second, opened.doc);
+          const review = await checkAssembly(pair.doc, evaluate, { requireComplete: true });
+          assert.equal(review.verdict, 'fail');
+          assert.ok(review.findings.some(f => f.code === 'PARTS_MEET' && f.entities?.includes('p1') && f.entities.includes('p2')));
+          assert.deepEqual(host.acceptedBytes, original);
+          assert.deepEqual(host.snapshot, record);
+          assert.deepEqual(readFileSync(join(dir, 'run.json')), ledger);
+          assert.deepEqual(host.snapshot.state.tasks.map(t => t.phase), ['awaiting-decision', 'awaiting-decision']);
+          assert.equal(opened.doc.history?.filter(e => e.kind === 'accept').length ?? 0, 0);
+          assert.throws(() => TaskRunStore.readTaskCheckpoint(dir), /committed task/);
+        }
+        if (action === 'stop') host.control('stop-before-approval', 'stop', trusted());
+        if (action === 'stale') pins[1].receiptDigest = 'f'.repeat(64);
+        const decision = host.decidePair('pair', pins, action !== 'reject', trusted());
+        if (action === 'stop during approval') {
+          assert.ok(host.snapshot.pending);
+          host.control('stop-during-approval', 'stop', trusted());
+        }
+        const out = await decision;
+        assert.equal(out.code, action === 'reject' ? 'RUN_REJECTED' : action === 'conflict' ? 'TASK_NATIVE_GATE' : action === 'stop during approval' ? 'RUN_DECISION_MOVED' : 'RUN_DECISION_STALE');
+        assert.deepEqual(host.snapshot.accepted, record.accepted);
+        assert.deepEqual(host.snapshot.commits, []);
+        assert.equal(host.snapshot.pending, undefined);
+        if (action === 'reject' || action.startsWith('stop')) assert.ok(host.snapshot.state.tasks.every(task => task.phase === 'cancelled'));
+      }, 8, source, fixtureLimits, plan);
+    });
+  }
+
   test('D624 fills the first free host slot and reports outcomes in selection order', { timeout: 15000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'barocss-three-workers-'));
     const source = threeOccurrenceDoc(), ids = ['p1', 'p2', 'p3'];

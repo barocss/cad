@@ -1,3 +1,4 @@
+import { pairedCandidateReview, isReceipt, type CandidateReviewReceipt } from './taskCandidateReview';
 import type { TaskRunCheckpointRequest } from '../chat/taskRunOffer';
 import { modelHash } from '@barocss/cad-model/chat/spec';
 import { isCurrentRequirement, type RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
@@ -13,6 +14,7 @@ import { approvedRequirementComparison, compareApprovedRequirements } from '@bar
 
 export interface NativeRef { sha256: string; modelDigest: string }
 export interface TaskCheckpoint {
+  pair?: CandidateReviewReceipt[];
   runId: string;
   revision: number;
   taskId: string;
@@ -26,6 +28,7 @@ export interface TaskCheckpoint {
   accepted: NativeRef;
 }
 export interface CheckpointReview {
+  companion?: CheckpointReview;
   localRun?: TaskRunCheckpointRequest;
   taskId: string;
   revision: number;
@@ -51,7 +54,8 @@ const refusal = (error: string) => ({ error });
 const active = () => true;
 
 function isCheckpoint(value: unknown): value is TaskCheckpoint {
-  if (!isObj(value) || Object.keys(value).length !== 11 || !isObj(value.scope) || Object.keys(value.scope).length !== 3 || !isObj(value.plan)) return false;
+  if (!isObj(value) || Object.keys(value).length !== ('pair' in value ? 12 : 11) ||
+      ('pair' in value && !(Array.isArray(value.pair) && value.pair.length === 2 && value.pair.every(isReceipt))) || !isObj(value.scope) || Object.keys(value.scope).length !== 3 || !isObj(value.plan)) return false;
   const { scope } = value;
   return id(value.runId) && typeof value.revision === 'number' && Number.isSafeInteger(value.revision) && value.revision > 0 &&
     id(value.taskId) && id(value.operationId) && sha(value.specRevision) && sha(value.candidateDigest) && id(value.proposalId) &&
@@ -115,6 +119,19 @@ export async function readTaskCheckpoint(bytes: Uint8Array, current: () => boole
   if (!comparison || comparison.proposal !== receipt.proposalId || !comparison.scopes.some(scope => scope.id === part))
     return refusal('The saved approval does not match the worker checkpoint.');
   const proposal = accepted.doc.proposals!.find(item => item.id === receipt.proposalId)!;
+  if (receipt.pair) {
+    try {
+      const [first, second] = receipt.pair;
+      const pair = pairedCandidateReview(first, second, before.doc);
+      if (first.runId !== receipt.runId || first.submission.taskId !== receipt.taskId || first.candidateDigest !== receipt.candidateDigest ||
+          first.submission.specRevision !== receipt.specRevision || canonical(first.plan) !== canonical(receipt.plan) ||
+          canonical(first.scope) !== canonical(receipt.scope) || canonical(pair.ops) !== canonical(proposal.ops) ||
+          proposal.title !== pair.title || proposal.decided?.model_hash !== modelHash(accepted.doc) ||
+          requirementEvidenceRevision(pair.doc) !== comparison.revisions.after)
+        return refusal('The saved approval differs from the reviewed pair.');
+      return { doc: accepted.doc, receipt, comparison };
+    } catch { return refusal('The two isolated candidates cannot be reconstructed.'); }
+  }
   const previous = taskTarget(before.doc, task), next = taskTarget(accepted.doc, task);
   if ('error' in previous || 'error' in next) return refusal('The worker checkpoint target is outside the supported task scope.');
   const edit = taskDimensionEdit(before.doc, task, previous, next.value);
@@ -131,26 +148,36 @@ export async function readTaskCheckpoint(bytes: Uint8Array, current: () => boole
 export async function verifyTaskCheckpoint(checkpoint: NonNullable<Awaited<ReturnType<typeof readTaskCheckpoint>>>,
   evaluate: Evaluate, current: () => boolean) {
   if ('error' in checkpoint) return checkpoint;
-  const { comparison, receipt } = checkpoint, part = receipt.scope.occurrence;
-  const result = await compareApprovedRequirements(comparison, part, async doc => current() ? evaluate(doc) : null);
-  if (!current()) return null;
-  if ('error' in result) return result;
-  const approved = result.after, rows = approved?.evidence.filter(row => row.requirement?.hard) ?? [];
-  if (!approved || !rows.length || rows.some(row => !isCurrentRequirement(row, part, comparison.revisions.after) || row.result.verdict !== 'pass'))
-    return refusal('The accepted task requirements did not pass the current native checks.');
+  const { comparison, receipt } = checkpoint;
+  const { revision, proposalId } = receipt;
+  const approvalAt = checkpoint.doc.proposals?.find(proposal => proposal.id === proposalId)?.decided?.at;
+  if (!approvalAt) return refusal('The approved decision is missing.');
+  const members = receipt.pair?.map(r => ({ taskId: r.submission.taskId, scope: r.scope })) ?? [receipt];
+  const reviews: CheckpointReview[] = [];
+  let checks = 0;
+  for (const { taskId, scope } of members) {
+    const part = scope.occurrence;
+    const result = await compareApprovedRequirements(comparison, part, async doc => current() ? evaluate(doc) : null);
+    if (!current()) return null;
+    if ('error' in result) return result;
+    const approved = result.after, rows = approved?.evidence.filter(row => row.requirement?.hard) ?? [];
+    if (!approved || !rows.length || rows.some(row => !isCurrentRequirement(row, part, comparison.revisions.after) || row.result.verdict !== 'pass'))
+      return refusal('The accepted task requirements did not pass the current native checks.');
+    const instance = checkpoint.doc.instances?.find(instance => instance.id === part);
+    if (!instance) return refusal('The approved occurrence is missing.');
+    const kind = scope.field === 'diameter' ? 'hole' : scope.field === 'height' ? 'extrude' : 'sketch';
+    const occurrence: CheckpointReview['occurrence'] = { feature: scope.feature,
+      kind, definition: instance.part, pattern: instance.pattern, approvalAt };
+    reviews.push({ taskId, revision, proposalId, occurrence, before: result.before, approved });
+    checks += rows.length;
+  }
   if (receipt.plan.protectedOccurrences) {
     const protection = await verifyProtectedTaskChecks(checkpoint.doc, receipt.plan.protectedOccurrences,
       doc => current() ? evaluate(doc) : Promise.resolve(null));
     if (!current()) return null;
     if (protection) return refusal(protection.error.message);
   }
-  const { taskId, revision, proposalId, scope } = receipt;
-  const instance = checkpoint.doc.instances?.find(instance => instance.id === part);
-  const approvalAt = checkpoint.doc.proposals?.find(proposal => proposal.id === proposalId)?.decided?.at;
-  if (!instance || !approvalAt) return refusal('The approved occurrence or decision is missing.');
-  const kind = scope.field === 'diameter' ? 'hole' : scope.field === 'height' ? 'extrude' : 'sketch';
-  const occurrence: CheckpointReview['occurrence'] = { feature: scope.feature,
-    kind, definition: instance.part, pattern: instance.pattern, approvalAt };
-  const review: CheckpointReview = { taskId, revision, proposalId, occurrence, before: result.before, approved };
-  return { ...checkpoint, checks: rows.length, review };
+  const [review, companion] = reviews;
+  if (companion) review.companion = companion;
+  return { ...checkpoint, checks, review };
 }

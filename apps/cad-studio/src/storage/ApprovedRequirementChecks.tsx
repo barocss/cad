@@ -243,6 +243,15 @@ function checkpointVerdict(report: RequirementEvidence, row?: EvidenceRow) {
 export function CheckpointApprovalChecks({ review, historical = false, working }: {
   review: CheckpointReview; historical?: boolean; working?: RequirementEvidence;
 }) {
+  return <>
+    <CheckpointScopeChecks review={review} historical={historical} working={working} />
+    {review.companion && <CheckpointScopeChecks review={review.companion} historical={historical} />}
+  </>;
+}
+
+function CheckpointScopeChecks({ review, historical, working }: {
+  review: CheckpointReview; historical: boolean; working?: RequirementEvidence;
+}) {
   const { before, approved, taskId, revision, proposalId } = review;
   const previous = new Map(before.evidence.map(row => [row.requirement?.id, row]));
   const current = new Map(working?.evidence.map(row => [row.requirement?.id, row]));

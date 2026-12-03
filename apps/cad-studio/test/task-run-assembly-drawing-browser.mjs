@@ -8,6 +8,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { createFlow, sha256 } from './flow-helper.mjs';
 import { taskRunStudioApprovalFlow } from './task-run-studio-approval-flow.mjs';
 
+const paired = process.argv[3] === '--pair';
 const output = resolve(process.argv[2]);
 assert.ok(relative(resolve(import.meta.dirname, '../../..'), output).startsWith('..' + sep));
 const port = createServer().listen(0, '127.0.0.1');
@@ -105,18 +106,18 @@ def pt(l,i):
     return (round(float(l.attrib['x'+i])-left,4),round(bottom-float(l.attrib['y'+i]),4))
 edges={tuple(sorted((pt(l,'1'),pt(l,'2')))) for l in lines}
 want=set()
-for x,w,h in [(0,28,height),(45,12,3)]:
+for x,w,h in [(0,28,height),(45,12,gauge)]:
     corners=[(x,0),(x+w,0),(x+w,h),(x,h)]
     want.update(tuple(sorted((corners[i-1],corners[i]))) for i in range(4))
 assert edges==want, (edges,want)
-print(json.dumps({'status':'PASS','frontEdges':len(edges),'riserMm':height,'volumesMm3':[28*14*height,288]}))
+print(json.dumps({'status':'PASS','frontEdges':len(edges),'riserMm':height,'volumesMm3':[28*14*height,96*gauge]}))
 `,
 });
 
 const button = name => f.page.getByRole('button', { name, exact: true });
 const openFile = (name, buffer) => f.page.getByLabel('Model file', { exact: true }).setInputFiles({name, mimeType:'application/octet-stream', buffer});
 
-async function readStage(label, doc, height) {
+async function readStage(label, doc, height, gauge = 3) {
   f.phase = label;
   await f.same(doc);
   const placed = await f.page.waitForFunction(h => {
@@ -125,7 +126,7 @@ async function readStage(label, doc, height) {
   }, height);
   const rows = await placed.jsonValue();
   assert.deepEqual(rows.map(({id,min,max}) => ({id,min,max})), [
-    {id:'p1',min:[0,0,0],max:[28,14,height]}, {id:'p2',min:[45,0,0],max:[57,8,3]},
+    {id:'p1',min:[0,0,0],max:[28,14,height]}, {id:'p2',min:[45,0,0],max:[57,8,gauge]},
   ]);
   const stageStart = performance.now();
   const facts = await f.inspect(label + '-native', doc);
@@ -135,7 +136,7 @@ async function readStage(label, doc, height) {
   const file = join(output, label + '.svg');
   await download.saveAs(file);
   const svg = await readFile(file, 'utf8');
-  await f.runOracle({height, facts, svg}, label);
+  await f.runOracle({height, gauge, facts, svg}, label);
   await f.snapshot(label + '-drawing');
   await button('Design').click();
   f.report.observations.push({stage:label, nativeAndDrawingMs:performance.now() - stageStart, svgSHA256:sha256(svg)});
@@ -173,6 +174,10 @@ await f.run(async () => {
     await writeFile(join(output, 'held-run.json'), originalLedger);
     assert.equal(initial.accepted.sha256,sha256(saved));
     assert.deepEqual(initial.commits,[]);
+    if (paired) {
+      assert.equal(initial.accepted.sha256,'2cf39456304a4fa0f93cf315a4e0d710c912a1cf8583e80d1f1bac05b9882c3c');
+      assert.equal(initial.state.specRevision,'70a6cc5a0dfea3083ba080088e3f7948d8a7a4503d90076672a63c98c7ac5b81');
+    }
     assert.deepEqual(initial.state.tasks.map(task => task.candidate.geometry.volumeMm3),[2352,384]);
     for (const task of launch.tasks) {
       assert.equal(task.phase, 'awaiting-decision');
@@ -196,18 +201,40 @@ await f.run(async () => {
     assert.deepEqual(await readFile(ledger), originalLedger);
     await openFile('riser.bcad-task',bytes);
     const row = f.page.getByRole('region',{name:'Reopened task run',exact:true});
-    await taskRunStudioApprovalFlow({f,row,launch,source,saved,bytes,openFile});
+    if (paired) {
+      await row.getByRole('button', {name:'Review both candidates'}).click();
+      const review = f.page.getByRole('region', {name:'Worker candidate review'});
+      for (const line of ['Task p1 · p1/n1', 'Height · 5 mm → 6 mm', 'Task p2 · p2/n1', 'Height · 3 mm → 4 mm'])
+        await review.getByText(line, {exact:true}).waitFor();
+      await f.same(source);
+      assert.deepEqual(await readFile(ledger),originalLedger);
+      await f.snapshot('joint-review');
+      const [response] = await Promise.all([f.page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/approve')),
+        review.getByRole('button', {name:'Approve both candidates'}).click()]);
+      assert.equal(response.status(),200,await response.text());
+      const status = await response.json();
+      assert.deepEqual(status.tasks.map(t => t.phase),['completed','completed']);
+      const after = JSON.parse(await readFile(ledger,'utf8')).record;
+      assert.equal(after.commits.length,1);
+      assert.deepEqual(after.commits[0].pair.map(r => r.candidateDigest),initial.state.tasks.map(t => t.candidate.candidateDigest));
+      assert.equal(after.commits[0].from.sha256,sha256(saved));
+      await row.getByRole('button',{name:'Open approved checkpoint'}).click();
+      await f.page.waitForFunction(() => window.__studioDoc?.instances?.every((p,i) => p.doc.nodes[1].height === [6,4][i]));
+    } else await taskRunStudioApprovalFlow({f,row,launch,source,saved,bytes,openFile});
     const accepted = await f.doc();
     const expected = structuredClone(source.instances);
     expected[0].doc.nodes[1].height = 6;
+    const gauge = paired ? 4 : 3;
+    expected[1].doc.nodes[1].height = gauge;
     assert.deepEqual(accepted.instances,expected);
     assert.deepEqual(accepted.drawing,source.drawing);
     assert.equal(accepted.history.filter(event => event.kind === 'accept').length,1);
     const record = await readFile(ledger);
-    await readStage('approved',accepted,6);
+    await readStage('approved',accepted,6,gauge);
     const native = await f.save('approved-riser');
+    assert.equal(sha256(await readFile(native.file)), JSON.parse(record).record.accepted.sha256);
     await f.freshOpen(native.file,accepted,'fresh-approved-assembly');
-    await readStage('reopened',accepted,6);
+    await readStage('reopened',accepted,6,gauge);
 
     f.phase = 'Edit the same driving extrusion in the reopened riser';
     await f.page.locator('.ol.instance').filter({hasText:'Mounting riser'}).click();
@@ -227,13 +254,13 @@ await f.run(async () => {
     assert.deepEqual(edited.instances,expected);
     assert.deepEqual(edited.drawing,source.drawing);
     assert.deepEqual(edited.history,accepted.history);
-    await readStage('reedited',edited,8);
+    await readStage('reedited',edited,8,gauge);
     const finalFile = await f.save('reedited-riser');
     await f.freshOpen(finalFile.file, edited, 'fresh-reedited-assembly');
     assert.deepEqual(await readFile(ledger),record);
     assert.deepEqual(await readFile(join(output,'source.bcad')),saved);
     f.report.observations.push({wallMs:performance.now()-started,baselineSHA256:sha256(saved),
-      savedSHA256:sha256(await readFile(native.file)),approval:'Desktop test clicked Approve candidate once'});
+      savedSHA256:sha256(await readFile(native.file)),approval:paired ? 'Desktop automation clicked Approve both candidates once' : 'Desktop test clicked Approve candidate once'});
   } finally {
     chat.kill();
     await closed;
