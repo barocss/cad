@@ -1,4 +1,4 @@
-import { completeFaceBoundary } from '../app/faceProfile';
+import { completeFaceBoundary } from '../engine/faceBoundary';
 import type { BodyResult } from '../engine/evaluate';
 import { segmentDistance, signedArea } from '../engine/geom2';
 
