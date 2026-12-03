@@ -16,6 +16,7 @@ import type { PlacedBodyMap, usePlacedBodyEvaluation } from '../usePlacedBodyEva
 
 export interface UseStudioRobotMotionParams {
   doc: StudioDoc;
+  docGeneration: number;
   bodies: BodyResult[];
   instanceBodies: PlacedBodyMap;
   instanceSources: ReturnType<typeof usePlacedBodyEvaluation>['instanceSources'];
@@ -36,6 +37,7 @@ export interface UseStudioRobotMotionParams {
  */
 export function useStudioRobotMotion({
   doc,
+  docGeneration,
   bodies,
   instanceBodies,
   instanceSources,
@@ -143,7 +145,7 @@ export function useStudioRobotMotion({
     return workspace.voxels.map(v => ({ at: v.c as Vec3, t: best > 0 ? v.w / best : 0 }));
   }, [workspace]);
 
-  const explodeStore = useMemo(() => createValueStore(0), []);
+  const explodeStore = useMemo(() => createValueStore(0), [docGeneration]);
   const explode = useStoreValue(explodeStore, posesInApp);
   const setExplode = explodeStore.set;
   const exploded = useSyncExternalStore(explodeStore.subscribe, () => explodeStore.get() !== 0);

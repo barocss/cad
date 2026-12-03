@@ -169,17 +169,17 @@ export function useAssemblyStepReview({
     return clearPlaybackTimer;
   }, [playing, shown, index, steps.length, repeat, speed, docGeneration, workerSession, clearPlaybackTimer, workerSessionNow, opening]);
 
-  const explodeBefore = useRef<number | null>(null);
+  const explodeBefore = useRef<{ store: typeof explodeStore; value: number } | null>(null);
   const stepExplode = display?.explode;
   useEffect(() => {
     if (stepExplode === undefined) {
       if (explodeBefore.current !== null) {
-        explodeStore.set(explodeBefore.current);
+        explodeBefore.current.store.set(explodeBefore.current.value);
         explodeBefore.current = null;
       }
       return;
     }
-    if (explodeBefore.current === null) explodeBefore.current = explodeStore.get();
+    if (explodeBefore.current?.store !== explodeStore) explodeBefore.current = { store: explodeStore, value: explodeStore.get() };
     explodeStore.set(stepExplode);
   }, [explodeStore, stepExplode]);
 
