@@ -47,3 +47,20 @@ test('the hold is stable: an unchanged state returns the same object (no extra r
   const b = holdHudPreview(a, cmd, ctx, 'busy', true, 10);
   assert.equal(holdHudPreview(b, cmd, ctx, 'busy', true, 20), b);
 });
+
+test('one shared held store per command store; it follows the command and falls back to the real state for another command', async () => {
+  const { createValueStore } = await import('../src/state/valueStore');
+  const { heldPreviewOf, presentedPreview } = await import('../src/state/heldPreview');
+  type A = import('../src/app/commandState').Active;
+  const a = { cmd, ctx, values: {}, preview: 'ok' } as unknown as A;
+  const store = createValueStore<A | null>(a);
+  const held = heldPreviewOf(store);
+  assert.equal(heldPreviewOf(store), held, 'HUD and viewport callout read the same store');
+  assert.equal(presentedPreview(a, held.get()), 'ok');
+  // (No pointer held in this runtime: a busy is presented at once.)
+  const busy = { ...a, preview: 'busy' } as A; store.set(busy);
+  assert.equal(presentedPreview(busy, held.get()), 'busy');
+  const other = { ...a, cmd: { id: 'hole' }, preview: 'error' } as unknown as A;
+  assert.equal(presentedPreview(other, held.get()), 'error', 'a hold of another command is never applied');
+  store.set(null); assert.equal(held.get(), null);
+});

@@ -7,6 +7,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Active } from './commandState';
 import type { FeatureFailure } from './failedFeature';
 import type { ValueStore } from '../state/valueStore';
+import { heldPreviewOf, presentedPreview } from '../state/heldPreview';
 import type { ChatOutboxMessage } from '../ui/ChatPanel';
 import {
   buildDiagnosticAiHandoff,
@@ -52,9 +53,12 @@ export function useFeatureDiagnostic({
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
   useEffect(() => {
+    // (The presented preview, shared with the HUD: a handle drag's per-move busy keeps the refusal shown, not
+    // mounting and unmounting the callout on every move.)
+    const held = heldPreviewOf(activeStore);
     const sync = () => {
       const a = activeStore.get();
-      const next: CapturedHudError | null = a?.preview === 'error' && a.error
+      const next: CapturedHudError | null = a && presentedPreview(a, held.get()) === 'error' && a.error
         ? { error: a.error, commandId: a.cmd.id, values: a.values, selection: a.ctx.selection, owner: a }
         : null;
       setHudError(prev => {
@@ -66,7 +70,8 @@ export function useFeatureDiagnostic({
       });
     };
     sync();
-    return activeStore.subscribe(sync);
+    const offActive = activeStore.subscribe(sync), offHeld = held.subscribe(sync);
+    return () => { offActive(); offHeld(); };
   }, [activeStore]);
 
   const errorKey = hudError
