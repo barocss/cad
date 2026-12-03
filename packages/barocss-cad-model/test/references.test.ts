@@ -308,6 +308,38 @@ test('Open holds a retired line in a terminal two-edge constant Fillet without r
   assert.deepEqual(await verifyReferences(accepted, await bodiesOf(accepted), evaluate), { doc: accepted, changes: [], problems: [] });
 });
 
+test('a replaced sketch side leaves both affected edges of a four-edge Fillet pending', async () => {
+  const stock = rectanglePart(80, 40, 10);
+  const sketch = stock.nodes[0];
+  assert.ok(sketch.kind === 'sketch' && sketch.profile === 'rectangle');
+  sketch.sideTags = { outer: ['e1', 'e2', 'e3', 'e4'] };
+  const edges = [
+    'n1.side[e1]|n1.side[e4]', 'n1.side[e2]|n1.side[e3]',
+    'n1.side[e1]|n1.side[e2]', 'n1.side[e3]|n1.side[e4]',
+  ];
+  const source = captureSignatures(withNode(stock, {
+    kind: 'fillet', parent: { node: 1, side: 'solid' }, edges, radius: 2,
+  }), await bodiesOf(stock));
+  const changed = structuredClone(source);
+  const profile = changed.nodes[0];
+  assert.ok(profile.kind === 'sketch' && profile.profile === 'rectangle' && profile.sideTags);
+  profile.sideTags.outer[0] = 'e5';
+  const review = await verifyReferences(changed, [], evaluate);
+  assert.deepEqual(review.changes, []);
+  const first = 'n1.side[e4]|n1.side[e5]', second = 'n1.side[e2]|n1.side[e5]';
+  assert.deepEqual(review.problems.map(p => [p.name, p.candidates]), [[edges[0], [first]], [edges[2], [second]]]);
+  const [a, b] = review.problems;
+  const partial = await confirmReference(review.doc, a.index, await bodiesOf(review.doc), evaluate, first, undefined, b);
+  const pending = partial.nodes[2];
+  assert.ok(pending.kind === 'fillet' && pending.held && pending.suppressed);
+  assert.deepEqual(pending.edges, [first, edges[1], edges[2], edges[3]]);
+  const done = await confirmReference(partial, b.index, await bodiesOf(partial), evaluate, second);
+  const finish = done.nodes[2];
+  assert.ok(finish.kind === 'fillet' && !finish.held && !finish.suppressed);
+  assert.deepEqual(finish.edges, [first, edges[1], second, edges[3]]);
+  assert.deepEqual(await verifyReferences(done, await bodiesOf(done), evaluate), { doc: done, changes: [], problems: [] });
+});
+
 test('Open holds a retired line in a two-edge constant Fillet before a downstream Through Hole', async () => {
   const stock = rectanglePart(80, 40, 10);
   const [sketch, extrude] = stock.nodes;
