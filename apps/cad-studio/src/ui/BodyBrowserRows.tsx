@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type Dispatch, type SetStateAction, type MouseEvent, type PointerEventHandler } from 'react';
+import { useCallback, useMemo, type Dispatch, type SetStateAction, type MouseEvent, type PointerEventHandler } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -7,8 +7,9 @@ import { bodyName, bodySteps, lastFeature, lookOf, withLook } from '@barocss/cad
 import { emptySel } from '../app/studioConstants';
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
-import { OUTLINER_ROW_HEIGHT_PX, useContainerVirtualWindow, VIRTUALIZATION_THRESHOLD } from './useVirtualWindow';
-interface BodyBrowserRowsProps {
+import { ModelTree } from './modelTree/ModelTree';
+import { flattenModelTree, type ModelTreeRow } from './modelTree/modelTreeModel';
+export interface BodyBrowserRowsProps {
   model: { doc: StudioDoc; evaluated: StudioDoc; namesDoc: StudioDoc; bodies: BodyResult[]; fresh: boolean; busy: boolean };
   selection: Selection;
   registerBodyRow?(key: string, row: HTMLButtonElement | null): void | (() => void);
@@ -18,8 +19,12 @@ interface BodyBrowserRowsProps {
     openBodyMenu?(event: MouseEvent<HTMLButtonElement>, bodyIndex: number, title: string): void;
     rememberFocus: PointerEventHandler<HTMLButtonElement>; editRepair(index: number): Promise<void> };
 }
-/** Body rows and their feature lists; row state survives Browser visibility changes in App. */
-export function BodyBrowserRows({ model, selection, rows, changes, registerBodyRow }: BodyBrowserRowsProps) {
+/**
+ * The body rows' renderers, one call per flattened tree row (modelTree/modelTreeModel.ts): a body row and a feature-step
+ * row are separate rows so a body with many steps virtualizes like any other list. Row state survives Browser
+ * visibility changes in App.
+ */
+export function useBodyRowRenderers({ model, selection, rows, changes, registerBodyRow }: BodyBrowserRowsProps) {
   const { doc, evaluated, namesDoc, bodies, fresh, busy } = model;
   const { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes } = rows;
   const { commit, commitVisibility, setSelection, setDirectSel, setInstanceSel, editFeature, openBodyMenu, rememberFocus, editRepair } = changes;
@@ -41,21 +46,8 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
   const expandedSet = useMemo(() => new Set(expanded), [expanded]);
   const selectedSet = useMemo(() => new Set(selectedBodies(selection)), [selection]);
   const highlightedNodeSet = useMemo(() => new Set(highlightedNodes ?? []), [highlightedNodes]);
-  const virtualized = bodies.length > VIRTUALIZATION_THRESHOLD;
-  const rowHeights = useMemo(() => {
-    if (!virtualized) return [];
-    const heights = new Array<number>(bodies.length);
-    for (let i = 0; i < bodies.length; i++) {
-      const b = bodies[i];
-      if (!fresh || !expandedSet.has(b.key)) {
-        heights[i] = OUTLINER_ROW_HEIGHT_PX;
-      } else {
-        heights[i] = OUTLINER_ROW_HEIGHT_PX * (1 + bodySteps(evaluated.nodes, refOf(b).node).length);
-      }
-    }
-    return heights;
-  }, [virtualized, bodies, fresh, expandedSet, evaluated.nodes]);
-  const { anchorRef, range } = useContainerVirtualWindow(virtualized, rowHeights);
+  const stepsOf = useCallback((i: number) => bodySteps(evaluated.nodes, refOf(bodies[i]).node), [evaluated.nodes, bodies]);
+  const setOpen = useCallback((key: string, open: boolean) => setExpanded(x => open ? (x.includes(key) ? x : [...x, key]) : x.filter(k => k !== key)), [setExpanded]);
 
   const renderBodyRow = (b: BodyResult, i: number) => {
     if (!fresh) {
@@ -72,8 +64,8 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
     const name = bodyName(doc, b), last = lastFeature(doc, b);
     const fullLabel = last ? `${name} · ${last}` : name;
     const opacityPct = look.opacity !== undefined && look.opacity < 1 ? Math.round(look.opacity * 100) : null;
-    return <Fragment key={b.key}><div className={'ol-row' + (sel ? ' sel' : '') + (hasHighlightedStep ? ' has-param-reader' : '') + (look.hidden ? ' hidden-obj' : '') + (look.ghost ? ' ghost-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
-      <button className="ol-caret" aria-label={open ? 'Hide its features' : 'Show its features'} disabled={steps.length < 2} onClick={() => setExpanded(x => open ? x.filter(k => k !== b.key) : [...x, b.key])}><Icon name={open ? 'expand_more' : 'chevron_right'} small /></button>
+    return <div className={'ol-row' + (sel ? ' sel' : '') + (hasHighlightedStep ? ' has-param-reader' : '') + (look.hidden ? ' hidden-obj' : '') + (look.ghost ? ' ghost-obj' : '')} onMouseEnter={() => setRowHover(i)} onMouseLeave={() => setRowHover(h => h === i ? null : h)}>
+      <button className="ol-caret" aria-label={open ? 'Hide its features' : 'Show its features'} disabled={steps.length < 2} onClick={() => setOpen(b.key, !open)}><Icon name={open ? 'expand_more' : 'chevron_right'} small /></button>
       <button className="ol-eye" aria-label={look.hidden ? 'Show body' : 'Hide body'} data-tip={look.hidden ? 'Show' : 'Hide'}
         onClick={() => { if (!commitVisibility(withLook(doc, b, { hidden: !look.hidden }))) return; if (!look.hidden) setSelection(emptySel); }}><Icon name={look.hidden ? 'visibility_off' : 'visibility'} small /></button>
       <button className={'ol-eye' + (look.ghost ? ' on' : '')} aria-label={look.ghost ? `Disable ghost on ${name}` : `Ghost pass-through ${name}`} aria-pressed={!!look.ghost} data-tip={look.ghost ? 'Disable ghost' : 'Ghost pass-through'}
@@ -95,36 +87,51 @@ export function BodyBrowserRows({ model, selection, rows, changes, registerBodyR
       {opacityPct !== null && <span className="ol-opacity" title="Body opacity">{opacityPct}%</span>}
       {meshBadges(i, b, steps)}
     </div>
-    {open && steps.map(k => {
-      const stepLabel = featureLabel(evaluated.nodes[k], k, evaluated.nodes);
-      const isReader = highlightedNodeSet.has(k);
-      return <button key={k} data-node-index={k} data-param-reader={isReader ? 'true' : undefined} className={'ol ol-step' + (editNode === k ? ' sel' : '') + (isReader ? ' param-reader-highlight' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)} title={stepLabel}>
-        <Icon name={iconFor(evaluated.nodes[k])} small /><span className="ol-label">{stepLabel}</span></button>;
-    })}
-    </Fragment>;
   };
 
-  if (!virtualized) {
-    return <>
-      {bodies.length > 0 && <div className="ol-head">Bodies</div>}
-      {bodies.map((b, i) => renderBodyRow(b, i))}
-    </>;
-  }
+  const renderStep = (i: number, k: number) => {
+    const stepLabel = featureLabel(evaluated.nodes[k], k, evaluated.nodes);
+    const isReader = highlightedNodeSet.has(k);
+    return <button data-node-index={k} data-param-reader={isReader ? 'true' : undefined} className={'ol ol-step' + (editNode === k ? ' sel' : '') + (isReader ? ' param-reader-highlight' : '')} onPointerDown={rememberFocus} onClick={event => editFeature(k, i, event)} title={stepLabel}>
+      <Icon name={iconFor(evaluated.nodes[k])} small /><span className="ol-label">{stepLabel}</span></button>;
+  };
 
-  const visibleRows: ReturnType<typeof renderBodyRow>[] = [];
-  for (let i = range.startIndex; i < range.endIndex; i++) visibleRows.push(renderBodyRow(bodies[i], i));
-  if (fresh && renaming !== null) {
-    const renameIdx = bodies.findIndex(b => b.key === renaming);
-    if (renameIdx >= 0 && (renameIdx < range.startIndex || renameIdx >= range.endIndex)) {
-      visibleRows.push(renderBodyRow(bodies[renameIdx], renameIdx));
-    }
-  }
+  return {
+    renderBody: (i: number) => renderBodyRow(bodies[i], i),
+    renderStep,
+    stepsOf,
+    /** The caret's rule: a body with fewer than two steps does not open. */
+    expandable: (i: number) => fresh && stepsOf(i).length >= 2,
+    setOpen,
+    expandedSet,
+    renaming,
+  };
+}
 
-  return <>
-    <div className="ol-head">Bodies</div>
-    <div ref={anchorRef} data-virtual-list="bodies" data-virtual-total={bodies.length} style={{ height: 0, overflow: 'hidden' }} aria-hidden="true" />
-    {range.topSpacerPx > 0 && <div style={{ height: range.topSpacerPx, flex: 'none' }} aria-hidden="true" />}
-    {visibleRows}
-    {range.bottomSpacerPx > 0 && <div style={{ height: range.bottomSpacerPx, flex: 'none' }} aria-hidden="true" />}
-  </>;
+export type BodyRowRenderers = ReturnType<typeof useBodyRowRenderers>;
+
+/** Render a flattened body / body-step / bodies-head row. */
+export function renderBodyTreeRow(r: BodyRowRenderers, row: ModelTreeRow) {
+  const { data } = row;
+  if (data.kind === 'head') return <div className="ol-head">Bodies</div>;
+  if (data.kind === 'body') return r.renderBody(data.bodyIndex);
+  if (data.kind === 'body-step') return r.renderStep(data.bodyIndex, data.node);
+  return null;
+}
+
+const NONE: readonly never[] = [];
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+/** The body rows alone (as their own virtualized tree); the Studio panel renders them inside the unified ModelBrowser tree. */
+export function BodyBrowserRows(props: BodyBrowserRowsProps) {
+  const r = useBodyRowRenderers(props);
+  const { bodies, fresh } = props.model;
+  const rows = useMemo(() => flattenModelTree({
+    bodies, fresh, expandedBodies: r.expandedSet, bodySteps: r.stepsOf,
+    planes: NONE, sketches: NONE, skeletons: NONE, instances: NONE, openPaths: NO_PATHS, singleSelectedInstance: null, cuts: NONE, direct: NONE,
+  }), [bodies, fresh, r.expandedSet, r.stepsOf]);
+  const pinned = useMemo(() => (props.rows.renaming ? [`body:${props.rows.renaming}`] : []), [props.rows.renaming]);
+  return <ModelTree label="Bodies" rows={rows} pinnedKeys={pinned} renderRow={row => renderBodyTreeRow(r, row)}
+    expandableOf={row => (row.data.kind === 'body' ? r.expandable(row.data.bodyIndex) : undefined)}
+    onExpand={(row, expand) => { if (row.data.kind !== 'body' || !r.expandable(row.data.bodyIndex)) return false; r.setOpen(row.data.bodyKey, expand); return true; }} />;
 }

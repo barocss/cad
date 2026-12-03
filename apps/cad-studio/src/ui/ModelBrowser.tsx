@@ -1,16 +1,19 @@
-import { Profiler, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { Profiler, useCallback, useMemo, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { constructionPlaneIndices } from '@barocss/cad-model/engine';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { BODY_REVEAL_SCOPE } from '../app/bodyBrowserReveal';
 import { NO_CUTS, NO_INSTANCES } from '../app/studioConstants';
 import type { useBrowserActions } from '../app/useBrowserActions';
 import { onBlockRender } from '../devRenders';
-import { BodyBrowserRows } from './BodyBrowserRows';
+import { renderBodyTreeRow, useBodyRowRenderers, type BodyBrowserRows } from './BodyBrowserRows';
 import { BodySelectionQuery } from './BodySelectionQuery';
-import { ConstructionPlaneBrowserRows, DirectBrowserRows, SkeletonBrowserRows, SketchBrowserRows } from './BrowserGeometryRows';
-import { OutlinerCuts } from './OutlinerCuts';
-import { OutlinerCanvases } from './OutlinerCanvases';
-import { OutlinerInstances } from './OutlinerInstances';
-import { OutlinerSectionViews } from './OutlinerSectionViews';
+import { ConstructionPlaneRow, DirectRow, SkeletonRow, SketchRow, type DirectBrowserRows, type SkeletonBrowserRows, type SketchBrowserRows } from './BrowserGeometryRows';
+import { CutRow, type OutlinerCuts } from './OutlinerCuts';
+import { CanvasesHead, CanvasRow } from './OutlinerCanvases';
+import { renderInstanceTreeRow, useInstanceRowState, type OutlinerInstances } from './OutlinerInstances';
+import { SectionViewAddRow, SectionViewRow, SectionViewsHead, useSectionViewsUi } from './OutlinerSectionViews';
+import { ModelTree } from './modelTree/ModelTree';
+import { flattenModelTree, type ModelTreeRow, type ModelTreeSection } from './modelTree/modelTreeModel';
 import type { NamedSectionViewsController } from '../state/useNamedSectionViews';
 import type { ReferenceCanvasesController } from '../state/useReferenceCanvases';
 import { iconFor } from './featureIcon';
@@ -57,18 +60,8 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
   const bodyRows = (
     <>
       <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
-      <BodyBrowserRows model={model} registerBodyRow={reveal.register} {...geometry.bodies} />
-      <ConstructionPlaneBrowserRows doc={doc} editNode={geometry.bodies.rows.editNode} locked={geometry.locked} onEdit={(index, event) => geometry.bodies.changes.editFeature(index, -1, event)} />
-      <SketchBrowserRows {...geometry.sketches} />
-      {geometry.skeletons && <SkeletonBrowserRows {...geometry.skeletons} />}
-      {!!doc.instances?.length && <div className="ol-head">Instances <span className="muted">{doc.instances.length}</span></div>}
-      <OutlinerInstances instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} iconFor={iconFor}
-        open={reveal.openPaths} onToggle={reveal.togglePath} registerRow={reveal.registerInstance} isolationAction={isolationAction} {...geometry.instances} />
-      {!!doc.assemblyCuts?.length && <div className="ol-head">Cuts <span className="muted">{doc.assemblyCuts.length}</span></div>}
-      <OutlinerCuts cuts={doc.assemblyCuts ?? NO_CUTS} instances={doc.instances ?? NO_INSTANCES} locked={geometry.locked} {...geometry.cuts} />
-      <DirectBrowserRows doc={doc} {...geometry.direct} />
-      {sectionViews && <OutlinerSectionViews sectionViews={sectionViews} locked={geometry.locked} />}
-      {referenceCanvases && <OutlinerCanvases controller={referenceCanvases} locked={geometry.locked} />}
+      <ModelTreeRows key={`model-tree:${generation}`} model={model} reveal={reveal} isolationAction={isolationAction} geometry={geometry} sectionViews={sectionViews} referenceCanvases={referenceCanvases}
+        label={embedded ? 'Model tree' : 'Browser'} />
       {children}
     </>
   );
@@ -102,4 +95,92 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
       {open && bodyRows}
     </aside>
   </Profiler>;
+}
+
+
+const NO_SKELETONS: readonly never[] = [];
+const NO_DIRECT: readonly never[] = [];
+const HEAD_LABELS: Record<Exclude<ModelTreeSection, 'sections' | 'canvases' | 'instances' | 'cuts'>, string> = {
+  bodies: 'Bodies', planes: 'Construction planes', sketches: 'Sketches', skeletons: 'Skeletons', direct: 'Curves and surfaces',
+};
+
+/**
+ * Every Model tree section as ONE flattened, virtualized tree (modelTree/modelTreeModel.ts + ModelTree.tsx). Each row
+ * is drawn by the section's own row component, so looks, labels, data attributes and behaviors are those of the
+ * per-section lists this replaces.
+ */
+function ModelTreeRows({ model, reveal, isolationAction, geometry, sectionViews, referenceCanvases, label }: Pick<ModelBrowserProps, 'model' | 'geometry' | 'sectionViews' | 'referenceCanvases'> & {
+  reveal: ModelBrowserProps['actions']['reveal'];
+  isolationAction: ModelBrowserProps['actions']['isolationAction'];
+  label: string;
+}) {
+  const { doc, bodies, fresh } = model;
+  const body = useBodyRowRenderers({ model, registerBodyRow: reveal.register, ...geometry.bodies });
+  const instances = doc.instances ?? NO_INSTANCES, cuts = doc.assemblyCuts ?? NO_CUTS;
+  const instanceSelection = geometry.instances.selection;
+  const instanceState = useInstanceRowState(instanceSelection);
+  const sectionUi = useSectionViewsUi(sectionViews);
+  const planes = useMemo(() => constructionPlaneIndices(doc.nodes), [doc.nodes]);
+  const skeletons = geometry.skeletons?.items ?? NO_SKELETONS;
+  const direct = doc.direct?.objects ?? NO_DIRECT;
+  const sketchReaders = useMemo(() => new Set(geometry.sketches.highlightedIndices ?? []), [geometry.sketches.highlightedIndices]);
+  const views = sectionViews?.views;
+  const rows = useMemo(() => flattenModelTree({
+    bodies, fresh, expandedBodies: body.expandedSet, bodySteps: body.stepsOf,
+    planes, sketches: geometry.sketches.indices, skeletons,
+    instances, openPaths: reveal.openPaths, singleSelectedInstance: instanceState.singleSelectedId,
+    cuts, direct, sectionViews: views && { views, adding: sectionUi.adding }, canvases: referenceCanvases?.canvases,
+  }), [bodies, fresh, body.expandedSet, body.stepsOf, planes, geometry.sketches.indices, skeletons, instances, reveal.openPaths,
+    instanceState.singleSelectedId, cuts, direct, views, sectionUi.adding, referenceCanvases?.canvases]);
+
+  const instanceProps = { instances, locked: geometry.locked, iconFor, open: reveal.openPaths, onToggle: reveal.togglePath, registerRow: reveal.registerInstance,
+    isolationAction, ...geometry.instances };
+  const renderRow = (row: ModelTreeRow): ReactNode => {
+    const { data } = row;
+    switch (data.kind) {
+      case 'head':
+        switch (data.section) {
+          case 'instances': return <div className="ol-head">Instances <span className="muted">{data.count}</span></div>;
+          case 'cuts': return <div className="ol-head">Cuts <span className="muted">{data.count}</span></div>;
+          case 'sections': return sectionViews ? <SectionViewsHead sectionViews={sectionViews} locked={geometry.locked} ui={sectionUi} /> : null;
+          case 'canvases': return referenceCanvases ? <CanvasesHead controller={referenceCanvases} locked={geometry.locked} /> : null;
+          default: return <div className="ol-head">{HEAD_LABELS[data.section]}</div>;
+        }
+      case 'body': case 'body-step': return renderBodyTreeRow(body, row);
+      case 'plane': return <ConstructionPlaneRow doc={doc} index={data.node} editNode={geometry.bodies.rows.editNode} locked={geometry.locked}
+        onEdit={(index, event) => geometry.bodies.changes.editFeature(index, -1, event)} />;
+      case 'sketch': return <SketchRow index={data.node} selected={geometry.sketches.selected} readers={sketchReaders} onPick={geometry.sketches.onPick} />;
+      case 'skeleton': return geometry.skeletons ? <SkeletonRow item={skeletons[data.itemIndex]} selected={geometry.skeletons.selected} onPick={geometry.skeletons.onPick}
+        onToggleHidden={geometry.skeletons.onToggleHidden} onEdit={geometry.skeletons.onEdit} /> : null;
+      case 'instance': case 'instance-nested': case 'instance-bearing': return renderInstanceTreeRow(instanceProps, instanceState, row);
+      case 'cut': return <CutRow cut={cuts[data.cutIndex]} instances={instances} locked={geometry.locked} {...geometry.cuts} />;
+      case 'direct': return <DirectRow doc={doc} object={direct[data.objectIndex]} {...geometry.direct} />;
+      case 'section-add': return sectionViews ? <SectionViewAddRow sectionViews={sectionViews} locked={geometry.locked} ui={sectionUi} /> : null;
+      case 'section-view': return sectionViews ? <SectionViewRow view={sectionViews.views[data.viewIndex]} sectionViews={sectionViews} locked={geometry.locked} ui={sectionUi} /> : null;
+      case 'canvas': return referenceCanvases ? <CanvasRow canvas={referenceCanvases.canvases[data.canvasIndex]} controller={referenceCanvases} locked={geometry.locked} /> : null;
+    }
+  };
+
+  // Inline editors stay mounted while scrolled away (their input owns focus and pending text).
+  const pinned = useMemo(() => [
+    ...(body.renaming ? [`body:${body.renaming}`] : []),
+    ...(sectionUi.adding ? ['section-add'] : []),
+    ...(sectionUi.editingId ? [`section:${sectionUi.editingId}`] : []),
+  ], [body.renaming, sectionUi.adding, sectionUi.editingId]);
+  const { setOpen, expandable } = body, { togglePath } = reveal;
+  const expandableOf = useCallback((row: ModelTreeRow) => (row.data.kind === 'body' ? expandable(row.data.bodyIndex) : undefined), [expandable]);
+  const onExpand = useCallback((row: ModelTreeRow, expand: boolean) => {
+    const { data } = row;
+    if (data.kind === 'body') {
+      if (!expandable(data.bodyIndex)) return false;
+      setOpen(data.bodyKey, expand);
+      return true;
+    }
+    if ((data.kind === 'instance' || data.kind === 'instance-nested') && row.expandable && !!row.expanded !== expand) {
+      togglePath(data.path);
+      return true;
+    }
+    return false;
+  }, [expandable, setOpen, togglePath]);
+  return <ModelTree label={label} rows={rows} renderRow={renderRow} pinnedKeys={pinned} expandableOf={expandableOf} onExpand={onExpand} handleRef={reveal.registerTree} />;
 }
