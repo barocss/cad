@@ -1,13 +1,16 @@
+import { InstanceField } from './InstancePanel';
+import type { PartInstance } from '@barocss/cad-model/doc';
 import type { Evaluate } from '@barocss/cad-model/chat/tools';
-import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { fmt, type StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 import type { NestedCard } from '../assembly/nestedSelection';
 import { NestedRequirementReadout, type AttachFaceDiagnosis } from './NestedRequirementReadout';
 
 /** A part inside a sub-assembly (roadmap 10 ②c), read only: its path, bodies, definition and placement in its sub-assembly. */
-export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, onEditHostInPlace }: {
+export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, onEditHostInPlace, placement }: {
   card: NestedCard; doc: StudioDoc; evaluate?: Evaluate; onAttachFaceDiagnosis?: AttachFaceDiagnosis;
   onEditHostInPlace?(): void;
+  placement?: { leaf: PartInstance; change(field: 'position' | 'rotation', axis: number, value: number): void };
 }) {
   const num = (v: readonly number[]) => v.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ');
   return (
@@ -30,12 +33,16 @@ export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, on
       </> : <div className="kv">Definition <b>its own</b></div>}
       {card.hasRequirements && evaluate && <NestedRequirementReadout doc={doc} part={card.path} evaluate={evaluate} onAttachFaceDiagnosis={onAttachFaceDiagnosis} />}
       <div className="card-title" style={{ marginTop: 8 }}>PLACED IN {card.placement.in.toUpperCase()}</div>
-      <div className="kv">Position (mm) <b>{num(card.placement.position)}</b></div>
-      <div className="kv">Rotation (°) <b>{num(card.placement.rotation)}</b></div>
+      {placement ? (['position', 'rotation'] as const).map(field => <div key={field}>
+        <div className="card-title">{field === 'position' ? 'Position (mm)' : 'Rotation (°)'}</div>
+        {['X', 'Y', 'Z'].map((axis, i) => <InstanceField key={axis} owner={placement.leaf} label={field === 'position' ? axis : 'Rotate ' + axis}
+          value={placement.leaf[field][i]} onCommit={value => placement.change(field, i, Number(value))} />)}
+      </div>) : <><div className="kv">Position (mm) <b>{num(card.placement.position)}</b></div>
+      <div className="kv">Rotation (°) <b>{num(card.placement.rotation)}</b></div></>}
       {onEditHostInPlace && <div className="row-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
         <Button size="sm" variant="secondary" onClick={onEditHostInPlace}>Edit {card.host.name} in place</Button>
       </div>}
-      <div className="kv muted small">Not edited directly: open {card.host.name} in place with surrounding assembly context, or use New revision… on {card.host.name}.</div>
+      {!placement && <div className="kv muted small">Not edited directly: open {card.host.name} in place with surrounding assembly context, or use New revision… on {card.host.name}.</div>}
     </aside>
   );
 }

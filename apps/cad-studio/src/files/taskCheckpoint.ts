@@ -3,7 +3,7 @@ import { modelHash } from '@barocss/cad-model/chat/spec';
 import { isCurrentRequirement, type RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import type { Evaluate } from '@barocss/cad-model/chat/toolKit';
-import { encodeStudioFile, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
+import { matchesStudioFileDigest, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
 import { verifyProtectedTaskChecks } from '@barocss/cad-model/team/taskExecution';
 import { compileTaskPlan, isTaskDimension, taskDimensionEdit, type BoundTask, taskTarget, type TaskPlanRequest } from '@barocss/cad-model/team/taskPlan';
 import { digestOf, requirementEvidenceRevision, sha256Hex } from '@barocss/cad-model/util/digest';
@@ -102,7 +102,7 @@ export async function readTaskCheckpoint(bytes: Uint8Array, current: () => boole
   if (!current()) return null;
   if ('error' in before || 'error' in accepted || digestOf(before.doc) !== receipt.from.modelDigest ||
       digestOf(accepted.doc) !== receipt.accepted.modelDigest) return refusal('The native document digests do not match the worker checkpoint.');
-  if (sha256Hex(encodeStudioFile(accepted.doc)) !== receipt.accepted.sha256)
+  if (!matchesStudioFileDigest(accepted.doc, receipt.accepted.sha256))
     return refusal('Saving the accepted model would change its recorded native bytes.');
   const plan = compileTaskPlan(before.doc, receipt.plan);
   const task = 'error' in plan ? undefined : plan.tasks.find(item => item.id === receipt.taskId);

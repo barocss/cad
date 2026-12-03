@@ -1,5 +1,4 @@
-import { encodeStudioFile } from '@barocss/cad-model/engine/container';
-import { sha256Hex } from '@barocss/cad-model/util/digest';
+import { matchesStudioFileDigest } from '@barocss/cad-model/engine/container';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluatePart } from '@barocss/cad-model/engine/evaluate';
 import type { BoundTask, TaskPlanRequest, TaskValue } from '@barocss/cad-model/team/taskPlan';
@@ -34,7 +33,7 @@ export function taskInputKey(field: BoundTask['writes']['field'], value: TaskVal
 
 export async function prepareTaskRunHandoff(bytes: Uint8Array) {
   const { doc, offer, sourceSHA256, replaces } = await readTaskRunHandoff(bytes);
-  if (replaces && sha256Hex(encodeStudioFile(doc)) !== sourceSHA256)
+  if (replaces && !matchesStudioFileDigest(doc, sourceSHA256))
     throw new Error('Save the exact native model again before starting the replacement.');
   const config = deriveLocalRunPlan(doc, 'handoff:' + sourceSHA256, sourceSHA256, offer.occurrences, offer.targets.some(target => target.retainBoxCommand));
   return { doc, config, offer, replaces, tasks: localRunTargets(config.targets) };

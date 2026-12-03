@@ -10,7 +10,8 @@
 // Reading checks each blob's SHA-256 against its name before it is used. Files of either kind open; a plain JSON
 // file's inline mesh arrays stay as they are.
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
-import { readStudioDoc } from './migrate';
+import { readStudioDoc, readStudioDocValue } from './migrate';
+import { loadAssembly, storeAssembly } from './assemblyFile';
 import { withIds } from '../doc/ids';
 import type { StudioDoc } from '../doc/types';
 import { decodeDisplayMeshSnapshot, encodeDisplayMeshSnapshot } from './meshSnapshot';
@@ -25,6 +26,7 @@ import { assertRouteBundleDocument } from './routeBundle';
 import { assertSavedDrawingDocument } from './savedDrawing';
 import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
 import { shellCornerSaveProblem } from './shellCornerPolicy';
+import { sha256Hex } from '../util/sha256';
 import { canonical, fnv64 } from '../util/revision';
 
 const MAGIC = 'BCADPACK', VERSION = 1;
@@ -114,7 +116,7 @@ function validateSerializedDocRoundTrip(docJson: string, format: 'json' | 'bcadp
       { readError: roundTrip.error },
     );
   }
-  const serializedShellProblem = shellCornerSaveProblem(JSON.parse(decodedJson));
+  const serializedShellProblem = shellCornerSaveProblem(loadAssembly(JSON.parse(decodedJson)));
   if (serializedShellProblem) {
     throw saveRefusalError('VALUE', 'doc-roundtrip', format, serializedShellProblem);
   }
@@ -332,13 +334,13 @@ function verifyEncodedBytesSync(
   };
 }
 
-function encodeDocumentWithReport(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): { bytes: Uint8Array; report: SafeSaveReport } {
+function encodeDocumentWithReport(doc: StudioDoc, stored: unknown, cachedBodies?: readonly BodyResult[]): { bytes: Uint8Array; report: SafeSaveReport } {
   const refs = [...blobRefs(doc)];
   const hasCache = !!cachedBodies?.length;
   const format: 'json' | 'bcadpack' = refs.length || hasCache ? 'bcadpack' : 'json';
   let docJson: string;
   try {
-    docJson = (refs.length || hasCache) ? JSON.stringify(doc) : JSON.stringify(doc, null, 2);
+    docJson = (refs.length || hasCache) ? JSON.stringify(stored) : JSON.stringify(stored, null, 2);
   } catch (error) {
     throw saveRefusalError(
       'VALUE',
@@ -412,8 +414,19 @@ function runPreSaveChecks(doc: StudioDoc): void {
 
 /** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
 export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptions): Uint8Array {
+  const stored = storeAssembly(doc);
   runPreSaveChecks(doc);
-  return encodeDocument(doc, options?.cachedBodies);
+  return encodeDocumentWithReport(doc, stored, options?.cachedBodies).bytes;
+}
+
+// Old task checkpoints authenticate the exact pre-table encoding of a document.
+export function matchesStudioFileDigest(doc: StudioDoc, expected: string): boolean {
+  const stored = storeAssembly(doc);
+  runPreSaveChecks(doc);
+  if (sha256Hex(encodeDocumentWithReport(doc, stored).bytes) === expected) return true;
+  if (stored === doc) return false;
+  try { return sha256Hex(encodeDocumentWithReport(doc, doc).bytes) === expected; }
+  catch { return false; } // The legacy inline reader cannot admit large assemblies.
 }
 
 /**
@@ -424,16 +437,12 @@ export function validateSafeSaveSync(
   doc: StudioDoc,
   options?: EncodeStudioFileOptions,
 ): { ok: true; bytes: Uint8Array; report: SafeSaveReport } | SafeSaveRefusal {
-  const inferredFormat: 'json' | 'bcadpack' = (() => {
-    try {
-      return (blobRefs(doc).size > 0 || !!options?.cachedBodies?.length) ? 'bcadpack' : 'json';
-    } catch {
-      return 'json';
-    }
-  })();
+  let inferredFormat: 'json' | 'bcadpack' = options?.cachedBodies?.length ? 'bcadpack' : 'json';
   try {
+    const stored = storeAssembly(doc);
+    if (blobRefs(doc).size) inferredFormat = 'bcadpack';
     runPreSaveChecks(doc);
-    const { bytes, report } = encodeDocumentWithReport(doc, options?.cachedBodies);
+    const { bytes, report } = encodeDocumentWithReport(doc, stored, options?.cachedBodies);
     return { ok: true, bytes, report };
   } catch (error) {
     if (isRefusal(error)) {
@@ -486,10 +495,6 @@ export async function validateSafeSave(
     };
   }
   return { ...syncResult.report, bytes: syncResult.bytes };
-}
-
-function encodeDocument(doc: StudioDoc, cachedBodies?: readonly BodyResult[]): Uint8Array {
-  return encodeDocumentWithReport(doc, cachedBodies).bytes;
 }
 
 /** Whether the bytes are a container (else plain JSON text). */
@@ -574,7 +579,7 @@ function rawDocument(input: unknown): StudioDoc {
   assertRouteBundleDocument(raw);
   const doc = raw as unknown as StudioDoc;
   // Reuse all existing node/connector/ownership checks without changing the original canonical document.
-  const checked = readStudioDoc(JSON.stringify(structuredClone(doc)));
+  const checked = readStudioDocValue(structuredClone(doc));
   if ('error' in checked) throw refusal('CONTAINER_DAMAGED', `the snapshot document is not admitted: ${checked.error}`);
   return doc;
 }
@@ -587,12 +592,12 @@ export function encodeStudioSnapshot(doc: StudioDoc, expectedKey: string): Uint8
   const checked = snapshotDocument(doc, expectedKey);
   const shellCornerProblem = shellCornerSaveProblem(checked);
   if (shellCornerProblem) throw refusal('VALUE', shellCornerProblem);
-  return encodeDocument(checked);
+  return encodeDocumentWithReport(checked, storeAssembly(checked)).bytes;
 }
 /** Raw snapshot only: key before admission, unchanged fields after admission. Original bytes belong to the caller. */
 export async function readStudioSnapshot(bytes: Uint8Array, expectedKey: string): Promise<{ doc: StudioDoc; notes: string[] } | { error: string }> {
   try {
-    const { text } = await decodeStudioFile(bytes), doc = snapshotDocument(JSON.parse(text), expectedKey), missing = missingBlobs(doc);
+    const { text } = await decodeStudioFile(bytes), doc = snapshotDocument(loadAssembly(JSON.parse(text)), expectedKey), missing = missingBlobs(doc);
     if (missing.length) return { error: `The snapshot is missing ${missing.length} mesh arrays.` };
     return { doc, notes: [] };
   } catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
@@ -600,7 +605,7 @@ export async function readStudioSnapshot(bytes: Uint8Array, expectedKey: string)
 /** Explicit detached import, not snapshot-key authentication and not document migration. */
 export async function readStudioWorkingCopy(bytes: Uint8Array): Promise<{ doc: StudioDoc; notes: string[] } | { error: string }> {
   try {
-    const { text } = await decodeStudioFile(bytes), doc = rawDocument(JSON.parse(text)), missing = missingBlobs(doc);
+    const { text } = await decodeStudioFile(bytes), doc = rawDocument(loadAssembly(JSON.parse(text))), missing = missingBlobs(doc);
     if (missing.length) return { error: `The working-copy file is missing ${missing.length} mesh arrays.` };
     return { doc: structuredClone(doc), notes: [] };
   } catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }

@@ -55,6 +55,7 @@ export interface ViewportStatusBarProps {
   readonly viewportInstances: readonly RenderedInstanceBodies[];
   readonly instanceEntries: ReadonlyMap<string, EvaluatedInstanceTiming>;
   readonly placedBusy: boolean;
+  readonly meshOccurrences?: number;
   readonly quickMeasurementEnabled: boolean;
   readonly hideQuickMeasurement?: boolean;
   readonly cursorSink: MutableRefObject<((p: Vec3 | null) => void) | null>;
@@ -77,7 +78,7 @@ export function ViewportStatusBar({
   hasInstances,
   viewportInstances,
   instanceEntries,
-  placedBusy,
+  placedBusy, meshOccurrences,
   quickMeasurementEnabled,
   hideQuickMeasurement = false,
   cursorSink,
@@ -91,7 +92,7 @@ export function ViewportStatusBar({
     return computeQuickMeasurement({ doc, bodies, selection });
   }, [quickMeasurementEnabled, hideQuickMeasurement, modelUnavailable, fresh, busy, doc, bodies, selection]);
 
-  const statusText = resolveStatusBarReadout({
+  const statusText = meshOccurrences ? `${ortho ? 'Orthographic' : 'Perspective'} · ${meshOccurrences.toLocaleString('en-US')} mesh occurrences` : resolveStatusBarReadout({
     ortho,
     busy,
     slow,

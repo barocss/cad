@@ -1,3 +1,4 @@
+import { MeshAssemblyScene, type MeshAssemblyBatch } from './meshAssembly';
 import { pmiSvgCameraKey } from './pmiSvgBounds';
 import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportRecovery';
 // The studio viewport on the @barocss/gpu viewer (WebGPU): the same interface as the WebGL2 Renderer, so
@@ -291,6 +292,14 @@ export class GpuRenderer implements ViewRenderer {
   private connectionBase = false;
 
   private host: { request: () => void } = { request: () => {} };
+  private readonly meshAssembly = new MeshAssemblyScene();
+
+  setMeshAssembly(batches: readonly MeshAssemblyBatch[]): void {
+    this.meshAssembly.update(this.viewer, batches);
+    if (import.meta.env.DEV) (window as unknown as { __studioMeshPaths(): string[] }).__studioMeshPaths = () => this.meshAssembly.displayedPaths();
+    this.boundsKey = null;
+  }
+
   private constructor(readonly canvas: HTMLCanvasElement, private readonly viewer: Viewer, private readonly recovery = createViewportRecovery(viewer)) {
     // (DEV: the viewer, for the bench's pick timings, G9.)
     // (G15: the labels in the page's own mono font — IBM Plex Mono, as the SVG chips were — drawn again once it has loaded.)
@@ -1354,8 +1363,9 @@ export class GpuRenderer implements ViewRenderer {
   private boundsKey: unknown[] | null = null;
   private boundsMemo: { min: Vec3; max: Vec3 } | null = null;
   private measureBounds(visibleOnly = false): { min: Vec3; max: Vec3 } | null {
-    if (!this.bodies.length && !this.direct.length && !this.instances.length) return null;
+    if (!this.bodies.length && !this.direct.length && !this.instances.length && !this.meshAssembly.bounds) return null;
     const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    if (this.meshAssembly.bounds) growBounds(min, max, this.meshAssembly.bounds);
     // (Cut by the section's plane where it cuts them, as the CPU's clipped meshes' boxes are: the ambient occlusion and the fit follow it.)
     const c = this.clip && { ...this.clip.planes[0], planes: this.clip.planes, bodies: this.clip.bodies, cutout: !!this.clip.cutout };
     for (const [index, body] of this.bodies.entries()) {
@@ -1659,6 +1669,7 @@ export class GpuRenderer implements ViewRenderer {
   }
 
   setInstances(items: InstanceItem[], selected: readonly string[]): void {
+    this.meshAssembly.setSelection(selected);
     this.lastItems = items;
     const had = new Map(this.instances.map(it => [it.id, it]));
     this.instanceMeshes = new Map(items.map(it => [it.id, it.bodies.map(b => b.mesh)]));
@@ -1894,9 +1905,11 @@ export class GpuRenderer implements ViewRenderer {
 
   /** The instance under a point, and which of its bodies' display faces (by the triangle hit). */
   pickInstanceFace(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null {
-    if (!this.instances.length) return null;
+    if (!this.instances.length && !this.meshAssembly.bounds) return null;
     this.sync(camera);
     const hit = this.viewer.raycast(x, y), name = hit?.mesh.name;
+    const path = hit && this.meshAssembly.path(hit.mesh, hit.instance);
+    if (path) return { id: path, body: 0, face: -1 };
     if (!hit || !name?.startsWith('inst:')) return null;
     const it = this.instances.find(i => i.id === name.slice(5)), body = it ? it.surfaces.indexOf(hit.mesh) : -1;
     const mesh = body >= 0 ? this.instanceMeshes.get(it!.id)?.[body] : undefined;
@@ -1931,6 +1944,7 @@ export class GpuRenderer implements ViewRenderer {
   }
 
   dispose(): void {
+    this.meshAssembly.update(this.viewer, []);
     this.disposed = true;
     this.recovery.dispose();
     this.setPrintDisplay(null);

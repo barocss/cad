@@ -36,7 +36,7 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
   return (
     <aside className="card props" aria-label="Instance">
       <div className="card-title">PART INSTANCE</div>
-      <Field owner={inst} label="Name" value={inst.name} text onCommit={v => onChange({ ...inst, name: String(v) })} />
+      <InstanceField owner={inst} label="Name" value={inst.name} text onCommit={v => onChange({ ...inst, name: String(v) })} />
       <div className="kv">Bodies <b>{bodies ? bodies.length : '…'}</b></div>
       {/* (O18: while a body's mass is still being worked out, "…", not a partial sum.) */}
       {volume !== undefined && <div className="kv">Volume <b>{bodies!.some(b => b.massRef !== undefined) ? '…' : `${fmt(Math.round(volume))} mm³`}</b></div>}
@@ -69,9 +69,9 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
       {notes}
       {driven ? <div className="kv muted small">Placed by its pattern: move or hide the seed, or edit the pattern (Skip leaves this one out).</div> : <>
       <div className="card-title" style={{ marginTop: 8 }}>POSITION · MM</div>
-      {(['X', 'Y', 'Z'] as const).map((a, k) => <Field key={a} owner={inst} label={a} value={inst.position[k]} onCommit={v => onChange({ ...inst, position: inst.position.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
+      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={inst.position[k]} onCommit={v => onChange({ ...inst, position: inst.position.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
       <div className="card-title" style={{ marginTop: 8 }}>ROTATION · ° (X, THEN Y, THEN Z)</div>
-      {(['X', 'Y', 'Z'] as const).map((a, k) => <Field key={a} owner={inst} label={a} value={inst.rotation[k]} onCommit={v => onChange({ ...inst, rotation: inst.rotation.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
+      {(['X', 'Y', 'Z'] as const).map((a, k) => <InstanceField key={a} owner={inst} label={a} value={inst.rotation[k]} onCommit={v => onChange({ ...inst, rotation: inst.rotation.map((x, j) => j === k ? Number(v) : x) as [number, number, number] })} />)}
       <Button variant="ghost" aria-label="Reset instance placement" disabled={[...inst.position, ...inst.rotation].every(v => v === 0)}
         title="Set this instance’s position and rotation to zero in the assembly. Keeps its part definition; discards pending instance input. Undo restores the previous placement."
         onPointerDown={e => e.preventDefault()} onClick={() => { const next = resetInstancePlacement(inst); if (next !== inst) onChange(next); }}>Reset placement</Button>
@@ -101,7 +101,7 @@ export function InstancePanel({ inst, bodies, onChange, onDuplicate, onRemove, o
   );
 }
 
-function Field({ owner, label, value, onCommit, text }: { owner: PartInstance; label: string; value: number | string; onCommit(v: number | string): void; text?: boolean }) {
+export function InstanceField({ owner, label, value, onCommit, text }: { owner: PartInstance; label: string; value: number | string; onCommit(v: number | string): void; text?: boolean }) {
   const [draft, setDraft] = useState(String(value));
   // A different instance can have the same scalar; its input must not inherit a stale draft.
   useEffect(() => setDraft(String(value)), [owner, value]);

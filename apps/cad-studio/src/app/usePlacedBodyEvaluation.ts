@@ -1,3 +1,4 @@
+import { useMeshAssembly } from './useMeshAssembly';
 import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { placedDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -23,23 +24,25 @@ const evalMsOf = (wallTime: number): number => (Number.isFinite(wallTime) && wal
 
 /** Evaluate placed parts and keep Assembly Cut previews separate from the accepted body cache. */
 export function usePlacedBodyEvaluation({
-  model, worker, accepted, draft, rendering, onNotice,
+  model, worker, accepted, draft, rendering, meshDisplay, onNotice,
 }: {
   model: { doc: StudioDoc; shown: StudioDoc; current: RefObject<StudioDoc>; currentShown: RefObject<StudioDoc> };
   worker: PlacedBodyWorker;
   accepted: { bodies: PlacedBodyMap; update: Dispatch<SetStateAction<PlacedBodyMap>> };
   draft: CutDraft | null;
-  rendering: boolean;
+  rendering: boolean; meshDisplay: boolean;
   onNotice(notice: StudioNotice): void;
 }) {
   const { doc, shown, current, currentShown } = model;
   const { client, lanes, revision, session, currentSession } = worker;
   const { bodies, update } = accepted;
   const run = useRef(0);
+  const meshAssembly = useMeshAssembly(shown, meshDisplay, client, revision, session, onNotice);
+  const separate = meshAssembly.plan?.hosts;
   const opening = useRef<{ doc: StudioDoc; fit?: () => void } | null>(null);
   const beginPlacedOpen = (next: StudioDoc, fit: () => void) => {
     const parts = next.instances ?? [];
-    if (parts.length < 2 || (parts.length <= OPEN_BATCH_SIZE && !parts.some(part => part.doc.instances?.length))) return false;
+    if (parts.length <= OPEN_BATCH_SIZE && !parts.some(part => part.doc.instances?.length)) return false;
     opening.current = { doc: next, fit };
     return true;
   };
@@ -48,14 +51,14 @@ export function usePlacedBodyEvaluation({
     const requested = opening.current;
     if (!requested) return;
     if (requested.doc !== doc) { opening.current = null; return; }
-    if (requested.fit && [...bodies.values()].some(entry => !entry.inst.hidden && entry.bodies.length)) {
+    if (requested.fit && (meshAssembly.batches.length || [...bodies.values()].some(entry => !entry.inst.hidden && entry.bodies.length))) {
       const fit = requested.fit;
       requested.fit = undefined;
       fit();
     }
-  }, [doc, bodies]);
+  }, [doc, bodies, meshAssembly.batches]);
   const [settled, setSettled] = useState<{ shown: StudioDoc; session: number } | null>(null);
-  const instanceSources = useMemo(() => instanceEvaluationSources(shown), [shown]);
+  const instanceSources = useMemo(() => instanceEvaluationSources(shown, separate), [shown, separate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +87,7 @@ export function usePlacedBodyEvaluation({
         let lastPublish = performance.now();
         for (const inst of shown.instances ?? []) {
           if (!isCurrent()) { stale = true; return; }
+          if (separate?.has(inst.id)) continue;
           const source = instanceSources.get(inst.id);
           if (!source?.ok) {
             reportFailure({ title: 'The placed part could not be evaluated', hint: source && !source.ok ? source.error : 'Missing part context.', detail: '' });
@@ -138,8 +142,8 @@ export function usePlacedBodyEvaluation({
     const have = bodies.get(inst.id);
     return !(have && have.sourceKey === source.key && samePlacement(have.inst, inst));
   });
-  const placedBusy = needsEval && !(settled?.shown === shown && settled?.session === session);
-  return { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy, beginPlacedOpen, cancelOpenFit };
+  const placedBusy = (!!separate && !meshAssembly.settled) || (needsEval && !(settled?.shown === shown && settled?.session === session));
+  return { meshAssembly, instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy, beginPlacedOpen, cancelOpenFit };
 }
 
 function useCutPreview(preview: StudioDoc, shown: StudioDoc, instanceSources: ReturnType<typeof instanceEvaluationSources>,

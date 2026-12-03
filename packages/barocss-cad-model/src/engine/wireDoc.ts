@@ -39,7 +39,14 @@ export function evaluatedPart(doc: StudioDoc, includeAssemblyCuts = false): Stud
   if (pathProblem) throw refusal('VALUE', pathProblem);
   const curveBodyProblem = curveBodyPatternDocumentProblem(doc);
   if (curveBodyProblem) throw refusal('VALUE', curveBodyProblem);
-  doc = resolveShopTree(doc);
+  return projectEvaluationTree(resolveShopTree(doc), includeAssemblyCuts, new WeakMap());
+}
+
+// A worker message uses structured clone. Keep occurrences of the same effective
+// definition shared so that the receiver applies the same distinct-document limit.
+function projectEvaluationTree(doc: StudioDoc, includeAssemblyCuts: boolean, projected: WeakMap<StudioDoc, StudioDoc>): StudioDoc {
+  const previous = projected.get(doc);
+  if (previous) return previous;
   const out: StudioDoc = { format: doc.format, schema: doc.schema, units: doc.units, parameters: doc.parameters, nodes: doc.nodes, outputs: doc.outputs };
   if (doc.drivenDimensions) out.drivenDimensions = doc.drivenDimensions;
   // Ordinary evaluation strips direct geometry. Bundle admission instead needs its metadata
@@ -49,7 +56,7 @@ export function evaluatedPart(doc: StudioDoc, includeAssemblyCuts = false): Stud
     if (Object.prototype.hasOwnProperty.call(doc, 'direct')) out.direct = doc.direct;
   }
   if (includeAssemblyCuts && doc.assemblyCuts?.length) out.assemblyCuts = doc.assemblyCuts;
-  if (doc.instances?.length) out.instances = doc.instances.map(i => ({ ...i, doc: evaluatedPart(i.doc, includeAssemblyCuts) }));
+  if (doc.instances?.length) out.instances = doc.instances.map(i => ({ ...i, doc: projectEvaluationTree(i.doc, includeAssemblyCuts, projected) }));
   // Sections define the members; weld records can add bead bodies. Stock and kerf stay local.
   const sections = doc.frames?.sections, welds = doc.frames?.welds, beadOwnership = doc.frames?.beadOwnership;
   if (sections?.length || welds?.length || beadOwnership !== undefined) out.frames = { version: 1, ...(sections?.length ? { sections } : {}), ...(welds?.length ? { welds } : {}), ...(beadOwnership !== undefined ? { beadOwnership } : {}) };
@@ -67,7 +74,10 @@ export function evaluatedPart(doc: StudioDoc, includeAssemblyCuts = false): Stud
   // (R12c.7, D162: a connector's row.)
   if (doc.connectors?.rows.length) out.connectors = doc.connectors;
   if (doc.rowSources) out.rowSources = doc.rowSources;
-  const context = bearingContextOf(doc); return context ? withBearingContext(out, context) : out;
+  const context = bearingContextOf(doc);
+  const result = context ? withBearingContext(out, context) : out;
+  projected.set(doc, result);
+  return result;
 }
 
 /** The client's side: node objects to ids, and when each was last named. */

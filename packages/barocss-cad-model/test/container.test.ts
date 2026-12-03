@@ -89,7 +89,7 @@ test('Open and Save count the assembly root against the 2048-document limit (#14
   const sketch = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [8, 8] });
   const block = withNode(sketch, { kind: 'extrude', sketch: 0, height: 4 });
   const instances: NonNullable<StudioDoc['instances']> = Array.from({ length: 2048 }, (_, i) => ({
-    id: `p${i}`, name: `Block ${i + 1}`, doc: block,
+    id: `p${i}`, name: `Block ${i + 1}`, doc: { ...block, parameters: { StockLength: i + 1 } },
     position: [10 * (i % 64), 10 * Math.floor(i / 64), 0], rotation: [0, 0, 0],
   }));
   const accepted = { ...emptyDoc(), instances: instances.slice(0, -1) };

@@ -1,3 +1,4 @@
+import { loadAssembly } from './assemblyFile';
 import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
 import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluateParameterExpressions } from './parameterUsages';
@@ -60,6 +61,13 @@ const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 't
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return { error: 'This is not a BaroCSS model file (it is not JSON).' }; }
+  try { raw = loadAssembly(raw); }
+  catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+  return readStudioDocValue(raw);
+}
+
+/** Validate a parsed native document after file-level reference resolution. */
+export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: string[] } | { error: string } {
   const o = raw as Record<string, unknown>;
   if (!o || typeof o !== 'object' || o.format !== 'barocss-cad-model') return { error: 'This is not a BaroCSS model file (no barocss-cad-model format).' };
   if (!Array.isArray(o.nodes)) return { error: 'This model file has no features list.' };

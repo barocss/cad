@@ -75,7 +75,7 @@ function StudioShell() {
     poleEditor, skel, skeletonBounds, sectionDrag, handles, instancePreview, render, viewAnalysis,
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
-    viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
+    viewportUnderlays, animatedOffsets, dragTransforms, meshAssembly, viewportInstances, viewportPlacements,
     clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, onStepCameraInteract, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
     peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
@@ -221,6 +221,7 @@ function StudioShell() {
       offsets={animatedOffsets}
       transforms={dragTransforms}
       instances={viewportInstances}
+      meshAssembly={meshAssembly.batches}
       clearance={clearanceDisplay}
       isolatedInstances={displayScopeReason ? undefined : stepsDisp?.opaque ?? isolatedInstances}
       isolatedBodies={displayScopeReason || stepsDisp?.opaque ? undefined : isolatedBodies}
