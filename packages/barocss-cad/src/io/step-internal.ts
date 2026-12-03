@@ -212,6 +212,7 @@ export function prepareStepBreps(
 export interface StepShapes {
   readonly solids: string[];
   readonly surfaces: string[];
+  readonly faceIds: ReadonlyMap<string, string>;
 }
 
 export interface StepEntityBuilder {
@@ -342,7 +343,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
         surfaces.push(add_(`SHELL_BASED_SURFACE_MODEL(${text(b.id)},(${shells.join(',')}))`));
       }
     }
-    return { solids, surfaces };
+    return { solids, surfaces, faceIds: faceId };
   }
 
   return { lines, add_, point, direction, placement, shapesOf, solidsOf: brep => shapesOf(brep).solids, tessellatedOf };

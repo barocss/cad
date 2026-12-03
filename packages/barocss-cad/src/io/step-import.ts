@@ -1,3 +1,4 @@
+import { readSurfaceColours } from './step-colours.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 // STEP (ISO 10303-21) import of B-rep solids into the shared B-rep, where every face is a bounded
 // NURBS patch without seams and every edge has two vertices.
@@ -902,7 +903,7 @@ function assertConeIdentityRepresentation(surface: Surface): void {
 interface IEdge { id: string; geo: Geo; v: [string, string]; name?: string }
 interface IUse { edge: string; fwd: boolean }
 interface ILoop { outer: boolean; uses: IUse[] }
-interface IFace { id: string; sd: SurfDef; same: boolean; loops: ILoop[]; vertexPoles?: string[]; effectiveFrame?: Frame; name?: string }
+interface IFace { color?: string; id: string; sd: SurfDef; same: boolean; loops: ILoop[]; vertexPoles?: string[]; effectiveFrame?: Frame; name?: string }
 
 /** Read an AXIS2_PLACEMENT_3D reference into a right-handed orthonormal frame. */
 export function stepFrameOf(data: ReadonlyMap<number, Entity>, v: unknown): Frame {
@@ -1515,6 +1516,7 @@ export function importStepSolidsFromData(
 
   // Faces and bodies.
   const faces: IFace[] = [];
+  const colours = readSurfaceColours(data);
   const faceOf = (v: Value, k: number, solid: number): IFace => {
     const e = get(v); if (e.type !== 'ADVANCED_FACE' && e.type !== 'FACE_SURFACE') refuse(`${e.type} faces are not supported`);
     const sd = surfDefOf(get(e.args[2]), solid), offset = offsetDefinitions.has(sd), coneIdentity = coneIdentities.has(sd);
@@ -1560,6 +1562,7 @@ export function importStepSolidsFromData(
     if (coneIdentity) coneFrustumLoop(loops, edges);
     if (loops.length && !loops.some(l => l.outer)) loops[0].outer = true;
     return {
+      color: colours.get(refNo(v)),
       id: `${id}_f${k}_${refNo(v)}`,
       sd,
       same: flag(e.args[3]),
@@ -1568,7 +1571,7 @@ export function importStepSolidsFromData(
       ...(e.args[0] ? { name: e.args[0] as string } : {}),
     };
   };
-  const bodies: { id: string; kind: 'solid' | 'sheet'; shells: { id: string; ref: number; closed: boolean; voidShell: boolean; flip: boolean; faces: IFace[] }[] }[] = [];
+  const bodies: { color?: string; id: string; kind: 'solid' | 'sheet'; shells: { id: string; ref: number; closed: boolean; voidShell: boolean; flip: boolean; faces: IFace[] }[] }[] = [];
   let k = 0;
   let solidIdx = 0;
   let totalSolids = 0;
@@ -1613,7 +1616,7 @@ export function importStepSolidsFromData(
         });
         return { id: `${id}_sh${n}_${si}`, ref, closed, voidShell: false, flip, faces: fs };
       });
-      bodies.push({ id: `${id}_b${n}`, kind: 'sheet', shells });
+      bodies.push({ color: colours.get(n), id: `${id}_b${n}`, kind: 'sheet', shells });
       continue;
     }
     const hasVoids = e.type === 'BREP_WITH_VOIDS';
@@ -1648,7 +1651,7 @@ export function importStepSolidsFromData(
       });
       return { id: `${id}_sh${n}_${si}`, ref, closed: true, voidShell, flip: voidShell, faces: fs };
     });
-    bodies.push({ id: `${id}_b${n}`, kind: 'solid', shells });
+    bodies.push({ color: colours.get(n), id: `${id}_b${n}`, kind: 'solid', shells });
   }
   // AP242 tessellated bodies (R3.5): facet faces, beside the B-rep solids (a convergent file holds both).
   const meshes = tessellatedBreps(data, id, filter?.meshes);
@@ -2173,11 +2176,11 @@ export function importStepSolidsFromData(
     source: { family: 'step', id },
     vertices: [...points].map(([vid, point]) => ({ id: vid, point })),
     edges: [...edges.values()].map(e => ({ id: e.id, curve: curves.get(e.id)!, vertices: e.v, ...(e.name ? { name: e.name } : {}) })),
-    bodies: bodies.map(b => ({ id: b.id, kind: b.kind, shells: b.shells.map(sh => ({ id: sh.id, closed: sh.closed, faces: sh.faces.map(f => {
+    bodies: bodies.map(b => ({ id: b.id, color: b.color, kind: b.kind, shells: b.shells.map(sh => ({ id: sh.id, closed: sh.closed, faces: sh.faces.map(f => {
       const { surface, sense } = surfaceFor(f);
       const forward = (sense === 'forward') !== sh.flip;
       const analytic = stepAnalytic(f.sd, f.same !== sh.flip, surface);
-      return { id: f.id, surface, sense: forward ? 'forward' : 'reversed', ...(analytic ? { analytic } : {}), loops: f.loops.map(l => ({
+      return { id: f.id, color: f.color, surface, sense: forward ? 'forward' : 'reversed', ...(analytic ? { analytic } : {}), loops: f.loops.map(l => ({
         kind: l.outer ? 'outer' : 'inner',
         uses: (sh.flip ? l.uses.slice().reverse() : l.uses).map(us => ({ edge: us.edge, sense: us.fwd !== sh.flip ? 'forward' : 'reversed' })),
       })), ...(f.name ? { name: f.name } : {}) };

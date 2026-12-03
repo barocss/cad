@@ -26,7 +26,7 @@ export function transformBrep(brep: Brep, map: BrepAffine, rename?: ((name: stri
   const faces: BrepFace[] = brep.faces.map(f => {
     const analytic = f.analytic ? (identity ? f.analytic : transformAnalyticDescriptor(f.analytic, map)) : undefined;
     const base: BrepFace = {
-      id: f.id, shell: f.shell, surface: surface(f.surface),
+      ...(f.color ? { color: f.color } : {}), id: f.id, shell: f.shell, surface: surface(f.surface),
       sense: flip ? (f.sense === 'forward' ? 'reversed' : 'forward') : f.sense,
       loops: f.loops,
       ...(f.name === undefined ? {} : { name: f.name }),

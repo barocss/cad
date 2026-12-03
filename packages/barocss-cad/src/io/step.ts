@@ -5,6 +5,7 @@
 // and the rest as (rational) B-spline curves, in millimetres with the product structure other systems
 // expect. Face names travel as the faces' names. importStep (step-import.ts) reads these files back
 // exactly, and the analytic entities other systems write.
+import { writeSurfaceColours } from './step-colours.js';
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import {
   AP214,
@@ -36,6 +37,8 @@ export const MESH_PLANAR_LIMIT = 250_000;
 export const stepProductNameHasLoss = (s: string): boolean => replaceNameControls(s) !== s;
 
 export interface StepExportOptions {
+  /** Explicit RGB on original exact bodies and faces in a single-part AP242 representation. */
+  readonly surfaceColour?: (brep: Brep, face?: Brep['faces'][number]) => string | undefined;
   /** The product's name (and the file name in the header). */
   readonly name?: string;
   /** ISO 8601 time stamp for the header (default: now). */
@@ -91,8 +94,17 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
 
   const solids: string[] = [];
   const surfaces: string[] = [];
+  const colours = new Map<string, string>();
   for (const brep of breps) {
     const shapes = b.shapesOf(brep);
+    if (schema === AP242 && options.surfaceColour) {
+      const colour = options.surfaceColour(brep);
+      if (colour) for (const item of [...shapes.solids, ...shapes.surfaces]) colours.set(item, colour);
+      for (const face of brep.faces) {
+        const override = options.surfaceColour(brep, face);
+        if (override) colours.set(shapes.faceIds.get(face.id)!, override);
+      }
+    }
     solids.push(...shapes.solids);
     surfaces.push(...shapes.surfaces);
   }
@@ -112,6 +124,7 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   // (The validation properties of every body, mesh bodies too, whichever way they were written.)
   if (options.validationProperties !== false) writeValidationProperties(given, add_, shape, context, mm, name);
 
+  writeSurfaceColours(add_, context, colours);
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
   const description = (options.description?.length ? options.description : ['BaroCSS CAD part']).map(text).join(',');
   return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,

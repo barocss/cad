@@ -430,7 +430,11 @@ test('mixed STEP export declares its protocol and Open distinguishes solids from
   } });
   const mixed = withNode(sheet, { kind: 'mesh', name: 'Mesh coupon', unit: 'mm', representation: 'facets',
     positions: [40, 0, 0, 52, 0, 0, 40, 12, 0, 40, 0, 10], indices: [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3] });
-  const tessellated = exportStudioStep(mixed, { ...options, meshes: 'tessellated' }).text;
+  const painted = { ...mixed, bodies: { b1: { name: 'Copper pad', color: '#cc6633', faces: { 'n1.side0': '#1267ab' } } } };
+  const result = exportStudioStep(painted, { ...options, meshes: 'tessellated' });
+  assert.doesNotMatch(result.omitted!.join(' '), /colours/);
+  assert.match(result.omitted!.join(' '), /User body/);
+  const tessellated = result.text;
   assert.match(tessellated, /FILE_SCHEMA\(\('AP242_/);
   assert.match(tessellated, /APPLICATION_PROTOCOL_DEFINITION\('international standard','ap242_managed_model_based_3d_engineering',2014,/);
   assert.match(tessellated, /=MANIFOLD_SOLID_BREP\(/);
@@ -443,7 +447,9 @@ test('mixed STEP export declares its protocol and Open distinguishes solids from
   assert.equal(h.notice?.title, 'STEP opened');
   assert.match(h.notice?.hint ?? '', /^2 solids · 1 open surface, in millimetres/);
 
-  const planar = exportStudioStep(mixed, { ...options, meshes: 'planar' }).text;
+  assert.deepEqual(h.state.doc.bodies, { b0_part0: { color: '#cc6633', faces: { 'n0.n1.side0': '#1267ab' } } });
+  assert.match(h.notice?.hint ?? '', /Surface colours restored/);
+  const planar = exportStudioStep(painted, { ...options, meshes: 'planar' }).text;
   assert.match(planar, /FILE_SCHEMA\(\('AUTOMOTIVE_DESIGN/);
   assert.match(planar, /APPLICATION_PROTOCOL_DEFINITION\('international standard','automotive_design',2000,/);
 });
