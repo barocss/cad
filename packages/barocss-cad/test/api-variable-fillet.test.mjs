@@ -13,31 +13,52 @@ function volume(p, r0, r1) {
   const mass = p.mass({ density: 1 }), want = removed(r0, r1), actual = 12000 - mass.volume;
   assert.ok(Math.abs(actual / want - 1) < 1e-9, `${actual} vs ${want}`);
   assert.ok(Math.abs(mass.mass - mass.volume / 1000) <= 1e-12);
-  const feature = p.doc.features.at(-1), out = outputOf(evaluateCadPart(p.doc), feature.id), report = checkBrep(out.brep);
+  const feature = p.doc.features.at(-1), out = outputOf(evaluateCadPart(p.doc), feature.id), report = checkBrep(out.brep, { strict: true });
   assert.equal(report.valid, true, JSON.stringify(report.issues)); assert.equal(out.brep.bodies.length, 1);
+  assert.equal(report.counts.shells, 1);
+  return out;
 }
 
 test('public variable fillet: one straight edge stores its a/b radius direction and fixed R10.5 removed volume', () => {
   const source = plate(), before = source.doc, selected = picked(source.select()); assert.equal(selected.count, 1);
   const edge = selected.list()[0]; assert.equal(edge.names.length, 1);
   // Selected and stored endpoint direction is checked separately from the symmetric volume.
-  // The actual section/contact radius direction is not certified by these assertions.
   assert.deepEqual(edge.a, [0, 0, 10]); assert.deepEqual(edge.b, [40, 0, 10]);
   const options = { radius: 1, endRadius: 3 }, optionsBefore = structuredClone(options), accepted = source.fillet(picked, options);
   const node = accepted.doc.features.at(-1); assert.equal(node.kind, 'fillet'); assert.equal(node.target, 'extrude1');
   assert.deepEqual(node.edges, edge.names); assert.equal(Object.hasOwn(node, 'radius'), false);
   assert.deepEqual(node.radii, [{ at: [0, 0, 10], radius: 1, atEnd: true }, { at: [40, 0, 10], radius: 3, atEnd: true }]);
-  volume(accepted, 1, 3);
-  const evaluated = outputOf(evaluateCadPart(accepted.doc), node.id);
+  const evaluated = volume(accepted, 1, 3);
+  assertNativeSections(evaluated, [[0, 1], [10, 1.5], [20, 2], [30, 2.5], [40, 3]], 10);
   assert.deepEqual(evaluated.filletTargets, edge.names);
   assert.ok(Object.isFrozen(evaluated.filletTargets));
   assert.deepEqual(evaluated.fillet.flatMap(report => report.edges), edge.names);
   const opposite = source.fillet(picked, { radius: 3, endRadius: 1 });
   assert.deepEqual(opposite.doc.features.at(-1).radii, [{ at: [0, 0, 10], radius: 3, atEnd: true }, { at: [40, 0, 10], radius: 1, atEnd: true }]);
-  volume(opposite, 3, 1);
+  assertNativeSections(volume(opposite, 3, 1), [[0, 3], [10, 2.5], [20, 2], [30, 1.5], [40, 1]], 10);
   assert.deepEqual(source.doc, before); assert.deepEqual(options, optionsBefore);
   options.endRadius = 4; const copy = accepted.doc; copy.features.at(-1).radii[0].at[0] = 99;
   assert.deepEqual(accepted.doc.features.at(-1), node);
+});
+
+test('a linear fillet keeps each radius on its original end after a disjoint translation along the edge', () => {
+  const source = plate().fillet(picked, { radius: 1, endRadius: 3 }).doc;
+  for (const offset of [-80, 80]) {
+    for (const reversed of [false, true]) {
+      const doc = structuredClone(source);
+      const sketch = doc.features[0], fillet = doc.features.at(-1);
+      if (reversed) {
+        const [a, b] = fillet.radii;
+        [a.at, b.at] = [b.at, a.at];
+      }
+      sketch.min[0] += offset;
+      sketch.max[0] += offset;
+      const output = outputOf(evaluateCadPart(doc), fillet.id);
+      assert.deepEqual(output.filletTargets, fillet.edges);
+      assertFractionalVolume(output, 12000, removed(1, 3));
+      assertNativeSections(output, [[offset, reversed ? 3 : 1], [offset + 40, reversed ? 1 : 3]], 10);
+    }
+  }
 });
 
 test('public variable fillet: end radius binding, parameter edits and codec preserve exact stored endpoint refs', () => {
@@ -135,7 +156,7 @@ function assertFractionalVolume(output, base, removedVolume) {
 }
 
 function assertNativeSections(output, samples, height) {
-  const surfaces = output.brep.faces.filter(face => face.name?.startsWith('f.face')).map(face => face.surface);
+  const surfaces = output.brep.faces.filter(face => face.name?.startsWith(`${output.feature}.face`)).map(face => face.surface);
   for (const [x, radius] of samples) {
     let seen = 0;
     for (const surface of surfaces) {
