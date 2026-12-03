@@ -29,6 +29,9 @@ test('parseEmbedUrl parses ?embed=1 defaults and explicit options', () => {
 test('isAllowedEmbedOrigin enforces origin allowlist safely', () => {
   assert.equal(isAllowedEmbedOrigin('https://barocss.dev'), true);
   assert.equal(isAllowedEmbedOrigin('https://studio.barocss.dev'), true);
+  assert.equal(isAllowedEmbedOrigin('https://cad.barocss.com'), true);
+  assert.equal(isAllowedEmbedOrigin('http://cad.barocss.com'), false);
+  assert.equal(isAllowedEmbedOrigin('https://barocss.com.evil.example'), false);
   assert.equal(isAllowedEmbedOrigin('https://preview.pages.dev'), true);
   assert.equal(isAllowedEmbedOrigin('http://127.0.0.1:4173'), true);
   assert.equal(isAllowedEmbedOrigin('http://localhost:5173'), true);

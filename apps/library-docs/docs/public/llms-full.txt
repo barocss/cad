@@ -193,9 +193,11 @@ Running `pnpm build:site` executes `scripts/build-static-site.mjs` and assembles
 ### Root Domain vs Subpath Hosting (`SITE_BASE`)
 
 ```bash
-# Custom root domain (e.g. https://barocss.dev/)
+# Custom root domain (official site: https://cad.barocss.com/)
 pnpm build:library
-pnpm build:site
+pnpm build:site            # writes dist-site/CNAME = cad.barocss.com
+SITE_CNAME=cad.example.com pnpm build:site   # self-hosted custom domain
+SITE_CNAME= pnpm build:site                  # skip the CNAME file
 
 # Subpath hosting (e.g. https://barocss.github.io/cad/)
 SITE_BASE=/cad/ SITE_ORIGIN=https://barocss.github.io pnpm build:site
@@ -219,7 +221,7 @@ Embed a live, interactive parametric part configurator in any webpage with a sin
 
 ```html
 <iframe
-  src="https://barocss.github.io/cad/app/?mode=quickfit&preset=nema17&embed=1&chrome=minimal"
+  src="https://cad.barocss.com/app/?mode=quickfit&preset=nema17&embed=1&chrome=minimal"
   title="BaroCSS CAD Live Quick-Fit"
   style="width: 100%; height: 480px; border: 0; border-radius: 12px;"
   allow="webgpu; clipboard-write"
@@ -282,7 +284,7 @@ frame?.contentWindow?.postMessage(
 );
 ```
 
-Incoming host messages are validated against `isAllowedEmbedOrigin` (same-origin, `localhost` / `127.0.0.1`, `barocss.dev`, `*.pages.dev`, `*.vercel.app`). When self-hosting on a custom domain, keep the embed on the **same origin** (`/app/` alongside `/`) so origin validation passes automatically with zero CORS or cross-origin friction.
+Incoming host messages are validated against `isAllowedEmbedOrigin` (same-origin, `localhost` / `127.0.0.1`, `barocss.dev`, `barocss.com` (incl. `cad.barocss.com`), `*.pages.dev`, `*.vercel.app`). When self-hosting on a custom domain, keep the embed on the **same origin** (`/app/` alongside `/`) so origin validation passes automatically with zero CORS or cross-origin friction.
 
 ## 4. Embedding BaroCSS Review (`/review/?embed=1`)
 
@@ -290,7 +292,7 @@ To embed an interactive `.bcad` pull-request review with Before/After geometry d
 
 ```html
 <iframe
-  src="https://barocss.github.io/cad/review/?embed=1"
+  src="https://cad.barocss.com/review/?embed=1"
   title="BaroCSS Review Live Demo"
   style="width: 100%; height: 480px; border: 0; border-radius: 12px;"
   allow="webgpu"

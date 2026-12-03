@@ -68,11 +68,11 @@ const headers = `# Static hosting security & caching headers (Cloudflare Pages /
   Referrer-Policy: strict-origin-when-cross-origin
 
 /app/*
-  Content-Security-Policy: frame-ancestors 'self' https://barocss.dev https://*.barocss.dev https://*.pages.dev https://*.vercel.app http://127.0.0.1:* http://localhost:*
+  Content-Security-Policy: frame-ancestors 'self' https://barocss.dev https://*.barocss.dev https://barocss.com https://*.barocss.com https://*.pages.dev https://*.vercel.app http://127.0.0.1:* http://localhost:*
   Cross-Origin-Resource-Policy: cross-origin
 
 /review/*
-  Content-Security-Policy: frame-ancestors 'self' https://barocss.dev https://*.barocss.dev https://*.pages.dev https://*.vercel.app http://127.0.0.1:* http://localhost:*
+  Content-Security-Policy: frame-ancestors 'self' https://barocss.dev https://*.barocss.dev https://barocss.com https://*.barocss.com https://*.pages.dev https://*.vercel.app http://127.0.0.1:* http://localhost:*
   Cross-Origin-Resource-Policy: cross-origin
 
 /assets/*
@@ -86,6 +86,10 @@ const headers = `# Static hosting security & caching headers (Cloudflare Pages /
   Cache-Control: public, max-age=300
 `;
 writeFileSync(resolve(outDir, '_headers'), headers, 'utf8');
+
+// GitHub Pages custom domain: root-hosted builds publish a CNAME so https://cad.barocss.com serves the site.
+const customDomain = (process.env.SITE_CNAME ?? (siteBase === '/' ? 'cad.barocss.com' : '')).trim();
+if (customDomain) writeFileSync(resolve(outDir, 'CNAME'), `${customDomain}\n`, 'utf8');
 
 console.log(JSON.stringify({
   status: 'OK',

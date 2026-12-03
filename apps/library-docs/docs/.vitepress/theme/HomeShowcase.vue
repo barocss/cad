@@ -151,7 +151,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <strong>BaroCSS Review</strong>, and instant STEP, 2D Drawing, and URDF/MJCF export.
           </p>
           <div class="bc-hero-actions">
-            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">
+            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')" target="_self">
               Launch Studio →
             </a>
             <a class="bc-btn bc-btn-secondary" href="#quickfit-live">
@@ -334,7 +334,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             </p>
           </div>
           <div class="bc-ws-links">
-            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">
+            <a class="bc-btn bc-btn-primary" :href="withBase('/app/')" target="_self">
               Open Full 5-Workspace Studio →
             </a>
           </div>
@@ -412,7 +412,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
             <span>Non-Mutating Quick-Fit Preview</span>
           </div>
           <div class="bc-ws-links">
-            <a class="bc-btn bc-btn-primary" :href="withBase('/review/')">Open Live BaroCSS Review →</a>
+            <a class="bc-btn bc-btn-primary" :href="withBase('/review/')" target="_self">Open Live BaroCSS Review →</a>
             <a class="bc-btn bc-btn-secondary" :href="withBase('/studio/review')">Review Guide</a>
             <a class="bc-btn bc-btn-secondary" :href="withBase('/studio/projects')">Versions &amp; Branches</a>
           </div>
@@ -584,7 +584,7 @@ const activeWorkspace = computed(() => WORKSPACES.find(w => w.id === activeWorks
           </p>
         </div>
         <div class="bc-cred-links">
-          <a class="bc-btn bc-btn-primary" :href="withBase('/app/')">Launch Studio →</a>
+          <a class="bc-btn bc-btn-primary" :href="withBase('/app/')" target="_self">Launch Studio →</a>
           <a class="bc-btn bc-btn-secondary" :href="withBase('/reference/verification')">Verification Contracts</a>
           <a class="bc-btn bc-btn-secondary" :href="withBase('/reference/refusals')">583 Refusal Codes</a>
           <a class="bc-btn bc-btn-ghost" :href="withBase('/reference/limits')">Capability Boundaries</a>
