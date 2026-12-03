@@ -649,3 +649,24 @@
   padding-inline: 6px;
   font-size: 10.5px;
 }
+
+/* The unified Model tree (ui/modelTree/ModelTree.tsx): one flex column of treeitem rows. Each row is its own flex item,
+   so a header's margins stay inside its row (measured heights are exact); inside the Tree tab the panel's 4px row gap
+   becomes each row's bottom padding. */
+.model-tree {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.model-tree > .model-tree-item {
+  min-width: 0;
+  padding-bottom: var(--model-tree-gap, 0px);
+}
+.left-tree-panel > .model-tree {
+  --model-tree-gap: 4px;
+}
+.model-tree > .model-tree-item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: 4px;
+}

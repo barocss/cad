@@ -146,6 +146,8 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     || (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement)
     || (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable);
   const undoKey = modifier && lower === 'z';
+  // The Model tree owns its navigation keys (ui/modelTree/ModelTree.tsx): no body nudge or assembly step from a tree row.
+  if (/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(key) && typeof Element !== 'undefined' && target instanceof Element && target.closest('[data-virtual-list="model-tree"]')) return;
   // Leave text history and focused control activation to the browser.
   if (undoKey && typing) return;
   if (!typing && event.altKey && !modifier && !event.shiftKey && (event.code === 'KeyM' || lower === 'm') && measurement.canFocus) {

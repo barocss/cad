@@ -2,6 +2,11 @@ import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } fro
 import { revealBodyRow, revealInteractionProblem, ownsBodyReveal, withRevealAncestors, registerBrowserRow, type BodyRevealRequest, type BodyRevealTarget } from './bodyBrowserReveal';
 
 const EMPTY_PATHS: ReadonlySet<string> = new Set();
+/** Renders a virtualized tree may take to mount a scrolled-to row (scroll → window → mount). */
+const MAX_REVEAL_SCROLL_ATTEMPTS = 3;
+
+/** The virtualized Model tree's handle (ui/modelTree/ModelTree.tsx): brings an unmounted row into the window by key. */
+export interface RevealTreeHandle { scrollToKey(key: string): boolean }
 
 /** A one-shot request. No timer, automatic selection tracking or model write. */
 export function useBodyBrowserReveal(owner: object, target: BodyRevealTarget, open: boolean, setOpen: (value: boolean) => void, current: () => boolean, treeGeneration: number) {
@@ -13,7 +18,9 @@ export function useBodyBrowserReveal(owner: object, target: BodyRevealTarget, op
     return { generation: treeGeneration, open: next };
   }), [treeGeneration]);
   const rows = useRef(new Map<string, HTMLButtonElement>());
-  const [request, setRequest] = useState<BodyRevealRequest | null>(null);
+  const treeHandle = useRef<RevealTreeHandle | null>(null);
+  const registerTree = useCallback((handle: RevealTreeHandle | null) => { treeHandle.current = handle; }, []);
+  const [request, setRequest] = useState<(BodyRevealRequest & { attempt?: number }) | null>(null);
   const [feedback, setFeedback] = useState<{ owner: object; text: string } | null>(null);
   const ticket = useRef(0);
   // React 19 cleanup retains the exact mounted node, not just its reusable path.
@@ -27,11 +34,17 @@ export function useBodyBrowserReveal(owner: object, target: BodyRevealTarget, op
   }, []);
   useLayoutEffect(() => {
     if (!request) return;
-    setRequest(null);
-    if (!ownsBodyReveal(request, owner, target.key, ticket.current, open) || !current()) return;
+    if (!ownsBodyReveal(request, owner, target.key, ticket.current, open) || !current()) { setRequest(null); return; }
     const problem = revealInteractionProblem(document);
-    if (problem) { setFeedback({ owner, text: problem }); return; }
+    if (problem) { setRequest(null); setFeedback({ owner, text: problem }); return; }
     const row = rows.current.get(request.key);
+    // A virtualized row outside the window is not mounted: scroll the tree to it, then retry after that render.
+    const attempt = request.attempt ?? 0;
+    if (!row && attempt < MAX_REVEAL_SCROLL_ATTEMPTS && treeHandle.current?.scrollToKey(request.key)) {
+      setRequest({ ...request, attempt: attempt + 1 });
+      return;
+    }
+    setRequest(null);
     if (!row || !revealBodyRow(row)) setFeedback({ owner, text: 'The selected row is not available. Select the current body or part and try again.' });
   }, [request, owner, target.key, open, current]);
   const openAncestors = useCallback((path: string) => {
@@ -46,7 +59,7 @@ export function useBodyBrowserReveal(owner: object, target: BodyRevealTarget, op
     setOpen(true);
   }, [treeGeneration, setOpen]);
   return {
-    register: registerBody, registerInstance, openPaths, togglePath, openAncestors,
+    register: registerBody, registerInstance, registerTree, openPaths, togglePath, openAncestors,
     feedback: feedback?.owner === owner ? feedback.text : null,
     // Prevent an input's blur handler from committing before the refusal is read.
     pointerDown(event: PointerEvent<HTMLButtonElement>) { event.preventDefault(); },

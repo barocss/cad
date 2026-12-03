@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useState, type RefObject } from 'react';
 
 export const VIRTUALIZATION_THRESHOLD = 80;
 export const OUTLINER_ROW_HEIGHT_PX = 26;
 export const HISTORY_CHIP_STRIDE_PX = 32; // 28px width + 4px gap
-const DEFAULT_VIEWPORT_HEIGHT_PX = 640;
 const DEFAULT_VIEWPORT_WIDTH_PX = 1024;
 const VERTICAL_OVERSCAN_PX = 208;
 const HORIZONTAL_OVERSCAN_PX = 256;
@@ -16,8 +15,60 @@ export interface VirtualWindowRange {
   readonly totalPx: number;
 }
 
+/** Prefix sums of row heights: offsets[i] is the top of row i, offsets[n] the total height. O(n), done once per height change. */
+export function buildPrefixSums(heights: ArrayLike<number>): Float64Array {
+  const offsets = new Float64Array(heights.length + 1);
+  for (let i = 0; i < heights.length; i++) offsets[i + 1] = offsets[i] + heights[i];
+  return offsets;
+}
+
+/** First row index i in [0, n) whose bottom edge offsets[i + 1] is > y (strict) or >= y; n when none. O(log n). */
+function firstRowEndingAfter(offsets: Float64Array, y: number, inclusive: boolean): number {
+  let lo = 0, hi = offsets.length - 1; // rows 0..n-1, answer in [0, n]
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1, bottom = offsets[mid + 1];
+    if (inclusive ? bottom >= y : bottom > y) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+
+/** The row under vertical offset y (clamped to [0, n - 1]); -1 for an empty list. O(log n). */
+export function rowIndexAtOffset(offsets: Float64Array, y: number): number {
+  const count = offsets.length - 1;
+  if (count <= 0) return -1;
+  return Math.min(count - 1, firstRowEndingAfter(offsets, y, false));
+}
+
 /**
- * Pure prefix-sum variable-height virtualization range calculator.
+ * Variable-height virtualization range from prefix sums: two binary searches, O(log n) per scroll update.
+ * Same results as computeVirtualWindowLinear for the same heights.
+ */
+export function computeVirtualWindowFromPrefix(
+  offsets: Float64Array,
+  scrollOffsetPx: number,
+  viewportSpanPx: number,
+  overscanPx = VERTICAL_OVERSCAN_PX,
+): VirtualWindowRange {
+  const count = offsets.length - 1;
+  if (count <= 0) return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, totalPx: 0 };
+  const viewSpan = Math.max(OUTLINER_ROW_HEIGHT_PX, viewportSpanPx);
+  const startTarget = Math.max(0, scrollOffsetPx - overscanPx);
+  const endTarget = Math.max(viewSpan, scrollOffsetPx + viewSpan + overscanPx);
+  const totalPx = offsets[count];
+  const startIndex = rowIndexAtOffset(offsets, startTarget);
+  const topSpacerPx = offsets[startIndex];
+  const found = firstRowEndingAfter(offsets, endTarget, true);
+  let endIndex = found === count ? count : found + 1;
+  let endPx = found === count ? totalPx : offsets[endIndex];
+  if (endIndex < startIndex) {
+    endIndex = startIndex;
+    endPx = topSpacerPx;
+  }
+  return { startIndex, endIndex, topSpacerPx, bottomSpacerPx: Math.max(0, totalPx - endPx), totalPx };
+}
+
+/**
+ * Pure variable-height virtualization range calculator (prefix sums + binary search).
  * Shared by live scroll containers and headless SSR unit tests.
  */
 export function computeVirtualWindow(
@@ -26,54 +77,28 @@ export function computeVirtualWindow(
   viewportSpanPx: number,
   overscanPx = VERTICAL_OVERSCAN_PX,
 ): VirtualWindowRange {
-  const count = heights.length;
-  if (count === 0) {
-    return { startIndex: 0, endIndex: 0, topSpacerPx: 0, bottomSpacerPx: 0, totalPx: 0 };
-  }
-  const viewSpan = Math.max(OUTLINER_ROW_HEIGHT_PX, viewportSpanPx);
-  const startTarget = Math.max(0, scrollOffsetPx - overscanPx);
-  const endTarget = Math.max(viewSpan, scrollOffsetPx + viewSpan + overscanPx);
-
-  let y = 0;
-  let startIndex = count;
-  let topSpacerPx = 0;
-  let endIndex = count;
-  let endPx = 0;
-
-  for (let i = 0; i < count; i++) {
-    const h = heights[i];
-    const nextY = y + h;
-    if (startIndex === count && nextY > startTarget) {
-      startIndex = i;
-      topSpacerPx = y;
-    }
-    if (nextY >= endTarget && endIndex === count) {
-      endIndex = i + 1;
-      endPx = nextY;
-    }
-    y = nextY;
-  }
-
-  const totalPx = y;
-  if (startIndex === count) {
-    startIndex = Math.max(0, count - 1);
-    topSpacerPx = Math.max(0, totalPx - heights[startIndex]);
-  }
-  if (endIndex === count) {
-    endPx = totalPx;
-  }
-  if (endIndex < startIndex) {
-    endIndex = startIndex;
-    endPx = topSpacerPx;
-  }
-  return {
-    startIndex,
-    endIndex,
-    topSpacerPx,
-    bottomSpacerPx: Math.max(0, totalPx - endPx),
-    totalPx,
-  };
+  return computeVirtualWindowFromPrefix(buildPrefixSums(heights), scrollOffsetPx, viewportSpanPx, overscanPx);
 }
+
+/**
+ * The scroll offset that brings row `index` fully into a viewport of `viewportPx` currently at `scrollTopPx`
+ * ("nearest" alignment: unchanged when already visible, else aligned to the closer edge). Offsets are relative to the
+ * list's top; `listTopPx` is the list's offset inside the scroller.
+ */
+export function scrollTopToRevealRow(offsets: Float64Array, index: number, scrollTopPx: number, viewportPx: number, listTopPx = 0): number {
+  const count = offsets.length - 1;
+  if (index < 0 || index >= count) return scrollTopPx;
+  const top = listTopPx + offsets[index], bottom = listTopPx + offsets[index + 1];
+  if (top >= scrollTopPx && bottom <= scrollTopPx + viewportPx) return scrollTopPx;
+  if (top < scrollTopPx || bottom - top > viewportPx) return Math.max(0, top);
+  return Math.max(0, bottom - viewportPx);
+}
+
+/**
+ * Browsers cap element heights (Chrome ~33.5M px, Firefox ~17.9M px). The tree's total height must stay well below the
+ * smallest cap: 50,000 rows × 26 px = 1.3M px. Exported for the guard test.
+ */
+export const MAX_SAFE_SCROLL_HEIGHT_PX = 10_000_000;
 
 /** Fixed-stride horizontal range calculator for expanded FeatureHistoryBar chips. */
 export function computeHorizontalChipWindow(
@@ -93,52 +118,6 @@ export function computeHorizontalChipWindow(
     leftSpacerPx: startIndex * stridePx,
     rightSpacerPx: Math.max(0, (totalCount - endIndex) * stridePx),
   };
-}
-
-/** Track scroll position within the nearest scrollable browser panel container (.outliner / .left-tree-panel / .dock-body). */
-export function useContainerVirtualWindow(enabled: boolean, heights: readonly number[]): {
-  anchorRef: RefObject<HTMLDivElement | null>;
-  range: VirtualWindowRange;
-} {
-  const anchorRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState({ scrollTop: 0, height: DEFAULT_VIEWPORT_HEIGHT_PX });
-
-  useLayoutEffect(() => {
-    if (!enabled) return;
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    const scroller = anchor.closest<HTMLElement>('.outliner, .left-tree-panel, .dock-body') ?? anchor.parentElement;
-    if (!scroller) return;
-
-    const update = () => {
-      const anchorRect = anchor.getBoundingClientRect();
-      const scrollerRect = scroller.getBoundingClientRect();
-      const relativeAnchorTop = anchorRect.top - scrollerRect.top + scroller.scrollTop;
-      const localScrollTop = Math.max(0, scroller.scrollTop - relativeAnchorTop);
-      const height = scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIEWPORT_HEIGHT_PX;
-      setViewport(prev => (
-        Math.abs(prev.scrollTop - localScrollTop) < OUTLINER_ROW_HEIGHT_PX
-        && Math.abs(prev.height - height) < 8
-          ? prev
-          : { scrollTop: localScrollTop, height }
-      ));
-    };
-
-    update();
-    scroller.addEventListener('scroll', update, { passive: true });
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
-    observer?.observe(scroller);
-    return () => {
-      scroller.removeEventListener('scroll', update);
-      observer?.disconnect();
-    };
-  }, [enabled, heights.length]);
-
-  const range = enabled
-    ? computeVirtualWindow(heights, viewport.scrollTop, viewport.height)
-    : { startIndex: 0, endIndex: heights.length, topSpacerPx: 0, bottomSpacerPx: 0, totalPx: 0 };
-
-  return { anchorRef, range };
 }
 
 /** Track horizontal scroll offset on the history bar when showing > VIRTUALIZATION_THRESHOLD expanded chips. */
