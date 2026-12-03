@@ -1,0 +1,9 @@
+{
+  "schema":"AP214",
+  "rootId":"approved-riser",
+  "counts":{"PRODUCT":3,"MANIFOLD_SOLID_BREP":2,"NEXT_ASSEMBLY_USAGE_OCCURRENCE":2},
+  "leaves":[
+    {"path":"p1","productId":"p1","matrix":[1,0,0,0,1,0,0,0,1],"offset":[0,0,0]},
+    {"path":"p2","productId":"p2","matrix":[1,0,0,0,1,0,0,0,1],"offset":[45,0,0]}],
+  "totalVolume":2640
+}
