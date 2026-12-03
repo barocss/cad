@@ -109,3 +109,19 @@ test('InstancePanel places the appearance section after the joints and before th
   const inst = placed(defined), shown = renderToStaticMarkup(createElement(InstancePanel, { inst, bodies: undefined, onChange() {}, onDuplicate() {}, onRemove() {}, looks: createElement('div', { id: 'looks-here' }) }));
   assert.ok(shown.indexOf('looks-here') > 0 && shown.indexOf('looks-here') < shown.indexOf('POSITION'));
 });
+
+test('only long appearance lists window the editable rows and their Details', () => {
+  const rows = Array.from({ length: 128 }, (_, i) => ({ ...row({}), key: `b${2 * i + 1}` }));
+  for (const count of [3, 80, 81, 128]) {
+    const shown = html({ rows: rows.slice(0, count), detailsOpen: true });
+    const controls = (shown.match(/aria-label="Look of Box"/g) ?? []).length;
+    const details = (shown.match(/aria-label="Details of Box"/g) ?? []).length;
+    if (count <= 80) {
+      assert.equal(controls, count);
+      assert.equal(details, count);
+    } else {
+      assert.ok(controls > 0 && controls < 12);
+      assert.ok(details > 0 && details < 12);
+    }
+  }
+});
