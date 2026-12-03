@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput } from '../dist/index.js';
+import { mergeBreps, facetBrepFromTriangles, facetBoolean, isFacetBooleanError, evaluateCadPart, brepMassProperties, checkBrep, exportStep, importStep, massPropertiesOf, outputOf, checkOutput } from '../dist/index.js';
 
 // F2 (R6, D52): a mesh body with an exact one — the mesh near the tool through the exact Boolean, the tool's faces
 // kept exact (their rims polylines on them), the far mesh untouched; mixed bodies go on through F1 and F2.
@@ -79,4 +79,95 @@ test('a mixed body (mesh faces and exact ones) out to STEP as a mesh body (its e
   // (The hole a polygon inscribed in its circle: the body larger by its slivers, under 2e-4 of it here.)
   assert.ok(vol(back) > vol(r) && vol(back) / vol(r) - 1 < 2e-4, `${vol(back)} vs ${vol(r)}`);
   assert.ok(back.faces.some(f => /^c\.side0/.test(f.name ?? '')), 'the tool faces\' names');
+});
+
+test('a buried exact cutter removes material from one faceted body and preserves both sources', () => {
+  const { P, I } = cube(1);
+  const mesh = { kind: 'mesh', id: 'stock', positions: P, indices: I, representation: 'facets' };
+  const features = [mesh, { id: 's', kind: 'sketch', profile: 'circle', center: [8, 11], radius: 3 },
+    { id: 'tool', kind: 'extrude', sketch: 's', from: 3, height: 10 }];
+  const source = JSON.stringify(features);
+  const cut = { kind: 'difference', id: 'cut', target: 'stock', tool: 'tool' };
+  const result = outputOf(evaluateCadPart(D([...features, cut])), 'cut');
+  const check = checkBrep(result.brep, { strict: true });
+  assert.ok(check.valid, check.issues.join('\n'));
+  assert.equal(result.bodyCount, 1);
+  assert.equal(result.brep.bodies[0].shells.length, 2);
+  assert.equal(result.representation, 'faceted');
+  const [outer, inner] = result.brep.bodies[0].shells;
+  assert.ok(result.brep.faces.filter(face => face.shell === outer).every(face => face.surface.kind === 'facets'));
+  assert.ok(result.brep.faces.filter(face => face.shell === inner).every(face => face.surface.kind === 'surface'));
+  const removed = Math.PI * 3 ** 2 * 10, expected = 8000 - removed;
+  const mass = massPropertiesOf(result);
+  assert.ok(Math.abs(mass.volume - expected) < 1e-7);
+  for (const [axis, coordinate] of [8, 11, 8].entries()) {
+    assert.ok(Math.abs(mass.centroid[axis] - (80000 - removed * coordinate) / expected) < 1e-8);
+  }
+  // A split above the tool keeps the entire cavity in the lower piece.
+  const split = { id: 'part', kind: 'split', target: 'cut', axis: 'z', at: 17 };
+  const pieces = evaluateCadPart(D([...features, cut, split])).outputs;
+  assert.deepEqual(pieces.map(piece => [piece.bodyCount, piece.brep.shells.length]), [[1, 2], [1, 1]]);
+  assert.ok(Math.abs(massPropertiesOf(pieces[0]).volume - (20 * 20 * 17 - removed)) < 1e-7);
+  assert.ok(Math.abs(massPropertiesOf(pieces[1]).volume - 1200) < 1e-7);
+
+  // A later mixed Boolean can refuse at preview cost limits. Its inputs stay reusable.
+  const crossing = cylinder(3, -2, 24, 4, 4);
+  const before = structuredClone([result.brep, crossing]);
+  assert.throws(() => facetBoolean(result.brep, crossing, 'union', { id: 'refused', nearTriangles: 0 }),
+    e => isFacetBooleanError(e) && e.code === 'CAPABILITY');
+  assert.deepEqual([result.brep, crossing], before);
+  assert.equal(JSON.stringify(features), source);
+});
+
+test('a contained cylinder has the same material and representation in both mixed Union and Intersect orders', () => {
+  const { P, I } = cube(1);
+  const features = [
+    { kind: 'mesh', id: 'stock', positions: P, indices: I, representation: 'facets' },
+    { id: 's', kind: 'sketch', profile: 'circle', center: [8, 11], radius: 3 },
+    { id: 'tool', kind: 'extrude', sketch: 's', from: 3, height: 10 },
+  ];
+  for (const [kind, expected, representation] of [['union', 8000, 'faceted'], ['intersect', 90 * Math.PI, 'curved']]) {
+    for (const [target, tool] of [['tool', 'stock'], ['stock', 'tool']]) {
+      const output = outputOf(evaluateCadPart(D([...features, { id: 'result', kind, target, tool }])), 'result');
+      assert.ok(checkBrep(output.brep, { strict: true }).valid);
+      assert.equal(output.representation, representation);
+      assert.equal(output.bodyCount, 1);
+      assert.ok(Math.abs(massPropertiesOf(output).volume - expected) < 1e-7);
+    }
+  }
+  const through = D([...features.slice(0, 2), { ...features[2], from: -2, height: 24 },
+    { id: 'cut', kind: 'difference', target: 'stock', tool: 'tool' }]);
+  const original = JSON.stringify(through);
+  assert.throws(() => evaluateCadPart(through, undefined, { facetExplodeTriangles: 0 }),
+    e => e.code === 'CAPABILITY' && /triangles of the mesh near it/.test(e.message));
+  assert.equal(JSON.stringify(through), original);
+});
+
+test('an exact cylinder bisected by a mesh wall retains the analytic half across the source seam', () => {
+  const { P, I } = cube(1);
+  const stock = facetBrepFromTriangles(P, I, { id: 'mesh' });
+  const tool = cylinder(3, -1, 22, 20, 10);
+  const half = 90 * Math.PI;
+  for (const [op, expected] of [['intersection', half], ['difference', 8000 - half]]) {
+    const result = facetBoolean(stock, tool, op, { id: 'result' });
+    const check = checkBrep(result, { strict: true });
+    assert.ok(check.valid, check.issues.join('\n'));
+    assert.equal(result.bodies.length, 1);
+    assert.ok(Math.abs(vol(result) - expected) < 1e-7);
+  }
+});
+
+test('a buried cutter belongs to the enclosing mesh solid when a disjoint solid comes first', () => {
+  const { P, I } = cube(1);
+  const remote = facetBrepFromTriangles(P.map((v, i) => i % 3 === 0 ? v + 50 : v), I, { id: 'remote' });
+  const local = facetBrepFromTriangles(P, I, { id: 'local' });
+  const stock = mergeBreps([remote, local], { family: 'mesh', id: 'pair' });
+  const cut = facetBoolean(stock, cylinder(3, 3, 10), 'difference', { id: 'cut' });
+  assert.ok(checkBrep(cut, { strict: true }).valid);
+  assert.equal(cut.bodies.length, 2);
+  const owner = cut.bodies.find(b => b.shells.length === 2);
+  assert.ok(owner);
+  const faces = cut.faces.filter(f => f.shell === owner.shells[0]);
+  assert.ok(faces.length && faces.every(f => f.name.startsWith('local.')));
+  assert.ok(Math.abs(vol(cut) - (16000 - 90 * Math.PI)) < 1e-7);
 });

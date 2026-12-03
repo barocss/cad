@@ -43,7 +43,7 @@ const POLYLINE = 64;
 export function facetBrepFromTriangles(positions: ArrayLike<number>, indices: ArrayLike<number> | null, options: FacetBrepOptions = {}): Brep {
   const m = welded(positions, indices, options), pieces = componentsOf(m.across, m.I.length / 3);
   if (pieces.count > 1) throw meshBrepError(`the mesh is more than one piece (${pieces.count} pieces): open each piece as its own body`);
-  return pieceBrep(m.id, m.P, m.I, m.G, options);
+  return pieceBrep(m.id, m.P, m.I, m.G, options).brep;
 }
 /**
  * Each closed, connected piece of the mesh as a B-rep of its own (a kit, a figure with separate eyes, a scan
@@ -52,6 +52,13 @@ export function facetBrepFromTriangles(positions: ArrayLike<number>, indices: Ar
  * outward on its own (a cavity's shell comes in as a solid of its own: repair, R3.4, tells them apart).
  */
 export function facetBrepsFromTriangles(positions: ArrayLike<number>, indices: ArrayLike<number> | null, options: FacetBrepOptions = {}): Brep[] {
+  return orientedFacetPieces(positions, indices, options).map(piece => piece.brep);
+}
+
+interface FacetPiece { readonly brep: Brep; readonly signedVolume: number }
+
+/** Builds each component outward and records its input winding for callers assembling a material boundary. */
+export function orientedFacetPieces(positions: ArrayLike<number>, indices: ArrayLike<number> | null, options: FacetBrepOptions): FacetPiece[] {
   const m = welded(positions, indices, options), nt = m.I.length / 3, pieces = componentsOf(m.across, nt);
   if (pieces.count === 1) return [pieceBrep(m.id, m.P, m.I, m.G, options)];
   const lists: number[][] = Array.from({ length: pieces.count }, () => []), groups: number[][] = Array.from({ length: pieces.count }, () => []);
@@ -94,18 +101,18 @@ function welded(positions: ArrayLike<number>, indices: ArrayLike<number> | null,
   return { id, P, I, across: adjacency(I, nv, !!options.open), G: options.groups ? Int32Array.from(G) : null };
 }
 /** One piece as a B-rep: turned outward, grown into regions, assembled (faces named `<prefix>.region<k>`). */
-function pieceBrep(id: string, P: Float64Array, I: Uint32Array, G: Int32Array | null, options: FacetBrepOptions, prefix = id): Brep {
+function pieceBrep(id: string, P: Float64Array, I: Uint32Array, G: Int32Array | null, options: FacetBrepOptions, prefix = id): FacetPiece {
   const nt = I.length / 3, nv = P.length / 3;
   let across = adjacency(I, nv, !!options.open), open = false;
   for (let h = 0; h < across.length && !open; h++) open = across[h] < 0;
   // (A closed piece outward; an open one, a sheet, as wound: it has no inside.)
+  let vol = 0;
   if (!open) {
-    let vol = 0;
     for (let t = 0; t < nt; t++) vol += det3(P, I[3 * t], I[3 * t + 1], I[3 * t + 2]);
     if (vol < 0) { for (let t = 0; t < nt; t++) { const b = I[3 * t + 1]; I[3 * t + 1] = I[3 * t + 2]; I[3 * t + 2] = b; } across = adjacency(I, nv, false); }
   }
   const region = regions(P, I, across, G, Math.cos((options.crease ?? 30) * Math.PI / 180), options.maximumRegions ?? 1000);
-  return assemble(id, P, I, across, region, G, open, prefix, options.groupName);
+  return { brep: assemble(id, P, I, across, region, G, open, prefix, options.groupName), signedVolume: vol / 6 };
 }
 
 /**
