@@ -737,7 +737,7 @@ export function useStudioSessionController() {
 
   const posesInApp = clearanceEnabled || (!!section && !sketch && !gpuSection);
   const robotMotion = useStudioRobotMotion({
-    doc, bodies, instanceBodies, instanceSources, fresh, busy, massReady, assembly,
+    doc, docGeneration, bodies, instanceBodies, instanceSources, fresh, busy, massReady, assembly,
     fileName, posesInApp, engine, lanes, onNotice: setToast,
   });
   const { jointTree, joints, poseStore, jointFk, motion, underlaysShown, workspaceCloud, explodeStore, explode, exploded } = robotMotion;
