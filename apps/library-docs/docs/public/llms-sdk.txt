@@ -924,8 +924,8 @@ This sample runs directly in CI via `pnpm --filter @barocss/library-docs test:sa
 
 - **`renderSvg(doc, options?)`**: Preserves exact lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation). Also powers semantic SVG hit metadata in [`@barocss/cad-react/sdk`](/packages/cad-react/sdk) ``.
 - **`renderPng(doc, options?)`**: Deterministic RGB PNG (`Promise<Uint8Array>`) rasterized on CPU using standard `CompressionStream`.
-- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds). Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
-- **Scope separation**: ISO/ASME title blocks, GD&T callouts, and DXF/PDF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
+- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds), supporting standard orthographic, isometric, dimetric, trimetric, and magnified detail views. Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
+- **Scope separation**: ISO/ASME title blocks, baseline/ordinate dimensions, GD&T callouts, and vector PDF/DXF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
 
 ---
 

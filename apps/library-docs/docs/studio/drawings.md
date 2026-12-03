@@ -8,7 +8,9 @@ so it follows every change; the dimensions and notes you add are kept with it.
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
 - **Sheet size** is **A4 landscape** or **A3 landscape**. **Scale** is **Auto** or a fixed scale. **Projection** is
   **Third angle** or **First angle**.
-- The orthographic views are **Front**, **Top**, and **Right**; pictorial views include **Isometric**, **Dimetric** (ISO 5456-3 `1 : 1 : 0.5`), and **Trimetric** (`25° / 30°`), all drawn as hidden-line projections. **Hidden lines**, **Tangent edges** and **Centre lines** toggle what they show. Orthographic dimensions, ordinate/baseline sets, datums, datum targets, standalone frames, broken views, detail views, and annotation leaders apply to orthographic views (and sections/details where supported), not to pictorial views (`iso`, `dimetric`, `trimetric`).
+- The orthographic views are **Front**, **Top**, and **Right**; pictorial views include **Isometric**, **Dimetric** (ISO 5456-3, 1 : 1 : 0.5), and **Trimetric** (25° / 30°), all drawn as exact hidden-line projections, plus magnified detail views. **Hidden lines**, **Tangent edges** and **Centre lines** toggle what they show.
+- Orthographic dimensions, ordinate and baseline sets, datums, datum targets, standalone frames, broken views, detail views, and annotation leaders apply to orthographic views (and to sections and details where supported), not to pictorial views.
+- Dimension styles include standard linear, radial and angular callouts as well as baseline and ordinate chains, and PDF export writes crisp vector text alongside SVG and DXF sheets.
 - The title block carries the drawing's title and revision. **Next revision** steps it (A, B, …). When the model has
   changed since that revision, **Revision out of date** says so.
 - Beside your REV, the title block's **SRC** line names the document revision the sheet was drawn from, in every

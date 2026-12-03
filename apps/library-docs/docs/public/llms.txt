@@ -1,6 +1,6 @@
 # BaroCSS CAD
 
-> Cursor for Hardware — a pure-TypeScript B-rep & NURBS CAD Studio, AI Copilot with Cmd+K 3D Spatial Pin, Generative Variant Explorer, BaroCSS Review, WebGPU renderer, and 132-action MCP server. Zero WASM.
+> The AI-Native Browser CAD — a pure-TypeScript B-rep & NURBS CAD Studio, AI Copilot with Cmd+K 3D Spatial Pin, Generative Variant Explorer, BaroCSS Review, WebGPU renderer, and structured MCP server. Zero WASM.
 
 ## Quick AI Context Endpoints
 - [SDK Reference & Runnable Samples](/llms-sdk.txt): `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-react/sdk`, `@barocss/gpu`, `@barocss/viewer`
@@ -20,11 +20,11 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 
 ### Introduction
 - [What BaroCSS CAD is](/)
-- [Hardware showcase](/showcase/): Explore real manufacturable CAD workflows built on BaroCSS CAD's pure-TypeScript B-Rep kernel — from parametric brackets and WebGPU DFM maps to 6-DOF robot arms exported directly to MuJoCo and ROS 2.
+- [Hardware showcase](/showcase/): Explore real manufacturable workflows you can design, inspect, and export right in your browser — from parametric brackets and WebGPU manufacturability checks to 6-axis robotic arms exported directly 
 - [Compare CAD tools](/compare/): Modern browser and AI-native CAD tools solve very different parts of the hardware engineering stack. This page compares **BaroCSS CAD** against the leading emerging and established CAD platforms on fa
 - [Getting started](/guide/getting-started): Design, prompt, and export your first manufacturable part in 60 seconds — right in the browser with pure TypeScript and WebGPU, zero WASM install.
 - [Embedding & self-hosting](/guide/embedding): BaroCSS CAD ships as a **100% static client-side bundle** — no backend geometry servers, no database migrations, and no WebAssembly build quirks. You can embed interactive 3D CAD directly inside docum
-- [Browser support & FAQ](/guide/faq): BaroCSS CAD runs **100% client-side in pure TypeScript** (zero WebAssembly). Graphics rendering adapts gracefully to each browser's capabilities:
+- [Browser support & FAQ](/guide/faq): BaroCSS CAD runs **100% client-side in your browser** with zero WebAssembly download. Graphics rendering adapts automatically to each browser's capabilities:
 - [Concepts](/guide/concepts): A few rules run through every part of BaroCSS CAD. Knowing them makes the rest of these pages, and the studio's messages, easier to read.
 - [Robot motion](/guide/robot-motion): Physics supports [continuous primitive rotation](/packages/physics/profiles-and-lifecycle#isolated-noncubic-rotor) for admitted boxes, spheres and capsules. This does not qualify connected robot joint
 - [How it works](/how/): BaroCSS CAD is not a black-box C++ binary — every B-rep Boolean, rolling-ball fillet, NURBS evaluator, exact HLR projection, and WebGPU pass is open TypeScript. Across **26 deep dives** and **77 inter
@@ -111,7 +111,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 - [Studio](/studio/): BaroCSS CAD Studio is the browser application for parametric B-Rep modeling, AI-assisted design, kinematic assemblies, 2D engineering drawings, DFM inspection, and WebGPU rendering.
 - [Tour of the studio](/studio/tour): Studio uses a focused **3-panel layout** built around five task-intent workspaces:
 - [Quick-Fit and Casual Studio](/studio/quick-fit): Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** i
-- [BaroCSS Review](/studio/review): **BaroCSS Review** (`apps/cad-viewer`) is the standalone read-only review application built on `@barocss/cad-react/sdk`, `@barocss/viewer`, and `@barocss/gpu`. Share `.bcad` Studio documents and appro
+- [BaroCSS Review](/studio/review): **BaroCSS Review** is the standalone read-only review application for inspecting CAD designs and approval bundles in any browser. Share `.bcad` documents so teammates, mechanical leads, and manufactur
 - [Modeling](/studio/modeling): Use this guide to choose the next modeling step. The detailed pages explain each tool and its supported inputs.
 - [Sketches](/studio/sketches): A sketch is a flat profile on a plane. Features such as extrude, revolve and sweep are made from it.
 - [Part features](/studio/features): Every command adds a feature to the part's history. Each feature is kept as data — its kind, its values and what it is built on — so the part can be edited and rebuilt. Start a command from its key, f
@@ -137,7 +137,7 @@ claude mcp add barocss-cad -- node apps/cad-studio/scripts/cad-mcp.mjs --doc ./p
 
 ### AI agent
 - [Designing with the agent](/agent/): BaroCSS CAD's AI Copilot works directly on the live `.bcad` document using the exact same parametric modeling, drawing, DFM, and inspection commands you use in Studio. Every geometry edit is validated
-- [Variant Explorer & Self-Verification](/agent/variants): BaroCSS CAD pairs its pure-TypeScript B-Rep worker pool with closed-loop multimodal inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
+- [Variant Explorer & Self-Verification](/agent/variants): BaroCSS CAD combines parallel background evaluation with closed-loop visual inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
 - [Tools (v2 actions)](/agent/tools): The agent works through one tool contract, `barocss-cad-tools-v2`. The chat, [`cad-mcp`](/agent/cli) and [`cad-cli`](/agent/cli) all serve this list and nothing else. It has 13 tools:
 - [cad-mcp and cad-cli](/agent/cli): The studio's tools also run outside the browser:
 - [Proposals and autonomy](/agent/proposals): The agent changes your part in one of two ways:

@@ -21,6 +21,7 @@ Everything on this page changes how the model is shown, never the model itself. 
 | X-ray | See-through surfaces, so you can see inside an assembly |
 
 In an assembly, **Isolate selection** fades everything but the picked parts. **Restore view** brings the rest back.
+You can also set per-body opacity, mark pass-through ghost parts so pointer picks reach geometry behind them, isolate context around a target component, and peek/restore hidden or ghosted occurrence bodies directly under the cursor.
 
 Other view settings:
 
@@ -94,7 +95,7 @@ They show only in the Model workspace, and not while an edit is under way, such 
 
 ### Persistent named inspection views
 
-Named inspection views (including saved camera framing, display mode, section planes, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry.
+Named inspection views (including saved camera framing, display mode, named section views, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry. Surface shaders and analysis maps are decoupled so you can inspect Zebra/Curvature shading independently of thickness or draft overlays.
 
 ## Frame cost
 

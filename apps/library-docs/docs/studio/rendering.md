@@ -20,6 +20,7 @@ Use **Render method** to select **Raster** or **Path tracing**. Path tracing req
 2. Select **Stop** to stop sampling. To use camera or scene edits, select **Start** again after sampling stops.
 3. Use **Denoise still** to switch noise reduction on or off for the preview and export.
 4. After at least one sample, select **Export image** to download the frozen still as a PNG.
+5. Session render shots are stored in the Render Shots strip, where a wipe-slider Render Compare overlay lets you compare any two renders side-by-side in place.
 
 Camera and scene edits continue in the live view. They do not update the current still; **Start** creates a new session.
 The still includes surfaces, materials, tone mapping and colour grading. Bloom, depth of field, outlines, overlays and

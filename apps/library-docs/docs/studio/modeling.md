@@ -76,6 +76,8 @@ When editing an existing parameter, submit its value with Enter or by leaving it
 Typing alone changes the draft.
 Numeric fields in the HUD and feature editors also evaluate inline math expressions (for example `48 / 2`, `plate_width - 12`, or `wall * 2`) and offer a HUD parameter picker for direct binding.
 In the viewport, single-click a command handle value box to type an exact dimension directly on the 3D gizmo, and check the mass summary for any excluded or unavailable bodies before signing off on mass properties.
+Precision placement tools include arbitrary-normal face align (with in-plane spin and gap), point/edge snap move, normal-aligned place-on-face / drag-on-surface attachment, multi-body align (min/center/max) and distribute (X/Y/Z), center between two faces, multi-target snap copy, smart selection, and collision-aware contact stop during gizmo dragging.
+Named driven dimensions measure exact native edge curve lengths and stay readable across feature edits, and auto-finish sketch lets you jump straight from a closed profile into a solid command.
 Check the accepted result. A refused change keeps the accepted parameters, part and references.
 Use Configurations to save and apply sets of parameter values.
 A configuration does not change suppression or replace assembly components.

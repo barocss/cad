@@ -1,6 +1,6 @@
 # BaroCSS CAD
 
-**Cursor for Hardware** — a pure-TypeScript B-rep & NURBS CAD system for designing manufacturable parts, reviewing 3D/2D diffs, and building with AI agents right in the browser (**zero WASM**).
+**The AI-Native Browser CAD** — a pure-TypeScript B-rep & NURBS CAD system for designing manufacturable parts, reviewing 3D/2D diffs, and building with AI agents right in the browser (**zero WASM**).
 
 It includes:
 - **CAD Studio** (`apps/cad-studio`) — 5-Workspace IA (`Design · Assemble · Draw · Manufacture · Render`), `⌘K` 3D Spatial Pin AI Copilot, Generative Variant Explorer, Quick-Fit mode, Cloud ProjectStore / OPFS WAL, 3D Merge Viewer, and 1-click Release Evidence Pack.

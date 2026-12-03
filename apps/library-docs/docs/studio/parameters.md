@@ -13,7 +13,7 @@ Open **Parameters** in the top bar:
 - **Change one.** Edit its value. The part is evaluated again with it.
 - **Rename one.** Change its name, and it is renamed everywhere it is used.
 - **Delete one.** Each feature that used it keeps its value as a plain number.
-- **Where it's used.** Each parameter shows how many features use it, as `1×`.
+- **Where it's used.** Each parameter shows how many features use it, as `1×`, and provides a reverse-reference `'Used by'` lookup that lists and selects every consuming feature or dimension directly.
 
 Parameter values are finite numbers. The panel does not evaluate a formula typed into a value field. Script
 expressions and library recipe expressions are separate features; a direct parameter binding stores a reference

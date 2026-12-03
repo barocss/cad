@@ -12,17 +12,13 @@
 
 # Hardware Showcase
 
-Explore real manufacturable CAD workflows built on BaroCSS CAD's pure-TypeScript B-Rep kernel — from parametric brackets and WebGPU DFM maps to 6-DOF robot arms exported directly to MuJoCo and ROS 2.
+Explore real manufacturable workflows you can design, inspect, and export right in your browser — from parametric brackets and WebGPU manufacturability checks to 6-axis robotic arms exported directly to MuJoCo and ROS 2.
 
-## Run the Zero-WASM TypeScript kernel directly in your browser
+## Next steps
 
-Adjust parametric dimensions below to execute `@barocss/cad/api` client-side (zero WebAssembly, zero server round-trip) and export an exact ISO 10303-21 STEP AP242 solid.
-
-## Build your own or inspect the kernel
-
-- Open [Quick-Fit & Casual Studio](/studio/quick-fit) to adjust built-in templates (`enclosure`, `nema17`, `adapter`) with live sliders.
-- Explore all 27 algorithm articles and 77 interactive visualizers in the [Kernel Engineering Deep Dive](/how/).
-- Connect Claude Code or Cursor to 132 modeling tools via [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
+- Open [Quick-Fit Mode](/studio/quick-fit) to adjust built-in hardware templates with live sliders and instant STEP/3MF/STL export.
+- Read [Compare CAD Tools](/compare/) to see how BaroCSS CAD stacks up against other browser and desktop CAD platforms.
+- Building your own 3D or AI CAD product? Try the live TypeScript kernel playground in [SDK & API](/packages/cad/).
 
 ---
 
@@ -36,52 +32,53 @@ Modern browser and AI-native CAD tools solve very different parts of the hardwar
 
 | Capability | BaroCSS CAD | SolidCraft | Zoo Design Studio | Adam / CADAM | Tau / OwlCAD | Onshape / FreeCAD |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Geometry Kernel** | **Pure TypeScript B-Rep & NURBS** (zero WASM) | Pure Rust (`SolidCore` B-Rep, WASM in browser) | Proprietary cloud/native B-Rep + KCL | OpenSCAD (CSG via WASM) + CAD plugins | Multi-kernel WASM (Replicad, Manifold, build123d) | Parasolid (cloud) / OCCT (desktop C++) |
+| **Geometry Kernel** | **Pure TypeScript B-Rep & NURBS** (zero WASM) | Pure Rust B-Rep (WASM in browser) | Proprietary cloud/native B-Rep + KCL | OpenSCAD CSG (WASM) + CAD plugins | Multi-kernel WASM | Parasolid (cloud) / OCCT (desktop C++) |
 | **Browser Startup** | **0 ms WASM** — instant JS/TS module load | WASM download + init (or native desktop app) | Cloud engine session / desktop app | OpenSCAD WASM worker | Kernel WASM workers | Cloud streaming / desktop install |
-| **2D Engineering Drawings** | **Built-in exact 2D HLR** (4-view, auto-dim, GD&T, SVG/PDF/DXF) | Roadmap / basic export | Basic views / API focus | Plugin sync to host CAD | Basic / STL-3MF focus | Mature full drafting |
-| **AI Editing Pattern** | **⌘K 3D Spatial Pin** + Floating Proposals + Parallel Variants + Visual Self-Check | MCP (`solidcraft-cli mcp`) + assistant panel | Zookeeper AI + KCL code-GUI sync | Text → OpenSCAD + deterministic sliders | Text → multi-kernel code | Third-party copilots (e.g., MecAgent) |
-| **MCP / Agent Surface** | **132 typed actions** (`cad-mcp`, `cad-cli`, WebMCP) + L1–L4 guardrails | Built-in `solidcraft-cli mcp` | API + MCP paths | Web / Slack / IDE triggers | CLI / OwlCAD MCP | REST API / Python macros |
-| **DFM & Manufacturing** | **Manufacture workspace** (WebGPU thickness/draft, Print, Sheet, Frame, Mould, CAM Beta) | STEP / IGES / STL / 3MF export | Mass properties + STEP/glTF | STEP / STL / BOM graph | 3D print checks (overhangs, watertight) | Full commercial / plugin CAM |
-| **Hardware PR Review** | **BaroCSS Review** (3D/2D Before-After Diff, `checkSpec` Evidence, 2D HLR fallback) | Cloud version history | KCL Git diffs | PLM / BOM graph | Git code diffs | Built-in branching / external PDM |
+| **Modeling & Surfacing** | **Parametric B-Rep + Freeform Surfacing** (Patch, Ruled, Boundary Fill, Emboss) + **Mesh → Analytic B-Rep** + Enclosure & CNC Joinery | Parametric B-Rep + timeline | B-Rep + KCL scripting | OpenSCAD CSG | Code-first parametric | Full commercial / OCCT B-Rep |
+| **2D Engineering Drawings** | **Built-in exact 2D HLR** (4-view, Detail, Dimetric/Trimetric, Baseline/Ordinate, GD&T, Vector PDF/SVG/DXF) | Roadmap / basic export | Basic views / API focus | Plugin sync to host CAD | Basic / STL-3MF focus | Mature full drafting |
+| **AI Editing Pattern** | **⌘K 3D Spatial Pin** + Floating Proposals + Parallel Variants + Visual Self-Check | MCP + assistant panel | Zookeeper AI + KCL sync | Text → OpenSCAD + deterministic sliders | Text → multi-kernel code | Third-party copilots (e.g., MecAgent) |
+| **MCP / Automation** | **Headless CLI & Structured MCP Server** + L1–L4 guardrails | Built-in CLI MCP | API + MCP paths | Web / Slack / IDE triggers | CLI / MCP | REST API / Python macros |
+| **DFM & Manufacturing** | **Manufacture workspace** (WebGPU thickness/draft/Zebra, Print, Sheet, Frame, Mould, CAM Beta) | STEP / IGES / STL / 3MF export | Mass properties + STEP/glTF | STEP / STL / BOM graph | 3D print checks | Full commercial / plugin CAM |
+| **Hardware PR Review** | **BaroCSS Review** (3D/2D Before-After Diff, Live Spec Evidence, 2D HLR fallback) | Cloud version history | KCL Git diffs | PLM / BOM graph | Git code diffs | Built-in branching / external PDM |
 | **Robotics & Sim2Real** | **Built-in URDF, MJCF, SDF, USD** + auto joint-tree + gravity torque | External conversion | External conversion | External conversion | External conversion | Plugins / manual export |
-| **Embeddable Web SDK** | **`npm` packages** (`@barocss/cad`, `@barocss/cad-projection`, ``, ``) | Rust crates / app | Hosted API / KCL | Open-source web app | Open-source web app | No client-side B-Rep SDK |
-| **License & Lock-In** | **MIT Open Source**, local-first `.bcad` + OPFS | MIT / Apache-2.0 | Proprietary kernel / open client | Open-source CADAM / commercial Adam | Open-source | Commercial SaaS / LGPL |
+| **Embeddable Web SDK** | **Modular TypeScript & React SDK** + Three/Babylon/GLB adapters | Rust crates / app | Hosted API / KCL | Open-source web app | Open-source web app | No client-side B-Rep SDK |
+| **License & Lock-In** | **MIT Open Source**, local-first `.bcad` | MIT / Apache-2.0 | Proprietary kernel / open client | Open-source CADAM / commercial Adam | Open-source | Commercial SaaS / LGPL |
 
 ## Five Architectural Differentiators
 
 ### 1. Zero-WASM Pure TypeScript B-Rep Kernel
-Most browser CAD tools compile a C++ or Rust kernel (OpenCascade, OpenSCAD, or SolidCore) to a multi-megabyte WebAssembly binary. BaroCSS CAD implements analytic & NURBS B-Rep modeling, Booleans, rolling-ball fillets, exact planar arithmetic, hidden-line removal, and STEP AP242 export **directly in TypeScript**:
-- No WASM memory heap limits, cross-boundary marshaling overhead, or multi-second cold-start downloads.
-- Embeddable via standard `npm` imports in Vite, Next.js, Cloudflare Workers, Node.js, or React (`@barocss/cad`, `@barocss/cad-react/sdk`).
-- Inspectable down to the algorithm: browse [77 interactive visualizers](/how/) running on the same kernel code.
+Most browser CAD tools compile a C++ or Rust kernel to a multi-megabyte WebAssembly binary. BaroCSS CAD implements analytic & NURBS B-Rep modeling, Booleans, rolling-ball and G2 fillets, exact planar arithmetic, hidden-line removal, and STEP export **directly in TypeScript**:
+- No WebAssembly heap limits, cross-boundary marshaling overhead, or multi-second cold-start downloads.
+- Embeddable directly in modern web apps, React UIs, Three.js/Babylon.js scenes, or Node.js automation via [SDK & API](/packages/cad/).
+- Inspectable down to the algorithm: browse [77 interactive visualizers](/how/) running on the same geometry engine.
 
 ### 2. Full 5-Workspace Pipeline (Not Just Part Generation)
 Many Text-to-CAD tools stop at generating a single STL or parametric part. BaroCSS CAD covers the complete engineering loop inside one unified browser workspace:
-- **Design** (parametric B-Rep, Quick-Fit sliders, SubD)
-- **Assemble** (mates, clearance, kinematics, robotics URDF/MJCF)
-- **Draw** (exact 2D HLR multi-view drawings, auto-dimensioning, GD&T, SVG/PDF/DXF)
-- **Manufacture** (WebGPU wall-thickness & draft maps, Print, Sheet Metal, Frames, Mould, CAM Beta)
-- **Render** (WebGPU PBR materials, shadows, saved cameras, turntables)
+- **Design** (parametric B-Rep, freeform surfacing, Mesh → Analytic B-Rep, enclosure & CNC joinery, Quick-Fit sliders, SubD)
+- **Assemble** (mating, gear/rack/screw/path/slot motion links, collision contact-stop, robotics URDF/MJCF)
+- **Draw** (exact 2D HLR multi-view & detail sheets, baseline/ordinate dimensions, GD&T, vector PDF/SVG/DXF)
+- **Manufacture** (WebGPU thickness/draft/Zebra analysis, 3D Print Face & Slicer handoff, Sheet Metal, Frames, Mould, CAM Beta)
+- **Render** (WebGPU PBR materials, path tracing, Render Compare wipe slider, saved cameras, turntables)
 
 ### 3. Spatial, Verifiable AI Copilot (Never Silent Hallucination)
-Instead of regenerating triangle meshes on every prompt, BaroCSS CAD binds AI edits to exact B-Rep faces and persistent topology names (**TNP v2**):
-- Click a face or edge, press **⌘K**, and review every structural proposal in the **Floating Proposal Review Bar** with **L1–L4 autonomy guardrails**.
-- Spin up parallel candidates in the **Generative Variant Explorer** (`@barocss/cad-worker`) and compare mass, volume, and bounds before promoting a winner.
-- Every invalid geometric operation raises one of [583 typed refusal codes](/reference/refusals) with deterministic recovery guidance rather than producing broken non-manifold geometry.
+Instead of regenerating triangle meshes on every prompt, BaroCSS CAD binds AI edits to exact B-Rep faces and persistent topology naming:
+- Click a face or edge, press **⌘K**, and review every structural proposal in the **Floating Proposal Review Bar** with configurable autonomy guardrails.
+- Spin up parallel candidates in the **Generative Variant Explorer** and compare mass, volume, and bounds before promoting a winner.
+- Every invalid geometric operation raises a clear [typed refusal code](/reference/refusals) with deterministic recovery guidance rather than producing broken geometry.
 
 ### 4. Pull-Request Style Hardware Review (`BaroCSS Review`)
 Share read-only `.bcad` bundles with mechanical teammates or suppliers in [BaroCSS Review](/studio/review):
 - Toggle **Before / After** proposal diffs with live volume, mass, and bounding-box deltas.
-- Inspect live `checkSpec` requirements and SHA-256 **Release Evidence Packs**.
+- Inspect live specification checks and SHA-256 **Release Evidence Packs**.
 - Works even on non-WebGPU browsers (Firefox, Safari, VMs) via automatic **2D HLR interactive projection fallback**.
 
 ### 5. Native Robotics & Sim2Real Export
-Mated assemblies decompose automatically into kinematic joint trees with live gravity holding-torque readouts and one-click **URDF, MJCF, SDF, and USD** export with revision-pinned `.source.json` provenance. See [Robotics & Export](/studio/robots).
+Mated assemblies decompose automatically into kinematic joint trees with live gravity holding-torque readouts and one-click **URDF, MJCF, SDF, and USD** export with revision-pinned source records. See [Robotics & Export](/studio/robots).
 
 ## When Another Tool May Fit Better
 
 We prefer honest boundaries over marketing claims:
-- **Need a native offline Rust desktop binary today?** Check out **SolidCraft** (`tangency-labs/solidcraft`), which compiles natively with `wgpu` + `egui` for Windows, macOS, Linux, and FreeBSD.
+- **Need a native offline Rust desktop binary today?** Check out **SolidCraft**, which compiles natively for Windows, macOS, Linux, and FreeBSD.
 - **Standardized on SolidWorks / NX / CATIA enterprise PLM?** A native desktop copilot like **MecAgent** or **Adam's** in-CAD plugins integrates directly into existing legacy feature trees.
 - **Already authoring Python `build123d` or OpenSCAD scripts?** **Tau** and **CADAM** provide multi-kernel script environments tailored to those ecosystems.
 - **Need decades-old enterprise surfacing, massive 10,000-part assemblies, or certified aerospace drafting?** **Onshape**, **SolidWorks**, or **FreeCAD** remain the established choice.
@@ -155,9 +152,9 @@ See [Shop rows](/studio/rows) for all supported manufacturing tables.
 
 Studio ships a provider-agnostic AI runtime with three connection modes in the Chat header:
 
-1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini) including multimodal visual self-verification via `query.render`.
-2. **Local CLI bridge (`pnpm chat`).** Start `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to route turns through your local CLI session.
-3. **WebMCP & `cad-mcp`.** Connect external coding agents like Claude Code or Cursor directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/).
+1. **Browser AI Runner (BYOK).** Run directly in the browser with your own API key (Anthropic, OpenAI, or Gemini), including automatic multi-angle visual self-verification.
+2. **Local CLI bridge.** Connect Studio to your local CLI session for workspace-assisted workflows.
+3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [AI Copilot & Spatial Pin](/agent/) or the [Headless CLI & MCP guide](/agent/cli).
 
 Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D Spatial Pin** inline prompt, or open **Chat** to describe larger changes:
 
@@ -172,7 +169,7 @@ Press <kbd>⌘K</kbd> (`Ctrl+K`) with any face or edge selected to open the **3D
 
 ![The Draw workspace: orthographic views, title block, and sheet settings](/shots/guide/getting-started/drawing.jpg)
 
-- **BaroCSS Review.** Share read-only `.bcad` files and approval diffs with teammates via `pnpm dev:viewer` — see [BaroCSS Review](/studio/review).
+- **BaroCSS Review.** Share read-only `.bcad` files and Before/After approval diffs with teammates right in the browser — see [BaroCSS Review](/studio/review).
 
 ---
 
@@ -317,55 +314,53 @@ On browsers without WebGPU (Firefox, Safari, VMs, headless environments), BaroCS
 
 ## Browser Compatibility Matrix
 
-BaroCSS CAD runs **100% client-side in pure TypeScript** (zero WebAssembly). Graphics rendering adapts gracefully to each browser's capabilities:
+BaroCSS CAD runs **100% client-side in your browser** with zero WebAssembly download. Graphics rendering adapts automatically to each browser's capabilities:
 
-| Browser / Environment | CAD Studio (`Design`, `Assemble`, `Draw`, `Manufacture`) | Studio `Render` Workspace (PBR / Path Tracing) | BaroCSS Review (`.bcad` PR Diff) | Live TS Kernel (`@barocss/cad/api`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **Chrome / Edge / Arc / Brave** (Desktop, WebGPU enabled) | **Full WebGPU** (GPU thickness/draft maps + shadows) | **Full WebGPU** (PBR + Path Tracing) | **3D WebGPU** + 2D HLR inspector | Full client-side B-Rep + STEP |
-| **Firefox** (Desktop) | **WebGL2 automatic fallback** (full parametric B-Rep + Draw) | Notice shown (WebGPU required for path tracing) | **Interactive 2D HLR Fallback** (`Iso`/`Front`/`Top`/`Right`/`4-View` + Proposal Diff + Quick-Fit) | Full client-side B-Rep + STEP |
-| **Safari / WebKit** (macOS / iPadOS) | **WebGL2 automatic fallback** | WebGPU when enabled in Safari | **Interactive 2D HLR Fallback** (or 3D when WebGPU enabled) | Full client-side B-Rep + STEP |
-| **Headless / Remote VM / Software GPU** | **WebGL2 (`?renderer=webgl2`)** | Unavailable | **Interactive 2D HLR Fallback** | Full client-side B-Rep + STEP |
+| Browser / Environment | CAD Studio (`Design`, `Assemble`, `Draw`, `Manufacture`) | Studio `Render` Workspace (PBR / Path Tracing) | BaroCSS Review (`.bcad` PR Diff) |
+| :--- | :--- | :--- | :--- |
+| **Chrome / Edge / Arc / Brave** (Desktop, WebGPU enabled) | **Full WebGPU** (GPU thickness/draft/Zebra maps + shadows) | **Full WebGPU** (PBR + Path Tracing + Render Compare) | **3D WebGPU** + 2D HLR inspector |
+| **Firefox** (Desktop) | **WebGL2 automatic fallback** (full parametric B-Rep + Draw) | Notice shown (WebGPU required for path tracing) | **Interactive 2D HLR Fallback** (`Iso` / `Front` / `Top` / `Right` / `4-View` + Proposal Diff + Quick-Fit) |
+| **Safari / WebKit** (macOS / iPadOS) | **WebGL2 automatic fallback** | WebGPU when enabled in Safari | **Interactive 2D HLR Fallback** (or 3D when WebGPU enabled) |
+| **Headless / Remote VM / Software GPU** | **WebGL2 (`?renderer=webgl2`)** | Unavailable | **Interactive 2D HLR Fallback** |
 
-> **Tip:** If a corporate GPU blocklist exposes `navigator.gpu` without a usable adapter, open Studio with `?renderer=webgl2` — `StudioEmbed` already probes `navigator.gpu.requestAdapter()` automatically before booting the iframe.
+> **Tip:** If a workstation GPU blocklist prevents WebGPU initialization, open Studio with `?renderer=webgl2` to switch cleanly to WebGL2.
 
-## Local-First Storage & Privacy
+## Local-First Storage, Reliability & Privacy
 
-- **Zero mandatory cloud account.** You can design, run 2D HLR drawings, inspect DFM maps, and export STEP/3MF/STL/DXF/URDF/MJCF without signing up.
-- **OPFS WAL persistence.** Local projects and version history are stored in your browser's Origin Private File System (OPFS) with write-ahead logging (WAL) and crash recovery. See [Projects, Versions & Release Evidence](/studio/projects).
-- **Ephemeral embeds.** Embedded previews (`?embed=1`) run in an ephemeral session so experimenting on a docs page or partner site never touches your local Studio documents.
-- **Bring your own AI key or local MCP.** The Browser AI Runner supports provider-agnostic API endpoints, and `cad-mcp` connects directly to local Claude Code / Cursor / Codex sessions over stdio without uploading proprietary `.bcad` files to third-party CAD servers.
+- **Zero mandatory cloud account.** Design parts, generate 2D engineering drawings, inspect DFM maps, and export STEP, 3MF, STL, DXF, URDF, or MJCF without signing up.
+- **Local browser persistence & save guard.** Local projects and version history are stored in your browser's private file storage with crash recovery, save round-trip verification, and dirty-state protection if a save is cancelled. See [Projects, Versions & Release Evidence](/studio/projects).
+- **Resilient long operations & GPU recovery.** Heavy evaluations run on a cancelable progress pipeline, lost graphics contexts recover automatically without losing document edits, and large assemblies stay responsive with virtualized outliner trees.
+- **Ephemeral embedded previews.** Embedded Quick-Fit previews run in isolated sessions so experimenting on a webpage never touches your saved Studio workspace.
+- **Bring your own AI key or local agent.** Use your own API key directly in the browser, or connect local coding agents over MCP without uploading proprietary `.bcad` files to third-party CAD servers.
 
-## End-to-End Cookbook Recipes
-
-Choose the workflow that matches what you are shipping today:
+## End-to-End Workflow Recipes
 
 1. **Bracket from Sketch to Approved Release (10 min)**
-   - Build & constrain the part in [60-Second Quickstart](/guide/getting-started) and [Modeling Workflow](/studio/modeling)
+   - Build and constrain the part in [60-Second Quickstart](/guide/getting-started) and [Modeling Workflow](/studio/modeling)
    - Iterate with [⌘K 3D Spatial Pin & Variant Explorer](/agent/variants)
    - Generate a 4-view sheet in [Drawings Workflow](/studio/drawing-workflows)
-   - Share & sign off in [BaroCSS Review](/studio/review) with a SHA-256 [Release Evidence Pack](/studio/projects)
+   - Share and sign off in [BaroCSS Review](/studio/review) with a signed [Release Evidence Pack](/studio/projects)
 2. **Robotic Mechanism to MuJoCo & ROS 2**
    - Mate links in [Assemblies & Mates](/studio/assemblies)
    - Inspect kinematic joint trees, clearance sweeps, and gravity holding torque in [Robotics & Export](/studio/robots)
-   - Export URDF, MJCF, SDF, or USD with revision-pinned `.source.json` records
-3. **Embed Pure-TS CAD inside Your React / Three.js App**
-   - Evaluate B-Rep off-thread with [`@barocss/cad-worker`](/packages/cad-worker/)
-   - Mount `` & `` via [`@barocss/cad-react/sdk`](/packages/cad-react/sdk), or push directly to Three.js / Babylon.js / Pixi3D via [`@barocss/cad-interop`](/packages/cad-interop/)
-   - Or embed the full Quick-Fit configurator in 5 lines of HTML via [Embedding & Self-Hosting](/guide/embedding)
+   - Export URDF, MJCF, SDF, or USD with revision-pinned source records
+3. **Build Your Own CAD Web App or Agent Integration**
+   - Explore the TypeScript & React libraries in [SDK & API](/packages/cad/)
+   - Embed Quick-Fit or BaroCSS Review in 5 lines of HTML via [Embedding & Self-Hosting](/guide/embedding)
 
 ## Troubleshooting Common Refusals
 
-BaroCSS CAD follows a strict **"Correct or Refused"** contract — invalid geometry raises one of [583 typed refusal codes](/reference/refusals) instead of returning a broken non-manifold mesh.
+BaroCSS CAD follows a strict **"Correct or Refused"** contract — invalid geometry raises a clear typed refusal with recovery guidance instead of silently returning a broken mesh.
 
 | Symptom / Code | Why It Happened | Fastest Fix |
 | :--- | :--- | :--- |
-| `FILLET_RADIUS` / `FILLET_CONFLICT` | Rolling-ball fillet radius exceeds the adjacent face width or collides with a nearby hole/edge | Reduce fillet radius below half the narrowest adjacent face, or reorder the hole feature *after* the fillet |
-| `SKETCH_OVERLAP` / `PROFILE_OPEN` | Self-intersecting sketch curves or an unclosed contour loop | Trim overlapping segments and close endpoints; put nested islands inside a hole in a separate sketch |
-| `MATE_CONTRADICTION` / `MATE_FACES` | Two mates demand conflicting positions/orientations, or incompatible face kinds were paired | Check the coupled DOF contradiction callout in the Mates panel, flip mate orientation, or relax one redundant constraint |
-| `MOUNT_RANGE` / `MOUNT_FACE` | Motor/servo mount extends past the plate edge or target face is not planar & axis-aligned | Widen the plate parameter or pick a flat ±X/±Y/±Z face |
+| `FILLET_RADIUS` / `FILLET_CONFLICT` | Fillet radius exceeds the adjacent face width or collides with a nearby hole or edge | Reduce the fillet radius below half the narrowest adjacent face, or reorder the hole after the fillet |
+| `SKETCH_OVERLAP` / `PROFILE_OPEN` | Self-intersecting sketch curves or an unclosed contour loop | Trim overlapping segments and close endpoints; place nested islands inside a hole in a separate sketch |
+| `MATE_CONTRADICTION` / `MATE_FACES` | Two mates demand conflicting positions or incompatible face kinds were paired | Inspect the coupled DOF contradiction callout in the Mates panel, flip orientation, or relax one redundant constraint |
+| `MOUNT_RANGE` / `MOUNT_FACE` | Motor/servo mount extends past the plate edge or target face is not planar and axis-aligned | Widen the plate parameter or pick a flat ±X/±Y/±Z face |
 | `WEBGPU_UNAVAILABLE` / `NO_ADAPTER` | Browser lacks a hardware WebGPU adapter | Use `?renderer=webgl2` in Studio; BaroCSS Review automatically renders in interactive 2D HLR mode |
 
-For the full searchable index of all 583 error codes, see [Refusals Reference](/reference/refusals). For explicit feature limits, see [Capability Boundaries](/reference/limits).
+For the complete searchable refusal index, see [Refusal Codes](/reference/refusals). For explicit boundaries, see [Capability Boundaries](/reference/limits).
 
 ---
 
@@ -1707,8 +1702,8 @@ This sample runs directly in CI via `pnpm --filter @barocss/library-docs test:sa
 
 - **`renderSvg(doc, options?)`**: Preserves exact lines and affine elliptical arcs (`transform="matrix(...)"`), optional `hiddenLines`, `faceGuideStyle` (`'illustration' | 'continuous'`), and `compactFills` (directed-edge cancellation). Also powers semantic SVG hit metadata in [`@barocss/cad-react/sdk`](/packages/cad-react/sdk) ``.
 - **`renderPng(doc, options?)`**: Deterministic RGB PNG (`Promise<Uint8Array>`) rasterized on CPU using standard `CompressionStream`.
-- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds). Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
-- **Scope separation**: ISO/ASME title blocks, GD&T callouts, and DXF/PDF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
+- **Camera & pixel limits**: Cameras are strictly orthographic (`position - target` sets view direction, auto-fitted to bounds), supporting standard orthographic, isometric, dimetric, trimetric, and magnified detail views. Image dimensions must be positive integers up to `8192` per side and `32,000,000` total pixels.
+- **Scope separation**: ISO/ASME title blocks, baseline/ordinate dimensions, GD&T callouts, and vector PDF/DXF sheet export live in [`@barocss/cad-model`](/packages/cad-model/); interactive WebGPU 3D rendering lives in [`@barocss/gpu`](/packages/gpu/).
 
 ---
 
@@ -6750,13 +6745,9 @@ Every command previews before mutating the document. The **Design Health** indic
 
 Mass properties calculate asynchronously after fast display-mesh updates; the inspector shows `…` until exact B-Rep integration finishes (never `0` or stale numbers). For complete capability boundaries and typed refusal guarantees, see [Verification](/reference/verification) and [Limits](/reference/limits).
 
-## Use Studio alongside the SDKs
+## For developers
 
-- [@barocss/cad](/packages/cad/) — pure-TypeScript B-Rep & NURBS kernel.
-- [@barocss/cad-model](/packages/cad-model/) — editable `.bcad` document model, assemblies, drawings & manufacturing.
-- [@barocss/cad-react](/packages/cad-react/) — declarative JSX CAD DSL and React `` / `` SDK.
-- [@barocss/gpu](/packages/gpu/) & [@barocss/viewer](/packages/viewer/) — WebGPU renderer and embeddable review SDK.
-- [Object API](/packages/api) — immutable fluent TypeScript facades over the kernel and document model.
+Building your own 3D web configurator, CAD pipeline, or AI agent integration? Explore the modular TypeScript libraries, React viewport components, headless CLI, and MCP server in [SDK & API](/packages/cad/) and [Embedding & Self-Hosting](/guide/embedding).
 
 ---
 
@@ -6823,8 +6814,10 @@ General shortcuts:
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate body |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy / paste body |
 | <kbd>Del</kbd> | Delete selection |
-| Arrow keys / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
+| <kbd>Arrow keys</kbd> / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
 | <kbd>F</kbd> | Fit camera to selection or entire model |
+| <kbd>Shift</kbd> <kbd>R</kbd> | Repeat last command |
+| <kbd>Ctrl</kbd> <kbd>B</kbd> | Print Face — orient selected planar face flat onto the 3D print bed |
 
 ## Picking and navigation
 
@@ -6837,9 +6830,15 @@ General shortcuts:
 | Double-click edge | Select tangent edge chain |
 | Double-click name | Rename body |
 | Right-click | Open contextual actions |
-| Right-drag or Alt-drag | Orbit |
-| Middle-drag or Shift-right-drag | Pan |
+| Right-drag or Alt-drag | Orbit (or customizable right-drag Mouse Gesture Ring when enabled) |
+| Middle-drag, Space-drag, or Shift-right-drag | Pan |
 | Wheel | Zoom |
+
+Power-user navigation, selection, and quick inspection controls:
+
+- CAD navigation presets, Free Orbit, cursor-centered pivot, and Space-bar panning can be configured in Studio navigation preferences.
+- Selection tools include Select Other (cycle occluded faces/edges under the pointer), Freehand Lasso, and Select Sharp Edges.
+- Selecting two entities or an edge/face displays a live Quick Measurement readout directly in the viewport status bar (distance, radius, diameter, length, or angle).
 
 ## WebGPU and WebGL2
 
@@ -6851,48 +6850,38 @@ The viewport uses WebGPU automatically when available and falls back cleanly to 
 
 # Quick-Fit and Casual Studio
 
-Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** inside Studio and the standalone **Casual Studio** workspace.
+Not every hardware change requires opening a full feature tree or sketch solver. BaroCSS CAD provides two streamlined paths for fitting an existing parametric design to new dimensions: **Quick-Fit** inside Studio and the lightweight **Casual Studio** workspace.
 
 ## Quick-Fit mode inside Studio
 
-Quick-Fit switches Studio into a distraction-free parameter configurator backed by `@barocss/cad-worker`. Teammates, fabricators, or customers can open a shareable link, scrub exposed numeric sliders, inspect updated mass and bounds, and download STEP, STL, 3MF, or `.bcad` immediately.
+Quick-Fit switches Studio into a distraction-free parameter configurator powered by background workers. Teammates, fabricators, or customers can open a shareable link, scrub exposed numeric sliders, inspect updated mass and bounds, and download STEP, STL, 3MF, or `.bcad` immediately.
 
 ### Built-in hardware presets
 
-| Preset key | Name | Exposed fit workflow |
+| Preset | Name | Exposed fit workflow |
 | --- | --- | --- |
 | `enclosure` | **Sensor Enclosure** | Fit board width, depth, height, and wall thickness |
 | `nema17` | **NEMA-17 Bracket** | Fit plate dimensions, pilot bore, and M3 mounting pattern |
 | `adapter` | **Cable Guide Adapter** | Fit dual mount holes and plate thickness |
 
-### Shareable URL contract
+### Shareable preset links
 
-Quick-Fit share links are for built-in named presets (`enclosure`, `nema17`, `adapter`). URL search parameters encode the preset key and numeric parameter overrides so a customized preset can be bookmarked or shared:
+Quick-Fit share links work with built-in named presets (`enclosure`, `nema17`, `adapter`). Shared links carry the preset and exact numeric parameter overrides so a customized part can be bookmarked or sent to a teammate without rounding drift:
 
 ```text
 ?mode=quickfit&preset=nema17&p.plate_width=72&p.thickness=8
 ```
 
-- `mode=quickfit` (or `mode=configure`): enters Quick-Fit mode on load (bare `?mode=quickfit` without `preset` starts on the default `enclosure` preset).
-- `preset=enclosure|nema17|adapter`: selects a built-in parametric template. Required for shareable preset links.
-- `p.<parameterName>=<number>`: overrides matching numeric parameters safely (unknown keys and non-finite numbers are ignored) and preserves exact named Quick-Fit dimensions across shared URLs without rounding drift.
+When you open Quick-Fit from an existing part in Studio (**Current part**) or from a local `.bcad` file, Studio keeps your local history private rather than encoding it in the URL. Export a native `.bcad` copy or **STEP** / **3MF** / **STL** from the Quick-Fit sidebar to hand off custom parts.
 
-When you open Quick-Fit from an existing part in Studio (**Current part**) or from a local `.bcad` file, Studio does not serialize local feature history into a URL and **Share** will not copy a preset-less link (which would otherwise open the default enclosure). Export a native `.bcad` copy or **STEP** / **3MF** / **STL** from the Quick-Fit sidebar to hand off custom parts.
+Click **Open Studio** at any time to transition into the full [5-Workspace Studio](/studio/tour) with the complete parametric feature history intact.
 
-Click **Open Studio** (or exit Quick-Fit) at any time to transition into the full [5-Workspace Studio](/studio/tour) with the complete parametric feature history intact.
+## Casual Studio
 
-## Casual Studio (`apps/casual-studio`)
-
-For lightweight, code-first parametric recipes outside full Studio, run the standalone Casual Studio app:
-
-```bash
-pnpm dev:casual
-```
-
-Casual Studio focuses on two dedicated entry points:
+For lightweight, guided parametric customization outside full Studio, Casual Studio offers two focused entry points:
 
 - **Start from an example:** Pick a parametric template, click a hole or feature directly on the canvas, adjust its exposed dimension, preview before/after changes, and export.
-- **Create from a recipe:** Write a declarative, sandboxed `recipe 1` script (`param`, `plate`, `hole`, `output`) with live line errors and two-way canvas synchronization. Exported `.bcad` files open directly in full CAD Studio with native parametric features.
+- **Create from a recipe:** Write a short declarative parametric recipe with live validation and two-way canvas synchronization. Exported `.bcad` files open directly in full CAD Studio with native parametric features.
 
 ---
 
@@ -6900,33 +6889,26 @@ Casual Studio focuses on two dedicated entry points:
 
 # BaroCSS Review
 
-**BaroCSS Review** (`apps/cad-viewer`) is the standalone read-only review application built on `@barocss/cad-react/sdk`, `@barocss/viewer`, and `@barocss/gpu`. Share `.bcad` Studio documents and approval evidence bundles so teammates, mechanical leads, and manufacturing partners can inspect geometry and approve changes without modifying source files.
+**BaroCSS Review** is the standalone read-only review application for inspecting CAD designs and approval bundles in any browser. Share `.bcad` documents so teammates, mechanical leads, and manufacturing partners can review geometry, compare proposals, and verify specifications without altering source files.
 
-## Start BaroCSS Review
+## Try BaroCSS Review
 
-From the repository root:
+Launch the live interactive sample below or open BaroCSS Review in a dedicated tab:
 
-```bash
-pnpm dev:viewer
-```
-
-Open `http://127.0.0.1:53032` in a desktop browser with WebGPU (or WebGL2 fallback), or launch the embedded preview below when served from a unified static build:
+On browsers without WebGPU (such as Firefox, Safari, or remote workstations), BaroCSS Review automatically renders an interactive 2D hidden-line projection (`Iso`, `Front`, `Top`, `Right`, and `4-View`) so proposal diffs, specification checks, and Quick-Fit previews stay fully functional.
 
 ## What reviewers can inspect
 
-- **3D B-Rep & assembly viewport (``):** Orbit, section, measure point-to-point distances, toggle visibility, and inspect multi-body Studio `.bcad` documents, STEP/IGES assemblies, and saved review camera states.
-- **Proposal Before/After Diff Inspector:** Toggle between baseline and proposed geometry, inspect exact volume, mass, and bounding-box deltas, review omitted or left-out features, and verify revision provenance.
-- **Interactive 2D HLR Drawing Panel (``):** Inspect exact hidden-line-removed orthographic drawings alongside the 3D view. Clicking projected curves or annotations cross-highlights matching geometry in the inspector via semantic SVG hit callbacks.
-- **Approval Evidence & Requirements (`checkSpec`):** Review live pass/fail/unknown engineering checks, design brief requirements, and manufacturing notes attached to the bundle.
-- **Non-mutating Quick-Fit preview:** Test parameter adjustments interactively in read-only mode to verify tolerances or fit before requesting edits.
-- **Open in Studio handoff:** Package the reviewed `.bcad` document and jump straight into [CAD Studio](/studio/) when edits are needed.
+- **3D & 2D geometry viewport:** Orbit, section, measure point-to-point distances, toggle visibility, and inspect multi-body `.bcad` documents, STEP/IGES assemblies, and saved review views.
+- **Proposal Before/After Diff Inspector:** Toggle between baseline and proposed geometry, inspect exact volume, mass, and bounding-box deltas, review omitted features, and verify revision provenance.
+- **Interactive 2D Engineering Drawing Panel:** Inspect exact hidden-line-removed orthographic drawings alongside the 3D view. Clicking projected edges or faces cross-highlights matching geometry in the inspector.
+- **Approval Evidence & Requirements:** Review live pass/fail engineering checks, design requirements, and manufacturing notes attached to the bundle.
+- **Non-mutating Quick-Fit preview:** Test parameter adjustments interactively in read-only mode to verify clearances or fit before requesting edits.
+- **Open in Studio handoff:** Jump straight into [CAD Studio](/studio/) with the reviewed `.bcad` document whenever design edits are needed.
 
-## Embedding Review in your own app
+## For developers
 
-BaroCSS Review is built entirely on public workspace SDKs:
-
-- Use [@barocss/cad-react](/packages/cad-react/) (`/sdk`) for `` and `` React components.
-- Use [@barocss/viewer](/packages/viewer/) for framework-agnostic camera, visibility, selection, and `ViewerReviewStateV1` JSON snapshot persistence.
+Want to embed BaroCSS Review inside an internal portal or build a custom review UI? See [Embedding & Self-Hosting](/guide/embedding) and the [Embeddable React SDK](/packages/cad-react/sdk).
 
 ---
 
@@ -7010,6 +6992,8 @@ When editing an existing parameter, submit its value with Enter or by leaving it
 Typing alone changes the draft.
 Numeric fields in the HUD and feature editors also evaluate inline math expressions (for example `48 / 2`, `plate_width - 12`, or `wall * 2`) and offer a HUD parameter picker for direct binding.
 In the viewport, single-click a command handle value box to type an exact dimension directly on the 3D gizmo, and check the mass summary for any excluded or unavailable bodies before signing off on mass properties.
+Precision placement tools include arbitrary-normal face align (with in-plane spin and gap), point/edge snap move, normal-aligned place-on-face / drag-on-surface attachment, multi-body align (min/center/max) and distribute (X/Y/Z), center between two faces, multi-target snap copy, smart selection, and collision-aware contact stop during gizmo dragging.
+Named driven dimensions measure exact native edge curve lengths and stay readable across feature edits, and auto-finish sketch lets you jump straight from a closed profile into a solid command.
 Check the accepted result. A refused change keeps the accepted parameters, part and references.
 Use Configurations to save and apply sets of parameter values.
 A configuration does not change suppression or replace assembly components.
@@ -7249,7 +7233,13 @@ outline become plain numbers. Finish says which. A driving dimension edited from
 follows the same rule, without a notice. If the sketch uses a parameter the document no longer has, or one with no finite value,
 it won't reopen and says which one.
 
-Driving dimensions and geometric constraints are qualified beyond bounded XY profiles across offset, tilted, and face-attached sketch planes as well as mixed line-arc profiles. Dimension fields accept linear and arithmetic parameter expressions (`Dim` expressions), surface structured solver diagnostics when constraints over-constrain or conflict, and block Apply whenever a HUD formula draft is invalid or uncommitted.
+Driving dimensions and geometric constraints are qualified beyond bounded XY profiles across offset, tilted, and face-attached sketch planes as well as mixed line-arc profiles. Dimension fields accept linear and arithmetic parameter expressions, surface structured solver diagnostics when constraints over-constrain or conflict, and block Apply whenever a HUD formula draft is invalid or uncommitted.
+
+Additional parametric sketch tools:
+
+- Auto-scale on first dimension proportionally scales an unconstrained sketch to match the first dimension you enter so the profile keeps its intended shape.
+- Equation Curve generates parametric sketch curves directly from mathematical expressions, verified against dense formula samples to prevent periodic aliasing.
+- Explode Text converts sketch text outlines into editable sketch curves for direct extrude, cut, or constraint operations.
 
 ---
 
@@ -7443,14 +7433,32 @@ output alone does not carry that provider.
 ### Qualified solid profiles, draft, loft and split boundaries
 
 - Bounded countersink and counterbore hole profiles validate depth, angle, and diameter bounds deterministically and refuse self-intersecting or under-thick cuts rather than clipping geometry.
-- Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces.
-- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets.
-- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces.
-- Open NURBS RMF sweeps and general 3D sweep-curves emit smooth B-spline skins and support in-place path edits from feature history.
+- Blind drill holes (118° drill tip) are supported on solids that already contain holes, draft faces, or multi-loop faces, and planar B-spline SubD/NURBS faces are recognized directly by Hole.
+- Solid chamfer edge profiles support editable feature history alongside rolling-ball fillets (including G2 curvature-continuous fillets with canonical face numbering and tangent miters, fillet rollover with top-edge preservation, L-shape closed top-loop miters, and custom 90° threads).
+- Thin Extrude builds uniform-wall solids from both open and closed sketch profiles, including drafted terminations onto oblique target planes.
+- Remove History freezes a solid body into a clean base feature when you want to detach or simplify upstream history.
+- Draft supports arbitrary sketch planes, non-tangent line-arc joints, holed regions, and adjacent planar wall groups while preserving exact analytic/NURBS surfaces; Shell after Fillet is also supported on drafted extrusions.
+- Open NURBS sweeps and general 3D sweep curves emit smooth B-spline skins and support in-place path edits from feature history; both Sweep and Loft accept multi-loop (holed) sketches, and Loft also accepts flat solid faces directly.
 - Two-guide lofts are qualified beyond rectangular profiles across general smooth and multi-segment profile chains, with minimum-twist seam alignment on mixed-profile circular lofts.
-- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving `split-face` remapping across `.bcad` save/open round-trips.
-- Feature patterns and transformed copies are qualified across accepted solid profiles, with explicit overlap warnings on 360° circular patterns.
-- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge.
+- Conserved solid splits support constant-X, constant-Z, and oblique planar cuts while conserving exact solid volume, refusing out-of-envelope or unreachable cuts cleanly, and preserving split-face references across save/open round-trips and assembly flattening.
+- Feature patterns and transformed copies generalize beyond difference cuts with zero-effect diagnostics and 360° circular-pattern overlap warnings; curve-driven body patterns support tangent-following, surface-normal, and bank-twist alignment.
+- Sheet metal flange length and angle drag handles orient automatically to the selected sheet edge, sheet metal supports Path Flange and Formed Beads alongside standard bends, and profile reliefs and weld beads are stored natively in `.bcad` documents.
+
+### Extended construction planes
+
+Beyond the default XY/XZ/YZ planes and flat face sketches, Studio supports five extended construction planes: tangent plane, plane at angle, 3-point plane, midplane (preserving shallow nonparallel tilts), and plane along path.
+
+### Freeform surfacing, direct editing and reverse engineering
+
+- Freeform surfacing tools build and edit open B-Rep sheets with surface patch, ruled surface, trim/extend surface, boundary fill, and open-sheet STEP round-trip support.
+- Project curve onto surface creates exact 3D wall-riding curves, while conformal surface emboss, deboss, and split-face project features cleanly onto curved faces (refusing partial solid intersections).
+- Direct face transform edits move or rotate faces while validating adjacent loops, and SubD surfaces expose configurable refinement steps.
+- Reverse engineering converts imported triangle meshes into analytic B-Rep solids and fits exact section curves directly in the browser.
+
+### Injection-molded enclosure features and CNC joinery
+
+- Enclosure design tools generate parametric mounting bosses, lip-and-groove joints, snap-fit hooks, and vent/grill arrays directly on solid shells.
+- Fabrication joinery tools build tab-and-slot, finger-joint, and CNC dogbone corner reliefs with clearance validation that refuses overlapping clearance-expanded slots.
 
 ## Patterns and Booleans
 
@@ -7610,7 +7618,7 @@ Open **Parameters** in the top bar:
 - **Change one.** Edit its value. The part is evaluated again with it.
 - **Rename one.** Change its name, and it is renamed everywhere it is used.
 - **Delete one.** Each feature that used it keeps its value as a plain number.
-- **Where it's used.** Each parameter shows how many features use it, as `1×`.
+- **Where it's used.** Each parameter shows how many features use it, as `1×`, and provides a reverse-reference `'Used by'` lookup that lists and selects every consuming feature or dimension directly.
 
 Parameter values are finite numbers. The panel does not evaluate a formula typed into a value field. Script
 expressions and library recipe expressions are separate features; a direct parameter binding stores a reference
@@ -7914,6 +7922,9 @@ two fixed parts cannot be mated. Typed placement is solved against the existing 
 | **Ball** | Connector origins together; three rotations remain free |
 | **Universal** | Connector origins together, with the fixed connector's Z perpendicular to the moving connector's X; two rotations remain free |
 | **Cam** | A follower's flat face riding a cam's lobe, from a face of the cam: see [Robots](/studio/robots#the-joint-tree) |
+| Path mate | A moving part constrained to follow a 3D curve or edge path |
+| Slot mate | A pin or face constrained to translate along a bounded slot |
+| Gear / Rack-and-Pinion / Screw | Mechanical motion link mates coupling rotation-to-rotation or rotation-to-translation ratios |
 
 Distance inputs use mm; angle inputs run from 0° to 180°, inclusive. Both must be finite numbers.
 
@@ -8829,7 +8840,9 @@ so it follows every change; the dimensions and notes you add are kept with it.
 - **Drawing scope** chooses what is drawn: the base part, one placed part, or the assembly.
 - **Sheet size** is **A4 landscape** or **A3 landscape**. **Scale** is **Auto** or a fixed scale. **Projection** is
   **Third angle** or **First angle**.
-- The orthographic views are **Front**, **Top**, and **Right**; pictorial views include **Isometric**, **Dimetric** (ISO 5456-3 `1 : 1 : 0.5`), and **Trimetric** (`25° / 30°`), all drawn as hidden-line projections. **Hidden lines**, **Tangent edges** and **Centre lines** toggle what they show. Orthographic dimensions, ordinate/baseline sets, datums, datum targets, standalone frames, broken views, detail views, and annotation leaders apply to orthographic views (and sections/details where supported), not to pictorial views (`iso`, `dimetric`, `trimetric`).
+- The orthographic views are **Front**, **Top**, and **Right**; pictorial views include **Isometric**, **Dimetric** (ISO 5456-3, 1 : 1 : 0.5), and **Trimetric** (25° / 30°), all drawn as exact hidden-line projections, plus magnified detail views. **Hidden lines**, **Tangent edges** and **Centre lines** toggle what they show.
+- Orthographic dimensions, ordinate and baseline sets, datums, datum targets, standalone frames, broken views, detail views, and annotation leaders apply to orthographic views (and to sections and details where supported), not to pictorial views.
+- Dimension styles include standard linear, radial and angular callouts as well as baseline and ordinate chains, and PDF export writes crisp vector text alongside SVG and DXF sheets.
 - The title block carries the drawing's title and revision. **Next revision** steps it (A, B, …). When the model has
   changed since that revision, **Revision out of date** says so.
 - Beside your REV, the title block's **SRC** line names the document revision the sheet was drawn from, in every
@@ -9698,6 +9711,7 @@ Everything on this page changes how the model is shown, never the model itself. 
 | X-ray | See-through surfaces, so you can see inside an assembly |
 
 In an assembly, **Isolate selection** fades everything but the picked parts. **Restore view** brings the rest back.
+You can also set per-body opacity, mark pass-through ghost parts so pointer picks reach geometry behind them, isolate context around a target component, and peek/restore hidden or ghosted occurrence bodies directly under the cursor.
 
 Other view settings:
 
@@ -9771,7 +9785,7 @@ They show only in the Model workspace, and not while an edit is under way, such 
 
 ### Persistent named inspection views
 
-Named inspection views (including saved camera framing, display mode, section planes, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry.
+Named inspection views (including saved camera framing, display mode, named section views, and WebGPU surface analysis modes such as Zebra stripes, Draft angle, and Curvature) persist directly inside the `.bcad` document across Save and fresh Open. Restoring a saved inspection view returns to the exact inspection state without modifying part geometry. Surface shaders and analysis maps are decoupled so you can inspect Zebra/Curvature shading independently of thickness or draft overlays.
 
 ## Frame cost
 
@@ -9805,6 +9819,7 @@ Use **Render method** to select **Raster** or **Path tracing**. Path tracing req
 2. Select **Stop** to stop sampling. To use camera or scene edits, select **Start** again after sampling stops.
 3. Use **Denoise still** to switch noise reduction on or off for the preview and export.
 4. After at least one sample, select **Export image** to download the frozen still as a PNG.
+5. Session render shots are stored in the Render Shots strip, where a wipe-slider Render Compare overlay lets you compare any two renders side-by-side in place.
 
 Camera and scene edits continue in the live view. They do not update the current still; **Start** creates a new session.
 The still includes surfaces, materials, tone mapping and colour grading. Bloom, depth of field, outlines, overlays and
@@ -10142,8 +10157,8 @@ is kept in the project instead.
 |---|---|
 | **Export STEP** | Exact solids and mesh bodies in the selected STEP representation |
 | **Export IGES** | Visible curves and untrimmed surfaces; a visible trimmed surface refuses the whole export |
-| **Export STL** | Triangles in millimetres, one file per body, with no colours, names or exact curves |
-| **Export 3MF** | For a slicer: bodies, materials, colours and the print orientation |
+| **Export STL** | Triangles in millimetres, one file per body (or named-face ASCII STL for multi-material/region workflows), with no exact curves |
+| **Export 3MF** | For a slicer: component-aware 3MF with bodies, materials, colours, print orientation, Print Face (`Ctrl+B`) bed alignment, and Send to Slicer handoff |
 
 Hidden trimmed surfaces do not block IGES export of the other visible geometry.
 Use **Untrim** only when you intend to remove a surface's trims.
@@ -10591,25 +10606,25 @@ BaroCSS CAD's AI Copilot works directly on the live `.bcad` document using the e
 
 Switch runtimes directly from the Chat header without restarting Studio:
 
-1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with multimodal visual self-verification (`query.render`) — ideal for static web deployments.
-2. **Local CLI bridge (`pnpm chat`).** Run `cd apps/cad-studio && pnpm chat` (`127.0.0.1:52021`) to proxy turns through your signed-in local CLI without exposing credentials to the browser.
-3. **External Agent via MCP / WebMCP.** Connect Claude Code, Cursor, Windsurf, or browser-native **WebMCP** to all 132 CAD actions.
+1. **Browser AI Runner (BYOK).** Connect directly from the browser using your own Anthropic, OpenAI, or Gemini API key. Runs the full tool loop client-side with automatic multi-angle visual self-verification.
+2. **Local CLI bridge.** Connect Studio to your signed-in local CLI session without exposing credentials to the browser.
+3. **External coding agents (MCP).** Connect Claude Code or other MCP-compatible agents directly to `.bcad` files — see [Headless CLI & MCP Server](/agent/cli) for 1-command setup.
 
 ## ⌘K 3D Spatial Pin & Floating Proposal Bar
 
 You do not need to type coordinates or feature IDs in a sidebar chat:
 
 1. Select any face, edge, or body in the 3D viewport and press <kbd>⌘K</kbd> (`Ctrl+K`).
-2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically injecting its persistent face/edge name and surrounding `StudioTurnContext` plus a live viewport capture.
+2. The **3D Spatial Pin** inline prompt anchors directly to the picked geometry, automatically attaching its persistent face/edge identity, surrounding model context, and a live viewport capture.
 3. Describe the edit (for example, `"add 2 mm fillets around this pocket"` or `"mount four M5 holes 8 mm from the corners"`).
 4. Review structural edits right on the canvas in the **Floating Proposal Review Bar** with **Preview**, **Accept**, and **Reject**.
 
-Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel worker candidates with live parameter sliders.
+Need multiple design directions at once? Open the [Generative Variant Explorer](/agent/variants) to evaluate parallel candidates with live parameter sliders.
 
 ## What the agent can do
 
-- **Model & edit parametrically:** Run any Studio command, author full parametric scripts, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages. See [Tools (132 actions)](/agent/tools).
-- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge names, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle `query.render` screenshots.
+- **Model & edit parametrically:** Run any Studio command, author parametric features, place assembly parts and mates, edit 2D drawings, and manipulate SubD cages.
+- **Inspect exact geometry & visuals:** Query feature trees, persistent face/edge references, exact distances, mass properties, interference, wall thickness, draft angles, DFM reports, and multi-angle renders.
 - **Maintain the design brief:** Track user-stated vs. agent-assumed parameters and run hard/soft requirement checks automatically. User-stated values are never silently overwritten.
 - **Work from images & drawings:** Attach up to four PNG, JPEG, WebP, or GIF files per turn to trace profiles into solids or create confirmable draft features.
 - **Load verified Shop Rows:** Attach a JSON rows file and ask the agent to load it (see [Shop rows](/studio/rows)).
@@ -10640,35 +10655,35 @@ Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/vari
 
 # Generative Variant Explorer and Visual Self-Verification
 
-BaroCSS CAD pairs its pure-TypeScript B-Rep worker pool with closed-loop multimodal inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
+BaroCSS CAD combines parallel background evaluation with closed-loop visual inspection so AI-assisted edits stay fast, comparable, and geometrically sound.
 
 ## Generative Variant Explorer
 
-Instead of committing to a single AI guess, the **Generative Variant Explorer** evaluates multiple parametric and topological candidates in parallel across dedicated `@barocss/cad-worker` instances (`variantPool`):
+Instead of committing to a single AI guess, the **Generative Variant Explorer** evaluates multiple parametric and topological candidates in parallel without blocking your viewport:
 
-- **Parallel comparison cards:** View 3D previews of candidate designs side by side without blocking the main UI thread.
-- **Live parameter sliders:** Scrub exposed dimensions across variants and watch exact B-Rep volume, mass, and bounding boxes update in real time.
+- **Parallel comparison cards:** View 3D previews of candidate designs side by side while continuing to orbit or inspect.
+- **Live parameter sliders:** Scrub exposed dimensions across variants and watch exact volume, mass, and bounding boxes update in real time.
 - **Requirement & DFM scoring:** Compare each candidate against active design brief constraints before promoting one to the active document.
 - **Non-destructive promotion:** Accepting a variant writes a single undoable step into the feature history.
 
 ## Visual self-verification and 1-click repair
 
-### Multimodal `query.render` loop
+### Multi-angle visual inspection loop
 
-In the Browser AI Runner, the agent does not stop after calling a modeling tool:
+In the Browser AI Runner, the agent does not stop after making a modeling edit:
 
-1. After authoring or modifying geometry, the agent invokes `query.render` to capture multi-angle visual views of the evaluated B-Rep solid.
-2. The multimodal model inspects those renders alongside exact kernel telemetry (mass properties, bounds, interference, and requirement checks) to catch misplaced holes, inverted extrusions, or unintended intersections before presenting a proposal.
+1. After authoring or modifying geometry, the agent captures multi-angle visual views of the evaluated 3D solid.
+2. The multimodal model inspects those views alongside exact mass properties, bounds, interference, and requirement checks to catch misplaced holes, inverted extrusions, or unintended intersections before presenting a proposal.
 
-### Design Health Pill & 3D error callout
+### Design Health & 3D error callout
 
 When a parametric edit invalidates a downstream feature (for example, an oversized fillet radius or a missing face reference):
 
-- The **Design Health** status pill in the top bar highlights the exact failure count and diagnostic category.
+- The **Design Health** indicator in the top bar highlights the exact failure count and diagnostic category.
 - Clicking an issue focuses a **3D error callout** directly on the affected face or edge in the viewport.
-- Choose **1-click repair** to apply a deterministic fix (such as clamping a radius to geometric bounds) or hand the structured `KernelDiagnostic` payload straight to the AI Copilot for a guided proposal.
+- Choose **1-click repair** to apply a deterministic fix (such as clamping a radius to geometric bounds) or send the structured diagnostic straight to the AI Copilot for a guided proposal.
 
-See [AI Copilot & Spatial Pin](/agent/), [Proposals and autonomy](/agent/proposals), and [583 Refusal Codes](/reference/refusals).
+See [AI Copilot & Spatial Pin](/agent/), [Proposals and autonomy](/agent/proposals), and [Refusal Codes](/reference/refusals).
 
 ---
 
@@ -11349,9 +11364,9 @@ barocss-cad mcp --structured [--doc <file.bcad>]
 
 - `check <file.bcad>` runs strict B-rep validity checks (`checkOutput`), drawing diagnostics, assembly solve and interference checks, and specification requirements (exit `0` ok, `1` refused/invalid, `2` usage, `3` hard requirement failure).
 - `export <file.bcad> --format <fmt> --out <path>` deterministically exports `step`, `stl`, `glb`, `svg`, `dxf`, or `pdf`.
-- `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
+- `export-snapshot <file.bcad>` outputs a deterministic typed JSON snapshot per body (`volumeMm3`, `surfaceAreaMm2`, exact enclosing B-rep `bboxMm`, `topology.counts`, `eulerGenus`, `sha256`, `refusals`, and `snapshotSha256`).
 - `commands --schemas` emits machine-readable JSON Schemas across modeling, assembly, inspection, and MCP commands.
-- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save`), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`), and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema` and deterministic refusals.
+- `mcp --structured` runs a stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing document lifecycle (`doc_create`, `doc_open`, `doc_save` with Safe Save round-trip validation), parametric modeling (`feature_add`, `feature_modify`, `parameter_set`), validation/inspection (`check`, `export_snapshot`, `commands_schemas`, `render_preview`, `compare_picture` silhouette diff with provenance/overrides and tight-alpha preservation), replayable timeline script export, and CAD I/O (`export_step`, `import_step`, `export_stl`, `export_asset`) with typed `inputSchema`/`outputSchema`, `expectedRevision` enforcement across all `feature_add` forms, session preservation on failed `doc_create`/`doc_open`, and deterministic refusals.
 
 ---
 

@@ -41,10 +41,6 @@ Every command previews before mutating the document. The **Design Health** indic
 
 Mass properties calculate asynchronously after fast display-mesh updates; the inspector shows `…` until exact B-Rep integration finishes (never `0` or stale numbers). For complete capability boundaries and typed refusal guarantees, see [Verification](/reference/verification) and [Limits](/reference/limits).
 
-## Use Studio alongside the SDKs
+## For developers
 
-- [@barocss/cad](/packages/cad/) — pure-TypeScript B-Rep & NURBS kernel.
-- [@barocss/cad-model](/packages/cad-model/) — editable `.bcad` document model, assemblies, drawings & manufacturing.
-- [@barocss/cad-react](/packages/cad-react/) — declarative JSX CAD DSL and React `<CadViewport />` / `<CadDrawing />` SDK.
-- [@barocss/gpu](/packages/gpu/) & [@barocss/viewer](/packages/viewer/) — WebGPU renderer and embeddable review SDK.
-- [Object API](/packages/api) — immutable fluent TypeScript facades over the kernel and document model.
+Building your own 3D web configurator, CAD pipeline, or AI agent integration? Explore the modular TypeScript libraries, React viewport components, headless CLI, and MCP server in [SDK & API](/packages/cad/) and [Embedding & Self-Hosting](/guide/embedding).

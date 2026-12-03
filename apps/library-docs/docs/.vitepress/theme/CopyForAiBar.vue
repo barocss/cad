@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { useData, withBase } from 'vitepress';
+import { computed, ref } from 'vue';
+import { useData, useRoute, withBase } from 'vitepress';
 
 const { page, frontmatter } = useData();
+const route = useRoute();
 const copied = ref<'idle' | 'md' | 'prompt'>('idle');
+
+const showBar = computed(() => {
+  if (frontmatter.value.layout === 'home' || frontmatter.value.layout === 'page') return false;
+  const rel = page.value.relativePath || route.path || '';
+  return /^(?:packages\/|reference\/|how\/|guide\/embedding|agent\/(?:cli|tools|ai-ready))/.test(rel);
+});
 
 function extractPageText(): string {
   const el = document.querySelector('.vp-doc');
@@ -29,7 +36,7 @@ async function copyContent(mode: 'md' | 'prompt') {
 </script>
 
 <template>
-  <div v-if="frontmatter.layout !== 'home' && frontmatter.layout !== 'page'" class="bc-ai-bar" aria-label="AI-ready documentation tools">
+  <div v-if="showBar" class="bc-ai-bar" aria-label="AI-ready developer documentation tools">
     <div class="bc-ai-bar-left">
       <span class="bc-ai-dot" aria-hidden="true" />
       <span class="bc-ai-label">AI-Ready Docs</span>

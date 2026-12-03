@@ -59,8 +59,10 @@ General shortcuts:
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate body |
 | <kbd>⌘</kbd> <kbd>C</kbd> / <kbd>⌘</kbd> <kbd>V</kbd> | Copy / paste body |
 | <kbd>Del</kbd> | Delete selection |
-| Arrow keys / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
+| <kbd>Arrow keys</kbd> / <kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Nudge picked body 1 mm (<kbd>Shift</kbd>: 10 mm) in X/Y or Z |
 | <kbd>F</kbd> | Fit camera to selection or entire model |
+| <kbd>Shift</kbd> <kbd>R</kbd> | Repeat last command |
+| <kbd>Ctrl</kbd> <kbd>B</kbd> | Print Face — orient selected planar face flat onto the 3D print bed |
 
 ## Picking and navigation
 
@@ -73,9 +75,15 @@ General shortcuts:
 | Double-click edge | Select tangent edge chain |
 | Double-click name | Rename body |
 | Right-click | Open contextual actions |
-| Right-drag or Alt-drag | Orbit |
-| Middle-drag or Shift-right-drag | Pan |
+| Right-drag or Alt-drag | Orbit (or customizable right-drag Mouse Gesture Ring when enabled) |
+| Middle-drag, Space-drag, or Shift-right-drag | Pan |
 | Wheel | Zoom |
+
+Power-user navigation, selection, and quick inspection controls:
+
+- CAD navigation presets, Free Orbit, cursor-centered pivot, and Space-bar panning can be configured in Studio navigation preferences.
+- Selection tools include Select Other (cycle occluded faces/edges under the pointer), Freehand Lasso, and Select Sharp Edges.
+- Selecting two entities or an edge/face displays a live Quick Measurement readout directly in the viewport status bar (distance, radius, diameter, length, or angle).
 
 ## WebGPU and WebGL2
 
