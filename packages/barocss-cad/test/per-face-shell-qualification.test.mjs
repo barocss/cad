@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  booleanAnalytic,
+  brepFromPrismatic,
   checkBrep,
   evaluateCadPart,
   faceGeometry,
@@ -8,6 +10,7 @@ import {
   massPropertiesOf,
   measureFaceWallThicknesses,
   perFaceShell,
+  prismaticFromProfile,
 } from '../dist/index.js';
 
 const partDoc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -382,7 +385,8 @@ test('placed & drafted box with asymmetric walls matches closed-form prismoidal 
   near(massPropertiesOf(closed).volume, vOrig - vCav, 1e-6, 'closed drafted frustum volume');
   assertWallRayOracles(basePart.brep, closed.brep, walls, []);
 
-  const { 'tap.top': _ignored, ...openTopWalls } = walls;
+  const openTopWalls = { ...walls };
+  delete openTopWalls['tap.top'];
   const openTop = evalPart([...features, { id: 'sh', kind: 'shell-walls', target: 'rot', open: ['tap.top'], walls: openTopWalls }]).outputs[0];
   assertStrictSolid(openTop, 1);
   assertWallRayOracles(basePart.brep, openTop.brep, openTopWalls, ['tap.top']);
@@ -481,6 +485,23 @@ test('chamfered block (Route 4 slab union + #6 reintersection) and conical frust
 // ============================================================================
 // 6. Alternating / Invalid Inputs
 // ============================================================================
+
+test('general shell refuses a round concave corner with unequal walls on a notched solid', () => {
+  const cube = (lo, hi, id) => {
+    const outer = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(start => ({ kind: 'line', start }));
+    return brepFromPrismatic(prismaticFromProfile({ outer, from: lo, height: hi - lo, tag: id }), { id });
+  };
+  // The notch stops halfway along all three axes, so there is no single extrusion axis.
+  const notched = booleanAnalytic(cube(0, 30, 'block'), cube(15, 40, 'corner'), 'difference', { id: 'notch' });
+  assertStrictSolid({ brep: notched }, 1);
+  const walls = Object.fromEntries(groupLogicalFaces(notched).groups.map(({ name }) => [name, 1]));
+  assert.equal(walls['corner.bottom'], 1);
+  walls['corner.bottom'] = 2;
+  assertStrictSolid(perFaceShell(notched, walls, [], { join: 'sharp' }), 2);
+  assert.throws(() => perFaceShell(notched, walls, [], { join: 'arc' }), err =>
+    err.details?.diagnostic?.diagnosticCode === 'CAPABILITY'
+      && /Round inner corner requires equal wall thickness across concave edges/.test(err.message));
+});
 
 test('direct perFaceShell refuses non-positive, NaN, missing, disconnected, and handles checkerboard openings cleanly', () => {
   const box = evalPart([

@@ -581,7 +581,7 @@ function detectRevolveFrameFromBrep(brep: Brep, resolved: ResolvedInput): Detect
       if (samePhi && (e.curve.degree === 1 ? Math.hypot(toHR(v1)[0] - toHR(v0)[0], toHR(v1)[1] - toHR(v0)[1]) > tol : true)) {
         // Check mid-chord doesn't deviate in azimuth for curved meridian segments (spheres/tori).
         const vm = sub(pm, A0), vx = dot(vm, S), vy = dot(vm, Z);
-        const v0m = sub(v0, A0), v1m = sub(v1, A0);
+        const v0m = sub(v0, A0);
         const checkMid = (p: Point) => {
           const d = sub(p, A0);
           return Math.hypot(dot(d, S), dot(d, Z));
@@ -951,7 +951,6 @@ function tryPerFaceRevolvedShell(
   const trimPoleEnd = (seg: MeridianSeg, atEnd: 0 | 1): MeridianSeg => {
     const pt = atEnd === 0 ? seg.a : seg.b;
     if (seg.kind === 'line') {
-      const n = outwardNormalXY(seg, atEnd);
       // Horizontal line at r=const has dir along h (`a[1] === b[1]`): cannot hit r=0 unless line ends on axis already!
       const dh = seg.b[0] - seg.a[0], dr = seg.b[1] - seg.a[1];
       if (Math.abs(dr) <= 1e-12 * Math.max(1, Math.abs(dh))) {
@@ -1252,7 +1251,6 @@ function tryPerFacePolyhedralShell(
 
   const loops = new Map(brep.loops.map(l => [l.id, l]));
   const coedges = new Map(brep.coedges.map(c => [c.id, c]));
-  const edges = new Map(brep.edges.map(e => [e.id, e]));
   const vertices = new Map(brep.vertices.map(v => [v.id, v]));
   const loopToFace = new Map<string, BrepFace>();
   for (const f of brep.faces) for (const lid of f.loops) loopToFace.set(lid, f);
@@ -1958,7 +1956,7 @@ function concaveCornerPrism(
     const gA = faceGeometry(faceA), gB = faceGeometry(faceB);
     if (gA.kind !== 'plane' || gB.kind !== 'plane') return null;
     const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
-    const dir = unit(sub(p1, p0)), edgeLen = dist(p0, p1);
+    const edgeLen = dist(p0, p1);
     if (!(edgeLen > 0)) return null;
     // Dihedral check: edge is concave iff nA . (dir_around_A_away_from_edge?) -> check interior cross product!
     // Midpoint inward from faces: average `-nA - nB` vs cross of edge normals. More cleanly: test point `pMid + eps*(cross(nA, eDir)...)`?
@@ -2081,26 +2079,23 @@ function perFaceGeneralShell(
     const fA = inc[0].f, fB = inc[1].f;
     const gA = resolved.faceToGroup.get(fA.id)!, gB = resolved.faceToGroup.get(fB.id)!;
     if (gA.name === gB.name || resolved.openSet.has(gA.name) || resolved.openSet.has(gB.name)) continue;
+    let pA, pB;
     try {
-      const pA = faceGeometry(fA), pB = faceGeometry(fB);
-      if (pA.kind !== 'plane' || pB.kind !== 'plane') continue;
-      // Determine convexity at edge using edge vector from loop coedge sense of faceA:
-      // Along edge forward direction `eVec` matching `inc[0].sense`, `cross(nA, eVec)` points INTO faceA (right-hand around edge)!
-      // Dihedral is concave if `dot(nB, tangentIntoFaceA) < 0`? Wait: if faceA has outward normal nA, and p_in is inside faceA (direction `cross(nA, eDirA)` points INTO fA from edge):
-      // wait: in CCW outer loop about nA, `tangent x nA` points OUTWARD of fA, so `nA x tangent` points INWARD onto fA!
-      // Therefore vertex/edge is CONCAVE iff vector `nA x tangent` (which lies ON fA away from edge) points to POSITIVE side of plane B: `dot(cross(nA, tangent), nB) > 0`!
-      const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
-      const eTan = inc[0].sense === 'forward' ? unit(sub(p1, p0)) : unit(sub(p0, p1));
-      const ontoA = cross(pA.n, eTan);
-      if (dot(ontoA, pB.n) > 1e-6) {
-        const tA = resolved.wallMap.get(gA.name)!, tB = resolved.wallMap.get(gB.name)!;
-        if (join === 'arc' && Math.abs(tA - tB) > resolved.tol) {
-          failShell('CAPABILITY', 'Round inner corner requires equal wall thickness across concave edges; use Sharp join instead.');
-        }
-        const corner = concaveCornerPrism(edge, fA, tA, fB, tB, vertices, maxT, `${at}_cc_${slabs.length}`);
-        if (corner) slabs.push(corner);
+      pA = faceGeometry(fA);
+      pB = faceGeometry(fB);
+    } catch { continue; }
+    if (pA.kind !== 'plane' || pB.kind !== 'plane') continue;
+    const p0 = vertices.get(edge.vertices[0])!.point, p1 = vertices.get(edge.vertices[1])!.point;
+    const eTan = inc[0].sense === 'forward' ? unit(sub(p1, p0)) : unit(sub(p0, p1));
+    // The tangent into face A points to the positive side of plane B at a concave edge.
+    if (dot(cross(pA.n, eTan), pB.n) > 1e-6) {
+      const tA = resolved.wallMap.get(gA.name)!, tB = resolved.wallMap.get(gB.name)!;
+      if (join === 'arc' && Math.abs(tA - tB) > resolved.tol) {
+        failShell('CAPABILITY', 'Round inner corner requires equal wall thickness across concave edges; use Sharp join instead.');
       }
-    } catch { /* non-planar corner edge */ }
+      const corner = concaveCornerPrism(edge, fA, tA, fB, tB, vertices, maxT, `${at}_cc_${slabs.length}`);
+      if (corner) slabs.push(corner);
+    }
   }
 
   if (!slabs.length) failShell('PARAMETER', '[SHELL_NO_HOLLOW] No wall slabs could be formed.');
