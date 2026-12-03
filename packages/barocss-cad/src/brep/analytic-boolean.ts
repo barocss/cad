@@ -804,6 +804,7 @@ const overlaps = (A: [number, number][], B: [number, number][]) => A.flatMap(([a
 
 /** Where a cut is tested for lying along its face's boundary, and where, then, for running off it too (D258). */
 const ON_BOUNDARY_AT = [0.2, 0.5, 0.8], PARTLY_OFF_AT = [0.05, 0.1, 0.35, 0.65, 0.9, 0.95];
+class DegenerateRays extends BrepError { constructor() { super('GEOMETRY', 'analytic Boolean: every test ray was degenerate'); } }
 class StitchIncidenceError extends BrepError { constructor(detail: string) { super('TOPOLOGY', detail); } }
 class Refused extends BrepError { constructor(detail: string) { super('GEOMETRY', 'analytic Boolean: ' + detail); } }
 
@@ -1446,8 +1447,23 @@ function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): boolean
   const tol = tols.baseTol, faces = facesOf(result, 0, tol), body = new Map(result.shells.map(s => [s.id, s.body])), step = tols.broadPhasePadTol;
   const of = result.faces.map(f => body.get(f.shell)), bodies = [...new Set(of)];
   const bodyEntries = bodies.map(bd => { const fs = faces.filter((_, k) => of[k] === bd); return { bd, fs, bvh: buildFaceBvh(fs) }; });
-  const sideIn = (p: P3) => bodyEntries.filter(e => classify(p, null, e.fs, tols, e.bvh) === 'in').map(e => e.bd);
+  let boundaryProbe: DegenerateRays | undefined;
+  const sideIn = (p: P3) => bodyEntries.filter(e => {
+    try { return classify(p, null, e.fs, tols, e.bvh) === 'in'; }
+    catch (error) {
+      if (!(error instanceof DegenerateRays) || bodies.length !== 2 || boundaryProbe) throw error;
+      // At a clipped tangent tip the normal probe may lie inside one planar face
+      // (20261024:27). Its body owns the boundary. Require clearance from every
+      // other support and a strict interior witness in the other body opposite it.
+      const near = e.fs.filter(f => offSurface(f, p, tols.curveSnapTol) <= tols.curveSnapTol);
+      if (near.length !== 1 || near[0].surf.kind !== 'plane'
+        || locateInRegion(to2(near[0], p), near[0].region, tols.curveSnapTol) !== 'in') throw error;
+      boundaryProbe = error;
+      return true;
+    }
+  }).map(e => e.bd);
   const a = sideIn(add(x, scale(n, step))), b = sideIn(sub(x, scale(n, step)));
+  if (boundaryProbe && !(a.length === 1 && b.length === 1 && a[0] !== b[0])) throw boundaryProbe;
   return (!a.length && !b.length) || a.some(bd => b.includes(bd));
 }
 /** Mesh edges (by position) not used exactly twice within one body's triangles, at 8 segments a quarter: how many. */
@@ -1529,7 +1545,7 @@ function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols: Boole
     if (votes.length === 2 && votes[0] === votes[1]) return votes[0];
   }
   if (votes.length) { const ins = votes.filter(w => w === 'in').length; return 2 * ins > votes.length ? 'in' : 2 * ins < votes.length ? 'out' : votes[0]; }
-  throw new BrepError('GEOMETRY', 'analytic Boolean: every test ray was degenerate');
+  throw new DegenerateRays();
 }
 
 const _abD1 = new Float64Array(9);
