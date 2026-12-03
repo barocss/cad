@@ -37,6 +37,7 @@ import {
 import { evaluateExpressionDraft, activeHudExpressionDrafts, withHudExpressionDraft } from '../app/hudExpressionDraft';
 import { isExpressionText, isFeatureExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
+import { useHudPreviewHold } from './useHudPreviewHold';
 import type { Field, Values } from '@barocss/cad-model/app/commands';
 import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active, type HudExpressionDraft } from '../app/commandState';
 import { commandNumberRule, featureNumberBounds, featureNumberInvalid, featureNumberRange, filletSectionNumberProblem } from '../app/featureNumberInput';
@@ -96,10 +97,13 @@ interface Props {
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
 export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
+  // (Steady through a viewport handle drag: each move's brief 'busy' keeps showing the last answer, see holdHudPreview.)
+  const shownPreview = useHudPreviewHold(active);
   const first = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
   // (Ended before the App unmounts it.)
   if (!active) return null;
+  const preview = shownPreview ?? active.preview;
   const exprDrafts = activeHudExpressionDrafts(active, extraParameters);
   const hasExprDraft = Object.keys(exprDrafts).length > 0;
   const hasVisibleExprError = Object.values(exprDrafts).some(entry => !!entry.error);
@@ -143,8 +147,11 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
     active.ctx.rectangularCutSource?.node ?? selectedCutPatternSource(active.ctx)) : null;
   const fields = shownFields(active.cmd.fields?.(extrudeJoinContext(active), active.values) ?? [], active.values).filter(f =>
     !(active.fillet?.type === 'edge' && active.fillet.radiusMode === 'constant' && (f.key === 'endRadius' || f.key.startsWith('station'))));
-  const applyBlocked = active.preview !== 'ok' || interiorInvalid || !!sectionProblem || draftAngleInvalid || hasExprDraft
+  const applyInputBlocked = interiorInvalid || !!sectionProblem || draftAngleInvalid || hasExprDraft
     || ((active.independentExtrude || selectedExtrudeJoin(active)) && !currentIndependentExtrudePreview(active));
+  const applyBlocked = active.preview !== 'ok' || applyInputBlocked;
+  // (What the button shows; its click still checks applyBlocked.)
+  const applyShownBlocked = preview !== 'ok' || applyInputBlocked;
   const captureFirst = (element: HTMLInputElement | HTMLSelectElement | null) => { first.current = element; };
   const changeValue = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const input = event.currentTarget, key = input.dataset.key;
@@ -308,11 +315,11 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
       {suggestion && <span className="muted small col-span-2" id={suggestionId}>Suggested · {suggestion}</span>}
     </label>;
   };
-  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : active.preview;
+  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : preview;
   const statusContract = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'stale'
-    : active.preview === 'ok' ? 'ready' : active.preview === 'error' ? 'invalid' : active.preview === 'busy' ? 'busy' : 'empty';
+    : preview === 'ok' ? 'ready' : preview === 'error' ? 'invalid' : preview === 'busy' ? 'busy' : 'empty';
   const statusLabel = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'formula'
-    : active.preview === 'busy' ? 'evaluating…' : active.preview === 'ok' ? 'preview' : active.preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
+    : preview === 'busy' ? 'evaluating…' : preview === 'ok' ? 'preview' : preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
       <div className="hud-title"><Icon name={commandIconName(active.cmd.id, active.cmd.icon)} small className="accent" />{active.fillet ? 'Fillet' : active.cmd.label}
@@ -394,7 +401,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           <div className="small muted">R: +90° · F: Flip · C: Clamp · Alt+Scroll: Spin</div>
         </div>
       )}
-      {active.preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
+      {preview === 'error' && active.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(active) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && active.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && active.error.code === 'DRAFT_ANGLE') && !(active.error.historyField && (interiorProblems[active.error.historyField as FilletInteriorKey] || active.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? active.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
       <div className="hud-actions">
         {active.cmd.id === 'align' && active.values.target === 'face' && (
           <>
@@ -427,7 +434,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
         {/* Keep native button activation from also reaching the window's Apply shortcut. */}
         {active.cmd.id === 'retaining-ring' && onFramePreview && <Button variant="ghost" disabled={active.preview !== 'ok'} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={() => onFramePreview(active)}>View preview</Button>}
         <Button variant="ghost" onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} onClick={onCancel}>Cancel</Button>
-        <Button variant="default" disabled={applyBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
+        <Button variant="default" disabled={applyShownBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
       </div>
     </div>
   );
