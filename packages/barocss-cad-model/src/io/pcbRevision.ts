@@ -32,6 +32,7 @@ import type { PcbEnclosureFitReport, PcbEnclosureFitSpec, PcbFitCheckStatus } fr
 export type PcbRevisionAmbiguityCode =
   | 'target_pcb_missing'
   | 'target_pcb_ambiguous'
+  | 'target_pcb_mixed_root'
   | 'board_identity_missing'
   | 'board_identity_ambiguous'
   | 'board_origin_mismatch'
@@ -143,6 +144,11 @@ export interface PcbRevisionDiffReport {
     readonly rotation: readonly [number, number, number];
   };
   readonly candidateTargetIds: readonly string[];
+  /**
+   * Root-assembly mode only: top-level occurrences proven unrelated to the board (absent from the board manifest).
+   * They are excluded from the preview and kept verbatim (ID, document, transform, visibility, references) on Apply.
+   */
+  readonly preservedOccurrenceIds?: readonly string[];
   readonly revisionFrom: string;
   readonly revisionTo: string;
   readonly revABoardDigest: string;
@@ -274,9 +280,8 @@ function instanceMatchesBoardName(inst: PartInstance, candidates: readonly strin
 }
 
 function isNestedPcbContainer(inst: PartInstance, boardNames: readonly string[]): boolean {
-  if (inst.hidden) return false;
   if (inst.doc.pcb) return true;
-  const children = (inst.doc.instances ?? []).filter(c => !c.hidden);
+  const children = inst.doc.instances ?? [];
   if (!children.length) return false;
   if (children.some(c => instanceMatchesBoardName(c, boardNames))) return true;
   // A multi-child nested sub-assembly (not a single-footprint wrapper like J1 -> body) with board-like naming or sub-instances
@@ -297,8 +302,13 @@ export function resolvePcbTargetInDoc(
   } = {},
 ): PcbTargetResolution {
   const boardNames = collectBoardCandidateNames(options.manifest, options.fitSpec);
-  const topVisible = (doc.instances ?? []).filter(i => !i.hidden);
-  const nestedCandidates = topVisible.filter(i => isNestedPcbContainer(i, boardNames));
+  // Visibility is not an ownership signal (#1441): hidden and visible occurrences are classified alike.
+  const topLevel = doc.instances ?? [];
+  // A named substrate at the root takes precedence over the multi-child STEP container heuristic.
+  const rootHasSubstrate = topLevel.some(i => !i.doc.instances?.length && instanceMatchesBoardName(i, boardNames));
+  const nestedCandidates = rootHasSubstrate && !options.targetInstanceId
+    ? []
+    : topLevel.filter(i => isNestedPcbContainer(i, boardNames));
 
   if (nestedCandidates.length === 1) {
     const chosen = nestedCandidates[0];
@@ -338,7 +348,7 @@ export function resolvePcbTargetInDoc(
 
   const rootHasBoard = Boolean(
     doc.pcb
-    || topVisible.some(i => instanceMatchesBoardName(i, boardNames))
+    || rootHasSubstrate
     || hasImportedStepAssembly(doc),
   );
   if (rootHasBoard) {
@@ -353,6 +363,63 @@ export function resolvePcbTargetInDoc(
     mode: 'missing',
     boardDoc: null,
     candidateTargetIds: [],
+  };
+}
+
+/** Split root occurrences before geometry inspection, which omits hidden instances. */
+function classifyRootPcbOccurrences(input: ComparePcbRevisionsInput) {
+  const { currentDoc, candidateDoc, manifest } = input;
+  const current = currentDoc.instances ?? [];
+  const incoming = candidateDoc.instances ?? [];
+  const incomingById = new Map(incoming.map(i => [i.id, i]));
+  const boardNames = collectBoardCandidateNames(manifest, input.fitSpec);
+  const components = new Map(manifest?.components.filter(c => c.populated && !c.dnp)
+    .map(c => [c.refdes.toLowerCase(), c]));
+  const owned = new Set<string>();
+  const preserved = new Set<string>();
+  const unresolved = new Set<string>();
+  const seen = new Map<string, string>();
+  for (const inst of current) {
+    const name = inst.name.trim().toLowerCase();
+    const component = components.get(name);
+    const substrate = instanceMatchesBoardName(inst, boardNames);
+    const productId = substrate ? manifest?.board.productId : component?.productId;
+    if (manifest && !substrate && !component && !isUnresolvedIdentity(name)) {
+      preserved.add(inst.id);
+      continue;
+    }
+    // With no Rev A manifest require the same occurrence and product on both sides.
+    // A new Rev B designator alone cannot claim an existing fixture.
+    const counterpart = incomingById.get(inst.id);
+    const known = !manifest || substrate || component !== undefined;
+    const productMatches = productId
+      ? [inst, ...(inst.doc.instances ?? [])].some(i => i.part?.id === productId || i.part?.source === productId)
+      : inst.part && counterpart?.name.trim().toLowerCase() === name && counterpart.part?.id === inst.part.id;
+    if (!known || !productMatches) {
+      unresolved.add(inst.id);
+      continue;
+    }
+    const key = substrate ? 'board:' : 'ref:' + name;
+    const previous = seen.get(key);
+    if (previous !== undefined) {
+      unresolved.add(previous);
+      unresolved.add(inst.id);
+    }
+    seen.set(key, inst.id);
+    owned.add(inst.id);
+  }
+  // Renaming an incoming occurrence or taking an existing ID could redirect references.
+  for (const inst of incoming) if (preserved.has(inst.id)) unresolved.add(inst.id);
+  for (const mate of currentDoc.mates ?? []) {
+    if (owned.has(mate.a.part) && preserved.has(mate.b.part)) unresolved.add(mate.b.part);
+    if (owned.has(mate.b.part) && preserved.has(mate.a.part)) unresolved.add(mate.a.part);
+  }
+  const boardParts = current.filter(inst => owned.has(inst.id));
+  return {
+    boardDoc: { ...currentDoc, instances: boardParts.map(inst => inst.hidden ? { ...inst, hidden: false } : inst) },
+    hasHiddenBoardPart: boardParts.some(inst => inst.hidden),
+    preservedIds: [...preserved],
+    unresolvedIds: [...unresolved],
   };
 }
 
@@ -922,7 +989,9 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     componentIdentityMap: res?.componentIdentityMap ?? null,
   }));
 
-  const revFrom = inferBoardRevisionLabel(target.boardDoc, target.targetInstance, input.currentRevision, input.manifest, 'A');
+  const rootOwnership = target.mode === 'root-pcb-assembly' ? classifyRootPcbOccurrences(input) : null;
+  const boardDocA = rootOwnership?.boardDoc ?? target.boardDoc;
+  const revFrom = inferBoardRevisionLabel(boardDocA, target.targetInstance, input.currentRevision, input.manifest, 'A');
   const revTo = inferBoardRevisionLabel(input.candidateDoc, undefined, input.candidateRevision, input.candidateManifest, 'B');
 
   const emptySummary = {
@@ -940,8 +1009,15 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     componentsUnchanged: 0,
   };
 
-  if (target.mode === 'missing' || target.mode === 'ambiguous' || !target.boardDoc) {
-    const amb: PcbRevisionAmbiguity = target.mode === 'ambiguous'
+  if (target.mode === 'missing' || target.mode === 'ambiguous' || !boardDocA || rootOwnership?.unresolvedIds.length) {
+    const amb: PcbRevisionAmbiguity = rootOwnership?.unresolvedIds.length
+      ? {
+          code: 'target_pcb_mixed_root',
+          severity: 'blocker',
+          message: `Cannot safely replace these root occurrences: ${rootOwnership.unresolvedIds.join(', ')}. Isolate the PCB in its own sub-assembly before replacing it.`,
+          candidateIds: rootOwnership.unresolvedIds,
+        }
+      : target.mode === 'ambiguous'
       ? {
           code: 'target_pcb_ambiguous',
           severity: 'blocker',
@@ -974,23 +1050,25 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
   }
 
   const ambiguities: PcbRevisionAmbiguity[] = [];
-  if (target.boardDoc.units !== 'mm' || input.candidateDoc.units !== 'mm') {
+  if (boardDocA.units !== 'mm' || input.candidateDoc.units !== 'mm') {
     ambiguities.push({
       code: 'board_units_mismatch',
       severity: 'blocker',
-      message: `Units must be "mm" on both revisions (Rev A: ${target.boardDoc.units}, Rev B: ${input.candidateDoc.units}).`,
+      message: `Units must be "mm" on both revisions (Rev A: ${boardDocA.units}, Rev B: ${input.candidateDoc.units}).`,
     });
   }
 
   // Evaluate both boards in board-local coordinates so origin & height comparisons are exact.
-  const evalA = target.mode === 'root-pcb-assembly' && input.currentEvaluated
+  const evalA = target.mode === 'root-pcb-assembly' && input.currentEvaluated && !rootOwnership?.hasHiddenBoardPart
     ? { rootBodies: input.currentEvaluated.rootBodies ?? [], instanceBodies: input.currentEvaluated.instanceBodies ?? new Map() }
-    : evaluateStepAssemblyBodies(target.boardDoc);
+    : evaluateStepAssemblyBodies(boardDocA);
   const evalB = input.candidateEvaluated
     ? { rootBodies: input.candidateEvaluated.rootBodies ?? [], instanceBodies: input.candidateEvaluated.instanceBodies ?? new Map() }
     : evaluateStepAssemblyBodies(input.candidateDoc);
 
-  const detailsA = collectStepOccurrenceDetails(target.boardDoc, evalA.rootBodies, evalA.instanceBodies);
+  // Filtering fixtures must not make unrelated root geometry appear to be a standalone board.
+  const rootBodiesA = rootOwnership?.preservedIds.length ? [] : evalA.rootBodies;
+  const detailsA = collectStepOccurrenceDetails(boardDocA, rootBodiesA, evalA.instanceBodies);
   const detailsB = collectStepOccurrenceDetails(input.candidateDoc, evalB.rootBodies, evalB.instanceBodies);
   const boardNames = collectBoardCandidateNames(input.manifest, input.fitSpec);
   const candBoardNames = input.candidateManifest
@@ -1357,7 +1435,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     const bW = targetPos && targetRot ? worldBoundsOfBoardBounds(bB, targetPos, targetRot) : bB;
     const sA = occA.sizeMM;
     const sB = occB.sizeMM;
-    const instA = findInstanceForOccurrence(target.boardDoc, occA.path);
+    const instA = findInstanceForOccurrence(boardDocA, occA.path);
     const instB = findInstanceForOccurrence(input.candidateDoc, occB.path);
 
     let dx = 0, dy = 0, dzBase = 0;
@@ -1469,6 +1547,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
       },
     } : {}),
     candidateTargetIds: target.candidateTargetIds,
+    ...(rootOwnership ? { preservedOccurrenceIds: rootOwnership.preservedIds } : {}),
     revisionFrom: revFrom,
     revisionTo: revTo,
     revABoardDigest,
@@ -1557,9 +1636,14 @@ export function applyPcbRevisionReplacement(options: ApplyPcbRevisionOptions): A
       }
     }
   } else {
+    const preserved = new Set(diff.preservedOccurrenceIds);
+    const current = options.currentDoc.instances ?? [];
+    const fixtures = current.filter(i => preserved.has(i.id));
+    const firstBoard = current.findIndex(i => !preserved.has(i.id));
+    const insertAt = firstBoard < 0 ? fixtures.length : firstBoard;
     nextDoc = {
       ...options.currentDoc,
-      instances: normalizedCandidate.instances,
+      instances: [...fixtures.slice(0, insertAt), ...(normalizedCandidate.instances ?? []), ...fixtures.slice(insertAt)],
     };
   }
 
