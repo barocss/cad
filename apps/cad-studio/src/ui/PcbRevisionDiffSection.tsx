@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import type { PcbRevisionDiffReport, PcbRevisionResolution } from '@barocss/cad-model/assembly';
+import type { PcbRevisionBoardDiff, PcbRevisionDiffReport, PcbRevisionResolution } from '@barocss/cad-model/assembly';
 import { fmt } from '@barocss/cad-model/doc';
 import type { PcbRevisionCandidate } from '../app/controllers/usePcbRevisionController';
 
@@ -31,6 +31,29 @@ function revStatusPill(
   if (diff.blocked) return { text: 'AMBIGUOUS · 차단됨', color: '#f87171' };
   if (diff.status === 'no_changes') return { text: 'NO CHANGES', color: 'var(--muted)' };
   return { text: 'DIFF READY', color: '#38bdf8' };
+}
+
+function BoardOutlineOverlay({ board }: { board: PcbRevisionBoardDiff }) {
+  const { outlineOverlay, revABoundsMM: a, revBBoundsMM: b } = board;
+  if (!outlineOverlay || !a || !b) return null;
+  const x = Math.min(a.min[0], b.min[0]), y = Math.max(a.max[1], b.max[1]);
+  const width = Math.max(a.max[0], b.max[0]) - x, height = y - Math.min(a.min[1], b.min[1]);
+  const pad = Math.max(width, height) * 0.06;
+  const from = '#fbbf24', to = '#38bdf8';
+  return (
+    <figure style={{ margin: 0 }} data-testid="pcb-rev-outline-overlay">
+      <svg role="img" aria-label="Board outlines in aligned XY coordinates" width="100%" height="150"
+        viewBox={`${x - pad} ${-y - pad} ${width + 2 * pad} ${height + 2 * pad}`}>
+        <g transform="scale(1,-1)" fill="none" strokeWidth={2} strokeLinejoin="round">
+          <polygon points={outlineOverlay.revB.join(' ')} stroke={to} vectorEffect="non-scaling-stroke" />
+          <polygon points={outlineOverlay.revA.join(' ')} stroke={from} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" />
+        </g>
+      </svg>
+      <figcaption className="small">
+        <span style={{ color: from }}>A · dashed</span>{' / '}<span style={{ color: to }}>B · solid</span>
+      </figcaption>
+    </figure>
+  );
 }
 
 /** Stage 3 KiCad STEP board revision diff preview, ambiguity guard & non-destructive replace panel. */
@@ -226,6 +249,8 @@ export function PcbRevisionDiffSection({
                 : ''}
             </div>
           )}
+
+          {diff.board?.outlineOverlay && <BoardOutlineOverlay board={diff.board} />}
 
           <div
             style={{

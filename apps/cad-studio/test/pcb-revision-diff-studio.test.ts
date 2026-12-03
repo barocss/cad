@@ -54,7 +54,7 @@ test('StepAssemblyCheckPanel SSR renders Stage 3 revision diff preview, ambiguit
   const fitSpec = parsePcbEnclosureFitSpec(readFileSync(join(FIT_FIXTURE_DIR, 'enclosure-fit-nominal.fit.json'), 'utf8'));
   const evalA = evaluateStepAssemblyBodies(docA);
   const fitA = checkPcbEnclosureFit(docA, evalA, fitSpec, manifestA);
-  assert.equal(fitA.fitLabel, 'FIT PASS');
+  assert.equal(fitA.fitLabel, 'ALIGNMENT AND CLEARANCE PASS');
 
   const candB = loadStepCandidate(REV_FIXTURE_DIR, 'ref-board-v2.step', '2.0');
   const diffReady = comparePcbRevisions({
@@ -104,7 +104,7 @@ test('StepAssemblyCheckPanel SSR renders Stage 3 revision diff preview, ambiguit
   assert.match(previewHtml, /Unchanged:.*MH1.*MH2.*MH3/);
   assert.match(previewHtml, /data-testid="pcb-rev-apply"/);
   assert.doesNotMatch(previewHtml, /data-testid="pcb-rev-apply"[^>]*disabled/);
-  assert.match(previewHtml, /data-testid="pcb-fit-status"[^>]*>FIT PASS</);
+  assert.match(previewHtml, /data-testid="pcb-fit-status"[^>]*>ALIGNMENT AND CLEARANCE PASS</);
 
   // Ambiguous shifted origin MUST disable Replace board and show blocker alert
   const shiftedDoc = loadStepCandidate(REV_FIXTURE_DIR, 'ref-board-v2-origin-shifted.step', '2.0-shifted');
@@ -178,7 +178,7 @@ test('StepAssemblyCheckPanel SSR renders Stage 3 revision diff preview, ambiguit
   assert.match(ambIdHtml, /data-testid="pcb-rev-map-input-component_identity_duplicate-0"/);
   assert.match(ambIdHtml, /data-testid="pcb-rev-apply"[^>]*disabled/);
 
-  // Replace board -> stale safety MUST suppress FIT PASS even if a buggy caller passes stale fitA
+  // Replace board -> stale safety MUST suppress ALIGNMENT AND CLEARANCE PASS even if a buggy caller passes stale fitA
   const ledger0 = recordPcbFitInspection(createPcbFitInspectionLedger(), docA, fitSpec, fitA, {
     manifest: manifestA,
     targetInstanceId: 'pcb_asm',
@@ -219,7 +219,7 @@ test('StepAssemblyCheckPanel SSR renders Stage 3 revision diff preview, ambiguit
   assert.match(staleHtml, /data-testid="pcb-fit-status"[^>]*>STALE · 미재검사</);
   assert.match(staleHtml, /data-testid="pcb-fit-stale-banner"/);
   assert.match(staleHtml, /data-testid="pcb-fit-rerun"/);
-  assert.doesNotMatch(staleHtml, /data-testid="pcb-fit-status"[^>]*>FIT PASS</);
+  assert.doesNotMatch(staleHtml, /data-testid="pcb-fit-status"[^>]*>ALIGNMENT AND CLEARANCE PASS</);
   assert.doesNotMatch(staleHtml, /data-testid="pcb-fit-hole-MH1"/);
 });
 

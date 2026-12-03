@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   addAssemblyStep, assemblyStepProblems, deleteAssemblyStep, editAssemblyStep,
-  moveAssemblyStep, moveAssemblyStepParts, resolveOccurrence, stepsOf, type EditAssemblyStepOptions,
-} from '@barocss/cad-model/assembly/steps';
-import type { FaceTable, Problem } from '@barocss/cad-model/assembly/mates';
+  moveAssemblyStep, moveAssemblyStepParts, resolveOccurrence, stepsOf, type EditAssemblyStepOptions, type FaceTable, type Problem,
+} from '@barocss/cad-model/assembly';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { OpenScope } from '../state/openOwnership';
@@ -249,11 +248,14 @@ export function useAssemblyStepReview({
 
   // Text belongs to the document session and step even when the accepted document or selection changes.
   const stepId = steps[index]?.id;
-  const nextTextDraft = { docGeneration, index, stepId, shown, openScope, workerSession, pending: false };
+  const nextTextDraft = { docGeneration, index, stepId, shown, workerSession, pending: false };
   const textDraft = useRef(nextTextDraft);
   const previousText = textDraft.current;
+  // Accepted edits also rotate the Open scope. Only a new intent on the same document
+  // retires a draft before the replacement document arrives.
+  const newOpenIntent = previous.openScope !== openScope && previous.doc === doc;
   if (previousText.docGeneration !== docGeneration || previousText.index !== index || previousText.stepId !== stepId
-    || previousText.shown !== shown || previousText.openScope !== openScope || previousText.workerSession !== workerSession) {
+    || previousText.shown !== shown || newOpenIntent || previousText.workerSession !== workerSession) {
     textDraft.current = nextTextDraft;
   }
   const ownedTextDraft = textDraft.current;
@@ -288,6 +290,10 @@ export function useAssemblyStepReview({
   };
 
   const change = (options: EditAssemblyStepOptions) => applyEdit(current => editAssemblyStep(current, options));
+  const changeText = (options: EditAssemblyStepOptions) => {
+    // A blur can arrive after Open starts and before the panel renders its new owner.
+    if (currentAction() && textDraft.current === ownedTextDraft && options.id === stepId) change(options);
+  };
   const selectedOccurrences = () => [...new Set(selectedParts)].filter(id => {
     const r = resolveOccurrence(doc, id);
     return !!r && !r.nestedHidden;
@@ -382,8 +388,8 @@ export function useAssemblyStepReview({
       onSpeed: setSpeed,
       onFaded: setFaded,
       onNew: createStep,
-      onRename: (id: string, name: string) => change({ id, name }),
-      onNote: (id: string, note: string) => change({ id, note: note.trim() ? note : null }),
+      onRename: (id: string, name: string) => changeText({ id, name }),
+      onNote: (id: string, note: string) => changeText({ id, note: note.trim() ? note : null }),
       onExplode: (id: string, explode: number) => change({ id, explode: explode || null }),
       onAddSelected: addSelected,
       onTransfer: (id: string, part: string) => applyEdit(current => moveAssemblyStepParts(current, id, [part])),

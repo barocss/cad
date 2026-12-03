@@ -89,7 +89,7 @@ async function openFreshPage() {
 
 try {
   const s1 = await openFreshPage();
-  log('[#759 browser] 1. Open baseline enclosure-ref-v1.bcad & verify Metal WebGPU + Rev A FIT PASS');
+  log('[#759 browser] 1. Open baseline enclosure-ref-v1.bcad & verify Metal WebGPU + Rev A ALIGNMENT AND CLEARANCE PASS');
   await openModel(s1.page, join(FIT_FIXTURES, 'enclosure-ref-v1.bcad'));
 
   const gpuInfo = await s1.page.evaluate(async () => {
@@ -114,7 +114,7 @@ try {
     join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
   );
   await s1.page.waitForFunction(
-    () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'FIT PASS',
+    () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'ALIGNMENT AND CLEARANCE PASS',
     null,
     { timeout: 30000 },
   );
@@ -177,14 +177,14 @@ try {
   });
   shots.push(await captureShot(s1.page, 'pcb-759-02-diff-preview.png'));
 
-  // Cancel must leave board & FIT PASS untouched
+  // Cancel must leave board & ALIGNMENT AND CLEARANCE PASS untouched
   await s1.page.locator('[data-testid="pcb-rev-cancel"]').click();
   await s1.page.waitForFunction(() => !document.querySelector('[data-testid="pcb-revision-section"]'), null, { timeout: 10000 });
   const afterCancelDoc = await s1.page.evaluate(() => JSON.parse(JSON.stringify(window.__studioDoc)));
   assert.deepEqual(afterCancelDoc, baselineSnapshot, 'Cancel MUST leave document completely untouched');
-  assert.equal(await s1.page.locator('[data-testid="pcb-fit-status"]').textContent(), 'FIT PASS');
+  assert.equal(await s1.page.locator('[data-testid="pcb-fit-status"]').textContent(), 'ALIGNMENT AND CLEARANCE PASS');
 
-  log('[#759 browser] 4. Explicit Replace -> stale fit invalidation (NEVER displays prior FIT PASS)');
+  log('[#759 browser] 4. Explicit Replace -> stale fit invalidation (NEVER displays prior ALIGNMENT AND CLEARANCE PASS)');
   await s1.page.locator('[data-testid="pcb-rev-file-input"]').setInputFiles(join(REV_FIXTURES, 'ref-board-v2.step'));
   await s1.page.waitForFunction(
     () => document.querySelector('[data-testid="pcb-rev-status"]')?.textContent === 'DIFF READY',
@@ -238,10 +238,10 @@ try {
   });
   shots.push(await captureShot(s1.page, 'pcb-759-04-fit-fail-rechecked.png'));
 
-  log('[#759 browser] 6. Single Undo -> restores Rev A & FIT PASS; Single Redo -> restores Rev B & FIT FAIL');
+  log('[#759 browser] 6. Single Undo -> restores Rev A & ALIGNMENT AND CLEARANCE PASS; Single Redo -> restores Rev B & FIT FAIL');
   await s1.page.locator('button[aria-label="Undo"]').click();
   await s1.page.waitForFunction(
-    () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'FIT PASS',
+    () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'ALIGNMENT AND CLEARANCE PASS',
     null,
     { timeout: 30000 },
   );
