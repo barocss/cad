@@ -41,6 +41,7 @@ interface Props {
   revisionError?: string | null;
   revisionResolution?: PcbRevisionResolution;
   revisionDiff?: PcbRevisionDiffReport | null;
+  onLoadRevisionManifest?: (file: File | null) => void;
   onLoadRevisionFile?: (file: File) => void | Promise<void>;
   onClearRevision?: () => void;
   onSelectRevisionTarget?: (targetInstanceId: string) => void;
@@ -118,6 +119,7 @@ export function StepAssemblyCheckPanel({
   revisionResolution = {},
   revisionDiff = null,
   onLoadRevisionFile,
+  onLoadRevisionManifest,
   onClearRevision,
   onSelectRevisionTarget,
   onConfirmRevisionOriginOffset,
@@ -339,6 +341,7 @@ export function StepAssemblyCheckPanel({
           resolution={revisionResolution}
           diff={revisionDiff}
           placedBusy={placedBusy}
+          onLoadManifest={onLoadRevisionManifest}
           onClear={onClearRevision}
           onSelectTarget={onSelectRevisionTarget}
           onConfirmOriginOffset={onConfirmRevisionOriginOffset}
@@ -498,6 +501,13 @@ export function StepAssemblyCheckPanel({
               {placedBusy ? 'CHECKING…' : isFitStale ? 'STALE · 미재검사' : fitReport!.fitLabel}
             </span>
           </div>
+          {fitReport && (
+            <div className="muted small" data-testid="pcb-fit-population">
+              {fitReport.populationRevision ? `Rev ${fitReport.populationRevision} · ` : ''}
+              {fitReport.populationManifestId ? `Population manifest: ${fitReport.populationManifestId}` : 'Component completeness unknown'}
+              {fitReport.missingManifestComponents.length > 0 && ` · Missing: ${fitReport.missingManifestComponents.join(', ')}`}
+            </div>
+          )}
           {isFitStale ? (
             <div
               data-testid="pcb-fit-stale-banner"

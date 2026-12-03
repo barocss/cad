@@ -87,7 +87,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
     pcbFitOverlayEnabled, setPcbFitOverlayEnabled, pcbEnclosureFitReport,
     pcbFitValidity, pcbRevisionCandidate, pcbRevisionBusy, pcbRevisionError,
-    pcbRevisionResolution, pcbRevisionDiff, loadPcbRevisionFile,
+    pcbRevisionResolution, pcbRevisionDiff, loadPcbRevisionFile, loadPcbRevisionManifest,
     clearPcbRevisionCandidate, setPcbRevisionTarget, confirmPcbRevisionOriginOffset,
     setPcbRevisionComponentIdentity, clearPcbRevisionResolution, applyPcbRevision,
     rerunPcbFitInspection,
@@ -522,6 +522,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               revisionResolution={pcbRevisionResolution}
               revisionDiff={pcbRevisionDiff}
               onLoadRevisionFile={loadPcbRevisionFile}
+              onLoadRevisionManifest={loadPcbRevisionManifest}
               onClearRevision={clearPcbRevisionCandidate}
               onSelectRevisionTarget={setPcbRevisionTarget}
               onConfirmRevisionOriginOffset={confirmPcbRevisionOriginOffset}

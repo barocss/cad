@@ -3,6 +3,7 @@ import type { CadOperationProgress } from '@barocss/cad';
 import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
 import {
   type PcbEnclosureFitSpec,
+  pcbPopulationManifestProblem,
   type PcbStepManifest,
 } from '@barocss/cad-model/assembly';
 import { usePcbRevisionController } from './usePcbRevisionController';
@@ -2978,11 +2979,23 @@ export function useStudioSessionController() {
     spec: null,
   });
   const [pcbFitOverlayEnabled, setPcbFitOverlayEnabled] = useState(true);
-  const pcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
+  const pcbStepManifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
   const pcbFitSpec = pcbFitSpecState.gen === docGeneration ? pcbFitSpecState.spec : null;
   const setPcbStepManifest = useCallback(
-    (manifest: PcbStepManifest | null) => setPcbStepManifestState({ gen: docGeneration, manifest }),
-    [docGeneration],
+    (manifest: PcbStepManifest | null) => {
+      if (docNow.current !== doc) throw new Error('The board changed while reading its manifest. Select the file again.');
+      const binding = doc.pcbFitBinding;
+      if (!binding) {
+        setPcbStepManifestState({ gen: docGeneration, manifest });
+        return;
+      }
+      const error = manifest && pcbPopulationManifestProblem(manifest, binding.revision, binding.boardProduct, binding.previousManifestId);
+      if (error) throw new Error(error);
+      if (!commit({ ...doc, pcbFitBinding: { ...binding, manifest } }, false, true, true)) {
+        throw new Error('The current board cannot be edited.');
+      }
+    },
+    [doc, docNow, docGeneration, commit],
   );
   const setPcbFitSpec = useCallback(
     (spec: PcbEnclosureFitSpec | null) => setPcbFitSpecState({ gen: docGeneration, spec }),
@@ -3142,6 +3155,7 @@ export function useStudioSessionController() {
     pcbRevisionResolution: pcbRevision.pcbRevisionResolution,
     pcbRevisionDiff: pcbRevision.pcbRevisionDiff,
     loadPcbRevisionFile: pcbRevision.loadPcbRevisionFile,
+    loadPcbRevisionManifest: pcbRevision.loadPcbRevisionManifest,
     clearPcbRevisionCandidate: pcbRevision.clearPcbRevisionCandidate,
     setPcbRevisionTarget: pcbRevision.setPcbRevisionTarget,
     confirmPcbRevisionOriginOffset: pcbRevision.confirmPcbRevisionOriginOffset,

@@ -22,6 +22,7 @@ import {
   collectStepOccurrenceDetails,
   evaluateStepAssemblyBodies,
   hasImportedStepAssembly,
+  pcbPopulationManifestProblem,
   type ExtractedCircularBore,
   type PcbStepBoundsMM,
   type PcbStepManifest,
@@ -33,6 +34,7 @@ export type PcbRevisionAmbiguityCode =
   | 'target_pcb_missing'
   | 'target_pcb_ambiguous'
   | 'target_pcb_mixed_root'
+  | 'candidate_manifest_incompatible'
   | 'board_identity_missing'
   | 'board_identity_ambiguous'
   | 'board_origin_mismatch'
@@ -151,6 +153,8 @@ export interface PcbRevisionDiffReport {
   readonly preservedOccurrenceIds?: readonly string[];
   readonly revisionFrom: string;
   readonly revisionTo: string;
+  readonly candidateBoardProduct?: string;
+  readonly previousManifestId?: string;
   readonly revABoardDigest: string;
   readonly revBBoardDigest: string;
   readonly ambiguities: readonly PcbRevisionAmbiguity[];
@@ -458,6 +462,10 @@ export function computePcbBoardContentKey(
   }));
 }
 
+export function computePcbFitBoardKey(boardDigest: string, manifest?: PcbStepManifest | null): string {
+  return `${boardDigest}|${sha256Text(canonical(manifest ?? null))}`;
+}
+
 export function computePcbFitSpecKey(fitSpec: PcbEnclosureFitSpec): string {
   return sha256Text(canonical(fitSpec));
 }
@@ -479,14 +487,14 @@ export function recordPcbFitInspection(
     readonly revisionLabel?: string;
   } = {},
 ): PcbFitInspectionLedger {
+  const manifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : options.manifest;
   const boardDigest = computePcbBoardContentKey(doc, {
-    manifest: options.manifest,
-    fitSpec,
-    targetInstanceId: options.targetInstanceId,
+    manifest, fitSpec, targetInstanceId: options.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
   });
+  const boardKey = computePcbFitBoardKey(boardDigest, manifest);
   const specKey = computePcbFitSpecKey(fitSpec);
   const nextKeys = new Set(ledger.inspectedKeys);
-  nextKeys.add(`${boardDigest}|${specKey}`);
+  nextKeys.add(`${boardKey}|${specKey}`);
   return {
     inspectedKeys: nextKeys,
     lastInspectedBoardDigest: boardDigest,
@@ -507,13 +515,13 @@ export function resolvePcbFitValidity(
     readonly currentRevision?: string;
   } = {},
 ): PcbFitValidityStatus {
+  const manifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : options.manifest;
   const boardDigest = computePcbBoardContentKey(doc, {
-    manifest: options.manifest,
-    fitSpec,
-    targetInstanceId: options.targetInstanceId,
+    manifest, fitSpec, targetInstanceId: options.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
   });
+  const boardKey = computePcbFitBoardKey(boardDigest, manifest);
   const specKey = computePcbFitSpecKey(fitSpec);
-  if (ledger.inspectedKeys.has(`${boardDigest}|${specKey}`)) {
+  if (ledger.inspectedKeys.has(`${boardKey}|${specKey}`)) {
     return { valid: true, stale: false, boardDigest, specKey };
   }
   const prevLabel = ledger.lastInspectedFitLabel;
@@ -967,6 +975,9 @@ function applyIdentityMapToDoc(doc: StudioDoc, map: Readonly<Record<string, stri
  * unchanged items, and enforcing origin/identity ambiguity safety guards.
  */
 export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisionDiffReport {
+  if (input.currentDoc.pcbFitBinding) {
+    input = { ...input, manifest: input.currentDoc.pcbFitBinding.manifest };
+  }
   const tol = input.toleranceMM ?? input.manifest?.board.toleranceMM ?? input.fitSpec?.datum.toleranceMM ?? 0.02;
   const originTol = Math.max(tol, input.fitSpec?.datum.toleranceMM ?? 0.05);
   const res = input.resolution;
@@ -991,7 +1002,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
 
   const rootOwnership = target.mode === 'root-pcb-assembly' ? classifyRootPcbOccurrences(input) : null;
   const boardDocA = rootOwnership?.boardDoc ?? target.boardDoc;
-  const revFrom = inferBoardRevisionLabel(boardDocA, target.targetInstance, input.currentRevision, input.manifest, 'A');
+  const revFrom = inferBoardRevisionLabel(boardDocA, target.targetInstance, input.currentRevision ?? input.currentDoc.pcbFitBinding?.revision, input.manifest, 'A');
   const revTo = inferBoardRevisionLabel(input.candidateDoc, undefined, input.candidateRevision, input.candidateManifest, 'B');
 
   const emptySummary = {
@@ -1110,6 +1121,15 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
 
   const boardA = foundBoardA.match;
   const boardB = foundBoardB.match;
+
+  const candidateBoardProduct = boardB?.occurrence.partId ?? boardB?.occurrence.name;
+  const previousManifestId = revFrom !== revTo
+    ? input.manifest?.specimen.id ?? input.currentDoc.pcbFitBinding?.previousManifestId
+    : input.currentDoc.pcbFitBinding?.previousManifestId;
+  if (input.candidateManifest && candidateBoardProduct) {
+    const message = pcbPopulationManifestProblem(input.candidateManifest, revTo, candidateBoardProduct, previousManifestId);
+    if (message) ambiguities.push({ code: 'candidate_manifest_incompatible', severity: 'blocker', message });
+  }
 
   // Component identity ambiguity checks
   const compIdentA = inspectComponentIdentities(detailsA, boardA?.occurrence.path, 'Rev A', undefined);
@@ -1550,6 +1570,8 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     ...(rootOwnership ? { preservedOccurrenceIds: rootOwnership.preservedIds } : {}),
     revisionFrom: revFrom,
     revisionTo: revTo,
+    candidateBoardProduct,
+    previousManifestId,
     revABoardDigest,
     revBBoardDigest,
     ambiguities,
@@ -1647,8 +1669,15 @@ export function applyPcbRevisionReplacement(options: ApplyPcbRevisionOptions): A
     };
   }
 
+  nextDoc.pcbFitBinding = {
+    revision: diff.revisionTo,
+    boardProduct: diff.candidateBoardProduct!,
+    ...(diff.previousManifestId ? { previousManifestId: diff.previousManifestId } : {}),
+    ...(diff.targetInstanceId ? { targetInstanceId: diff.targetInstanceId } : {}),
+    manifest: options.candidateManifest ?? null,
+  };
   const nextBoardDigest = computePcbBoardContentKey(nextDoc, {
-    manifest: options.candidateManifest ?? options.manifest,
+    manifest: options.candidateManifest,
     fitSpec: options.fitSpec,
     targetInstanceId: diff.targetInstanceId,
   });
