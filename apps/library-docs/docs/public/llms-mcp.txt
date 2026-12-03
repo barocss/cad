@@ -1273,10 +1273,11 @@ when it is raised. A code raised in several places has more messages than the on
 | `[SHEET_CROSSES_ITSELF]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead centerline folds over itself within its own width |
 | `[SHEET_IN_PIECES]` | `core/error-codes.ts (declared)`, `part` | the flange on … and its reliefs leave the sheet in … pieces: move it, or its neighbour, further from the corner |
 | `[SHELL]` | `core/error-codes.ts (declared)` | — |
-| `[SHELL_DISCONNECTED]` | `core/error-codes.ts (declared)`, `part` | Four-opening per-face Shell would leave two opposite retained walls disconnected. |
+| `[SHELL_DISCONNECTED]` | `blend`, `core/error-codes.ts (declared)`, `part` | Opening these faces would disconnect the remaining walls into separate bodies. |
 | `[SHELL_FACE_KIND]` | `blend`, `core/error-codes.ts (declared)` | face … is not an untrimmed patch, a plane or a cylinder beside a sharp edge: shelling it is not supported yet |
 | `[SHELL_MESH_NOT_CLOSED]` | `core/error-codes.ts (declared)`, `mesh` | the mesh is not closed and wound one way at its edge (…) to (…): repair it first |
 | `[SHELL_NOT_CLOSED]` | `blend`, `core/error-codes.ts (declared)`, `part` | a wall of … mm cannot be closed on this body: … |
+| `[SHELL_NO_HOLLOW]` | `blend`, `core/error-codes.ts (declared)` | Cannot open every face of the solid; at least one wall must remain. |
 | `[SHELL_OPENING_NOT_PLANAR]` | `blend`, `core/error-codes.ts (declared)` | the opened face … lies beside a smooth region and is not a plane: opening there is not supported yet |
 | `[SHELL_PLANE_NOT_BOUNDING]` | `blend`, `core/error-codes.ts (declared)` | face … is a plane the body crosses (a step, a pocket, a boss's base), at a sharp edge beside a smooth region: not supported yet |
 | `[SHELL_REGIONS_SHARP]` | `blend`, `core/error-codes.ts (declared)` | faces … and … of two smooth regions meet at a sharp edge (at …): shelling there is not supported yet |
