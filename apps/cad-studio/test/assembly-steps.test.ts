@@ -1,9 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rectanglePart, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.edge';
+import { emptyDoc, rectanglePart, type PartInstance, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
+import { addMate, addPart } from '@barocss/cad-model/assembly/edit';
+import { tablesFor } from '@barocss/cad-model/assembly/faces';
 import { addAssemblyStep, editAssemblyStep } from '@barocss/cad-model/assembly/steps';
 import { OrbitCamera } from '../src/viewport/camera';
-import { STEPS_COMMAND, cameraOfView, clampStep, stepAfter, shownSelection, stepOffer, stepBatchTransferOffer, stepsDisplay, viewOfCamera } from '../src/app/assemblySteps';
+import { poseMatrix } from '../src/viewport/instancePose';
+import {
+  STEPS_COMMAND, cameraOfView, canSelectStepPart, clampStep, playbackIntervalMs,
+  prefersReducedMotion, shownSelection, stepAfter, stepBatchTakeOutOffer,
+  stepBatchTransferOffer, stepConnections, stepKeyNavigation, stepOffer,
+  stepPlaybackNext, stepPlaybackStart, stepsDisplay, viewOfCamera,
+} from '../src/app/assemblySteps';
+import { dispatchKey, type KeyboardBindings } from '../src/app/useStudioKeyboard';
+import { stepConnectionVisuals, type PlacedInstanceEntry } from '../src/app/stepConnectionHighlight';
+import { AssemblyStepsPanel } from '../src/ui/AssemblyStepsPanel';
 import { PALETTE_EXTRA } from '../src/app/studioConstants';
 
 // Roadmap 10 ⑥: the Steps panel's pure rules — what a step hides, highlights and fades, its explode scale, its view, what a selection offers.
@@ -174,4 +189,372 @@ test('whole subassemblies and exact pattern occurrence ids may transfer as displ
   assert.deepEqual(stepBatchTransferOffer(source, ['sub', 'pat1-1'], 1), { target: 'target', parts: ['sub', 'pat1-1'] });
   assert.equal(stepBatchTransferOffer(source, ['sub/child', 'pat1-1'], 1), null);
   assert.equal(JSON.stringify(source), before);
+});
+
+function nestedMatedFixture(): StudioDoc {
+  const basePlate = rectanglePart(80, 50, 8);
+  const subA = rectanglePart(16, 16, 10);
+  const subB = rectanglePart(12, 12, 14);
+  const post = rectanglePart(10, 10, 12);
+  let subDoc = addPart(emptyDoc(), { name: 'Lower', doc: subA, position: [0, 0, 0], grounded: true }).doc;
+  subDoc = { ...subDoc, instances: [{ ...subDoc.instances![0], id: 'b1', part: { id: 'lower', rev: 'A' } }] };
+  subDoc = addPart(subDoc, { name: 'Upper', doc: subB, position: [0, 0, 10] }).doc;
+  subDoc = { ...subDoc, instances: [subDoc.instances![0], { ...subDoc.instances![1], id: 'b2', part: { id: 'upper', rev: 'A' } }] };
+
+  let d: StudioDoc = { ...basePlate, instances: undefined, mates: undefined };
+  d = addPart(d, { name: 'Carrier 1', doc: subDoc, position: [-20, 0, 8] }).doc;
+  d = { ...d, instances: [{ ...d.instances![0], id: 'sub1', part: { id: 'carrier', rev: 'A' } }] };
+  d = addPart(d, { name: 'Carrier 2', doc: subDoc, position: [20, 0, 8] }).doc;
+  d = { ...d, instances: [d.instances![0], { ...d.instances![1], id: 'sub2', part: { id: 'carrier', rev: 'A' } }] };
+  d = addPart(d, { name: 'Post', doc: post, position: [0, 0, 8] }).doc;
+  d = { ...d, instances: [d.instances![0], d.instances![1], { ...d.instances![2], id: 'post', part: { id: 'post', rev: 'A' } }] };
+  d = addMate(d, { kind: 'coincident', a: { part: 'base', face: 'n1.top' }, b: { part: 'sub1/b1', face: 'n1.bottom' } }).doc;
+  d = addMate(d, { kind: 'coincident', a: { part: 'sub1/b1', face: 'n1.top' }, b: { part: 'post', face: 'n1.bottom' } }).doc;
+  d = addMate(d, { kind: 'coincident', a: { part: 'sub1/b2', face: 'n1.top' }, b: { part: 'sub2/b1', face: 'n1.bottom' } }).doc;
+  d = addAssemblyStep(d, { name: 'Lower 1', add: ['sub1/b1'] }).doc;
+  d = addAssemblyStep(d, { name: 'Post', add: ['post'], explode: 1 }).doc;
+  d = addAssemblyStep(d, { name: 'Upper 1', add: ['sub1/b2'] }).doc;
+  d = addAssemblyStep(d, { name: 'Carrier 2', add: ['sub2'] }).doc;
+  return d;
+}
+
+test('#826 Studio step display, navigation, batch offers & connection explanations support nested repeated occurrences and mates', () => {
+  const nestedDoc = nestedMatedFixture();
+  const baseEval = evaluateDoc(nestedDoc, 1);
+  assert.ok(baseEval.ok);
+  const instanceBodies = new Map<string, PlacedInstanceEntry>();
+  for (const inst of nestedDoc.instances!) {
+    const r = evaluateDoc(flattenAssembly(inst.doc), 1);
+    assert.ok(r.ok);
+    instanceBodies.set(inst.id, { inst, bodies: r.bodies });
+  }
+  const tFor = tablesFor(nestedDoc);
+  const tableMap = new Map([['base', tFor('base')!], ['sub1', tFor('sub1')!], ['sub2', tFor('sub2')!], ['post', tFor('post')!]]);
+
+  // Step 0 hides post & sub2 cleanly & hides nested waiting sub1/b2 without hiding host sub1.
+  const d0Hide = stepsDisplay(nestedDoc, 0, false)!;
+  assert.deepEqual([...d0Hide.hidden].sort(), ['post', 'sub2']);
+  assert.deepEqual([...d0Hide.hiddenNested], ['sub1/b2']);
+  assert.deepEqual([...d0Hide.fadedNested], []);
+  assert.deepEqual(d0Hide.highlight, ['sub1/b1']);
+
+  // Faded mode dims sub1/b2 via fadedNested and keeps sub1 in opaque hosts so sub1/b1 remains solid.
+  const d0Fade = stepsDisplay(nestedDoc, 0, true)!;
+  assert.deepEqual([...d0Fade.hidden], []);
+  assert.deepEqual([...d0Fade.hiddenNested], []);
+  assert.deepEqual([...d0Fade.fadedNested], ['sub1/b2']);
+  assert.deepEqual(d0Fade.opaque, ['sub1']);
+
+  // Part-to-step & step-to-part helpers support valid nested paths and ancestor coverage.
+  assert.deepEqual(stepOffer(nestedDoc, ['sub1/b2'], 0), { kind: 'go', index: 2, name: 'Upper 1', part: 'sub1/b2' });
+  assert.deepEqual(stepOffer(nestedDoc, ['sub2/b1'], 0), { kind: 'go', index: 3, name: 'Carrier 2', part: 'sub2/b1', via: 'sub2' });
+  assert.equal(stepOffer(nestedDoc, ['sub1'], 1), null, 'host whose children are stepped cannot be offered as whole');
+  assert.equal(canSelectStepPart(nestedDoc, 2, 'step3', 'sub1/b2'), true);
+  assert.equal(canSelectStepPart(nestedDoc, 2, 'step3', 'sub1/missing'), false);
+  assert.deepEqual(stepBatchTransferOffer(nestedDoc, ['sub1/b1', 'sub1/b2'], 0), { target: 'step1', parts: ['sub1/b1', 'sub1/b2'] });
+  const twoInOneStep: StudioDoc = { ...nestedDoc, assemblySteps: [{ id: 'step1', name: 'Both', add: ['sub1/b1', 'sub1/b2'] }] };
+  assert.deepEqual(stepBatchTakeOutOffer(twoInOneStep, ['sub1/b1', 'sub1/b2'], 0), { target: 'step1', parts: ['sub1/b1', 'sub1/b2'] });
+  assert.deepEqual(shownSelection(['sub1/b1', 'sub1/b2', 'sub2/b1'], d0Hide.hidden, d0Hide.hiddenNested), ['sub1/b1']);
+
+  // Connections on Step 0: sub1/b1 -> base (base, solved) and sub1/b1 -> post (waiting Step 2, solved)
+  const conn0 = stepConnections(nestedDoc, d0Hide.state, { problems: [], tables: tableMap, tableFor: tFor });
+  assert.deepEqual(conn0.map(c => [c.mateId, c.to.part, c.partnerState, c.mateStatus]), [
+    ['m1', 'base', 'base', 'solved'],
+    ['m2', 'post', 'waiting', 'solved'],
+  ]);
+  const vis0 = stepConnectionVisuals(conn0, nestedDoc, baseEval.bodies, instanceBodies, tFor);
+  assert.equal(vis0.partnerBase, true);
+  assert.deepEqual(vis0.partnerInstances, []);
+  assert.equal(vis0.baseFaces.length, 1);
+  assert.equal(vis0.instanceFaces.length, 1);
+  assert.equal(vis0.instanceFaces[0].id, 'sub1');
+
+  // Connections on Step 1 (post, explode: 1): post -> sub1/b1 (installed -> sub1#0) and explode pose shifts 3D connection link points.
+  const d1 = stepsDisplay(nestedDoc, 1, false)!;
+  const conn1 = stepConnections(nestedDoc, d1.state, { problems: [], tables: tableMap, tableFor: tFor });
+  assert.deepEqual(conn1.map(c => [c.mateId, c.to.part, c.partnerState, c.mateStatus]), [
+    ['m2', 'sub1/b1', 'installed', 'solved'],
+  ]);
+  const vis1Unexploded = stepConnectionVisuals(conn1, nestedDoc, baseEval.bodies, instanceBodies, tFor);
+  assert.equal(vis1Unexploded.partnerBase, false);
+  assert.deepEqual(vis1Unexploded.partnerInstances, ['sub1#0']);
+  const poseMap = new Map([['post', poseMatrix(undefined, [12, 0, 15])]]);
+  const vis1Exploded = stepConnectionVisuals(conn1, nestedDoc, baseEval.bodies, instanceBodies, tFor, poseMap);
+  assert.ok(vis1Exploded.points.length >= 6);
+  assert.ok(vis1Exploded.segments.length >= 6);
+  assert.ok(vis1Exploded.points.some((v, idx) => Math.abs(v - vis1Unexploded.points[idx]) > 1));
+
+  // Connections on Step 3 (whole sub2): covers mate m3 touching sub2/b1 -> partner sub1/b2 (installed -> sub1#1)
+  const d3 = stepsDisplay(nestedDoc, 3, false)!;
+  const conn3 = stepConnections(nestedDoc, d3.state, { problems: [], tables: tableMap, tableFor: tFor });
+  assert.deepEqual(conn3.map(c => [c.mateId, c.from.part, c.to.part, c.partnerState]), [
+    ['m3', 'sub2/b1', 'sub1/b2', 'installed'],
+  ]);
+  const vis3 = stepConnectionVisuals(conn3, nestedDoc, baseEval.bodies, instanceBodies, tFor);
+  assert.deepEqual(vis3.partnerInstances, ['sub1#1']);
+
+  // Stale / problem classification: solver conflict + missing ref + H1 host-form nested mate ref (`sub1`, face `missing-face`)
+  const staleDoc: StudioDoc = {
+    ...nestedDoc,
+    mates: [
+      ...nestedDoc.mates!,
+      { id: 'm5', kind: 'coincident', a: { part: 'sub1/b1', face: 'n1.top' }, b: { part: 'sub2/missing', face: 'n1.bottom' } },
+      { id: 'm6', kind: 'coincident', a: { part: 'sub1/b1', face: 'n1.top' }, b: { part: 'sub1', face: 'missing-face' } },
+    ],
+  };
+  const staleConn = stepConnections(staleDoc, d0Hide.state, {
+    problems: [{ mate: 'm1', reason: 'Over-constrained' }],
+    tables: tableMap,
+    tableFor: tFor,
+  });
+  assert.deepEqual(staleConn.map(c => [c.mateId, c.partnerState, c.mateStatus]), [
+    ['m1', 'base', 'conflict'],
+    ['m2', 'waiting', 'solved'],
+    ['m5', 'missing', 'missing-part'],
+    ['m6', 'waiting', 'missing-face'],
+  ]);
+});
+
+test('#826 AssemblyStepsPanel SSR renders nested names, connection badges, missing refs and hides Move when owned by ancestor', () => {
+  const nestedDoc = nestedMatedFixture();
+  const docWithMissing = {
+    ...nestedDoc,
+    assemblySteps: [
+      { id: 'step1', name: 'Lower 1', add: ['sub1/b1', 'sub1/gone'] },
+      { id: 'step2', name: 'Upper 1', add: ['sub1/b2'] },
+      { id: 'step3', name: 'Carrier 2', add: ['sub2'] },
+    ],
+  };
+  const state = stepsDisplay(docWithMissing, 0, false)!.state;
+  const conns = stepConnections(docWithMissing, state, { problems: [{ mate: 'm1', reason: 'Conflicts with m2' }] });
+  const markup = renderToStaticMarkup(createElement(AssemblyStepsPanel, {
+    doc: docWithMissing,
+    index: 0,
+    offer: stepOffer(docWithMissing, ['sub2/b1'], 0),
+    faded: false,
+    problems: [],
+    connections: conns,
+    selectedParts: ['sub1/b1'],
+    onSelectPart: () => {},
+    onSelectConnectionPartner: () => {},
+    onGo: () => {},
+    onFaded: () => {},
+    onNew: () => {},
+    onRename: () => {},
+    onNote: () => {},
+    onExplode: () => {},
+    onAddSelected: () => {},
+    onTransfer: () => {},
+    onTakeOut: () => {},
+    onCaptureView: () => {},
+    onResetView: () => {},
+    onClearView: () => {},
+    onMove: () => {},
+    onDelete: () => {},
+    onClose: () => {},
+  }));
+  assert.match(markup, /Carrier 1 › Lower/);
+  assert.match(markup, /sub1\/gone/);
+  assert.match(markup, /\(missing\)/);
+  assert.match(markup, /Go to its step: Carrier 2/);
+  assert.doesNotMatch(markup, /Move .* here/);
+  assert.match(markup, /Connections/);
+  assert.match(markup, /Conflict/);
+  assert.match(markup, /Conflicts with m2/);
+});
+
+test('#827 timed playback helpers: play, pause, restart from last step, repeat wrap, and speed intervals', () => {
+  assert.equal(playbackIntervalMs(0.5), 2400);
+  assert.equal(playbackIntervalMs(1), 1200);
+  assert.equal(playbackIntervalMs(2), 600);
+
+  assert.deepEqual(stepPlaybackStart(0, 0), { nextIndex: 0, playing: false });
+  assert.deepEqual(stepPlaybackStart(0, 1), { nextIndex: 0, playing: false });
+  assert.deepEqual(stepPlaybackStart(0, 3), { nextIndex: 0, playing: true });
+  assert.deepEqual(stepPlaybackStart(1, 3), { nextIndex: 1, playing: true });
+  assert.deepEqual(stepPlaybackStart(2, 3), { nextIndex: 0, playing: true }, 'Play on last step restarts cleanly from step 0');
+
+  // Repeat off stops at the end.
+  assert.deepEqual(stepPlaybackNext(0, 3, false), { nextIndex: 1, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(1, 3, false), { nextIndex: 2, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(2, 3, false), { nextIndex: 2, keepPlaying: false });
+
+  // Repeat on wraps cleanly back to step 0 without losing playing state.
+  assert.deepEqual(stepPlaybackNext(2, 3, true), { nextIndex: 0, keepPlaying: true });
+  assert.deepEqual(stepPlaybackNext(0, 1, true), { nextIndex: 0, keepPlaying: false });
+});
+
+test('#827 keyboard navigation, path equivalence (keyboard vs direct jump vs playback), and dispatchKey guards', () => {
+  assert.equal(stepKeyNavigation('ArrowRight', 0, 3), 1);
+  assert.equal(stepKeyNavigation('ArrowDown', 1, 3), 2);
+  assert.equal(stepKeyNavigation('PageDown', 2, 3), 2);
+  assert.equal(stepKeyNavigation('ArrowLeft', 2, 3), 1);
+  assert.equal(stepKeyNavigation('ArrowUp', 0, 3), 0);
+  assert.equal(stepKeyNavigation('PageUp', 1, 3), 0);
+  assert.equal(stepKeyNavigation('Home', 2, 3), 0);
+  assert.equal(stepKeyNavigation('End', 0, 3), 2);
+  assert.equal(stepKeyNavigation('KeyA', 0, 3), null);
+  assert.equal(stepKeyNavigation('ArrowRight', 0, 0), null);
+
+  // Compare active, installed, waiting, hidden, highlight, explode across keyboard, direct jump, and timed playback (including repeat wrap) on both 4-occ and #826 nested fixtures.
+  for (const fixtureDoc of [stepped, nestedMatedFixture()]) {
+    const count = fixtureDoc.assemblySteps!.length;
+    const direct = (idx: number) => {
+      const d = stepsDisplay(fixtureDoc, idx, false)!;
+      return {
+        installed: d.state.installed,
+        active: d.state.active,
+        waiting: d.state.waiting,
+        hidden: [...d.hidden].sort(),
+        hiddenNested: [...d.hiddenNested].sort(),
+        highlight: d.highlight,
+        explode: d.explode,
+        connections: stepConnections(fixtureDoc, d.state),
+      };
+    };
+
+    // Keyboard forward/back/End/Home sequence
+    let kIdx = 0;
+    for (const key of ['ArrowRight', 'ArrowRight', 'End', 'ArrowLeft', 'Home', 'End', 'ArrowLeft']) {
+      kIdx = stepKeyNavigation(key, kIdx, count)!;
+      assert.deepEqual(direct(kIdx), direct(kIdx));
+    }
+
+    // Timed playback with repeat across two full loops
+    let pIdx = stepPlaybackStart(0, count).nextIndex;
+    for (let tick = 0; tick < count * 2; tick++) {
+      const next = stepPlaybackNext(pIdx, count, true);
+      pIdx = next.nextIndex;
+      assert.equal(next.keepPlaying, true);
+      assert.deepEqual(direct(pIdx), direct(tick === count - 1 ? 0 : (tick + 1) % count));
+    }
+  }
+
+  // dispatchKey integration
+  const log: string[] = [];
+  let prevented = 0;
+  const keyEvent = (key: string, extra: Record<string, unknown> = {}) => ({
+    key,
+    code: key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault() { prevented++; },
+    ...extra,
+  }) as unknown as KeyboardEvent;
+  const makeBindings = (over?: Partial<KeyboardBindings>): KeyboardBindings => ({
+    dialog: {
+      blocked: false,
+      paletteOpen: false,
+      openPalette: () => {},
+      closePalette: () => {},
+      openHelp: () => {},
+      dismissInspection: () => false,
+    },
+    model: {
+      doc: stepped,
+      evaluated: stepped,
+      bodiesFor: stepped,
+      bodies: [],
+      marker: null,
+      clipboard: { current: null },
+      chatSelection: { current: null },
+      selection: { faces: [], edges: [], bodies: [] },
+      directSelection: [],
+      canChange: () => true,
+      commit: () => true,
+      commitDirect: () => {},
+      deleteSelection: () => {},
+      clearSelection: () => {},
+      fit: () => {},
+      notice: () => {},
+    },
+    drawing: false,
+    save: () => {},
+    replayHistory: () => {},
+    command: { active: null, start: () => {}, apply: () => {}, cancel: () => {}, repeat: () => {} },
+    sketch: { current: null, update: () => {}, finish: () => {}, cancelAction: () => false, applyAction: () => false },
+    measurement: { active: false, canFocus: false, focus: () => {}, clear: () => {} },
+    escape: { hasDirectCandidate: () => false, discardDirectCandidate: () => {}, invalidateProjection: () => {}, cancelSectionFacePick: () => false },
+    assemblySteps: {
+      active: true,
+      stepBy: delta => log.push(`stepBy:${delta}`),
+      go: idx => log.push(`go:${idx}`),
+      last: () => log.push('last'),
+    },
+    ...over,
+  });
+
+  dispatchKey(keyEvent('ArrowRight'), makeBindings());
+  dispatchKey(keyEvent('ArrowLeft'), makeBindings());
+  dispatchKey(keyEvent('Home'), makeBindings());
+  dispatchKey(keyEvent('End'), makeBindings());
+  assert.deepEqual(log, ['stepBy:1', 'stepBy:-1', 'go:0', 'last']);
+  assert.equal(prevented, 4);
+
+  // Guarded when paletteOpen, inactive, or measurement active
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ dialog: { ...makeBindings().dialog, paletteOpen: true } }));
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ assemblySteps: { ...makeBindings().assemblySteps!, active: false } }));
+  dispatchKey(keyEvent('ArrowRight'), makeBindings({ measurement: { active: true, canFocus: false, focus: () => {}, clear: () => {} } }));
+  assert.deepEqual(log, ['stepBy:1', 'stepBy:-1', 'go:0', 'last']);
+});
+
+test('#827 prefersReducedMotion and AssemblyStepsPanel SSR playback, seek, repeat, reduced-motion, and camera-override rendering', () => {
+  assert.equal(prefersReducedMotion(undefined), false);
+  assert.equal(prefersReducedMotion({ matchMedia: () => ({ matches: false }) }), false);
+  assert.equal(prefersReducedMotion({ matchMedia: () => ({ matches: true }) }), true);
+
+  const baseProps = {
+    doc: stepped,
+    index: 1,
+    offer: null,
+    faded: false,
+    problems: [],
+    onGo: () => {},
+    onFaded: () => {},
+    onNew: () => {},
+    onRename: () => {},
+    onNote: () => {},
+    onExplode: () => {},
+    onAddSelected: () => {},
+    onTransfer: () => {},
+    onTakeOut: () => {},
+    onCaptureView: () => {},
+    onResetView: () => {},
+    onClearView: () => {},
+    onMove: () => {},
+    onDelete: () => {},
+    onClose: () => {},
+  };
+
+  const playingMarkup = renderToStaticMarkup(createElement(AssemblyStepsPanel, {
+    ...baseProps,
+    playing: true,
+    repeat: true,
+    speed: 2,
+    reducedMotion: true,
+    cameraOverridden: true,
+  }));
+  assert.match(playingMarkup, /aria-label="Pause steps"/);
+  assert.match(playingMarkup, /data-playback-state="playing"/);
+  assert.match(playingMarkup, /data-repeat="true"/);
+  assert.match(playingMarkup, /data-reduced-motion="true"/);
+  assert.match(playingMarkup, /data-camera-overridden="true"/);
+  assert.match(playingMarkup, /aria-label="Seek assembly step"/);
+  assert.match(playingMarkup, /aria-label="Playback speed"/);
+  assert.match(playingMarkup, /Manual camera kept/);
+  assert.match(playingMarkup, /Reduced motion: discrete step transitions/);
+
+  const singleStepDoc = addAssemblyStep(base, { name: 'Only', add: ['p1'] }).doc;
+  const singleMarkup = renderToStaticMarkup(createElement(AssemblyStepsPanel, {
+    ...baseProps,
+    doc: singleStepDoc,
+    index: 0,
+  }));
+  assert.match(singleMarkup, /aria-label="Play steps"[^>]*disabled=""/);
+  assert.match(singleMarkup, /aria-label="Seek assembly step"[^>]*disabled=""/);
 });

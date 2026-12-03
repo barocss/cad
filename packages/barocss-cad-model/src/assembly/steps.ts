@@ -4,7 +4,8 @@
 // viewer's Steps panel. Step k's state is: installed = what steps before k introduce, active = what step k introduces, waiting = the
 // rest of the placed parts; the base part is always shown. A part in no step is shown at the last step only (and reported).
 // A step that names a part that is gone is kept and reported, never renamed to another part: occurrence ids are stable (patterns.ts).
-import type { AssemblyStep, StudioDoc } from '../doc/types';
+import type { AssemblyStep, PartInstance, StudioDoc } from '../doc/types';
+import { hostOf, occurrenceProblem, splitPart } from '../doc/occurrencePath';
 import { refusal } from '../engine/refusal';
 import { nextFreeId } from '../util/ids';
 import type { Edited } from './edit';
@@ -15,7 +16,40 @@ const finite3 = (v: unknown): v is Tuple3 => Array.isArray(v) && v.length === 3 
 export const MAX_STEP_EXPLODE = 2;
 /** A step as it is named in words: its name and id. */
 export const nameOfStep = (s: Pick<AssemblyStep, 'id' | 'name'>) => s.name ? `${s.name} (${s.id})` : s.id;
-const nameOfPart = (doc: Pick<StudioDoc, 'instances'>, id: string) => { const i = doc.instances?.find(x => x.id === id); return i ? `${i.name} (${id})` : id; };
+
+/** Resolved occurrence (top-level or nested path `sub1/p2`), with its ancestor chain from root instance down. */
+export interface ResolvedOccurrence {
+  id: string;
+  instance: PartInstance;
+  chain: readonly PartInstance[];
+  /** True when a nested segment below the top-level host is hidden (its bodies are absent from flattenPlan/bodiesWithin). */
+  nestedHidden: boolean;
+}
+/** Resolve an occurrence id or nested path (`sub1/p2`) inside `doc.instances`, or undefined when any segment is missing. */
+export function resolveOccurrence(doc: Pick<StudioDoc, 'instances'>, id: string): ResolvedOccurrence | undefined {
+  if (!id || id === 'base') return undefined;
+  const { host, path } = splitPart(id);
+  if (!host || path.some(seg => !seg)) return undefined;
+  const top = doc.instances?.find(x => x.id === host);
+  if (!top) return undefined;
+  const chain: PartInstance[] = [top];
+  let cur = top, nestedHidden = false;
+  for (const seg of path) {
+    const next = cur.doc.instances?.find(x => x.id === seg);
+    if (!next) return undefined;
+    if (next.hidden) nestedHidden = true;
+    chain.push(next);
+    cur = next;
+  }
+  return { id, instance: cur, chain, nestedHidden };
+}
+export const isAncestorRef = (ancestor: string, descendant: string): boolean => descendant.startsWith(`${ancestor}/`);
+export const isSameOrAncestorRef = (ancestor: string, id: string): boolean => id === ancestor || isAncestorRef(ancestor, id);
+export const refsOverlap = (a: string, b: string): boolean => a === b || isAncestorRef(a, b) || isAncestorRef(b, a);
+const nameOfPart = (doc: Pick<StudioDoc, 'instances'>, id: string): string => {
+  const r = resolveOccurrence(doc, id);
+  return r ? `${r.chain.map(c => c.name).join(' › ')} (${id})` : id;
+};
 
 /** The steps of a document (none: an empty list). */
 export const stepsOf = (doc: Pick<StudioDoc, 'assemblySteps'>): readonly AssemblyStep[] => doc.assemblySteps ?? [];
@@ -64,18 +98,48 @@ export function assemblyStepsProblem(doc: Pick<StudioDoc, 'instances' | 'assembl
   return undefined;
 }
 
-/** The step that introduces an occurrence, with its position (0 is the first step), or undefined when it is in none. */
+/** The step that introduces an exact occurrence (or path), with its position (0 is the first step), or undefined when it is in none. */
 export function stepOfOccurrence(doc: Pick<StudioDoc, 'assemblySteps'>, id: string): { index: number; step: AssemblyStep } | undefined {
   const steps = stepsOf(doc);
   for (let index = 0; index < steps.length; index++) if (steps[index].add.includes(id)) return { index, step: steps[index] };
   return undefined;
 }
-/** The step that holds the occurrence, in words ("step Fit (step2) lists it"), or undefined: what stops a part's removal. */
+/** The step introducing `id` directly or via a whole ancestor sub-assembly (`via` = the id listed in that step). */
+export function stepCoveringOccurrence(doc: Pick<StudioDoc, 'assemblySteps'>, id: string): { index: number; step: AssemblyStep; via: string } | undefined {
+  const exact = stepOfOccurrence(doc, id);
+  if (exact) return { ...exact, via: id };
+  const parts = id.split('/');
+  for (let len = parts.length - 1; len >= 1; len--) {
+    const via = parts.slice(0, len).join('/');
+    const hit = stepOfOccurrence(doc, via);
+    if (hit) return { ...hit, via };
+  }
+  return undefined;
+}
+/** The step that holds the occurrence matching `named`, or undefined: what stops a part or host's removal. */
 export function stepHolding(doc: Pick<StudioDoc, 'assemblySteps' | 'instances'>, named: (id: string) => boolean): AssemblyStep | undefined {
   return stepsOf(doc).find(s => s.add.some(named));
 }
-/** The refusal words for removing a part a step lists. */
-export const stepHoldWords = (doc: Pick<StudioDoc, 'instances'>, id: string, step: AssemblyStep) => `${nameOfPart(doc, id)} is in step ${nameOfStep(step)}: take it out of that step, or delete the step, first.`;
+/** The refusal words for removing a part (or sub-assembly holding a stepped nested part) that a step lists. */
+export const stepHoldWords = (doc: Pick<StudioDoc, 'instances'>, id: string, step: AssemblyStep): string => {
+  if (step.add.includes(id)) return `${nameOfPart(doc, id)} is in step ${nameOfStep(step)}: take it out of that step, or delete the step, first.`;
+  const nested = step.add.find(t => isAncestorRef(id, t));
+  if (nested) return `${nameOfPart(doc, id)} holds ${nameOfPart(doc, nested)}, which is in step ${nameOfStep(step)}: take it out of that step, or delete the step, first.`;
+  return `${nameOfPart(doc, id)} is in step ${nameOfStep(step)}: take it out of that step, or delete the step, first.`;
+};
+
+/** Atomic display units derived from `doc.instances`: sub-assemblies stay whole unless steps list nested refs inside them without listing the sub-assembly itself. */
+function stepUnitsOf(doc: Pick<StudioDoc, 'instances'>, listed: readonly string[]): string[] {
+  const listedSet = new Set(listed);
+  const walk = (instances: readonly PartInstance[] | undefined, prefix: string): string[] =>
+    (instances ?? []).flatMap(inst => {
+      const id = prefix ? `${prefix}/${inst.id}` : inst.id;
+      if (prefix && inst.hidden) return [];
+      const hasNestedStepRef = !listedSet.has(id) && (inst.doc.instances?.length ?? 0) > 0 && listed.some(entry => isAncestorRef(id, entry));
+      return hasNestedStepRef ? walk(inst.doc.instances, id) : [id];
+    });
+  return walk(doc.instances, '');
+}
 
 /** What step `index` shows. Each list is in the order of the steps, then of the step's own list. */
 export interface StepState {
@@ -95,40 +159,89 @@ export interface StepState {
 export function stepStateOf(doc: Pick<StudioDoc, 'assemblySteps' | 'instances'>, index: number): StepState {
   const steps = stepsOf(doc);
   if (!Number.isInteger(index) || index < 0 || index >= steps.length) throw refusal('NO_STEP', `No step ${String(index)}; ${steps.length ? `steps run from 0 to ${steps.length - 1}` : 'there are no steps'}.`);
-  const placed = new Set((doc.instances ?? []).map(i => i.id)), listed = new Set(steps.flatMap(s => s.add));
-  const unassigned = (doc.instances ?? []).map(i => i.id).filter(id => !listed.has(id));
+  const allListed = steps.flatMap(s => s.add), listed = new Set(allListed);
+  const units = stepUnitsOf(doc, allListed), placed = new Set(units);
+  const unassigned = units.filter(id => !listed.has(id));
   const installed: string[] = [], active: string[] = [], unresolved: string[] = [];
   steps.forEach((s, k) => { if (k > index) return; for (const id of s.add) (placed.has(id) ? k < index ? installed : active : unresolved).push(id); });
   if (index === steps.length - 1) installed.push(...unassigned);
   const shown = new Set([...installed, ...active]);
-  return { index, step: steps[index], installed, active, waiting: [...placed].filter(id => !shown.has(id)), unresolved, unassigned };
+  return { index, step: steps[index], installed, active, waiting: units.filter(id => !shown.has(id)), unresolved, unassigned };
 }
 
 /** A step that does not say what it should, in words (the assembly check lists each). */
 export interface AssemblyStepProblem { step?: string; part?: string; kind: 'missing-part' | 'unlistable-part' | 'unassigned'; message: string }
-/** What the steps get wrong about the placed parts now: a part a step names that is gone, and parts in no step. */
+/** What the steps get wrong about the placed parts now: a part a step names that is gone, conflicting ancestor/nested refs, and parts in no step. */
 export function assemblyStepProblems(doc: Pick<StudioDoc, 'assemblySteps' | 'instances'>): AssemblyStepProblem[] {
   const steps = stepsOf(doc), out: AssemblyStepProblem[] = [];
   if (!steps.length) return out;
-  const placed = new Set((doc.instances ?? []).map(i => i.id));
-  for (const s of steps) for (const id of s.add) if (id === 'base') out.push({ step: s.id, part: id, kind: 'unlistable-part', message: `Step ${nameOfStep(s)}: base is the base part, always shown: a step does not list it.` });
-    else if (id.includes('/')) out.push({ step: s.id, part: id, kind: 'unlistable-part', message: `Step ${nameOfStep(s)}: ${id} is a part inside a sub-assembly: steps list top-level parts only.` });
-    else if (!placed.has(id)) out.push({ step: s.id, part: id, kind: 'missing-part', message: `Step ${nameOfStep(s)} names ${id}, which is not placed now: the step keeps it and shows nothing for it. Place the part again, or take it off the step.` });
-  const listed = new Set(steps.flatMap(s => s.add)), loose = (doc.instances ?? []).filter(i => !listed.has(i.id));
-  if (loose.length) out.push({ kind: 'unassigned', message: `${loose.length} placed part${loose.length > 1 ? 's are' : ' is'} in no step (${loose.map(i => `${i.name} (${i.id})`).join(', ')}): the steps show ${loose.length > 1 ? 'them' : 'it'} only at the last step.` });
+  const allListed = steps.flatMap(s => s.add), listed = new Set(allListed);
+  const units = stepUnitsOf(doc, allListed), placed = new Set(units);
+  for (const s of steps) {
+    for (const id of s.add) {
+      if (id === 'base') {
+        out.push({ step: s.id, part: id, kind: 'unlistable-part', message: `Step ${nameOfStep(s)}: base is the base part, always shown: a step does not list it.` });
+        continue;
+      }
+      const ancestorListed = id.includes('/') ? allListed.find(other => isAncestorRef(other, id)) : undefined;
+      if (ancestorListed) {
+        out.push({ step: s.id, part: id, kind: 'unlistable-part', message: `Step ${nameOfStep(s)}: ${id} is inside ${nameOfPart(doc, ancestorListed)}, which is already listed as a whole in steps.` });
+        continue;
+      }
+      if (!placed.has(id)) {
+        const resolved = resolveOccurrence(doc, id);
+        if (resolved?.nestedHidden) {
+          const { host, path } = splitPart(id);
+          const hostInst = doc.instances?.find(i => i.id === host);
+          const why = hostInst ? occurrenceProblem(hostInst.doc, host, path) : null;
+          out.push({ step: s.id, part: id, kind: 'missing-part', message: `Step ${nameOfStep(s)} names ${id}${why ? ` (${why})` : ' (hidden inside sub-assembly)'}: the step keeps it and shows nothing for it.` });
+        } else {
+          out.push({ step: s.id, part: id, kind: 'missing-part', message: `Step ${nameOfStep(s)} names ${id}, which is not placed now: the step keeps it and shows nothing for it. Place the part again, or take it off the step.` });
+        }
+      }
+    }
+  }
+  const loose = units.filter(id => !listed.has(id));
+  if (loose.length) out.push({ kind: 'unassigned', message: `${loose.length} placed part${loose.length > 1 ? 's are' : ' is'} in no step (${loose.map(id => nameOfPart(doc, id)).join(', ')}): the steps show ${loose.length > 1 ? 'them' : 'it'} only at the last step.` });
   return out;
 }
 
-/** Why these parts cannot go in the step `own` (plain words), or undefined: each is a placed top-level part that no other step introduces. */
+/** Why these parts cannot go in the step `own` (plain words), or undefined: each is a placed occurrence that no other step or ancestor/descendant covers. */
 function partsProblem(doc: StudioDoc, add: readonly string[], own?: string): string | undefined {
   const instances = doc.instances ?? [];
-  for (const id of add) {
-    if (typeof id !== 'string') return 'Parts are named by id.';
+  for (let k = 0; k < add.length; k++) {
+    const id = add[k];
+    if (typeof id !== 'string' || !id) return 'Parts are named by id.';
     if (id === 'base') return 'The base part is always shown, so no step introduces it.';
-    if (id.includes('/')) return `${id} is a part inside a sub-assembly: put the sub-assembly in a step as a whole.`;
-    if (!instances.some(i => i.id === id)) return `No part "${id}" to put in a step; parts: ${instances.map(i => i.id).join(', ') || 'none'}.`;
+    const resolved = resolveOccurrence(doc, id);
+    if (!resolved) {
+      if (id.includes('/')) {
+        const hostInst = instances.find(i => i.id === hostOf(id));
+        if (hostInst) {
+          const why = occurrenceProblem(hostInst.doc, hostInst.id, splitPart(id).path);
+          if (why) return `Part "${id}": ${why}.`;
+        }
+      }
+      return `No part "${id}" to put in a step; parts: ${instances.map(i => i.id).join(', ') || 'none'}.`;
+    }
+    if (resolved.nestedHidden) {
+      const hostInst = instances.find(i => i.id === hostOf(id));
+      const why = hostInst ? occurrenceProblem(hostInst.doc, hostInst.id, splitPart(id).path) : null;
+      return why ? `Part "${id}": ${why}.` : `Part "${id}" is hidden inside its sub-assembly.`;
+    }
     const at = stepOfOccurrence(doc, id);
     if (at && at.step.id !== own) return `${nameOfPart(doc, id)} is already in step ${nameOfStep(at.step)}: a part is introduced in one step; take it out of that step first.`;
+    for (let j = k + 1; j < add.length; j++) {
+      const other = add[j];
+      if (typeof other === 'string' && other !== id && refsOverlap(id, other)) {
+        return `${nameOfPart(doc, id)} and ${nameOfPart(doc, other)} overlap: list either the sub-assembly as a whole or its nested parts.`;
+      }
+    }
+    for (const step of stepsOf(doc)) {
+      if (step.id === own) continue;
+      const conflict = step.add.find(other => other !== id && refsOverlap(id, other));
+      if (conflict) return `${nameOfPart(doc, id)} overlaps ${nameOfPart(doc, conflict)} in step ${nameOfStep(step)}: keep the sub-assembly as a whole or its nested parts separately.`;
+    }
   }
   return undefined;
 }
@@ -186,16 +299,20 @@ export function moveAssemblyStep(doc: StudioDoc, id: string, to: number): Edited
   return withSteps(doc, steps);
 }
 
-/** Move named top-level occurrences into one instruction step in a single edit. Placements never change.
+/** Move named occurrences (top-level or nested paths) into one instruction step in a single edit. Placements never change.
  * Unlike edit_step's add, this explicitly removes their memberships in other steps; empty source steps stay.
  */
 export function moveAssemblyStepParts(doc: StudioDoc, id: string, parts: readonly string[]): Edited {
-  const target = find(doc, id), selected = [...new Set(parts)];
-  // Check every requested occurrence before changing any membership. Existing missing references elsewhere stay held.
-  const why = partsProblem({ ...doc, assemblySteps: undefined }, selected);
+  const target = find(doc, id), selected = [...new Set(parts)], moved = new Set(selected);
+  const remainingSteps = stepsOf(doc).map(s => s === target ? s : { ...s, add: s.add.filter(part => !moved.has(part)) });
+  // Check every requested occurrence against remaining step memberships before changing any step.
+  const why = partsProblem({ ...doc, assemblySteps: remainingSteps }, selected, target.id);
   if (why) throw refusal('VALUE', why);
+  for (const part of selected) {
+    const overlap = target.add.find(existing => existing !== part && refsOverlap(part, existing));
+    if (overlap) throw refusal('VALUE', `${nameOfPart(doc, part)} overlaps ${nameOfPart(doc, overlap)} in step ${nameOfStep(target)}: keep the sub-assembly as a whole or its nested parts separately.`);
+  }
   if (selected.every(part => target.add.includes(part))) return { doc, problems: [] };
-  const moved = new Set(selected);
   return withSteps(doc, stepsOf(doc).map(s => s === target
     ? { ...s, add: [...s.add, ...selected.filter(part => !s.add.includes(part))] }
     : s.add.some(part => moved.has(part)) ? { ...s, add: s.add.filter(part => !moved.has(part)) } : s));

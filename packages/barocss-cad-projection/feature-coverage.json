@@ -100,12 +100,14 @@
     "sheet-flange": "test/operation-matrix.test.ts",
     "sheet-path-flange": "test/sheet-path-flange-beads.test.ts",
     "sheet-bead": "test/sheet-path-flange-beads.test.ts",
+    "sheet-perforate": "test/sheet-corner-overlap-perforate.test.ts",
     "tab-and-slot": "test/joinery-projection.test.ts",
     "finger-joint": "test/joinery-projection.test.ts",
     "dogbone": "test/joinery-projection.test.ts",
     "shell": "test/body-operations.test.ts",
     "shell-walls": "test/authored-features.test.ts",
     "chamfer": "test/operations.test.ts",
-    "fillet": "test/operations.test.ts"
+    "fillet": "test/operations.test.ts",
+    "cell-grid": "test/cell-grid.test.ts"
   }
 }

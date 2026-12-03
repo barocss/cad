@@ -60,7 +60,7 @@ for(const input of definitions){
 }
 const unsupported=unsupportedOffsetStep();writeFileSync(join(out,'unsupported.step'),unsupported);
 const refused=evaluatePart(withNode(emptyDoc(),{kind:'import',name:'unsupported',step:unsupported}),2);
-assert.equal(refused.ok,false);assert.match(refused.error.detail,/OFFSET_SURFACE basis SPHERICAL_SURFACE is not supported yet/);
+assert.equal(refused.ok,false);assert.match(refused.error.detail,/OFFSET_SURFACE basis SURFACE_OF_LINEAR_EXTRUSION is not supported yet/);
 assert.doesNotMatch(refused.error.detail,/unexpected kernel failure/i);
 writeFileSync(join(out,'oracle-input.json'),JSON.stringify({cases},null,2));
 writeFileSync(join(out,'unsupported-result.json'),JSON.stringify(refused,null,2));

@@ -1,10 +1,13 @@
 import { useMemo } from 'react';
 import { threadLines, threadsOf } from '@barocss/cad-model/app/threads';
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/engine/doc';
+import type { ModelNode, PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { fastenerSizesOf } from '@barocss/cad-model/engine/fastenerSizeRows';
 import { flattenAssembly } from '@barocss/cad-model/engine/flatten';
-import type { InstanceRenderLooks } from '../viewport/instanceLook';
+import { hostOf } from '@barocss/cad-model/engine/occurrences';
+import { nestedBodyIndexes } from '../assembly/nestedSelection';
+import { FADED } from '../viewport/displayPolicy';
+import type { InstanceRenderLook, InstanceRenderLooks } from '../viewport/instanceLook';
 import { sectionHatch, sectionPlanes, type Section } from '../viewport/sectionView';
 import type { useScenePoses } from './useScenePoses';
 
@@ -13,11 +16,16 @@ interface ViewportBodyDetails {
   nodes: ModelNode[];
   bodies: BodyResult[];
   instances: ReturnType<typeof useScenePoses>['instancesShown'];
+  instanceBodies?: ReadonlyMap<string, { inst: Pick<PartInstance, 'doc'>; bodies: readonly BodyResult[] }>;
   looks: ReadonlyMap<string, InstanceRenderLooks>;
   display: {
     rendering: boolean;
     previewBodies: BodyResult[] | null;
-    steps: { hidden: ReadonlySet<string> } | null | undefined;
+    steps: {
+      hidden: ReadonlySet<string>;
+      hiddenNested?: ReadonlySet<string>;
+      fadedNested?: ReadonlySet<string>;
+    } | null | undefined;
   };
   section: {
     view: Section | null;
@@ -29,7 +37,7 @@ interface ViewportBodyDetails {
 }
 
 /** Prepare cosmetic details on the accepted bodies and visible assembly occurrences. */
-export function useViewportBodyDetails({ doc, nodes, bodies, instances, looks, display, section }: ViewportBodyDetails) {
+export function useViewportBodyDetails({ doc, nodes, bodies, instances, instanceBodies, looks, display, section }: ViewportBodyDetails) {
   const { rendering, previewBodies, steps } = display;
   const { view, cpu, showHatch, spacing, excludedInstances } = section;
   const threads = useMemo(() => {
@@ -38,6 +46,47 @@ export function useViewportBodyDetails({ doc, nodes, bodies, instances, looks, d
     for (const body of bodies) lines.push(...threadLines(own, body.mesh));
     return new Float32Array(lines);
   }, [bodies, nodes, doc.fastenerSizes, rendering, view, previewBodies]);
+
+  const steppedNestedLooks = useMemo(() => {
+    const hiddenNested = steps?.hiddenNested, fadedNested = steps?.fadedNested;
+    if ((!hiddenNested?.size && !fadedNested?.size) || !instanceBodies) return null;
+    const patch = new Map<string, { hidden: Set<number>; faded: Set<number> }>();
+    const mark = (paths: ReadonlySet<string> | undefined, kind: 'hidden' | 'faded') => {
+      if (!paths?.size) return;
+      for (const path of paths) {
+        const host = hostOf(path);
+        const indices = nestedBodyIndexes(path, instanceBodies.get(host));
+        if (!indices?.length) continue;
+        let sets = patch.get(host);
+        if (!sets) { sets = { hidden: new Set<number>(), faded: new Set<number>() }; patch.set(host, sets); }
+        for (const bi of indices) sets[kind].add(bi);
+      }
+    };
+    mark(hiddenNested, 'hidden');
+    mark(fadedNested, 'faded');
+    return patch.size ? patch : null;
+  }, [steps?.hiddenNested, steps?.fadedNested, instanceBodies]);
+
+  const effectiveLooks = useMemo(() => {
+    if (!steppedNestedLooks) return looks;
+    const merged = new Map<string, InstanceRenderLooks>(looks);
+    for (const [host, sets] of steppedNestedLooks) {
+      const entry = instanceBodies?.get(host);
+      if (!entry) continue;
+      const base = looks.get(host);
+      const next = new Map<string, InstanceRenderLook>(base);
+      entry.bodies.forEach((body, bi) => {
+        if (sets.hidden.has(bi)) {
+          next.set(body.key, { ...next.get(body.key), hidden: true });
+        } else if (sets.faded.has(bi)) {
+          const prev = next.get(body.key);
+          next.set(body.key, { ...prev, ghost: true, opacity: prev?.opacity !== undefined ? Math.min(prev.opacity, FADED) : FADED });
+        }
+      });
+      merged.set(host, next);
+    }
+    return merged;
+  }, [looks, steppedNestedLooks, instanceBodies]);
 
   const drawn = useMemo(() => {
     if (view) return cpu && showHatch
@@ -50,15 +99,15 @@ export function useViewportBodyDetails({ doc, nodes, bodies, instances, looks, d
       if (!definition) return instance;
       const threads = threadsOf(flattenAssembly(definition.doc).nodes, { ...fastenerSizesOf(doc), ...fastenerSizesOf(definition.doc) });
       const lines: number[] = [];
-      for (const body of instance.bodies) if (!looks.get(instance.id)?.get(body.key)?.hidden) lines.push(...threadLines(threads, body.mesh));
+      for (const body of instance.bodies) if (!effectiveLooks.get(instance.id)?.get(body.key)?.hidden) lines.push(...threadLines(threads, body.mesh));
       return lines.length ? { ...instance, threads: new Float32Array(lines) } : instance;
     });
-  }, [instances, doc.instances, rendering, view, previewBodies, cpu, showHatch, spacing, looks, excludedInstances]);
+  }, [instances, doc.instances, rendering, view, previewBodies, cpu, showHatch, spacing, effectiveLooks, excludedInstances]);
 
   const withLooks = useMemo(() => drawn.map(instance => {
-    const look = looks.get(instance.id);
+    const look = effectiveLooks.get(instance.id);
     return look ? { ...instance, looks: look } : instance;
-  }), [drawn, looks]);
+  }), [drawn, effectiveLooks]);
   const instancesStepped = useMemo(() => steps?.hidden.size
     ? withLooks.filter(instance => !steps.hidden.has(instance.id)) : withLooks, [withLooks, steps]);
   return { threads, instancesStepped, hasInstances: drawn.length > 0 };

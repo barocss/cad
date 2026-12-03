@@ -59,6 +59,10 @@
         "types": "./dist/boolean-extrusion-glb.d.ts",
         "import": "./dist/boolean-extrusion-glb.js"
       },
+      "./point-cloud": {
+        "types": "./dist/point-cloud.d.ts",
+        "import": "./dist/point-cloud.js"
+      },
       "./three-document": {
         "types": "./dist/three-document.d.ts",
         "import": "./dist/three-document.js"
@@ -481,6 +485,10 @@
     "./paired-surface-material-body-world-points-result": {
       "types": "./src/paired-surface-material-body-world-points-result.ts",
       "import": "./src/paired-surface-material-body-world-points-result.ts"
+    },
+    "./point-cloud": {
+      "types": "./src/point-cloud.ts",
+      "import": "./src/point-cloud.ts"
     }
   },
   "files": [
@@ -493,7 +501,7 @@
     "build:library": "tsc -p tsconfig.json",
     "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-interop.tsbuildinfo",
     "lint": "eslint src",
-    "test": "pnpm build:library && node --test test/interop.test.mjs && node examples/paired-surface-material-body-world-points-codec-verify.mjs && tsc -p tsconfig.world-reader-contract.json && tsc -p tsconfig.world-reader-physical.json",
+    "test": "pnpm build:library && node --test test/interop.test.mjs test/point-cloud.test.mjs test/kicad-pcb.test.mjs && node examples/paired-surface-material-body-world-points-codec-verify.mjs && tsc -p tsconfig.world-reader-contract.json && tsc -p tsconfig.world-reader-physical.json",
     "test:native": "pnpm --filter @barocss/cad build:library && pnpm build:library && node test/native-loader.test.mjs",
     "test:babylon": "pnpm --filter @barocss/cad build:library && pnpm build:library && node test/babylon-loader.test.mjs",
     "test:curve": "node test/curve-loader.test.mjs",

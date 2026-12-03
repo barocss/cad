@@ -4,6 +4,7 @@ import type { Selection } from '@barocss/cad-model/app/commands';
 import { prefixDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult, EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { candidatesFor, confirmReference, referencesOf, verifyReferences, type Problem } from '@barocss/cad-model/engine/references';
+import { isShellNode } from '@barocss/cad-model/engine';
 import type { StudioNotice } from '../app/studioNotice';
 import type { DrawingReferencePreview } from '../ui/DrawingWorkspace';
 import type { ReferenceFocusReceipt } from '../ui/referenceFocus';
@@ -138,7 +139,7 @@ export function heldShellCandidateFace(doc: StudioDoc, bodies: readonly BodyResu
   if (problem.node == null || doc.instances?.length || !problem.candidates.includes(name)) return;
   const shellIndex = problem.node;
   const shell = doc.nodes[shellIndex];
-  if (shell?.kind !== 'shell' || !shell.held || shell.suppressed !== true || shell.parent.side !== 'solid' || shell.open.length !== 1 || shell.open[0] !== problem.name) return;
+  if (!isShellNode(shell) || !shell.held || shell.suppressed !== true || shell.parent.side !== 'solid' || shell.open.length !== 1 || shell.open[0] !== problem.name) return;
   const reference = referencesOf(doc, true).refs[problem.index];
   if (!reference || reference.node !== shellIndex || reference.edge || reference.name !== problem.name || reference.where !== problem.where) return;
   const entries = Object.entries(doc.outputs);

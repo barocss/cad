@@ -17,6 +17,7 @@ import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
 import { draftRadialSector } from './drafted-quarter-disk.js';
+import { draftedNurbsExtrusion } from './nurbs-draft.js';
 
 export interface DraftedExtrusionInput {
   readonly profile: readonly ProfileSegmentInput[];
@@ -338,7 +339,9 @@ export function draftedExtrusion(input: DraftedExtrusionInput): Brep {
   if (!(z1 > z0)) fail('the extrusion needs a positive height');
   const holesInput = input.holes ?? [];
   const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 });
-  if (loop0.segments.some(s => s.kind === 'nurbs')) fail('drafted extrusion supports only line and circular arc segments');
+  if (loop0.segments.some(s => s.kind === 'nurbs') || holesInput.some(h => Array.isArray(h) && h.some(seg => seg?.kind === 'nurbs'))) {
+    return draftedNurbsExtrusion(input);
+  }
   const built = loop0.segments as readonly DraftProfileSegment[];
   if (theta !== 0 && !holesInput.length && built.length === 2) {
     const names = built.map((_, i) => input.sideTags ? sideName(tag, loop0.reversed ? 1 - i : i, input.sideTags) : `${tag}.side${i}`);

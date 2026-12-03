@@ -176,6 +176,16 @@ function collectPlanarOptions(ctx: Ctx, includeAuto = false): { options: { value
 
 function collectPointCandidates(ctx: Ctx): PointCandidate[] {
   const out: PointCandidate[] = [];
+  for (let i = 0; i < (ctx.selection.vertices?.length ?? 0); i++) {
+    const v = ctx.selection.vertices![i];
+    const pLabel = v.at.map(x => Math.round(x * 1000) / 1000).join(', ');
+    const isCloud = ctx.bodies[v.body]?.family === 'point-cloud';
+    out.push({
+      value: `picked-vertex:${i}`,
+      label: `${isCloud ? 'Scan point' : 'Picked point'} ${i + 1} (${pLabel})`,
+      source: { kind: 'point', point: [v.at[0], v.at[1], v.at[2]] },
+    });
+  }
   for (let b = 0; b < ctx.bodies.length; b++) {
     const body = ctx.bodies[b];
     if (!body?.ref) continue;
@@ -223,6 +233,26 @@ function collectPointCandidates(ctx: Ctx): PointCandidate[] {
   return out;
 }
 
+function formatPoint3Text(point: readonly [number, number, number]): string {
+  return point.map(v => Number(v.toFixed(4))).join(', ');
+}
+
+function pickedHitPoint(
+  ctx: Ctx,
+  hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; vertex?: { body: number; at: readonly [number, number, number] } | null },
+): [number, number, number] | null {
+  if (hit.vertex) return [hit.vertex.at[0], hit.vertex.at[1], hit.vertex.at[2]];
+  if (hit.edge) {
+    const edge = ctx.bodies[hit.edge.body]?.mesh.edges[hit.edge.edge];
+    if (edge) return [edge.a[0], edge.a[1], edge.a[2]];
+  }
+  if (hit.face) {
+    const face = ctx.bodies[hit.face.body]?.mesh.faces[hit.face.face];
+    if (face) return [face.centroid[0], face.centroid[1], face.centroid[2]];
+  }
+  return null;
+}
+
 function parsePoint3Text(text: unknown, role: string): [number, number, number] {
   if (typeof text !== 'string') throw refusal('BAD_VALUE', `${role}: enter x, y, z coordinates separated by commas.`);
   const parts = text.split(',').map(s => Number(s.trim()));
@@ -255,6 +285,11 @@ export const tangentPlaneCommand: Command = {
   available: ctx => collectFaceCandidates(ctx, 'curved').length
     ? ok
     : no('Create a cylinder, cone, or sphere first.'),
+  onPick: (ctx, values, hit) => {
+    const pt = pickedHitPoint(ctx, hit);
+    if (!pt) return null;
+    return { ...values, mode: 'point', pointSource: 'custom', pointText: formatPoint3Text(pt) };
+  },
   fields: (ctx): Field[] => {
     const curved = collectFaceCandidates(ctx, 'curved');
     const planar = collectPlanarOptions(ctx, false);
@@ -459,13 +494,13 @@ export const threePointPlaneCommand: Command = {
   label: '3-point plane',
   icon: 'cad-sketch',
   group: 'create',
-  keywords: 'construction plane three point vertex points triangle workplane datum',
-  hint: 'Create a construction plane passing through three non-collinear vertices or points',
+  keywords: 'construction plane three point vertex points triangle workplane datum scan point cloud',
+  hint: 'Create a construction plane passing through three non-collinear vertices or scan points',
   available: () => ok,
   fields: (ctx): Field[] => {
     const candidates = collectPointCandidates(ctx);
     const mkOptions = [
-      { value: 'custom', label: 'Custom X, Y, Z' },
+      { value: 'custom', label: 'Custom / Picked X, Y, Z' },
       ...candidates.map(c => ({ value: c.value, label: c.label })),
     ];
     return [
@@ -483,15 +518,39 @@ export const threePointPlaneCommand: Command = {
       },
     ];
   },
+  steps: (_ctx, values) => [
+    { label: 'Point 1', text: values.p1Source === 'custom' ? String(values.p1Text || 'Click scan point or vertex') : String(values.p1Source), done: values.p1Source !== 'custom' || !!String(values.p1Text || '').trim() },
+    { label: 'Point 2', text: values.p2Source === 'custom' ? String(values.p2Text || 'Click scan point or vertex') : String(values.p2Source), done: values.p2Source !== 'custom' || !!String(values.p2Text || '').trim() },
+    { label: 'Point 3', text: values.p3Source === 'custom' ? String(values.p3Text || 'Click scan point or vertex') : String(values.p3Source), done: values.p3Source !== 'custom' || !!String(values.p3Text || '').trim() },
+  ],
+  onPick: (ctx, values, hit) => {
+    const pt = pickedHitPoint(ctx, hit);
+    if (!pt) return null;
+    const rawSlot = Number(values.pickSlot ?? 0);
+    const slot = Number.isInteger(rawSlot) && rawSlot >= 0 && rawSlot <= 2 ? rawSlot : 0;
+    const keySource = slot === 0 ? 'p1Source' : slot === 1 ? 'p2Source' : 'p3Source';
+    const keyText = slot === 0 ? 'p1Text' : slot === 1 ? 'p2Text' : 'p3Text';
+    return {
+      ...values,
+      [keySource]: 'custom',
+      [keyText]: formatPoint3Text(pt),
+      pickSlot: (slot + 1) % 3,
+    };
+  },
   defaults: (ctx): Values => {
     const candidates = collectPointCandidates(ctx);
+    const picked = ctx.selection.vertices ?? [];
+    const p1 = picked[0]?.at ? formatPoint3Text(picked[0].at) : '0, 0, 0';
+    const p2 = picked[1]?.at ? formatPoint3Text(picked[1].at) : '20, 0, 0';
+    const p3 = picked[2]?.at ? formatPoint3Text(picked[2].at) : '0, 20, 10';
     return {
-      p1Source: candidates[0]?.value ?? 'custom',
-      p1Text: '0, 0, 0',
-      p2Source: candidates[1]?.value ?? 'custom',
-      p2Text: '20, 0, 0',
-      p3Source: candidates[2]?.value ?? 'custom',
-      p3Text: '0, 20, 10',
+      p1Source: picked[0] ? 'custom' : candidates[0]?.value ?? 'custom',
+      p1Text: p1,
+      p2Source: picked[1] ? 'custom' : candidates[1]?.value ?? 'custom',
+      p2Text: p2,
+      p3Source: picked[2] ? 'custom' : candidates[2]?.value ?? 'custom',
+      p3Text: p3,
+      pickSlot: picked.length >= 3 ? 0 : picked.length,
       flip: 'forward',
     };
   },
@@ -576,9 +635,146 @@ export const midplaneCommand: Command = {
   },
 };
 
+function resolveCommandPoint(ctx: Ctx, srcVal: unknown, textVal: unknown, role: string): [number, number, number] {
+  const candidates = collectPointCandidates(ctx);
+  const hit = candidates.find(c => c.value === srcVal);
+  if (hit) {
+    if (hit.source.kind === 'point') {
+      return [
+        typeof hit.source.point[0] === 'number' ? hit.source.point[0] : 0,
+        typeof hit.source.point[1] === 'number' ? hit.source.point[1] : 0,
+        typeof hit.source.point[2] === 'number' ? hit.source.point[2] : 0,
+      ];
+    }
+    const parts = /edge-end:(\d+):([^:]+):(start|end)/.exec(hit.value);
+    if (parts) {
+      const edge = ctx.bodies[Number(parts[1])]?.mesh.edges.find(e => e.names.includes(parts[2]));
+      if (edge) {
+        const pt = parts[3] === 'end' ? edge.b : edge.a;
+        return [pt[0], pt[1], pt[2]];
+      }
+    }
+    if (hit.source.kind === 'skeleton-point') {
+      const skel = ctx.doc.nodes[hit.source.skeleton];
+      const pt = skel?.kind === 'skeleton' ? skel.points[hit.source.point] : undefined;
+      if (pt) return [Number(pt[0]) || 0, Number(pt[1]) || 0, Number(pt[2]) || 0];
+    }
+  }
+  return parsePoint3Text(textVal, role);
+}
+
+export const constructPointCommand: Command = {
+  id: 'construct-point',
+  label: 'Construct point',
+  icon: 'cad-sketch',
+  group: 'create',
+  keywords: 'construct point datum vertex scan point cloud reference',
+  hint: 'Create a 3D construction point by snapping to a scan point, vertex, or typed coordinates',
+  available: () => ok,
+  fields: (ctx): Field[] => {
+    const candidates = collectPointCandidates(ctx);
+    return [
+      { key: 'pointSource', label: 'Point', kind: 'choice', options: [{ value: 'custom', label: 'Custom / Picked X, Y, Z' }, ...candidates.map(c => ({ value: c.value, label: c.label }))] },
+      { key: 'pointText', label: 'X, Y, Z (mm)', kind: 'text', maxLength: 64, when: v => v.pointSource === 'custom' },
+      { key: 'name', label: 'Name', kind: 'text', maxLength: 48 },
+    ];
+  },
+  steps: (_ctx, values) => [
+    { label: 'Point', text: values.pointSource === 'custom' ? String(values.pointText || 'Click scan point or vertex') : String(values.pointSource), done: true },
+  ],
+  onPick: (ctx, values, hit) => {
+    const pt = pickedHitPoint(ctx, hit);
+    if (!pt) return null;
+    return { ...values, pointSource: 'custom', pointText: formatPoint3Text(pt) };
+  },
+  defaults: (ctx): Values => {
+    const first = ctx.selection.vertices?.[0]?.at;
+    return {
+      pointSource: 'custom',
+      pointText: first ? formatPoint3Text(first) : '0, 0, 0',
+      name: '',
+    };
+  },
+  build: (ctx, values): StudioDoc => {
+    const pt = resolveCommandPoint(ctx, values.pointSource, values.pointText, 'Construct point');
+    const count = ctx.doc.nodes.filter(n => n.kind === 'skeleton').length + 1;
+    const name = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : `Point ${count}`;
+    return withNode(ctx.doc, {
+      kind: 'skeleton',
+      name,
+      points: [pt],
+      segments: [],
+    });
+  },
+};
+
+export const constructAxisCommand: Command = {
+  id: 'construct-axis',
+  label: 'Construct axis',
+  icon: 'cad-sketch',
+  group: 'create',
+  keywords: 'construct axis datum line two points scan point cloud reference',
+  hint: 'Create a 3D construction axis passing through two snapped scan points or vertices',
+  available: () => ok,
+  fields: (ctx): Field[] => {
+    const candidates = collectPointCandidates(ctx);
+    const options = [{ value: 'custom', label: 'Custom / Picked X, Y, Z' }, ...candidates.map(c => ({ value: c.value, label: c.label }))];
+    return [
+      { key: 'p1Source', label: 'Start point', kind: 'choice', options },
+      { key: 'p1Text', label: 'P1 X, Y, Z', kind: 'text', maxLength: 64, when: v => v.p1Source === 'custom' },
+      { key: 'p2Source', label: 'End point', kind: 'choice', options },
+      { key: 'p2Text', label: 'P2 X, Y, Z', kind: 'text', maxLength: 64, when: v => v.p2Source === 'custom' },
+      { key: 'name', label: 'Name', kind: 'text', maxLength: 48 },
+    ];
+  },
+  steps: (_ctx, values) => [
+    { label: 'Start point', text: values.p1Source === 'custom' ? String(values.p1Text || 'Click start point') : String(values.p1Source), done: values.p1Source !== 'custom' || !!String(values.p1Text || '').trim() },
+    { label: 'End point', text: values.p2Source === 'custom' ? String(values.p2Text || 'Click end point') : String(values.p2Source), done: values.p2Source !== 'custom' || !!String(values.p2Text || '').trim() },
+  ],
+  onPick: (ctx, values, hit) => {
+    const pt = pickedHitPoint(ctx, hit);
+    if (!pt) return null;
+    const slot = Number(values.pickSlot ?? 0) % 2;
+    return {
+      ...values,
+      [slot === 0 ? 'p1Source' : 'p2Source']: 'custom',
+      [slot === 0 ? 'p1Text' : 'p2Text']: formatPoint3Text(pt),
+      pickSlot: (slot + 1) % 2,
+    };
+  },
+  defaults: (ctx): Values => {
+    const picked = ctx.selection.vertices ?? [];
+    return {
+      p1Source: 'custom',
+      p1Text: picked[0]?.at ? formatPoint3Text(picked[0].at) : '0, 0, 0',
+      p2Source: 'custom',
+      p2Text: picked[1]?.at ? formatPoint3Text(picked[1].at) : '0, 0, 20',
+      pickSlot: picked.length >= 2 ? 0 : picked.length,
+      name: '',
+    };
+  },
+  build: (ctx, values): StudioDoc => {
+    const p1 = resolveCommandPoint(ctx, values.p1Source, values.p1Text, 'Start point');
+    const p2 = resolveCommandPoint(ctx, values.p2Source, values.p2Text, 'End point');
+    if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]) < 1e-6) {
+      throw refusal('BAD_VALUE', 'Construct axis requires two distinct 3D points.');
+    }
+    const count = ctx.doc.nodes.filter(n => n.kind === 'skeleton').length + 1;
+    const name = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : `Axis ${count}`;
+    return withNode(ctx.doc, {
+      kind: 'skeleton',
+      name,
+      points: [p1, p2],
+      segments: [[0, 1]],
+    });
+  },
+};
+
 export const extendedConstructionPlaneCommands: readonly Command[] = [
   tangentPlaneCommand,
   planeAtAngleCommand,
   threePointPlaneCommand,
   midplaneCommand,
+  constructPointCommand,
+  constructAxisCommand,
 ];

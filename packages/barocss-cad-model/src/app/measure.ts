@@ -17,7 +17,7 @@ export interface MeasureResult {
   /** Between two round faces (cylinders): the angle between their axes and the distance between them. */
   axes?: { angle: number; offset: number; coaxial: boolean };
 }
-export interface MeasureItem { label: string; length?: number; area?: number; areaBasis?: 'native' | 'display mesh'; radius?: number }
+export interface MeasureItem { label: string; length?: number; lengthBasis?: 'native' | 'display mesh'; area?: number; areaBasis?: 'native' | 'display mesh'; radius?: number }
 
 const at = (p: ArrayLike<number>, i: number): Vec3 => [p[3 * i], p[3 * i + 1], p[3 * i + 2]];
 
@@ -151,22 +151,30 @@ export function measureItem(mesh: DisplayMesh, pick: MeasurePick): MeasureItem {
   }
   const { segs } = primitives(mesh, pick), e = mesh.edges[pick.edge!];
   const length = segs.reduce((acc, [a, b]) => acc + len(sub(b, a)), 0);
+  const nativeLength = typeof e.nativeLength === 'number' && Number.isFinite(e.nativeLength) && e.nativeLength >= 0
+    ? e.nativeLength : undefined;
   if (e.straight) return { label: 'Line', length };
   const circle = e.nativeCircle;
   if (circle && Number.isFinite(circle.radius) && circle.radius > 0
     && circle.centre.every(Number.isFinite) && circle.normal.every(Number.isFinite)
     && Math.abs(len(circle.normal) - 1) < 1e-9) {
     const radius = circle.radius;
-    // Circular support proves type/radius, not which arc a lone chord represents.
+    if (nativeLength !== undefined) return { label: 'Arc', radius, length: nativeLength, lengthBasis: 'native' };
+    // Circular support proves type/radius, not which arc a lone chord represents when nativeLength is absent.
     // Retain the existing sampled-arc length calculation only with multiple chords.
     const sampled = segs.length > 1 && segs.every(([a, b]) => [a, b].every(p =>
       p.every(Number.isFinite) && Math.abs(len(sub(p, circle.centre)) - radius) < 1e-3 * Math.max(1, radius)
       && Math.abs(dot(sub(p, circle.centre), circle.normal)) < 1e-3 * Math.max(1, radius)));
     return { label: 'Arc', radius, ...(sampled ? {
       length: radius * segs.reduce((sum, [a, b]) => sum + 2 * Math.asin(Math.min(1, len(sub(b, a)) / (2 * radius))), 0),
+      lengthBasis: 'display mesh' as const,
     } : {}) };
   }
-  if (segs.length < 2) return { label: 'Line', length };
+  if (segs.length < 2) {
+    return nativeLength !== undefined
+      ? { label: 'Curve', length: nativeLength, lengthBasis: 'native' }
+      : { label: 'Curve', length, lengthBasis: 'display mesh' };
+  }
   // A circle through three well spread samples (the segments need not run in order), when every sample lies on it.
   const pts = segs.flat(), p = pts[0], m = pts.reduce((x, y) => len(sub(y, p)) > len(sub(x, p)) ? y : x, p), pm = unit(sub(m, p));
   const off = (x: Vec3) => len(cross(sub(x, p), pm)), q = pts.reduce((x, y) => off(y) > off(x) ? y : x, p);
@@ -174,12 +182,15 @@ export function measureItem(mesh: DisplayMesh, pick: MeasurePick): MeasureItem {
   if (nn > 1e-18) {
     const c = add(p, scale(add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / (2 * nn))), r = len(sub(p, c));
     if (pts.every(x => Math.abs(len(sub(x, c)) - r) < 1e-3 * Math.max(1, r))) {
-      // The samples lie on the circle: each chord spans 2·asin(chord / 2r), so r·Σθ is the true arc length.
+      // The samples lie on the circle: prefer exact native curve length when available, else r·Σθ over chords.
+      if (nativeLength !== undefined) return { label: 'Arc', length: nativeLength, lengthBasis: 'native', radius: r };
       const arc = r * segs.reduce((acc, [a, b]) => acc + 2 * Math.asin(Math.min(1, len(sub(b, a)) / (2 * r))), 0);
-      return { label: 'Arc', length: arc, radius: r };
+      return { label: 'Arc', length: arc, lengthBasis: 'display mesh', radius: r };
     }
   }
-  return { label: 'Curve', length };
+  return nativeLength !== undefined
+    ? { label: 'Curve', length: nativeLength, lengthBasis: 'native' }
+    : { label: 'Curve', length, lengthBasis: 'display mesh' };
 }
 
 /**

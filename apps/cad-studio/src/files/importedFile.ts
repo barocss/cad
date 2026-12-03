@@ -1,23 +1,26 @@
 import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError } from '@barocss/cad';
+import { importKicadPcbDocumentAsync } from '@barocss/cad-model/assembly';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
 import type { StudioNotice } from '../app/studioNotice';
 import { loadDirect } from '@barocss/cad-model/engine/directModule';
 import { stepLengthUnit } from '@barocss/cad-model/engine/stepUnits';
 import { readMeshFile } from '@barocss/cad-model/engine/meshImport';
+import { importPointCloudFile } from '@barocss/cad-model/engine';
 import { DWG_ROUTES, dwgRefusal } from '@barocss/cad-model/sketch/dxfRead';
 import { emptyDirect } from '../app/directGeometry';
 import { quantityText } from '../ui/quantityText';
 import type { EngineClient } from '../engine/client';
 import type { MeshImportController } from './useMeshImport';
 export interface ImportOwner { isCurrent(): boolean }
-export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad)$/i.test(name);
+export const isPointCloudFile = (name: string) => /\.(ply|xyz|csv|pts|e57)$/i.test(name);
+export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad|ply|xyz|csv|pts|e57|kicad_pcb)$/i.test(name);
 interface ImportedFileOptions {
   doc: StudioDoc;
   ownership: ImportOwner;
   worker: { engine: EngineClient; nextRevision(): number };
   mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
-  changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
+  changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDoc?(next: StudioDoc): boolean; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
   onNotice(notice: StudioNotice): void;
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
@@ -25,11 +28,32 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
   if (!ownership.isCurrent()) return;
   const { engine, nextRevision } = worker;
   const { setStage, setRepairAsk, setMeshAsk, beginStageAbort } = mesh;
-  const { onOpened, commitDirect, fitLater } = changes;
+  const { onOpened, commitDoc, commitDirect, fitLater } = changes;
   let signal: AbortSignal | undefined;
   try {
       // A DWG is not read (O61): its routes named, the part unchanged.
       if (/\.dwg$/i.test(file.name)) { const bytes = await file.slice(0, 6).arrayBuffer(); if (!ownership.isCurrent()) return; const e = dwgRefusal(new TextDecoder('latin1').decode(new Uint8Array(bytes)));  setToast({ title: 'DWG files are not read', hint: e ? e.message.replace(/^\[[A-Z_]+\] /, '') : `This is not a DWG file the studio knows. ${DWG_ROUTES}`, detail: '' }); return; }
+      // A KiCad PCB file builds a linked parametric board substrate with copper layers, castellations, and 3D components.
+      if (/\.kicad_pcb$/i.test(file.name)) {
+        const source = await file.text();
+        if (!ownership.isCurrent()) return;
+        const name = file.name.replace(/\.kicad_pcb$/i, '');
+        setStage('importing KiCad PCB');
+        const built = await importKicadPcbDocumentAsync(source, { fileName: file.name });
+        if (!ownership.isCurrent()) return;
+        setStage(null);
+        const pcb = built.doc.pcb!;
+        const castCount = pcb.holes.filter(h => h.castellated).length;
+        onOpened(built.doc, pcb.titleBlock.title || name, () => {
+          setToast({
+            title: 'KiCad PCB imported',
+            hint: `${pcb.thicknessMM} mm board · ${pcb.layers.length} layers · ${pcb.holes.filter(h => h.selected).length} drills (${castCount} castellated) · ${pcb.components.length} components`,
+            detail: '',
+            documentOpen: true,
+          });
+        });
+        return;
+      }
       // A STEP file starts a new part from its solids.
       if (/\.(step|stp)$/i.test(file.name)) {
         const name = file.name.replace(/\.(step|stp)$/i, ''), step = await file.text();
@@ -70,7 +94,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
             const defCount = assembly.partDefinitionCount;
             setToast({
               title: 'STEP assembly opened',
-              hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted.`,
+              hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted. Missing or DNP components: unknown without a manifest.`,
               detail: '',
               documentOpen: true,
             });
@@ -122,6 +146,34 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         if (!commitDirect(r.direct, r.direct.objects.slice((doc.direct?.objects.length ?? 0)).map(o => o.id))) return;
         setToast({ title: 'IGES opened', hint: `${r.curves} curve${r.curves === 1 ? '' : 's'} and ${r.surfaces} surface${r.surfaces === 1 ? '' : 's'} added as curves and surfaces (Direct), in mm. Trimmed faces, topology, solids, and truncated or lost writer labels are unsupported and not recovered.`, detail: '', documentOpen: true });
         fitLater();
+        return;
+      }
+      // A point cloud file (.ply, .xyz/.csv, .pts, .e57) imports as a dedicated point-cloud body.
+      if (isPointCloudFile(file.name)) {
+        const baseName = file.name.replace(/\.(ply|xyz|csv|pts|e57)$/i, '').trim() || 'Scan';
+        setStage('importing point cloud');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!ownership.isCurrent()) return;
+        const imported = await importPointCloudFile(bytes, { filename: file.name, name: baseName });
+        if (!ownership.isCurrent()) return;
+        setStage(null);
+        const nextDoc: StudioDoc = withNode(doc, imported.node);
+        const notify = () => {
+          const modeLabel = imported.node.display?.colorMode ?? 'elevation';
+          const warn = imported.warnings.length ? ` ${imported.warnings[0]}` : '';
+          setToast({
+            title: 'Point cloud opened',
+            hint: `${imported.pointCount.toLocaleString()} points (${imported.node.format.toUpperCase()}, ${imported.node.unit} -> mm, color: ${modeLabel}).${warn}`,
+            detail: '',
+            documentOpen: true,
+          });
+        };
+        if (doc.nodes.length === 0 || !commitDoc) {
+          onOpened(withNode(emptyDoc(), imported.node), baseName, () => { notify(); fitLater(); });
+        } else if (commitDoc(nextDoc)) {
+          notify();
+          fitLater();
+        }
         return;
       }
       // A .barocad source adds its curves and surfaces to the part as direct geometry. (Only .barocad: `.cad` is other

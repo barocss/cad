@@ -1,7 +1,7 @@
 // Point targets use stored exact edge references; line and area targets are placed by view points. Unresolved targets remain visible in this list.
 import { inView } from '@barocss/cad-model/drawing/dimensions';
-import { useState, type CSSProperties } from 'react';
-import { datumTargetConflicts, datumTargetSizeText, resolveDatumTarget, type DatumTargetKind, type DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { datumTargetSizeText, resolveDatumTarget, sheetDatumTargetConflicts, type DatumTargetIdentityKey, type DatumTargetKind, type DrawingDatumTarget } from '@barocss/cad-model/drawing/datumTargets';
 import type { DrawingSettings, DrawingViews, ViewId } from '@barocss/cad-model/drawing/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,15 +17,15 @@ const TARGET_ACTION: CSSProperties = { ...TARGET_WRAP, height: 'auto' };
 export interface DatumTargetDraft { kind: DatumTargetKind; shape: 'circle' | 'rect'; d: string; w: string; h: string; moveable: boolean }
 export const DEFAULT_TARGET_DRAFT: DatumTargetDraft = { kind: 'point', shape: 'circle', d: '6', w: '6', h: '4', moveable: false };
 
-export function DatumTargetsEditor({ settings, views, hiddenViews, selected, choices, draft, onDraft, onChoose, onInspect, onSelect, onAdd, onMove, onReselect, onCommit, onRefused }: {
-  settings: DrawingSettings; views: DrawingViews | null; hiddenViews: ViewId[]; selected: string | null; choices: DrawingDatumTarget[]; draft: DatumTargetDraft; onDraft(draft: DatumTargetDraft): void;
+export function DatumTargetsEditor({ settings, allTargets, views, hiddenViews, selected, choices, draft, onDraft, onChoose, onInspect, onSelect, onAdd, onMove, onReselect, onCommit, onRefused }: {
+  settings: DrawingSettings; allTargets?: readonly DatumTargetIdentityKey[]; views: DrawingViews | null; hiddenViews: ViewId[]; selected: string | null; choices: DrawingDatumTarget[]; draft: DatumTargetDraft; onDraft(draft: DatumTargetDraft): void;
   onInspect(target: DrawingDatumTarget | null): void;
   onChoose(target: DrawingDatumTarget): void; onSelect(id: string): void; onAdd(): void; onMove(target: DrawingDatumTarget): void;
   onReselect(target: DrawingDatumTarget): void;
   onCommit(rows: DrawingDatumTarget[]): boolean; onRefused(message: string): void;
 }) {
   const rows = settings.datumTargets ?? [];
-  const conflicts = datumTargetConflicts(rows);
+  const conflicts = sheetDatumTargetConflicts(rows, allTargets ?? settings.sheetContext?.allDatumTargets);
   const set = (patch: Partial<DatumTargetDraft>) => onDraft({ ...draft, ...patch });
   return <details open aria-label="Datum targets"><summary>Datum targets ({rows.length})</summary>
 
@@ -76,6 +76,7 @@ function TargetRow({ target, views, hidden, conflict, selected, onSelect, onMove
   target: DrawingDatumTarget; views: DrawingViews | null; hidden: boolean; conflict: boolean; selected: boolean; onSelect(): void; onMove(): void; onReselect(): void; onRemove(): void; onEdit(target: DrawingDatumTarget): boolean;
 }) {
   const [draft, setDraft] = useState<{ letter: string; number: string; d: string; w: string; h: string } | null>(null);
+  useEffect(() => { setDraft(null); }, [target]);
   const resolved = views && resolveDatumTarget(views[target.view], target);
   const kind = target.kind ?? 'point', size = datumTargetSizeText(target);
   const fields = (): { letter: string; number: string; d: string; w: string; h: string } => draft ?? { letter: target.letter, number: String(target.number), d: target.kind === 'area' && target.area.shape === 'circle' ? String(target.area.d) : '', w: target.kind === 'area' && target.area.shape === 'rect' ? String(target.area.w) : '', h: target.kind === 'area' && target.area.shape === 'rect' ? String(target.area.h) : '' };

@@ -29,7 +29,7 @@ import { boundsOf } from '../engine/bounds';
 import { runVariabilityTool, VARIABILITY_TOOLS } from './variability';
 import { addMate, lockPart, addPart, ASSEMBLY_CODES, editMate, partCopy, placePart, solveDoc, type Edited, type Mated } from '../assembly/edit';
 import { isRefusal } from '../engine/refusal';
-import { bodyDocOf, instanceJointsOf, setInstanceJoints } from '../assembly/flexible';
+import { bodyDocOf, instanceJointsOf, instanceRigidity, isFlexibleInstance, setInstanceJoints, setInstanceRigidity } from '../assembly/flexible';
 import { lookKey } from '../app/bodies';
 import { instanceLooksListing, setInstanceLooks, type InstanceLookPatch } from '../assembly/looks';
 import { addAssemblyCut, cutsOf, assemblyCutProblems, deleteAssemblyCut, editAssemblyCut } from '../assembly/cuts';
@@ -131,6 +131,7 @@ async function describe(doc: StudioDoc, base: BodyResult[], evaluate: Evaluate, 
       id: inst.id, name: inst.name, position: inst.position.map(r3), rotation: inst.rotation.map(r3), ...(inst.grounded ? { grounded: true } : {}), ...(inst.hidden ? { hidden: true } : {}), ...(inst.ghost ? { ghost: true } : {}), ...(inst.opacity !== undefined ? { opacity: inst.opacity } : {}), ...(inst.pattern ? { pattern: inst.pattern.id, k: inst.pattern.k } : {}),
       feature_count: inst.doc.nodes.length, ...geometry,
       ...memberInterfaceList(bodies),
+      ...(nested || inst.rigidity !== undefined || inst.flexible !== undefined ? { rigidity: instanceRigidity(inst), flexible: isFlexibleInstance(inst) } : {}),
       // (A sub-assembly: the parts inside it by path, to name in a mate as `sub1/p2`; its faces as the mate reads them, folded.)
       ...(flex?.joints.length ? { joints: flex.joints.map(j => ({ key: j.key, type: j.type, value: j.value, ...(j.lower !== undefined ? { lower: j.lower } : {}), ...(j.upper !== undefined ? { upper: j.upper } : {}) })), joints_note: 'this occurrence\'s own values (degrees, mm); set them with place_part "joints"' } : {}),
       ...(flex?.problem && inst.joints ? { joint_problem: flex.problem } : {}),
@@ -269,8 +270,14 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
         }
         let next = placePart(doc, { part: String(args.part), ...(position ? { position } : {}), ...(rotation ? { rotation } : {}), ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
           ...(args.grounded === undefined ? {} : { grounded: !!args.grounded }), ...(args.hidden === undefined ? {} : { hidden: !!args.hidden }),
-          ...(args.ghost === undefined ? {} : { ghost: args.ghost }), ...(args.opacity === undefined ? {} : { opacity: args.opacity as number | null }) });
+          ...(args.ghost === undefined ? {} : { ghost: args.ghost }), ...(args.opacity === undefined ? {} : { opacity: args.opacity as number | null }),
+          ...(args.rigidity === undefined ? {} : { rigidity: args.rigidity as 'rigid' | 'flexible' }),
+          ...(args.flexible === undefined ? {} : { flexible: args.flexible as boolean }) });
         const extra: Record<string, unknown> = {};
+        if (args.rigidity !== undefined || args.flexible !== undefined) {
+          const placedInst = next.doc.instances?.find(i => i.id === inst!.id);
+          if (placedInst) Object.assign(extra, { rigidity: instanceRigidity(placedInst), flexible: isFlexibleInstance(placedInst) });
+        }
         // (Roadmap 10 4: a sub-assembly occurrence's own joint values, assembly/flexible.ts — degrees for a turn, mm for a slide.)
         if (args.joints !== undefined) {
           const posed = setInstanceJoints(next.doc, { part: String(args.part), joints: args.joints as Record<string, number | null> }), now = instanceJointsOf(posed.doc, String(args.part));
@@ -283,7 +290,7 @@ export async function runAssemblyTool(state: State, name: string, args: Record<s
           next = { ...next, doc: looked.doc };
           extra.looks = instanceLooksListing(looked.doc, inst!.id);
         }
-        if (args.joints !== undefined || args.looks !== undefined) return reported(doc, next, `placed ${inst!.id}`, extra);
+        if (args.joints !== undefined || args.looks !== undefined || args.rigidity !== undefined || args.flexible !== undefined) return reported(doc, next, `placed ${inst!.id}`, extra);
         const by = mates.filter(m => hostOf(m.b.part) === inst!.id);
         return reported(doc, next, `placed ${inst!.id}`,
           by.length && (args.position !== undefined || args.rotation !== undefined) ? { note: `${by.length} mate${by.length > 1 ? 's' : ''} still place it: the solver keeps what they fix and moves it only where they leave it free` } : {});
@@ -522,8 +529,8 @@ export const ASSEMBLY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'place_part',
-    description: 'Moves, turns (degrees about X, then Y, then Z), renames, grounds (fixes in place: mates never move it), hides, or sets ghost/opacity on a part. Mates on a part keep what they fix. "joints" poses a sub-assembly occurrence: {joint key from get_assembly: degrees | mm (offsets from its saved pose) | null to remove}; each occurrence keeps its own. "looks" sets this occurrence\'s own look by body key ("b3", "p2/b3" inside a sub-assembly): {color?, material?, hidden?, ghost?, opacity?, faces?} or null to inherit the part\'s again; get_assembly lists them.',
-    input_schema: { type: 'object', properties: { part: { type: 'string' }, position: xyz, rotation: xyz, name: { type: 'string' }, grounded: { type: 'boolean' }, hidden: { type: 'boolean' }, ghost: { type: 'boolean' }, opacity: { type: ['number', 'null'] }, joints: { type: 'object', additionalProperties: { type: ['number', 'null'] } }, looks: { type: 'object', additionalProperties: { type: ['object', 'null'] } } }, required: ['part'], additionalProperties: false },
+    description: 'Moves, turns (degrees about X, then Y, then Z), renames, grounds (fixes in place: mates never move it), hides, sets rigidity ("rigid" | "flexible" / flexible: boolean for sub-assembly child DOFs), or sets ghost/opacity on a part. Mates on a part keep what they fix. "joints" poses a sub-assembly occurrence: {joint key from get_assembly: degrees | mm (offsets from its saved pose) | null to remove}; each occurrence keeps its own. "looks" sets this occurrence\'s own look by body key ("b3", "p2/b3" inside a sub-assembly): {color?, material?, hidden?, ghost?, opacity?, faces?} or null to inherit the part\'s again; get_assembly lists them.',
+    input_schema: { type: 'object', properties: { part: { type: 'string' }, position: xyz, rotation: xyz, name: { type: 'string' }, grounded: { type: 'boolean' }, hidden: { type: 'boolean' }, ghost: { type: 'boolean' }, opacity: { type: ['number', 'null'] }, rigidity: { type: 'string', enum: ['rigid', 'flexible'] }, flexible: { type: 'boolean' }, joints: { type: 'object', additionalProperties: { type: ['number', 'null'] } }, looks: { type: 'object', additionalProperties: { type: ['object', 'null'] } } }, required: ['part'], additionalProperties: false },
   },
   {
     name: 'delete_part',

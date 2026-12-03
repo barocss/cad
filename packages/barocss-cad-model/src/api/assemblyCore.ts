@@ -4,7 +4,7 @@ import { nextMateId } from '../assembly/mateIds';
 // agent's add_part, place_part, add_mate and set_frames make), and the variability (O11), the robot's joint tree and
 // frames (O12), the placed parts' meshes. A core refusal is the core's BarocssError, passed through as it is (§7).
 import { BarocssError, bracketedCode, type Vec3 } from '@barocss/cad/api';
-import { emptyDoc, type StudioDoc } from '../doc/types';
+import { emptyDoc, type InstanceRigidity, type StudioDoc } from '../doc/types';
 import { placedDoc } from '../engine/placedDoc';
 import { BASE, lockRel, solveAssembly, type Mate, type MateKind, type PathOrientation, type ScrewHand } from '../assembly/mates';
 import { tablesFor } from '../assembly/faces';
@@ -16,7 +16,7 @@ import { eulerOf } from '../engine/placement';
 import { addMate, addPart, checkFramesOn, placePart, solveDoc, withFrames } from '../assembly/edit';
 import { bodiesOf, meshesOf, meshOfBody, type MeshData } from './core';
 import { explodeOffsets } from '../assembly/explode';
-import { instanceJointsOf, setInstanceJoints } from '../assembly/flexible';
+import { instanceJointsOf, setInstanceJoints, setInstanceRigidity } from '../assembly/flexible';
 import { instanceLooksListing, setInstanceLooks, lookTargetsOf, looksOf, type InstanceLookPatch } from '../assembly/looks';
 import { addAssemblyStep, deleteAssemblyStep, editAssemblyStep, moveAssemblyStep, type AddAssemblyStepOptions, type EditAssemblyStepOptions } from '../assembly/steps';
 import { addAssemblyCut, deleteAssemblyCut, editAssemblyCut, type AddAssemblyCutOptions, type EditAssemblyCutOptions } from '../assembly/cuts';
@@ -29,14 +29,19 @@ type XYZ = [number, number, number];
 const fromTool = (message: string) => new BarocssError(bracketedCode(message) ?? 'ASSEMBLY', message, 'evaluate');
 
 /** add_part (assembly/edit.ts addPart): a part placed by a rotation and a move, its document the given one. */
-export function addPartDoc(doc: StudioDoc, name: string, partDoc: StudioDoc, position: XYZ, rotation: XYZ, grounded: boolean): { doc: StudioDoc; id: string } {
-  const r = addPart(doc, { name, doc: partDoc, position, rotation, grounded });
+export function addPartDoc(doc: StudioDoc, name: string, partDoc: StudioDoc, position: XYZ, rotation: XYZ, grounded: boolean, rigidity?: InstanceRigidity, flexible?: boolean): { doc: StudioDoc; id: string } {
+  const r = addPart(doc, { name, doc: partDoc, position, rotation, grounded, ...(rigidity !== undefined ? { rigidity } : {}), ...(flexible !== undefined ? { flexible } : {}) });
   return { doc: r.doc, id: r.id };
 }
 
-/** place_part (placePart): a part's placement and grounding (`undefined` keeps each). */
-export function placePartDoc(doc: StudioDoc, id: string, o: { position?: XYZ; rotation?: XYZ; grounded?: boolean }): StudioDoc {
+/** place_part (placePart): a part's placement, grounding and rigidity (`undefined` keeps each). */
+export function placePartDoc(doc: StudioDoc, id: string, o: { position?: XYZ; rotation?: XYZ; grounded?: boolean; rigidity?: InstanceRigidity; flexible?: boolean }): StudioDoc {
   return placePart(doc, { part: id, ...o }).doc;
+}
+
+/** set_part_rigidity (setInstanceRigidity): toggle a sub-assembly occurrence between Rigid and Flexible, solved against parent mates. */
+export function setPartRigidityDoc(doc: StudioDoc, id: string, rigidity?: InstanceRigidity, flexible?: boolean): StudioDoc {
+  return setInstanceRigidity(doc, { part: id, ...(rigidity !== undefined ? { rigidity } : {}), ...(flexible !== undefined ? { flexible } : {}) }).doc;
 }
 
 /** set_part_joints (setInstanceJoints): a sub-assembly occurrence's own joint values (degrees, mm; null removes one), checked and solved again. */

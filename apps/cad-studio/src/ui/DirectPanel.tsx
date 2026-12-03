@@ -1,5 +1,5 @@
 import type { DirectCurveEdit } from '../app/directCurveCandidate';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { curveLength, curvePlaneCrossings, directOps, domainsOf, geometryOf, surfaceIntersection, type DirectGeometry } from '@barocss/cad-model/engine/direct';
 import { SEW_TOLERANCE_LABEL } from '@barocss/cad-model/engine/sew';
 import { directThickenGuidance } from './directThickenGuidance';
@@ -112,21 +112,35 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
 
 type Run = (op: () => DirectGeometry, select?: (next: DirectGeometry) => string[]) => void;
 
-/** A number box; lazy ones report on Enter or when left (an edit each, not one per keystroke). */
-function NumberField({ label, value, onChange, lazy }: { label: string; value: number; onChange(v: number): void; lazy?: boolean }) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
-  const report = (t: string) => { const v = Number(t); if (t.trim() !== '' && Number.isFinite(v) && (!lazy || v !== value)) onChange(v); };
-  return <label className={FIELD}><span>{label}</span><Input type="number" step="any" className="w-24" aria-label={label} value={text}
-    onChange={e => { setText(e.target.value); if (!lazy) report(e.target.value); }}
-    onBlur={() => { if (lazy) report(text); }} onKeyDown={e => { if (lazy && e.key === 'Enter') report(text); }} /></label>;
+function curveDraftInput({ label, value, onChange, invalid, errorId, min, max }: {
+  label: string; value: string; onChange(text: string): void; invalid: boolean; errorId: string; min?: number; max?: number;
+}) {
+  return <label className={FIELD}><span>{label}</span><Input type="number" step="any" className="w-24" aria-label={label} value={value}
+    min={min} max={max} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} onChange={event => onChange(event.target.value)} /></label>;
 }
 
 function CurveTools({ id, direct, run, added }: { id: string; direct: DirectGeometry; run: Run; added: (n: DirectGeometry) => string[] }) {
   const dom = domainsOf(direct, id), t = dom.kind === 'curve' ? dom.t : [0, 1] as [number, number];
-  const mid = (t[0] + t[1]) / 2;
-  const [at, setAt] = useState(mid), [from, setFrom] = useState(t[0]), [to, setTo] = useState(t[1]), [tol, setTol] = useState(0.01), [poles, setPoles] = useState(6);
-  useEffect(() => { setAt(mid); setFrom(t[0]); setTo(t[1]); }, [id, t[0], t[1]]);
+  const mid = (t[0] + t[1]) / 2, domainKey = t.join(','), encodedId = encodeURIComponent(id);
+  const [atText, setAtText] = useDirectDraft(direct, id, `at-${domainKey}`, String(mid));
+  const [fromText, setFromText] = useDirectDraft(direct, id, `from-${domainKey}`, String(t[0]));
+  const [toText, setToText] = useDirectDraft(direct, id, `to-${domainKey}`, String(t[1]));
+  const [tolText, setTolText] = useDirectDraft(direct, id, 'knot-tolerance', '0.01');
+  const [polesText, setPolesText] = useDirectDraft(direct, id, 'refit-poles', '6');
+  const at = finiteParameter(atText);
+  const atInDomain = at !== null && at >= t[0] && at <= t[1];
+  const splitAllowed = at !== null && at > t[0] && at < t[1];
+  const from = finiteParameter(fromText), to = finiteParameter(toText);
+  const intervalFinite = from !== null && to !== null;
+  const tolValue = finiteParameter(tolText), tol = tolValue !== null && tolValue >= 0 ? tolValue : null;
+  const poles = finiteParameter(polesText);
+  const atErrorId = `direct-curve-at-${encodedId}`, splitErrorId = `direct-curve-split-${encodedId}`;
+  const intervalErrorId = `direct-curve-interval-${encodedId}`, tolErrorId = `direct-curve-tol-${encodedId}`, polesErrorId = `direct-curve-poles-${encodedId}`;
+  const knotRemoveBlocked = at === null || tol === null;
+  const knotRemoveDescribedBy = [
+    ...(at === null ? [atErrorId] : []),
+    ...(tol === null ? [tolErrorId] : []),
+  ].join(' ') || undefined;
   const g = geometryOf(direct, direct.objects.find(o => o.id === id)!);
   return <div className="render-section [&>[data-slot=button]]:self-start">
     <div className="kv">Degree <b>{g.kind === 'curve' ? g.degree : ''}</b></div>
@@ -134,8 +148,10 @@ function CurveTools({ id, direct, run, added }: { id: string; direct: DirectGeom
     <div className="kv">Length <b>{fmtNum(curveLength(direct, id), 4)} mm</b></div>
     {g.kind === 'curve' && (() => { const a = g.controlPoints[0], b = g.controlPoints[g.controlPoints.length - 1], chord = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), L = curveLength(direct, id);
       return <div className="kv">Chord <b>{fmtNum(chord, 4)} mm{chord > 1e-9 ? ` · length ${fmtNum(L / chord, 4)}×` : ' · closed'}</b></div>; })()}
-    <NumberField label="At t" value={at} onChange={setAt} />
-    <Analysis formatError={curveAnalysisError} run={() => {
+    {curveDraftInput({ label: 'At t', value: atText, onChange: setAtText, invalid: !atInDomain, errorId: atErrorId, min: t[0], max: t[1] })}
+    {!atInDomain && <span id={atErrorId} role="status" className="warn small">Enter a finite t from {t[0]} to {t[1]} (inclusive).</span>}
+    {atInDomain && !splitAllowed && <span id={splitErrorId} role="status" className="muted small">Split requires {t[0]} &lt; t &lt; {t[1]} (endpoints excluded).</span>}
+    {atInDomain && <Analysis formatError={curveAnalysisError} run={() => {
       const a = inspectCurvePoint(direct, id, at);
       const rows: [string, string][] = [
         ['Point', a.point.map(v => fmtNum(v, 3)).join(', ')],
@@ -143,21 +159,31 @@ function CurveTools({ id, direct, run, added }: { id: string; direct: DirectGeom
       ];
       if (a.tangentAngle !== null) rows.push(['Tangent angle', `${fmtNum(a.tangentAngle, 3)}°`]);
       return rows;
-    }} />
+    }} />}
     <div className="flex flex-wrap gap-1">
-      <Button variant="ghost" onClick={() => run(() => directOps.splitCurve(direct, id, at), added)}>Split</Button>
-      <Button variant="ghost" onClick={() => run(() => directOps.insertCurveKnot(direct, id, at))}>Insert knot</Button>
+      <Button variant="ghost" disabled={!splitAllowed} aria-describedby={!splitAllowed ? (!atInDomain ? atErrorId : splitErrorId) : undefined}
+        onClick={() => { if (splitAllowed && at !== null) run(() => directOps.splitCurve(direct, id, at), added); }}>Split</Button>
+      <Button variant="ghost" disabled={at === null} aria-describedby={at === null ? atErrorId : undefined}
+        onClick={() => { if (at !== null) run(() => directOps.insertCurveKnot(direct, id, at)); }}>Insert knot</Button>
       <Button variant="ghost" onClick={() => run(() => directOps.reverseCurve(direct, id), added)}>Reverse</Button>
       <Button variant="ghost" onClick={() => run(() => directOps.elevateCurveDegree(direct, id))}>Raise degree</Button>
     </div>
-    <NumberField label="From t" value={from} onChange={setFrom} />
-    <NumberField label="To t" value={to} onChange={setTo} />
-    <Button variant="ghost" onClick={() => run(() => directOps.curveInterval(direct, id, from, to))}>Trim to interval</Button>
+    {curveDraftInput({ label: 'From t', value: fromText, onChange: setFromText, invalid: from === null, errorId: intervalErrorId })}
+    {curveDraftInput({ label: 'To t', value: toText, onChange: setToText, invalid: to === null, errorId: intervalErrorId })}
+    {!intervalFinite && <span id={intervalErrorId} role="status" className="warn small">Enter finite values for From t and To t.</span>}
+    <Button variant="ghost" disabled={!intervalFinite} aria-describedby={!intervalFinite ? intervalErrorId : undefined}
+      onClick={() => { if (from !== null && to !== null) run(() => directOps.curveInterval(direct, id, from, to)); }}>Trim to interval</Button>
     <div className="card-title" style={{ marginTop: 8 }}>SIMPLIFY</div>
-    <NumberField label="Within mm" value={tol} onChange={setTol} />
-    <Button variant="ghost" aria-label="Remove the knot" title="Remove knot nearest t within tolerance" onClick={() => run(() => directOps.removeCurveKnot(direct, id, at, tol), added)}>Remove knot near t</Button>
-    <NumberField label="Poles" value={poles} onChange={setPoles} />
-    <Button variant="ghost" aria-label="Refit the curve" title="Least-squares cubic refit with given poles" onClick={() => run(() => directOps.refitCurve(direct, id, poles), added)}>Refit</Button>
+    {curveDraftInput({ label: 'Within mm', value: tolText, onChange: setTolText, invalid: tol === null, errorId: tolErrorId, min: 0 })}
+    {tol === null && <span id={tolErrorId} role="status" className="warn small">Enter a finite non-negative tolerance.</span>}
+    <Button variant="ghost" aria-label="Remove the knot" title="Remove knot nearest t within tolerance" disabled={knotRemoveBlocked}
+      aria-describedby={knotRemoveDescribedBy} onClick={() => { if (at !== null && tol !== null) run(() => directOps.removeCurveKnot(direct, id, at, tol)); }}>Remove knot near t</Button>
+    <Button variant="ghost" aria-label="Lower degree" title="Reduce curve degree by 1 within tolerance" disabled={tol === null}
+      aria-describedby={tol === null ? tolErrorId : undefined} onClick={() => { if (tol !== null) run(() => directOps.reduceCurveDegree(direct, id, tol)); }}>Lower degree</Button>
+    {curveDraftInput({ label: 'Poles', value: polesText, onChange: setPolesText, invalid: poles === null, errorId: polesErrorId })}
+    {poles === null && <span id={polesErrorId} role="status" className="warn small">Enter a finite pole count.</span>}
+    <Button variant="ghost" aria-label="Refit the curve" title="Least-squares cubic refit with given poles" disabled={poles === null}
+      aria-describedby={poles === null ? polesErrorId : undefined} onClick={() => { if (poles !== null) run(() => directOps.refitCurve(direct, id, poles), added); }}>Refit</Button>
     <Crossings id={id} direct={direct} />
   </div>;
 }
@@ -165,7 +191,7 @@ function CurveTools({ id, direct, run, added }: { id: string; direct: DirectGeom
 /** Where the curve crosses a plane square to X, Y or Z, at a value. */
 function Crossings({ id, direct }: { id: string; direct: DirectGeometry }) {
   const [axis, setAxis] = useState<'x' | 'y' | 'z'>('z'), [atText, setAtText] = useState('0');
-  const at = surfaceParameter(atText);
+  const at = finiteParameter(atText);
   const [read, setRead] = useState<{
     direct: DirectGeometry; id: string; axis: typeof axis; at: number;
     found: ReturnType<typeof curvePlaneCrossings> | null; note: string | null;
@@ -192,27 +218,30 @@ function Crossings({ id, direct }: { id: string; direct: DirectGeometry }) {
 }
 
 function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direct: DirectGeometry; run: Run; added: (n: DirectGeometry) => string[]; onThicken?(id: string, thickness: number, side: 'normal' | 'reverse' | 'both'): void }) {
-  const [wallText, setWallText] = useSurfaceDraft(direct, id, 'thickness', '2');
-  const wall = surfaceParameter(wallText), wallErrorId = `direct-thickness-${encodeURIComponent(id)}`;
+  const [wallText, setWallText] = useDirectDraft(direct, id, 'thickness', '2');
+  const wall = finiteParameter(wallText), wallErrorId = `direct-thickness-${encodeURIComponent(id)}`;
   const thickenScope = directThickenGuidance(direct.objects.find(o => o.id === id)!), thickenScopeId = `direct-thicken-scope-${encodeURIComponent(id)}`;
   const [wallSide, setWallSide] = useState<'normal' | 'reverse' | 'both'>('normal');
   const [edge, setEdge] = useState<'u-min' | 'u-max' | 'v-min' | 'v-max'>('u-max');
-  const [reachText, setReachText] = useSurfaceDraft(direct, id, 'extend-distance', '5');
-  const reachValue = surfaceParameter(reachText), reach = reachValue !== null && reachValue > 0 ? reachValue : null;
+  const [reachText, setReachText] = useDirectDraft(direct, id, 'extend-distance', '5');
+  const reachValue = finiteParameter(reachText), reach = reachValue !== null && reachValue > 0 ? reachValue : null;
   const reachErrorId = `direct-extend-distance-${encodeURIComponent(id)}`;
   const extendScope = directExtendGuidance(direct.objects.find(o => o.id === id)!), extendScopeId = `direct-extend-scope-${encodeURIComponent(id)}`;
   const extendDescription = [...(extendScope.blocked ? [extendScopeId] : []), ...(reach === null ? [reachErrorId] : [])].join(' ') || undefined;
   const dom = domainsOf(direct, id), u = dom.kind === 'surface' ? dom.u : [0, 1] as [number, number], v = dom.kind === 'surface' ? dom.v : [0, 1] as [number, number];
   const [axis, setAxis] = useState<'u' | 'v'>('u');
   const range = axis === 'u' ? u : v, mid = (range[0] + range[1]) / 2;
-  const [atText, setAtText] = useSurfaceDraft(direct, id, `split-${axis}-${range.join(',')}`, String(mid));
-  const at = surfaceParameter(atText), splitAllowed = at !== null && at > range[0] && at < range[1];
+  const [atText, setAtText] = useDirectDraft(direct, id, `split-${axis}-${range.join(',')}`, String(mid));
+  const at = finiteParameter(atText), splitAllowed = at !== null && at > range[0] && at < range[1];
+  const [tolText, setTolText] = useDirectDraft(direct, id, 'tol', '0.01');
+  const tolValue = finiteParameter(tolText), tol = tolValue !== null && tolValue >= 0 ? tolValue : null;
+  const tolErrorId = `direct-surface-tol-${encodeURIComponent(id)}`;
   const regionScope = `region-${u.join(',')}-${v.join(',')}`;
-  const uFrom = useSurfaceDraft(direct, id, `${regionScope}-u-from`, String(u[0]));
-  const uTo = useSurfaceDraft(direct, id, `${regionScope}-u-to`, String(u[1]));
-  const vFrom = useSurfaceDraft(direct, id, `${regionScope}-v-from`, String(v[0]));
-  const vTo = useSurfaceDraft(direct, id, `${regionScope}-v-to`, String(v[1]));
-  const regionDrafts = [uFrom, uTo, vFrom, vTo], box = regionDrafts.map(([value]) => surfaceParameter(value));
+  const uFrom = useDirectDraft(direct, id, `${regionScope}-u-from`, String(u[0]));
+  const uTo = useDirectDraft(direct, id, `${regionScope}-u-to`, String(u[1]));
+  const vFrom = useDirectDraft(direct, id, `${regionScope}-v-from`, String(v[0]));
+  const vTo = useDirectDraft(direct, id, `${regionScope}-v-to`, String(v[1]));
+  const regionDrafts = [uFrom, uTo, vFrom, vTo], box = regionDrafts.map(([value]) => finiteParameter(value));
   const regionFinite = box.every(value => value !== null), regionErrorId = `direct-region-${encodeURIComponent(id)}`;
   const g = geometryOf(direct, direct.objects.find(o => o.id === id)!), trims = direct.objects.find(o => o.id === id)?.trims?.length ?? 0;
   return <div className="render-section [&>[data-slot=button]]:self-start">
@@ -229,6 +258,17 @@ function SurfaceTools({ id, direct, run, added, onThicken }: { id: string; direc
       <Button variant="ghost" onClick={() => run(() => directOps.reverseSurface(direct, id, axis), added)}>Reverse</Button>
     </div>
     <SurfacePoint id={id} direct={direct} u={u} v={v} />
+    <div className="card-title" style={{ marginTop: 8 }}>SIMPLIFY</div>
+    {curveDraftInput({ label: 'Within mm', value: tolText, onChange: setTolText, invalid: tol === null, errorId: tolErrorId, min: 0 })}
+    {tol === null && <span id={tolErrorId} role="status" className="warn small">Enter a finite non-negative tolerance.</span>}
+    <div className="flex flex-wrap gap-1">
+      <Button variant="ghost" aria-label="Remove the surface knot" title={`Remove ${axis} knot nearest value within tolerance`}
+        disabled={at === null || tol === null} aria-describedby={tol === null ? tolErrorId : undefined}
+        onClick={() => { if (at !== null && tol !== null) run(() => directOps.removeSurfaceKnot(direct, id, axis, at, tol)); }}>{`Remove knot near ${axis}`}</Button>
+      <Button variant="ghost" aria-label="Lower surface degree" title={`Reduce surface ${axis} degree by 1 within tolerance`}
+        disabled={tol === null} aria-describedby={tol === null ? tolErrorId : undefined}
+        onClick={() => { if (tol !== null) run(() => directOps.reduceDegree(direct, id, axis, tol)); }}>Lower degree</Button>
+    </div>
     <div className="card-title" style={{ marginTop: 8 }}>EXTEND</div>
     <label className={FIELD}><span>Edge</span><NativeSelect className={CONTROL} aria-label="Extend edge" value={edge} onChange={e => setEdge(e.target.value as typeof edge)}>
       <option value="u-max">u end</option><option value="u-min">u start</option><option value="v-max">v end</option><option value="v-min">v start</option></NativeSelect></label>
@@ -271,8 +311,8 @@ function Analysis({ run, formatError }: { run(): [string, string][]; formatError
   return <>{rows.map(([k, v]) => <div key={k} className="kv">{k} <b>{v}</b></div>)}</>;
 }
 
-/** Raw surface parameters are owned by the selected geometry and its native domain. */
-function useSurfaceDraft(direct: DirectGeometry, id: string, scope: string, initial: string): [string, (text: string) => void] {
+/** Raw direct parameters are owned by the selected geometry and its native domain. */
+function useDirectDraft(direct: DirectGeometry, id: string, scope: string, initial: string): [string, (text: string) => void] {
   const key = JSON.stringify([id, scope]);
   const [draft, setDraft] = useState({ direct, key, text: initial });
   const current = draft.direct === direct && draft.key === key;
@@ -280,12 +320,12 @@ function useSurfaceDraft(direct: DirectGeometry, id: string, scope: string, init
   // Derive the reset value now, before an old measurement or action can render.
   return [current ? draft.text : initial, text => setDraft({ direct, key, text })];
 }
-const surfaceParameter = (text: string): number | null => text.trim() && Number.isFinite(Number(text)) ? Number(text) : null;
+const finiteParameter = (text: string): number | null => text.trim() && Number.isFinite(Number(text)) ? Number(text) : null;
 
 function SurfaceParameter({ label, axis, range, value, onChange, split = false, descriptionId }: {
   label: string; axis: 'u' | 'v'; range: [number, number]; value: string; onChange(text: string): void; split?: boolean; descriptionId: string;
 }) {
-  const number = surfaceParameter(value), invalid = number === null || (split ? number <= range[0] || number >= range[1] : number < range[0] || number > range[1]);
+  const number = finiteParameter(value), invalid = number === null || (split ? number <= range[0] || number >= range[1] : number < range[0] || number > range[1]);
   return <>
     <label className={FIELD}><span>{label}</span><Input type="number" step="any" className="w-24" aria-label={label} value={value} min={range[0]} max={range[1]}
       aria-invalid={invalid || undefined} aria-describedby={descriptionId} onChange={event => onChange(event.target.value)} /></label>
@@ -298,9 +338,9 @@ function SurfaceParameter({ label, axis, range, value, onChange, split = false, 
 /** A surface at (u, v): point, normal and curvatures, only inside its native domain. */
 function SurfacePoint({ id, direct, u, v }: { id: string; direct: DirectGeometry; u: [number, number]; v: [number, number] }) {
   const scope = `${u.join(',')}:${v.join(',')}`;
-  const [uText, setUText] = useSurfaceDraft(direct, id, `inspect-u-${scope}`, String((u[0] + u[1]) / 2));
-  const [vText, setVText] = useSurfaceDraft(direct, id, `inspect-v-${scope}`, String((v[0] + v[1]) / 2));
-  const atU = surfaceParameter(uText), atV = surfaceParameter(vText);
+  const [uText, setUText] = useDirectDraft(direct, id, `inspect-u-${scope}`, String((u[0] + u[1]) / 2));
+  const [vText, setVText] = useDirectDraft(direct, id, `inspect-v-${scope}`, String((v[0] + v[1]) / 2));
+  const atU = finiteParameter(uText), atV = finiteParameter(vText);
   const valid = atU !== null && atV !== null && atU >= u[0] && atU <= u[1] && atV >= v[0] && atV <= v[1];
   return <>
     <div className="card-title" style={{ marginTop: 8 }}>AT (U, V)</div>
@@ -311,7 +351,7 @@ function SurfacePoint({ id, direct, u, v }: { id: string; direct: DirectGeometry
 }
 
 function Rename({ direct, id, name, onRename }: { direct: DirectGeometry; id: string; name: string; onRename(n: string): void }) {
-  const [text, setText] = useSurfaceDraft(direct, id, 'object-name', name);
+  const [text, setText] = useDirectDraft(direct, id, 'object-name', name);
   return <label className={FIELD}><span>Name</span><Input className={CONTROL} aria-label="Object name" value={text} onChange={e => setText(e.target.value)}
     onBlur={() => { if (text.trim() && text.trim() !== name.trim()) onRename(text); }} onKeyDown={e => { if (e.key === 'Enter' && text.trim() && text.trim() !== name.trim()) onRename(text); }} /></label>;
 }
@@ -319,10 +359,10 @@ function Rename({ direct, id, name, onRename }: { direct: DirectGeometry; id: st
 /** Only Move owns these drafts; other transform controls keep their existing lifetime. */
 function DirectMoveControls({ direct, selected, onMove }: { direct: DirectGeometry; selected: readonly string[]; onMove(by: [number, number, number]): void }) {
   const owner = JSON.stringify([...selected].sort());
-  const x = useSurfaceDraft(direct, owner, 'move-x', '0');
-  const y = useSurfaceDraft(direct, owner, 'move-y', '0');
-  const z = useSurfaceDraft(direct, owner, 'move-z', '10');
-  const drafts = [x, y, z], values = drafts.map(([value]) => surfaceParameter(value));
+  const x = useDirectDraft(direct, owner, 'move-x', '0');
+  const y = useDirectDraft(direct, owner, 'move-y', '0');
+  const z = useDirectDraft(direct, owner, 'move-z', '10');
+  const drafts = [x, y, z], values = drafts.map(([value]) => finiteParameter(value));
   const finite = values.every(value => value !== null), errorId = 'direct-move-vector-error';
   return <>
     {(['ΔX', 'ΔY', 'ΔZ'] as const).map((label, i) => <label key={label} className={FIELD}><span>{label}</span><Input type="number" step="any" className="w-24" aria-label={label} value={drafts[i][0]}
@@ -340,14 +380,14 @@ type Ax = 'x' | 'y' | 'z';
 function Transform({ direct, selected, moveControls, onRotate, onScale, onDuplicate, onStretch, onShear }: { direct: DirectGeometry; selected: readonly string[]; moveControls: ReactNode; onRotate(axis: Ax, deg: number): void; onScale(k: number): void; onDuplicate(): void; onStretch(k: [number, number, number]): void; onShear(along: Ax, by: Ax, k: number): void }) {
   const [along, setAlong] = useState<Ax>('x'), [byAx, setByAx] = useState<Ax>('z');
   const owner = JSON.stringify([...selected].sort());
-  const angle = useSurfaceDraft(direct, owner, 'rotate-angle', '90');
-  const factor = useSurfaceDraft(direct, owner, 'scale-factor', '2');
-  const sx = useSurfaceDraft(direct, owner, 'stretch-x', '1');
-  const sy = useSurfaceDraft(direct, owner, 'stretch-y', '1');
-  const sz = useSurfaceDraft(direct, owner, 'stretch-z', '2');
-  const shear = useSurfaceDraft(direct, owner, 'shear-factor', '0.5');
-  const deg = surfaceParameter(angle[0]), k = surfaceParameter(factor[0]), sk = surfaceParameter(shear[0]);
-  const stretch = [sx, sy, sz], st = stretch.map(([raw]) => surfaceParameter(raw));
+  const angle = useDirectDraft(direct, owner, 'rotate-angle', '90');
+  const factor = useDirectDraft(direct, owner, 'scale-factor', '2');
+  const sx = useDirectDraft(direct, owner, 'stretch-x', '1');
+  const sy = useDirectDraft(direct, owner, 'stretch-y', '1');
+  const sz = useDirectDraft(direct, owner, 'stretch-z', '2');
+  const shear = useDirectDraft(direct, owner, 'shear-factor', '0.5');
+  const deg = finiteParameter(angle[0]), k = finiteParameter(factor[0]), sk = finiteParameter(shear[0]);
+  const stretch = [sx, sy, sz], st = stretch.map(([raw]) => finiteParameter(raw));
   const stretchFinite = st.every(value => value !== null);
   const axisPick = (label: string, v: Ax, set: (a: Ax) => void) => <label className={FIELD}><span>{label}</span><NativeSelect className={CONTROL} aria-label={label} value={v} onChange={e => set(e.target.value as Ax)}><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></NativeSelect></label>;
   const [axis, setAxis] = useState<'x' | 'y' | 'z'>('z');
@@ -375,7 +415,7 @@ function Transform({ direct, selected, moveControls, onRotate, onScale, onDuplic
 
 /** Local raw numeric display; operation-specific Model admission remains unchanged. */
 function TransformDraft({ label, draft, errorId }: { label: string; draft: [string, (text: string) => void]; errorId: string }) {
-  const invalid = surfaceParameter(draft[0]) === null;
+  const invalid = finiteParameter(draft[0]) === null;
   return <>
     <label className={FIELD}><span>{label}</span><Input type="number" step="any" className="w-24" aria-label={label} value={draft[0]} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} onChange={event => draft[1](event.target.value)} /></label>
     {invalid && <span id={errorId} role="status" className="warn small">Enter a finite value for {label}.</span>}

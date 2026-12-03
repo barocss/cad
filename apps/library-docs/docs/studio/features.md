@@ -257,9 +257,9 @@ says (see [Shop rows](/studio/rows)):
 
 ### Sheet metal
 
-- **Sheet plate** and **Sheet profile** start a sheet-metal part. **Flange** adds a bend along a straight edge,
+- **Sheet plate** and **Sheet profile** start a sheet-metal part. **Flange** adds a bend along a straight edge (with optional `cornerOverlap` `butt`/`partial`/`full`),
   **Path flange** sweeps a flange along connected lines and tangent arcs, **Bead** forms a stiffening rib along a
-  path on a planar sheet face, and **Corner relief** cuts a corner free.
+  path on a planar sheet face, **Perforate** punches hex, round, square, or slotted whole-hole arrays inside a planar sheet face or closed sketch boundary, and **Corner relief** cuts a corner free.
 - **The sheet's rules.** Each part carries its thickness, its bends' inner radius and its K-factor.
   - The prefilled rules (1.5 mm, R = T, K 0.5) are estimates, not material data, and their labels say so.
   - A bend table you load (the `bend` rows; see [Shop rows](/studio/rows)) gives each bend's K instead.

@@ -4,6 +4,7 @@ import { dropStaleMade, parentsOf } from '../doc/graph';
 import { featureId, nextSerial } from '../doc/ids';
 import type { ModelNode, NodeExtras, SketchNode, StudioDoc, TextNode } from '../doc/types';
 import { textDimension } from '../doc/validateHelpers';
+import { remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { refusal } from '../engine/refusal';
 import {
   explodeSketchNodeTexts,
@@ -158,8 +159,17 @@ export function explodeTextNodeInDoc(
     extrudeNode,
     ...shiftedTail,
   ]);
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: doc.nodes,
+    afterNodes: nextNodes,
+    mapIndex: old => (old >= targetIndex ? old + 1 : old),
+  });
+  if ('error' in remappedCanvases) throw refusal('BAD_REFERENCE', remappedCanvases.error);
+  const nextDoc: StudioDoc = remappedCanvases.changed && remappedCanvases.canvases !== undefined
+    ? { ...doc, nodes: nextNodes, canvases: remappedCanvases.canvases }
+    : { ...doc, nodes: nextNodes };
   return {
-    doc: { ...doc, nodes: nextNodes },
+    doc: nextDoc,
     sketchIndex: targetIndex,
     extrudeIndex: targetIndex + 1,
     explodedShapesCount: exploded.shapes.length,

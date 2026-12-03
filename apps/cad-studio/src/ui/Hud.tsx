@@ -21,11 +21,24 @@ import { REVOLVE_AXIS_EDIT } from '@barocss/cad-model/app/revolveAxisEdit';
 import { PLACE_ON_FACE } from '@barocss/cad-model/app/placeOnFaceCommand';
 import type { PlaceOnFaceHudActions } from '../app/usePlaceOnFaceController';
 import { useEffect, useRef, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { evaluateNumericExpressionDetailed, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { DimensionUnitKind } from '@barocss/cad-model/engine';
+import {
+  allocateNextDimensionSymbol,
+  unitKindForFieldMeta,
+  wouldReferenceCreateCycle,
+} from '../app/inlineDimensionHelper';
+import {
+  registerActiveExpressionEditor,
+  restoreInputCaret,
+  spliceTokenAtSelection,
+  type StagedDimensionPromotion,
+} from '../app/expressionReferenceBridge';
+import { evaluateExpressionDraft, activeHudExpressionDrafts, withHudExpressionDraft } from '../app/hudExpressionDraft';
+import { isExpressionText, isFeatureExpressionTriggerKey } from '../app/mathExpression';
 import { useStoreValue, type ValueStore } from '../state/valueStore';
 import type { Field, Values } from '@barocss/cad-model/app/commands';
 import { activeKey, awaitingMirrorPlane, currentIndependentExtrudePreview, extrudeJoinContext, selectedExtrudeJoin, type Active, type HudExpressionDraft } from '../app/commandState';
-import { activeHudExpressionDrafts, withHudExpressionDraft } from '../app/hudExpressionDraft';
 import { commandNumberRule, featureNumberBounds, featureNumberInvalid, featureNumberRange, filletSectionNumberProblem } from '../app/featureNumberInput';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -54,7 +67,16 @@ interface Props {
   extraParameters?: Readonly<Record<string, number>>;
   /** The running command (R1d): the HUD subscribes to it — its values, preview state and error — not the App. */
   store: ValueStore<Active | null>;
-  onChange(key: string, value: number | string, owner?: Active): void; onApply(owner: Active): void; onCancel(): void;
+  onChange(
+    key: string,
+    value: number | string,
+    owner?: Active,
+    binding?: {
+      expr?: string | null;
+      assignment?: { name: string; value: number; expr: string | null };
+      usedPromotions?: readonly StagedDimensionPromotion[];
+    } | null,
+  ): void; onApply(owner: Active): void; onCancel(): void;
   onExpressionDraft?(key: string, draft: HudExpressionDraft | null, owner: Active): void;
   onFilletType?(type: FilletType): void; onRadiusMode?(mode: RadiusMode): void;
   onRemoveFilletEdge?(owner: Active, edge: Active['ctx']['selection']['edges'][number]): void;
@@ -78,7 +100,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
   useEffect(() => { first.current?.focus(); if (first.current instanceof HTMLInputElement && first.current.type !== 'file') first.current.select(); }, [active?.cmd.id]);
   // (Ended before the App unmounts it.)
   if (!active) return null;
-  const exprDrafts = activeHudExpressionDrafts(active);
+  const exprDrafts = activeHudExpressionDrafts(active, extraParameters);
   const hasExprDraft = Object.keys(exprDrafts).length > 0;
   const hasVisibleExprError = Object.values(exprDrafts).some(entry => !!entry.error);
   const updateExprDraft = (key: string, draft: HudExpressionDraft | null) => {
@@ -158,11 +180,24 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
     const suggestion = independentOperation && value === 'new' && field.kind === 'choice'
       ? field.options.find(option => option.value.startsWith('join:'))?.label : undefined;
     const suggestionId = suggestion ? 'hud-extrude-join-suggestion' : undefined;
+    const pendingExprs: Record<string, string> = {};
+    const pendingParamVals: Record<string, number> = {};
+    for (const promo of active.pendingPromotions ?? []) pendingParamVals[promo.symbol] = promo.value;
+    for (const [k, entry] of Object.entries(active.pendingParameters ?? {})) {
+      pendingParamVals[k] = entry.value;
+      if (entry.expr) pendingExprs[k] = entry.expr;
+    }
+    const mergedExtraParams = extraParameters || Object.keys(pendingParamVals).length
+      ? { ...(extraParameters ?? {}), ...pendingParamVals }
+      : undefined;
     const fieldExpr = exprDrafts[field.key];
     const exprError = fieldExpr?.error ?? null;
     const exprErrorId = exprError ? `hud-expr-error-${field.key}` : undefined;
+    const exprUnit = field.kind === 'mm' ? ' mm' : field.kind === 'deg' ? '°' : '';
     const exprHint = fieldExpr && fieldExpr.ok && fieldExpr.value !== null
-      ? `= ${field.kind === 'count' ? Math.round(fieldExpr.value) : fieldExpr.value}${field.kind === 'mm' ? ' mm' : field.kind === 'deg' ? '°' : ''} · press Enter`
+      ? fieldExpr.assignment
+        ? `${fieldExpr.assignment.name} = ${field.kind === 'count' ? Math.round(fieldExpr.value) : fieldExpr.value}${exprUnit} · press Enter`
+        : `= ${field.kind === 'count' ? Math.round(fieldExpr.value) : fieldExpr.value}${exprUnit} · press Enter`
       : null;
     const exprHintId = exprHint ? `hud-expr-hint-${field.key}` : undefined;
     let control: ReactNode;
@@ -180,53 +215,84 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
     else if (field.kind === 'text') control = <Input className={FIELD} ref={ref} type="text" aria-label={field.label} data-key={field.key} data-kind="text" maxLength={field.maxLength} value={String(value ?? '')} onChange={changeValue} />;
     else if (field.kind === 'file') control = <span className="min-w-0"><Input className={FIELD} ref={ref} type="file" aria-label={field.label} data-key={field.key} accept={field.accept} disabled={!onFile} onChange={chooseFile} /><span className="muted small">{field.filename(value ?? '') ?? 'No file prepared'}</span></span>;
     else {
-      const docParams = extraParameters ? { ...active.ctx.doc.parameters, ...extraParameters } : active.ctx.doc.parameters;
+      const docParams = mergedExtraParams ? { ...active.ctx.doc.parameters, ...mergedExtraParams } : active.ctx.doc.parameters;
       const paramNames = Object.keys(docParams);
       const editingExpr = !!fieldExpr;
-      const commitExpression = (raw: string) => {
-        const evaluated = evaluateNumericExpressionDetailed(raw, docParams);
-        if (!evaluated.ok) {
-          updateExprDraft(field.key, { text: raw, attempted: true });
+      const unitKind = unitKindForFieldMeta(field);
+      const committedBinding = active.fieldExprBindings?.[field.key] ?? null;
+      const commitExpression = (raw: string, draftPromotions?: readonly StagedDimensionPromotion[]) => {
+        const evaluated = evaluateExpressionDraft(
+          { text: raw, attempted: true, ...(draftPromotions ? { promotions: draftPromotions } : {}) },
+          active.ctx.doc,
+          { unitKind, extraParameters: mergedExtraParams, extraExpressions: pendingExprs },
+        );
+        if (!evaluated.ok || evaluated.value === null) {
+          updateExprDraft(field.key, {
+            text: raw,
+            attempted: true,
+            ...(draftPromotions ? { promotions: draftPromotions } : {}),
+          });
           return;
         }
-        onChange(field.key, field.kind === 'count' ? Math.round(evaluated.value) : evaluated.value, active);
+        const nextVal = field.kind === 'count' ? Math.round(evaluated.value) : evaluated.value;
+        onChange(
+          field.key,
+          nextVal,
+          active,
+          evaluated.assignment
+            ? { assignment: evaluated.assignment, expr: evaluated.assignment.name, usedPromotions: evaluated.usedPromotions }
+            : evaluated.boundExpr
+              ? { expr: evaluated.boundExpr, usedPromotions: evaluated.usedPromotions }
+              : { expr: null },
+        );
         if (store.get()?.exprDrafts?.[field.key]) updateExprDraft(field.key, null);
       };
       const onNumberKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
-        if (isExpressionTriggerKey(event.key)) {
+        const rawCur = String(value ?? '');
+        if (isFeatureExpressionTriggerKey(event.key, rawCur, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)) {
           event.preventDefault();
-          const base = event.key === '=' ? '' : String(value ?? '');
+          const base = event.key === '=' || /^[A-Za-z_]$/.test(event.key) ? '' : rawCur;
           updateExprDraft(field.key, { text: base + event.key });
         }
       };
       control = <span className="num"><span className="num-box">{editingExpr
-        ? <Input className={FIELD + ' pr-7!'} ref={ref} autoFocus type="text" inputMode="text" aria-label={field.label} aria-invalid={exprError ? true : undefined} aria-describedby={exprErrorId ?? exprHintId} data-key={field.key} data-kind={field.kind} data-expression-input="true" value={fieldExpr.draft.text}
-            onChange={e => updateExprDraft(field.key, { text: e.target.value })}
-            onBlur={() => commitExpression(fieldExpr.draft.text)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitExpression(fieldExpr.draft.text); }
-              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); updateExprDraft(field.key, null); }
-            }} />
+        ? <HudExprInput
+            inputRef={ref}
+            field={field}
+            doc={active.ctx.doc}
+            unitKind={unitKind}
+            draft={fieldExpr.draft}
+            exprError={exprError}
+            exprErrorId={exprErrorId}
+            exprHintId={exprHintId}
+            onUpdateDraft={next => updateExprDraft(field.key, next)}
+            onCommit={(raw, promos) => commitExpression(raw, promos)}
+          />
         : <Input className={FIELD + ' pr-7!'} ref={element => { if (ref) ref(element); element?.setCustomValidity(interiorProblem ?? ((radiusField || numberRule === 'scale-factor' || numberRule === 'open-unit' || numberRule === 'draft-angle' || numberRule === 'chamfer-angle' || active.cmd.id === 'chamfer' && numberRule === 'positive') && invalidNumber ? featureNumberRange(numberRule) + '.' : '')); }} type="number" aria-label={field.label} aria-invalid={invalidCount || invalidNumber || !!collapseError || !!interiorProblem || undefined} aria-describedby={[rangeId, interiorProblem ? interiorId : undefined, collapseError ? collapseId : undefined].filter(Boolean).join(' ') || undefined} data-key={field.key} data-kind={field.kind} step={field.kind === 'count' ? 1 : 'any'} min={numberRule === 'nonzero' ? undefined : bounds.min ?? field.min} max={bounds.max ?? field.max} value={String(value ?? '')} onChange={changeValue} onKeyDown={onNumberKeyDown}
             onPaste={e => {
               const pasted = e.clipboardData.getData('text');
               if (!isExpressionText(pasted)) return;
               e.preventDefault();
-              const evaluated = evaluateNumericExpressionDetailed(pasted, docParams);
-              if (evaluated.ok) {
-                onChange(field.key, field.kind === 'count' ? Math.round(evaluated.value) : evaluated.value, active);
-              } else {
-                updateExprDraft(field.key, { text: pasted, attempted: true });
-              }
+              commitExpression(pasted);
             }} />}
         {field.kind === 'mm' && <em>mm</em>}{field.kind === 'deg' && <em>°</em>}{field.kind === 'ratio' && numberRule !== 'open-unit' && <em>×</em>}</span>
-        {paramNames.length > 0 && <select className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill value from a named parameter" value=""
+        {!editingExpr && committedBinding && (
+          <button
+            type="button"
+            className="text-[10px] font-mono text-primary hover:underline ml-0.5 shrink-0"
+            title={`Edit expression binding (${committedBinding})`}
+            onClick={() => updateExprDraft(field.key, { text: committedBinding })}
+          >
+            ={committedBinding}
+          </button>
+        )}
+        {paramNames.length > 0 && <select className="param-bind" aria-label={`${field.label} parameter`} data-tip="Use parameter" data-tip-desc="Fill or bind a parameter" value=""
           onChange={e => {
             const name = e.target.value;
             if (!name || !Object.hasOwn(docParams, name)) return;
             const pv = docParams[name];
-            if (Number.isFinite(pv)) onChange(field.key, field.kind === 'count' ? Math.round(pv) : pv, active);
+            if (Number.isFinite(pv)) onChange(field.key, field.kind === 'count' ? Math.round(pv) : pv, active, { expr: name });
           }}>
           <option value="">ƒ</option>{paramNames.map(n => <option key={n} value={n}>{n} ({docParams[n]})</option>)}
         </select>}</span>;
@@ -364,5 +430,108 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
         <Button variant="default" disabled={applyBlocked} onClick={() => { if (!applyBlocked) onApply(active); }}>Apply</Button>
       </div>
     </div>
+  );
+}
+
+interface HudExprInputProps {
+  inputRef?: (el: HTMLInputElement | HTMLSelectElement | null) => void;
+  field: Field;
+  doc: StudioDoc;
+  unitKind: DimensionUnitKind;
+  draft: HudExpressionDraft;
+  exprError: string | null;
+  exprErrorId: string | undefined;
+  exprHintId: string | undefined;
+  onUpdateDraft: (next: HudExpressionDraft | null) => void;
+  onCommit: (raw: string, promos?: readonly StagedDimensionPromotion[]) => void;
+}
+
+function HudExprInput({
+  inputRef,
+  field,
+  doc,
+  unitKind,
+  draft,
+  exprError,
+  exprErrorId,
+  exprHintId,
+  onUpdateDraft,
+  onCommit,
+}: HudExprInputProps) {
+  const localRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    const editorId = `hud:${field.key}`;
+    return registerActiveExpressionEditor({
+      editorId,
+      editingSourceId: null,
+      targetParameterName: null,
+      targetUnitKind: unitKind,
+      getInput: () => localRef.current,
+      isCycleDependency: (symbol, deps) => wouldReferenceCreateCycle(doc, null, symbol, deps),
+      resolveOrAllocateSymbol: source => {
+        const existing = draftRef.current.promotions?.find(p => p.sourceId === source.sourceId);
+        if (existing) return existing.symbol;
+        const map = new Map((draftRef.current.promotions ?? []).map(p => [p.symbol, p]));
+        return allocateNextDimensionSymbol(doc, map);
+      },
+      insertReference: (token, promotion) => {
+        const el = localRef.current;
+        const currentText = draftRef.current.text;
+        const { nextText, nextCaret } = spliceTokenAtSelection(
+          currentText,
+          el?.selectionStart ?? currentText.length,
+          el?.selectionEnd ?? currentText.length,
+          token,
+        );
+        const nextPromos = promotion
+          ? [...(draftRef.current.promotions ?? []).filter(p => p.symbol !== promotion.symbol), promotion]
+          : draftRef.current.promotions;
+        onUpdateDraft({
+          ...draftRef.current,
+          text: nextText,
+          ...(nextPromos?.length ? { promotions: nextPromos } : {}),
+        });
+        restoreInputCaret(el, nextCaret);
+      },
+      reportError: () => {
+        onUpdateDraft({ ...draftRef.current, attempted: true });
+      },
+    });
+  }, [field.key, unitKind, doc, onUpdateDraft]);
+
+  return (
+    <Input
+      className={FIELD + ' pr-7!'}
+      ref={el => {
+        localRef.current = el;
+        if (inputRef) inputRef(el);
+      }}
+      autoFocus
+      type="text"
+      inputMode="text"
+      aria-label={field.label}
+      aria-invalid={exprError ? true : undefined}
+      aria-describedby={exprErrorId ?? exprHintId}
+      data-key={field.key}
+      data-kind={field.kind}
+      data-expression-input="true"
+      value={draft.text}
+      onChange={e => onUpdateDraft({ ...draft, text: e.target.value })}
+      onBlur={() => onCommit(draft.text, draft.promotions)}
+      onKeyDown={e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          onCommit(draft.text, draft.promotions);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onUpdateDraft(null);
+        }
+      }}
+    />
   );
 }

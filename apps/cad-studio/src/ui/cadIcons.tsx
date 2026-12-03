@@ -115,6 +115,7 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   // A 2D curve projected onto a curved surface wall as a highlighted 3D curve.
   'cad-project-curve': <>{cylinder(0.5, 0.5, -0.05, 0.95)}{ghost('M5.5 4.8h13')}{arrow([12, 5.2], [12, 9.6])}{ac('M5.4 12.8c3.2 4.2 10 4.2 13.2 0')}{dots([[5.4, 12.8], [18.6, 12.8]])}</>,
   'cad-surface-emboss': <>{cylinder(0.5, 0.5, -0.05, 0.95)}{ghost('M6 4.8h12')}{arrow([12, 5.0], [12, 9.0])}{ac('M6.8 11.4c2.8 3.2 7.6 3.2 10.4 0v2.6c-2.8 3.2-7.6 3.2-10.4 0z')}</>,
+  'cad-cell-grid': <>{face('M4.5 5.5h15v13h-15z', 0)}{ac('M8.5 8.5l2 2-2 2-2-2zM15.5 8.5l2 2-2 2-2-2zM8.5 13.5l2 2-2 2-2-2zM15.5 13.5l2 2-2 2-2-2z')}</>,
   // A pencil changes an edge of existing solid geometry.
   'cad-edit': <><g transform="translate(-3 5) scale(.72)">{block(0, 0, 0, 1, 1, 1)}</g>{face('M10.3 14.4l7.9-7.9 3 3-7.9 7.9-4.1 1.1z', 0, true)}{ac('M10.3 14.4l7.9-7.9 3 3-7.9 7.9-4.1 1.1z')}{line('M16.8 7.9l3 3M10.3 14.4l3 3')}</>,
   // A flat outlined glyph on a baseline, drawn as paths instead of a font.
@@ -252,6 +253,8 @@ export const CAD_ICONS: Record<string, ReactNode> = {
   'cad-sheet-path-flange': <>{face(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]), TONE.top)}{line(isoPath([[0.05, 0.1, 0.15], [0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.15, 0.95, 0.15]]))}{face(isoPath([[0.65, 0.1, 0.15], [0.95, 0.45, 0.15], [0.95, 0.45, 0.72], [0.65, 0.1, 0.72]]), 0, true)}{face(isoPath([[0.95, 0.45, 0.15], [0.95, 0.95, 0.15], [0.95, 0.95, 0.72], [0.95, 0.45, 0.72]]), 0, true)}{ac(isoPath([[0.65, 0.1, 0.15], [0.65, 0.1, 0.72], [0.95, 0.45, 0.72], [0.95, 0.95, 0.72], [0.95, 0.95, 0.15]], false))}</>,
   // Formed stiffening bead raised on a sheet metal plate.
   'cad-sheet-bead': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{face(isoPath([[0.22, 0.36, 0.34], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.22, 0.64, 0.34]]), TONE.right)}{face(isoPath([[0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.72, 0.58, 0.56], [0.28, 0.58, 0.56]]), 0, true)}{ac(isoPath([[0.22, 0.36, 0.34], [0.28, 0.42, 0.56], [0.72, 0.42, 0.56], [0.78, 0.36, 0.34], [0.78, 0.64, 0.34], [0.72, 0.58, 0.56], [0.72, 0.42, 0.56]], false))}</>,
+  // Sketch-bounded perforation pattern punched through a sheet metal face.
+  'cad-sheet-perforate': <>{prism([[0, 0.2], [1, 0.2], [1, 0.34], [0, 0.34]], 0, 1)}{ac(isoPath([[0.16, 0.2, 0.34], [0.84, 0.2, 0.34], [0.84, 0.8, 0.34], [0.16, 0.8, 0.34]], true))}{face(isoPath([[0.26, 0.32, 0.34], [0.42, 0.32, 0.34], [0.42, 0.46, 0.34], [0.26, 0.46, 0.34]]), 0, true)}{face(isoPath([[0.58, 0.32, 0.34], [0.74, 0.32, 0.34], [0.74, 0.46, 0.34], [0.58, 0.46, 0.34]]), 0, true)}{face(isoPath([[0.26, 0.56, 0.34], [0.42, 0.56, 0.34], [0.42, 0.7, 0.34], [0.26, 0.7, 0.34]]), 0, true)}{face(isoPath([[0.58, 0.56, 0.34], [0.74, 0.56, 0.34], [0.74, 0.7, 0.34], [0.58, 0.7, 0.34]]), 0, true)}</>,
   // A plate with its corner cut away in the accent colour.
   'cad-sheet-corner': <>{prism([[0, 0.3], [0.62, 0.3], [0.62, 0.44], [0, 0.44]], 0, 1)}{prism([[0.62, 0.3], [1, 0.3], [1, 0.44], [0.62, 0.44]], 0.38, 1)}{face(isoPath([[0.62, 0, 0.44], [1, 0, 0.44], [1, 0.38, 0.44], [0.62, 0.38, 0.44]]), 0, true)}</>,
   // Tab & Slot joinery: base plate with two accent slots and mating vertical wall with tabs above.

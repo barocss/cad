@@ -70,9 +70,30 @@ interface EndAt { at: XY; ref: DimPoint; visible: boolean; faces: string[] }
 // (O148 X2: in a section, the plane's own cut face — `section<k>.cut…` — is left out: an edge of the seat's floor and the cut is the seat's.)
 const SECTION_CUT = /^section(\d+|_[A-Za-z0-9_-]+)\.cut(\.|$)/;
 const facesOfEdge = (name: string) => name.split('|').map(f => f.replace(/~sil\d*$/, '').replace(/(#\d+)+$/, '')).filter(f => !SECTION_CUT.test(f));
+const visibleEndPoints = (e: BrepProjection['edges'][number]): readonly (readonly [number, number])[] => {
+  const pts: (readonly [number, number])[] = [];
+  for (const piece of e.pieces) {
+    if (!piece.visible) continue;
+    const c = piece.curve;
+    if (c.kind === 'line') pts.push(c.a, c.b);
+    else if (c.kind === 'polyline') {
+      if (c.points.length) pts.push(c.points[0], c.points[c.points.length - 1]);
+    } else {
+      for (const t of [c.t0, c.t1]) pts.push([c.center[0] + c.u[0] * Math.cos(t) + c.v[0] * Math.sin(t), c.center[1] + c.u[1] * Math.cos(t) + c.v[1] * Math.sin(t)]);
+    }
+  }
+  return pts;
+};
 function endsOf(pr: BrepProjection): EndAt[] {
   const out: EndAt[] = [];
-  for (const e of pr.edges) if (e.ends) { const faces = facesOfEdge(e.name), visible = e.pieces.some(p => p.visible); for (const p of e.ends) out.push({ at: inViewOf(pr, p), ref: { edge: e.name, at: 'end', near: [p[0], p[1], p[2]] }, visible, faces }); }
+  for (const e of pr.edges) if (e.ends) {
+    const faces = facesOfEdge(e.name), visPts = visibleEndPoints(e);
+    for (const p of e.ends) {
+      const at = inViewOf(pr, p);
+      const visible = visPts.some(q => Math.hypot(q[0] - at[0], q[1] - at[1]) <= 1e-5);
+      out.push({ at, ref: { edge: e.name, at: 'end', near: [p[0], p[1], p[2]] }, visible, faces });
+    }
+  }
   return out;
 }
 const inViewOf = (pr: BrepProjection, p: readonly number[]): XY => [p[0] * pr.right[0] + p[1] * pr.right[1] + p[2] * pr.right[2], p[0] * pr.up[0] + p[1] * pr.up[1] + p[2] * pr.up[2]];

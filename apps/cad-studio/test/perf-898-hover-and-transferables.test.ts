@@ -9,7 +9,7 @@ import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
 import { CLEARANCE_MAP_VERSION } from '@barocss/cad-model/team/clearanceMap';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { GpuRenderer } from '../src/viewport/gpuRenderer';
-import type { ViewState } from '../src/viewport/viewportSceneShared';
+import type { CanvasVisual, ViewState } from '../src/viewport/viewportSceneShared';
 import { sameJsonValue, toleranceStackKey } from '../src/ui/drawing/workspaceTypes';
 import type { ClearanceDisplay } from '../src/viewport/clearanceDisplay';
 import {
@@ -82,7 +82,8 @@ function createHarness() {
   };
   const api = new (GpuRenderer as unknown as new (canvas: unknown, viewer: unknown) => GpuRenderer)({}, viewer);
   type BodyInternal = { surface: RecordedMesh; edges: RecordedMesh | null; highlights: RecordedMesh[]; geometries: RecordedGeometry[] };
-  const internal = api as unknown as { bodies: BodyInternal[]; updateSilhouettes(): void };
+  type CanvasInternal = { id: string; mesh: RecordedMesh; outline: RecordedMesh };
+  const internal = api as unknown as { bodies: BodyInternal[]; canvasEntries: CanvasInternal[]; updateSilhouettes(): void };
   return { api, meshes, geometries, internal };
 }
 
@@ -144,8 +145,10 @@ function withNoJsonStringify<T>(fn: () => T): T {
 test('perf #898: gpuRenderer.ts and DrawingWorkspace.tsx contain zero JSON.stringify calls', () => {
   const root = process.cwd();
   const gpuSrc = readFileSync(join(root, 'src/viewport/gpuRenderer.ts'), 'utf8');
+  const sharedSrc = readFileSync(join(root, 'src/viewport/viewportSceneShared.ts'), 'utf8');
   const drawingSrc = readFileSync(join(root, 'src/ui/DrawingWorkspace.tsx'), 'utf8');
   assert.equal(/\bJSON\.stringify\b/.test(gpuSrc), false, 'gpuRenderer.ts must not call JSON.stringify');
+  assert.equal(/\bJSON\.stringify\s*\(/.test(sharedSrc), false, 'viewportSceneShared.ts must not call JSON.stringify');
   assert.equal(/\bJSON\.stringify\b/.test(drawingSrc), false, 'DrawingWorkspace.tsx must not call JSON.stringify');
 });
 
@@ -218,6 +221,108 @@ test('perf #898: GpuRenderer reuses edge highlight GPU buffers across face hover
   h.api.setState(baseView());
   assert.ok(preClearGeos.every(g => g.disposed === 1));
   assert.equal(h.internal.bodies[0].highlights.length, 0);
+});
+
+test('perf #898 / #1420: GpuRenderer.setCanvases reuses quad geometry without JSON.stringify and invalidates on any geometry change', () => {
+  const h = createHarness();
+  const makeCanvas = (overrides: Partial<CanvasVisual> = {}): CanvasVisual => ({
+    id: 'canvas-1',
+    blob: 'missing-in-test-blob',
+    mimeType: 'image/png',
+    widthPx: 400,
+    heightPx: 240,
+    resolvedPlane: {
+      origin: [0, 0, 0],
+      normal: [0, 0, 1],
+      xAxis: [1, 0, 0],
+    },
+    offsetX: 10,
+    offsetY: -5,
+    rotationDeg: 15,
+    scale: 0.25,
+    opacity: 0.75,
+    ...overrides,
+  });
+
+  withNoJsonStringify(() => {
+    const initial = makeCanvas();
+    h.api.setCanvases([initial]);
+    assert.equal(h.internal.canvasEntries.length, 1);
+    const firstEntry = h.internal.canvasEntries[0];
+    const firstMesh = firstEntry.mesh;
+    const firstOutline = firstEntry.outline;
+
+    // Non-geometry updates (opacity, selected, fresh resolvedPlane arrays, undefined vs false flip flags) reuse geometry.
+    h.api.setCanvases([
+      makeCanvas({
+        opacity: 0.4,
+        selected: true,
+        flipX: false,
+        flipY: false,
+        resolvedPlane: { origin: [-0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      }),
+    ]);
+    assert.equal(h.internal.canvasEntries.length, 1);
+    assert.equal(h.internal.canvasEntries[0].mesh, firstMesh);
+    assert.equal(h.internal.canvasEntries[0].outline, firstOutline);
+    assert.equal(firstMesh.removed, 0);
+    assert.equal(firstMesh.geometry.disposed, 0);
+    assert.equal(firstOutline.removed, 0);
+    assert.equal(firstOutline.geometry.disposed, 0);
+    assert.equal(firstOutline.material.color, '#4ea6ff');
+
+    // Mutating the caller's resolvedPlane tuple in place still invalidates because snapshots store scalars by value.
+    initial.resolvedPlane.origin[0] = 5;
+    h.api.setCanvases([initial]);
+    assert.equal(firstMesh.removed, 1);
+    assert.equal(firstMesh.geometry.disposed, 1);
+    assert.equal(firstOutline.removed, 1);
+    assert.equal(firstOutline.geometry.disposed, 1);
+    assert.notEqual(h.internal.canvasEntries[0].mesh, firstMesh);
+
+    // Every individual geometry field delta from a known baseline invalidates and disposes the previous quad cleanly.
+    const baseline = makeCanvas();
+    const singleFieldDeltas: CanvasVisual[] = [
+      makeCanvas({ resolvedPlane: { origin: [1, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 1, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [1, 0, 1], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [0, 0, 2], xAxis: [1, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [2, 0, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [0, 1, 0] } }),
+      makeCanvas({ resolvedPlane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 1] } }),
+      makeCanvas({ widthPx: 401 }),
+      makeCanvas({ heightPx: 241 }),
+      makeCanvas({ offsetX: 11 }),
+      makeCanvas({ offsetY: -4 }),
+      makeCanvas({ rotationDeg: 16 }),
+      makeCanvas({ scale: 0.3 }),
+      makeCanvas({ flipX: true }),
+      makeCanvas({ flipY: true }),
+    ];
+    for (const mutated of singleFieldDeltas) {
+      h.api.setCanvases([baseline]);
+      const prev = h.internal.canvasEntries[0];
+      h.api.setCanvases([mutated]);
+      const curr = h.internal.canvasEntries[0];
+      assert.notEqual(curr.mesh, prev.mesh, 'geometry delta must rebuild canvas mesh');
+      assert.notEqual(curr.outline, prev.outline, 'geometry delta must rebuild canvas outline');
+      assert.equal(prev.mesh.removed, 1);
+      assert.equal(prev.mesh.geometry.disposed, 1);
+      assert.equal(prev.outline.removed, 1);
+      assert.equal(prev.outline.geometry.disposed, 1);
+    }
+
+    // Clearing removes and disposes active canvas meshes cleanly.
+    const active = h.internal.canvasEntries[0];
+    h.api.setCanvases(null);
+    assert.equal(h.internal.canvasEntries.length, 0);
+    assert.equal(active.mesh.removed, 1);
+    assert.equal(active.mesh.geometry.disposed, 1);
+    assert.equal(active.outline.removed, 1);
+    assert.equal(active.outline.geometry.disposed, 1);
+  });
 });
 
 // ---- 2. DrawingWorkspace structural equality & stable key tests ----

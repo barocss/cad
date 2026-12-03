@@ -172,3 +172,19 @@ test('three original fonts match independent filled area, topology, and advances
     }
   }
 });
+
+test('buildFontProfiles is invariant across Hangul NFC/NFD while preserving missing-glyph errors and singletons', () => {
+  const root = resolve(import.meta.dirname, '../../../apps/cad-studio/test/fixtures/fonts');
+  for (const file of ['nanum-gothic/NanumGothic-Regular.ttf', 'nanum-myeongjo/NanumMyeongjo-Regular.ttf']) {
+    const font = readTrueTypeFont(new Uint8Array(readFileSync(resolve(root, file))));
+    const nfc = buildFontProfiles(font, '한글', { size: 14, tolerance: 0.02 });
+    const nfd = buildFontProfiles(font, '한글'.normalize('NFD'), { size: 14, tolerance: 0.02 });
+    assert.deepEqual(nfd, nfc, `${file}: NFD matches NFC`);
+    assert.deepEqual(
+      buildFontProfiles(font, '\uac00\u11ab', { size: 14, tolerance: 0.02 }),
+      buildFontProfiles(font, '간', { size: 14, tolerance: 0.02 }),
+    );
+    assert.throws(() => buildFontProfiles(font, '\u1112', { size: 14, tolerance: 0.02 }), { code: 'TTF_MISSING_GLYPH' });
+    assert.ok(buildFontProfiles(font, '\u2126', { size: 14, tolerance: 0.02 }).glyphs[0].components.length >= 1);
+  }
+});

@@ -15,6 +15,7 @@ import type { BodyResult, EvalResult } from './evaluate';
 import type { Signature, Vec3 } from '../doc/refTypes';
 export type { Signature };
 import { splitShellFaceChecker } from './splitShellFace';
+import { isShellKind, isShellNode } from './shellCornerPolicy';
 import { hasUntaggedSketchSegmentCountChange, resolveRematchViaLineage, toStoredSig, type StoredSig } from './lineageResolve';
 
 export interface Rematch { node: number; from: string; to: string }
@@ -25,7 +26,7 @@ export const SAME_DIRECTION = Math.cos(Math.PI / 180);
 export const CLEARLY_NEARER = 2;
 
 const named = (n: ModelNode): { key: 'edges' | 'open' | 'faces'; edge: boolean } | null =>
-  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' || (n.kind === 'sheet-path-flange' && n.parent && n.edges?.length) ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : n.kind === 'shell' ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'profile-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' ? { key: 'faces', edge: false } : null;
+  n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' || (n.kind === 'sheet-path-flange' && n.parent && n.edges?.length) ? { key: 'edges', edge: true } : n.kind === 'dogbone' ? (n.edges?.length ? { key: 'edges', edge: true } : n.faces?.length ? { key: 'faces', edge: false } : null) : isShellKind(n.kind) ? { key: 'open', edge: false } : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'text-relief' || n.kind === 'profile-relief' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' ? { key: 'faces', edge: false } : null;
 
 /** Face and edge signatures by name. The planar mode keeps only unmerged native faces. */
 export function signaturesOf(body: BodyResult, nativeFaces: boolean | 'plane' | 'individual' = false): { faces: Map<string, Signature>; edges: Map<string, Signature> } {
@@ -69,7 +70,7 @@ export function isSplitCapFace(nodes: readonly ModelNode[], name: string): boole
 
 /** Count distinct display faces for a direct Shell opening. Native evaluation checks the actual B-rep members. */
 export function hasSplitShellCapAmbiguity(nodes: readonly ModelNode[], node: ModelNode, body: BodyResult, name: string): boolean {
-  if (node.kind !== 'shell' || (node.parent.side !== 'negative' && node.parent.side !== 'positive') ||
+  if (!isShellNode(node) || (node.parent.side !== 'negative' && node.parent.side !== 'positive') ||
       !isSplitCapFace(nodes, name) || !/\.cut\.(?:side[0-3]|top|bottom)$/.test(name) ||
       !name.startsWith(featureId(nodes, node.parent.node) + '.cut.')) return false;
   return body.mesh.faces.filter(face => face.name.split('+').some(member => member.replace(/#\d+$/, '') === name)).length > 1;

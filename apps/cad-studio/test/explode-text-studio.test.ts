@@ -4,7 +4,13 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { commands, type Ctx } from '@barocss/cad-model/app';
 import { emptyDoc, pinBlobs } from '@barocss/cad-model/doc';
-import { createSketchTextShape, explodeSketchDraftText, xyPlane, type SketchState } from '@barocss/cad-model/sketch';
+import {
+  createSketchTextShape,
+  explodeSketchDraftText,
+  textShapePreviewOutlines,
+  xyPlane,
+  type SketchState,
+} from '@barocss/cad-model/sketch';
 import { FontUpload } from '../src/app/fontUpload';
 import { TOOLS, switchTool } from '../src/app/sketchControls';
 import { createDraftHistory, draftHistoryState, restoreDraftHistory } from '../src/sketch/draftHistory';
@@ -88,4 +94,41 @@ test('Studio DraftHistory restores sketch text entity from exploded curves in a 
   const redone = restoreDraftHistory(undone, redoTarget);
   assert.equal(redone.shape?.kind, 'polygon');
   assert.equal(redone.done?.length, exploded.shapes.length - 1);
+});
+
+test('Studio DraftHistory and preview treat Korean NFD identically to NFC and restore original NFD text on one-step undo', async t => {
+  const bytes = new Uint8Array(readFileSync(resolve(import.meta.dirname, 'fixtures/fonts/nanum-gothic/NanumGothic-Regular.ttf')));
+  const uploader = new FontUpload();
+  const font = await uploader.load({}, {
+    name: 'NanumGothic-Regular.ttf',
+    size: bytes.byteLength,
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  });
+  assert.ok(font, 'Nanum Gothic fixture loaded');
+  t.after(() => uploader.sync(null));
+
+  const nfc = '한글';
+  const nfd = nfc.normalize('NFD');
+  const nfcShape = createSketchTextShape({ text: nfc, font, size: 14, at: [8, 12], tolerance: 0.02 });
+  const nfdShape = createSketchTextShape({ text: nfd, font, size: 14, at: [8, 12], tolerance: 0.02 });
+  assert.deepEqual(textShapePreviewOutlines(nfdShape), textShapePreviewOutlines(nfcShape));
+
+  const doc = emptyDoc();
+  const nfcExploded = explodeSketchDraftText({ tool: 'text', shape: nfcShape, done: [], plane: xyPlane() });
+  const beforeNfd: SketchState = { tool: 'text', shape: nfdShape, done: [], plane: xyPlane() };
+  const nfdExploded = explodeSketchDraftText(beforeNfd);
+  assert.ok(!('error' in nfcExploded) && !('error' in nfdExploded));
+  assert.deepEqual(nfdExploded.shapes, nfcExploded.shapes);
+  assert.deepEqual(nfdExploded.cubicCurves, nfcExploded.cubicCurves);
+
+  const afterNfd: SketchState = { ...nfdExploded.state, tool: 'select', picked: [], editDim: null };
+  const history = createDraftHistory();
+  history.push(draftHistoryState(doc, beforeNfd), draftHistoryState(doc, afterNfd));
+  const undoTarget = history.undo(draftHistoryState(doc, afterNfd));
+  assert.ok(undoTarget);
+  const undone = restoreDraftHistory(afterNfd, undoTarget);
+  assert.equal(undone.shape?.kind, 'text');
+  if (undone.shape?.kind === 'text') {
+    assert.equal(undone.shape.text, nfd);
+  }
 });

@@ -72,10 +72,33 @@ test('separated glyphs remain several physical bodies in one authored Part outpu
   }
 });
 test('Korean glyph components stay separate without losing the original scalar string', async () => {
-  const doc = document({ ...recipe(await realFont('nanum-gothic/NanumGothic-Regular.ttf'), '가한'), tracking: 5 }), result = native(doc);
+  const gothic = await realFont('nanum-gothic/NanumGothic-Regular.ttf');
+  const myeongjo = await realFont('nanum-myeongjo/NanumMyeongjo-Regular.ttf');
+  const doc = document({ ...recipe(gothic, '가한'), tracking: 5 }), result = native(doc);
   // Independent fontTools containment oracle: 가 has two components; 한 has five components and one hole.
   assert.equal(result.output.brep.bodies.length, 7); assert.ok(result.volume > 0);
   assert.equal(doc.nodes[0].kind, 'text'); assert.equal((doc.nodes[0] as TextNode).text, '가한');
+
+  for (const [label, font, text] of [
+    ['gothic 가한', gothic, '가한'],
+    ['gothic 한글', gothic, '한글'],
+    ['myeongjo 한글', myeongjo, '한글'],
+  ] as const) {
+    const nfcDoc = document({ ...recipe(font, text), tracking: 5 });
+    const nfdText = text.normalize('NFD');
+    const nfdDoc = document({ ...recipe(font, nfdText), tracking: 5 });
+    const nfcRes = native(nfcDoc);
+    const nfdRes = native(nfdDoc);
+    assert.equal(nfdRes.output.brep.bodies.length, nfcRes.output.brep.bodies.length, `${label}: body count`);
+    assert.equal(nfdRes.volume, nfcRes.volume, `${label}: volume parity`);
+    assert.equal((nfdDoc.nodes[0] as TextNode).text, nfdText, `${label}: original NFD string preserved`);
+    const encoded = encodeStudioFile(nfdDoc);
+    dropBlobs([font.blob]);
+    const opened = await readStudioFile(encoded);
+    assert.ok('doc' in opened, `${label}: reopen NFD text solid`);
+    assert.equal((opened.doc.nodes[0] as TextNode).text, nfdText);
+    assert.equal(native(opened.doc).volume, nfcRes.volume);
+  }
 });
 test('native model Save/Open carries the original font bytes and editable recipe', async () => {
   const font = await realFont(), doc = document({ ...recipe(font), size: { parameter: 'size' }, height: { parameter: 'height' }, tracking: { parameter: 'tracking' }, plane: { origin: [10, 20, 30], normal: [0, -5, 0], xAxis: [3, 0, 0] } });

@@ -15,13 +15,15 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+import { pairNativeBounds } from './bounds';
 
 export interface EvalOperationOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: CadOperationProgress) => void;
 }
 import { bodyMesh, canonicalSweepCapSamples, withoutNativeFaces, type DisplayEdge, type DisplayMesh } from './mesh';
+import { evaluatePointCloudBodies, type PointCloudBodyData } from './pointCloud';
 import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
 import { arcSweepDisplayMesh } from './arcSweepDisplay';
 import { arcSweepMixedDisplayMesh, mixedSweepFilletExterior } from './arcSweepMixedDisplay';
@@ -79,8 +81,10 @@ export interface BodyResult {
   /** `b<k>` by the stable id of the feature that made it (engine/ids.ts); `ref`: that feature's node and side now. */
   key: string;
   ref?: BodyRef;
-  /** 'upright' (Z-prismatic: holes, fillets, curved Booleans), 'planar' or 'curved' (general B-rep). */
+  /** 'upright' (Z-prismatic: holes, fillets, curved Booleans), 'planar' or 'curved' (general B-rep), or 'point-cloud'. */
   family: string; mesh: DisplayMesh;
+  /** Present on `family: 'point-cloud'` bodies: GPU-ready points, colors, scalar ranges, and spatial snapping data. */
+  pointCloud?: PointCloudBodyData;
   /** Original cut-face trim evidence for a body in the exact Section result. */
   sectionCaps?: readonly SectionCapEvidence[];
   /** The successful circular Edge Fillet preview's original native edge targets. */
@@ -125,6 +129,9 @@ export interface BodyResult {
    * 'exact'); the display mesh's triangles only where the kernel cannot (labelled 'display mesh', a little low on curves).
    */
   area?: number; areaBasis?: 'exact' | 'display mesh';
+  /** Native enclosing axis-aligned bounding box (mm) via `brepEnclosingBounds`; `'display mesh'` on mesh fallbacks or oblique placements. */
+  nativeBounds?: { min: [number, number, number]; max: [number, number, number] };
+  boundsBasis?: 'native' | 'display mesh';
   /**
    * O179 (the kernel's D200): a tessellated volume's reported change from a mesh of half the segments.
    * `bound` is an error estimate in mm³, not a certified bound. An absent basis alone does not establish exactness.
@@ -297,6 +304,30 @@ export function placedMassFields<T extends Pick<BodyResult, 'centroid' | 'inerti
 }
 // (The surface area, once a B-rep: the kernel's over its exact surfaces, null where it cannot.)
 const areas = new WeakMap<Brep, number | null>();
+const enclosingBounds = new WeakMap<Brep, { min: [number, number, number]; max: [number, number, number] } | null>();
+function boundsFieldsOf(brep: Brep, mesh: DisplayMesh): { nativeBounds?: { min: [number, number, number]; max: [number, number, number] }; boundsBasis: 'native' | 'display mesh' } {
+  if (brep.source?.family === 'mesh') return { boundsBasis: 'display mesh' };
+  let nb = enclosingBounds.get(brep);
+  if (nb === undefined) {
+    try {
+      const box = brepEnclosingBounds(brep);
+      const valid = box && box.min.length === 3 && box.max.length === 3
+        && box.min.every(Number.isFinite) && box.max.every(Number.isFinite)
+        && box.min.every((v, k) => v <= box.max[k]);
+      nb = valid ? {
+        min: [box.min[0], box.min[1], box.min[2]],
+        max: [box.max[0], box.max[1], box.max[2]],
+      } : null;
+    } catch {
+      nb = null;
+    }
+    enclosingBounds.set(brep, nb);
+  }
+  if (!nb) return { boundsBasis: 'display mesh' };
+  const nativeBounds = { min: [...nb.min] as [number, number, number], max: [...nb.max] as [number, number, number] };
+  pairNativeBounds(mesh, nativeBounds);
+  return { nativeBounds, boundsBasis: 'native' };
+}
 function meshOf(brep: Brep, revision: number, quality: number): DisplayMesh {
   let byQuality = meshes.get(brep); if (!byQuality) meshes.set(brep, byQuality = new Map());
   let m = byQuality.get(quality); if (!m) byQuality.set(quality, m = bodyMesh(brep, revision, quality));
@@ -388,7 +419,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
   const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  return { ...at, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
@@ -452,7 +483,7 @@ function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): Projected
   });
 }
 function buildPartResult(doc: StudioDoc, snapshot: CadPartSnapshot, revision: number, rawBodies: BodyResult[], shopRows: readonly ShopTreeProvenance[], t0: number): Extract<EvalResult, { ok: true }> {
-  const bodies = withFitNotes(rawBodies, doc, snapshot.outputs);
+  const bodies = [...withFitNotes(rawBodies, doc, snapshot.outputs), ...(evaluatePointCloudBodies(doc) as unknown as BodyResult[])];
   const projectedCurves = projectedCurvesOf(doc, snapshot);
   const faceTable = withDocCurves(faceTableFrom(snapshot.outputs), doc); rememberFaceTable(doc, faceTable);
   return { ok: true, revision, bodies, ...(projectedCurves ? { projectedCurves } : {}), wallTime: (performance.now() - t0) / 1000, faceTable, shopRows };
@@ -751,7 +782,8 @@ function finalizePreviewResult(
     refineLoftBody(bodies, snapshot, doc);
     if (node?.kind === 'loft' && node.smooth) refineSmoothTurns(bodies, snapshot, doc, tail);
   }
-  return { ok: true, revision, bodies, wallTime: (performance.now() - t0) / 1000 };
+  const pointClouds = evaluatePointCloudBodies(doc) as unknown as BodyResult[];
+  return { ok: true, revision, bodies: pointClouds.length ? [...bodies, ...pointClouds] : bodies, wallTime: (performance.now() - t0) / 1000 };
 }
 
 function emptyExtrudeCutRefusal(revision: number, t0: number, cutFeature: string): EvalResult {
@@ -1109,8 +1141,9 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
     ...withoutNativeFaces(f),
     normal: turn(m, f.normal),
     centroid: move(m, t, f.centroid),
-    ...(f.exact ? { exact: f.exact.kind === 'plane' ? { kind: 'plane' as const, o: move(m, t, f.exact.o), n: turn(m, f.exact.n) } : { kind: 'cylinder' as const, c: move(m, t, f.exact.c), a: turn(m, f.exact.a), r: f.exact.r } } : {}),
+    ...(f.exact ? { exact: f.exact.kind === 'plane' ? { kind: 'plane' as const, o: move(m, t, f.exact.o), n: turn(m, f.exact.n) } : { kind: 'cylinder' as const, c: move(m, t, f.exact.c), a: turn(m, f.exact.a), r: f.exact.r, ...(f.exact.out !== undefined ? { out: f.exact.out } : {}) } } : {}),
     ...(f.revolutionAxis ? { revolutionAxis: { c: move(m, t, f.revolutionAxis.c), a: turn(m, f.revolutionAxis.a) } } : {}),
+    ...(f.rulingAxis ? { rulingAxis: turn(m, f.rulingAxis) } : {}),
   }));
   const edges = src.edges.map(e => {
     const a = move(m, t, e.a), z = move(m, t, e.b), d = [z[0] - a[0], z[1] - a[1], z[2] - a[2]], l = Math.hypot(d[0], d[1], d[2]) || 1;
@@ -1142,6 +1175,31 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
   delete placedBody.nativeBoxTopFillets;
   delete placedBody.nativeAngledTopFillet;
   delete placedBody.halfRingFilletRims;
+  const axisAlignedTransform = [0, 3, 6].every(row => {
+    let ones = 0;
+    for (let col = 0; col < 3; col++) {
+      const a = Math.abs(m[row + col]);
+      if (Math.abs(a - 1) < 1e-12) ones++;
+      else if (a >= 1e-12) return false;
+    }
+    return ones === 1;
+  }) && [0, 1, 2].every(col => [0, 3, 6].reduce((n, row) => n + (Math.abs(Math.abs(m[row + col]) - 1) < 1e-12 ? 1 : 0), 0) === 1);
+  if (b.nativeBounds && b.boundsBasis === 'native' && axisAlignedTransform) {
+    const c = [0, 1, 2].map(k => 0.5 * (b.nativeBounds!.min[k] + b.nativeBounds!.max[k]));
+    const h = [0, 1, 2].map(k => 0.5 * (b.nativeBounds!.max[k] - b.nativeBounds!.min[k]));
+    const nc = move(m, t, c);
+    const nh = [0, 1, 2].map(r => Math.abs(m[3 * r]) * h[0] + Math.abs(m[3 * r + 1]) * h[1] + Math.abs(m[3 * r + 2]) * h[2]);
+    const nativeBounds = {
+      min: [nc[0] - nh[0], nc[1] - nh[1], nc[2] - nh[2]] as [number, number, number],
+      max: [nc[0] + nh[0], nc[1] + nh[1], nc[2] + nh[2]] as [number, number, number],
+    };
+    pairNativeBounds(mesh, nativeBounds);
+    placedBody.nativeBounds = nativeBounds;
+    placedBody.boundsBasis = 'native';
+  } else {
+    delete placedBody.nativeBounds;
+    placedBody.boundsBasis = 'display mesh';
+  }
   return { ...placedBody, mesh, ...placedMass(b, m, t), ...(b.massRef !== undefined ? { massPlace: [...(b.massPlace ?? []), { m: [...m], t: [...t] }] } : {}), ...(element ? { element } : {}) };
 }
 /** A body's centre of mass moved and its inertia turned by a placement (what it has of them). */

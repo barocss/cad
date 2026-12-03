@@ -4,7 +4,8 @@ import type { BendTable, Brep, CadLibraryInterface, CadLibraryOrigin, CadPartFea
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
-import type { SketchLinearPattern, SketchReferenceDimension, SketchRule } from './sketchTypes';
+import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchReferenceDimension, SketchRule } from './sketchTypes';
+export type { SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec };
 
 import type { Dim } from './dim';
 
@@ -172,6 +173,28 @@ export interface VentNode {
   angle?: number;
   spokeCount?: number;
 }
+export interface CellGridNode {
+  kind: 'cell-grid';
+  parent: BodyRef;
+  face: string;
+  mode: 'raised' | 'cut';
+  cellShape: 'diamond' | 'hex' | 'square' | 'circle';
+  pitch?: Dim;
+  cellSize?: Dim;
+  wallWidth?: Dim;
+  ribWidth?: Dim;
+  depth?: Dim;
+  through?: boolean;
+  draft?: number;
+  margin?: Dim;
+  angle?: number;
+  sketch?: number;
+  boundary?: 'rectangle' | 'circle';
+  center?: [Dim, Dim];
+  width?: Dim;
+  height?: Dim;
+  maxCells?: number;
+}
 
 import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '@barocss/cad';
 export type { EquationCurveCloseMode, EquationCurveRangeUnit };
@@ -189,6 +212,8 @@ export type LoopSegment =
 export interface SketchOutline {
   points: [number, number][]; bulges?: number[]; lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
   equalRadii?: [number, number][]; concentric?: [number, number][]; hv?: { h: number[]; v: number[] }; rules?: SketchRule[];
+  /** Optional parameter/formula expressions keyed by outline dimension key (e.g. "len0", "rad1", "dist0_1", "ang0_1", "cdia0"). */
+  expressions?: Record<string, string>;
   /** Read-only persistent reference dimensions bound by stable side IDs (never emit solver equations). */
   references?: SketchReferenceDimension[];
   /** Circles dimensioned from the outline (they are also the profile's holes or regions). */
@@ -225,7 +250,7 @@ export interface SketchTextItem {
   construction?: true;
   id?: string;
 }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];
@@ -242,7 +267,7 @@ export type SketchNode =
   | ({ kind: 'sketch'; profile: 'rectangle'; min: [Dim, Dim]; max: [Dim, Dim] } & OnPlane)
   | ({ kind: 'sketch'; profile: 'circle'; center: [Dim, Dim]; radius: Dim } & OnPlane)
   | ({ kind: 'sketch'; profile: 'polygon'; points: [Dim, Dim][]; closed?: false } & OnPlane)
-  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; end?: [Dim, Dim]; closed?: false; slot?: { a: [number, number]; b: [number, number]; r: number } } & OnPlane)
+  | ({ kind: 'sketch'; profile: 'loop'; segments: LoopSegment[]; end?: [Dim, Dim]; closed?: false; slot?: { a: [number, number]; b: [number, number]; r: number; expressions?: { length?: string; width?: string } } } & OnPlane)
   | ({ kind: 'sketch'; profile: 'curve'; curves: ThinExtrudeCurveInput[]; closed?: boolean } & OnPlane)
   | ({
       kind: 'sketch';
@@ -430,6 +455,54 @@ export type ModelFrameSegment = [number, number] | { from: number; to: number; t
 export interface ModelFrameBend { point: number; radius: Dim }
 export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] => Array.isArray(segment) ? segment : [segment.from, segment.to];
 
+export type PointCloudFileFormat = 'ply' | 'xyz' | 'pts' | 'e57';
+export type PointCloudDisplayColorMode = 'rgb' | 'elevation' | 'intensity' | 'scalar' | 'uniform';
+export type PointCloudDisplayColormap = 'turbo' | 'viridis' | 'grayscale' | 'coolwarm';
+export type PointCloudDisplayAxis = 'x' | 'y' | 'z';
+
+export interface PointCloudBlobRefs {
+  positions: string;
+  colors?: string;
+  normals?: string;
+  intensity?: string;
+  scalars?: Record<string, string>;
+}
+
+export interface PointCloudDisplaySettings {
+  colorMode?: PointCloudDisplayColorMode;
+  colorProperty?: string;
+  elevationAxis?: PointCloudDisplayAxis;
+  colormap?: PointCloudDisplayColormap;
+  uniformColor?: string;
+  pointSize?: number;
+  subsample?: number;
+  maxDisplayPoints?: number;
+  filterProperty?: string;
+  filterMin?: number;
+  filterMax?: number;
+}
+
+export interface PointCloudNode {
+  kind: 'point-cloud';
+  name: string;
+  format: PointCloudFileFormat;
+  unit: string;
+  pointCount: number;
+  bounds: { min: [number, number, number]; max: [number, number, number] };
+  hasRgb?: boolean;
+  hasNormals?: boolean;
+  hasIntensity?: boolean;
+  scalarRanges?: Record<string, [number, number]>;
+  blob?: PointCloudBlobRefs;
+  /** Inline array fallbacks for small synthetic/test documents stored without binary blobs. */
+  positions?: number[];
+  colors?: number[];
+  normals?: number[];
+  intensity?: number[];
+  scalars?: Record<string, number[]>;
+  display?: PointCloudDisplaySettings;
+}
+
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
 export type CurveBodyPatternSpacingMode = 'count' | 'spacing' | 'ratios';
@@ -499,7 +572,7 @@ export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode
-  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode
+  | MountingBossNode | LipGrooveNode | SnapFitNode | VentNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';
@@ -561,14 +634,16 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'import'; name: string; step: string; solids?: number }
   | { kind: 'base-feature'; name: string; brep: Brep; units?: 'mm' }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
+  | PointCloudNode
   | { kind: 'thread'; diameter: number; pitch: number; center: [number, number]; seat: number; length?: number; hex?: { across: number; height: number; internal?: true }; form?: 'helical' | 'faceted'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim; made?: Made }
   | { kind: 'shell'; parent: BodyRef; thickness: Dim; open: string[]; join?: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
+  | { kind: 'shell-corner'; version: 1; parent: BodyRef; thickness: Dim; open: string[]; join: 'sharp' | 'arc'; floorThickness?: number; ceilingThickness?: number }
   | { kind: 'shell-walls'; parent: BodyRef; opening: string | null; secondOpening?: string; thirdOpening?: string; fourthOpening?: string; walls: Record<string, number>; sigs: Record<string, Sig> }
   | { kind: 'chamfer'; parent: BodyRef; edges: string[]; distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
   | ({ kind: 'sheet-base'; sketch: number; thickness: Dim; bendRadius: Dim; reverse?: boolean } & SheetK)
   | ({ kind: 'sheet-contour'; path: [Dim, Dim][]; plane?: DocPlane; side: 'left' | 'right'; width: Dim; thickness: Dim; bendRadius: Dim } & SheetK)
   | { kind: 'sheet-corner-relief'; parent: BodyRef; edges: [string]; shape: 'square' | 'round'; size: Dim }
-  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' } }
+  | { kind: 'sheet-flange'; parent: BodyRef; edges: [string]; length: Dim; angle?: number; angleDegrees?: number; bendRadius?: Dim; measure?: 'outer' | 'inner' | 'tangent'; position?: 'material-inside' | 'material-outside' | 'bend-outside'; offsets?: [Dim, Dim]; relief?: { kind: 'rectangular' | 'obround'; width: Dim; depth: Dim } | { kind: 'none' }; cornerOverlap?: 'butt' | 'partial' | 'full'; cornerGap?: Dim; gap?: Dim; overlapRatio?: number }
   | {
       kind: 'sheet-path-flange';
       parent?: BodyRef;
@@ -606,6 +681,24 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       filletRadius?: Dim;
       endCondition?: 'rounded' | 'lance' | 'flat';
       direction?: 'up' | 'down';
+    }
+  | {
+      kind: 'sheet-perforate';
+      parent: BodyRef;
+      face: string;
+      boundarySketch?: number;
+      sketch?: number;
+      profiles?: CadPartPathSegment[][];
+      plane?: DocPlane;
+      pattern: 'hex' | 'round' | 'square' | 'slotted';
+      holeSize: Dim;
+      slotLength?: Dim;
+      pitch: Dim;
+      pitchY?: Dim;
+      margin?: Dim;
+      bendMargin?: Dim;
+      angle?: number;
+      angleDegrees?: number;
     }
   | { kind: 'tab-and-slot'; plateA: BodyRef; edges: [string]; plateB: BodyRef; faces: [string]; length: Dim; height: Dim; count?: number; pitch?: Dim; edgeOffset?: Dim; clearance?: Dim; through?: boolean; slotDepth?: Dim }
   | { kind: 'finger-joint'; plateA: BodyRef; plateB: BodyRef; fingerCount?: number; fingerWidth?: Dim; clearance?: Dim; startWithTab?: boolean }

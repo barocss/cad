@@ -9,11 +9,11 @@
 //     proposals and the history by id; every other field whole.
 //   - Conflicts are returned as data (code, where, each side's value). The caller merges again with a resolution per
 //     `where` — 'ours' or 'theirs' — until none is left. Nothing is chosen for the person.
-import type { ModelNode, StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, type DocCanvas, type ModelNode, type StudioDoc } from '../doc/types';
 import { assertRouteBundleDocument } from '../engine/routeBundle';
 import { assertSavedDrawingDocument } from '../engine/savedDrawing';
 import { prefixDoc } from '../doc/graph';
-import { nextSerial, serialOf, withIds } from '../doc/ids';
+import { featureId, nextSerial, serialOf, withIds } from '../doc/ids';
 import { BASE, type MateRef } from '../assembly/mates';
 import { renameIds } from '../chat/remap';
 import { canonical, revisionOf } from '../util/revision';
@@ -35,8 +35,11 @@ export type MergeDocsResult = { doc: StudioDoc; dropped: string[] } | { conflict
 
 /** Records merged key by key. */
 const RECORDS = ['parameters', 'configurations', 'bodies', 'pendingParts'] as const;
-/** Lists of items with ids, merged item by item. */
+/** Lists of items with ids, merged item by item (`canvases` is normalized via plane serials below). */
 const LISTS = ['mates', 'instances', 'underlays', 'proposals', 'history'] as const;
+
+const canvasesToIdForm = (canvases: readonly DocCanvas[] | undefined, nodes: readonly ModelNode[]): DocCanvas[] | undefined =>
+  canvases?.map(c => (c.planeRef !== undefined ? { ...c, planeRef: serialOf(featureId(nodes, c.planeRef)) } : c));
 /** Fields the merge makes itself. */
 const MADE = new Set(['format', 'schema', 'units', 'nodes', 'outputs', 'nextId']);
 
@@ -190,9 +193,32 @@ export function mergeDocs(base: StudioDoc, ours: StudioDoc, theirs: StudioDoc, o
     take(side);
   }
 
+  const baseCanvases = canvasesToIdForm(base.canvases, base.nodes);
+  const oursCanvases = canvasesToIdForm(Ow.canvases, Ow.nodes);
+  const theirsCanvases = canvasesToIdForm(Tw.canvases, Tw.nodes);
+  const mergedCanvases = mergeList('canvases', baseCanvases as Item[] | undefined, oursCanvases as Item[] | undefined, theirsCanvases as Item[] | undefined, resolve, conflicts) as DocCanvas[] | undefined;
+
   // A feature kept that names one not kept: keep that one (from the side that has it), or drop what names it.
   // (Keeping one keeps what it is built on, from the same side, without asking again.)
   const dropped: string[] = [], inherited = new Map<string, Side>();
+  const keepRequired = (r: string, byLabel: string, byNode?: ModelNode): boolean => {
+    if (kept.has(r)) return true;
+    const on = Oi.nodes.get(r), tn = Ti.nodes.get(r), where = `feature:${r}`, has: Side | null = on ? 'ours' : tn ? 'theirs' : null, ans = resolve[where] ?? inherited.get(r);
+    if (has && ans === has) {
+      const n = (has === 'ours' ? on : tn)!;
+      kept.set(r, n); source.set(r, has);
+      for (const s of [...serialRefsOf(n).filter(k => k >= 0).map(k => `n${k}`), ...referenceNames(n)]) if (!inherited.has(s)) inherited.set(s, has);
+      return true;
+    }
+    if (has && ans === undefined) {
+      if (!conflicts.some(c => c.where === where)) conflicts.push({ code: 'MERGE_DANGLING', where, message: `[MERGE_DANGLING] ${byLabel} uses ${r}, which the other branch deleted: keep ${r}, or drop what uses it`, base: B.nodes.get(r), ours: on, theirs: tn });
+      return false;
+    }
+    if (byNode === undefined) {
+      throw refusal('MERGE_ORDER', `${byLabel} refers to deleted construction plane ${r}: detach, reattach, or remove it first`);
+    }
+    return false;
+  };
   for (let changed = true; changed;) {
     changed = false;
     for (const [id, node] of [...kept]) {
@@ -202,19 +228,20 @@ export function mergeDocs(base: StudioDoc, ours: StudioDoc, theirs: StudioDoc, o
         if (kept.has(r) || r === id) continue;
         // (A text that only looks like a name: no feature of any side has that id.)
         if (!B.nodes.has(r) && !Oi.nodes.has(r) && !Ti.nodes.has(r)) continue;
-        const on = Oi.nodes.get(r), tn = Ti.nodes.get(r), where = `feature:${r}`, has: Side | null = on ? 'ours' : tn ? 'theirs' : null, ans = resolve[where] ?? inherited.get(r);
-        if (has && ans === has) {
-          const n = (has === 'ours' ? on : tn)!;
-          kept.set(r, n); source.set(r, has); changed = true;
-          for (const s of [...serialRefsOf(n).filter(k => k >= 0).map(k => `n${k}`), ...referenceNames(n)]) if (!inherited.has(s)) inherited.set(s, has);
-          continue;
-        }
-        if (has && ans === undefined) {
-          if (!conflicts.some(c => c.where === where)) conflicts.push({ code: 'MERGE_DANGLING', where, message: `[MERGE_DANGLING] ${id} uses ${r}, which the other branch deleted: keep ${r}, or drop what uses it`, base: B.nodes.get(r), ours: on, theirs: tn });
-          continue;
-        }
+        const on = Oi.nodes.get(r), tn = Ti.nodes.get(r), has: Side | null = on ? 'ours' : tn ? 'theirs' : null;
+        if (keepRequired(r, id, node)) { changed = true; continue; }
+        if (has && (resolve[`feature:${r}`] ?? inherited.get(r)) === undefined) continue;
         // (Dropped: answered for the side that deleted it, or neither side has it.)
         kept.delete(id); dropped.push(id); changed = true; break;
+      }
+    }
+    for (const canvas of mergedCanvases ?? []) {
+      if (canvas.planeRef === undefined) continue;
+      const r = `n${canvas.planeRef}`;
+      if (!kept.has(r)) {
+        const prevSize = kept.size;
+        keepRequired(r, `canvas "${canvas.name}" (${canvas.id})`);
+        if (kept.size !== prevSize) changed = true;
       }
     }
   }
@@ -222,8 +249,10 @@ export function mergeDocs(base: StudioDoc, ours: StudioDoc, theirs: StudioDoc, o
   const doc: Record<string, unknown> = { ...Ow };
   for (const f of RECORDS) { const v = mergeRecord(f, base[f] as Record<string, unknown>, Ow[f] as Record<string, unknown>, Tw[f] as Record<string, unknown>, resolve, conflicts); if (v === undefined) delete doc[f]; else doc[f] = v; }
   for (const f of LISTS) { const v = mergeList(f, base[f] as Item[], Ow[f] as Item[], Tw[f] as Item[], resolve, conflicts); if (v === undefined) delete doc[f]; else doc[f] = v; }
+  if (mergedCanvases === undefined) delete doc.canvases;
+  else doc.canvases = mergedCanvases;
   const rb = base as unknown as Record<string, unknown>, ro = Ow as unknown as Record<string, unknown>, rt = Tw as unknown as Record<string, unknown>;
-  const handled = new Set<string>([...MADE, ...RECORDS, ...LISTS]);
+  const handled = new Set<string>([...MADE, ...RECORDS, ...LISTS, 'canvases']);
   for (const k of [...new Set([...Object.keys(ro), ...Object.keys(rt), ...Object.keys(rb)])].filter(k => !handled.has(k))) {
     const v = three(rb[k], ro[k], rt[k], `field:${k}`, 'FIELD_BOTH', `the ${k}`, resolve, conflicts);
     if (v === undefined) delete doc[k]; else doc[k] = v;
@@ -236,6 +265,16 @@ export function mergeDocs(base: StudioDoc, ours: StudioDoc, theirs: StudioDoc, o
     for (const s of serialRefsOf(kept.get(id)!)) if (s >= 0 && (position.get(s) ?? Infinity) >= i) throw refusal('MERGE_ORDER', `${id} would use n${s}, which comes after it in the merged tree: merge these branches by hand`);
   });
   const { nodes } = indexForm(order, kept);
+  if (mergedCanvases !== undefined) {
+    doc.canvases = mergedCanvases.map(canvas => {
+      if (canvas.planeRef === undefined) return canvas;
+      const mapped = position.get(canvas.planeRef);
+      if (mapped === undefined || !isConstructionPlaneNode(nodes[mapped])) {
+        throw refusal('MERGE_ORDER', `canvas "${canvas.name}" (${canvas.id}) refers to invalid construction plane n${canvas.planeRef}`);
+      }
+      return { ...canvas, planeRef: mapped };
+    });
+  }
   const merged = { ...doc, nodes, nextId: Math.max(nextSerial(Ow), nextSerial(Tw), ...order.map(id => serialOf(id) + 1)) } as unknown as StudioDoc;
   return { doc: mergedCopy(prefixDoc(merged, merged.nodes.length), true), dropped };
 }

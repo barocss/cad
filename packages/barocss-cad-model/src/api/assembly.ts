@@ -4,15 +4,15 @@
 // variants, frames. `.doc` is the StudioDoc the agent's tools, the studio and save/open use; every change is the one the
 // tool writes (./assemblyCore), the assembly solved again after it. Results are plain data.
 import { Location, refuse, type BodyQuery, type FaceQuery, type Vec3 } from '@barocss/cad/api';
-import type { StudioDoc } from '../doc/types';
-import { assemblyStepProblems, stepStateOf, stepsOf } from '../assembly/steps';
+import type { InstanceRigidity, StudioDoc } from '../doc/types';
+import { assemblyStepProblems, resolveOccurrence, stepStateOf, stepsOf } from '../assembly/steps';
 import type { MateKind, PathOrientation, ScrewHand } from '../assembly/mates';
 import type { PatternOrientation } from '../assembly/patterns';
 import type { FrameSettings } from '../robot/frames';
 import type { MeshData } from './core';
 import { meshSelection } from './select';
 import { bodiesOf } from './core';
-import { stepDoc, editStepDoc, deleteStepDoc, moveStepDoc, cutDoc, deleteCutDoc, editCutDoc, addMateDoc, addPartDoc, deletePatternDoc, editPatternDoc, lockDoc, patternDoc, skipOccurrenceDoc, assemblyMeshes, BASE, emptyDoc, framePosesOf, framesDoc, partJointsOf, partLooksOf, placePartDoc, problemsOf, setPartJointsDoc, setPartLookDoc, variabilityDoc, variantDoc } from './assemblyCore';
+import { stepDoc, editStepDoc, deleteStepDoc, moveStepDoc, cutDoc, deleteCutDoc, editCutDoc, addMateDoc, addPartDoc, deletePatternDoc, editPatternDoc, lockDoc, patternDoc, skipOccurrenceDoc, assemblyMeshes, BASE, emptyDoc, framePosesOf, framesDoc, partJointsOf, partLooksOf, placePartDoc, problemsOf, setPartJointsDoc, setPartRigidityDoc, setPartLookDoc, variabilityDoc, variantDoc } from './assemblyCore';
 import { part as studioPart, StudioPart } from './part';
 import { Robot } from './robot';
 import { drawingDoc, drawingOf, outputOf } from './outputs';
@@ -92,21 +92,28 @@ export class Assembly {
   }
 
   /** `assembly.add_part`: a part placed beside the base part, at a Location (its own origin there), grounded or free. */
-  addPart(name: string, part: StudioPart, options: { at?: Location; grounded?: boolean } = {}): Assembly {
+  addPart(name: string, part: StudioPart, options: { at?: Location; grounded?: boolean; rigidity?: InstanceRigidity; flexible?: boolean } = {}): Assembly {
     if (typeof name !== 'string' || !name.trim() || name.trim() !== name) throw refuse('VALUE', 'a part\'s name is a non-empty string without surrounding spaces');
     if (name === BASE || (this.#doc.instances ?? []).some(i => i.name === name)) throw refuse('NAME_TAKEN', `the assembly already has a part named ${name}`);
     if (!(part instanceof StudioPart)) throw refuse('VALUE', 'addPart takes a studio part (part() from @barocss/cad-model/api)');
     const at = options.at ?? Location.IDENTITY;
     if (!(at instanceof Location)) throw refuse('VALUE', 'a part is placed at a Location');
-    return new Assembly(this.name, addPartDoc(this.#doc, name, part.doc, toVec(at.position), toVec(at.rotation), options.grounded === true).doc);
+    return new Assembly(this.name, addPartDoc(this.#doc, name, part.doc, toVec(at.position), toVec(at.rotation), options.grounded === true, options.rigidity, options.flexible).doc);
   }
 
-  /** `assembly.place`: a placed part moved to a Location, or grounded (true) or freed (false). Mates still place it where they fix it. */
-  place(name: string, o: { at?: Location; grounded?: boolean }): Assembly {
+  /** `assembly.place`: a placed part moved to a Location, or grounded (true) / freed (false), or switched between Rigid/Flexible. Mates still place it where they fix it. */
+  place(name: string, o: { at?: Location; grounded?: boolean; rigidity?: InstanceRigidity; flexible?: boolean }): Assembly {
     const id = this.idOf(name);
     if (id === BASE) throw refuse('VALUE', 'the base part stays at the origin');
     if (o.at !== undefined && !(o.at instanceof Location)) throw refuse('VALUE', 'a part is placed at a Location');
-    return new Assembly(this.name, placePartDoc(this.#doc, id, { ...(o.at ? { position: toVec(o.at.position), rotation: toVec(o.at.rotation) } : {}), ...(o.grounded !== undefined ? { grounded: o.grounded } : {}) }));
+    return new Assembly(this.name, placePartDoc(this.#doc, id, { ...(o.at ? { position: toVec(o.at.position), rotation: toVec(o.at.rotation) } : {}), ...(o.grounded !== undefined ? { grounded: o.grounded } : {}), ...(o.rigidity !== undefined ? { rigidity: o.rigidity } : {}), ...(o.flexible !== undefined ? { flexible: o.flexible } : {}) }));
+  }
+
+  /** Switch a sub-assembly occurrence between Rigid (single rigid body) and Flexible (internal child DOFs solve live inside parent mates). */
+  setPartRigidity(name: string, mode: InstanceRigidity | boolean): Assembly {
+    const id = this.idOf(name);
+    if (id === BASE) throw refuse('VALUE', 'the base part is not a sub-assembly occurrence');
+    return new Assembly(this.name, typeof mode === 'boolean' ? setPartRigidityDoc(this.#doc, id, undefined, mode) : setPartRigidityDoc(this.#doc, id, mode));
   }
 
   /**
@@ -220,14 +227,14 @@ export class Assembly {
     return (this.#doc.assemblyCuts ?? []).map(c => ({ id: c.id, ...(c.name ? { name: c.name } : {}), profile: { ...c.profile }, at: toVec(c.at), dir: toVec(c.dir), depth: c.depth, parts: c.targets.map(t => this.#doc.instances!.find(i => i.id === t)?.name ?? t) }));
   }
 
-  /** `assembly.step`: an instruction step added at the end, introducing the named parts; each part is in one step. Its id: `steps()`. Presentation only. */
+  /** `assembly.step`: an instruction step added at the end, introducing the named parts (or nested paths); each occurrence is in one step. Its id: `steps()`. Presentation only. */
   step(o: StepOptions): Assembly {
-    return new Assembly(this.name, stepDoc(this.#doc, { ...(o.name ? { name: o.name } : {}), ...(o.note ? { note: o.note } : {}), add: (o.parts ?? []).map(n => this.idOf(n)), ...(o.view ? { view: this.#view(o.view) } : {}), ...(o.explode !== undefined ? { explode: o.explode } : {}) }).doc);
+    return new Assembly(this.name, stepDoc(this.#doc, { ...(o.name ? { name: o.name } : {}), ...(o.note ? { note: o.note } : {}), add: (o.parts ?? []).map(n => this.#partRef(n)), ...(o.view ? { view: this.#view(o.view) } : {}), ...(o.explode !== undefined ? { explode: o.explode } : {}) }).doc);
   }
 
   /** `assembly.edit_step`: a step's name, note, parts, view or explode scale changed. */
   editStep(id: string, o: StepEdit): Assembly {
-    return new Assembly(this.name, editStepDoc(this.#doc, { id, ...(o.name !== undefined ? { name: o.name } : {}), ...(o.note !== undefined ? { note: o.note } : {}), ...(o.parts !== undefined ? { add: o.parts.map(n => this.idOf(n)) } : {}),
+    return new Assembly(this.name, editStepDoc(this.#doc, { id, ...(o.name !== undefined ? { name: o.name } : {}), ...(o.note !== undefined ? { note: o.note } : {}), ...(o.parts !== undefined ? { add: o.parts.map(n => this.#partRef(n)) } : {}),
       ...(o.view !== undefined ? { view: o.view === null ? null : this.#view(o.view) } : {}), ...(o.explode !== undefined ? { explode: o.explode } : {}) }));
   }
 
@@ -239,14 +246,31 @@ export class Assembly {
 
   /** The steps in order: id, name, note, the parts each introduces (names), its view and explode scale. */
   steps(): StepListing[] {
-    const nameOf = (id: string) => this.#doc.instances?.find(i => i.id === id)?.name ?? id;
+    const nameOf = (id: string) => resolveOccurrence(this.#doc, id)?.chain.map(c => c.name).join(' / ') ?? id;
     return stepsOf(this.#doc).map(s => ({ id: s.id, name: s.name, ...(s.note ? { note: s.note } : {}), parts: s.add.map(nameOf), ...(s.view ? { view: { eye: toVec(s.view.eye), target: toVec(s.view.target), up: toVec(s.view.up) } } : {}), ...(s.explode !== undefined ? { explode: s.explode } : {}) }));
   }
 
   /** What step `index` (0 is the first) shows, parts by name: installed, active, waiting, unresolved (placed no more) and unassigned (in no step). */
   stepState(index: number): { installed: string[]; active: string[]; waiting: string[]; unresolved: string[]; unassigned: string[] } {
-    const nameOf = (id: string) => this.#doc.instances?.find(i => i.id === id)?.name ?? id, r = stepStateOf(this.#doc, index);
+    const nameOf = (id: string) => resolveOccurrence(this.#doc, id)?.chain.map(c => c.name).join(' / ') ?? id, r = stepStateOf(this.#doc, index);
     return { installed: r.installed.map(nameOf), active: r.active.map(nameOf), waiting: r.waiting.map(nameOf), unresolved: r.unresolved, unassigned: r.unassigned.map(nameOf) };
+  }
+
+  #partRef(part: string): string {
+    if (part.includes('/') && !(this.#doc.instances ?? []).some(i => i.name === part)) {
+      const ids: string[] = [];
+      let level = this.#doc.instances ?? [], scope = 'the assembly';
+      for (const seg of part.split('/')) {
+        const byId = level.find(i => i.id === seg), names = level.filter(i => i.name === seg), byName = names[0];
+        if (byId && byName && byId !== byName) throw refuse('VALUE', `${seg} in ${scope} names two parts: ${byId.id} (by id) and ${byName.id} (by name ${seg}); use the other one's id`);
+        if (names.length > 1) throw refuse('PART_AMBIGUOUS', `${seg} in ${scope} names multiple parts (${names.map(i => i.id).join(', ')}); use an unambiguous part ID in the nested path`);
+        const at = byId ?? byName;
+        if (!at) throw refuse('PART_UNKNOWN', `no part ${seg} in ${scope}; its parts are ${level.map(i => i.name).join(', ') || 'none'}`);
+        ids.push(at.id); level = at.doc.instances ?? []; scope = ids.join('/');
+      }
+      return ids.join('/');
+    }
+    return this.idOf(part);
   }
 
   /** What the steps get wrong about the placed parts now (a part a step names that is gone; parts in no step), in words. */
@@ -333,17 +357,7 @@ export class Assembly {
     // A whole part name is tried first, so "Bracket A/B" is that part.)
     if (end.part.includes('/') && !(this.#doc.instances ?? []).some(i => i.name === end.part)) {
       if (typeof end.face !== 'string') throw refuse('VALUE', `a part inside a sub-assembly (${end.part}) is mated by its face's name`);
-      const ids: string[] = [];
-      let level = this.#doc.instances ?? [], scope = 'the assembly';
-      for (const seg of end.part.split('/')) {
-        const byId = level.find(i => i.id === seg), names = level.filter(i => i.name === seg), byName = names[0];
-        if (byId && byName && byId !== byName) throw refuse('VALUE', `${seg} in ${scope} names two parts: ${byId.id} (by id) and ${byName.id} (by name ${seg}); use the other one's id`);
-        if (names.length > 1) throw refuse('PART_AMBIGUOUS', `${seg} in ${scope} names multiple parts (${names.map(i => i.id).join(', ')}); use an unambiguous part ID in the nested path`);
-        const at = byId ?? byName;
-        if (!at) throw refuse('PART_UNKNOWN', `no part ${seg} in ${scope}; its parts are ${level.map(i => i.name).join(', ') || 'none'}`);
-        ids.push(at.id); level = at.doc.instances ?? []; scope = ids.join('/');
-      }
-      return { part: ids.join('/'), face: end.face };
+      return { part: this.#partRef(end.part), face: end.face };
     }
     const id = this.idOf(end.part);
     if (typeof end.face === 'string') return { part: id, face: end.face };

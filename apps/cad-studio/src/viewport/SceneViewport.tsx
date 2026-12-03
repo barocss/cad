@@ -81,7 +81,25 @@ export const SceneViewport = forwardRef<ViewportHandle, SceneViewportProps>(func
     return Number.isFinite(hi - lo) && hi > lo ? Math.max(5, (hi - lo) / 5) : 25;
   }, [instancesPlaced]);
   // (The flow's view of what is shown, RM2: each instance's bounds as placed, posed or exploded.)
-  useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __studioInstanceBounds: () => unknown }).__studioInstanceBounds = () => instancesPlaced.map(i => { const b = i.bodies[0]?.mesh, M = poseMap.get(i.id), box = b && M ? boundsUnder(b.positions, M) : b?.bounds; return { id: i.id, min: box?.min, max: box?.max }; }); }, [instancesPlaced, poseMap]);
+  useEffect(() => {
+    if (import.meta.env.DEV) {
+      (window as unknown as { __studioInstanceBounds: () => unknown }).__studioInstanceBounds = () => instancesPlaced.map(i => {
+        const M = poseMap.get(i.id);
+        const min: Vec3 = [Infinity, Infinity, Infinity];
+        const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+        let any = false;
+        for (const body of i.bodies) {
+          const box = M ? boundsUnder(body.mesh.positions, M) : body.mesh.bounds;
+          any = true;
+          for (let k = 0; k < 3; k++) {
+            if (box.min[k] < min[k]) min[k] = box.min[k];
+            if (box.max[k] > max[k]) max[k] = box.max[k];
+          }
+        }
+        return { id: i.id, min: any ? min : undefined, max: any ? max : undefined };
+      });
+    }
+  }, [instancesPlaced, poseMap]);
   const dragged = useStoreValue(liveSection?.store ?? NO_SECTION);
   const handles = dragged && liveSection ? liveSection.handles(dragged) : null;
   const live = dragged && liveSection ? { clip: liveSection.clip(dragged), ...(handles?.length ? { handles } : {}) } : null;

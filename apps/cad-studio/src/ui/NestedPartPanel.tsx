@@ -1,11 +1,13 @@
 import type { Evaluate } from '@barocss/cad-model/chat/tools';
 import { fmt, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { Button } from '@/components/ui/button';
 import type { NestedCard } from '../assembly/nestedSelection';
 import { NestedRequirementReadout, type AttachFaceDiagnosis } from './NestedRequirementReadout';
 
 /** A part inside a sub-assembly (roadmap 10 ②c), read only: its path, bodies, definition and placement in its sub-assembly. */
-export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis }: {
+export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis, onEditHostInPlace }: {
   card: NestedCard; doc: StudioDoc; evaluate?: Evaluate; onAttachFaceDiagnosis?: AttachFaceDiagnosis;
+  onEditHostInPlace?(): void;
 }) {
   const num = (v: readonly number[]) => v.map(x => fmt(Math.round(x * 1000) / 1000)).join(', ');
   return (
@@ -16,6 +18,12 @@ export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis }: 
       <div className="kv">Bodies <b>{card.pending || card.unavailable ? '…' : card.bodies}</b></div>
       {card.unavailable && <div className="kv muted small" role="status">This part cannot be shown yet: its sub-assembly does not fold at the moment.</div>}
       {!card.pending && <div className="kv">Volume <b>{card.volume === null ? '…' : `${fmt(Math.round(card.volume))} mm³`}</b></div>}
+      {!card.pending && card.worldBounds && (
+        <>
+          <div className="kv">Bounds <b>{[0, 1, 2].map(k => fmt(Math.round((card.worldBounds!.max[k] - card.worldBounds!.min[k]) * 100) / 100)).join(' × ')} mm</b></div>
+          <div className="kv muted small">World <b>X {fmt(Math.round(card.worldBounds.min[0] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[0] * 100) / 100)} · Y {fmt(Math.round(card.worldBounds.min[1] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[1] * 100) / 100)} · Z {fmt(Math.round(card.worldBounds.min[2] * 100) / 100)}..{fmt(Math.round(card.worldBounds.max[2] * 100) / 100)}</b></div>
+        </>
+      )}
       {card.part ? <>
         <div className="kv">Definition <b>{card.part.id} · Rev {card.part.rev}</b></div>
         {card.part.source && <div className="kv muted small">From {card.part.source}</div>}
@@ -24,7 +32,10 @@ export function NestedPartPanel({ card, doc, evaluate, onAttachFaceDiagnosis }: 
       <div className="card-title" style={{ marginTop: 8 }}>PLACED IN {card.placement.in.toUpperCase()}</div>
       <div className="kv">Position (mm) <b>{num(card.placement.position)}</b></div>
       <div className="kv">Rotation (°) <b>{num(card.placement.rotation)}</b></div>
-      <div className="kv muted small">Not edited in place: select {card.host.name} and use Edit part to open the sub-assembly, or New revision… there.</div>
+      {onEditHostInPlace && <div className="row-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+        <Button size="sm" variant="secondary" onClick={onEditHostInPlace}>Edit {card.host.name} in place</Button>
+      </div>}
+      <div className="kv muted small">Not edited directly: open {card.host.name} in place with surrounding assembly context, or use New revision… on {card.host.name}.</div>
     </aside>
   );
 }

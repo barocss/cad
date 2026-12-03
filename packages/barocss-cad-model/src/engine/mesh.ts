@@ -3,7 +3,7 @@
 // `x#2`: a cylinder wall in halves) shown as one face; display edges are the real B-rep edges minus
 // seams and smooth (tangent) joints, with connected pieces between the same two faces joined. Faces and
 // edges carry their persistent B-rep names, which features use to refer to them.
-import { closestPointOnSurface, createCylindricalBoreCheck, faceGeometry, pointTriangleDistance2, queryEdgeFilletCapability, revolutionOf, surfaceDomain, surfaceEvaluator, surfaceSeedGrid, tessellateBrep, type Brep, type BrepFace, type BrepMesh, type BrepMeshEdge, type SurfaceSeedGrid } from '@barocss/cad';
+import { closestPointOnSurface, createCylindricalBoreCheck, evaluateSurface, evaluateSurfaceD1, faceGeometry, pointTriangleDistance2, queryEdgeFilletCapability, revolutionOf, surfaceDomain, surfaceEvaluator, surfaceSeedGrid, tessellateBrep, type Brep, type BrepFace, type BrepMesh, type BrepMeshEdge, type SurfaceSeedGrid } from '@barocss/cad';
 export { sub, cross, dot, len, unit as norm } from './vec3';
 import { sub, cross, dot, len, unit as norm } from './vec3';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
@@ -36,6 +36,8 @@ export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number;
   exact?: { kind: 'plane'; o: Vec3; n: Vec3 } | { kind: 'cylinder'; c: Vec3; a: Vec3; r: number; out?: 1 | -1 };
   /** Exact axis of a conical/revolved ruled face (a point on the axis and its unit direction). */
   revolutionAxis?: { c: Vec3; a: Vec3 };
+  /** Exact ruling unit direction of a straight-prismatic curved/NURBS wall face. */
+  rulingAxis?: Vec3;
   /** Diameter in millimetres, verified on the current group of native B-rep faces. */
   nativeBoreDiameter?: number;
   /** Area in square millimetres of the full native source face, verified for one cylindrical member. */
@@ -520,6 +522,29 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
         const r = revolutionOf(face.surface, 100);
         if (r?.profile.kind === 'arc' && Math.abs(r.profile.c[0]) < 1e-9 * (1 + r.profile.r)) radius = r.profile.r;
         else if (!df.exact && r?.profile.kind === 'line') df.revolutionAxis = { c: [...r.c], a: [...r.a] };
+      }
+      if (!df.exact && !df.revolutionAxis && face.surface.kind === 'surface' && face.surface.degreeV === 1) {
+        const sf = face.surface, u0 = sf.knotsU[0], u1 = sf.knotsU[sf.knotsU.length - 1];
+        const v0 = sf.knotsV[0], v1 = sf.knotsV[sf.knotsV.length - 1];
+        const pA = evaluateSurface(sf, 0.5 * (u0 + u1), v0), pB = evaluateSurface(sf, 0.5 * (u0 + u1), v1);
+        const dirRaw = sub(pB, pA), dirLen = len(dirRaw);
+        if (dirLen > 1e-9) {
+          const ax = norm(dirRaw);
+          const uniqueU = [...new Set(sf.knotsU)].sort((a, b) => a - b);
+          let ok = true;
+          for (let si = 0; si + 1 < uniqueU.length && ok; si++) {
+            const a = uniqueU[si], b = uniqueU[si + 1];
+            if (b - a <= 1e-12) continue;
+            for (const fU of [a + 0.2 * (b - a), a + 0.5 * (b - a), a + 0.8 * (b - a)]) {
+              const rA = evaluateSurface(sf, fU, v0), rB = evaluateSurface(sf, fU, v1);
+              if (len(cross(norm(sub(rB, rA)), ax)) > 1e-7) { ok = false; break; }
+              const d1 = evaluateSurfaceD1(sf, fU, 0.5 * (v0 + v1));
+              const cr = cross(d1.du, d1.dv), cl = len(cr);
+              if (cl > 1e-12 && Math.abs(dot(cr, ax) / cl) > 1e-6) { ok = false; break; }
+            }
+          }
+          if (ok) df.rulingAxis = ax;
+        }
       }
       if (radius !== undefined) df.radius = radius;
       // (O59: the edge-sag bound is exact only at constant curvature along circles; a freeform face is measured instead.)

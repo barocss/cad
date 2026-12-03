@@ -34,8 +34,19 @@ export function useBodyBrowserReveal(owner: object, target: BodyRevealTarget, op
     const row = rows.current.get(request.key);
     if (!row || !revealBodyRow(row)) setFeedback({ owner, text: 'The selected row is not available. Select the current body or part and try again.' });
   }, [request, owner, target.key, open, current]);
+  const openAncestors = useCallback((path: string) => {
+    const parts = path.split('/').filter(Boolean);
+    const ancestors = parts.slice(0, -1).map((_, idx) => parts.slice(0, idx + 1).join('/'));
+    if (ancestors.length) {
+      setTree(previous => ({
+        generation: treeGeneration,
+        open: withRevealAncestors(previous.generation === treeGeneration ? previous.open : EMPTY_PATHS, ancestors),
+      }));
+    }
+    setOpen(true);
+  }, [treeGeneration, setOpen]);
   return {
-    register: registerBody, registerInstance, openPaths, togglePath,
+    register: registerBody, registerInstance, openPaths, togglePath, openAncestors,
     feedback: feedback?.owner === owner ? feedback.text : null,
     // Prevent an input's blur handler from committing before the refusal is read.
     pointerDown(event: PointerEvent<HTMLButtonElement>) { event.preventDefault(); },

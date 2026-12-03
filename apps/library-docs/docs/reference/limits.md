@@ -48,8 +48,10 @@ The wider roadmap does not clear recorded manufacturing holds, missing material 
   untransformed rational B-spline curves and surfaces. ([Exchange formats](/packages/cad/formats))
 - **STL** carries triangles only: no units, colours, names or exact curves.
 - **STEP.**
-  - Offset surfaces are limited to one level over a direct plane or cylinder, with checked analytic boundaries.
-    Other bases, nested offsets, unsupported boundaries and singular cylinder offsets are refused by name.
+  - Offset surfaces are limited to one level over direct analytic (`PLANE`, `CYLINDRICAL_SURFACE`, `SPHERICAL_SURFACE`,
+    `CONICAL_SURFACE`, `TOROIDAL_SURFACE`) or B-spline surface bases. Nested offsets, collapsed/pinched or folding
+    offsets, cone underflow tokens, non-singular `VERTEX_LOOP` pinholes, and separated boundaries are explicitly refused
+    by name. NURBS offset approximations disclose measured deviation (`exact: false`) via `importStepWithReport`.
   - A mesh body written as planar faces is refused past 250,000 triangles.
 - **DXF R12** has no ellipses, splines, hatches or multi-line text. They are rewritten within a tolerance you give, or
   refused.
@@ -106,10 +108,12 @@ The wider roadmap does not clear recorded manufacturing holds, missing material 
 
 - **Auto-dimension** works on a part's sheet. An assembly's sheet keeps its BOM table and balloons.
   ([Drawings](/studio/drawings))
-- **Section forms.** Removed and revolved sections cannot also be half or offset. An aligned section can be removed,
-  but cannot be revolved. Turning the drawing with any of these four forms is refused with `SECTION_KIND`.
-- **Section placement.** A removed section with no free room reports `SECTION_NO_ROOM`. A revolved section with no
-  view to receive it reports `SECTION_NO_VIEW` and is not drawn. Neither has an automatic fix.
+- **Drawing standards & exports.** Choosing **ISO**, **ASME**, or **Not set** applies styling, text height (`3.5` mm vs `3` mm), arrowhead ratio, unidirectional vs aligned text, ISO 5459 vs ASME Y14.5 datum line targets, and `FRAME_RULE` advice, but does not certify external standards compliance. Selectable vector PDF text (`text` mode) substitutes characters outside the Type 1 Helvetica encoding with `?` (SVG and `outlines` PDF mode keep them). DXF coordinates stay in sheet mm and write defaults without forcing external readers to regenerate display units on edit.
+- **Section forms & 3D section views.** Removed and revolved sections cannot also be half or offset. An aligned section can be removed,
+  but cannot be revolved. Turning the drawing with any of these four forms is refused with `SECTION_KIND`. Offset sections allow up to `20` increasing steps; changing sections referenced by dimensions, frames, or child details (or removing sections referenced by dimensions or frames) is refused with `DRAWING_SECTION_REFERENCES`, while removing a section referenced by a child detail is refused with `DRAWING_DETAIL_PARENT`. Viewport persisted 3D `sectionViews` are display-only (`1` to `6` finite planes, at most `32` views).
+- **Section & detail placement.** A removed section with no free room reports `SECTION_NO_ROOM`. A revolved section with no
+  view to receive it reports `SECTION_NO_VIEW` and is not drawn. Neither has an automatic fix. Detail views support circular (`circle`) and rectangular (`rect`) boundaries on `front`, `top`, `right`, and `section:<id>` (not jagged outlines, internal centre/thread marks, or pictorial parents `iso`, `dimetric`, `trimetric`); editing an annotated detail's parent or crop geometry is refused with `DRAWING_DETAIL_REFERENCES`.
+- **Pictorial views, annotations & multi-sheet limits.** `iso`, `dimetric`, and `trimetric` views lay out across sheets and export to SVG/PDF/DXF, but do not host dimensions, ordinate/baseline sets, datums, datum targets, details, breaks, or leaders. Broken views require manual `[from, to]` axis intervals and do not apply automatically or inside detail/pictorial views. Point datum targets bind to straight-edge endpoints (`min`/`max` + signature) and report `DATUM_TARGET_UNVERIFIED` or `DATUM_TARGET_LOST` until explicitly reselected; line/area targets use fixed view coordinates. Up to `12` total sheets (`MAX_SHEETS`), `200` datums/targets/frames/tables, letters `A`–`Z` excluding `I, O, Q`, target numbers `1`–`99`, and `0`–`6` decimal places are supported, with cross-sheet duplicate ID/label diagnosis (`DATUM_TARGET_DUPLICATE`).
   ([Removed and revolved sections](/studio/drawings#removed-and-revolved-sections))
 
 ## The agent

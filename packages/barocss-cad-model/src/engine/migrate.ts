@@ -1,7 +1,8 @@
 import { checkBrep, isFacetFace, type Brep } from '@barocss/cad';
-import { isValidDimExpr, resolveDim } from '../doc/dim';
+import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluateParameterExpressions } from './parameterUsages';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { shellCornerDocumentProblem, upgradeLegacyShellCorners } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { assertRevolveAxisBindings } from './revolveAxis';
 import { splitOutputDocumentProblem } from './splitOutput';
@@ -25,7 +26,7 @@ import { documentConnectorError } from '../assembly/connectors';
 // Reading a saved .bcad file: its format and schema checked, what was filled in said, one from an older
 // or newer studio or with unknown features refused — the file itself is left as it is until it is saved again.
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
-import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, textDocumentProblem } from '../doc/validate';
+import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, sketchOffsetsDocumentProblem, textDocumentProblem } from '../doc/validate';
 import { prefixDoc } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
 import { withIds } from '../doc/ids';
@@ -33,6 +34,7 @@ import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentSectionViews } from './sectionViews';
+import { checkDocumentCanvases } from './canvases';
 import { checkDocumentBearingHousing } from './bearingContext';
 import { firstProblem, refusal } from './refusal';
 import { patternsProblem, savedPatternOrientationProblem } from '../assembly/patternCheck';
@@ -52,7 +54,7 @@ import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/
 // Only schemas 3 and 4 are read; explicit route bundles require reader support for 4.
 export const SCHEMA = 3;
 const MAX_READ_SCHEMA = 4;
-const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'thread', 'shell', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
+const KINDS = new Set(['plane-along-path', 'tangent-plane', 'plane-at-angle', 'three-point-plane', 'midplane', 'convert-mesh-to-cad', 'fit-mesh-section', 'driven-sketch', 'rounded-rectangle-inset', 'skeleton', 'cylindrical-wrap', 'project-curve', 'surface-emboss', 'offset-face', 'replace-face', 'delete-face', 'transform-face', 'text', 'text-relief', 'profile-relief', 'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate', 'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern', 'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid', 'split', 'split-face', 'separate', 'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'point-cloud', 'thread', 'shell', 'shell-corner', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread', 'thicken', 'band-surface', 'surface-patch', 'ruled-surface', 'trim-surface', 'extend-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel', 'spring', 'cam', 'sprocket', 'pulley', 'belt', 'coupling', 'connector-opening', 'connector-body', 'gusset', 'end-cap', 'weld-bead', 'shaft', 'key', 'keyway', 'retaining-ring', 'pin', 'bearing', 'oring-gland', 'oring', 'rack', 'library', 'hole', 'blind-drill-hole', 'sheet-base', 'sheet-contour', 'sheet-flange', 'sheet-path-flange', 'sheet-bead', 'sheet-perforate', 'sheet-corner-relief', 'tab-and-slot', 'finger-joint', 'dogbone', 'frame-member', 'frame']);
 
 export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] } | { error: string } {
   let raw: unknown;
@@ -72,6 +74,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (inspectionProblem) return { error: inspectionProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
+  const canvasProblem = firstProblem(checkDocumentCanvases(o));
+  if (canvasProblem) return { error: canvasProblem };
   const housingProblem = firstProblem(checkDocumentBearingHousing(o));
   if (housingProblem) return { error: housingProblem };
   const ownershipError = documentBeadOwnershipError(o);
@@ -93,6 +97,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
   const unknown = [...new Set((o.nodes as Record<string, unknown>[]).map(n => String(n?.kind)).filter(k => !KINDS.has(k)))];
   if (unknown.length) return { error: `This model has features this cad-studio does not know: ${unknown.join(', ')}.` };
+  const shellCornerProblem = shellCornerDocumentProblem(o);
+  if (shellCornerProblem) return { error: shellCornerProblem };
   const params = record(o.parameters) ? o.parameters as Record<string, number> : {};
   for (let i = 0; i < o.nodes.length; i++) {
     const node = o.nodes[i];
@@ -135,19 +141,6 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
         return { error: 'Split face names must be an array of non-empty strings.' };
       }
     }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'join') && node.join !== 'sharp' && node.join !== 'arc') {
-      return { error: 'A Shell inner corner must be Sharp or Round.' };
-    }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'floorThickness') &&
-      (typeof node.floorThickness !== 'number' || !Number.isFinite(node.floorThickness) || node.floorThickness <= 0)) {
-      return { error: 'A separate Shell floor needs a positive finite thickness.' };
-    }
-    if (record(node) && node.kind === 'shell' && Object.hasOwn(node, 'ceilingThickness')) {
-      if (Object.hasOwn(node, 'floorThickness') && (!Array.isArray(node.open) || node.open.length))
-        return { error: 'A Shell with separate floor and ceiling thickness needs no open faces.' };
-      if (typeof node.ceilingThickness !== 'number' || !Number.isFinite(node.ceilingThickness) || node.ceilingThickness <= 0)
-        return { error: 'A separate Shell ceiling needs a positive finite thickness.' };
-    }
     if (record(node) && node.kind === 'shell-walls') {
       const problem = shellWallFieldsProblem(node);
       if (problem) return { error: problem };
@@ -176,6 +169,8 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (idProblem) return { error: refusal('VALUE', idProblem).message };
   const jointsProblem = instanceJointsProblem(o, '');
   if (jointsProblem) return { error: refusal('VALUE', jointsProblem).message };
+  const rigidityProblem = instanceRigidityProblem(o, '');
+  if (rigidityProblem) return { error: refusal('VALUE', rigidityProblem).message };
   const looksProblem = instanceLooksProblem(o, '');
   if (looksProblem) return { error: refusal('VALUE', looksProblem).message };
   const materialProblem = bodyMaterialProblem(o);
@@ -208,23 +203,28 @@ export function readStudioDoc(text: string): { doc: StudioDoc; notes: string[] }
   if (linearSpanProblem) return { error: refusal(linearSpanProblem.code, linearSpanProblem.message).message };
   const textProblem = textDocumentProblem({ ...o, parameters });
   if (textProblem) return { error: textProblem };
+  const sketchOffsetProblem = sketchOffsetsDocumentProblem({ ...o, parameters });
+  if (sketchOffsetProblem) return { error: refusal('VALUE', sketchOffsetProblem).message };
   const reliefOrBeadProblem = profileReliefAndWeldBeadDocumentProblem({ ...o, parameters });
   if (reliefOrBeadProblem) return { error: reliefOrBeadProblem };
   const drivenProblem = drivenDimensionsDocumentProblem(o, parameters);
   if (drivenProblem) return { error: drivenProblem };
   const exprProblem = parameterExpressionsDocumentProblem(o, parameters);
   if (exprProblem) return { error: exprProblem };
+  const sketchExprProblem = sketchExpressionsDocumentProblem(o, parameters);
+  if (sketchExprProblem) return { error: sketchExprProblem };
   const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
+  const upgradedDoc = upgradeLegacyShellCorners(doc, notes);
   try {
-    assertRouteBundleDocument(doc);
-    assertPocketFloorBindings(doc);
-    assertRevolveAxisBindings(doc);
-    for (const node of doc.nodes) {
-      if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(doc, node);
+    assertRouteBundleDocument(upgradedDoc);
+    assertPocketFloorBindings(upgradedDoc);
+    assertRevolveAxisBindings(upgradedDoc);
+    for (const node of upgradedDoc.nodes) {
+      if (node.kind === 'union' && node.bossPattern !== undefined && !node.suppressed) assertJoinedBossPattern(upgradedDoc, node);
     }
   }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
-  return { doc: { ...doc, outputs: prefixDoc(doc, doc.nodes.length).outputs }, notes };
+  return { doc: { ...upgradedDoc, outputs: prefixDoc(upgradedDoc, upgradedDoc.nodes.length).outputs }, notes };
 }
 
 // Raw skeleton structure only: no solving, defaults or coordinate changes.
@@ -355,6 +355,27 @@ function instanceJointsProblem(raw: unknown, where: string): string | null {
     const who = `${where}instances[${i}] (${typeof instance.id === 'string' ? instance.id : '?'})`;
     if (instance.joints !== undefined) { const why = valuesProblem(instance.joints, who); if (why) return why; }
     const inner = instanceJointsProblem(instance.doc, `${where}instances[${i}].doc.`);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/** An occurrence's `rigidity` ('rigid' | 'flexible') and `flexible` (boolean) are consistent and well-typed recursively. */
+function instanceRigidityProblem(raw: unknown, where: string): string | null {
+  if (!record(raw) || !Array.isArray(raw.instances)) return null;
+  for (const [i, instance] of raw.instances.entries()) {
+    if (!record(instance)) continue;
+    const who = `${where}instances[${i}] (${typeof instance.id === 'string' ? instance.id : '?'})`;
+    if (instance.rigidity !== undefined && instance.rigidity !== 'rigid' && instance.rigidity !== 'flexible') {
+      return `${who}: "rigidity" must be "rigid" or "flexible", not ${JSON.stringify(instance.rigidity)}`;
+    }
+    if (instance.flexible !== undefined && typeof instance.flexible !== 'boolean') {
+      return `${who}: "flexible" must be a boolean, not ${JSON.stringify(instance.flexible)}`;
+    }
+    if ((instance.rigidity === 'rigid' && instance.flexible === true) || (instance.rigidity === 'flexible' && instance.flexible === false)) {
+      return `${who}: "rigidity" (${instance.rigidity}) contradicts "flexible" (${String(instance.flexible)})`;
+    }
+    const inner = instanceRigidityProblem(instance.doc, `${where}instances[${i}].doc.`);
     if (inner) return inner;
   }
   return null;
@@ -530,6 +551,61 @@ function parameterExpressionsDocumentProblem(o: Record<string, unknown>, paramet
     evaluateParameterExpressions(parameters, exprs, externalScope);
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
+  }
+  return null;
+}
+
+function validateSketchExprMap(
+  raw: unknown,
+  where: string,
+  knownNames: ReadonlySet<string>,
+): string | null {
+  if (raw === undefined) return null;
+  if (!record(raw)) return `${where} must be an object mapping dimension keys to expression strings.`;
+  for (const [k, expr] of Object.entries(raw)) {
+    if (!k || typeof expr !== 'string' || !expr.trim() || !isValidDimExpr(expr.trim())) {
+      return `${where}[${JSON.stringify(k)}] has invalid formula ${JSON.stringify(expr)}.`;
+    }
+    for (const dep of dimParameterNames({ expr: expr.trim() })) {
+      if (!knownNames.has(dep)) return `${where}[${JSON.stringify(k)}] references unknown parameter "${dep}".`;
+    }
+  }
+  return null;
+}
+
+function sketchExpressionsDocumentProblem(o: Record<string, unknown>, parameters: Record<string, number>): string | null {
+  if (!Array.isArray(o.nodes)) return null;
+  const knownNames = new Set<string>(Object.keys(parameters));
+  if (record(o.drivenDimensions)) for (const k of Object.keys(o.drivenDimensions)) knownNames.add(k);
+  if (record(o.parameterExpressions)) for (const k of Object.keys(o.parameterExpressions)) knownNames.add(k);
+  for (let i = 0; i < o.nodes.length; i++) {
+    const n = o.nodes[i];
+    if (!record(n) || n.kind !== 'sketch') continue;
+    if (Array.isArray(n.references)) for (const r of n.references) if (record(r) && typeof r.name === 'string') knownNames.add(r.name);
+    if (record(n.outline) && Array.isArray(n.outline.references)) for (const r of n.outline.references) if (record(r) && typeof r.name === 'string') knownNames.add(r.name);
+  }
+  for (let i = 0; i < o.nodes.length; i++) {
+    const n = o.nodes[i];
+    if (!record(n) || n.kind !== 'sketch') continue;
+    if (record(n.outline)) {
+      const p = validateSketchExprMap(n.outline.expressions, `nodes[${i}].outline.expressions`, knownNames);
+      if (p) return p;
+    }
+    if (record(n.slot)) {
+      const p = validateSketchExprMap(n.slot.expressions, `nodes[${i}].slot.expressions`, knownNames);
+      if (p) return p;
+    }
+    for (const listKey of ['holes', 'regions'] as const) {
+      const list = n[listKey];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j++) {
+        const entry = list[j];
+        if (record(entry) && record(entry.outline)) {
+          const p = validateSketchExprMap(entry.outline.expressions, `nodes[${i}].${listKey}[${j}].outline.expressions`, knownNames);
+          if (p) return p;
+        }
+      }
+    }
   }
   return null;
 }

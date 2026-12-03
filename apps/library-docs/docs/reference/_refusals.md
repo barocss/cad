@@ -7,7 +7,7 @@
 | `[ABORT_ERR]` | `core/error-codes.ts (declared)` | — |
 | `[AFFINE]` | `core/error-codes.ts (declared)` | — |
 | `[AMBIGUOUS_INTERSECTION]` | `core/error-codes.ts (declared)`, `frame-sheet` | the two plates intersect in … disconnected regions instead of a single seam |
-| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)` | a slab's two sheets do not settle on one grid of cells |
+| `[APPROX_TOLERANCE_NOT_MET]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `features` | a slab's two sheets do not settle on one grid of cells |
 | `[ARC]` | `core/error-codes.ts (declared)` | — |
 | `[ARC_MEMBER]` | `core/error-codes.ts (declared)`, `part` | a curved end corner requires a two-member mitre |
 | `[ARITHMETIC]` | `core/error-codes.ts (declared)` | — |
@@ -33,7 +33,7 @@
 | `[BEAD_TOO_NARROW]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead width … mm is too narrow for depth … mm at …° draft |
 | `[BELT_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_ANGLE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path point … is in line with its neighbours: no bend there |
-| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | path points … and … coincide |
+| `[BEND_DOES_NOT_FIT]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | closed-corner clearance leaves no valid bend span along the edge (… mm) |
 | `[BEND_NOT_CYLINDRICAL]` | `core/error-codes.ts (declared)` | — |
 | `[BEND_RADIUS]` | `core/error-codes.ts (declared)`, `part` | an authored corner conflicts with a consumed bend point |
 | `[BEND_TABLE]` | `core/error-codes.ts (declared)`, `part` | … |
@@ -54,6 +54,13 @@
 | `[CAP]` | `core/error-codes.ts (declared)` | — |
 | `[CAPABILITY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: boundary binding proof unavailable: … |
 | `[CAP_END]` | `core/error-codes.ts (declared)`, `part` | member …'s … is cut by a …: a cap sits on a square end |
+| `[CELL_GRID_BOUNDS]` | `core/error-codes.ts (declared)`, `part` | boundary sketch must lie on the target planar face |
+| `[CELL_GRID_CELL_LIMIT]` | `core/error-codes.ts (declared)` | — |
+| `[CELL_GRID_FACES]` | `core/error-codes.ts (declared)`, `part` | face "…" not found on target body |
+| `[CELL_GRID_GEOMETRY]` | `core/error-codes.ts (declared)` | — |
+| `[CELL_GRID_INPUT]` | `core/error-codes.ts (declared)`, `part` | cell-grid has no field … |
+| `[CELL_GRID_PARAMETER]` | `core/error-codes.ts (declared)`, `part` | cell-grid draft must be a finite number (degrees) |
+| `[CELL_GRID_UNSUPPORTED_FACE]` | `core/error-codes.ts (declared)`, `part` | sketch boundaries are supported on planar target faces; use margin or width/height on cylindrical/curved faces |
 | `[CHAMFER_ANGLE_EXCEEDS_CORNER]` | `core/error-codes.ts (declared)` | — |
 | `[CHART]` | `core/error-codes.ts (declared)` | — |
 | `[CLEARANCE_TOO_LARGE]` | `core/error-codes.ts (declared)`, `frame-sheet` | finger width … mm cannot accommodate clearance … mm |
@@ -135,7 +142,7 @@
 | `[FUNCTION_RECURSION]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_REFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[FUNCTION_TYPE]` | `core/error-codes.ts (declared)` | — |
-| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `part` | gaps on curved frames are not supported |
+| `[GAP_SIZE]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | cornerGap must be a finite number above 0 mm (got …) |
 | `[GEOMETRY]` | `brep`, `core/error-codes.ts (declared)` | B-rep: geometry: … |
 | `[GLAND_DIMENSIONS]` | `core/error-codes.ts (declared)` | — |
 | `[GLOBAL]` | `core/error-codes.ts (declared)` | — |
@@ -194,7 +201,7 @@
 | `[NUMERICAL]` | `core/error-codes.ts (declared)` | — |
 | `[OBSERVATION]` | `core/error-codes.ts (declared)` | — |
 | `[OBSTRUCTED_ABOVE]` | `core/error-codes.ts (declared)`, `part` | material … mm above … over the blind drill hole at (…, …): a blind drill hole from that face would cut it |
-| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `mesh`, `part` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
+| `[OFFSET_FOLDS]` | `blend`, `brep`, `core/error-codes.ts (declared)`, `features`, `io`, `mesh`, `part` | face … curves more tightly than the wall at (…, …): its radius there … mm, the wall … mm — the offset turns over |
 | `[OPENING_AT_A_VERTEX]` | `blend`, `core/error-codes.ts (declared)` | the … … times round the vertex at (…): the wall's ends would touch there; … |
 | `[OPEN_SWEEP_BREP]` | `brep`, `core/error-codes.ts (declared)` | The two fitted walls do not share an exact section at the rail knot. |
 | `[OPEN_SWEEP_CLEARANCE]` | `brep`, `core/error-codes.ts (declared)` | Mixed sweep coefficients cannot preserve the certified affine chart. |
@@ -208,6 +215,10 @@
 | `[PARENT]` | `core/error-codes.ts (declared)` | — |
 | `[PARTITION]` | `core/error-codes.ts (declared)` | — |
 | `[PATH_NOT_TANGENT]` | `core/error-codes.ts (declared)`, `frame-sheet` | bead arc segments must join tangentially; use tangent arcs or line polylines |
+| `[PERFORATE_BOUNDARY_OFF_FACE]` | `core/error-codes.ts (declared)`, `frame-sheet` | perforation boundary extends outside … or across its edges/holes |
+| `[PERFORATE_INVALID_BOUNDARY]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | face … does not have closed outer loops |
+| `[PERFORATE_NO_HOLES]` | `core/error-codes.ts (declared)`, `frame-sheet` | no whole perforation holes fit inside the specified boundary, margin, and bend clearances |
+| `[PERFORATE_PITCH_TOO_SMALL]` | `core/error-codes.ts (declared)`, `frame-sheet` | pitch (… mm) must exceed holeSize (… mm) to maintain positive solid material between holes |
 | `[PIN_FIT]` | `core/error-codes.ts (declared)` | — |
 | `[PLACEMENT]` | `core/error-codes.ts (declared)` | — |
 | `[PLANAR_ARRANGEMENT]` | `brep`, `core/error-codes.ts (declared)` | … |
@@ -400,6 +411,7 @@
 | `[CAM_IN_LOOP]` | `robot` | … follows a cam (…) and moves a closed loop: a loop through a cam is not closed yet |
 | `[CAM_PROFILE_UNSUPPORTED]` | `robot` | …: ….… is a flat face neither along the cam's axis nor across it: no lift is read from it |
 | `[CAM_UNSUPPORTED]` | `robot` | … follows a cam (…): motion torques through a cam are not worked out yet |
+| `[CANVAS_INPUT]` | `engine` | …: … |
 | `[CAP_PICK]` | `app` | … |
 | `[CASTING_ALLOWANCE]` | `api`, `chat/part` | allowance is mm a machined face, 0 to 100: …. |
 | `[CASTING_FACE]` | `api`, `casting`, `chat/part` | machined is a list of face names ("n1.top"). |
@@ -521,7 +533,7 @@
 | `[MERGE_DANGLING]` | `versions` | … uses …, which the other branch deleted: keep …, or drop what uses it |
 | `[MERGE_MISSING]` | `chat` | The merged part names …, which it does not have. |
 | `[MERGE_NO_BASE]` | `versions` | “…” and “…” share no version |
-| `[MERGE_ORDER]` | `versions` | … would use n…, which comes after it in the merged tree: merge these branches by hand |
+| `[MERGE_ORDER]` | `versions` | … refers to deleted construction plane …: detach, reattach, or remove it first |
 | `[MERGE_SAME]` | `versions` | “…” is the branch being worked on |
 | `[MERGE_SUPERSEDED]` | `chat` | The evaluation was superseded while the chat turn was merged. |
 | `[MERGE_UP_TO_DATE]` | `versions` | “…” already has everything on “…” |
@@ -581,6 +593,9 @@
 | `[PATTERN_VALUE]` | `assembly`, `engine` | Pattern of …: orientation must be rotate or keep for a circular pattern. |
 | `[PLANE_AT_ANGLE_AXIS]` | `app`, `engine` | Choose a linear edge or axis. |
 | `[PRIMITIVE_SIZE]` | `app` | The tube radius must be smaller than the ring radius. |
+| `[PRINT_FACE_CONFLICT]` | `print` | Grouped 3MF cannot align multiple non-parallel Print Faces simultaneously: …. Align the Print Faces to the same bed direction or export bodies independently. |
+| `[PRINT_FACE_INVALID]` | `print` | … |
+| `[PRINT_FACE_OBSTRUCTED]` | `print` | Grouped 3MF cannot seat … on bed Z=0 because … extends past the selected face (leaving … … mm above Z=0; translating … down would clip … below the bed). Pick … |
 | `[PRINT_PREVIEW_INPUT]` | `engine` | …: … |
 | `[REFERENCE_LOCKED]` | `chat` | … is a reference: the user removes it, in the studio. |
 | `[REFUSED]` | `sketch` | Driven sketch: the edit changes a hole, region or side identity/order |
@@ -653,6 +668,9 @@
 | `[FILLET_CHAIN]` | `state` | An interior radius needs one original straight edge. |
 | `[HOLE_PATTERN]` | `app` | Copies must be a whole number from 1 to 64. |
 | `[LOOP_OPEN]` | `state` | the closed motion needs its current document and joint tree |
+| `[PRINT_FACE_CONFLICT]` | `files` | — |
+| `[PRINT_FACE_INVALID]` | `files` | — |
+| `[PRINT_FACE_OBSTRUCTED]` | `files` | — |
 | `[STORAGE_CHANGED]` | `storage` | … changed on the cloud server since it was read… |
 | `[STORAGE_DENIED]` | `storage` | cloud access denied while …… |
 | `[STORAGE_MISSING]` | `storage` | … was not found on the cloud server… |

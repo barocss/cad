@@ -4,21 +4,25 @@ import { readOwnedNativeEdges, ownsNativeEdgeCopy } from '../app/ownedNativeEdge
 import { nativeEdgeCurveSource } from '../app/nativeEdgeCurveSource';
 import { directTrimRestriction } from './directTrimReadiness';
 import { openChainFinishGuidance, unfinishedMaterialChains } from '../app/sketchOpenGuidance';
-import { offsetRecoveryMessage } from '../app/sketchOffsetDistance';
-import { sketchOffsetTarget } from '../app/sketchOffsetTarget';
+import {
+  offsetRecoveryMessage,
+  parseOffsetInstancesOrExpr,
+  parseOffsetMagnitudeOrExpr,
+} from '../app/sketchOffsetDistance';
+import { sketchOffsetTarget, sketchOpenChainOffsetTarget } from '../app/sketchOffsetTarget';
+import type { Dim, SketchOffsetCornerStyle, SketchOffsetSide } from '@barocss/cad-model/doc';
 import { emptyDirect } from '../app/directGeometry';
 import { draftShapeOrder, sketchRegion, detachSketchLink, sketchCutInputs, sketchFinishInputs } from '../app/sketchControls';
 import { emptySel } from '../app/studioConstants';
 import { useCallback, useRef, useState } from 'react';
 import { currentPocketSketch, resolveAssociativeSketch } from '@barocss/cad-model/engine/part';
-import { evaluateConstructionPlaneNode } from '@barocss/cad-model/engine';
+import { applyInlineParameterBatch, evaluateConstructionPlaneNode } from '@barocss/cad-model/engine';
 import { partBreps } from '@barocss/cad-model/engine/evaluate';
 import { dropStaleMade, parentsOf, prefixDoc, withNode, NODE_EXTRA_FIELDS, type ModelNode, type SketchNode } from '@barocss/cad-model/engine/doc';
 import { bodyNodeOf, featureId } from '@barocss/cad-model/engine/ids';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { type SketchAnchor } from '../viewport/Viewport';
 import { planeOf } from '@barocss/cad-model/app/profiles';
-import { offsetShape } from '@barocss/cad-model/sketch/offset';
 import { extendAt, splitAt, trimAt } from '@barocss/cad-model/sketch/trim';
 import { rebindDims, sketchShapes } from '@barocss/cad-model/sketch/reopen';
 import { bandEdit, bandMake, bandRemove } from '../app/bandControls';
@@ -30,13 +34,18 @@ import type { SketchShape } from '@barocss/cad-model/sketch/types';
 import type { Polygon } from '@barocss/cad-model/sketch/rules';
 import { bezierCurve, bezierError, wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import {
+  addSketchOffset,
   equationCurveError,
   equationCurveTo3D,
   evaluateEquationCurveShape,
   explodeSketchDraftText,
   explodeSketchTextShape,
+  hasMultiInstanceOffset,
+  removeSketchOffset,
   sketchShapesToTexts,
   sketchTextShapeError,
+  syncSketchOffsets,
+  updateSketchOffset,
   wellFormedEquationCurve,
 } from '@barocss/cad-model/sketch';
 import { circleCurve, curvesSource, edgeCurve, ellipseCurve, outlineCurve, type NurbsCurve } from '@barocss/cad-model/engine/curveSource';
@@ -182,8 +191,27 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
   };
   const ownsSketch = () => docNow.current === doc && sketchGeneration.current === sketchRenderGeneration;
   const commitDraft = (before: SketchState, next: SketchState) => {
-    setSketch(next);
-    recordDraft?.(before, next);
+    let finalNext = next;
+    if (next.offsets?.length && next.offsets === before.offsets && next !== before && !next.band) {
+      const synced = syncSketchOffsets(draftShapeOrder(next), next.offsets, doc.parameters, { pruneMissingSources: true, skipProfileCheck: true });
+      if (!synced.ok) {
+        setToast({ title: 'Cannot update associative offset', hint: offsetRecoveryMessage(synced.error), detail: '' });
+        return;
+      }
+      if (!next.shape) {
+        finalNext = { ...next, done: synced.shapes, offsets: synced.offsets };
+      } else {
+        const activeId0 = next.shape.ids?.[0];
+        const idx = activeId0 ? synced.shapes.findIndex(x => x.ids?.[0] === activeId0) : -1;
+        if (idx >= 0) {
+          finalNext = { ...next, shape: synced.shapes[idx], done: synced.shapes.filter((_, k) => k !== idx), offsets: synced.offsets };
+        } else {
+          finalNext = { ...next, shape: null, done: synced.shapes, activeOutlineIndex: undefined, offsets: synced.offsets };
+        }
+      }
+    }
+    setSketch(finalNext);
+    recordDraft?.(before, finalNext);
   };
   /** Moves the sketch to another plane (its shapes keep their plane coordinates) and faces it. */
   const placeSketch = (kind: SketchAnchor['kind'], offset: number, angle = 0, planeRef?: number) => {
@@ -231,27 +259,144 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     viewport.current?.frameSketch(min, max, plane);
   };
 
-  /** Offsets the newest closed shape of the sketch by `d` (out when positive) as a shape beside it. */
-  const offsetSketch = (d: number): string | undefined => {
+  /** Offsets the active/latest shape (closed or open chain) parametrically, creating 1 or multiple associative copies in one undo step. */
+  const offsetSketch = (input: number | {
+    distance: string | number;
+    instances?: string | number;
+    side?: SketchOffsetSide;
+    cornerStyle?: SketchOffsetCornerStyle;
+    symmetric?: boolean;
+  }): string | undefined => {
     if (!sketch || !ownsSketch()) return 'The sketch changed. Try again on the current outline.';
-    const target = sketchOffsetTarget(sketch)?.shape;
-    if (!target) return 'Draw a closed shape first.';
-    const r = offsetShape(target, d);
-    if ('error' in r) return offsetRecoveryMessage(r.error);
-    const done = [...draftShapeOrder(sketch), r.shape];
-    const next = { ...detachSketchLink(sketch), shape: null, done, activeOutlineIndex: undefined, picked: [], editDim: null };
-    if (!sketch.band) {
-      const candidate = profileOf(sketchFinishInputs(next).joined, doc.parameters);
-      // An Offset must not turn an admissible profile into a refused one. Drafts already
-      // being repaired keep their existing authoring path.
-      if ('error' in candidate) {
-        const original = sketchFinishInputs(sketch).joined;
-        if (!unfinishedChain(original, doc.parameters) && !('error' in profileOf(original, doc.parameters))) {
-          return offsetRecoveryMessage(candidate.error);
-        }
-      }
+    const targetInfo = sketchOffsetTarget(sketch) ?? sketchOpenChainOffsetTarget(sketch);
+    if (!targetInfo || targetInfo.index < 0) return 'Draw a closed shape or open chain first.';
+
+    let distanceDim: Dim;
+    let instancesDim: Dim | undefined;
+    let side: SketchOffsetSide;
+    let cornerStyle: SketchOffsetCornerStyle | undefined;
+    let symmetric: boolean | undefined;
+
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input) || input === 0) return 'Give the offset a nonzero distance.';
+      distanceDim = Math.abs(input);
+      side = input > 0 ? 'out' : 'in';
+    } else {
+      const distParsed = parseOffsetMagnitudeOrExpr(String(input.distance), doc.parameters);
+      if ('error' in distParsed) return offsetRecoveryMessage(distParsed.error);
+      const instParsed = parseOffsetInstancesOrExpr(input.instances === undefined ? '1' : String(input.instances), doc.parameters);
+      if ('error' in instParsed) return instParsed.error;
+      distanceDim = distParsed.dim;
+      instancesDim = typeof instParsed.dim === 'number' && instParsed.dim === 1 ? undefined : instParsed.dim;
+      side = input.side ?? 'out';
+      cornerStyle = input.cornerStyle;
+      symmetric = input.symmetric;
     }
+
+    const ordered = draftShapeOrder(sketch);
+    const isOpenTarget = targetInfo.shape.kind === 'polygon' && !targetInfo.shape.closed;
+    const original = sketchFinishInputs(sketch).joined;
+    const alreadyInvalidClosed = !isOpenTarget && (!!unfinishedChain(original, doc.parameters) || 'error' in profileOf(original, doc.parameters));
+    const added = addSketchOffset(
+      ordered,
+      sketch.offsets,
+      sketch.offsetSeq,
+      targetInfo.index,
+      {
+        distance: distanceDim,
+        ...(instancesDim !== undefined ? { instances: instancesDim } : {}),
+        side,
+        ...(cornerStyle ? { cornerStyle } : {}),
+        ...(symmetric ? { symmetric: true } : {}),
+      },
+      doc.parameters,
+      { skipProfileCheck: Boolean(sketch.band) || isOpenTarget || alreadyInvalidClosed },
+    );
+    if (!added.ok) return offsetRecoveryMessage(added.error);
+
+    const next: SketchState = {
+      ...detachSketchLink(sketch),
+      shape: null,
+      done: added.shapes,
+      offsets: added.offsets,
+      offsetSeq: added.offsetSeq,
+      activeOutlineIndex: undefined,
+      picked: [],
+      editDim: null,
+    };
     commitDraft(sketch, next);
+  };
+
+  /** Edits an existing associative offset relation (`distance`, `instances`, `side`, `cornerStyle`, `symmetric`) in one undo step. */
+  const editSketchOffset = (
+    offsetId: string,
+    patch: {
+      distance?: string | number;
+      instances?: string | number;
+      side?: SketchOffsetSide;
+      cornerStyle?: SketchOffsetCornerStyle;
+      symmetric?: boolean;
+    },
+  ): string | undefined => {
+    if (!sketch || !ownsSketch()) return 'The sketch changed. Try again on the current outline.';
+    let distanceDim: Dim | undefined;
+    let instancesDim: Dim | undefined;
+    let hasInstancesPatch = false;
+    if (patch.distance !== undefined) {
+      const distParsed = parseOffsetMagnitudeOrExpr(String(patch.distance), doc.parameters);
+      if ('error' in distParsed) return offsetRecoveryMessage(distParsed.error);
+      distanceDim = distParsed.dim;
+    }
+    if (Object.hasOwn(patch, 'instances') && patch.instances !== undefined) {
+      const instParsed = parseOffsetInstancesOrExpr(String(patch.instances), doc.parameters);
+      if ('error' in instParsed) return instParsed.error;
+      instancesDim = typeof instParsed.dim === 'number' && instParsed.dim === 1 ? undefined : instParsed.dim;
+      hasInstancesPatch = true;
+    }
+
+    const ordered = draftShapeOrder(sketch);
+    const hasOpen = ordered.some(s => !s.construction && s.kind === 'polygon' && !s.closed);
+    const updated = updateSketchOffset(
+      ordered,
+      sketch.offsets,
+      offsetId,
+      {
+        ...(distanceDim !== undefined ? { distance: distanceDim } : {}),
+        ...(hasInstancesPatch ? { instances: instancesDim } : {}),
+        ...(patch.side !== undefined ? { side: patch.side } : {}),
+        ...(patch.cornerStyle !== undefined ? { cornerStyle: patch.cornerStyle } : {}),
+        ...(patch.symmetric !== undefined ? { symmetric: patch.symmetric } : {}),
+      },
+      doc.parameters,
+      { offsetSeq: sketch.offsetSeq, skipProfileCheck: Boolean(sketch.band) || hasOpen },
+    );
+    if (!updated.ok) return offsetRecoveryMessage(updated.error);
+
+    commitDraft(sketch, {
+      ...detachSketchLink(sketch),
+      shape: null,
+      done: updated.shapes,
+      offsets: updated.offsets,
+      offsetSeq: updated.offsetSeq,
+      activeOutlineIndex: undefined,
+      picked: [],
+      editDim: null,
+    });
+  };
+
+  /** Removes an associative offset relation (either deleting derived contours or keeping them as independent outlines) in one undo step. */
+  const removeSketchOffsetRelation = (offsetId: string, keepGeometry = false) => {
+    if (!sketch || !ownsSketch()) return;
+    const removed = removeSketchOffset(draftShapeOrder(sketch), sketch.offsets, offsetId, { keepGeometry });
+    commitDraft(sketch, {
+      ...detachSketchLink(sketch),
+      shape: null,
+      done: removed.shapes,
+      offsets: removed.offsets,
+      activeOutlineIndex: undefined,
+      picked: [],
+      editDim: null,
+    });
   };
   const replaceDraftShapes = (before: SketchState, shapes: SketchShape[]) => {
     commitDraft(before, { ...detachSketchLink(before), shape: null, done: shapes, activeOutlineIndex: undefined, picked: [], editDim: null });
@@ -381,7 +526,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     setEditNode(null); setActive(null); setPreviewBodies(null); setSelection(emptySel);
     const floor = node.pocketFloor && node.on ? { kind: 'face' as const, offset: 0, face: { plane, base: node.on, pocketFloor: node.pocketFloor } } : undefined;
     const anchor = constructionAnchor ?? floor;
-    const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(anchor ? { anchor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
+    const draft = startPicking({ plane, tool: 'select', shape, done, base: floor?.face.base ?? (node.association ? node.on ?? node.association.source : null), ...(anchor ? { anchor } : {}), editNode: index, ...(reopened.band ? { band: reopened.band } : {}), ...(reopened.offsets ? { offsets: reopened.offsets } : {}), ...(reopened.offsetSeq !== undefined ? { offsetSeq: reopened.offsetSeq } : {}), ...(shape?.ids?.length ? { mainIds: shape.ids } : {}), ...(node.association ? { association: node.association } : {}), ...(positional ? { positional } : {}) }, 'select');
     reopenedDraft.current = { doc: sourceDoc, source: stored, draft, recoveredLengths: new WeakSet() };
     setSketch(draft);
     if (autoFrameReopened) { const [min, max] = sketchRegion(bodies, plane); viewport.current?.frameSketch(min, max, plane); }
@@ -480,6 +625,28 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
       return;
     }
     const shapes = withIds(joined, undefined, protectedShapes);
+    const pendingAssignments: { name: string; value: number; expr: string | null }[] = [];
+    const seenPending = new Set<string>();
+    for (const s of shapes) {
+      for (const [name, p] of Object.entries(s.pendingParams ?? {})) {
+        if (seenPending.has(name)) continue;
+        seenPending.add(name);
+        pendingAssignments.push({ name, value: p.value, expr: p.expr });
+      }
+    }
+    let docWithParams = doc;
+    if (pendingAssignments.length > 0) {
+      try {
+        docWithParams = applyInlineParameterBatch(doc, pendingAssignments);
+      } catch (error) {
+        publishRefusal({
+          title: 'Cannot finish sketch parameters',
+          hint: error instanceof Error ? error.message : String(error),
+          detail: '',
+        });
+        return;
+      }
+    }
     // A band sketch holds the band and its construction sources only (the model refuses anything else, and a band that cannot be made).
     const banded = sketch.band ? bandSketchNode(shapes, sketch.band) : null;
     if (banded && 'error' in banded) { publishRefusal({ title: 'Cannot finish the band', hint: banded.error, detail: '' }); return; }
@@ -497,7 +664,8 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     if (!banded && !hasGeometry && textItems.length > 0) {
       baseProfileNode = { kind: 'sketch', profile: 'text', texts: textItems } as SketchNode;
     } else {
-      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, doc.parameters) : profileOf(shapes, doc.parameters));
+      const allowNested = hasMultiInstanceOffset(sketch.offsets, docWithParams.parameters);
+      const profile = banded ?? (options?.allowOpen ? openProfileOf(shapes, sketch.plane, docWithParams.parameters) : profileOf(shapes, docWithParams.parameters, { allowNested }));
       if ('error' in profile) { publishRefusal({ title: 'Finish the profile first', hint: profile.error, detail: '' }); return; }
       profileKindForBezier = profile.node.profile;
       joinedEquationCurveUsed = profile.node.profile === 'loop' && profile.node.closed !== false && shapes.some(s => s.kind === 'polygon' && !s.construction && !s.closed);
@@ -506,11 +674,22 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     // Construction shapes, Béziers, and standalone open Equation Curves are kept with the sketch. A joined open Equation Curve consumed by profile: 'loop' is not duplicated into construction.
     let refs = banded ? [] : shapes
       .filter(x => (x.construction && x.kind !== 'text') || (x.kind === 'bezier' && profileKindForBezier !== 'curve')
-        || (x.kind === 'equation-curve' && !shapeNode(x, doc.parameters) && !joinedEquationCurveUsed))
-      .map(x => x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x);
+        || (x.kind === 'equation-curve' && !shapeNode(x, docWithParams.parameters) && !joinedEquationCurveUsed))
+      .map(x => {
+        const clean = x.kind === 'bezier' && x.construction ? (({ construction: _c, ...rest }) => rest as SketchShape)(x) : x;
+        if ('offsetOf' in clean) {
+          const { offsetOf: _drop, ...rest } = clean;
+          return rest as SketchShape;
+        }
+        return clean;
+      });
     const storedSketch = sketch.editNode === undefined ? undefined : doc.nodes[sketch.editNode];
     if (!banded && storedSketch?.kind === 'sketch') refs = preserveConstruction((storedSketch.construction ?? []) as SketchShape[], authored, refs);
-    const node = refs.length ? { ...baseProfileNode, construction: refs } as SketchNode : baseProfileNode;
+    const node = {
+      ...(refs.length ? { ...baseProfileNode, construction: refs } : baseProfileNode),
+      ...(sketch.offsets?.length ? { offsets: sketch.offsets } : {}),
+      ...(sketch.offsetSeq !== undefined ? { offsetSeq: sketch.offsetSeq } : {}),
+    } as SketchNode;
     const face = sketch.anchor;
     const pocketFloor = !sketch.association && node.profile === 'rectangle' && !node.regions?.length && !node.holes?.length
       && face?.kind === 'face' && !face.offset && !face.angle
@@ -522,10 +701,10 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     if (sketch.editNode !== undefined) {
       const at = sketch.editNode;
       // Each bound value the person did not change keeps its parameter.
-      const stored = doc.nodes[at], rebound = stored.kind === 'sketch' && placedNode.kind === 'sketch' ? rebindDims(stored, placedNode, doc.parameters) : { node: placedNode, dropped: [] as string[] };
+      const stored = doc.nodes[at], rebound = stored.kind === 'sketch' && placedNode.kind === 'sketch' ? rebindDims(stored, placedNode, docWithParams.parameters) : { node: placedNode, dropped: [] as string[] };
       const replacement = { ...rebound.node, ...keptFields(stored, placedNode) } as ModelNode;
       // A tool change or an undone draft edit can rebuild the same authored sketch.
-      if (!sketch.positional && stored.kind === 'sketch' && canonical(replacement) === canonical(stored)) {
+      if (!sketch.positional && pendingAssignments.length === 0 && stored.kind === 'sketch' && canonical(replacement) === canonical(stored)) {
         setSketch(null);
         const sel: Selection = { ...emptySel, sketches: [at] };
         if (options?.onFinished) {
@@ -534,7 +713,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
         }
         return;
       }
-      const edited = { ...doc, nodes: dropStaleMade(doc.nodes, doc.nodes.map((n, k) => k === at ? replacement : n)) };
+      const edited = { ...docWithParams, nodes: dropStaleMade(docWithParams.nodes, docWithParams.nodes.map((n, k) => k === at ? replacement : n)) };
       // (A sketch from before R10a getting its side ids: the features on it keep their references, by the new names.)
       const tags = (placedNode as SketchNode).sideTags, next = sketch.positional && tags && !(doc.nodes[at] as SketchNode).sideTags ? renameToTagged(edited, at, sketch.positional, tags, featureId) : edited;
       const usesLinkedAxis = next.nodes.some(node => node.kind === 'revolve' && node.axisRef && !node.suppressed);
@@ -555,7 +734,7 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
     }
     // A finished sketch is a feature of its own (it remembers the body it was drawn on): picked, ready
     // for Extrude, Revolve, Pipe or Loft.
-    const base = sketch.base ?? null, next = withNode(doc, { ...placedNode, ...(base ? { on: base } : {}) } as SketchNode);
+    const base = sketch.base ?? null, next = withNode(docWithParams, { ...placedNode, ...(base ? { on: base } : {}) } as SketchNode);
     const sketchIndex = next.nodes.length - 1;
     const nextSelection: Selection = { ...emptySel, sketches: [sketchIndex] };
     if (sketch.association || pocketFloor) {
@@ -575,5 +754,5 @@ export function useSketchActions({ model, editor, owner, worker, viewport, chang
 
   const finishError = sketch && finishRefusal?.generation === sketchGeneration.current ? finishRefusal.message : null;
   const finishOpenChainToken = sketch && finishRefusal?.generation === sketchGeneration.current ? (finishRefusal.openChainToken ?? null) : null;
-  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, explodeSketchText, edgesToCurves, offsetSketch, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
+  return { fitActiveSketch, currentSketchSource, makeSketchBand, editSketchBand, removeSketchBand, placeSketch, sketchToCurves, explodeSketchText, edgesToCurves, offsetSketch, editSketchOffset, removeSketchOffsetRelation, useFaceOutline, clearSketchProfile, trimSketch, trimSelectedEdge, dragTrim, editSketch, linkSketchInset, finishSketch, finishError, finishOpenChainToken };
 }

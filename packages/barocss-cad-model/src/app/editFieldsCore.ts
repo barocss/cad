@@ -728,7 +728,8 @@ export function editFieldsCore(
       break;
     }
     case 'shell':
-      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
+    case 'shell-corner':
+      if (node.kind === 'shell' && scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && shellOpening(nodes, i)) out.push(shellOpeningField(i));
       number('t', 'Wall', 'mm', (n, ctx) => ctx.num((n as typeof node).thickness), (n, v) => ({ ...(n as typeof node), thickness: v }));
       if (node.floorThickness !== undefined)
         number('floorThickness', 'Floor thickness', 'mm', n => (n as typeof node).floorThickness!,
@@ -988,6 +989,85 @@ export function editFieldsCore(
       }
       number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
       break;
+    case 'cell-grid':
+      out.push({
+        kind: 'choice', key: 'mode', label: 'Mode',
+        options: [{ value: 'raised', label: 'Raised' }, { value: 'cut', label: 'Cut' }],
+        get: n => self<typeof node>(n).mode,
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const nextMode = v === 'cut' ? 'cut' : 'raised';
+          const next: typeof node = { ...cur, mode: nextMode };
+          if (nextMode === 'raised') {
+            delete next.through;
+            if (next.depth === undefined) next.depth = 1.2;
+          }
+          return replace(n, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice', key: 'cellShape', label: 'Cell shape',
+        options: [
+          { value: 'diamond', label: 'Diamond' },
+          { value: 'hex', label: 'Hexagon' },
+          { value: 'square', label: 'Square' },
+          { value: 'circle', label: 'Circle' },
+        ],
+        get: n => self<typeof node>(n).cellShape,
+        set: (n, v) => replace(n, i, {
+          ...self<typeof node>(n),
+          cellShape: v === 'hex' || v === 'square' || v === 'circle' ? v : 'diamond',
+        }),
+      });
+      if (node.cellSize !== undefined) {
+        number('cellSize', 'Cell size', 'mm', (n, ctx) => ctx.num((n as typeof node).cellSize ?? 3.5), (n, cellSize) => ({ ...(n as typeof node), cellSize }));
+      }
+      if (node.wallWidth !== undefined || node.ribWidth !== undefined || node.cellSize === undefined) {
+        number(
+          node.ribWidth !== undefined && node.wallWidth === undefined ? 'ribWidth' : 'wallWidth',
+          'Wall width',
+          'mm',
+          (n, ctx) => ctx.num((n as typeof node).wallWidth ?? (n as typeof node).ribWidth ?? 1.5),
+          (n, w) => {
+            const cur = n as typeof node;
+            return cur.ribWidth !== undefined && cur.wallWidth === undefined ? { ...cur, ribWidth: w } : { ...cur, wallWidth: w };
+          },
+        );
+      }
+      if (node.pitch !== undefined) {
+        number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).pitch ?? 5), (n, pitch) => ({ ...(n as typeof node), pitch }));
+      }
+      if (node.mode === 'cut') {
+        out.push({
+          kind: 'choice', key: 'through', label: 'Through cut',
+          options: [{ value: 'false', label: 'Blind pocket' }, { value: 'true', label: 'Through wall' }],
+          get: n => String(Boolean(self<typeof node>(n).through)),
+          set: (n, v) => {
+            const cur = self<typeof node>(n);
+            const next: typeof node = { ...cur };
+            if (v === 'true') {
+              next.through = true;
+            } else {
+              delete next.through;
+              if (next.depth === undefined) next.depth = 1.2;
+            }
+            return replace(n, i, next);
+          },
+        });
+      }
+      if (!node.through) {
+        number('depth', node.mode === 'cut' ? 'Cut depth' : 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).depth ?? 1.2), (n, depth) => ({ ...(n as typeof node), depth }));
+      }
+      number('draft', 'Draft', '°', n => (n as typeof node).draft ?? 0, (n, draft) => ({ ...(n as typeof node), draft }));
+      number('margin', 'Margin', 'mm', (n, ctx) => ctx.num((n as typeof node).margin ?? 0), (n, margin) => ({ ...(n as typeof node), margin }));
+      number('angle', 'Angle', '°', n => (n as typeof node).angle ?? 0, (n, angle) => ({ ...(n as typeof node), angle }));
+      if (node.sketch === undefined && (node.boundary !== undefined || node.width !== undefined || node.height !== undefined)) {
+        number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as typeof node).width ?? 30), (n, width) => ({ ...(n as typeof node), width }));
+        if ((node.boundary ?? 'rectangle') === 'rectangle') {
+          number('height', 'Height', 'mm', (n, ctx) => ctx.num((n as typeof node).height ?? 30), (n, height) => ({ ...(n as typeof node), height }));
+        }
+      }
+      break;
     case 'subd':
       out.push({
         kind: 'choice',
@@ -1004,6 +1084,67 @@ export function editFieldsCore(
         },
       });
       break;
+    case 'point-cloud': {
+      const display = node.display ?? {};
+      const scalarKeys = Object.keys(node.scalarRanges ?? {});
+      const colorOptions: { value: string; label: string }[] = [
+        ...(node.hasRgb ? [{ value: 'rgb', label: 'Source RGB' }] : []),
+        { value: 'elevation', label: 'Elevation ramp' },
+        ...(node.hasIntensity ? [{ value: 'intensity', label: 'Intensity' }] : []),
+        ...scalarKeys.filter(k => k !== 'intensity').map(k => ({ value: `scalar:${k}`, label: `Scalar: ${k}` })),
+        { value: 'uniform', label: 'Uniform color' },
+      ];
+      out.push({
+        kind: 'choice',
+        key: 'colorMode',
+        label: 'Color by',
+        options: colorOptions,
+        get: n => {
+          const d = self<typeof node>(n).display ?? {};
+          if (d.colorMode === 'scalar' && d.colorProperty) return `scalar:${d.colorProperty}`;
+          return d.colorMode ?? (node.hasRgb ? 'rgb' : node.hasIntensity ? 'intensity' : 'elevation');
+        },
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          const d = { ...(cur.display ?? {}) };
+          if (value.startsWith('scalar:')) {
+            d.colorMode = 'scalar';
+            d.colorProperty = value.slice(7);
+          } else {
+            d.colorMode = value as NonNullable<typeof d.colorMode>;
+            delete d.colorProperty;
+          }
+          return replace(n, i, { ...cur, display: d });
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'colormap',
+        label: 'Colormap',
+        options: [
+          { value: 'turbo', label: 'Turbo' },
+          { value: 'viridis', label: 'Viridis' },
+          { value: 'coolwarm', label: 'Cool-Warm' },
+          { value: 'grayscale', label: 'Grayscale' },
+        ],
+        get: n => self<typeof node>(n).display?.colormap ?? 'turbo',
+        set: (n, value) => {
+          const cur = self<typeof node>(n);
+          return replace(n, i, { ...cur, display: { ...(cur.display ?? {}), colormap: value as NonNullable<typeof display.colormap> } });
+        },
+      });
+      number('pointSize', 'Point size (px)', undefined, n => (n as typeof node).display?.pointSize ?? 3, (n, value) => {
+        const cur = n as typeof node;
+        const clamped = Number.isFinite(value) ? Math.max(1, Math.min(20, value)) : 3;
+        return { ...cur, display: { ...(cur.display ?? {}), pointSize: clamped } };
+      }, { min: 1, max: 20 });
+      number('subsample', 'Subsample', '%', n => Math.round(((n as typeof node).display?.subsample ?? 1) * 100), (n, value) => {
+        const cur = n as typeof node;
+        const ratio = Number.isFinite(value) ? Math.max(0.01, Math.min(1, value / 100)) : 1;
+        return { ...cur, display: { ...(cur.display ?? {}), subsample: ratio } };
+      }, { min: 1, max: 100 });
+      break;
+    }
   }
   return out;
 }

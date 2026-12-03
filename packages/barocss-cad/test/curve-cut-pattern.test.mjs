@@ -122,8 +122,13 @@ test('path cut: count one is an identity that still validates the path; copy and
   cap.features[0].max = [520, 40];
   geometry(evaluateCadPart(cap), { expectedOffsets: Array.from({ length: 64 }, (_, k) => [8 * k, 0]), stockVolume: 208000 });
   refused(document({ count: 65 }), 'INPUT');
-  const over = structuredClone(many); over.controlPoints.push([512, 0, 0]); over.weights.push(1); over.knots = [0, ...Array.from({ length: 65 }, (_, k) => k), 64];
-  refused(document({ path: over, count: 1 }), 'INPUT', /2\.\.64/);
+  const widened65 = structuredClone(many); widened65.controlPoints.push([512, 0, 0]); widened65.weights.push(1); widened65.knots = [0, ...Array.from({ length: 65 }, (_, k) => k), 64];
+  geometry(evaluateCadPart(document({ path: widened65, count: 1 })), { expectedOffsets: [[0, 0]] });
+  const over = path();
+  over.controlPoints = Array.from({ length: 1025 }, (_, k) => [k * 8, 0, 0]);
+  over.weights = Array(1025).fill(1);
+  over.knots = [0, ...Array.from({ length: 1025 }, (_, k) => k), 1024];
+  refused(document({ path: over, count: 1 }), 'INPUT', /2\.\.1024/);
 });
 
 test('path cut: exact unsupported curves are refused without projection, endpoint extension or partial mutation', () => {

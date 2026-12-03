@@ -25,7 +25,7 @@
 //   - or the person kept editing while it was merged, twice over: then every op waits, unrun (TURN_STILL_EDITING).
 // Ops not applied become one proposal on the merged part (their calls moved to it, `moveOps`), with their reasons;
 // the person previews, accepts or rejects it as any other.
-import { STUDIO_DOC_FIELDS, type BodyLook, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, STUDIO_DOC_FIELDS, type BodyLook, type BodyRef, type DocCanvas, type ModelNode, type StudioDoc } from '../doc/types';
 import { featureId, nextSerial, serialOf } from '../doc/ids';
 import { canonical } from '../util/revision';
 import { requirementEvidenceRevision } from '../util/digest';
@@ -90,6 +90,10 @@ function keyed<T>(a: Record<string, T> | undefined, b: Record<string, T> | undef
   return out;
 }
 
+/** A canvas array with `planeRef` normalized to feature serials ("id form"). */
+const canvasesToIdForm = (canvases: readonly DocCanvas[] | undefined, nodes: readonly ModelNode[]): DocCanvas[] | undefined =>
+  canvases?.map(c => (c.planeRef !== undefined ? { ...c, planeRef: serialOf(featureId(nodes, c.planeRef)) } : c));
+
 /** What took `before` to `after`, made explicit (a call of the turn, or the person's change since its base). */
 export function effectOf(before: StudioDoc, after: StudioDoc): TurnEffect {
   const ia = new Map(idsOf(before.nodes).map((id, i) => [id, i])), b = idsOf(after.nodes), ib = new Set(b);
@@ -102,7 +106,11 @@ export function effectOf(before: StudioDoc, after: StudioDoc): TurnEffect {
   const deleted = idsOf(before.nodes).filter(id => !ib.has(id));
   const kept = b.filter(id => ia.has(id)), keptBefore = idsOf(before.nodes).filter(id => ib.has(id));
   const fields: Record<string, unknown> = {};
-  for (const k of FIELDS) { const x = (before as unknown as Record<string, unknown>)[k], y = (after as unknown as Record<string, unknown>)[k]; if (!same(x, y)) fields[k] = y ?? null; }
+  for (const k of FIELDS) {
+    const x = k === 'canvases' ? canvasesToIdForm(before.canvases, before.nodes) : (before as unknown as Record<string, unknown>)[k];
+    const y = k === 'canvases' ? canvasesToIdForm(after.canvases, after.nodes) : (after as unknown as Record<string, unknown>)[k];
+    if (!same(x, y)) fields[k] = y ?? null;
+  }
   const was = new Map((before.proposals ?? []).map(p => [p.id, p])), hist = new Set((before.history ?? []).map(h => h.id));
   return {
     added, changed, deleted, moved: kept.some((id, k) => keptBefore[k] !== id),
@@ -170,8 +178,17 @@ function docOf(w: Work): { doc: StudioDoc } | { missing: string[] } {
   const nodes = w.order.map(id => renumber(w.nodes.get(id)!, back));
   const outputs: Record<string, BodyRef> = {};
   for (const [k, r] of Object.entries(w.doc.outputs)) outputs[k] = { ...r, node: back(r.node) };
+  const canvases = w.doc.canvases?.map(canvas => {
+    if (canvas.planeRef === undefined) return canvas;
+    const mapped = back(canvas.planeRef);
+    if (mapped >= 0 && !isConstructionPlaneNode(nodes[mapped])) {
+      missing.push(`n${canvas.planeRef}`);
+    }
+    return { ...canvas, planeRef: mapped };
+  });
   if (missing.length) return { missing: [...new Set(missing)] };
-  const doc = { ...w.doc, nodes, outputs };
+  const doc: StudioDoc = { ...w.doc, nodes, outputs };
+  if (w.doc.canvases !== undefined) doc.canvases = canvases;
   return { doc: { ...doc, nextId: nextSerial(doc) } };
 }
 /** The work with an op's effect applied (on a copy). */
@@ -192,11 +209,12 @@ function applied(w: Work, e: TurnEffect): Work {
   if (e.proposals.length) { const by = new Map(e.proposals.map(p => [p.id, p])), list = (w.doc.proposals ?? []).map(p => by.get(p.id) ?? p); for (const p of e.proposals) if (!list.some(q => q.id === p.id)) list.push(p); doc.proposals = list; }
   return { order, nodes, doc: doc as unknown as StudioDoc };
 }
-/** The work's outputs in id form (the document's are indices, `workOf` keeps them as serials). */
+/** The work's outputs and canvases in id form (the document's are indices, `workOf` keeps them as serials). */
 function serialOutputs(doc: StudioDoc): StudioDoc {
   const outputs: Record<string, BodyRef> = {};
   for (const [k, r] of Object.entries(doc.outputs)) outputs[k] = { ...r, node: serialOf(featureId(doc.nodes, r.node)) };
-  return { ...doc, outputs };
+  const canvases = canvasesToIdForm(doc.canvases, doc.nodes);
+  return canvases !== undefined ? { ...doc, outputs, canvases } : { ...doc, outputs };
 }
 
 export interface Merged {
@@ -244,6 +262,7 @@ export async function mergeTurn(base: StudioDoc, now: StudioDoc, patch: TurnPatc
   const person = effectOf(base, now);
   const personTouched = new Set([...person.changed.map(c => c.id), ...person.deleted]), personDeleted = new Set(person.deleted);
   const personUses = new Set<string>(); for (const n of [...person.added, ...person.changed]) refsOf(n.node, personUses);
+  for (const c of canvasesToIdForm(now.canvases, now.nodes) ?? []) if (c.planeRef !== undefined) personUses.add(`n${c.planeRef}`);
   // (The turn's ids past the person's: one offset for all of them, so names and keys follow.)
   const offset = Math.max(0, nextSerial(now) - patch.nextId), ids = new Map<string, string>();
   if (offset) for (const op of patch.ops) for (const id of op.made) { const k = serialOf(id); if (k >= patch.nextId) ids.set(id, `n${k + offset}`); }
@@ -252,7 +271,14 @@ export async function mergeTurn(base: StudioDoc, now: StudioDoc, patch: TurnPatc
     const r = renameIds(e, ids);
     const outputs: Record<string, BodyRef | null> = {};
     for (const [k, v] of Object.entries(r.outputs)) outputs[k] = v && { ...v, node: moveSerial(v.node) };
-    return { ...r, added: r.added.map(a => ({ ...a, node: renumber(a.node, moveSerial) })), changed: r.changed.map(c => ({ ...c, node: renumber(c.node, moveSerial) })), outputs };
+    let fields = r.fields;
+    if (Array.isArray(r.fields.canvases)) {
+      fields = {
+        ...r.fields,
+        canvases: (r.fields.canvases as DocCanvas[]).map(c => c.planeRef !== undefined ? { ...c, planeRef: moveSerial(c.planeRef) } : c),
+      };
+    }
+    return { ...r, added: r.added.map(a => ({ ...a, node: renumber(a.node, moveSerial) })), changed: r.changed.map(c => ({ ...c, node: renumber(c.node, moveSerial) })), outputs, fields };
   };
 
   // (What the ops not applied made, changed, deleted or wrote: an op using any of it is not applied either.)
@@ -265,6 +291,9 @@ export async function mergeTurn(base: StudioDoc, now: StudioDoc, patch: TurnPatc
     const own = new Set(e.added.map(a => a.id)), uses = new Set<string>();
     for (const n of [...e.added, ...e.changed]) refsOf(n.node, uses);
     for (const v of Object.values(e.outputs)) if (v) uses.add(`n${v.node}`);
+    if (Array.isArray(e.fields.canvases)) {
+      for (const c of e.fields.canvases as DocCanvas[]) if (c.planeRef !== undefined) uses.add(`n${c.planeRef}`);
+    }
     for (const id of own) uses.delete(id);
     const touched = [...e.changed.map(c => c.id), ...e.deleted];
     const nodes = [...e.added, ...e.changed].map(x => x.node);

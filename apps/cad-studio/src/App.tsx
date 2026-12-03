@@ -32,6 +32,13 @@ import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
 import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
+import {
+  buildPcbEnclosureFitOverlayDrawings,
+  buildPcbEnclosureFitOverlayLabels,
+  buildPcbRevisionDiffOverlayDrawings,
+  buildPcbRevisionDiffOverlayLabels,
+} from './viewport/pcbFitOverlay';
+import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
 import { viewportRecoveryToast } from './viewport/viewportRecovery';
@@ -53,7 +60,7 @@ function StudioShell() {
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
     active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout, drivenState,
     open, save, saveShared, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
-    sketchSession, workspaceModeExit, libraryOpen, setLibraryOpen,
+    sketchSession, referenceCanvases, workspaceModeExit, libraryOpen, setLibraryOpen,
     routeAvailable, routePanelOpen, setRoutePanelOpen, routeContext, openRoute,
     bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen,
     askStlExport, exportThreeMf, exportStepFile, modelExports, canExportIges, exportIges,
@@ -61,13 +68,15 @@ function StudioShell() {
     selectSketchTool, toggleSketchConstruction, lastRepeatableTarget, invokeGestureCommand, gestureSlotAvailability,
     sectionLiveView, viewDisplay, setViewBackend, modelSelection, sketchGhost,
     directCurvature, edgeInspection, displayedFilletEndpoints, filletPickedEdgeHighlight,
-    constraintInspection, regions, threads, profiles, cageInputActive, cageEd,
+    constraintInspection, regions, threads, profiles,
+    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim, effectiveParameters, shownDoc,
+    cageInputActive, cageEd,
     routeGizmo, gizmo, distanceMatePreview, ghost, placedPreviewEnabled, instGizmo,
     poleEditor, skel, skeletonBounds, sectionDrag, handles, instancePreview, render, viewAnalysis,
     printDisplay, printEnabled, printReason, camDisplay, camEnabled, camReason,
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, viewportInstances, viewportPlacements,
-    clearanceDisplay, displayScopeReason, stepsDisp, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
+    clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, onStepCameraInteract, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
     peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
@@ -80,7 +89,7 @@ function StudioShell() {
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, discardRouteRef,
     setRoutePhase, changeRouteMove, selectRouteBundle, createRoute, previewRoute, applyRoute,
     discardRoute, detachRoute, previewMode, choosePreview,
-    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint, printFaceControls,
+    printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint, printFaceControls, printPlacement, printPrinterControls,
     camOptions, patchCam, camState, clearanceNear, setClearanceNear, clearanceReason, clearanceLabels,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
     pmiReason, pmiSheet, setMouldSpread,
@@ -111,11 +120,29 @@ function StudioShell() {
     [evaluated, active, editNode],
   );
 
+  const activeFitReport = c.pcbFitOverlayEnabled && !c.pcbFitValidity?.stale ? c.pcbEnclosureFitReport : null;
+  const activeRevisionDiff = c.pcbFitOverlayEnabled ? c.pcbRevisionDiff : null;
+  const pcbDrawings = useMemo(
+    () => [
+      ...buildKicadPcbOverlayDrawings(doc),
+      ...buildPcbEnclosureFitOverlayDrawings(activeFitReport),
+      ...buildPcbRevisionDiffOverlayDrawings(activeRevisionDiff),
+    ],
+    [doc, activeFitReport, activeRevisionDiff],
+  );
+  const pcbFitLabels = useMemo(
+    () => [
+      ...buildPcbEnclosureFitOverlayLabels(activeFitReport),
+      ...buildPcbRevisionDiffOverlayLabels(activeRevisionDiff),
+    ],
+    [activeFitReport, activeRevisionDiff],
+  );
   const viewportElement = (
     <ViewportErrorBoundary>
       <SceneViewport
       inspectionTransaction={inspection.transaction}
       onInspectionCamera={inspection.observeCamera}
+      onUserCameraInteract={onStepCameraInteract}
       reverseWheelZoom={modelWheelZoom?.enabled}
       navigationPreferences={navigationPreferences.preferences}
       mouseGesturePreferences={mouseGesturePreferences.preferences}
@@ -152,21 +179,35 @@ function StudioShell() {
       regions={regions}
       threads={threads}
       profiles={active ? [] : profiles}
+      modelDims={active ? [] : modelDims}
+      modelDimEdit={editingModelDim}
+      modelDimParams={effectiveParameters}
+      modelDimDoc={shownDoc}
+      onOpenModelDim={openModelDim}
+      onCommitModelDim={commitModelDim}
+      onCancelModelDim={cancelModelDim}
       gizmo={cageInputActive ? cageEd.gizmo : routeGizmo ?? gizmo ?? (distanceMatePreview && ghost?.after && placedPreviewEnabled ? null : instGizmo) ?? poleEditor.gizmo}
       cage={cageInputActive ? cageEd.overlay : null}
       onPickCage={cageInputActive ? cageEd.onPick : undefined}
-      tool={skel.tool}
+      tool={referenceCanvases.tool ?? skel.tool}
+      canvases={referenceCanvases.viewportCanvases}
+      tracePreview={referenceCanvases.tracePreview}
+      onDropFiles={referenceCanvases.dropFilesOnViewport}
       skeletonBounds={skeletonBounds}
       handles={sectionDrag.length ? sectionDrag : handles}
       instancePreview={instancePreview}
       contactStopFeedback={contactStop.feedback}
       contactLinks={robotMotion.contactShown && robotMotion.motionContact ? robotMotion.motionContact.links : undefined}
+      connectionHighlights={stepConnVisuals && !displayScopeReason ? { instances: stepConnVisuals.partnerInstances, base: stepConnVisuals.partnerBase } : null}
+      stepConnectionOverlay={stepConnVisuals && !displayScopeReason ? { segments: stepConnVisuals.segments, points: stepConnVisuals.points } : null}
       render={rendering ? render : null}
       analysis={rendering ? null : viewAnalysis}
       printDisplay={printDisplay}
       printActive={printEnabled && !printReason}
       camDisplay={camDisplay}
       camActive={camEnabled && !camReason}
+      pcbDrawings={pcbDrawings}
+      pcbFitLabels={pcbFitLabels}
       annotations={pmiItems}
       annotationSelected={pmiSelected}
       onPickAnnotation={pickAnnotation}
@@ -206,6 +247,7 @@ function StudioShell() {
       faceColors={faceColors}
       hiddenBodies={hiddenBodies}
       snapStep={snapStep}
+      sketchAlignmentGuides={sketchSession.sketchAlignmentGuides.enabled}
       sketchActions={sketchSession.sketchViewportActions}
       sketchSnaps={{ twoPoint: sketchSession.twoPointSnap.input, extension: sketchSession.arcExtensionSnap.input, crossingBodies, placed: placedSketchSnaps, objectKinds: objectSnapKinds }}
       onCursor={onCursor}
@@ -424,6 +466,11 @@ function StudioShell() {
               panels={{ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, variantsOpen, setVariantsOpen }}
               domainPacks={{ active: activeDomainPacks, toggle: toggleDomainPack }}
               openPalette={() => setPalette(true)}
+              referenceCanvases={{
+                count: referenceCanvases.canvases.length,
+                hasSelection: !!referenceCanvases.selected,
+                addFromFile: file => void referenceCanvases.addFromFile(file),
+              }}
               assembleActions={{
                 openSteps,
                 clearanceActive: previewMode === 'clearance',
@@ -471,7 +518,7 @@ function StudioShell() {
           <PreviewSection
             mode={previewMode}
             onMode={choosePreview}
-            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls }}
+            print={{ resetKey: doc, options: printOptions, onOptions: commitPrintPreview, onDirection: commitPrintDirection, state: printState, reason: printReason, warnings: printWarnings, scopeHint: printScopeHint, printFace: printFaceControls, placement: printPlacement, printerControls: printPrinterControls }}
             cam={{ options: camOptions, onOptions: patchCam, state: camState, reason: camReason }}
             clearance={{ resetKey: doc, near: clearanceNear, onNear: setClearanceNear, display: clearanceDisplay, reason: clearanceReason, labels: clearanceLabels }}
             analysis={{

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { DEFAULT_SHARP_EDGE_ANGLE_DEG } from '@barocss/cad-model/app';
+import {
+  createCustomPrinterProfile,
+  readCustomPrinters,
+  type CustomPrinterInput,
+  type PrinterProfile,
+} from '@barocss/cad-model/mfg';
 import type { DragSelectMode } from '../viewport/lassoSelection';
 import type { ViewportHandle } from '../viewport/Viewport';
 import type { ThemeName } from '../viewport/renderer';
@@ -40,10 +46,20 @@ export function useStudioPreferences(viewport: RefObject<ViewportHandle | null>)
   });
   const [browserOpen, setBrowserOpen] = useState(() => read('cad-studio.browser') !== 'closed');
   const [material, setMaterial] = useState(() => read('studio.material') ?? 'al6061');
+  const [customPrinters, setCustomPrinters] = useState<PrinterProfile[]>(() => {
+    const raw = read('studio.customPrinters');
+    if (!raw) return [];
+    try { return readCustomPrinters(JSON.parse(raw)); } catch { return []; }
+  });
+  const customPrintersRef = useRef(customPrinters);
+  customPrintersRef.current = customPrinters;
   const pickFilterRef = useRef(pickFilter);
   pickFilterRef.current = pickFilter;
 
   useEffect(() => { write('studio.material', material); }, [material]);
+  useEffect(() => {
+    write('studio.customPrinters', JSON.stringify(customPrinters));
+  }, [customPrinters]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     viewport.current?.setTheme(theme);
@@ -84,6 +100,22 @@ export function useStudioPreferences(viewport: RefObject<ViewportHandle | null>)
     return !current;
   }), []);
 
+  const addCustomPrinter = useCallback((input: CustomPrinterInput): PrinterProfile => {
+    const created = createCustomPrinterProfile(input, customPrintersRef.current);
+    const next = [...customPrintersRef.current, created];
+    customPrintersRef.current = next;
+    setCustomPrinters(next);
+    write('studio.customPrinters', JSON.stringify(next));
+    return created;
+  }, []);
+
+  const removeCustomPrinter = useCallback((id: string) => {
+    const next = customPrintersRef.current.filter(p => p.id !== id);
+    customPrintersRef.current = next;
+    setCustomPrinters(next);
+    write('studio.customPrinters', JSON.stringify(next));
+  }, []);
+
   return {
     theme, setTheme,
     pickFilter, setPickFilter, pickFilterRef, cyclePickFilter,
@@ -91,5 +123,6 @@ export function useStudioPreferences(viewport: RefObject<ViewportHandle | null>)
     sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep,
     browserOpen, setBrowserOpen, toggleBrowser, material, setMaterial,
+    customPrinters, addCustomPrinter, removeCustomPrinter,
   };
 }

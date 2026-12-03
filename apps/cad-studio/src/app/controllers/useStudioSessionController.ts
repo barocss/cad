@@ -1,19 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CadOperationProgress } from '@barocss/cad';
+import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
+import {
+  type PcbEnclosureFitSpec,
+  type PcbStepManifest,
+} from '@barocss/cad-model/assembly';
+import { usePcbRevisionController } from './usePcbRevisionController';
 import { commands, selectedBodies, subdNodeOf, type Command, type Ctx, type Selection, type Values } from '@barocss/cad-model/app/commands';
 import { explodeTextNodeInDoc } from '@barocss/cad-model/app';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import {
+  allPrinterProfiles,
+  assessDocumentPrintBedPlacement,
+  assessDocumentPrintFacePlacement,
   bodyPrintFace,
+  formatPrintMm,
   isPlanarPrintFaceCandidate,
+  printerProfile,
   resetPrintFace,
   setBodyPrintFace,
+  type CustomPrinterInput,
+  type PrinterProfile,
 } from '@barocss/cad-model/mfg';
+import type { PrintPrinterControls } from '../../viewport/PrintPanel';
 import { planHiddenTargetRestore } from '../hiddenTargetRestore';
 import type { HiddenCursorCandidateInstance, HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import type { SelectOtherCandidate } from '../../viewport/selectOther';
 import type { SelectOtherMenuState } from '../../ui/SelectOtherMenu';
+import { resolveFaceSourceFeature } from '@barocss/cad-model/app';
+import type { StagedDimensionPromotion } from '../expressionReferenceBridge';
+import { applyModelSketchDimensionEdit, extractModelSketchDimensions, type ModelSketchDimCallout } from '../../viewport/modelSketchDimensions';
 import { placeReference, readReferences } from '@barocss/cad-model/chat/references';
 import type { DrawingSettings } from '@barocss/cad-model/drawing/types';
 import { blobStats, evictBlobs, saveRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
@@ -76,6 +93,7 @@ import { useLiveMeasurement } from '../../state/useLiveMeasurement';
 import { useModelChecks } from '../../state/useModelChecks';
 import { useProposalPreview } from '../../state/useProposalPreview';
 import { useRenderShots } from '../../state/useRenderShots';
+import { useReferenceCanvases } from '../../state/useReferenceCanvases';
 import { useRouteBundleEditor } from '../../state/useRouteBundleEditor';
 import { useScenePoses } from '../../state/useScenePoses';
 import { useSpecificationActions } from '../../state/useSpecificationActions';
@@ -133,6 +151,7 @@ import {
 import { commandIconName } from '../../ui/commandIcons';
 import type { PreferencesDialogTab } from '../../ui/NavigationPreferencesDialog';
 import { shownSelection as litSelection } from '../assemblySteps';
+import { stepConnectionVisuals } from '../stepConnectionHighlight';
 import { bearingFaceInput } from '../bearingEdit';
 import { sameMeshes, samePlacement, withMasses } from '../bodyResults';
 import { createCommandHudActions } from '../commandHudActions';
@@ -457,6 +476,7 @@ export function useStudioSessionController() {
     sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep, browserOpen,
     setBrowserOpen, toggleBrowser, material, setMaterial,
+    customPrinters, addCustomPrinter,
   } = useStudioPreferences(viewport);
   useEffect(() => { if (analysis || mapKind) setPreviewMode('analysis'); else setPreviewMode(m => (m === 'analysis' ? 'none' : m)); }, [analysis, mapKind, setPreviewMode]);
   useEffect(() => { if (previewMode !== 'analysis') { setAnalysis(null); setMapKind(null); } }, [previewMode, setAnalysis, setMapKind]);
@@ -587,7 +607,7 @@ export function useStudioSessionController() {
       const entry = instanceBodies.get(item.id);
       return entry?.bodies.length ? [{ id: item.id, bodies: entry.bodies }] : [];
     });
-  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, projectedCurves, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel,
+  const ctx: Ctx = { doc: commandDoc, placedPartCount: doc.instances?.length ?? 0, bodies, projectedCurves, selection, instanceSelection: instanceSel, instanceBodies: ctxInstanceBodies, pick: pick ?? undefined, direct: directSel, printers: customPrinters,
     rotateVertex: solidVertex, moveVertices: solidVertexPair, bearingAssembly: { root: doc, owner: 'base' },
     ...(selectedPlaceInstance ? { selectedInstance: selectedPlaceInstance } : {}),
     ...(placedInstanceTargets.length ? { placedInstances: placedInstanceTargets } : {}) };
@@ -723,13 +743,21 @@ export function useStudioSessionController() {
 
   const pickInstanceRow = useCallback((id: string, additive = false) => {
     setSelection(emptySel); setDirectSel([]);
-    setInstanceSel(previous => pickPlacedPart(previous.filter(value => doc.instances?.some(i => i.id === value)), id, additive));
+    setInstanceSel(previous => pickPlacedPart(
+      previous.filter(value => value.includes('/') ? !!resolveOccurrence(doc, value) : doc.instances?.some(i => i.id === value)),
+      id, additive,
+    ));
     setInstanceEdit(null);
-  }, [doc.instances, setDirectSel, setInstanceEdit, setInstanceSel, setSelection]);
+  }, [doc, setDirectSel, setInstanceEdit, setInstanceSel, setSelection]);
 
-  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, panelProps: stepsPanel } = useAssemblyStepReview({
+  const expandBrowserAncestorsRef = useRef<(path: string) => void>(() => {});
+  const { shown: stepsShown, openPanel: openSteps, display: stepsDisp, connections: stepConnections, onUserCameraInteract: onStepCameraInteract, keyboardActions: stepKeyboardActions, panelProps: stepsPanel } = useAssemblyStepReview({
     doc, docGeneration, viewport, explodeStore, commit, onNotice: setToast,
-    selection: { selectedParts: instanceSel, editor: instanceEdit, editorPending: bearingEditor.pending, pickPart: pickInstanceRow },
+    assembly: { problems: assembly.problems, tables: assembly.tables, tableFor: assembly.tableFor },
+    selection: {
+      selectedParts: instanceSel, editor: instanceEdit, editorPending: bearingEditor.pending,
+      pickPart: pickInstanceRow, revealPart: path => expandBrowserAncestorsRef.current(path),
+    },
     source: { docNow, openIntent, workerSessionNow, workerSession, opening: () => project.opening() },
     available: !bomOpen && !libraryOpen && !paramsOpen && !variantsOpen && !rebuildOpen && !rendering && !drawing && !sketch && !active,
   });
@@ -751,8 +779,12 @@ export function useStudioSessionController() {
   const [previewInstances, setPreviewInstances] = useState<readonly PartInstance[] | null>(null);
   const { instancesPlaced, instancePoseMap, cpuInstanceSection, instancesShown } = useScenePoses(doc, sceneInstanceBodies, bodies, jointFk, explode, section, sketch, gpuSection, instDrag, excludedSectionInstances, previewInstances);
   const instancePreview = cpuInstanceSection ? null : dragPreview;
+  const stepConnVisuals = useMemo(() => {
+    if (!stepsDisp || !stepConnections.length || sketch || section || rendering || drawing) return null;
+    return stepConnectionVisuals(stepConnections, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap);
+  }, [stepsDisp, stepConnections, sketch, section, rendering, drawing, doc, bodies, instanceBodies, assembly.tableFor, instancePoseMap]);
   const insertPart = useStudioPartInsertion({
-    doc, bodies, instanceBodies, commitInstances, setNotice: setToast,
+    doc, owner: { docNow, openIntent, workerSessionNow, inPlaceNow }, bodies, instanceBodies, commitInstances, setNotice: setToast,
     clearSelection: () => { setSelection(emptySel); setDirectSel([]); }, fit: () => viewport.current?.fit(),
   });
   const { play, animatedAt, videoBusy, recordVideo, exportRenderVideo, exportImage } = useRenderPlayback({ render, rendering, state: { time, setTime, playing, setPlaying, turnFrom }, viewport, fileName, onNotice: setToast });
@@ -1170,6 +1202,23 @@ export function useStudioSessionController() {
     return family ? filletLaunchAvailability(ctx, family) : cmd.available(ctx);
   }, [lastRepeatableTarget, findStudioCommandById, modelUnavailable, ctx, sketch]);
 
+  const referenceCanvases = useReferenceCanvases({
+    doc,
+    docNow,
+    bodies,
+    selection,
+    sketch,
+    setSketch,
+    recordSketchDraft: sketchSession.recordSketchDraft,
+    openExistingSketch: sketchSession.sketchActions.editSketch,
+    canChangeDocument,
+    commit,
+    setSelection,
+    setEditNode,
+    setToast,
+    dismissQuickstart: () => setQuickstartDismissed(true),
+  });
+
   const viewBodiesRef = useRef<BodyResult[]>(null!);
   const sectionPickRef = useRef<SectionPick>(() => ({ face: null, edge: null, cap: false }));
   const sectionVertexActions = useRef<Pick<ReturnType<typeof useStudioSectionVertex>, 'pick' | 'escape'>>({ pick: () => false, escape: () => false });
@@ -1230,8 +1279,17 @@ export function useStudioSessionController() {
     setSelectOther({ at, candidates, additive });
   }, [setMenu]);
 
+  const startInPlaceRef = useRef<(owner: string) => void>(() => undefined);
+  const dockDockedRef = useRef(true);
+  const doubleClickFaceEdit = (face: { body: number; face: number }) => {
+    if (variants.showing || inPlace) return;
+    const resolved = resolveFaceSourceFeature(face, bodies, doc, marker ?? undefined);
+    if (!resolved) return;
+    openHistoryFeatureAt(resolved.nodeIndex);
+    if (!dockDockedRef.current) layout.setDockSheet(true);
+  };
   const { onPick, picking } = useViewportPicking({
-    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
+    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: id => startInPlaceRef.current(id), onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
     scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
@@ -1333,7 +1391,7 @@ export function useStudioSessionController() {
     onNotice: setToast,
   });
   const { sessionBlocked, startInPlace, finishInPlaceSession, cancelInPlaceSession } = editInPlaceActions({
-    model: { doc, bodies, instanceBodies, fresh },
+    model: { doc, bodies, instanceBodies, instanceSources: shownDoc === doc ? instanceSources : undefined, fresh },
     document: { read: () => docNow.current, beginOpen: beginOpenIntent, replace: next => replaceDoc(next, 'in-place') },
     session: { current: inPlace, read: () => inPlaceNow.current, set: setInPlace, askDiscard, setAskDiscard },
     history: { current: { undo, redo, marker, dirty }, setStacks: stacks => { setUndo(stacks.undo); setRedo(stacks.redo); }, setStatus: (m, d) => { setMarker(m); setDirty(d); } },
@@ -1347,6 +1405,7 @@ export function useStudioSessionController() {
       returned: owner => setInstanceSel([owner]), workspaceExit: workspaceModeExit,
     },
   });
+  startInPlaceRef.current = startInPlace;
   const { flatPatternOpen, setFlatView, loadBendTable, dialog: flatPattern } = useStudioSheetPatterns({
     source: sheetRuleSource,
     readCurrent: source => ({
@@ -1565,7 +1624,7 @@ export function useStudioSessionController() {
   };
   const modelExports = useModelExports({
     model: { doc, evaluated, shown: shownDoc, bodies, fresh, busy, massReady, instanceBodies, instancesFresh: (shownDoc.instances ?? []).filter(i => !i.hidden).every(i => { const source = instanceSources.get(i.id), have = instanceBodies.get(i.id); return source?.ok && have?.sourceKey === source.key && samePlacement(have.inst, i); }) },
-    engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast,
+    engine, fileName: inPlace ? inPlace.name : fileName, current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, name: inPlace ? undefined : fileNameNow }, onNotice: setToast, customPrinters,
     captureThumbnail: async () => {
       try {
         const blob = await viewport.current?.capture?.();
@@ -1666,13 +1725,38 @@ export function useStudioSessionController() {
       setManufactureTab('print');
       setPreviewMode('print');
     }
-    setToast({
-      title: `Print Face set · ${bodyName(result.doc, body)}`,
-      hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
-      detail: '',
-    });
+    const placement = assessDocumentPrintFacePlacement(result.doc, bodies, { objects: modelExports.threeMfObjectsMode });
+    if (placement.status === 'obstructed') {
+      const gap = formatPrintMm(placement.clearanceGapMm);
+      const blockerText = placement.obstructions
+        .map(o => `${o.selfObstruction ? `${o.bodyName} (self)` : o.bodyName} (+${formatPrintMm(o.protrusionMm)} mm)`)
+        .join(', ');
+      setToast({
+        title: `Print Face obstructed · ${bodyName(result.doc, body)}`,
+        hint: `Group oriented, but ${face.name} floats ${gap} mm above Z=0 bed (obstructed by ${blockerText}).`,
+        detail: placement.message ?? '',
+      });
+    } else if (placement.status === 'conflict') {
+      setToast({
+        title: `Print Face conflict · ${bodyName(result.doc, body)}`,
+        hint: 'Grouped bodies have conflicting Print Face directions and cannot seat together on Z=0.',
+        detail: placement.message ?? '',
+      });
+    } else if (placement.status === 'invalid') {
+      setToast({
+        title: `Print Face warning · ${bodyName(result.doc, body)}`,
+        hint: placement.message ?? 'Selected Print Face could not be resolved cleanly.',
+        detail: '',
+      });
+    } else {
+      setToast({
+        title: `Print Face set · ${bodyName(result.doc, body)}`,
+        hint: `${face.name} placed flat onto Z=0 print bed (Ctrl+Z to undo).`,
+        detail: '',
+      });
+    }
     return true;
-  }, [active, canChangeDocument, doc, drawing, inPlace, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
+  }, [active, bodies, canChangeDocument, doc, drawing, inPlace, modelExports.threeMfObjectsMode, pushUndo, rendering, setDirty, setDoc, setManufactureTab, setPreviewMode, setToast, setWorkspace, sketch]);
 
   const applyPrintFaceSelection = useCallback((): boolean => {
     const picked = selection.faces[0];
@@ -1694,16 +1778,77 @@ export function useStudioSessionController() {
     return true;
   }, [canChangeDocument, doc, pushUndo, setDirty, setDoc, setToast]);
 
+  const selectPrinter = useCallback((printerId: string | null): boolean => {
+    if (!canChangeDocument()) return false;
+    const next: StudioDoc = { ...doc };
+    if (printerId) {
+      const profile = printerProfile(printerId, customPrinters);
+      next.printer = printerId;
+      if (profile?.process) next.process = profile.process;
+    } else {
+      delete next.printer;
+    }
+    pushUndo();
+    if (!setDoc(next)) return false;
+    setDirty(true);
+    return true;
+  }, [canChangeDocument, customPrinters, doc, pushUndo, setDirty, setDoc]);
+
+  const addAndSelectPrinter = useCallback((input: CustomPrinterInput): PrinterProfile => {
+    const created = addCustomPrinter(input);
+    if (canChangeDocument()) {
+      const next: StudioDoc = { ...doc, printer: created.id, process: created.process };
+      pushUndo();
+      if (setDoc(next)) setDirty(true);
+    }
+    return created;
+  }, [addCustomPrinter, canChangeDocument, doc, pushUndo, setDirty, setDoc]);
+
+  const printPlacement = useMemo(
+    () => assessDocumentPrintBedPlacement(doc, bodies, {
+      objects: modelExports.threeMfObjectsMode,
+      printers: customPrinters,
+      fresh,
+      busy,
+    }),
+    [bodies, busy, customPrinters, doc, fresh, modelExports.threeMfObjectsMode],
+  );
+  const allPrinters = useMemo(() => allPrinterProfiles(customPrinters), [customPrinters]);
+  const printPrinterControls = useMemo<PrintPrinterControls>(() => ({
+    process: doc.process,
+    printerId: doc.printer,
+    printers: allPrinters,
+    objectsMode: modelExports.threeMfObjectsMode,
+    onSelectPrinter: id => { void selectPrinter(id); },
+    onAddPrinter: addAndSelectPrinter,
+    onObjectsMode: modelExports.setThreeMfObjectsMode,
+  }), [addAndSelectPrinter, allPrinters, doc.printer, doc.process, modelExports.setThreeMfObjectsMode, modelExports.threeMfObjectsMode, selectPrinter]);
+
   const printFaceControls = useMemo(() => {
+    const facePlacement = printPlacement.facePlacement;
     const activeFaces = bodies.flatMap(b => {
       const pf = bodyPrintFace(doc, b);
-      return pf ? [{ bodyKey: b.key, bodyName: bodyName(doc, b), face: pf.face, normal: pf.normal }] : [];
+      if (!pf) return [];
+      const entry = facePlacement?.faces.find(f => f.bodyKey === b.key);
+      return [{
+        bodyKey: b.key,
+        bodyName: bodyName(doc, b),
+        face: pf.face,
+        normal: pf.normal,
+        ...(entry ? {
+          seated: entry.seated,
+          faceBedZ: entry.faceBedZ,
+          obstructedBy: entry.obstructions.map(o => `${o.selfObstruction ? `${o.bodyName} (self)` : o.bodyName} (+${formatPrintMm(o.protrusionMm)} mm)`),
+        } : {}),
+      }];
     });
     const picked = selection.faces[0];
     const pickedBody = picked ? bodies[picked.body] : undefined;
     const pickedFace = pickedBody && picked ? pickedBody.mesh.faces[picked.face] : undefined;
     return {
       activeFaces,
+      placementStatus: printPlacement.validity === 'pending' ? ('pending' as const) : (facePlacement?.status ?? 'none'),
+      placementMessage: facePlacement?.message,
       canApplySelection: Boolean(fresh && !busy && pickedBody && pickedFace && isPlanarPrintFaceCandidate(pickedFace)),
       selectedFaceLabel: pickedFace?.name,
       onApplySelection: () => { void applyPrintFaceSelection(); },
@@ -1712,7 +1857,7 @@ export function useStudioSessionController() {
         void resetBodyPrintFace(target);
       },
     };
-  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, resetBodyPrintFace, selection.faces]);
+  }, [applyPrintFaceSelection, bodies, busy, doc, fresh, printPlacement, resetBodyPrintFace, selection.faces]);
 
   useStudioKeyboard({
     dialog: {
@@ -1757,6 +1902,10 @@ export function useStudioSessionController() {
     hiddenUnderCursor: {
       peek: on => viewActionsRef.current.peekFromKeyboard(on),
       restore: () => viewActionsRef.current.restoreHiddenUnderCursor(),
+    },
+    assemblySteps: {
+      ...stepKeyboardActions,
+      active: stepKeyboardActions.active && !cageEd.session && !skel.session && !skel.tool,
     },
     printFace: () => { void applyPrintFaceSelection(); },
     measurement: {
@@ -1851,7 +2000,12 @@ export function useStudioSessionController() {
     scene: { current: fresh && !busy, unavailable: modelUnavailable, shown: shownBodies, drawn: drawnBodies, preview: previewBodies, hidden: hiddenBodies },
     command: { active, doc: commandDoc, canPick: !section && !sketch && !inPlace && !cageEd.session && !routePreviewBodies && !ghost && !rendering && !drawing && !bodyDrag && previewMode === 'none' },
     section: { doc, section, cutFrom: nextSerial(evaluated), sourceBodies: bodies, sourceKeys: sectionExact?.from, exactView: sectionExactShown && shownBodies === sectionBodies, showSelection: !!(section && sectionBodies && !sketch && !previewBodies), sourceEdges: liveMeasurement.picks ?? selection.edges },
-    highlights: { replacement: finishEdgeEditor.previewEdges, hideSource: !!(routePreviewBodies || routePanelOpen || shownPreviewBodies || sketch), mateFaces: mateFaces ? assembly.highlight.faces : null, source: shellFaceEditor.previewSelection ?? liveMeasurement.selection ?? selection },
+    highlights: {
+      replacement: finishEdgeEditor.previewEdges,
+      hideSource: !!(routePreviewBodies || routePanelOpen || shownPreviewBodies || sketch),
+      mateFaces: mateFaces ? assembly.highlight.faces : !active && !measure && !sketch && !section && stepConnVisuals?.baseFaces.length ? stepConnVisuals.baseFaces : null,
+      source: shellFaceEditor.previewSelection ?? liveMeasurement.selection ?? selection,
+    },
   });
   commandPickScope.current = viewportSelection.commandScope;
 
@@ -1911,9 +2065,15 @@ export function useStudioSessionController() {
   });
   const sketchTool = sketch?.tool;
   const usesNativeCrossings = sketchTool === 'rectangle' || sketchTool === 'polygon' || sketchTool === 'arc' || sketchTool === 'circle' || sketchTool === 'carc';
-  const crossingBodies = usesNativeCrossings && fresh && !busy && shownDoc === doc && marker === null && !inPlace && !doc.instances?.length
+  const crossingEligible = usesNativeCrossings && fresh && !busy && shownDoc === doc && marker === null && !doc.instances?.length
     && !active && !rendering && !drawing && !section && previewMode === 'none' && !cageEd.session && !skel.session
-    && !bodyDrag && !ghost && !workingComparison && shownBodies === drawnBodies ? drawnBodies : undefined;
+    && !bodyDrag && !ghost && !workingComparison && shownBodies === drawnBodies;
+  const crossingBodies = useMemo(() => {
+    if (!crossingEligible) return undefined;
+    if (!inPlace) return drawnBodies;
+    // Include ghosted parent assembly bodies at their viewBodies offsets as sketch crossing/snap references during Edit in Place.
+    return [...drawnBodies, ...refShown.map(() => undefined), ...inPlace.context];
+  }, [crossingEligible, inPlace, drawnBodies, refShown]);
   const sketchGhost = useMemo(() => new Set([...(sketch ? shownBodies.map((_, i) => i) : []), ...ghostExtra.map((_, i) => shownBodies.length + i)]), [sketch, shownBodies, ghostExtra]);
   const viewportGhost = useMemo(() => {
     if (!docGhostBodies.size) return sketchGhost;
@@ -1970,10 +2130,11 @@ export function useStudioSessionController() {
     instances: { selection: instanceSel, bodies: instanceBodies, sources: instanceSources },
     view: { rendering, drawing, sketching: !!sketch, measuring: !!measure, cutting: !!cutDraft },
     approval: { enabled: approvalAttachmentsEnabled, working: marker === null, chatRunning, project: project.view.store, owner: () => (project.opening() ? undefined : openIntent.current), openChat: () => setChat(true) },
+    onEditHostInPlace: !inPlace ? startInPlace : undefined,
   });
   const viewportInstanceSel = useMemo(() => viewportInstanceSelection(instanceSel, host => instanceBodies.get(host)), [instanceSel, instanceBodies]) as string[];
   const { threads, instancesStepped, hasInstances } = useViewportBodyDetails({
-    doc, nodes: evaluated.nodes, bodies, instances: instancesShown, looks: instanceLooks,
+    doc, nodes: evaluated.nodes, bodies, instances: instancesShown, instanceBodies, looks: instanceLooks,
     display: { rendering, previewBodies, steps: stepsDisp },
     section: { view: section, cpu: cpuInstanceSection, showHatch: sectionHatchOn, spacing: hatchStep, excludedInstances: excludedSectionInstances },
   });
@@ -1989,6 +2150,7 @@ export function useStudioSessionController() {
   const leftPanelWidth = leftPanelHidden ? 0 : (browserOpen ? LEFT_PANEL_WIDTH : LEFT_STRIP);
   const dockHidden = drawing && !stepAsk && !routePanelOpen;
   const dockDocked = !dockHidden && layout.dockDocked(chatColumnShown ? layout.chatShown : 0, leftPanelWidth);
+  dockDockedRef.current = dockDocked;
   useEffect(() => {
     if (!measurementFocus) return;
     const panel = document.querySelector<HTMLElement>('aside[aria-label="Measurement"], aside[aria-label="Pinned measurement"]');
@@ -2018,14 +2180,22 @@ export function useStudioSessionController() {
   const meshBoxCrossing = !modelUnavailable && viewBodies === drawnBodies && viewportInstances.length === 0 && previewMode === 'none'
     && !active && !sketch && !drawing && !section && !measure && !inPlace && !assembly.draft
     && !cageEd.session && !skel.session && !ghost && !compareOverlay && !bodyDrag && !animatedOffsets?.size;
-  const steppedSelection = useMemo(() => { const own = stepsDisp ? [...litSelection(viewportInstanceSel, stepsDisp.hidden)] : viewportInstanceSel; return stepsDisp?.highlight.length ? [...new Set([...own, ...stepsDisp.highlight])] : own; }, [viewportInstanceSel, stepsDisp]);
+  const steppedSelection = useMemo<string[]>(() => {
+    if (!stepsDisp) return viewportInstanceSel;
+    const filtered = litSelection(instanceSel, stepsDisp.hidden, stepsDisp.hiddenNested);
+    const own = viewportInstanceSelection(filtered, host => instanceBodies.get(host));
+    const lit = stepsDisp.highlight.length
+      ? viewportInstanceSelection(stepsDisp.highlight, host => instanceBodies.get(host))
+      : [];
+    return lit.length ? [...new Set([...own, ...lit])] : [...own];
+  }, [stepsDisp, instanceSel, viewportInstanceSel, instanceBodies]);
   const modelSelection = sceneSelection({
     display: {
       selection: cageInputActive ? emptySel : viewportSelection.selection,
       pickedVertices: modelUnavailable || historyPreviewBodies ? undefined : selection.vertices,
       hoverBody: shownPreviewBodies ? null : rowHover,
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
-      instanceFaces: mateFaces ? assembly.highlight.instanceFaces : liveMeasurement.instanceFaces,
+      instanceFaces: mateFaces ? assembly.highlight.instanceFaces : stepConnVisuals?.instanceFaces.length ? stepConnVisuals.instanceFaces : liveMeasurement.instanceFaces,
       selectOtherPreview: shownPreviewBodies || modelUnavailable ? null : selectOtherHover,
     },
     actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
@@ -2332,6 +2502,7 @@ export function useStudioSessionController() {
     isCurrent: () => docNow.current === doc && evaluatedRef.current === evaluated && openIntent.current === bodyRevealOpenIntent &&
       workerSessionNow.current === workerSession && !project.opening() && !dragCmd.current,
   });
+  expandBrowserAncestorsRef.current = browserActions.reveal.openAncestors;
 
   const insetSource = createInsetSourceReview({
     model: { doc, evaluated, ctx, editNode },
@@ -2692,9 +2863,8 @@ export function useStudioSessionController() {
     const file = files[0];
     if (!file) return;
     setQuickstartDismissed(true);
-    if (file.type.startsWith('image/')) {
-      setChat(true);
-      setToast({ title: 'Reference image ready', hint: 'Drop or attach the photo inside Chat to trace and model it.', detail: '' });
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|svg)$/i.test(file.name)) {
+      referenceCanvases.dropFilesOnViewport([file]);
       return;
     }
     void open(file);
@@ -2756,6 +2926,81 @@ export function useStudioSessionController() {
     });
   }, [workspaceModeExit, cancel, skel, setSelection, setInstanceSel, setDirectSel, setSkeletonSel, setEditNode]);
 
+  const [editingModelDim, setEditingModelDim] = useState<{ sketchIndex: number; key: string; error?: string | null } | null>(null);
+  const modelDims = useMemo(() => {
+    if (sketch || active || drawing || rendering || (printEnabled && !printReason) || (camEnabled && !camReason)
+      || cageInputActive || section || measure || skel.tool || modelUnavailable || variants.showing || inPlace) {
+      return [] as ModelSketchDimCallout[];
+    }
+    return extractModelSketchDimensions(shownDoc, bodies, selection, editNode, marker, evaluated.nodes);
+  }, [sketch, active, drawing, rendering, printEnabled, printReason, camEnabled, camReason, cageInputActive, section, measure, skel.tool, modelUnavailable, variants.showing, inPlace, shownDoc, bodies, selection, editNode, marker, evaluated.nodes]);
+  useEffect(() => {
+    if (!editingModelDim) return;
+    if (!modelDims.some(d => d.sketchIndex === editingModelDim.sketchIndex && d.key === editingModelDim.key)) {
+      setEditingModelDim(null);
+    }
+  }, [editingModelDim, modelDims]);
+  const openModelDim = useCallback((callout: ModelSketchDimCallout) => {
+    setEditingModelDim({ sketchIndex: callout.sketchIndex, key: callout.key, error: null });
+  }, []);
+  const cancelModelDim = useCallback(() => {
+    setEditingModelDim(null);
+  }, []);
+  const commitModelDim = useCallback((
+    callout: ModelSketchDimCallout,
+    raw: string,
+    promotions?: readonly StagedDimensionPromotion[],
+  ) => {
+    const res = applyModelSketchDimensionEdit({
+      doc,
+      bodies,
+      sketchIndex: callout.sketchIndex,
+      dimKey: callout.key,
+      rawInput: raw,
+      extraParameters: effectiveParameters,
+      promotions,
+    });
+    if (!res.ok) {
+      setEditingModelDim({ sketchIndex: callout.sketchIndex, key: callout.key, error: res.error });
+      return false;
+    }
+    commit(res.doc);
+    setEditingModelDim(null);
+    return true;
+  }, [doc, bodies, effectiveParameters, commit]);
+
+  const [pcbStepManifestState, setPcbStepManifestState] = useState<{ gen: number; manifest: PcbStepManifest | null }>({
+    gen: docGeneration,
+    manifest: null,
+  });
+  const [pcbFitSpecState, setPcbFitSpecState] = useState<{ gen: number; spec: PcbEnclosureFitSpec | null }>({
+    gen: docGeneration,
+    spec: null,
+  });
+  const [pcbFitOverlayEnabled, setPcbFitOverlayEnabled] = useState(true);
+  const pcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
+  const pcbFitSpec = pcbFitSpecState.gen === docGeneration ? pcbFitSpecState.spec : null;
+  const setPcbStepManifest = useCallback(
+    (manifest: PcbStepManifest | null) => setPcbStepManifestState({ gen: docGeneration, manifest }),
+    [docGeneration],
+  );
+  const setPcbFitSpec = useCallback(
+    (spec: PcbEnclosureFitSpec | null) => setPcbFitSpecState({ gen: docGeneration, spec }),
+    [docGeneration],
+  );
+  const pcbRevision = usePcbRevisionController({
+    doc,
+    docGeneration,
+    bodies,
+    instanceBodies,
+    placedBusy,
+    manifest: pcbStepManifest,
+    fitSpec: pcbFitSpec,
+    engine,
+    commit,
+    onNotice: setToast,
+  });
+
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
   return {
@@ -2803,7 +3048,7 @@ export function useStudioSessionController() {
     changeFillet, removeFilletEdge, locateFilletEdge, filletEndpointLocations, displayedFilletEndpoints,
     filletPickedEdgeHighlight, replacementEndpointLocations, historyEndpointLocations, publishFilletStations,
     toolDragStart, toolDragEnd, onSpot, placeOnFace,
-    sketchSession, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
+    sketchSession, referenceCanvases, constraintInspection, usesNativeCrossings, crossingBodies, placedSketchSnaps, sketchGhost,
     editNode, setEditNode, nodeEditorDraft, reportNodeEditorDraft, openFromHistory, closeHistoryEditor,
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,
     deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection,
@@ -2822,7 +3067,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp,
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
@@ -2845,11 +3090,13 @@ export function useStudioSessionController() {
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,
-    viewportSelection, modelSelection, regions, threads, profiles, gizmo, handles, dragTransforms,
+    viewportSelection, modelSelection, regions, threads, profiles,
+    modelDims, editingModelDim, openModelDim, commitModelDim, cancelModelDim,
+    gizmo, handles, dragTransforms,
     viewportInstances, viewportPlacements, distanceMatePreview, placedPreviewEnabled,
     clearanceReason, clearanceDisplay, clearanceLabels,
     printEnabled, printing, printOptions, printReason, printWarnings, printScopeHint, printState, printDisplay,
-    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls,
+    applyPrintFace, applyPrintFaceSelection, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camEnabled, camReason, camState, camDisplay, patchCam,
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
     modelWheelZoom, quickMeasurement, navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
@@ -2881,6 +3128,27 @@ export function useStudioSessionController() {
     activeSurfacedParams,
     setSurfacedParams,
     handleQuickParameterChange,
+    pcbStepManifest,
+    setPcbStepManifest,
+    pcbFitSpec,
+    setPcbFitSpec,
+    pcbFitOverlayEnabled,
+    setPcbFitOverlayEnabled,
+    pcbEnclosureFitReport: pcbRevision.pcbEnclosureFitReport,
+    pcbFitValidity: pcbRevision.pcbFitValidity,
+    pcbRevisionCandidate: pcbRevision.pcbRevisionCandidate,
+    pcbRevisionBusy: pcbRevision.pcbRevisionBusy,
+    pcbRevisionError: pcbRevision.pcbRevisionError,
+    pcbRevisionResolution: pcbRevision.pcbRevisionResolution,
+    pcbRevisionDiff: pcbRevision.pcbRevisionDiff,
+    loadPcbRevisionFile: pcbRevision.loadPcbRevisionFile,
+    clearPcbRevisionCandidate: pcbRevision.clearPcbRevisionCandidate,
+    setPcbRevisionTarget: pcbRevision.setPcbRevisionTarget,
+    confirmPcbRevisionOriginOffset: pcbRevision.confirmPcbRevisionOriginOffset,
+    setPcbRevisionComponentIdentity: pcbRevision.setPcbRevisionComponentIdentity,
+    clearPcbRevisionResolution: pcbRevision.clearPcbRevisionResolution,
+    applyPcbRevision: pcbRevision.applyPcbRevision,
+    rerunPcbFitInspection: pcbRevision.rerunPcbFitInspection,
     embedConfig,
     hud,
   };

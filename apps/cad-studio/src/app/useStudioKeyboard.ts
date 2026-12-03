@@ -74,6 +74,12 @@ export interface KeyboardBindings {
   skeletonKey?: (event: KeyboardEvent) => boolean;
   placeOnFaceKey?: (event: KeyboardEvent) => boolean;
   hiddenUnderCursor?: { peek(on: boolean): void; restore(): void };
+  assemblySteps?: {
+    active: boolean;
+    stepBy(delta: number): void;
+    go(index: number): void;
+    last(): void;
+  };
   printFace?: () => void;
   measurement: { active: boolean; canFocus: boolean; focus: () => void; clear: () => void };
   escape: {
@@ -263,6 +269,12 @@ export function dispatchKey(event: KeyboardEvent, bindings: KeyboardBindings): v
     const picked = selectedBodies(selection);
     if (picked.length === 1 && bodies[picked[0]]) { event.preventDefault(); nudge(model, picked[0], key, event.shiftKey ? 10 : 1); return; }
   }
+  if (!active && !draft && !measurement.active && !modifier && !event.altKey && !event.shiftKey && bindings.assemblySteps?.active) {
+    if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp') { event.preventDefault(); bindings.assemblySteps.stepBy(-1); return; }
+    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown') { event.preventDefault(); bindings.assemblySteps.stepBy(1); return; }
+    if (key === 'Home') { event.preventDefault(); bindings.assemblySteps.go(0); return; }
+    if (key === 'End') { event.preventDefault(); bindings.assemblySteps.last(); return; }
+  }
   if (key === '?') { event.preventDefault(); dialog.openHelp(); return; }
   if ((key === 'Delete' || key === 'Backspace') && !draft && !active && !measurement.active) {
     event.preventDefault();
@@ -324,6 +336,7 @@ export function useStudioKeyboard(bindings: KeyboardBindings): void {
     const capture = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === 'Escape') {
+        if (event.target instanceof Element && event.target.closest('.model-dim-editor')) return;
         if (!event.repeat) dismissed = current.current.dialog.dismissInspection();
         if (!dismissed) return;
       } else if (event.key === 'Enter') {

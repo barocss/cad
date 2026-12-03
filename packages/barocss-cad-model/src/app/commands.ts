@@ -36,6 +36,7 @@ import { cylindricalWrapCommand } from './cylindricalWrapCommand';
 import { bandSurfaceCommand } from './bandSurfaceCommand';
 import { projectCurveCommand } from './projectCurveCommand';
 import { surfaceEmbossCommand } from './surfaceEmbossCommand';
+import { cellGridCommand } from './cellGridCommand';
 import {
   surfacePatchCommand,
   ruledSurfaceCommand,
@@ -72,7 +73,7 @@ import { roundFaceAxis } from './measure';
 import { planBedSplit } from '../print/splitBed';
 import { planHollow } from '../print/hollow';
 import { isHollowed, planLattice } from '../print/lattice';
-import { printerProfile, processProfile } from '../doc/materials';
+import { printerProfile, processProfile, type PrinterProfile } from '../doc/materials';
 import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
 import { mirrorReplacementPlane } from '../engine/mirrorReplacement';
@@ -101,7 +102,7 @@ export interface VertexSel { body: number; at: [number, number, number] }
 export interface Selection { faces: FaceSel[]; edges: EdgeSel[]; bodies: number[]; sketches?: number[]; profileRegions?: { sketch: number; indices: number[] }; vertices?: VertexSel[] }
 /** `direct`: the direct curves and surfaces picked (their ids). */
 /** placedPartCount overrides the evaluated document for assembly-only availability after metadata-only edits. */
-export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput }
+export interface Ctx { rectangularCutSource?: BodyRef; splitSourceBounds?: { doc: StudioDoc; index: number; bounds: { min: [number, number, number]; max: [number, number, number] }; isCurrent(): boolean }; placedPartCount?: number; splitPlanePick?: FaceSel; rotateVertex?: VertexSel; moveVertices?: readonly [VertexSel, VertexSel]; viewportEndFace?: true; extrudeJoin?: ExtrudeJoinEvidence; extrudeJoinLooks?: Pick<StudioDoc, 'bodies'> & { nameOf?(body: BodyResult): string }; sewSnapshot?: SewSnapshot; thickenSnapshot?: ThickenSnapshot; fillPatternRegion?: FillFeaturePatternRegion; fillPatternAnchor?: readonly [number, number]; curvePatternPath?: CurveFeaturePatternPath; selectedInstance?: { id: string; name: string; bodies: readonly BodyResult[] }; placedInstances?: readonly { id: string; bodies: readonly BodyResult[] }[]; doc: StudioDoc; bodies: BodyResult[]; projectedCurves?: ProjectedCurveResult[]; selection: Selection; instanceSelection?: readonly string[]; instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>; pick?: [number, number, number]; holeSnapStep?: number; direct?: string[]; bearingAssembly?: BearingAssemblyInput; printers?: readonly PrinterProfile[] }
 
 export type Values = Record<string, number | string>;
 /** `when`: shown (and required) only for these values. */
@@ -395,15 +396,33 @@ function splitPlaneOfPick(ctx: Ctx, pick: FaceSel | undefined): Values | null {
 }
 
 /** Infer a tilted pull direction when selected planar faces are perpendicular to a non-cardinal axis. */
+function draftFaceAxis(f: BodyResult['mesh']['faces'][number] | undefined): readonly [number, number, number] | undefined {
+  if (!f || f.kind !== 'curved') return undefined;
+  return f.exact?.kind === 'cylinder' ? f.exact.a : f.rulingAxis;
+}
+
+function faceSquareToPull(f: BodyResult['mesh']['faces'][number] | undefined, u: readonly [number, number, number]): boolean {
+  if (!f) return false;
+  if (f.kind === 'plane') return Math.abs(f.normal[0] * u[0] + f.normal[1] * u[1] + f.normal[2] * u[2]) <= 1e-6;
+  const a = draftFaceAxis(f);
+  if (!a) return false;
+  const cx = a[1] * u[2] - a[2] * u[1], cy = a[2] * u[0] - a[0] * u[2], cz = a[0] * u[1] - a[1] * u[0];
+  return Math.hypot(cx, cy, cz) <= 1e-6;
+}
+
+function isNonCardinalUnit(u: readonly [number, number, number]): boolean {
+  return Math.max(Math.abs(u[0]), Math.abs(u[1]), Math.abs(u[2])) < 1 - 1e-6;
+}
+
 function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
   const picks = ctx.selection.faces;
   if (!picks.length || picks.some(f => f.body !== picks[0].body)) return undefined;
+  if (new Set(picks.map(f => f.face)).size !== picks.length) return undefined;
   const body = ctx.bodies[picks[0].body];
   if (!body) return undefined;
   const faces = picks.map(f => body.mesh.faces[f.face]);
-  if (faces.some(f => !f || f.kind !== 'plane')) return undefined;
-  const perpToAll = (u: readonly [number, number, number]) =>
-    faces.every(f => Math.abs(f.normal[0] * u[0] + f.normal[1] * u[1] + f.normal[2] * u[2]) <= 1e-6);
+  if (faces.some(f => !f)) return undefined;
+  const perpToAll = (u: readonly [number, number, number]) => isNonCardinalUnit(u) && faces.every(f => faceSquareToPull(f, u));
   // Check the originating sketch's tilted plane normal first.
   const top = refOf(body).node;
   const node = ctx.doc.nodes[top];
@@ -417,9 +436,19 @@ function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
       }
     }
   }
+  // Check any selected ruled/cylindrical curved face axis (uniquely defines pull line for curved walls).
+  for (const f of faces) {
+    const axis = draftFaceAxis(f);
+    if (!axis) continue;
+    const k = Math.abs(axis[2]) >= Math.abs(axis[1]) && Math.abs(axis[2]) >= Math.abs(axis[0]) ? 2 : Math.abs(axis[1]) >= Math.abs(axis[0]) ? 1 : 0;
+    const u: [number, number, number] = axis[k] < 0 ? [-axis[0], -axis[1], -axis[2]] : [axis[0], axis[1], axis[2]];
+    if (perpToAll(u)) return u;
+  }
   // Otherwise derive a shared pull from two non-parallel picked planar faces.
   for (let i = 0; i < faces.length; i++) {
+    if (faces[i].kind !== 'plane') continue;
     for (let j = i + 1; j < faces.length; j++) {
+      if (faces[j].kind !== 'plane') continue;
       const a = faces[i].normal, b = faces[j].normal;
       const cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2], cz = a[0] * b[1] - a[1] * b[0];
       const mag = Math.hypot(cx, cy, cz);
@@ -433,26 +462,35 @@ function inferredTiltedPull(ctx: Ctx): DraftPullVector | undefined {
   return undefined;
 }
 
-/** The side faces picked for a draft (one body, flat, square to pull), and the extrusion they all are the sides of, if so. */
+/** The side faces picked for a draft (one body, flat or ruled/curved side walls, square to pull), and the extrusion they all are the sides of, if so. */
 function draftOf(ctx: Ctx, pull: DraftPullValue = 'z', legacy = true): { body: BodyResult; faces: string[]; extrude: number | null } | string {
   const picks = ctx.selection.faces; if (!picks.length) return 'Pick side faces of one body to draft (Shift-click for more).';
   if (picks.some(f => f.body !== picks[0].body)) return 'Pick faces of one body.';
+  if (new Set(picks.map(f => f.face)).size !== picks.length) return 'Pick each side face once.';
   const body = ctx.bodies[picks[0].body]; if (!body) return 'Pick side faces of one body to draft (Shift-click for more).';
   if (typeof pull === 'string') {
     const cylinder = originalCylinderDraftSelection(ctx, pull);
     if (cylinder) return { body, faces: cylinder.faces, extrude: null };
+    const topNode = ctx.doc.nodes[refOf(body).node];
+    if (topNode?.kind === 'extrude' && topNode.sketch !== undefined) {
+      const sk = ctx.doc.nodes[topNode.sketch];
+      if (sk?.kind === 'sketch' && sk.plane && sk.profile === 'circle' && sk.holes?.length === 1 && picks.length === 1) {
+        return 'Select both the outer cylindrical wall and bore wall together for annular tube Draft.';
+      }
+    }
   }
   const faces = picks.map(f => body.mesh.faces[f.face]);
   if (typeof pull !== 'string') {
     const u = draftPullUnit(pull);
-    if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[0] * u[0] + f.normal[1] * u[1] + f.normal[2] * u[2]) > 1e-6)) {
+    if (faces.some(f => !faceSquareToPull(f, u))) {
       return 'A draft takes flat side faces, square to the pull direction.';
     }
     const names = faces.flatMap(f => f.name.split('+'));
     return { body, faces: names, extrude: null };
   }
   const axis = 'xyz'.indexOf(pull.slice(-1));
-  if (faces.some(f => !f || f.kind !== 'plane' || Math.abs(f.normal[axis]) > 1e-6)) return `A draft takes flat side faces, square to ${pull.toUpperCase()} (the pull).`;
+  const cardinalU: [number, number, number] = axis === 0 ? [1, 0, 0] : axis === 1 ? [0, 1, 0] : [0, 0, 1];
+  if (faces.some(f => !faceSquareToPull(f, cardinalU))) return `A draft takes flat side faces, square to ${pull.toUpperCase()} (the pull).`;
   const names = faces.flatMap(f => f.name.split('+'));
   // Every side of the extrusion that is the body (nothing after it): that extrusion's own draft.
   const top = refOf(body).node, ex = ctx.doc.nodes[top], sides = body.mesh.faces.filter(f => new RegExp(`^${featureId(ctx.doc.nodes, top)}\\.side(\\d+|\\[[A-Za-z0-9_-]+\\])$`).test(f.name)).map(f => f.name);
@@ -588,6 +626,11 @@ export function buildFaceThread(ctx: Ctx, v: Values): StudioDoc {
     ...(toleranceClass !== undefined ? { toleranceClass } : {}),
     ...(startOffset !== undefined && startOffset > 0 ? { startOffset } : {}),
   });
+}
+
+function oneModelBody(ctx: Ctx) {
+  const b = oneBody(ctx);
+  return b && b.family !== 'point-cloud' ? b : null;
 }
 
 const allCommands: Command[] = [
@@ -1002,7 +1045,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'fit-mesh-section', label: 'Fit section curves', icon: 'cad-sketch', hint: 'Slice a mesh body with a plane and fit closed 2D lines, circular arcs, and circles ready for Extrude or Revolve', group: 'create', keywords: 'fit curves mesh section slice stl sketch profile extrude revolve',
-    available: ctx => { const b = selectedBodies(ctx.selection); return b.length === 1 && Boolean(ctx.bodies[b[0]]) ? ok : no('Select one mesh or solid body to slice.'); },
+    available: ctx => { const b = selectedBodies(ctx.selection); const body = ctx.bodies[b[0]]; return b.length === 1 && Boolean(body) && body.family !== 'point-cloud' ? ok : no('Select one mesh or solid body to slice.'); },
     fields: () => [
       { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'xy', label: 'XY (Z axis)' }, { value: 'xz', label: 'XZ (Y axis)' }, { value: 'yz', label: 'YZ (X axis)' }] },
       { key: 'offset', label: 'Offset', kind: 'mm' },
@@ -1031,7 +1074,7 @@ const allCommands: Command[] = [
   rotateCommand,
   {
     id: 'scale', label: 'Scale', icon: 'cad-scale', hint: 'Grow or shrink a body about its centre: drag the gizmo’s cube or type the factor', group: 'modify', keywords: 'resize enlarge shrink factor',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to scale.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to scale.'),
     fields: () => [{ key: 'factor', label: 'Factor', kind: 'ratio', min: 0, max: 1000 },
       { key: 'px', label: 'Pivot X', kind: 'mm' }, { key: 'py', label: 'Pivot Y', kind: 'mm' }, { key: 'pz', label: 'Pivot Z', kind: 'mm' }],
     defaults: ctx => { const c = centreOf(oneBody(ctx)); return { factor: 1, px: c[0], py: c[1], pz: c[2] }; },
@@ -1044,7 +1087,7 @@ const allCommands: Command[] = [
   placeOnFaceCommand,
   {
     id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to mirror.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to mirror.'),
     fields: ctx => [
       { key: 'plane', label: 'Plane', kind: 'choice', options: [{ value: 'yz', label: 'YZ (across X)' }, { value: 'xz', label: 'XZ (across Y)' }, { value: 'xy', label: 'XY (across Z)' }] },
       { key: 'at', label: 'Plane at', kind: 'mm' },
@@ -1099,7 +1142,7 @@ const allCommands: Command[] = [
   },
   {
     id: 'duplicate', label: 'Duplicate', icon: 'cad-duplicate', hint: 'A copy of a body as a body of its own (⌘D): slide it with the puck or the arrow', group: 'pattern', keywords: 'copy clone paste duplicate',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to copy.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to copy.'),
     fields: () => [{ key: 'dx', label: 'Offset X', kind: 'mm' }, { key: 'dy', label: 'Offset Y', kind: 'mm' }, { key: 'dz', label: 'Offset Z', kind: 'mm' }],
     defaults: ctx => { const b = oneBody(ctx); return { dx: b ? r1(b.mesh.bounds.max[0] - b.mesh.bounds.min[0] + 10) : 20, dy: 0, dz: 0 }; },
     // Where the copy stands: a puck under it, an arrow up.
@@ -1203,7 +1246,7 @@ const allCommands: Command[] = [
   ...bodyPatternCommands,
   {
     id: 'split', label: 'Split', icon: 'cad-split', hint: 'Cut a body in two along a plane: across X, Y or Z, or any plane (a mitre: normal 1, 1, 0)', group: 'modify', keywords: 'cut plane divide mitre miter oblique tilted angled diagonal',
-    available: ctx => oneBody(ctx) ? ok : no('Select one body to split.'),
+    available: ctx => oneModelBody(ctx) ? ok : no('Select one solid or mesh body to split.'),
     fields: () => [{ key: 'axis', label: 'Normal', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }, { value: 'n', label: 'Any direction' }] },
       { key: 'nx', label: 'Normal X', kind: 'number', when: v => v.axis === 'n' }, { key: 'ny', label: 'Normal Y', kind: 'number', when: v => v.axis === 'n' }, { key: 'nz', label: 'Normal Z', kind: 'number', when: v => v.axis === 'n' },
       { key: 'at', label: 'At', kind: 'mm' },
@@ -1274,8 +1317,8 @@ const allCommands: Command[] = [
     fields: () => [{ key: 'connector', label: 'Connector', kind: 'choice', options: [{ value: 'dowel', label: 'Dowel (a separate pin)' }, { value: 'plug', label: 'Plug (a pin on one piece)' }] },
       { key: 'd', label: 'Pin Ø', kind: 'mm' }, { key: 'length', label: 'Pin length', kind: 'mm' }, { key: 'count', label: 'Per cut', kind: 'count', min: 1, max: 8 },
       { key: 'fit', label: 'Fit (radial)', kind: 'mm' }, { key: 'wall', label: 'Wall round a bore', kind: 'mm' }],
-    defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
-    build: (ctx, v) => planBedSplit(ctx.doc, ctx.bodies, { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }).doc,
+    defaults: ctx => ({ connector: 'dowel', d: 6, length: 20, count: 2, fit: processProfile(ctx.doc.process ?? printerProfile(ctx.doc.printer, ctx.printers)?.process)?.thresholds.fitGap?.value ?? 0.3, wall: 2 }),
+    build: (ctx, v) => planBedSplit(ctx.doc, ctx.bodies, { connector: v.connector === 'plug' ? 'plug' : 'dowel', d: Number(v.d), length: Number(v.length), count: Number(v.count), fit: Number(v.fit), wall: Number(v.wall) }, { printers: ctx.printers }).doc,
   },
   ...(['union', 'difference', 'intersect'] as const).map((kind): Command => ({
     id: kind, label: kind === 'union' ? 'Union' : kind === 'difference' ? 'Subtract' : 'Intersect',
@@ -1304,6 +1347,7 @@ const allCommands: Command[] = [
   invertSelectionCommand,
   ATTACHED_RIB,
   ...enclosureCommands,
+  cellGridCommand,
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,

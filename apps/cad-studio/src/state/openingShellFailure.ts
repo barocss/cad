@@ -2,11 +2,12 @@ import type { Ctx } from '@barocss/cad-model/app/commands';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
+import { isShellNode } from '@barocss/cad-model/engine';
 
 /** Explain a temporary opening-extension boundary, never a named boundary of the source body. */
 export function openingShellFailure(error: FriendlyError, ctx: Ctx, candidate: StudioDoc): FriendlyError | undefined {
   const feature = candidate.nodes.at(-1);
-  if (error.code !== 'SHELL_REGIONS_SHARP' || feature?.kind !== 'shell' || !feature.id || error.feature !== feature.id
+  if (error.code !== 'SHELL_REGIONS_SHARP' || !isShellNode(feature) || !feature.id || error.feature !== feature.id
     || candidate.nodes.length !== ctx.doc.nodes.length + 1 || !ctx.doc.nodes.every((node, i) => candidate.nodes[i] === node)
     || candidate.nodes.filter(node => node.id === feature.id).length !== 1
     || !Array.isArray(feature.open) || feature.open.length !== 1 || typeof feature.open[0] !== 'string'

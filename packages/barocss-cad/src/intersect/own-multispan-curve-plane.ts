@@ -1,4 +1,4 @@
-import { CadNumericPolicy } from '../numeric-policy.js';
+import { linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
@@ -46,7 +46,7 @@ export interface CurveAffinePlaneIntersectionReport {
   coincidentSpans:{spanId:string;domain:[number,number];finiteContainment:'control-hull-contained'|'finite-containment-not-proven'}[];
   supportDisjointSpanIds:string[]; originalGuardedParameters:number[];
   authority:'original-complete-curve-coefficients'; geometricValidity:'not-certified'; topologyCertified:false; solid:false;
-  numericPolicy:{parameterWidthTarget:1e-12;maximumRootSteps:64;pointBindingComparisonMM:1e-7;exactParameterDedupOnly:true;
+  numericPolicy:{parameterWidthTarget:1e-12;maximumRootSteps:64;pointBindingComparisonMM:number;exactParameterDedupOnly:true;
     sideSampling:'represented-midpoint-between-event-and-nearest-span-root-or-boundary';uvBoundaryPolicy:'original-estimate-and-bracket-domain-agreement-no-clamp'};
   limits:{maximumOriginalPoles:12;maximumSpans:8;maximumTemporaryPoles:16;maximumContributions:32;maximumEvents:16;
     snapshotValues:131072;snapshotDepth:24;resultRecordFields:32;authoredIdCharacters:48};
@@ -57,7 +57,7 @@ export interface CurveAffinePlaneIntersectionResult {
   extraction:{parameter:number;result:CurveParameterSplitResult}[];spans:CurveAffinePlaneSpan[];events:CurvePlanePointEvent[];
   report:CurveAffinePlaneIntersectionReport;
 }
-const LABEL='Own multi-span Curve-plane intersection',TOL=CadNumericPolicy.linearTolerance;
+const LABEL='Own multi-span Curve-plane intersection';
 function check(c:boolean,detail:string):asserts c {if(!c)throw new Error((LABEL+': '+detail).slice(0,1024));}
 function finite(n:number):number {check(Number.isFinite(n),'finite native homogeneous/Gram arithmetic required');return n;}
 function snapshot(input:unknown,results=false):unknown {
@@ -99,6 +99,7 @@ export function assembleCurvePlaneEventsTrusted(
   const domain=curveDomain(c),breaks:number[]=[domain[0]];
   for(const knot of c.knots)if(knot>domain[0]&&knot<domain[1]&&!breaks.some(value=>value===knot))breaks.push(knot);
   breaks.push(domain[1]);
+  const tol=linearToleranceMM(geometryScaleMM(c.controlPoints,p.controlPoints.flat()));
   const axes=spans[0].intersection.report.planeAxes;
   check(spans.every(span=>same(span.intersection.report.planeAxes,axes)),'all spans must bind the same original Plane axes');
   const groups:{parameter:number;contributions:CurvePlaneSpanContribution[]}[]=[];
@@ -107,7 +108,7 @@ export function assembleCurvePlaneEventsTrusted(
     check(++contributionCount<=maximumContributions,'native event contribution capacity exceeded');
     const boundary=breaks.find(value=>value===event.parameter),parameter=boundary===undefined?event.parameter:boundary;
     const originalPointMM=evaluateCurve(c,parameter),pointDifferenceMM=finite(Math.hypot(...delta(originalPointMM,event.pointMM)));
-    check(pointDifferenceMM<=TOL,'original/extracted Curve event point difference exceeds local policy');
+    check(pointDifferenceMM<=tol,'original/extracted Curve event point difference exceeds local policy');
     const originalCurveD1=d1(c,parameter),contribution:CurvePlaneSpanContribution={spanId:span.spanId,spanIndex:span.spanIndex,event,childPointMM:event.pointMM,originalPointMM,pointDifferenceMM,childCurveD1:event.curveD1,originalCurveD1,derivativeComparison:derivativeComparison(originalCurveD1,event.curveD1)};
     let group=groups.find(item=>item.parameter===parameter);
     if(!group){group={parameter,contributions:[]};groups.push(group);}group.contributions.push(contribution);
@@ -116,7 +117,7 @@ export function assembleCurvePlaneEventsTrusted(
   check(groups.length<=maximumEvents&&groups.length<=pointEventIds.length,'consolidated explicit event capacity exceeded');
   const events:CurvePlanePointEvent[]=groups.map((group,index)=>{
     const parameter=group.parameter,pointMM=evaluateCurve(c,parameter),planeUV=uvOf(pointMM,axes),residualMM=Math.abs(dot(axes.unitNormal,delta(pointMM,axes.originMM)));
-    check(residualMM<=TOL,'actual original complete Curve support residual exceeds local policy');
+    check(residualMM<=tol,'actual original complete Curve support residual exceeds local policy');
     // Apply the inherited UV bracket policy to actual whole-Curve values as well.
     const sampleParameters:number[]=[parameter];
     for(const contribution of group.contributions)for(const t of contribution.event.bracket)if(!sampleParameters.some(value=>value===t))sampleParameters.push(t);
@@ -124,7 +125,7 @@ export function assembleCurvePlaneEventsTrusted(
     const outside=samples.every(uv=>uv[0]<axes.domains.u[0])||samples.every(uv=>uv[0]>axes.domains.u[1])||samples.every(uv=>uv[1]<axes.domains.v[0])||samples.every(uv=>uv[1]>axes.domains.v[1]);
     check(inside||outside,'original finite UV classification unresolved across contribution brackets');
     const planePointMM=inside?evaluateSurface(p,planeUV[0],planeUV[1]):null;
-    if(planePointMM!==null)check(finite(Math.hypot(...delta(pointMM,planePointMM)))<=TOL,'actual original Curve/Plane UV binding exceeds local policy');
+    if(planePointMM!==null)check(finite(Math.hypot(...delta(pointMM,planePointMM)))<=tol,'actual original Curve/Plane UV binding exceeds local policy');
     const sideObservations:CurvePlaneSideObservation[]=[];
     // At a shared knot use actual samples inside each neighboring native span.
     // Other roots bound each sample interval; no epsilon or extrapolation is used.
@@ -137,7 +138,7 @@ export function assembleCurvePlaneEventsTrusted(
         const low=Math.min(parameter,boundary),high=Math.max(parameter,boundary),t=finite(low+finite(high-low)/2);
         check(t>low&&t<high,'one-sided native interval has no represented midpoint');
         const point=evaluateCurve(c,t),childPoint=evaluateCurve(span.curve,t);
-        check(finite(Math.hypot(...delta(point,childPoint)))<=TOL,'original/extracted one-sided point difference exceeds local policy');
+        check(finite(Math.hypot(...delta(point,childPoint)))<=tol,'original/extracted one-sided point difference exceeds local policy');
         sideObservations.push({spanId:span.spanId,spanIndex:span.spanIndex,side,parameter:t,pointMM:point,childPointMM:childPoint,pointDifferenceMM:finite(Math.hypot(...delta(point,childPoint))),signedDistanceMM:dot(axes.unitNormal,delta(point,axes.originMM)),originalCurveD1:d1(c,t),childCurveD1:d1(span.curve,t)});
       }
     }
@@ -188,7 +189,8 @@ export function intersectCurveWithAffinePlaneSurface(curveInput:Curve,planeInput
   const {axes,events,contributionCount,coincidentSpans,finiteCount,kind,originalGuardedParameters}=
     assembleCurvePlaneEventsTrusted(c,p,spans,options.pointEventIds,32,16);
   const file=adopt(c,p,options.evaluationId);
-  return copyCadData({kind,curve:file.model.objects[0] as Curve,plane:file.model.objects[1] as Surface,options,...file,sourceVersion:0,extraction,spans,events,report:{family:'own-multispan-curve-affine-plane-surface',kind,evaluationId:options.evaluationId,curveId:c.id,planeId:p.id,curveDomain:domain,curveDegree:c.degree,planeAxes:axes,spanCount:spans.length,contributionCount,supportEventCount:events.length,finiteEventCount:finiteCount,outsideEventCount:events.length-finiteCount,coincidentSpans,supportDisjointSpanIds:spans.filter(span=>span.intersection.kind==='support-disjoint').map(span=>span.spanId),originalGuardedParameters,authority:'original-complete-curve-coefficients',geometricValidity:'not-certified',topologyCertified:false,solid:false,numericPolicy:{parameterWidthTarget:1e-12,maximumRootSteps:64,pointBindingComparisonMM:TOL,exactParameterDedupOnly:true,sideSampling:'represented-midpoint-between-event-and-nearest-span-root-or-boundary',uvBoundaryPolicy:'original-estimate-and-bracket-domain-agreement-no-clamp'},limits:{maximumOriginalPoles:12,maximumSpans:8,maximumTemporaryPoles:16,maximumContributions:32,maximumEvents:16,snapshotValues:131072,snapshotDepth:24,resultRecordFields:32,authoredIdCharacters:48}}});
+  const tol=linearToleranceMM(geometryScaleMM(c.controlPoints,p.controlPoints.flat()));
+  return copyCadData({kind,curve:file.model.objects[0] as Curve,plane:file.model.objects[1] as Surface,options,...file,sourceVersion:0,extraction,spans,events,report:{family:'own-multispan-curve-affine-plane-surface',kind,evaluationId:options.evaluationId,curveId:c.id,planeId:p.id,curveDomain:domain,curveDegree:c.degree,planeAxes:axes,spanCount:spans.length,contributionCount,supportEventCount:events.length,finiteEventCount:finiteCount,outsideEventCount:events.length-finiteCount,coincidentSpans,supportDisjointSpanIds:spans.filter(span=>span.intersection.kind==='support-disjoint').map(span=>span.spanId),originalGuardedParameters,authority:'original-complete-curve-coefficients',geometricValidity:'not-certified',topologyCertified:false,solid:false,numericPolicy:{parameterWidthTarget:1e-12,maximumRootSteps:64,pointBindingComparisonMM:tol,exactParameterDedupOnly:true,sideSampling:'represented-midpoint-between-event-and-nearest-span-root-or-boundary',uvBoundaryPolicy:'original-estimate-and-bracket-domain-agreement-no-clamp'},limits:{maximumOriginalPoles:12,maximumSpans:8,maximumTemporaryPoles:16,maximumContributions:32,maximumEvents:16,snapshotValues:131072,snapshotDepth:24,resultRecordFields:32,authoredIdCharacters:48}}});
 }
 /** Rebuild from owned original coefficients/options, including all extraction and contribution data. */
 export function validateCurveAffinePlaneIntersection(input:CurveAffinePlaneIntersectionResult):CurveAffinePlaneIntersectionReport {

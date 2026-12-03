@@ -1,4 +1,7 @@
 import { pmiGpuTextBounds, type PmiGpuCommit } from './pmiGpuBounds';
+import { canvasPlaneToWorld, type DocPlane, type StudioDoc } from '@barocss/cad-model/doc';
+import { hasActiveExpressionEditor, tryInsertDimensionReference, type StagedDimensionPromotion } from '../app/expressionReferenceBridge';
+import type { SketchShape } from '@barocss/cad-model/sketch';
 import type { FilletEndpoints } from '../app/filletEndpoints';
 import type { FilletPickedEdgeHighlight } from '../app/filletPickedEdgeHighlight';
 import { useViewportSketchFraming } from './useViewportSketchFraming';
@@ -21,6 +24,7 @@ import type { ClearanceDisplay } from './clearanceDisplay';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, forwardRef } from 'react';
 import { countRender } from '../devRenders';
 import type { CamDisplay } from './camDisplay';
+import type { OverlayDrawing } from './overlayDrawing';
 import { camStockBounds } from './camOverlayGeometry';
 import type { ModelAnnotation } from '@barocss/cad-model/drawing/annotations3d';
 import { pmiDrawings, pmiFacingKey, pmiLabels } from './pmiGeometry';
@@ -38,7 +42,7 @@ import { sweepCylinderScale } from './cylinderProjection';
 import { modelFitArea } from './modelFitArea';
 import type { FrameCost } from './frameCost';
 import { PROPOSAL_ADDED, PROPOSAL_CHIP_STEP, PROPOSAL_REMOVED, Renderer, proposalChips, type DisplayMode, type DisplayModeStatus, type EdgeRef, type FaceRef, type InstanceItem, type MouldShown, type OverlayLabels, type OverlayLines, type OverlayPoints, type SectionHatch, type ThemeName, type ViewRenderer, type ViewState, type RenderPathTraceSession } from './renderer';
-import type { IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
+import type { CanvasVisual, ConnectionHighlights, IsolationContextMode, PeekHiddenTarget } from './viewportSceneShared';
 import type { HiddenCursorHit } from './hiddenUnderCursor';
 import type { ScalarMap } from './scalarMaps';
 import { analysisKeyOf } from './analysis';
@@ -53,6 +57,8 @@ import { gizmoMarks } from './GizmoMarks';
 import { contactStopMarks } from './ContactStopMarks';
 import type { ContactStopFeedback } from './gizmoContactStop';
 import { HandleValueBox } from './HandleValueBox';
+import { InlineModelDimension } from '../ui/InlineModelDimension';
+import type { ModelSketchDimCallout } from './modelSketchDimensions';
 import { SketchCornerSizeHandle } from './SketchCornerSizeHandle';
 import { ViewCube } from './ViewCube';
 import { CAGE_LINE_KEYS, CageMarks, cageLines, cagePoints } from './CageMarks';
@@ -131,6 +137,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   /** One session-owned camera/mask commit. Visibility is composed by App, never here. */
   inspectionTransaction?: { token: object; camera: RenderCamera } | null;
   onInspectionCamera?(camera: RenderCamera): void;
+  /** Fires when user input or view controls explicitly change the viewport camera. */
+  onUserCameraInteract?(): void;
   curvatureComb?: CurvatureOverlay | null;
   constructionPlanes?: readonly ConstructionPlaneVisual[];
   filletEndpoints?: FilletEndpoints | null;
@@ -143,6 +151,8 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   openEnds?: readonly SketchOpenEnd[];
   /** G23 CNC: the preview's stock, paths, remaining stock and tool (world coordinates), beside the native bodies. */
   camDisplay?: CamDisplay | null;
+  pcbDrawings?: readonly OverlayDrawing[] | null;
+  pcbFitLabels?: readonly { text: string; at: readonly [number, number, number] }[] | null;
   annotationSelected?: string | null;
   /** Appearance only, on ordinary modelling solids; no document or selection store is created. */
   displayMode?: DisplayMode;
@@ -202,6 +212,12 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   regions?: ToolRegion[];
   /** A workspace map's voxel centres (RM9b), each with its manipulability as a share of the best, 0…1: dots coloured by it. */
   cloud?: { at: Vec3; t: number }[] | null;
+  /** Parametric Reference Canvases (PNG/JPEG/SVG images anchored on origin/construction/planar faces). */
+  canvases?: readonly CanvasVisual[];
+  /** Live Canvas-to-Sketch contour preview shapes drawn over the canvas plane. */
+  tracePreview?: { plane: DocPlane; shapes: readonly SketchShape[] } | null;
+  /** Drag-and-drop external files onto the viewport (for example PNG/JPEG/SVG Reference Canvas images). */
+  onDropFiles?: (files: readonly File[], spot: Spot | null) => void;
   /** Drawings' reference underlays (O68), in the world: polylines and texts (each with its baseline and up directions), drawn thin and grey, not picked. */
   underlays?: { id: string; lines: Vec3[][]; texts: { at: Vec3; dir: Vec3; up: Vec3; text: string; height: number }[] }[];
   pickedPole?: string | null;
@@ -222,6 +238,10 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   instanceSelection?: string[];
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
   contactLinks?: readonly string[];
+  /** Assembly Steps: visible mate partner bodies and base highlighted in amber ACCENT (read-only). */
+  connectionHighlights?: ConnectionHighlights | null;
+  /** Assembly Steps: 3D connector segments (`6*k`) and endpoint dots (`3*m`) across mating interfaces. */
+  stepConnectionOverlay?: { segments: readonly number[]; points: readonly number[] } | null;
   /** Faces of instances shown picked (mate faces). */
   instanceFaces?: { id: string; body: number; face: number }[];
   /** An instance shown moved while the gizmo drags it (see assembly/drag.ts previewMatrix). */
@@ -234,6 +254,14 @@ interface Props extends ViewportPointerProps, MarkHandlers {
   skeletonBounds?: { min: Vec3; max: Vec3 } | null;
   /** True while Space-hold Pan is active for viewport cursor feedback. */
   spacePanActive?: boolean;
+  /** Driving sketch dimensions projected into 3D model view for direct inline editing (#1329). */
+  modelDims?: readonly ModelSketchDimCallout[];
+  modelDimEdit?: { sketchIndex: number; key: string; error?: string | null } | null;
+  modelDimParams?: Readonly<Record<string, number>>;
+  modelDimDoc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
+  onOpenModelDim?(callout: ModelSketchDimCallout): void;
+  onCommitModelDim?(callout: ModelSketchDimCallout, raw: string, promotions?: readonly StagedDimensionPromotion[]): boolean | void | Promise<boolean | void>;
+  onCancelModelDim?(): void;
 }
 export type ViewportProps = Props;
 
@@ -339,6 +367,8 @@ export interface ToolView {
   ray(x: number, y: number): { origin: Vec3; dir: Vec3 };
   /** The shown bodies' corners (the ends of their edges). */
   vertices(): Vec3[];
+  /** Nearest visible scan point on an imported point cloud within `px` CSS pixels. */
+  scanPointAt?(x: number, y: number, px?: number): Vec3 | null;
   request(): void;
 }
 /**
@@ -402,6 +432,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // move a full frame is drawn with it, the same as before. (One function, kept for the component's life.)
   const settle = useRef(0), requestRef = useRef<() => void>(() => undefined);
   const moving = useRef(() => {
+    ++turning.current;
+    propsRef.current.onUserCameraInteract?.();
     const r = renderer.current; if (!r) return;
     r.interacting = true; window.clearTimeout(settle.current);
     settle.current = window.setTimeout(() => { if (renderer.current) { renderer.current.interacting = false; requestRef.current(); } }, 180);
@@ -573,15 +605,25 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     uploadedDirect.current = { renderer: r, items, selected };
   };
 
-  /** Turns the camera (eased, about a quarter second) to look at the target from direction `from`. */
+  /** Turns the camera (eased, about a quarter second, or instant under prefers-reduced-motion) to look at the target from direction `from`. */
   const turning = useRef(0);
   const lookFrom = (from: Vec3) => {
+    propsRef.current.onUserCameraInteract?.();
     const c = camera.current, y0 = c.yaw, p0 = c.pitch, lim = Math.PI / 2 - 0.0002;
     const pitch = Math.max(-lim, Math.min(lim, Math.asin(Math.max(-1, Math.min(1, from[2]))))), flat = Math.hypot(from[0], from[1]);
     let dy = (flat > 1e-6 ? Math.atan2(from[1], from[0]) : y0) - y0; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     const t0 = performance.now(), id = ++turning.current, r0 = c.roll;
+    const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+    if (reducedMotion()) {
+      c.yaw = y0 + dy; c.pitch = pitch; c.roll = 0; request();
+      return;
+    }
     const step = () => {
       if (id !== turning.current) return;
+      if (reducedMotion()) {
+        c.yaw = y0 + dy; c.pitch = pitch; c.roll = 0; request();
+        return;
+      }
       const t = Math.min(1, (performance.now() - t0) / 260), e = 1 - (1 - t) ** 3;
       c.yaw = y0 + dy * e; c.pitch = p0 + (pitch - p0) * e; c.roll = r0 * (1 - e); request();
       if (t < 1) requestAnimationFrame(step);
@@ -776,12 +818,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // (Handles and gizmos are new objects on every render of the app: drawn again only when they move.)
   const shapeOf = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === 'function' ? undefined : x);
   const overlayKey = shapeOf([props.gizmo, props.handles]);
-  useEffect(() => { request(); }, [props.sketch, overlayKey, props.tool, props.skeletonBounds]);
+  useEffect(() => { request(); }, [props.sketch, overlayKey, props.tool, props.tracePreview, props.skeletonBounds]);
   useEffect(() => { renderer.current?.setRender?.(props.render ?? null); request(); }, [props.render, backend]);
   useEffect(() => { renderer.current?.setAnalysis?.(props.analysis ?? null); request(); }, [analysisKeyOf(props.analysis ?? null), backend]);
   useEffect(() => { renderer.current?.setThreads?.(props.threads ?? new Float32Array()); request(); }, [props.threads, backend]);
   useEffect(() => { renderer.current?.setRegions?.(props.regions?.length ? regionMesh(props.regions) : null); request(); }, [props.regions, backend]);
   useEffect(() => { const r = renderer.current; if (r) syncDirect(r); request(); }, [props.direct, props.directSelection, backend]);
+  useEffect(() => { renderer.current?.setCanvases?.(props.canvases ?? null); request(); }, [props.canvases, backend]);
   useEffect(() => { renderer.current?.setClearanceDisplay?.(props.clearance ?? null); request(); }, [props.clearance, backend]);
   useEffect(() => {
     const r = renderer.current; if (!r) return;
@@ -802,6 +845,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   // (G24: the annotations' lines and heads on either renderer; their texts as WebGPU's planar labels, facing the eye when a
   // plane is nearly edge-on — rebuilt only when which ones face it changes. WebGL2 draws the texts in the SVG overlay.)
   useEffect(() => { renderer.current?.setAnnotationDrawings?.(props.annotations?.length ? pmiDrawings(props.annotations, props.annotationSelected ?? null) : null); request(); }, [props.annotations, props.annotationSelected, backend]);
+  useEffect(() => { renderer.current?.setPcbDrawings?.(props.pcbDrawings?.length ? props.pcbDrawings : null); request(); }, [props.pcbDrawings, backend]);
   // (R1: which texts face the eye is checked in each frame — it was in each render, the viewport rendering every frame.)
   const pmiFacing = useRef('');
   const applyPmiLabels = () => {
@@ -820,6 +864,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     request();
   }, [props.instances, props.instanceSelection, backend]);
   useEffect(() => { renderer.current?.setContactLinks?.(props.contactLinks ?? []); request(); }, [props.contactLinks, backend]);
+  useEffect(() => { renderer.current?.setConnectionHighlights?.(props.connectionHighlights ?? null); request(); }, [props.connectionHighlights, backend]);
   useEffect(() => { request(); }, [props.contactStopFeedback, backend]);
   useEffect(() => { renderer.current?.setInstancePreview?.(props.instancePreview ?? null); request(); }, [props.instancePreview, backend]);
   useEffect(() => { renderer.current?.setInstanceTransforms?.(props.instanceTransforms ?? null); request(); }, [props.instanceTransforms, backend]);
@@ -915,36 +960,51 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     w.__studioProject = (p: Vec3) => screen(p);
     // (RS2, for the flow: the links marked in contact as a motion plays.)
     w.__studioContactLinks = () => [...(propsRef.current.contactLinks ?? [])];
+    w.__studioStepConnections = () => ({
+      highlights: propsRef.current.connectionHighlights ?? null,
+      overlay: propsRef.current.stepConnectionOverlay ?? null,
+    });
   }, [backend]);
   // G7: the bounding box, the measure line, the underlays' polylines and the SubD cage's edges as engine lines on WebGPU —
   // made when they change (keyed by their content: the App hands new objects each render), not projected every frame;
   // WebGL2 keeps them SVG. Their looks as styles.css drew them.
+  const isFarOverlay = (coords: readonly number[]) => coords.some((v) => Math.abs(v) >= 65536);
   const sketching = !!props.sketch, bb = props.boundsBox, bbKey = bb && !sketching ? [...bb.min, ...bb.max].join(',') : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLines) return;
-    r.setOverlayLines('bbox', bbKey ? { segments: boxSegments(bbKey.split(',').map(Number)), ...BBOX_LOOK } : null); request();
+    r.setOverlayLines('bbox', bbKey ? { segments: new Float64Array(boxSegments(bbKey.split(',').map(Number))), ...BBOX_LOOK } : null); request();
   }, [bbKey, backend]);
   const ml = props.measureLine, mlKey = ml ? [...ml.a, ...ml.b].join(',') : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLines) return;
-    r.setOverlayLines('measure', mlKey ? { segments: mlKey.split(',').map(Number), ...MEASURE_LOOK, color: ACCENT_OF[themeName] } : null); request();
+    r.setOverlayLines('measure', mlKey ? { segments: new Float64Array(mlKey.split(',').map(Number)), ...MEASURE_LOOK, color: ACCENT_OF[themeName] } : null); request();
   }, [mlKey, themeName, backend]);
   // G15: the box's size and the measure's readout as chips (the SVG's colours a theme), engine labels on WebGPU — over the
   // scene at full strength, as the SVG drew them (G15-D2: a readout anchored between two faces is inside the body).
+  // Far-from-origin overlays (>= 65536 mm) keep label chips in SVG so GPU relative raster stays active for lines/points.
   const bbLabel = bb && !sketching ? bb.label : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLabels) return;
     const b = bbKey ? bbKey.split(',').map(Number) : null;
     // (Above the box in the world — 0.4 of its diagonal over its top's centre, clear of its far corner — as the SVG chip sat above it on screen.)
     const lift = b ? 0.4 * Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) : 0;
-    r.setOverlayLabels('bbox:label', b ? { labels: [{ text: bbLabel, at: [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + lift], size: 12, align: [0.5, 1], offset: [0, -4] }], ...chipLook(themeName), over: true } : null); request();
+    r.setOverlayLabels('bbox:label', b && !isFarOverlay(b) ? { labels: [{ text: bbLabel, at: [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5] + lift], size: 12, align: [0.5, 1], offset: [0, -4] }], ...chipLook(themeName), over: true } : null); request();
   }, [bbKey, bbLabel, themeName, backend]);
   const mlLabel = ml ? ml.label : '';
   useEffect(() => {
     const r = renderer.current; if (!r?.setOverlayLabels) return;
     const m = mlKey ? mlKey.split(',').map(Number) : null;
-    r.setOverlayLabels('measure:label', m ? { labels: [{ text: mlLabel, at: [(m[0] + m[3]) / 2, (m[1] + m[4]) / 2, (m[2] + m[5]) / 2], size: 12, align: [0.5, 1], offset: [0, -8] }], ...chipLook(themeName), over: true } : null); request();
+    r.setOverlayLabels('measure:label', m && !isFarOverlay(m) ? { labels: [{ text: mlLabel, at: [(m[0] + m[3]) / 2, (m[1] + m[4]) / 2, (m[2] + m[5]) / 2], size: 12, align: [0.5, 1], offset: [0, -8] }], ...chipLook(themeName), over: true } : null); request();
   }, [mlKey, mlLabel, themeName, backend]);
+  const pcbFitLabelsKey = props.pcbFitLabels?.length && !sketching ? JSON.stringify(props.pcbFitLabels) : '';
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayLabels) return;
+    const list = pcbFitLabelsKey ? JSON.parse(pcbFitLabelsKey) as { text: string; at: [number, number, number] }[] : [];
+    r.setOverlayLabels('pcb:fit', list.length
+      ? { labels: list.map(item => ({ text: item.text, at: item.at, size: 11, align: [0.5, 1] as const, offset: [0, -6] as const })), ...chipLook(themeName), over: true }
+      : null);
+    request();
+  }, [pcbFitLabelsKey, themeName, backend]);
   // G13: the frames' triads and names as engine lines and labels on WebGPU, over the scene; made when the pose moves them
   // (keyed by their content).
   const frames = props.frames, frameSize = props.frameSize ?? 25;
@@ -994,6 +1054,23 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     const r = renderer.current; if (!r?.setOverlayPoints) return;
     r.setOverlayPoints('cloud', props.cloud?.length && !sketching ? cloudPoints(props.cloud) : null); request();
   }, [props.cloud, sketching, backend]);
+  const scOverlay = props.stepConnectionOverlay;
+  const scSegKey = scOverlay && !sketching ? scOverlay.segments.map(v => +v.toFixed(4)).join(',') : '';
+  const scPtKey = scOverlay && !sketching ? scOverlay.points.map(v => +v.toFixed(4)).join(',') : '';
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayLines) return;
+    const segs = scSegKey ? scSegKey.split(',').map(Number) : [];
+    r.setOverlayLines('steps:connections:lines', segs.length && !isFarOverlay(segs)
+      ? { segments: new Float64Array(segs), color: ACCENT_OF[themeName], width: 2.4, opacity: 0.95, over: true } : null);
+    request();
+  }, [scSegKey, themeName, backend]);
+  useEffect(() => {
+    const r = renderer.current; if (!r?.setOverlayPoints) return;
+    const pts = scPtKey ? scPtKey.split(',').map(Number) : [];
+    r.setOverlayPoints('steps:connections:points', pts.length && !isFarOverlay(pts)
+      ? { positions: new Float32Array(pts), color: ACCENT_OF[themeName], size: 7, shape: 'circle', opacity: 0.95, over: true } : null);
+    request();
+  }, [scPtKey, themeName, backend]);
   // (By content: the list is rebuilt on every render; the last one is kept while its content is the same.)
   const instanceFacesRef = useRef<readonly InstanceFace[]>([]);
   if (!sameInstanceFaces(instanceFacesRef.current, props.instanceFaces ?? [])) instanceFacesRef.current = props.instanceFaces ?? [];
@@ -1017,9 +1094,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
   useImperativeHandle(ref, () => ({
     camera: camera.current,
     startSketchPrimitiveAt: input.startSketchPrimitiveAt,
-    fit(box) { const b = sourceProps.printActive ? boundsForFit() : box ?? boundsForFit(); if (b) fitBounds(b); request(); },
+    fit(box) { propsRef.current.onUserCameraInteract?.(); const b = sourceProps.printActive ? boundsForFit() : box ?? boundsForFit(); if (b) fitBounds(b); request(); },
     setView(name) {
       ++turning.current;
+      propsRef.current.onUserCameraInteract?.();
       propsRef.current.onHoverScalar?.(null);
       camera.current.setView(name);
       const bounds = boundsForFit();
@@ -1029,7 +1107,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     frameSketch,
     frameActiveSketch,
     faceActiveSketch,
-    toggleOrtho() { setOrthographic(!camera.current.ortho); request(); return camera.current.ortho; },
+    toggleOrtho() { propsRef.current.onUserCameraInteract?.(); setOrthographic(!camera.current.ortho); request(); return camera.current.ortho; },
     getDisplayModeStatus() {
       const status = renderer.current?.getDisplayModeStatus?.() ?? null;
       return instanceDisplayStatus(status, renderer.current, !!propsRef.current.instances?.length);
@@ -1059,7 +1137,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       return () => { if (focusPick.current === done) finishFocusPick(null); };
     },
     getCamera() { const c = camera.current; return { target: [...c.target] as [number, number, number], distance: c.distance, yaw: c.yaw, pitch: c.pitch, fovY: c.fovY, ortho: c.ortho }; },
-    setCamera(v) { const c = camera.current; c.target = [...v.target] as Vec3; c.distance = v.distance; c.yaw = v.yaw; c.pitch = v.pitch; c.fovY = v.fovY; setOrthographic(v.ortho); request(); },
+    setCamera(v) { ++turning.current; const c = camera.current; c.target = [...v.target] as Vec3; c.distance = v.distance; c.yaw = v.yaw; c.pitch = v.pitch; c.roll = 0; c.fovY = v.fovY; setOrthographic(v.ortho); request(); },
     get backend() { return backend; },
     overlayLines() { return renderer.current?.overlayLines?.() ?? {}; },
     overlayTexts() { return renderer.current?.overlayTexts?.() ?? {}; },
@@ -1214,7 +1292,20 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         corners: inspection.corners, shape: 'display' in inspection.result && inspection.result.display !== sk.shape
           ? inspection.result.display : undefined,
       } : undefined,
-      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), parameters: props.sketchParameters, lengthLabelLayout, items,
+      bandCache, picking: picking(sk), cutting: cutting(sk), banding: banding(sk), pointDragging: !!pointDrag, parameters: props.sketchParameters,
+      doc: props.modelDimDoc,
+      ...(() => {
+        const extraParameters: Record<string, number> = {};
+        const extraExpressions: Record<string, string> = {};
+        for (const item of [...(sk.done ?? []), ...(sk.shape ? [sk.shape] : [])]) {
+          for (const [k, v] of Object.entries(item.pendingParams ?? {})) {
+            extraParameters[k] = v.value;
+            if (v.expr) extraExpressions[k] = v.expr;
+          }
+        }
+        return { extraParameters, extraExpressions };
+      })(),
+      lengthLabelLayout, items,
       dimensions: { onDimClick: props.onDimClick, onDimEdit: props.onDimEdit, onDimCommit: props.onDimCommit },
     }) : null;
     const bb = props.boundsBox;
@@ -1222,8 +1313,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       const c = (i: number): Vec3 => [i & 1 ? bb.max[0] : bb.min[0], i & 2 ? bb.max[1] : bb.min[1], i & 4 ? bb.max[2] : bb.min[2]], q = Array.from({ length: 8 }, (_, i) => cam.project(c(i), w, h));
       const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
       const top = q.reduce((b, p) => p[1] < b[1] ? p : b, q[0]), tw = Math.max(60, bb.label.length * 7 + 14);
+      const showChip = !engineLines || isFarOverlay([...bb.min, ...bb.max]);
       items.push(<g key="bbox" data-engine-lines={engineLines ? 12 : undefined}>{!engineLines && edges.map(([a, b]) => <line key={a + '-' + b} x1={q[a][0]} y1={q[a][1]} x2={q[b][0]} y2={q[b][1]} className="bbox-line" />)}
-        {!engineLines && <><rect x={top[0] - tw / 2} y={top[1] - 30} width={tw} height={20} rx={4} className="dim-chip" /><text x={top[0]} y={top[1] - 16} textAnchor="middle" className="dim-text">{bb.label}</text></>}</g>);
+        {showChip && <><rect x={top[0] - tw / 2} y={top[1] - 30} width={tw} height={20} rx={4} className="dim-chip" /><text x={top[0]} y={top[1] - 16} textAnchor="middle" className="dim-text">{bb.label}</text></>}</g>);
     }
     // The cage being edited: the mirrored half faint, faces picked (n-gons tinted), edges (creases heavier, open
     // and non-manifold ones marked), vertices (poles ringed), all over the body.
@@ -1258,14 +1350,33 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       if (vertex.body === hoveredVertex.body && vertex.at[0] === hoveredVertex.at[0] && vertex.at[1] === hoveredVertex.at[1] && vertex.at[2] === hoveredVertex.at[2]) { vertexSelected = true; break; }
     }
     if (hoveredVertex && !sk && !vertexSelected) {
-      const q = cam.project(hoveredVertex.at, w, h); items.push(<circle key="vertex-hover" cx={q[0]} cy={q[1]} r={4} className="vertex-mark hover" />);
+      const q = cam.project(hoveredVertex.at, w, h);
+      const isScanPoint = props.bodies[hoveredVertex.body]?.family === 'point-cloud';
+      if (isScanPoint) {
+        const label = `${hoveredVertex.at[0].toFixed(1)}, ${hoveredVertex.at[1].toFixed(1)}, ${hoveredVertex.at[2].toFixed(1)} mm`;
+        const tw = Math.max(76, label.length * 7.2 + 18);
+        items.push(
+          <g key="vertex-hover" className="scan-snap-mark" aria-label="Snapped scan point">
+            <circle cx={q[0]} cy={q[1]} r={7} className="vertex-mark hover" />
+            <line x1={q[0] - 11} y1={q[1]} x2={q[0] - 4} y2={q[1]} className="vertex-mark hover" />
+            <line x1={q[0] + 4} y1={q[1]} x2={q[0] + 11} y2={q[1]} className="vertex-mark hover" />
+            <line x1={q[0]} y1={q[1] - 11} x2={q[0]} y2={q[1] - 4} className="vertex-mark hover" />
+            <line x1={q[0]} y1={q[1] + 4} x2={q[0]} y2={q[1] + 11} className="vertex-mark hover" />
+            <rect x={q[0] + 12} y={q[1] - 24} width={tw} height={20} rx={4} className="dim-chip" />
+            <text x={q[0] + 12 + tw / 2} y={q[1] - 10} textAnchor="middle" className="dim-text">{label}</text>
+          </g>,
+        );
+      } else {
+        items.push(<circle key="vertex-hover" cx={q[0]} cy={q[1]} r={4} className="vertex-mark hover" />);
+      }
     }
     const ml = props.measureLine;
     if (ml) {
       const a = cam.project(ml.a, w, h), b = cam.project(ml.b, w, h), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, tw = Math.max(52, ml.label.length * 7 + 14);
+      const showChip = !engineLines || isFarOverlay([...ml.a, ...ml.b]);
       items.push(<g key="measure" className="measure" data-engine-lines={engineLines ? 1 : undefined}>{!engineLines && <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} className="measure-line" />}
         <circle cx={a[0]} cy={a[1]} r={3.5} className="measure-point" /><circle cx={b[0]} cy={b[1]} r={3.5} className="measure-point" />
-        {!engineLines && <><rect x={mx - tw / 2} y={my - 24} width={tw} height={20} rx={4} className="dim-chip" /><text x={mx} y={my - 10} textAnchor="middle" className="dim-text">{ml.label}</text></>}</g>);
+        {showChip && <><rect x={mx - tw / 2} y={my - 24} width={tw} height={20} rx={4} className="dim-chip" /><text x={mx} y={my - 10} textAnchor="middle" className="dim-text">{ml.label}</text></>}</g>);
     }
     // A proposal's volume chips (G12), where the renderer draws no labels (WebGL2, G16): at each material's box top, as the GPU's.
     const pr = props.proposal;
@@ -1301,6 +1412,60 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       }
       // All axes and leaders precede every opaque chip and text, so no line can paint over a frame name.
       items.push(...leaders, ...labels);
+    }
+    if (props.tracePreview?.shapes.length) {
+      const { plane, shapes } = props.tracePreview;
+      const proj2d = (uv: readonly [number, number]): [number, number] | null => {
+        const q = camera.current.project(canvasPlaneToWorld(plane, uv), w, h);
+        return Number.isFinite(q[0]) && Number.isFinite(q[1]) ? [q[0], q[1]] : null;
+      };
+      const tracePaths: React.ReactNode[] = [];
+      shapes.forEach((shape, idx) => {
+        if (shape.kind !== 'polygon' || shape.points.length < 2) return;
+        const pts: [number, number][] = [];
+        for (let i = 0; i < shape.points.length; i++) {
+          const p0 = shape.points[i];
+          const p1 = shape.points[(i + 1) % shape.points.length];
+          const q0 = proj2d(p0);
+          if (q0) pts.push(q0);
+          const bulge = shape.bulges?.[i] ?? 0;
+          if (Math.abs(bulge) > 1e-6 && (shape.closed || i + 1 < shape.points.length)) {
+            const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+            const chord = Math.hypot(dx, dy);
+            if (chord > 1e-6) {
+              const theta = 4 * Math.atan(bulge);
+              const d = chord / (2 * Math.tan(theta / 2));
+              const mx = (p0[0] + p1[0]) * 0.5 - (dy / chord) * d;
+              const my = (p0[1] + p1[1]) * 0.5 + (dx / chord) * d;
+              for (let s = 1; s < 8; s++) {
+                const qb = proj2d([
+                  mx + (p0[0] - mx) * Math.cos((theta * s) / 8) - (p0[1] - my) * Math.sin((theta * s) / 8),
+                  my + (p0[0] - mx) * Math.sin((theta * s) / 8) + (p0[1] - my) * Math.cos((theta * s) / 8),
+                ]);
+                if (qb) pts.push(qb);
+              }
+            }
+          }
+        }
+        if (pts.length >= 2) {
+          const dStr = pts.map((p, k) => `${k === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ') + (shape.closed ? ' Z' : '');
+          tracePaths.push(<path key={`trace:${idx}`} d={dStr} fill="rgba(34, 211, 238, 0.12)" stroke="#22d3ee" strokeWidth={2} />);
+        }
+      });
+      if (tracePaths.length) items.push(<g key="canvas-trace-preview">{tracePaths}</g>);
+    }
+    if (!sk && scOverlay && (scOverlay.segments.length || scOverlay.points.length) && (!engineLines || isFarOverlay(scOverlay.segments) || isFarOverlay(scOverlay.points))) {
+      const segs: React.ReactNode[] = [], pts: React.ReactNode[] = [];
+      for (let i = 0; i + 5 < scOverlay.segments.length; i += 6) {
+        const a = cam.project([scOverlay.segments[i], scOverlay.segments[i + 1], scOverlay.segments[i + 2]], w, h);
+        const b = cam.project([scOverlay.segments[i + 3], scOverlay.segments[i + 4], scOverlay.segments[i + 5]], w, h);
+        segs.push(<line key={'s' + i} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={ACCENT_OF[themeName]} strokeWidth={2.4} strokeLinecap="round" strokeOpacity={0.95} />);
+      }
+      for (let i = 0; i + 2 < scOverlay.points.length; i += 3) {
+        const p = cam.project([scOverlay.points[i], scOverlay.points[i + 1], scOverlay.points[i + 2]], w, h);
+        pts.push(<circle key={'p' + i} cx={p[0]} cy={p[1]} r={3.5} fill={ACCENT_OF[themeName]} fillOpacity={0.95} />);
+      }
+      items.push(<g key="steps-connections" aria-label="Assembly step connection links">{segs}{pts}</g>);
     }
     if (props.tool) items.push(<g key="tool" className="vp-tool">{props.tool.marks(toolView())}</g>);
     const dr = drag.current;
@@ -1343,6 +1508,86 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
         {p.picked && <path d={fills.map(r => 'M' + r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join('L') + 'Z').join('')} fillRule="evenodd" className="profile-fill" />}
         {rings.map((r, k) => <polygon key={k} points={r.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ')} className="profile-line" />)}</g>);
     }
+    // Selected feature / sketch driving dimensions projected in 3D model view (#1329).
+    if (!sk && props.modelDims?.length) for (const d of props.modelDims) {
+      const p0 = cam.project(d.line[0], w, h), p1 = cam.project(d.line[1], w, h), anchor = cam.project(d.anchor, w, h);
+      if (![p0[0], p0[1], p1[0], p1[1], anchor[0], anchor[1]].every(Number.isFinite)) continue;
+      const chipW = Math.max(40, d.text.length * 7.6 + 16), chipH = 22;
+      const editingThis = !!props.modelDimEdit && props.modelDimEdit.sketchIndex === d.sketchIndex && props.modelDimEdit.key === d.key;
+      items.push(
+        <g key={'mdl-' + d.id} style={{ pointerEvents: 'none' }}>
+          {d.extensions.map(([ea, eb], k) => {
+            const q0 = cam.project(ea, w, h), q1 = cam.project(eb, w, h);
+            if (![q0[0], q0[1], q1[0], q1[1]].every(Number.isFinite)) return null;
+            return <line key={k} x1={q0[0]} y1={q0[1]} x2={q1[0]} y2={q1[1]} className="dim-ext" />;
+          })}
+          {Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 4 && (
+            <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} className="dim-line" />
+          )}
+        </g>,
+      );
+      items.push(
+        <g
+          key={'md-' + d.id}
+          className={'dim driving model-dim' + (editingThis ? ' editing' : '')}
+          data-model-dim={d.id}
+          data-model-dim-key={d.key}
+          data-model-dim-sketch={String(d.sketchIndex)}
+          data-model-dim-label={d.label}
+          data-model-dim-param={d.boundParameter ?? undefined}
+          data-model-dim-expr={d.expr ?? undefined}
+          data-dim-ref-source={`model:${d.id}`}
+          onPointerDown={e => {
+            e.stopPropagation();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) e.preventDefault();
+          }}
+          onMouseDown={e => {
+            e.stopPropagation();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) e.preventDefault();
+          }}
+          onClick={e => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (tryInsertDimensionReference({
+              sourceId: `model:${d.id}`,
+              symbol: d.boundParameter ?? null,
+              value: d.value,
+              unitKind: d.kind,
+              dependsOnParameters: d.dependsOn,
+              payload: { sketchIndex: d.sketchIndex, key: d.key },
+            })) {
+              return;
+            }
+            props.onOpenModelDim?.(d);
+          }}
+          onDoubleClick={e => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (hasActiveExpressionEditor(`model:${d.id}`)) return;
+            props.onOpenModelDim?.(d);
+          }}
+        >
+          <rect
+            className="dim-chip"
+            x={anchor[0] - chipW / 2}
+            y={anchor[1] - chipH / 2}
+            width={chipW}
+            height={chipH}
+            rx={5}
+            strokeWidth={1.3}
+          />
+          <text
+            className="dim-text"
+            x={anchor[0]}
+            y={anchor[1] + 4}
+            fontSize={12}
+            textAnchor="middle"
+          >
+            {d.text}
+          </text>
+        </g>,
+      );
+    }
     // Collision-aware Contact Stop highlight and `0.00 mm Contact` badge (#1186).
     if (props.contactStopFeedback && !sk) {
       items.push(...contactStopMarks(props.contactStopFeedback, projector(), w, h));
@@ -1375,8 +1620,34 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       items.push(<g key={'t' + k}><line x1={tx} y1={ty} x2={tx + x * 20} y2={ty + y * 20} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
         <text x={tx + x * 27} y={ty + y * 27 + 3} fontSize={9} textAnchor="middle" fill={color} fontFamily="IBM Plex Mono">{'XYZ'[k]}</text></g>);
     });
-    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{cornerHandle}{errorCallout}
-      {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { camera.current.orbit(dx, dy); request(); }} />}</>;
+    const editingModelDim = !sk && props.modelDimEdit && props.modelDims
+      ? props.modelDims.find(d => d.sketchIndex === props.modelDimEdit!.sketchIndex && d.key === props.modelDimEdit!.key)
+      : undefined;
+    const modelDimPoint = editingModelDim ? cam.project(editingModelDim.anchor, w, h) : null;
+    const modelFitBox = editingModelDim ? modelFitArea(c) : null;
+    const modelDimArea = modelFitBox
+      ? {
+          x: Math.max(8, modelFitBox.left * w),
+          y: Math.max(8, modelFitBox.top * h),
+          width: Math.max(120, (modelFitBox.right - modelFitBox.left) * w),
+          height: Math.max(80, (modelFitBox.bottom - modelFitBox.top) * h),
+        }
+      : { x: 8, y: 8, width: Math.max(120, w - 16), height: Math.max(80, h - 16) };
+    const modelDimEditor = editingModelDim && modelDimPoint && modelDimPoint.every(Number.isFinite) ? (
+      <InlineModelDimension
+        key={editingModelDim.id}
+        callout={editingModelDim}
+        at={[modelDimPoint[0], modelDimPoint[1]]}
+        area={modelDimArea}
+        parameters={props.modelDimParams}
+        doc={props.modelDimDoc}
+        error={props.modelDimEdit?.error ?? null}
+        onCommit={(raw, promotions) => props.onCommitModelDim?.(editingModelDim, raw, promotions)}
+        onCancel={() => props.onCancelModelDim?.()}
+      />
+    ) : null;
+    return <><svg className="vp-overlay" width={w} height={h} aria-hidden="true">{items}</svg>{editor}{valueEditor}{modelDimEditor}{cornerHandle}{errorCallout}
+      {!propsRef.current.sketch && <ViewCube right={basis.right} up={basis.up} forward={basis.forward} onLook={lookFrom} onOrbit={(dx, dy) => { ++turning.current; camera.current.orbit(dx, dy); propsRef.current.onUserCameraInteract?.(); request(); }} />}</>;
   };
 
   const drawOverlay = () => <>{overlay()}{!renderer.current?.setOverlayLabels && !!props.annotations?.length && pmiSvg(props.annotations, props.annotationSelected ?? null)}</>;

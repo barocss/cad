@@ -12,6 +12,7 @@ import { acceptRevision, dismissRevision, makeIndependent, offerRevision, sharin
 import { addInstancePattern, deleteInstancePattern, editInstancePattern, patternDeleteRefusal, skipOccurrence } from '@barocss/cad-model/assembly/patterns';
 import { heldLooksForInstance, heldLooks, resetInstanceLook, setInstanceLook } from '@barocss/cad-model/assembly/looks';
 import { setInstanceJoints } from '@barocss/cad-model/assembly/flexible';
+import { instanceRigidity, setInstanceRigidity } from '@barocss/cad-model/assembly';
 import type { Assembly } from '../assembly/useAssembly';
 import type { BearingEditSession } from '../app/bearingEdit';
 import type { StudioNotice } from '../app/studioNotice';
@@ -22,6 +23,7 @@ import { InstanceLooksControls } from './InstanceLooks';
 import { InstanceJointsControls } from './InstanceJoints';
 import { NodeEditor } from './NodeEditor';
 import { Icon } from './atoms';
+import { Button } from '@/components/ui/button';
 import { ToolIconButton } from '@/components/ui/tool-button';
 
 interface Props {
@@ -83,6 +85,27 @@ export function InstanceInspector({ model, bearing, assembly, changes, onNotice:
       held={heldLooksForInstance(doc, inst.id)}
       onSet={(key, patch) => patternEdit(() => setInstanceLook(doc, { part: inst.id, body: key, patch }), 'Look not changed')}
       onReset={(key, field) => patternEdit(() => resetInstanceLook(doc, { part: inst.id, body: key, field }), 'Look not changed')} />}
+    rigidity={inst.doc.instances?.length ? (() => {
+      const mode = instanceRigidity(inst);
+      return (
+        <div className="flex flex-col gap-1 rounded-md border border-border p-2" role="group" aria-label="Subassembly occurrence mode">
+          <div className="card-title">OCCURRENCE MODE</div>
+          <div className="row-actions" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Button variant={mode === 'rigid' ? 'secondary' : 'ghost'} size="sm" aria-pressed={mode === 'rigid'}
+              disabled={!!inst.pattern}
+              title="Freeze internal child parts together as one rigid body during mate solving"
+              onClick={() => patternEdit(() => setInstanceRigidity(doc, { part: inst.id, rigidity: 'rigid' }), 'Occurrence mode not changed')}>Rigid</Button>
+            <Button variant={mode === 'flexible' ? 'secondary' : 'ghost'} size="sm" aria-pressed={mode === 'flexible'}
+              disabled={!!inst.pattern}
+              title="Articulate internal joints per occurrence and solve child DOFs live inside parent mates"
+              onClick={() => patternEdit(() => setInstanceRigidity(doc, { part: inst.id, rigidity: 'flexible' }), 'Occurrence mode not changed')}>Flexible</Button>
+          </div>
+          <div className="kv muted small">
+            {mode === 'flexible' ? 'Flexible: internal joints articulate independently and solve live with parent mates.' : 'Rigid: internal parts move together as a single rigid body.'}
+          </div>
+        </div>
+      );
+    })() : undefined}
     joints={inst.doc.instances?.length || inst.joints ? <InstanceJointsControls inst={inst}
       onSet={values => patternEdit(() => setInstanceJoints(doc, { part: inst.id, joints: values }), 'Joints not changed')}
       onReset={() => patternEdit(() => setInstanceJoints(doc, { part: inst.id, joints: {}, replace: true }), 'Joints not changed')} /> : undefined}
@@ -103,8 +126,8 @@ export function InstanceInspector({ model, bearing, assembly, changes, onNotice:
         if (current()) setToast({ title: 'Could not read that part', hint: error instanceof Error ? error.message : String(error), detail: '' });
       }
     }}
-    onAccept={() => { let next: StudioDoc; try { next = acceptRevision(doc, inst.part!.id); } catch (e) { setToast({ title: 'Revision not accepted', hint: e instanceof Error ? e.message : String(e), detail: '' }); return; } const held = heldLooks(next); commitParts(next);
-      if (held.length) setToast({ title: `${held.length} look${held.length > 1 ? 's' : ''} held`, hint: held.map(h => h.problem).join(' '), detail: '' }); }} onDismiss={() => commitParts(dismissRevision(doc, inst.part!.id))}
+    onAccept={() => { let next: StudioDoc; try { next = acceptRevision(doc, inst.part!.id); } catch (e) { setToast({ title: 'Revision not accepted', hint: e instanceof Error ? e.message : String(e), detail: '' }); return; } const held = heldLooks(next); if (commitParts(next) && held.length) {
+      setToast({ title: `${held.length} look${held.length > 1 ? 's' : ''} held`, hint: held.map(h => h.problem).join(' '), detail: '' }); } }} onDismiss={() => commitParts(dismissRevision(doc, inst.part!.id))}
     onRemove={() => {
       const held = patternDeleteRefusal(doc, inst.id); if (held) { setToast({ title: 'Can’t remove this part', hint: held.message, detail: '' }); return; }
       const followed = firstProblem(checkPartDelete(doc, inst.id)); if (followed) { setToast({ title: 'Can’t remove this part', hint: followed, detail: '' }); return; }

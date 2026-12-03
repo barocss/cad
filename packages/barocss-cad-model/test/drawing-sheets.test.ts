@@ -15,7 +15,9 @@ import { buildSheet, sectionExtents, sheetSections, type Mark, type Sheet } from
 import { snapPoints } from '../src/drawing/dimensions';
 import { defaultDrawing, readDrawing, sectionsOf, type DrawingDimension, type DrawingSettings, type DrawingViews } from '../src/drawing/types';
 import { checkManufacturingDrawing, withManufacturingDrawing } from '../src/drawing/options';
-import { forSheet, mergeSheet, nextSheetId, removeSheet, sheetCount, sheetSetIssues, staleSheetViews } from '../src/drawing/sheets';
+import { checkSheetsInput, forSheet, mergeSheet, moveToSheet, nextSheetId, readSheets, removeSheet, sheetCount, sheetSetIssues, staleSheetViews } from '../src/drawing/sheets';
+import { modelAnnotations } from '../src/drawing/annotations3d';
+import type { DrawingDatumTarget } from '../src/drawing/datumTargets';
 import { autoLayoutSheets, buildSheets, sheetsIssues } from '../src/drawing/sheetSet';
 import { runDrawingTool } from '../src/chat/drawing';
 import { sheetSvg, sheetsSvg } from '../src/io/svg';
@@ -535,4 +537,52 @@ test('what is missing is judged on the whole drawing and named by the sheet of i
   // (A break that misses the part: said once, on the first sheet, not once a sheet.)
   const misses = twoSheets({ breaks: [{ axis: 'x', from: 500, to: 600 }] });
   assert.deepEqual(sheetsIssues({ views, settings: misses, callout: () => null, meta: META }).filter(x => x.issue.code === 'BREAK_NO_VIEW').map(x => x.sheet), [1]);
+});
+
+test('dimetric and trimetric views move cleanly across sheets, preserve multi-sheet export, and diagnose cross-sheet duplicate datum targets', () => {
+  const settings: DrawingSettings = {
+    ...defaultDrawing(),
+    sheet: 'A3',
+    views: ['front', 'top', 'right', 'iso', 'dimetric', 'trimetric'],
+    dimensions: [],
+    sheets: [{ id: 'S2', name: 'Pictorials', views: [] }],
+  };
+  const movedSheets = moveToSheet({ ...settings, sheets: moveToSheet(settings, 'dimetric', 1) }, 'trimetric', 1);
+  assert.deepEqual(checkSheetsInput(movedSheets), []);
+  assert.deepEqual(readSheets(movedSheets)[0].views, ['dimetric', 'trimetric']);
+
+  const withPictorials: DrawingSettings = { ...settings, sheets: movedSheets };
+  assert.deepEqual(sheetSetIssues(withPictorials), []);
+  const built = buildSheets(views, withPictorials, META);
+  assert.equal(built.length, 2);
+  assert.match(sheetSvg(built[1].sheet, 'Pictorials'), /DIMETRIC/);
+  assert.match(sheetSvg(built[1].sheet, 'Pictorials'), /TRIMETRIC/);
+  assert.ok(sheetDxf(built[1].sheet, built[1].layout).text.includes('DIMETRIC'));
+  const coverageIssues = sheetsIssues({ views, settings: withPictorials, callout: () => null, meta: META });
+  assert.equal(coverageIssues.some(x => x.issue.code === 'SHEET_SET'), false);
+
+  // Disabled dimetric moved to S2 should still flag S2 as having no shown view.
+  const disabledPictorial: DrawingSettings = { ...withPictorials, views: ['front', 'top', 'right', 'iso'] };
+  assert.equal(sheetSetIssues(disabledPictorial).length, 1);
+
+  // Cross-sheet duplicate datum targets must be diagnosed on BOTH sheets and omitted from sheet/PMI marks.
+  const lineA: DrawingDatumTarget = { id: 't1', letter: 'A', number: 1, view: 'front', place: [-10, 4], kind: 'line', line: { from: [0, 4], to: [64, 4] } };
+  const lineDup: DrawingDatumTarget = { id: 't2', letter: 'A', number: 1, view: 'right', place: [40, 4], kind: 'line', line: { from: [0, 4], to: [32, 4] } };
+  const dupWhole: DrawingSettings = {
+    ...defaultDrawing(),
+    sheet: 'A4',
+    dimensions: [],
+    datumTargets: [lineA, lineDup],
+    sheets: [{ id: 'S2', name: 'Side', views: ['right'] }],
+  };
+  const sheetIssues = sheetsIssues({ views, settings: dupWhole, callout: () => null, meta: META });
+  assert.deepEqual(
+    sheetIssues.filter(x => x.issue.code === 'DATUM_TARGET_DUPLICATE').map(x => x.sheet).sort(),
+    [1, 2],
+  );
+  const dupBuilt = buildSheets(views, dupWhole, META);
+  assert.equal(dupBuilt[0].sheet.groups.some(g => g.datumTarget), false);
+  assert.equal(dupBuilt[1].sheet.groups.some(g => g.datumTarget), false);
+  const pmiSheet2 = modelAnnotations({ views, layout: dupBuilt[1].layout, settings: dupBuilt[1].settings, sheet: dupBuilt[1].sheet });
+  assert.ok(pmiSheet2.left.some(x => x.id === 't2' && x.code === 'DATUM_TARGET_DUPLICATE'));
 });

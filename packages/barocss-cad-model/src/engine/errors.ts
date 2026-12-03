@@ -55,6 +55,12 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { code: 'DRAFT_ANGLE', ...DRAFT_ANGLE_HELP },
   { code: 'SHELL_DISCONNECTED', title: 'Shell would leave two disconnected walls',
     hint: 'Choose the openings so the two retained walls meet.' },
+  { code: 'PRINT_FACE_OBSTRUCTED', title: 'Print Face cannot contact the bed',
+    hint: 'Part of the group extends below that face. Pick an outer face, hide the blocker, or export independent bodies.' },
+  { code: 'PRINT_FACE_CONFLICT', title: 'Print Faces conflict across grouped bodies',
+    hint: 'Bodies in a grouped 3MF cannot orient different bed directions. Align Print Faces or export separate bodies.' },
+  { code: 'PRINT_FACE_INVALID', title: 'Print Face could not be resolved on this body',
+    hint: 'Pick a flat planar face again or reset Print Face before exporting.' },
   { text: /(?:^|: )Scale cannot preserve valid geometry for this body\./,
     title: 'Scale would lose usable geometry',
     hint: 'Increase Factor and retry (minimum depends on this body and pivot).' },
@@ -267,6 +273,27 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
   { code: 'UNSUPPORTED_SPRING_KIND',
     title: 'This kind of spring is not supported yet',
     hint: 'Only round-wire cylindrical compression, extension, and torsion springs (≤ 1 dead coil/end) are supported.' },
+  { code: 'CELL_GRID_INPUT',
+    title: 'Invalid Cell Grid input',
+    hint: 'Check target body, face name, mode (raised or cut), and cellShape (diamond, hex, square, circle).' },
+  { code: 'CELL_GRID_FACES',
+    title: 'Target face for Cell Grid was not found',
+    hint: 'Pick one existing planar, cylindrical, or smooth curved face on a solid body.' },
+  { code: 'CELL_GRID_UNSUPPORTED_FACE',
+    title: 'This face does not support that Cell Grid configuration',
+    hint: 'Pick a smooth planar, cylindrical, or non-polar NURBS face (through cuts on hollow sleeves).' },
+  { code: 'CELL_GRID_PARAMETER',
+    title: 'Cell Grid parameters are invalid or collapse the cell profile',
+    hint: 'Use positive pitch/cellSize/wallWidth, positive depth (or through), margin >= 0, and draft in [0, 45)°.' },
+  { code: 'CELL_GRID_BOUNDS',
+    title: 'No complete cell fits inside the target face or margin',
+    hint: 'Reduce pitch, cellSize, or margin, or widen bounds so at least one complete closed cell fits.' },
+  { code: 'CELL_GRID_CELL_LIMIT',
+    title: 'Cell Grid exceeds the maximum cell count (1,000)',
+    hint: 'Increase pitch, increase cellSize/wallWidth, or narrow the region bounds so at most 1,000 cells are generated.' },
+  { code: 'CELL_GRID_GEOMETRY',
+    title: 'Cell Grid geometry could not form a valid watertight solid',
+    hint: 'Check opposing through-cut exit clearance, surface curvature vs offset depth, or reduce draft/depth.' },
   { text: /misses the target/i,
     title: 'The hole misses the body',
     hint: 'Move the centre onto the body (a hole may run off an edge as a notch, but it must cut something).' },
@@ -715,6 +742,36 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
       return {
         title: 'Drafted tube walls meet',
         hint: 'Reduce Angle or move the neutral plane to keep material between the walls.',
+      };
+    case 'DRAFT_INVALID_CHAIN_TRANSITION':
+      return {
+        title: 'Draft tangent chain is incomplete or non-tangent',
+        hint: 'Select every G1-tangent face in the chain and keep smooth transitions between curved walls.',
+      };
+    case 'DRAFT_TOPOLOGY_CHANGE':
+      return {
+        title: 'Draft collapses or conflicts at a corner',
+        hint: 'Reduce Angle or move the neutral plane so adjacent walls and vertices stay separated.',
+      };
+    case 'DRAFT_CAP_SELECTED':
+      return {
+        title: 'The pull must run along the selected face',
+        hint: 'Select side faces square to the pull direction, leaving end caps unselected.',
+      };
+    case 'DRAFT_NON_SQUARE_PULL':
+      return {
+        title: 'The pull must run along the selected face',
+        hint: 'Choose a pull axis parallel to the selected face.',
+      };
+    case 'DRAFT_NEUTRAL_RANGE':
+      return {
+        title: 'The neutral plane is outside the allowed range',
+        hint: 'Use Body end or pick a neutral plane within the original caps along the Pull direction.',
+      };
+    case 'DRAFT_RANGE_OVERFLOW':
+      return {
+        title: 'The value is out of range',
+        hint: 'Reduce Angle or lengths so all coordinates remain within ±10000 mm.',
       };
     case 'SHELL_BOX_NO_CAVITY':
       return {

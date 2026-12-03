@@ -14,6 +14,7 @@ import { usePathGap } from '../../sketch/usePathGap';
 import { useSketchActions } from '../../sketch/useSketchActions';
 import { useSketchDraftHistory } from '../../sketch/useSketchDraftHistory';
 import { useSketchOpenEnds } from '../../sketch/useSketchOpenEnds';
+import { useSketchAlignmentGuides } from '../../sketch/useSketchAlignmentGuides';
 import { useSketchFirstDimAutoScale } from '../../sketch/useSketchFirstDimAutoScale';
 import { useSketchReopenCamera } from '../../sketch/useSketchReopenCamera';
 import { useTwoPointSnap } from '../../sketch/useTwoPointSnap';
@@ -66,6 +67,7 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
   } = params;
 
   const autoScaleSketchOnFirstDimension = useSketchFirstDimAutoScale();
+  const sketchAlignmentGuides = useSketchAlignmentGuides();
 
   const draftHistory = useSketchDraftHistory({
     doc,
@@ -203,8 +205,10 @@ export function useStudioSketchSession(params: UseStudioSketchSessionParams) {
     sketchHistoryAvailable,
     replaySketchHistory,
     autoScaleSketchOnFirstDimension,
+    sketchAlignmentGuides,
     sketchReopenCamera,
     sketchActions,
+    recordSketchDraft,
     circleChord,
     commitBodyVisibility,
     finishSketch,

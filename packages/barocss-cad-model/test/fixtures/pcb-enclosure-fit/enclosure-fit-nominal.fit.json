@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "specimen": {
+    "id": "barocss-pcb-enclosure-fit-nominal-v1",
+    "name": "Enclosure Fit Spec · Nominal + 3.5 mm Plug Nose (PASS)",
+    "description": "Nominal datum, 4x M3 mounting holes, +2.90 mm lid clearance, 10x6 mm USB-C cutout, and 3.5 mm plug nose (shoulder at Y=-0.5 mm, 0.50 mm clear).",
+    "provenance": {
+      "sourceLicense": "MIT (clean-room synthetic BaroCSS B-rep fixtures)",
+      "notes": [
+        "Uses barocss-kicad-ref-board-v1 placed at [55, 38, 4] mm, rotation [0, 0, 180] deg.",
+        "Front wall Y=0..2 mm with centered 10x6 mm USB-C cutout at (X=30.0, Z=7.2) mm.",
+        "Insertion direction +Y, fully seated plug tip Y=3.0 mm (8x4 mm nose, 12x8 mm shoulder)."
+      ]
+    }
+  },
+  "datum": {
+    "name": "Enclosure Standoff Top Z=4.0 mm / Front Wall Y=0..2 mm",
+    "boardTargetName": "RefBoard_PCB",
+    "enclosureBaseTargetName": "Enclosure_Base",
+    "enclosureLidTargetName": "Enclosure_Lid",
+    "standoffTopZMM": 4,
+    "expectedBoardOriginWorldMM": [
+      55,
+      38,
+      4
+    ],
+    "expectedBoardRotationDeg": [
+      0,
+      0,
+      180
+    ],
+    "toleranceMM": 0.05
+  },
+  "mountingHoles": [
+    {
+      "id": "MH1",
+      "enclosureDatumCenterMM": [
+        51,
+        34
+      ],
+      "expectedBoardDiameterMM": 3.2,
+      "expectedEnclosureBoreDiameterMM": 3.2,
+      "expectedStandoffOuterDiameterMM": 6,
+      "toleranceMM": 0.05
+    },
+    {
+      "id": "MH2",
+      "enclosureDatumCenterMM": [
+        9,
+        34
+      ],
+      "expectedBoardDiameterMM": 3.2,
+      "expectedEnclosureBoreDiameterMM": 3.2,
+      "expectedStandoffOuterDiameterMM": 6,
+      "toleranceMM": 0.05
+    },
+    {
+      "id": "MH3",
+      "enclosureDatumCenterMM": [
+        51,
+        7
+      ],
+      "expectedBoardDiameterMM": 3.2,
+      "expectedEnclosureBoreDiameterMM": 3.2,
+      "expectedStandoffOuterDiameterMM": 6,
+      "toleranceMM": 0.05
+    },
+    {
+      "id": "MH4",
+      "enclosureDatumCenterMM": [
+        12,
+        10
+      ],
+      "expectedBoardDiameterMM": 3.2,
+      "expectedEnclosureBoreDiameterMM": 3.2,
+      "expectedStandoffOuterDiameterMM": 6,
+      "toleranceMM": 0.05
+    }
+  ],
+  "lidClearance": {
+    "lidTargetName": "Enclosure_Lid",
+    "tallestComponentRefdes": "U1",
+    "minClearanceMM": 1,
+    "expectedLidInnerZMM": 16,
+    "toleranceMM": 0.02
+  },
+  "connectorPorts": [
+    {
+      "id": "J1_USB_C",
+      "connectorRefdes": "J1",
+      "panelTargetName": "Enclosure_Base",
+      "insertionAxis": "+Y",
+      "wallSpanMM": [
+        0,
+        2
+      ],
+      "expectedOpeningCenterUVMM": [
+        30,
+        7.2
+      ],
+      "expectedOpeningSizeUVMM": [
+        10,
+        6
+      ],
+      "minPortMarginUVMM": [
+        0.5,
+        0.5
+      ],
+      "toleranceMM": 0.05,
+      "cablePlug": {
+        "id": "USB_C_PLUG_CLEAR_3P5",
+        "name": "Synthetic USB-C Plug (3.5 mm nose, clear)",
+        "noseSizeUVMM": [
+          8,
+          4
+        ],
+        "noseLengthMM": 3.5,
+        "shoulderSizeUVMM": [
+          12,
+          8
+        ],
+        "shoulderLengthMM": 12,
+        "seatedTipCoordMM": 3,
+        "minClearanceMM": 0
+      }
+    }
+  ]
+}

@@ -12,3 +12,8 @@ export * from './sketch/trim';
 export * from './sketch/dxfRead';
 export * from './sketch/equationCurve';
 export * from './sketch/explodeText';
+export * from './sketch/traceImage';
+export { drivingDimensions, drivingValue } from './sketch/outlineFields';
+export * from './sketch/offset';
+export * from './sketch/offsets';
+export { nextIdOf, sidesOf, withIds } from './sketch/entityIds';

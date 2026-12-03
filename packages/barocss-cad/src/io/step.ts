@@ -117,7 +117,21 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
     `FILE_SCHEMA(('${meshRep ? AP242 : AP214}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
 }
 
-export { importStep, stepMeshes, stepTessellatedChars, stepValidationProperties, compareValidationProperties, type StepValidationProperties, type ValidationCheck } from './step-import.js';
+export {
+  importStep,
+  importStepWithReport,
+  stepMeshes,
+  stepTessellatedChars,
+  stepValidationProperties,
+  compareValidationProperties,
+  type StepImportOptions,
+  type StepPatchSplitProfile,
+  type StepPatchSplitEntry,
+  type StepPatchSplitReport,
+  type StepOffsetApproximationEntry,
+  type StepValidationProperties,
+  type ValidationCheck,
+} from './step-import.js';
 export {
   exportStepAssembly,
   importStepAssembly,

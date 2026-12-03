@@ -45,7 +45,7 @@ export function storedNames(f: { readonly kind: string } & Record<string, unknow
   if (f.kind === 'ruled-surface') {
     return { names: Array.isArray(f.edges) ? f.edges.filter((x): x is string => typeof x === 'string') : [], edges: true };
   }
-  if (f.kind === 'offset-face' || f.kind === 'delete-face' || f.kind === 'replace-face') return { names: typeof f.face === 'string' ? [f.face] : [], edges: false };
+  if (f.kind === 'offset-face' || f.kind === 'delete-face' || f.kind === 'replace-face' || f.kind === 'cell-grid') return { names: typeof f.face === 'string' ? [f.face] : [], edges: false };
   if (f.kind === 'shell-walls') return {
     names: f.walls && typeof f.walls === 'object'
       ? [...[f.opening, f.secondOpening, f.thirdOpening, f.fourthOpening].filter((name): name is string => typeof name === 'string'), ...Object.keys(f.walls)] : [],

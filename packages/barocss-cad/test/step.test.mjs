@@ -87,9 +87,11 @@ test('STEP from other systems: analytic surfaces, closed circles, seams and pole
   // What cannot be read yet is refused by name.
   const { unsupportedOffsetStep } = await import('./step-offset-fixtures.mjs');
   assert.throws(() => evaluateCadPart(D([{ id: 'i', kind: 'import', step: unsupportedOffsetStep() }])),
-    e => e.code === 'CAPABILITY' && /OFFSET_SURFACE basis CONICAL_SURFACE is not supported yet \(direct plane, cylinder or sphere only\)$/.test(e.message));
-  // A hole across the seam itself is not cut yet.
-  assert.throws(() => importStep(pocketedCylinderStep(5, 10, 340, 380)), e => e instanceof BrepError && /across the seam/.test(e.message));
+    e => e.code === 'CAPABILITY' && /OFFSET_SURFACE basis SURFACE_OF_LINEAR_EXTRUSION is not supported yet/.test(e.message));
+  // A hole across the seam itself now relocates the seam cleanly while keeping exact volume.
+  const seamPocketed = evaluateCadPart(D([{ id: 'i', kind: 'import', step: pocketedCylinderStep(5, 10, 340, 380) }])).outputs[0];
+  assert.equal(checkBrep(seamPocketed.brep, { strict: true }).valid, true);
+  assert.ok(near(massPropertiesOf(seamPocketed, 1).volume, (250 - 32 / 9) * pi, 1e-4));
   // A profile off the plane through its axis is not turned yet.
   assert.throws(() => importStep(revolvedProfileStep().replace("CARTESIAN_POINT('',(6.,0.,3.))", "CARTESIAN_POINT('',(6.,1.5,3.))")), e => e instanceof BrepError && /off a plane through its axis/.test(e.message));
 });

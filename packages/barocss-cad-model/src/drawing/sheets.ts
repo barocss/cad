@@ -11,7 +11,7 @@
 // on those settings back into the whole drawing's.
 import { problem, type Problem } from '../engine/refusal';
 import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, SheetViewId, ViewId } from '../doc/drawingTypes';
-import { ALL_VIEW_IDS, VIEW_IDS, isDetailRef, isSectionRef, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
+import { ALL_VIEW_IDS, VIEW_IDS, isDetailRef, isSectionRef, isSheetViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
 import { FIRST_SHEET_ID } from './revisionMarkers';
 
 export type { DrawingSheet, SheetContext };
@@ -20,8 +20,8 @@ export const MAX_SHEETS = 12;
 const idOk = (x: unknown): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{1,16}$/.test(x);
 const nameOk = (x: unknown): x is string => typeof x === 'string' && !!x.trim() && x.length <= 40 && !/[\r\n\t]/.test(x);
 const scaleOk = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= 1000;
-/** A view id by its spelling: a standard view, a section's `section:B` or a detail's `detail:C`. */
-export const refOk = (v: unknown): v is string => typeof v === 'string' && (isViewId(v) || isSectionRef(v) || isDetailRef(v));
+/** A view id by its spelling: a standard/pictorial sheet view, a section's `section:B`, or a detail's `detail:C`. */
+export const refOk = (v: unknown): v is string => typeof v === 'string' && (isSheetViewId(v) || isSectionRef(v) || isDetailRef(v));
 
 /** The sheets of a saved file, keeping what is valid: unique ids, known sizes, a view on the first sheet that lists it (stale ones too: they are reported). */
 export function readSheets(raw: unknown): DrawingSheet[] {
@@ -53,9 +53,9 @@ export function checkSheetsInput(x: unknown): Problem[] {
     if (sh.name !== undefined && !nameOk(sh.name)) return bad(`${at}.name is text up to 40 characters.`);
     if (sh.size !== undefined && sh.size !== 'A4' && sh.size !== 'A3') return bad(`${at}.size is A4 or A3.`);
     if (sh.scale !== undefined && !scaleOk(sh.scale)) return bad(`${at}.scale is a number above 0 (2 is 2:1, 0.5 is 1:2).`);
-    if (!Array.isArray(sh.views)) return bad(`${at}.views is a list of view ids (front, top, right, iso, section:B, detail:C).`);
+    if (!Array.isArray(sh.views)) return bad(`${at}.views is a list of view ids (front, top, right, iso, dimetric, trimetric, section:B, detail:C).`);
     for (const v of sh.views) {
-      if (!refOk(v)) return bad(`${at} lists ${JSON.stringify(v)}, which is not a view id. Use front, top, right, iso, section:B or detail:C.`);
+      if (!refOk(v)) return bad(`${at} lists ${JSON.stringify(v)}, which is not a view id. Use front, top, right, iso, dimetric, trimetric, section:B or detail:C.`);
       const was = listed.get(v);
       if (was !== undefined) return bad(`${v} is listed on ${was === sh.id ? `${was} twice` : `sheets ${was} and ${sh.id}`}. A view lives on exactly one sheet.`);
       listed.set(v, sh.id);
@@ -190,6 +190,7 @@ export function forSheet(s: DrawingSettings, k: number): DrawingSettings {
     sheetEntries,
     allRevisionMarkers: s.revisionMarkers ?? [],
     allDimensions: s.dimensions,
+    ...(s.datumTargets?.length ? { allDatumTargets: s.datumTargets } : {}),
     allInspectionItems: s.inspectionItems ?? [],
   };
   return out;
@@ -336,10 +337,10 @@ export function sheetSetIssues(s: DrawingSettings): { sheet: number; message: st
   const out: { sheet: number; message: string }[] = [];
   const at = sheetMap(s), shown = shownViews(s);
   for (let k = 1; k < sheetCount(s); k++) {
-    const any = shown.some(v => at.get(v) === k) || [...at].some(([ref, j]) => j === k && !isViewId(ref));
+    const any = shown.some(v => at.get(v) === k) || [...at].some(([ref, j]) => j === k && !isSheetViewId(ref));
     if (!any) out.push({ sheet: k + 1, message: `${sheetName(s, k)} has no view on it. Move a view to it or delete the sheet.` });
   }
-  const first = shown.some(v => at.get(v) === 0) || [...at].some(([ref, j]) => j === 0 && !isViewId(ref));
+  const first = shown.some(v => at.get(v) === 0) || [...at].some(([ref, j]) => j === 0 && !isSheetViewId(ref));
   if (!first) out.push({ sheet: 1, message: `${sheetName(s, 0)} has no view on it.` });
   return out;
 }

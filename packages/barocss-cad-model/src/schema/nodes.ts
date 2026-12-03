@@ -42,6 +42,17 @@ export const SketchTextItemSchema = z.object({
   id: z.string().optional(),
 }).strict();
 
+export const SketchOffsetSpecSchema = z.object({
+  id: z.string().min(1),
+  source: z.string().min(1),
+  distance: DimSchema,
+  instances: DimSchema.optional(),
+  side: z.enum(['out', 'in']),
+  cornerStyle: z.enum(['miter', 'round', 'bevel']).optional(),
+  symmetric: z.boolean().optional(),
+  tags: z.array(z.array(z.string().min(1))).optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
@@ -49,6 +60,8 @@ const OnPlaneFields = {
   holes: LoopsSchema.optional(),
   on: BodyRefSchema.optional(),
   texts: z.array(SketchTextItemSchema).optional(),
+  offsets: z.array(SketchOffsetSpecSchema).max(64).optional(),
+  offsetSeq: NonNegativeIntSchema.optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),
@@ -368,6 +381,17 @@ export const ShellNodeSchema = NodeExtrasSchema.extend({
   ceilingThickness: PositiveNumberSchema.optional(),
 });
 
+export const ShellCornerNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('shell-corner'),
+  version: z.literal(1),
+  parent: BodyRefSchema,
+  thickness: DimSchema,
+  open: z.array(z.string().min(1)),
+  join: z.enum(['sharp', 'arc']),
+  floorThickness: PositiveNumberSchema.optional(),
+  ceilingThickness: PositiveNumberSchema.optional(),
+});
+
 export const DraftNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('draft'),
   parent: BodyRefSchema,
@@ -555,6 +579,10 @@ export const SheetFlangeNodeSchema = NodeExtrasSchema.extend({
   position: z.enum(['material-inside', 'material-outside', 'bend-outside']).optional(),
   offsets: Dim2Schema.optional(),
   relief: z.unknown().optional(),
+  cornerOverlap: z.enum(['butt', 'partial', 'full']).optional(),
+  cornerGap: DimSchema.optional(),
+  gap: DimSchema.optional(),
+  overlapRatio: FiniteNumberSchema.optional(),
 });
 
 export const SheetPathFlangeNodeSchema = NodeExtrasSchema.extend({
@@ -595,6 +623,25 @@ export const SheetBeadNodeSchema = NodeExtrasSchema.extend({
   filletRadius: DimSchema.optional(),
   endCondition: z.enum(['rounded', 'lance', 'flat']).optional(),
   direction: z.enum(['up', 'down']).optional(),
+});
+
+export const SheetPerforateNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('sheet-perforate'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  boundarySketch: NonNegativeIntSchema.optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  profiles: z.array(z.array(PathSegmentSchema).min(1)).min(1).optional(),
+  plane: DocPlaneSchema.optional(),
+  pattern: z.enum(['hex', 'round', 'square', 'slotted']),
+  holeSize: DimSchema,
+  slotLength: DimSchema.optional(),
+  pitch: DimSchema,
+  pitchY: DimSchema.optional(),
+  margin: DimSchema.optional(),
+  bendMargin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  angleDegrees: FiniteNumberSchema.optional(),
 });
 
 export const TabAndSlotNodeSchema = NodeExtrasSchema.extend({
@@ -715,6 +762,15 @@ export const FitMeshSectionNodeSchema = NodeExtrasSchema.extend({
   minCircleVertices: NonNegativeIntSchema.optional(),
 });
 
+export const PointCloudNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('point-cloud'),
+  name: z.string().min(1),
+  format: z.enum(['ply', 'xyz', 'pts', 'e57']),
+  unit: z.string().min(1),
+  pointCount: NonNegativeIntSchema,
+  bounds: z.object({ min: Vec3Schema, max: Vec3Schema }).strict(),
+}).passthrough();
+
 export const VentNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('vent'),
   parent: BodyRefSchema,
@@ -752,6 +808,29 @@ export const BaseFeatureNodeSchema = NodeExtrasSchema.extend({
   units: z.literal('mm').optional(),
 });
 
+export const CellGridNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('cell-grid'),
+  parent: BodyRefSchema,
+  face: z.string().min(1),
+  mode: z.enum(['raised', 'cut']),
+  cellShape: z.enum(['diamond', 'hex', 'square', 'circle']),
+  pitch: DimSchema.optional(),
+  cellSize: DimSchema.optional(),
+  wallWidth: DimSchema.optional(),
+  ribWidth: DimSchema.optional(),
+  depth: DimSchema.optional(),
+  through: z.boolean().optional(),
+  draft: FiniteNumberSchema.optional(),
+  margin: DimSchema.optional(),
+  angle: FiniteNumberSchema.optional(),
+  sketch: NonNegativeIntSchema.optional(),
+  boundary: z.enum(['rectangle', 'circle']).optional(),
+  center: Dim2Schema.optional(),
+  width: DimSchema.optional(),
+  height: DimSchema.optional(),
+  maxCells: NonNegativeIntSchema.optional(),
+});
+
 /** Discriminated union of core non-sketch parametric feature node schemas (O(1) dispatch & fast TS inference). */
 export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   BaseFeatureNodeSchema,
@@ -775,6 +854,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FilletNodeSchema,
   ChamferNodeSchema,
   ShellNodeSchema,
+  ShellCornerNodeSchema,
   DraftNodeSchema,
   SplitNodeSchema,
   RibNodeSchema,
@@ -783,6 +863,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   LipGrooveNodeSchema,
   SnapFitNodeSchema,
   VentNodeSchema,
+  CellGridNodeSchema,
   TextNodeSchema,
   TextReliefNodeSchema,
   ProfileReliefNodeSchema,
@@ -795,6 +876,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   SheetFlangeNodeSchema,
   SheetPathFlangeNodeSchema,
   SheetBeadNodeSchema,
+  SheetPerforateNodeSchema,
   TabAndSlotNodeSchema,
   FingerJointNodeSchema,
   DogboneNodeSchema,
@@ -802,6 +884,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameMemberNodeSchema,
   ConvertMeshToCadNodeSchema,
   FitMeshSectionNodeSchema,
+  PointCloudNodeSchema,
 ]);
 
 const RawNurbsCurveSchema = z.object({

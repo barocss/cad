@@ -17,15 +17,18 @@ import { GravityExperimentPanel } from '../../ui/GravityExperimentPanel';
 import { HistoryFeatureEditor } from '../../ui/HistoryFeatureEditor';
 import { InsetSourceReview } from '../../ui/InsetSourceReview';
 import { InstanceInspector } from '../../ui/InstanceInspector';
+import { KicadPcbPanel } from '../../ui/KicadPcbPanel';
 import { LibraryPanel } from '../../ui/LibraryPanel';
 import { ManufactureWorkspacePanel } from '../../ui/ManufactureWorkspacePanel';
 import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
 import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
 import { NamedSectionViews } from '../../ui/NamedSectionViews';
+import { ReferenceCanvasPanel } from '../../ui/ReferenceCanvasPanel';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
+import { StepAssemblyCheckPanel } from '../../ui/StepAssemblyCheckPanel';
 import { SkeletonPanel } from '../../ui/SkeletonPanel';
 import { StudioSketchInspector } from '../../ui/StudioSketchInspector';
 import { VariantsPanel } from '../../ui/VariantsPanel';
@@ -57,7 +60,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     commitFitTables, pushUndo, setDoc, setDirty, setSelection, setInstanceSel, setDirectSel,
     setEditNode, setActive, setToast, variants, rebuildStore, effectiveDisplayMode,
     modelExports, assembly, bearingEditor, setInstanceEdit,
-    instanceBodies, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
+    instanceBodies, placedBusy, pickInstanceRow, patternEdit, startInPlace, robotMotion, videoBusy, recordVideo,
     bridge, directFill, poleEditor, directCurveVisible, directCurvature, start,
     interference, cageInputActive, cageEd, sketch3dInputActive, skel,
     skeletonItems, skeletonSel, toggleSkeletonHidden, openSkeletonEditor,
@@ -76,11 +79,18 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     usesNativeCrossings, placedSketchSnaps, setSketch, featureDiagnostic,
     activeDomainPacks, manufactureTab, selectManufactureTab,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printReason, printWarnings, printScopeHint,
-    applyPrintFace, resetBodyPrintFace, printFaceControls,
+    applyPrintFace, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
-    stepAsk, routePanelOpen, sectionViews,
+    stepAsk, routePanelOpen, sectionViews, referenceCanvases,
+    pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
+    pcbFitOverlayEnabled, setPcbFitOverlayEnabled, pcbEnclosureFitReport,
+    pcbFitValidity, pcbRevisionCandidate, pcbRevisionBusy, pcbRevisionError,
+    pcbRevisionResolution, pcbRevisionDiff, loadPcbRevisionFile,
+    clearPcbRevisionCandidate, setPcbRevisionTarget, confirmPcbRevisionOriginOffset,
+    setPcbRevisionComponentIdentity, clearPcbRevisionResolution, applyPcbRevision,
+    rerunPcbFitInspection,
   } = c;
 
   const surface = resolveInspectorSurface({
@@ -127,6 +137,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
         )}
 
         {surface === 'sketch' && sketch && (
+          <>
           <StudioSketchInspector
             sketch={sketch}
             document={{ shown: doc, live: docNow }}
@@ -149,6 +160,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               extension: sketchSession.arcExtensionSnap,
               objectKinds: objectSnapKinds,
               setObjectKinds: setObjectSnapKinds,
+              alignmentGuides: sketchSession.sketchAlignmentGuides,
               crossingToolSupported: usesNativeCrossings,
               placedRotationLimited: placedSketchSnaps?.sources.some(({ instance }) => !supportsPlacedBoxSnapRotation(instance.rotation)),
               closeDimension: () => sketchSession.sketchViewportActions.onDimEdit?.(null),
@@ -162,6 +174,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               recoverDimension: sketchSession.sketchViewportActions.recoverPanelDimension,
               recoverCoordinate: sketchSession.sketchViewportActions.recoverPanelCoordinate,
               onOffset: sketchSession.sketchActions.offsetSketch,
+              onEditOffset: sketchSession.sketchActions.editSketchOffset,
+              onRemoveOffset: sketchSession.sketchActions.removeSketchOffsetRelation,
               onLinkedInset: sketchSession.sketchActions.linkSketchInset,
               onToCurves: sketchSession.sketchActions.sketchToCurves,
               onExplodeText: sketchSession.sketchActions.explodeSketchText,
@@ -175,6 +189,10 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               },
             }}
           />
+          {referenceCanvases.canvases.length > 0 && (
+            <ReferenceCanvasPanel controller={referenceCanvases} inSketch />
+          )}
+          </>
         )}
 
         {surface === 'render' && (
@@ -230,6 +248,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               warnings: printWarnings,
               scopeHint: printScopeHint,
               printFace: printFaceControls,
+              placement: printPlacement,
+              printerControls: printPrinterControls,
             }}
             cam={{
               options: camOptions,
@@ -273,6 +293,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           <LibraryPanel
             doc={doc}
             documentSession={docGeneration}
+            customPrinters={customPrinters}
             onCommit={next => commit(next)}
             onFitTableCommit={next => { void commitFitTables(next); }}
             onClose={() => setLibraryOpen(false)}
@@ -470,11 +491,53 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
 
         {surface === 'selection' && (
           <>
+          <ReferenceCanvasPanel controller={referenceCanvases} />
+          {(doc.pcb || doc.instances?.some(i => !!i.doc.pcb)) && (
+            <KicadPcbPanel
+              doc={doc}
+              selectedInstanceIds={instanceSel}
+              onVisualChange={next => { void setDoc(next); }}
+              onModelCommit={next => { commit(next, true, true, true); }}
+              onNotice={setToast}
+            />
+          )}
+          {!doc.pcb && !doc.instances?.some(i => !!i.doc.pcb) && (
+            <StepAssemblyCheckPanel
+              doc={doc}
+              rootBodies={bodies}
+              instanceBodies={instanceBodies}
+              placedBusy={placedBusy}
+              manifest={pcbStepManifest}
+              onManifestChange={setPcbStepManifest}
+              fitSpec={pcbFitSpec}
+              onFitSpecChange={setPcbFitSpec}
+              fitReport={pcbEnclosureFitReport}
+              fitValidity={pcbFitValidity}
+              onRerunFitCheck={rerunPcbFitInspection}
+              fitOverlayEnabled={pcbFitOverlayEnabled}
+              onFitOverlayToggle={setPcbFitOverlayEnabled}
+              revisionCandidate={pcbRevisionCandidate}
+              revisionBusy={pcbRevisionBusy}
+              revisionError={pcbRevisionError}
+              revisionResolution={pcbRevisionResolution}
+              revisionDiff={pcbRevisionDiff}
+              onLoadRevisionFile={loadPcbRevisionFile}
+              onClearRevision={clearPcbRevisionCandidate}
+              onSelectRevisionTarget={setPcbRevisionTarget}
+              onConfirmRevisionOriginOffset={confirmPcbRevisionOriginOffset}
+              onSetRevisionComponentIdentity={setPcbRevisionComponentIdentity}
+              onClearRevisionResolution={clearPcbRevisionResolution}
+              onApplyRevision={applyPcbRevision}
+              onSelectInstance={id => pickInstanceRow(id, false)}
+              onNotice={setToast}
+            />
+          )}
           <SelectionInspector
             model={{ doc, evaluated, bodies, fresh, busy, massReady }}
             selection={selection}
             materialSettings={{ material, setMaterial }}
             display={{ showBox, setShowBox, inertiaAt, setInertiaAt }}
+            printObjectsMode={modelExports.threeMfObjectsMode}
             changes={{
               commit,
               setSelection,
@@ -487,6 +550,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 apply: (body, faceIndex) => { void applyPrintFace(body, faceIndex); },
                 reset: body => { void resetBodyPrintFace(body); },
               },
+              fitBounds: bounds => viewport.current?.fit(bounds),
               vertexExtrude,
               matchBoxDimensions,
             }}

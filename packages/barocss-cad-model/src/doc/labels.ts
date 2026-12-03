@@ -154,13 +154,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       return `${labels[node.mode ?? 'sampled']} ${node.name} ${n(node.thickness)}`;
     }
     case 'sheet-base': return `Sheet plate T${n(node.thickness)}`;
-    case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°`;
+    case 'sheet-flange': return `Flange ${n(node.length)} · ${fmt(node.angle ?? 90)}°${node.cornerOverlap ? ` · ${node.cornerOverlap}` : ''}`;
     case 'sheet-path-flange': {
       const span = node.height ?? node.length;
       const deg = node.angle ?? node.angleDegrees;
       return `Path flange${span !== undefined ? ` ${n(span)}` : ''}${deg !== undefined ? ` · ${fmt(deg)}°` : ''}`;
     }
     case 'sheet-bead': return `Bead ${n(node.width)}×${n(node.depth)}${node.endCondition ? ` · ${node.endCondition}` : ''}`;
+    case 'sheet-perforate': return `Perforate (${node.pattern}) ${n(node.holeSize)} @ ${n(node.pitch)}`;
     case 'tab-and-slot': return `Tab & Slot ${n(node.length)}×${n(node.height)}${node.count ? ` × ${node.count}` : node.pitch ? ` @ ${n(node.pitch)}` : ''}`;
     case 'finger-joint': return `Finger Joint${node.fingerCount ? ` × ${node.fingerCount}` : node.fingerWidth ? ` ${n(node.fingerWidth)}` : ''}`;
     case 'dogbone': return `Dogbone ${node.style === 't-bone' ? 'T-bone' : node.style === 'minimal' ? 'Minimal' : 'Classic'} Ø${n(node.bitDiameter)}`;
@@ -199,6 +200,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'lip-groove': return `${node.mode === 'groove' ? 'Groove' : 'Lip'} ${n(node.lipHeight)} × ${n(node.lipThickness)} (${node.side ?? 'inner'})`;
     case 'snap-fit': return `Snap-fit ${n(node.beamLength)} × ${n(node.width)} · ${n(node.hookUndercut)}`;
     case 'vent': return `Vent (${node.pattern}) ${n(node.slotWidth)} mm`;
+    case 'cell-grid': return `Cell grid (${node.mode} ${node.cellShape})`;
     case 'translate': return 'Move';
     case 'rotate': return `Rotate ${node.angle}°`;
     case 'mirror': return `${node.keep === false ? 'Reflect' : 'Mirror'} ${node.plane.toUpperCase()}`;
@@ -218,11 +220,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'decimate': return `Simplify mesh ${node.triangles !== undefined ? `to ${node.triangles.toLocaleString('en-US')} triangles` : node.ratio !== undefined ? `to ${+(100 * node.ratio).toPrecision(3)}%` : `within ${fmt(node.maxError ?? 0)} mm`}`;
     case 'convert-mesh-to-cad': return 'Convert mesh to B-Rep';
     case 'fit-mesh-section': return `Section curves${node.offset !== undefined ? ` @ ${n(node.offset)}` : ''}`;
-    case 'shell': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
+    case 'shell': case 'shell-corner': return typeof node.thickness === 'number' ? `Shell ${node.thickness} mm` : `Shell ${n(node.thickness)}`;
     case 'shell-walls': return 'Shell · Per face';
     case 'import': return `Import ${node.name}`;
     case 'base-feature': return node.name ? `Base feature (${node.name})` : 'Base feature';
     case 'mesh': return `Mesh ${node.name}`;
+    case 'point-cloud': return `Point cloud ${node.name}`;
     case 'subd': return `SubD ${node.name} (${node.cage.faces.length} ${node.cage.faces.every(f => f.length === 4) ? 'quads' : 'faces'})`;
     case 'library': return node.name;
     case 'rack': {

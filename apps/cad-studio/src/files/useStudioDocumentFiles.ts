@@ -86,7 +86,7 @@ interface StudioDocumentFileOptions {
 }
 
 /** What Open reads, said when it is given another kind of file. */
-const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges) and .barocad curve and surface sources. Your part is unchanged.';
+const OPEN_READS = 'Open reads models (.bcad, .json), worker files (.bcad-task, .bcad-run, .bcad-candidate), STEP (.step, .stp), STL, OBJ, IGES (.igs, .iges), KiCad PCB (.kicad_pcb) and .barocad curve and surface sources. Your part is unchanged.';
 const CANDIDATE_REVIEW_REFUSED = 'Could not review the worker candidate';
 const CANDIDATE_DECISION_REFUSED = 'Candidate decision refused';
 
@@ -347,6 +347,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     if (cur.printPreview === undefined) delete next.printPreview; else next.printPreview = cur.printPreview;
     if (cur.inspectionViews === undefined) delete next.inspectionViews; else next.inspectionViews = cur.inspectionViews;
     if (cur.sectionViews === undefined) delete next.sectionViews; else next.sectionViews = cur.sectionViews;
+    if (cur.canvases === undefined) delete next.canvases; else next.canvases = cur.canvases;
     rememberRefProblems(next, v.problems);
     setDocState(next); setDirty(true);
   };
@@ -654,7 +655,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       }
       if (isImportedFile(file.name)) {
         await openImportedFile(file, { doc, ownership: owner, worker: { engine, nextRevision }, mesh: meshImport, onNotice: setToast,
-          changes: { commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
+          changes: { commitDoc: next => commit(next), commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
             ownership.requestNativeOpen(() => {
               if (owner.isCurrent() && openedImport(next, name)) onAccepted();
             }, focus);

@@ -21,6 +21,7 @@ import type { ModelNode, StudioDoc } from '../../doc/types';
 import { snapshotOf } from '../../engine/evaluate';
 import { detachFaceEndExtrude } from '../../engine/faceEndExtrude';
 import { currentFaceEndDistance } from '../../engine/part';
+import { canonicalizeShellCornerNode, isShellNode } from '../../engine/shellCornerPolicy';
 import { isExactThickenEdit } from '../../engine/exactThickenEdit';
 import { DIRECT_RULED_COMMAND, proposeDirectRuledCommand } from '../directRuledProposal';
 import { DIRECT_GUIDED_FILL_COMMAND, proposeDirectGuidedFillCommand } from '../directGuidedFillProposal';
@@ -126,6 +127,22 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
       flip: 'forward | flipped to reverse the plane normal',
     },
   },
+  'construct-point': {
+    selection: 'Select or pick a point-cloud scan point, vertex, or sketch/skeleton point to create a construction point.',
+    values: {
+      pointSource: 'custom or point candidate selector',
+      pointText: 'X, Y, Z coordinates when pointSource is custom',
+    },
+  },
+  'construct-axis': {
+    selection: 'Select or pick two vertices, point-cloud scan points, or points to create a construction axis.',
+    values: {
+      p1Source: 'custom or point candidate selector for start point',
+      p1Text: 'X, Y, Z coordinates for point 1 when p1Source is custom',
+      p2Source: 'custom or point candidate selector for end point',
+      p2Text: 'X, Y, Z coordinates for point 2 when p2Source is custom',
+    },
+  },
   rib: {
     selection: 'Pass one exact original top or bottom native face name in faces and expectedRevision from query.rebuild for the same base part. Use proposals.propose to stage the attached Rib for Studio review.',
     values: { length: 'positive X length in mm', width: 'positive Y width in mm', height: 'positive outward protrusion in mm', x: 'world X centre in mm', y: 'world Y centre in mm' },
@@ -145,6 +162,10 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   vent: {
     selection: 'faces: [one planar wall face on a solid body] (optionally with one boundary sketch)',
     values: { pattern: 'linear | honeycomb | radial', boundary: 'rectangle | circle', width: 'boundary width or circle diameter in mm', height: 'boundary height in mm', rimWidth: 'solid outer rim width in mm', sparWidth: 'solid rib/spar width in mm', slotWidth: 'opening slot/cell width in mm', spokeCount: 'radial spoke count (3–16, radial only)', angle: 'pattern rotation angle in degrees', x: 'face-plane U centre in mm', y: 'face-plane V centre in mm' },
+  },
+  'cell-grid': {
+    selection: 'faces: [one planar, cylindrical, or smooth curved face on a solid body] (optionally with one planar boundary sketch)',
+    values: { mode: 'raised (default: knurl/grip bumps) | cut (pocket or through perforations)', cellShape: 'diamond | hex | square | circle', cellSize: 'cell aperture/island width in mm', wallWidth: 'rib/wall width between cells in mm', pitch: 'optional center-to-center pitch in mm', depth: 'raised bump height or blind cut depth in mm', through: 'yes | no (cut mode only)', draft: 'optional taper angle in degrees [0, 45)', margin: 'boundary inset margin in mm', angle: 'pattern rotation angle in degrees', boundary: 'face | rectangle | circle', width: 'optional region width or circle diameter in mm', height: 'optional region height in mm' },
   },
   'ruled-turn': {
     selection: 'Use features.command with values.sketch and expectedRevision from query.rebuild. Requires one standalone rectangle.',
@@ -209,9 +230,10 @@ export const COMMAND_DOCS: Record<string, { selection: string; values: Record<st
   // (R12.1, D116: sheet metal; the prefilled rules are estimates — ask for the shop's K-factor, or say it is one.)
   'sheet-plate': { selection: 'none: the newest finished sketch no feature uses yet', values: { t: 'sheet thickness', r: 'bend radius (inner)', k: 'K-factor 0–1 (the neutral layer at R + K·T; 0.5 is an estimate, not material data)', side: 'up | down: along the sketch normal or against it' } },
   'sheet-corner-relief': { selection: 'edges: [the edge of a sheet plate\u2019s square corner, between its two thickness faces] (before flanging its two edges)', values: { shape: 'square | round', size: 'side or radius (mm): at least the bend\u2019s setback R + T for square flanges on both edges (round: √2 that)' } },
-  'sheet-flange': { selection: 'edges: [one straight edge on the skin of a sheet-metal body]', values: { length: 'flange length, to the outer virtual sharp by default', angle: 'bend angle, 1–179 (90: square)', position: 'material-inside | material-outside | bend-outside', measure: 'outer | inner | tangent: where the length is measured to', r: 'bend radius (0: the sheet\u2019s)', o0: 'offset from the edge\u2019s start (part width)', o1: 'offset from its end', relief: 'rectangular | obround | none (at an end inside the edge)', rw: 'relief width (0: T, an estimate)', rd: 'relief depth past the bend (0: T, an estimate)' } },
+  'sheet-flange': { selection: 'edges: [one straight edge on the skin of a sheet-metal body]', values: { length: 'flange length, to the outer virtual sharp by default', angle: 'bend angle, 1–179 (90: square)', position: 'material-inside | material-outside | bend-outside', measure: 'outer | inner | tangent: where the length is measured to', r: 'bend radius (0: the sheet\u2019s)', o0: 'offset from the edge\u2019s start (part width)', o1: 'offset from its end', relief: 'rectangular | obround | none (at an end inside the edge)', rw: 'relief width (0: T, an estimate)', rd: 'relief depth past the bend (0: T, an estimate)', cornerOverlap: 'none | butt | partial | full corner closure mode where adjacent flanges meet', cornerGap: 'positive corner seam gap (mm)', overlapRatio: 'overlap fraction in (0, 1) for partial overlap' } },
   'sheet-path-flange': { selection: 'edges: [connected sheet edges (lines and tangent arcs)] — OR none with a finished sketch path', values: { height: 'flange leg height/length (mm)', angle: 'bend angle, 1–179 (90: square)', position: 'material-inside | material-outside | bend-outside (attached)', measure: 'outer | inner | tangent', direction: 'up | down', width: 'base strip width (standalone)', t: 'thickness (standalone)', r: 'bend radius (0: sheet default when attached)', k: 'K-factor 0–1 (standalone)', side: 'left | right (standalone)' } },
   'sheet-bead': { selection: 'faces: [one planar sheet skin face] (plus optional finished sketch path)', values: { width: 'bead base width (mm)', depth: 'forming depth (mm)', draftAngle: 'side wall draft angle in degrees (0–84)', filletRadius: 'punch/die blend radius (mm)', endCondition: 'rounded | lance | flat', direction: 'up | down' } },
+  'sheet-perforate': { selection: 'faces: [one planar sheet skin face] (plus optional closed sketch boundary)', values: { pattern: 'hex | round | square | slotted', holeSize: 'hole diameter or across-flats / slot width (mm)', slotLength: 'total slot length for slotted pattern (mm)', pitch: 'center-to-center hole pitch (mm)', margin: 'inset clearance from sketch/face edges (mm)', bendMargin: 'clearance from adjacent bend zones (mm)', angle: 'pattern orientation angle in degrees' } },
   'tab-and-slot': { selection: 'edges: [one straight tab edge on plate A], faces: [one planar mating face on plate B]', values: { length: 'tab length along the edge (mm)', height: 'tab protrusion depth into plate B (mm)', spacingMode: 'count | pitch', count: 'evenly spaced tab count (when spacingMode is count)', pitch: 'center-to-center spacing (when spacingMode is pitch)', edgeOffset: 'margin from each end of the edge (mm)', clearance: 'slot per-side clearance (mm)', slotType: 'through | blind', slotDepth: 'blind slot depth into plate B (mm, when slotType is blind)' } },
   'finger-joint': { selection: 'bodies: [plate A, plate B] (two crossing planar plates)', values: { mode: 'count | width', fingerCount: 'alternating finger count along seam (when mode is count)', fingerWidth: 'target finger width (mm, when mode is width)', clearance: 'kerf/fit clearance (mm)', startWithTab: 'tab | slot: whether plate A starts with a finger tab' } },
   dogbone: { selection: 'edges: [concave pocket corners] or faces: [pocket walls/floor] on one body', values: { bitDiameter: 'CNC router bit diameter (mm)', style: 'classic-dogbone | t-bone | minimal', flip: 'auto | flip: swap flush wall for t-bone reliefs' } },
@@ -586,6 +608,11 @@ async function runCommandTool(state: ChatState, args: Record<string, unknown>, e
   }
   return accept(state, next, evaluate, options, `${cmd.label} ${json(shown)}`, { ...(sel.resolved.length ? { resolved: sel.resolved } : {}), ...(cutSource ? { cutSource } : {}), added: next.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, next.nodes)}`) });
 }
+const canonicalizeFeatureShell = (node: ModelNode): ModelNode =>
+  isShellNode(node)
+    ? (canonicalizeShellCornerNode(node as unknown as Record<string, unknown>) as ModelNode)
+    : node;
+
 async function addFeaturesTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
   const list = Array.isArray(args.features) ? args.features : null;
   if (!list?.length) return fail(state, '"features" is a non-empty list of feature nodes.');
@@ -604,7 +631,7 @@ async function addFeaturesTool(state: ChatState, args: Record<string, unknown>, 
     try { solved = solvedSkeleton(node as ModelNode, doc.parameters); }
     catch (e) { if (isRefusal(e, ...SKELETON_CODES)) return fail(state, `Feature ${k + 1} of ${list.length}: ${e.message}`, { kept: 'nothing was added' }); throw e; }
     if (solved.solve) solves.push({ feature: doc.nodes.length, ...solved.solve });
-    doc = withNode(doc, { ...withFollowed(doc, solved.node), id: undefined });
+    doc = withNode(doc, canonicalizeFeatureShell({ ...withFollowed(doc, solved.node), id: undefined }));
   }
   return accept(state, doc, evaluate, options, `added ${list.length} feature${list.length > 1 ? 's' : ''}`, { added: doc.nodes.slice(state.doc.nodes.length).map((n, k) => `${state.doc.nodes.length + k}: ${featureLabel(n, state.doc.nodes.length + k, doc.nodes)}`), ...(solves.length ? { skeletons: solves } : {}) });
 }
@@ -848,7 +875,7 @@ async function editFeatureTool(state: ChatState, args: Record<string, unknown>, 
     const why = checkNode(replacement, nodes.slice(0, index), state.doc.parameters, state.doc.frames?.sections, state.partOf ? null : state.doc.instances ?? []);
     if (why) return fail(state, `Feature ${index}: ${why}`);
     // (The replacement is the same feature: it keeps its id, so the names of its faces stay.)
-    next = nodes.map((n, i) => i === index ? { ...withFollowed(state.doc, replacement as ModelNode), id: n.id } : n);
+    next = nodes.map((n, i) => i === index ? canonicalizeFeatureShell({ ...withFollowed(state.doc, replacement as ModelNode), id: n.id }) : n);
     if (retainBox) {
       const updated = updateBoxFootprint(nodes, next, index);
       if (updated === next) return fail(state, 'Change a Box extent while retaining its minimum corner and command limits.');

@@ -1,4 +1,4 @@
-import { CadNumericPolicy } from '../numeric-policy.js';
+import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import { basis, validateCurve, validateSurface } from './math.js';
 import { evaluateCurveD1, surfaceD1Evaluator } from './derivatives.js';
 import type { Curve, Surface, Point } from '../types.js';
@@ -45,19 +45,22 @@ function quotient(a: number, b: number): number {
   return result;
 }
 
+const MAX_SNAPSHOT_ARRAY = Math.max(128, CadNurbsLimits.maxAxisPoles + CadNurbsLimits.maxDegree + 64);
+const MAX_SNAPSHOT_VALUES = Math.max(32768, CadNurbsLimits.maxSurfacePoles * 6 + 4096);
+
 /** Copy only bounded, dense, getter-free plain data before native admission. */
 function snapshot(input: unknown): unknown {
-  let remaining = 32768;
+  let remaining = MAX_SNAPSHOT_VALUES;
   const ancestors = new Set<object>();
   const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 8, CODE.INPUT, 'Input value or depth limit exceeded');
+    check(--remaining >= 0 && depth <= 8, CODE.INPUT, `Input value (${MAX_SNAPSHOT_VALUES}) or depth (8) limit exceeded`);
     if (value === null || typeof value === 'boolean') return value;
     if (typeof value === 'number') {
       check(Number.isFinite(value), CODE.INPUT, 'Finite input numbers are required');
       return value;
     }
     if (typeof value === 'string') {
-      check(value.length <= 128, CODE.INPUT, 'Input string limit exceeded');
+      check(value.length <= 128, CODE.INPUT, 'Input string limit (128) exceeded');
       return value;
     }
     check(typeof value === 'object', CODE.INPUT, 'Plain input data is required');
@@ -66,7 +69,7 @@ function snapshot(input: unknown): unknown {
     check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
       CODE.INPUT, 'Plain input prototypes are required');
     const keys = Reflect.ownKeys(value);
-    check(keys.length <= (array ? 129 : 16), CODE.INPUT, 'Input field limit exceeded');
+    check(keys.length <= (array ? MAX_SNAPSHOT_ARRAY + 1 : 16), CODE.INPUT, 'Input field limit exceeded');
     const descriptors = Object.getOwnPropertyDescriptors(value);
     check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
       && (array && key === 'length' || descriptors[key].enumerable === true)),
@@ -75,8 +78,8 @@ function snapshot(input: unknown): unknown {
     let result: unknown;
     if (array) {
       const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 128 && keys.length === length + 1,
-        CODE.INPUT, 'Dense arrays with at most 128 elements are required');
+      check(Number.isInteger(length) && length >= 0 && length <= MAX_SNAPSHOT_ARRAY && keys.length === length + 1,
+        CODE.INPUT, `Dense arrays with at most ${MAX_SNAPSHOT_ARRAY} elements are required`);
       result = Array.from({ length }, (_, index) => {
         check(Object.hasOwn(descriptors, String(index)), CODE.INPUT, 'Sparse or extra array fields are refused');
         return copy(descriptors[String(index)].value, depth + 1);
@@ -97,12 +100,13 @@ function exactRecord(value: unknown, fields: string[]): Record<string, unknown> 
   return data;
 }
 function boundedDegree(value: unknown): void {
-  check(typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5,
-    CODE.INPUT, 'Degree must be an integer in 1..5');
+  const { minDegree, maxDegree } = CadNurbsLimits;
+  check(typeof value === 'number' && Number.isInteger(value) && value >= minDegree && value <= maxDegree,
+    CODE.INPUT, `Degree must be an integer in ${minDegree}..${maxDegree}`);
 }
-function boundedArray(value: unknown, minimum: number, maximum: number): asserts value is unknown[] {
+function boundedArray(value: unknown, minimum: number, maximum: number, label = 'array'): asserts value is unknown[] {
   check(Array.isArray(value) && value.length >= minimum && value.length <= maximum,
-    CODE.INPUT, 'Native array size is outside the supported range');
+    CODE.INPUT, `Native ${label} size must be in ${minimum}..${maximum}`);
 }
 function boundedNumbers(value: unknown, limit = 10000, what = 'knots'): void {
   check(Array.isArray(value) && value.every(number => typeof number === 'number' && Math.abs(number) <= limit),
@@ -111,9 +115,10 @@ function boundedNumbers(value: unknown, limit = 10000, what = 'knots'): void {
 /** Coordinates use the geometry range (CadNumericPolicy); knots and parameters stay within 10000. */
 const coordinates = (value: unknown) => boundedNumbers(value, CadNumericPolicy.geometryCoordinateAbs, 'coordinates (mm)');
 function admittedCurve(input: Curve): Curve {
+  const { minPoles, maxCurvePoles } = CadNurbsLimits;
   const data = exactRecord(snapshot(input), ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
   boundedDegree(data.degree);
-  boundedArray(data.controlPoints, 2, 64);
+  boundedArray(data.controlPoints, minPoles, maxCurvePoles, 'curve controlPoints');
   for (const point of data.controlPoints) coordinates(point);
   boundedNumbers(data.knots);
   const curve = data as unknown as Curve;
@@ -121,13 +126,17 @@ function admittedCurve(input: Curve): Curve {
   return curve;
 }
 function admittedSurface(input: Surface): Surface {
+  const { minPoles, maxAxisPoles, maxSurfacePoles } = CadNurbsLimits;
   const data = exactRecord(snapshot(input), ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
   boundedDegree(data.degreeU); boundedDegree(data.degreeV);
-  boundedArray(data.controlPoints, 2, 16);
+  boundedArray(data.controlPoints, minPoles, maxAxisPoles, 'surface U controlPoints');
   for (const row of data.controlPoints) {
-    boundedArray(row, 2, 16);
+    boundedArray(row, minPoles, maxAxisPoles, 'surface V controlPoints');
     for (const point of row) coordinates(point);
   }
+  const firstRow = data.controlPoints[0] as unknown[];
+  check(data.controlPoints.length * firstRow.length <= maxSurfacePoles,
+    CODE.INPUT, `Surface must have at most ${maxSurfacePoles} control points`);
   boundedNumbers(data.knotsU); boundedNumbers(data.knotsV);
   const surface = data as unknown as Surface;
   native(() => validateSurface(surface), 'Native Surface validation failed');

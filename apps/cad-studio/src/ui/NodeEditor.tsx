@@ -48,20 +48,40 @@ import { editExtrudeTriangleLength, type FeatureTriangleRecoveries } from '../sk
 import { inspectHistoryOpposingLength } from '../sketch/historyOpposingLength';
 import type { FeatureFailure } from '../app/failedFeature';
 import { featureNumberBounds, featureNumberInvalid, featureNumberRange, historyNumberRule } from '../app/featureNumberInput';
-import { evaluateNumericExpressionDetailed, isExpressionText, isExpressionTriggerKey } from '../app/mathExpression';
+import { isExpressionText, isFeatureExpressionTriggerKey } from '../app/mathExpression';
 import { evaluateExpressionDraft } from '../app/hudExpressionDraft';
 import type { HudExpressionDraft } from '../app/commandState';
+import {
+  allocateNextDimensionSymbol,
+  evaluateInlineFieldInput,
+  unitKindForFieldMeta,
+  wouldReferenceCreateCycle,
+} from '../app/inlineDimensionHelper';
+import {
+  registerActiveExpressionEditor,
+  restoreInputCaret,
+  spliceTokenAtSelection,
+  type StagedDimensionPromotion,
+} from '../app/expressionReferenceBridge';
+import type { DimensionUnitKind } from '@barocss/cad-model/engine';
+
+export interface InlineParameterBatchItem {
+  assignments: { name: string; value: number; expr: string | null }[];
+  promotions: StagedDimensionPromotion[];
+}
 function invalidInteger(value: number, range: { min: number; max: number }): boolean {
   return !Number.isInteger(value) || value < range.min || value > range.max;
 }
 
-export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, onApply, onClose, onEditSketch, onRelinkInset, insetRelinkProblem, onDetachInset, insetSourceWidth, onDelete, readFaceEndDistance, onPickEndFace, onReplaceAxis, onEditOffset, onEditDraft, onEditSharedHoleLayout, savedFeatureEdit, savedPathEdit, savedReliefShapeEdit, savedPartialRadiusSourceEdit, readAlignTargets, alignPreview, oppositeRadiusPreview, edgeReplacement, draftFaceReplacement, shellFaceReplacement, parameters, onRefuse, bearingAssembly, doc, onDraft, onAskAiRepair, onDiagnosticError, pending = false, pendingLabel = 'Checking the current bearing and housing…' }: { onFilletStations?(draft: FilletStationDraft): () => void; filletEndpoints?: FilletEndpoints | null; nodes: ModelNode[]; index: number; onApply(nodes: ModelNode[], ownsDraft: () => boolean, sourceWidth?: number): void | Promise<FeatureFailure | undefined>; onClose(): void; onEditSketch?(): void; onRelinkInset?: { start(opener: HTMLButtonElement): void; cancel(): void; reviewing: boolean }; insetRelinkProblem?: string; onDetachInset?(): void; insetSourceWidth?: number; onDelete?(opener: HTMLElement): void; readFaceEndDistance?(): Promise<FaceEndDistanceReply>; onPickEndFace?(): void; onReplaceAxis?(): void; onEditOffset?(): void; onEditDraft?(): void; onEditSharedHoleLayout?(): void; savedFeatureEdit?: { label: string; start(): void }; savedPathEdit?: { label: string; start(): void }; savedReliefShapeEdit?: { label: string; start(): void }; savedPartialRadiusSourceEdit?: { label: string; start(): void }; readAlignTargets?(): Promise<AlignTargetOption[]>; alignPreview?: ReturnType<typeof useAlignHistoryPreview>; oppositeRadiusPreview?: ReturnType<typeof useOppositeFlangeRadiusPreview>; edgeReplacement?: HeldFinishEdgeEditor; draftFaceReplacement?: HeldDraftFaceEditor; shellFaceReplacement?: HeldShellFaceEditor; parameters: Record<string, number>; onRefuse(message: string): void; bearingAssembly?: BearingAssemblyInput; doc?: StudioDoc; onDraft?(owner: object | null): void; onAskAiRepair?(resolved: ResolvedFeatureDiagnostic): void; onDiagnosticError?(failure: FeatureFailure | null, node?: ModelNode, featureIndex?: number): void; pending?: boolean; pendingLabel?: string }) {
+export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, onApply, onClose, onEditSketch, onRelinkInset, insetRelinkProblem, onDetachInset, insetSourceWidth, onDelete, readFaceEndDistance, onPickEndFace, onReplaceAxis, onEditOffset, onEditDraft, onEditSharedHoleLayout, savedFeatureEdit, savedPathEdit, savedReliefShapeEdit, savedPartialRadiusSourceEdit, readAlignTargets, alignPreview, oppositeRadiusPreview, edgeReplacement, draftFaceReplacement, shellFaceReplacement, parameters, onRefuse, bearingAssembly, doc, onDraft, onAskAiRepair, onDiagnosticError, pending = false, pendingLabel = 'Checking the current bearing and housing…' }: { onFilletStations?(draft: FilletStationDraft): () => void; filletEndpoints?: FilletEndpoints | null; nodes: ModelNode[]; index: number; onApply(nodes: ModelNode[], ownsDraft: () => boolean, sourceWidth?: number, inlineParams?: InlineParameterBatchItem): void | Promise<FeatureFailure | undefined>; onClose(): void; onEditSketch?(): void; onRelinkInset?: { start(opener: HTMLButtonElement): void; cancel(): void; reviewing: boolean }; insetRelinkProblem?: string; onDetachInset?(): void; insetSourceWidth?: number; onDelete?(opener: HTMLElement): void; readFaceEndDistance?(): Promise<FaceEndDistanceReply>; onPickEndFace?(): void; onReplaceAxis?(): void; onEditOffset?(): void; onEditDraft?(): void; onEditSharedHoleLayout?(): void; savedFeatureEdit?: { label: string; start(): void }; savedPathEdit?: { label: string; start(): void }; savedReliefShapeEdit?: { label: string; start(): void }; savedPartialRadiusSourceEdit?: { label: string; start(): void }; readAlignTargets?(): Promise<AlignTargetOption[]>; alignPreview?: ReturnType<typeof useAlignHistoryPreview>; oppositeRadiusPreview?: ReturnType<typeof useOppositeFlangeRadiusPreview>; edgeReplacement?: HeldFinishEdgeEditor; draftFaceReplacement?: HeldDraftFaceEditor; shellFaceReplacement?: HeldShellFaceEditor; parameters: Record<string, number>; onRefuse(message: string): void; bearingAssembly?: BearingAssemblyInput; doc?: StudioDoc; onDraft?(owner: object | null): void; onAskAiRepair?(resolved: ResolvedFeatureDiagnostic): void; onDiagnosticError?(failure: FeatureFailure | null, node?: ModelNode, featureIndex?: number): void; pending?: boolean; pendingLabel?: string }) {
   // The draft is the whole node list: a sketch dimension changes the sketch the feature is made from.
   const [draft, setDraft] = useState<ModelNode[]>(nodes);
   const [stationDraftOrigin, setStationDraftOrigin] = useState({nodes,index});
   // What is typed in a number box until it reads as a number (so a box can be cleared and retyped).
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [exprDrafts, setExprDrafts] = useState<Record<string, HudExpressionDraft>>({});
+  const [pendingParams, setPendingParams] = useState<Record<string, { value: number; expr: string | null }>>({});
+  const [pendingPromos, setPendingPromos] = useState<StagedDimensionPromotion[]>([]);
   const [lengthProblem, setLengthProblem] = useState<string | null>(null);
   const recoveredLengths = useRef<FeatureTriangleRecoveries>(new WeakMap());
   const [modeProblem, setModeProblem] = useState<string | null>(null);
@@ -84,7 +104,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
     recoveredLengths.current = new WeakMap();
     return () => { request.current = null; };
   }, [nodes, index]);
-  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setExprDrafts({}); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
+  useEffect(() => { setStationDraftOrigin({nodes,index}); setDraft(nodes); setTyped({}); setExprDrafts({}); setPendingParams({}); setPendingPromos([]); setEvaluation(null); setModeProblem(null); setLengthProblem(null); setReadingEnd(false); setLoftGuideChoice(null); }, [nodes, index]);
   const current = evaluation?.nodes === nodes && evaluation.index === index ? evaluation : null;
   useLayoutEffect(() => {
     const opener = current?.opener, error = current?.error;
@@ -104,8 +124,22 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const original = nodes[index], originalLoft = original?.kind === 'loft' ? original : undefined;
   const sharedHolePair = onEditSharedHoleLayout ? sharedHoleLayoutPair(nodes, index) : null;
   const ownRadiusField = oppositeRadiusPreview?.enabled && sameDraftScope ? oppositeFlangeOwnRadiusField(doc, draft, index) : null;
+  const effectiveParameters: Record<string, number> = { ...parameters };
+  for (const promo of pendingPromos) effectiveParameters[promo.symbol] = promo.value;
+  for (const [k, entry] of Object.entries(pendingParams)) effectiveParameters[k] = entry.value;
+  const effectiveExpressions: Record<string, string> = { ...(doc?.parameterExpressions ?? {}) };
+  for (const [k, entry] of Object.entries(pendingParams)) {
+    if (entry.expr) effectiveExpressions[k] = entry.expr;
+    else delete effectiveExpressions[k];
+  }
+  const effectiveDoc = {
+    parameters: effectiveParameters,
+    parameterExpressions: Object.keys(effectiveExpressions).length ? effectiveExpressions : undefined,
+    drivenDimensions: doc?.drivenDimensions,
+    nodes: draft,
+  };
   const screwPitch = smoothScrewPitchField(draft, index), screwAngle = smoothScrewAngleField(draft, index);
-  const editable = editFields(draft, index, parameters, bearingAssembly, { doc, originalLoft });
+  const editable = editFields(draft, index, effectiveParameters, bearingAssembly, { doc: doc ?? (effectiveDoc as StudioDoc), originalLoft });
   const cavityDimension = rectangularSweepCavityWidthField(nodes, index) ?? pairedRacetrackCavityDepthField(nodes, index);
   const fields = [
     ...editable.map(field => screwPitch && field.key === smoothLoftHeightKey ? screwPitch : field),
@@ -184,9 +218,9 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
       if (request.current === ticket) { request.current = null; setReadingEnd(false); }
     }
   };
-  const names = Object.keys(parameters), filletType = nodeFilletType(draft[index]);
+  const names = Object.keys(effectiveParameters), filletType = nodeFilletType(draft[index]);
   const sourceWidth = typed.sourceWidth === undefined ? insetSourceWidth : Number(typed.sourceWidth);
-  const changed = draft !== nodes || sourceWidth !== insetSourceWidth;
+  const changed = draft !== nodes || sourceWidth !== insetSourceWidth || Object.keys(pendingParams).length > 0 || pendingPromos.length > 0;
   const hasInsetDraft = !!onRelinkInset && Object.keys(typed).length > 0;
   const insetSketch = original?.kind === 'extrude' ? nodes[original.sketch] : original;
   const insetBinding = insetSketch?.kind === 'sketch' ? insetSketch.association : undefined;
@@ -230,7 +264,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
   const visibleExprDrafts = Object.fromEntries(
     fields.flatMap(field => {
       const entry = exprDrafts[field.key];
-      return entry ? [[field.key, evaluateExpressionDraft(entry, parameters)] as const] : [];
+      return entry ? [[field.key, evaluateExpressionDraft(entry, effectiveDoc, { unitKind: field.kind === 'number' ? unitKindForFieldMeta({ ...field, integerRange: field.integerRange }) : 'linear' })] as const] : [];
     }),
   );
   const hasExprDraft = Object.keys(visibleExprDrafts).length > 0;
@@ -272,7 +306,14 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
     const ticket = {};
     request.current = ticket;
     const ownsDraft = () => request.current === ticket;
-    const result = onApply(draft, ownsDraft, sourceWidth);
+    const inlineBatch: InlineParameterBatchItem | undefined =
+      Object.keys(pendingParams).length > 0 || pendingPromos.length > 0
+        ? {
+            assignments: Object.entries(pendingParams).map(([name, e]) => ({ name, value: e.value, expr: e.expr })),
+            promotions: pendingPromos,
+          }
+        : undefined;
+    const result = onApply(draft, ownsDraft, sourceWidth, inlineBatch);
     if (!result) { retireEvaluation(); return; }
     setEvaluation({ nodes, index });
     void result.then(error => {
@@ -485,9 +526,14 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
             const exprError = fieldExpr?.error ?? null;
             const exprErrorId = exprError ? `history-expr-error-${f.key}` : undefined;
             const exprHint = fieldExpr && fieldExpr.ok && fieldExpr.value !== null
-              ? `= ${f.integerRange ? Math.round(fieldExpr.value) : fieldExpr.value}${f.unit ? ` ${f.unit}` : ''} · press Enter`
+              ? fieldExpr.assignment
+                ? `${fieldExpr.assignment.name} = ${f.integerRange ? Math.round(fieldExpr.value) : fieldExpr.value}${f.unit ? ` ${f.unit}` : ''} · press Enter`
+                : `= ${f.integerRange ? Math.round(fieldExpr.value) : fieldExpr.value}${f.unit ? ` ${f.unit}` : ''} · press Enter`
               : null;
             const exprHintId = exprHint ? `history-expr-hint-${f.key}` : undefined;
+            const unitKind = unitKindForFieldMeta({ key: f.key, kind: f.kind, unit: f.unit, integerRange: f.integerRange });
+            const boundParamName = (f as BindableField).param?.(draft) ?? null;
+            const boundExprText = f.expr?.(draft) ?? null;
             const setFieldExpr = (next: HudExpressionDraft | null) => {
               setExprDrafts(prev => {
                 if (!next) {
@@ -499,33 +545,92 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 return { ...prev, [f.key]: next };
               });
             };
-            const commitFieldExpr = (raw: string) => {
-              const evaluated = evaluateNumericExpressionDetailed(raw, parameters);
-              if (!evaluated.ok) {
-                setFieldExpr({ text: raw, attempted: true });
+            const commitFieldExpr = (raw: string, draftPromos?: readonly StagedDimensionPromotion[]) => {
+              const promoMap = new Map<string, StagedDimensionPromotion>();
+              for (const p of draftPromos ?? []) promoMap.set(p.symbol, p);
+              const evalDraft = evaluateInlineFieldInput({
+                raw,
+                doc: effectiveDoc,
+                unitKind,
+                targetParameterName: boundParamName,
+                stagedPromotions: promoMap,
+                allowZero: true,
+                allowNegative: true,
+              });
+              if (evalDraft.parsed.kind === 'empty' || evalDraft.parsed.kind === 'error') {
+                setFieldExpr({ text: raw, attempted: true, ...(draftPromos?.length ? { promotions: draftPromos } : {}) });
+                return;
+              }
+              const parsed = evalDraft.parsed;
+              const numVal = f.integerRange ? Math.round(parsed.value) : parsed.value;
+              const nextPending = { ...pendingParams };
+              const nextPromos = [...pendingPromos];
+              const nextParamsScope = { ...effectiveParameters };
+              for (const promo of evalDraft.usedPromotions) {
+                if (!nextPromos.some(x => x.symbol === promo.symbol)) nextPromos.push(promo);
+                nextParamsScope[promo.symbol] = promo.value;
+              }
+              if (parsed.kind === 'assign') {
+                nextPending[parsed.name] = { value: parsed.value, expr: parsed.expr };
+                nextParamsScope[parsed.name] = parsed.value;
+              }
+              if (parsed.kind === 'assign' || parsed.kind === 'expr') {
+                const targetExpr = parsed.kind === 'assign' ? parsed.name : parsed.expr;
+                const freshField = editFields(draft, index, nextParamsScope, bearingAssembly, { doc: doc ?? (effectiveDoc as StudioDoc), originalLoft })
+                  .find(x => x.key === f.key);
+                let boundNodes: ModelNode[] | null = null;
+                if (freshField?.kind === 'number') {
+                  if (freshField.bindExpr) {
+                    boundNodes = freshField.bindExpr(draft, targetExpr);
+                  } else if (parsed.kind === 'assign' && 'bind' in freshField) {
+                    boundNodes = (freshField as BindableField).bind(draft, parsed.name);
+                  }
+                }
+                if (!boundNodes) {
+                  onRefuse(`${f.label} cannot take a parameter expression.`);
+                  setFieldExpr({ text: raw, attempted: true, ...(draftPromos?.length ? { promotions: draftPromos } : {}) });
+                  return;
+                }
+                retireEvaluation();
+                setPendingParams(nextPending);
+                setPendingPromos(nextPromos);
+                setDraft(boundNodes);
+                setTyped(m => Object.fromEntries(Object.entries(m).filter(([k]) => k !== f.key)));
+                setFieldExpr(null);
                 return;
               }
               setFieldExpr(null);
-              changeNumber(f, String(f.integerRange ? Math.round(evaluated.value) : evaluated.value));
+              if (f.bindExpr) {
+                const unbound = f.bindExpr(draft, null);
+                if (unbound) {
+                  setDraft(unbound);
+                  changeNumber({ ...f, get: () => numVal } as typeof f, String(numVal));
+                  return;
+                }
+              }
+              changeNumber(f, String(numVal));
             };
             return <><span className="num" data-cad-zero-mode={parsedLabel.zeroMeaning ? (isZeroAuto ? 'auto' : 'explicit') : undefined}><span className="num-box">{fieldExpr
-            ? <input autoFocus type="text" inputMode="text" aria-label={f.label} aria-invalid={exprError ? true : undefined} aria-describedby={exprErrorId ?? exprHintId} data-expression-input="true" value={fieldExpr.draft.text}
-                onChange={e => setFieldExpr({ text: e.target.value })}
-                onBlur={() => commitFieldExpr(fieldExpr.draft.text)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault(); e.stopPropagation();
-                    commitFieldExpr(fieldExpr.draft.text);
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault(); e.stopPropagation(); setFieldExpr(null);
-                  }
-                }} />
-            : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || rule === 'chamfer-angle' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || countersinkFieldInvalid || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!(f as BindableField).param?.(draft)} onChange={e => changeNumber(f, e.target.value)}
+            ? <HistoryExprInput
+                fieldKey={f.key}
+                label={f.label}
+                doc={effectiveDoc}
+                unitKind={unitKind}
+                targetParameterName={boundParamName}
+                draft={fieldExpr.draft}
+                exprError={exprError}
+                exprErrorId={exprErrorId}
+                exprHintId={exprHintId}
+                onUpdateDraft={setFieldExpr}
+                onCommit={(raw, promos) => commitFieldExpr(raw, promos)}
+              />
+            : <input ref={element => element?.setCustomValidity(interiorProblem ?? ((rule === 'scale-factor' || rule === 'open-unit' || rule === 'chamfer-angle' || node?.kind === 'chamfer' && rule === 'positive') && invalidDimension ? featureNumberRange(rule) + '.' : ''))} type="number" step={f.integerRange ? 1 : "any"} min={f.integerRange?.min ?? numberBounds.min} max={f.integerRange?.max ?? numberBounds.max} aria-label={f.label} aria-describedby={extrudeFailure ? historyErrorId : description} aria-invalid={!!extrudeFailure || !!opposedLength || typed[f.key]?.trim() === '' || invalidCounts.includes(f) || invalidDimension || !!interiorProblem || failedGuideX || countersinkFieldInvalid || (f.key === 'olen2' && !!lengthProblem) || undefined} data-loft-guide-gap={failedGuideX || undefined} value={typed[f.key] ?? f.get(draft)} disabled={ordinaryLocked || !!boundParamName} onChange={e => changeNumber(f, e.target.value)}
                 onKeyDown={e => {
                   if (e.metaKey || e.ctrlKey || e.altKey) return;
-                  if (isExpressionTriggerKey(e.key)) {
+                  const curVal = String(typed[f.key] ?? f.get(draft));
+                  if (isFeatureExpressionTriggerKey(e.key, curVal, e.currentTarget.selectionStart, e.currentTarget.selectionEnd)) {
                     e.preventDefault();
-                    const base = e.key === '=' ? '' : String(typed[f.key] ?? f.get(draft));
+                    const base = e.key === '=' || /^[A-Za-z_]$/.test(e.key) ? '' : curVal;
                     setFieldExpr({ text: base + e.key });
                   }
                 }}
@@ -533,12 +638,20 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                   const pasted = e.clipboardData.getData('text');
                   if (!isExpressionText(pasted)) return;
                   e.preventDefault();
-                  const evaluated = evaluateNumericExpressionDetailed(pasted, parameters);
-                  if (evaluated.ok) { changeNumber(f, String(f.integerRange ? Math.round(evaluated.value) : evaluated.value)); }
-                  else { setFieldExpr({ text: pasted, attempted: true }); }
+                  commitFieldExpr(pasted);
                 }} />}
             {f.unit && <em>{f.unit}</em>}</span>
-            {parsedLabel.zeroMeaning && !ordinaryLocked && !(f as BindableField).param?.(draft) && !isZeroAuto && (
+            {!fieldExpr && boundExprText && !ordinaryLocked && (
+              <button
+                type="button"
+                className="text-[10px] font-mono text-primary hover:underline ml-0.5 shrink-0"
+                title={`Edit formula or parameter (${boundExprText})`}
+                onClick={() => setFieldExpr({ text: boundExprText })}
+              >
+                ={boundExprText}
+              </button>
+            )}
+            {parsedLabel.zeroMeaning && !ordinaryLocked && !boundParamName && !isZeroAuto && (
               <button
                 type="button"
                 className="ghost tiny"
@@ -549,7 +662,7 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
                 {parsedLabel.zeroMeaning === 'none' ? 'None' : 'Auto'}
               </button>
             )}
-            {names.length > 0 && 'bind' in f && <select className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={(f as BindableField).param(draft) ?? ''}
+            {names.length > 0 && 'bind' in f && <select className="param-bind" disabled={ordinaryLocked} aria-label={`${f.label} parameter`} data-tip="Parameter" data-tip-desc="Bind this value to a named parameter (Parameters panel)" value={boundParamName ?? ''}
               onChange={e => {
                 retireEvaluation();
                 setFieldExpr(null);
@@ -649,8 +762,105 @@ export function NodeEditor({ onFilletStations, filletEndpoints, nodes, index, on
           setTyped({});
           onDiagnosticError?.(null);
         }} />}
-        {fields.length > 0 && <div className="row-actions"><button ref={applyButton} className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</button><button ref={resetButton} className="ghost" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setExprDrafts({}); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</button></div>}
+        {fields.length > 0 && <div className="row-actions"><button ref={applyButton} className="primary" disabled={!changed || ordinaryLocked || blockOppositeRadiusApply || incompleteInset || hasInvalidNumber || !!lengthProblem || (current !== null && (!current.error || node?.kind === 'extrude' && current.error.historyField === 'draft'))} onClick={event => apply(event.currentTarget)}>Apply</button><button ref={resetButton} className="ghost" disabled={(!changed && !hasInsetDraft && !incompleteInset && !hasInvalidNumber && !lengthProblem && !loftGuideChoice) || ordinaryLocked} onClick={() => { retireEvaluation(); setDraft(nodes); setTyped({}); setExprDrafts({}); setPendingParams({}); setPendingPromos([]); setLengthProblem(null); setLoftGuideChoice(null); }}>Reset</button></div>}
       </div>
     </div>
+  );
+}
+
+function HistoryExprInput({
+  fieldKey,
+  label,
+  doc,
+  unitKind,
+  targetParameterName,
+  draft,
+  exprError,
+  exprErrorId,
+  exprHintId,
+  onUpdateDraft,
+  onCommit,
+}: {
+  fieldKey: string;
+  label: string;
+  doc: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
+  unitKind: DimensionUnitKind;
+  targetParameterName: string | null;
+  draft: HudExpressionDraft;
+  exprError: string | null;
+  exprErrorId: string | undefined;
+  exprHintId: string | undefined;
+  onUpdateDraft: (next: HudExpressionDraft | null) => void;
+  onCommit: (raw: string, promos?: readonly StagedDimensionPromotion[]) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    const editorId = `history:${fieldKey}`;
+    return registerActiveExpressionEditor({
+      editorId,
+      editingSourceId: null,
+      targetParameterName,
+      targetUnitKind: unitKind,
+      getInput: () => inputRef.current,
+      isCycleDependency: (symbol, deps) => wouldReferenceCreateCycle(doc, targetParameterName, symbol, deps),
+      resolveOrAllocateSymbol: source => {
+        const existing = draftRef.current.promotions?.find(p => p.sourceId === source.sourceId);
+        if (existing) return existing.symbol;
+        const map = new Map((draftRef.current.promotions ?? []).map(p => [p.symbol, p]));
+        return allocateNextDimensionSymbol(doc, map);
+      },
+      insertReference: (token, promotion) => {
+        const el = inputRef.current;
+        const currentText = draftRef.current.text;
+        const { nextText, nextCaret } = spliceTokenAtSelection(
+          currentText,
+          el?.selectionStart ?? currentText.length,
+          el?.selectionEnd ?? currentText.length,
+          token,
+        );
+        const nextPromos = promotion
+          ? [...(draftRef.current.promotions ?? []).filter(p => p.symbol !== promotion.symbol), promotion]
+          : draftRef.current.promotions;
+        onUpdateDraft({
+          ...draftRef.current,
+          text: nextText,
+          ...(nextPromos?.length ? { promotions: nextPromos } : {}),
+        });
+        restoreInputCaret(el, nextCaret);
+      },
+      reportError: () => {
+        onUpdateDraft({ ...draftRef.current, attempted: true });
+      },
+    });
+  }, [fieldKey, unitKind, targetParameterName, doc, onUpdateDraft]);
+
+  return (
+    <input
+      ref={inputRef}
+      autoFocus
+      type="text"
+      inputMode="text"
+      aria-label={label}
+      aria-invalid={exprError ? true : undefined}
+      aria-describedby={exprErrorId ?? exprHintId}
+      data-expression-input="true"
+      value={draft.text}
+      onChange={e => onUpdateDraft({ ...draft, text: e.target.value })}
+      onBlur={() => onCommit(draft.text, draft.promotions)}
+      onKeyDown={e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          onCommit(draft.text, draft.promotions);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onUpdateDraft(null);
+        }
+      }}
+    />
   );
 }

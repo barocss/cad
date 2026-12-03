@@ -55,7 +55,7 @@ export function MeasurementInspector({ pickFilter, targets, items, measured, app
           return <div key={k} className="measure-item">
           <div className="kv">{slot} <b>{it.label}</b></div>
           <div className="kv">Body <b>{target.label} ({target.occurrence ? target.occurrence.id + '/' : ''}{target.body})</b></div>
-          {it.length !== undefined && <div className="kv">Length <b>{measureQuantityText(it.length, 2)} mm{extra(it.length)}</b></div>}
+          {it.length !== undefined && <div className="kv">Length <b>{measureQuantityText(it.length, 2)} mm{it.lengthBasis === 'display mesh' ? ' (mesh)' : ''}{extra(it.length)}</b></div>}
           {it.area !== undefined && <div className="kv">Area <b>{measureQuantityText(it.area, 2)} mm²{it.areaBasis === 'display mesh' ? ' (mesh)' : ''}{extra(it.area, 'area')}</b></div>}
           {it.radius !== undefined && <div className="kv">Radius <b>{measureQuantityText(it.radius, 3)} mm{extra(it.radius)}</b></div>}
         </div>; })}

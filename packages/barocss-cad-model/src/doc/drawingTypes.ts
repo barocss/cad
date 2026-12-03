@@ -278,6 +278,7 @@ export interface SheetContext {
   sheetEntries?: readonly RevisionMarkerSheetEntry[];
   allRevisionMarkers?: readonly DrawingRevisionMarker[];
   allDimensions?: readonly DrawingDimension[];
+  allDatumTargets?: readonly { readonly id: string; readonly letter: string; readonly number: number }[];
   allInspectionItems?: readonly DrawingInspectionItem[];
 }
 

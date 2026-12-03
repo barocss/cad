@@ -29,21 +29,24 @@ export interface ViewportMenu {
   selection: Selection;
   title: string;
   viewOnly?: true;
+  instanceId?: string;
   measureSource?: { doc: StudioDoc; target: MeasureTarget };
   selectOtherCandidates?: SelectOtherCandidate[];
 }
 
 export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState, sectionPickRef, sectionVertexPick, activeStore, setActive, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
   sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection,
-  directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, retargetSweep, scene }: {
+  directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, onDoubleClickInstance, onDoubleClickFaceEdit, retargetSweep, scene }: {
   meshCirclePick?: RefObject<((hit: MeshCircleHit) => boolean) | null>;
   retargetSweep(input: { profile: number } | { path: string }): boolean;
   onReferenceFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
   onRevolveAxisPick(hit: RevolveAxisHit, blocked: boolean): boolean;
   onTransformFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
+  onDoubleClickInstance?(id: string): void;
+  onDoubleClickFaceEdit?(face: { body: number; face: number }): void;
   onFilletPick?(hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; instance?: string }, additive: boolean): boolean;
   sectionPickRef: RefObject<SectionPick>;
-  sectionVertexPick: RefObject<{ pick(hit: { vertex?: { body: number; at: Vec3 } }): boolean }>;
+  sectionVertexPick?: RefObject<{ pick(hit: { vertex?: { body: number; at: Vec3 } }): boolean }>;
   nativePlanePickState: RefObject<{ midpointReady: boolean; insetReady: boolean }>;
   doc: StudioDoc; modelUnavailable: boolean; nativeVertexReady: boolean; activeStore: ReturnType<typeof createValueStore<Active | null>>;
   setActive: Dispatch<SetStateAction<Active | null>>; measure: MeasureTarget[] | null; assembly: ReturnType<typeof useAssembly>;
@@ -72,7 +75,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
 }) {
   const onPick = useCallback((hit: RevolveAxisHit & { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; edgeMesh?: BodyResult['mesh']; faceMesh?: BodyResult['mesh']; point: Vec3 | null; direct?: string; instance?: string; instanceFace?: { body: number; face: number }; instanceMesh?: BodyResult['mesh']; instanceCap?: { body: number }; vertex?: { body: number; at: Vec3 } }, additive: boolean) => {
     if (meshCirclePick?.current?.(hit)) return;
-    if (modelUnavailable || sectionVertexPick.current.pick(hit)) return;
+    if (modelUnavailable || sectionVertexPick?.current?.pick(hit)) return;
     const blocked = !!sectionRef.current || halvesShownRef.current;
     if (!blocked && hit.direct && retargetSweep({ path: hit.direct })) return;
     if (onReferenceFacePick(hit, blocked) || onRevolveAxisPick(hit, blocked) || onTransformFacePick(hit, blocked)) return;
@@ -205,12 +208,24 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
   const picking = {
     onPick,
     onPickProfile,
+    onDoubleClickInstance(id: string) {
+      if (modelUnavailable || scene.active || scene.section || scene.sketch) return;
+      onDoubleClickInstance?.(id);
+    },
     onPickBody(body) {
       if (meshCirclePick?.current?.({})) return;
       if (modelUnavailable || scene.active || scene.section) return;
       setDirectSel([]);
       setInstanceSel([]);
       setSelection({ faces: [], edges: [], bodies: [body] });
+    },
+    onDoubleClickFace(face) {
+      if (meshCirclePick?.current?.({})) return;
+      if (modelUnavailable || scene.active || scene.section || scene.sketch || !scene.bodies[face.body]) return;
+      setDirectSel([]);
+      setInstanceSel([]);
+      setSelection({ faces: [], edges: [], bodies: [face.body] });
+      onDoubleClickFaceEdit?.(face);
     },
     onPickChain(body, edge) {
       if (meshCirclePick?.current?.({})) return;
@@ -250,6 +265,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
         const target = hit.instanceFace && hit.instanceMesh && placed?.bodies[hit.instanceFace.body]?.mesh === hit.instanceMesh
           ? capturePlacedMeasureFace(hit.instanceFace, doc, placed) : null;
         scene.setMenu({ at, selection: emptySel, title: target ? 'PLACED FACE' : hit.instanceCap ? 'SECTION CAP' : 'VIEW', viewOnly: true,
+          instanceId: hit.instance,
           ...(target ? { measureSource: { doc, target } } : {}),
           ...(hit.selectOtherCandidates?.length ? { selectOtherCandidates: hit.selectOtherCandidates } : {}) });
         return;

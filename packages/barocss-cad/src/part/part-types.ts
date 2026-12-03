@@ -238,6 +238,30 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'snap-fit'; readonly target: string; readonly face: string; readonly position: CadPartPoint2; readonly direction?: number; readonly baseThickness: CadPartDim; readonly tipThickness: CadPartDim; readonly beamLength: CadPartDim; readonly width: CadPartDim; readonly hookUndercut: CadPartDim; readonly entryAngle?: number; readonly retentionAngle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Parametric cooling vent/grill cutout pattern (linear slots, honeycomb hex, or radial arcs) bounded by a sketch or explicit region (#1195). */
   | { readonly kind: 'vent'; readonly target: string; readonly face: string; readonly sketch?: string; readonly boundary?: 'rectangle' | 'circle'; readonly center?: CadPartPoint2; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly pattern: 'linear' | 'honeycomb' | 'radial'; readonly rimWidth?: CadPartDim; readonly sparWidth: CadPartDim; readonly slotWidth: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly spokeCount?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Parametric raised/cut Cell Grid tool for knurls, grip pads, and dense 1,000-cell perforation grids (#1337). */
+  | {
+      readonly kind: 'cell-grid';
+      readonly target: string;
+      readonly face: string;
+      readonly mode: 'raised' | 'cut';
+      readonly cellShape: 'diamond' | 'hex' | 'square' | 'circle';
+      readonly pitch?: CadPartDim;
+      readonly cellSize?: CadPartDim;
+      readonly wallWidth?: CadPartDim;
+      readonly ribWidth?: CadPartDim;
+      readonly depth?: CadPartDim;
+      readonly through?: boolean;
+      readonly draft?: number;
+      readonly margin?: CadPartDim;
+      readonly angle?: number;
+      readonly sketch?: string;
+      readonly boundary?: 'rectangle' | 'circle';
+      readonly center?: CadPartPoint2;
+      readonly width?: CadPartDim;
+      readonly height?: CadPartDim;
+      readonly maxCells?: number;
+      readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+    }
   /** A supported XY rectangle raised above or recessed below the top of one straight-sided, single-slab upright solid. Depth is positive world mm, below the body's height. */
   | { readonly kind: 'rectangular-relief'; readonly target: string; readonly min: CadPartPoint2; readonly max: CadPartPoint2; readonly depth: CadPartDim; readonly mode: 'emboss' | 'engrave' }
   /** Line-only XY components strictly inside exactly one +Z cap in `faces`. `clearance` adds to the existing linear policy (default 0); only engrave depth must remain below slab thickness. */
@@ -338,7 +362,7 @@ export type CadPartFeature = Base & (
    * Parts /0 (below `at`) and /1 (above): across the plane `axis` = at, or with `normal` (any direction,
    * not necessarily unit) across the plane normal·p = at — x + y = at for [1, 1, 0], a mitre.
    */
-  | { readonly kind: 'split'; readonly target: string; readonly axis?: CadPartAxis; readonly normal?: CadPartPoint3; readonly at: CadPartDim }
+  | { readonly kind: 'split'; readonly target: string; readonly axis?: CadPartAxis; readonly normal?: CadPartPoint3; readonly at: CadPartDim; readonly outputSide?: 'both' | 'negative' | 'positive' }
   /**
    * The sketch's profile swept along a path through its centroid, from the sketch plane up +Z: straight
    * runs and bends of a radius (to the path) towards ±X or ±Y (as a pipe is bent), each from where the
@@ -791,11 +815,13 @@ export type CadPartFeature = Base & (
    * or other than the plate's corner: a flange or a cut already there, a size past the plate).
    */
   | { readonly kind: 'sheet-corner-relief'; readonly target: string; readonly corner: string; readonly shape: 'square' | 'round'; readonly size: CadPartDim }
-  | { readonly kind: 'sheet-flange'; readonly target: string; readonly edge: string; readonly length: CadPartDim; readonly angle?: number; readonly bendRadius?: CadPartDim; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside'; readonly offsets?: readonly [CadPartDim, CadPartDim]; readonly relief?: { readonly kind: 'rectangular' | 'obround'; readonly width: CadPartDim; readonly depth: CadPartDim } | { readonly kind: 'none' } }
+  | { readonly kind: 'sheet-flange'; readonly target: string; readonly edge: string; readonly length: CadPartDim; readonly angle?: number; readonly bendRadius?: CadPartDim; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside'; readonly offsets?: readonly [CadPartDim, CadPartDim]; readonly relief?: { readonly kind: 'rectangular' | 'obround'; readonly width: CadPartDim; readonly depth: CadPartDim } | { readonly kind: 'none' }; readonly cornerOverlap?: 'butt' | 'partial' | 'full'; readonly cornerGap?: CadPartDim; readonly gap?: CadPartDim; readonly overlapRatio?: number }
   /** Sheet Metal Path Flange (#1335): sweeps a sheet-metal flange profile along a connected G1 path of lines and tangent arcs (sketch, segments, polyline path, or connected sheet edges), producing exact planes/cylinders/tori and unfolding cleanly into flat patterns and DXF. */
   | { readonly kind: 'sheet-path-flange'; readonly target?: string; readonly edges?: readonly string[]; readonly sketch?: string; readonly segments?: readonly CadPartPathSegment[]; readonly path?: readonly CadPartPoint2[]; readonly closed?: boolean; readonly plane?: CadPartSketchPlane; readonly side?: 'left' | 'right'; readonly direction?: 'up' | 'down'; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly length?: CadPartDim; readonly angle?: number; readonly thickness?: CadPartDim; readonly bendRadius?: CadPartDim; readonly kFactor?: number; readonly bendTable?: BendTable; readonly measure?: 'outer' | 'inner' | 'tangent'; readonly position?: 'material-inside' | 'material-outside' | 'bend-outside' }
   /** Formed stiffening bead (#1335) pressed along open or closed lines/arcs on a planar sheet face with `rounded`, `lance`, or `flat` end condition and flat-pattern form annotations. */
   | { readonly kind: 'sheet-bead'; readonly target: string; readonly face: string; readonly sketch?: string; readonly segments?: readonly CadPartPathSegment[]; readonly path?: readonly CadPartPoint2[]; readonly closed?: boolean; readonly width: CadPartDim; readonly depth: CadPartDim; readonly draftAngle?: number; readonly filletRadius?: CadPartDim; readonly endCondition?: 'rounded' | 'lance' | 'flat'; readonly direction?: 'up' | 'down' }
+  /** Sketch-bounded sheet metal perforation (#1336): punches hex, round, square, or slotted whole-hole arrays strictly inside a planar sheet face and optional closed sketch/profile boundary with margin and bend-zone clearances and flat-pattern DXF preservation. */
+  | { readonly kind: 'sheet-perforate'; readonly target: string; readonly face: string; readonly boundarySketch?: string; readonly sketch?: string; readonly profiles?: readonly (readonly CadPartPathSegment[])[]; readonly plane?: CadPartSketchPlane; readonly pattern: 'hex' | 'round' | 'square' | 'slotted'; readonly holeSize: CadPartDim; readonly slotLength?: CadPartDim; readonly pitch: CadPartDim; readonly pitchY?: CadPartDim; readonly margin?: CadPartDim; readonly bendMargin?: CadPartDim; readonly angle?: number }
   /** Tab & Slot joinery: extrudes evenly spaced rectangular tabs on `plateA`'s straight `edge` and cuts matching clearance slots into `plateB`'s planar `face` (`<id>/0` for plateA, `<id>/1` for plateB). */
   | { readonly kind: 'tab-and-slot'; readonly plateA: string; readonly edge: string; readonly plateB: string; readonly face: string; readonly length: CadPartDim; readonly height: CadPartDim; readonly count?: number; readonly pitch?: CadPartDim; readonly edgeOffset?: CadPartDim; readonly clearance?: CadPartDim; readonly through?: boolean; readonly slotDepth?: CadPartDim; readonly bypass?: boolean }
   /** Interlocking alternating Finger Joints between two crossing planar plates (`<id>/0` for plateA, `<id>/1` for plateB). */

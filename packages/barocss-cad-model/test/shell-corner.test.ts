@@ -138,7 +138,7 @@ test('either original L end cap admits explicit corners and retains the default 
     assert.ok(field?.kind === 'choice');
     for (const join of ['sharp', 'arc'] as const) {
       const made = shell.build!(ctx, { ...defaults, join });
-      assert.deepEqual(made.nodes[2], { ...opening, join });
+      assert.deepEqual(made.nodes[2], { ...opening, kind: 'shell-corner', version: 1, join });
       assert.deepEqual(field.set(legacy.nodes, join), made.nodes);
       const read = readStudioDoc(JSON.stringify(made));
       assert.ok('doc' in read);
@@ -182,7 +182,7 @@ test('a literal top-open L floor edits independently and needs a revision-pinned
     const opened = readStudioDoc(JSON.stringify(edited));
     assert.ok('doc' in opened);
     const feature = opened.doc.nodes[2];
-    assert.ok(feature.kind === 'shell');
+    assert.ok(feature.kind === 'shell-corner' && feature.version === 1);
     assert.equal(feature.floorThickness, 4);
     assert.equal(feature.join, join);
   }
@@ -215,9 +215,9 @@ test('a literal top-open L floor edits independently and needs a revision-pinned
     const direct = evaluateDoc(manual, 2);
     assert.ok(direct.ok);
     const node = requested.state.doc.nodes[2];
-    assert.ok(node.kind === 'shell' && node.floorThickness === 3 && node.join === join);
+    assert.ok(node.kind === 'shell-corner' && node.version === 1 && node.floorThickness === 3 && node.join === join);
     const authored = manual.nodes[2];
-    assert.ok(authored.kind === 'shell');
+    assert.ok(authored.kind === 'shell-corner' && authored.version === 1);
     assert.deepEqual([node.parent, node.open, node.thickness, node.floorThickness, node.join],
       [authored.parent, authored.open, authored.thickness, authored.floorThickness, authored.join]);
     assert.equal(requested.state.bodies[0].volume, direct.bodies[0].volume);
@@ -237,7 +237,7 @@ test('a separate ceiling binds the original bottom, carries History and rejects 
   assert.ok(!fields.some(field => field.key === 'floorThickness'));
   const candidate = shell.build!(ctx, { ...shell.defaults!(ctx), ...values });
   const node = candidate.nodes[2];
-  assert.ok(node.kind === 'shell' && node.join === 'sharp' && node.ceilingThickness === 3);
+  assert.ok(node.kind === 'shell-corner' && node.version === 1 && node.join === 'sharp' && node.ceilingThickness === 3);
   assert.deepEqual(node.open, ['n1.bottom']);
   assert.ok(!Object.hasOwn(node, 'floorThickness'));
   assert.throws(() => shell.build!(ctx, { ...values, wallMode: 'separate-floor', floorThickness: 3 }), /original top cap/);
@@ -246,7 +246,7 @@ test('a separate ceiling binds the original bottom, carries History and rejects 
   const read = readStudioDoc(JSON.stringify({ ...candidate, nodes: field.set(candidate.nodes, 4) }));
   assert.ok('doc' in read && read.doc.schema === doc.schema);
   const edited = read.doc.nodes[2];
-  assert.ok(edited.kind === 'shell' && edited.ceilingThickness === 4 && edited.join === 'sharp');
+  assert.ok(edited.kind === 'shell-corner' && edited.version === 1 && edited.ceilingThickness === 4 && edited.join === 'sharp');
   for (const invalid of [{ ...node, ceilingThickness: '3' }, { ...node, floorThickness: 3 }])
     assert.ok('error' in readStudioDoc(JSON.stringify({ ...candidate, nodes: [...doc.nodes, invalid] })));
 
@@ -262,7 +262,7 @@ test('a separate ceiling binds the original bottom, carries History and rejects 
   const outcome = await dispatchTool(state, 'features', request, async next => evaluateDoc(next, 2));
   assert.ok(!outcome.isError && outcome.changed, outcome.content);
   const accepted = outcome.state.doc.nodes[2];
-  assert.ok(accepted.kind === 'shell');
+  assert.ok(accepted.kind === 'shell-corner' && accepted.version === 1);
   assert.deepEqual([accepted.parent, accepted.open, accepted.thickness, accepted.ceilingThickness, accepted.join],
     [node.parent, node.open, node.thickness, node.ceilingThickness, node.join]);
   const rebuilt = evaluateDoc(read.doc, 3);
@@ -280,7 +280,7 @@ test('a closed L Shell edits both cap thicknesses and reviews the same native re
   const fields = shell.fields!(ctx, values);
   assert.deepEqual(fields.map(field => field.key), ['wallMode', 't', 'join', 'floorThickness', 'ceilingThickness']);
   const built = shell.build!(ctx, values), node = built.nodes[2];
-  assert.ok(node.kind === 'shell');
+  assert.ok(node.kind === 'shell-corner' && node.version === 1);
   assert.deepEqual([node.open, node.floorThickness, node.ceilingThickness], [[], 3, 4]);
   const history = editFields(built.nodes, 2);
   const floor = history.find(field => field.key === 'floorThickness');

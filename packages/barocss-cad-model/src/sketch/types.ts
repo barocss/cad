@@ -2,7 +2,7 @@ import type { PocketFloorBinding } from '../engine/pocketFloor';
 // The sketch's state types (PKG-b, B1): the shapes a sketch is drawn with, the tool, the anchor and the state — the
 // model's (sketch/*), not the viewport's. viewport/Viewport.tsx re-exports them for the UI.
 import type { FontSource } from '../doc/fontSource';
-import type { PlanarFaceOutlineInsetAssociation, SketchBand } from '../doc/types';
+import type { PlanarFaceOutlineInsetAssociation, SketchBand, SketchOffsetSpec } from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
 import type { SketchLinearPattern } from './linearPattern';
@@ -13,14 +13,19 @@ import type { EllipseDef } from './ellipse';
 
 /** `select` picks outline points and edges for constraints; `dimension` adds and edits dimensions. */
 export type SketchTool = 'rectangle' | 'circle' | 'polygon' | 'arc' | 'carc' | 'slot' | 'spline' | 'bezier' | 'ellipse' | 'equation-curve' | 'text' | 'trim' | 'extend' | 'split' | 'select' | 'dimension' | 'band';
+/** Temporary inline parameter assignments created inside an active sketch session until Finish (#1328). */
+export type SketchPendingParam = { value: number; expr: string | null };
+
 /** Polygon segment i runs from point i to i+1; bulges[i] ≠ 0 makes it an arc. `pending`: the newest arc follows the cursor. */
 /** `construction`: a reference drawn in the sketch (dashed): snapped to, but not part of the profile. */
 export type SketchShape = (
-  | { kind: 'rectangle'; a: [number, number]; b: [number, number] }
-  | { kind: 'circle'; c: [number, number]; r: number }
+  | { kind: 'rectangle'; a: [number, number]; b: [number, number]; expressions?: Record<string, string> }
+  | { kind: 'circle'; c: [number, number]; r: number; expressions?: Record<string, string> }
   | { kind: 'polygon'; points: [number, number][]; closed: boolean; bulges?: number[]; pending?: boolean;
       /** Locked edge lengths and arc radii by segment index; tangent joints by point index. */
       lengths?: Record<number, number>; radii?: Record<number, number>; tangents?: number[];
+      /** Optional parameter/formula expressions keyed by outline dimension key (#1328). */
+      expressions?: Record<string, string>;
       /** Arc pairs [lower, higher segment index] with the same radius / the same centre. */
       equalRadii?: [number, number][]; concentric?: [number, number][];
       /** Horizontal / vertical edges (kept from closing on), explicit constraints and point distances (sketch/rules.ts). */
@@ -45,7 +50,7 @@ export type SketchShape = (
       patterns?: SketchLinearPattern[];
       /** Monotonic pattern ID counter so deleted pattern IDs are never reused. */
       patternSeq?: number }
-  | { kind: 'slot'; a: [number, number]; b: [number, number]; r: number }
+  | { kind: 'slot'; a: [number, number]; b: [number, number]; r: number; expressions?: { length?: string; width?: string } }
   /** A Bézier curve from its control points (3 = quadratic, 4 = cubic): open, never part of a profile (sketch/bezier.ts). */
   | { kind: 'bezier'; poles: [number, number][] }
   /** An Equation Curve (parametric x(t), y(t) or explicit y = f(x)), evaluated to exact cubic B-spline / NURBS segments (#1325). */
@@ -66,11 +71,17 @@ export type SketchShape = (
   | { kind: 'text'; text: string; font: FontSource; size: number; at: [number, number]; angle?: number; tracking?: number; tolerance?: number }
 ) & {
   construction?: true;
+  /** Temporary inline parameter assignments created inside an active sketch session until Finish (#1328). */
+  pendingParams?: Record<string, SketchPendingParam>;
+  /** Read-only reopened dimension expression hints so untouched bindings still flow through rebindDims (#1328). */
+  dimHints?: Record<string, string>;
   /**
    * Its sides' ids (R10a, D86; sketch/entityIds.ts): a rectangle's four and a slot's four in the order its sketch
    * node's loop runs them, a circle's one, a polygon's one a point (point i's is segment i's).
    */
   ids?: string[];
+  /** When derived by a parametric sketch offset relation, references `SketchOffsetSpec.id`. */
+  offsetOf?: string;
 };
 
 /** What a sketch plane is placed from: the face it was started on or a coordinate plane, moved by `offset` along its normal. */
@@ -101,5 +112,9 @@ export interface SketchState { plane: SketchPlane; anchor?: SketchAnchor; /** Cl
   /** New shapes are drawn as construction (references) while this is on (X). */
   construct?: boolean;
   /** Construction shapes hidden (not drawn, not snapped to); they stay with the sketch. */
-  hideConstruction?: boolean }
+  hideConstruction?: boolean;
+  /** Associative parametric sketch offset relations active in this draft. */
+  offsets?: SketchOffsetSpec[];
+  /** Monotonic offset ID counter so removed offset relation IDs are never reused. */
+  offsetSeq?: number }
 export type Make = 'extrude' | 'revolve-y' | 'revolve-x' | 'pipe' | 'loft';

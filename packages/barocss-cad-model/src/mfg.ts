@@ -20,3 +20,18 @@ export * from './machining/holes';
 export * from './casting/report';
 export * from './casting/pattern';
 export * from './casting/allowances';
+
+export * from './print/printFacePlacement';
+export * from './app/printFacePlacement';
+export * from './app/printPlacementAssessment';
+export {
+  MATERIALS_DATA,
+  allPrinterProfiles,
+  createCustomPrinterProfile,
+  printerProfile,
+  processProfile,
+  readCustomPrinters,
+  type CustomPrinterInput,
+  type PrinterProfile,
+  type ProcessProfile,
+} from './doc/materials';

@@ -217,6 +217,7 @@ export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new 
   'lip-groove',
   'snap-fit',
   'vent',
+  'cell-grid',
 ]);
 
 export function isFeaturePatternTargetKind(kind: string): boolean {
@@ -405,6 +406,48 @@ export function weldBeadNodeProblem(
   if (leg === null || leg <= 0) return 'Weld bead: leg must resolve to a positive native length.';
   if (input.inner !== undefined && typeof input.inner !== 'boolean') return 'Weld bead: inner must be a boolean.';
   if (input.inner === true && !endpoint) return 'Weld bead: inner bore fillet is only supported on a member endpoint target.';
+  return null;
+}
+
+/** Validate associative `offsets` specs inside sketch nodes across the document tree. */
+export function sketchOffsetsDocumentProblem(input: unknown): string | null {
+  const stack: unknown[] = [input], seen = new Set<object>();
+  while (stack.length) {
+    const value = stack.pop();
+    if (!textRecord(value) || seen.has(value)) continue;
+    seen.add(value);
+    const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
+    if (Array.isArray(value.nodes)) {
+      for (let i = 0; i < value.nodes.length; i++) {
+        const node = value.nodes[i];
+        if (!textRecord(node) || node.kind !== 'sketch' || node.offsets === undefined || node.suppressed === true) continue;
+        if (!Array.isArray(node.offsets) || node.offsets.length > 64) {
+          return `Sketch ${i + 1}: offsets must list at most 64 items.`;
+        }
+        const ids = new Set<string>();
+        for (const [k, raw] of node.offsets.entries()) {
+          if (!textRecord(raw) || typeof raw.id !== 'string' || !raw.id || typeof raw.source !== 'string' || !raw.source) {
+            return `Sketch ${i + 1}, offset ${k + 1}: invalid offset id or source.`;
+          }
+          if (ids.has(raw.id)) return `Sketch ${i + 1}: duplicate offset id ${raw.id}.`;
+          ids.add(raw.id);
+          if (raw.side !== 'out' && raw.side !== 'in') return `Sketch ${i + 1}, offset ${raw.id}: side must be "out" or "in".`;
+          const d = resolveDim(raw.distance, parameters);
+          if (d === null || !Number.isFinite(d) || d <= 0) {
+            return `Sketch ${i + 1}, offset ${raw.id}: Offset distance must resolve to a finite number greater than zero.`;
+          }
+          if (raw.instances !== undefined) {
+            const c = resolveDim(raw.instances, parameters);
+            if (c === null || !Number.isFinite(c) || Math.abs(c - Math.round(c)) > 1e-9 || Math.round(c) < 1 || Math.round(c) > 64) {
+              return `Sketch ${i + 1}, offset ${raw.id}: Offset instances must resolve to a whole number from 1 to 64.`;
+            }
+          }
+        }
+      }
+    }
+    if (Array.isArray(value.instances)) for (const instance of value.instances) if (textRecord(instance)) stack.push(instance.doc);
+    if (textRecord(value.pendingParts)) for (const pending of Object.values(value.pendingParts)) if (textRecord(pending)) stack.push(pending.doc);
+  }
   return null;
 }
 

@@ -1,7 +1,7 @@
 import type { ViewportProps } from './Viewport';
 
 export type ScenePickingActions = Pick<ViewportProps,
-  'onPick' | 'onPickBody' | 'onPickChain' | 'onBoxSelect' | 'onLassoSelect' | 'onSelectOther' | 'onContextMenu' | 'onPickProfile'>;
+  'onPick' | 'onDoubleClickInstance' | 'onPickBody' | 'onDoubleClickFace' | 'onPickChain' | 'onBoxSelect' | 'onLassoSelect' | 'onSelectOther' | 'onContextMenu' | 'onPickProfile'>;
 
 type SelectionDisplay = Pick<ViewportProps,
   'selection' | 'pickedVertices' | 'hoverBody' | 'instanceSelection' | 'instanceFaces' | 'selectOtherPreview'>;
@@ -30,7 +30,7 @@ interface SceneSelectionInputs {
 }
 
 const ignore = () => {};
-const ignoreBodyActions = { onPickBody: ignore, onPickChain: ignore, onBoxSelect: ignore, onLassoSelect: ignore, onSelectOther: ignore, onContextMenu: ignore };
+const ignoreBodyActions = { onDoubleClickInstance: ignore, onPickBody: ignore, onDoubleClickFace: ignore, onPickChain: ignore, onBoxSelect: ignore, onLassoSelect: ignore, onSelectOther: ignore, onContextMenu: ignore };
 
 /** Route picks to the editor that owns the displayed geometry. */
 export function sceneSelection({

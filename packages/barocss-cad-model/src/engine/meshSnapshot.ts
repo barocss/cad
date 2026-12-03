@@ -2,6 +2,7 @@
 // Stores typed-array geometry + lightweight face/edge metadata alongside an evaluationKey
 // so stale or malformed caches are rejected without delaying document opening.
 import type { StudioDoc } from '../doc/types';
+import { pairNativeBounds } from './bounds';
 import { evaluationKey } from './evalMemo';
 import type { BodyResult } from './evaluate';
 import type { DisplayEdge, DisplayFace, DisplayMesh } from './mesh';
@@ -20,6 +21,8 @@ interface SnapshotBodyMeta {
   readonly mass: number | null;
   readonly area?: number;
   readonly areaBasis?: BodyResult['areaBasis'];
+  readonly nativeBounds?: BodyResult['nativeBounds'];
+  readonly boundsBasis?: BodyResult['boundsBasis'];
   readonly volumeBasis?: BodyResult['volumeBasis'];
   readonly massMethod?: BodyResult['massMethod'];
   readonly centroid?: BodyResult['centroid'];
@@ -70,6 +73,8 @@ export function encodeDisplayMeshSnapshot(bodies: readonly BodyResult[], doc: St
       mass: b.mass,
       ...(b.area !== undefined ? { area: b.area } : {}),
       ...(b.areaBasis !== undefined ? { areaBasis: b.areaBasis } : {}),
+      ...(b.nativeBounds !== undefined ? { nativeBounds: b.nativeBounds } : {}),
+      ...(b.boundsBasis !== undefined ? { boundsBasis: b.boundsBasis } : {}),
       ...(b.volumeBasis !== undefined ? { volumeBasis: b.volumeBasis } : {}),
       ...(b.massMethod !== undefined ? { massMethod: b.massMethod } : {}),
       ...(b.centroid !== undefined ? { centroid: b.centroid } : {}),
@@ -182,6 +187,7 @@ export function decodeDisplayMeshSnapshot(
         bounds: b.bounds,
         ...(b.quality !== undefined ? { quality: b.quality } : {}),
       };
+      if (b.nativeBounds !== undefined) pairNativeBounds(mesh, b.nativeBounds);
       bodies.push({
         key: b.key,
         ...(b.ref !== undefined ? { ref: b.ref } : {}),
@@ -193,6 +199,8 @@ export function decodeDisplayMeshSnapshot(
         mass: b.mass,
         ...(b.area !== undefined ? { area: b.area } : {}),
         ...(b.areaBasis !== undefined ? { areaBasis: b.areaBasis } : {}),
+        ...(b.nativeBounds !== undefined ? { nativeBounds: b.nativeBounds } : {}),
+        ...(b.boundsBasis !== undefined ? { boundsBasis: b.boundsBasis } : {}),
         ...(b.volumeBasis !== undefined ? { volumeBasis: b.volumeBasis } : {}),
         ...(b.massMethod !== undefined ? { massMethod: b.massMethod } : {}),
         ...(b.centroid !== undefined ? { centroid: b.centroid } : {}),

@@ -1,6 +1,7 @@
 // Backend-agnostic viewport scene state, theme, overlay, selection, and transform policy
 // shared between the WebGPU (`gpuRenderer.ts`) and WebGL2 (`renderer.ts`) renderers.
 import { BASE } from '@barocss/cad-model/assembly/mates';
+import type { CanvasMimeType, DocPlane } from '@barocss/cad-model/doc';
 import { fmt } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
@@ -18,6 +19,22 @@ import type { ViewportRecoveryNotice } from './viewportRecovery';
 
 export interface FaceRef { body: number; face: number }
 export interface EdgeRef { body: number; edge: number }
+export interface CanvasVisual {
+  readonly id: string;
+  readonly blob: string;
+  readonly mimeType: CanvasMimeType;
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly resolvedPlane: DocPlane;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly rotationDeg: number;
+  readonly scale: number;
+  readonly flipX?: boolean;
+  readonly flipY?: boolean;
+  readonly opacity: number;
+  readonly selected?: boolean;
+}
 export type DisplayMode = 'shaded-with-edges' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
 export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
 
@@ -171,6 +188,11 @@ export interface RenderPathTraceSession {
   dispose(): void;
 }
 
+export interface ConnectionHighlights {
+  instances: readonly string[];
+  base?: boolean;
+}
+
 /** What the viewport draws with: the WebGL2 Renderer (`renderer.ts`), or the WebGPU one (`gpuRenderer.ts`). */
 export interface ViewRenderer {
   /** Private Studio feedback, after a recovered frame and its device queue have completed. */
@@ -191,6 +213,8 @@ export interface ViewRenderer {
   setCamDisplay?(display: CamDisplay | null): void;
   /** G24: the drawing's annotation lines and heads on the model (world), display only; null clears them. */
   setAnnotationDrawings?(drawings: readonly OverlayDrawing[] | null): void;
+  /** Linked KiCad PCB copper, solder-mask, silkscreen, and courtyard display overlays; null clears them. */
+  setPcbDrawings?(drawings: readonly OverlayDrawing[] | null): void;
   /** G25: the renderer's GPU device for compute passes (WebGPU only; null while it is not ready). */
   computeDevice?(): object | null;
   getDisplayModeStatus?(): DisplayModeStatus;
@@ -219,11 +243,15 @@ export interface ViewRenderer {
   setRegions?(mesh: ReturnType<typeof import('@barocss/cad-model/app/holeRegion').regionMesh> | null): void;
   /** Direct curves and surfaces, and the one under a point (WebGL2 too: G16). */
   setDirect?(items: import('@barocss/cad-model/engine/direct').DirectDisplay[], selected: readonly string[]): void;
+  /** Parametric Reference Canvases (PNG/JPEG/SVG textured quads in 3D plane coordinates). */
+  setCanvases?(canvases: readonly CanvasVisual[] | null): void;
   pickDirect?(x: number, y: number, camera: OrbitCamera): string | null;
   /** Placed instances of other parts, and the one under a point. */
   setInstances?(items: InstanceItem[], selected: readonly string[]): void;
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies), marked in the error colour. */
   setContactLinks?(links: readonly string[]): void;
+  /** Assembly Steps: visible mate partner bodies and base highlighted in amber ACCENT (read-only overlay). */
+  setConnectionHighlights?(highlights: ConnectionHighlights | null): void;
   /** WebGL2: the frame drawn again in this task, before its canvas is read (the video recorder). */
   drawNow?(): void;
   /** Instances shown moved by a matrix each (column-major 4 × 4; posed, exploded), the rest as placed (G1). */
@@ -524,6 +552,75 @@ export function captureBodyState(
     isolationMode,
     peeking,
   };
+}
+
+/** Flat scalar snapshot of a Reference Canvas's quad geometry so setCanvases avoids JSON.stringify and array copies. */
+export interface CanvasGeometrySnapshot {
+  readonly originX: number;
+  readonly originY: number;
+  readonly originZ: number;
+  readonly normalX: number;
+  readonly normalY: number;
+  readonly normalZ: number;
+  readonly xAxisX: number;
+  readonly xAxisY: number;
+  readonly xAxisZ: number;
+  readonly widthPx: number;
+  readonly heightPx: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly rotationDeg: number;
+  readonly scale: number;
+  readonly flipX: boolean;
+  readonly flipY: boolean;
+}
+
+/** Capture scalar geometry fields of a CanvasVisual without sharing mutable plane tuple references. */
+export function captureCanvasGeometry(canvas: CanvasVisual): CanvasGeometrySnapshot {
+  const { origin, normal, xAxis } = canvas.resolvedPlane;
+  return {
+    originX: origin[0],
+    originY: origin[1],
+    originZ: origin[2],
+    normalX: normal[0],
+    normalY: normal[1],
+    normalZ: normal[2],
+    xAxisX: xAxis[0],
+    xAxisY: xAxis[1],
+    xAxisZ: xAxis[2],
+    widthPx: canvas.widthPx,
+    heightPx: canvas.heightPx,
+    offsetX: canvas.offsetX,
+    offsetY: canvas.offsetY,
+    rotationDeg: canvas.rotationDeg,
+    scale: canvas.scale,
+    flipX: !!canvas.flipX,
+    flipY: !!canvas.flipY,
+  };
+}
+
+/** Zero-allocation scalar comparison of cached canvas quad geometry against an incoming CanvasVisual. */
+export function sameCanvasGeometry(prev: CanvasGeometrySnapshot, next: CanvasVisual): boolean {
+  const { origin, normal, xAxis } = next.resolvedPlane;
+  return (
+    prev.widthPx === next.widthPx
+    && prev.heightPx === next.heightPx
+    && prev.offsetX === next.offsetX
+    && prev.offsetY === next.offsetY
+    && prev.rotationDeg === next.rotationDeg
+    && prev.scale === next.scale
+    && prev.flipX === !!next.flipX
+    && prev.flipY === !!next.flipY
+    && prev.originX === origin[0]
+    && prev.originY === origin[1]
+    && prev.originZ === origin[2]
+    && prev.normalX === normal[0]
+    && prev.normalY === normal[1]
+    && prev.normalZ === normal[2]
+    && prev.xAxisX === xAxis[0]
+    && prev.xAxisY === xAxis[1]
+    && prev.xAxisZ === xAxis[2]
+  );
 }
 
 /** Body highlight level (0 = plain, 1 = hovered, 2 = selected) when not isolated, ghosted, or in contact. */

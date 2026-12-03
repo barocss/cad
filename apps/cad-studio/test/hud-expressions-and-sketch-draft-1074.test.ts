@@ -75,10 +75,10 @@ test('#1074: SketchPanel buffers polygon edge length drafts and NodeEditor/Hud w
   assert.match(sketchSrc, /edgeDraft\?\.owner === s && edgeDraft\.index === i/);
 
   const nodeSrc = readFileSync(resolve(studioRoot, 'src/ui/NodeEditor.tsx'), 'utf8');
-  assert.match(nodeSrc, /evaluateNumericExpression/);
+  assert.match(nodeSrc, /evaluateNumericExpression|evaluateExpressionDraft/);
   assert.match(nodeSrc, /data-expression-input="true"/);
 
   const hudSrc = readFileSync(resolve(studioRoot, 'src/ui/Hud.tsx'), 'utf8');
-  assert.match(hudSrc, /evaluateNumericExpression/);
+  assert.match(hudSrc, /evaluateNumericExpression|evaluateExpressionDraft|hudExpressionDraft/);
   assert.match(hudSrc, /data-expression-input="true"/);
 });

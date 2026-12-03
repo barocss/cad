@@ -41,6 +41,7 @@ import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { rectangularPatternDocumentProblem, textDocumentProblem, textNodeProblem, textReliefNodeProblem } from '../doc/validate';
 import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 import { blindDrillHoleFieldsProblem } from './blindDrillHole';
+import { shellCornerNodeProblem } from './shellCornerPolicy';
 import { shellWallFieldsProblem } from './shellWalls';
 import { bodyKeyFor, bodyNodeOf, featureId, isAssemblyCut, nodeIndexOf, serialOf, withIds } from '../doc/ids';
 import { keyClasses } from './fits';
@@ -144,6 +145,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'text-relief': throw refusal('BAD_REFERENCE', 'Text relief: a text modifier requires complete feature expansion.', { source: 'text-relief' });
     // (FRf: a skeleton makes no feature — toPartDocument leaves it out; frames on it take its points.)
     case 'skeleton': throw new Error('a skeleton makes no kernel feature');
+    case 'point-cloud': throw new Error('a point cloud makes no kernel feature');
     case 'plane-along-path':
     case 'tangent-plane':
     case 'plane-at-angle':
@@ -173,7 +175,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         } as CadPartFeature;
       }
       const profile: Record<string, unknown> = { ...node };
-      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references; delete profile.texts;
+      delete profile.outline; delete profile.regionLengths; delete profile.holeOutlines; delete profile.on; delete profile.construction; delete profile.association; delete profile.references; delete profile.texts; delete profile.offsets; delete profile.offsetSeq;
       if (node.planeRef !== undefined) profile.planeRef = id(node.planeRef);
       if (profile.profile === 'loop') delete profile.slot;
       return { ...at, ...profile } as CadPartFeature;
@@ -369,6 +371,27 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.spokeCount !== undefined ? { spokeCount: node.spokeCount } : {}),
       ...expectOf(node, [node.face]),
     };
+    case 'cell-grid': return {
+      ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
+      mode: node.mode,
+      cellShape: node.cellShape,
+      ...(node.pitch !== undefined ? { pitch: structuredClone(node.pitch) } : {}),
+      ...(node.cellSize !== undefined ? { cellSize: structuredClone(node.cellSize) } : {}),
+      ...(node.wallWidth !== undefined ? { wallWidth: structuredClone(node.wallWidth) } : {}),
+      ...(node.ribWidth !== undefined ? { ribWidth: structuredClone(node.ribWidth) } : {}),
+      ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
+      ...(node.through !== undefined ? { through: node.through } : {}),
+      ...(node.draft !== undefined ? { draft: node.draft } : {}),
+      ...(node.margin !== undefined ? { margin: structuredClone(node.margin) } : {}),
+      ...(node.angle !== undefined ? { angle: node.angle } : {}),
+      ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+      ...(node.boundary !== undefined ? { boundary: node.boundary } : {}),
+      ...(node.center !== undefined ? { center: structuredClone(node.center) } : {}),
+      ...(node.width !== undefined ? { width: structuredClone(node.width) } : {}),
+      ...(node.height !== undefined ? { height: structuredClone(node.height) } : {}),
+      ...(node.maxCells !== undefined ? { maxCells: node.maxCells } : {}),
+      ...expectOf(node, [node.face]),
+    };
     case 'blind-drill-hole': {
       const problem = blindDrillHoleFieldsProblem(node);
       if (problem) throw refusal('VALUE', problem);
@@ -420,7 +443,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'rectangular-feature-pattern': return { ...at, kind: 'rectangular-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), axis: node.axis, spacing: node.spacing, count: node.count, axis2: node.axis2, spacing2: node.spacing2, count2: node.count2 };
     case 'circular-pattern': return { ...at, kind: 'circular-pattern', target: ref(node.parent), axis: node.axis, angle: node.angle, count: node.count, ...(node.pivot ? { pivot: node.pivot } : {}) };
-    case 'split': return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at };
+    case 'split': return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at, ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
     case 'separate': return { ...at, kind: 'separate', target: ref(node.parent) };
     case 'decimate': return { ...at, kind: 'decimate', target: ref(node.parent), ...(node.ratio !== undefined ? { ratio: node.ratio } : {}), ...(node.triangles !== undefined ? { triangles: node.triangles } : {}), ...(node.maxError !== undefined ? { maxError: node.maxError } : {}), ...(node.featureAngle !== undefined ? { featureAngle: node.featureAngle } : {}) };
     case 'convert-mesh-to-cad': return {
@@ -491,6 +514,14 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'base-feature': return { ...at, kind: 'base-feature', ...(node.name ? { name: node.name } : {}), brep: node.brep, ...(node.units ? { units: node.units } : {}) };
     case 'mesh': return { ...at, kind: 'mesh', ...meshArrays(node.repair ? { blob: node.repair.result } : node), ...(node.repair ? repaired(node.repair) : {}), ...(node.representation ? { representation: node.representation } : {}), ...((node.pieces ?? 1) > 1 ? { each: true } : {}) };
     case 'thread': return { ...at, kind: 'thread', diameter: node.diameter, pitch: node.pitch, center: node.center, seat: node.seat, ...(node.length !== undefined ? { length: node.length } : {}), ...(node.hex ? { hex: node.hex } : {}), ...(node.form ? { form: node.form } : {}), ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
+    case 'shell-corner': {
+      const problem = shellCornerNodeProblem(node);
+      if (problem) throw refusal('VALUE', problem);
+      return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
+        join: node.join,
+        ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
+        ...(node.ceilingThickness === undefined ? {} : { ceilingThickness: node.ceilingThickness }), ...expectOf(node, node.open) };
+    }
     case 'shell': return { ...at, kind: 'shell', target: ref(node.parent), thickness: node.thickness, open: node.open,
       ...(node.join === undefined ? {} : { join: node.join }),
       ...(node.floorThickness === undefined ? {} : { floorThickness: node.floorThickness }),
@@ -514,7 +545,26 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     };
     case 'sheet-base': return { ...at, kind: 'sheet-base', sketch: id(node.sketch), thickness: node.thickness, bendRadius: node.bendRadius, ...sheetK(node), ...(node.reverse ? { reverse: true } : {}) };
     case 'sheet-corner-relief': return { ...at, kind: 'sheet-corner-relief', target: ref(node.parent), corner: node.edges[0], shape: node.shape, size: node.size };
-    case 'sheet-flange': return { ...at, kind: 'sheet-flange', target: ref(node.parent), edge: node.edges[0], length: node.length, ...(node.angle !== undefined ? { angle: node.angle } : {}), ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}), ...(node.measure ? { measure: node.measure } : {}), ...(node.position ? { position: node.position } : {}), ...(node.offsets ? { offsets: node.offsets } : {}), ...(node.relief ? { relief: node.relief } : {}) };
+    case 'sheet-flange': {
+      const angle = node.angle ?? node.angleDegrees;
+      return {
+        ...at,
+        kind: 'sheet-flange',
+        target: ref(node.parent),
+        edge: node.edges[0],
+        length: node.length,
+        ...(angle !== undefined ? { angle } : {}),
+        ...(node.bendRadius !== undefined ? { bendRadius: node.bendRadius } : {}),
+        ...(node.measure ? { measure: node.measure } : {}),
+        ...(node.position ? { position: node.position } : {}),
+        ...(node.offsets ? { offsets: node.offsets } : {}),
+        ...(node.relief ? { relief: node.relief } : {}),
+        ...(node.cornerOverlap !== undefined ? { cornerOverlap: node.cornerOverlap } : {}),
+        ...(node.cornerGap !== undefined ? { cornerGap: node.cornerGap } : {}),
+        ...(node.gap !== undefined ? { gap: node.gap } : {}),
+        ...(node.overlapRatio !== undefined ? { overlapRatio: node.overlapRatio } : {}),
+      };
+    }
     case 'sheet-path-flange': {
       const angle = node.angle ?? node.angleDegrees;
       return {
@@ -557,6 +607,27 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.endCondition ? { endCondition: node.endCondition } : {}),
       ...(node.direction ? { direction: node.direction } : {}),
     };
+    case 'sheet-perforate': {
+      const angle = node.angle ?? node.angleDegrees;
+      return {
+        ...at,
+        kind: 'sheet-perforate',
+        target: ref(node.parent),
+        face: node.face,
+        ...(node.boundarySketch !== undefined ? { boundarySketch: id(node.boundarySketch) } : {}),
+        ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),
+        ...(node.profiles ? { profiles: structuredClone(node.profiles) } : {}),
+        ...(node.plane ? { plane: structuredClone(node.plane) } : {}),
+        pattern: node.pattern,
+        holeSize: node.holeSize,
+        ...(node.slotLength !== undefined ? { slotLength: node.slotLength } : {}),
+        pitch: node.pitch,
+        ...(node.pitchY !== undefined ? { pitchY: node.pitchY } : {}),
+        ...(node.margin !== undefined ? { margin: node.margin } : {}),
+        ...(node.bendMargin !== undefined ? { bendMargin: node.bendMargin } : {}),
+        ...(angle !== undefined ? { angle } : {}),
+      };
+    }
     case 'tab-and-slot': return { ...at, kind: 'tab-and-slot', plateA: ref(node.plateA), edge: node.edges[0], plateB: ref(node.plateB), face: node.faces[0], length: node.length, height: node.height, ...(node.count !== undefined ? { count: node.count } : {}), ...(node.pitch !== undefined ? { pitch: node.pitch } : {}), ...(node.edgeOffset !== undefined ? { edgeOffset: node.edgeOffset } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.through !== undefined ? { through: node.through } : {}), ...(node.slotDepth !== undefined ? { slotDepth: node.slotDepth } : {}) };
     case 'finger-joint': return { ...at, kind: 'finger-joint', plateA: ref(node.plateA), plateB: ref(node.plateB), ...(node.fingerCount !== undefined ? { fingerCount: node.fingerCount } : {}), ...(node.fingerWidth !== undefined ? { fingerWidth: node.fingerWidth } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.startWithTab !== undefined ? { startWithTab: node.startWithTab } : {}) };
     case 'dogbone': return { ...at, kind: 'dogbone', target: ref(node.parent), ...(node.edges?.length ? { edges: [...node.edges] } : {}), ...(node.faces?.length ? { faces: [...node.faces] } : {}), bitDiameter: node.bitDiameter, ...(node.style ? { style: node.style } : {}), ...(node.flip !== undefined ? { flip: node.flip } : {}) };
@@ -1164,6 +1235,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (hasText && features.length > CadPartLimits.features) checkTextExpansion(features);
     prefixEnds.set(i, features.length);
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
+    if (node.kind === 'point-cloud') return;
     if (node.kind === 'skeleton') {
       if (node.constraints !== undefined) {
         if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
@@ -1258,7 +1330,24 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
         return;
       }
-      if (node.profile === 'band') { features.push(...featuresOf(bandProfile(node, params, i), i, CadPartLimits.features - features.length)); return; }
+      if (node.profile === 'band') {
+        const banded = bandProfile(node, params, i);
+        features.push(...featuresOf(banded.offsets?.length ? resolveSketchDims(banded, params) : banded, i, CadPartLimits.features - features.length));
+        return;
+      }
+      if (node.offsets?.length) {
+        let offsetResolved: SketchNode;
+        try {
+          offsetResolved = resolveSketchDims(node, params);
+        } catch (err) {
+          if (isRefusal(err, 'PARAMETER_UNKNOWN')) {
+            throw refusal('PARAMETER_UNKNOWN', err.message.replace(/^\[\w+\] the sketch/, `Sketch ${i + 1}`));
+          }
+          throw err;
+        }
+        features.push(...featuresOf(offsetResolved, i, CadPartLimits.features - features.length));
+        return;
+      }
       if (node.association !== undefined) {
         const source = associationSource(doc, i), end = prefixEnds.get(source + 1);
         if (gone.has(source) || end === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');
@@ -1365,6 +1454,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (node.suppressed) { pass(i, parent); return; }
     if (node.kind === 'profile-relief' && node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
     if (node.kind === 'sheet-bead' && node.sketch !== undefined && gone.has(node.sketch)) { gone.add(i); return; }
+    if (node.kind === 'sheet-perforate' && ((node.boundarySketch !== undefined && gone.has(node.boundarySketch)) || (node.sketch !== undefined && gone.has(node.sketch)))) { gone.add(i); return; }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
   };
   const resolveDrivenAfter = (i: number, node: ModelNode): void => {

@@ -25,9 +25,12 @@ import { CamOverlayGeometry } from './camOverlayGeometry';
 import { overlayTriangles, type OverlayDrawing } from './overlayDrawing';
 
 import { materialShader, showScene, type MaterialShaderResult, type SceneView } from '@barocss/gpu';
+import { canvasWorldQuad, getBlob } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { PointCloudBodyData } from '@barocss/cad-model/engine';
 import { workerMeshVersion } from '@barocss/cad-model/engine/meshWire';
 import { appearanceOf, tiledUVs, validateRenderShadowLights, type Appearance, type RenderSettings, type StudioKind } from '@barocss/cad-model/engine/render';
+import { loadCanvasRaster } from './canvasImageLoader';
 import type { DirectDisplay } from '@barocss/cad-model/engine/direct';
 import type { DisplayMesh, Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { OrbitCamera } from './camera';
@@ -45,6 +48,7 @@ import {
   bodyHighlightLevel,
   bodySurfaceOpacity,
   captureBodyState,
+  captureCanvasGeometry,
   composeInstanceMatrix,
   displayModeStatus,
   growBounds,
@@ -59,6 +63,7 @@ import {
   proposalChips,
   resolveInstanceMotion,
   sameBodyState,
+  sameCanvasGeometry,
   sameColorMap,
   sameMatrix4,
   sameNumberSet,
@@ -68,6 +73,8 @@ import {
   vec3Key,
   viewportPixelRatio,
   type BodyStateSnapshot,
+  type CanvasGeometrySnapshot,
+  type CanvasVisual,
   type DisplayModeStatus,
   type EdgeRef,
   type FaceRef,
@@ -139,7 +146,7 @@ const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
 /** Copies' one tessellation (G10): a reference copy's display mesh, the inverse of its placement, the geometries made from it and the meshes drawing them. */
 interface Shape { key: string; ref: DisplayMesh; inverse: Float64Array; surface: Geometry; edges: Geometry | null; owners: number; colorKey: string | null }
 interface Body {
-  result: BodyResult; surface: Mesh; edges: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
+  result: BodyResult; surface: Mesh; edges: Mesh | null; points?: Mesh | null; highlights: Mesh[]; geometries: Geometry[];
   sig: MeshSignature; state: BodyStateSnapshot | '' | null; tile?: number; runs: FaceRuns; painted: Painted | null;
   analysisSurface?: Mesh | null; surfaceVisible?: boolean; surfacePickable?: boolean;
   hoverHighlight?: Mesh | null; pickedHighlight?: Mesh | null;
@@ -170,8 +177,8 @@ interface SilhouetteEntry {
  * Manually constructed caller meshes without a worker token fall back to exact copy + value comparison.
  */
 type MeshSignature =
-  | { key: string; version: number; mesh?: undefined }
-  | { key: string; version?: undefined; mesh: DisplayMesh };
+  | { key: string; version: number; pointCloud?: PointCloudBodyData; mesh?: undefined }
+  | { key: string; version?: undefined; pointCloud?: PointCloudBodyData; mesh: DisplayMesh };
 function copyMesh(m: DisplayMesh): DisplayMesh {
   return { ...m, positions: m.positions.slice(), normals: m.normals.slice(), indices: m.indices.slice(),
     faceOfVertex: m.faceOfVertex.slice(), edgeLines: m.edgeLines.slice(), edgeOfSegment: m.edgeOfSegment.slice(),
@@ -179,7 +186,9 @@ function copyMesh(m: DisplayMesh): DisplayMesh {
 }
 function signature(r: BodyResult): MeshSignature {
   const version = workerMeshVersion(r.mesh);
-  return version !== undefined ? { key: r.key, version } : { key: r.key, mesh: copyMesh(r.mesh) };
+  return version !== undefined
+    ? { key: r.key, version, pointCloud: r.pointCloud }
+    : { key: r.key, pointCloud: r.pointCloud, mesh: copyMesh(r.mesh) };
 }
 const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   if (a === b) return true;
@@ -193,6 +202,7 @@ const sameValues = (a: ArrayLike<number>, b: ArrayLike<number>) => {
 /** Compare every uploaded value and pick/paint mapping; worker-versioned meshes match in O(1). */
 function sameMesh(saved: MeshSignature, result: BodyResult): boolean {
   if (saved.key !== result.key) return false;
+  if (saved.pointCloud !== result.pointCloud) return false;
   if (saved.version !== undefined) return workerMeshVersion(result.mesh) === saved.version;
   const a = saved.mesh, b = result.mesh;
   return a.positions.length === b.positions.length
@@ -229,6 +239,7 @@ export class GpuRenderer implements ViewRenderer {
   private print?: { geometry: PrintOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private cam?: { geometry: CamOverlayGeometry; meshes: Map<OverlayDrawing, Mesh> };
   private pmi?: Map<OverlayDrawing, Mesh>;
+  private pcbOverlay?: Map<OverlayDrawing, Mesh>;
   /** A surface analysis look (overhang shader, or built-in GPU uniform zebra/draft/curvature) for the modelling view. */
   private analysis: ShaderMaterial | null = null;
   private gpuAnalysis: SurfaceAnalysisOptions | null = null;
@@ -236,6 +247,9 @@ export class GpuRenderer implements ViewRenderer {
   private analysisKey: string | null = null;
   /** Colour maps by image (null while one loads), and the tiling each instance surface has. */
   private maps = new Map<string, ImageTexture | null>();
+  private canvasTextures = new Map<string, ImageTexture | null>();
+  private canvasEntries: { id: string; geom: CanvasGeometrySnapshot; texKey: string; opacity: number; mesh: Mesh; outline: Mesh }[] = [];
+  private disposed = false;
   private instanceTiles = new WeakMap<Mesh, { tile?: number }>();
   /** What each instance surface's vertex colours show (the display mesh and its structural paint snapshot). */
   private instancePainted = new WeakMap<Mesh, InstancePaintState>();
@@ -271,6 +285,10 @@ export class GpuRenderer implements ViewRenderer {
   private view: ViewState | null = null;
   /** RS2: the links in contact as a motion plays (instance ids; BASE, the part's own bodies). */
   private contactLinks: ReadonlySet<string> = new Set();
+  /** Assembly Steps: read-only partner occurrences (`host` or `host#body`) and base highlighted in amber. */
+  private connectionBodies: ParsedInstanceSelection = parseInstanceSelection([]);
+  private connectionInstanceIds: readonly string[] = [];
+  private connectionBase = false;
 
   private host: { request: () => void } = { request: () => {} };
   private constructor(readonly canvas: HTMLCanvasElement, private readonly viewer: Viewer, private readonly recovery = createViewportRecovery(viewer)) {
@@ -374,6 +392,7 @@ export class GpuRenderer implements ViewRenderer {
     });
     for (const list of pool.values()) for (const b of list) {
       b.surface.remove();
+      b.points?.remove();
       if (b.analysisSurface) { this.mapShown.delete(b.analysisSurface); b.analysisSurface.remove(); b.analysisSurface.geometry.dispose(); b.analysisSurface = null; }
       b.edges?.remove(); this.dropHighlights(b); b.geometries.forEach(g => g.dispose());
     }
@@ -437,6 +456,12 @@ export class GpuRenderer implements ViewRenderer {
     const pmi = this.pmi ??= new Map<OverlayDrawing, Mesh>();
     this.syncOverlay(pmi, drawings ?? [], 'pmi:');
     if (!drawings?.length) this.pmi = undefined;
+  }
+  setPcbDrawings(drawings: readonly OverlayDrawing[] | null): void {
+    if (!this.pcbOverlay && !drawings?.length) return;
+    const pcb = this.pcbOverlay ??= new Map<OverlayDrawing, Mesh>();
+    this.syncOverlay(pcb, drawings ?? [], 'pcb:');
+    if (!drawings?.length) this.pcbOverlay = undefined;
   }
   /** Display-only overlay meshes: new drawings added, missing ones released; never pickable, bounded or shadowed. */
   private syncOverlay(meshes: Map<OverlayDrawing, Mesh>, drawings: readonly OverlayDrawing[], prefix: string): void {
@@ -718,6 +743,7 @@ export class GpuRenderer implements ViewRenderer {
       b.surface.clipped = bodies; cut.add(b.surface);
       if (b.analysisSurface) { b.analysisSurface.clipped = bodies; cut.add(b.analysisSurface); }
       if (b.edges) { b.edges.clipped = bodies; cut.add(b.edges); }
+      if (b.points) { b.points.clipped = bodies; cut.add(b.points); }
       for (let i = 0; i < b.highlights.length; i++) { const h = b.highlights[i]; h.clipped = bodies; cut.add(h); }
     }
     // (G19.3: each surface's cap hatched at its angle by its turn — the bodies', then the placed parts'.)
@@ -761,8 +787,22 @@ export class GpuRenderer implements ViewRenderer {
     const m = result.mesh, I = m.indices, faces = new Uint32Array(I.length / 3);
     for (let t = 0; t < faces.length; t++) faces[t] = m.faceOfVertex[I[3 * t]];
     const surfaceGeometry = this.viewer.createGeometry({ positions: m.positions, normals: m.normals, uvs: boxUVs(m.positions, m.normals, m.bounds), indices: I, faces });
-    const surface = this.viewer.add(surfaceGeometry, { material: { color: '#ffffff', roughness: 0.62 } });
-    const geometries = [surfaceGeometry];
+    const surface = this.viewer.add(surfaceGeometry, { material: { color: '#ffffff', roughness: 0.62 }, ...(result.family === 'point-cloud' ? { pickable: false, visible: false, castShadow: false } : {}) });
+    const geometries: Geometry[] = [surfaceGeometry];
+    let points: Mesh | null = null;
+    if (result.family === 'point-cloud' && result.pointCloud) {
+      const pc = result.pointCloud;
+      const pointGeometry = this.viewer.createGeometry({ positions: pc.positions, colors: pc.colors, topology: 'points' });
+      geometries.push(pointGeometry);
+      points = this.viewer.add(pointGeometry, {
+        name: `pc:${result.key}`,
+        material: { color: '#ffffff', unlit: true, pointSize: pc.display.pointSize, pointShape: 'circle', pointBorder: null, opacity: 1, lineHidden: 0 },
+        pickable: true,
+        bounded: true,
+        castShadow: false,
+        clipped: true,
+      });
+    }
     let edges: Mesh | null = null;
     if (m.edgeLines.length) {
       const ids = new Uint32Array(m.edgeLines.length / 6);
@@ -771,7 +811,7 @@ export class GpuRenderer implements ViewRenderer {
       geometries.push(g);
       edges = this.viewer.add(g, { material: { color: this.theme.edge, unlit: true, lineWidth: 1.2 }, castShadow: false, visible: this.settings ? this.settings.environment.edges : true });
     }
-    return { result, surface, edges, highlights: [], geometries, sig, state: '', runs: faceRuns(m.faceOfVertex), painted: null };
+    return { result, surface, edges, points, highlights: [], geometries, sig, state: '', runs: faceRuns(m.faceOfVertex), painted: null };
   }
 
   /**
@@ -805,6 +845,7 @@ export class GpuRenderer implements ViewRenderer {
 
   /** Face colours: the theme's base, mixed with the accent for hovered (1) and selected (2) faces. */
   private paint(b: Body, faceState: Map<number, number>, own?: Vec3, faces?: Map<number, Vec3>): void {
+    if (b.result.family === 'point-cloud') return;
     // (Rendering: the appearance is the material colour, so faces are white unless picked — a face's
     // own colour tints it; modelling: the body's own colour when it has one, a face's own over it.)
     const base: Vec3 = this.settings ? [1, 1, 1] : own ?? this.theme.base;
@@ -874,11 +915,25 @@ export class GpuRenderer implements ViewRenderer {
       const visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
       b.surfaceVisible = visible;
       b.surfacePickable = pickable;
-      b.surface.pickable = b.analysisSurface ? false : pickable;
-      b.surface.visible = b.analysisSurface ? false : visible;
+      const isPointCloud = b.result.family === 'point-cloud';
+      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
+      b.surface.pickable = isPointCloud || b.analysisSurface ? false : pickable;
+      b.surface.visible = isPointCloud || b.analysisSurface ? false : visible;
+      if (b.points) {
+        const pcOpacity = ghost ? 0.45 : fadeContext ? 0.35 : customOpacity !== undefined ? customOpacity : 1;
+        const basePointSize = b.result.pointCloud?.display.pointSize ?? 3;
+        b.points.visible = peeking || (!hidden && !hideContext);
+        b.points.pickable = pickable;
+        b.points.material = {
+          pointSize: basePointSize + (bodyState === 2 ? 0.8 : bodyState === 1 ? 0.4 : 0),
+          opacity: peeking ? 0.85 : pcOpacity,
+          lineHidden: ghost ? 0.15 : 0,
+        };
+      }
       // Body picks use the same native edge centerlines as the normal display.
-      // Keep the surface outline for contact warnings and active hidden/ghost peek.
-      b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : null;
+      // Keep the surface outline for contact warnings, active hidden/ghost peek, and non-faded step connection partners.
+      const connBase = !peeking && !isolated && !this.contactLinks.has(BASE) && bodyState === 0 && this.connectionBase;
+      b.surface.outline = peeking ? ACCENT : lineOnly || isolated ? null : contactBase ? CONTACT_COLOR : connBase ? ACCENT : null;
       const moved = t ?? translation(offset ?? [0, 0, 0]);
       b.surface.transform = moved;
       if (b.analysisSurface) {
@@ -899,13 +954,13 @@ export class GpuRenderer implements ViewRenderer {
         b.analysisSurface.transform = moved;
       }
       if (b.edges) b.edges.transform = moved;
+      if (b.points) b.points.transform = moved;
       for (let i = 0; i < b.highlights.length; i++) b.highlights[i].transform = moved;
       // (Its hatch on the exact section's cut, G19.3/4: moved with it, faint when it is.)
       const hatch = this.hatchLines.get(bi);
       if (hatch) { hatch.transform = moved; hatch.visible = !hidden && !hideContext && !wireContext && !lineOnly; hatch.material = { opacity: bodyHatchOpacity(ghost, fadeContext) }; }
       const edgeStyle = { lineOver: mode === 'wireframe' || peeking || wireContext, lineDash: null, lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
-      const bodyState = bodyHighlightLevel(view, bi, this.contactLinks);
-      if (b.edges) { b.edges.material = { color: peeking ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || (this.settings ? this.settings.environment.edges : true))); }
+      if (b.edges) { b.edges.material = { color: peeking || connBase ? ACCENT : bodyState === 2 ? this.theme.selection : bodyState === 1 ? this.theme.selectionHover : this.theme.edge, lineWidth: peeking ? SELECTION_EDGE_WIDTH : bodyState === 2 ? SELECTION_EDGE_WIDTH : connBase ? 2.6 : bodyState === 1 ? 2.2 : 1.2, opacity: peeking ? EDGE_OPACITY : bodyEdgeOpacity(ghost, isolated, isolationMode), ...edgeStyle }; b.edges.pickable = pickable; b.edges.visible = peeking || (!hidden && !hideContext && (wireContext || bodyState > 0 || connBase || (this.settings ? this.settings.environment.edges : true))); }
       for (let i = 0; i < b.highlights.length; i++) { const highlight = b.highlights[i]; highlight.material = edgeStyle; highlight.visible = !hidden && !isolated; }
     });
     const nextIsolation = view.isolatedInstances?.length ? view.isolatedInstances : null;
@@ -1095,6 +1150,7 @@ export class GpuRenderer implements ViewRenderer {
     for (const b of this.bodies) {
       const r = T.recordOf(b) ?? T.recordNew(b, b.result.key);
       this.countMeshes(r, b.surface, b.edges, b.highlights);
+      if (b.points) T.addMesh(r, costs.get(b.points));
       if (b.analysisSurface) T.addMesh(r, costs.get(b.analysisSurface));
     }
     for (const it of this.instances) {
@@ -1244,8 +1300,16 @@ export class GpuRenderer implements ViewRenderer {
 
   private syncCameraToViewer(camera: OrbitCamera, w = this.canvas.clientWidth, h = this.canvas.clientHeight): void {
     camera.aspect = w / Math.max(1, h);
-    const { eye, up } = camera.basis();
-    const tilted = Math.hypot(up[0], up[1]) > 1e-4 || up[2] < 0.999;
+    const { eye, forward, right, up } = camera.basis();
+    // Normal unrolled upright Z-up views (including pitched 3D iso and top/bottom presets) keep world [0, 0, 1]
+    // so Viewer.grid draws the procedural XY ground plane. Only switch to view-space up and the 3D ground mesh
+    // when the horizon is rolled, the camera is upside down, or forward aligns with the Z pole.
+    const tilted =
+      Math.abs(camera.roll ?? 0) > 1e-4 ||
+      Math.abs(right[2]) > 1e-4 ||
+      up[2] <= 0 ||
+      Math.hypot(forward[0], forward[1]) <= 1e-5;
+    const farTarget = Math.max(Math.abs(camera.target[0]), Math.abs(camera.target[1]), Math.abs(camera.target[2])) >= 65536;
     this.tiltedUpActive = tilted;
     Object.assign(this.viewer.camera, {
       position: eye,
@@ -1254,14 +1318,23 @@ export class GpuRenderer implements ViewRenderer {
       fovY: (camera.fovY * 180) / Math.PI,
       projection: camera.ortho ? 'orthographic' : 'perspective',
     });
-    if (tilted) {
-      if (this.viewer.grid.visible) this.viewer.grid.visible = false;
-      const show = this.desiredGridVisible;
+    const grid = this.viewer.grid;
+    const show = Boolean(this.desiredGridVisible);
+    if (tilted && !farTarget) {
+      if (grid?.visible) grid.visible = false;
       const gridMeshes = show ? this.ensureTiltedGroundGrid() : this.tiltedGroundGrid;
-      if (gridMeshes) for (const m of gridMeshes) m.visible = show;
+      if (gridMeshes) for (const m of gridMeshes) if (m.visible !== show) m.visible = show;
     } else {
-      if (this.viewer.grid.visible !== this.desiredGridVisible) this.viewer.grid.visible = this.desiredGridVisible;
-      if (this.tiltedGroundGrid) for (const m of this.tiltedGroundGrid) m.visible = false;
+      if (grid && grid.visible !== show) grid.visible = show;
+      if (this.tiltedGroundGrid) {
+        if (farTarget) {
+          // Remove world-origin grid meshes when target is far from origin so relative-raster precision stays active.
+          for (const m of this.tiltedGroundGrid) { m.remove(); m.geometry.dispose(); }
+          this.tiltedGroundGrid = null;
+        } else {
+          for (const m of this.tiltedGroundGrid) if (m.visible) m.visible = false;
+        }
+      }
     }
   }
 
@@ -1287,7 +1360,9 @@ export class GpuRenderer implements ViewRenderer {
     const c = this.clip && { ...this.clip.planes[0], planes: this.clip.planes, bodies: this.clip.bodies, cutout: !!this.clip.cutout };
     for (const [index, body] of this.bodies.entries()) {
       if (visibleOnly && this.view?.hiddenBodies?.has(index)) continue;
-      const box = visibleOnly ? (body.analysisSurface ?? body.surface).bounds : body.result.mesh.bounds;
+      const box = visibleOnly
+        ? ((body.points ?? body.analysisSurface ?? body.surface).bounds ?? body.result.mesh.bounds)
+        : body.result.mesh.bounds;
       const kept = c?.bodies ? clipBox(box, c) : box;
       if (kept) growBounds(min, max, kept);
     }
@@ -1375,6 +1450,125 @@ export class GpuRenderer implements ViewRenderer {
     this.applyClip(); this.viewer.requestRender();
   }
 
+  /** Render parametric Reference Canvases as textured quads in world plane coordinates. */
+  setCanvases(canvases: readonly CanvasVisual[] | null): void {
+    const nextList = canvases ?? [];
+    if (nextList.length === 0 && this.canvasEntries.length === 0) return;
+    const oldById = new Map<string, (typeof this.canvasEntries)[number]>();
+    for (const e of this.canvasEntries) oldById.set(e.id, e);
+    const kept: (typeof this.canvasEntries) = [];
+
+    for (const c of nextList) {
+      const texKey = `${c.blob}:${c.mimeType}`;
+      // Opacity stays strictly < 1 so unlit surface rendering enters the blended transparency pass (supports PNG/SVG alpha).
+      const effOpacity = Math.min(0.999, Math.max(0.01, c.opacity));
+      const tex = this.canvasTextureFor(c, texKey);
+      const borderColor = c.selected ? '#4ea6ff' : '#7b8aa0';
+      const borderOpacity = c.selected ? 0.92 : 0.45;
+      const borderWidth = c.selected ? 1.8 : 1.0;
+
+      const existing = oldById.get(c.id);
+      if (existing && sameCanvasGeometry(existing.geom, c)) {
+        oldById.delete(c.id);
+        existing.texKey = texKey;
+        existing.opacity = effOpacity;
+        existing.mesh.material = tex
+          ? { color: '#ffffff', unlit: true, doubleSided: true, opacity: effOpacity, map: tex }
+          : { color: '#dce4ef', unlit: true, doubleSided: true, opacity: effOpacity * 0.3 };
+        existing.outline.material = { color: borderColor, unlit: true, lineWidth: borderWidth, opacity: borderOpacity };
+        kept.push(existing);
+        continue;
+      }
+
+      const quad = canvasWorldQuad(
+        {
+          id: c.id,
+          name: c.id,
+          blob: c.blob,
+          mimeType: c.mimeType,
+          widthPx: c.widthPx,
+          heightPx: c.heightPx,
+          plane: c.resolvedPlane,
+          offsetX: c.offsetX,
+          offsetY: c.offsetY,
+          rotationDeg: c.rotationDeg,
+          scale: c.scale,
+          flipX: c.flipX,
+          flipY: c.flipY,
+          opacity: c.opacity,
+        },
+        c.resolvedPlane,
+      );
+      const positions = new Float32Array([
+        ...quad.topLeft,
+        ...quad.topRight,
+        ...quad.bottomRight,
+        ...quad.bottomLeft,
+      ]);
+      const normals = new Float32Array([
+        ...quad.normal,
+        ...quad.normal,
+        ...quad.normal,
+        ...quad.normal,
+      ]);
+      const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+      const indices = new Uint32Array([0, 3, 2, 0, 2, 1]);
+      const opts = { pickable: false, castShadow: false, receiveShadow: false, bounded: false, clipped: false } as const;
+      const mesh = this.viewer.add(
+        { positions, normals, uvs, indices, topology: 'triangles' },
+        {
+          ...opts,
+          name: `ref-canvas-${c.id}`,
+          material: tex
+            ? { color: '#ffffff', unlit: true, doubleSided: true, opacity: effOpacity, map: tex }
+            : { color: '#dce4ef', unlit: true, doubleSided: true, opacity: effOpacity * 0.3 },
+        },
+      );
+      mesh.pickTransparent = true;
+      const outlinePos = new Float32Array([
+        ...quad.topLeft, ...quad.topRight,
+        ...quad.topRight, ...quad.bottomRight,
+        ...quad.bottomRight, ...quad.bottomLeft,
+        ...quad.bottomLeft, ...quad.topLeft,
+      ]);
+      const outline = this.viewer.add(
+        { positions: outlinePos, indices: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7]), topology: 'lines' },
+        { ...opts, name: `ref-canvas-border-${c.id}`, material: { color: borderColor, unlit: true, lineWidth: borderWidth, opacity: borderOpacity } },
+      );
+      outline.pickTransparent = true;
+      kept.push({ id: c.id, geom: captureCanvasGeometry(c), texKey, opacity: effOpacity, mesh, outline });
+    }
+
+    for (const stale of oldById.values()) {
+      stale.mesh.remove();
+      stale.mesh.geometry.dispose();
+      stale.outline.remove();
+      stale.outline.geometry.dispose();
+    }
+    this.canvasEntries = kept;
+    this.viewer.requestRender();
+  }
+
+  private canvasTextureFor(c: CanvasVisual, texKey: string): ImageTexture | null {
+    if (this.canvasTextures.has(texKey)) return this.canvasTextures.get(texKey) ?? null;
+    const raw = getBlob(c.blob);
+    if (!(raw instanceof Uint8Array)) return null;
+    this.canvasTextures.set(texKey, null);
+    void loadCanvasRaster(c.blob, raw, c.mimeType).then(raster => {
+      if (this.disposed) return;
+      const tex = this.viewer.createTexture(raster.source);
+      this.canvasTextures.set(texKey, tex);
+      let updated = false;
+      for (const entry of this.canvasEntries) {
+        if (entry.texKey !== texKey) continue;
+        entry.mesh.material = { color: '#ffffff', unlit: true, doubleSided: true, opacity: entry.opacity, map: tex };
+        updated = true;
+      }
+      if (updated) this.viewer.requestRender();
+    }).catch(() => { /* invalid image bytes: keep fallback wireframe quad without throwing */ });
+    return null;
+  }
+
   /** Direct geometry: surfaces as two-sided meshes, curves as lines; the selected ones outlined with their control nets. */
   setDirect(items: DirectDisplay[], selected: readonly string[]): void {
     for (const d of this.direct) { d.mesh.remove(); d.mesh.geometry.dispose(); }
@@ -1444,6 +1638,23 @@ export class GpuRenderer implements ViewRenderer {
     if (sameStringSet(next, this.contactLinks)) return;
     this.contactLinks = next;
     if (this.view) this.setState(this.view);
+    this.paintInstances(); this.viewer.requestRender();
+  }
+
+  /** Assembly Steps: visible mate partner bodies and base outlined in amber ACCENT (read-only overlay). */
+  setConnectionHighlights(highlights: { instances: readonly string[]; base?: boolean } | null): void {
+    const nextInstances = highlights?.instances ?? [];
+    const nextBase = !!highlights?.base;
+    const sameInstances = nextInstances.length === this.connectionInstanceIds.length && nextInstances.every((v, i) => v === this.connectionInstanceIds[i]);
+    if (sameInstances && nextBase === this.connectionBase) return;
+    const baseChanged = nextBase !== this.connectionBase;
+    this.connectionInstanceIds = [...nextInstances];
+    this.connectionBodies = parseInstanceSelection(nextInstances);
+    this.connectionBase = nextBase;
+    if (baseChanged && this.view) {
+      for (const b of this.bodies) b.state = null;
+      this.setState(this.view);
+    }
     this.paintInstances(); this.viewer.requestRender();
   }
 
@@ -1551,13 +1762,16 @@ export class GpuRenderer implements ViewRenderer {
       const hideContext = faded && isolationMode === 'hide';
       const fadeContext = faded && isolationMode === 'ghost';
       // (A nested part of a sub-assembly lights only its own bodies; `sourceBodies`: a section's cut bodies by their source.)
-      const sourceBodies = instanceLit(this.litBodies, it.id) ? this.lastItems.find(x => x.id === it.id)?.sourceBodies : undefined;
+      const sourceBodies = instanceLit(this.litBodies, it.id) || instanceLit(this.connectionBodies, it.id)
+        ? this.lastItems.find(x => x.id === it.id)?.sourceBodies : undefined;
       const look = r ? appearanceOf(r, 'inst:' + it.id) : null;
       it.surfaces.forEach((m, bi) => {
         const tiles = this.instanceTiles.get(m) ?? {}; this.instanceTiles.set(m, tiles);
         const dm = this.instanceMeshes.get(it.id)?.[bi], shared = it.sharing[bi];
         const mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost, customOpacity = mine?.opacity;
         const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
+        const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
+        const partnerLit = !peeking && !faded && !ghost && !selected && !this.contactLinks.has(it.id) && instanceBodyLit(this.connectionBodies, it.id, bi, sourceBodies);
         const lookOpacity = look ? look.opacity : 1;
         const baseOpacity = customOpacity !== undefined
           ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
@@ -1570,7 +1784,7 @@ export class GpuRenderer implements ViewRenderer {
         // Faded line-only / wireframe / hide context never acts as a solid occluder in front of isolated focus.
         m.visible = peeking || (!hidden && !hideContext && !wireContext && !(fadeContext && lineOnly));
         m.material = { colorWrite: !lineOnly, opacity: peeking ? 0.42 : bodySurfaceOpacity(baseOpacity, mode, ghost, fadeContext, customOpacity === undefined) };
-        m.outline = peeking ? ACCENT : lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
+        m.outline = peeking || partnerLit ? ACCENT : lineOnly || faded ? null : this.contactLinks.has(it.id) ? CONTACT_COLOR : null;
         // Face colours as the bodies' (paint): the base, picked faces mixed with the accent.
         const mesh = this.instanceMeshes.get(it.id)?.[bi];
         if (!mesh) return;
@@ -1637,10 +1851,11 @@ export class GpuRenderer implements ViewRenderer {
         const bi = it.edgeBody[k], mine = it.looks[bi], hidden = !!mine?.hidden, ghost = !!mine?.ghost;
         const peeking = peek?.kind === 'instance-body' && peek.instanceId === it.id && peek.bodyIndex === bi;
         const selected = !faded && !ghost && !this.contactLinks.has(it.id) && instanceBodyLit(this.litBodies, it.id, bi, sourceBodies);
+        const partnerLit = !peeking && !faded && !ghost && !selected && !this.contactLinks.has(it.id) && instanceBodyLit(this.connectionBodies, it.id, bi, sourceBodies);
         const edgeOpacity = peeking ? EDGE_OPACITY : wireContext ? ISOLATION_WIREFRAME_EDGE_OPACITY : fadeContext ? FADED : ghost ? GHOST_OPACITY : 1;
-        e.material = { color: peeking ? ACCENT : selected ? this.theme.selection : this.theme.edge, lineWidth: peeking || selected ? SELECTION_EDGE_WIDTH : 1.2, opacity: edgeOpacity, ...edgeStyle, lineOver: edgeStyle.lineOver || peeking || wireContext };
+        e.material = { color: peeking || partnerLit ? ACCENT : selected ? this.theme.selection : this.theme.edge, lineWidth: peeking || selected ? SELECTION_EDGE_WIDTH : partnerLit ? 2.6 : 1.2, opacity: edgeOpacity, ...edgeStyle, lineOver: edgeStyle.lineOver || peeking || wireContext };
         e.pickable = false;
-        e.visible = peeking || (!hidden && !hideContext && (wireContext || selected || (env ? env.edges : true)));
+        e.visible = peeking || (!hidden && !hideContext && (wireContext || selected || partnerLit || (env ? env.edges : true)));
       });
       // Cosmetic thread rings are not native CAD edges.
       if (it.threads) { it.threads.material = { color: this.theme.edge, opacity: hideContext ? 0 : instanceThreadOpacity(fadeContext) }; it.threads.visible = !lineOnly && !hideContext && !wireContext; }
@@ -1715,7 +1930,17 @@ export class GpuRenderer implements ViewRenderer {
     }
   }
 
-  dispose(): void { this.recovery.dispose(); this.setPrintDisplay(null); this.setCamDisplay(null); this.setAnnotationDrawings(null); this.viewer.dispose(); }
+  dispose(): void {
+    this.disposed = true;
+    this.recovery.dispose();
+    this.setPrintDisplay(null);
+    this.setCamDisplay(null);
+    this.setAnnotationDrawings(null);
+    this.setPcbDrawings(null);
+    this.setCanvases(null);
+    this.canvasTextures.clear();
+    this.viewer.dispose();
+  }
 }
 
 /** Texture coordinates by box projection: each vertex across the body's box on its face's two other axes. */

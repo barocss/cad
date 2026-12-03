@@ -40,3 +40,23 @@ test('collision rename follows only newly authored detail references',()=>{
  assert.equal(next.details?.find(d=>d.id==='C')?.view,'section:B');
  assert.equal(next.details?.find(d=>d.id==='E')?.view,`section:${section.id}`);
 });
+
+test('changing or removing a section referenced by a frame or child detail is refused with its ownership code', () => {
+ const withFrame: DrawingSettings = {
+   ...defaultDrawing(),
+   sections: [{ id: 'B', view: 'front', at: 16 }],
+   frames: [{ id: 'f1', view: 'section:B', place: [10, 10], characteristic: 'flatness', value: 0.1, datums: [] }],
+ };
+ const withDetail: DrawingSettings = {
+   ...defaultDrawing(),
+   sections: [{ id: 'B', view: 'front', at: 16 }],
+   details: [{ id: 'C', view: 'section:B', center: [32, 4], radius: 4 }],
+ };
+ for (const [settings, removeCode] of [[withFrame, /DRAWING_SECTION_REFERENCES/], [withDetail, /DRAWING_DETAIL_PARENT/]] as const) {
+   const before = structuredClone(settings);
+   assert.throws(() => withManufacturingDrawing(settings, { sections: [{ id: 'B', view: 'front', at: 20 }] }), /DRAWING_SECTION_REFERENCES/);
+   assert.throws(() => withManufacturingDrawing(settings, { sections: [{ id: 'B', view: 'top', at: 16 }] }), /DRAWING_SECTION_REFERENCES/);
+   assert.throws(() => withManufacturingDrawing(settings, { sections: [] }), removeCode);
+   assert.deepEqual(settings, before);
+ }
+});

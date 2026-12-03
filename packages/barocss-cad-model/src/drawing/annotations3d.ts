@@ -7,7 +7,7 @@
 // persistent edge names (a placed part's `<inst>/` kept) with their 3D points. Ids are the sheet items'. The glyph
 // builders the sheet uses are given in plane coordinates too (`frameGlyph`, `weldGlyph`), one source for both.
 import { datumAnchor } from './datums';
-import { datumTargetConflicts, resolveDatumTarget, type DatumTargetArea, type DatumTargetFailureCode, type DatumTargetKind } from './datumTargets';
+import { resolveDatumTarget, sheetDatumTargetConflicts, type DatumTargetArea, type DatumTargetFailureCode, type DatumTargetKind } from './datumTargets';
 import { ambiguousFrameDimensions, ambiguousFrameMessage, zonePrefix, type Characteristic, type MaterialModifier } from './controls';
 import type { BrepProjection } from '@barocss/cad';
 import type { Resolved } from './dimensions';
@@ -68,7 +68,7 @@ const dirOf = (p: AnnotationPlane, d: readonly number[]): Vec3 => z0(add3(add3([
 export function modelAnnotations(i: AnnotationInputs): ModelAnnotations {
   const items: ModelAnnotation[] = [], left: ModelAnnotations['left'] = [];
   for (const d of i.settings.datums ?? []) if (d.face && !datumAnchor(i.views, d)) left.push({ id: d.id, why: 'its face has no unique current boundary anchor' });
-  const targetConflicts = datumTargetConflicts(i.settings.datumTargets ?? []), omittedTargets = new Set<string>();
+  const targetConflicts = sheetDatumTargetConflicts(i.settings.datumTargets, i.settings.sheetContext?.allDatumTargets), omittedTargets = new Set<string>();
   for (const d of i.settings.datumTargets ?? []) {
     const result = targetConflicts.has(d) ? { ok: false as const, code: 'DATUM_TARGET_DUPLICATE' as const, reason: 'The datum target id or letter-number is defined more than once.' } : resolveDatumTarget(i.views[d.view], d);
     if (!result.ok) { left.push({ id: d.id, code: result.code, why: result.reason }); omittedTargets.add(d.id); }

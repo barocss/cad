@@ -15,7 +15,7 @@ import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
 import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type GearMesh, type ModelNode } from '../doc/nodeTypes';
-import { resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
+import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
   offsetFaceNodeProblem, priorLinearFeaturePatternProblem, rectangularFeaturePatternProblem,
   featurePatternTargetProblem, cylindricalWrapNodeProblem, bandSurfaceNodeProblem,
@@ -29,7 +29,9 @@ import type { CentreRef, DimPoint, DrawingDimension } from '../doc/drawingTypes'
 import { bodyKeyFor, bodyNodeOf, featureId, nextSerial, nodesOfName, renameFeatureIds, serialOf } from '../doc/ids';
 import { renumber } from '../doc/renumber';
 import { checkBearingHousingRef } from '../engine/bearingContext';
+import { remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { firstProblem, isRefusal, refusal } from '../engine/refusal';
+import { shellNodeFieldsProblem } from '../engine/shellCornerPolicy';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import {
@@ -101,6 +103,7 @@ const SPECS: Record<string, Spec> = {
   'lip-groove': { parent: 'ref', face: 'text', lipHeight: 'dim', lipThickness: 'dim', 'clearance?': 'dim', 'side?': 'enum:outer|inner', 'mode?': 'enum:lip|groove' },
   'snap-fit': { parent: 'ref', face: 'text', position: 'dim2', 'direction?': 'num', baseThickness: 'dim', tipThickness: 'dim', beamLength: 'dim', width: 'dim', hookUndercut: 'dim', 'entryAngle?': 'num', 'retentionAngle?': 'num' },
   vent: { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', pattern: 'enum:linear|honeycomb|radial', 'rimWidth?': 'dim', sparWidth: 'dim', slotWidth: 'dim', 'depth?': 'dim', 'angle?': 'num', 'spokeCount?': 'num' },
+  'cell-grid': { parent: 'ref', face: 'text', mode: 'enum:raised|cut', cellShape: 'enum:diamond|hex|square|circle', 'pitch?': 'dim', 'cellSize?': 'dim', 'wallWidth?': 'dim', 'ribWidth?': 'dim', 'depth?': 'dim', 'through?': 'bool', 'draft?': 'num', 'margin?': 'dim', 'angle?': 'num', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', 'maxCells?': 'num' },
   'offset-face': { parent: 'ref', faces: 'names1', 'distance?': 'num', 'target?': 'any' },
   'cylindrical-wrap': { parent: 'ref', faces: 'names1', rectangle: 'any', height: 'dim' },
   'project-curve': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'curves?': 'any', mode: 'enum:along-direction|closest-point', 'direction?': 'vec3', 'trimToFace?': 'bool', 'name?': 'text' },
@@ -118,6 +121,7 @@ const SPECS: Record<string, Spec> = {
   sew: { names: 'any', surfaces: 'any', 'tolerance?': 'num' },
   thicken: { name: 'text', surface: 'any', thickness: 'dim', 'side?': 'enum:normal|reverse|both', 'mode?': 'enum:sampled|exact-planar|exact-cylinder' },
   shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
+  'shell-corner': { version: 'num', parent: 'ref', thickness: 'dim', open: 'names', join: 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
   draft: { parent: 'ref', faces: 'names1', angle: 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
@@ -136,9 +140,10 @@ const SPECS: Record<string, Spec> = {
   // (R12.1, D116: sheet metal, its rules on each feature.)
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
   'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
-  'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any' },
+  'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any', 'cornerOverlap?': 'enum:butt|partial|full', 'cornerGap?': 'dim', 'gap?': 'dim', 'overlapRatio?': 'num' },
   'sheet-path-flange': { 'parent?': 'ref', 'edges?': 'names1', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', 'plane?': 'plane', 'side?': 'enum:left|right', 'direction?': 'enum:up|down', 'width?': 'dim', 'height?': 'dim', 'length?': 'dim', 'angle?': 'num', 'angleDegrees?': 'num', 'thickness?': 'dim', 'bendRadius?': 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside' },
   'sheet-bead': { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', width: 'dim', depth: 'dim', 'draftAngle?': 'num', 'filletRadius?': 'dim', 'endCondition?': 'enum:rounded|lance|flat', 'direction?': 'enum:up|down' },
+  'sheet-perforate': { parent: 'ref', face: 'text', 'boundarySketch?': 'sketch', 'sketch?': 'sketch', 'profiles?': 'any', 'plane?': 'plane', pattern: 'enum:hex|round|square|slotted', holeSize: 'dim', 'slotLength?': 'dim', pitch: 'dim', 'pitchY?': 'dim', 'margin?': 'dim', 'bendMargin?': 'dim', 'angleDegrees?': 'num' },
   'tab-and-slot': { plateA: 'ref', edges: 'names1', plateB: 'ref', faces: 'names1', length: 'dim', height: 'dim', 'count?': 'count', 'pitch?': 'dim', 'edgeOffset?': 'num', 'clearance?': 'num', 'through?': 'bool', 'slotDepth?': 'dim' },
   'finger-joint': { plateA: 'ref', plateB: 'ref', 'fingerCount?': 'count', 'fingerWidth?': 'dim', 'clearance?': 'num', 'startWithTab?': 'bool' },
   dogbone: { parent: 'ref', 'edges?': 'names', 'faces?': 'names', bitDiameter: 'dim', 'style?': 'enum:classic-dogbone|t-bone|minimal', 'flip?': 'bool' },
@@ -240,7 +245,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (!isObj(node)) return 'A feature is an object with a "kind".';
   const ctx: CheckContext = { libraryIds: new Set(sections.map(r => r.id)), parts };
   const kind = String(node.kind);
-  if (kind === 'import' || kind === 'mesh') return 'STEP, STL and OBJ files are opened from a file, not written in chat.';
+  if (kind === 'import' || kind === 'mesh' || kind === 'point-cloud') return 'STEP, STL, OBJ and point cloud files are opened from a file, not written in chat.';
   let spec: Spec;
   if (kind === 'sketch') {
     const p = PROFILE[String(node.profile)];
@@ -325,6 +330,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'sew') return sewNodeProblem(node);
   if (kind === 'thicken') return thickenNodeProblem(node, parameters);
   if (kind === 'text') return textNodeProblem(node, parameters);
+  if (kind === 'shell' || kind === 'shell-corner') return shellNodeFieldsProblem(node);
   if (kind === 'offset-face') return offsetFaceNodeProblem(node, nodes.length);
   if (kind === 'transform-face') {
     if (node.mode === 'translate' && node.offset === undefined) return 'transform-face.offset: required for translate mode.';
@@ -682,7 +688,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'sheet-path-flange' && node.edges) return withExtras({ ...node, edges: node.edges.map(r) });
   if (node.kind === 'tab-and-slot') return withExtras({ ...node, edges: [r(node.edges[0])], faces: [r(node.faces[0])] });
   if (node.kind === 'dogbone') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}), ...(node.faces ? { faces: node.faces.map(r) } : {}) });
-  if (node.kind === 'shell') return withExtras({ ...node, open: node.open.map(r) });
+  if (node.kind === 'shell' || node.kind === 'shell-corner') return withExtras({ ...node, open: node.open.map(r) });
   if (node.kind === 'shell-walls') return withExtras({
     ...node,
     opening: node.opening === null ? null : r(node.opening),
@@ -713,7 +719,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'ruled-surface') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}), ...(node.referenceFace ? { referenceFace: r(node.referenceFace) } : {}) });
   if (node.kind === 'extend-surface') return withExtras({ ...node, ...(node.edges ? { edges: node.edges.map(r) } : {}) });
   if (node.kind === 'hole' && node.face !== undefined) return withExtras({ ...node, face: r(node.face) });
-  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face' || node.kind === 'sheet-bead') return withExtras({ ...node, face: r(node.face) });
+  if (node.kind === 'keyway' || node.kind === 'oring-gland' || node.kind === 'connector-opening' || node.kind === 'face-thread' || node.kind === 'blind-drill-hole' || node.kind === 'split-face' || node.kind === 'sheet-bead' || node.kind === 'sheet-perforate' || node.kind === 'vent' || node.kind === 'cell-grid') return withExtras({ ...node, face: r(node.face) });
   return withExtras(node);
 }
 /** The persistent names a node is built on. */
@@ -723,7 +729,7 @@ const named = (n: ModelNode): readonly string[] => n.kind === 'plane-along-path'
   : n.kind === 'three-point-plane' ? n.points.flatMap(p => p.kind === 'edge-end' ? [p.edge] : [])
   : n.kind === 'midplane' ? [...(n.a.kind === 'face' ? n.a.faces : []), ...(n.b.kind === 'face' ? n.b.faces : [])]
   : n.kind === 'draft' && n.hingeEdge !== undefined ? [...n.faces, n.hingeEdge]
-  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' ? [n.face] : [];
+  : n.kind === 'band-surface' ? [...n.a.edges, ...n.b.edges] : n.kind === 'surface-patch' ? (n.sides ?? []).flatMap(s => s.edges) : (n.kind === 'ruled-surface' || n.kind === 'extend-surface') && n.edges ? n.edges : n.kind === 'tab-and-slot' ? [...n.edges, ...n.faces] : n.kind === 'dogbone' ? [...(n.edges ?? []), ...(n.faces ?? [])] : n.kind === 'sheet-path-flange' ? (n.edges ?? []) : n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'sheet-flange' || n.kind === 'sheet-corner-relief' ? n.edges : n.kind === 'shell' || n.kind === 'shell-corner' ? n.open : n.kind === 'shell-walls' ? [...[n.opening, n.secondOpening, n.thirdOpening, n.fourthOpening].filter((f): f is string => typeof f === 'string'), ...Object.keys(n.walls)] : n.kind === 'draft' || n.kind === 'full-round' || n.kind === 'face-fillet' || n.kind === 'offset-face' || n.kind === 'replace-face' || n.kind === 'delete-face' || n.kind === 'transform-face' || n.kind === 'cylindrical-wrap' || n.kind === 'project-curve' || n.kind === 'surface-emboss' || n.kind === 'text-relief' || n.kind === 'profile-relief' ? n.faces : n.kind === 'hole' && n.face !== undefined ? [n.face] : n.kind === 'keyway' || n.kind === 'oring-gland' || n.kind === 'connector-opening' || n.kind === 'face-thread' || n.kind === 'blind-drill-hole' || n.kind === 'split-face' || n.kind === 'sheet-bead' || n.kind === 'sheet-perforate' || n.kind === 'vent' || n.kind === 'cell-grid' ? [n.face] : [];
 
 /** A drawing dimension's edge names, renamed (null when one of them is gone). */
 function renameDimension(d: DrawingDimension, rename: (name: string) => string | null): DrawingDimension | null {
@@ -814,7 +820,17 @@ export function deleteFeature(doc: StudioDoc, index: number): { doc: StudioDoc; 
     if (by !== undefined) return { error: `${mateLabel(mate, k)} uses the face "${r.face}" made by feature ${by}; delete that mate first.` };
   }
   const next = kept.map(i => renumber(nodes[i], map));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: nodes,
+    afterNodes: next,
+    mapIndex: old => newIndex.get(old),
+    removed,
+  });
+  if ('error' in remappedCanvases) return { error: remappedCanvases.error };
   const out: StudioDoc = { ...doc, nodes: next };
+  if (remappedCanvases.changed && remappedCanvases.canvases !== undefined) {
+    out.canvases = remappedCanvases.canvases;
+  }
   let droppedDimensions = 0;
   if (doc.drawing) {
     const dimensions = doc.drawing.dimensions.flatMap(d => { const r = renameDimension(d, name => gone(name) !== undefined ? null : name); if (!r) droppedDimensions++; return r ? [r] : []; });
@@ -903,8 +919,17 @@ export function moveFeature(doc: StudioDoc, index: number, dir: -1 | 1): { doc: 
   for (let k = late[1] + 1; k < nodes.length; k++) order.push(k);
   const newIndex = new Map(order.map((old, k) => [old, k])), map = (old: number) => newIndex.get(old) ?? old;
   const next = order.map(old => renumber(nodes[old], map));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: nodes,
+    afterNodes: next,
+    mapIndex: old => newIndex.get(old),
+  });
+  if ('error' in remappedCanvases) return { error: remappedCanvases.error };
   // (Body looks, appearances and tracks are keyed by stable ids: nothing to move.)
-  return { doc: prefixDoc({ ...doc, nodes: next }, next.length) };
+  const out: StudioDoc = remappedCanvases.changed && remappedCanvases.canvases !== undefined
+    ? { ...doc, nodes: next, canvases: remappedCanvases.canvases }
+    : { ...doc, nodes: next };
+  return { doc: prefixDoc(out, next.length) };
 }
 
 export function deleteFeatures(doc: StudioDoc, indices: readonly number[]): { doc: StudioDoc; droppedDimensions: number } | { error: string } {
@@ -971,7 +996,22 @@ export function replaceRange(doc: StudioDoc, start: number, count: number, next:
   const shift = next.length - count, top = start + next.length - 1;
   const map = (i: number) => i < start ? i : i < start + count ? top : i + shift;
   const after = doc.nodes.slice(start + count).map(n => renumber(n, map));
-  const out: StudioDoc = { ...doc, nodes: [...doc.nodes.slice(0, start), ...next, ...after] };
+  const nextNodes = [...doc.nodes.slice(0, start), ...next, ...after];
+  const keepsSinglePlaneInPlace = count === 1 && next.length === 1 && isConstructionPlaneNode(doc.nodes[start]) && isConstructionPlaneNode(next[0]);
+  const removedInRange = keepsSinglePlaneInPlace
+    ? undefined
+    : new Set(Array.from({ length: count }, (_, j) => start + j));
+  const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
+    beforeNodes: doc.nodes,
+    afterNodes: nextNodes,
+    mapIndex: map,
+    removed: removedInRange,
+  });
+  if ('error' in remappedCanvases) throw refusal('BAD_REFERENCE', remappedCanvases.error);
+  const out: StudioDoc = { ...doc, nodes: nextNodes };
+  if (remappedCanvases.changed && remappedCanvases.canvases !== undefined) {
+    out.canvases = remappedCanvases.canvases;
+  }
   // (Looks keyed by a replaced node no longer there go to the shape's solid, as references into the range do.)
   const dropped = new Map(old.slice(Math.max(0, last), count - 1).map(id => [id, old[count - 1]]));
   if (doc.bodies && dropped.size) out.bodies = rekey(doc.bodies, new Set(), dropped);

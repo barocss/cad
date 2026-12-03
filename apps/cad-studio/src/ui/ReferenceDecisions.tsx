@@ -2,6 +2,7 @@ import { type CSSProperties, type MouseEvent } from 'react';
 import { featureLabel, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureId } from '@barocss/cad-model/engine/ids';
 import { markedReferences, referencesOf, type Problem as RefProblem } from '@barocss/cad-model/engine/references';
+import { isShellKind } from '@barocss/cad-model/engine';
 import type { ReferencePreviewOptions } from '../state/referenceDecisions';
 import type { DrawingReferenceLabel } from './DrawingWorkspace';
 import { AuditDisclosure } from './AuditDisclosure';
@@ -63,7 +64,7 @@ export function ReferenceDecisions({ doc, referenceLabels, refMarks, refProblems
     })}
     {refProblems.map(p => {
       const caption = referenceCaption(p.where, p.node), affected = affectedDimensions(p.name);
-      const drawing = referenceDimension(p.where), shell = p.node !== null && doc.nodes[p.node]?.kind === 'shell';
+      const drawing = referenceDimension(p.where), shell = p.node !== null && isShellKind(doc.nodes[p.node]?.kind);
       return <div key={'p' + p.index} role="group" aria-label={caption} style={referenceRowStyle}>
       <p style={{ margin: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{caption}<br /><span className="muted">{affected > 0 && `${affected} affected dimension(s) · `}{p.candidates.length ? 'Choose a reference' : p.reason === 'ambiguous-fillet-endpoints' ? 'Fillet endpoints cannot be matched' : p.reason === 'ambiguous-split-cap' ? 'Reference ambiguous' : 'Reference missing'}{p.node !== null ? ' · Feature held' : ''}</span></p>
       <div style={referenceActionsStyle}>

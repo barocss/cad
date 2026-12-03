@@ -65,11 +65,11 @@ export function prepareStudioFeatureCommand({ launch, evaluated, viewport, initi
   prepareFillet, join }: StudioFeatureEntry): Active {
   const { command: cmd, ctx, doc, selection } = launch;
   // Turn a head-on profile to show the direction of the pull.
-  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || ['extrude', 'thin-extrude', 'revolve', 'pipe', 'loft', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent'].includes(cmd.id)) {
+  if (cmd === ATTACHED_RIB || cmd === LINKED_INSET_EXTRUDE || ['extrude', 'thin-extrude', 'revolve', 'pipe', 'loft', 'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid'].includes(cmd.id)) {
     const [i] = pickedSketches(evaluated.nodes, selection.sketches), face = cmd.id === 'extrude' || cmd.id === 'thin-extrude' ? extrudeProfile(ctx) : null;
     const pickedFace = selection.faces.length === 1 ? ctx.bodies[selection.faces[0].body]?.mesh.faces[selection.faces[0].face] : null;
     const normal = cmd === ATTACHED_RIB ? ribAttachment(ctx)?.attachment.d
-      : ['mounting-boss', 'lip-groove', 'snap-fit', 'vent'].includes(cmd.id) ? pickedFace?.normal ?? null
+      : ['mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid'].includes(cmd.id) ? pickedFace?.normal ?? null
       : face ? planeOf(face.node).normal
       : i !== undefined
         ? planeOf(evaluated.nodes[i]?.kind === 'fit-mesh-section' ? resolveFitMeshSectionSketch(evaluated, i) : evaluated.nodes[i] as SketchNode).normal

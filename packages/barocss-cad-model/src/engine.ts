@@ -3,7 +3,9 @@ export * from './engine/evaluate';
 export { evaluationKey } from './engine/evalMemo';
 export { meshToStl, meshToNamedFaceAsciiStl, lumpStls } from './engine/stl';
 export * from './engine/part';
+export * from './engine/shellCornerPolicy';
 export * from './engine/mesh';
+export * from './engine/pointCloud';
 export * from './engine/references';
 export * from './engine/direct';
 export * from './engine/flatten';
@@ -25,6 +27,7 @@ export {
   usedByIndex,
   filterParametersByQuery,
   evaluateParameterExpressions,
+  expressionParameterNames,
   syncParameterDrivenExpressions,
   type ParameterReader,
   type ParameterReaderKind,
@@ -33,8 +36,26 @@ export {
   type ParameterFilterMatch,
 } from './engine/parameterUsages';
 export {
+  PARAMETER_NAME,
   setParameterExpression,
   applyParameterBatch,
 } from './engine/parameters';
+export {
+  isReservedParameterIdentifier,
+  validateInlineParameterName,
+  evaluateInlineExpression,
+  parseInlineParameterInput,
+  applyInlineParameterAssignment,
+  applyInlineParameterBatch,
+  nextDimensionSymbol,
+  singleParameterOfDim,
+  dimFromExpression,
+  type DimensionUnitKind,
+  type InlineInputErrorCode,
+  type InlineParameterAssignment,
+  type InlineInputParseResult,
+  type InlineParameterContext,
+} from './engine/inlineParameter';
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';
+export { boundsOf, bodyBounds, nativeBoundsOf, type BoundsBasis, type BoundsWithBasis } from './engine/bounds';

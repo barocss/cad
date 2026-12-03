@@ -5,7 +5,7 @@ import { readConnector, validateBallOptions, validateFastenedOptions, validateUn
 // add_part, place_part, add_mate and edit_mate write, and set_frames' write. The tools (chat/assembly.ts,
 // chat/robot.ts) and the facade's assembly (api/assemblyCore.ts) call these. After a change the assembly is solved
 // again from the placements before it, as the studio does; a refusal is thrown, coded (ASSEMBLY_CODES).
-import { emptyDoc, type PartInstance, type StudioDoc } from '../doc/types';
+import { emptyDoc, type InstanceRigidity, type PartInstance, type StudioDoc } from '../doc/types';
 import { coded, refusal, type CadModelCode } from '../engine/refusal';
 import { nextInstanceId } from './takenIds';
 import { nextMateId } from './mateIds';
@@ -14,6 +14,7 @@ import { tableOf, tablesFor } from './faces';
 import { faceOriginOf, flatOf, hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
 import { bothFixedRefusal, drivenRefusal, expandPatterns, seedMateRefusal, unsettledProblems, unsettledRefusal } from './patterns';
 import { BASE, KIND_LABEL, captureLinkHome, mateKindsOf, mateFacesOf, lockRel, mateRefusal, solveAssembly, type Mate, type MateRef, type MateKind, type PathOrientation, type ScrewHand, type Vec3 } from './mates';
+import { instanceRigidity, isFlexibleChildPart } from './flexible';
 import { readRobot, type JointTree, type RobotSettings } from '../robot/joints';
 import type { FrameSettings } from '../robot/frames';
 
@@ -52,6 +53,14 @@ export function solveDoc(doc: StudioDoc, before?: readonly PartInstance[]): { do
   return { doc: s.doc, problems: [...(s.last?.problems ?? []), ...unsettledProblems(s.doc, s.unsettled)] };
 }
 
+const sameJointValues = (a?: Readonly<Record<string, number>>, b?: Readonly<Record<string, number>>): boolean => {
+  if (a === b) return true;
+  for (const k of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+    if (Math.abs((a?.[k] ?? 0) - (b?.[k] ?? 0)) > 1e-9) return false;
+  }
+  return true;
+};
+
 /**
  * One automatic re-solve (the studio's, with its own face tables): `instances` is what to write back (null: nothing to
  * write — already settled, still pending, or a pattern that does not settle), `problems` what to show, `last` the solver's result.
@@ -60,7 +69,7 @@ export function resolved<R extends Solving & { problems: SolveProblem[]; pending
   const s = settleDoc(doc, solve), problems = [...(s.last?.problems ?? []), ...unsettledProblems(doc, s.unsettled)];
   if (s.last?.pending || s.unsettled.length) return { instances: null, problems, last: s.last };
   const was = doc.instances ?? [], now = s.doc.instances ?? [];
-  const same = was.length === now.length && now.every((i, k) => i.id === was[k].id && i.doc === was[k].doc && i.hidden === was[k].hidden && i.ghost === was[k].ghost && i.opacity === was[k].opacity && i.position.every((v, c) => Math.abs(v - was[k].position[c]) <= 1e-9) && i.rotation.every((v, c) => Math.abs(v - was[k].rotation[c]) <= 1e-9));
+  const same = was.length === now.length && now.every((i, k) => i.id === was[k].id && i.doc === was[k].doc && i.hidden === was[k].hidden && i.ghost === was[k].ghost && i.opacity === was[k].opacity && instanceRigidity(i) === instanceRigidity(was[k]) && sameJointValues(i.joints, was[k].joints) && i.position.every((v, c) => Math.abs(v - was[k].position[c]) <= 1e-9) && i.rotation.every((v, c) => Math.abs(v - was[k].rotation[c]) <= 1e-9));
   return { instances: same ? null : [...now], problems, last: s.last };
 }
 
@@ -95,9 +104,21 @@ export interface AddPartOptions {
   /** mm, and degrees about X, then Y, then Z (conventions §10.2). */
   position?: Vec3; rotation?: Vec3;
   grounded?: boolean;
+  rigidity?: InstanceRigidity;
+  flexible?: boolean;
 }
 /** An edit's result: the document, solved again, and the mates it cannot meet (each `{ mate, reason }`). */
 export interface Edited { doc: StudioDoc; problems: SolveProblem[] }
+
+function normalizedRigidityPatch(name: string, doc: StudioDoc, o: { rigidity?: InstanceRigidity; flexible?: boolean }): { rigidity?: InstanceRigidity; flexible?: boolean } {
+  if (o.rigidity === undefined && o.flexible === undefined) return {};
+  if (!doc.instances?.length) throw refusal('VALUE', `${name} is not a sub-assembly: rigidity/flexible applies only to sub-assembly occurrences.`);
+  if (o.rigidity !== undefined && o.rigidity !== 'rigid' && o.rigidity !== 'flexible') throw refusal('VALUE', `${name}: "rigidity" must be "rigid" or "flexible", not ${JSON.stringify(o.rigidity)}.`);
+  if (o.flexible !== undefined && typeof o.flexible !== 'boolean') throw refusal('VALUE', `${name}: "flexible" must be a boolean, not ${JSON.stringify(o.flexible)}.`);
+  if (o.rigidity === 'rigid' && o.flexible === true || o.rigidity === 'flexible' && o.flexible === false) throw refusal('VALUE', `${name}: rigidity (${o.rigidity}) contradicts flexible (${String(o.flexible)}).`);
+  const flex = o.rigidity !== undefined ? o.rigidity === 'flexible' : Boolean(o.flexible);
+  return { rigidity: flex ? 'flexible' : 'rigid', flexible: flex };
+}
 
 /** A root-only linked route cannot become a placed part or a part copy. Never detach it implicitly. */
 function assertPartRouteAdmission(part: StudioDoc): void {
@@ -113,8 +134,10 @@ export function addPart(doc: StudioDoc, o: AddPartOptions): Edited & { id: strin
   if (o.doc) assertPartRouteAdmission(o.doc);
   const pathProblem = o.doc && (fillPatternDocumentProblem(o.doc) ?? curvePatternDocumentProblem({ instances: [{ doc: o.doc }] }));
   if (pathProblem) throw refusal('VALUE', pathProblem);
+  const partDoc = o.doc ?? emptyDoc();
+  const rigPatch = normalizedRigidityPatch(o.name, partDoc, o);
   const instances = doc.instances ?? [], id = nextInstanceId(doc, 'p');
-  const inst: PartInstance = { id, name: o.name, doc: o.doc ?? emptyDoc(), position: o.position ?? [0, 0, 0], rotation: o.rotation ?? [0, 0, 0], ...(o.grounded ? { grounded: true } : {}) };
+  const inst: PartInstance = { id, name: o.name, doc: partDoc, position: o.position ?? [0, 0, 0], rotation: o.rotation ?? [0, 0, 0], ...(o.grounded ? { grounded: true } : {}), ...rigPatch };
   return { ...solveDoc({ ...doc, instances: [...instances, inst] }, instances), id };
 }
 
@@ -130,14 +153,19 @@ export function partCopy(doc: StudioDoc, part: string): StudioDoc {
   return { ...src, instances: undefined, mates: undefined, render: undefined, drawing: undefined, direct: undefined };
 }
 
-export interface PlacePartOptions { part: string; position?: Vec3; rotation?: Vec3; grounded?: boolean; hidden?: boolean; ghost?: boolean; opacity?: number | null; name?: string }
-/** place_part: a part's placement, name, grounding and visibility (each left out: kept), the assembly solved again. */
+export interface PlacePartOptions { part: string; position?: Vec3; rotation?: Vec3; grounded?: boolean; hidden?: boolean; ghost?: boolean; opacity?: number | null; name?: string; rigidity?: InstanceRigidity; flexible?: boolean }
+/** place_part: a part's placement, name, grounding, rigidity and visibility (each left out: kept), the assembly solved again. */
 export function placePart(doc: StudioDoc, o: PlacePartOptions): Edited {
   const instances = doc.instances ?? [], inst = instances.find(i => i.id === o.part);
   if (!inst) throw refusal('NO_PART', `No part "${o.part}"; parts: ${instances.map(i => i.id).join(', ') || 'none (the base part is fixed at the origin)'}.`);
   const driven = drivenRefusal(doc, inst.id, 'move its seed, or edit the pattern.');
   if (driven) throw driven;
-  const by = (doc.mates ?? []).filter(m => hostOf(m.b.part) === inst.id);
+  const rigPatch = normalizedRigidityPatch(`${inst.name} (${inst.id})`, inst.doc, o);
+  const by = (doc.mates ?? []).filter(m => {
+    if (hostOf(m.b.part) !== inst.id) return false;
+    const candidate = { ...inst, ...rigPatch };
+    return !isFlexibleChildPart(candidate, m.b.part);
+  });
   if (o.grounded === true && by.length) throw refusal('PART_MATED', `${by.length} mate${by.length > 1 ? 's' : ''} move ${inst.name}; delete ${by.length > 1 ? 'them' : 'it'} first, or fix the other part.`);
   let opacityField: { opacity?: number } = {};
   if (o.opacity !== undefined) {
@@ -153,7 +181,9 @@ export function placePart(doc: StudioDoc, o: PlacePartOptions): Edited {
     ...(o.grounded === undefined ? {} : { grounded: o.grounded ? true : undefined }),
     ...(o.hidden === undefined ? {} : { hidden: o.hidden ? true : undefined }),
     ...(o.ghost === undefined ? {} : { ghost: o.ghost ? true : undefined }),
+    ...rigPatch,
     ...opacityField };
+  if (rigPatch.rigidity === 'rigid') delete next.joints;
   return solveDoc({ ...doc, instances: instances.map(i => i.id === inst.id ? next : i) }, instances);
 }
 
@@ -200,7 +230,11 @@ export function addMate(doc: StudioDoc, o: AddMateOptions): Mated {
   if (hostOf(a.part) === hostOf(b.part)) throw refusal('MATE_SAME_PART', 'Both faces are on the same part; mate faces of two different parts.');
   const own = seedMateRefusal(doc, a.part, b.part);
   if (own) throw own;
-  const fixed = (p: string) => p === BASE || !!instances.find(i => i.id === hostOf(p))?.grounded;
+  const fixed = (p: string) => {
+    if (p === BASE) return true;
+    const targetInst = instances.find(i => i.id === hostOf(p));
+    return !!targetInst?.grounded && !isFlexibleChildPart(targetInst, p);
+  };
   if (fixed(b.part)) {
     if (fixed(a.part)) throw bothFixedRefusal(doc, hostOf(a.part), hostOf(b.part), 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.');
     if (kind !== 'gear' && kind !== 'rack-pinion') [a, b] = [b, a];
@@ -234,7 +268,11 @@ export function lockPart(doc: StudioDoc, o: { part: string; to: string }): Mated
   if (o.part === o.to) throw refusal('MATE_SAME_PART', 'A part is locked to another part, not to itself.');
   const driven = drivenRefusal(doc, o.part, 'it never moves for a lock; lock another part to it.') ?? seedMateRefusal(doc, o.part, o.to);
   if (driven) throw driven;
-  const fixed = (p: string) => p === BASE || !!instances.find(i => i.id === p)?.grounded;
+  const fixed = (p: string) => {
+    if (p === BASE) return true;
+    const targetInst = instances.find(i => i.id === hostOf(p));
+    return !!targetInst?.grounded && !isFlexibleChildPart(targetInst, p);
+  };
   let [a, b] = [o.to, o.part];
   if (fixed(b)) { if (fixed(a)) throw bothFixedRefusal(doc, a, b, 'MATE_BOTH_FIXED', 'Both parts are fixed (the base part and grounded parts never move): one of them must be free.'); [a, b] = [b, a]; }
   const at = (p: string) => instances.find(i => i.id === p) ?? null;

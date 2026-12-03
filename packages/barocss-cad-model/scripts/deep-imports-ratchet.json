@@ -1213,8 +1213,6 @@
       "@barocss/cad-model/engine/evaluate",
       "@barocss/cad-model/engine/exportMeshAdmission",
       "@barocss/cad-model/mould/quote",
-      "@barocss/cad-model/print/export3mf",
-      "@barocss/cad-model/print/threemf",
       "@barocss/cad-model/team/source"
     ],
     "apps/cad-studio/src/files/useStudioDocumentFiles.ts": [

@@ -6,17 +6,17 @@ export interface ModelSketchSnaps {
   bodies: readonly BodyResult[];
   hidden: ReadonlySet<number> | undefined;
   planeKey: string;
-  crossingBodies: readonly BodyResult[] | undefined;
+  crossingBodies: readonly (BodyResult | undefined)[] | undefined;
   points: SnapPoint[];
   crossings: SnapPoint[];
 }
 
-export function currentModelSketchSnaps(cache: ModelSketchSnaps | null, bodies: readonly BodyResult[], hidden: ReadonlySet<number> | undefined, planeKey: string | null, crossingBodies?: readonly BodyResult[]): boolean {
+export function currentModelSketchSnaps(cache: ModelSketchSnaps | null, bodies: readonly BodyResult[], hidden: ReadonlySet<number> | undefined, planeKey: string | null, crossingBodies?: readonly (BodyResult | undefined)[]): boolean {
   return cache !== null && cache.bodies === bodies && cache.hidden === hidden && cache.planeKey === planeKey && cache.crossingBodies === crossingBodies;
 }
 
 /** The viewport supplies a new hidden-index set when it changes the visible bodies. */
-export function modelSketchSnaps(cache: ModelSketchSnaps | null, bodies: readonly BodyResult[], hidden: ReadonlySet<number> | undefined, plane: SketchPlane, crossingBodies?: readonly BodyResult[]): ModelSketchSnaps {
+export function modelSketchSnaps(cache: ModelSketchSnaps | null, bodies: readonly BodyResult[], hidden: ReadonlySet<number> | undefined, plane: SketchPlane, crossingBodies?: readonly (BodyResult | undefined)[]): ModelSketchSnaps {
   const planeKey = JSON.stringify(plane);
   if (cache && currentModelSketchSnaps(cache, bodies, hidden, planeKey, crossingBodies)) return cache;
   const visible = bodies.flatMap((body, index) => hidden?.has(index) ? [] : [body.mesh]);

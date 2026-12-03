@@ -11,13 +11,18 @@ import { isDefaultPlane, toLocal, toWorld } from '@barocss/cad-model/sketch/plan
 import { arcOf, sampleOutline, sampleSlot, type P2 } from '@barocss/cad-model/sketch/profile';
 import { hvOf, isSettled, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
 import type { SplineDef } from '@barocss/cad-model/sketch/spline';
+import { isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
+import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
+import { hasActiveExpressionEditor } from '../app/expressionReferenceBridge';
 import { drivingKeys, sketchMarks, type MarkHandlers } from '../ui/SketchMarks';
 import { InlineSketchDimension } from '../ui/InlineSketchDimension';
 import type { ScreenBox } from '../ui/sketchConstraintMarkLayout';
 import type { OrbitCamera } from './camera';
 import type { DragTrimPreview } from './dragTrimStroke';
 import type { CircleChordDraft } from '../sketch/useCircleFromChord';
+import type { SketchAlignmentResult } from '../sketch/sketchAlignmentGuides';
+import { AlignmentGuideMarks } from './AlignmentGuideMarks';
 import { CircleChordMarks } from './CircleChordMarks';
 import type { PathGapDraft } from '../sketch/usePathGap';
 import type { OverlaidLine } from '../sketch/overlaidLines';
@@ -50,6 +55,7 @@ export interface SketchOverlayDraft {
   hover?: SketchViewportPick | null;
   bandHover?: number | null;
   snap?: SnapPoint | null;
+  alignment?: SketchAlignmentResult | null;
   extension?: boolean;
   trim?: { kind: 'trim' | 'extend' | 'split'; points: P2[]; owner: SketchState; gap?: PathGapDraft; ends?: [P2, P2] } | null;
 }
@@ -95,15 +101,19 @@ interface SketchOverlayInputs {
   picking: boolean;
   cutting: boolean;
   banding: boolean;
+  pointDragging?: boolean;
   dimensions: MarkHandlers;
   parameters?: Readonly<Record<string, number>>;
+  doc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
+  extraParameters?: Readonly<Record<string, number>>;
+  extraExpressions?: Readonly<Record<string, string>>;
   lengthLabelLayout: SketchLengthLabelLayout;
   items: ReactNode[];
 }
 
 /** Add the active sketch's SVG marks and return its separate HTML dimension editor. */
 export function drawSketchOverlay({
-  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, dimensions, parameters = {}, lengthLabelLayout, items,
+  sk, shape, cam, w, h, rail, dimensionArea, draft, bezierPoles, ellipse, centreArc, extensionGuide, pathGap, circleChord, overlaidLine, openEnds, dragTrim, inspected, constraintComparison, cornerPreview, bandCache, picking, cutting, banding, pointDragging = false, dimensions, parameters = {}, doc, extraParameters, extraExpressions, lengthLabelLayout, items,
 }: SketchOverlayInputs): ReactNode {
   let editor: ReactNode = null;
   const P = (u: number, v: number) => cam.project(toWorld(sk.plane, [u, v]), w, h);
@@ -124,17 +134,25 @@ export function drawSketchOverlay({
   const outlineLabels: ScreenBox[] = [];
   const referenceAnchors = new Map<string, [number, number]>();
   const labelBox = (x: number, y: number): ScreenBox => ({ x: x - 26, y: y - 11, width: 52, height: 22 });
-  const label = (x: number, y: number, text: string, key: string, openInline = false) => {
-    const width = key === 'diameter' ? Math.max(52, text.length * 8 + 8) : 52;
+  const label = (x: number, y: number, text: string, key: string, openInline = false, targetShape?: SketchShape) => {
+    const exprMap = (targetShape as { expressions?: Record<string, string>; dimHints?: Record<string, string> } | undefined);
+    const exprKey = key === 'slot-length' ? 'length' : key === 'slot-width' ? 'width' : key;
+    const boundExpr = exprMap?.expressions?.[exprKey] ?? exprMap?.dimHints?.[exprKey];
+    const displayText = boundExpr ? `${boundExpr} = ${text}` : text;
+    const width = (key === 'diameter' || boundExpr) ? Math.max(52, displayText.length * 8 + 8) : 52;
     const box = { ...labelBox(x, y), x: x - width / 2, width };
     if (!key.startsWith('live')) outlineLabels.push(box);
-    return <g key={'d' + key} className={key.startsWith('live') ? 'dim live' : 'dim'} onPointerDown={e => {
+    return <g key={'d' + key} className={key.startsWith('live') ? 'dim live' : 'dim'} data-dim={key} data-dim-ref-source={key.startsWith('live') ? undefined : 'sk-dim:' + key} onPointerDown={e => {
       if (key.startsWith('live')) return;
       e.stopPropagation(); e.preventDefault();
-      if (openInline) dimensions.onDimEdit?.(key); else dimensions.onDimClick?.(key);
+      if (openInline && !hasActiveExpressionEditor('sk-dim:' + key)) dimensions.onDimEdit?.(key);
+      else dimensions.onDimClick?.(key, targetShape as Extract<SketchShape, { kind: 'circle' }> | undefined);
     }}
-      onDoubleClick={e => { if (key.startsWith('len') || key.startsWith('rad')) { e.stopPropagation(); dimensions.onDimEdit?.(key); } }}>
-      <rect {...box} rx={4} className="dim-chip" /><text x={x} y={y + 4} textAnchor="middle" className="dim-text">{text}</text></g>;
+      onDoubleClick={e => {
+        if (hasActiveExpressionEditor('sk-dim:' + key)) { e.stopPropagation(); e.preventDefault(); return; }
+        if (key.startsWith('len') || key.startsWith('rad')) { e.stopPropagation(); dimensions.onDimEdit?.(key); }
+      }}>
+      <rect {...box} rx={4} className="dim-chip" /><text x={x} y={y + 4} textAnchor="middle" className="dim-text">{displayText}</text></g>;
   };
   const lengthLabel = (x: number, y: number, text: string, key: string, points: readonly (readonly number[])[], shape: Polygon) => {
     const overlaps = (box: ScreenBox) => outlineLabels.some(other => box.x < other.x + other.width && other.x < box.x + box.width
@@ -230,7 +248,7 @@ export function drawSketchOverlay({
     pts.forEach((p, i) => items.push(<circle key={'rp' + i} cx={p[0]} cy={p[1]} r={3} className="sk-point" />));
     if (x1 > x0 && y1 > y0) { glyph([x0, y0], [x1, y0], 'b'); glyph([x1, y0], [x1, y1], 'r'); }
     const top = P((x0 + x1) / 2, y0), side = P(x1, (y0 + y1) / 2);
-    items.push(label(top[0], top[1] + 20, String(x1 - x0), 'width'), label(side[0] + 36, side[1], String(y1 - y0), 'height'));
+    items.push(label(top[0], top[1] + 20, String(x1 - x0), 'width', false, s), label(side[0] + 36, side[1], String(y1 - y0), 'height', false, s));
   } else if (s?.kind === 'circle') {
     const points = projectSketchCircle(s, P).map(point => point.join(',')).join(' ');
     items.push(<polygon key="c" points={points} className={'sk-shape' + (s.construction ? ' construction' : '')} />);
@@ -241,10 +259,15 @@ export function drawSketchOverlay({
     const e = P(s.c[0] + s.r, s.c[1]);
     const at: [number, number] = [(cc[0] + e[0]) / 2, (cc[1] + e[1]) / 2 - 16];
     items.push(<line key="rl" x1={cc[0]} y1={cc[1]} x2={e[0]} y2={e[1]} className="sk-guide" />,
-      label(...at, 'Ø' + Math.round(s.r * 2e4) / 1e4, 'diameter', sk.tool === 'dimension'));
+      label(...at, 'Ø' + Math.round(s.r * 2e4) / 1e4, 'diameter', sk.tool === 'dimension', s));
     if (sk.tool === 'dimension' && sk.shape === s && sk.editDim === 'diameter' && dimensionArea) {
+      const initialExpr = s.expressions?.diameter ?? s.dimHints?.diameter ?? (s.expressions?.radius ? `(${s.expressions.radius}) * 2` : s.dimHints?.radius ? `(${s.dimHints.radius}) * 2` : null);
+      const rawTrim = initialExpr?.trim() ?? '';
+      const boundParameter = rawTrim && PARAMETER_NAME.test(rawTrim) && !isReservedParameterIdentifier(rawTrim) ? rawTrim : null;
       editor = <InlineSketchDimension key="diameter" at={at} area={dimensionArea} label="Diameter of circle 1" value={2 * s.r} driving arc={false}
-        onConfirm={value => dimensions.onDimCommit?.('diameter', value, s)} onClose={() => dimensions.onDimEdit?.(null)} />;
+        sourceId="sk-dim:diameter" doc={doc} extraParameters={extraParameters} extraExpressions={extraExpressions}
+        initialExpr={initialExpr} boundParameter={boundParameter}
+        onConfirm={(value, meta) => dimensions.onDimCommit?.('diameter', value, s, meta)} onClose={() => dimensions.onDimEdit?.(null)} />;
     }
   } else if (s?.kind === 'slot') {
     const ring = s.r > 0 ? sampleSlot(s.a, s.b, s.r).map(p => P(p[0], p[1])) : [P(s.a[0], s.a[1]), P(s.b[0], s.b[1])];
@@ -254,8 +277,8 @@ export function drawSketchOverlay({
     items.push(<line key="slc" x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} className="sk-guide" />,
       <circle key="sa" cx={a[0]} cy={a[1]} r={3} className="sk-point" />, <circle key="sb" cx={b[0]} cy={b[1]} r={3} className="sk-point" />);
     const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
-    if (l > 0) items.push(label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 18, fmtLen(l), 'slot-length'));
-    if (s.r > 0) { const e = P(s.b[0], s.b[1] + s.r); items.push(label(e[0] + 34, e[1], 'W ' + fmtLen(s.r * 2), 'slot-width')); }
+    if (l > 0) items.push(label((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 18, fmtLen(l), 'slot-length', false, s));
+    if (s.r > 0) { const e = P(s.b[0], s.b[1] + s.r); items.push(label(e[0] + 34, e[1], 'W ' + fmtLen(s.r * 2), 'slot-width', false, s)); }
   } else if (s?.kind === 'bezier') {
     items.push(...bezierMarks('bz', s.poles, P, false, cam.ortho));
   } else if (s?.kind === 'equation-curve') {
@@ -341,6 +364,7 @@ export function drawSketchOverlay({
         project: P, outlinePath: index => paths[index], picked: sk.picked ?? [], inspected,
         hover: picking && draft.hover?.kind !== 'parked-outline-point' && draft.hover?.kind !== 'active-circle' ? draft.hover ?? null : null,
         editDim: sk.editDim, lengthLabelLayout, canDragLengthLabels: picking,
+        doc, extraParameters, extraExpressions,
         onDimClick: dimensions.onDimClick, onDimEdit: dimensions.onDimEdit, onDimCommit: dimensions.onDimCommit });
       items.splice(underIndex, 0, ...marks.under);
       items.push(...marks.svg);
@@ -462,6 +486,10 @@ export function drawSketchOverlay({
         })}
       </g>,
     );
+  }
+  const showAlignment = !!draft.alignment && !cutting && !banding && !circleChord?.second && (!picking || pointDragging);
+  if (showAlignment && draft.alignment) {
+    items.push(<AlignmentGuideMarks key="alignment-guides" alignment={draft.alignment} project={P} />);
   }
   const cur = picking || circleChord?.second ? null : draft.cursor;
   if (cur) { const p = P(cur[0], cur[1]); items.push(<g key="cur"><line x1={p[0] - 8} y1={p[1]} x2={p[0] + 8} y2={p[1]} className="sk-cursor" /><line x1={p[0]} y1={p[1] - 8} x2={p[0]} y2={p[1] + 8} className="sk-cursor" /></g>); }

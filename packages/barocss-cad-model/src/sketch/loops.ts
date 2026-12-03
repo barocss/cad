@@ -1,7 +1,7 @@
 // A sketch's closed shapes as one profile: each shape a closed loop; loops inside another are holes, the
 // rest are separate regions of material (the first drawn is the main profile).
 import type { SketchShape } from './types';
-import type { LoopSegment as DocSegment, RegionLengths, SketchNode, SketchOutline } from '../doc/types';
+import { dimFromExpression, isDimExpr, isDimLinear, type Dim, type LoopSegment as DocSegment, type RegionLengths, type SketchNode, type SketchOutline } from '../doc/types';
 import { arcOf, openOutlineSegments, outlineSegments, sampleOutline, sampleSlot, slotSegments, type P2 } from './profile';
 import { segmentDistance as segDist, insideRing as inside } from '../engine/geom2';
 import { sideTagsFor, withIds } from './entityIds';
@@ -32,10 +32,53 @@ export function isConvex(points: [number, number][]) {
 }
 
 /** The sketch node of a closed shape (null while it is open or degenerate). */
+function scaleDimExpr(expr: string, factor: number, neg = false): Dim {
+  const base = dimFromExpression(expr);
+  if (isDimLinear(base)) {
+    const scale = neg ? -factor : factor;
+    return scale === 1 ? base : { parameter: base.parameter, scale };
+  }
+  if (!isDimExpr(base)) return base;
+  const inner = base.expr;
+  if (neg && factor === 0.5) return { expr: `-(${inner}) * 0.5` };
+  if (factor === 0.5) return { expr: `(${inner}) * 0.5` };
+  if (neg) return { expr: `-(${inner})` };
+  return base;
+}
+
 export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, number>> = {}): SketchNode | null {
-  if (s.kind === 'rectangle') return Math.abs(s.a[0] - s.b[0]) < 1 || Math.abs(s.a[1] - s.b[1]) < 1 ? null
-    : { kind: 'sketch', profile: 'rectangle', min: [Math.min(s.a[0], s.b[0]), Math.min(s.a[1], s.b[1])], max: [Math.max(s.a[0], s.b[0]), Math.max(s.a[1], s.b[1])] };
-  if (s.kind === 'circle') return { kind: 'sketch', profile: 'circle', center: s.c, radius: s.r };
+  if (s.kind === 'rectangle') {
+    if (Math.abs(s.a[0] - s.b[0]) < 1 || Math.abs(s.a[1] - s.b[1]) < 1) return null;
+    const loX = Math.min(s.a[0], s.b[0]), hiX = Math.max(s.a[0], s.b[0]);
+    const loY = Math.min(s.a[1], s.b[1]), hiY = Math.max(s.a[1], s.b[1]);
+    let min0: Dim = loX, max0: Dim = hiX;
+    let min1: Dim = loY, max1: Dim = hiY;
+    if (s.expressions?.width) {
+      if (Math.abs(loX + hiX) < 1e-6) {
+        min0 = scaleDimExpr(s.expressions.width, 0.5, true);
+        max0 = scaleDimExpr(s.expressions.width, 0.5, false);
+      } else {
+        const rhs = dimFromExpression(s.expressions.width);
+        max0 = loX === 0 ? rhs : { expr: `${loX} + (${s.expressions.width})` };
+      }
+    }
+    if (s.expressions?.height) {
+      if (Math.abs(loY + hiY) < 1e-6) {
+        min1 = scaleDimExpr(s.expressions.height, 0.5, true);
+        max1 = scaleDimExpr(s.expressions.height, 0.5, false);
+      } else {
+        const rhs = dimFromExpression(s.expressions.height);
+        max1 = loY === 0 ? rhs : { expr: `${loY} + (${s.expressions.height})` };
+      }
+    }
+    return { kind: 'sketch', profile: 'rectangle', min: [min0, min1], max: [max0, max1] };
+  }
+  if (s.kind === 'circle') {
+    let radius: Dim = s.r;
+    if (s.expressions?.diameter) radius = scaleDimExpr(s.expressions.diameter, 0.5, false);
+    else if (s.expressions?.radius) radius = dimFromExpression(s.expressions.radius);
+    return { kind: 'sketch', profile: 'circle', center: s.c, radius };
+  }
   if (s.kind === 'bezier' || s.kind === 'text') return null;
   if (s.kind === 'equation-curve') {
     if (!wellFormedEquationCurve(s)) return null;
@@ -52,7 +95,11 @@ export function shapeNode(s: SketchShape, parameters: Readonly<Record<string, nu
       ...(s.close !== undefined ? { close: s.close } : {}),
     };
   }
-  if (s.kind === 'slot') return s.r > 0 && (s.a[0] !== s.b[0] || s.a[1] !== s.b[1]) ? { kind: 'sketch', profile: 'loop', segments: slotSegments(s.a, s.b, s.r), slot: { a: [...s.a], b: [...s.b], r: s.r } } : null;
+  if (s.kind === 'slot') {
+    if (!(s.r > 0 && (s.a[0] !== s.b[0] || s.a[1] !== s.b[1]))) return null;
+    const exprs = s.expressions && (s.expressions.length || s.expressions.width) ? { ...s.expressions } : undefined;
+    return { kind: 'sketch', profile: 'loop', segments: slotSegments(s.a, s.b, s.r), slot: { a: [...s.a], b: [...s.b], r: s.r, ...(exprs ? { expressions: exprs } : {}) } };
+  }
   if (!s.closed || s.pending) return null;
   const rect = rectangleNode(s); if (rect) return rect;
   // Straight convex outlines keep the polygon path (all features); concave or curved ones become a line + arc loop.
@@ -79,22 +126,23 @@ export function rectangleNode(s: Extract<SketchShape, { kind: 'polygon' }>): Ske
   if (!aligned) return null;
   const xs = p.map(q => q[0]), ys = p.map(q => q[1]);
   // Keep only authored driving dimensions or explicit persistent references; an ordinary rectangle must not acquire locks.
-  const outline = Object.keys(s.lengths ?? {}).length || (s.references?.length ?? 0) > 0 ? outlineOf(s) : null;
+  const outline = Object.keys(s.lengths ?? {}).length || Object.keys(s.expressions ?? {}).length || (s.references?.length ?? 0) > 0 ? outlineOf(s) : null;
   return { kind: 'sketch', profile: 'rectangle', min: [Math.min(...xs), Math.min(...ys)], max: [Math.max(...xs), Math.max(...ys)], ...(outline ? { outline } : {}) };
 }
 
 /** The outline recipe kept by the sketch node. Spline and ellipse definitions must still match the shape. */
 export function outlineOf(s: Extract<SketchShape, { kind: 'polygon' }>): SketchOutline | null {
-  const { points, bulges, lengths, radii, tangents, equalRadii, concentric, hv, rules, references, circles, patterns, patternSeq } = s;
+  const { points, bulges, lengths, radii, tangents, equalRadii, concentric, hv, rules, expressions, references, circles, patterns, patternSeq } = s;
   const has = (v: unknown) => Array.isArray(v) ? v.length > 0 : !!v && Object.keys(v).length > 0;
   const spline = s.spline && splineMatches(s) ? s.spline : undefined, ellipse = s.ellipse && ellipseMatches(s) ? s.ellipse : undefined;
   // An empty H/V recipe prevents legacy coordinate-based inference when the outline reopens.
-  if (!spline && !ellipse && ![lengths, radii, tangents, equalRadii, concentric, rules, references, circles, patterns].some(has) && hv === undefined && !patternSeq) return null;
+  if (!spline && !ellipse && ![lengths, radii, tangents, equalRadii, concentric, rules, expressions, references, circles, patterns].some(has) && hv === undefined && !patternSeq) return null;
   const out: SketchOutline = { points: points.map(p => [p[0], p[1]] as [number, number]) };
   if (bulges?.some(Boolean)) out.bulges = [...bulges];
   if (has(lengths)) out.lengths = { ...lengths }; if (has(radii)) out.radii = { ...radii }; if (has(tangents)) out.tangents = [...tangents!];
   if (has(equalRadii)) out.equalRadii = equalRadii!.map(p => [...p] as [number, number]); if (has(concentric)) out.concentric = concentric!.map(p => [...p] as [number, number]);
   if (hv) out.hv = { h: [...hv.h], v: [...hv.v] }; if (has(rules)) out.rules = rules!.map(r => ({ ...r }));
+  if (has(expressions)) out.expressions = { ...expressions };
   if (has(references)) out.references = references!.map(r => ({ ...r }));
   if (has(circles)) out.circles = circles!.map(c => ({ c: [c.c[0], c.c[1]], r: c.r }));
   if (has(patterns)) out.patterns = patterns!.map(p => ({ ...p }));
@@ -345,9 +393,13 @@ export function openProfileOf(
 
 /**
  * One sketch node of the closed shapes: a shape inside another is a hole of it, the others are regions;
- * the first region is the main profile. A shape inside a hole (an island) is refused for now.
+ * the first region is the main profile. With `allowNested`, even/odd nesting depth allows concentric islands/walls.
  */
-export function profileOf(all: SketchShape[], parameters: Readonly<Record<string, number>> = {}): { node: SketchNode } | { error: string } {
+export function profileOf(
+  all: SketchShape[],
+  parameters: Readonly<Record<string, number>> = {},
+  options?: { allowNested?: boolean },
+): { node: SketchNode } | { error: string } {
   // (Construction shapes, Bézier curves, and unexploded text entities make no profile geometry until exploded. Every side has its id, R10a.)
   let shapes = withIds(all).filter(s => !s.construction && s.kind !== 'bezier' && s.kind !== 'text');
   for (const s of shapes) {
@@ -386,8 +438,10 @@ export function profileOf(all: SketchShape[], parameters: Readonly<Record<string
   // has its first sample on that edge.)
   const within = (ring: P2[], other: P2[]) => inside(ring.find(p => ringDistance(p, other) > 1e-6) ?? ring[0], other);
   const depth = rings.map((ring, i) => rings.filter((other, j) => j !== i && within(ring, other)).length);
-  if (depth.some(d => d > 1)) return { error: 'A shape inside a hole is not supported yet: draw it as its own sketch.' };
-  const outers = closed.filter((_, i) => depth[i] === 0), holes = closed.filter((_, i) => depth[i] === 1);
+  if (!options?.allowNested && depth.some(d => d > 1)) return { error: 'A shape inside a hole is not supported yet: draw it as its own sketch.' };
+  const ordered = closed.map((item, idx) => ({ item, depth: depth[idx], idx })).sort((a, b) => a.depth - b.depth || a.idx - b.idx);
+  const outers = ordered.filter(x => x.depth % 2 === 0).map(x => x.item);
+  const holes = ordered.filter(x => x.depth % 2 === 1).map(x => x.item);
   if (!outers.length) return { error: 'Every shape lies inside another: draw the outer shape so it encloses the others.' };
   const [main, ...rest] = outers;
   const node = { ...main.node, ...(rest.length ? { regions: rest.map(x => loopOf(x.node, parameters)) } : {}), ...(holes.length ? { holes: holes.map(x => loopOf(x.node, parameters)) } : {}) } as SketchNode;

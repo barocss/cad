@@ -10,6 +10,7 @@ import { computeFreeSlideBasis, isLinkMateKind, isRackFace, localFaceFrame, reso
 import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
+import { isFlexibleChildPart, isFlexibleInstance, linkOfPart, reposeFlexibleFace, solveFlexibleOccurrenceMates, subassemblyTreeOf, unposeFlexibleFace, type FlexibleTermInput } from './flexible';
 import { dot, cross, add, sub, len } from '../engine/vec3';
 import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { arcSegmentFromCircle, evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathProjection, type PathSample } from './pathCurve';
@@ -332,7 +333,7 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
   const host = hostOf;
   // Static checks: both parts present and different, the moving one free, both faces there and suited.
   // (`faces`: each mate's two faces as solved — an edge or a cone as a radius-0 round face, solvedFaces.)
-  const valid: Mate[] = [], linkCandidates: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>();
+  const valid: Mate[] = [], linkCandidates: Mate[] = [], faces = new Map<string, ReturnType<typeof solvedFaces>>(), unposedFaces = new Map<string, ReturnType<typeof solvedFaces>>();
   for (const m of mates) {
     if (m.a.part !== BASE && !byId.has(host(m.a.part)) || !byId.has(host(m.b.part)) && m.b.part !== BASE) { problems.push({ mate: m.id, reason: 'One of its parts was removed.' }); continue; }
     // (A part inside a sub-assembly: named by its path, so a path that leads nowhere now is said, never re-aimed.)
@@ -346,7 +347,9 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     if (isLinkMateKind(m.kind) && (m.a.part === BASE || byId.get(host(m.a.part))?.grounded)) {
       problems.push({ mate: m.id, reason: `${name(host(m.a.part))} is fixed, so this ${m.kind} mate cannot drive it.` }); continue;
     }
-    if (m.b.part === BASE || byId.get(host(m.b.part))?.grounded) { problems.push({ mate: m.id, reason: `${name(host(m.b.part))} is fixed, so this mate cannot move it.` }); continue; }
+    const instA = m.a.part === BASE ? undefined : byId.get(host(m.a.part));
+    const instB = byId.get(host(m.b.part));
+    if (m.b.part === BASE || (instB?.grounded && !isFlexibleChildPart(instB, m.b.part))) { problems.push({ mate: m.id, reason: `${name(host(m.b.part))} is fixed, so this mate cannot move it.` }); continue; }
     if ((m.a.at !== undefined || m.b.at !== undefined) && (m.kind === 'lock' || m.kind === 'cam')) { problems.push({ mate: m.id, reason: '[CONNECTOR_KIND] A cam or lock mate cannot carry connectors.' }); continue; }
     if (m.kind === 'lock') { if (m.rel) valid.push(m); else problems.push({ mate: m.id, reason: 'It has no placement to keep.' }); continue; }
     const ta = tables(m.a.part), tb = tables(m.b.part);
@@ -365,7 +368,15 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     if (m.kind === 'cylindrical' && mates.some(other => other !== m && host(other.b.part) === host(m.b.part) && other.kind !== 'lock' && other.kind !== 'cam' && !isLinkMateKind(other.kind))) {
       problems.push({ mate: m.id, reason: 'A cylindrical combined with other mates needs an unsupported coupled solve.' }); continue;
     }
-    const sf = mateFacesOf(m, { a: ta[m.a.face], b: tb[m.b.face] });
+    const fa0 = instA && isFlexibleChildPart(instA, m.a.part) ? unposeFlexibleFace(instA, m.a.part, ta[m.a.face]) : ta[m.a.face];
+    const fb0 = instB && isFlexibleChildPart(instB, m.b.part) ? unposeFlexibleFace(instB, m.b.part, tb[m.b.face]) : tb[m.b.face];
+    const sf0 = mateFacesOf(m, { a: fa0, b: fb0 });
+    unposedFaces.set(m.id, sf0);
+    const sf = {
+      as: sf0.as,
+      a: instA && isFlexibleChildPart(instA, m.a.part) ? reposeFlexibleFace(instA, m.a.part, sf0.a, instA.joints) : sf0.a,
+      b: instB && isFlexibleChildPart(instB, m.b.part) ? reposeFlexibleFace(instB, m.b.part, sf0.b, instB.joints) : sf0.b,
+    };
     faces.set(m.id, sf);
     if (isLinkMateKind(m.kind)) { linkCandidates.push(m); continue; }
     // Same-sense connector Z axes; only a connector's own flip may reverse its Z. This derived flip is
@@ -374,6 +385,21 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
   }
   const label = (m: Mate) => { const k = mates.findIndex(x => x.id === m.id); return mateLabel(mates[k], k); };
   const fixedFace = (m: Mate) => faces.get(m.id)!.a, movingFace = (m: Mate) => faces.get(m.id)!.b;
+  const fixedFaceCurrent = (m: Mate): MateFace => {
+    const f = fixedFace(m);
+    const ha = host(m.a.part), origA = byId.get(ha), currA = out.get(ha);
+    if (!origA || !currA || !isFlexibleInstance(currA) || !isFlexibleChildPart(currA, m.a.part)) return f;
+    const same = (() => {
+      const a = origA.joints, b = currA.joints;
+      if (a === b) return true;
+      for (const k of new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])) {
+        if (Math.abs((a?.[k] ?? 0) - (b?.[k] ?? 0)) > 1e-12) return false;
+      }
+      return true;
+    })();
+    if (same) return f;
+    return reposeFlexibleFace(currA, m.a.part, unposedFaces.get(m.id)!.a, currA.joints);
+  };
   const beforeById = before ? new Map(before.map(i => [i.id, i])) : undefined;
   const placementInBefore = (part: string): { R: Mat3; t: Vec3 } | undefined => {
     if (!beforeById) return undefined;
@@ -397,39 +423,115 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       break;
     }
     for (const id of ready) {
-      const own = valid.filter(m => host(m.b.part) === id), lock = own.find(m => m.kind === 'lock');
-      if (lock) {
-        // Locked: its placement is the lock's, on the part it is locked to; the other mates are only checked.
-        const ref = placed.get(host(lock.a.part))!, R = matMul(ref.R, rotationMatrix(lock.rel!.rotation)), t = add(apply(ref.R, lock.rel!.position), ref.t);
-        const at = { ...byId.get(id)!, rotation: eulerOf(R), position: t.map(v => clean(v)) as Vec3 };
-        for (const m of own) {
-          if (m === lock) continue;
-          let why: string | null = null;
-          if (m.kind === 'lock') {
-            const R2 = matMul(placed.get(host(m.a.part))!.R, rotationMatrix(m.rel!.rotation)), t2 = add(apply(placed.get(host(m.a.part))!.R, m.rel!.position), placed.get(host(m.a.part))!.t);
-            if (R2.some((v, k) => Math.abs(v - R[k]) > DIR_TOL) || len(sub(t2, t)) > POS_TOL) why = `it holds ${name(id)} somewhere else.`;
-          } else {
-            const refA = placed.get(host(m.a.part))!;
-            const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedFace(m), refA.R, refA.t), moving: movingFace(m), fixedLocal: fixedFace(m), refR: refA.R, refA, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) }], label, name(id));
-            const turn = degBetween((one.R[0] * R[0] + one.R[1] * R[1] + one.R[2] * R[2] + one.R[3] * R[3] + one.R[4] * R[4] + one.R[5] * R[5] + one.R[6] * R[6] + one.R[7] * R[7] + one.R[8] * R[8] - 1) / 2), off = len(sub(one.t, t));
-            if (one.problems.length) why = one.problems[0].reason;
-            else if (turn > 1e-6 || off > POS_TOL) why = `it holds ${name(id)} ${off > POS_TOL ? `${fmtNum(off)} mm` : ''}${off > POS_TOL && turn > 1e-6 ? ' and ' : ''}${turn > 1e-6 ? `${fmtNum(turn)}°` : ''} from where this mate puts it.`;
+      const own = valid.filter(m => host(m.b.part) === id), curInst = byId.get(id)!;
+      const flexTree = isFlexibleInstance(curInst) ? subassemblyTreeOf(curInst.doc) : null;
+      const baseOwn = flexTree ? own.filter(m => !isFlexibleChildPart(curInst, m.b.part)) : own;
+      const childOwn = flexTree ? own.filter(m => isFlexibleChildPart(curInst, m.b.part)) : [];
+      const singleChildOnly = !curInst.grounded && !baseOwn.length && childOwn.length > 0 && new Set(childOwn.map(m => linkOfPart(m.b.part))).size === 1;
+      const useFlexibleSolve = !!flexTree && childOwn.length > 0 && !singleChildOnly;
+
+      if (!useFlexibleSolve) {
+        const lock = own.find(m => m.kind === 'lock');
+        if (lock) {
+          // Locked: its placement is the lock's, on the part it is locked to; the other mates are only checked.
+          const ref = placed.get(host(lock.a.part))!, R = matMul(ref.R, rotationMatrix(lock.rel!.rotation)), t = add(apply(ref.R, lock.rel!.position), ref.t);
+          const at = { ...curInst, rotation: eulerOf(R), position: t.map(v => clean(v)) as Vec3 };
+          for (const m of own) {
+            if (m === lock) continue;
+            let why: string | null = null;
+            if (m.kind === 'lock') {
+              const R2 = matMul(placed.get(host(m.a.part))!.R, rotationMatrix(m.rel!.rotation)), t2 = add(apply(placed.get(host(m.a.part))!.R, m.rel!.position), placed.get(host(m.a.part))!.t);
+              if (R2.some((v, k) => Math.abs(v - R[k]) > DIR_TOL) || len(sub(t2, t)) > POS_TOL) why = `it holds ${name(id)} somewhere else.`;
+            } else {
+              const refA = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
+              const one = solveOne(at, [{ mate: m, fixed: placeFace(fixedLocal, refA.R, refA.t), moving: movingFace(m), fixedLocal, refR: refA.R, refA, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) }], label, name(id));
+              const turn = degBetween((one.R[0] * R[0] + one.R[1] * R[1] + one.R[2] * R[2] + one.R[3] * R[3] + one.R[4] * R[4] + one.R[5] * R[5] + one.R[6] * R[6] + one.R[7] * R[7] + one.R[8] * R[8] - 1) / 2), off = len(sub(one.t, t));
+              if (one.problems.length) why = one.problems[0].reason;
+              else if (turn > 1e-6 || off > POS_TOL) why = `it holds ${name(id)} ${off > POS_TOL ? `${fmtNum(off)} mm` : ''}${off > POS_TOL && turn > 1e-6 ? ' and ' : ''}${turn > 1e-6 ? `${fmtNum(turn)}°` : ''} from where this mate puts it.`;
+            }
+            if (why) problems.push({ mate: m.id, reason: `Conflicts with ${label(lock)}: ${why}` });
           }
-          if (why) problems.push({ mate: m.id, reason: `Conflicts with ${label(lock)}: ${why}` });
+          placed.set(id, { R, t }); freedom[id] = { turns: 0, slides: 0 }; freeSlides.set(id, []); out.set(id, at);
+          continue;
         }
-        placed.set(id, { R, t }); freedom[id] = { turns: 0, slides: 0 }; freeSlides.set(id, []); out.set(id, at);
+        const inst = carried(curInst, host(own[0].a.part), placed.get(host(own[0].a.part))!, before);
+        const r = solveOne(inst, own.map(m => {
+          const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
+          return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
+        }), label, name(id));
+        problems.push(...r.problems);
+        placed.set(id, { R: r.R, t: r.t }); freedom[id] = r.freedom;
+        if (r.hinge) hinges.set(id, r.hinge);
+        freeSlides.set(id, r.freeSlides);
+        if (own.length > r.problems.length) out.set(id, { ...inst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
         continue;
       }
-      const inst = carried(byId.get(id)!, host(own[0].a.part), placed.get(host(own[0].a.part))!, before);
-      const r = solveOne(inst, own.map(m => {
-        const ref = placed.get(host(m.a.part))!;
-        return { mate: m, fixed: placeFace(fixedFace(m), ref.R, ref.t), moving: movingFace(m), fixedLocal: fixedFace(m), refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
-      }), label, name(id));
-      problems.push(...r.problems);
-      placed.set(id, { R: r.R, t: r.t }); freedom[id] = r.freedom;
-      if (r.hinge) hinges.set(id, r.hinge);
-      freeSlides.set(id, r.freeSlides);
-      if (own.length > r.problems.length) out.set(id, { ...inst, rotation: eulerOf(r.R), position: r.t.map(v => clean(v)) as Vec3 });
+
+      // Flexible sub-assembly occurrence with parent mates on articulated child link(s).
+      let RRoot: Mat3 = rotationMatrix(curInst.rotation);
+      let tRoot: Vec3 = [...curInst.position] as Vec3;
+      let baseFreedom: Freedom = { turns: curInst.grounded ? 0 : 3, slides: curInst.grounded ? 0 : 3 };
+      let baseSlides: Vec3[] = [];
+      let baseHinge: Vec3 | null = null;
+      let baseInst = curInst;
+      let allowHostFreeDof = !curInst.grounded;
+      let baseProblemsCount = 0;
+      const toFlexTerm = (m: Mate): FlexibleTermInput => {
+        const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
+        let mate = m;
+        if (m.kind === 'path' && m.orientation === 'up-locked') {
+          const currA = out.get(host(m.a.part));
+          const localUp: Vec3 = m.upVector ?? [0, 0, 1];
+          const posedUp = currA && currA.joints && isFlexibleInstance(currA) && isFlexibleChildPart(currA, m.a.part)
+            ? (reposeFlexibleFace(currA, m.a.part, { kind: 'plane', point: [0, 0, 0], normal: localUp }, currA.joints) as Plane).normal
+            : localUp;
+          mate = { ...m, upVector: apply(ref.R, posedUp) };
+        }
+        return { mate, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: unposedFaces.get(m.id)!.b, label: label(m) };
+      };
+      if (!curInst.grounded) {
+        const anchorOwn = baseOwn.length ? baseOwn : childOwn.filter(m => linkOfPart(m.b.part) === linkOfPart(childOwn[0].b.part));
+        const anchorLock = anchorOwn.find(m => m.kind === 'lock');
+        if (anchorLock) {
+          const ref = placed.get(host(anchorLock.a.part))!;
+          RRoot = matMul(ref.R, rotationMatrix(anchorLock.rel!.rotation));
+          tRoot = add(apply(ref.R, anchorLock.rel!.position), ref.t);
+          baseFreedom = { turns: 0, slides: 0 };
+          allowHostFreeDof = false;
+        } else {
+          baseInst = carried(curInst, host(anchorOwn[0].a.part), placed.get(host(anchorOwn[0].a.part))!, before);
+          const rb = solveOne(baseInst, anchorOwn.map(m => {
+            const ref = placed.get(host(m.a.part))!, fixedLocal = fixedFaceCurrent(m);
+            return { mate: m, fixed: placeFace(fixedLocal, ref.R, ref.t), moving: movingFace(m), fixedLocal, refR: ref.R, refA: ref, wasInst: beforeById?.get(id), refAWas: placementInBefore(m.a.part) };
+          }), label, name(id));
+          problems.push(...rb.problems);
+          baseProblemsCount = rb.problems.length;
+          RRoot = rb.R; tRoot = rb.t; baseFreedom = rb.freedom; baseSlides = rb.freeSlides; baseHinge = rb.hinge;
+          allowHostFreeDof = !anchorOwn.some(m => m.kind === 'lock') && (baseOwn.length === 0 || baseFreedom.turns > 0 || baseFreedom.slides > 0);
+        }
+      }
+      const solveTargets = childOwn;
+      const baseConstraintTerms = baseOwn.filter(m => m.kind !== 'lock').map(toFlexTerm);
+      const flexRes = solveFlexibleOccurrenceMates({
+        inst: baseInst,
+        R: RRoot,
+        t: tRoot,
+        baseTerms: baseConstraintTerms,
+        childTerms: solveTargets.map(toFlexTerm),
+        allowHostFreeDof,
+        partName: name(id),
+      });
+      problems.push(...flexRes.problems);
+      placed.set(id, { R: flexRes.R, t: flexRes.t });
+      freedom[id] = baseFreedom;
+      if (baseHinge) hinges.set(id, baseHinge);
+      freeSlides.set(id, baseSlides);
+      if ((!curInst.grounded && baseOwn.length > baseProblemsCount) || flexRes.problems.length < solveTargets.length) {
+        const nextOut: PartInstance = { ...baseInst, rotation: eulerOf(flexRes.R), position: flexRes.t.map(v => clean(v)) as Vec3 };
+        if (flexRes.joints !== undefined) nextOut.joints = flexRes.joints;
+        else delete nextOut.joints;
+        out.set(id, nextOut);
+      }
     }
     waiting = waiting.filter(id => !ready.includes(id));
   }

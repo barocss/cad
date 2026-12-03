@@ -1,7 +1,13 @@
 // Safe recursive-descent arithmetic & math expression evaluator for CAD numeric inputs (#1074, #1325).
 // Delegates to @barocss/cad's bounded parser (numbers, unary/binary + - * / ^, trig/hyperbolic/math functions,
 // pi/tau/e constants, parentheses, and named document parameters). Never uses eval() or Function().
-import { evaluateSafeExpression } from '@barocss/cad';
+import { evaluateSafeExpression, safeExpressionParameters } from '@barocss/cad';
+
+const SAFE_EXPR_OPTIONS = {
+  maxLength: 256,
+  maxTokens: 96,
+  maxDepth: 16,
+} as const;
 
 export type NumericExpressionResult =
   | { ok: true; value: number }
@@ -44,14 +50,23 @@ export function evaluateNumericExpressionDetailed(
 ): NumericExpressionResult {
   const text = raw.trim().replace(/^=/, '').trim();
   if (!text) return { ok: false, error: 'Enter a number or formula.' };
-  const result = evaluateSafeExpression(text, parameters, {
-    maxLength: 256,
-    maxTokens: 96,
-    maxDepth: 16,
-  });
+  const result = evaluateSafeExpression(text, parameters, SAFE_EXPR_OPTIONS);
   if (!result.ok) return { ok: false, error: mapSafeExpressionError(result.error, text) };
   const rounded = Math.round(result.value * 1e9) / 1e9;
   return { ok: true, value: rounded === 0 ? 0 : rounded };
+}
+
+/** Returns unique document parameter names referenced by an expression string. */
+export function expressionReferencedParameters(
+  raw: string,
+  parameters: Readonly<Record<string, number>> = {},
+): readonly string[] {
+  const text = raw.trim().replace(/^=/, '').trim();
+  if (!text) return [];
+  return safeExpressionParameters(text, {
+    ...SAFE_EXPR_OPTIONS,
+    knownParameters: parameters,
+  });
 }
 
 /**
@@ -69,6 +84,23 @@ export function evaluateNumericExpression(
 /** Keystrokes that should promote a `<input type="number">` into inline expression mode. */
 export function isExpressionTriggerKey(key: string): boolean {
   return key === '=' || key === '*' || key === '/' || key === '+' || key === '(' || key === '^';
+}
+
+/** Keystrokes that promote a feature dialog number box (supporting inline `name = expr` identifiers). */
+export function isFeatureExpressionTriggerKey(
+  key: string,
+  currentValue = '',
+  selectionStart: number | null = null,
+  selectionEnd: number | null = null,
+): boolean {
+  if (isExpressionTriggerKey(key)) return true;
+  if (!/^[A-Za-z_]$/.test(key)) return false;
+  // Preserve scientific notation typing (`1e-5`) when typing `e` after digits without replacing all.
+  const fullSelect = selectionStart === 0 && selectionEnd === currentValue.length;
+  if (!fullSelect && key.toLowerCase() === 'e' && selectionStart !== null && selectionStart > 0 && /\d/.test(currentValue.slice(0, selectionStart))) {
+    return false;
+  }
+  return true;
 }
 
 /** Whether a pasted string contains an expression rather than a plain decimal number. */

@@ -26,10 +26,10 @@ export async function partsOf(store: ProjectStore): Promise<StoreEntry[]> {
   return (await store.list()).filter(e => isPart(e.path));
 }
 
-export type ReadPart = { doc: StudioDoc; notes: string[]; tag: string; cachedBodies?: BodyResult[] } | { error: string };
+export type ReadPart = { doc: StudioDoc; notes: string[]; tag: string; sha256?: string; cachedBodies?: BodyResult[] } | { error: string };
 async function decodePart(f: StoreFile): Promise<ReadPart> {
   const r = await readStudioFileWithCache(f.bytes);
-  return 'error' in r ? r : { doc: r.doc, notes: r.notes, tag: f.tag, ...(r.cachedBodies ? { cachedBodies: r.cachedBodies } : {}) };
+  return 'error' in r ? r : { doc: r.doc, notes: r.notes, tag: f.tag, ...(f.sha256 ? { sha256: f.sha256 } : {}), ...(r.cachedBodies ? { cachedBodies: r.cachedBodies } : {}) };
 }
 /** Persist an optional instant-open display mesh cache sidecar alongside a project part. */
 export async function writeCachedBodies(store: ProjectStore, part: string, doc: StudioDoc, bodies: readonly BodyResult[]): Promise<void> {
@@ -54,7 +54,7 @@ export async function readPart(store: ProjectStore, path: string) {
   return 'error' in part ? part : { ...part, bytes: f.bytes };
 }
 /** A document written as Save writes it; `expect`: the tag it was read with (null: a new file), else written over. */
-export function writePart(store: ProjectStore, path: string, doc: StudioDoc, o: { expect?: string | null } = {}) {
+export function writePart(store: ProjectStore, path: string, doc: StudioDoc, o: { expect?: string | null; expectSha256?: string | null } = {}) {
   if (!isPart(path)) throw refusal('STORAGE_PATH', `a document's path ends in .bcad, outside ${META}/ (got ${path})`);
   const bytes = encodeStudioFile(doc);
   return store.write(path, bytes, o).then(receipt => ({ ...receipt, bytes }));
@@ -63,14 +63,14 @@ export function writePart(store: ProjectStore, path: string, doc: StudioDoc, o: 
 /** The log's file: everything but the documents, which are files of their own. */
 type LogFile = Omit<VersionLog, 'snapshots'>;
 /** A document's version log, its documents written first (those not kept yet), then the log; `expect` as writePart's. */
-export async function writeVersions(store: ProjectStore, part: string, log: VersionLog, o: { expect?: string | null } = {}): Promise<{ tag: string }> {
+export async function writeVersions(store: ProjectStore, part: string, log: VersionLog, o: { expect?: string | null; expectSha256?: string | null } = {}): Promise<{ tag: string; sha256?: string }> {
   const kept = new Set((await store.list(`${META}/snapshots`)).map(e => e.path));
   for (const [key, doc] of Object.entries(log.snapshots)) if (!kept.has(snapshotPath(key))) await store.write(snapshotPath(key), encodeStudioSnapshot(doc, key));
   const file: LogFile = { format: log.format, schema: log.schema, versions: log.versions, branches: log.branches, current: log.current };
   return store.write(versionsPath(part), new TextEncoder().encode(JSON.stringify(file, null, 1)), o);
 }
 /** A document's version log with its documents, checked (versions/log.ts); null when it has none yet. */
-export async function readVersions(store: ProjectStore, part: string): Promise<{ log: VersionLog; tag: string } | { error: string } | null> {
+export async function readVersions(store: ProjectStore, part: string): Promise<{ log: VersionLog; tag: string; sha256: string } | { error: string } | null> {
   const f = await store.read(versionsPath(part));
   if (!f) return null;
   let file: LogFile;
@@ -84,7 +84,8 @@ export async function readVersions(store: ProjectStore, part: string): Promise<{
     else if (r) return { error: `${snapshotPath(key)}: ${r.error}` };
   }
   const log = { ...file, snapshots } as VersionLog, problems = checkVersions(log);
-  return problems.length ? { error: `${versionsPath(part)}: ${problems.slice(0, 3).map(p => `${p.message}${p.where ? ` (${p.where})` : ''}`).join('; ')}` } : { log, tag: f.tag };
+  return problems.length ? { error: `${versionsPath(part)}: ${problems.slice(0, 3).map(p => `${p.message}${p.where ? ` (${p.where})` : ''}`).join('; ')}` }
+    : { log, tag: f.tag, sha256: f.sha256 ?? sha256Hex(f.bytes) };
 }
 
 /** The work since the last save, kept in the project. */

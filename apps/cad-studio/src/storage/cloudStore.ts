@@ -302,11 +302,16 @@ export function createCloudStore(options: CloudStoreOptions): CloudProjectStore 
       if (!res.ok) throw mapHttpError(res.status, `reading ${path}`, await res.text().catch(() => ''));
       const rawTag = res.headers.get('etag') ?? res.headers.get('x-barocss-tag');
       const bytes = new Uint8Array(await res.arrayBuffer());
-      const tag = rawTag ? stripQuotes(rawTag) : sha256Hex(bytes);
-      return { bytes, tag };
+      const sha256 = sha256Hex(bytes);
+      const tag = rawTag ? stripQuotes(rawTag) : sha256;
+      return { bytes, tag, sha256 };
     },
 
-    async write(path: string, bytes: Uint8Array, o: { expect?: string | null; isCurrent?(): boolean } = {}): Promise<{ tag: string }> {
+    async write(
+      path: string,
+      bytes: Uint8Array,
+      o: { expect?: string | null; expectSha256?: string | null; isCurrent?(): boolean } = {},
+    ): Promise<{ tag: string; sha256?: string }> {
       checkPath(path);
       if (o.isCurrent && !o.isCurrent()) {
         throw new DOMException('The cloud write was superseded.', 'AbortError');
@@ -323,13 +328,14 @@ export function createCloudStore(options: CloudStoreOptions): CloudProjectStore 
         path,
       );
       if (!res.ok) throw mapHttpError(res.status, path, await res.text().catch(() => ''));
+      const sha256 = sha256Hex(bytes);
       const headerTag = res.headers.get('etag') ?? res.headers.get('x-barocss-tag');
-      if (headerTag) return { tag: stripQuotes(headerTag) };
+      if (headerTag) return { tag: stripQuotes(headerTag), sha256 };
       const body = (await res.json().catch(() => null)) as { tag?: string } | null;
-      return { tag: body?.tag ? stripQuotes(body.tag) : sha256Hex(bytes) };
+      return { tag: body?.tag ? stripQuotes(body.tag) : sha256, sha256 };
     },
 
-    async remove(path: string, o: { expect?: string } = {}): Promise<void> {
+    async remove(path: string, o: { expect?: string; expectSha256?: string } = {}): Promise<void> {
       checkPath(path);
       const headers: Record<string, string> = {};
       if (o.expect !== undefined) headers['If-Match'] = o.expect;

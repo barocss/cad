@@ -2,9 +2,10 @@ import type { MouseEvent } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { instanceEvaluationSources, type InstanceEvaluationSource } from '../viewport/instanceEvaluation';
 import {
-  beginInPlace, editInPlaceRefusal, elsewhereOf, finishInPlace, inPlaceBlock, sessionChanged, stacksAfter,
-  type AssemblySaved, type InPlaceSession,
+  beginInPlace, editInPlaceRefusal, elsewhereOf, finishInPlace, inPlaceBlock, inPlaceContextCurrent, sessionChanged, stacksAfter,
+  type AssemblySaved, type InPlaceSession, type PlacedContextEntry,
 } from './editInPlace';
 
 type SessionEvent = MouseEvent<HTMLButtonElement>;
@@ -12,7 +13,13 @@ type Stacks = Pick<AssemblySaved, 'undo' | 'redo'>;
 
 /** Apply the edit-in-place transaction through the App's document and history owners. */
 export function editInPlaceActions(options: {
-  model: { doc: StudioDoc; bodies: readonly BodyResult[]; instanceBodies: ReadonlyMap<string, { bodies: BodyResult[] }>; fresh: boolean };
+  model: {
+    doc: StudioDoc;
+    bodies: readonly BodyResult[];
+    instanceBodies: ReadonlyMap<string, PlacedContextEntry>;
+    instanceSources?: ReadonlyMap<string, InstanceEvaluationSource>;
+    fresh: boolean;
+  };
   document: { read(): StudioDoc; beginOpen(): void; replace(next: StudioDoc): void };
   session: { current: InPlaceSession | null; read(): InPlaceSession | null; set(next: InPlaceSession | null): void;
     askDiscard: boolean; setAskDiscard(next: boolean): void };
@@ -30,11 +37,17 @@ export function editInPlaceActions(options: {
   };
 
   const startInPlace = (owner: string) => {
+    const sources = model.instanceSources ?? instanceEvaluationSources(model.doc);
+    const contextFresh = inPlaceContextCurrent(model.doc, owner, model.instanceBodies, sources);
     const why = editInPlaceRefusal(model.doc, owner, {
-      session: !!session.current, working: work.busy || work.toolOpen(), fresh: model.fresh, elsewhere: elsewhereOf(work.elsewhere()),
+      session: !!(session.read() ?? session.current),
+      working: work.busy || work.toolOpen(),
+      fresh: model.fresh,
+      contextFresh,
+      elsewhere: elsewhereOf(work.elsewhere()),
     });
     if (why) { ui.notice({ title: 'Can’t edit this part now', hint: why, detail: '' }); return; }
-    const next = beginInPlace(model.doc, owner, model.bodies, model.instanceBodies, history.current);
+    const next = beginInPlace(model.doc, owner, model.bodies, model.instanceBodies, history.current, sources);
     if (!next) return;
     document.beginOpen();
     document.replace(next.base);
@@ -71,6 +84,9 @@ export function editInPlaceActions(options: {
     if (result.held.length) {
       ui.notice({ title: `${result.held.length} look${result.held.length > 1 ? 's' : ''} held`,
         hint: result.held.map(look => look.problem).join(' '), detail: '' });
+    } else if (result.problems?.length) {
+      ui.notice({ title: `${current.name} updated with ${result.problems.length} mate conflict${result.problems.length > 1 ? 's' : ''}`,
+        hint: result.problems[0].reason, detail: '' });
     } else if (result.changed) {
       ui.notice({ title: `${current.name} updated`,
         hint: current.shared > 1 ? `All ${current.shared} instances share it. Undo restores the assembly as it was.` : 'Undo restores the assembly as it was.',

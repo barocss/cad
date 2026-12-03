@@ -27,6 +27,9 @@ import { changesFixedSpanCountAndLength, preparePairedFixedSpanHoleEdit } from '
 import { rectangularCutEditProblem } from '../app/rectangularCutEdit';
 import { preparePatternNodeCandidate } from '../app/directCurveCandidate';
 import { linkedInsetHistoryFailure, failedFeatureText, loftHistoryFailure, splitDependentHoleFailure, holeDepthContactFailure } from '../app/failedFeature';
+import { applyInlineParameterBatch } from '@barocss/cad-model/engine';
+import type { InlineParameterBatchItem } from '../ui/NodeEditor';
+import { applyPromotedModelDimsToNodes } from '../viewport/modelSketchDimensions';
 import { isRectangleFinishResize, isRectangleFinishHeightResize, proveRectangleFinishResize } from './rectangleFinishResize';
 
 type Apply = ComponentProps<typeof NodeEditor>['onApply'];
@@ -44,8 +47,28 @@ export function createHistoryFeatureApply({ model, owner, worker, changes }: Opt
   const { doc, evaluated, editNode, fresh, busy } = model;
   const { engine, nextRevision } = worker;
   const { canChangeDocument, commit, applyRoundedInsetEdit, stageFeatureCandidate } = changes;
-  return (nodes, ownsDraft, sourceWidth) => {
-    if (editNode === 2 && doc.nodes[1]?.kind === 'rounded-rectangle-inset' && applyRoundedInsetEdit(nodes, sourceWidth)) return;
+  return (nodes, ownsDraft, sourceWidth, inlineParams) => {
+    let workingDoc = doc;
+    let workingNodes = nodes;
+    if (inlineParams && (inlineParams.assignments.length > 0 || inlineParams.promotions.length > 0)) {
+      const batch = [
+        ...inlineParams.promotions.map(p => ({ name: p.symbol, value: p.value, expr: null as string | null })),
+        ...inlineParams.assignments,
+      ];
+      try {
+        workingDoc = applyInlineParameterBatch(doc, batch);
+      } catch (err) {
+        return Promise.resolve({
+          title: 'Parameter update refused',
+          hint: err instanceof Error ? err.message : 'Invalid parameter expression.',
+          detail: '',
+        });
+      }
+      if (inlineParams.promotions.length > 0) {
+        workingNodes = applyPromotedModelDimsToNodes(workingNodes, inlineParams.promotions, workingDoc.parameters ?? {});
+      }
+    }
+    if (editNode === 2 && workingDoc.nodes[1]?.kind === 'rounded-rectangle-inset' && applyRoundedInsetEdit(workingNodes, sourceWidth)) return;
     if (!canChangeDocument()) return;
     if (doc.nodes[editNode]?.kind === 'face-end-extrude' && nodes[editNode]?.kind === 'extrude'
       && (owner.marker() !== null || owner.variant() || owner.evaluated() !== evaluated || !fresh || busy)) {
@@ -63,7 +86,7 @@ export function createHistoryFeatureApply({ model, owner, worker, changes }: Opt
       && canonical(oldFlange.bendRadius) !== canonical(newFlange.bendRadius);
     // The four-node own-radius case must never fall through to generic History Apply.
     if (flangeRadiusChanged && !flangeRadiusSourceChanged && doc.nodes.length === 4 && editNode === 3) {
-      const next = { ...doc, nodes };
+      const next = { ...workingDoc, nodes: workingNodes };
       const stamp = { scope: owner.scope(), worker: owner.worker(), open: owner.open() };
       const current = () => ownsDraft() && canChangeDocument() && fresh && !busy
         && owner.document() === doc && owner.evaluated() === evaluated && owner.marker() === null && !owner.variant()
@@ -141,11 +164,11 @@ export function createHistoryFeatureApply({ model, owner, worker, changes }: Opt
     if (cutProblem) return Promise.resolve(cutProblem);
     const hint = holePatternEditProblem(doc.nodes[editNode], patternEdit.nodes[editNode], doc.parameters);
     if (hint) return Promise.resolve({ title: 'The Hole pattern is invalid', hint, detail: '' });
-    const editedNodes = dropStaleMade(doc.nodes, patternEdit.nodes);
-    const previousSplit = doc.nodes[editNode], nextSplit = editedNodes[editNode];
+    const editedNodes = dropStaleMade(workingDoc.nodes, patternEdit.nodes === nodes ? workingNodes : patternEdit.nodes);
+    const previousSplit = workingDoc.nodes[editNode], nextSplit = editedNodes[editNode];
     const splitOutputChanged = previousSplit?.kind === 'split' && nextSplit?.kind === 'split'
       && previousSplit.outputSide !== nextSplit.outputSide;
-    const rawNext = { ...doc, nodes: editedNodes };
+    const rawNext = { ...workingDoc, nodes: editedNodes };
     let next = splitOutputChanged ? prefixDoc(rawNext, rawNext.nodes.length) : rawNext;
     const candidate = preparePatternNodeCandidate(doc, next, editNode);
     if (candidate) { stageFeatureCandidate(candidate); return; }

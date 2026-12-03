@@ -6,9 +6,13 @@ import type { DrawingSettings } from './drawingTypes';
 import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
 import type { BaselineLog, EcrLog, Interfaces, Mate, ReferenceSet, Requirement, RobotSettings } from './domainTypes';
 import type { BeadOwnership, RowSupply, StudioCastingRuleRow, StudioFastenerRow, StudioFastenerSizeRow, StudioFits, StudioMountRow, StudioRingRow } from './rowTypes';
+import type { DocCanvas } from './canvasTypes';
+import type { KicadPcbDocState } from './kicadPcbTypes';
 
+export * from './kicadPcbTypes';
 export * from './nodeTypes';
 export * from './dim';
+export * from './canvasTypes';
 
 /** A drawing's reference underlay (O68): polylines and texts in its plane's coordinates (mm). */
 export interface DocUnderlay { id: string; name: string; plane?: DocPlane; draft?: string; hidden?: boolean; polylines: [number, number][][]; texts: { at: [number, number]; text: string; height: number; angle: number }[]; counts: Record<string, number> }
@@ -134,6 +138,7 @@ export interface StudioDoc {
   assemblySteps?: AssemblyStep[];
   robot?: RobotSettings;
   underlays?: DocUnderlay[];
+  canvases?: DocCanvas[];
   brief?: Brief;
   questions?: QuestionLog;
   references?: ReferenceSet;
@@ -144,7 +149,11 @@ export interface StudioDoc {
   requirements?: Requirement[];
   proposals?: Proposal[];
   history?: HistoryEntry[];
+  pcb?: KicadPcbDocState;
 }
+
+/** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
+export type InstanceRigidity = 'rigid' | 'flexible';
 
 /** A copy of another part placed by a rotation (degrees about X, then Y, then Z, through the origin) and a move. */
 export interface PartInstance {
@@ -157,6 +166,10 @@ export interface PartInstance {
   opacity?: number;
   grounded?: boolean;
   part?: { id: string; rev: string; source?: string };
+  /** Sub-assembly occurrence mode: `'rigid'` (default) freezes internal joints; `'flexible'` articulates child DOFs per occurrence. */
+  rigidity?: InstanceRigidity;
+  /** Boolean alias synchronized with `rigidity` (`true` = `'flexible'`, `false`/omitted = `'rigid'`). */
+  flexible?: boolean;
   joints?: Record<string, number>;
   /** Optional parameter-driven formulas for instance joint values (evaluated into `joints`). */
   jointExpressions?: Record<string, string>;
@@ -186,7 +199,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });
@@ -199,7 +212,8 @@ export const isConstructionPlaneNode = (node: ModelNode): node is ConstructionPl
   || node.kind === 'plane-at-angle'
   || node.kind === 'three-point-plane'
   || node.kind === 'midplane';
-export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section';
+export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section' && node.kind !== 'point-cloud';
+export const isPointCloudNode = (node: ModelNode): node is Extract<ModelNode, { kind: 'point-cloud' }> => node.kind === 'point-cloud';
 
 /** The refusals of a frame's following geometry. */
 export type FrameGeometryCode = 'FRAME_SKELETON_UNKNOWN' | 'FRAME_SKELETON_POINT' | 'FRAME_SKETCH_UNKNOWN' | 'FRAME_SKETCH_CURVED' | 'FRAME_PART_SCOPE' | 'FRAME_PART_UNKNOWN' | 'FRAME_PART_FEATURE_GONE';

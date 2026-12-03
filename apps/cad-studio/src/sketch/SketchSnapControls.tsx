@@ -9,13 +9,14 @@ interface Props {
   twoPoint: ReturnType<typeof useTwoPointSnap>;
   extension: ReturnType<typeof useArcExtensionSnap>;
   objectKinds: ObjectSnapKinds;
+  alignmentGuides?: { enabled: boolean; persistent: boolean; set(enabled: boolean): void };
   crossingToolSupported: boolean;
   placedRotationLimited?: boolean;
   onToggleObjectKind(kind: ObjectSnapKind): void;
   onExitObjectKinds?(): void;
 }
 
-export function SketchSnapControls({ twoPoint, extension, objectKinds, crossingToolSupported, placedRotationLimited, onToggleObjectKind, onExitObjectKinds }: Props) {
+export function SketchSnapControls({ twoPoint, extension, objectKinds, alignmentGuides, crossingToolSupported, placedRotationLimited, onToggleObjectKind, onExitObjectKinds }: Props) {
   return <>
     <details className="sk-object-snaps" data-sketch-dimension-focus
       onKeyDown={event => {
@@ -38,6 +39,12 @@ export function SketchSnapControls({ twoPoint, extension, objectKinds, crossingT
       {!crossingToolSupported && objectKinds.has('crossing') && <p>Edge crossing is unavailable for this tool.</p>}
       {placedRotationLimited && <p>Placed box End and Middle snaps support exact 90° Z rotations.</p>}
     </details>
+    {alignmentGuides && <Button type="button" size="xs" variant={alignmentGuides.enabled ? 'default' : 'outline'}
+      aria-pressed={alignmentGuides.enabled} aria-label="Alignment guides"
+      data-sketch-preference="sketchAlignmentGuides"
+      title="Infer H/V alignment guides from sketch points"
+      onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation(); }}
+      onClick={() => alignmentGuides.set(!alignmentGuides.enabled)}>Alignment guides</Button>}
     <TwoPointSnapControls snap={{ ...twoPoint, begin: () => { extension.cancel(); twoPoint.begin(); } }} />
     {extension.available && <Button variant="ghost" aria-pressed={!!extension.stage}
       onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation(); }}

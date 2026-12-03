@@ -7,7 +7,9 @@ export interface OffsetFrame { o: Point; x: Point; y: Point; z: Point }
 interface OffsetInput { origin: Point; axis: Point; distance: number; radius?: number }
 type ReducedOffsetSupport = ({ kind: 'plane'; f: OffsetFrame } | { kind: 'cylinder'; f: OffsetFrame; r: number }) & { input?: OffsetInput };
 type SphereOffsetSupport = { kind: 'sphere'; f: OffsetFrame; r: number; input: OffsetInput & { radius: number } };
-export type OffsetSupport = ReducedOffsetSupport | SphereOffsetSupport;
+export type ConeOffsetSupport = { kind: 'cone'; f: OffsetFrame; r: number; tan: number; input: OffsetInput & { radius: number; angle: number } };
+export type TorusOffsetSupport = { kind: 'torus'; f: OffsetFrame; R: number; r: number; input: OffsetInput & { majorRadius: number; minorRadius: number } };
+export type OffsetSupport = ReducedOffsetSupport | SphereOffsetSupport | ConeOffsetSupport | TorusOffsetSupport;
 type Q = SectionRational;
 type QV = [Q, Q, Q];
 function unavailable(_kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { throw new BrepError('INPUT', `STEP: OFFSET_SURFACE boundary proof is not supported yet (${detail})`); }
@@ -18,9 +20,42 @@ function radial(q: SectionRationalContext, p: QV, n: QV, nn: Q): QV {
   const k = q.div(dot(q, p, n), nn);
   return [q.sub(p[0], q.mul(k, n[0])), q.sub(p[1], q.mul(k, n[1])), q.sub(p[2], q.mul(k, n[2]))];
 }
-const CHOOSE = [[1], [1, 1], [1, 2, 1], [1, 3, 3, 1], [1, 4, 6, 4, 1]];
+const CHOOSE = [
+  [1],
+  [1, 1],
+  [1, 2, 1],
+  [1, 3, 3, 1],
+  [1, 4, 6, 4, 1],
+  [1, 5, 10, 10, 5, 1],
+  [1, 6, 15, 20, 15, 6, 1],
+  [1, 7, 21, 35, 35, 21, 7, 1],
+  [1, 8, 28, 56, 70, 56, 28, 8, 1],
+];
 function mismatch(face: string, edge: string): never { throw new BrepError('GEOMETRY', `STEP: OFFSET_SURFACE edge ${edge} is separated from its surface (${face})`); }
 function uncertain(face: string, edge: string): never { throw new BrepError('INPUT', `STEP: OFFSET_SURFACE boundary ${edge} is not supported yet (analytic containment not certified for ${face})`); }
+/** Bounds normalized axis reduction residue against literal STEP DIRECTION ratios. */
+function rawAxisError(q: SectionRationalContext, rawAxis: readonly number[], n: QV, nn: Q): { axisError: Q; normalError: Q } {
+  const a = vector(q, rawAxis), aa = dot(q, a, a), one = q.rat(1n);
+  if (aa.n === 0n) unavailable('REPRESENTABILITY', 'zero raw offset axis');
+  const k = q.div(dot(q, n, a), aa);
+  if (k.n <= 0n) unavailable('REPRESENTABILITY', 'offset axis orientation is not represented');
+  let normalError = q.rat(0n);
+  for (let i = 0; i < 3; i++) normalError = q.add(normalError, q.abs(q.sub(n[i], q.mul(k, a[i]))));
+  normalError = q.add(normalError, q.abs(q.sub(q.mul(q.mul(k, k), aa), one)));
+  return { axisError: q.add(normalError, q.abs(q.sub(nn, one))), normalError };
+}
+
+function maxControlExtent(q: SectionRationalContext, origin: readonly number[], points: readonly Point[]): Q {
+  let size = q.rat(0n);
+  for (const point of points) {
+    const v = minus(q, point, origin);
+    let bound = q.rat(0n);
+    for (const value of v) bound = q.add(bound, q.abs(value));
+    size = q.max(size, bound);
+  }
+  return size;
+}
+
 /**
  * A=literal raw axis, N=stored normalized axis, k=(N.A)/(A.A)>0, e=N-kA.
  * ||N-unit(A)|| <= L1(e)+|k²(A.A)-1| (the omitted denominator k||A||+1>=1).
@@ -29,19 +64,8 @@ function uncertain(face: string, edge: string): never { throw new BrepError('INP
  */
 function reductionError(q: SectionRationalContext, s: ReducedOffsetSupport, c: Curve, n: QV, nn: Q): Q {
   const input = s.input; if (!input) return q.rat(0n);
-  const a = vector(q, input.axis), aa = dot(q, a, a), one = q.rat(1n);
-  if (aa.n === 0n) unavailable('REPRESENTABILITY', 'zero raw offset axis');
-  const k = q.div(dot(q, n, a), aa);
-  if (k.n <= 0n) unavailable('REPRESENTABILITY', 'offset axis orientation is not represented');
-  let normalError = q.rat(0n);
-  for (let i = 0; i < 3; i++) normalError = q.add(normalError, q.abs(q.sub(n[i], q.mul(k, a[i]))));
-  normalError = q.add(normalError, q.abs(q.sub(q.mul(q.mul(k, k), aa), one)));
-  const axisError = q.add(normalError, q.abs(q.sub(nn, one))); let size = q.rat(0n);
-  for (const point of c.controlPoints) {
-    const v = minus(q, point, s.f.o); let bound = q.rat(0n);
-    for (const value of v) bound = q.add(bound, q.abs(value));
-    size = q.max(size, bound);
-  }
+  const { axisError, normalError } = rawAxisError(q, input.axis, n, nn);
+  const size = maxControlExtent(q, s.f.o, c.controlPoints);
   const distance = q.from(input.distance); let error = q.mul(size, axisError);
   if (s.kind === 'plane') {
     error = q.add(error, q.mul(q.abs(distance), normalError));
@@ -140,12 +164,292 @@ export function checkSphereOffsetPatch(s: SphereOffsetSupport, surface: Surface,
   if (w[0].n <= 0n || zeroVector(cross(q, u, v))) uncertain(face, 'surface');
 }
 
+/** Exact rational outer dyadic enclosure [lo, hi] at denominator 2^bits to bound BigInt bit growth. */
+function outerDyadic(q: SectionRationalContext, r: Q, bits = 80): readonly [Q, Q] {
+  const factor = 1n << BigInt(bits), scaled = r.n * factor;
+  const quot = scaled / r.d, rem = scaled % r.d;
+  if (rem === 0n) { const exact = q.rat(quot, factor); return [exact, exact]; }
+  return scaled >= 0n
+    ? [q.rat(quot, factor), q.rat(quot + 1n, factor)]
+    : [q.rat(quot - 1n, factor), q.rat(quot, factor)];
+}
+
+/** Exact rational bounds for sin, cos, tan, and sec on (0, pi/2) via alternating Taylor sums. */
+function rationalTrigBounds(q: SectionRationalContext, angle: number): {
+  sinLo: Q; sinHi: Q; cosLo: Q; cosHi: Q; tanLo: Q; tanHi: Q; secLo: Q; secHi: Q;
+} {
+  if (!(angle > 0 && angle < Math.PI / 2)) unavailable('REPRESENTABILITY', 'cone semi-angle out of (0, pi/2)');
+  const x = q.from(angle), x2 = q.mul(x, x), compact = angle < 2 ** -10;
+  let sinLo = q.rat(0n), sinHi = q.rat(0n), cosLo = q.rat(0n), cosHi = q.rat(0n);
+  let termSinLo = x, termSinHi = x, termCosLo = q.rat(1n), termCosHi = q.rat(1n);
+  let sinOddLo = q.rat(0n), cosOddLo = q.rat(0n);
+  for (let k = 0; k < 13; k++) {
+    if (k % 2 === 0) {
+      cosLo = q.add(cosLo, termCosLo);
+      cosHi = q.add(cosHi, termCosHi);
+      sinLo = q.add(sinLo, termSinLo);
+      sinHi = q.add(sinHi, termSinHi);
+    } else {
+      cosLo = q.sub(cosLo, termCosHi);
+      cosHi = q.sub(cosHi, termCosLo);
+      sinLo = q.sub(sinLo, termSinHi);
+      sinHi = q.sub(sinHi, termSinLo);
+      if (k === 11) {
+        cosOddLo = cosLo;
+        sinOddLo = sinLo;
+      }
+    }
+    if (k === 12) break;
+    const f1 = BigInt(2 * k + 1), f2 = BigInt(2 * k + 2), f3 = BigInt(2 * k + 3);
+    const cosDen = q.rat(f1 * f2), sinDen = q.rat(f2 * f3);
+    const nextCosLo = q.div(q.mul(termCosLo, x2), cosDen);
+    const nextCosHi = q.div(q.mul(termCosHi, x2), cosDen);
+    const nextSinLo = q.div(q.mul(termSinLo, x2), sinDen);
+    const nextSinHi = q.div(q.mul(termSinHi, x2), sinDen);
+    termCosLo = compact ? nextCosLo : outerDyadic(q, nextCosLo, 80)[0];
+    termCosHi = compact ? nextCosHi : outerDyadic(q, nextCosHi, 80)[1];
+    termSinLo = compact ? nextSinLo : outerDyadic(q, nextSinLo, 80)[0];
+    termSinHi = compact ? nextSinHi : outerDyadic(q, nextSinHi, 80)[1];
+  }
+  const one = q.rat(1n);
+  if (cosOddLo.n <= 0n || cosHi.n <= 0n || sinOddLo.n <= 0n || sinHi.n <= 0n) {
+    unavailable('REPRESENTABILITY', 'cone trig bounds lost strict positivity');
+  }
+  return {
+    sinLo: sinOddLo,
+    sinHi,
+    cosLo: cosOddLo,
+    cosHi,
+    tanLo: q.div(sinOddLo, cosHi),
+    tanHi: q.div(sinHi, cosOddLo),
+    secLo: q.div(one, cosHi),
+    secHi: q.div(one, cosOddLo),
+  };
+}
+
+/** Multiply two Bernstein polynomials of degrees da, db into degree da + db. */
+function bernsteinMul(q: SectionRationalContext, a: readonly Q[], b: readonly Q[]): Q[] {
+  const da = a.length - 1, db = b.length - 1, out: Q[] = Array.from({ length: da + db + 1 }, () => q.rat(0n));
+  for (let k = 0; k <= da + db; k++) {
+    let acc = q.rat(0n);
+    for (let i = Math.max(0, k - db); i <= Math.min(da, k); i++) {
+      const j = k - i;
+      const factor = q.rat(BigInt(CHOOSE[da][i] * CHOOSE[db][j]), BigInt(CHOOSE[da + db][k]));
+      acc = q.add(acc, q.mul(factor, q.mul(a[i], b[j])));
+    }
+    out[k] = acc;
+  }
+  return out;
+}
+
+/** Bernstein coefficients of dot(A(u), B(u)) for vector polynomials of degree d. */
+function bernsteinVecDot(q: SectionRationalContext, a: readonly QV[], b: readonly QV[]): Q[] {
+  const d = a.length - 1, out: Q[] = [];
+  for (let k = 0; k <= 2 * d; k++) {
+    let acc = q.rat(0n);
+    for (let i = Math.max(0, k - d); i <= Math.min(d, k); i++) {
+      const j = k - i;
+      const factor = q.rat(BigInt(CHOOSE[d][i] * CHOOSE[d][j]), BigInt(CHOOSE[2 * d][k]));
+      acc = q.add(acc, q.mul(factor, dot(q, a[i], b[j])));
+    }
+    out.push(acc);
+  }
+  return out;
+}
+
+/** Exact rational cone offset boundary check with reduction and trig bounds. */
+function checkConeBoundary(
+  q: SectionRationalContext,
+  s: ConeOffsetSupport,
+  c: Curve,
+  n: QV,
+  nn: Q,
+  raw: Q,
+  face: string,
+  edge: string,
+): void {
+  const degree = c.degree;
+  if (degree !== 1 && degree !== 2 || degree === 1 && c.controlPoints.length !== 2 || degree === 2 && (c.controlPoints.length % 2 !== 1 || !quadraticBezierLayout(degree, c.knots, c.controlPoints.length))) {
+    uncertain(face, edge);
+  }
+  const trig = rationalTrigBounds(q, s.input.angle);
+  const { axisError } = rawAxisError(q, s.input.axis, n, nn);
+  const size = maxControlExtent(q, s.f.o, c.controlPoints);
+  const storedR = q.from(s.r), storedTan = q.from(s.tan);
+  const rIn = q.from(s.input.radius), dIn = q.from(s.input.distance);
+  const idealLo = dIn.n >= 0n ? q.add(rIn, q.mul(dIn, trig.secLo)) : q.add(rIn, q.mul(dIn, trig.secHi));
+  const idealHi = dIn.n >= 0n ? q.add(rIn, q.mul(dIn, trig.secHi)) : q.add(rIn, q.mul(dIn, trig.secLo));
+  const rErr = q.max(q.abs(q.sub(storedR, idealLo)), q.abs(q.sub(storedR, idealHi)));
+  const tanErr = q.max(q.abs(q.sub(storedTan, trig.tanLo)), q.abs(q.sub(storedTan, trig.tanHi)));
+  let hMax = q.rat(0n);
+  for (const pt of c.controlPoints) hMax = q.max(hMax, q.abs(dot(q, minus(q, pt, s.f.o), n)));
+  const error = q.mul(
+    q.add(q.add(q.mul(q.mul(size, axisError), q.add(q.rat(1n), trig.tanHi)), rErr), q.mul(hMax, tanErr)),
+    trig.cosHi,
+  );
+  const t = q.sub(raw, error), far = q.add(raw, error);
+  if (t.n < 0n) unavailable('REPRESENTABILITY', `OFFSET_SURFACE reduction precision exceeds declared tolerance (${face})`);
+  const delta = q.div(t, trig.cosHi), farDelta = q.div(far, trig.cosLo);
+  for (const idx of [0, c.controlPoints.length - 1]) {
+    const v = minus(q, c.controlPoints[idx], s.f.o);
+    const h = dot(q, v, n), p = radial(q, v, n, nn), d2 = dot(q, p, p);
+    const rt = q.add(storedR, q.mul(h, storedTan));
+    if (q.compare(rt, q.neg(farDelta)) < 0) mismatch(face, edge);
+    if (q.compare(rt, q.neg(delta)) < 0) uncertain(face, edge);
+    const fLo = q.compare(rt, farDelta) > 0 ? q.sub(rt, farDelta) : q.rat(0n), fHi = q.add(rt, farDelta);
+    if (q.compare(d2, q.mul(fLo, fLo)) < 0 || q.compare(d2, q.mul(fHi, fHi)) > 0) mismatch(face, edge);
+    const lo = q.compare(rt, delta) > 0 ? q.sub(rt, delta) : q.rat(0n), hi = q.add(rt, delta);
+    if (q.compare(d2, q.mul(lo, lo)) < 0 || q.compare(d2, q.mul(hi, hi)) > 0) uncertain(face, edge);
+  }
+  if (degree === 1) {
+    const v0 = minus(q, c.controlPoints[0], s.f.o), v1 = minus(q, c.controlPoints[1], s.f.o);
+    const w0 = q.from(c.weights[0]), w1 = q.from(c.weights[1]);
+    if (w0.n !== w1.n || w0.d !== w1.d) uncertain(face, edge); // require uniform weight on degree-1 generator
+    const p0 = radial(q, v0, n, nn), p1 = radial(q, v1, n, nn);
+    const rt0 = q.add(storedR, q.mul(dot(q, v0, n), storedTan));
+    const rt1 = q.add(storedR, q.mul(dot(q, v1, n), storedTan));
+    if (q.compare(rt0, q.neg(delta)) < 0 || q.compare(rt1, q.neg(delta)) < 0) uncertain(face, edge);
+    const rr = bernsteinVecDot(q, [p0, p1], [p0, p1]);
+    const hLine: [Q, Q] = [q.add(rt0, delta), q.add(rt1, delta)], hh = bernsteinMul(q, hLine, hLine);
+    for (let k = 0; k <= 2; k++) if (q.compare(rr[k], hh[k]) > 0) uncertain(face, edge);
+    const checkLower = (rA: Q, rB: Q, dA: QV, dB: QV) => {
+      const lA = q.sub(rA, delta), lB = q.sub(rB, delta);
+      if (lA.n <= 0n && lB.n <= 0n) return;
+      if (lA.n >= 0n && lB.n >= 0n) {
+        const ll = bernsteinMul(q, [lA, lB], [lA, lB]), dd = bernsteinVecDot(q, [dA, dB], [dA, dB]);
+        for (let k = 0; k <= 2; k++) if (q.compare(dd[k], ll[k]) < 0) uncertain(face, edge);
+        return;
+      }
+      // Split linearly where R_target(u) = delta so lower bound is tested only where R_target(u) >= delta.
+      const uc = q.div(lA, q.sub(lA, lB)), oneMinus = q.sub(q.rat(1n), uc);
+      const midP: QV = [
+        q.add(q.mul(oneMinus, dA[0]), q.mul(uc, dB[0])),
+        q.add(q.mul(oneMinus, dA[1]), q.mul(uc, dB[1])),
+        q.add(q.mul(oneMinus, dA[2]), q.mul(uc, dB[2])),
+      ];
+      if (lA.n > 0n) checkLower(rA, delta, dA, midP);
+      else checkLower(delta, rB, midP, dB);
+    };
+    checkLower(rt0, rt1, p0, p1);
+    return;
+  }
+  // Degree-2 conic rim: bound height range on span, then radial Bernstein annulus.
+  for (let start = 0; start + 2 < c.controlPoints.length; start += 2) {
+    const p: QV[] = [], w: Q[] = [];
+    let hMin: Q | null = null, hMaxSpan: Q | null = null;
+    for (let i = 0; i <= 2; i++) {
+      const weight = q.from(c.weights[start + i]), v = minus(q, c.controlPoints[start + i], s.f.o);
+      const h = dot(q, v, n), rVec = radial(q, v, n, nn);
+      hMin = hMin ? (q.compare(h, hMin) < 0 ? h : hMin) : h;
+      hMaxSpan = hMaxSpan ? (q.compare(h, hMaxSpan) > 0 ? h : hMaxSpan) : h;
+      p.push([q.mul(rVec[0], weight), q.mul(rVec[1], weight), q.mul(rVec[2], weight)]);
+      w.push(weight);
+    }
+    const rA = q.add(storedR, q.mul(hMin!, storedTan)), rB = q.add(storedR, q.mul(hMaxSpan!, storedTan));
+    const rLow = q.compare(rA, rB) < 0 ? rA : rB, rHigh = q.compare(rA, rB) > 0 ? rA : rB;
+    if (rLow.n < 0n) uncertain(face, edge);
+    const lo = q.compare(rLow, delta) > 0 ? q.sub(rLow, delta) : q.rat(0n), hi = q.add(rHigh, delta);
+    const lo2 = q.mul(lo, lo), hi2 = q.mul(hi, hi);
+    const rr = bernsteinVecDot(q, p, p), ww = bernsteinMul(q, w, w);
+    for (let k = 0; k <= 4; k++) {
+      if (q.compare(rr[k], q.mul(lo2, ww[k])) < 0 || q.compare(rr[k], q.mul(hi2, ww[k])) > 0) uncertain(face, edge);
+    }
+  }
+}
+
+/** Splits a degree-2 scalar/vector Bernstein triple at u = 0.5 via exact rational de Casteljau. */
+function splitDeg2(q: SectionRationalContext, f: readonly [Q, Q, Q]): readonly [[Q, Q, Q], [Q, Q, Q]] {
+  const half = q.rat(1n, 2n);
+  const f01 = q.mul(half, q.add(f[0], f[1])), f12 = q.mul(half, q.add(f[1], f[2])), f012 = q.mul(half, q.add(f01, f12));
+  return [[f[0], f01, f012], [f012, f12, f[2]]];
+}
+function splitDeg2Vec(q: SectionRationalContext, f: readonly [QV, QV, QV]): readonly [[QV, QV, QV], [QV, QV, QV]] {
+  const x = splitDeg2(q, [f[0][0], f[1][0], f[2][0]]);
+  const y = splitDeg2(q, [f[0][1], f[1][1], f[2][1]]);
+  const z = splitDeg2(q, [f[0][2], f[1][2], f[2][2]]);
+  return [
+    [[x[0][0], y[0][0], z[0][0]], [x[0][1], y[0][1], z[0][1]], [x[0][2], y[0][2], z[0][2]]],
+    [[x[1][0], y[1][0], z[1][0]], [x[1][1], y[1][1], z[1][1]], [x[1][2], y[1][2], z[1][2]]],
+  ];
+}
+
+/** Exact rational torus offset boundary check using degree-8 homogeneous Bernstein annulus bounds. */
+function checkTorusBoundary(
+  q: SectionRationalContext,
+  s: TorusOffsetSupport,
+  c: Curve,
+  n: QV,
+  nn: Q,
+  raw: Q,
+  face: string,
+  edge: string,
+): void {
+  if (!quadraticBezierLayout(c.degree, c.knots, c.controlPoints.length)) uncertain(face, edge);
+  const { axisError } = rawAxisError(q, s.input.axis, n, nn);
+  const size = maxControlExtent(q, s.f.o, c.controlPoints);
+  const storedR = q.from(s.R), storedr = q.from(s.r);
+  const idealR = q.from(s.input.majorRadius), idealr = q.add(q.from(s.input.minorRadius), q.from(s.input.distance));
+  const error = q.add(q.mul(size, axisError), q.add(q.abs(q.sub(storedR, idealR)), q.abs(q.sub(storedr, idealr))));
+  const t = q.sub(raw, error), far = q.add(raw, error);
+  if (t.n < 0n) unavailable('REPRESENTABILITY', `OFFSET_SURFACE reduction precision exceeds declared tolerance (${face})`);
+  const R2 = q.mul(storedR, storedR), fourR2 = q.mul(q.rat(4n), R2);
+  const lo = q.compare(storedr, t) > 0 ? q.sub(storedr, t) : q.rat(0n), hi = q.add(storedr, t);
+  const farLo = q.compare(storedr, far) > 0 ? q.sub(storedr, far) : q.rat(0n), farHi = q.add(storedr, far);
+  const cLo = q.sub(R2, q.mul(lo, lo)), cHi = q.sub(R2, q.mul(hi, hi));
+  const cFarLo = q.sub(R2, q.mul(farLo, farLo)), cFarHi = q.sub(R2, q.mul(farHi, farHi));
+  for (const idx of [0, c.controlPoints.length - 1]) {
+    const v = minus(q, c.controlPoints[idx], s.f.o), p = radial(q, v, n, nn);
+    const v2 = dot(q, v, v), rhs = q.mul(fourR2, dot(q, p, p));
+    const sFarHi = q.add(v2, cFarHi);
+    if (sFarHi.n > 0n && q.compare(q.mul(sFarHi, sFarHi), rhs) > 0) mismatch(face, edge);
+    if (farLo.n > 0n) {
+      const sFarLo = q.add(v2, cFarLo);
+      if (sFarLo.n < 0n || q.compare(q.mul(sFarLo, sFarLo), rhs) < 0) mismatch(face, edge);
+    }
+    const sHi = q.add(v2, cHi);
+    if (sHi.n > 0n && q.compare(q.mul(sHi, sHi), rhs) > 0) uncertain(face, edge);
+    if (lo.n > 0n) {
+      const sLo = q.add(v2, cLo);
+      if (sLo.n < 0n || q.compare(q.mul(sLo, sLo), rhs) < 0) uncertain(face, edge);
+    }
+  }
+  const verifySpan = (nv: [QV, QV, QV], pv: [QV, QV, QV], wv: [Q, Q, Q], depth: number): boolean => {
+    const q2 = bernsteinVecDot(q, nv, nv), p2 = bernsteinVecDot(q, pv, pv), w2 = bernsteinMul(q, wv, wv);
+    const rhs = bernsteinMul(q, p2.map(x => q.mul(fourR2, x)), w2);
+    const sHi = q2.map((x, k) => q.add(x, q.mul(cHi, w2[k])));
+    let ok = sHi.every(x => x.n <= 0n);
+    if (!ok) {
+      const sHi2 = bernsteinMul(q, sHi, sHi);
+      ok = sHi2.every((x, k) => q.compare(x, rhs[k]) <= 0);
+    }
+    if (ok && lo.n > 0n) {
+      const sLo = q2.map((x, k) => q.add(x, q.mul(cLo, w2[k])));
+      ok = sLo.every(x => x.n >= 0n) && bernsteinMul(q, sLo, sLo).every((x, k) => q.compare(x, rhs[k]) >= 0);
+    }
+    if (ok) return true;
+    if (depth >= 2) return false;
+    const [nl, nr] = splitDeg2Vec(q, nv), [pl, pr] = splitDeg2Vec(q, pv), [wl, wr] = splitDeg2(q, wv);
+    return verifySpan(nl, pl, wl, depth + 1) && verifySpan(nr, pr, wr, depth + 1);
+  };
+  for (let start = 0; start + 2 < c.controlPoints.length; start += 2) {
+    const nv: QV[] = [], pv: QV[] = [], wv: Q[] = [];
+    for (let i = 0; i <= 2; i++) {
+      const weight = q.from(c.weights[start + i]), v = minus(q, c.controlPoints[start + i], s.f.o), rp = radial(q, v, n, nn);
+      nv.push([q.mul(v[0], weight), q.mul(v[1], weight), q.mul(v[2], weight)]);
+      pv.push([q.mul(rp[0], weight), q.mul(rp[1], weight), q.mul(rp[2], weight)]);
+      wv.push(weight);
+    }
+    if (!verifySpan(nv as [QV, QV, QV], pv as [QV, QV, QV], wv as [Q, Q, Q], 0)) uncertain(face, edge);
+  }
+}
+
 /**
  * Certifies the actual stored binary64 rational curve against the literal analytic offset support,
  * with conservative exact normalization/reduction budgets; not samples of the source conic.
  * Plane: its positive-weight control hull stays in the tolerance slab.
  * Cylinder: homogeneous squared radial distance is bounded using Bernstein coefficients on each
  * line/quadratic Bezier span; positive W makes [max(0,R-tol)^2 W^2,(R+tol)^2 W^2] sufficient.
+ * Cone & Torus: exact rational distance bounds using Taylor trig bounds (cone) and degree-8 annulus (torus).
  * Failure to certify is capability, unless an endpoint itself proves separation. No tolerance slack.
  */
 export function checkOffsetBoundary(s: OffsetSupport, c: Curve, tolerance: number, face: string, edge: string): void {
@@ -154,6 +458,8 @@ export function checkOffsetBoundary(s: OffsetSupport, c: Curve, tolerance: numbe
   if (s.kind === 'sphere') { checkSphereBoundary(s, c, tolerance, face, edge); return; }
   const q = new SectionRationalContext(unavailable), n = vector(q, s.f.z), nn = dot(q, n, n), raw = q.from(tolerance);
   if (nn.n === 0n) uncertain(face, edge);
+  if (s.kind === 'cone') { checkConeBoundary(q, s, c, n, nn, raw, face, edge); return; }
+  if (s.kind === 'torus') { checkTorusBoundary(q, s, c, n, nn, raw, face, edge); return; }
   const error = reductionError(q, s, c, n, nn), t = q.sub(raw, error), far = q.add(raw, error);
   if (t.n < 0n) unavailable('REPRESENTABILITY', `OFFSET_SURFACE reduction precision exceeds declared tolerance (${face})`);
   const tt = q.mul(t, t);

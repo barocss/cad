@@ -59,7 +59,7 @@ export function StudioStageOverlays({
     dockDocked, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
     exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
-    inPlace, askDiscard, setAskDiscard, finishInPlaceSession, cancelInPlaceSession,
+    inPlace, askDiscard, setAskDiscard, startInPlace, finishInPlaceSession, cancelInPlaceSession,
     stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
     inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
     isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
@@ -354,6 +354,7 @@ export function StudioStageOverlays({
           wheelZoom: modelWheelZoom,
           sketchReopenCamera: sketchSession.sketchReopenCamera,
           autoScaleSketchOnFirstDimension: sketchSession.autoScaleSketchOnFirstDimension,
+          sketchAlignmentGuides: sketchSession.sketchAlignmentGuides,
           quickMeasurement,
           navigationPreferences: {
             presetLabel: presetDefinitionOf(navigationPreferences.preferences.preset).label,
@@ -551,6 +552,7 @@ export function StudioStageOverlays({
         onAskAi={spatialPinPrompt.openFromContextMenu}
         onShowHiddenUnderCursor={restoreHiddenUnderCursor}
         onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
+        onEditInPlace={!inPlace ? startInPlace : undefined}
         onPrintFace={() => { void applyPrintFaceSelection(); }}
         isolation={{
           canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),

@@ -312,6 +312,18 @@ export type { SourceCurveDegreeElevationRequest, SourceCurveDegreeElevationPatch
 export { elevateSourceSurfaceAxisDegree, validateSourceSurfaceAxisDegreeElevation, SourceSurfaceDegreeElevationError, SourceSurfaceDegreeElevationDiagnosticCode } from './nurbs/source-wide/source-surface-degree-elevation.js';
 export type { SourceSurfaceDegreeElevationRequest, SourceSurfaceDegreeElevationPatch, SourceSurfaceDegreeElevationReport, SourceSurfaceDegreeElevationResult } from './nurbs/source-wide/source-surface-degree-elevation.js';
 
+export { removeSourceCurveKnot, validateSourceCurveKnotRemoval, SourceCurveKnotRemovalError, SourceCurveKnotRemovalDiagnosticCode } from './nurbs/source-wide/source-curve-knot-removal.js';
+export type { SourceCurveKnotRemovalRequest, SourceCurveKnotRemovalReport, SourceCurveKnotRemovalResult } from './nurbs/source-wide/source-curve-knot-removal.js';
+
+export { removeSourceSurfaceKnot, validateSourceSurfaceKnotRemoval, SourceSurfaceKnotRemovalError, SourceSurfaceKnotRemovalDiagnosticCode } from './nurbs/source-wide/source-surface-knot-removal.js';
+export type { SourceSurfaceKnotRemovalRequest, SourceSurfaceKnotRemovalReport, SourceSurfaceKnotRemovalResult } from './nurbs/source-wide/source-surface-knot-removal.js';
+
+export { reduceSourceCurveDegree, validateSourceCurveDegreeReduction, SourceCurveDegreeReductionError, SourceCurveDegreeReductionDiagnosticCode } from './nurbs/source-wide/source-curve-degree-reduction.js';
+export type { SourceCurveDegreeReductionRequest, SourceCurveDegreeReductionReport, SourceCurveDegreeReductionResult } from './nurbs/source-wide/source-curve-degree-reduction.js';
+
+export { reduceSourceSurfaceAxisDegree, validateSourceSurfaceAxisDegreeReduction, SourceSurfaceDegreeReductionError, SourceSurfaceDegreeReductionDiagnosticCode } from './nurbs/source-wide/source-surface-degree-reduction.js';
+export type { SourceSurfaceDegreeReductionRequest, SourceSurfaceDegreeReductionReport, SourceSurfaceDegreeReductionResult } from './nurbs/source-wide/source-surface-degree-reduction.js';
+
 export { importIGES, validateIGESImport, IGESImportError, IGESImportDiagnosticCode } from './io/iges-import.js';
 export type { IGESImportOptions, IGESImportEntity, IGESImportReport, IGESImportResult } from './io/iges-import.js';
 
@@ -462,7 +474,7 @@ export {
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
 } from './brep/boundary-fill.js';
 export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew-solid.js';
-export { CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
+export { CadNurbsLimits, CadNumericPolicy, chartRoundingBoundMM } from './numeric-policy.js';
 export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lineCurve, mergeBreps, nurbsOf, BrepError } from './brep/brep-core.js';
 export type { BrepErrorReason } from './brep/brep-core.js';
 export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdge, BrepVertex, BrepCheckReport, BrepBodyTopology, BrepBuildInput, BrepFaceInput, BrepLoopInput, BrepShellInput, AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind, BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution } from './brep/brep-core.js';
@@ -512,10 +524,12 @@ export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
 export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
+export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
-  exportStep, importStep, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
+  exportStep, importStep, importStepWithReport, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
+  type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry,
   type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,
@@ -542,7 +556,7 @@ export type { FilletReport } from './blend/rolling-ball.js';
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
 export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock, DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY, DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode } from './io/dxf-writer.js';
 export { bendAllowance, outsideSetback, bendDeduction, contourFlangeSection, sheetMetalError, isSheetMetalError } from './frame-sheet/sheet-metal.js';
-export type { SheetReport, SheetBendReport, SheetCurvedBendReport, SheetFormFeature, SheetFormSegment, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
+export type { CornerOverlapMode, SheetPerforationPattern, SheetPerforationReport, SheetReport, SheetBendReport, SheetCurvedBendReport, SheetFormFeature, SheetFormSegment, ContourSection, ContourBend } from './frame-sheet/sheet-metal.js';
 export { flatPattern, flatPatternDxf, flatPatternError, includedBendAngle, isFlatPatternError } from './frame-sheet/sheet-flat.js';
 export type { FlatPattern, FlatLoop, FlatSegment, FlatBend, FlatFormFeature, FlatPatternOptions, FlatPatternErrorCode, FlatPatternDxfProfile, FlatPatternDxfOptions } from './frame-sheet/sheet-flat.js';
 export type { DogboneStyle } from './frame-sheet/joinery-dogbone.js';
@@ -701,6 +715,21 @@ export type {
   SurfaceEmbossResult,
 } from './features/surface-emboss.js';
 export {
+  cellGridOperation,
+  CellGridError,
+  CELL_GRID_ERROR_CODES,
+  CELL_GRID_DEFAULT_MAX_CELLS,
+} from './features/cell-grid.js';
+export type {
+  CellGridMode,
+  CellGridShape,
+  CellGridErrorCode,
+  CellGridBoundaryRegion,
+  CellGridInput,
+  CellGridReport,
+  CellGridResult,
+} from './features/cell-grid.js';
+export {
   curveBounds,
   surfaceBounds,
   brepEnclosingBounds,
@@ -771,3 +800,82 @@ export {
   type ExtrudeExplodedTextOptions,
   type ExtrudedExplodedTextResult,
 } from './features/explode-text.js';
+export {
+  buildPointCloudOctree,
+  computePointCloudBounds,
+  computePointCloudFilterMask,
+  downsamplePointCloudIndices,
+  queryNearestToPoint,
+  queryPointsWithinRadius,
+  queryRayPointCloud,
+  queryScreenPointCloud,
+  resolveScalarChannel,
+  samplePointCloudColormap,
+  buildPointCloudDisplayBuffers,
+  type PointCloudVec3,
+  type PointCloudBounds,
+  type PointCloudColorMode,
+  type PointCloudColormap,
+  type PointCloudAxis,
+  type PointCloudScalarChannel,
+  type PointCloudDataLike,
+  type PointCloudOctreeOptions,
+  type PointCloudOctree,
+  type PointCloudNearestHit,
+  type PointCloudRayHit,
+  type PointCloudScreenHit,
+  type PointCloudDisplayOptions,
+  type PointCloudDisplayBuffers,
+} from './mesh/point-cloud-spatial.js';
+export {
+  PointCloudImportError,
+  unitScaleToMM,
+  detectPointCloudFormat,
+  parsePlyPointCloud,
+  parseXyzPointCloud,
+  parsePtsPointCloud,
+  parseE57PointCloud,
+  encodeBinaryE57,
+  readPointCloud,
+  indexPointCloud,
+  type PointCloudFormat,
+  type PointCloudUnit,
+  type PointCloudImportErrorCode,
+  type PointCloudParsed,
+  type ParsePointCloudOptions,
+} from './io/point-cloud.js';
+export {
+  importKicadPcb,
+  importKicadPcbAsync,
+  parseKicadPcbRaw,
+  parseKicadSexpr,
+  parseVrmlModel,
+  canonicalizeKicadLayerName,
+  expandKicadTextVariables,
+  type KicadBoardSide,
+  type KicadTitleBlock,
+  type KicadLayerDef,
+  type KicadStackupLayer,
+  type KicadPoint2,
+  type KicadGraphicShape,
+  type KicadTrackSegment,
+  type KicadVia,
+  type KicadZone,
+  type KicadPad,
+  type KicadFootprintModel,
+  type KicadFootprint,
+  type KicadEmbeddedFile,
+  type KicadPcbRaw,
+  type KicadLoopSegment,
+  type KicadBoardProfileRegion,
+  type KicadPcbHole,
+  type KicadLayerOverlayData,
+  type KicadComponent3D,
+  type KicadDrillSelectionOptions,
+  type KicadPcbImportOptions,
+  type KicadPcbImportResult,
+  type VrmlParseOptions,
+  type VrmlTriangleMesh,
+  type KicadSexprList,
+  type KicadSexprNode,
+} from './io/kicad-pcb.js';

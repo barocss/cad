@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { packFaceTable, unpackFaceTable } from '../src/workers/transferables';
-import { previewMatrix, type FaceTable } from '@barocss/cad-model/assembly';
+import { faceTableOf, previewMatrix, solveDoc, type FaceTable, type Mate } from '@barocss/cad-model/assembly';
+import { rectanglePart, withNode, type PartInstance, type StudioDoc } from '@barocss/cad-model/doc';
+import { flattenAssembly } from '@barocss/cad-model/engine';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
@@ -211,4 +213,80 @@ test('drag previewMatrix: pose delta maps placed point cleanly from old pose to 
   const ny = m[1] * px + m[5] * py + m[9] * pz + m[13];
   const nz = m[2] * px + m[6] * py + m[10] * pz + m[14];
   assert.ok(Math.hypot(nx - 30, ny - 17, nz - 0) <= 1e-9, `got (${nx}, ${ny}, ${nz})`);
+});
+
+test('#1397 Studio useAssembly: refuses unsatisfied Path Mate on grounded flexible hinge child and diagnoses saved invalid mate', async () => {
+  const plateWithHole = (w: number, d: number, h: number, c: [number, number], r = 5) => {
+    const p = rectanglePart(w, d, h);
+    return withNode(p, { kind: 'hole', parent: { node: p.nodes.length - 1, side: 'solid' }, center: c, radius: r } as never);
+  };
+  const PLATE = plateWithHole(100, 40, 10, [20, 20]);
+  const LID = plateWithHole(60, 20, 5, [10, 10]);
+  const sub = solveDoc({
+    ...PLATE,
+    instances: [{ id: 'lid', name: 'Lid', doc: LID, position: [0, 0, 30], rotation: [0, 0, 0] }],
+    mates: [
+      { id: 'c', kind: 'concentric', a: { part: 'base', face: 'n2.side0' }, b: { part: 'lid', face: 'n2.side0' } },
+      { id: 'f', kind: 'coincident', a: { part: 'base', face: 'n1.top' }, b: { part: 'lid', face: 'n1.bottom' } },
+    ],
+  }).doc;
+  const rail400 = rectanglePart(400, 20, 10);
+  const sub1: PartInstance = { id: 'sub1', name: 'Hinge 1', doc: sub, position: [0, 0, -5], rotation: [0, 0, 0], grounded: true, rigidity: 'flexible', flexible: true };
+
+  const mountStudio = (initialDoc: StudioDoc) => {
+    const previous = shared.__pathSlotHooks, slots: Loose[] = [], effects = new Map<number, () => void>(), commits: Loose[] = [];
+    let cursor = 0;
+    const memo = (make: () => unknown, deps: unknown[]) => { const i = cursor++, before = slots[i]; if (!before || !same(before.deps, deps)) slots[i] = { deps, value: make() }; return slots[i].value; };
+    shared.__pathSlotHooks = {
+      useRef(value: unknown) { const i = cursor++; return slots[i] ??= { current: value }; },
+      useState(value: unknown) { const i = cursor++; if (!(i in slots)) slots[i] = value; return [slots[i], (next: Loose) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }]; },
+      useMemo: memo, useCallback: (callback: unknown, deps: unknown[]) => memo(() => callback, deps),
+      useEffect(make: () => Loose, deps: unknown[]) { const i = cursor++, before = slots[i]; if (!before || !same(before.deps, deps)) effects.set(i, () => { before?.cleanup?.(); slots[i] = { deps, cleanup: make() }; }); },
+    };
+    const args: Loose = {
+      doc: initialDoc, evaluated: initialDoc, bodies: [], instanceBodies: new Map(),
+      readFaces: async (_owner: string, input: StudioDoc) => faceTableOf(input.instances?.length ? flattenAssembly(input) : input),
+      setDoc(next: Loose) { args.doc = typeof next === 'function' ? next(args.doc) : next; },
+      commit(instances: Loose[], mates: Loose[]) { commits.push({ instances, mates }); args.doc = { ...args.doc, instances, mates }; },
+    };
+    return {
+      args, commits,
+      render() { cursor = 0; return useAssembly(args); },
+      async flush() { const pending = [...effects.values()]; effects.clear(); for (const effect of pending) effect(); await tick(); },
+      async ready() { this.render(); await this.flush(); this.render(); await this.flush(); return this.render(); },
+      cleanup() { for (const slot of slots) slot?.cleanup?.(); shared.__pathSlotHooks = previous; },
+    };
+  };
+
+  // 1. Live pick in Studio refuses adding unreachable Path Mate on grounded flexible child without committing.
+  const f1 = mountStudio({ ...rail400, instances: [sub1] });
+  try {
+    await f1.ready();
+    const beforeSnap = JSON.stringify(f1.args.doc);
+    f1.render().start();
+    f1.render().setDraft({ kind: 'path', orientation: 'free' });
+    f1.render().pickFace({ part: 'base', face: 'n1.side0|n1.top' });
+    f1.render().pickFace({ part: 'sub1/lid', face: 'n1.top' });
+    const draft = f1.render().currentDraft();
+    assert.ok(draft?.error, 'expected refusal on Studio mate draft');
+    assert.match(draft.error, /sub1\/lid/);
+    assert.equal(f1.commits.length, 0, 'refused Studio pick must not commit');
+    assert.equal(JSON.stringify(f1.args.doc), beforeSnap, 'refused Studio pick preserves document & joints');
+  } finally {
+    f1.cleanup();
+  }
+
+  // 2. Reopened document with an already-saved invalid Path Mate surfaces the diagnostic in Studio without mutating state.
+  const invalidMate: Mate = { id: 'm1', kind: 'path', a: { part: 'base', face: 'n1.side0|n1.top' }, b: { part: 'sub1/lid', face: 'n1.top' }, pathDistance: 350, orientation: 'free' };
+  const f2 = mountStudio({ ...rail400, instances: [sub1], mates: [invalidMate] });
+  try {
+    const api = await f2.ready();
+    assert.equal(api.problems.length, 1);
+    assert.equal(api.problems[0].mate, 'm1');
+    assert.match(api.problems[0].reason, /sub1\/lid/);
+    assert.deepEqual(f2.args.doc.instances[0].position, [0, 0, -5]);
+    assert.equal(f2.args.doc.instances[0].joints, undefined);
+  } finally {
+    f2.cleanup();
+  }
 });

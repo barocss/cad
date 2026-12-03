@@ -14,14 +14,14 @@ import type { StudioSessionController } from './useStudioSessionController';
  */
 export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
   const {
-    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews,
+    doc, evaluated, namesDoc, bodies, fresh, busy, docGeneration, viewportInstances, placedBusy, sectionViews, referenceCanvases,
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel, setMenu,
     expanded, setExpanded, renaming, setRenaming, editNode, setRowHover,
     active, sketch, rendering, drawing,
     leftPanelTab, setLeftPanelTab, leftPanelHidden,
     referenceBrowser, browserActions, browserOpen, toggleBrowser, clearReferencePreview,
     commit, editRepair, freeSketches, pickProfile, skeletonItems, skeletonSel, pickSkeleton, toggleSkeletonHidden, openSkeletonEditor, sketchSession, workspaceModeExit,
-    instanceEdit, pickInstanceRow, editInstanceRow, commitInstances, cutDraft, cutEditor, deleteCut,
+    instanceEdit, pickInstanceRow, editInstanceRow, commitInstances, cutDraft, cutEditor, deleteCut, startInPlace, inPlace,
     retargetActiveSweep, commitDirect,
     answerQuestions, acceptAll, confirmBrief, addDrawingFile, setToast,
     refLocal, refErrors, refPending, keepoutVerdicts, addReferenceFile, placeRef, removeRef, refTool,
@@ -94,6 +94,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
           }}
           actions={browserActions}
           sectionViews={sectionViews}
+          referenceCanvases={referenceCanvases}
           state={{ open: browserOpen, toggle: toggleBrowser, blocked: browserActions.revealBlocked, onCollapse: clearReferencePreview }}
           geometry={{
             bodies: {
@@ -124,6 +125,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
               edit: instanceEdit,
               onPick: pickInstanceRow,
               onEdit: editInstanceRow,
+              onEditInPlace: !inPlace ? startInPlace : undefined,
               onToggleHidden: inst => commitInstances((doc.instances ?? []).map(i => i.id === inst.id ? { ...i, hidden: !i.hidden } : i)),
               onToggleGhost: inst => commitInstances((doc.instances ?? []).map(i => i.id === inst.id ? { ...i, ghost: i.ghost ? undefined : true } : i)),
             },

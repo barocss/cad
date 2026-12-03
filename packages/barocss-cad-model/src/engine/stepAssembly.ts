@@ -20,6 +20,8 @@ export interface StudioStepAssemblyImport {
   readonly doc: StudioDoc;
   readonly schema: StepSchema;
   readonly rootId: string;
+  readonly rootName?: string;
+  readonly rootRevision?: string;
   readonly unit: StepUnit;
   /** Total product definitions in the imported STEP assembly DAG. */
   readonly definitionCount: number;
@@ -57,6 +59,21 @@ export function eulerOfExact(m: readonly number[]): [number, number, number] {
     snapExact(Math.atan2(sy, Math.hypot(m[7], m[8])) / DEG),
     snapExact(Math.atan2(m[3], m[0]) / DEG),
   ];
+}
+
+const XCAF_INTERNAL_LABEL = /^=>\[\d+(?::\d+)*\]$/;
+
+function occurrenceDisplayName(
+  occ: StepAssemblyDefinition['occurrences'][number],
+  childDef: StepAssemblyDefinition,
+): string {
+  const raw = occ.name.trim();
+  if (raw && !XCAF_INTERNAL_LABEL.test(raw)) return raw;
+  const refDes = occ.referenceDesignator?.trim();
+  if (refDes) return refDes;
+  const prodName = childDef.name.trim();
+  if (prodName && !XCAF_INTERNAL_LABEL.test(prodName)) return prodName;
+  return childDef.id || occ.id;
 }
 
 function sanitizeOccurrenceId(raw: string, used: Set<string>, fallbackIndex: number): string {
@@ -166,7 +183,7 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
         const childDoc = buildDoc(occ.definitionId);
         return {
           id: sanitizeOccurrenceId(occ.id, usedSiblingIds, idx),
-          name: occ.name || occ.id,
+          name: occurrenceDisplayName(occ, childDef),
           doc: childDoc,
           position: [
             cleanZero(occ.placement.offset[0] * unit.to),
@@ -208,11 +225,14 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
   };
   walkStats(asm.rootId, true);
 
+  const rootDef = byId.get(asm.rootId);
   const partDefinitionCount = asm.definitions.filter(d => d.breps.length > 0).length;
   return {
     doc: rootDoc,
     schema: asm.schema,
     rootId: asm.rootId,
+    ...(rootDef?.name ? { rootName: rootDef.name } : {}),
+    ...(rootDef?.revision !== undefined ? { rootRevision: rootDef.revision } : {}),
     unit,
     definitionCount: asm.definitions.length,
     partDefinitionCount,
