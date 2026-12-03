@@ -122,7 +122,7 @@ const siteBase = (() => {
 })();
 
 const siteOrigin = (
-  process.env.SITE_ORIGIN || (siteBase === '/cad/' ? 'https://barocss.github.io' : 'https://barocss.dev')
+  process.env.SITE_ORIGIN || (siteBase === '/cad/' ? 'https://barocss.github.io' : 'https://cad.barocss.com')
 ).replace(/\/+$/, '');
 const siteUrl = `${siteOrigin}${siteBase}`;
 const ogImageUrl = `${siteUrl}og-card.jpg`;

@@ -107,7 +107,7 @@ const filtered = computed(() =>
           <h3>{{ item.title }}</h3>
           <p>{{ item.summary }}</p>
           <div class="bc-sc-actions">
-            <a class="bc-sc-live" :href="withBase(item.live.link)">{{ item.live.text }}</a>
+            <a class="bc-sc-live" :href="withBase(item.live.link)" target="_self">{{ item.live.text }}</a>
             <a class="bc-sc-primary" :href="withBase(item.primary.link)">{{ item.primary.text }} →</a>
             <a class="bc-sc-secondary" :href="withBase(item.secondary.link)">{{ item.secondary.text }}</a>
           </div>

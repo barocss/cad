@@ -9,7 +9,7 @@ const { Layout } = DefaultTheme;
 <template>
   <Layout>
     <template #nav-bar-content-after>
-      <a class="bc-nav-cta" :href="withBase('/app/')">
+      <a class="bc-nav-cta" :href="withBase('/app/')" target="_self">
         Launch Studio
         <span aria-hidden="true">→</span>
       </a>

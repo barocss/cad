@@ -65,6 +65,8 @@ export function isAllowedEmbedOrigin(origin: string, currentOrigin?: string): bo
     if (url.protocol !== 'https:') return false;
     return host === 'barocss.dev'
       || host.endsWith('.barocss.dev')
+      || host === 'barocss.com'
+      || host.endsWith('.barocss.com')
       || host.endsWith('.pages.dev')
       || host.endsWith('.vercel.app');
   } catch {
