@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement, type MouseEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
 import type { Selection } from '@barocss/cad-model/app';
+import { lookKey, lookOf } from '@barocss/cad-model/app/bodies';
 import { emptyDoc, encodeStudioFile, rectanglePart, withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
 import { importStudioStepAssembly } from '@barocss/cad-model/assembly';
@@ -449,6 +450,30 @@ test('mixed STEP export declares its protocol and Open distinguishes solids from
 
   assert.deepEqual(h.state.doc.bodies, { b0_part0: { color: '#cc6633', faces: { 'n0.n1.side0': '#1267ab' } } });
   assert.match(h.notice?.hint ?? '', /Surface colours restored/);
+  // Unit conversion inserts one Scale per imported side. A later Move must keep that side's look.
+  const centimetres = tessellated.replace('SI_UNIT(.MILLI.,.METRE.)', 'SI_UNIT(.CENTI.,.METRE.)');
+  await h.files.open(makeFile('Panel cm.step', centimetres, 'model/step'));
+  const scaled = h.state.doc;
+  assert.deepEqual(scaled.nodes.map(node => node.kind), ['import', 'scale', 'scale', 'scale']);
+  const moved = withNode(scaled, { kind: 'translate', parent: { node: 1, side: 'solid' }, offset: [5, 0, 0] });
+  for (const part of [scaled, moved]) {
+    const result = evaluateDoc(part, 1);
+    assert.ok(result.ok);
+    const keys = result.bodies.map(body => lookKey(part.nodes, body));
+    assert.deepEqual([...keys].sort(), ['b0_part0', 'b0_part1', 'b0_part2']);
+    for (const body of result.bodies) {
+      const look = lookOf(part, body);
+      if (body.volume && Math.round(body.volume) === 750000) {
+        assert.equal(look.color, '#cc6633');
+        assert.deepEqual(look.faces, { 'n0.n1.side0': '#1267ab' });
+        assert.ok(body.mesh.faces.some(face => face.name === 'n0.n1.side0'));
+      } else {
+        assert.equal(look.color, undefined);
+        assert.equal(look.faces, undefined);
+      }
+    }
+  }
+
   const planar = exportStudioStep(painted, { ...options, meshes: 'planar' }).text;
   assert.match(planar, /FILE_SCHEMA\(\('AUTOMOTIVE_DESIGN/);
   assert.match(planar, /APPLICATION_PROTOCOL_DEFINITION\('international standard','automotive_design',2000,/);
