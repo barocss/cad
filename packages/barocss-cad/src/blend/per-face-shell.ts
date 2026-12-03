@@ -1830,6 +1830,20 @@ function tryPerFaceExtrudedPrismShell(
       }
     }
   }
+  // Boolean subtraction would trim intersecting offset rings and accept a locally closed cavity.
+  // Opening extensions are construction geometry. Only compare retained wall offsets.
+  const wallPrefix = `${at}.in.`;
+  for (let i = 1; i < allEroded.length; i++) {
+    for (const a of allEroded[i]) {
+      if (!a.tag?.startsWith(wallPrefix)) continue;
+      for (let j = 0; j < i; j++) {
+        const b = allEroded[j].find(s => s.tag?.startsWith(wallPrefix) && intersectSegments(a, s, cTol).length > 0);
+        if (b) {
+          failShell('PARAMETER', `[WALL_TOO_THIN] Wall offsets for "${a.tag.slice(wallPrefix.length)}" and "${b.tag!.slice(wallPrefix.length)}" touch or cross between section boundaries.`);
+        }
+      }
+    }
+  }
   const hollow2D = booleanCurveRegions([erodedOuter], erodedHoles, erodedHoles.length ? 'difference' : 'union', cTol);
   if (hollow2D.length !== 1 || !(regionArea(hollow2D[0]) > cTol * cTol)) {
     failShell('PARAMETER', '[SHELL_NO_HOLLOW] Wall thicknesses collapse or split the section cavity.');
