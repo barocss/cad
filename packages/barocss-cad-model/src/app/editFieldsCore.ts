@@ -522,20 +522,29 @@ export function editFieldsCore(
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));
       if (node.radii) {
         const k = (n: ModelNode) => n as typeof node, last = node.radii.length - 1;
-        number('r', 'Start radius', 'mm', (n, ctx) => ctx.num(k(n).radii![0].radius), (n, v) => ({ ...k(n), radius: v, radii: k(n).radii!.map((p, idx) => idx === 0 ? { ...p, radius: v } : p) }));
-        number('r1', 'End radius', 'mm', (n, ctx) => ctx.num(k(n).radii![last].radius), (n, v) => ({ ...k(n), radii: k(n).radii!.map((p, idx) => idx === last ? { ...p, radius: v } : p) }));
-        const interior = node.radii.slice(1, last);
-        if ((interior.length === 1 || interior.length === 2) && interior.every(point => point.fraction !== undefined)) {
-          interior.forEach((_, index) => {
-            const station = index + 1, key = index === 0 ? 'station' : 'station2';
-            const label = interior.length === 1 ? 'Interior' : `Interior ${station}`;
-            number(key + 'At', label + ' position (%)', undefined, n => k(n).radii![station].fraction! * 100, (n, v) => ({
-              ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, fraction: v / 100 } : p),
-            }));
-            number(key + 'Radius', label + ' radius', 'mm', (n, ctx) => ctx.num(k(n).radii![station].radius), (n, v) => ({
-              ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, radius: v } : p),
+        const hasPositionedRadii = node.edges.length >= 3 && node.radii.length === node.edges.length && node.radii.every(p => !p.atEnd && p.fraction === undefined);
+        if (hasPositionedRadii) {
+          node.radii.forEach((point, idx) => {
+            number(`r${idx}`, `Radius at ${point.at.join(', ')}`, 'mm', (n, ctx) => ctx.num(k(n).radii![idx].radius), (n, v) => ({
+              ...k(n), radii: k(n).radii!.map((p, j) => j === idx ? { ...p, radius: v } : p),
             }));
           });
+        } else {
+          number('r', 'Start radius', 'mm', (n, ctx) => ctx.num(k(n).radii![0].radius), (n, v) => ({ ...k(n), radius: v, radii: k(n).radii!.map((p, idx) => idx === 0 ? { ...p, radius: v } : p) }));
+          number('r1', 'End radius', 'mm', (n, ctx) => ctx.num(k(n).radii![last].radius), (n, v) => ({ ...k(n), radii: k(n).radii!.map((p, idx) => idx === last ? { ...p, radius: v } : p) }));
+          const interior = node.radii.slice(1, last);
+          if ((interior.length === 1 || interior.length === 2) && interior.every(point => point.fraction !== undefined)) {
+            interior.forEach((_, index) => {
+              const station = index + 1, key = index === 0 ? 'station' : 'station2';
+              const label = interior.length === 1 ? 'Interior' : `Interior ${station}`;
+              number(key + 'At', label + ' position (%)', undefined, n => k(n).radii![station].fraction! * 100, (n, v) => ({
+                ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, fraction: v / 100 } : p),
+              }));
+              number(key + 'Radius', label + ' radius', 'mm', (n, ctx) => ctx.num(k(n).radii![station].radius), (n, v) => ({
+                ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, radius: v } : p),
+              }));
+            });
+          }
         }
       } else number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v }));
       if (node.section?.kind === 'conic') number('rho', 'Rho', undefined, n => ((n as typeof node).section as { rho: number }).rho, (n, v) => ({ ...(n as typeof node), section: { kind: 'conic', rho: v } }));
@@ -1123,7 +1132,6 @@ export function editFieldsCore(
       });
       break;
     case 'point-cloud': {
-      const display = node.display ?? {};
       const scalarKeys = Object.keys(node.scalarRanges ?? {});
       const colorOptions: { value: string; label: string }[] = [
         ...(node.hasRgb ? [{ value: 'rgb', label: 'Source RGB' }] : []),
@@ -1168,7 +1176,7 @@ export function editFieldsCore(
         get: n => self<typeof node>(n).display?.colormap ?? 'turbo',
         set: (n, value) => {
           const cur = self<typeof node>(n);
-          return replace(n, i, { ...cur, display: { ...(cur.display ?? {}), colormap: value as NonNullable<typeof display.colormap> } });
+          return replace(n, i, { ...cur, display: { ...(cur.display ?? {}), colormap: value as NonNullable<NonNullable<typeof cur.display>['colormap']> } });
         },
       });
       number('pointSize', 'Point size (px)', undefined, n => (n as typeof node).display?.pointSize ?? 3, (n, value) => {

@@ -3,6 +3,7 @@ import type { CadOperationProgress } from '@barocss/cad';
 import { resolveOccurrence } from '@barocss/cad-model/assembly/steps';
 import {
   type PcbEnclosureFitSpec,
+  pcbPopulationManifestProblem,
   type PcbStepManifest,
 } from '@barocss/cad-model/assembly';
 import { usePcbRevisionController } from './usePcbRevisionController';
@@ -710,7 +711,7 @@ export function useStudioSessionController() {
     canChangeDocument, pushUndo, setDoc, markDirty: () => setDirty(true), selectInstances: setInstanceSel,
   }), [doc, marker, acceptanceScope]);
   const { patternEdit, deleteCut } = createStudioAssemblyFeatureActions(doc, commit, setToast);
-  const { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy } = usePlacedBodyEvaluation({
+  const { instanceSources, sceneInstanceBodies, renderGeometryReady, placedBusy, beginPlacedOpen, cancelOpenFit } = usePlacedBodyEvaluation({
     model: { doc, shown: shownDoc, current: docNow, currentShown: shownDocNow },
     worker: { client: engine, lanes, revision, session: workerSession, currentSession: workerSessionNow },
     accepted: { bodies: instanceBodies, update: setInstanceBodies },
@@ -1385,6 +1386,7 @@ export function useStudioSessionController() {
     clearAcceptedDrafts: () => { cancelStlExportRef.current(); resetDocumentSection(); clearBodyClipboard(); clearDocumentOpenNotice(); resetDocumentDraft(); },
     clearCheckpointReview: () => setCheckpointReview(null), clearCompareBase: () => setCompareBase(null), setFileName,
     resetAcceptedView: () => {
+      setInstanceBodies(new Map());
       cancel(); setCutDraft(null); setDocGeneration(g => g + 1); setSelection(emptySel); setPick(null); setInstanceSel([]);
       setIsolatedInstances(undefined); setIsolatedBodyKeys(undefined); setHiddenSkeletonKeys([]); setPeekHiddenActive(false); setDirectSel([]); setSkeletonSel([]); setMeasure(null); clearPinnedFaces(); setEditNode(null);
     },
@@ -1446,6 +1448,7 @@ export function useStudioSessionController() {
       return engine.part(prefixDoc(doc, doc.nodes.length), revision.current++, 'read');
     },
     getCachedBodies: () => (fresh && !busy && markerNow.current === null && shownDocNow.current === doc ? bodiesRef.current : undefined),
+    beginPlacedOpen,
     fit: () => { if (inspectionCameraClaimedGen.current !== docGenerationNow.current) viewport.current?.fit(); },
     getUnappliedSaveHint: () => (cageEdRef.current?.session ? 'The cage draft is not included. Use Done, then save to include it.' : null),
     onUnconfirmedSave: () => {
@@ -2978,11 +2981,23 @@ export function useStudioSessionController() {
     spec: null,
   });
   const [pcbFitOverlayEnabled, setPcbFitOverlayEnabled] = useState(true);
-  const pcbStepManifest = pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
+  const pcbStepManifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : pcbStepManifestState.gen === docGeneration ? pcbStepManifestState.manifest : null;
   const pcbFitSpec = pcbFitSpecState.gen === docGeneration ? pcbFitSpecState.spec : null;
   const setPcbStepManifest = useCallback(
-    (manifest: PcbStepManifest | null) => setPcbStepManifestState({ gen: docGeneration, manifest }),
-    [docGeneration],
+    (manifest: PcbStepManifest | null) => {
+      if (docNow.current !== doc) throw new Error('The board changed while reading its manifest. Select the file again.');
+      const binding = doc.pcbFitBinding;
+      if (!binding) {
+        setPcbStepManifestState({ gen: docGeneration, manifest });
+        return;
+      }
+      const error = manifest && pcbPopulationManifestProblem(manifest, binding.revision, binding.boardProduct, binding.previousManifestId);
+      if (error) throw new Error(error);
+      if (!commit({ ...doc, pcbFitBinding: { ...binding, manifest } }, false, true, true)) {
+        throw new Error('The current board cannot be edited.');
+      }
+    },
+    [doc, docNow, docGeneration, commit],
   );
   const setPcbFitSpec = useCallback(
     (spec: PcbEnclosureFitSpec | null) => setPcbFitSpecState({ gen: docGeneration, spec }),
@@ -3067,7 +3082,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract,
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract: () => { cancelOpenFit(); onStepCameraInteract(); },
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
@@ -3142,6 +3157,7 @@ export function useStudioSessionController() {
     pcbRevisionResolution: pcbRevision.pcbRevisionResolution,
     pcbRevisionDiff: pcbRevision.pcbRevisionDiff,
     loadPcbRevisionFile: pcbRevision.loadPcbRevisionFile,
+    loadPcbRevisionManifest: pcbRevision.loadPcbRevisionManifest,
     clearPcbRevisionCandidate: pcbRevision.clearPcbRevisionCandidate,
     setPcbRevisionTarget: pcbRevision.setPcbRevisionTarget,
     confirmPcbRevisionOriginOffset: pcbRevision.confirmPcbRevisionOriginOffset,

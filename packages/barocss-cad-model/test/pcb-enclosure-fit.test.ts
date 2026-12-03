@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { booleanAnalytic, brepMassProperties, evaluateCadPart, exportStep, importStep } from '@barocss/cad';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -43,7 +44,7 @@ test('PCB enclosure fit fixtures match pinned SHA-256 provenance and byte length
 test('nominal PCB enclosure assembly passes all checks, survives .bcad round-trip, and does not mutate doc', async () => {
   const doc = loadDoc('enclosure-ref-v1.bcad');
   const before = structuredClone(doc);
-  const spec = loadFitSpec('enclosure-fit-nominal.fit.json');
+  const spec = loadFitSpec('enclosure-fit-passage.fit.json');
   const manifest = loadManifest();
 
   const evaluated = evaluateStepAssemblyBodies(doc);
@@ -71,6 +72,7 @@ test('nominal PCB enclosure assembly passes all checks, survives .bcad round-tri
   assert.equal(report.summary.holesFail, 0);
   assert.equal(report.summary.holesUntested, 0);
   for (const h of report.mountingHoles) {
+    assert.deepEqual(h.passage, { status: 'pass', overlapVolumeMM3: 0 });
     assert.equal(h.status, 'pass', `${h.id} expected pass: ${h.reason}`);
     assert.ok(h.centerOffsetMM! < 1e-4, `${h.id} centerOffset=${h.centerOffsetMM}`);
     assert.ok(Math.abs(h.pcbDiameterMM! - 3.2) < 1e-4);
@@ -291,4 +293,73 @@ test('parsePcbEnclosureFitSpec rejects invalid JSON, bad insertion axis, and non
   raw.connectorPorts[0].insertionAxis = '+Y';
   raw.connectorPorts[0].cablePlug.noseLengthMM = 0;
   assert.throws(() => parsePcbEnclosureFitSpec(raw), /positive noseLengthMM/);
+});
+
+test('a 0.1 mm end cap blocks the specified passage after exact STEP reimport', () => {
+  const doc = loadDoc('enclosure-ref-v1.bcad');
+  const pcb = doc.instances!.find(i => i.id === 'pcb_asm')!;
+  const leaf = pcb.doc.instances!.find(i => i.name === 'RefBoard_PCB')!;
+  const node = leaf.doc.nodes.find(n => n.kind === 'import')!;
+  const through = importStep(node.step);
+  const cylinder = (radius: number, height: number) => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [4, 4], radius },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height },
+    ],
+  }).outputs[0].brep;
+  node.step = exportStep(booleanAnalytic(through, cylinder(1.62, 0.1), 'union'));
+  const probe = cylinder(1.5, 1.6);
+  assert.equal(booleanAnalytic(through, probe, 'intersection').bodies.length, 0);
+  const cap = booleanAnalytic(importStep(node.step), probe, 'intersection');
+  const capVolume = brepMassProperties(cap, 1).volume;
+  assert.ok(Math.abs(capVolume - Math.PI * 1.5 ** 2 * 0.1) < 1e-8);
+
+  const spec = loadFitSpec('enclosure-fit-passage.fit.json');
+  const evaluated = evaluateStepAssemblyBodies(doc);
+  const check = (mountingHoles: typeof spec.mountingHoles) =>
+    checkPcbEnclosureFit(doc, evaluated, { ...spec, mountingHoles }, loadManifest());
+  const blocked = check(spec.mountingHoles);
+  assert.equal(blocked.fitLabel, 'FIT FAIL');
+  assert.equal(blocked.summary.holesPass, 4);
+  assert.equal(blocked.connectorPorts[0].status, 'pass');
+  const mh1 = blocked.mountingHoles[0];
+  assert.deepEqual(mh1.pcbCenterMM, [51, 34]);
+  assert.ok(Math.abs(mh1.pcbDiameterMM! - 3.2) < 1e-6);
+  assert.equal(mh1.passage.status, 'fail');
+  assert.ok(Math.abs(mh1.passage.overlapVolumeMM3 - capVolume) < 1e-8);
+  assert.deepEqual(blocked.mountingHoles.slice(1).map(h => h.passage.status), ['pass', 'pass', 'pass']);
+
+  // Moving only MH1's probe into the open MH2 bore must not clear MH1.
+  const redirected = check(spec.mountingHoles.map((h, i) => i ? h : {
+    ...h, passage: { ...h.passage!, centerBoardMM: [46, 4] },
+  }));
+  assert.equal(redirected.summary.holesPass, 4);
+  assert.deepEqual(redirected.mountingHoles[0].pcbCenterMM, [51, 34]);
+  assert.equal(redirected.fitStatus, 'untested');
+  assert.equal(redirected.mountingHoles[0].passage.status, 'untested');
+  assert.deepEqual(redirected.mountingHoles.slice(1).map(h => h.passage.status), ['pass', 'pass', 'pass']);
+
+  const meshBodies = new Map(evaluated.instanceBodies);
+  meshBodies.set(pcb.id, meshBodies.get(pcb.id)!.map(body => ({
+    ...body, volumeBasis: { method: 'tessellated', bound: 0.1 }, areaBasis: 'display mesh',
+  })));
+  const unresolved = checkPcbEnclosureFit(doc, { ...evaluated, instanceBodies: meshBodies }, spec, loadManifest());
+  assert.equal(unresolved.fitStatus, 'untested');
+  assert.equal(unresolved.mountingHoles[0].passage.status, 'untested');
+
+  // A truncated envelope would miss the entire cap.
+  const partial = check(spec.mountingHoles.map((h, i) => i ? h : {
+    ...h, passage: { ...h.passage!, zSpanBoardMM: [0.1, 1.6] },
+  }));
+  assert.equal(partial.fitStatus, 'untested');
+  assert.equal(partial.mountingHoles[0].passage.status, 'untested');
+
+  // Legacy and mixed specifications must qualify a successful result.
+  const legacy = loadFitSpec('enclosure-fit-nominal.fit.json');
+  for (const holes of [legacy.mountingHoles, spec.mountingHoles.map((h, i) => i === 0 ? { ...h, passage: undefined } : h)]) {
+    const limited = check(holes);
+    assert.equal(limited.fitLabel, 'ALIGNMENT AND CLEARANCE PASS');
+    assert.equal(limited.mountingHoles[0].passage.status, 'not-requested');
+  }
 });

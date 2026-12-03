@@ -12,7 +12,7 @@
 //   against the emitted `.d.ts` boundaries.
 //
 // Usage:
-//   node scripts/type-check.mjs [--concurrency=N] [--clean]
+//   node scripts/type-check.mjs [--concurrency=N] [--clean] [--model-tests-bench]
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -48,10 +48,9 @@ const LIBRARIES = [
 ];
 
 /**
- * Leaf/app and full-test type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
+ * Default leaf/app type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
 const CHECKS = [
-  { id: 'barocss-cad-model-tests', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-physics'] },
   { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model'] },
   { id: 'cad-studio', dir: 'apps/cad-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-worker', 'barocss-gpu', 'barocss-studio-ui'] },
   { id: 'casual-studio', dir: 'apps/casual-studio', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model', 'barocss-cad-worker'] },
@@ -60,13 +59,24 @@ const CHECKS = [
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));
 
+// The optional full model project keeps tests, type contracts and benchmarks in one program.
+const MODEL_TESTS_BENCH = {
+  ...LIB_BY_ID.get('barocss-cad-model'),
+  id: 'barocss-cad-model-tests',
+  tsconfig: 'tsconfig.json',
+  nodeArgs: ['--max-old-space-size=6144'],
+};
+
 function parseArgs(argv) {
   let clean = false;
+  let modelTestsBench = false;
   let concurrency = process.env.TYPECHECK_CONCURRENCY ? Number(process.env.TYPECHECK_CONCURRENCY) : undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--clean') {
       clean = true;
+    } else if (arg === '--model-tests-bench') {
+      modelTestsBench = true;
     } else if (arg.startsWith('--concurrency=')) {
       concurrency = Number(arg.slice('--concurrency='.length));
     } else if ((arg === '--concurrency' || arg === '-j') && i + 1 < argv.length) {
@@ -79,7 +89,7 @@ function parseArgs(argv) {
   const effectiveConcurrency = Number.isInteger(concurrency) && concurrency > 0
     ? concurrency
     : Math.max(1, Math.min(4, availableParallelism()));
-  return { clean, concurrency: effectiveConcurrency };
+  return { clean, modelTestsBench, concurrency: effectiveConcurrency };
 }
 
 /** Recursively collect transitive upstream library IDs (excluding self). */
@@ -269,7 +279,7 @@ function generateTaskConfig(task) {
 function runTsc(task, configPath) {
   return new Promise(resolvePromise => {
     const started = performance.now();
-    const child = spawn(process.execPath, [TSC_BIN, '-p', configPath, '--pretty', 'false'], {
+    const child = spawn(process.execPath, [...(task.nodeArgs ?? []), TSC_BIN, '-p', configPath, '--pretty', 'false'], {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -288,7 +298,7 @@ function runTsc(task, configPath) {
 }
 
 async function main() {
-  const { clean, concurrency } = parseArgs(process.argv.slice(2));
+  const { clean, concurrency, modelTestsBench } = parseArgs(process.argv.slice(2));
   if (clean) {
     rmSync(TSBUILD_DIR, { recursive: true, force: true });
   }
@@ -296,9 +306,13 @@ async function main() {
   mkdirSync(TYPES_DIR, { recursive: true });
   mkdirSync(INFO_DIR, { recursive: true });
 
+  const checks = modelTestsBench ? [MODEL_TESTS_BENCH] : CHECKS;
+  const libraries = modelTestsBench
+    ? transitiveDeps(MODEL_TESTS_BENCH.deps).map(id => LIB_BY_ID.get(id))
+    : LIBRARIES;
   const tasks = [
-    ...LIBRARIES.map(lib => ({ ...lib, kind: 'emit', taskKey: `emit-${lib.id}`, depKeys: lib.deps.map(d => `emit-${d}`) })),
-    ...CHECKS.map(chk => ({ ...chk, kind: 'check', taskKey: `check-${chk.id}`, depKeys: chk.deps.map(d => `emit-${d}`) })),
+    ...libraries.map(lib => ({ ...lib, kind: 'emit', taskKey: `emit-${lib.id}`, depKeys: lib.deps.map(d => `emit-${d}`) })),
+    ...checks.map(chk => ({ ...chk, kind: 'check', taskKey: `check-${chk.id}`, depKeys: chk.deps.map(d => `emit-${d}`) })),
   ];
 
   // Compute critical-path priority: tasks with more downstream dependents run first.
@@ -317,7 +331,7 @@ async function main() {
     markAncestors(t.taskKey);
   }
 
-  for (const lib of LIBRARIES) {
+  for (const lib of libraries) {
     pruneStaleDeclarations(join(REPO_ROOT, lib.dir, 'src'), join(TYPES_DIR, lib.id));
   }
 

@@ -41,6 +41,7 @@ interface Props {
   revisionError?: string | null;
   revisionResolution?: PcbRevisionResolution;
   revisionDiff?: PcbRevisionDiffReport | null;
+  onLoadRevisionManifest?: (file: File | null) => void;
   onLoadRevisionFile?: (file: File) => void | Promise<void>;
   onClearRevision?: () => void;
   onSelectRevisionTarget?: (targetInstanceId: string) => void;
@@ -118,6 +119,7 @@ export function StepAssemblyCheckPanel({
   revisionResolution = {},
   revisionDiff = null,
   onLoadRevisionFile,
+  onLoadRevisionManifest,
   onClearRevision,
   onSelectRevisionTarget,
   onConfirmRevisionOriginOffset,
@@ -339,6 +341,7 @@ export function StepAssemblyCheckPanel({
           resolution={revisionResolution}
           diff={revisionDiff}
           placedBusy={placedBusy}
+          onLoadManifest={onLoadRevisionManifest}
           onClear={onClearRevision}
           onSelectTarget={onSelectRevisionTarget}
           onConfirmOriginOffset={onConfirmRevisionOriginOffset}
@@ -498,6 +501,13 @@ export function StepAssemblyCheckPanel({
               {placedBusy ? 'CHECKING…' : isFitStale ? 'STALE · 미재검사' : fitReport!.fitLabel}
             </span>
           </div>
+          {fitReport && (
+            <div className="muted small" data-testid="pcb-fit-population">
+              {fitReport.populationRevision ? `Rev ${fitReport.populationRevision} · ` : ''}
+              {fitReport.populationManifestId ? `Population manifest: ${fitReport.populationManifestId}` : 'Component completeness unknown'}
+              {fitReport.missingManifestComponents.length > 0 && ` · Missing: ${fitReport.missingManifestComponents.join(', ')}`}
+            </div>
+          )}
           {isFitStale ? (
             <div
               data-testid="pcb-fit-stale-banner"
@@ -575,13 +585,19 @@ export function StepAssemblyCheckPanel({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span className="small"><b>{h.id}</b> · Ø{r2(h.pcbDiameterMM ?? h.expectedBoardDiameterMM)} mm</span>
                   <span style={{ color: fitStatusColor(h.status), fontSize: 11, fontWeight: 600 }}>
-                    {fitStatusWord(h.status)}
+                    Alignment · {fitStatusWord(h.status)}
                   </span>
                 </div>
                 <div className="muted small">
                   {h.pcbCenterMM
                     ? `PCB (${r2(h.pcbCenterMM[0])}, ${r2(h.pcbCenterMM[1])}) vs Datum (${r2(h.enclosureDatumCenterMM[0])}, ${r2(h.enclosureDatumCenterMM[1])}) · Δ ${r2(h.centerOffsetMM ?? 0)} mm`
                     : h.reason}
+                </div>
+                {h.pcbCenterMM && h.status === 'fail' && <div className="small">{h.reason}</div>}
+                <div className="small" style={{ color: h.passage.status === 'not-requested' ? 'var(--muted)' : fitStatusColor(h.passage.status) }}>
+                  Passage · {h.passage.status === 'not-requested' ? 'Not requested'
+                    : h.passage.status === 'untested' ? `UNTESTED · ${h.passage.reason}`
+                    : `${h.passage.status === 'fail' ? 'BLOCKED' : 'PASS'} · ${Number(h.passage.overlapVolumeMM3.toPrecision(7))} mm³`}
                 </div>
               </div>
             ))}

@@ -2,7 +2,7 @@
 import { CadPartLimits } from '@barocss/cad';
 import { leafBodies } from './graph';
 import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, resolveDim, type BodyRef, type ModelNode } from './types';
-import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
+import { assemblyDocumentCountProblem, textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
 import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
 
 export * from './validateFaceEdits';
@@ -172,7 +172,8 @@ export function textDocumentProblem(input: unknown): string | null {
     const value = stack.pop();
     if (!textRecord(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return 'Text solid: the part tree exceeds its fixed document budget.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
     if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
       const node = value.nodes[i];
@@ -306,7 +307,8 @@ export function rectangularPatternDocumentProblem(input: unknown): string | null
     const value = stack.pop();
     if (!textRecord(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return '[VALUE] Rectangular cut pattern part tree exceeds the document budget.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     const parameters = textRecord(value.parameters) ? value.parameters as Record<string, number> : {};
     if (Array.isArray(value.nodes)) for (let i = 0; i < value.nodes.length; i++) {
       const node = value.nodes[i];

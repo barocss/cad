@@ -51,6 +51,12 @@ At any level, some changes are always proposals that only you can accept:
 - the robot's settings;
 - a part locked to its source file.
 
+## Browser tools (WebMCP)
+
+Open **AI Copilot**, then **Integrations**. Click **WebMCP** to share the current part. Choose **Box** on an empty part or **Propose** on a supported Extrude to allow one proposal for the current revision. Use **Preview** to inspect it. Choose **Accept** to change the part, or **Reject** to keep the current geometry.
+
+This approval applies at every chat autonomy level. File-bound `cad-mcp --autonomy 2` can apply the first Box or a single numeric height edit on a rectangular sketch Extrude directly. Browser tools require the Studio decision for both operations.
+
 ## The proposal card
 
 A proposal waits in the chat column, over the conversation, under **Proposals**, with a count of the open ones. While

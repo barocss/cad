@@ -180,6 +180,7 @@ and rollback to a partial feature history requires detaching the bundle first.
 | `drawing` | The 2D drawing's settings and annotations |
 | `frames` | Frames: stock lengths, the kerf, the section library, welds and bead ownership |
 | `pcb` | Linked KiCad PCB metadata, stackup copper/mask/silkscreen layers, selective drills, text variables, and placed component instances |
+| `pcbFitBinding` | Replacing a PCB saves its `revision`, substrate `boardProduct`, and population `manifest` together. A nested board also records its `targetInstanceId`. When available, `previousManifestId` identifies expectations from the previous revision. A manifest can declare compatible revisions in `specimen.populationRevisions`. With `manifest: null`, the fit check reports component completeness as unknown and still evaluates geometry. Undo, Redo and native Open restore the saved binding. |
 
 ### Manufacturing
 

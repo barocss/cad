@@ -1,5 +1,6 @@
 // Curve-driven body pattern resolution, validation, and sketch/skeleton/direct curve conversion
 // for @barocss/cad-model. Pure engine layer (layer 1: imports only doc/, engine/, and @barocss/cad).
+import { assemblyDocumentCountProblem } from '../doc/validateHelpers';
 import { evaluateEquationCurve } from '@barocss/cad';
 import type { RawNurbsPath } from '@barocss/cad/api';
 import type {
@@ -567,7 +568,8 @@ export function curveBodyPatternDocumentProblem(input: unknown): string | null {
     const value = stack.pop();
     if (!isRecord(value) || seen.has(value)) continue;
     seen.add(value);
-    if (seen.size > 2048) return '[VALUE] Curve pattern document budget exceeded.';
+    const countProblem = assemblyDocumentCountProblem(seen.size);
+    if (countProblem) return countProblem;
     const params = isRecord(value.parameters) ? value.parameters as Record<string, number> : {};
     if (Array.isArray(value.nodes)) {
       for (let i = 0; i < value.nodes.length; i++) {

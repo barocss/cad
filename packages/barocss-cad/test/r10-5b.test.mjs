@@ -38,6 +38,14 @@ test('R10.5b a box\'s top edge (convex, square planes) and a step\'s foot (conca
   assert.ok(Math.abs((massPropertiesOf(o0).volume - massPropertiesOf(circle).volume) / ((1 - Math.PI / 4) * 9 * 40) - 1) < 1e-9);
 });
 
+// The curvature of a fillet patch's cross curve at a contact (u 0 or 1), by one-sided differences, Richardson-extrapolated.
+const across = (S, u, v) => {
+  const k = h => { const sg = u === 0 ? 1 : -1, d = s => evaluateSurface(S, s, v), p = d(u), q1 = d(u + sg * h), q2 = d(u + 2 * sg * h);
+    const t1 = [0, 1, 2].map(j => (-3 * p[j] + 4 * q1[j] - q2[j]) / (2 * h)), t2 = [0, 1, 2].map(j => (p[j] - 2 * q1[j] + q2[j]) / (h * h)), c = [t1[1] * t2[2] - t1[2] * t2[1], t1[2] * t2[0] - t1[0] * t2[2], t1[0] * t2[1] - t1[1] * t2[0]];
+    return Math.hypot(...c) / Math.hypot(...t1) ** 3; };
+  return { p: evaluateSurface(S, u, v), k: 2 * k(1.25e-4) - k(2.5e-4) };
+};
+
 test('R10.5b with a varying radius (D100): a box\'s top edge from r 1 to r 3, a parabola (ρ 0.5) and G2 — each section the shape at r(x), r² L / 6 and r² L / 10 integrated, to 1e-10', () => {
   const v0 = massPropertiesOf(out(box)).volume;
   for (const [section, c] of [[{ kind: 'conic', rho: 0.5 }, 1 / 6], [{ kind: 'g2' }, 1 / 10]]) {
@@ -45,6 +53,23 @@ test('R10.5b with a varying radius (D100): a box\'s top edge from r 1 to r 3, a 
     const got = v0 - massPropertiesOf(o).volume, exact = c * 40 * (1 + 3 + 9) / 3;
     assert.equal(checkOutput(o).valid, true, section.kind);
     assert.ok(Math.abs(got / exact - 1) < 1e-10, `${section.kind}: ${got} vs ${exact}`);
+    let contacts = 0;
+    for (const face of o.brep.faces.filter(f => f.name?.startsWith('f.face'))) {
+      for (const v of [0.25, 0.5, 0.75]) {
+        for (const u of [0, 1]) {
+          const { p: [x, y, z], k } = across(face.surface, u, v);
+          if (x <= 0 || x >= 40) continue; // The supporting patch can extend beyond its trim.
+          const radius = 1 + x / 20;
+          assert.ok(Math.min(Math.hypot(y, z - 10 + radius), Math.hypot(y - radius, z - 10)) < 1e-6);
+          // The endpoint curvature of ((1-t)^2, t^2) is 1/2 before scaling.
+          // The quartic has three collinear poles at each plane, hence zero curvature there.
+          const expectedCurvature = section.kind === 'conic' ? 0.5 / radius : 0;
+          assert.ok(Math.abs(k - expectedCurvature) < 1e-5, `${section.kind} at x=${x}: ${k} vs ${expectedCurvature}`);
+          contacts++;
+        }
+      }
+    }
+    assert.ok(contacts >= 6);
   }
 });
 
@@ -52,13 +77,6 @@ test('R10.5b G2 on a curved face: a groove\'s rim (a plate and a cylinder R 4) f
   const yz = { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
   const body = [{ id: 'p', kind: 'sketch', profile: 'rectangle', min: [0, -20], max: [40, 20] }, { id: 'pe', kind: 'extrude', sketch: 'p', height: 10 }, { id: 'cs', kind: 'sketch', profile: 'circle', center: [0, 10], radius: 4, plane: yz }, { id: 'c0', kind: 'extrude', sketch: 'cs', height: 60, from: -10 }, { id: 'g', kind: 'difference', target: 'pe', tool: 'c0' }];
   const rim = out(body).brep.edges.find(e => /c0\.side0/.test(e.name) && /pe\.top/.test(e.name) && e.curve.controlPoints[0][1] > 0).name;
-  // The curvature of a fillet patch's cross curve at a contact (u 0 or 1), by one-sided differences, Richardson-extrapolated.
-  const across = (S, u, v) => {
-    const k = h => { const sg = u === 0 ? 1 : -1, d = s => evaluateSurface(S, s, v), p = d(u), q1 = d(u + sg * h), q2 = d(u + 2 * sg * h);
-      const t1 = [0, 1, 2].map(j => (-3 * p[j] + 4 * q1[j] - q2[j]) / (2 * h)), t2 = [0, 1, 2].map(j => (p[j] - 2 * q1[j] + q2[j]) / (h * h)), c = [t1[1] * t2[2] - t1[2] * t2[1], t1[2] * t2[0] - t1[0] * t2[2], t1[0] * t2[1] - t1[1] * t2[0]];
-      return Math.hypot(...c) / Math.hypot(...t1) ** 3; };
-    return { p: evaluateSurface(S, u, v), k: 2 * k(1.25e-4) - k(2.5e-4) };
-  };
   for (const [section, expect] of [[{ kind: 'g2' }, p => Math.abs(Math.hypot(p[1], p[2] - 10) - 4) < 1e-6 ? 0.25 : 0], [{ kind: 'circular' }, () => 1]]) {
     const o = out([...body, { id: 'f', kind: 'fillet', target: 'g', edges: [rim], radius: 1, section }]);
     assert.equal(checkOutput(o).valid, true, section.kind);

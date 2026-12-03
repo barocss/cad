@@ -12,6 +12,9 @@
  */
 import {
   booleanAnalytic,
+  composeStepPlacement,
+  STEP_IDENTITY_PLACEMENT,
+  type StepPlacement,
   brepMassProperties,
   evaluateCadPart,
   meshClearance,
@@ -23,6 +26,8 @@ import {
   type Matrix3,
   type TriangleBvh,
 } from '@barocss/cad';
+import { brepEnclosingBounds } from '@barocss/cad/brep';
+import { applyMat3 } from '../util/rotation';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { boundsOf } from '../engine/bounds';
@@ -54,7 +59,15 @@ export interface EnclosureDatumSpec {
   readonly toleranceMM?: number;
 }
 
+/** Synthetic clearance cylinder in the board leaf's original coordinate system (mm). */
+interface MountingPassageEnvelope {
+  readonly centerBoardMM: readonly [number, number];
+  readonly zSpanBoardMM: readonly [number, number];
+  readonly diameterMM: number;
+}
+
 export interface EnclosureMountingFitExpectation {
+  readonly passage?: MountingPassageEnvelope;
   readonly id: string;
   readonly enclosureDatumCenterMM: readonly [number, number];
   readonly expectedBoardDiameterMM: number;
@@ -121,7 +134,14 @@ export interface FitScopeAudit {
   readonly stage2FitBasis: 'full-assembly-world-brep-and-bvh';
 }
 
+type MountingPassageResult =
+  | { readonly status: 'not-requested' }
+  | { readonly status: 'untested'; readonly reason: string }
+  | { readonly status: 'pass' | 'fail'; readonly overlapVolumeMM3: number };
+
 export interface MountingHoleFitResult {
+  /** Center, diameter and standoff checks keep their own status. */
+  readonly passage: MountingPassageResult;
   readonly id: string;
   readonly status: PcbFitCheckStatus;
   readonly enclosureDatumCenterMM: readonly [number, number];
@@ -209,8 +229,10 @@ export interface AssemblyInterferencePairResult {
 }
 
 export interface PcbEnclosureFitReport {
+  readonly populationRevision?: string;
+  readonly populationManifestId?: string;
   readonly fitStatus: PcbFitCheckStatus;
-  readonly fitLabel: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
+  readonly fitLabel: 'ALIGNMENT AND CLEARANCE PASS' | 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
   readonly readOnly: true;
   readonly specimen: PcbEnclosureFitSpec['specimen'];
   readonly scopeAudit: FitScopeAudit;
@@ -305,7 +327,24 @@ export function parsePcbEnclosureFitSpec(input: string | unknown): PcbEnclosureF
     if (!isRecord(h) || typeof h.id !== 'string' || !h.id.trim() || !isFiniteNum(h.expectedBoardDiameterMM) || h.expectedBoardDiameterMM <= 0) {
       throw new Error(`PCB enclosure fit spec: mountingHoles[${i}] requires id and positive expectedBoardDiameterMM`);
     }
+    let passage: MountingPassageEnvelope | undefined;
+    if (h.passage !== undefined) {
+      const label = `mountingHoles[${i}].passage`;
+      if (!isRecord(h.passage) || !isFiniteNum(h.passage.diameterMM) || h.passage.diameterMM <= 0) {
+        throw new Error(`PCB enclosure fit spec: ${label} requires positive diameterMM`);
+      }
+      const zSpanBoardMM = readVec2(h.passage.zSpanBoardMM, `${label}.zSpanBoardMM`);
+      if (zSpanBoardMM[0] >= zSpanBoardMM[1]) {
+        throw new Error(`PCB enclosure fit spec: ${label}.zSpanBoardMM must increase`);
+      }
+      passage = {
+        centerBoardMM: readVec2(h.passage.centerBoardMM, `${label}.centerBoardMM`),
+        zSpanBoardMM,
+        diameterMM: h.passage.diameterMM,
+      };
+    }
     return {
+      ...(passage && { passage }),
       id: h.id.trim(),
       enclosureDatumCenterMM: readVec2(h.enclosureDatumCenterMM, `mountingHoles[${i}].enclosureDatumCenterMM`),
       expectedBoardDiameterMM: h.expectedBoardDiameterMM,
@@ -429,16 +468,16 @@ function areBodiesSupported(bodies: readonly BodyResult[]): boolean {
   return bodies.length > 0 && bodies.every(isSupportedSolidBody);
 }
 
-function findDetailByTarget(details: readonly StepOccurrenceDetail[], targetName: string): StepOccurrenceDetail | undefined {
+function matchesTarget(d: StepOccurrenceDetail, targetName: string): boolean {
   const needle = targetName.trim().toLowerCase();
-  if (!needle) return undefined;
-  return details.find(d => {
-    const o = d.occurrence;
-    const names = [o.name, o.id, o.partId, o.partSource, ...o.productIds]
-      .filter((s): s is string => typeof s === 'string')
-      .map(s => s.trim().toLowerCase());
-    return names.includes(needle);
-  });
+  if (!needle) return false;
+  const o = d.occurrence;
+  return [o.name, o.id, o.partId, o.partSource, ...o.productIds]
+    .some(name => name?.trim().toLowerCase() === needle);
+}
+
+function findDetailByTarget(details: readonly StepOccurrenceDetail[], targetName: string): StepOccurrenceDetail | undefined {
+  return details.find(d => matchesTarget(d, targetName));
 }
 
 function aabbOverlaps(a: PcbStepBoundsMM, b: PcbStepBoundsMM, pad = 1e-4): boolean {
@@ -905,6 +944,74 @@ function measureWallCutoutOpening(
   };
 }
 
+function boardPlacement(doc: StudioDoc, path: string): StepPlacement | null {
+  if (path === 'root' || path.startsWith('root/')) return STEP_IDENTITY_PLACEMENT;
+  let pose = STEP_IDENTITY_PLACEMENT;
+  for (const id of path.split('/')) {
+    const inst = doc.instances?.find(i => i.id === id && !i.hidden);
+    if (!inst) return null;
+    const { m, t } = placementOf(inst);
+    pose = composeStepPlacement(pose, { matrix: m as Matrix3, offset: t });
+    doc = inst.doc;
+  }
+  // A container of several parts does not identify a single board frame.
+  return doc.instances?.some(i => !i.hidden) ? null : pose;
+}
+
+/** Put the evaluated world solids back in board coordinates once for all requested passages. */
+function boardPassageGeometry(pose: StepPlacement | null, world: readonly Brep[] | null) {
+  if (!pose || !world?.length) return null;
+  const { matrix: m, offset: t } = pose;
+  const matrix: Matrix3 = [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+  const offset = applyMat3(matrix, [-t[0], -t[1], -t[2]]);
+  try {
+    const solids = world.map(solid => transformBrep(solid, { matrix, offset }));
+    const bounds = solids.map(brepEnclosingBounds);
+    return { solids, pose, bottom: Math.min(...bounds.map(b => b.min[2])), top: Math.max(...bounds.map(b => b.max[2])) };
+  } catch {
+    return null;
+  }
+}
+
+function checkMountingPassage(
+  envelope: MountingPassageEnvelope | undefined,
+  geometry: ReturnType<typeof boardPassageGeometry>,
+  matchedWorldCenter: readonly [number, number] | undefined,
+): MountingPassageResult {
+  if (!envelope) return { status: 'not-requested' };
+  if (!geometry) return { status: 'untested', reason: 'Exact placed board solid unavailable.' };
+  const { matrix: m, offset: t } = geometry.pose;
+  // The alignment matcher returns centers of vertical world-space bores. Transform its
+  // actual match into board XY. A tilted board needs an axis match the matcher cannot supply.
+  if (!matchedWorldCenter || Math.hypot(m[2], m[5]) > 1e-8) {
+    return { status: 'untested', reason: 'Matched board bore axis unavailable.' };
+  }
+  const dx = matchedWorldCenter[0] - t[0], dy = matchedWorldCenter[1] - t[1];
+  const boardX = m[0] * dx + m[3] * dy;
+  const boardY = m[1] * dx + m[4] * dy;
+  if (Math.hypot(boardX - envelope.centerBoardMM[0], boardY - envelope.centerBoardMM[1]) > 1e-6) {
+    return { status: 'untested', reason: 'Passage center does not match the assigned board bore.' };
+  }
+  const [bottom, top] = envelope.zSpanBoardMM;
+  if (Math.abs(bottom - geometry.bottom) > 1e-6 || Math.abs(top - geometry.top) > 1e-6) {
+    return { status: 'untested', reason: 'Declared passage ends do not match the board faces.' };
+  }
+  try {
+    const cylinder = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'circle', kind: 'sketch', profile: 'circle', center: [...envelope.centerBoardMM], radius: envelope.diameterMM / 2 },
+        { id: 'passage', kind: 'extrude', sketch: 'circle', from: bottom, height: top - bottom },
+      ],
+    }).outputs[0].brep;
+    const info = brepIntersectionInfo(geometry.solids, [cylinder]);
+    if (info) return { status: info.volumeMM3 > 0 ? 'fail' : 'pass', overlapVolumeMM3: info.volumeMM3 };
+  } catch {
+    // The kernel can refuse either construction or intersection.
+  }
+  return { status: 'untested', reason: 'Exact passage intersection unavailable.' };
+}
+
 function matchMountingHoles(
   expectations: readonly EnclosureMountingFitExpectation[],
   boardBores: readonly ExtractedCircularBore[],
@@ -913,7 +1020,7 @@ function matchMountingHoles(
   defaultTol: number,
   boardHasUnsupportedCurvedBore: boolean,
   boardSupported: boolean,
-): MountingHoleFitResult[] {
+): Omit<MountingHoleFitResult, 'passage'>[] {
   if (!boardSupported || boardHasUnsupportedCurvedBore) {
     return expectations.map(h => ({
       id: h.id,
@@ -1069,6 +1176,8 @@ export function checkPcbEnclosureFit(
   fitSpec: PcbEnclosureFitSpec,
   manifest?: PcbStepManifest | null,
 ): PcbEnclosureFitReport {
+  const binding = doc.pcbFitBinding;
+  if (binding) manifest = binding.manifest;
   const rootBodies = evaluated.rootBodies ?? [];
   const instanceBodies = evaluated.instanceBodies ?? new Map<string, readonly BodyResult[]>();
   const details = collectStepOccurrenceDetails(doc, rootBodies, instanceBodies, { includeRootWithInstances: true });
@@ -1091,9 +1200,20 @@ export function checkPcbEnclosureFit(
   const boardDetail = findDetailByTarget(details, boardName);
   const baseDetail = findDetailByTarget(details, baseName);
   const lidDetail = findDetailByTarget(details, lidName);
-  const missingManifestComponents = collectPopulatedMissingFromManifest(manifest, details);
+  const populationDetails = binding?.targetInstanceId
+    ? details.filter(d => d.occurrence.path.startsWith(binding.targetInstanceId + '/'))
+    : details;
+  const hostId = binding?.targetInstanceId ?? boardDetail?.occurrence.path.split('/')[0];
+  const host = doc.instances?.find(instance => instance.id === hostId);
+  const populationRevision = binding && !binding.targetInstanceId ? binding.revision : host?.part?.rev;
+  if (binding?.targetInstanceId && populationRevision !== binding.revision) manifest = null;
+  if (manifest?.specimen.populationRevisions && (!populationRevision || !manifest.specimen.populationRevisions.includes(populationRevision))) {
+    manifest = null;
+  }
+  const missingManifestComponents = collectPopulatedMissingFromManifest(manifest, populationDetails);
   const untestedReasons: string[] = [];
 
+  if (!manifest) untestedReasons.push('Component completeness unknown: no compatible population manifest.');
   if (missingManifestComponents.length > 0) {
     untestedReasons.push(
       `Populated component(s) missing 3D geometry (${missingManifestComponents.join(', ')}): unrepresented parts cannot be verified clear.`,
@@ -1139,6 +1259,11 @@ export function checkPcbEnclosureFit(
   );
   const encBores = baseDetail && areBodiesSupported(baseDetail.bodies) ? extractVerticalCircularBores(baseDetail.bodies) : [];
   const encBosses = baseDetail && areBodiesSupported(baseDetail.bodies) ? extractVerticalCircularBosses(baseDetail.bodies) : [];
+  const requested = fitSpec.mountingHoles.some(h => h.passage);
+  const passageBoard = requested && boardDetail && populationDetails.includes(boardDetail)
+    && populationDetails.filter(d => matchesTarget(d, boardName)).length === 1 ? boardDetail : null;
+  const pose = passageBoard ? boardPlacement(doc, passageBoard.occurrence.path) : null;
+  const geometry = boardPassageGeometry(pose, passageBoard && resolveBreps(passageBoard));
   const mountingHoles = matchMountingHoles(
     fitSpec.mountingHoles,
     boardBores,
@@ -1147,7 +1272,11 @@ export function checkPcbEnclosureFit(
     defaultTol,
     boardHasUnsupportedCurvedBore,
     boardSupported,
-  );
+  ).map((hole, i) => {
+    const passage = checkMountingPassage(fitSpec.mountingHoles[i].passage, geometry, hole.pcbCenterMM);
+    if (passage.status === 'untested') untestedReasons.push(`${hole.id} passage: ${passage.reason}`);
+    return { ...hole, passage };
+  });
   if (mountingHoles.some(h => h.status === 'untested')) {
     untestedReasons.push('Mounting hole check incomplete: missing or unsupported PCB bore geometry.');
   }
@@ -1635,6 +1764,7 @@ export function checkPcbEnclosureFit(
 
   const anyFail = datumCheck.status === 'fail'
     || holesFail > 0
+    || mountingHoles.some(h => h.passage.status === 'fail')
     || lidClearance.status === 'fail'
     || portsFail > 0
     || plugsFail > 0
@@ -1650,8 +1780,9 @@ export function checkPcbEnclosureFit(
     || untestedReasons.length > 0;
 
   const fitStatus: PcbFitCheckStatus = anyFail ? 'fail' : anyUntested ? 'untested' : 'pass';
+  const allPassagesChecked = mountingHoles.length > 0 && mountingHoles.every(h => h.passage.status === 'pass');
   const fitLabel = fitStatus === 'pass'
-    ? 'FIT PASS'
+    ? allPassagesChecked ? 'FIT PASS' : 'ALIGNMENT AND CLEARANCE PASS'
     : fitStatus === 'fail'
       ? 'FIT FAIL'
       : 'UNTESTED · 미검사';
@@ -1659,6 +1790,8 @@ export function checkPcbEnclosureFit(
   return {
     fitStatus,
     fitLabel,
+    populationRevision,
+    populationManifestId: manifest?.specimen.id,
     readOnly: true,
     specimen: fitSpec.specimen,
     scopeAudit,

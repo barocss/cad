@@ -32,7 +32,16 @@ jobs:
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '**/tsconfig*.json', 'scripts/type-check.mjs') }}-
             tsbuildinfo-${{ runner.os }}-
       - run: pnpm check:deps
-      - run: pnpm type-check
+      - name: Type-check workspace
+        run: |
+          /usr/bin/time -f 'Peak RSS of the largest type-check process = %M KiB' pnpm type-check
+          group=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
+          peak="/sys/fs/cgroup${group%/}/memory.peak"
+          if [[ -n "$group" && -r "$peak" ]]; then
+            echo "Runner cgroup $group lifetime peak = $(cat "$peak") bytes"
+          else
+            echo "Runner cgroup memory peak unavailable"
+          fi
 
   build:
     runs-on: ubuntu-latest

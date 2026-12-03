@@ -11,6 +11,7 @@
  *   results whenever the board content changes until fresh Stage 2 fit re-inspection completes.
  * - Strictly read-only toward enclosure geometry & PCB traces/circuits (never mutates enclosures or routes).
  */
+import { boardOutline, sameBoardOutline, type PcbOutlineOverlay } from './pcbBoardOutline';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { solveDoc, type SolveProblem } from '../assembly/edit';
 import { tableOf } from '../assembly/faces';
@@ -22,6 +23,7 @@ import {
   collectStepOccurrenceDetails,
   evaluateStepAssemblyBodies,
   hasImportedStepAssembly,
+  pcbPopulationManifestProblem,
   type ExtractedCircularBore,
   type PcbStepBoundsMM,
   type PcbStepManifest,
@@ -33,8 +35,10 @@ export type PcbRevisionAmbiguityCode =
   | 'target_pcb_missing'
   | 'target_pcb_ambiguous'
   | 'target_pcb_mixed_root'
+  | 'candidate_manifest_incompatible'
   | 'board_identity_missing'
   | 'board_identity_ambiguous'
+  | 'board_outline_unverified'
   | 'board_origin_mismatch'
   | 'board_orientation_mismatch'
   | 'board_units_mismatch'
@@ -76,6 +80,7 @@ export interface PcbRevisionBoardDiff {
   readonly originDeltaMM: readonly [number, number, number] | null;
   readonly thicknessDeltaMM: number | null;
   readonly outlineChanged: boolean;
+  readonly outlineOverlay?: PcbOutlineOverlay;
 }
 
 export type PcbRevisionHoleChangeKind =
@@ -151,6 +156,8 @@ export interface PcbRevisionDiffReport {
   readonly preservedOccurrenceIds?: readonly string[];
   readonly revisionFrom: string;
   readonly revisionTo: string;
+  readonly candidateBoardProduct?: string;
+  readonly previousManifestId?: string;
   readonly revABoardDigest: string;
   readonly revBBoardDigest: string;
   readonly ambiguities: readonly PcbRevisionAmbiguity[];
@@ -212,7 +219,7 @@ export interface ApplyPcbRevisionResult {
 export interface PcbFitInspectionLedger {
   readonly inspectedKeys: ReadonlySet<string>;
   readonly lastInspectedBoardDigest?: string;
-  readonly lastInspectedFitLabel?: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
+  readonly lastInspectedFitLabel?: PcbEnclosureFitReport['fitLabel'];
   readonly lastInspectedFitStatus?: PcbFitCheckStatus;
   readonly lastInspectedRevision?: string;
 }
@@ -230,7 +237,7 @@ export type PcbFitValidityStatus =
       readonly boardDigest: string;
       readonly specKey: string;
       readonly reason: string;
-      readonly previousFitLabel?: 'FIT PASS' | 'FIT FAIL' | 'UNTESTED · 미검사';
+      readonly previousFitLabel?: PcbEnclosureFitReport['fitLabel'];
       readonly previousRevision?: string;
     };
 
@@ -458,6 +465,10 @@ export function computePcbBoardContentKey(
   }));
 }
 
+export function computePcbFitBoardKey(boardDigest: string, manifest?: PcbStepManifest | null): string {
+  return `${boardDigest}|${sha256Text(canonical(manifest ?? null))}`;
+}
+
 export function computePcbFitSpecKey(fitSpec: PcbEnclosureFitSpec): string {
   return sha256Text(canonical(fitSpec));
 }
@@ -479,14 +490,14 @@ export function recordPcbFitInspection(
     readonly revisionLabel?: string;
   } = {},
 ): PcbFitInspectionLedger {
+  const manifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : options.manifest;
   const boardDigest = computePcbBoardContentKey(doc, {
-    manifest: options.manifest,
-    fitSpec,
-    targetInstanceId: options.targetInstanceId,
+    manifest, fitSpec, targetInstanceId: options.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
   });
+  const boardKey = computePcbFitBoardKey(boardDigest, manifest);
   const specKey = computePcbFitSpecKey(fitSpec);
   const nextKeys = new Set(ledger.inspectedKeys);
-  nextKeys.add(`${boardDigest}|${specKey}`);
+  nextKeys.add(`${boardKey}|${specKey}`);
   return {
     inspectedKeys: nextKeys,
     lastInspectedBoardDigest: boardDigest,
@@ -507,13 +518,13 @@ export function resolvePcbFitValidity(
     readonly currentRevision?: string;
   } = {},
 ): PcbFitValidityStatus {
+  const manifest = doc.pcbFitBinding ? doc.pcbFitBinding.manifest : options.manifest;
   const boardDigest = computePcbBoardContentKey(doc, {
-    manifest: options.manifest,
-    fitSpec,
-    targetInstanceId: options.targetInstanceId,
+    manifest, fitSpec, targetInstanceId: options.targetInstanceId ?? doc.pcbFitBinding?.targetInstanceId,
   });
+  const boardKey = computePcbFitBoardKey(boardDigest, manifest);
   const specKey = computePcbFitSpecKey(fitSpec);
-  if (ledger.inspectedKeys.has(`${boardDigest}|${specKey}`)) {
+  if (ledger.inspectedKeys.has(`${boardKey}|${specKey}`)) {
     return { valid: true, stale: false, boardDigest, specKey };
   }
   const prevLabel = ledger.lastInspectedFitLabel;
@@ -967,6 +978,9 @@ function applyIdentityMapToDoc(doc: StudioDoc, map: Readonly<Record<string, stri
  * unchanged items, and enforcing origin/identity ambiguity safety guards.
  */
 export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisionDiffReport {
+  if (input.currentDoc.pcbFitBinding) {
+    input = { ...input, manifest: input.currentDoc.pcbFitBinding.manifest };
+  }
   const tol = input.toleranceMM ?? input.manifest?.board.toleranceMM ?? input.fitSpec?.datum.toleranceMM ?? 0.02;
   const originTol = Math.max(tol, input.fitSpec?.datum.toleranceMM ?? 0.05);
   const res = input.resolution;
@@ -991,7 +1005,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
 
   const rootOwnership = target.mode === 'root-pcb-assembly' ? classifyRootPcbOccurrences(input) : null;
   const boardDocA = rootOwnership?.boardDoc ?? target.boardDoc;
-  const revFrom = inferBoardRevisionLabel(boardDocA, target.targetInstance, input.currentRevision, input.manifest, 'A');
+  const revFrom = inferBoardRevisionLabel(boardDocA, target.targetInstance, input.currentRevision ?? input.currentDoc.pcbFitBinding?.revision, input.manifest, 'A');
   const revTo = inferBoardRevisionLabel(input.candidateDoc, undefined, input.candidateRevision, input.candidateManifest, 'B');
 
   const emptySummary = {
@@ -1111,6 +1125,15 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
   const boardA = foundBoardA.match;
   const boardB = foundBoardB.match;
 
+  const candidateBoardProduct = boardB?.occurrence.partId ?? boardB?.occurrence.name;
+  const previousManifestId = revFrom !== revTo
+    ? input.manifest?.specimen.id ?? input.currentDoc.pcbFitBinding?.previousManifestId
+    : input.currentDoc.pcbFitBinding?.previousManifestId;
+  if (input.candidateManifest && candidateBoardProduct) {
+    const message = pcbPopulationManifestProblem(input.candidateManifest, revTo, candidateBoardProduct, previousManifestId);
+    if (message) ambiguities.push({ code: 'candidate_manifest_incompatible', severity: 'blocker', message });
+  }
+
   // Component identity ambiguity checks
   const compIdentA = inspectComponentIdentities(detailsA, boardA?.occurrence.path, 'Rev A', undefined);
   const compIdentB = inspectComponentIdentities(detailsB, boardB?.occurrence.path, 'Rev B', res?.componentIdentityMap);
@@ -1204,15 +1227,21 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     }
 
     const thicknessDeltaMM = sA && sB ? sB[2] - sA[2] : null;
-    const outlineChanged = Boolean(
-      sA && sB && (
-        Math.abs(sB[0] - sA[0]) > tol
-        || Math.abs(sB[1] - sA[1]) > tol
-        || Math.abs(sB[2] - sA[2]) > tol
-        || (boardA.occurrence.volumeMM3 !== null && boardB.occurrence.volumeMM3 !== null
-          && Math.abs(boardB.occurrence.volumeMM3 - boardA.occurrence.volumeMM3) > 0.25 && boresA.length === boresB.length)
-      ),
-    );
+    const outlineA = boardOutline(boardA.bodies, [0, 0, 0]);
+    const outlineB = boardOutline(boardB.bodies, originOffset);
+    const extentChanged = Boolean(sA && sB && sA.some((v, axis) => Math.abs(sB[axis] - v) > tol));
+    const perimeterChanged = Boolean(outlineA && outlineB && !sameBoardOutline(outlineA, outlineB, tol));
+    const { volumeMM3: volumeA } = boardA.occurrence;
+    const { volumeMM3: volumeB } = boardB.occurrence;
+    const volumeChanged = volumeA !== null && volumeB !== null && boresA.length === boresB.length && Math.abs(volumeB - volumeA) > 0.25;
+    const outlineChanged = extentChanged || perimeterChanged || volumeChanged;
+    if (!extentChanged && (!outlineA || !outlineB)) {
+      ambiguities.push({
+        code: 'board_outline_unverified',
+        severity: 'blocker',
+        message: 'Could not establish outline equivalence. Comparison requires a flat board with a straight-sided exterior.',
+      });
+    }
 
     boardDiff = {
       boardName: boardA.occurrence.name,
@@ -1225,6 +1254,7 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
       originDeltaMM: effDelta,
       thicknessDeltaMM,
       outlineChanged,
+      ...(perimeterChanged && outlineA && outlineB ? { outlineOverlay: { revA: outlineA, revB: outlineB } } : {}),
     };
 
     // Mounting hole comparison
@@ -1550,6 +1580,8 @@ export function comparePcbRevisions(input: ComparePcbRevisionsInput): PcbRevisio
     ...(rootOwnership ? { preservedOccurrenceIds: rootOwnership.preservedIds } : {}),
     revisionFrom: revFrom,
     revisionTo: revTo,
+    candidateBoardProduct,
+    previousManifestId,
     revABoardDigest,
     revBBoardDigest,
     ambiguities,
@@ -1647,8 +1679,15 @@ export function applyPcbRevisionReplacement(options: ApplyPcbRevisionOptions): A
     };
   }
 
+  nextDoc.pcbFitBinding = {
+    revision: diff.revisionTo,
+    boardProduct: diff.candidateBoardProduct!,
+    ...(diff.previousManifestId ? { previousManifestId: diff.previousManifestId } : {}),
+    ...(diff.targetInstanceId ? { targetInstanceId: diff.targetInstanceId } : {}),
+    manifest: options.candidateManifest ?? null,
+  };
   const nextBoardDigest = computePcbBoardContentKey(nextDoc, {
-    manifest: options.candidateManifest ?? options.manifest,
+    manifest: options.candidateManifest,
     fitSpec: options.fitSpec,
     targetInstanceId: diff.targetInstanceId,
   });
