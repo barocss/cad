@@ -4,6 +4,7 @@ import { saddleBlock } from '../../barocss-cad/test/setback-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { emptyDoc, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc, evaluatePart } from '../src/engine/evaluate';
+import { partSnapshot } from '../src/engine/part';
 import { editFields } from '../src/app/editFields';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 
@@ -98,6 +99,37 @@ test('evaluateDoc qualifies unequal 3-edge corner with filletFit, inspector edit
   assert.equal(res2.bodies[0].topology?.kind, 'solid');
   assert.ok(Math.abs((res2.bodies[0].volume ?? 0) - (updatedRes.bodies[0].volume ?? 0)) < 1e-9);
   assert.ok(res2.bodies[0].filletFit);
+});
+
+test('shuffled setback stations edit the radius at the displayed coordinates', () => {
+  const doc = unequalCubeCornerDoc(), node = doc.nodes[2];
+  assert.ok(node.kind === 'fillet' && node.radii);
+  const [x, y, z] = node.radii;
+  const shuffled = { ...doc, nodes: [...doc.nodes.slice(0, 2), { ...node, radii: [z, x, y] }] };
+  const fields = editFields(shuffled.nodes, 2);
+  const field = fields.find(candidate => candidate.label === 'Radius at (20, 20, 10)');
+  assert.ok(field?.kind === 'number', fields.map(candidate => candidate.label).join(', '));
+  assert.equal(field.get(shuffled.nodes), 4);
+  const nodes = field.set(shuffled.nodes, 3.5), edited = nodes[2];
+  assert.ok(edited.kind === 'fillet');
+  assert.deepEqual(edited.radii, [{ ...z, radius: 3.5 }, x, y]);
+  const ordered = { ...doc, nodes: [...doc.nodes.slice(0, 2), { ...node, radii: [x, y, { ...z, radius: 3.5 }] }] };
+  assert.deepEqual(partSnapshot({ ...doc, nodes }).outputs[0].brep, partSnapshot(ordered).outputs[0].brep);
+});
+
+test('four absolute stations on three selected edges retain the schedule endpoint fields', () => {
+  const doc = unequalCubeCornerDoc(), node = doc.nodes[2];
+  assert.ok(node.kind === 'fillet' && node.radii);
+  const radii = [...node.radii, { at: [20, 20, 15] as [number, number, number], radius: 1.5 }];
+  const nodes = [...doc.nodes.slice(0, 2), { ...node, radius: 2, radii }];
+  const fields = editFields(nodes, 2);
+  const start = fields.find(field => field.label === 'Start radius');
+  const end = fields.find(field => field.label === 'End radius');
+  assert.ok(start?.kind === 'number' && end?.kind === 'number', fields.map(field => field.label).join(', '));
+  const updated = end.set(start.set(nodes, 2.5), 1.75)[2];
+  assert.ok(updated.kind === 'fillet');
+  assert.equal(updated.radius, 2.5);
+  assert.deepEqual(updated.radii, [{ ...radii[0], radius: 2.5 }, radii[1], radii[2], { ...radii[3], radius: 1.75 }]);
 });
 
 test('evaluateDoc qualifies 4-edge pyramid apex setback corner and preserves it across Save/Open', async () => {

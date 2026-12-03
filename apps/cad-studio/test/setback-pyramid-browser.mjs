@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { createFlow } from './flow-helper.mjs';
 
 const pins = ['corner', 'graph', 'fit', 'strip'].map(name => `packages/barocss-cad/src/blend/setback-${name}.ts`);
-pins.push('packages/barocss-cad/src/brep/setback-audit.ts');
+pins.push('packages/barocss-cad/src/brep/setback-audit.ts', 'packages/barocss-cad-model/src/app/editFieldsCore.ts');
 const f = await createFlow({
   name: 'setback-pyramid', output: process.argv[2], envFrozen: 'SETBACK_PYRAMID_FROZEN',
   initialFiles: pins, requiredFrozen: pins,
-  qualification: 'Edit a four-edge pyramid fillet, undo and redo the edit, save and open it in a fresh desktop context.',
+  qualification: 'Edit a four-edge pyramid fillet, undo and redo the edit, save and open it in a fresh desktop context. Edit a shuffled cube radius by its coordinates.',
   inspectorSource: `
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -86,4 +86,36 @@ await f.run(async () => {
   await f.openFeatureEditor(5, 'Fillet radius');
   assert.equal(Number(await f.editor().getByLabel('Radius', { exact: true }).inputValue()), 1.8);
   await f.snapshot('05-reopened-editor');
+
+  const cube = {
+    ...stock, nextId: 3, outputs: { b2: ref(2) }, nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 20 },
+      { id: 'n2', kind: 'fillet', parent: ref(1),
+        edges: ['n1.side1|n1.top', 'n1.side2|n1.top', 'n1.side1|n1.side2'],
+        radii: [{ at: [20, 20, 10], radius: 4 }, { at: [20, 10, 20], radius: 2 }, { at: [10, 20, 20], radius: 3 }] },
+    ],
+  };
+  await f.newPage();
+  await openFixture(cube, 'cube-shuffled');
+  const before = await checkCurrent('cube-before', cube, 10);
+  await f.openFeatureEditor(2, 'shuffled cube radius');
+  const radiusLabel = 'Radius at (20, 20, 10)';
+  const field = f.editor().getByLabel(radiusLabel, { exact: true });
+  assert.equal(Number(await field.inputValue()), 4);
+  await field.fill('3.5');
+  const cubeEdited = (await f.applyEditor(cube, '06-cube-applied')).doc;
+  const [z, x, y] = cube.nodes[2].radii;
+  const expected = [{ ...z, radius: 3.5 }, x, y];
+  assert.deepEqual(cubeEdited.nodes[2].radii, expected);
+  const after = await checkCurrent('cube-after', cubeEdited, 10);
+  assert.notEqual(after.digest, before.digest);
+  const ordered = { ...cube, nodes: [...cube.nodes.slice(0, 2), { ...cube.nodes[2], radii: [x, y, expected[0]] }] };
+  assert.equal((await f.inspect('cube-ordered-control', ordered)).digest, after.digest);
+  const cubeSaved = await f.save('cube-edited');
+  await f.freshOpen(cubeSaved.file, cubeEdited, '07-cube-fresh-open');
+  assert.equal((await checkCurrent('cube-reopened', cubeEdited, 10)).digest, after.digest);
+  await f.openFeatureEditor(2, 'saved cube radius');
+  assert.equal(Number(await f.editor().getByLabel(radiusLabel, { exact: true }).inputValue()), 3.5);
+  await f.snapshot('08-cube-position-editor');
 });

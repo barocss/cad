@@ -522,10 +522,10 @@ export function editFieldsCore(
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));
       if (node.radii) {
         const k = (n: ModelNode) => n as typeof node, last = node.radii.length - 1;
-        const isPerEdgeRadii = node.edges.length >= 3 && node.radii.length >= 3 && node.radii.every(p => !p.atEnd && p.fraction === undefined);
-        if (isPerEdgeRadii) {
-          node.radii.forEach((_, idx) => {
-            number(`r${idx}`, `Edge ${idx + 1} radius`, 'mm', (n, ctx) => ctx.num(k(n).radii![idx].radius), (n, v) => ({
+        const hasPositionedRadii = node.edges.length >= 3 && node.radii.length === node.edges.length && node.radii.every(p => !p.atEnd && p.fraction === undefined);
+        if (hasPositionedRadii) {
+          node.radii.forEach((point, idx) => {
+            number(`r${idx}`, `Radius at (${point.at.join(', ')})`, 'mm', (n, ctx) => ctx.num(k(n).radii![idx].radius), (n, v) => ({
               ...k(n), radii: k(n).radii!.map((p, j) => j === idx ? { ...p, radius: v } : p),
             }));
           });
