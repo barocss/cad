@@ -15,6 +15,7 @@ import {
   STEP_BASE_ACCURACY_MM,
   text,
   unicodeNameText,
+  writeStepApplicationContext,
   writeValidationProperties,
   writeValidationPropertyValues,
 } from './step-internal.js';
@@ -160,19 +161,12 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
   }
   if (totalGeometryCount === 0) throw new BrepError('INPUT', 'STEP: the assembly has no solid body');
 
-  const schema: StepSchema = hasMeshes || options.schema === 'AP242' || assembly.schema === 'AP242' ? 'AP242' : 'AP214';
+  const schema = hasMeshes || options.schema === 'AP242' || assembly.schema === 'AP242' ? AP242 : AP214;
   const b = createStepEntityBuilder();
   const { add_, placement } = b;
 
   // Shared application, product, and geometric representation context.
-  const appContext = schema === 'AP242'
-    ? add_(`APPLICATION_CONTEXT('managed model based 3d engineering')`)
-    : add_(`APPLICATION_CONTEXT('core data for automotive mechanical design processes')`);
-  if (schema === 'AP242') {
-    add_(`APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering',2014,${appContext})`);
-  } else {
-    add_(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${appContext})`);
-  }
+  const appContext = writeStepApplicationContext(add_, schema);
   const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
   const definitionContext = add_(`PRODUCT_DEFINITION_CONTEXT('part definition',${appContext},'design')`);
   const mm = add_(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`);
@@ -351,7 +345,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
     'HEADER;',
     `FILE_DESCRIPTION((${description}),'2;1');`,
     `FILE_NAME(${unicodeNameText(fileName + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
-    `FILE_SCHEMA(('${schema === 'AP242' ? AP242 : AP214}'));`,
+    `FILE_SCHEMA(('${schema}'));`,
     'ENDSEC;',
     'DATA;',
     ...b.lines,
