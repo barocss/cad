@@ -745,7 +745,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
   | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
-  | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate'; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim }
+  | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate' | 'normal-offset'; distance?: Dim; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
   | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean } & (
       | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }

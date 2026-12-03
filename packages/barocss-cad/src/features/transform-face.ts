@@ -10,6 +10,7 @@ import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export type TransformFaceSpec =
+  | { readonly faces: readonly string[]; readonly mode: 'normal-offset'; readonly distance: number }
   | {
       readonly faces: readonly string[];
       readonly mode: 'translate';
@@ -420,6 +421,32 @@ function checkPlanarLoops(
   }
 }
 
+function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distance: number): Point {
+  if (!Number.isFinite(distance) || distance === 0) {
+    refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'normal offset requires a finite nonzero distance');
+  }
+  const faces = brep.faces.filter(f => names.includes(f.name ?? ''));
+  if (names.length !== 2 || faces.length !== 2 || faces[0].name === faces[1].name || faces.some(f => f.surface.kind !== 'surface')) {
+    refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'select two individually named native planar faces');
+  }
+  const loops = new Map(brep.loops.map(loop => [loop.id, loop]));
+  const coedges = new Map(brep.coedges.map(co => [co.id, co.edge]));
+  const edgesOf = (face: BrepFace) => face.loops.flatMap(id => loops.get(id)!.coedges.map(co => coedges.get(co)!));
+  const firstEdges = new Set(edgesOf(faces[0]));
+  if (!edgesOf(faces[1]).some(edge => firstEdges.has(edge))) {
+    refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'normal offset requires two edge-adjacent faces');
+  }
+  const extent = bodyScaleMM(brep);
+  const [a, b] = faces.map(f => faceGeometry(f, extent));
+  if (a.kind !== 'plane' || b.kind !== 'plane' || len(cross(a.n, b.n)) < 1e-6) {
+    refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', 'normal offset requires two nonparallel native planes');
+  }
+  // This displacement has signed projection d on each unit normal. Moving the
+  // two supports by it lets the existing solver re-intersect their neighbors.
+  const sum = add(a.n, b.n);
+  return scale(sum, 2 * distance / dot(sum, sum));
+}
+
 /** Transform one or more selected solid faces and cleanly re-intersect adjacent faces to yield a strict closed B-rep. */
 export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: string): Brep {
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
@@ -454,10 +481,10 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   let M: Matrix3;
   let pivot: Point;
   let translateOffset: Point;
-  if (spec.mode === 'translate') {
+  if (spec.mode !== 'rotate') {
     M = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     pivot = [0, 0, 0];
-    translateOffset = spec.offset;
+    translateOffset = spec.mode === 'normal-offset' ? adjacentPlaneDisplacement(brep, spec.faces, spec.distance) : spec.offset;
   } else {
     if (!Number.isFinite(spec.angle)) {
       refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'rotate requires a finite angle in degrees');

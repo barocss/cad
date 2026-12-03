@@ -464,3 +464,33 @@ test('custom thread: 90 deg flank angle, toleranceClass metadata, and startOffse
     e => e instanceof CadPartError && /\[THREAD_START_OFFSET\]/.test(e.message),
   );
 });
+
+test('two oblique prism walls offset equally along their own normals', () => {
+  const stock = [
+    { id: 's', kind: 'sketch', profile: 'loop', segments: [[0, 0], [8, 0], [0, 6]].map(start => ({ kind: 'line', start })) },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 5 },
+  ];
+  const { out: rigid } = evalOut([...stock, { id: 'placed', kind: 'translate', target: 'b', offset: [-1, 2, 0] }], 'placed');
+  near(massPropertiesOf(rigid).volume, 120, 'rigid prism volume', 1e-9);
+  // Hold y=0. Move x=0 to -d and 3x+4y=24 to 24+5d.
+  for (const d of [-1, 1]) {
+    const { out } = evalOut([...stock, {
+      id: 'offset', kind: 'transform-face', target: 'b',
+      faces: ['b.side1', 'b.side2'], mode: 'normal-offset', distance: d,
+    }], 'offset');
+    strictValid(out.brep);
+    // Measure both signed distances on the shared vertical edge of the output.
+    const corner = out.brep.vertices.reduce((best, v) => v.point[1] > best.point[1] ? v : best);
+    const [cx, cy] = corner.point;
+    near(-cx, d, 'signed distance to the original x=0 wall', 1e-9);
+    near((3 * cx + 4 * cy - 24) / 5, d, 'signed distance to the original inclined wall', 1e-9);
+    const xEnd = (24 + 5 * d) / 3;
+    const yEnd = (24 + 8 * d) / 4;
+    near(massPropertiesOf(out).volume, 5 * (xEnd + d) * yEnd / 2, 'triangular prism volume', 1e-9);
+    for (const z of [0, 5]) {
+      for (const [x, y] of [[-d, 0], [xEnd, 0], [-d, yEnd]]) {
+        assert.ok(out.brep.vertices.some(v => Math.hypot(v.point[0] - x, v.point[1] - y, v.point[2] - z) < 1e-8));
+      }
+    }
+  }
+});

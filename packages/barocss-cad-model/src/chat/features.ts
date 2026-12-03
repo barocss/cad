@@ -127,7 +127,7 @@ const SPECS: Record<string, Spec> = {
   'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
   'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
   'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim' },
-  'transform-face': { parent: 'ref', faces: 'names1', mode: 'enum:translate|rotate', 'offset?': 'dim3', 'pivot?': 'dim3', 'axis?': 'any', 'angle?': 'dim' },
+  'transform-face': { parent: 'ref', faces: 'names1', mode: 'enum:translate|rotate|normal-offset', 'distance?': 'dim', 'offset?': 'dim3', 'pivot?': 'dim3', 'axis?': 'any', 'angle?': 'dim' },
   // (R9, D85: a mesh body simplified; its keep and bounds are values.)
   decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
   'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
@@ -335,6 +335,7 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
   if (kind === 'offset-face') return offsetFaceNodeProblem(node, nodes.length);
   if (kind === 'transform-face') {
     if (node.mode === 'translate' && node.offset === undefined) return 'transform-face.offset: required for translate mode.';
+    if (node.mode === 'normal-offset' && (node.distance === undefined || !Array.isArray(node.faces) || node.faces.length !== 2)) return 'Normal offset requires two faces and a distance.';
     if (node.mode === 'rotate' && (node.axis === undefined || node.angle === undefined)) return 'transform-face: axis and angle are required for rotate mode.';
   }
   if (kind === 'cylindrical-wrap') return cylindricalWrapNodeProblem(node, parameters);

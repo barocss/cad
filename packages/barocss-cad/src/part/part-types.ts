@@ -484,7 +484,8 @@ export type CadPartFeature = Base & (
     readonly kind: 'transform-face';
     readonly target: string;
     readonly faces: readonly string[];
-    readonly mode: 'translate' | 'rotate';
+    readonly mode: 'translate' | 'rotate' | 'normal-offset';
+    readonly distance?: CadPartDim;
     readonly offset?: CadPartPoint3;
     readonly pivot?: CadPartPoint3;
     readonly axis?: CadPartPoint3 | CadPartAxis;
