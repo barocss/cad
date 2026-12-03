@@ -1,0 +1,475 @@
+{
+  "status": "PASS",
+  "qualification": "#810 History angle edits on the existing drawing-body Revolve and independent Extrude fixture.",
+  "limits": [
+    "One circular profile on Y and one independent rectangular block. Desktop browser project Save and fresh-context Open."
+  ],
+  "sourceFrozenCount": 1561,
+  "files": [
+    {
+      "fileName": "ring-and-block.bcad",
+      "sha256": "2350ef13a7d4f1e158bf67a089d3ba4fc24061f8b8657c6d88735b4fd4bbbc1f",
+      "bytes": 787
+    }
+  ],
+  "errors": [],
+  "consoleErrors": [],
+  "changes": [],
+  "downloads": [],
+  "cleanup": [
+    "CONTEXT_CLOSED",
+    "CONTEXT_CLOSED",
+    "BROWSER_CLOSED",
+    "SERVER_CLOSED"
+  ],
+  "measurements": [
+    {
+      "state": "full-ring",
+      "angleDegrees": 360,
+      "expectedRingVolumeMM3": 9869.604401089358,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 9869.60440108937,
+          "topology": [
+            4,
+            8,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 9869.604401089362
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "02-half-ring-native",
+      "angleDegrees": 180,
+      "expectedRingVolumeMM3": 4934.802200544679,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 4934.802200544674,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 4934.802200544681
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "invalid-retains-half",
+      "angleDegrees": 180,
+      "expectedRingVolumeMM3": 4934.802200544679,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 4934.802200544674,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 4934.802200544681
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "undo-full",
+      "angleDegrees": 360,
+      "expectedRingVolumeMM3": 9869.604401089358,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 9869.60440108937,
+          "topology": [
+            4,
+            8,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 9869.604401089362
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "redo-half",
+      "angleDegrees": 180,
+      "expectedRingVolumeMM3": 4934.802200544679,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 4934.802200544674,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 4934.802200544681
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "reopened-half",
+      "angleDegrees": 180,
+      "expectedRingVolumeMM3": 4934.802200544679,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 4934.802200544674,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 4934.802200544681
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "05-reopened-quarter-native",
+      "angleDegrees": 90,
+      "expectedRingVolumeMM3": 2467.4011002723396,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 2467.401100272338,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 2467.4011002723405
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    },
+    {
+      "state": "reopened-undo",
+      "angleDegrees": 180,
+      "expectedRingVolumeMM3": 4934.802200544679,
+      "native": [
+        {
+          "id": "n1",
+          "valid": true,
+          "volume": 4934.802200544674,
+          "topology": [
+            4,
+            6,
+            4
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": [
+            [
+              20,
+              5
+            ],
+            [
+              20,
+              5
+            ]
+          ]
+        },
+        {
+          "id": "n3",
+          "valid": true,
+          "volume": 1920,
+          "topology": [
+            6,
+            12,
+            8
+          ],
+          "solids": [
+            "solid"
+          ],
+          "radii": []
+        }
+      ],
+      "studio": [
+        {
+          "key": "b1",
+          "volume": 4934.802200544681
+        },
+        {
+          "key": "b3",
+          "volume": 1919.9999999999982
+        }
+      ]
+    }
+  ]
+}
