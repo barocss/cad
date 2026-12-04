@@ -1,6 +1,7 @@
 import { sewSpec, type RawNurbsSurface } from '@barocss/cad/api';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from './directModule';
+import { sewTrimRegion } from './sewTrim';
 import { refusal } from './refusal';
 
 export const SEW_TOLERANCE_LABEL = 'Tolerance (0: automatic)';
@@ -41,10 +42,11 @@ export function sewSnapshot(ctx: SewSnapshotContext): SewSnapshot {
     objects.push(match);
   }
   // Check every original trim container before source compilation or support access.
-  for (const object of objects) {
-    const trims = object.trims;
-    if (trims !== undefined && (!Array.isArray(trims) || Object.getPrototypeOf(trims) !== Array.prototype || trims.length !== 0 || Reflect.ownKeys(trims).length !== 1)) return fail('untrim the surfaces first; Sew uses their whole support surfaces.');
-  }
+  const regions = objects.map(object => {
+    const region = sewTrimRegion(object.trims);
+    if (!region) return fail('select whole surfaces or single rectangular inside trims. Inspect unsupported boundaries before using Untrim.');
+    return region;
+  });
   for (const object of objects) {
     if (!Object.hasOwn(direct.sources, object.source) || typeof direct.sources[object.source] !== 'string') return fail('a surface source is missing.');
   }
@@ -59,6 +61,8 @@ export function sewSnapshot(ctx: SewSnapshotContext): SewSnapshot {
       match = geometry;
     }
     if (!match || match.kind !== 'surface') return fail('pick current source surfaces.');
+    const region = regions[surfaces.length];
+    if (region !== 'whole') match = D.sewRegionSurface(match, region);
     surfaces.push({ degreeU: match.degreeU, degreeV: match.degreeV, knotsU: match.knotsU, knotsV: match.knotsV, controlPoints: match.controlPoints, weights: match.weights });
     names.push(object.name);
   }

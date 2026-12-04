@@ -210,6 +210,11 @@ export function measureDirectGuidedFill(d: DirectGeometry, picks: GuidedFillSour
   return measured.evidence;
 }
 
+/** Retain the authored UV interval as the natural boundary of the Sew snapshot. */
+export function sewRegionSurface(surface: Surface, region: { uInterval: [number, number]; vInterval: [number, number] }) {
+  return extractSurfaceRegion({ ...surface, id: 'sew_source' }, { ...region, surfaceId: 'sew_region', resultIdPrefix: 'sew' }).surface;
+}
+
 /** Copy accepted trim metadata before the new direct object is published. */
 function copyTrimLoops(loops: readonly TrimLoop[]): TrimLoop[] {
   const owned: TrimLoop[] = [];

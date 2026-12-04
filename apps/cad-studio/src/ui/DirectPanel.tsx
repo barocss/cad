@@ -86,9 +86,9 @@ export function DirectPanel({ direct, selected, onChange, onSelect, onError, onH
             onChange={event => setGap(event.target.value)} /></label>
         {sewGap === null && <p id="direct-sew-tolerance-error" role="status" className="muted small">Enter a non-negative tolerance, or 0 for automatic.</p>}
         {trimBlockers.length > 0 && <div id="direct-sew-trims" role="status" className="muted small">
-          <p>Sew requires untrimmed surfaces. Trimmed:</p>
+          <p>Sew supports whole surfaces and single rectangular inside trims. Inspect these boundaries:</p>
           <ul>{trimBlockers.map(object => <li key={object.id} className="break-all">{object.position}. {object.name}</li>)}</ul>
-          <p>Select each surface separately to inspect or Untrim before sewing.</p>
+          <p>Untrim removes all trim boundaries, including openings, and restores whole support surfaces.</p>
         </div>}
         <Button variant="ghost" aria-describedby={trimBlockers.length ? 'direct-sew-trims' : undefined} aria-label="Sew into a body" title="Join surfaces along matching edges (0 = auto)" disabled={sewGap === null || trimBlockers.length > 0} onClick={() => { if (sewGap !== null && trimBlockers.length === 0) onSew(selected, sewGap); }}>Sew into a body</Button>
       </div>}

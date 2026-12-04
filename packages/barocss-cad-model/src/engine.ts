@@ -9,6 +9,7 @@ export * from './engine/mesh';
 export * from './engine/pointCloud';
 export * from './engine/references';
 export * from './engine/direct';
+export { supportsSewTrim } from './engine/sewTrim';
 export * from './engine/flatten';
 export * from './engine/rematch';
 export * from './engine/refusal';
