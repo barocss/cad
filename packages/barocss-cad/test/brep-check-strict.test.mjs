@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildBrep, lineCurve, checkBrep, brepSurfaceArea, evaluateCadPart, checkOutput } from '../dist/index.js';
+import { clearBrepCheckCache } from '../dist/brep/brep-check-cache.js';
 
 // A sheet of one planar face bounded by line edges through `pts` (in order), on the plane z = 0 unless `surface` is given.
 function sheet(pts, { surface, tol } = {}) {
@@ -19,6 +20,41 @@ test('strict L0: a clean sheet and the corpus\'s models pass; the default check 
   const box = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 }, { id: 'c', kind: 'extrude', sketch: 's', height: 10 }] }).outputs[0].brep;
   assert.equal(checkBrep(box, { strict: true }).valid, true);
   assert.equal(checkBrep(box).maximumEdgeSurfaceGap, 0, 'not measured unless strict');
+});
+
+function sheetWithNonunitPcurve() {
+  // X = 5u - 15, Y = 5v + 30 on this chart; the first world edge is (0,0) -> (10,0).
+  const surface = { kind: 'surface', id: 'chart', degreeU: 1, degreeV: 1,
+    knotsU: [2, 2, 6, 6], knotsV: [-7, -7, -3, -3],
+    controlPoints: [[[-5, -5, 0], [-5, 15, 0]], [[15, -5, 0], [15, 15, 0]]], weights: [[1, 1], [1, 1]] };
+  const b = sheet(square, { surface });
+  b.coedges[0].pcurve = lineCurve('chart_edge', [3, -6, 0], [5, -6, 0]);
+  return b;
+}
+
+for (const strict of [false, true]) for (const z of [0.25, NaN]) test(`pcurve chart storage rejects z=${z} in cold and warm checks (strict=${strict})`, () => {
+  const valid = sheetWithNonunitPcurve();
+  const bad = structuredClone(valid);
+  bad.coedges[0].pcurve.controlPoints[0][2] = z;
+  const snapshot = structuredClone(bad);
+  clearBrepCheckCache();
+  const cold = checkBrep(bad, { strict });
+  assert.equal(cold.valid, false);
+  assert.ok(cold.issues.includes(`geometry: coedge ${bad.coedges[0].id} pcurve must use z = 0 in the surface chart`));
+  assert.equal(cold.maximumPcurveGap, 0, 'malformed chart data is not a measured XYZ gap');
+
+  const good = checkBrep(valid, { strict }); // identical U/V and knots populate the lift cache first
+  assert.equal(good.valid, true, good.issues.join('; '));
+  assert.ok(good.maximumPcurveGap < 1e-12);
+  assert.deepEqual(checkBrep(bad, { strict }), cold);
+  assert.deepEqual(bad, snapshot);
+
+  const lifted = structuredClone(valid);
+  for (const point of lifted.coedges[0].pcurve.controlPoints) point[0] += 0.01; // inside the chart, 0.05 mm in space
+  const off = checkBrep(lifted, { strict });
+  assert.equal(off.valid, false);
+  assert.ok(Math.abs(off.maximumPcurveGap - 0.05) < 1e-12);
+  assert.ok(off.issues.some(issue => issue.includes('mm off its edge')), off.issues.join('; '));
 });
 
 test('strict L0: an edge off its face\'s surface, a crossing loop, a sliver and a blown-up tolerance are each reported', () => {
