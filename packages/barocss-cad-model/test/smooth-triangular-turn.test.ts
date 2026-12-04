@@ -55,7 +55,7 @@ test('Smooth Turn makes one closed triangle-based solid with three common cubic 
     assert.equal(checkBrep(brep, { strict: true }).valid, true);
     assert.deepEqual([brep.bodies[0].kind, brep.shells[0].closed, brep.faces.length, brep.edges.length, brep.vertices.length],
       ['solid', true, 5, 9, 6]);
-    assert.equal(brep.faces.filter(face => faceGeometry(face).kind === 'plane').length, 2);
+    assert.equal(brep.faces.filter(face => faceGeometry(face).kind === 'plane').length, angle === 0 ? 5 : 2);
     const mass = brepMassProperties(brep, 1);
     assert.ok(Math.abs(mass.volume - vols.get(Math.abs(angle))!) < 1e-7, String(mass.volume));
     close(mass.centroid, [18, -9, 42]);
