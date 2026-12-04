@@ -29,6 +29,20 @@ export function crossedCylinders(a, b, angle) {
   return v / sinA;
 }
 
+/** Overlap of perpendicular cylinders displaced by d along their common normal.
+ * The smaller cylinder's full strip lies inside the larger cylinder's width. */
+export function offsetPerpendicularCylinders(R, r, d) {
+  if (!(Math.abs(d) + r < R)) throw new RangeError('The smaller strip must lie strictly inside the larger strip');
+  const { x, w } = gaussLegendre(48);
+  let v = 0;
+  // t = d + r sin(phi); integrate the product of the two independent strip widths.
+  for (let i = 0; i < x.length; i++) {
+    const phi = x[i] * Math.PI / 2, t = d + r * Math.sin(phi);
+    v += 4 * Math.sqrt(R * R - t * t) * (r * Math.cos(phi)) ** 2 * w[i] * Math.PI / 2;
+  }
+  return v;
+}
+
 /**
  * A part document for it: A upright about (cx, cy), B a cylinder about the same vertical line turned about X
  * by the angle (pivot at the origin), both centred on the point where their axes cross. Returns the document

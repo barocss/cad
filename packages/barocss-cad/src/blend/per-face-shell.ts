@@ -43,6 +43,7 @@ import {
 import { revolveMassProperties, revolveProfile, type RevolveInput } from '../features/revolve.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { crossBoreShell } from './cross-bore-shell.js';
 import type { ShellJoin } from './general-shell.js';
 import { shiftShellStations, solvePlaneTriple, type ShellPlane } from './shell-plane-stations.js';
 
@@ -2243,6 +2244,10 @@ export function perFaceShell(
   if (!result && join === 'sharp') {
     // Allow closed/single-open revolved solids after explicit 'sharp' join as well.
     result = tryPerFaceRevolvedShell(body, resolved, id, options.revolved);
+  }
+  if (!result && join === 'sharp') {
+    const drilled = crossBoreShell(body, resolved.groups, resolved.wallMap, resolved.openSet, resolved.tol, id);
+    if (drilled) result = { brep: drilled };
   }
   if (!result) result = perFaceGeneralShell(body, resolved, join, id);
 
