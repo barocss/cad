@@ -13,7 +13,7 @@ function observeWorkers() {
     constructor(url, options) { super(url, options); this.record = { url: String(url), terminations: 0 }; records.push({ worker: this, record: this.record }); }
     terminate() { this.record.terminations++; return super.terminate(); }
   };
-  const owned = () => records.filter(row => /\/engine\/engine\.worker\.ts/.test(row.record.url));
+  const owned = () => records.filter(row => new URL(row.record.url, window.location.href).pathname.endsWith('/packages/barocss-cad-worker/src/engine.worker.ts'));
   Object.assign(window, {
     __nativeEngineWorkers: () => owned().map(row => ({ ...row.record })),
     __failOwnedEngine() {
