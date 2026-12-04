@@ -229,7 +229,7 @@ export function editFieldsCore(
     case 'region-extrude':
       number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
       break;
-    case 'extrude':
+    case 'extrude': {
       if (editableCutDepth(nodes, i)) out.push(cutDepthModeField(i));
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
       if (node.cutDepth === 'through') break;
@@ -247,7 +247,11 @@ export function editFieldsCore(
           return replace(n, i, withExtrusionHeight(current, n[current.sketch], height));
         },
       });
-      number('from', 'Start Z', 'mm', (n, ctx) => ctx.num((n as typeof node).from ?? 0), (n, v) => ({ ...(n as typeof node), from: v }));
+      // An extrusion starts at this distance along the sketch normal, not at a world Z coordinate.
+      const profile = nodes[node.sketch];
+      const n = profile?.kind === 'sketch' ? profile.plane?.normal : undefined;
+      const startLabel = n && (n[0] !== 0 || n[1] !== 0) ? 'Start offset' : 'Start Z';
+      number('from', startLabel, 'mm', (n, ctx) => ctx.num((n as typeof node).from ?? 0), (n, v) => ({ ...(n as typeof node), from: v }));
       out.push({
         kind: 'number', key: 'draft', label: 'Draft', unit: '°',
         get: n => self<typeof node>(n).draft ?? 0,
@@ -258,6 +262,7 @@ export function editFieldsCore(
         },
       });
       break;
+    }
     case 'thin-extrude':
       if (node.sketch !== undefined) out.push(...sketchFields(nodes, node.sketch, '', parameters));
       number('wallThickness', 'Thickness', 'mm', (n, ctx) => ctx.num((n as typeof node).wallThickness), (n, wallThickness) => (wallThickness > 0 ? { ...(n as typeof node), wallThickness } : n));
