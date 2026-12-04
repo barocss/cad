@@ -7,29 +7,41 @@ import { currentPartRevision, withMcpSession } from './mcp-browser-session.mjs';
 const output = resolve(process.argv[2]);
 await mkdir(output);
 const app = resolve(import.meta.dirname, '..');
-const inputs = ['apps/cad-studio/src/chat/useBrowserPartProposal.ts', 'apps/cad-studio/server/cadDoc.ts'];
+const inputs = ['apps/cad-studio/test/webmcp-stdio-approval-browser.mjs',
+  'apps/cad-studio/src/chat/useBrowserPartProposal.ts', 'apps/cad-studio/server/cadDoc.ts'];
 const f = await createFlow({
   name: 'webmcp-stdio-approval', output, envFrozen: 'WEBMCP_POLICY_FROZEN',
-  qualification: 'Compare explicit Studio approval and file-bound stdio L2 for the first Box and one height edit.',
+  qualification: 'Compare explicit Studio approval and file-bound stdio L2 for the first Box, the first Cylinder, and one rectangular Extrude height edit.',
+  limits: ['Blank origin primitives and one rectangular Extrude only; no new approval or direct-edit permissions.'],
   initialFiles: inputs, requiredFrozen: inputs, studioOriginOnly: true,
   chromeArgs: ['--enable-blink-features=WebMCP,WebMCPTesting'],
 });
 const file = join(output, 'stdio.bcad');
 const readDoc = async () => JSON.parse(await readFile(file, 'utf8'));
 const native = doc => ({ nodes: doc.nodes, outputs: doc.outputs, parameters: doc.parameters });
-const expectedBounds = height => ({ min: [0, 0, 0], max: [80, 50, height] });
-function assertVolume(actual, height) {
-  assert.ok(Number.isFinite(actual) && Math.abs(actual - 4000 * height) < 1e-7, 'native volume at ' + height + ' mm: ' + actual);
+const rectangle = {
+  area: 80 * 50,
+  bounds: height => ({ min: [0, 0, 0], max: [80, 50, height] }),
+};
+const radius = 5;
+const cylinder = {
+  area: Math.PI * radius ** 2,
+  bounds: height => ({ min: [-radius, -radius, 0], max: [radius, radius, height] }),
+};
+function assertVolume(actual, height, profile = rectangle) {
+  assert.ok(Number.isFinite(actual) && Math.abs(actual - profile.area * height) < 1e-7,
+    'native volume at ' + height + ' mm: ' + actual);
 }
 
-async function stdioEdit(kind, args, height) {
+async function stdioEdit(kind, args, height, profile = rectangle) {
   await withMcpSession({ app, output, autonomy: 2, clientName: 'approval-comparison' }, file, kind, async call => {
     const expectedRevision = await currentPartRevision(call);
     await call('features', { ...args, expectedRevision });
     const result = await call('query', { action: 'mass' });
     assert.equal(result.bodies.length, 1);
-    assertVolume(result.bodies[0].volume, height);
-    assert.deepEqual(result.bodies[0].bbox, expectedBounds(height));
+    // Stdio mass is a rounded presentation result; the accepted native body is checked below in Studio.
+    assert.equal(result.bodies[0].volume, Number((profile.area * height).toFixed(3)));
+    assert.deepEqual(result.bodies[0].bbox, profile.bounds(height));
   });
   const doc = await readDoc();
   assert.equal(doc.proposals?.length ?? 0, 0);
@@ -61,7 +73,7 @@ async function invoke(name, args) {
     return JSON.parse(await document.modelContext.executeTool(tool, args));
   }, { name, args });
 }
-async function browserEdit(kind, tool, args, beforeHeight, height, stdio) {
+async function browserEdit(kind, tool, args, beforeHeight, height, stdio, profile = rectangle) {
   if (!await chat().isVisible()) await toolbar('AI Copilot');
   assert.equal(await chat().getByLabel('Autonomy', { exact: true }).inputValue(), '2');
   const dialog = f.page.getByRole('dialog', { name: 'Chat integrations' });
@@ -69,8 +81,9 @@ async function browserEdit(kind, tool, args, beforeHeight, height, stdio) {
   await button('Share part summary and plane measurements with browser tools', dialog).click();
   const summary = await invoke('cad_part_summary', {});
   const starting = await f.doc();
-  assertVolume(summary.bodies[0]?.volume ?? 0, beforeHeight);
-  if (beforeHeight) assert.deepEqual(summary.bodies[0].bounds, expectedBounds(beforeHeight));
+  assertVolume(summary.bodies[0]?.volume ?? 0, beforeHeight, profile);
+  if (beforeHeight) assert.deepEqual(summary.bodies[0].bounds, profile.bounds(beforeHeight));
+  else assert.deepEqual(summary.bodies, []);
   await toolPresent(tool, false);
   await button('Allow one browser ' + kind + ' proposal', dialog).click();
   const reply = await invoke(tool, { ...args(summary), expectedRevision: summary.revision });
@@ -83,21 +96,21 @@ async function browserEdit(kind, tool, args, beforeHeight, height, stdio) {
   assert.deepEqual(native(waiting), native(starting));
   await button('Preview', card).click();
   await card.getByLabel('Volume change', { exact: true }).waitFor();
-  assertVolume((await f.bodies()).bodies[0]?.volume ?? 0, beforeHeight);
+  assertVolume((await f.bodies()).bodies[0]?.volume ?? 0, beforeHeight, profile);
   await f.snapshot(kind + '-preview');
   await button('Accept', card).click();
   await f.changed(waiting);
   const accepted = await f.doc();
   assert.deepEqual(native(accepted), stdio);
   assert.equal(accepted.proposals.at(-1).decided.by, 'user');
-  assertVolume((await f.bodies()).bodies[0].volume, height);
+  assertVolume((await f.bodies()).bodies[0].volume, height, profile);
   await f.page.getByRole('group', { name: 'History', exact: true }).locator('[data-node-index="1"]').waitFor();
   await toolbar('Undo');
   await f.same(waiting);
-  assertVolume((await f.bodies()).bodies[0]?.volume ?? 0, beforeHeight);
+  assertVolume((await f.bodies()).bodies[0]?.volume ?? 0, beforeHeight, profile);
   await toolbar('Redo');
   await f.same(accepted);
-  f.report.observations.push({ kind, reply, height, volume: 4000 * height, decision: 'user' });
+  f.report.observations.push({ kind, reply, height, volume: profile.area * height, decision: 'user' });
   return accepted;
 }
 
@@ -106,8 +119,14 @@ await f.run(async () => {
   await toolbar('New part');
   await f.page.waitForFunction(() => window.__studioDoc?.nodes.length === 0);
   await f.ready();
-  await writeFile(file, JSON.stringify(await f.doc()), { flag: 'wx' });
+  const blank = JSON.stringify(await f.doc());
+  await writeFile(file, blank, { flag: 'wx' });
   const box = await stdioEdit('first-box', { action: 'command', command: 'box', values: { w: 80, d: 50, h: 10, x: 0, y: 0, z: 0 } }, 10);
+  const cylinderHeight = 12;
+  await writeFile(file, blank);
+  const firstCylinder = await stdioEdit('first-cylinder', {
+    action: 'command', command: 'cylinder', values: { r: radius, h: cylinderHeight, x: 0, y: 0, z: 0 },
+  }, cylinderHeight, cylinder);
   // A separate native sketch and Extrude fixture starts both transports on the same saved feature history.
   const stock = {
     format: 'barocss-cad-model', schema: 3, units: 'mm', nextId: 2, parameters: {},
@@ -138,5 +157,18 @@ await f.run(async () => {
   await f.page.keyboard.press('Escape');
   await f.page.keyboard.press('f');
   await f.snapshot('reopened');
+
+  await f.newPage();
+  await toolbar('New part');
+  await f.page.waitForFunction(() => window.__studioDoc?.nodes.length === 0);
+  await f.ready();
+  const acceptedCylinder = await browserEdit('Cylinder', 'cad_part_propose_cylinder',
+    () => ({ radius, height: cylinderHeight }), 0, cylinderHeight, firstCylinder, cylinder);
+  const savedCylinder = await f.save('first-cylinder');
+  assert.deepEqual(savedCylinder.doc, acceptedCylinder);
+  await f.freshOpen(savedCylinder.file, acceptedCylinder, 'first-cylinder-reopened');
+  assert.deepEqual(native(await f.doc()), firstCylinder);
+  assertVolume((await f.bodies()).bodies[0].volume, cylinderHeight, cylinder);
+  await f.page.getByRole('group', { name: 'History', exact: true }).locator('[data-node-index="1"]').waitFor();
   f.report.observations.push({ chrome: f.browser.version(), node: process.version });
 });
