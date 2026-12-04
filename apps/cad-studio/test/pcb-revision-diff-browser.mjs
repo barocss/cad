@@ -279,6 +279,10 @@ try {
   const reopenedBinding = await s2.page.evaluate(() => window.__studioDoc?.pcbFitBinding);
   assert.equal(reopenedBinding?.revision, '2');
   assert.equal(reopenedBinding?.manifest?.specimen.id, 'barocss-kicad-ref-board-v2');
+  await s2.page.getByTestId('pcb-step-status').filter({ hasText: /^VERIFIED$/ }).waitFor();
+  const reopenedBoardReport = await s2.page.getByTestId('step-assembly-check-panel').innerText();
+  assert.match(reopenedBoardReport, /4\/4 verified/);
+  assert.match(reopenedBoardReport, /5\/5 populated · 1 DNP · 0 missing STEP/);
   await s2.page.getByTestId('pcb-fit-spec-input').setInputFiles(join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'));
   await s2.page.waitForFunction(
     () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'FIT FAIL',
