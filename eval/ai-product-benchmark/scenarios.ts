@@ -7,7 +7,8 @@ import { jointSettingsOut } from '../../packages/barocss-cad-model/src/robot/uni
 import { printability } from '../../packages/barocss-cad-model/src/print/rules';
 import { massProperties, wallThickness } from '../../packages/barocss-cad-model/src/analysis/analysis';
 import { cylindersOf, distinctCylinders, parallel, axisDistance } from '../../packages/barocss-cad-model/bench/rb9/measure';
-import type { BodyResult } from '../../packages/barocss-cad-model/src/engine/evaluate';
+import { brepsFor, type BodyResult } from '../../packages/barocss-cad-model/src/engine/evaluate';
+import { faceTableFrom } from '../../packages/barocss-cad-model/src/assembly/faces';
 import {
   validate3mfExport,
   validateAssemblyStability,
@@ -661,6 +662,39 @@ const R03: BenchmarkScenario = {
   },
 };
 
+// R04 requests three rectangular prisms. Use the named, trimmed horizontal
+// faces from placed native B-reps; a display bound or a clearance pass cannot prove seating.
+type R04Brep = Extract<ReturnType<typeof brepsFor>, { breps: unknown }>['breps'][number];
+const R04_POSITION_TOL_MM = 0.01;
+function r04MountFace(brep: R04Brep | undefined, sign: 1 | -1) {
+  if (!brep || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid'
+    || brep.shells.length !== 1 || !brep.shells[0].closed) return null;
+  const planes = faceTableFrom([{ brep }]);
+  const candidates = brep.faces.filter(face => {
+    const plane = planes[face.name ?? face.id];
+    return plane?.kind === 'plane' && near(plane.normal[2], sign, 1e-9);
+  });
+  if (candidates.length !== 1) return null;
+  const face = candidates[0];
+  const loop = brep.loops.find(loop => loop.id === face.loops[0]);
+  if (face.loops.length !== 1 || loop?.kind !== 'outer' || loop.coedges.length !== 4) return null;
+  const corners = loop.coedges.map(id => {
+    const use = brep.coedges.find(use => use.id === id);
+    if (!use) return undefined;
+    const edge = brep.edges.find(edge => edge.id === use.edge);
+    if (!edge || edge.curve.degree !== 1) return undefined;
+    return brep.vertices.find(vertex => vertex.id === edge.vertices[use.sense === 'forward' ? 0 : 1])?.point;
+  });
+  const points = corners.filter(point => point !== undefined);
+  if (points.length !== 4 || !points.every(point => near(point[2], points[0][2], R04_POSITION_TOL_MM))) return null;
+  return { name: face.name ?? face.id, points, z: points.reduce((sum, point) => sum + point[2], 0) / 4 };
+}
+function r04Rectangle(face: ReturnType<typeof r04MountFace>, x: number, y: number, w: number, d: number): boolean {
+  return !!face && [x, x + w].every(cx => [y, y + d].every(cy => face.points.some(point =>
+    near(point[0], cx, R04_POSITION_TOL_MM) && near(point[1], cy, R04_POSITION_TOL_MM),
+  )));
+}
+
 const R04: BenchmarkScenario = {
   id: 'R04',
   alignedWith: 'Robotics-04',
@@ -695,8 +729,35 @@ const R04: BenchmarkScenario = {
     const bL = left.length ? boundsOf(left) : null;
     const bR = right.length ? boundsOf(right) : null;
     const jawGap = bL && bR ? bR.min[0] - bL.max[0] : -1;
+    const native = brepsFor(doc);
+    const occurrence = (id: string) => {
+      if ('error' in native) return undefined;
+      const breps = native.breps.filter((_, i) => native.prefixes[i] === id + '/');
+      return breps.length === 1 ? breps[0] : undefined;
+    };
+    const palm = r04MountFace(occurrence('p1'), 1);
+    const mountChecks = (side: 'left' | 'right', id: string, x: number) => {
+      const finger = r04MountFace(occurrence(id), -1);
+      const gaps = palm && finger ? finger.points.map(point => point[2] - palm.z) : [];
+      const refIs = (ref: { part: string; face: string }, part: string, face: string) =>
+        ref.part === part && ref.face === face;
+      const mate = palm && finger && doc.mates?.find(({ kind, a, b }) => kind === 'coincident'
+        && ((refIs(a, 'p1', palm.name) && refIs(b, id, finger.name))
+          || (refIs(b, 'p1', palm.name) && refIs(a, id, finger.name))));
+      return [
+        check(side + '-seat', gaps.length === 4 && gaps.every(gap => near(gap, 0, R04_POSITION_TOL_MM)),
+          gaps.length ? `signed gap ${Math.min(...gaps).toFixed(4)}…${Math.max(...gaps).toFixed(4)} mm` : 'native mount face unavailable'),
+        check(side + '-footprint', r04Rectangle(finger, x, 5, 10, 20), `expected 10 × 20 mm sole at (${x}, 5)`),
+        check(side + '-mate', !!mate, mate ? `coincident mate ${mate.id}` : 'missing coincident mate between the native mount faces'),
+      ];
+    };
+    const grounded = doc.instances?.some(inst => inst.id === 'p1' && inst.grounded) ?? false;
     const checks: CheckOutcome[] = [
       check('three-parts', (doc.instances?.length ?? 0) === 3, `instances=${doc.instances?.length ?? 0}`),
+      check('palm-datum', grounded && !!palm && near(palm.z, 12, R04_POSITION_TOL_MM) && r04Rectangle(palm, 0, 0, 80, 30),
+        'expected grounded Palm top at Z12 with an 80 × 30 mm footprint at the origin'),
+      ...mountChecks('left', 'p2', 15),
+      ...mountChecks('right', 'p3', 55),
       check('jaw-gap-30mm', near(jawGap, 30, 0.1), `jawGap=${jawGap.toFixed(2)} mm`),
       check('no-interference', gate.verdict === 'pass', `verdict=${gate.verdict}`),
     ];

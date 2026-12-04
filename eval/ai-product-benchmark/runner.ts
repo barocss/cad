@@ -15,7 +15,7 @@ import type {
   ToolCallRecord,
 } from './types';
 
-export const BENCHMARK_VERSION = '1.0.0';
+export const BENCHMARK_VERSION = '1.1.0';
 
 function hasEvaluatedSolid(state: ChatState): boolean {
   if (state.bodies.some(b => (b.volume ?? 0) > 0 || b.mesh.indices.length > 0)) return true;
