@@ -447,7 +447,81 @@ test('Straight convex polygon Screw preserves each authored rail through a full 
   }
 });
 
-test('Polygon Screw refuses concave sections and axes inside or on the boundary', () => {
+// Generic Loft joins authored sections; it does not promise the exact rotational motion
+// or the convex/external-axis admission constraints of the dedicated Smooth Screw command.
+function verifyGenericPolygonLoft(doc: StudioDoc, points: [number, number][], last: number) {
+  const evaluated = evaluateDoc(doc, 1);
+  assert.ok(evaluated.ok);
+  assert.equal(evaluated.bodies.length, 1);
+  const [{ brep }, ...others] = partBreps(doc);
+  assert.equal(others.length, 0);
+  const validation = checkBrep(brep, { strict: true });
+  assert.ok(validation.valid, JSON.stringify(validation.issues));
+  assert.equal(validation.topology[0].genus, 0);
+  assert.equal(brep.shells[0].closed, true);
+  assert.equal(isCompactStepTurn(brep), false);
+  const rails = brep.edges.filter(edge => /^c[0-9]+$/.test(edge.id)).map(edge => edge.curve);
+  assert.equal(rails.length, points.length);
+  for (const rail of rails) assert.ok(rail.weights.every(weight => weight === 1));
+  const sides = brep.faces.map(face => face.surface).filter(s => s.kind === 'surface' && s.degreeU === 1 && s.degreeV === 3);
+  assert.equal(sides.length, points.length);
+  const cross = (a: readonly number[], b: readonly number[], c: readonly number[]) =>
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const slice = (t: number) => rails.map(rail => {
+    const [x, y, z] = evaluateCurve(rail, t);
+    const [dx, dy, dz] = minus([x, y, z], screwAxis);
+    close([0.6 * dy + 0.8 * dz], [40 * t]);
+    return [dx, 0.8 * dy - 0.6 * dz] as const;
+  });
+  const signedArea = (ring: ReturnType<typeof slice>) =>
+    ring.reduce((area, a, i) => area + a[0] * ring[(i + 1) % ring.length][1] - a[1] * ring[(i + 1) % ring.length][0], 0) / 2;
+  for (let k = 0; k <= last; k++) {
+    const ring = slice(k / last), phase = 2 * Math.PI * k / last;
+    const authored = points.map(([u, v]) => [u * Math.cos(phase) - v * Math.sin(phase), u * Math.sin(phase) + v * Math.cos(phase)]);
+    for (const p of authored) {
+      const matching = ring.filter(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-8);
+      assert.equal(matching.length, 1, JSON.stringify({ t: k / last, authored: p, ring }));
+    }
+  }
+  for (let i = 0; i <= last * 16; i++) {
+    const ring = slice(i / (last * 16));
+    assert.ok(signedArea(ring) > 0);
+    for (let j = 0; j < ring.length; j++) {
+      const a = ring[j], b = ring[(j + 1) % ring.length];
+      assert.ok(Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-8);
+      for (let k = j + 2; k < ring.length; k++) {
+        if ((k + 1) % ring.length === j) continue;
+        const c = ring[k], d = ring[(k + 1) % ring.length];
+        // Opposite edges either have disjoint boxes or lie strictly on one side
+        // of the other's line. This rejects proper crossings and endpoint contacts.
+        const separated = [0, 1].some(axis =>
+          Math.max(a[axis], b[axis]) < Math.min(c[axis], d[axis])
+          || Math.max(c[axis], d[axis]) < Math.min(a[axis], b[axis]));
+        assert.ok(separated || cross(a, b, c) * cross(a, b, d) > 0 || cross(c, d, a) * cross(c, d, b) > 0,
+          JSON.stringify({ t: i / (last * 16), ring }));
+      }
+    }
+  }
+  // Four-point Gauss-Legendre cross-sectional integration is independent of the
+  // kernel's B-rep surface integral. Each side is straight along U; between
+  // authored stations both rail coordinates are cubic in the linear height.
+  const outerSite = Math.sqrt((3 + 2 * Math.sqrt(6 / 5)) / 7);
+  const innerSite = Math.sqrt((3 - 2 * Math.sqrt(6 / 5)) / 7);
+  const sites = [-outerSite, -innerSite, innerSite, outerSite].map(x => (1 + x) / 2);
+  const outerWeight = (18 - Math.sqrt(30)) / 72;
+  const innerWeight = (18 + Math.sqrt(30)) / 72;
+  const weights = [outerWeight, innerWeight, innerWeight, outerWeight];
+  let volume = 0;
+  for (let k = 0; k < last; k++) {
+    for (let j = 0; j < sites.length; j++) volume += (40 / last) * weights[j] * signedArea(slice((k + sites[j]) / last));
+  }
+  assert.ok(volume > 0);
+  const modelVolume = evaluated.bodies[0].volume;
+  assert.equal(typeof modelVolume, 'number');
+  close([brepMassProperties(brep, 1).volume, modelVolume], [volume, volume], 1e-6);
+}
+
+test('Generic Loft keeps concave and axis-crossing authored sections without claiming compact Polygon Screw', async () => {
   const outlines: [number, number][][] = [
     [[-7, -5], [2, -5], [-4, -3], [-5, 1]],
     [[-4, -2], [4, -2], [3, 3], [-3, 3]],
@@ -458,10 +532,17 @@ test('Polygon Screw refuses concave sections and axes inside or on the boundary'
     [[0, 0], [4, 1], [5, 3], [2, 5], [0, 3]],
   ];
   for (const points of outlines) {
-    const { doc } = screwSections(360, points);
-    const evaluated = evaluateDoc(doc, 1);
-    assert.ok(!evaluated.ok, JSON.stringify(points));
-    assert.match(evaluated.error.detail, /Surface V control point count/);
+    const { doc, last } = screwSections(360, points);
+    verifyGenericPolygonLoft(doc, points, last);
+    if (points === outlines[0]) {
+      const reopened = await readStudioFile(encodeStudioFile(doc));
+      assert.ok('doc' in reopened);
+      assert.deepEqual(reopened.doc, doc);
+      verifyGenericPolygonLoft(reopened.doc, points, last);
+    }
+    const source = ctx({ ...triangle, points });
+    assert.throws(() => commandById('smooth-screw')!.build!(source, { axisX: 0, axisY: 0, pitch: 40, angle: 360 }),
+      /strictly convex polygon|outside it with clearance/);
   }
 });
 
@@ -508,10 +589,12 @@ test('External triangle Screw admission uses the actual triangle and its vertex 
   assert.ok(brep.edges.filter(edge => edge.curve.degree === 3).every(edge => edge.curve.controlPoints.length === 13));
 
   for (const pivot of [[-6.5e-8, -6.5e-8], [0, 0], [6, 0], [1, 1]]) {
-    const { doc } = screwSections(360, fromPivot(pivot));
-    const result = evaluateDoc(doc, 1);
-    assert.ok(!result.ok, JSON.stringify(pivot));
-    assert.match(result.error.detail, /Surface V control point count/);
+    const points = fromPivot(pivot);
+    const { doc, last } = screwSections(360, points);
+    verifyGenericPolygonLoft(doc, points, last);
+    const source = ctx({ ...triangle, points });
+    assert.throws(() => commandById('smooth-screw')!.build!(source, { axisX: 0, axisY: 0, pitch: 40, angle: 360 }),
+      /outside the triangle with clearance/);
   }
 });
 
