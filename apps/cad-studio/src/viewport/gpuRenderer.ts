@@ -14,6 +14,7 @@ import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { faceRuns, paintFaces, type FaceRuns, type Painted } from './facePaint';
 import { movedCopy, topologyKey } from './instanceGeometry';
+import { passesPlacedBore } from './placedBorePick';
 import { contourTriangles } from './silhouette';
 import { postOf } from './post';
 import { finishOf } from './finish';
@@ -1251,13 +1252,13 @@ export class GpuRenderer implements ViewRenderer {
 
   pickSurfacePoint(x: number, y: number, camera: OrbitCamera): Vec3 | null {
     this.sync(camera);
-    const hit = this.viewer.raycast(x, y);
+    const hit = this.raycastModel(x, y);
     return hit ? [...hit.point] as Vec3 : null;
   }
 
   pickFace(x: number, y: number, camera: OrbitCamera, _view: ViewState): FaceRef | null {
     this.sync(camera);
-    const hit = this.viewer.raycast(x, y);
+    const hit = this.raycastModel(x, y);
     if (!hit || hit.face === null) return null;
     const body = this.bodies.findIndex(b => b.surface === hit.mesh || b.analysisSurface === hit.mesh);
     return body < 0 ? null : { body, face: hit.face };
@@ -1907,7 +1908,7 @@ export class GpuRenderer implements ViewRenderer {
   pickInstanceFace(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null {
     if (!this.instances.length && !this.meshAssembly.bounds) return null;
     this.sync(camera);
-    const hit = this.viewer.raycast(x, y), name = hit?.mesh.name;
+    const hit = this.raycastModel(x, y), name = hit?.mesh.name;
     const path = hit && this.meshAssembly.path(hit.mesh, hit.instance);
     if (path) return { id: path, body: 0, face: -1 };
     if (!hit || !name?.startsWith('inst:')) return null;
@@ -1915,6 +1916,30 @@ export class GpuRenderer implements ViewRenderer {
     const mesh = body >= 0 ? this.instanceMeshes.get(it!.id)?.[body] : undefined;
     const face = mesh && hit.triangle !== null ? mesh.faceOfVertex[mesh.indices[hit.triangle * 3]] : -1;
     return { id: name.slice(5), body: Math.max(0, body), face: face ?? -1, ...(hit.cap ? { cap: true as const } : {}) };
+  }
+
+  /** Retry only on a proved void, retaining regular depth ordering for all other scene meshes. */
+  private raycastModel(x: number, y: number): ReturnType<Viewer['raycast']> {
+    let hit = this.viewer.raycast(x, y);
+    if (this.clip || this.settings) return hit;
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!(w > 0 && h > 0)) return hit;
+    let skipped: Set<string> | undefined;
+    let ray: ReturnType<Viewer['camera']['ray']> | undefined;
+    while (hit && !hit.cap && hit.triangle !== null) {
+      const name = hit.mesh.name;
+      if (!name?.startsWith('inst:') || skipped?.has(name)) return hit;
+      const id = name.slice(5), it = this.instances.find(i => i.id === id);
+      // Names are per occurrence, so only skip a name when it denotes just one accepted, static surface.
+      if (it?.bodies.length !== 1 || it.surfaces[0] !== hit.mesh || this.instancePreview?.id === id || this.poses?.has(id)) return hit;
+      const mesh = it.bodies[0].mesh, face = mesh.faceOfVertex[mesh.indices[hit.triangle * 3]];
+      if (!(face >= 0)) return hit;
+      ray ??= this.viewer.camera.ray(x / w * 2 - 1, 1 - y / h * 2, w / h);
+      if (!passesPlacedBore(it.bodies[0], face, ray.origin, ray.direction)) return hit;
+      (skipped ??= new Set()).add(name);
+      hit = this.viewer.raycast(x, y, { bodies: { exclude: skipped } });
+    }
+    return hit;
   }
 
   /** The direct object under a point: a surface hit, else a curve within a few pixels. */
