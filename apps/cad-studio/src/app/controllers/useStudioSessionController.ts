@@ -1281,6 +1281,7 @@ export function useStudioSessionController() {
   }, [setMenu]);
 
   const startInPlaceRef = useRef<(owner: string) => void>(() => undefined);
+  const startInPlace = useCallback((owner: string) => startInPlaceRef.current(owner), []);
   const dockDockedRef = useRef(true);
   const doubleClickFaceEdit = (face: { body: number; face: number }) => {
     if (variants.showing || inPlace) return;
@@ -1290,7 +1291,7 @@ export function useStudioSessionController() {
     if (!dockDockedRef.current) layout.setDockSheet(true);
   };
   const { onPick, picking } = useViewportPicking({
-    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: id => startInPlaceRef.current(id), onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
+    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: startInPlace, onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
     scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
@@ -1392,7 +1393,7 @@ export function useStudioSessionController() {
     },
     onNotice: setToast,
   });
-  const { sessionBlocked, startInPlace, finishInPlaceSession, cancelInPlaceSession } = editInPlaceActions({
+  const { sessionBlocked, startInPlace: startInPlaceNow, finishInPlaceSession, cancelInPlaceSession } = editInPlaceActions({
     model: { doc, bodies, instanceBodies, instanceSources: shownDoc === doc ? instanceSources : undefined, fresh },
     document: { read: () => docNow.current, beginOpen: beginOpenIntent, replace: next => replaceDoc(next, 'in-place') },
     session: { current: inPlace, read: () => inPlaceNow.current, set: setInPlace, askDiscard, setAskDiscard },
@@ -1407,7 +1408,7 @@ export function useStudioSessionController() {
       returned: owner => setInstanceSel([owner]), workspaceExit: workspaceModeExit,
     },
   });
-  startInPlaceRef.current = startInPlace;
+  startInPlaceRef.current = startInPlaceNow;
   const { flatPatternOpen, setFlatView, loadBendTable, dialog: flatPattern } = useStudioSheetPatterns({
     source: sheetRuleSource,
     readCurrent: source => ({

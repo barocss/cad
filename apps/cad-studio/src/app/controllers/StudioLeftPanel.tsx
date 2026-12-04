@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import type { PartInstance } from '@barocss/cad-model/doc';
 import { linkSource } from '../../storage/linked';
 import { VersionsPanel } from '../../storage/VersionsPanel';
 import { LeftNavigationPanel } from '../../ui/LeftNavigationPanel';
@@ -33,6 +35,14 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
     candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart, modelExports,
   } = c;
+
+  const instances = doc.instances;
+  const toggleHidden = useCallback((inst: PartInstance) => {
+    commitInstances((instances ?? []).map(i => i.id === inst.id ? { ...i, hidden: !i.hidden } : i));
+  }, [instances, commitInstances]);
+  const toggleGhost = useCallback((inst: PartInstance) => {
+    commitInstances((instances ?? []).map(i => i.id === inst.id ? { ...i, ghost: i.ghost ? undefined : true } : i));
+  }, [instances, commitInstances]);
 
   const browserPanelsProps = {
     doc,
@@ -126,8 +136,8 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
               onPick: pickInstanceRow,
               onEdit: editInstanceRow,
               onEditInPlace: !inPlace ? startInPlace : undefined,
-              onToggleHidden: inst => commitInstances((doc.instances ?? []).map(i => i.id === inst.id ? { ...i, hidden: !i.hidden } : i)),
-              onToggleGhost: inst => commitInstances((doc.instances ?? []).map(i => i.id === inst.id ? { ...i, ghost: i.ghost ? undefined : true } : i)),
+              onToggleHidden: toggleHidden,
+              onToggleGhost: toggleGhost,
             },
             cuts: { editing: cutDraft?.editing ?? null, onEdit: cutEditor.open, onDelete: deleteCut },
             direct: { selected: directSel, actions: { retarget: retargetActiveSweep, commit: commitDirect, selectGeometry: setDirectSel, selectModel: setSelection } },

@@ -129,6 +129,12 @@ async function orbitAndHover(camera) {
 async function pickAndPlace(before, sample) {
   const pick = await f.page.evaluate(p=>({ xy:window.__studioScreenOf(p), id:window.__studioInstanceAt(p)?.id }), target);
   assert.equal(pick.id,selected);
+  // Mount the middle occurrence in the virtual tree before timing the canvas pick.
+  if (!await row().count()) {
+    await f.page.locator('.left-nav-scroll').evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+    await row().waitFor();
+    await waitFrames();
+  }
   assert.equal(await row().evaluate(el=>el.classList.contains('sel')),false);
   const pickMS = (await measure(async () => {
     await f.page.mouse.click(...pick.xy);
