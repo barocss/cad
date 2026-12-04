@@ -13,6 +13,7 @@ let runnerMod;
 let reportMod;
 let cliMod;
 let liveMod;
+let cad;
 
 before(async () => {
   tmpOut = mkdtempSync(join(tmpdir(), 'cad-ai-eval-test-'));
@@ -23,6 +24,10 @@ before(async () => {
       report: join(benchDir, 'report.ts'),
       cli: join(benchDir, 'cli.ts'),
       live: join(benchDir, 'live.ts'),
+      doc: resolve(benchDir, '../../packages/barocss-cad-model/src/engine/doc.ts'),
+      evaluate: resolve(benchDir, '../../packages/barocss-cad-model/src/engine/evaluate.ts'),
+      tools: resolve(benchDir, '../../packages/barocss-cad-model/src/chat/tools.ts'),
+      container: resolve(benchDir, '../../packages/barocss-cad-model/src/engine/container.ts'),
     },
     outdir: tmpOut,
     bundle: true,
@@ -39,6 +44,8 @@ before(async () => {
   reportMod = await import(pathToFileURL(join(tmpOut, 'report.mjs')).href);
   cliMod = await import(pathToFileURL(join(tmpOut, 'cli.mjs')).href);
   liveMod = await import(pathToFileURL(join(tmpOut, 'live.mjs')).href);
+  cad = Object.assign({}, ...await Promise.all(['doc', 'evaluate', 'tools', 'container']
+    .map(name => import(pathToFileURL(join(tmpOut, name + '.mjs')).href))));
 });
 
 after(() => {
@@ -126,6 +133,55 @@ describe('AI Product Benchmark (Issue #932)', () => {
     );
   });
 
+  it('rejects unseated, misplaced, and unbound R04 fingers before and after a native reopen', async () => {
+    const scenario = scenariosMod.SCENARIOS.find(s => s.id === 'R04');
+    const replay = await runnerMod.runScenario(scenario, { mode: 'replay' });
+    assert.equal(replay.passed, true, JSON.stringify(replay.checks));
+
+    const evaluate = async doc => cad.evaluatePart(doc, 1);
+    let state = { doc: cad.emptyDoc(), bodies: [], turnBase: cad.emptyDoc(), turns: [] };
+    for (const step of scenario.turns[0].steps) {
+      const outcome = await cad.dispatchTool(state, step.tool, step.args, evaluate);
+      assert.equal(outcome.isError, false, outcome.content);
+      state = outcome.state;
+    }
+    const doc = state.doc;
+    const moved = (left, right) => ({
+      ...doc, mates: [],
+      instances: doc.instances.map(inst => inst.id === 'p1' ? inst : {
+        ...inst, position: inst.id === 'p2' ? left : right,
+      }),
+    });
+    const noMountMates = {
+      ...doc, mates: doc.mates.filter(mate => mate.kind !== 'coincident'),
+    };
+    const reversedMateRefs = {
+      ...doc, mates: doc.mates.map(mate => mate.kind === 'coincident' ? { ...mate, a: mate.b, b: mate.a } : mate),
+    };
+    const controls = [
+      ['floating 2 mm', moved([15, 5, 14], [55, 5, 14]), false, ['left-seat', 'right-seat'], ['jaw-gap-30mm', 'no-interference']],
+      ['stock', doc, true, [], ['left-seat', 'right-seat', 'left-footprint', 'right-footprint', 'left-mate', 'right-mate']],
+      ['reversed mate endpoints', reversedMateRefs, true, [], ['left-mate', 'right-mate']],
+      ['only right lifted 2 mm', moved([15, 5, 12], [55, 5, 14]), false, ['right-seat'], ['left-seat', 'jaw-gap-30mm']],
+      ['both shifted +1 mm in Y', moved([15, 6, 12], [55, 6, 12]), false, ['left-footprint', 'right-footprint'], ['jaw-gap-30mm', 'left-seat', 'right-seat']],
+      ['matching geometry but missing mounts', noMountMates, false, ['left-mate', 'right-mate'], ['left-seat', 'right-seat']],
+      ['right jaw gap 31 mm', moved([15, 5, 12], [56, 5, 12]), false, ['jaw-gap-30mm', 'right-footprint'], ['left-footprint']],
+    ];
+    for (const [label, fixture, pass, failed, passed] of controls) {
+      const reopened = await cad.readStudioWorkingCopy(cad.encodeStudioFile(fixture));
+      assert.ok('doc' in reopened, reopened.error);
+      for (const [phase, candidate] of [['authored', fixture], ['reopened', reopened.doc]]) {
+        cad.forgetSnapshots();
+        cad.forgetPlacedOutputs();
+        const result = await scenario.verify({ doc: candidate, bodies: [], evaluate, produceArtifacts: false });
+        assert.equal(result.specPass, pass, label + ' (' + phase + '): ' + JSON.stringify(result.checks));
+        const byId = new Map(result.checks.map(check => [check.id, check]));
+        for (const id of failed) assert.equal(byId.get(id)?.pass, false, label + ': ' + id);
+        for (const id of passed) assert.equal(byId.get(id)?.pass, true, label + ': ' + id);
+      }
+    }
+  });
+
   it('generates valid JSON and Markdown benchmark reports with expected schema', async () => {
     const outDir = mkdtempSync(join(tmpdir(), 'cad-ai-eval-report-'));
     try {
@@ -141,6 +197,7 @@ describe('AI Product Benchmark (Issue #932)', () => {
       assert.ok(existsSync(mdPath));
 
       const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
+      assert.equal(parsed.metadata.benchmarkVersion, '1.1.0');
       assert.equal(parsed.metadata.toolContractVersion, 'barocss-cad-tools-v2');
       assert.equal(parsed.metadata.mode, 'replay');
       assert.equal(parsed.kpis.totalScenarios, 3);
