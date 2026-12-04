@@ -534,10 +534,10 @@ export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
 export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
-  exportStep, importStep, importStepWithReport, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
+  exportStep, importStep, importStepWithReport, inspectStepPresentationLosses, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
-  type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry,
+  type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry, type StepPresentationLossSummary,
   type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,

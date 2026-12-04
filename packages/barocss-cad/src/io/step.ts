@@ -134,6 +134,7 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
 export {
   importStep,
   importStepWithReport,
+  inspectStepPresentationLosses,
   stepMeshes,
   stepTessellatedChars,
   stepValidationProperties,
@@ -144,6 +145,7 @@ export {
   type StepPatchSplitReport,
   type StepOffsetApproximationEntry,
   type StepPresentationLossEntry,
+  type StepPresentationLossSummary,
   type StepValidationProperties,
   type ValidationCheck,
 } from './step-import.js';

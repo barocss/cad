@@ -33,7 +33,7 @@ import { proposalDrawingCallouts } from './proposalDrawingCallouts';
 import { runRobotSweep, runRobotWorkspace, type RobotSweepInput, type RobotWorkspaceInput } from './robotTasks';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { Proposal } from '@barocss/cad-model/engine/schema/proposals';
-import { CadOperationAbortError, checkOutput, diagnoseMesh, isAbortError, massPropertiesOf, repairMesh, stepMeshes, stepSizeProblem, stepTessellatedChars, type CadOperationProgress, type MeshRepairSteps } from '@barocss/cad';
+import { CadOperationAbortError, checkOutput, diagnoseMesh, inspectStepPresentationLosses, isAbortError, massPropertiesOf, repairMesh, stepMeshes, stepSizeProblem, stepTessellatedChars, type CadOperationProgress, type MeshRepairSteps } from '@barocss/cad';
 
 /** The STEP reply over the wire: the file, or the refusal's words (R7.3c: exportStudioStep throws; the wire keeps `{ error }`). */
 function stepReply(doc: StudioDoc, name: string, meshes?: 'auto' | 'tessellated' | 'planar', rootScope?: StudioStepRootScope): ReturnType<typeof exportStudioStep> | { error: string } {
@@ -112,7 +112,7 @@ export type WorkerRequest =
   /** A STEP file's meshes when it holds nothing else (R3.5), for the repair gate. */
   | { type: 'stepMeshes'; id: number; step: string }
   /** A STEP assembly file decoded into a multi-level StudioDoc with shared definitions and placements (#805). */
-  | { type: 'stepAssembly'; id: number; step: string; name: string }
+  | { type: 'stepAssembly'; id: number; step: string; name: string; reportPresentationLosses?: true }
   | { type: 'drawing'; id: number; doc: WireDoc; options?: { tangentEdges?: boolean; sections?: DrawingSection[]; orientation?: 'x+' | 'y+' | 'x-'; made?: boolean; body?: DrawingBodySelector } }
   /** Drawing multi-round auto-fix (64-try placement loop), off the main thread (#915). */
   | { type: 'drawingAutoFix'; id: number; doc: WireDoc; options: DrawingAutoFixOptions }
@@ -250,7 +250,8 @@ if (typeof self !== 'undefined') {
         try {
           const assembly = await importStudioStepAssemblyAsync(step, name, { signal: controller.signal, onProgress: emitProgress(id) }, yieldTick);
           if (controller.signal.aborted) throw new CadOperationAbortError();
-          post({ id, assembly });
+          const presentationLosses = eventData.reportPresentationLosses ? inspectStepPresentationLosses(step) : undefined;
+          post({ id, assembly, ...(presentationLosses ? { presentationLosses } : {}) });
         } catch (e) {
           if (isAbortError(e)) post({ id, cancelled: true, error: e instanceof Error ? e.message : 'Operation cancelled' });
           else post({ id, error: e instanceof Error ? e.message : String(e) });

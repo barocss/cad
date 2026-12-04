@@ -1,4 +1,4 @@
-import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError } from '@barocss/cad';
+import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError, type StepPresentationLossSummary } from '@barocss/cad';
 import { importKicadPcbDocumentAsync } from '@barocss/cad-model/assembly';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
@@ -23,6 +23,11 @@ interface ImportedFileOptions {
   mesh: Pick<MeshImportController, 'setStage' | 'setRepairAsk' | 'setMeshAsk'> & Partial<Pick<MeshImportController, 'beginStageAbort'>>;
   changes: { onOpened(doc: StudioDoc, name: string, onAccepted: () => void): void; commitDoc?(next: StudioDoc): boolean; commitDirect(next: DirectGeometry, selection?: string[]): boolean; fitLater(): void };
   onNotice(notice: StudioNotice): void;
+}
+function stepPresentationNotice(loss: StepPresentationLossSummary): string {
+  const counts = [[loss.layers, 'presentation-layer'], [loss.semanticPmi, 'semantic PMI']] as const;
+  const named = counts.filter(([count]) => count > 0).map(([count, name]) => `${count} ${name} record${count === 1 ? '' : 's'}`);
+  return named.length ? ` ${named.join(' and ')} ${loss.layers + loss.semanticPmi === 1 ? 'was' : 'were'} not applied.` : '';
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
 export async function openImportedFile(file: File, { doc, ownership, worker, mesh, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
@@ -82,7 +87,11 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         }
         // Preserve multi-level STEP assembly definitions, instances and placements without flattening (#805).
         setStage('reading the assembly');
-        const assembly = await engine.stepAssembly(step, name, { signal, onProgress: p => { if (ownership.isCurrent()) setStage(p.stage, p); } });
+        let presentationNotice = '';
+        const assembly = await engine.stepAssembly(step, name, {
+          signal, onProgress: p => { if (ownership.isCurrent()) setStage(p.stage, p); },
+          onPresentationLosses: losses => { presentationNotice = stepPresentationNotice(losses); },
+        });
         if (!ownership.isCurrent() || signal?.aborted) return;
         setStage(null);
         if (assembly && 'error' in assembly) {
@@ -95,7 +104,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
             const defCount = assembly.partDefinitionCount;
             setToast({
               title: 'STEP assembly opened',
-              hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted. Missing or DNP components: unknown without a manifest.`,
+              hint: `${placedCount} placed part${placedCount === 1 ? '' : 's'} (${defCount} definition${defCount === 1 ? '' : 's'}), ${assembly.schema}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(assembly.volume, Math.round(assembly.volume).toLocaleString('en-US'))} mm³ in all. Assembly hierarchy, shared definitions and placements preserved; colours and body labels omitted. Missing or DNP components: unknown without a manifest.${presentationNotice}`,
               detail: '',
               documentOpen: true,
             });
@@ -118,7 +127,7 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         if (unit.to !== 1) for (let k = 0; k < n; k++) next = withNode(next, { kind: 'scale', parent: { node: 0, side: n > 1 ? `part${k}` as Side : 'solid' }, factor: unit.to, pivot: [0, 0, 0] });
         onOpened(next, name, () => {
           const vol = read.bodies.reduce((t, b) => t + (b.volume ?? 0), 0) * unit.to ** 3;
-          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. ${hasColours ? 'Surface colours restored. Product and body labels and assembly structure are omitted.' : 'Product and body labels, colours and assembly structure are omitted.'}`, detail: '', documentOpen: true });
+          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. ${hasColours ? 'Surface colours restored. Product and body labels and assembly structure are omitted.' : 'Product and body labels, colours and assembly structure are omitted.'}${presentationNotice}`, detail: '', documentOpen: true });
         });
         return;
       }
