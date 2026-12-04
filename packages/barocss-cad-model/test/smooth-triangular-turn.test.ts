@@ -517,7 +517,7 @@ function verifyGenericPolygonLoft(doc: StudioDoc, points: [number, number][], la
   }
   assert.ok(volume > 0);
   const modelVolume = evaluated.bodies[0].volume;
-  assert.equal(typeof modelVolume, 'number');
+  assert.ok(typeof modelVolume === 'number', 'the evaluated model must have a volume');
   close([brepMassProperties(brep, 1).volume, modelVolume], [volume, volume], 1e-6);
 }
 

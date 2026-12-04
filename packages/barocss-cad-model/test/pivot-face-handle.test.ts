@@ -135,7 +135,7 @@ test('Pivot cannot author an edit from another evaluated stock with the same fac
   const stale = { ...target, bodies: source.bodies };
   assert.throws(() => pivotFaceCommand.build!(stale, { deg: 12 }), /BAD_REFERENCE/);
   assert.equal(pivotFaceCommand.available(stale).ok, false);
-  assert.deepEqual(pivotFaceCommand.steps!(stale), []);
+  assert.deepEqual(pivotFaceCommand.steps!(stale, { deg: 12 }), []);
   assert.deepEqual(pivotFaceCommand.handles!(stale, { deg: 12 }), []);
   assert.deepEqual(target.doc, before);
 
