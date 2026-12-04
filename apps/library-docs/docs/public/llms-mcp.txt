@@ -1378,7 +1378,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[VERTEX_BLEND_UNSUPPORTED]` | `blend`, `core/error-codes.ts (declared)` | … finished edges meet at (…), the two ways round; blending more than three there is not supported yet |
 | `[VOLUME]` | `core/error-codes.ts (declared)` | — |
 | `[WALL_NEAR_RADIUS]` | `blend`, `core/error-codes.ts (declared)` | a wall of … mm on … (radius … mm) leaves a core … mm across its offset: make the wall the radius or more (all wall) or at least 0.01 mm less |
-| `[WALL_TOO_THIN]` | `blend`, `core/error-codes.ts (declared)`, `mesh` | the wall of … mm inside face … comes … mm from face …: the body is thinner than twice the wall there |
+| `[WALL_TOO_THIN]` | `blend`, `core/error-codes.ts (declared)`, `mesh` | Offsets of "…" and "…" meet or cross at the cross-bore trim. |
 | `[WEIGHTS]` | `core/error-codes.ts (declared)` | — |
 | `[WIDTH]` | `core/error-codes.ts (declared)` | — |
 | `[WORK]` | `core/error-codes.ts (declared)` | — |
