@@ -16,6 +16,7 @@ import { SHARED_HOLE_LAYOUT_EDIT } from './sharedHoleLayout';
 import { filletApplyCurrent } from './filletFamily';
 import { filletSectionNumberProblem } from './featureNumberInput';
 import { hasFilletInteriorProblem } from './filletInteriorInput';
+import { boxDimensions, type BoxDimensions } from './boxPresets';
 import { canUseHolePresets } from './holePresets';
 import { hasActiveHudExpressionDraft, withHudExpressionDraft } from './hudExpressionDraft';
 
@@ -41,6 +42,19 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
     clearApply();
     retire();
     const values = patchValues(current.cmd, current.ctx, current.values, patch);
+    publishValues(values);
+    setActive({ ...current, values, preview: 'busy', error: undefined });
+    return true;
+  };
+  const applyBoxPreset = (owner: Active, patch: BoxDimensions) => {
+    const current = activeStore.get(), dimensions = boxDimensions(patch);
+    if (!current || !dimensions || current.cmd !== owner.cmd || current.ctx !== owner.ctx || current.values !== owner.values ||
+        current.ctx.doc !== commandDoc || current.cmd.id !== 'box' || !canChangeDocument() ||
+        hasActiveHudExpressionDraft(current) || Object.keys(dimensions).some(key => key in (current.fieldExprBindings ?? {}))) return false;
+    clearApply();
+    clearRepeat();
+    retire();
+    const values = patchValues(current.cmd, current.ctx, current.values, dimensions);
     publishValues(values);
     setActive({ ...current, values, preview: 'busy', error: undefined });
     return true;
@@ -136,5 +150,5 @@ export function createCommandHudActions({ commandDoc, activeStore, preview, pend
       || (current.cmd.id === 'extrude' && owner.values.region !== current.values.region))) return;
     apply();
   };
-  return { applyHoleOptions, changeHudValue, setHudExpressionDraft, applyHud };
+  return { applyHoleOptions, applyBoxPreset, changeHudValue, setHudExpressionDraft, applyHud };
 }

@@ -51,6 +51,8 @@ import { FillPatternHints } from './FillPatternHints';
 import { FeatureFailureNotice } from './FeatureFailureNotice';
 import type { ResolvedDiagnosticEntity, ResolvedFeatureDiagnostic, SafeLimitRepair } from '../app/featureDiagnostic';
 import { HolePresets } from './HolePresets';
+import { BoxPresets } from './BoxPresets';
+import type { BoxDimensions } from '../app/boxPresets';
 import { stepNativeSelect } from './stepNativeSelect';
 import { cutPatternSourceLabel, isCutPattern, selectedCutPatternSource } from '../app/cutPatternSource';
 import { LinearSpanSpacing } from './LinearSpanSpacing';
@@ -84,6 +86,7 @@ interface Props {
   onLocateFilletEdge?(owner: Active, edge: Active['ctx']['selection']['edges'][number] | null): void;
   onFramePreview?(owner: Active): void;
   onFile?(key: string, file: File): void;
+  onBoxPreset(owner: Active, patch: BoxDimensions): boolean;
   onHoleOptions(owner: Active, patch: Values): boolean;
   placeOnFaceActions?: PlaceOnFaceHudActions;
   errorDiagnostic?: ResolvedFeatureDiagnostic | null;
@@ -95,7 +98,7 @@ interface Props {
 
 /** The floating command HUD: few fields, keyboard-first, with the kernel’s answer inline. (G12f: its fields, choices and
  * actions shadcn's Input, NativeSelect and Button, at the HUD's 26 px in the studio's mono type.) */
-export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
+export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpressionDraft, onApply, onCancel, onFile, onFilletType, onRadiusMode, onRemoveFilletEdge, onLocateFilletEdge, onHoleOptions, onBoxPreset, placeOnFaceActions, onFramePreview, errorDiagnostic, onApplySafeRepair, onAskAiRepair, onFocusDiagnosticEntity, contactStop }: Props) {
   const active = useStoreValue(store);
   // (Steady through a viewport handle drag: each move's brief 'busy' keeps showing the last answer, see holdHudPreview.)
   const hold = useStoreValue(heldPreviewOf(store));
@@ -385,6 +388,7 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           const { type, d, depth, cd, ch, csd } = defaults;
           return onHoleOptions(active, { type, d, depth, cd, ch, csd });
         }} /> : null}
+      {active.cmd.id === 'box' ? <BoxPresets values={active.values} onUse={dimensions => onBoxPreset(active, dimensions)} /> : null}
       {active.cmd.id === 'move' && contactStop && <ContactStopHudRow controller={contactStop} />}
       {active.cmd.id === 'fill-feature-pattern' && <FillPatternHints />}
       {active.cmd.id === PLACE_ON_FACE && placeOnFaceActions && (

@@ -2696,7 +2696,7 @@ export function useStudioSessionController() {
     restore: { replace: replaceDoc, clearComparison: () => setCompareBase(null), setDirty, fit: () => viewport.current?.fit() },
     commit,
   });
-  const { applyHoleOptions, changeHudValue, setHudExpressionDraft, applyHud } = createCommandHudActions({
+  const { applyHoleOptions, applyBoxPreset, changeHudValue, setHudExpressionDraft, applyHud } = createCommandHudActions({
     commandDoc, activeStore, canChangeDocument, apply,
     preview: { retire: commandPreview.retire, typed: () => { lastTyped.current = Date.now(); handleDrag.current = null; }, publishValues: values => { hudValues.current = values; } },
     pending: commandApply, onNotice: setToast,
@@ -3065,7 +3065,7 @@ export function useStudioSessionController() {
     canChangeDocument, pushUndo, setDoc, commit, commitRender, commitPrintPreview, commitPrintDirection,
     commitDrawing, commitDirect, commitFitTables, commitInstances, commitParts, commitAssembly,
     stageFeatureCandidate, applyRoundedInsetEdit,
-    start, startTool, cancel, apply, uploadFont, applyHoleOptions, changeHudValue, setHudExpressionDraft, applyHud,
+    start, startTool, cancel, apply, uploadFont, applyHoleOptions, applyBoxPreset, changeHudValue, setHudExpressionDraft, applyHud,
     changeFillet, removeFilletEdge, locateFilletEdge, filletEndpointLocations, displayedFilletEndpoints,
     filletPickedEdgeHighlight, replacementEndpointLocations, historyEndpointLocations, publishFilletStations,
     toolDragStart, toolDragEnd, onSpot, placeOnFace,
