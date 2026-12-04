@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { inspectStepPresentationLosses } from '@barocss/cad';
 import { createElement, type MouseEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
 import type { Selection } from '@barocss/cad-model/app';
@@ -222,7 +223,11 @@ function createStudioNoticeHarness(options: HarnessOptions = {}) {
 
   const engine = {
     async stepMeshes() { return null; },
-    async stepAssembly(step: string, name: string) { return importStudioStepAssembly(step, name); },
+    async stepAssembly(step: string, name: string, options?: Parameters<EngineClient['stepAssembly']>[2]) {
+      const assembly = importStudioStepAssembly(step, name);
+      if (options?.onPresentationLosses) options.onPresentationLosses(inspectStepPresentationLosses(step));
+      return assembly;
+    },
     async diagnose() {
       return {
         triangles: 1, vertices: 3, welded: 0, degenerate: 0, duplicates: 0,
@@ -511,6 +516,34 @@ test('opening a STEP file sets STEP opened notice and opening a .bcad document c
   h.history.doRedo();
   assert.deepEqual(h.state.doc, editedBcad);
   assert.equal(h.notice, null);
+});
+
+test('STEP Open discloses unapplied layer and PMI records without attaching their warning to the next document', async () => {
+  const h = createStudioNoticeHarness();
+  const part = stepTextForBox(10, 8, 3);
+  const assembly = exportStudioStep(twoLevelAssemblyDoc(), { name: 'Bolt assembly', timestamp: '2026-12-01T00:00:00' }).text;
+  const inject = (source: string, records: (n: (i: number) => string, body: string, product: string) => string[]) => {
+    const id = Math.max(...Array.from(source.matchAll(/^#(\d+)=/gm), m => Number(m[1])));
+    const body = source.match(/^(#\d+)=MANIFOLD_SOLID_BREP\(/m)?.[1];
+    const product = source.match(/^(#\d+)=PRODUCT_DEFINITION_SHAPE\(/m)?.[1];
+    assert.ok(body && product);
+    return source.replace(/ENDSEC;\nEND-ISO-10303-21;/, records(i => '#' + (id + i), body, product).join('\n') + '\nENDSEC;\nEND-ISO-10303-21;');
+  };
+  for (const [source, title] of [[part, 'STEP opened'], [assembly, 'STEP assembly opened']]) {
+    const decorated = inject(source, (n, body, product) => [
+      `${n(1)}=PRESENTATION_LAYER_ASSIGNMENT('Inspection','',(${body}));`,
+      `${n(2)}=SHAPE_ASPECT('Body datum','',${product},.T.);`,
+      `${n(3)}=DIMENSIONAL_SIZE(${n(2)},'width');`,
+    ]);
+    await h.files.open(makeFile('Decorated.step', decorated, 'model/step'));
+    assert.equal(h.notice?.title, title);
+    assert.match(h.notice?.hint ?? '', /1 presentation-layer record and 1 semantic PMI record were not applied/);
+    assert.equal(h.notice?.documentOpen, true);
+    const ordinary = inject(source, n => [`${n(1)}=DESCRIPTIVE_REPRESENTATION_ITEM('note','PRESENTATION_LAYER_ASSIGNMENT( DIMENSIONAL_SIZE(');`]);
+    await h.files.open(makeFile('Ordinary.step', ordinary, 'model/step'));
+    assert.equal(h.notice?.title, title);
+    assert.doesNotMatch(h.notice?.hint ?? '', /were not applied|PMI record/);
+  }
 });
 
 test('opening a STEP assembly sets STEP assembly opened notice and opening a .bcad clears it', async () => {

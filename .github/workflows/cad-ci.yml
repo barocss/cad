@@ -133,6 +133,8 @@ jobs:
       - run: pnpm test:ai-eval
       - run: pnpm --filter @barocss/casual-studio-app test
       - run: pnpm --filter @barocss/cad test:api-smoke
+      - run: pnpm --filter @barocss/cad exec node --test test/step-presentation-loss.test.mjs
+      - run: pnpm --filter @barocss/cad-studio-app test step-import-notice-lifecycle step-assembly-open
       - run: pnpm --filter @barocss/cad-model test api-variable-fillet
       - run: pnpm --filter @barocss/cad-projection check:coverage
       - run: pnpm --filter @barocss/cad-projection test:fast

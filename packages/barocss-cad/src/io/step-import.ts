@@ -1060,6 +1060,26 @@ function stepPresentationLosses(data: Map<number, Entity>): StepPresentationLoss
   return losses;
 }
 
+export interface StepPresentationLossSummary {
+  readonly layers: number;
+  readonly semanticPmi: number;
+}
+
+const stepPresentationCandidates = new RegExp(
+  `\\b(?:PRESENTATION_LAYER_ASSIGNMENT|${[...STEP_PMI_LOSS_TYPES].join('|')})\\s*\\(`, 'i',
+);
+
+/** Scan explicit unapplied metadata without evaluating geometry. Counts are records, not numbers of features. */
+export function inspectStepPresentationLosses(source: string): StepPresentationLossSummary {
+  let layers = 0, semanticPmi = 0;
+  // The cheap screen is not the classification: only parsed Part 21 entity types count.
+  if (stepPresentationCandidates.test(source)) for (const entry of stepPresentationLosses(parseData(source))) {
+    if (entry.kind === 'presentation-layer') layers++;
+    else semanticPmi++;
+  }
+  return { layers, semanticPmi };
+}
+
 export interface StepImportOptions {
   readonly id?: string;
   readonly signal?: CadAbortSignal;

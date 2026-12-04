@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStepWithReport } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStepWithReport, inspectStepPresentationLosses } from '../dist/index.js';
 
 const stamp = '2026-12-04T00:00:00';
 const doc = {
@@ -49,6 +49,8 @@ test('STEP import reports scoped layer/PMI metadata loss without replacing, appl
     { kind: 'semantic-pmi', entity: id + 6, type: 'FLATNESS_TOLERANCE' },
   ]);
   assert.deepEqual(baseline.presentationLosses, []);
+  assert.deepEqual(inspectStepPresentationLosses(input), { layers: 1, semanticPmi: 2 });
+  assert.deepEqual(inspectStepPresentationLosses(source), { layers: 0, semanticPmi: 0 });
   assert.equal(checkBrep(imported.brep, { strict: true }).valid, true);
   assert.equal(imported.brep.bodies.length, 1);
   assert.ok(Math.abs(brepMassProperties(imported.brep, 1).volume - 240) < 1e-8);

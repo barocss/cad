@@ -17,7 +17,7 @@ import type { WorkspaceMap } from '@barocss/cad-model/robot/workspace';
 import { stepMetadata } from './stepMetadata';
 import { WireSender } from '@barocss/cad-model/engine/wireDoc';
 import { lookKey } from '@barocss/cad-model/app';
-import { CadOperationAbortError, type CadOperationProgress, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps } from '@barocss/cad';
+import { CadOperationAbortError, type CadOperationProgress, type MeshDiagnosis, type MeshRepairResult, type MeshRepairSteps, type StepPresentationLossSummary } from '@barocss/cad';
 import { Lanes, type LaneReply } from './lanes';
 import { receiveNativeMass, receiveNativeMassPatch, type NativeMassSource } from '@barocss/cad-model/engine/nativeMassWire';
 import type { SketchPlane } from '@barocss/cad-model/sketch/plane';
@@ -517,12 +517,16 @@ export class EngineClient {
     });
   }
   /** A STEP assembly decoded into a multi-level StudioDoc with shared definitions and placements, or null for a plain part (#805). */
-  stepAssembly(step: string, name: string, options?: WorkerOperationOptions): Promise<StudioStepAssemblyImport | null | { error: string }> {
+  stepAssembly(step: string, name: string, options?: WorkerOperationOptions & { onPresentationLosses?: (result: StepPresentationLossSummary) => void }): Promise<StudioStepAssemblyImport | null | { error: string }> {
     const id = this.next++;
     return new Promise((resolve, reject) => {
       if (!this.bindOperationOptions(id, options, reject)) return;
-      this.pending.set(id, data => { const d = data as { assembly?: StudioStepAssemblyImport | null; error?: string }; resolve(d.error ? { error: d.error } : d.assembly ?? null); });
-      this.post(id, () => ({ type: 'stepAssembly', id, step, name }));
+      this.pending.set(id, data => {
+        const d = data as { assembly?: StudioStepAssemblyImport | null; error?: string; presentationLosses?: StepPresentationLossSummary };
+        if (!d.error && d.presentationLosses) options?.onPresentationLosses?.(d.presentationLosses);
+        resolve(d.error ? { error: d.error } : d.assembly ?? null);
+      });
+      this.post(id, () => ({ type: 'stepAssembly', id, step, name, ...(options?.onPresentationLosses ? { reportPresentationLosses: true } : {}) }));
     });
   }
   /** What is wrong with a mesh (M3), worked out in the worker. */
