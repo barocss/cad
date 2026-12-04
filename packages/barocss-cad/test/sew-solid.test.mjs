@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, kernelDiagnosticOf, sewSolid, isSewError } from '../dist/index.js';
+import { part, BarocssError } from '../dist/api/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const clamped = d => [...Array(d + 1).fill(0), ...Array(d + 1).fill(1)];
@@ -89,6 +90,72 @@ test('raw Sew rejects a non-finite weld distance before testing geometry', () =>
       && error.code === 'SEW' && /finite positive distance in mm/.test(error.message));
   }
   assert.deepEqual(surfaces, before);
+});
+
+const shiftedLid = (dx, dz) => CUBE.map((s, index) => index !== 1 ? structuredClone(s) : { ...structuredClone(s),
+  controlPoints: s.controlPoints.map(row => row.map(([x, y, z]) => [x + dx, y, z + dz])),
+});
+const linearSew = (surfaces, tolerance) => evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces, tolerance }])).outputs[0];
+
+test('natural-line Sew: exact points remain exact; a resolved positive gap remains approximate', () => {
+  // Exact dyadic 3–4–5 triangle; no dependency on the kernel distance/evaluator for the oracle.
+  const mm = 1 / 1024, gap = 5 * mm, tolerance = gap + 1e-5;
+  const exact = linearSew(CUBE, tolerance);
+  const exactReport = checkBrep(exact.brep, { strict: true });
+  assert.equal(exactReport.valid, true, exactReport.issues.join('; '));
+  assert.ok(exactReport.maximumEdgeSurfaceGap < 1e-12 && exactReport.maximumVertexGap < 1e-12);
+  assert.ok(Math.abs(massPropertiesOf(exact).volume - 1000) < 1e-6);
+  assert.equal(importStep(exportStep(exact)).faces.length, 6);
+  const surfaces = shiftedLid(3 * mm, 4 * mm), before = structuredClone(surfaces);
+  const approximate = linearSew(surfaces, tolerance);
+  const report = checkBrep(approximate.brep, { strict: true });
+  assert.equal(report.valid, true, report.issues.join('; '));
+  assert.ok(Math.abs(Math.max(report.maximumEdgeSurfaceGap, report.maximumVertexGap) - gap) < 1e-9);
+  assert.deepEqual(approximate.brep.faces[1].surface.controlPoints, before[1].controlPoints);
+  assert.deepEqual(surfaces, before);
+});
+
+test('natural-line Sew: an uncertainty interval that crosses the mm budget refuses, distinct from a resolved gap', () => {
+  const mm = 1 / 1024, gap = 5 * mm;
+  const surfaces = shiftedLid(3 * mm, 4 * mm), before = structuredClone(surfaces);
+  const indeterminate = threshold => error => {
+    assert.ok(error instanceof CadPartError && error.code === 'GEOMETRY');
+    const d = kernelDiagnosticOf(error);
+    assert.equal(d?.diagnosticCode, 'SEW_INDETERMINATE_CORNER');
+    assert.equal(d.unit, 'mm');
+    assert.equal(d.limit, threshold);
+    assert.equal(d.context.classification, 'indeterminate');
+    assert.equal(d.context.boundary, 'natural-linear-corner');
+    assert.ok(d.context.gapLowerMM < threshold && threshold < d.context.gapUpperMM);
+    assert.ok(Math.abs(d.measured - threshold) <= 2 * Number.EPSILON * threshold);
+    return true;
+  };
+  for (const ordered of [surfaces, [...surfaces].reverse()]) {
+    const snapshot = structuredClone(ordered);
+    for (const threshold of [gap * (1 - Number.EPSILON), gap, gap * (1 + Number.EPSILON)]) {
+      assert.throws(() => linearSew(ordered, threshold), indeterminate(threshold));
+    }
+    assert.deepEqual(ordered, snapshot);
+  }
+  assert.throws(() => linearSew(surfaces, gap - 1e-5),
+    error => kernelDiagnosticOf(error)?.diagnosticCode === 'SEW_UNMATCHED_EDGES');
+  assert.deepEqual(surfaces, before);
+  // 0.5/0.5 mm shift: mathematical sqrt(1/2) lies between binary64 values. The old
+  // matcher could silently produce a shell for the rounded-up value; it must refuse.
+  const diagonal = shiftedLid(0.5, 0.5), saved = structuredClone(diagonal), rounded = Math.SQRT1_2;
+  assert.throws(() => linearSew(diagonal, rounded), indeterminate(rounded));
+  assert.deepEqual(diagonal, saved);
+});
+
+test('natural-line Sew: authored trimmed-face input is unsupported, not an uncertain full-domain match', () => {
+  const surfaces = shiftedLid(0, 0);
+  surfaces[1].trims = [];
+  const before = structuredClone(surfaces), p = part('source'), doc = p.doc;
+  assert.throws(() => p.sew(surfaces, { tol: 0.01 }),
+    error => error instanceof BarocssError && error.code === 'VALUE' && error.where === 'facade'
+      && kernelDiagnosticOf(error)?.diagnosticCode !== 'SEW_INDETERMINATE_CORNER');
+  assert.deepEqual(surfaces, before);
+  assert.deepEqual(p.doc, doc);
 });
 
 test('STEP refuses a measured Sew gap in either face order and permits coincident faces at the same tolerance', () => {

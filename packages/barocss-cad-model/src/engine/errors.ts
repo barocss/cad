@@ -850,6 +850,11 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
         title: 'Shell could not form a closed wall',
         hint: 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.',
       };
+    case 'SEW_INDETERMINATE_CORNER':
+      return {
+        title: 'Sew cannot resolve a corner at this tolerance',
+        hint: 'The corner gap is too close to the weld limit to decide reliably. Check the source edges or choose a tolerance with a clear margin.',
+      };
     case 'SEW_UNMATCHED_EDGES': {
       const ctx = diagnostic.context;
       const count = typeof ctx?.unmatchedEdgeCount === 'number' ? ctx.unmatchedEdgeCount : diagnostic.measured;

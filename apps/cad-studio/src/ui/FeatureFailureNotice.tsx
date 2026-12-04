@@ -1,6 +1,7 @@
 import type { FeatureFailure } from '../app/failedFeature';
 import {
   formatDiagnosticValue,
+  isIndeterminateSewCorner,
   resolveFeatureDiagnostic,
   type ResolvedDiagnosticEntity,
   type ResolvedFeatureDiagnostic,
@@ -32,6 +33,7 @@ export function FeatureFailureNotice({
   const resolved = diagnostic ?? resolveFeatureDiagnostic({ error, bodies: [] });
   const { diagnostic: kd, safeRepair, entities } = resolved;
   const unit = kd.unit ?? (resolved.family === 'draft' ? 'deg' : 'mm');
+  const indeterminate = isIndeterminateSewCorner(kd);
   const hasActions = Boolean((safeRepair && onApplySafeRepair) || onAskAi);
 
   return (
@@ -48,10 +50,10 @@ export function FeatureFailureNotice({
       {(kd.measured !== undefined || kd.limit !== undefined || entities.length > 0) && (
         <div className="hud-error-meta mono">
           {kd.measured !== undefined && (
-            <span>Measured: {formatDiagnosticValue(kd.measured, unit)}</span>
+            <span>{indeterminate ? 'Estimated gap' : 'Measured'}: {formatDiagnosticValue(kd.measured, unit)}</span>
           )}
           {kd.limit !== undefined && (
-            <span>Safe max: {formatDiagnosticValue(kd.limit, unit)}</span>
+            <span>{indeterminate ? 'Weld tolerance' : 'Safe max'}: {formatDiagnosticValue(kd.limit, unit)}</span>
           )}
           {entities.slice(0, 3).map(entity => (
             <button
