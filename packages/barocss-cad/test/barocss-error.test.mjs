@@ -48,3 +48,17 @@ test('CadOperationAbortError extends BarocssError while preserving AbortError id
   assert.equal(new cad.CadOperationAbortError().message, 'Operation aborted');
   assert.ok(cad.CAD_ERROR_CODES.includes('ABORT_ERR'));
 });
+
+test('point cloud imports expose the shared refusal without rewriting format, name or message', () => {
+  assert.throws(() => cad.parsePlyPointCloud(''), error => {
+    assert.ok(error instanceof cad.PointCloudImportError && error instanceof FacadeError);
+    assert.equal(error.name, 'PointCloudImportError');
+    assert.equal(error.code, 'EMPTY_INPUT');
+    assert.equal(error.format, 'ply');
+    assert.equal(error.message, 'PLY: input is empty.');
+    assert.equal(Object.hasOwn(error, 'where'), false);
+    assert.equal(Object.hasOwn(error, 'details'), false);
+    assert.ok(cad.CAD_ERROR_CODES.includes(error.code));
+    return true;
+  });
+});
