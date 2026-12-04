@@ -20,7 +20,7 @@ export interface SewSolidRequest {
   /** The body's id (also the faces' names' prefix). */
   readonly id?: string;
   readonly surfaces: readonly Surface[];
-  /** Edges and corners closer than this (mm) are one; default 1e-3 of the surfaces' size, at least 1e-6. */
+  /** Edges and corners within this distance (mm) are one; default 1e-3 of the largest control-hull axis span, at least 1e-6 mm. */
   readonly tolerance?: number;
 }
 
@@ -81,13 +81,21 @@ function runsForward(sides: readonly Side[], mate: Int32Array, same: Uint8Array,
   return i === first ? !sides[i].reversed : (same[i] === 1) === !sides[first].reversed;
 }
 
+/** Use the control hull's dimensions, not its position, for the default linear weld budget. */
+function sewDefaultTolerance(surfaces: readonly Surface[]): number {
+  const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
+  for (const s of surfaces) for (const row of s.controlPoints) for (const p of row) for (let i = 0; i < 3; i++) {
+    lo[i] = Math.min(lo[i], p[i]);
+    hi[i] = Math.max(hi[i], p[i]);
+  }
+  return Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
+}
+
 export function sewSolid(req: SewSolidRequest): Brep {
   const id = (req.id ?? 'sew').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_'), surfaces = req.surfaces;
   if (surfaces.length < 2) throw sewError('sewing needs two or more surfaces');
-  let size = 0;
-  for (const s of surfaces) for (const row of s.controlPoints) for (const p of row) for (const x of p) size = Math.max(size, Math.abs(x));
-  const tol = req.tolerance ?? Math.max(1e-6, size * 1e-3);
-  if (!(tol > 0)) throw sewError('the tolerance must be positive');
+  const tol = req.tolerance ?? sewDefaultTolerance(surfaces);
+  if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
   // Corners welded within the tolerance; each face's loop a → b → c → d over (u0, v0) (u1, v0) (u1, v1)
   // (u0, v1): counter-clockwise about ∂u × ∂v.
   const corners: Corners = { points: [], cells: new Map(), tol }, sides: Side[] = [], loops: number[][] = [];
