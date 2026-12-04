@@ -44,7 +44,7 @@ function pivotSelection(ctx: Ctx) {
   if (faces.length !== 1 || edges.length !== 1 || bodies.length || sketches?.length || vertices?.length
     || profileRegions || ctx.direct?.length || faces[0].body !== edges[0].body) return;
   const body = ctx.bodies[faces[0].body], parent = body?.ref;
-  if (!parent || parent.side !== 'solid') return;
+  if (!parent || parent.side !== 'solid' || body.key !== bodyKeyFor(ctx.doc.nodes, parent.node, parent.side)) return;
   const mode = pivotStockMode(ctx.doc.nodes, parent.node);
   if (!mode) return;
   const hinge = pivotStockHinge(body, faces[0].face, edges[0].edge, mode);
@@ -66,7 +66,7 @@ export const pivotFaceCommand: Command = {
   defaults: () => ({ deg: 5 }),
   handles: ctx => {
     const pick = pivotSelection(ctx);
-    if (!pick || pick.body.key !== bodyKeyFor(ctx.doc.nodes, pick.parent.node, pick.parent.side)) return [];
+    if (!pick) return [];
     const handle = pivotFaceAngleHandle(pick.body, pick.face, pick.edge);
     return handle ? [handle] : [];
   },

@@ -118,3 +118,33 @@ test('the handle is absent without finite exact native face, edge and corner own
   const wrongOwner = structuredClone(ctx); wrongOwner.bodies[0].key = 'another-body';
   assert.deepEqual(pivotFaceCommand.handles!(wrongOwner, { deg: 5 }), []);
 });
+
+test('Pivot cannot author an edit from another evaluated stock with the same face and hinge indices', () => {
+  const source = context(fixture());
+  const foreign = fixture();
+  const placement = foreign.nodes[3];
+  assert.ok(placement.kind === 'translate');
+  const target = context({
+    ...foreign, nextId: 13,
+    nodes: [...foreign.nodes.slice(0, 3), { ...placement, id: 'n12', offset: [17, -11, 13] }],
+    outputs: { b12: { node: 3, side: 'solid' } },
+  });
+  assert.deepEqual([source.bodies[0].key, target.bodies[0].key], ['b3', 'b12']);
+  assert.deepEqual(source.selection, target.selection, 'native face and hinge indices collide across the documents');
+  const before = structuredClone(target.doc);
+  const stale = { ...target, bodies: source.bodies };
+  assert.throws(() => pivotFaceCommand.build!(stale, { deg: 12 }), /BAD_REFERENCE/);
+  assert.equal(pivotFaceCommand.available(stale).ok, false);
+  assert.deepEqual(pivotFaceCommand.steps!(stale), []);
+  assert.deepEqual(pivotFaceCommand.handles!(stale, { deg: 12 }), []);
+  assert.deepEqual(target.doc, before);
+
+  const fresh = pivotFaceCommand.build!(target, { deg: 12 });
+  const last = fresh.nodes.at(-1);
+  assert.ok(last?.kind === 'draft');
+  assert.deepEqual([last.parent, last.faces, last.hingeEdge], [{ node: 3, side: 'solid' }, [face], upper]);
+  const evaluated = evaluateDoc(fresh, 1);
+  assert.ok(evaluated.ok);
+  const expectedVolume = 40 * 12 * (20 - 12 * Math.tan(Math.PI / 15) / 2);
+  assert.ok(Math.abs(evaluated.bodies[0].volume! - expectedVolume) < 1e-8);
+});
