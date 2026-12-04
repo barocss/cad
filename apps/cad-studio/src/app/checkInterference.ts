@@ -1,4 +1,5 @@
 import { refOf } from '@barocss/cad-model/app/bodyRef';
+import { bodyBounds } from '@barocss/cad-model/engine/bounds';
 import { withNode, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { friendlyCause, type FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -28,10 +29,13 @@ function intersectionVolume(reply: VolumeReply, key: string): number | FriendlyE
 /** Check the selected pairs against the existing bounds and volume thresholds. */
 export async function checkInterferencePairs(doc: StudioDoc, bodies: readonly BodyResult[], volumes: (probe: StudioDoc) => Promise<VolumeReply>, current = () => true): Promise<InterferenceReport | null> {
   const report: InterferenceReport = { checked: bodies.map(body => body.key), pairs: bodies.length * (bodies.length - 1) / 2, clashes: [], failures: [] };
+  const bounds = bodies.map(bodyBounds);
   for (let i = 0; i < bodies.length; i++) for (let j = i + 1; j < bodies.length; j++) {
     if (!current()) return null;
-    const a = bodies[i], b = bodies[j], A = a.mesh.bounds, B = b.mesh.bounds;
-    if ([0, 1, 2].some(k => A.max[k] <= B.min[k] + 1e-6 || B.max[k] <= A.min[k] + 1e-6)) continue;
+    const a = bodies[i], b = bodies[j], A = bounds[i], B = bounds[j];
+    // Display tessellation can miss exact extrema. Only enclosing native bounds prove zero overlap.
+    if (A.basis === 'native' && B.basis === 'native'
+      && [0, 1, 2].some(k => A.max[k] <= B.min[k] || B.max[k] <= A.min[k])) continue;
     const pair = { a: a.key, b: b.key };
     try {
       const probe = withNode(doc, { kind: 'intersect', left: refOf(a), right: refOf(b) });

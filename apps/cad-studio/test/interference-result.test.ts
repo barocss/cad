@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
-import { rectanglePart, withNode } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import { cylinderPart, rectanglePart, withNode } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc, evaluateVolumes } from '@barocss/cad-model/engine/evaluate';
 import { bodyKeyFor } from '@barocss/cad-model/engine/ids';
 import { checkInterferencePairs } from '../src/app/checkInterference';
 import type { VolumeReply } from '../src/engine/client';
@@ -111,4 +111,46 @@ test('report records tested body keys, hidden inclusion and fixed selection scop
  const markup=renderToStaticMarkup(createElement(InterferenceInspector,{doc:hidden,bodies,clashes:{...report,scope:'all'},setClashes(){},setSelection(){}}));
  assert.match(markup,/All base bodies/);assert.match(markup,/Hidden B.*hidden \(included\)/);assert.match(markup,/Changing selection does not rerun/);
  const selected=await checkInterferencePairs(doc,[bodies[0],bodies[2]],async()=>assert.fail('disjoint bounds need no probe'));assert.ok(selected);assert.deepEqual(selected.checked,['b1','b5']);assert.equal(selected.pairs,1);
+});
+
+test('native bounds preserve the overlap missed by a rotated cylinder display mesh', async () => {
+  const cylinder = withNode(cylinderPart(20, 30), {
+    kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'z', angle: 2, pivot: [0, 0, 0],
+  });
+  for (const x of [19.994, 20.01, 19.85]) {
+    const sketch = withNode(cylinder, { kind: 'sketch', profile: 'rectangle', min: [x, -5], max: [25, 5] });
+    const doc = withNode(sketch, { kind: 'extrude', sketch: sketch.nodes.length - 1, height: 30 });
+    const unchanged = structuredClone(doc);
+    const evaluated = evaluateDoc(doc, 1, 8, true);
+    assert.ok(evaluated.ok);
+    // The browser receives bounds via Worker structured clone, not shared object identity.
+    const bodies = structuredClone(evaluated.bodies);
+    assert.equal(bodies.length, 2);
+    if (x === 19.994) assert.ok(bodies[0].mesh.bounds.max[0] < x);
+    let probes = 0;
+    const volumes = async (probe: typeof doc): Promise<VolumeReply> => {
+      probes++;
+      return evaluateVolumes(probe, 'probe', probe.nodes.length - 1);
+    };
+    const result = await checkInterferencePairs(doc, bodies, volumes);
+    assert.ok(result);
+    assert.equal(result.pairs, 1);
+    assert.deepEqual(result.failures, []);
+    assert.equal(probes, x < 20 ? 1 : 0);
+    if (x < 20) {
+      const expected = 30 * (400 * Math.acos(x / 20) - x * Math.sqrt(400 - x * x));
+      assert.equal(result.clashes.length, 1);
+      assert.ok(Math.abs(result.clashes[0].volume - expected) < 1e-8);
+    } else {
+      assert.deepEqual(result.clashes, []);
+    }
+    if (x === 19.994) {
+      const fallback = await checkInterferencePairs(doc, [
+        { ...bodies[0], nativeBounds: undefined, boundsBasis: 'display mesh' }, bodies[1],
+      ], volumes);
+      assert.deepEqual(fallback, result);
+      assert.equal(probes, 2);
+    }
+    assert.deepEqual(doc, unchanged);
+  }
 });
