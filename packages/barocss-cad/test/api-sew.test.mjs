@@ -57,7 +57,8 @@ test('public sew: ordered natural surfaces create the independent closed box for
     const feature = accepted.doc.features[0]; assert.deepEqual(feature.surfaces, original);
     assert.equal(Object.hasOwn(feature, 'tolerance'), !!options?.tol);
     const brep = outputOf(evaluateCadPart(accepted.doc), feature.id).brep;
-    for (const entity of [...brep.vertices, ...brep.edges]) near(entity.tolerance, options?.tol || 0.05);
+    // The largest stock dimension is 40 mm regardless of coordinate or knot origin.
+    for (const entity of [...brep.vertices, ...brep.edges]) near(entity.tolerance, options?.tol || 40 * 1e-3);
     if (options?.tol) assert.equal(feature.tolerance, options.tol);
     assert.deepEqual(surfaces, original); assert.deepEqual(options, originalOptions);
     surfaces[0].controlPoints[0][0][0] = 900; surfaces.reverse();

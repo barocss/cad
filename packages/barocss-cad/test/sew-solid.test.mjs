@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, exportStep, importStep, massPropertiesOf, kernelDiagnosticOf, sewSolid, isSewError } from '../dist/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const clamped = d => [...Array(d + 1).fill(0), ...Array(d + 1).fill(1)];
@@ -49,6 +49,46 @@ test('sew: an open set, a gap wider than the tolerance and bad input are refused
   assert.ok(evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces: gap, tolerance: 0.6 }])).outputs[0]);
   assert.throws(() => evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces: [CUBE[0]] }])), e => e instanceof CadPartError && e.code === 'INPUT');
   assert.throws(() => evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces: CUBE, tolerance: 0 }])), e => e instanceof CadPartError && e.code === 'INPUT');
+});
+
+test('Sew default tolerance uses model extent, not distance from the coordinate origin', () => {
+  const gapMM = 0.02;
+  for (const offsetX of [0, 1000, -1000]) {
+    const surfaces = gap => CUBE.map((s, face) => ({ ...s,
+      controlPoints: s.controlPoints.map(row => row.map(([x, y, z]) => [x + offsetX, y, z + (face === 1 ? gap : 0)])),
+    }));
+    const authored = surfaces(gapMM), before = structuredClone(authored);
+    const sew = (input, tolerance) => evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces: input,
+      ...(tolerance === undefined ? {} : { tolerance }),
+    }])).outputs[0];
+    const exact = sew(surfaces(0));
+    const check = checkBrep(exact.brep, { strict: true });
+    assert.ok(check.valid, check.issues.join('; '));
+    assert.equal(exact.brep.faces.length, 6);
+    assert.ok(Math.abs(massPropertiesOf(exact).volume - 1000) < 1e-6);
+    assert.throws(() => sew(authored), error => {
+      const diagnostic = kernelDiagnosticOf(error);
+      return error instanceof CadPartError && error.code === 'GEOMETRY'
+        && diagnostic?.diagnosticCode === 'SEW_UNMATCHED_EDGES'
+        && diagnostic.measured === 8 && diagnostic.unit === 'count'
+        && Math.abs(diagnostic.context.toleranceMM - 0.01002) < 1e-12;
+    }, `implicit sewing should refuse the same ${gapMM} mm gap at X=${offsetX}`);
+    const approximate = sew(authored, 0.03);
+    assert.equal(approximate.brep.edges[0].tolerance, 0.03, 'an explicit mm tolerance still admits the gap');
+    assert.ok(Math.abs(approximate.brep.faces[1].surface.controlPoints[0][0][2] - (10 + gapMM)) < 1e-12,
+      'an approximate join does not rewrite the separated surface');
+    assert.deepEqual(authored, before);
+  }
+});
+
+test('raw Sew rejects a non-finite weld distance before testing geometry', () => {
+  const surfaces = CUBE.map((s, i) => ({ ...s, kind: 'surface', id: `s${i}` }));
+  const before = structuredClone(surfaces);
+  for (const tolerance of [Infinity, -Infinity, NaN, 0]) {
+    assert.throws(() => sewSolid({ surfaces, tolerance }), error => isSewError(error)
+      && error.code === 'SEW' && /finite positive distance in mm/.test(error.message));
+  }
+  assert.deepEqual(surfaces, before);
 });
 
 test('STEP refuses a measured Sew gap in either face order and permits coincident faces at the same tolerance', () => {
