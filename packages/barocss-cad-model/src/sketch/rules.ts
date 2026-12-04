@@ -153,11 +153,29 @@ function selectedTangentJoint(s: Polygon, picks: readonly SketchPick[]): number 
   return joint !== null && canBeTangent(s.points, s.bulges, joint) ? joint : null;
 }
 
+// Admit the entire selection before reading point coordinates or authoring constraints. The solver
+// filters out-of-range H/V rows, so it cannot detect a stale pick after authoring.
+function outlineConstraintPickProblem(s: Polygon, picks: readonly SketchPick[]): string | null {
+  for (const { kind, i, done } of picks) {
+    if (kind !== 'point' && kind !== 'edge') continue;
+    const limit = s.points.length - (kind === 'edge' && !s.closed ? 1 : 0);
+    if (done || !Number.isSafeInteger(i) || i < 0 || i >= limit) {
+      return `The selected ${kind} does not belong to the current outline. Select it again.`;
+    }
+  }
+  return null;
+}
+
+const blockedOptions = (why: string): Record<ConstraintKind, string> => ({
+  horizontal: why, vertical: why, parallel: why, perpendicular: why, equal: why, fix: why, coincident: why, tangent: why, symmetric: why,
+});
+
 /** Why each constraint cannot apply to the selection (null: it can). */
 export function constraintOptions(s: Polygon, picks: readonly SketchPick[]): Record<ConstraintKind, string | null> {
+  const invalid = outlineConstraintPickProblem(s, picks);
+  if (invalid) return blockedOptions(invalid);
   if (picks.some(p => p.kind === 'pattern-circle')) {
-    const why = 'A linear pattern copy is derived from its seed: select it with an outline point to add a Horizontal or Vertical driving dimension';
-    return { horizontal: why, vertical: why, parallel: why, perpendicular: why, equal: why, fix: why, coincident: why, tangent: why, symmetric: why };
+    return blockedOptions('A linear pattern copy is derived from its seed: select it with an outline point to add a Horizontal or Vertical driving dimension');
   }
   if (picks.some(p => p.kind === 'circle')) {
     const why = 'A circle takes dimensions: its diameter, or its centre from an outline point (Dimension)';
@@ -250,7 +268,8 @@ export function distanceKey(s: Polygon, a: number, b: number): string {
 
 /** Applies one constraint to the selection: the solved outline, or why it is refused. */
 export function applyConstraint(s: Polygon, picks: readonly SketchPick[], kind: ConstraintKind): EditResult {
-  const why = constraintOptions(s, picks)[kind]; if (why) return { ok: false, reason: why };
+  const why = constraintOptions(s, picks)[kind];
+  if (why) return outlineConstraintPickProblem(s, picks) ? { ok: false, reason: why, classification: 'invalid' } : { ok: false, reason: why };
   const { points, lines, arcs, circles } = split(s, picks), hv = hvOf(s), rules = s.rules ?? [];
   if (circles.length) {
     if (kind === 'tangent') {
