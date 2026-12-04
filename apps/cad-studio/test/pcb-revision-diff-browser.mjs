@@ -191,6 +191,12 @@ try {
     null,
     { timeout: 30000 },
   );
+  await s1.page.getByTestId('pcb-rev-manifest-input').setInputFiles(join(REV_FIXTURES, 'ref-board-v2.manifest.json'));
+  await s1.page.getByTestId('pcb-rev-population').filter({ hasText: 'barocss-kicad-ref-board-v2' }).waitFor();
+  await s1.page.waitForFunction(() => {
+    const apply = document.querySelector('[data-testid="pcb-rev-apply"]');
+    return apply instanceof HTMLButtonElement && !apply.disabled;
+  });
   await s1.page.locator('[data-testid="pcb-rev-apply"]').click();
   await s1.page.waitForFunction(
     () => !document.querySelector('[data-testid="pcb-revision-section"]')
@@ -270,11 +276,10 @@ try {
 
   const s2 = await openFreshPage();
   await openModel(s2.page, savedBcadPath);
-  await loadManifestAndFit(
-    s2.page,
-    join(REV_FIXTURES, 'ref-board-v2.manifest.json'),
-    join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'),
-  );
+  const reopenedBinding = await s2.page.evaluate(() => window.__studioDoc?.pcbFitBinding);
+  assert.equal(reopenedBinding?.revision, '2');
+  assert.equal(reopenedBinding?.manifest?.specimen.id, 'barocss-kicad-ref-board-v2');
+  await s2.page.getByTestId('pcb-fit-spec-input').setInputFiles(join(FIT_FIXTURES, 'enclosure-fit-nominal.fit.json'));
   await s2.page.waitForFunction(
     () => document.querySelector('[data-testid="pcb-fit-status"]')?.textContent === 'FIT FAIL',
     null,
@@ -282,6 +287,7 @@ try {
   );
   const reloadedText = (await s2.page.locator('[data-testid="pcb-enclosure-fit-section"]').textContent()) ?? '';
   assert.match(reloadedText, /3\/4 aligned/);
+  assert.match(reloadedText, /barocss-kicad-ref-board-v2/);
   assert.match(reloadedText, /52\.80 mm³|52\.8 mm³/);
   await s2.page.evaluate(() => {
     document.querySelector('[data-testid="pcb-enclosure-fit-section"]')?.scrollIntoView({ block: 'start', behavior: 'instant' });

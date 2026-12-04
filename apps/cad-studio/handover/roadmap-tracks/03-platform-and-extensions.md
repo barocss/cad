@@ -60,17 +60,19 @@ Rows [26](../roadmap-rows/26.md), [28](../roadmap-rows/28.md), [29](../roadmap-r
 Close only the named file/profile/catalog/conflict case. New SDK/dependency/server adoption, outbound download and paid live service use retain their owner gates. Do not claim global customer-file or format coverage from one fixture.
 
 
-### PCB–enclosure mechanical fit (backlog)
+### PCB–enclosure mechanical fit (qualified reference workflow)
 
-[Tracking plan #756](https://github.com/barocss/cad/issues/756). Start with an actual KiCad-exported PCB in CAD Studio, not a new EDA editor. The [Casual Studio sensor enclosure](../../../casual-studio/examples/sensor-enclosure/README.md) currently uses a simplified board, not an imported PCB. Reuse the existing exchange and measurement paths; no earlier roadmap priority or mechanical baseline acceptance changes.
+[Tracking plan #756](https://github.com/barocss/cad/issues/756). The bounded KiCad STEP-to-enclosure workflow is implemented in CAD Studio and verified against the clean-room reference fixtures. The separate [Casual Studio sensor enclosure](../../../casual-studio/examples/sensor-enclosure/README.md) uses a simplified board; it is not evidence for KiCad import.
 
-| Sequence | Acceptance before advancing |
+| Completed stage | Evidence |
 | --- | --- |
-| 1. [Import the reference board #757](https://github.com/barocss/cad/issues/757) | Pin a redistributable synthetic KiCad board and STEP export settings. Verify units, origin, board outline and thickness, mounting holes and known component poses/sizes through CAD Studio Save/Open. Report or mark unknown unrepresented components; do not infer completeness from STEP alone. |
-| 2. [Check enclosure fit #758](https://github.com/barocss/cad/issues/758) | Verify mounting-hole alignment, lid clearance, connector opening and the declared cable-plug envelope against pass/fail fixtures. Separate untested or missing geometry from a verified clear result. |
-| 3. [Compare and replace board revisions #759](https://github.com/barocss/cad/issues/759) | Compare A/B on the same datum, explicitly accept or cancel replacement, preserve Undo/Redo and Save/Open, and rerun fit checks without reusing stale results. |
+| 1. [Import the reference board #757](https://github.com/barocss/cad/issues/757) | [PR #1426](https://github.com/barocss/cad/pull/1426): verify units, origin, asymmetric mounting holes and known component poses through Studio Save/Open. Without the matching manifest, STEP alone cannot establish component completeness. |
+| 2. [Check enclosure fit #758](https://github.com/barocss/cad/issues/758) | [PR #1433](https://github.com/barocss/cad/pull/1433): verify hole alignment, lid clearance, connector opening and a declared plug envelope. Keep missing or unsupported geometry separate from a verified clear result. |
+| 3. [Compare and replace board revisions #759](https://github.com/barocss/cad/issues/759) | [PR #1440](https://github.com/barocss/cad/pull/1440) and [PR #1467](https://github.com/barocss/cad/pull/1467): explicit replace/cancel, Undo/Redo, stale-result invalidation and manifest binding to the new revision. |
 
-Schematic capture, routing, electrical-rule checks, fabrication output, raw `.kicad_pcb` parsing and automatic board/case rewrites are not required for this sequence. A read-only Casual example is a follow-on only after the desktop CAD Studio workflow passes.
+The latest desktop regression on the reference enclosure verifies Rev A alignment and clearance, Rev B stale status immediately after replacement, and Rev B reinspection with 3/4 holes aligned and 52.8 mm³ lid interference. Fresh Open retains the Rev B manifest and reproduces the failed fit after loading the fit spec again. A fit spec and a prior verdict are not assumed to be restored with the manifest.
+
+This does not qualify arbitrary boards/enclosures, real cable insertion, schematic capture, routing, electrical-rule checks, fabrication output, automatic board/case rewrites or a Casual Studio integration.
 
 ## Separate parallel track — CAD React
 
