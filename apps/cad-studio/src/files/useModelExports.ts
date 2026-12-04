@@ -422,7 +422,9 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
           ? 'Print Face cannot contact Z=0 bed'
           : model.startsWith('[PRINT_FACE_INVALID]')
             ? 'Print Face could not be resolved'
-            : 'Could not write 3MF';
+            : model.startsWith('[PRINT_BED_LAYOUT_UNVERIFIED]')
+              ? '3MF print bed layout could not be verified'
+              : 'Could not write 3MF';
       return { kind: 'error' as const, errorTitle, errorHint: model, current };
     }
     let r: Awaited<ReturnType<typeof write3mf>>;
