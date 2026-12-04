@@ -143,7 +143,9 @@ bodies' largest entity tolerance where that is larger.
 
 **Repair.** Apart from the snapped curve ends, the reader takes the topology as the file gives it. It does not sew
 faces or heal gaps. Sewing open surfaces into a solid is a separate step, `sewSolid` (`brep/sew-solid.ts`, the part's
-`sew` feature), with a tolerance of 10⁻³ of the surfaces' size by default, at least 10⁻⁶ mm.
+`sew` feature). The default tolerance is 10⁻³ of the largest control-hull axis span, at least 10⁻⁶ mm.
+For unit-weight bilinear patches, a nonzero corner gap too close to the specified tolerance to decide numerically is
+refused as indeterminate. Align the authored corners or choose an explicit tolerance that resolves the measured gap.
 
 **Names.** Faces and edges keep the names the file gives them. A name that repeats, as when two bodies with the same
 feature names are exported together, is numbered in file order: `top#1`, `top#2`. An unnamed edge is named by its two

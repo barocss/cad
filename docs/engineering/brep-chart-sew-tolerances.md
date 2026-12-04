@@ -1,0 +1,34 @@
+# BREP-09: chart, lift, and natural-line Sew boundary
+
+This records the bounded exit gate for [#840](https://github.com/barocss/cad/issues/840), transferred from [#2](https://github.com/barocss/cad/issues/2). The scope is the current C3/C4 chart/lift and sewing-unit caller inventory plus **one** changed predicate. It does not certify general NURBS arrangement, intersections, or shell healing. Baseline source: `db296b59d3435322b9fd43e30676f592b548c79b`.
+
+## Caller inventory
+
+Paths below are relative to [the CAD kernel source](../../packages/barocss-cad/src).
+
+| Caller | Numerical decision and units | Use and boundary |
+| --- | --- | --- |
+| `convex-planar-solid-proof-internal.ts` → `numeric-policy.ts:chartRoundingBoundMM` | Rational comparison of affine pcurve lift in represented data; accepts a mismatch only inside the propagated **one UV binary64 rounding** bound per XYZ axis in **mm**. | This proof is confined to its admitted affine face/line family. Parent, sewing, or general XYZ tolerances do not certify a bad chart. |
+| `nurbs/surfaces/trimmed-surface-{axis-reversal,region,parameter-split}.ts` | Bounded exact/rational chart transforms or control-net certificates with explicit chart and final-world conversion checks. Compare the UV bound with `uvBindingTolerance` and the lifted **mm** bound with the native linear floor, not with one another. | Evidence is the stated transform and admitted source domain/trim; unsupported profiles and failed certificates still refuse. |
+| `brep/brep-boundary-binding-internal.ts` and `brep/native-chart-boundary.ts` (including the analytic Boolean ruled-boundary caller) | Bounded admitted bindings; exact/rational work has explicit representability/work limits, and native affine/cylinder bindings compare complete curve coefficients within reconstruction roundoff. | Not a general inversion, a sampled fit, or a widening rule. Unavailable proof is distinct from contradictory geometry. |
+| `features/cylindrical-wrap-chart-{pair,component,separation,winding}.ts` and `cylindrical-wrap-chart.ts` | Exact integer/rational chart certificates for the reviewed angular-slope and height chart: rational sign/progress/winding/separation, with explicit operation budget. | A chart-only certificate does not prove the lifted world geometry or all wrap profiles. Unresolved and budget exhaustion are not negative intersection proofs. |
+| `brep/brep-core.ts:checkBrep` and `brep/brep-check-geometry.ts` | Floating pcurve samples, a local chart domain guard in **UV**, and lifted point distance in **mm** against the edge tolerance; strict checks also use bounded inversion/sampling. | Stores pcurves as native `[u,v,0]`. Rejects malformed chart data separately from measured lift gaps. A finite sampling pass is not an exact whole-curve certificate. |
+| `brep/edge-continuity.ts` | Sampled differential checks. Chart guards are **UV**; angle math uses **radians**, with public angle output explicitly converted to **degrees**. | An angular comparison or a dimensionless normal/cross-product ratio is not a weld distance. Nonregular sample/unsupported differential data are separate outcomes. |
+| `brep/sew-solid.ts`, `part/part-mesh.ts`, `api/spec.ts` and `io/step-internal.ts` | Explicit positive linear Sew distance in **mm**, or default `max(1e-6 mm, 1e-3 × largest control-hull axis span)`. The feature's explicit admission is at most 1 mm. Curve matching is otherwise sampled; the STEP export gate checks a separate physical gap in **mm**. | Natural untrimmed patches only; no automatic healing, projection, fitting, trim substitution, or extra STEP capability. This PR changes only the natural-line corner decision below. |
+
+The numeric policy's `1e-7` UV binding budget and `1e-7 mm` linear floor share a number, not a unit. Normalized root width `1e-12` belongs to a parameter interval, not modelling length. A conversion to mm requires the actual chart/lift; angular degrees are converted from radians only at an explicit interface. This change adds no global tolerance.
+
+## Selected decision: natural-line Sew corner welding
+
+The guard applies only when all input surfaces are unit-weight, bilinear 2 × 2 natural patches. Exact corner coordinates bypass the norm test. For a nonzero represented gap, the local binary64 allowance is `8 × Number.EPSILON × gap + 4 × Number.MIN_VALUE`. This is a conservative numerical decision guard around the evaluated distance, not an exact whole-seam certificate or permission to enlarge the user budget. Clearly smaller gaps remain eligible for approximate welding; clearly larger gaps remain unmatched. If the gap interval touches or overlaps the requested tolerance, Sew returns `SEW_INDETERMINATE_CORNER` with numerical bounds and requested limit in mm rather than rounding the corner into a match. The spatial cells only select possible comparisons. The existing sampled side match and higher-degree/weighted surface paths are unchanged.
+
+| Control (10 × 10 × 10 mm synthetic cube) | Independent check | Expected public outcome |
+| --- | --- | --- |
+| Exact roof contacts | Coincident poles; exact box volume 1,000 mm³ | Six-face strict-valid solid, zero boundary gap to roundoff, STEP reimport preserves six faces. |
+| Roof shifted `(+3/1024, 0, +4/1024)` mm; explicit budget `5/1024 + 1e-5` mm | 3–4–5 triangle gives `5/1024` mm without the Sew evaluator. | Valid approximate join, nonzero measured gap and unchanged authored/underlying roof poles. |
+| Same shift and budget `5/1024` mm | Evaluated distance's numerical neighborhood meets budget. The old path gave unmatched edges rather than reporting uncertainty. | Typed indeterminate refusal, no result/point movement; lower/upper bounds bracket the requested limit. |
+| Roof shifted `(+0.5, 0, +0.5)` mm; budget is binary64 `Math.SQRT1_2` | The real diagonal is irrational; the old public path returned a shell at that rounded value. | Explicit indeterminate refusal, no default repair or returned shell. |
+| First shifted roof with budget `5/1024 - 1e-5` mm | Exact independent displacement is outside the configured distance. | Ordinary unmatched-edges diagnostic, not indeterminate. |
+| Same input with authored trim field | Raw natural-patch facade does not represent trimmed faces. | Facade input refusal; source part and trim data unchanged. |
+
+The regression uses the actual native part evaluator and public part facade, not a stub. Source snapshots are compared for accepted/refused cases; unsupported trim input is not reclassified as an uncertain world gap. Curved arrangement/cumulative tolerance growth stays with [#8](https://github.com/barocss/cad/issues/8), intersection completeness with [#807](https://github.com/barocss/cad/issues/807), B-rep ownership and new geometry validation profiles with [#808](https://github.com/barocss/cad/issues/808), and repair policy with [#15](https://github.com/barocss/cad/issues/15).

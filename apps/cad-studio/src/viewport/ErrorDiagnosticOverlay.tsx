@@ -5,6 +5,7 @@ import type { CSSProperties } from 'react';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import {
   formatDiagnosticValue,
+  isIndeterminateSewCorner,
   type ResolvedDiagnosticEntity,
   type ResolvedFeatureDiagnostic,
   type SafeLimitRepair,
@@ -155,6 +156,7 @@ export function ErrorDiagnosticCallout({
   onDismiss,
 }: ErrorDiagnosticCalloutProps) {
   const { diagnostic, failure, safeRepair, entities, summary } = resolved;
+  const indeterminate = isIndeterminateSewCorner(diagnostic);
   const unit = diagnostic.unit ?? (resolved.family === 'draft' ? 'deg' : 'mm');
 
   const style: CSSProperties | undefined = position
@@ -207,12 +209,12 @@ export function ErrorDiagnosticCallout({
         <div className="error-diag-metrics mono">
           {diagnostic.measured !== undefined && (
             <span className="error-diag-metric measured">
-              Requested: {formatDiagnosticValue(diagnostic.measured, unit)}
+              {indeterminate ? 'Estimated gap' : 'Requested'}: {formatDiagnosticValue(diagnostic.measured, unit)}
             </span>
           )}
           {diagnostic.limit !== undefined && (
             <span className="error-diag-metric limit">
-              Safe max: {formatDiagnosticValue(diagnostic.limit, unit)}
+              {indeterminate ? 'Weld tolerance' : 'Safe max'}: {formatDiagnosticValue(diagnostic.limit, unit)}
             </span>
           )}
           {diagnostic.location && (

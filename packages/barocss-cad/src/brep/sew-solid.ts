@@ -32,15 +32,51 @@ interface Side { face: number; curve: Curve; at: (t: number) => Point; reversed:
 function sideAt(b: Side, f: number): Point {
   return b.at(b.reversed ? b.t1 - (b.t1 - b.t0) * f : b.t0 + (b.t1 - b.t0) * f);
 }
-/** Welded corners and a hash of them by cells of the tolerance's size. */
-interface Corners { points: Point[]; cells: Map<string, number[]>; tol: number }
+/** Only unit-weight bilinear natural patches have the supported represented straight-line corners. */
+function naturalLinearCorners(surface: Surface): boolean {
+  return surface.degreeU === 1 && surface.degreeV === 1 && surface.controlPoints.length === 2
+    && surface.controlPoints.every(row => row.length === 2)
+    && surface.weights.length === 2 && surface.weights.every(row => row.length === 2 && row.every(weight => weight === 1));
+}
+
+/** Welded corners and a hash of them. Only the narrow natural-line profile gets a roundoff guard. */
+interface Corners { points: Point[]; cells: Map<string, number[]>; tol: number; guardLinearGap: boolean; cellSize: number }
 /** The welded corner within tol of p, the first added when several are (added when there is none). */
 function weld(corners: Corners, p: Point): number {
-  const { points, cells, tol } = corners, cx = Math.floor(p[0] / tol), cy = Math.floor(p[1] / tol), cz = Math.floor(p[2] / tol);
-  let found = -1;
+  const { points, cells, tol, guardLinearGap, cellSize } = corners;
+  const cx = Math.floor(p[0] / cellSize), cy = Math.floor(p[1] / cellSize), cz = Math.floor(p[2] / cellSize);
+  let found = -1, uncertain: { gap: number; lower: number; upper: number } | undefined;
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
     const list = cells.get(`${cx + i},${cy + j},${cz + k}`); if (!list) continue;
-    for (const c of list) if ((found < 0 || c < found) && dist(p, points[c]) <= tol) found = c;
+    for (const c of list) {
+      const q = points[c];
+      if (guardLinearGap && p[0] === q[0] && p[1] === q[1] && p[2] === q[2]) return c;
+      const gap = dist(p, q);
+      if (!guardLinearGap) {
+        if ((found < 0 || c < found) && gap <= tol) found = c;
+        continue;
+      }
+      // One rounding per subtraction, then the binary64 norm and comparisons. Use a local
+      // relative guard, not a second modelling tolerance or an exact-distance certificate.
+      const margin = 8 * Number.EPSILON * gap + 4 * Number.MIN_VALUE;
+      const lower = Math.max(0, gap - margin), upper = gap + margin;
+      if (upper < tol) {
+        if (found < 0 || c < found) found = c;
+      } else if (lower <= tol) {
+        uncertain ??= { gap, lower, upper };
+      }
+    }
+  }
+  if (uncertain !== undefined) {
+    throw sewError('the natural-line corner gap is numerically indeterminate at the sew tolerance', {
+      diagnosticCode: 'SEW_INDETERMINATE_CORNER',
+      measured: uncertain.gap,
+      limit: tol,
+      unit: 'mm',
+      location: p,
+      recoveryHint: 'Check the authored gap. Use coincident corners for an exact join, or choose a tolerance that explicitly resolves the gap.',
+      context: { classification: 'indeterminate', boundary: 'natural-linear-corner', gapLowerMM: uncertain.lower, gapUpperMM: uncertain.upper },
+    });
   }
   if (found >= 0) return found;
   const key = `${cx},${cy},${cz}`, list = cells.get(key);
@@ -98,7 +134,11 @@ export function sewSolid(req: SewSolidRequest): Brep {
   if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
   // Corners welded within the tolerance; each face's loop a → b → c → d over (u0, v0) (u1, v0) (u1, v1)
   // (u0, v1): counter-clockwise about ∂u × ∂v.
-  const corners: Corners = { points: [], cells: new Map(), tol }, sides: Side[] = [], loops: number[][] = [];
+  // Half-cell reach leaves room to inspect gaps just above the requested tolerance as well.
+  // The cells choose candidates only; they do not change the permitted weld distance.
+  const guardLinearGap = Number.isFinite(2 * tol) && surfaces.every(naturalLinearCorners);
+  const corners: Corners = { points: [], cells: new Map(), tol, guardLinearGap, cellSize: guardLinearGap ? 2 * tol : tol };
+  const sides: Side[] = [], loops: number[][] = [];
   for (let k = 0; k < surfaces.length; k++) {
     const s: Surface = { ...surfaces[k], id: `${id}_s${k}` }, { u: [u0, u1], v: [v0, v1] } = surfaceDomain(s);
     const around: [Curve, boolean][] = [[isoCurve(s, 'v', v0, `${id}_c${k}_0`), false], [isoCurve(s, 'u', u1, `${id}_c${k}_1`), false], [isoCurve(s, 'v', v1, `${id}_c${k}_2`), true], [isoCurve(s, 'u', u0, `${id}_c${k}_3`), true]];

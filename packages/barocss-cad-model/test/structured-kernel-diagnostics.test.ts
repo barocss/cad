@@ -110,6 +110,11 @@ test('friendly() dispatches on structured KernelDiagnostic first even when Engli
       hintMatch: /keep material between the walls/,
     },
     {
+      diagnostic: { diagnosticCode: 'SEW_INDETERMINATE_CORNER', measured: 0.0048828125, limit: 0.0048828125, unit: 'mm' },
+      title: 'Sew cannot resolve a corner at this tolerance',
+      hintMatch: /too close to the weld limit/,
+    },
+    {
       diagnostic: {
         diagnosticCode: 'SEW_UNMATCHED_EDGES',
         entityIds: ['surface:1', 'surface:3'],

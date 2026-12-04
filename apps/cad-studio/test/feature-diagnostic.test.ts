@@ -272,3 +272,30 @@ test('ErrorDiagnosticSvgOverlay, ErrorDiagnosticCallout, and FeatureFailureNotic
   assert.match(noticeMarkup, /Ask AI to fix/);
   assert.match(noticeMarkup, /Kernel detail/);
 });
+
+test('an indeterminate Sew boundary is not presented as a proven safe repair', () => {
+  const diagnostic: KernelDiagnostic = {
+    diagnosticCode: 'SEW_INDETERMINATE_CORNER',
+    measured: 5 / 1024,
+    limit: 5 / 1024,
+    location: [10, 0, 10],
+    unit: 'mm',
+  };
+  const error = {
+    title: 'Sew cannot resolve a corner at this tolerance',
+    code: 'GEOMETRY',
+    hint: 'Check the source edges.',
+    detail: 'the natural-line corner gap is numerically indeterminate at the sew tolerance',
+    diagnostic,
+  } as FeatureFailure;
+  const resolved = resolveFeatureDiagnostic({ error, bodies: [], commandId: 'sew', values: { tolerance: 5 / 1024 } });
+  assert.equal(resolved.safeRepair, null, 'the requested weld limit is not a computed safe value');
+  assert.equal(resolved.summary, error.title);
+  const panel = renderToStaticMarkup(createElement(FeatureFailureNotice, { error, diagnostic: resolved, onApplySafeRepair() {} }));
+  const callout = renderToStaticMarkup(createElement(ErrorDiagnosticCallout, { resolved, onApplySafeRepair() {} }));
+  for (const html of [panel, callout]) {
+    assert.match(html, /Estimated gap:/);
+    assert.match(html, /Weld tolerance:/);
+    assert.doesNotMatch(html, /Safe max:|apply-safe-limit/);
+  }
+});
