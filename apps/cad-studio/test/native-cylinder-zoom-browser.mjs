@@ -40,7 +40,8 @@ const world = point => f.page.evaluate(p => window.__studioScreenOf(p), point);
 const settle = () => f.page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 const top = draftSector ? 10 : 5;
 const rimRadius = draftSector ? 10 + 10 / Math.sqrt(3) : 10;
-const pickAngle = draftSector ? Math.PI / 3 : Math.PI / 32;
+// Keep the ordinary-cylinder probe on the unobstructed upper-right arc at both zoom levels.
+const pickAngle = draftSector ? Math.PI / 3 : 11 * Math.PI / 32;
 const onPlane = (x, y, z) => tilted ? [14 + x, -6 + 0.8 * y + 0.6 * z, 4 - 0.6 * y + 0.8 * z] : [x, y, z];
 const capCentre = onPlane(0, 0, top);
 const rim = (theta, radius = rimRadius) => onPlane(radius * Math.cos(theta), radius * Math.sin(theta), top);
@@ -89,6 +90,8 @@ await f.run(async () => {
     });
     const metric = { label, radiusCSS: rho, edge: sample.edge, segments: segments.length, maxErrorCSS: Math.max(...errors) };
     if (pick) {
+      const overCanvas = await f.page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.matches("canvas.vp-canvas"), at);
+      assert.equal(overCanvas, true, `Native rim probe is not over the interactive canvas: ${at.join(", ")}`);
       const raw = PNG.sync.read(await f.page.screenshot());
       const pixelAt = ([x, y]) => {
         const i = (Math.round(y) * raw.width + Math.round(x)) * 4;
