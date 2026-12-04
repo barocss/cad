@@ -1031,6 +1031,35 @@ export interface StepOffsetApproximationEntry {
   readonly polesV: number;
   readonly exact: false;
 }
+/** A scoped Part 21 metadata record not applied to the returned B-rep. The entity number belongs to the input file. */
+export interface StepPresentationLossEntry {
+  readonly kind: 'presentation-layer' | 'semantic-pmi';
+  readonly entity: number;
+  readonly type: string;
+}
+
+// Disclose only explicit metadata record families, never infer PMI from an entity name string or a
+// SHAPE_ASPECT (also used for non-PMI geometry). This is not a validation or exhaustive loss inventory.
+const STEP_PMI_LOSS_TYPES = new Set([
+  'DIMENSIONAL_SIZE', 'DIMENSIONAL_SIZE_WITH_PATH', 'DIMENSIONAL_LOCATION', 'DIMENSIONAL_LOCATION_WITH_PATH',
+  'ANGULAR_SIZE', 'ANGULAR_LOCATION', 'GEOMETRIC_TOLERANCE', 'PLUS_MINUS_TOLERANCE',
+  'ANGULARITY_TOLERANCE', 'CIRCULAR_RUNOUT_TOLERANCE', 'COAXIALITY_TOLERANCE', 'CONCENTRICITY_TOLERANCE',
+  'CYLINDRICITY_TOLERANCE', 'FLATNESS_TOLERANCE', 'LINE_PROFILE_TOLERANCE', 'PARALLELISM_TOLERANCE',
+  'PERPENDICULARITY_TOLERANCE', 'POSITION_TOLERANCE', 'ROUNDNESS_TOLERANCE', 'STRAIGHTNESS_TOLERANCE',
+  'SURFACE_PROFILE_TOLERANCE', 'SYMMETRY_TOLERANCE', 'TOTAL_RUNOUT_TOLERANCE',
+]);
+
+function stepPresentationLosses(data: Map<number, Entity>): StepPresentationLossEntry[] {
+  const losses: StepPresentationLossEntry[] = [];
+  for (const [id, entity] of data) {
+    const type = entity.parts?.find(part => part.type === 'PRESENTATION_LAYER_ASSIGNMENT' ||
+      STEP_PMI_LOSS_TYPES.has(part.type))?.type ?? entity.type;
+    if (type === 'PRESENTATION_LAYER_ASSIGNMENT') losses.push({ kind: 'presentation-layer', entity: id, type });
+    else if (STEP_PMI_LOSS_TYPES.has(type)) losses.push({ kind: 'semantic-pmi', entity: id, type });
+  }
+  return losses;
+}
+
 export interface StepImportOptions {
   readonly id?: string;
   readonly signal?: CadAbortSignal;
@@ -1088,7 +1117,7 @@ export function importStep(
   return importStepWithReport(source, options).brep;
 }
 
-/** Reads the solids of a STEP file together with any optional knot-insertion patch-split report and disclosed offset approximations. */
+/** Reads the solids of a STEP file together with optional knot-insertion patch splits, offset approximations, and scoped unapplied presentation metadata. */
 export function importStepWithReport(
   source: string,
   options: StepImportOptions = {},
@@ -1096,13 +1125,16 @@ export function importStepWithReport(
   readonly brep: Brep;
   readonly splitReport: StepPatchSplitReport | null;
   readonly offsetApproximations: readonly StepOffsetApproximationEntry[];
+  readonly presentationLosses: readonly StepPresentationLossEntry[];
 } {
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
   const offsetApproximations: StepOffsetApproximationEntry[] = [];
+  let presentationLosses: StepPresentationLossEntry[] = [];
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source), id = options.id ?? 'step';
+    presentationLosses = stepPresentationLosses(data);
     if (hasStepAssemblyStructure(data)) {
       const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), refuse);
       const cache = new Map<number, { brep: Brep; approx: StepOffsetApproximationEntry[] } | null>();
@@ -1151,7 +1183,7 @@ export function importStepWithReport(
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  return { brep, splitReport, offsetApproximations };
+  return { brep, splitReport, offsetApproximations, presentationLosses };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
