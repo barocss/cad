@@ -130,7 +130,14 @@ export function evaluateSurfaceCurvature(surface: Surface, u: number, v: number)
   check(!clampedToZero || Math.abs(rawScaled) <= roundoffBoundScaled,
     CODE.ARITHMETIC, 'Negative principal-curvature discriminant exceeded its declared rounding bound');
   const root = finite(Math.sqrt(clampedToZero ? 0 : rawScaled));
-  const principalCurvaturesPer: [number, number] = [product(scalePer, finite(h - root)), product(scalePer, finite(h + root))];
+  let lower = finite(h - root), upper = finite(h + root);
+  // Near a parabolic point, subtraction can erase a representable principal root.
+  // Recover only that cancelled root from their product K, not a true zero or a clamped umbilic.
+  if (root > 0 && k !== 0) {
+    if (lower === 0) lower = quotient(k, upper);
+    else if (upper === 0) upper = quotient(k, lower);
+  }
+  const principalCurvaturesPer: [number, number] = [product(scalePer, lower), product(scalePer, upper)];
   return { derivatives, unitNormal, normalizedMetric, normalizedSecondFormPer: normalizedSecondFormPer,
     meanCurvaturePer: meanCurvaturePer, gaussianCurvaturePer: gaussianCurvaturePer, principalCurvaturesPer: principalCurvaturesPer,
     umbilicDiscriminant: { scalePer: scalePer, rawScaled, roundoffBoundScaled, clampedToZero } };
