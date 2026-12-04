@@ -179,6 +179,8 @@ function holeHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Hand
   return out;
 }
 
+const orderIndependentPrimitives = new Set(['box', 'cylinder', 'sphere', 'cone', 'torus', 'tube', 'wedge', 'prism']);
+
 /**
  * A shape made by a shape command (its solid remembers the command and values): that command again, on
  * those values, rebuilding its sketch and solid in place — with all its arrows and its puck. Null when the
@@ -203,8 +205,9 @@ function shapeEdit(index: number, nodes: readonly ModelNode[], rows: Pick<Studio
       if (!top || !('made' in top) || top.made?.command !== 'fastener') return null;
       replay[replay.length - 1] = { ...top, made: { ...top.made, values: { ...top.made.values, holeD: made.values.holeD } } };
     }
-    // Box and Cylinder files can reorder object properties without changing the replayed shape.
-    const serialize = made.command === 'box' || made.command === 'cylinder' ? canonical : JSON.stringify;
+    // A native primitive can reorder JSON object keys without changing the recipe.
+    // Canonical equality still requires exact field values and preserves array order.
+    const serialize = orderIndependentPrimitives.has(made.command) ? canonical : JSON.stringify;
     if (serialize(replay) !== serialize(nodes.slice(start, index + 1))) return null;
   } catch { return null; }
   const steps = made.command === 'fastener' && cmd.steps
