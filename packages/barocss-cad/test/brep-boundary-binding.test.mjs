@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateSurface, evaluateSurface } from '../dist/core/math.js';
-import { checkBrep, assertValidBrep } from '../dist/brep/brep-core.js';
+import { buildBrep, checkBrep, assertValidBrep, BrepError } from '../dist/brep/brep-core.js';
 import { faceBoundaryContradiction, assertBoundaryBindings } from '../dist/brep/brep-boundary-binding-internal.js';
 import { wholePatchTest, brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { tessellateBrep } from '../dist/brep/brep-tessellate.js';
 import { brepMassProperties, brepSurfaceArea } from '../dist/brep/solid-mass.js';
 import { exportStep } from '../dist/io/step.js';
 import { importStep } from '../dist/io/step-import.js';
-import { TENT_E, tentSurface, baselineBox, invalidBox, graphSheet, matchedBox, withTentStep, slopedBox } from './brep-boundary-binding-fixtures.mjs';
+import { TENT_E, tentSurface, boxInput, baselineBox, invalidBox, graphSheet, matchedBox, withTentStep, slopedBox } from './brep-boundary-binding-fixtures.mjs';
 const message = /edge is separated from its face surface/;
 const refusal = e => e?.code === 'GEOMETRY' && message.test(e.message);
 const top = b => b.faces.find(f=>f.name==='top');
@@ -23,6 +23,39 @@ test('original-limit tent is native but its authored flat boundary is provably n
   for (const strict of [false,true]) { const r=checkBrep(b,{strict}); assert.equal(r.valid,false); assert.ok(r.issues.some(i=>message.test(i))); }
   assert.throws(()=>assertValidBrep(b),refusal); assert.deepEqual(b,before);
 });
+test('declared-closed solid refuses its missing cap; same five faces remain a valid explicit sheet', () => {
+  const exact = baselineBox();
+  const closed = checkBrep(exact, { strict: true });
+  assert.equal(closed.valid, true, closed.issues.join('; '));
+  assert.equal(closed.topology[0].genus, 0);
+  assert.equal(closed.counts.faces, 6);
+  assert.equal(closed.counts.edges, 12);
+  assert.ok(Math.abs(brepSurfaceArea(exact) - 6) < 1e-12);
+  assert.ok(Math.abs(brepMassProperties(exact, 1).volume - 1) < 1e-12);
+
+  const source = boxInput();
+  source.bodies[0].shells[0].faces = source.bodies[0].shells[0].faces.filter(face => face.name !== 'top');
+  const malformed = buildBrep(source), before = structuredClone(malformed);
+  const openUse = issue => /has 1 uses in a closed shell \(needs 2\)/.test(issue);
+  for (const strict of [false, true]) {
+    const report = checkBrep(malformed, { strict });
+    assert.equal(report.valid, false);
+    assert.equal(report.counts.faces, 5);
+    assert.equal(report.issues.filter(openUse).length, 4, report.issues.join('; '));
+  }
+  assert.throws(() => assertValidBrep(malformed), error => error instanceof BrepError && error.code === 'TOPOLOGY'
+    && error.report.issues.filter(openUse).length === 4);
+  assert.deepEqual(malformed, before, 'the missing cap is not synthesized');
+
+  const explicitSheet = structuredClone(malformed);
+  explicitSheet.bodies[0].kind = 'sheet';
+  explicitSheet.shells[0].closed = false;
+  const sheet = checkBrep(explicitSheet, { strict: true });
+  assert.equal(sheet.valid, true, sheet.issues.join('; '));
+  assert.equal(sheet.topology[0].genus, 0);
+  assert.ok(Math.abs(brepSurfaceArea(explicitSheet) - 5) < 1e-12);
+});
+
 test('whole-patch classification declines a proved contradiction while the valid box stays a whole patch', () => {
   const bad=invalidBox(), good=baselineBox();
   assert.equal(wholePatchTest(bad)(top(bad)),false); assert.equal(wholePatchTest(good)(top(good)),true);
