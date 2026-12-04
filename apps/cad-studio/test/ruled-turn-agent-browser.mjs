@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
+import { clickToolbar, saveTurn } from './turn-file-picker.mjs';
+import * as dShaft from './major-segment-turn.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createFlow } from './flow-helper.mjs';
+import { createFlow, readSavedStudioFile } from './flow-helper.mjs';
 import { withMcpSession } from './mcp-browser-session.mjs';
 
 const triangular = process.argv.includes('--triangle');
-const centred = process.argv.includes('--centred-line-arc');
+const shaft = process.argv.includes('--d-shaft');
+const centred = shaft || process.argv.includes('--centred-line-arc');
 const circularSegment = centred || process.argv.includes('--line-arc');
 const polygon = ['pentagon', 'hexagon', 'trapezoid', 'skew-quadrilateral']
   .find(name => process.argv.includes('--' + name));
@@ -27,8 +30,8 @@ const insideAxis = circularSegment ? { axisX: 14, axisY: 0 } : tilted ? { axisX:
 const arcY = 3 * Math.sin(Math.PI / 3);
 const arcSweep = 2 * Math.PI / 3;
 const centroidOffset = 4 * 3 * Math.sin(arcSweep / 2) ** 3 / (3 * (arcSweep - Math.sin(arcSweep)));
-const circleX = centred ? -centroidOffset : 12;
-const arcCorners = [[circleX + 1.5, arcY], [circleX + 1.5, -arcY], [circleX + 3, 0]];
+const circleX = shaft ? dShaft.circleX : centred ? -centroidOffset : 12;
+const arcCorners = shaft ? dShaft.corners : [[circleX + 1.5, arcY], [circleX + 1.5, -arcY], [circleX + 3, 0]];
 const segment = { profile: 'loop', segments: [
   { kind: 'line', start: arcCorners[0] },
   { kind: 'arc', start: arcCorners[1], center: [circleX, 0], direction: 'ccw' },
@@ -37,6 +40,7 @@ const pins = [
   'packages/barocss-cad/src/internal/triangular-screw-axis.ts', 'packages/barocss-cad-model/src/engine/evaluate.ts',
   'packages/barocss-cad/src/internal/convex-polygon-screw-axis.ts', 'packages/barocss-cad-model/src/engine/screwDisplay.ts',
   'apps/cad-studio/src/state/useProposalPreview.ts', 'apps/cad-studio/src/ui/ProposalBrowser.tsx',
+  'apps/cad-studio/test/major-segment-turn.mjs', 'apps/cad-studio/test/turn-file-picker.mjs',
   'packages/barocss-cad-model/src/app/smoothLoftTurn.ts', 'packages/barocss-cad-model/src/app/profileCommands.ts',
   'apps/cad-studio/test/ruled-turn-agent-browser.mjs', 'apps/cad-studio/test/mcp-browser-session.mjs',
   'apps/cad-studio/server/cadMcp.ts', 'apps/cad-studio/src/App.tsx',
@@ -134,10 +138,10 @@ async function native(label, doc) {
   assert.equal(loft.smooth, smooth ? true : undefined);
   const result = await f.inspect(label, doc);
   assert.equal(result.count, 1);
-  const faceCount = circularSegment ? 5 : convex ? convex.corners.length + 2 : triangular ? 5 : smooth ? 6 : 22;
+  const faceCount = shaft ? 6 : circularSegment ? 5 : convex ? convex.corners.length + 2 : triangular ? 5 : smooth ? 6 : 22;
   assert.deepEqual([result.check.valid, result.check.counts.bodies, result.check.counts.faces, result.kind, result.closed],
     [true, 1, faceCount, 'solid', true]);
-  const expectedVolume = circularSegment ? 276.39931201638126
+  const expectedVolume = shaft ? dShaft.fittedVolume(50, 450) : circularSegment ? 276.39931201638126
     : convex?.volume ?? (triangular ? 1050.0612784061159 : smooth ? 4800.280129856528 : 3200);
   assert.ok(Math.abs(result.volume - expectedVolume) < 1e-7);
   const rulings = result.edges.filter(([a, , b]) => Math.abs(a[2] - b[2]) > 1e-8);
@@ -221,11 +225,11 @@ await f.run(async () => {
     assert.match((await call('proposals', { action: 'accept', id: 'P1' }, true)).error, /user accepts.*studio/i);
   });
 
-  const pending = JSON.parse(await readFile(file, 'utf8'));
+  const { doc: pending } = await readSavedStudioFile(await readFile(file));
   assert.deepEqual(pending.nodes, source.nodes);
   assert.deepEqual(pending.outputs, source.outputs);
   await f.freshOpen(file, pending, 'pending-native-open');
-  await button('Chat').first().click();
+  await clickToolbar(f.page, 'AI Copilot');
   if (tilted) {
     f.phase = `change the document before approving the pinned ${profile} proposal`;
     await f.page.evaluate(() => document.activeElement?.blur());
@@ -259,7 +263,7 @@ await f.run(async () => {
     await f.page.waitForFunction(() => window.__studioProposalOverlay?.()?.method === 'boolean');
     const delta = await card().locator('[aria-label="Volume change"]').innerText();
     const volume = /^\+([\d.]+) mm³$/.exec(delta);
-    assert.ok(volume && Math.abs(Number(volume[1]) - 276.39931201638126) < 0.05, delta);
+    assert.ok(volume && Math.abs(Number(volume[1]) - (shaft ? dShaft.fittedVolume(50, 450) : 276.39931201638126)) < 0.05, delta);
     await button('Show before', card()).click();
     await button('Show after', card()).waitFor();
     await f.same(pending);
@@ -294,7 +298,7 @@ await f.run(async () => {
   await f.same(pending);
   await f.redo();
   await f.same(accepted);
-  const saved = await f.save(`agent-approved-${command}`);
+  const saved = await saveTurn(f, `agent-approved-${command}`);
   await f.freshOpen(saved.file, accepted, 'agent-turn-reopened');
   assert.equal((await native('agent-reopened-native', accepted)).sha, result.sha);
   await frame();
