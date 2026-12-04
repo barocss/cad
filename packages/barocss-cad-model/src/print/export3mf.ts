@@ -82,6 +82,39 @@ function validateThreeMfPrintFacePlacement(
   return undefined;
 }
 
+/** These exporter-generated component children retain their authored coordinates; only build items transform them. */
+function mixedBedLayoutWarning(items: readonly ThreeMfItem[], objects: readonly ThreeMfObject[]): string | undefined {
+  if (items.length < 2 || !items.some(item => item.transform)) return undefined;
+  const boxes = items.map(item => {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    const object = objects[item.object];
+    const meshes = 'positions' in object ? [object] : object.components.map(child => objects[child.object]);
+    const t = item.transform;
+    for (const mesh of meshes) {
+      const p = mesh.positions;
+      if (!p) continue;
+      for (let k = 0; k < p.length; k += 3) {
+        for (let axis = 0; axis < 3; axis++) {
+          const v = t ? p[k] * t[axis] + p[k + 1] * t[axis + 3] + p[k + 2] * t[axis + 6] + t[axis + 9] : p[k + axis];
+          min[axis] = Math.min(min[axis], v);
+          max[axis] = Math.max(max[axis], v);
+        }
+      }
+    }
+    return { min, max, name: item.name ?? object.name };
+  });
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i];
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j];
+      if (a.min.every((lo, axis) => Math.min(a.max[axis], b.max[axis]) - Math.max(lo, b.min[axis]) > 0)) {
+        return `[PRINT_BED_LAYOUT_UNVERIFIED] ${a.name} and ${b.name} have overlapping bounding boxes after Print Face placement. Export these parts separately or use a shared print direction where appropriate.`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** The 3MF model of the parts' visible bodies (meshes as shown: placed instances' already in place). */
 export function threeMfModelOf(
   doc: StudioDoc,
@@ -194,6 +227,8 @@ export function threeMfModelOf(
       );
       items.push({ object: compIdx, name: group.name, ...(transform ? { transform } : {}) });
     }
+    const layoutWarning = bed && !allSameDir ? mixedBedLayoutWarning(items, objects) : undefined;
+    if (layoutWarning) return layoutWarning;
     return {
       title,
       objects,
@@ -225,5 +260,6 @@ export function threeMfModelOf(
     const transform = printBedTransformOf([o.positions], dir, { bedVolume: bed }).threeMfTransform;
     return { object: k, transform, name: o.name };
   });
-  return { ...baseModel, items };
+  const layoutWarning = bed ? mixedBedLayoutWarning(items, meshObjects) : undefined;
+  return layoutWarning ?? { ...baseModel, items };
 }

@@ -545,3 +545,70 @@ test('CFD named-face ASCII STL export via stlFor and meshToNamedFaceAsciiStl res
   const meshText = new TextDecoder().decode(meshAscii);
   assert.ok([...meshText.matchAll(/^solid\s+(\S+)$/gm)].length === body.mesh.faces.length);
 });
+
+test('#1501 mixed Print Faces never silently center separate items on top of each other', async () => {
+  const make = (x: number, sign: number, name: string) => {
+    const raw: StudioDoc = {
+      ...rectanglePart(20, 10, 4),
+      nodes: [
+        { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [x, 0], max: [x + 20, 10] },
+        { id: 'n1', kind: 'extrude', sketch: 0, height: 4 },
+      ],
+    };
+    const ev = evaluateDoc(raw, 0);
+    assert.ok(ev.ok);
+    const body = ev.bodies[0];
+    const face = body.mesh.faces.find(f => f.kind === 'plane' && sign * f.normal[2] > 0.99);
+    assert.ok(face);
+    const picked = setBodyPrintFace(raw, body, face);
+    assert.ok(!('error' in picked));
+    return { doc: picked.doc, bodies: ev.bodies, name };
+  };
+  const a = make(0, -1, 'Print A');
+  const b = make(40, 1, 'Print B');
+  const bSame = make(40, -1, 'Print B');
+  const bUnoriented = { ...bSame, doc: resetPrintFace(bSame.doc) };
+  const printer = {
+    id: 'test-bed-1501', label: 'Synthetic 256', process: 'fdm',
+    buildVolume: [256, 256, 256] as const, layerHeight: 0.2, source: 'fixture',
+  };
+  const root = { ...rectanglePart(1, 1, 1), printer: printer.id };
+  const original = JSON.stringify([a.doc, b.doc, bSame.doc, root]);
+
+  for (const objects of ['body', 'component'] as const) {
+    const mixed = threeMfModelOf(root, [a, b], 'Separate Parts', { objects, printers: [printer] });
+    if (typeof mixed !== 'string') {
+      const written = await write3mf({ ...mixed, uuid, date: DATE });
+      assert.ok('bytes' in written);
+      const emitted = parseThreeMf(readZip(written.bytes));
+      assert.fail(`Exported ${emitted.items.length} items instead of refusing the overlapping mixed setup`);
+    }
+    assert.match(mixed, /PRINT_BED_LAYOUT_UNVERIFIED.*Print A.*Print B.*bounding boxes/i);
+    for (const [selectedPrinter, second, expectedX] of [
+      [true, bSame, [[98, 118], [138, 158]]],
+      [false, b, [[0, 20], [40, 60]]],
+      [true, bUnoriented, [[118, 138], [40, 60]]],
+    ] as const) {
+      const model = threeMfModelOf(selectedPrinter ? root : { ...root, printer: undefined }, [a, second],
+        'Separate Parts', { objects, printers: [printer] });
+      assert.ok(typeof model !== 'string', String(model));
+      const written = await write3mf({ ...model, uuid, date: DATE });
+      assert.ok('bytes' in written);
+      const emitted = parseThreeMf(readZip(written.bytes));
+      assert.equal(emitted.items.length, 2);
+      for (const [i, item] of emitted.items.entries()) {
+        const object = emitted.objects.find(o => o.id === item.objectid)!;
+        const component = object.components[0];
+        const mesh = component ? emitted.objects.find(o => o.id === component.objectid)! : object;
+        const points: number[][] = [];
+        for (let j = 0; j < mesh.vertices.length; j += 3) {
+          const local = mesh.vertices.slice(j, j + 3) as [number, number, number];
+          points.push(applyThreeMfTransform(applyThreeMfTransform(local, component?.transform), item.transform));
+        }
+        assert.deepEqual([Math.min(...points.map(p => p[0])), Math.max(...points.map(p => p[0]))], expectedX[i]);
+        assert.deepEqual([Math.min(...points.map(p => p[2])), Math.max(...points.map(p => p[2]))], [0, 4]);
+      }
+    }
+  }
+  assert.equal(JSON.stringify([a.doc, b.doc, bSame.doc, root]), original);
+});
