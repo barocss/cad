@@ -64,3 +64,5 @@ node --input-type=module -e '
   console.log("Five package manifests checked; Node loaded five CAD and three projection entries from dist; private CAD source refused");
 '
 node consumer.mjs
+cp "$root/packages/barocss-cad/scripts/packed-curve-interval.mjs" .
+node packed-curve-interval.mjs
