@@ -314,7 +314,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     return ev;
   };
   const validSurfaces = new Set<Surface>();
-  const outerLoopByFace = new Map<string, BrepLoop>();
+  const outerLoopByFace = new Map<string, BrepLoop>(), ownedLoops = new Set<string>();
   const surfaceHashCache = new Map<Surface | FacetPatch, string>();
   const curveHashCache = new Map<Curve, string>();
   const getSurfaceHash = (s: Surface | FacetPatch): string => {
@@ -343,6 +343,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       if (loop) {
         if (loop.kind === 'outer') { outerCount++; if (!firstOuter) firstOuter = loop; }
         if (loop.face !== f.id) add('reference', `loop ${l} does not point back to face ${f.id}`);
+        else ownedLoops.add(l);
       }
     }
     if (outerCount !== 1) add('topology', `face ${f.id} needs exactly one outer loop`);
@@ -382,7 +383,8 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   // Loops: coedges form one next/prev cycle in listed order, and consecutive coedges share a vertex.
   for (let li = 0; li < brep.loops.length; li++) {
     const l = brep.loops[li];
-    need(faces, l.face, `loop ${l.id}`);
+    // Existence alone is insufficient: face consumers omit trims absent from the owner's list.
+    if (need(faces, l.face, `loop ${l.id}`) && !ownedLoops.has(l.id)) add('reference', `face ${l.face} does not list its loop ${l.id}`);
     const lc = l.coedges, n = lc.length;
     if (n === 0) { add('topology', `loop ${l.id} is empty`); continue; }
     for (let i = 0; i < n; i++) {

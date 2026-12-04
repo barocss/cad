@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildBrep, lineCurve, checkBrep, evaluateCadPart, checkOutput } from '../dist/index.js';
+import { buildBrep, lineCurve, checkBrep, brepSurfaceArea, evaluateCadPart, checkOutput } from '../dist/index.js';
 
 // A sheet of one planar face bounded by line edges through `pts` (in order), on the plane z = 0 unless `surface` is given.
 function sheet(pts, { surface, tol } = {}) {
@@ -131,6 +131,25 @@ function storedSheet(name, keep = () => true, declaredClosed = false) {
   for (const body of brep.bodies) body.kind = 'sheet';
   return brep;
 }
+
+for (const strict of [false, true]) test(`a face must list every trim loop that claims to belong to it (strict=${strict})`, () => {
+  // The same immutable geometry rows describe either 100 mm² of stock or 64 mm² with the hole.
+  // Only the face-to-inner-loop link is removed; no coedge, vertex or edge is deleted.
+  const annulus = loopSheet([[0, 0], [10, 0], [10, 10], [0, 10], [2, 2], [2, 8], [8, 8], [8, 2]], [[0, 1, 2, 3], [4, 5, 6, 7]]);
+  const face = annulus.faces[0], inner = annulus.loops.find(l => l.kind === 'inner');
+  assert.ok(inner && inner.face === face.id);
+  const malformed = { ...annulus, faces: [{ ...face, loops: face.loops.filter(id => id !== inner.id) }] };
+  const disk = sheet(square);
+  assert.ok(Math.abs(brepSurfaceArea(annulus) - (10 ** 2 - 6 ** 2)) < 1e-10);
+  assert.ok(Math.abs(brepSurfaceArea(disk) - 10 ** 2) < 1e-10);
+  const before = structuredClone(malformed);
+  assert.equal(checkBrep(annulus, { strict }).valid, true);
+  assert.equal(checkBrep(disk, { strict }).valid, true);
+  const report = checkBrep(malformed, { strict });
+  assert.equal(report.valid, false, `area=${brepSurfaceArea(malformed)}; ${report.issues.join('; ')}`);
+  assert.ok(report.issues.includes(`reference: face ${face.id} does not list its loop ${inner.id}`), report.issues.join('; '));
+  assert.deepEqual(malformed, before);
+});
 
 test('open orientable sheets report boundary-corrected genus for a disk, adjacent rectangles and holes', () => {
   const adjacent = cellSheet([[0, 0], [1, 0]]);
