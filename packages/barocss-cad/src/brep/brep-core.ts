@@ -460,6 +460,12 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     if (!c.pcurve) continue;
     const edge = edges.get(c.edge), face = faces.get(loops.get(c.loop)?.face ?? '');
     if (!edge || !face || face.surface.kind === 'facets') continue;
+    // A pcurve stores only native U/V. A warm lift cache ignores the dummy Z coordinate,
+    // so reject malformed chart storage before looking up a physical edge/surface gap.
+    if (c.pcurve.controlPoints.some(point => point?.[2] !== 0)) {
+      add('geometry', `coedge ${c.id} pcurve must use z = 0 in the surface chart`);
+      continue;
+    }
     const t0 = edge.curve.knots[edge.curve.degree], t1 = edge.curve.knots[edge.curve.controlPoints.length];
     const p0 = c.pcurve.knots[c.pcurve.degree], p1 = c.pcurve.knots[c.pcurve.controlPoints.length];
     if (p0 !== t0 || p1 !== t1) { add('geometry', `coedge ${c.id} pcurve domain differs from its edge`); continue; }
