@@ -12212,6 +12212,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[PATTERN_VALUE]` | `assembly`, `engine` | Pattern of …: orientation must be rotate or keep for a circular pattern. |
 | `[PLANE_AT_ANGLE_AXIS]` | `app`, `engine` | Choose a linear edge or axis. |
 | `[PRIMITIVE_SIZE]` | `app` | The tube radius must be smaller than the ring radius. |
+| `[PRINT_BED_LAYOUT_UNVERIFIED]` | `print` | … and … have overlapping bounding boxes after Print Face placement. Export these parts separately or use a shared print direction where appropriate. |
 | `[PRINT_FACE_CONFLICT]` | `print` | Grouped 3MF cannot align multiple non-parallel Print Faces simultaneously: …. Align the Print Faces to the same bed direction or export bodies independently. |
 | `[PRINT_FACE_INVALID]` | `print` | … |
 | `[PRINT_FACE_OBSTRUCTED]` | `print` | Grouped 3MF cannot seat … on bed Z=0 because … extends past the selected face (leaving … … mm above Z=0; translating … down would clip … below the bed). Pick … |
@@ -12287,6 +12288,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[FILLET_CHAIN]` | `state` | An interior radius needs one original straight edge. |
 | `[HOLE_PATTERN]` | `app` | Copies must be a whole number from 1 to 64. |
 | `[LOOP_OPEN]` | `state` | the closed motion needs its current document and joint tree |
+| `[PRINT_BED_LAYOUT_UNVERIFIED]` | `files` | — |
 | `[PRINT_FACE_CONFLICT]` | `files` | — |
 | `[PRINT_FACE_INVALID]` | `files` | — |
 | `[PRINT_FACE_OBSTRUCTED]` | `files` | — |
