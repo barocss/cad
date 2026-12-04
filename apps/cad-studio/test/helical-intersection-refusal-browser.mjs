@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFlow } from './flow-helper.mjs';
-import { clickModelCommand } from './model-rail-helper.mjs';
 const fixture = 'packages/barocss-cad/robustness/corpus/oracle/gear-helical-pair-crossing-intersect.json';
 const baseline = process.argv.includes('--baseline');
 const expectResult = process.argv.includes('--intersect') || process.argv.includes('--result');
@@ -77,6 +76,20 @@ async function verifyResult(doc, label) {
   return native;
 }
 
+async function refuseIncompatibleModule(doc, label) {
+  const history = await undoButtons();
+  const before = await f.bodies();
+  await f.openFeatureEditor(1);
+  await f.editor().getByLabel('Normal module', { exact: true }).fill('3');
+  await button('Apply', f.editor()).click();
+  await f.editor().locator('[data-diagnostic-code="MATE_INCOMPATIBLE"]').waitFor({ timeout: 120000 });
+  await f.same(doc);
+  assert.deepEqual(await undoButtons(), history);
+  assert.deepEqual((await f.bodies()).bodies, before.bodies);
+  await f.snapshot('helical-incompatible-module-refused-' + label);
+  await f.closeEditor();
+}
+
 await f.run(async () => {
   const filename = 'original-helical-pair.bcad', file = join(f.output, filename);
   await writeFile(file, JSON.stringify(stock));
@@ -85,13 +98,26 @@ await f.run(async () => {
   for (const [a, b] of [[0, 1], [1, 0]]) {
     await f.freshOpen(file, stock, 'original-gear-inputs-' + a);
     await frame();
-    const rows = f.page.locator('.outliner .ol-row > button.ol');
+    if (expectResult && !coincident && a === 0) {
+      await refuseIncompatibleModule(stock, 'stock');
+      await f.openFeatureEditor(1);
+      await f.editor().getByLabel('Face width', { exact: true }).fill('7');
+      await f.applyEditor(stock, 'helical-mate-width-edit');
+      const edited = structuredClone(stock);
+      edited.nodes[1].faceWidth = 7;
+      await f.same(edited);
+      assert.equal((await f.bodies()).bodies.length, 2);
+      await f.undo();
+      await f.same(stock);
+    }
+    const rows = f.page.locator('button[data-browser-body-key]');
     await rows.nth(a).click();await rows.nth(b).click({ modifiers: ['Shift'] });
     const selected = await f.page.evaluate(() => window.__studioSelection.selection.bodies);
     assert.deepEqual(selected, [a, b]);
     const before = await undoButtons();
     const nativeSource = coincident && expectResult ? await f.inspect('coincident-stock-' + a, stock) : null;
-    await clickModelCommand(f.page, 'Combine', operation.label);
+    await button('Boolean').click();
+    await button(operation.label, f.page.getByRole('group', { name: 'Boolean operations', exact: true })).click();
     if (expectResult) {
       await f.changed(stock);
       const result = await f.doc();
@@ -107,6 +133,10 @@ await f.run(async () => {
         native.mass.centroid.forEach((coord, axis) => near(coord, nativeSource[a].mass.centroid[axis], 1e-7));
       }
       await f.snapshot(`helical-${operation.kind}-result-${a}`);
+      if (!coincident && a === 0) {
+        await refuseIncompatibleModule(result, 'result');
+        assert.equal((await verifyResult(result, 'helical-after-refused-edit')).digest, native.digest);
+      }
       await f.undo();
       await f.same(stock);
       assert.equal((await f.bodies()).bodies.length, 2);
