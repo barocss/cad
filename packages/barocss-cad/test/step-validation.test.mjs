@@ -58,3 +58,35 @@ test('a STEP of two bodies with the same names imports with them numbered in fil
   // Names only one body has (its own hole's faces) come back unchanged.
   for (const n of outs[0].brep.faces.map(f => f.name).filter(n => n.startsWith('h0.'))) assert.ok(names.includes(n), `${n} kept`);
 });
+
+test('plain closed STEP solid refuses a missing inner trim or missing face without healing', () => {
+  const coupon = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 10 },
+    { id: 'h', kind: 'hole', target: 'e', center: [5, 5], radius: 2 },
+  ])).outputs[0];
+  const step = exportStep(coupon, { validationProperties: false });
+  const read = importStep(step);
+  assert.equal(read.bodies.length, 1);
+  assert.equal(read.loops.filter(loop => loop.kind === 'inner').length, 2);
+  assert.ok(read.shells.every(shell => shell.closed));
+  assert.ok(Math.abs(brepSurfaceArea(read) - (600 + 32 * pi)) < 1e-8);
+  assert.ok(Math.abs(brepMassProperties(read, 1).volume - (1000 - 40 * pi)) < 1e-8);
+  const entities = new Map([...step.matchAll(/^#(\d+)=(.*);$/gm)].map(([, id, text]) => ['#' + id, text]));
+  const cap = /^#(\d+)=ADVANCED_FACE\('[^']*',\((#\d+,#\d+)\),[^;]*;$/m.exec(step);
+  assert.ok(cap);
+  const outer = cap[2].split(',').find(id => entities.get(id)?.startsWith('FACE_OUTER_BOUND('));
+  assert.ok(outer);
+  const missingTrim = step.replace(cap[0], cap[0].replace('(' + cap[2] + ')', '(' + outer + ')'));
+  const shell = /^#\d+=CLOSED_SHELL\('[^']*',\(([^)]*)\)\);$/m.exec(step);
+  assert.ok(shell);
+  const refs = shell[1].split(',');
+  const remaining = refs.filter(ref => ref !== '#' + cap[1]);
+  assert.equal(remaining.length, refs.length - 1);
+  const missingCap = step.replace(shell[0], shell[0].replace('(' + shell[1] + ')', '(' + remaining.join(',') + ')'));
+  for (const [bad, count] of [[missingTrim, 2], [missingCap, 6]]) {
+    assert.notEqual(bad, step);
+    assert.throws(() => importStep(bad), error => error.code === 'INPUT' && error.message.includes(`${count} unpaired boundary edges`));
+  }
+  assert.deepEqual(importStep(step), read);
+});

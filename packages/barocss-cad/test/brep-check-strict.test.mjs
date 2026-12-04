@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildBrep, lineCurve, checkBrep, brepSurfaceArea, evaluateCadPart, checkOutput } from '../dist/index.js';
+import { buildBrep, lineCurve, checkBrep, assertValidBrep, BrepError, brepSurfaceArea, evaluateCadPart, checkOutput } from '../dist/index.js';
 import { clearBrepCheckCache } from '../dist/brep/brep-check-cache.js';
 
 // A sheet of one planar face bounded by line edges through `pts` (in order), on the plane z = 0 unless `surface` is given.
@@ -31,6 +31,30 @@ function sheetWithNonunitPcurve() {
   b.coedges[0].pcurve = lineCurve('chart_edge', [3, -6, 0], [5, -6, 0]);
   return b;
 }
+
+for (const strict of [false, true]) test(`line pcurve lift checks a UV detour between uniform stations (strict=${strict})`, () => {
+  const exact = sheetWithNonunitPcurve();
+  const stations = [0, 1 / 16, 1 / 8, 3 / 16, 1 / 4, 1];
+  const base = { kind: 'curve', id: 'uv_piecewise', degree: 1, knots: [0, ...stations, 1],
+    controlPoints: stations.map(t => [3 + 2 * t, -6, 0]), weights: stations.map(() => 1) };
+  exact.coedges[0].pcurve = base;
+  const mismatch = structuredClone(exact);
+  mismatch.coedges[0].pcurve.controlPoints[2][1] += 0.01;
+  const snapshot = structuredClone(mismatch);
+  clearBrepCheckCache();
+  const good = checkBrep(exact, { strict });
+  assert.equal(good.valid, true, good.issues.join('; '));
+  assert.ok(good.maximumPcurveGap < 1e-12);
+  const checked = checkBrep(mismatch, { strict });
+  assert.equal(checked.valid, false, 'the 1/8 knot is between the default 0 and 1/4 stations');
+  // World Y = 5v + 30; an in-domain UV change of +.01 produces a .05 mm same-t lift error.
+  assert.ok(Math.abs(checked.maximumPcurveGap - 0.05) < 1e-12);
+  assert.ok(checked.issues.some(issue => issue.includes(mismatch.coedges[0].id) && issue.includes('mm off its edge')));
+  assert.deepEqual(checkBrep(mismatch, { strict }), checked);
+  assert.throws(() => assertValidBrep(mismatch), error => error instanceof BrepError && error.code === 'GEOMETRY'
+    && Math.abs(error.report.maximumPcurveGap - 0.05) < 1e-12 && /mm off its edge/.test(error.message));
+  assert.deepEqual(mismatch, snapshot);
+});
 
 for (const strict of [false, true]) for (const z of [0.25, NaN]) test(`pcurve chart storage rejects z=${z} in cold and warm checks (strict=${strict})`, () => {
   const valid = sheetWithNonunitPcurve();
@@ -184,6 +208,8 @@ for (const strict of [false, true]) test(`a face must list every trim loop that 
   const report = checkBrep(malformed, { strict });
   assert.equal(report.valid, false, `area=${brepSurfaceArea(malformed)}; ${report.issues.join('; ')}`);
   assert.ok(report.issues.includes(`reference: face ${face.id} does not list its loop ${inner.id}`), report.issues.join('; '));
+  assert.throws(() => assertValidBrep(malformed), error => error instanceof BrepError && error.code === 'TOPOLOGY'
+    && error.report.issues.includes(`reference: face ${face.id} does not list its loop ${inner.id}`));
   assert.deepEqual(malformed, before);
 });
 

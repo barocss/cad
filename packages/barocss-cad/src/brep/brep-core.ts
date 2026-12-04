@@ -481,8 +481,15 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     const u0 = S.knotsU[S.degreeU], u1 = S.knotsU[S.controlPoints.length];
     const v0 = S.knotsV[S.degreeV], v1 = S.knotsV[S.controlPoints[0].length];
     let localMaxGap = 0, pcurveOk = true;
-    for (let k = 0; k < samples; k++) {
-      const t = t0 + (t1 - t0) * k / (samples - 1), uv = pcurveEv(t);
+    // A unit-weight linear pcurve may turn at an interior knot between uniform stations.
+    // On an affine chart and affine edge the lift residual is affine on each such span;
+    // the endpoints bound it. This remains only an added witness for other chart/edge families.
+    const polylineCorners = c.pcurve.degree === 1 && c.pcurve.controlPoints.length > 2 && c.pcurve.weights.every(w => w === 1)
+      ? c.pcurve.controlPoints.length - 2 : 0;
+    const uniformCount = Math.ceil(samples);
+    for (let k = 0; k < uniformCount + polylineCorners; k++) {
+      const t = k < uniformCount ? t0 + (t1 - t0) * k / (samples - 1) : c.pcurve.knots[2 + k - uniformCount];
+      const uv = pcurveEv(t);
       if (uv[0] < u0 - 1e-9 || uv[0] > u1 + 1e-9 || uv[1] < v0 - 1e-9 || uv[1] > v1 + 1e-9) { add('geometry', `coedge ${c.id} pcurve leaves the surface domain`); pcurveOk = false; break; }
       surfEv(Math.min(u1, Math.max(u0, uv[0])), Math.min(v1, Math.max(v0, uv[1])), _bcP0);
       const ep = edgeEv(t);

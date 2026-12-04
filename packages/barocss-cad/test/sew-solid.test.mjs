@@ -20,6 +20,21 @@ test('sew: six patches of a cube close into a 1000 mm³ solid', () => {
   assert.equal(out.brep.faces.length, 6);
 });
 
+test('sew refuses four unmatched cap edges as GEOMETRY without mutating the authored patches', () => {
+  const surfaces = structuredClone(CUBE).filter((_, i) => i !== 1), before = structuredClone(surfaces);
+  assert.throws(() => evaluateCadPart(D([{ id: 's', kind: 'sew', surfaces }])), error => {
+    assert.ok(error instanceof CadPartError && error.code === 'GEOMETRY');
+    const d = kernelDiagnosticOf(error);
+    assert.equal(d?.diagnosticCode, 'SEW_UNMATCHED_EDGES');
+    assert.equal(d.measured, 4);
+    assert.equal(d.limit, 0);
+    assert.equal(d.unit, 'count');
+    assert.equal(d.context.toleranceMM, 0.01);
+    return true;
+  });
+  assert.deepEqual(surfaces, before);
+});
+
 test('sew: a domed lid on ruled walls keeps its exact curved surface (1000 + 200 mm³)', () => {
   const h = 3, top = [0, 1, 2].map(i => [0, 1, 2].map(j => [i * 5, j * 5, 10 + ((i === 1) + (j === 1)) * h]));
   const wall = ps => S(1, 2, [ps.map(p => [p[0], p[1], 0]), ps]);

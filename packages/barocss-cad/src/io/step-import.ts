@@ -2277,6 +2277,32 @@ export function importStepSolidsFromData(
   }
   }
   assertBoundaryBindings(brep); // Refuse proved invalid binding before names, merging or caller commit.
+  // A plain solid with plane/cylinder or quadratic-by-linear spline faces cannot be closed if a surviving edge
+  // has only one use in its own shell. Count the final preserved loops, not the file's
+  // CLOSED_SHELL label or an unreferenced Part 21 face. Do not sew or fill anything here.
+  const checkedClosedShells = bodies.flatMap(body => body.kind === 'solid' && body.shells.length === 1
+    ? body.shells.filter(shell => shell.closed && shell.faces.every(({ sd }) => sd.kind === 'plane' || sd.kind === 'cylinder'
+      || (sd.kind === 'bspline' && Math.min(sd.s.degreeU, sd.s.degreeV) === 1 && Math.max(sd.s.degreeU, sd.s.degreeV) === 2)))
+      .map(shell => ({ id: `${body.id}/${shell.id}`, ref: shell.ref })) : []);
+  if (checkedClosedShells.length) {
+    const facesById = new Map(brep.faces.map(face => [face.id, face]));
+    const loopsById = new Map(brep.loops.map(loop => [loop.id, loop]));
+    const usesById = new Map(brep.coedges.map(use => [use.id, use]));
+    const shellsById = new Map(brep.shells.map(shell => [shell.id, shell]));
+    for (const { id: shellId, ref } of checkedClosedShells) {
+      const useCounts = new Map<string, number>();
+      throwIfCancelled();
+      for (const faceId of shellsById.get(shellId)!.faces) for (const loopId of facesById.get(faceId)!.loops) {
+        for (const useId of loopsById.get(loopId)?.coedges ?? []) {
+          const edge = usesById.get(useId)!.edge;
+          useCounts.set(edge, (useCounts.get(edge) ?? 0) + 1);
+        }
+      }
+      const unpaired = [...useCounts.values()].filter(count => count === 1).length;
+      if (unpaired) refuse(`CLOSED_SHELL #${ref} has ${unpaired} unpaired boundary edge${unpaired === 1 ? '' : 's'}; a closed solid needs two uses per edge`);
+    }
+  }
+
   const cavityShells = new Map(brep.bodies.flatMap((body, i) => body.kind === 'solid' && body.shells.length > 1
     ? body.shells.map((shell, j) => {
       const { ref, voidShell, faces } = bodies[i].shells[j];
