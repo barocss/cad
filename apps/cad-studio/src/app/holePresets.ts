@@ -1,4 +1,7 @@
 import type { Values } from '@barocss/cad-model/app/commands';
+import { presetName as holePresetName, samePresetName as sameHolePresetName } from './presetName';
+export { PRESET_NAME_LIMIT as HOLE_PRESET_NAME_LIMIT } from './presetName';
+export { holePresetName, sameHolePresetName };
 
 export type HoleOptions =
   | { type: 'through'; d: number }
@@ -11,7 +14,6 @@ type Store = Pick<Storage, 'getItem' | 'setItem'> | null;
 type Result = { ok: true; presets: HolePreset[] } | { ok: false; message: string };
 
 export const HOLE_PRESETS_KEY = 'barocss:cad:hole-presets:v1';
-export const HOLE_PRESET_NAME_LIMIT = 48;
 const PRESET_LIMIT = 24;
 const STORAGE_LIMIT = 16_384;
 const unavailable = 'Hole preset storage is unavailable.';
@@ -25,18 +27,6 @@ const knownType = (type: unknown): type is HoleOptions['type'] =>
 export function canUseHolePresets(values: Values): boolean {
   return values.pat === 'one' && knownType(values.type) && (values.tend === undefined || values.tend === 'through');
 }
-
-export function holePresetName(value: string): string | null {
-  const name = value.trim();
-  if (!name || name.length > HOLE_PRESET_NAME_LIMIT) return null;
-  for (const character of name) {
-    const code = character.charCodeAt(0);
-    if (code < 32 || code === 127) return null;
-  }
-  return name;
-}
-
-export const sameHolePresetName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 function readOptions(value: Record<string, unknown>): HoleOptions | null {
   const { type, d } = value;

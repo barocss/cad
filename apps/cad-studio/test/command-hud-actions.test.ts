@@ -58,3 +58,20 @@ test('saved-source HUD ignores a replaced snapshot but admits the current owner'
   f.actions.applyHud(f.active); assert.deepEqual(f.events, []);
   f.actions.applyHud(f.store.get()!); assert.deepEqual(f.events, ['apply']);
 });
+test('Box presets make one preview, preserve placement, fence stale drafts and leave bindings intact', () => {
+  const f = fixture('box', { w: 10, d: 11, h: 12, x: 40, y: -4, z: 3 });
+  const dimensions = { w: 20, d: 15, h: 8 };
+  const linked = { ...f.active, fieldExprBindings: { w: 'width' } };
+  f.store.set(linked);
+  assert.equal(f.actions.applyBoxPreset(linked, dimensions), false);
+  assert.equal(f.store.get(), linked);
+  const latest = { ...f.active, values: { ...f.active.values, x: 41 } };
+  f.store.set(latest);
+  assert.equal(f.actions.applyBoxPreset(f.active, dimensions), false);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.actions.applyBoxPreset(latest, dimensions), true);
+  assert.deepEqual(f.events, ['clear-apply', 'clear-repeat', 'retire', 'publish']);
+  assert.deepEqual(f.published(), { ...dimensions, x: 41, y: -4, z: 3 });
+  assert.equal(f.store.get()?.preview, 'busy');
+  assert.equal(f.store.get()?.ctx.doc, f.active.ctx.doc);
+});

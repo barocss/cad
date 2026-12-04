@@ -84,7 +84,7 @@ function StudioShell() {
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
     filletEndpointLocations, changeHudValue, setHudExpressionDraft, changeFillet, removeFilletEdge, locateFilletEdge,
-    uploadFont, applyHoleOptions, applyHud, cancel,
+    uploadFont, applyHoleOptions, applyBoxPreset, applyHud, cancel,
     cancelLocalCandidateReview, cancelNativeReview, stepAsk, routeViewDoc, routePhase,
     routeCreate, setRouteCreate, routeMove, routeSelected, routeError, discardRouteRef,
     setRoutePhase, changeRouteMove, selectRouteBundle, createRoute, previewRoute, applyRoute,
@@ -369,7 +369,7 @@ function StudioShell() {
       onRadiusMode={mode => { const a = activeStore.get(); if (a?.fillet) changeFillet(a.fillet.type, mode); }}
       onFramePreview={owner => { if (activeStore.get() === owner && owner.preview === 'ok') viewport.current?.fit(); }}
       onFile={uploadFont}
-      onHoleOptions={applyHoleOptions}
+      onHoleOptions={applyHoleOptions} onBoxPreset={applyBoxPreset}
       placeOnFaceActions={placeOnFace.hudActions}
       onApply={applyHud}
       onCancel={cancel}
