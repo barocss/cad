@@ -143,6 +143,7 @@ export {
   type StepPatchSplitEntry,
   type StepPatchSplitReport,
   type StepOffsetApproximationEntry,
+  type StepPresentationLossEntry,
   type StepValidationProperties,
   type ValidationCheck,
 } from './step-import.js';
