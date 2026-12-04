@@ -1,4 +1,5 @@
 // Point cloud parsers and spatial preparation for PLY (ASCII & binary LE/BE), XYZ/CSV, PTS, and ASTM E57.
+import { KernelError } from '../core/barocss-error.js';
 import {
   buildPointCloudOctree,
   compactPointPositions,
@@ -19,12 +20,12 @@ export type PointCloudImportErrorCode =
   | 'MISSING_COORDINATES'
   | 'E57_UNSUPPORTED_VARIANT';
 
-export class PointCloudImportError extends Error {
+export class PointCloudImportError extends KernelError {
   readonly code: PointCloudImportErrorCode;
   readonly format?: PointCloudFormat;
 
   constructor(code: PointCloudImportErrorCode, message: string, format?: PointCloudFormat) {
-    super(message);
+    super(message, { code });
     this.name = 'PointCloudImportError';
     this.code = code;
     this.format = format;

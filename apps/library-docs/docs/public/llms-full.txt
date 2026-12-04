@@ -11661,6 +11661,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[BODY]` | `core/error-codes.ts (declared)` | — |
 | `[BOOLEAN]` | `core/error-codes.ts (declared)` | — |
 | `[BORE_INTERSECTION]` | `core/error-codes.ts (declared)` | — |
+| `[BOUND]` | `core/error-codes.ts (declared)` | — |
 | `[BOUNDARY]` | `core/error-codes.ts (declared)` | — |
 | `[BRANCH]` | `core/error-codes.ts (declared)` | — |
 | `[BREP_EULER]` | `core/error-codes.ts (declared)` | — |
@@ -11726,8 +11727,10 @@ when it is raised. A code raised in several places has more messages than the on
 | `[DOMAIN]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE]` | `core/error-codes.ts (declared)` | — |
 | `[DUPLICATE_NAME]` | `core/error-codes.ts (declared)` | — |
+| `[E57_UNSUPPORTED_VARIANT]` | `core/error-codes.ts (declared)` | — |
 | `[EDGE_NOT_SHEET]` | `core/error-codes.ts (declared)`, `frame-sheet`, `part` | edge name … is ambiguous |
 | `[EMBEDDING]` | `core/error-codes.ts (declared)` | — |
+| `[EMPTY_INPUT]` | `core/error-codes.ts (declared)` | — |
 | `[EQUATION_CURVE_ACCURACY]` | `core/error-codes.ts (declared)`, `sketch` | Equation curve aliased onto degenerate sample points at … samples. … |
 | `[EXPRESSION]` | `core/error-codes.ts (declared)` | — |
 | `[EXTRUSION]` | `core/error-codes.ts (declared)` | — |
@@ -11776,6 +11779,8 @@ when it is raised. A code raised in several places has more messages than the on
 | `[INSERTION]` | `core/error-codes.ts (declared)` | — |
 | `[INTERVAL]` | `core/error-codes.ts (declared)` | — |
 | `[INVALID_DOCUMENT]` | `core/error-codes.ts (declared)` | — |
+| `[INVALID_FORMAT]` | `core/error-codes.ts (declared)` | — |
+| `[INVALID_HEADER]` | `core/error-codes.ts (declared)` | — |
 | `[INVALID_INPUT]` | `core/error-codes.ts (declared)`, `features`, `part` | … must be a finite [x, y, z] point. |
 | `[INVOLUTE_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[ISO]` | `core/error-codes.ts (declared)` | — |
@@ -11803,7 +11808,9 @@ when it is raised. A code raised in several places has more messages than the on
 | `[METRIC]` | `core/error-codes.ts (declared)` | — |
 | `[MIDPLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Selected planes are coincident and have no unique midplane. |
 | `[MIDPLANE_NOT_PLANAR]` | `core/error-codes.ts (declared)`, `features` | — |
+| `[MISSING_COORDINATES]` | `core/error-codes.ts (declared)` | — |
 | `[MITRE_SECTIONS_DIFFER]` | `core/error-codes.ts (declared)`, `part` | point …: members … and … would not meet face to face on the mitre (different sections, or turned differently); give a butt |
+| `[MODEL]` | `core/error-codes.ts (declared)` | — |
 | `[NATIVE]` | `core/error-codes.ts (declared)` | — |
 | `[NATIVE_CAPACITY]` | `core/error-codes.ts (declared)` | — |
 | `[NESTING]` | `core/error-codes.ts (declared)` | — |
@@ -11863,11 +11870,13 @@ when it is raised. A code raised in several places has more messages than the on
 | `[RANGE]` | `core/error-codes.ts (declared)` | — |
 | `[RECIPE]` | `core/error-codes.ts (declared)` | — |
 | `[RECORD]` | `core/error-codes.ts (declared)` | — |
+| `[REDUCTION]` | `core/error-codes.ts (declared)` | — |
 | `[REFERENCE]` | `core/error-codes.ts (declared)` | — |
 | `[REFERENCE_MOVED]` | `core/error-codes.ts (declared)`, `part` | … … … is no longer the … it named (was at …, now at ……) |
 | `[REGION]` | `core/error-codes.ts (declared)` | — |
 | `[REGULARITY]` | `core/error-codes.ts (declared)` | — |
 | `[RELIEF_REQUIRED]` | `core/error-codes.ts (declared)`, `part` | a … relief needs its … (mm): the kernel takes no default |
+| `[REMOVAL]` | `core/error-codes.ts (declared)` | — |
 | `[REPRESENTABILITY]` | `core/error-codes.ts (declared)` | — |
 | `[REQUEST]` | `core/error-codes.ts (declared)` | — |
 | `[REVISION]` | `core/error-codes.ts (declared)` | — |
@@ -11950,6 +11959,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[THREAD_TOLERANCE_CLASS]` | `core/error-codes.ts (declared)`, `machine`, `part` | invalid ISO metric tolerance class "…" |
 | `[THREE_POINT_PLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Three-point plane requires three distinct points. |
 | `[THREE_POINT_PLANE_COLLINEAR]` | `core/error-codes.ts (declared)`, `features` | Three points are collinear and do not define a unique plane. |
+| `[TOLERANCE]` | `core/error-codes.ts (declared)` | — |
 | `[TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
 | `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
 | `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
@@ -11968,6 +11978,7 @@ when it is raised. A code raised in several places has more messages than the on
 | `[TRIM_MISSES]` | `core/error-codes.ts (declared)`, `part` | member … does not reach the body it is trimmed to |
 | `[TRIM_PARALLEL]` | `core/error-codes.ts (declared)`, `part` | member … runs along the plane it is trimmed to |
 | `[TROCHOID_INTERFERENCE]` | `core/error-codes.ts (declared)` | — |
+| `[TRUNCATED_DATA]` | `core/error-codes.ts (declared)` | — |
 | `[TYPE]` | `core/error-codes.ts (declared)` | — |
 | `[UNCERTAINTY]` | `core/error-codes.ts (declared)` | — |
 | `[UNDERCUT]` | `core/error-codes.ts (declared)` | — |
