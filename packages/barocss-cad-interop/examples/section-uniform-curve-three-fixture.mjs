@@ -5,7 +5,7 @@ import { parseBaroCadUniformCurveSource } from '@barocss/cad-interop/native-unif
 export const PINS = [
   { file: 'polynomial.actual-world.source0.css', bytes: 253, sha256: 'e81ab0a741e21c7e67fef91474fbc8af6e00bbdad55601d3637c943b58bfc0aa' },
   { file: 'polynomial.authored-request.json', bytes: 1425, sha256: 'e03e88358163c3b9dbf10644af97fd61cd3fbbb5f97be17b4dbfdbb44356332c' },
-  { file: 'polynomial.owned-section.json', bytes: 29713, sha256: 'fed476d35708334073dfe85d564af4813dad144b42f212bf974201c9315cd2c0' },
+  { file: 'polynomial.owned-section.json', bytes: 29710, sha256: '7589b67745c11bc2d80f18da9a069e3d0173b6ed99b0095a7528578c1b0a3dcc' },
   { file: 'polynomial.surface-uv.dimensionless-sidecar.json', bytes: 310, sha256: 'd303318d3f1d8597afc61891e7bfc72c92af4f28e3deb892c47d2dd1ad37d676' },
   { file: 'polynomial.plane-uv.dimensionless-sidecar.json', bytes: 290, sha256: 'cb271feaa6557dc8136e7753f1e4e9770662a6486ac6a0ad5f637dd6e98b22fc' },
 ];
