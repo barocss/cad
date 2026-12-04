@@ -363,3 +363,45 @@ test('a 0.1 mm end cap blocks the specified passage after exact STEP reimport', 
     assert.equal(limited.mountingHoles[0].passage.status, 'not-requested');
   }
 });
+
+test('PCB enclosure fit distinguishes buried solid, crossing, flush and cavity after native reopen', async () => {
+  const seed = loadDoc('enclosure-ref-v1.bcad');
+  const spec = loadFitSpec('enclosure-fit-passage.fit.json');
+  const manifest = loadManifest();
+  const probe: StudioDoc = {
+    format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {},
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [2, 2] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 1 },
+    ],
+    outputs: { b1: { node: 1, side: 'solid' } }, nextId: 2,
+  };
+
+  for (const [z, status, gap, label] of [
+    [0.5, 'overlap', 0.5, 'FIT FAIL'],
+    [1.5, 'overlap', 0, 'FIT FAIL'],
+    [2, 'touching', 0, 'FIT PASS'],
+    [2.25, 'clear', 0.25, 'FIT PASS'],
+  ] as const) {
+    const doc: StudioDoc = {
+      ...seed, instances: [...seed.instances!, {
+        id: 'fit_probe', name: 'Fit Probe', doc: probe, position: [20, 20, z], rotation: [0, 0, 0],
+      }],
+    };
+    const reopened = await readStudioWorkingCopy(encodeStudioFile(doc));
+    assert.ok(!('error' in reopened));
+    const floorIntersection = 4 * Math.max(0, Math.min(2, z + 1) - Math.max(0, z));
+    for (const input of [doc, reopened.doc]) {
+      const before = structuredClone(input);
+      const report = checkPcbEnclosureFit(input, evaluateStepAssemblyBodies(input), spec, manifest);
+      const pair = report.assemblyPairs.find(row => row.aPath === 'fit_probe' && row.bPath === 'enc_base');
+      assert.ok(pair);
+      assert.equal(pair.status, status, `probe Z=${z}: ${pair.reason}`);
+      assert.ok(Math.abs(pair.overlapVolumeMM3! - floorIntersection) < 1e-8);
+      assert.ok(Math.abs(pair.meshClearanceMM - gap) < 1e-5);
+      assert.equal(report.fitLabel, label);
+      assert.equal(report.summary.holesPass, 4);
+      assert.deepEqual(input, before);
+    }
+  }
+});

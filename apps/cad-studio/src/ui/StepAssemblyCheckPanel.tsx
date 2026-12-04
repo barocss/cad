@@ -663,6 +663,11 @@ export function StepAssemblyCheckPanel({
                   {fitReport.summary.clashes} clash · {fitReport.summary.touching} touching · {fitReport.summary.untestedPairs} untested
                 </b>
               </div>
+              {fitReport.assemblyPairs.filter(pair => pair.status === 'overlap').map(pair => (
+                <div key={JSON.stringify([pair.aPath, pair.bPath])} className="small" data-testid="pcb-fit-clash-pair">
+                  <b>{pair.aName} ↔ {pair.bName}</b> · {pair.reason}
+                </div>
+              ))}
               {fitReport.untestedReasons.map((msg, idx) => (
                 <div key={idx} className="muted small" data-testid="pcb-fit-untested-reason">{msg}</div>
               ))}
