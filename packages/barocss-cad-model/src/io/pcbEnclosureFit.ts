@@ -30,7 +30,7 @@ import { brepEnclosingBounds } from '@barocss/cad/brep';
 import { applyMat3 } from '../util/rotation';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
-import { boundsOf } from '../engine/bounds';
+import { boundsOf, nativeBoundsOf } from '../engine/bounds';
 import type { DisplayMesh } from '../engine/mesh';
 import { bodiesWithin } from '../engine/occurrences';
 import { placedBase } from '../engine/placedDoc';
@@ -1678,24 +1678,12 @@ export function checkPcbEnclosureFit(
         });
         continue;
       }
-      const bA = pcbD.occurrence.worldBoundsMM;
-      const bB = encD.occurrence.worldBoundsMM;
-      if (!bA || !bB || !aabbOverlaps(bA, bB, 1e-4)) {
-        const gap = bA && bB ? minMeshClearanceBetweenBodies(pcbD.bodies, encD.bodies) : Infinity;
-        assemblyPairs.push({
-          aPath: pcbD.occurrence.path,
-          aName: pcbD.occurrence.name,
-          bPath: encD.occurrence.path,
-          bName: encD.occurrence.name,
-          status: 'clear',
-          meshClearanceMM: gap,
-          overlapVolumeMM3: 0,
-          reason: `Clear (${gap.toFixed(2)} mm)`,
-        });
-        continue;
-      }
+      const bA = nativeBoundsOf(pcbD.bodies);
+      const bB = nativeBoundsOf(encD.bodies);
       const gap = minMeshClearanceBetweenBodies(pcbD.bodies, encD.bodies);
-      if (gap > 1e-4) {
+      // Only enclosing native bounds can exclude solid overlap here. Positive distance
+      // between display surfaces also occurs when one solid is buried inside another.
+      if (bA.basis === 'native' && bB.basis === 'native' && !aabbOverlaps(bA, bB, 1e-4)) {
         assemblyPairs.push({
           aPath: pcbD.occurrence.path,
           aName: pcbD.occurrence.name,
@@ -1718,7 +1706,7 @@ export function checkPcbEnclosureFit(
           status: 'untested',
           meshClearanceMM: gap,
           overlapVolumeMM3: null,
-          reason: 'Untested (미검사): exact B-rep unavailable to distinguish flush contact from solid overlap.',
+          reason: 'Untested (미검사): exact B-rep intersection could not verify this pair.',
         });
         continue;
       }
@@ -1735,15 +1723,16 @@ export function checkPcbEnclosureFit(
           reason: `Solid overlap ${info.volumeMM3.toFixed(2)} mm³`,
         });
       } else {
+        const clear = gap > 1e-4;
         assemblyPairs.push({
           aPath: pcbD.occurrence.path,
           aName: pcbD.occurrence.name,
           bPath: encD.occurrence.path,
           bName: encD.occurrence.name,
-          status: 'touching',
+          status: clear ? 'clear' : 'touching',
           meshClearanceMM: gap,
           overlapVolumeMM3: 0,
-          reason: 'Flush seating contact (0.00 mm³ overlap)',
+          reason: clear ? `Clear (${gap.toFixed(2)} mm)` : 'Flush seating contact (0.00 mm³ overlap)',
         });
       }
     }
