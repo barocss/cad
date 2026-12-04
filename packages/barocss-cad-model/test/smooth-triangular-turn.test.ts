@@ -505,8 +505,12 @@ function verifyGenericPolygonLoft(doc: StudioDoc, points: [number, number][], la
   // Four-point Gauss-Legendre cross-sectional integration is independent of the
   // kernel's B-rep surface integral. Each side is straight along U; between
   // authored stations both rail coordinates are cubic in the linear height.
-  const sites = [0.06943184420297371, 0.33000947820757187, 0.6699905217924281, 0.9305681557970262];
-  const weights = [0.17392742256872693, 0.32607257743127307, 0.32607257743127307, 0.17392742256872693];
+  const outerSite = Math.sqrt((3 + 2 * Math.sqrt(6 / 5)) / 7);
+  const innerSite = Math.sqrt((3 - 2 * Math.sqrt(6 / 5)) / 7);
+  const sites = [-outerSite, -innerSite, innerSite, outerSite].map(x => (1 + x) / 2);
+  const outerWeight = (18 - Math.sqrt(30)) / 72;
+  const innerWeight = (18 + Math.sqrt(30)) / 72;
+  const weights = [outerWeight, innerWeight, innerWeight, outerWeight];
   let volume = 0;
   for (let k = 0; k < last; k++) {
     for (let j = 0; j < sites.length; j++) volume += (40 / last) * weights[j] * signedArea(slice((k + sites[j]) / last));
