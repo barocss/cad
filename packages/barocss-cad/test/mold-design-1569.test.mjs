@@ -138,3 +138,24 @@ test('#1569 designMoldCoolingChannels computes turbulent flow, Ballman-Shusman c
   assert.equal(slowFlow.isTurbulentFlow, false);
   assert.ok(slowFlow.warnings.length >= 2);
 });
+
+test('#1569 compensated surface areas match the returned anisotropic meshes', () => {
+  const mesh = makeDraftedBoxMesh(20, 18, 20);
+  const result = splitCoreCavityMesh(mesh, { shrinkageFactor: [0.02, 0.01, 0.015] });
+  // The bottom's original 1600 mm² must not be reported for the larger surface patch.
+  assert.equal(result.analysis.coreAreaMM2, 1600);
+  assert.ok(Math.abs(result.coreMesh.areaMM2 - 1648.32) < 0.001);
+  for (const half of [result.coreMesh, result.cavityMesh]) {
+    let sum = 0;
+    for (let i = 0; i < half.indices.length; i += 3) {
+      const a = half.indices[i] * 3, b = half.indices[i + 1] * 3, c = half.indices[i + 2] * 3;
+      const p = half.positions;
+      const x = p[b] - p[a], y = p[b + 1] - p[a + 1], z = p[b + 2] - p[a + 2];
+      const u = p[c] - p[a], v = p[c + 1] - p[a + 1], w = p[c + 2] - p[a + 2];
+      sum += Math.hypot(y * w - z * v, z * u - x * w, x * v - y * u) / 2;
+    }
+    assert.ok(Math.abs(half.areaMM2 - sum) < 1e-6);
+  }
+  assert.equal(result.representation, 'surface-preview');
+  assert.throws(() => splitCoreCavityMesh(mesh, { shrinkageFactor: -1 }), /shrinkage/);
+});

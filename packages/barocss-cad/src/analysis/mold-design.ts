@@ -92,12 +92,16 @@ export interface MoldHalfMesh {
   readonly positions: Float32Array;
   readonly indices: Uint32Array;
   readonly triangleCount: number;
+  /** Area of the returned compensated surface triangles. */
   readonly areaMM2: number;
 }
 
 export interface MoldCoreCavitySplitResult {
+  /** Classified source-surface patches; no closed tool solids or machined geometry. */
+  readonly representation: 'surface-preview';
   readonly pullDirection: MoldVec3;
   readonly shrinkageApplied: MoldVec3;
+  /** Parting coordinate in original part space, before anisotropic compensation. */
   readonly partingPlanePullCoordMM: number;
   readonly moldBlockBoundsMM: readonly [MoldVec3, MoldVec3];
   readonly cavityMesh: MoldHalfMesh;
@@ -690,6 +694,9 @@ export function splitCoreCavityMesh(
   const shrink: MoldVec3 = typeof rawShrink === 'number'
     ? [rawShrink, rawShrink, rawShrink]
     : rawShrink;
+  if (![shrink[0], shrink[1], shrink[2]].every(v => Number.isFinite(v) && v > -1)) {
+    throw new RangeError('Mold shrinkage compensation requires three finite factors greater than -1');
+  }
   const steelMargin = Math.max(5, options.steelMarginMM ?? 25);
 
   const pos = mesh.positions;
@@ -736,30 +743,24 @@ export function splitCoreCavityMesh(
 
   const cavityTris: number[] = [];
   const coreTris: number[] = [];
-  let cavityArea = 0;
-  let coreArea = 0;
 
   for (const tr of analysis.triangles) {
     if (tr.side === 'cavity') {
       cavityTris.push(tr.triangleIndex);
-      cavityArea += tr.areaMM2;
     } else if (tr.side === 'core') {
       coreTris.push(tr.triangleIndex);
-      coreArea += tr.areaMM2;
     } else {
       // Assign vertical / undercut faces to the half determined by centroid vs parting plane
       const h = dot3(tr.centroid, pull);
       if (h >= partingPullCoord) {
         cavityTris.push(tr.triangleIndex);
-        cavityArea += tr.areaMM2;
       } else {
         coreTris.push(tr.triangleIndex);
-        coreArea += tr.areaMM2;
       }
     }
   }
 
-  const buildCompactHalf = (tris: readonly number[], area: number): MoldHalfMesh => {
+  const buildCompactHalf = (tris: readonly number[]): MoldHalfMesh => {
     const remap = new Map<number, number>();
     const outPos: number[] = [];
     const outIdx = new Uint32Array(tris.length * 3);
@@ -776,15 +777,23 @@ export function splitCoreCavityMesh(
         outIdx[k * 3 + c] = mapped;
       }
     }
+    const positions = Float32Array.from(outPos);
+    let areaMM2 = 0;
+    for (let i = 0; i < outIdx.length; i += 3) {
+      const a = getVert(positions, outIdx[i]), b = getVert(positions, outIdx[i + 1]), c = getVert(positions, outIdx[i + 2]);
+      const n = cross3(sub3(b, a), sub3(c, a));
+      areaMM2 += Math.hypot(...n) / 2;
+    }
     return {
-      positions: Float32Array.from(outPos),
+      positions,
       indices: outIdx,
       triangleCount: tris.length,
-      areaMM2: area,
+      areaMM2,
     };
   };
 
   return {
+    representation: 'surface-preview',
     pullDirection: pull,
     shrinkageApplied: shrink,
     partingPlanePullCoordMM: partingPullCoord,
@@ -792,8 +801,8 @@ export function splitCoreCavityMesh(
       [sMinX - steelMargin, sMinY - steelMargin, sMinZ - steelMargin],
       [sMaxX + steelMargin, sMaxY + steelMargin, sMaxZ + steelMargin],
     ],
-    cavityMesh: buildCompactHalf(cavityTris, cavityArea),
-    coreMesh: buildCompactHalf(coreTris, coreArea),
+    cavityMesh: buildCompactHalf(cavityTris),
+    coreMesh: buildCompactHalf(coreTris),
     analysis,
   };
 }
