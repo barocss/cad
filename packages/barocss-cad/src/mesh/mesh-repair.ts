@@ -16,6 +16,7 @@
 // the triangles' boxes and reported with where they are; repair does not fix them (D46).
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { weldVertices } from './facet-brep.js';
+import { triangleArea2 } from './facet-patch.js';
 import { meshBrepError } from './mesh-brep.js';
 import type { Point } from '../types.js';
 import { cross as crossP, unit as normalize } from '../core/vec3.js';
@@ -86,7 +87,8 @@ function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null
   const nv = P.length / 3, T: number[] = [], seen = new Map<number, number[]>();
   for (let t = 0; t < count; t++) {
     const a = remap[indices ? indices[3 * t] : 3 * t], b = remap[indices ? indices[3 * t + 1] : 3 * t + 1], c = remap[indices ? indices[3 * t + 2] : 3 * t + 2];
-    if (a === b || b === c || a === c || !(area2(P, a, b, c) > weld * weld)) { counts.degenerate++; if (s.degenerate !== false) continue; }
+    // Compare twice the area (mm²) to the squared weld length, matching facet import.
+    if (a === b || b === c || a === c || !(triangleArea2(P, a, b, c) > weld * weld)) { counts.degenerate++; if (s.degenerate !== false) continue; }
     // (The same three corners, either winding: one is kept.)
     const lo = Math.min(a, b, c), hi = Math.max(a, b, c), mid = a + b + c - lo - hi, key = lo * nv + mid, list = seen.get(key);
     if (list?.includes(hi)) { counts.duplicates++; if (s.degenerate !== false) continue; }
