@@ -126,7 +126,8 @@ export function tryBuildLocalSetbackSolid(
     }
     const rs = here.map(e => radiusOf(e.id));
     const minR = Math.min(...rs), maxR = Math.max(...rs);
-    if (here.length >= 4 || maxR - minR > 1e-6) anyQualifies = true;
+    const hasCustomSetback = options.setbackFactor !== undefined || (options.edgeSetbacks !== undefined && Object.keys(options.edgeSetbacks).length > 0);
+    if (here.length >= 4 || maxR - minR > 1e-6 || hasCustomSetback) anyQualifies = true;
     vertexStarsInput.push({ vertexId: vId, edges: here, convex: cs[0] });
   }
 
@@ -170,7 +171,10 @@ export function tryBuildLocalSetbackSolid(
   // Build corner stars and free planar ends.
   const rawStars: CornerStar[] = [];
   for (const si of vertexStarsInput) {
-    const star = buildCornerStar(body, si.vertexId, si.edges.map(e => stripsByEdgeId.get(e.id)!), ctx);
+    const star = buildCornerStar(body, si.vertexId, si.edges.map(e => stripsByEdgeId.get(e.id)!), ctx, {
+      ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
+      ...(options.edgeSetbacks ? { edgeSetbacks: options.edgeSetbacks } : {}),
+    });
     if (!star) {
       const pt = body.vertices.find(v => v.id === si.vertexId)!.point;
       setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', `corner at (${pt.map(x => +x.toFixed(3)).join(', ')}) has unselected faces breaking the cyclic planar star`, {
@@ -351,10 +355,10 @@ export function tryBuildLocalSetbackSolid(
     const patchId = `${id}.corner${stars.length > 1 ? `#${idx + 1}` : ''}`;
     const orthogonal = N === 3 && star.convex && star.arms.every((arm, i) =>
       Math.abs(dot(arm.nCurr, star.arms[(i + 1) % N].nCurr)) <= 1e-10);
-    // On a convex or concave four-arm star each minor cylinder arc interpolates
-    // between the sector normals. Positive components keep the local slopes finite.
-    const fourArmGraph = N === 4 && star.arms.every(arm => dot(arm.nCurr, star.avgNormal) > 0.125);
-    const graph = orthogonal || fourArmGraph ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID) : undefined;
+    // On a convex or concave N-arm (N >= 4) star each minor cylinder arc interpolates
+    // between the sector normals. Positive hemisphere components keep local slopes finite.
+    const multiArmGraph = N >= 4 && star.arms.every(arm => dot(arm.nCurr, star.avgNormal) > 0.125);
+    const graph = orthogonal || multiArmGraph ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID) : undefined;
     const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal);
     const project = (p: Point) => projectPointToSurface(patchSurface, p, graph?.parametersOf(p));
 
