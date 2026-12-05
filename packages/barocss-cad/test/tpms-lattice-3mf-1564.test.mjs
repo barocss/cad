@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   evaluateTpmsField,
   generateTpmsLatticeMesh,
+  diagnoseMesh,
   analyzeAmPrintability,
   build3mfModelXml,
   build3mfPackageFiles,
@@ -154,4 +155,18 @@ test('#1564 reports detached gyroid fragments independently of the overhang scor
   assert.equal(refined.indexedComponentCount, 1);
   assert.equal(refined.connectivity, 'single-indexed-component');
   assert.ok(coarse.printabilityScore > 0);
+});
+
+test('#1564 refined gyroid keeps valid small facets after export rounding', () => {
+  const mesh = generateTpmsLatticeMesh({
+    kind: 'gyroid', mode: 'sheet', bounds: [0, 0, 0, 20, 20, 20],
+    cellSizeMM: 10, isoThreshold: 0.45, resolution: [32, 32, 32],
+  });
+  // Match default 3MF coordinate rounding and STL Float32 corners; no tolerance override.
+  const positions = Float32Array.from(mesh.positions, x => Number(x.toFixed(4)));
+  const report = diagnoseMesh(positions, mesh.indices);
+  assert.deepEqual(
+    [report.welded, report.degenerate, report.holes.length, report.pieces, report.closed],
+    [0, 0, 0, 1, true],
+  );
 });
