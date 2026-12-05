@@ -903,3 +903,23 @@ export {
   type GcsResidual2,
   type GcsSolveResult2,
 } from './sketch/gcs-2d.js';
+export {
+  rotateVecByQuat,
+  transformPointByPose,
+  transformDirByPose,
+  poseToMatrix4,
+  decomposeAssemblyComponents,
+  solveAssemblyMates3D,
+  type Quat4,
+  type RigidPose3D,
+  type AssemblyBody3D,
+  type MateOrientation3D,
+  type AssemblyMate3D,
+  type AssemblyDragTarget3D,
+  type AssemblySystem3D,
+  type AssemblySolveOptions3D,
+  type AssemblySolveStatus3D,
+  type AssemblyResidual3D,
+  type SolvedAssemblyBody3D,
+  type AssemblySolveResult3D,
+} from './document/assembly-mate-solver.js';
