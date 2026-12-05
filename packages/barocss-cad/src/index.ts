@@ -1101,6 +1101,7 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
+
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1141,6 +1142,7 @@ export {
   type DirectMoveFaceSpec,
   type DirectModelingResult,
 } from './features/direct-modeling.js';
+
 export {
   analyzeCurveContinuity,
   matchCurveContinuity,
@@ -1169,6 +1171,35 @@ export {
   type SurfaceFairingOptions,
   type SurfaceFairingResult,
 } from './nurbs/surfaces/class-a-surfacing.js';
+export {
+  buildAssemblyHlodTree,
+  evaluateAssemblyStreamingFrame,
+  AssemblyStreamingCache,
+  raycastAssemblyHlod,
+  queryAssemblyBox,
+  type StreamVec3,
+  type StreamAabb3,
+  type LodLevel,
+  type StreamingPartDefinition,
+  type StreamingInstanceSpec,
+  type HlodBuildOptions,
+  type HlodClusterProxy,
+  type AssemblyHlodNode,
+  type AssemblyHlodTree,
+  type ResolvedPartDefinition,
+  type StreamingCameraState,
+  type StreamingFrameOptions,
+  type VisibleInstanceEntry,
+  type VisibleHlodClusterEntry,
+  type InstancedDrawBatch,
+  type StreamingFrameResult,
+  type StreamingChunkRequest,
+  type StreamingCacheOptions,
+  type StreamingStepPlan,
+  type StreamingCacheStats,
+  type AssemblyRaycastHit,
+} from './document/assembly-streaming-hlod.js';
+
 export {
   subdivideSemiSharpCage,
   subdToNurbsBridge,
