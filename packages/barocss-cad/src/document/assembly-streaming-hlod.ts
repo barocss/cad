@@ -1128,33 +1128,33 @@ export class AssemblyStreamingCache {
 // ---- 4. O(log N) BVH Raycast Picking & 3D Section-Box Queries ----
 
 function rayIntersectsAabb(
-  orig: StreamVec3,
-  invDir: StreamVec3,
-  b: StreamAabb3,
-  tMaxLimit: number,
+  origin: StreamVec3,
+  direction: StreamVec3,
+  bounds: StreamAabb3,
+  maxDistanceMM: number,
 ): { readonly tEnter: number; readonly tExit: number } | null {
-  const tx1 = (b[0] - orig[0]) * invDir[0];
-  const tx2 = (b[3] - orig[0]) * invDir[0];
-  let tMin = Math.min(tx1, tx2);
-  let tMax = Math.max(tx1, tx2);
-
-  const ty1 = (b[1] - orig[1]) * invDir[1];
-  const ty2 = (b[4] - orig[1]) * invDir[1];
-  tMin = Math.max(tMin, Math.min(ty1, ty2));
-  tMax = Math.min(tMax, Math.max(ty1, ty2));
-
-  const tz1 = (b[2] - orig[2]) * invDir[2];
-  const tz2 = (b[5] - orig[2]) * invDir[2];
-  tMin = Math.max(tMin, Math.min(tz1, tz2));
-  tMax = Math.min(tMax, Math.max(tz1, tz2));
-
-  if (tMax < Math.max(0, tMin) || tMin > tMaxLimit) return null;
-  return { tEnter: Math.max(0, tMin), tExit: tMax };
+  let enter = 0;
+  let exit = Infinity;
+  for (let axis = 0; axis < 3; axis++) {
+    const o = origin[axis], d = direction[axis];
+    const lo = bounds[axis], hi = bounds[axis + 3];
+    if (d === 0) {
+      // In a closed parallel slab, this axis does not constrain the ray interval.
+      if (o < lo || o > hi) return null;
+      continue;
+    }
+    const a = (lo - o) / d, b = (hi - o) / d;
+    enter = Math.max(enter, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (enter > exit || enter > maxDistanceMM) return null;
+  }
+  return Number.isFinite(enter) ? { tEnter: enter, tExit: exit } : null;
 }
 
 /**
- * Performs an O(log N) slab-method raycast against the assembly BVH, returning intersected
- * part instances sorted nearest-first along the ray.
+ * Traverses the assembly BVH against closed instance AABBs and sorts candidates nearest-first.
+ * Distances are mm; maxDistanceMM limits entry, not the returned exit. This is broad-phase,
+ * not exact surface picking. Invalid or zero directions produce no hits.
  */
 export function raycastAssemblyHlod(
   tree: AssemblyHlodTree,
@@ -1162,25 +1162,26 @@ export function raycastAssemblyHlod(
   direction: StreamVec3,
   maxDistanceMM = Infinity,
 ): readonly AssemblyRaycastHit[] {
-  if (tree.nodes.length === 0) return [];
-  const dir = norm3(direction);
-  const invDir: StreamVec3 = [
-    Math.abs(dir[0]) > 1e-12 ? 1 / dir[0] : 1e12,
-    Math.abs(dir[1]) > 1e-12 ? 1 / dir[1] : 1e12,
-    Math.abs(dir[2]) > 1e-12 ? 1 / dir[2] : 1e12,
-  ];
+  if (tree.nodes.length === 0 || !origin.every(Number.isFinite) ||
+      !direction.every(Number.isFinite) || !(maxDistanceMM >= 0)) return [];
+  const scale = Math.max(Math.abs(direction[0]), Math.abs(direction[1]), Math.abs(direction[2]));
+  if (scale === 0) return [];
+  // Scale first so valid very large or very small direction magnitudes do not distort distance.
+  const x = direction[0] / scale, y = direction[1] / scale, z = direction[2] / scale;
+  const length = Math.hypot(x, y, z);
+  const dir: StreamVec3 = [x / length, y / length, z / length];
 
   const hits: AssemblyRaycastHit[] = [];
   const stack: number[] = [0];
 
   while (stack.length > 0) {
     const node = tree.nodes[stack.pop()!];
-    if (!rayIntersectsAabb(origin, invDir, node.bounds, maxDistanceMM)) continue;
+    if (!rayIntersectsAabb(origin, dir, node.bounds, maxDistanceMM)) continue;
     if (node.isLeaf) {
       for (let k = node.instanceStart; k < node.instanceStart + node.instanceCount; k++) {
         const instIdx = tree.orderedInstanceIndices[k];
         const inst = tree.instances[instIdx];
-        const hit = rayIntersectsAabb(origin, invDir, inst.bounds, maxDistanceMM);
+        const hit = rayIntersectsAabb(origin, dir, inst.bounds, maxDistanceMM);
         if (hit) {
           hits.push({
             instanceIndex: instIdx,
