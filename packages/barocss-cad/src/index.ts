@@ -996,3 +996,23 @@ export {
   type ThreeMfBuildOptions,
   type ThreeMfPackageFiles,
 } from './mesh/tpms-lattice-3mf.js';
+export {
+  DFM_MATERIALS,
+  estimateCncCost,
+  estimateSheetMetalCost,
+  estimateInjectionMoldingCost,
+  estimateAdditiveCost,
+  compareManufacturingProcesses,
+  type ManufacturingProcessKind,
+  type DfmMaterialId,
+  type DfmMaterialSpec,
+  type DfmCncDrivers,
+  type DfmSheetMetalDrivers,
+  type DfmInjectionMoldDrivers,
+  type DfmAdditiveDrivers,
+  type DfmPartCostInput,
+  type DfmCostDriverItem,
+  type ManufacturingCostEstimate,
+  type ProcessCrossoverPoint,
+  type ProcessComparisonResult,
+} from './analysis/dfm-cost-estimator.js';
