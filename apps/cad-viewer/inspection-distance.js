@@ -59,3 +59,29 @@ export function measureInspectedDistance(viewer, source, inspection, firstInput)
   const result = viewer.measureNativePoints(firstInput, point.input);
   return { point, result };
 }
+
+/**
+ * Tests whether a projected 3D measurement pin is occluded by a closer visible surface
+ * along the camera ray at `(projected.xCss, projected.yCss)`.
+ */
+export function isProjectedPointOccluded(viewer, projected) {
+  if (!viewer || !projected || typeof viewer.pick !== 'function') return false;
+  const { xCss, yCss, displayPositionScene } = projected;
+  if (!Number.isFinite(xCss) || !Number.isFinite(yCss) || !Array.isArray(displayPositionScene)) return false;
+  const camera = viewer.getState?.()?.camera;
+  if (!camera || !Array.isArray(camera.eye)) return false;
+  const pointDist = Math.hypot(
+    displayPositionScene[0] - camera.eye[0],
+    displayPositionScene[1] - camera.eye[1],
+    displayPositionScene[2] - camera.eye[2],
+  );
+  if (!Number.isFinite(pointDist) || pointDist <= 0) return false;
+  try {
+    const hit = viewer.pick(xCss, yCss);
+    if (!hit || !Number.isFinite(hit.distanceScene)) return false;
+    const bias = Math.max(1e-3, pointDist * 2e-3);
+    return hit.distanceScene < pointDist - bias;
+  } catch {
+    return false;
+  }
+}

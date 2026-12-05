@@ -6,7 +6,7 @@ import { createReviewFile, readReviewFile, ReviewSourceMismatchError, REVIEW_FIL
 import { addNamedReview, renameNamedReview, removeNamedReview, getNamedReview, namedReviewCandidate } from './named-reviews.js';
 import { inspectDocumentPoint } from './native-inspection.js';
 import { inspectDocumentGeometry, geometryInspectionDefaults } from './geometry-inspection.js';
-import { prepareInspectedDistancePoint, measureInspectedDistance } from './inspection-distance.js';
+import { prepareInspectedDistancePoint, measureInspectedDistance, isProjectedPointOccluded } from './inspection-distance.js';
 import { handleCameraKey } from './keyboard-controls.js';
 import { prepareAssemblyPoint, retainVisibleAssemblyPoints, measureAssemblyPointPair } from './assembly-points.js';
 
@@ -110,11 +110,16 @@ export function createViewerController({ canvas, stage, onChange }) {
     const overlay = { width: rect.width, height: rect.height, points: [] };
     if (!viewer) return overlay;
     measurement.points.forEach((point, index) => {
-      // Projection is a display annotation. It does not test occlusion or change the framebuffer.
       try {
         const projected = viewer.projectNativePoint(point.input);
-        if (projected) overlay.points.push({ label: index === 0 ? 'A' : 'B',
-          xCss: projected.xCss, yCss: projected.yCss });
+        if (projected) {
+          overlay.points.push({
+            label: index === 0 ? 'A' : 'B',
+            xCss: projected.xCss,
+            yCss: projected.yCss,
+            occluded: isProjectedPointOccluded(viewer, projected),
+          });
+        }
       } catch { /* A lost GPU context can make a display annotation unavailable. */ }
     });
     return overlay;
