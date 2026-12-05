@@ -923,3 +923,18 @@ export {
   type SolvedAssemblyBody3D,
   type AssemblySolveResult3D,
 } from './document/assembly-mate-solver.js';
+export {
+  recommendedCornerReliefSize,
+  generateCornerRelief,
+  applyCornerReliefsToLoop,
+  nestSheetParts2D,
+  type XY2D,
+  type CornerReliefStyle,
+  type CornerReliefSpec,
+  type CornerReliefGeometry,
+  type NestPart2D,
+  type NestSheetSpec,
+  type NestedPartPlacement,
+  type NestedSheetSummary,
+  type NestResult2D,
+} from './frame-sheet/sheet-nesting-relief.js';
