@@ -1,0 +1,727 @@
+// 2D Geometric Constraint Solver (GCS) — #1546.
+//
+// Provides analytic-Jacobian Levenberg-Marquardt solving across 19 standard CAD 2D sketch
+// constraints (lines, points, circles, tangency, symmetry, midpoint, angle), connected-component
+// graph decomposition, soft-drag interactive solving, and DOF / redundant / conflicting diagnostics.
+
+export interface GcsPoint2 {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly fixed?: boolean;
+}
+
+export interface GcsLine2 {
+  readonly id: string;
+  readonly startPointId: string;
+  readonly endPointId: string;
+}
+
+export interface GcsCircle2 {
+  readonly id: string;
+  readonly centerPointId: string;
+  readonly radius: number;
+  readonly fixedRadius?: boolean;
+}
+
+export type GcsConstraint2 =
+  | { readonly id: string; readonly kind: 'fixed'; readonly pointId: string; readonly x: number; readonly y: number }
+  | { readonly id: string; readonly kind: 'coincident'; readonly pointA: string; readonly pointB: string }
+  | { readonly id: string; readonly kind: 'horizontal'; readonly lineId: string }
+  | { readonly id: string; readonly kind: 'vertical'; readonly lineId: string }
+  | { readonly id: string; readonly kind: 'distance'; readonly pointA: string; readonly pointB: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'length'; readonly lineId: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'equal-length'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'parallel'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'perpendicular'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'angle'; readonly lineA: string; readonly lineB: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'point-on-line'; readonly pointId: string; readonly lineId: string }
+  | { readonly id: string; readonly kind: 'midpoint'; readonly pointId: string; readonly lineId: string }
+  | { readonly id: string; readonly kind: 'symmetric'; readonly pointA: string; readonly pointB: string; readonly axisLineId: string }
+  | { readonly id: string; readonly kind: 'point-on-circle'; readonly pointId: string; readonly circleId: string }
+  | { readonly id: string; readonly kind: 'concentric'; readonly circleA: string; readonly circleB: string }
+  | { readonly id: string; readonly kind: 'radius'; readonly circleId: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'equal-radius'; readonly circleA: string; readonly circleB: string }
+  | { readonly id: string; readonly kind: 'tangent-line-circle'; readonly lineId: string; readonly circleId: string }
+  | { readonly id: string; readonly kind: 'tangent-circle-circle'; readonly circleA: string; readonly circleB: string; readonly mode?: 'external' | 'internal' };
+
+export interface GcsDragTarget2 {
+  readonly pointId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly weight?: number;
+}
+
+export interface GcsSketch2 {
+  readonly points: readonly GcsPoint2[];
+  readonly lines?: readonly GcsLine2[];
+  readonly circles?: readonly GcsCircle2[];
+  readonly constraints: readonly GcsConstraint2[];
+}
+
+export interface GcsSolveOptions2 {
+  readonly tolerance?: number;
+  readonly maxIterations?: number;
+  readonly drag?: readonly GcsDragTarget2[];
+}
+
+export type GcsSolveStatus2 = 'fully-constrained' | 'under-constrained' | 'over-constrained' | 'conflicting';
+
+export interface GcsResidual2 {
+  readonly constraintId: string;
+  readonly component: string;
+  readonly value: number;
+}
+
+export interface GcsSolveResult2 {
+  readonly converged: boolean;
+  readonly status: GcsSolveStatus2;
+  readonly points: readonly GcsPoint2[];
+  readonly circles: readonly GcsCircle2[];
+  readonly dof: number;
+  readonly rank: number;
+  readonly unknownCount: number;
+  readonly componentCount: number;
+  readonly iterations: number;
+  readonly maxResidual: number;
+  readonly residuals: readonly GcsResidual2[];
+  readonly redundantConstraintIds: readonly string[];
+  readonly conflictingConstraintIds: readonly string[];
+  readonly underConstrainedPointIds: readonly string[];
+}
+
+function wrapAngle(a: number): number {
+  const w = Math.atan2(Math.sin(a), Math.cos(a));
+  return w === -Math.PI ? Math.PI : w;
+}
+
+/** Column-pivoted Householder QR returning rank and pivot order for rank/redundancy analysis. */
+function qrRank(rows: readonly (readonly number[])[], cols: number, relTol = 1e-9): { rank: number; order: number[] } {
+  const m = rows.length;
+  const order = Array.from({ length: cols }, (_, i) => i);
+  if (m === 0 || cols === 0) return { rank: 0, order };
+  const a = rows.map(r => r.slice());
+  const diags: number[] = [];
+  const lim = Math.min(m, cols);
+  for (let k = 0; k < lim; k++) {
+    let piv = k, best = -1;
+    for (let j = k; j < cols; j++) {
+      let s = 0;
+      for (let i = k; i < m; i++) s += a[i][j] * a[i][j];
+      if (s > best) { best = s; piv = j; }
+    }
+    if (piv !== k) {
+      for (let i = 0; i < m; i++) { const t = a[i][k]; a[i][k] = a[i][piv]; a[i][piv] = t; }
+      const to = order[k]; order[k] = order[piv]; order[piv] = to;
+    }
+    let norm2 = 0;
+    for (let i = k; i < m; i++) norm2 += a[i][k] * a[i][k];
+    const norm = Math.sqrt(norm2);
+    if (norm === 0) { diags.push(0); continue; }
+    const alpha = a[k][k] >= 0 ? -norm : norm;
+    const v = new Float64Array(m - k);
+    for (let i = k; i < m; i++) v[i - k] = a[i][k];
+    v[0] -= alpha;
+    let v2 = 0;
+    for (let i = 0; i < v.length; i++) v2 += v[i] * v[i];
+    const invV2 = v2 > 0 ? 2 / v2 : 0;
+    for (let j = k; j < cols; j++) {
+      let d = 0;
+      for (let i = 0; i < v.length; i++) d += v[i] * a[k + i][j];
+      const f = d * invV2;
+      for (let i = 0; i < v.length; i++) a[k + i][j] -= f * v[i];
+    }
+    a[k][k] = alpha;
+    for (let i = k + 1; i < m; i++) a[i][k] = 0;
+    diags.push(Math.abs(alpha));
+  }
+  let maxD = 1;
+  for (let i = 0; i < diags.length; i++) if (diags[i] > maxD) maxD = diags[i];
+  const thresh = maxD * relTol;
+  let rank = 0;
+  for (let i = 0; i < diags.length; i++) if (diags[i] > thresh) rank++;
+  return { rank, order };
+}
+
+/** Solves symmetric positive-definite or general dense linear system A x = b via Gaussian elimination with partial pivoting. */
+function solveDense(A: Float64Array[], b: Float64Array, n: number): Float64Array | null {
+  const M = A.map(row => row.slice());
+  const rhs = b.slice();
+  for (let c = 0; c < n; c++) {
+    let piv = c, best = Math.abs(M[c][c]);
+    for (let r = c + 1; r < n; r++) {
+      const v = Math.abs(M[r][c]);
+      if (v > best) { best = v; piv = r; }
+    }
+    if (!(best > 1e-30)) return null;
+    if (piv !== c) {
+      const tmp = M[c]; M[c] = M[piv]; M[piv] = tmp;
+      const tb = rhs[c]; rhs[c] = rhs[piv]; rhs[piv] = tb;
+    }
+    const mc = M[c], diag = mc[c], rc = rhs[c];
+    for (let r = c + 1; r < n; r++) {
+      const mr = M[r], f = mr[c] / diag;
+      if (f === 0) continue;
+      for (let k = c + 1; k < n; k++) mr[k] -= f * mc[k];
+      rhs[r] -= f * rc;
+    }
+  }
+  const x = new Float64Array(n);
+  for (let r = n - 1; r >= 0; r--) {
+    const mr = M[r];
+    let s = rhs[r];
+    for (let k = r + 1; k < n; k++) s -= mr[k] * x[k];
+    x[r] = s / mr[r];
+    if (!Number.isFinite(x[r])) return null;
+  }
+  return x;
+}
+
+interface VarLayout {
+  readonly varCount: number;
+  readonly ptX: ReadonlyMap<string, number>;
+  readonly ptY: ReadonlyMap<string, number>;
+  readonly circR: ReadonlyMap<string, number>;
+  readonly fixedPt: ReadonlyMap<string, readonly [number, number]>;
+  readonly fixedCircR: ReadonlyMap<string, number>;
+  readonly lineMap: ReadonlyMap<string, GcsLine2>;
+  readonly circleMap: ReadonlyMap<string, GcsCircle2>;
+}
+
+function buildLayout(sketch: GcsSketch2): { layout: VarLayout; x0: Float64Array } {
+  const ptX = new Map<string, number>();
+  const ptY = new Map<string, number>();
+  const fixedPt = new Map<string, readonly [number, number]>();
+  const circR = new Map<string, number>();
+  const fixedCircR = new Map<string, number>();
+  const init: number[] = [];
+
+  for (const p of sketch.points) {
+    if (p.fixed) {
+      fixedPt.set(p.id, [p.x, p.y]);
+    } else {
+      ptX.set(p.id, init.length); init.push(p.x);
+      ptY.set(p.id, init.length); init.push(p.y);
+    }
+  }
+  const lines = sketch.lines ?? [];
+  const lineMap = new Map<string, GcsLine2>(lines.map(l => [l.id, l]));
+  const circles = sketch.circles ?? [];
+  const circleMap = new Map<string, GcsCircle2>(circles.map(c => [c.id, c]));
+  for (const c of circles) {
+    if (c.fixedRadius) {
+      fixedCircR.set(c.id, c.radius);
+    } else {
+      circR.set(c.id, init.length); init.push(c.radius);
+    }
+  }
+  return {
+    layout: { varCount: init.length, ptX, ptY, circR, fixedPt, fixedCircR, lineMap, circleMap },
+    x0: Float64Array.from(init),
+  };
+}
+
+interface EvalRow {
+  readonly constraintId: string;
+  readonly component: string;
+  readonly residual: number;
+  readonly terms: readonly [number, number][];
+}
+
+function evalConstraints(
+  constraints: readonly GcsConstraint2[],
+  layout: VarLayout,
+  x: Float64Array,
+): EvalRow[] {
+  const rows: EvalRow[] = [];
+  const getPt = (id: string): { x: number; y: number; ix: number; iy: number } => {
+    const ix = layout.ptX.get(id);
+    if (ix !== undefined) return { x: x[ix], y: x[ix + 1], ix, iy: ix + 1 };
+    const f = layout.fixedPt.get(id);
+    if (!f) throw new Error(`GCS2D: unknown point '${id}'`);
+    return { x: f[0], y: f[1], ix: -1, iy: -1 };
+  };
+  const getLine = (id: string) => {
+    const l = layout.lineMap.get(id);
+    if (!l) throw new Error(`GCS2D: unknown line '${id}'`);
+    const a = getPt(l.startPointId), b = getPt(l.endPointId);
+    return { a, b, dx: b.x - a.x, dy: b.y - a.y };
+  };
+  const getCircle = (id: string) => {
+    const c = layout.circleMap.get(id);
+    if (!c) throw new Error(`GCS2D: unknown circle '${id}'`);
+    const center = getPt(c.centerPointId);
+    const ir = layout.circR.get(id);
+    const r = ir !== undefined ? x[ir] : layout.fixedCircR.get(id)!;
+    return { center, r, ir: ir ?? -1 };
+  };
+  const push = (constraintId: string, component: string, residual: number, rawTerms: readonly [number, number][]) => {
+    const terms: [number, number][] = [];
+    for (let i = 0; i < rawTerms.length; i++) {
+      const [idx, val] = rawTerms[i];
+      if (idx >= 0 && val !== 0) terms.push([idx, val]);
+    }
+    rows.push({ constraintId, component, residual, terms });
+  };
+
+  for (const c of constraints) {
+    switch (c.kind) {
+      case 'fixed': {
+        const p = getPt(c.pointId);
+        push(c.id, 'x', p.x - c.x, [[p.ix, 1]]);
+        push(c.id, 'y', p.y - c.y, [[p.iy, 1]]);
+        break;
+      }
+      case 'coincident': {
+        const a = getPt(c.pointA), b = getPt(c.pointB);
+        push(c.id, 'dx', b.x - a.x, [[b.ix, 1], [a.ix, -1]]);
+        push(c.id, 'dy', b.y - a.y, [[b.iy, 1], [a.iy, -1]]);
+        break;
+      }
+      case 'horizontal': {
+        const l = getLine(c.lineId);
+        push(c.id, 'dy', l.dy, [[l.b.iy, 1], [l.a.iy, -1]]);
+        break;
+      }
+      case 'vertical': {
+        const l = getLine(c.lineId);
+        push(c.id, 'dx', l.dx, [[l.b.ix, 1], [l.a.ix, -1]]);
+        break;
+      }
+      case 'distance': {
+        const a = getPt(c.pointA), b = getPt(c.pointB);
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1e-12;
+        push(c.id, 'distance', d - c.value, [[a.ix, -dx / d], [a.iy, -dy / d], [b.ix, dx / d], [b.iy, dy / d]]);
+        break;
+      }
+      case 'length': {
+        const l = getLine(c.lineId);
+        const d = Math.hypot(l.dx, l.dy) || 1e-12;
+        push(c.id, 'length', d - c.value, [[l.a.ix, -l.dx / d], [l.a.iy, -l.dy / d], [l.b.ix, l.dx / d], [l.b.iy, l.dy / d]]);
+        break;
+      }
+      case 'equal-length': {
+        const lA = getLine(c.lineA), lB = getLine(c.lineB);
+        const dA = Math.hypot(lA.dx, lA.dy) || 1e-12, dB = Math.hypot(lB.dx, lB.dy) || 1e-12;
+        push(c.id, 'equal-length', dA - dB, [
+          [lA.a.ix, -lA.dx / dA], [lA.a.iy, -lA.dy / dA], [lA.b.ix, lA.dx / dA], [lA.b.iy, lA.dy / dA],
+          [lB.a.ix, lB.dx / dB], [lB.a.iy, lB.dy / dB], [lB.b.ix, -lB.dx / dB], [lB.b.iy, -lB.dy / dB],
+        ]);
+        break;
+      }
+      case 'parallel': {
+        const lA = getLine(c.lineA), lB = getLine(c.lineB);
+        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        // Normalized cross product: (dxA * dyB - dyA * dxB) * inv
+        push(c.id, 'parallel', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
+          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
+          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        ]);
+        break;
+      }
+      case 'perpendicular': {
+        const lA = getLine(c.lineA), lB = getLine(c.lineB);
+        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        push(c.id, 'perpendicular', (lA.dx * lB.dx + lA.dy * lB.dy) * inv, [
+          [lA.a.ix, -lB.dx * inv], [lA.b.ix, lB.dx * inv], [lA.a.iy, -lB.dy * inv], [lA.b.iy, lB.dy * inv],
+          [lB.a.ix, -lA.dx * inv], [lB.b.ix, lA.dx * inv], [lB.a.iy, -lA.dy * inv], [lB.b.iy, lA.dy * inv],
+        ]);
+        break;
+      }
+      case 'angle': {
+        const lA = getLine(c.lineA), lB = getLine(c.lineB);
+        const aa = Math.max(1e-12, lA.dx * lA.dx + lA.dy * lA.dy);
+        const bb = Math.max(1e-12, lB.dx * lB.dx + lB.dy * lB.dy);
+        const res = wrapAngle(Math.atan2(lB.dy, lB.dx) - Math.atan2(lA.dy, lA.dx) - c.value);
+        push(c.id, 'angle', res, [
+          [lA.a.ix, -lA.dy / aa], [lA.a.iy, lA.dx / aa], [lA.b.ix, lA.dy / aa], [lA.b.iy, -lA.dx / aa],
+          [lB.a.ix, lB.dy / bb], [lB.a.iy, -lB.dx / bb], [lB.b.ix, -lB.dy / bb], [lB.b.iy, lB.dx / bb],
+        ]);
+        break;
+      }
+      case 'point-on-line': {
+        const p = getPt(c.pointId), l = getLine(c.lineId);
+        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const ux = l.dx / lenL, uy = l.dy / lenL;
+        const px = p.x - l.a.x, py = p.y - l.a.y;
+        const cross = ux * py - uy * px;
+        // Exact derivatives of signed distance d = ((b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x)) / L
+        const t = (px * ux + py * uy) / lenL;
+        push(c.id, 'point-on-line', cross, [
+          [p.ix, -uy], [p.iy, ux],
+          [l.a.ix, uy * (1 - t)], [l.a.iy, -ux * (1 - t)],
+          [l.b.ix, uy * t], [l.b.iy, -ux * t],
+        ]);
+        break;
+      }
+      case 'midpoint': {
+        const p = getPt(c.pointId), l = getLine(c.lineId);
+        push(c.id, 'mx', p.x - 0.5 * (l.a.x + l.b.x), [[p.ix, 1], [l.a.ix, -0.5], [l.b.ix, -0.5]]);
+        push(c.id, 'my', p.y - 0.5 * (l.a.y + l.b.y), [[p.iy, 1], [l.a.iy, -0.5], [l.b.iy, -0.5]]);
+        break;
+      }
+      case 'symmetric': {
+        const a = getPt(c.pointA), b = getPt(c.pointB), l = getLine(c.axisLineId);
+        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const ux = l.dx / lenL, uy = l.dy / lenL;
+        // 1. Midpoint of (a, b) lies on axis line l.
+        const mx = 0.5 * (a.x + b.x) - l.a.x, my = 0.5 * (a.y + b.y) - l.a.y;
+        const tm = (mx * ux + my * uy) / lenL;
+        push(c.id, 'sym-mid', ux * my - uy * mx, [
+          [a.ix, -0.5 * uy], [a.iy, 0.5 * ux], [b.ix, -0.5 * uy], [b.iy, 0.5 * ux],
+          [l.a.ix, uy * (1 - tm)], [l.a.iy, -ux * (1 - tm)], [l.b.ix, uy * tm], [l.b.iy, -ux * tm],
+        ]);
+        // 2. Vector (b - a) is perpendicular to axis line l.
+        const abx = b.x - a.x, aby = b.y - a.y;
+        const dotAB = abx * ux + aby * uy;
+        push(c.id, 'sym-perp', dotAB, [
+          [a.ix, -ux], [a.iy, -uy], [b.ix, ux], [b.iy, uy],
+          [l.a.ix, -(abx - dotAB * ux) / lenL], [l.a.iy, -(aby - dotAB * uy) / lenL],
+          [l.b.ix, (abx - dotAB * ux) / lenL], [l.b.iy, (aby - dotAB * uy) / lenL],
+        ]);
+        break;
+      }
+      case 'point-on-circle': {
+        const p = getPt(c.pointId), ci = getCircle(c.circleId);
+        const dx = p.x - ci.center.x, dy = p.y - ci.center.y, d = Math.hypot(dx, dy) || 1e-12;
+        push(c.id, 'point-on-circle', d - ci.r, [
+          [p.ix, dx / d], [p.iy, dy / d], [ci.center.ix, -dx / d], [ci.center.iy, -dy / d], [ci.ir, -1],
+        ]);
+        break;
+      }
+      case 'concentric': {
+        const cA = getCircle(c.circleA), cB = getCircle(c.circleB);
+        push(c.id, 'dx', cB.center.x - cA.center.x, [[cB.center.ix, 1], [cA.center.ix, -1]]);
+        push(c.id, 'dy', cB.center.y - cA.center.y, [[cB.center.iy, 1], [cA.center.iy, -1]]);
+        break;
+      }
+      case 'radius': {
+        const ci = getCircle(c.circleId);
+        push(c.id, 'radius', ci.r - c.value, [[ci.ir, 1]]);
+        break;
+      }
+      case 'equal-radius': {
+        const cA = getCircle(c.circleA), cB = getCircle(c.circleB);
+        push(c.id, 'equal-radius', cA.r - cB.r, [[cA.ir, 1], [cB.ir, -1]]);
+        break;
+      }
+      case 'tangent-line-circle': {
+        const l = getLine(c.lineId), ci = getCircle(c.circleId);
+        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const ux = l.dx / lenL, uy = l.dy / lenL;
+        const cx = ci.center.x - l.a.x, cy = ci.center.y - l.a.y;
+        const sd = ux * cy - uy * cx;
+        const sgn = sd >= 0 ? 1 : -1;
+        const t = (cx * ux + cy * uy) / lenL;
+        push(c.id, 'tangent', Math.abs(sd) - ci.r, [
+          [ci.center.ix, -sgn * uy], [ci.center.iy, sgn * ux],
+          [l.a.ix, sgn * uy * (1 - t)], [l.a.iy, -sgn * ux * (1 - t)],
+          [l.b.ix, sgn * uy * t], [l.b.iy, -sgn * ux * t],
+          [ci.ir, -1],
+        ]);
+        break;
+      }
+      case 'tangent-circle-circle': {
+        const cA = getCircle(c.circleA), cB = getCircle(c.circleB);
+        const dx = cB.center.x - cA.center.x, dy = cB.center.y - cA.center.y, d = Math.hypot(dx, dy) || 1e-12;
+        if (c.mode === 'internal') {
+          const dr = cA.r - cB.r;
+          const sgn = dr >= 0 ? 1 : -1;
+          push(c.id, 'tangent-internal', d - Math.abs(dr), [
+            [cA.center.ix, -dx / d], [cA.center.iy, -dy / d], [cB.center.ix, dx / d], [cB.center.iy, dy / d],
+            [cA.ir, -sgn], [cB.ir, sgn],
+          ]);
+        } else {
+          push(c.id, 'tangent-external', d - (cA.r + cB.r), [
+            [cA.center.ix, -dx / d], [cA.center.iy, -dy / d], [cB.center.ix, dx / d], [cB.center.iy, dy / d],
+            [cA.ir, -1], [cB.ir, -1],
+          ]);
+        }
+        break;
+      }
+    }
+  }
+  return rows;
+}
+
+/** Decomposes variables and constraints into independent connected components for block-diagonal solving. */
+export function decomposeGcsComponents(
+  sketch: GcsSketch2,
+): { readonly componentCount: number; readonly components: readonly { readonly varIndices: readonly number[]; readonly constraints: readonly GcsConstraint2[] }[] } {
+  const { layout, x0 } = buildLayout(sketch);
+  const n = layout.varCount;
+  if (n === 0) return { componentCount: sketch.constraints.length ? 1 : 0, components: sketch.constraints.length ? [{ varIndices: [], constraints: sketch.constraints }] : [] };
+  const sampleRows = evalConstraints(sketch.constraints, layout, x0);
+  const parent = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const union = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+
+  const cVars = new Map<string, Set<number>>();
+  for (const row of sampleRows) {
+    let set = cVars.get(row.constraintId);
+    if (!set) { set = new Set<number>(); cVars.set(row.constraintId, set); }
+    for (const [idx] of row.terms) set.add(idx);
+  }
+  for (const vars of cVars.values()) {
+    let first = -1;
+    for (const v of vars) {
+      if (first < 0) first = v;
+      else union(first, v);
+    }
+  }
+  // Keep each point's (x, y) pair in the same component.
+  for (const ix of layout.ptX.values()) union(ix, ix + 1);
+
+  const compVars = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    let list = compVars.get(r);
+    if (!list) { list = []; compVars.set(r, list); }
+    list.push(i);
+  }
+  const compConstraints = new Map<number, GcsConstraint2[]>();
+  const zeroVarConstraints: GcsConstraint2[] = [];
+  for (const c of sketch.constraints) {
+    const vars = cVars.get(c.id);
+    if (!vars || vars.size === 0) { zeroVarConstraints.push(c); continue; }
+    const r = find(vars.values().next().value!);
+    let list = compConstraints.get(r);
+    if (!list) { list = []; compConstraints.set(r, list); }
+    list.push(c);
+  }
+  const components: { varIndices: number[]; constraints: GcsConstraint2[] }[] = [];
+  for (const [r, varIndices] of compVars) {
+    components.push({ varIndices, constraints: compConstraints.get(r) ?? [] });
+  }
+  if (zeroVarConstraints.length) {
+    if (components.length) components[0].constraints.push(...zeroVarConstraints);
+    else components.push({ varIndices: [], constraints: zeroVarConstraints });
+  }
+  return { componentCount: components.length, components };
+}
+
+/**
+ * Solves a 2D geometric constraint sketch using connected-component decomposition and damped
+ * analytic-Jacobian Levenberg-Marquardt, returning updated geometry plus DOF and conflict diagnostics.
+ */
+export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsSolveResult2 {
+  const tol = options.tolerance ?? 1e-7;
+  const maxIter = options.maxIterations ?? 80;
+  const { layout, x0 } = buildLayout(sketch);
+  const x = x0.slice();
+  const dragMap = new Map<string, GcsDragTarget2>();
+  for (const d of options.drag ?? []) dragMap.set(d.pointId, d);
+
+  const { componentCount, components } = decomposeGcsComponents(sketch);
+  let totalIterations = 0;
+
+  for (const comp of components) {
+    const vars = comp.varIndices;
+    const k = vars.length;
+    if (k === 0) continue;
+    const globalToLocal = new Map<number, number>();
+    for (let i = 0; i < k; i++) globalToLocal.set(vars[i], i);
+
+    const compDrags: { readonly lx: number; readonly ly: number; readonly tx: number; readonly ty: number; readonly w: number }[] = [];
+    for (const [pid, d] of dragMap) {
+      const gx = layout.ptX.get(pid);
+      if (gx === undefined) continue;
+      const lx = globalToLocal.get(gx);
+      if (lx === undefined) continue;
+      compDrags.push({ lx, ly: lx + 1, tx: d.x, ty: d.y, w: Math.sqrt(d.weight ?? 1e-3) });
+    }
+    if (comp.constraints.length === 0 && compDrags.length === 0) continue;
+
+    const evalComp = (vec: Float64Array) => {
+      const rows = evalConstraints(comp.constraints, layout, vec);
+      let hardObj = 0, maxR = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i].residual;
+        hardObj += r * r;
+        if (Math.abs(r) > maxR) maxR = Math.abs(r);
+      }
+      let softObj = 0;
+      for (const d of compDrags) {
+        const rx = d.w * (vec[vars[d.lx]] - d.tx);
+        const ry = d.w * (vec[vars[d.ly]] - d.ty);
+        softObj += rx * rx + ry * ry;
+      }
+      return { rows, hardObj, softObj, totalObj: hardObj + softObj, maxR };
+    };
+
+    let cur = evalComp(x);
+    let lambda = 1e-4;
+    for (let it = 0; it < maxIter; it++) {
+      if (cur.maxR <= tol && compDrags.length === 0) break;
+      totalIterations++;
+      // Assemble normal equations H = J^T J + lambda*I, g = -J^T r
+      const H: Float64Array[] = Array.from({ length: k }, () => new Float64Array(k));
+      const g = new Float64Array(k);
+      for (let ri = 0; ri < cur.rows.length; ri++) {
+        const row = cur.rows[ri], r = row.residual, terms = row.terms;
+        for (let a = 0; a < terms.length; a++) {
+          const la = globalToLocal.get(terms[a][0]);
+          if (la === undefined) continue;
+          const va = terms[a][1];
+          g[la] -= va * r;
+          for (let b = 0; b < terms.length; b++) {
+            const lb = globalToLocal.get(terms[b][0]);
+            if (lb === undefined) continue;
+            H[la][lb] += va * terms[b][1];
+          }
+        }
+      }
+      for (const d of compDrags) {
+        const w2 = d.w * d.w;
+        H[d.lx][d.lx] += w2; g[d.lx] -= w2 * (x[vars[d.lx]] - d.tx);
+        H[d.ly][d.ly] += w2; g[d.ly] -= w2 * (x[vars[d.ly]] - d.ty);
+      }
+
+      let accepted = false;
+      let stepNorm = 0;
+      for (let tries = 0; tries < 10; tries++) {
+        const Hd = H.map((row, idx) => { const c = row.slice(); c[idx] += lambda * Math.max(1, c[idx]); return c; });
+        const step = solveDense(Hd, g, k);
+        if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
+        const cand = x.slice();
+        stepNorm = 0;
+        for (let i = 0; i < k; i++) {
+          cand[vars[i]] += step[i];
+          stepNorm = Math.max(stepNorm, Math.abs(step[i]));
+        }
+        // Keep circle radii strictly positive.
+        for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+        const next = evalComp(cand);
+        if (next.totalObj < cur.totalObj - 1e-18 || (next.maxR < cur.maxR && next.hardObj <= cur.hardObj)) {
+          for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
+          cur = next;
+          lambda = Math.max(1e-10, lambda * 0.3);
+          accepted = true;
+          break;
+        }
+        lambda = Math.min(1e10, lambda * 10);
+      }
+      if (!accepted || (cur.maxR <= tol && stepNorm <= tol * 0.1)) break;
+    }
+
+    // Phase B (Hard projection polish): project back strictly onto hard constraints after soft drag.
+    if (compDrags.length > 0 && comp.constraints.length > 0 && cur.maxR > tol) {
+      compDrags.length = 0;
+      cur = evalComp(x);
+      lambda = 1e-6;
+      for (let it = 0; it < 20 && cur.maxR > tol; it++) {
+        totalIterations++;
+        const H: Float64Array[] = Array.from({ length: k }, () => new Float64Array(k));
+        const g = new Float64Array(k);
+        for (let ri = 0; ri < cur.rows.length; ri++) {
+          const row = cur.rows[ri], r = row.residual, terms = row.terms;
+          for (let a = 0; a < terms.length; a++) {
+            const la = globalToLocal.get(terms[a][0]);
+            if (la === undefined) continue;
+            const va = terms[a][1];
+            g[la] -= va * r;
+            for (let b = 0; b < terms.length; b++) {
+              const lb = globalToLocal.get(terms[b][0]);
+              if (lb === undefined) continue;
+              H[la][lb] += va * terms[b][1];
+            }
+          }
+        }
+        let accepted = false;
+        for (let tries = 0; tries < 8; tries++) {
+          const Hd = H.map((row, idx) => { const c = row.slice(); c[idx] += lambda * Math.max(1, c[idx]); return c; });
+          const step = solveDense(Hd, g, k);
+          if (!step) { lambda = Math.min(1e10, lambda * 10); continue; }
+          const cand = x.slice();
+          for (let i = 0; i < k; i++) cand[vars[i]] += step[i];
+          for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+          const next = evalComp(cand);
+          if (next.hardObj < cur.hardObj) {
+            for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
+            cur = next;
+            lambda = Math.max(1e-10, lambda * 0.3);
+            accepted = true;
+            break;
+          }
+          lambda = Math.min(1e10, lambda * 10);
+        }
+        if (!accepted) break;
+      }
+    }
+  }
+
+  // Final evaluation & structural DOF / redundancy / conflict diagnostics.
+  const finalRows = evalConstraints(sketch.constraints, layout, x);
+  const residuals: GcsResidual2[] = [];
+  let maxResidual = 0;
+  const conflictingSet = new Set<string>();
+  const J: number[][] = [];
+
+  for (const row of finalRows) {
+    residuals.push({ constraintId: row.constraintId, component: row.component, value: row.residual });
+    if (Math.abs(row.residual) > maxResidual) maxResidual = Math.abs(row.residual);
+    if (Math.abs(row.residual) > tol) conflictingSet.add(row.constraintId);
+    const jRow = new Array<number>(layout.varCount).fill(0);
+    for (const [idx, val] of row.terms) jRow[idx] += val;
+    J.push(jRow);
+  }
+
+  const converged = maxResidual <= tol;
+  const { rank, order } = qrRank(J, layout.varCount);
+  const dof = Math.max(0, layout.varCount - rank);
+
+  // Detect redundant constraints via row-rank (QR on J^T) among satisfied rows.
+  const redundantSet = new Set<string>();
+  if (J.length > rank && layout.varCount > 0) {
+    const JT: number[][] = Array.from({ length: layout.varCount }, (_, c) => J.map(row => row[c]));
+    const rowQr = qrRank(JT, J.length);
+    for (let i = rowQr.rank; i < J.length; i++) {
+      const rowIdx = rowQr.order[i];
+      const cid = finalRows[rowIdx].constraintId;
+      if (!conflictingSet.has(cid)) redundantSet.add(cid);
+    }
+  }
+
+  // Identify under-constrained points (variables in the free pivot suffix of QR).
+  const freeVarSet = new Set<number>();
+  for (let i = rank; i < layout.varCount; i++) freeVarSet.add(order[i]);
+  const underConstrainedPointIds: string[] = [];
+  for (const p of sketch.points) {
+    const ix = layout.ptX.get(p.id);
+    if (ix !== undefined && (freeVarSet.has(ix) || freeVarSet.has(ix + 1))) {
+      underConstrainedPointIds.push(p.id);
+    }
+  }
+
+  let status: GcsSolveStatus2;
+  if (!converged || conflictingSet.size > 0) status = 'conflicting';
+  else if (redundantSet.size > 0) status = 'over-constrained';
+  else if (dof === 0) status = 'fully-constrained';
+  else status = 'under-constrained';
+
+  const outPoints: GcsPoint2[] = sketch.points.map(p => {
+    const ix = layout.ptX.get(p.id);
+    return ix !== undefined ? { ...p, x: x[ix], y: x[ix + 1] } : p;
+  });
+  const outCircles: GcsCircle2[] = (sketch.circles ?? []).map(c => {
+    const ir = layout.circR.get(c.id);
+    return ir !== undefined ? { ...c, radius: x[ir] } : c;
+  });
+
+  return {
+    converged,
+    status,
+    points: outPoints,
+    circles: outCircles,
+    dof,
+    rank,
+    unknownCount: layout.varCount,
+    componentCount,
+    iterations: totalIterations,
+    maxResidual,
+    residuals,
+    redundantConstraintIds: [...redundantSet],
+    conflictingConstraintIds: [...conflictingSet],
+    underConstrainedPointIds,
+  };
+}

@@ -103,7 +103,7 @@ export { extractCurveInterval, validateExtractedCurveInterval, CurveIntervalExtr
 export type { CurveIntervalExtractionOptions, CurveIntervalExtractionD1State, CurveIntervalBoundaryChoice, CurveIntervalSplitOperation, CurveIntervalExtractionProvenance, CurveIntervalExtractionObservation, CurveIntervalExtractionGuardObservation, ExtractedCurveIntervalReport, ExtractedCurveIntervalResult } from './nurbs/curves/curve-interval-extraction.js';
 export { extractSurfaceRegion, validateExtractedSurfaceRegion, SurfaceRegionError, SurfaceRegionDiagnosticCode } from './nurbs/surfaces/surface-region.js';
 export { extractTrimmedSurfaceRegion, TrimmedSurfaceRegionError } from './nurbs/surfaces/trimmed-surface-region.js';
-export type { TrimmedSurfaceRegionDiagnosticCode, TrimmedSurfaceRegionComponent, TrimmedSurfaceRegionReport, ExtractedTrimmedSurfaceRegionResult } from './nurbs/surfaces/trimmed-surface-region.js';
+export type { TrimmedSurfaceRegionDiagnosticCode, TrimmedSurfaceSplitComponent, TrimmedSurfaceRegionReport, ExtractedTrimmedSurfaceRegionResult } from './nurbs/surfaces/trimmed-surface-region.js';
 export type { SurfaceRegionOptions, SurfaceRegionDomain, SurfaceRegionD1State, SurfaceRegionBoundaryChoice, SurfaceRegionSplitOperation, SurfaceRegionProvenance, SurfaceRegionObservation, SurfaceRegionGuardObservation, ExtractedSurfaceRegionReport, ExtractedSurfaceRegionResult } from './nurbs/surfaces/surface-region.js';
 export { refineCurveWide, validateWideCurveRefinement, WideCurveRefinementError, WideCurveRefinementDiagnosticCode } from './nurbs/source-wide/curve-wide-refinement.js';
 export type { WideCurveInsertionRequest, WideCurveRefinementOptions, WideCurveRefinementD1State, WideCurveHomogeneousPole, WideCurveRefinementOperation, WideCurveRefinementProvenance, WideCurveRefinementObservation, WideCurveRefinementGuardObservation, WideCurveRefinementReport, WideCurveRefinementResult } from './nurbs/source-wide/curve-wide-refinement.js';
@@ -888,3 +888,17 @@ export {
   type KicadSexprList,
   type KicadSexprNode,
 } from './io/kicad-pcb.js';
+export {
+  solveGcs2D,
+  decomposeGcsComponents,
+  type GcsPoint2,
+  type GcsLine2,
+  type GcsCircle2,
+  type GcsConstraint2,
+  type GcsDragTarget2,
+  type GcsSketch2,
+  type GcsSolveOptions2,
+  type GcsSolveStatus2,
+  type GcsResidual2,
+  type GcsSolveResult2,
+} from './sketch/gcs-2d.js';
