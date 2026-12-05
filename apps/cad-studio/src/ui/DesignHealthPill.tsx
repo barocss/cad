@@ -12,6 +12,7 @@ import { Icon } from './atoms';
 export interface DesignHealthPillProps {
   report: DesignHealthReport;
   onSelectEntities?(item: HealthCheckItem): void;
+  onApplyQuickFix?(item: HealthCheckItem): void;
   onFixWithAi?(prompt: string, item?: HealthCheckItem): void;
   state?: { open: boolean; setOpen: Dispatch<SetStateAction<boolean>> };
   defaultOpen?: boolean;
@@ -37,7 +38,7 @@ function summaryCaption(report: DesignHealthReport): string {
   return report.status === 'ok' ? 'All checks clear' : 'No active checks';
 }
 
-export function DesignHealthPill({ report, onSelectEntities, onFixWithAi, state, defaultOpen = false }: DesignHealthPillProps) {
+export function DesignHealthPill({ report, onSelectEntities, onApplyQuickFix, onFixWithAi, state, defaultOpen = false }: DesignHealthPillProps) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const open = state ? state.open : internalOpen;
   const setOpen = state ? state.setOpen : setInternalOpen;
@@ -172,6 +173,16 @@ export function DesignHealthPill({ report, onSelectEntities, onFixWithAi, state,
                             onClick={() => onSelectEntities?.(item)}
                           >
                             <Icon name="my_location" small />Locate
+                          </Button>
+                        )}
+                        {onApplyQuickFix && item.category === 'dfm' && (
+                          <Button
+                            size="xs"
+                            variant="default"
+                            aria-label={`Quick fix: ${item.label}`}
+                            onClick={() => { setOpen(false); onApplyQuickFix(item); }}
+                          >
+                            <Icon name="build" small />Quick fix
                           </Button>
                         )}
                         {onFixWithAi && (
