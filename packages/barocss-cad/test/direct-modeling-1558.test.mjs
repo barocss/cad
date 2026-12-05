@@ -180,3 +180,15 @@ test('#1558 resizeCylindricalFeature and directMoveFaces resize hole radius, off
   const thru3 = rec3.features.find(f => f.kind === 'through-hole');
   assert.ok(thru3 && Math.abs(thru3.origin[0] - 36) < 1e-3, `hole moved from x=30 to x=36 (got ${thru3?.origin[0]})`);
 });
+
+test('#1558 refuses a bore that jumps completely outside its supporting face', () => {
+  const plate = makeBox('boundary_host', 0, 0, 60, 40, 0, 20);
+  const bore = makeCylinder('boundary_bore', 30, 20, 5, -2, 22);
+  const model = booleanAnalytic(plate, bore, 'difference', { id: 'boundary_fixture' });
+  const hole = recognizeDirectFeatures(model).features.find(f => f.kind === 'through-hole');
+  const move = dx => directMoveFaces(model, { mode: 'translate', faces: [hole.faceNames[0]], offset: [dx, 0, 0] });
+  assert.equal(move(24.9).check.valid, true, 'leave the remaining 0.1 mm wall valid');
+  assert.throws(() => move(25.1), /invalid solid|outside/);
+  assert.throws(() => move(36), /inner loop.*outside/);
+  assert.equal(recognizeDirectFeatures(model).features.find(f => f.kind === 'through-hole').origin[0], 30);
+});

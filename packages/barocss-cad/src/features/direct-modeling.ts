@@ -17,6 +17,7 @@ import {
   type BrepLoopInput,
   type BrepVertex,
 } from '../brep/brep-core.js';
+import { pointInPolygon, type XY } from '../brep/curved-arrangement.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -1216,6 +1217,45 @@ export function resizeCylindricalFeature(
   };
 }
 
+/**
+ * Loop crossing alone misses a disconnected ring that has jumped entirely past its host.
+ * For planar hosts, require an interior witness from every inner rim on the final trimmed
+ * face. A rim may touch the boundary at a qualified pinch; do not require every point inside.
+ */
+function checkDirectPlanarTrim(brep: Brep): BrepCheckReport {
+  const check = checkBrep(brep, { strict: true });
+  if (!check.valid) throw new BrepError('GEOMETRY', `Direct edit failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
+  const loops = new Map(brep.loops.map(l => [l.id, l]));
+  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  for (const face of brep.faces) {
+    if (face.loops.length < 2) continue;
+    const geo = faceGeometry(face);
+    if (geo?.kind !== 'plane') continue;
+    const u = unit(cross(geo.n, Math.abs(geo.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const v = cross(geo.n, u);
+    const rings = face.loops.map(id => loops.get(id)!);
+    const outline = rings.find(r => r.kind === 'outer')!;
+    const samples = (ring: BrepLoop): XY[] => ring.coedges.flatMap(cid => {
+      const co = coedges.get(cid)!, { curve } = edges.get(co.edge)!;
+      const [a, b] = curveDomain(curve);
+      const steps = curve.degree === 1 && curve.controlPoints.length === 2 ? 2 : 64;
+      return Array.from({ length: steps }, (_, k): XY => {
+        const f = k / steps;
+        const p = sub(evaluateCurve(curve, co.sense === 'forward' ? a + (b - a) * f : b - (b - a) * f), geo.o);
+        return [dot(p, u), dot(p, v)];
+      });
+    });
+    const outer = samples(outline);
+    for (const rim of rings.filter(r => r.kind === 'inner')) {
+      if (!samples(rim).some(p => pointInPolygon(p, outer))) {
+        throw new BrepError('GEOMETRY', `Direct edit left inner loop ${rim.id} outside its supporting face ${face.name ?? face.id}`);
+      }
+    }
+  }
+  return check;
+}
+
 // ---- 4. Unified Direct Move / Offset / Rotate Faces ----
 
 /**
@@ -1259,7 +1299,7 @@ export function directMoveFaces(
         volumeBeforeMM3: volBefore,
         volumeAfterMM3: volAfter,
         volumeDeltaMM3: volAfter - volBefore,
-        check: checkBrep(moved, { strict: true }),
+        check: checkDirectPlanarTrim(moved),
       };
     }
     throw new BrepError('GEOMETRY', 'CAPABILITY: offset requires uniformly planar or cylindrical faces');
@@ -1282,6 +1322,6 @@ export function directMoveFaces(
     volumeBeforeMM3: volBefore,
     volumeAfterMM3: volAfter,
     volumeDeltaMM3: volAfter - volBefore,
-    check: checkBrep(moved, { strict: true }),
+    check: checkDirectPlanarTrim(moved),
   };
 }
