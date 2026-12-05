@@ -358,8 +358,8 @@ export interface SharedCommandPacket {
 }
 
 /**
- * Lock-free fixed-packet ring buffer over `SharedArrayBuffer` for low-latency, zero-GC
- * command/progress messaging between main thread and CAD compute workers.
+ * Fixed-packet ring buffer for one producer and one consumer per ring.
+ * Use separate rings for multiple workers; concurrent producers or consumers are not supported.
  */
 export class SharedCommandRingBuffer {
   readonly buffer: ComputeBufferLike;
@@ -506,7 +506,11 @@ export interface ComputeWorkerTransport {
 
 export interface ComputeJobOptions {
   readonly priority?: ComputeJobPriority;
-  readonly signal?: { readonly aborted: boolean; addEventListener?(type: 'abort', fn: () => void): void };
+  readonly signal?: {
+    readonly aborted: boolean;
+    addEventListener?(type: 'abort', fn: () => void): void;
+    removeEventListener?(type: 'abort', fn: () => void): void;
+  };
   readonly onProgress?: (fraction: number) => void;
 }
 
@@ -514,6 +518,7 @@ export interface ComputeJobHandle<TResult> {
   readonly jobId: number;
   readonly kernel: string;
   readonly promise: Promise<TResult>;
+  /** Rejects this handle immediately; the producer still owns its buffers until it stops. */
   cancel(): void;
   getStatus(): ComputeJobStatus;
 }
@@ -560,7 +565,7 @@ interface QueuedJob {
   readonly enqueuedAt: number;
   readonly onProgress?: (fraction: number) => void;
   status: ComputeJobStatus;
-  cancelled: boolean;
+  detachSignal?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
 }
@@ -592,6 +597,7 @@ export class WorkerComputePool {
   private failedJobs = 0;
   private totalLatencyMs = 0;
   private isShutdown = false;
+  private shutdownPromise?: Promise<void>;
 
   constructor(options: WorkerPoolOptions = {}) {
     if (options.transports && options.transports.length > 0) {
@@ -660,31 +666,25 @@ export class WorkerComputePool {
       enqueuedAt: performance.now(),
       onProgress: options.onProgress,
       status: 'queued',
-      cancelled: false,
       resolve: resolveFn,
       reject: rejectFn,
     };
     this.jobsById.set(jobId, job);
 
-    const cancelJob = (): void => {
-      if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') return;
-      job.cancelled = true;
-      if (job.status === 'queued') {
-        const qIdx = this.queue.indexOf(job);
-        if (qIdx >= 0) this.queue.splice(qIdx, 1);
-        job.status = 'cancelled';
-        this.cancelledJobs++;
-        this.jobsById.delete(job.jobId);
-        job.reject(new ComputeJobCancelledError(job.jobId));
-      }
-    };
-
-    if (options.signal?.aborted) {
+    const cancelJob = (): void => this.cancelJob(job);
+    const signal = options.signal;
+    if (signal?.aborted) {
       cancelJob();
     } else {
-      options.signal?.addEventListener?.('abort', cancelJob);
-      this.enqueueSorted(job);
-      this.pump();
+      if (signal?.addEventListener) {
+        job.detachSignal = () => signal.removeEventListener?.('abort', cancelJob);
+        signal.addEventListener('abort', cancelJob);
+      }
+      if (signal?.aborted) cancelJob();
+      if (job.status === 'queued') {
+        this.enqueueSorted(job);
+        this.pump();
+      }
     }
 
     return {
@@ -749,74 +749,85 @@ export class WorkerComputePool {
     this.queue.splice(insertAt, 0, job);
   }
 
+  private forget(job: QueuedJob): void {
+    this.jobsById.delete(job.jobId);
+    job.detachSignal?.();
+    job.detachSignal = undefined;
+  }
+
+  private cancelJob(job: QueuedJob): void {
+    if (job.status !== 'queued' && job.status !== 'running') return;
+    if (job.status === 'queued') {
+      const index = this.queue.indexOf(job);
+      if (index >= 0) this.queue.splice(index, 1);
+    }
+    job.status = 'cancelled';
+    this.cancelledJobs++;
+    this.forget(job);
+    job.reject(new ComputeJobCancelledError(job.jobId));
+    // A running slot stays occupied until its transport settles, not just until the caller is notified.
+  }
+
   private pump(): void {
-    while (this.idleWorkers.length > 0 && this.queue.length > 0) {
+    while (!this.isShutdown && this.idleWorkers.length > 0 && this.queue.length > 0) {
       const worker = this.idleWorkers.shift()!;
       const job = this.queue.shift()!;
-      if (job.cancelled) {
-        this.idleWorkers.push(worker);
-        continue;
-      }
-
       job.status = 'running';
       this.activeJobs++;
 
       const ctx: ComputeKernelContext = {
         jobId: job.jobId,
         workerIndex: worker.workerIndex,
-        isCancelled: () => job.cancelled || this.isShutdown,
+        isCancelled: () => job.status === 'cancelled' || this.isShutdown,
         reportProgress: fraction => {
-          job.onProgress?.(Math.max(0, Math.min(1, fraction)));
+          if (job.status === 'running' && !this.isShutdown && Number.isFinite(fraction)) {
+            job.onProgress?.(Math.max(0, Math.min(1, fraction)));
+          }
         },
       };
-
-      worker
-        .execute({ jobId: job.jobId, kernel: job.kernel, payload: job.payload }, ctx)
-        .then(res => {
-          const latency = performance.now() - job.enqueuedAt;
-          this.activeJobs = Math.max(0, this.activeJobs - 1);
-          this.jobsById.delete(job.jobId);
-          this.idleWorkers.push(worker);
-
-          if (job.cancelled) {
-            job.status = 'cancelled';
-            this.cancelledJobs++;
-            job.reject(new ComputeJobCancelledError(job.jobId));
-          } else if (res.ok) {
-            job.status = 'completed';
-            this.completedJobs++;
-            this.totalLatencyMs += latency;
-            job.resolve(res.result);
-          } else {
-            job.status = 'failed';
-            this.failedJobs++;
-            job.reject(new Error(res.errorMessage ?? `Compute job #${job.jobId} failed`));
-          }
-          if (!this.isShutdown) this.pump();
-        })
-        .catch(err => {
-          this.activeJobs = Math.max(0, this.activeJobs - 1);
-          this.jobsById.delete(job.jobId);
-          this.idleWorkers.push(worker);
-          job.status = 'failed';
-          this.failedJobs++;
-          job.reject(err instanceof Error ? err : new Error(String(err)));
-          if (!this.isShutdown) this.pump();
-        });
+      void this.run(worker, job, ctx);
     }
   }
 
-  async shutdown(): Promise<void> {
-    this.isShutdown = true;
-    while (this.queue.length > 0) {
-      const job = this.queue.shift()!;
-      job.cancelled = true;
-      job.status = 'cancelled';
-      this.cancelledJobs++;
-      this.jobsById.delete(job.jobId);
-      job.reject(new ComputeJobCancelledError(job.jobId));
+  private async run(worker: ComputeWorkerTransport, job: QueuedJob, ctx: ComputeKernelContext): Promise<void> {
+    try {
+      // Enter the transport asynchronously, and normalize synchronous transport failures as job failures.
+      await Promise.resolve();
+      if (ctx.isCancelled()) return;
+      const result = await worker.execute({ jobId: job.jobId, kernel: job.kernel, payload: job.payload }, ctx);
+      if (ctx.isCancelled()) return;
+      if (result.jobId !== job.jobId) throw new Error(`Compute result did not match job #${job.jobId}`);
+      if (!result.ok) throw new Error(result.errorMessage ?? `Compute job #${job.jobId} failed`);
+      job.status = 'completed';
+      this.completedJobs++;
+      this.totalLatencyMs += performance.now() - job.enqueuedAt;
+      job.resolve(result.result);
+    } catch (err) {
+      if (!ctx.isCancelled()) {
+        job.status = 'failed';
+        this.failedJobs++;
+        job.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    } finally {
+      this.forget(job);
+      if (!this.isShutdown) {
+        this.activeJobs--;
+        this.idleWorkers.push(worker);
+        this.pump();
+      }
     }
-    await Promise.all(this.workers.map(w => w.terminate?.()));
+  }
+
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    this.isShutdown = true;
+    this.activeJobs = 0;
+    // Publish shutdown before invoking user-provided transport hooks.
+    this.shutdownPromise = Promise.resolve().then(async () => {
+      await Promise.all(this.workers.map(w => w.terminate?.()));
+    });
+    for (const job of this.jobsById.values()) this.cancelJob(job);
+    return this.shutdownPromise;
   }
 
   getStats(): WorkerPoolStats {
