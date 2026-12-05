@@ -979,3 +979,21 @@ export {
   type NestedSheetSummary,
   type NestResult2D,
 } from './frame-sheet/sheet-nesting-relief.js';
+export {
+  FEA_MATERIALS,
+  generateHexBoxFeaMesh,
+  generateTetBoxFeaMesh,
+  solveStructuralFea3D,
+  buildFeaMatvecWgsl,
+  type FeaVec3,
+  type FeaMaterialId,
+  type FeaMaterialSpec,
+  type FeaElementKind,
+  type FeaMesh3D,
+  type FeaBoxMeshResult,
+  type FeaFixedConstraint,
+  type FeaNodalLoad,
+  type FeaSolveInput,
+  type FeaElementStress,
+  type FeaSolveResult,
+} from './analysis/structural-fea.js';
