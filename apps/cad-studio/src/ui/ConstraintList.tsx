@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { NativeSelect } from '@/components/ui/native-select';
-import type { SolveReport } from '@barocss/cad-model/sketch';
-import { constraintDimensionKey, constraintSolverResidual, convertDrivingToReference, isConvertibleToReference, removeConstraint, type ConstraintEntry, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
+import { autoResolveRedundantConstraints, findRedundantConstraintIds, type SolveReport } from '@barocss/cad-model/sketch';
+import { constraintDimensionKey, constraintSolverResidual, convertDrivingToReference, isConvertibleToReference, redundancy, removeConstraint, type ConstraintEntry, type Polygon, type SketchPick } from '@barocss/cad-model/sketch/rules';
 import type { SketchState } from '@barocss/cad-model/sketch/types';
 import { clearConstraintInspection, inspectConstraint, keepsDimensionDraft, type ConstraintInspection, type ConstraintInspectionStore } from '../sketch/constraintInspection';
 import { activeCircleDistanceRow, constraintInvolves, constraintListRows, filterConstraintList } from '../sketch/constraintList';
@@ -60,6 +60,8 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
   if (kind && !kinds.includes(kind)) kinds.push(kind);
   const activeId = activeCircleDistanceRow(shape, owner.editDim);
   const visible = filterConstraintList(rows, kind, pickedOnly, picked, activeId);
+  const redundantIds = useMemo(() => (solved && redundancy(solved) > 0 ? findRedundantConstraintIds(shape) : []), [shape, solved]);
+  const redundantSet = useMemo(() => new Set(redundantIds), [redundantIds]);
   const conflictRows = (conflictIds ?? []).flatMap(id => rows.filter(row => row.id === id));
   useLayoutEffect(() => {
     const id = focusTarget.current;
@@ -82,6 +84,13 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
   };
 
   return <>
+    {redundantIds.length > 0 && <button type="button" data-sketch-action className="ghost"
+      aria-label="Auto-resolve redundant constraints"
+      onClick={() => {
+        const res = autoResolveRedundantConstraints(shape);
+        if (res.ok && res.removedIds.length > 0) onShape(res.shape);
+        else if (!res.ok) onRefuse?.(res.reason);
+      }}>Auto-resolve {redundantIds.length} redundant</button>}
     {conflictRows.map(row => <button key={row.id} type="button" data-sketch-action className="ghost"
       onClick={() => {
         focusTarget.current = row.id;
@@ -113,9 +122,11 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
           role="listitem" data-constraint-id={row.id}><div className="kv">{row.label}<b>{row.detail}</b></div></div>;
         const dimKey = constraintDimensionKey(shape, row.id);
         const residual = solved ? constraintSolverResidual(solved, row.id) : null;
-        return <div className={'cons-row' + (hit ? ' hit' : '') + (inspectedId === row.id ? ' inspecting' : '')}
+        const isRedundant = redundantSet.has(row.id);
+        return <div className={'cons-row' + (hit ? ' hit' : '') + (inspectedId === row.id ? ' inspecting' : '') + (isRedundant ? ' redundant' : '')}
           role="listitem" tabIndex={0} key={`${row.id}:${row.label}:${row.detail}`} data-constraint-id={row.id}
           data-constraint-residual={residual ? `${residual.maxAbs} ${residual.unit}` : undefined}
+          data-constraint-redundant={isRedundant ? 'true' : undefined}
           onPointerEnter={() => enter(row, 'pointer')} onPointerLeave={() => leave(row, 'pointer')}
           onFocus={() => enter(row, 'focus')}
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) leave(row, 'focus'); }}
