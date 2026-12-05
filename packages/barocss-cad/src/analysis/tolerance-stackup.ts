@@ -553,6 +553,7 @@ export function analyzeToleranceStackUp1D(
  * measurement function `measure(values)` using central-difference Jacobian sensitivities,
  * sensitivity-signed endpoint and in-domain center evaluation, approximate RSS / Modified RSS, and
  * full nonlinear seeded Monte Carlo simulation.
+ * @throws {RangeError} If the measurement is non-finite at any evaluated pose.
  */
 export function analyzeToleranceStackUp3D(
   variables: readonly ToleranceVariable3D[],
@@ -567,8 +568,16 @@ export function analyzeToleranceStackUp3D(
     meanMap[v.id] = v.mean;
   }
 
-  const nominal = measure(nomMap);
-  const meanAtCenter = measure(meanMap);
+  // An unavailable measurement is neither a pass nor a fail. Reject the
+  // analysis rather than returning a yield based on an incomplete sample.
+  const requireFinite = (value: number, stage: string): number => {
+    if (!Number.isFinite(value)) {
+      throw new RangeError(`3D tolerance stack-up: non-finite measurement at ${stage}`);
+    }
+    return value;
+  };
+  const nominal = requireFinite(measure(nomMap), 'nominal pose');
+  const meanAtCenter = requireFinite(measure(meanMap), 'mean pose');
   const eps = Math.max(1e-9, options.sensitivityStep ?? 1e-5);
 
   const sensitivities: number[] = [];
@@ -577,9 +586,9 @@ export function analyzeToleranceStackUp3D(
     const base = meanMap[v.id];
     const h = Math.max(eps, v.halfTol * 1e-3);
     workMap[v.id] = base + h;
-    const fPlus = measure(workMap);
+    const fPlus = requireFinite(measure(workMap), `positive sensitivity probe for "${v.id}"`);
     workMap[v.id] = base - h;
-    const fMinus = measure(workMap);
+    const fMinus = requireFinite(measure(workMap), `negative sensitivity probe for "${v.id}"`);
     workMap[v.id] = base;
     sensitivities.push((fPlus - fMinus) / (2 * h));
   }
@@ -595,8 +604,8 @@ export function analyzeToleranceStackUp3D(
     wcMaxMap[v.id] = s >= 0 ? v.maxVal : v.minVal;
     totalVar += (s * v.sigma) ** 2;
   }
-  const fWcLow = measure(wcMinMap);
-  const fWcHigh = measure(wcMaxMap);
+  const fWcLow = requireFinite(measure(wcMinMap), 'lower tolerance endpoint');
+  const fWcHigh = requireFinite(measure(wcMaxMap), 'upper tolerance endpoint');
   // An arbitrary measurement need not be monotonic. The nominal pose is always
   // in-domain; include the process mean only when it also lies in the input box.
   const evaluated = [fWcLow, fWcHigh, nominal];
@@ -628,7 +637,10 @@ export function analyzeToleranceStackUp3D(
       for (let i = 0; i < norms.length; i++) {
         sampleMap[norms[i].id] = sampleVariable(norms[i], rng);
       }
-      results[s] = measure(sampleMap);
+      const value = measure(sampleMap);
+      results[s] = Number.isFinite(value)
+        ? value
+        : requireFinite(value, `Monte Carlo trial ${s + 1} of ${results.length}`);
     }
     monteCarlo = buildMonteCarloReport(results, seed, spec, options.histogramBins ?? 20);
   }
