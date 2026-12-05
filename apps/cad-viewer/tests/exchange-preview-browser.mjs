@@ -9,9 +9,9 @@ assert.ok(out && url && process.env.PW_DIR && process.env.CHROME);
 const require=createRequire(join(process.env.PW_DIR,'package.json'));
 const { chromium }=require('playwright');
 const { PNG }=require('playwright-core/lib/utilsBundle');
-const bundled=await build({ stdin:{ contents:"export { evaluateCadPart, exportStep } from '@barocss/cad';",
+const bundled=await build({ stdin:{ contents:"export { evaluateCadPart, exportStep } from '@barocss/cad'; export { createSampleReviewDocument } from './src/review/studioReview';",
   resolveDir:new URL('..',import.meta.url).pathname },bundle:true,write:false,platform:'node',format:'esm'});
-const {evaluateCadPart,exportStep}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const {evaluateCadPart,exportStep,createSampleReviewDocument}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 const source=evaluateCadPart({format:'barocss-cad-part',version:1,units:'mm',parameters:{},features:[
   {id:'s',kind:'sketch',profile:'rectangle',min:[0,0],max:[10,8]},{id:'pad',kind:'extrude',sketch:'s',height:3},
 ]}).outputs[0];
@@ -76,11 +76,44 @@ try{
   assert.equal(await page.locator('#document-tab-title').innerText(),'triangle.stl');
   assert.match(await fixture('STL').innerText(),/mm assumed/);
   await verifyRendered('STL','stl-preview.png');
+  const status = page.locator('#status');
+  const title = () => page.locator('#document-tab-title').innerText();
+  const review = page.locator('[data-review-viewport=active]');
+  await open('invalid.bcad','not a CAD document');
+  await status.filter({hasText:/Studio review not opened/}).waitFor();
+  assert.equal(await status.getAttribute('data-level'),'error');
+  assert.equal(await status.getAttribute('aria-live'),'polite');
+  assert.equal(await title(),'triangle.stl');
+  await verifyRendered('STL','invalid-bcad-stl-retained.png');
+
+  await open('valid-review.bcad',JSON.stringify(createSampleReviewDocument()));
+  await review.waitFor();
+  assert.equal(await title(),'valid-review.bcad');
+  assert.equal(await fixture('STL').count(),0);
+  assert.equal(await status.getAttribute('data-level'),'info');
+  const selectedProposal = page.locator('button[aria-pressed=true]').filter({hasText:'Thicken plate'});
+  await selectedProposal.waitFor();
+  await open('invalid.json','not a CAD document');
+  await status.filter({hasText:'Document not opened: The CAD file is not valid JSON.'}).waitFor();
+  assert.equal(await status.getAttribute('data-level'),'error');
+  assert.equal(await status.getAttribute('aria-live'),'polite');
+  assert.equal(await title(),'valid-review.bcad');
+  assert.equal(await review.isVisible(),true);
+  assert.equal(await selectedProposal.isVisible(),true);
+  await page.screenshot({path:join(out,'invalid-json-review-retained.png')});
+
+  await page.getByRole('button',{name:'Document sample'}).click();
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('dialog').waitFor({state:'hidden'});
+  assert.equal(await title(),'valid-review.bcad');
+  assert.equal(await selectedProposal.isVisible(),true);
   await page.getByRole('button',{name:'Document sample'}).click();
   await page.getByRole('button',{name:'Load bodies'}).click();
   await page.waitForFunction(()=>document.querySelector('#viewport').hidden===false);
-  assert.equal(await fixture('STL').count(),0);
+  assert.equal(await review.count(),0);
+  assert.equal(await status.getAttribute('data-level'),'info');
+  assert.match(await status.innerText(),/Document opened/);
   assert.deepEqual(errors,[]);
-  console.log('PASS: exact STEP preview extents, invalid-file retention, late file refusal, binary STL pixels, native sample transition');
+  console.log('PASS: exact STEP preview extents, invalid-file retention, late file refusal, binary STL pixels, rejection preserves STL and selected review, candidate cancellation, native commit');
 } finally { await browser.close(); }
 

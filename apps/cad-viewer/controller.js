@@ -453,14 +453,16 @@ export function createViewerController({ canvas, stage, onChange }) {
     beginDocumentPick() { if (startupState === 'available') documentEpoch++; },
     cancelDocumentPick() { documentEpoch++; },
     async openDocument(file) {
-      if (startupState !== 'available') return;
+      if (startupState !== 'available') return 'Document not opened: This document requires WebGPU.';
       const request = ++documentEpoch;
       try {
         const next = await readSource(file);
         if (request !== documentEpoch || disposed) return;
         chooseBodies(next);
       } catch (error) { if (request === documentEpoch && !disposed) {
-        message('Document not opened: ' + error.message, true); refresh();
+        const text = 'Document not opened: ' + error.message;
+        message(text, true); refresh();
+        return text;
       } }
     },
     async openSample(kind = 'document') {
@@ -472,7 +474,10 @@ export function createViewerController({ canvas, stage, onChange }) {
         const text = await response.text();
         if (request !== documentEpoch || disposed) return;
         chooseBodies(parseSource(text, kind === 'assembly' ? 'Sample assembly' : 'Sample document'));
-      } catch (error) { if (request === documentEpoch && !disposed) { message(error.message, true); refresh(); } }
+      } catch (error) { if (request === documentEpoch && !disposed) {
+        message(error.message, true); refresh();
+        return error.message;
+      } }
     },
     openBodies() { if (loaded()) { documentEpoch++; chooseBodies(active, admitted); } },
     cancelCandidate,
@@ -507,7 +512,7 @@ export function createViewerController({ canvas, stage, onChange }) {
     },
     /** @param {{ targetId: string, replacedId: string } | null} replacement */
     admit(replacement = null) {
-      if (!candidate || !viewer) return;
+      if (!candidate || !viewer) return false;
       try {
         let ids = [...admissionIds];
         if (replacement) {
@@ -547,7 +552,8 @@ export function createViewerController({ canvas, stage, onChange }) {
         appearanceBinding = undefined; appearanceTarget = ''; search = '';
         message(active.kind === 'assembly' ? 'Assembly opened. Select an occurrence to inspect its original placement.'
           : 'Document opened. Drag to orbit. Shift+drag to pan.'); refresh();
-      } catch (error) { admissionError = error.message; refresh(); }
+        return true;
+      } catch (error) { admissionError = error.message; refresh(); return false; }
     },
     setSearch(value) { search = value; refresh(); },
     setPickFilter(value) {

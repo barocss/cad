@@ -190,6 +190,7 @@ export function App() {
   const [studioReview, setStudioReview] = useState<StudioReviewDocument | null>(null);
   const [exchangePreview, setExchangePreview] = useState<ExchangePreview | null>(null);
   const [exchangeStatus, setExchangeStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const [fileOpenError, setFileOpenError] = useState<string | null>(null);
   const [studioStatus, setStudioStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [studioSearch, setStudioSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'properties'>('review');
@@ -255,10 +256,6 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (model.ready) { setExchangePreview(null); setExchangeStatus(null); }
-  }, [model.ready, model.active?.id]);
-
   const clearStudioReview = () => {
     studioEpochRef.current++;
     proposalEpochRef.current++;
@@ -276,13 +273,20 @@ export function App() {
     setDrawingSelection(null);
   };
 
-  const openStudioReviewInput = async (input: Uint8Array | string, label: string) => {
-    const epoch = ++studioEpochRef.current;
+  // A file attempt owns its feedback, not the document currently on screen.
+  const beginFileOpen = () => {
+    api()?.beginDocumentPick();
+    setFileOpenError(null);
+    return ++studioEpochRef.current;
+  };
+
+  const openStudioReviewInput = async (input: Uint8Array | string, label: string, epoch: number) => {
     try {
       const loaded = await loadStudioReviewBundle(input, label);
       if (epoch !== studioEpochRef.current) return;
-      if (model.ready) api()?.closeDocument();
+      if (model.ready && !api()?.closeDocument()) throw new Error('The current document could not be closed.');
       api()?.cancelCandidate();
+      clearStudioReview();
       const firstOpen = loaded.proposals.find(p => p.status === 'open') ?? loaded.proposals[0] ?? null;
       setExchangePreview(null);
       setExchangeStatus(null);
@@ -301,16 +305,12 @@ export function App() {
       });
     } catch (error) {
       if (epoch !== studioEpochRef.current) return;
-      setStudioStatus({
-        text: `Studio review not opened: ${error instanceof Error ? error.message : String(error)}`,
-        error: true,
-      });
+      setFileOpenError(`Studio review not opened: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
   const openDocumentFile = async (file: File) => {
-    const request = ++studioEpochRef.current;
-    setExchangeStatus(null);
+    const request = beginFileOpen();
     if (exchangeFormat(file.name)) {
       try {
         if (model.startupState !== 'available') throw new Error('STEP/STL preview requires WebGPU.');
@@ -323,7 +323,7 @@ export function App() {
         setExchangeStatus({ text: next.format + ' display-only preview. ' + next.units + '.', error: false });
       } catch (error) {
         if (request !== studioEpochRef.current) return;
-        setExchangeStatus({ text: 'Preview not opened: ' + (error instanceof Error ? error.message : String(error)), error: true });
+        setFileOpenError('Preview not opened: ' + (error instanceof Error ? error.message : String(error)));
       }
       return;
     }
@@ -331,22 +331,40 @@ export function App() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (request !== studioEpochRef.current) return;
       if (isStudioReviewBytes(bytes, file.name)) {
-        await openStudioReviewInput(bytes, file.name);
+        await openStudioReviewInput(bytes, file.name, request);
         return;
       }
     } catch {
       // Fall back to standard native CAD document/assembly loader.
     }
     if (request !== studioEpochRef.current) return;
+    const error = await api()?.openDocument(file);
+    if (request === studioEpochRef.current && error) setFileOpenError(error);
+  };
+
+  const openNativeSample = async (kind?: 'assembly') => {
+    const request = beginFileOpen();
+    admissionOriginRef.current = null;
+    setAdmissionTarget(null);
+    const error = await api()?.openSample(kind);
+    if (request === studioEpochRef.current && error) setFileOpenError(error);
+  };
+
+  const admitDocument = () => {
+    const replacement = replacementMode && admissionTarget && replacementId
+      ? { targetId: admissionTarget, replacedId: replacementId } : null;
+    if (!api()?.admit(replacement)) return;
     clearStudioReview();
-    void api()?.openDocument(file);
+    setExchangePreview(null);
+    setExchangeStatus(null);
+    setFileOpenError(null);
   };
 
   const openReviewSample = () => {
     admissionOriginRef.current = null;
     setAdmissionTarget(null);
     const sampleDoc = createSampleReviewDocument();
-    void openStudioReviewInput(JSON.stringify(sampleDoc), 'mounting-plate-review.bcad');
+    void openStudioReviewInput(JSON.stringify(sampleDoc), 'mounting-plate-review.bcad', beginFileOpen());
   };
 
   const embedSampleBootedRef = useRef(false);
@@ -517,15 +535,15 @@ export function App() {
       [feature.id, feature.kind, feature.label].join(' ').toLowerCase().includes(studioFilter))
     : [];
   const activeDocumentTitle = exchangePreview?.label || studioReview?.label || model.active?.label || 'No document';
-  const activeStatusText = exchangeStatus ? exchangeStatus.text : studioReview && studioStatus
+  const activeStatusText = fileOpenError ?? (exchangeStatus ? exchangeStatus.text : studioReview && studioStatus
     ? studioStatus.text
     : model.deviceStatus === 'WebGPU device recreated'
       ? `${model.deviceStatus} · ${model.status}`
-      : model.deviceStatus || model.status;
-  const activeStatusError = exchangeStatus ? exchangeStatus.error : studioReview && studioStatus
+      : model.deviceStatus || model.status);
+  const activeStatusError = Boolean(fileOpenError) || (exchangeStatus ? exchangeStatus.error : studioReview && studioStatus
     ? studioStatus.error
     : model.statusError || model.deviceStatus === 'WebGPU device lost'
-      || model.deviceStatus === 'WebGPU recovery failed';
+      || model.deviceStatus === 'WebGPU recovery failed');
 
   return <>
     <div className="viewer-app" data-compact={compact} data-review-mode={Boolean(studioReview)}>
@@ -558,22 +576,26 @@ export function App() {
               aria-label="Close CAD file" title="Close CAD file" disabled={!model.ready && !studioReview && !exchangePreview}
               onClick={() => {
                 if (studioReview || exchangePreview) {
+                  beginFileOpen();
                   clearStudioReview();
                   setExchangePreview(null);
                   setExchangeStatus(null);
                   document.getElementById('open-document')?.focus();
                   return;
                 }
-                if (api()?.closeDocument()) document.getElementById('open-document')?.focus();
+                if (api()?.closeDocument()) {
+                  beginFileOpen();
+                  document.getElementById('open-document')?.focus();
+                }
               }}>
               <Icon name="close" />
             </Button>
             <Button id="open-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Document sample" title="Open document sample"
-              disabled={!canOpen} onClick={() => { clearStudioReview(); admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample(); }}>
+              disabled={!canOpen} onClick={() => void openNativeSample()}>
               <Icon name="cube" />
             </Button>
             <Button id="open-assembly-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Assembly sample" title="Open assembly sample"
-              disabled={!canOpen} onClick={() => { clearStudioReview(); admissionOriginRef.current = null; setAdmissionTarget(null); void api()?.openSample('assembly'); }}>
+              disabled={!canOpen} onClick={() => void openNativeSample('assembly')}>
               <Icon name="assembly" />
             </Button>
             <Button id="open-review-sample" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm" aria-label="Review .bcad sample" title="Open .bcad review sample"
@@ -1079,7 +1101,7 @@ export function App() {
 
       <footer className="statusbar">
         <div className="status-main"><span className="status-indicator" aria-hidden="true" />
-          <span id="status" role="status" aria-live={model.startupState === 'failed' ? 'off' : 'polite'}
+          <span id="status" role="status" aria-live={model.startupState === 'failed' && !fileOpenError ? 'off' : 'polite'}
             data-level={activeStatusError ? 'error' : 'info'}
             tabIndex={activeStatusError || model.deviceStatus ? 0 : undefined}
             title={activeStatusText}>
@@ -1170,8 +1192,7 @@ export function App() {
           <Button id="admit-document" className="button-primary" variant="default" size="sm"
             disabled={replacementMode ? !replacementId : model.admissionIds.length < 1 || model.admissionIds.length > 4 || Boolean(admissionTarget && !model.admissionIds.includes(admissionTarget))}
             title={replacementMode ? undefined : admissionTarget && !model.admissionIds.includes(admissionTarget) ? 'Select this item before loading.' : undefined}
-            onClick={() => replacementMode && admissionTarget && replacementId
-              ? api()?.admit({ targetId: admissionTarget, replacedId: replacementId }) : api()?.admit()}>{candidateIsAssembly ? 'Load instances' : 'Load bodies'}</Button>
+            onClick={admitDocument}>{candidateIsAssembly ? 'Load instances' : 'Load bodies'}</Button>
         </div>
       </DialogContent>
     </Dialog>
