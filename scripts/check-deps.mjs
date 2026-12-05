@@ -39,6 +39,7 @@ const PACKAGES = {
       mesh: 2,
       features: 3,
       blend: 3,
+      cam: 3,
       'frame-sheet': 3,
       machine: 3,
       io: 3,

@@ -890,25 +890,6 @@ export {
   type KicadSexprNode,
 } from './io/kicad-pcb.js';
 export {
-  chordWidthRadiusForAngle,
-  analyzeEdgeCurvatureLimits,
-  computeChordWidthStations,
-  type EdgeCurvatureLimitEntry,
-  type EdgeCurvatureLimitReport,
-  type ChordWidthStationOptions,
-  type ChordWidthStationResult,
-} from './blend/blend-laws.js';
-export {
-  analyzeShellFeasibility,
-  approximateOffsetSurface,
-  type ShellFaceOffsetReport,
-  type ShellReentrantEdgeReport,
-  type ShellFeasibilityIssue,
-  type ShellFeasibilityReport,
-  type ApproximateOffsetOptions,
-  type ApproximateOffsetResult,
-} from './blend/shell-offset-analysis.js';
-export {
   solveGcs2D,
   decomposeGcsComponents,
   type GcsPoint2,
@@ -957,3 +938,30 @@ export {
   type NestedSheetSummary,
   type NestResult2D,
 } from './frame-sheet/sheet-nesting-relief.js';
+export {
+  computeChipLoadMM,
+  computeSurfaceSpeedMPerMin,
+  estimateToolpathStats,
+  generateProfileToolpath2D,
+  generatePocketToolpath2D,
+  generateDrillToolpath,
+  generateSurfaceLaceToolpath3D,
+  simulateCutZMap,
+  emitGCode,
+  type CamXY2D,
+  type CamVec3,
+  type CamToolKind,
+  type CamToolSpec,
+  type CamCutParams,
+  type CamMoveKind,
+  type CamMove,
+  type CamToolpathStats,
+  type CamToolpath,
+  type CamProfileOptions,
+  type CamPocketOptions,
+  type CamDrillOptions,
+  type CamSurfaceLaceOptions,
+  type CamZMapSpec,
+  type CamCutSimulationResult,
+  type CamGCodeOptions,
+} from './cam/cam-toolpath.js';
