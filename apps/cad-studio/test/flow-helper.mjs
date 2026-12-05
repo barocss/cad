@@ -227,7 +227,9 @@ export async function createFlow(options) {
     const page = f.page = await f.context.newPage();
     page.on('pageerror', e => report.errors.push(e.stack ?? String(e))); page.on('console', m => { if (m.type() === 'error') report.consoleErrors.push(m.text()); });
     page.on('download', d => report.downloads.push({ phase: f.phase, suggestedFilename: d.suggestedFilename() })); page.on('dialog', d => d.accept());
-    await page.goto(url, { timeout: options.navigationTimeoutMs ?? 30000 }); await page.waitForSelector(`.viewport[data-renderer="${backend}"]`, { timeout: 30000 }); await f.ready();
+    const target = new URL(url);
+    if (backend === "webgl2") target.searchParams.set("renderer", "webgl2");
+    await page.goto(target.href, { timeout: options.navigationTimeoutMs ?? 30000 }); await page.waitForSelector(`.viewport[data-renderer="${backend}"]`, { timeout: 30000 }); await f.ready();
   };
   /** Open a model file through the file input and wait for `nodeCount` nodes. */
   f.openFile = async (file, nodeCount) => { await f.page.setInputFiles('input[aria-label="Model file"]', file); await f.page.waitForFunction(n => window.__studioDoc?.nodes?.length === n, nodeCount, { timeout: 60000 }); await f.ready(); };

@@ -267,6 +267,7 @@ const DIRECT_ID = 15 << 20;
 /** Instance surface IDs are allocated per scene, above base/direct IDs, with an exact lookup (no face-count packing). */
 const INSTANCE_ID = 1 << 24;
 /** Line pick candidates tried a mesh, nearest first, before it gives up on the hidden ones (as the GPU viewer's G3). */
+const MAX_BORE_PICK_RETRIES = 4;
 const HIDDEN_TRIES = 16;
 
 export class Renderer implements ViewRenderer {
@@ -1184,11 +1185,11 @@ export class Renderer implements ViewRenderer {
    * The pick pass (G16): the opaque bodies (moved as drawn) and the direct surfaces, an id and a depth at each pixel, as
    * the frame's depth test sees them (the bodies' polygon offset too). Drawn again only when the scene or the camera changed.
    */
-  private pickPass(camera: OrbitCamera, view: ViewState, excludedInstance?: string) {
+  private pickPass(camera: OrbitCamera, view: ViewState, excludedInstances?: ReadonlySet<string>) {
     if (this.isLost()) return;
     const gl = this.gl; const [w, h] = [this.canvas.width, this.canvas.height];
     const vp = camera.viewProjection();
-    if (excludedInstance === undefined && this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
+    if (excludedInstances === undefined && this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
     if (!this.pickFbo || this.pickSize[0] !== w || this.pickSize[1] !== h) {
       if (this.pickFbo) { gl.deleteFramebuffer(this.pickFbo); gl.deleteTexture(this.pickTex); gl.deleteTexture(this.pickDepthTex); gl.deleteRenderbuffer(this.pickDepth); }
       this.pickTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.pickTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
@@ -1222,7 +1223,7 @@ export class Renderer implements ViewRenderer {
     let next = INSTANCE_ID;
     this.instanceIds.clear();
     for (const it of this.instances) it.bodies.forEach(({ gpu }, bi) => {
-      if (it.item.id === excludedInstance || this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
+      if (excludedInstances?.has(it.item.id) || this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
       const m = gpu.result.mesh, count = m.faces.length;
       if (next + count > 0xffffffff) throw new Error('Instance pick ID capacity exceeded.');
       this.placeInstance(this.pick, it, bi); gl.uniform1ui(this.u(this.pick, 'uInstanceId'), next);
@@ -1235,8 +1236,8 @@ export class Renderer implements ViewRenderer {
     });
     gl.uniform1ui(this.u(this.pick, 'uInstanceId'), 0);
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindVertexArray(null);
-    // A retry omits one occurrence; the next ordinary query must draw the complete scene.
-    this.pickSerial = excludedInstance === undefined ? this.serial : -1; this.pickVP.set(vp);
+    // A retry omits certified voids; the next ordinary query must draw the complete scene.
+    this.pickSerial = excludedInstances === undefined ? this.serial : -1; this.pickVP.set(vp);
   }
 
   private pickPixel(x: number, y: number): readonly [number, number] {
@@ -1245,8 +1246,8 @@ export class Renderer implements ViewRenderer {
   }
 
   /** The pick pass's id at CSS pixel (x, y): 0 for none. */
-  private idAt(x: number, y: number, camera: OrbitCamera, view: ViewState, excludedInstance?: string): number {
-    const gl = this.gl; this.pickPass(camera, view, excludedInstance);
+  private idAt(x: number, y: number, camera: OrbitCamera, view: ViewState, excludedInstances?: ReadonlySet<string>): number {
+    const gl = this.gl; this.pickPass(camera, view, excludedInstances);
     const [pxX, pxY] = this.pickPixel(x, y), px = new Uint8Array(4);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     gl.readPixels(pxX, pxY, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -1344,25 +1345,26 @@ export class Renderer implements ViewRenderer {
   pickInstanceFace(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null {
     if (!this.instances.length || !this.view) return null;
     let hit = this.instanceIds.get(this.idAt(x, y, camera, this.view));
-    if (!hit || hit.body < 0 || hit.face < 0 || hit.cap) return hit && hit.body >= 0 ? { ...hit } : null;
-    const it = this.instances.find(candidate => candidate.item.id === hit!.id);
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    if (it?.bodies.length === 1 && hit.body === 0 && w > 0 && h > 0
-      && !it.item.sourceBodies && !it.item.sourceFaces && !it.item.sourceEdges
-      && this.instancePreview?.id !== hit.id && !this.instanceTransforms?.has(hit.id)) {
+    const [px, py] = this.pickPixel(x, y), W = this.canvas.width, H = this.canvas.height;
+    if (!(w > 0 && h > 0 && px >= 0 && px < W && py >= 0 && py < H)) return hit && hit.body >= 0 ? { ...hit } : null;
+    let ray: ReturnType<OrbitCamera['ray']> | undefined;
+    let sample: ReturnType<OrbitCamera['ray']> | undefined;
+    let excluded: Set<string> | undefined;
+    while (hit && hit.body === 0 && hit.face >= 0 && !hit.cap) {
+      const id = hit.id, it = this.instances.find(candidate => candidate.item.id === id);
+      if (it?.bodies.length !== 1 || it.item.sourceBodies || it.item.sourceFaces || it.item.sourceEdges
+        || this.instancePreview?.id === id || this.instanceTransforms?.has(id)) break;
       const exact = it.bodies[0].gpu.result;
-      const ray = camera.ray(2 * x / w - 1, 1 - 2 * y / h);
-      if (passesPlacedBore(exact, hit.face, ray.origin, ray.dir)) {
-        const [px, py] = this.pickPixel(x, y), W = this.canvas.width, H = this.canvas.height;
-        if (px >= 0 && px < W && py >= 0 && py < H) {
-          // The raster samples a pixel centre, not the pointer ray. Require both to cross the proved void.
-          const dpr = W / w;
-          const sample = camera.ray(2 * (px + .5) / W - 1, 1 - 2 * (H - py - .5) / (dpr * h));
-          if (passesPlacedBore(exact, hit.face, sample.origin, sample.dir)) {
-            hit = this.instanceIds.get(this.idAt(x, y, camera, this.view, hit.id));
-          }
-        }
-      }
+      ray ??= camera.ray(2 * x / w - 1, 1 - 2 * y / h);
+      if (!passesPlacedBore(exact, hit.face, ray.origin, ray.dir)) break;
+      // The raster samples a pixel centre, not the pointer. Require both to cross the proved void.
+      sample ??= camera.ray(2 * (px + .5) / W - 1, 1 - 2 * (H - py - .5) / (W / w * h));
+      if (!passesPlacedBore(exact, hit.face, sample.origin, sample.dir)) break;
+      // Bound ID-pass work in large aligned stacks. Never select a hit already proved to be a void.
+      if (excluded?.has(id) || excluded?.size === MAX_BORE_PICK_RETRIES) return null;
+      (excluded ??= new Set()).add(id);
+      hit = this.instanceIds.get(this.idAt(x, y, camera, this.view, excluded));
     }
     return hit && hit.body >= 0 ? { ...hit } : null;
   }
