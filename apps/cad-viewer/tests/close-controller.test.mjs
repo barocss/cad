@@ -78,6 +78,25 @@ test('close clears a document, measurement, views and candidate, then another fi
   } finally { context.controller.dispose(); }
 });
 
+test('document read refusal and admission cancellation preserve the accepted document', async () => {
+  const context = await setup();
+  try {
+    await measure(context);
+    const before = snapshot(context);
+    assert.equal(await context.controller.openDocument(file('not a CAD document')),
+      'Document not opened: The CAD file is not valid JSON.');
+    assert.deepEqual(snapshot(context), before);
+    assert.equal(await context.controller.openDocument(file(assembly)), undefined);
+    assert.equal(context.model.candidate.kind, 'assembly');
+    context.controller.cancelCandidate();
+    assert.equal(context.controller.admit(), false);
+    assert.deepEqual(snapshot(context), before);
+    await context.controller.openDocument(file(assembly));
+    assert.equal(context.controller.admit(), true);
+    assert.equal(context.model.active.kind, 'assembly');
+  } finally { context.controller.dispose(); }
+});
+
 test('close clears assembly points and distance before reopening another document', async () => {
   const context = await setup(assembly);
   try {
