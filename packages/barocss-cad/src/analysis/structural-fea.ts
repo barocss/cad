@@ -452,10 +452,106 @@ function buildTet4Stiffness(coords: Float64Array, D: Float64Array): {
   return { Ke, volume, dNdx, dNdy, dNdz };
 }
 
+function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): Uint8Array {
+  const { mesh } = input;
+  const n = mesh.nodeCount;
+  if (!Number.isInteger(n) || n <= 0 || mesh.nodes.length !== n * 3
+      || !Number.isInteger(mesh.elementCount) || mesh.elementCount <= 0
+      || mesh.elements.length !== mesh.elementCount * nodesPerElement
+      || !mesh.nodes.every(Number.isFinite)) {
+    throw new RangeError('FEA mesh needs finite coordinates and consistent node and element counts');
+  }
+  const checkNode = (index: number, location: string) => {
+    if (!Number.isInteger(index) || index < 0 || index >= n) {
+      throw new RangeError(`FEA ${location} must select an integer node in [0, ${n - 1}]; received ${index}`);
+    }
+  };
+  const finiteVec = (v: FeaVec3, location: string) => {
+    if (v.length !== 3 || !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+      throw new RangeError(`FEA ${location} needs three finite components`);
+    }
+  };
+  for (const [i, load] of (input.loads ?? []).entries()) {
+    checkNode(load.nodeIndex, `loads[${i}].nodeIndex`);
+    finiteVec(load.forceN, `loads[${i}].forceN`);
+  }
+  if (input.gravityMPerS2) finiteVec(input.gravityMPerS2, 'gravityMPerS2');
+  const mask = new Uint8Array(n * 3);
+  for (const [i, support] of input.constraints.entries()) {
+    checkNode(support.nodeIndex, `constraints[${i}].nodeIndex`);
+    const g = support.nodeIndex * 3;
+    if (support.fixX ?? true) mask[g] = 1;
+    if (support.fixY ?? true) mask[g + 1] = 1;
+    if (support.fixZ ?? true) mask[g + 2] = 1;
+  }
+
+  // A small residual does not rule out rigid translations and rotations.
+  // Check their six constraint columns per node-connected mesh component.
+  // This is necessary, not sufficient for a well-conditioned stiffness operator.
+  const parent = new Int32Array(n).fill(-1);
+  const root = (node: number): number => {
+    while (parent[node] !== node) {
+      parent[node] = parent[parent[node]];
+      node = parent[node];
+    }
+    return node;
+  };
+  for (let off = 0; off < mesh.elements.length; off += nodesPerElement) {
+    const first = mesh.elements[off];
+    for (let j = 0; j < nodesPerElement; j++) {
+      const node = mesh.elements[off + j];
+      if (node >= n) checkNode(node, `elements[${off + j}]`);
+      if (parent[node] === -1) parent[node] = node;
+      if (j > 0) parent[root(node)] = root(first);
+    }
+  }
+  const components = new Map<number, { scale: number; basis: number[][] }>();
+  for (let i = 0; i < n; i++) {
+    if (parent[i] === -1) throw new RangeError(`FEA mesh node ${i} has no incident element`);
+    const rep = root(i);
+    const entry = components.get(rep) ?? { scale: 0, basis: [] };
+    entry.scale = Math.max(entry.scale, Math.hypot(
+      mesh.nodes[3 * i] - mesh.nodes[3 * rep],
+      mesh.nodes[3 * i + 1] - mesh.nodes[3 * rep + 1],
+      mesh.nodes[3 * i + 2] - mesh.nodes[3 * rep + 2],
+    ));
+    components.set(rep, entry);
+  }
+  const addRow = (basis: number[][], row: number[]) => {
+    if (basis.length === 6) return;
+    for (const q of basis) {
+      let dot = 0;
+      for (let c = 0; c < 6; c++) dot += q[c] * row[c];
+      for (let c = 0; c < 6; c++) row[c] -= dot * q[c];
+    }
+    const norm = Math.hypot(...row);
+    if (norm > 1e-10) basis.push(row.map(x => x / norm));
+  };
+  for (let i = 0; i < n; i++) {
+    if (!(mask[3 * i] || mask[3 * i + 1] || mask[3 * i + 2])) continue;
+    const rep = root(i);
+    const { scale, basis } = components.get(rep)!;
+    const x = (mesh.nodes[3 * i] - mesh.nodes[3 * rep]) / (scale || 1);
+    const y = (mesh.nodes[3 * i + 1] - mesh.nodes[3 * rep + 1]) / (scale || 1);
+    const z = (mesh.nodes[3 * i + 2] - mesh.nodes[3 * rep + 2]) / (scale || 1);
+    // [translation, rotation] -> t + ω × (position − reference).
+    if (mask[3 * i]) addRow(basis, [1, 0, 0, 0, z, -y]);
+    if (mask[3 * i + 1]) addRow(basis, [0, 1, 0, -z, 0, x]);
+    if (mask[3 * i + 2]) addRow(basis, [0, 0, 1, y, -x, 0]);
+  }
+  for (const [rep, { basis }] of components) {
+    if (basis.length < 6) {
+      throw new RangeError(`FEA rigid-body support is insufficient near node ${rep} (rank ${basis.length}/6)`);
+    }
+  }
+  return mask;
+}
+
 /**
  * Solves 3D linear static elasticity using a matrix-free element-by-element Jacobi-PCG solver
  * (never assembling a global stiffness matrix), returning nodal displacements, von Mises stress,
  * Factor of Safety, strain energy, and reaction force equilibrium.
+ * @throws {RangeError} For invalid nodal inputs or a component with unconstrained rigid modes.
  */
 export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const mat = typeof input.material === 'string' ? FEA_MATERIALS[input.material] : input.material;
@@ -464,6 +560,7 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const nElem = mesh.elementCount;
   const dofCount = nNodes * 3;
   const nodesPerElem = mesh.elementKind === 'hex8' ? 8 : 4;
+  const fixedMask = structuralBoundaryMask(input, nodesPerElem);
   const elemDof = nodesPerElem * 3;
   const tol = Math.max(1e-13, input.tolerance ?? 1e-8);
   const maxIter = Math.max(10, Math.floor(input.maxIterations ?? 4000));
@@ -517,7 +614,6 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   }
 
   for (const ld of input.loads ?? []) {
-    if (ld.nodeIndex < 0 || ld.nodeIndex >= nNodes) continue;
     const g = ld.nodeIndex * 3;
     fExt[g]     += ld.forceN[0];
     fExt[g + 1] += ld.forceN[1];
@@ -529,16 +625,6 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
     appFx += fExt[i * 3];
     appFy += fExt[i * 3 + 1];
     appFz += fExt[i * 3 + 2];
-  }
-
-  // Dirichlet boundary mask (1 = fixed, 0 = free)
-  const fixedMask = new Uint8Array(dofCount);
-  for (const bc of input.constraints) {
-    if (bc.nodeIndex < 0 || bc.nodeIndex >= nNodes) continue;
-    const g = bc.nodeIndex * 3;
-    if (bc.fixX ?? true) fixedMask[g] = 1;
-    if (bc.fixY ?? true) fixedMask[g + 1] = 1;
-    if (bc.fixZ ?? true) fixedMask[g + 2] = 1;
   }
 
   // Matrix-free element-by-element operator: y = K * x (optionally zeroing constrained DOFs)

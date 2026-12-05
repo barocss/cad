@@ -123,3 +123,67 @@ test('#1562 gravity self-weight equilibrium and WebGPU WGSL matvec kernel genera
   assert.ok(wgsl.includes('fn fea_matvec_ebE'));
   assert.ok(wgsl.includes('array<f32, 24>'));
 });
+
+for (const generate of [generateHexBoxFeaMesh, generateTetBoxFeaMesh]) {
+  test(`#1562 ${generate.name} refuses stale, fractional and nonfinite nodal inputs`, () => {
+    const { mesh, boundaryNodes } = generate([[0, 0, 0], [10, 10, 10]], [1, 1, 1]);
+    const constraints = boundaryNodes.minX.map(nodeIndex => ({ nodeIndex }));
+    const loads = boundaryNodes.maxX.map(nodeIndex => ({ nodeIndex, forceN: [25, 0, 0] }));
+    const base = { mesh, material: 'aluminum-6061', constraints };
+    const unloaded = solveStructuralFea3D(base);
+    assert.equal(unloaded.converged, true);
+    assert.equal(unloaded.maxDisplacementMM, 0);
+    const loaded = solveStructuralFea3D({ ...base, loads });
+    assert.deepEqual(loaded.totalAppliedForceN, [100, 0, 0]);
+    assert.ok(loaded.maxDisplacementMM > 0 && Number.isFinite(loaded.minSafetyFactor));
+    for (const index of [mesh.nodeCount, -1, 0.5, NaN, Infinity]) {
+      const stale = { nodeIndex: index, forceN: [100, 0, 0] };
+      assert.throws(() => solveStructuralFea3D({ ...base, loads: [stale] }), /loads\[0\].nodeIndex/);
+      assert.throws(() => solveStructuralFea3D({ ...base, loads: [...loads, stale] }), /loads\[4\].nodeIndex/);
+      assert.throws(() => solveStructuralFea3D({
+        ...base, constraints: [...constraints, { nodeIndex: index }], loads,
+      }), /constraints\[4\].nodeIndex/);
+    }
+    assert.throws(() => solveStructuralFea3D({
+      ...base, loads: [{ nodeIndex: boundaryNodes.maxX[0], forceN: [NaN, 0, 0] }],
+    }), /loads\[0\].forceN/);
+  });
+
+  test(`#1562 ${generate.name} rejects balanced axial forces without sufficient supports`, () => {
+    // Net force and moment cancel, so a PCG residual can converge even though
+    // the absolute displacement of the unconstrained cube is not unique.
+    const { mesh, boundaryNodes } = generate([[0, 0, 0], [10, 10, 10]], [1, 1, 1]);
+    const loads = [
+      ...boundaryNodes.minX.map(nodeIndex => ({ nodeIndex, forceN: [-25, 0, 0] })),
+      ...boundaryNodes.maxX.map(nodeIndex => ({ nodeIndex, forceN: [25, 0, 0] })),
+    ];
+    const base = { mesh, material: 'aluminum-6061', loads };
+    for (const constraints of [[], [{ nodeIndex: boundaryNodes.minX[0] }], [
+      { nodeIndex: boundaryNodes.minX[0] }, { nodeIndex: boundaryNodes.minX[1] },
+    ]]) {
+      assert.throws(() => solveStructuralFea3D({ ...base, constraints }), /rigid-body support.*rank/);
+    }
+    assert.equal(solveStructuralFea3D({
+      ...base, constraints: boundaryNodes.minX.map(nodeIndex => ({ nodeIndex })),
+    }).converged, true);
+  });
+}
+
+test('#1562 applies rigid-body support checks separately to disconnected solids', () => {
+  const a = generateHexBoxFeaMesh([[0, 0, 0], [10, 10, 10]], [1, 1, 1]);
+  const b = generateHexBoxFeaMesh([[1000, -2000, 500], [1010, -1990, 510]], [1, 1, 1]);
+  const offset = a.mesh.nodeCount;
+  const mesh = {
+    elementKind: 'hex8',
+    nodes: Float64Array.from([...a.mesh.nodes, ...b.mesh.nodes]),
+    elements: Uint32Array.from([...a.mesh.elements, ...b.mesh.elements.map(i => i + offset)]),
+    nodeCount: offset + b.mesh.nodeCount,
+    elementCount: a.mesh.elementCount + b.mesh.elementCount,
+  };
+  const constraints = a.boundaryNodes.minX.map(nodeIndex => ({ nodeIndex }));
+  const input = { mesh, material: 'aluminum-6061', constraints };
+  assert.throws(() => solveStructuralFea3D(input), /rigid-body support.*rank 0\/6/);
+  assert.equal(solveStructuralFea3D({
+    ...input, constraints: [...constraints, ...b.boundaryNodes.minX.map(i => ({ nodeIndex: i + offset }))],
+  }).converged, true);
+});
