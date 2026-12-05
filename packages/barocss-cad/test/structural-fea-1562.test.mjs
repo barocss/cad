@@ -187,3 +187,44 @@ test('#1562 applies rigid-body support checks separately to disconnected solids'
     ...input, constraints: [...constraints, ...b.boundaryNodes.minX.map(i => ({ nodeIndex: i + offset }))],
   }).converged, true);
 });
+
+for (const generate of [generateHexBoxFeaMesh, generateTetBoxFeaMesh]) {
+  test(`#1562 ${generate.name} rejects singular and inverted element Jacobians before a zero-load solve`, () => {
+    const { mesh } = generate([[0, 0, 0], [10, 10, 10]], [1, 1, 1]);
+    const constraints = Array.from({ length: mesh.nodeCount }, (_, nodeIndex) => ({ nodeIndex }));
+    const input = { material: 'aluminum-6061', constraints };
+    assert.equal(solveStructuralFea3D({ ...input, mesh }).converged, true);
+    for (const change of [
+      (x, i) => i % 3 === 2 ? 0 : x,
+      (x, i) => i % 3 === 0 ? -x : x,
+    ]) {
+      assert.throws(() => solveStructuralFea3D({
+        ...input, mesh: { ...mesh, nodes: mesh.nodes.map(change) },
+      }), /singular or inverted element Jacobian/);
+    }
+  });
+}
+
+test('#1562 refuses a free internal hinge between two solids touching at one node', () => {
+  const a = generateHexBoxFeaMesh([[0, 0, 0], [10, 10, 10]], [1, 1, 1]);
+  const b = generateHexBoxFeaMesh([[10, 10, 10], [20, 20, 20]], [1, 1, 1]);
+  const nodes = [...a.mesh.nodes];
+  const mapping = [7]; // Join only the first cube's maximum corner.
+  for (let i = 1; i < b.mesh.nodeCount; i++) {
+    mapping[i] = nodes.length / 3;
+    nodes.push(...b.mesh.nodes.slice(3 * i, 3 * i + 3));
+  }
+  const mesh = {
+    elementKind: 'hex8', nodeCount: 15, elementCount: 2,
+    nodes: Float64Array.from(nodes),
+    elements: Uint32Array.from([...a.mesh.elements, ...b.mesh.elements.map(i => mapping[i])]),
+  };
+  const constraints = Array.from({ length: a.mesh.nodeCount }, (_, nodeIndex) => ({ nodeIndex }));
+  const loads = [
+    ...b.boundaryNodes.minX.map(i => ({ nodeIndex: mapping[i], forceN: [-25, 0, 0] })),
+    ...b.boundaryNodes.maxX.map(i => ({ nodeIndex: mapping[i], forceN: [25, 0, 0] })),
+  ];
+  assert.throws(() => solveStructuralFea3D({
+    mesh, material: 'aluminum-6061', constraints, loads,
+  }), /unsupported connection.*only along edges or corners/);
+});

@@ -302,7 +302,12 @@ function inv3x3(J: readonly number[]): { inv: number[]; det: number } {
   const c01 = a12 * a20 - a10 * a22;
   const c02 = a10 * a21 - a11 * a20;
   const det = a00 * c00 + a01 * c01 + a02 * c02;
-  const invDet = Math.abs(det) > 1e-15 ? 1 / det : 0;
+  // A zero pseudo-inverse (or abs(det) for a flipped element) can hide
+  // invalid geometry, especially when the load vector is zero.
+  if (!Number.isFinite(det) || det <= 1e-15) {
+    throw new RangeError('FEA singular or inverted element Jacobian');
+  }
+  const invDet = 1 / det;
   return {
     det,
     inv: [
@@ -416,7 +421,7 @@ function buildHex8Stiffness(coords: Float64Array, D: Float64Array): { Ke: Float6
   for (let g = 0; g < 8; g++) {
     const [xi, eta, zet] = HEX8_GAUSS[g];
     const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
-    const w = Math.abs(detJ);
+    const w = detJ;
     volume += w;
     accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, D, w);
   }
@@ -438,7 +443,7 @@ function buildTet4Stiffness(coords: Float64Array, D: Float64Array): {
     coords[9] - x0, coords[10] - y0, coords[11] - z0,
   ];
   const { inv, det } = inv3x3(J);
-  const volume = Math.abs(det) / 6;
+  const volume = det / 6;
   // dN1 = [inv[0], inv[3], inv[6]], dN2 = [inv[1], inv[4], inv[7]], dN3 = [inv[2], inv[5], inv[8]], dN0 = -(dN1+dN2+dN3)
   const dNdx = new Float64Array(4);
   const dNdy = new Float64Array(4);
@@ -505,6 +510,41 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
       if (j > 0) parent[root(node)] = root(first);
     }
   }
+  // Node-connected is not the same as a conforming 3D solid: a corner
+  // (or an edge) can act as a free hinge. This linear-solid tier does
+  // not support such joints; every node-sharing group must join by faces.
+  const faces = nodesPerElement === 8
+    ? [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
+    : [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
+  const faceParent = Int32Array.from({ length: mesh.elementCount }, (_, i) => i);
+  const faceRoot = (e: number): number => {
+    while (faceParent[e] !== e) {
+      faceParent[e] = faceParent[faceParent[e]];
+      e = faceParent[e];
+    }
+    return e;
+  };
+  const faceOwners = new Map<string, number>();
+  for (let e = 0; e < mesh.elementCount; e++) {
+    for (const face of faces) {
+      const key = face.map(j => mesh.elements[e * nodesPerElement + j]).sort((a, b) => a - b).join(',');
+      const first = faceOwners.get(key);
+      if (first === undefined) faceOwners.set(key, e);
+      else faceParent[faceRoot(e)] = faceRoot(first);
+    }
+  }
+  const groupAtNode = new Int32Array(n).fill(-1);
+  for (let e = 0; e < mesh.elementCount; e++) {
+    const group = faceRoot(e);
+    for (let j = 0; j < nodesPerElement; j++) {
+      const node = mesh.elements[e * nodesPerElement + j];
+      if (groupAtNode[node] !== -1 && groupAtNode[node] !== group) {
+        throw new RangeError(`FEA unsupported connection at node ${node}: bodies meet only along edges or corners`);
+      }
+      groupAtNode[node] = group;
+    }
+  }
+
   const components = new Map<number, { scale: number; basis: number[][] }>();
   for (let i = 0; i < n; i++) {
     if (parent[i] === -1) throw new RangeError(`FEA mesh node ${i} has no incident element`);
@@ -551,7 +591,7 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
  * Solves 3D linear static elasticity using a matrix-free element-by-element Jacobi-PCG solver
  * (never assembling a global stiffness matrix), returning nodal displacements, von Mises stress,
  * Factor of Safety, strain energy, and reaction force equilibrium.
- * @throws {RangeError} For invalid nodal inputs or a component with unconstrained rigid modes.
+ * @throws {RangeError} For invalid inputs, an invalid sampled element Jacobian, or unconstrained rigid modes.
  */
 export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const mat = typeof input.material === 'string' ? FEA_MATERIALS[input.material] : input.material;
