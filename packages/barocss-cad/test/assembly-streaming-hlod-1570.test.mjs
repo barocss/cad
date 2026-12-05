@@ -321,3 +321,36 @@ test('#1570 pinning a native definition does not protect a same-name proxy from 
   assert.equal(cache.hasChunk(definitionId,3,'hlod-proxy'),false);
   assert.equal(cache.getStats().usedBytes,4352);
 });
+
+function mountRailBvh() {
+  return buildAssemblyHlodTree([{definitionId:'mount_bracket',lod0Bytes:4096,lod0Triangles:96}],
+    Array.from({length:12},(_,i)=>({instanceId:'mount_'+i,definitionId:'mount_bracket',
+      bounds:[10+30*i,0,i<2?0:20,20+30*i,8,i<2?8:28]})),{maxLeafSize:2});
+}
+
+test('#1570 parallel rail picking includes both closed boundaries but excludes nearby outside rays', () => {
+  const tree=mountRailBvh();
+  assert.ok(tree.nodes.some(n=>!n.isLeaf));
+  const hit=(origin,direction,max)=>raycastAssemblyHlod(tree,origin,direction,max)
+    .map(x=>[x.instanceId,x.tEnter,x.tExit]);
+  const forward=[['mount_0',10,20],['mount_1',40,50]];
+  for (const y of [0,7.99,8]) {
+    for (const z of [0,4,8]) assert.deepEqual(hit([0,y,z],[1,-0,0]),forward);
+  }
+  for (const origin of [[0,8.01,4],[0,-0.01,4],[0,4,8.01]]) assert.deepEqual(hit(origin,[1,0,0]),[]);
+  assert.deepEqual(hit([60,8,8],[-2,0,0]),[['mount_1',10,20],['mount_0',40,50]]);
+  assert.deepEqual(hit([0,8,4],[1,0,0],10),[['mount_0',10,20]]);
+  assert.deepEqual(hit([0,8,4],[1,0,0],9.99),[]);
+  assert.deepEqual(hit([10,8,4],[1,0,0],0),[['mount_0',0,10]]);
+});
+
+test('#1570 nearly parallel, scaled and malformed directions keep the mm ray contract', () => {
+  const tree=mountRailBvh();
+  const hit=(origin,direction,max)=>raycastAssemblyHlod(tree,origin,direction,max)
+    .map(x=>[x.instanceId,x.tEnter,x.tExit]);
+  assert.deepEqual(hit([0,8+5e-13,4],[1,-1e-13,0]),[['mount_0',10,20],['mount_1',40,50]]);
+  assert.deepEqual(hit([0,8,4],[Number.MIN_VALUE,0,0]),[['mount_0',10,20],['mount_1',40,50]]);
+  assert.deepEqual(hit([0,8,4],[Number.MAX_VALUE,0,0]),[['mount_0',10,20],['mount_1',40,50]]);
+  for (const dir of [[0,0,0],[NaN,0,0],[Infinity,0,0]]) assert.deepEqual(hit([0,8,4],dir),[]);
+  assert.deepEqual(hit([0,8,4],[1,0,0],NaN),[]);
+});
