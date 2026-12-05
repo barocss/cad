@@ -1085,3 +1085,19 @@ export {
   type RobotIkResult,
   type RobotWorkspaceEnvelope,
 } from './analysis/robotics-urdf-ik.js';
+export {
+  THERMAL_MATERIALS,
+  solveThermalConduction3D,
+  solveLbmCfd2D,
+  buildLbmCollideStreamWgsl,
+  type ThermalVec3,
+  type ThermalMaterialId,
+  type ThermalMaterialSpec,
+  type ThermalBoundaryFace,
+  type ThermalFaceBoundaryCondition,
+  type ThermalHeatSourceBox,
+  type ThermalConductionInput,
+  type ThermalConductionResult,
+  type LbmCfd2DInput,
+  type LbmCfd2DResult,
+} from './analysis/thermal-cfd.js';
