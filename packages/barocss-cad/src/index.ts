@@ -506,6 +506,14 @@ export type { BrepAffine } from './brep/brep-transform.js';
 export { prismaticMassProperties, brepMassProperties, brepSurfaceArea, combineMassProperties, solidMassFromIntegrals, solidMassError, isSolidMassError } from './brep/solid-mass.js';
 export { loftSolid, type LoftInput, type LoftQuadraticGuide, type LoftSectionInput, type LoftSectionFrame } from './features/loft.js';
 export { generalShell } from './blend/general-shell.js';
+export {
+  perFaceShell,
+  groupLogicalFaces,
+  measureFaceWallThicknesses,
+  type PerFaceShellOptions,
+  type PerFaceShellResult,
+  type LogicalFaceGroup,
+} from './blend/per-face-shell.js';
 export { revolutionOf, type Revolution } from './nurbs/surfaces/surface-revolution.js';
 export type { MassProperties } from './brep/solid-mass.js';
 export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
@@ -527,17 +535,17 @@ export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
 export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
-  exportStep, importStep, importStepWithReport, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
+  exportStep, importStep, importStepWithReport, inspectStepPresentationLosses, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
-  type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry,
+  type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry, type StepPresentationLossSummary,
   type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,
 } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
-export { CadOperationAbortError, isAbortError, type CadOperationProgress } from './core/cancel.js';
+export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';
 export { faceGeometry } from './brep/analytic-boolean.js';
@@ -552,7 +560,8 @@ export { intersectPatches, chainCurve, SurfaceIntersectionError } from './inters
 export type { Patch, IntersectionChain } from './intersect/surface-intersection.js';
 export { CAD_KERNEL_VERSION, LIBRARY_REFUSED_KINDS, loadCadLibrary, instantiateLibraryPart, parseLibraryExpression, evaluateLibraryExpression, expressionNames, CadLibraryError, CadLibraryLimits, type CadLibrary, type CadLibraryManifest, type CadLibraryPart, type CadLibraryParameter, type CadLibraryVariant, type CadLibraryRecipeFeature, type CadLibraryInterface, type CadLibraryInstance, type CadLibraryOrigin, type CadLibraryErrorCode } from './features/library.js';
 export { placeByInterfaces, checkLibraryFit, type LibraryPlacement, type LibraryFitReport } from './features/library-fit.js';
-export type { FilletReport } from './blend/rolling-ball.js';
+export type { FilletCornerReport, FilletReport } from './blend/rolling-ball.js';
+export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackCornerAuditEntry, type SetbackCornerAuditResult } from './brep/setback-audit.js';
 /** R11b (O1): an ASCII DXF writer (AC1015, with an R12 option) for drawings, sketches and sections. */
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
 export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBlock, DxfHatchLoop, DxfHatchFill, DxfDimensionGeometry, DxfVersion, DxfUnits, DxfXY, DxfWriteOptions, DxfWriteReport, DxfWriteResult, DxfWriteErrorCode } from './io/dxf-writer.js';
