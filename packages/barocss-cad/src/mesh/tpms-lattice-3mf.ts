@@ -56,7 +56,11 @@ export interface AmPrintabilityReport {
   readonly overhangAreaMM2: number;
   readonly overhangFraction: number;
   readonly estimatedSupportVolumeMM3: number;
-  /** Heuristic printability score in [0, 100] (100 = zero overhang support needed). */
+  /** Number of groups of triangles connected by shared vertex indices. */
+  readonly indexedComponentCount: number;
+  /** Diagnostic for single-piece designs, not a watertightness or fusion certificate. */
+  readonly connectivity: 'empty' | 'single-indexed-component' | 'multiple-indexed-components';
+  /** Overhang-only score; 100 does not certify that the mesh is one printable part. */
   readonly printabilityScore: number;
 }
 
@@ -317,6 +321,35 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
 
 // ---- Additive Manufacturing Overhang & Support Estimator ----
 
+function countIndexedComponents(indices: Uint32Array, vertexCount: number): number {
+  const parent = new Int32Array(vertexCount).fill(-1);
+  const root = (start: number): number => {
+    let i = start;
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  let count = 0;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    if (!(a < vertexCount && b < vertexCount && c < vertexCount)) {
+      throw new RangeError('AM printability requires in-range triangle indices');
+    }
+    for (const v of [a, b, c]) {
+      if (parent[v] === -1) {
+        parent[v] = v;
+        count++;
+      }
+    }
+    const ra = root(a), rb = root(b), rc = root(c);
+    if (ra !== rb) { parent[rb] = ra; count--; }
+    if (rc !== ra && rc !== rb) { parent[rc] = ra; count--; }
+  }
+  return count;
+}
+
 /**
  * Analyzes an indexed triangle mesh for additive manufacturing printability along `buildDirection`,
  * computing surface area, signed volume, overhang faces/area, estimated support column volume, and score.
@@ -394,6 +427,7 @@ export function analyzeAmPrintability(
   }
 
   const overhangFraction = surfaceAreaMM2 > 1e-12 ? overhangAreaMM2 / surfaceAreaMM2 : 0;
+  const indexedComponentCount = countIndexedComponents(idx, pos.length / 3);
   const printabilityScore = Math.max(0, Math.min(100, Math.round((1 - Math.min(1, overhangFraction * 2.5)) * 100)));
 
   return {
@@ -406,6 +440,9 @@ export function analyzeAmPrintability(
     overhangAreaMM2,
     overhangFraction,
     estimatedSupportVolumeMM3,
+    indexedComponentCount,
+    connectivity: indexedComponentCount === 0 ? 'empty'
+      : indexedComponentCount === 1 ? 'single-indexed-component' : 'multiple-indexed-components',
     printabilityScore,
   };
 }

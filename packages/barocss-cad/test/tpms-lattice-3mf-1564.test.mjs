@@ -141,3 +141,17 @@ test('#1564 build3mfPackageFiles emits valid 3MF Core Spec XML and OPC package e
   });
   assert.equal(direct, pkg.modelXml);
 });
+
+test('#1564 reports detached gyroid fragments independently of the overhang score', () => {
+  const spec = {
+    kind: 'gyroid', mode: 'sheet', bounds: [0, 0, 0, 20, 20, 20],
+    cellSizeMM: 10, isoThreshold: 0.45,
+  };
+  const coarse = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [16, 16, 16] }));
+  const refined = analyzeAmPrintability(generateTpmsLatticeMesh({ ...spec, resolution: [32, 32, 32] }));
+  assert.equal(coarse.indexedComponentCount, 50);
+  assert.equal(coarse.connectivity, 'multiple-indexed-components');
+  assert.equal(refined.indexedComponentCount, 1);
+  assert.equal(refined.connectivity, 'single-indexed-component');
+  assert.ok(coarse.printabilityScore > 0);
+});
