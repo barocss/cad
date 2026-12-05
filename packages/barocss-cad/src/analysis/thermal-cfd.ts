@@ -1,0 +1,696 @@
+// #1572: 3D Steady-State & Transient Thermal Conduction + 2D D2Q9 Lattice Boltzmann (LBM) Fluid CFD Solver
+// Includes engineering thermal materials DB, Dirichlet/Convective/Heat-Source 3D conduction,
+// D2Q9 BGK incompressible flow with Zou-He inlet, bounce-back obstacles, momentum-exchange drag/lift,
+// and WebGPU WGSL LBM compute kernel generation.
+
+export type ThermalVec3 = readonly [number, number, number];
+
+export type ThermalMaterialId =
+  | 'copper'
+  | 'aluminum-6061'
+  | 'steel-a36'
+  | 'stainless-304'
+  | 'abs'
+  | 'fr4';
+
+export interface ThermalMaterialSpec {
+  readonly id: string;
+  readonly name: string;
+  /** Thermal conductivity k in W/(m*K). */
+  readonly conductivityWPerMK: number;
+  /** Mass density in kg/m^3. */
+  readonly densityKgPerM3: number;
+  /** Specific heat capacity cp in J/(kg*K). */
+  readonly specificHeatJPerKgK: number;
+}
+
+export const THERMAL_MATERIALS: Readonly<Record<ThermalMaterialId, ThermalMaterialSpec>> = {
+  copper: {
+    id: 'copper',
+    name: 'Copper C110',
+    conductivityWPerMK: 398,
+    densityKgPerM3: 8960,
+    specificHeatJPerKgK: 385,
+  },
+  'aluminum-6061': {
+    id: 'aluminum-6061',
+    name: 'Aluminum 6061-T6',
+    conductivityWPerMK: 167,
+    densityKgPerM3: 2700,
+    specificHeatJPerKgK: 896,
+  },
+  'steel-a36': {
+    id: 'steel-a36',
+    name: 'Structural Steel A36',
+    conductivityWPerMK: 50,
+    densityKgPerM3: 7850,
+    specificHeatJPerKgK: 486,
+  },
+  'stainless-304': {
+    id: 'stainless-304',
+    name: 'Stainless Steel 304',
+    conductivityWPerMK: 16.2,
+    densityKgPerM3: 8000,
+    specificHeatJPerKgK: 500,
+  },
+  abs: {
+    id: 'abs',
+    name: 'ABS Thermoplastic',
+    conductivityWPerMK: 0.20,
+    densityKgPerM3: 1040,
+    specificHeatJPerKgK: 1400,
+  },
+  fr4: {
+    id: 'fr4',
+    name: 'FR-4 PCB Substrate',
+    conductivityWPerMK: 0.30,
+    densityKgPerM3: 1850,
+    specificHeatJPerKgK: 1100,
+  },
+};
+
+export type ThermalBoundaryFace = 'minX' | 'maxX' | 'minY' | 'maxY' | 'minZ' | 'maxZ';
+
+export type ThermalFaceBoundaryCondition =
+  | { readonly kind: 'fixed-temp'; readonly tempC: number }
+  | { readonly kind: 'convection'; readonly hWPerM2K: number; readonly ambientTempC: number }
+  | { readonly kind: 'heat-flux'; readonly fluxWPerM2: number }
+  | { readonly kind: 'insulated' };
+
+export interface ThermalHeatSourceBox {
+  /** Sub-box region [min, max] in mm inside domain bounds. */
+  readonly boundsMM: readonly [ThermalVec3, ThermalVec3];
+  /** Total thermal power deposited inside this region in Watts (W). */
+  readonly powerW: number;
+}
+
+export interface ThermalConductionInput {
+  readonly boundsMM: readonly [ThermalVec3, ThermalVec3];
+  /** Grid cell counts [nx, ny, nz] (minimum 2 per axis). */
+  readonly resolution: readonly [number, number, number];
+  readonly material: ThermalMaterialId | ThermalMaterialSpec;
+  readonly boundaries: Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>>;
+  /** Optional uniform volumetric heat generation in W/m^3. */
+  readonly volumetricHeatWPerM3?: number;
+  /** Optional localized heat-source boxes (e.g. IC packages, heaters). */
+  readonly heatSources?: readonly ThermalHeatSourceBox[];
+  /** Solve mode: 'steady' (Matrix-Free Jacobi-PCG) or 'transient' (explicit stability-guarded time marching). */
+  readonly mode?: 'steady' | 'transient';
+  /** Initial uniform temperature in °C (default: 25°C). */
+  readonly initialTempC?: number;
+  /** Simulation duration in seconds for transient mode (default: 1.0 s). */
+  readonly durationSec?: number;
+  /** Steady-state convergence tolerance in °C (default: 1e-5°C). */
+  readonly toleranceC?: number;
+  /** Maximum steady-state iterations (default: 5000). */
+  readonly maxIterations?: number;
+}
+
+export interface ThermalConductionResult {
+  readonly mode: 'steady' | 'transient';
+  readonly resolution: readonly [number, number, number];
+  readonly converged: boolean;
+  readonly iterations: number;
+  readonly maxResidualC: number;
+  readonly simulatedTimeSec: number;
+  readonly temperaturesC: Float64Array;
+  readonly heatFluxMagWPerM2: Float64Array;
+  readonly minTempC: number;
+  readonly maxTempC: number;
+  readonly meanTempC: number;
+  readonly maxHeatFluxWPerM2: number;
+  readonly totalHeatGenerationW: number;
+}
+
+/**
+ * Solves 3D steady-state (Matrix-Free Jacobi-PCG) or transient heat conduction on a Cartesian finite-volume grid
+ * with Dirichlet fixed-temperature, Robin convective cooling, Neumann heat-flux, and volumetric heat sources.
+ */
+export function solveThermalConduction3D(input: ThermalConductionInput): ThermalConductionResult {
+  const mat = typeof input.material === 'string' ? THERMAL_MATERIALS[input.material] : input.material;
+  const [bMin, bMax] = input.boundsMM;
+  const nx = Math.max(2, Math.floor(input.resolution[0]));
+  const ny = Math.max(2, Math.floor(input.resolution[1]));
+  const nz = Math.max(2, Math.floor(input.resolution[2]));
+  const nTotal = nx * ny * nz;
+
+  const lx = Math.max(1e-6, (bMax[0] - bMin[0]) * 1e-3);
+  const ly = Math.max(1e-6, (bMax[1] - bMin[1]) * 1e-3);
+  const lz = Math.max(1e-6, (bMax[2] - bMin[2]) * 1e-3);
+  const dx = lx / nx;
+  const dy = ly / ny;
+  const dz = lz / nz;
+  const cellVol = dx * dy * dz;
+
+  const k = Math.max(1e-6, mat.conductivityWPerMK);
+  const alpha = k / (mat.densityKgPerM3 * mat.specificHeatJPerKgK);
+  const mode = input.mode ?? 'steady';
+  const initT = input.initialTempC ?? 25;
+
+  const idx = (ix: number, iy: number, iz: number) => (iz * ny + iy) * nx + ix;
+
+  // Build volumetric heat generation field qDot (W/m^3)
+  const qDot = new Float64Array(nTotal);
+  if (input.volumetricHeatWPerM3) qDot.fill(input.volumetricHeatWPerM3);
+  for (const src of input.heatSources ?? []) {
+    const [sMin, sMax] = src.boundsMM;
+    const cells: number[] = [];
+    for (let iz = 0; iz < nz; iz++) {
+      const z = bMin[2] + ((iz + 0.5) / nz) * (bMax[2] - bMin[2]);
+      if (z < sMin[2] || z > sMax[2]) continue;
+      for (let iy = 0; iy < ny; iy++) {
+        const y = bMin[1] + ((iy + 0.5) / ny) * (bMax[1] - bMin[1]);
+        if (y < sMin[1] || y > sMax[1]) continue;
+        for (let ix = 0; ix < nx; ix++) {
+          const x = bMin[0] + ((ix + 0.5) / nx) * (bMax[0] - bMin[0]);
+          if (x < sMin[0] || x > sMax[0]) continue;
+          cells.push(idx(ix, iy, iz));
+        }
+      }
+    }
+    if (cells.length > 0) {
+      const perCellVolumetric = src.powerW / (cells.length * cellVol);
+      for (const ci of cells) qDot[ci] += perCellVolumetric;
+    }
+  }
+
+  let totalHeatGenerationW = 0;
+  for (let i = 0; i < nTotal; i++) totalHeatGenerationW += qDot[i] * cellVol;
+
+  const T = new Float64Array(nTotal).fill(initT);
+  const bcMinX = input.boundaries.minX ?? { kind: 'insulated' };
+  const bcMaxX = input.boundaries.maxX ?? { kind: 'insulated' };
+  const bcMinY = input.boundaries.minY ?? { kind: 'insulated' };
+  const bcMaxY = input.boundaries.maxY ?? { kind: 'insulated' };
+  const bcMinZ = input.boundaries.minZ ?? { kind: 'insulated' };
+  const bcMaxZ = input.boundaries.maxZ ?? { kind: 'insulated' };
+
+  // Face conductances per unit volume: G_face = k / (d^2) for interior, 2k / d^2 for Dirichlet wall half-cell
+  const gx = k / (dx * dx);
+  const gy = k / (dy * dy);
+  const gz = k / (dz * dz);
+
+  const faceTerm = (
+    bc: ThermalFaceBoundaryCondition,
+    d: number,
+    gInt: number,
+  ): { coeff: number; rhs: number } => {
+    switch (bc.kind) {
+      case 'fixed-temp':
+        // Half-cell conduction resistance d/2 -> effective conductance 2*k/d^2
+        return { coeff: 2 * gInt, rhs: 2 * gInt * bc.tempC };
+      case 'convection': {
+        // Series resistance: half-cell conduction (d/(2k)) + convection (1/h)
+        const hEff = 1 / (d / (2 * k) + 1 / Math.max(1e-6, bc.hWPerM2K));
+        const gConv = hEff / d;
+        return { coeff: gConv, rhs: gConv * bc.ambientTempC };
+      }
+      case 'heat-flux':
+        return { coeff: 0, rhs: bc.fluxWPerM2 / d };
+      case 'insulated':
+      default:
+        return { coeff: 0, rhs: 0 };
+    }
+  };
+
+  let converged = false;
+  let iterations = 0;
+  let maxResidualC = 0;
+  let simulatedTimeSec = 0;
+
+  if (mode === 'steady') {
+    const tol = Math.max(1e-10, input.toleranceC ?? 1e-5);
+    const maxIter = Math.max(10, Math.floor(input.maxIterations ?? 5000));
+
+    // Matrix-free SPD Jacobi-Preconditioned Conjugate Gradient (PCG) for A * T = b.
+    // Converges rapidly even for low-Biot convective heat sinks (Bi << 1) where SOR stalls.
+    const diag = new Float64Array(nTotal);
+    const bVec = new Float64Array(nTotal);
+    for (let iz = 0; iz < nz; iz++) {
+      for (let iy = 0; iy < ny; iy++) {
+        for (let ix = 0; ix < nx; ix++) {
+          const c = idx(ix, iy, iz);
+          let aP = 0;
+          let rhs = qDot[c];
+          if (ix > 0) aP += gx; else { const f = faceTerm(bcMinX, dx, gx); aP += f.coeff; rhs += f.rhs; }
+          if (ix < nx - 1) aP += gx; else { const f = faceTerm(bcMaxX, dx, gx); aP += f.coeff; rhs += f.rhs; }
+          if (iy > 0) aP += gy; else { const f = faceTerm(bcMinY, dy, gy); aP += f.coeff; rhs += f.rhs; }
+          if (iy < ny - 1) aP += gy; else { const f = faceTerm(bcMaxY, dy, gy); aP += f.coeff; rhs += f.rhs; }
+          if (iz > 0) aP += gz; else { const f = faceTerm(bcMinZ, dz, gz); aP += f.coeff; rhs += f.rhs; }
+          if (iz < nz - 1) aP += gz; else { const f = faceTerm(bcMaxZ, dz, gz); aP += f.coeff; rhs += f.rhs; }
+          diag[c] = aP;
+          bVec[c] = rhs;
+        }
+      }
+    }
+
+    const applyA = (x: Float64Array, y: Float64Array): void => {
+      for (let iz = 0; iz < nz; iz++) {
+        for (let iy = 0; iy < ny; iy++) {
+          for (let ix = 0; ix < nx; ix++) {
+            const c = idx(ix, iy, iz);
+            let s = diag[c] * x[c];
+            if (ix > 0) s -= gx * x[c - 1];
+            if (ix < nx - 1) s -= gx * x[c + 1];
+            if (iy > 0) s -= gy * x[c - nx];
+            if (iy < ny - 1) s -= gy * x[c + nx];
+            if (iz > 0) s -= gz * x[c - nx * ny];
+            if (iz < nz - 1) s -= gz * x[c + nx * ny];
+            y[c] = s;
+          }
+        }
+      }
+    };
+
+    const r = new Float64Array(nTotal);
+    const z = new Float64Array(nTotal);
+    const p = new Float64Array(nTotal);
+    const Ap = new Float64Array(nTotal);
+    applyA(T, Ap);
+    let rz = 0;
+    let maxRes = 0;
+    for (let i = 0; i < nTotal; i++) {
+      r[i] = bVec[i] - Ap[i];
+      const invD = diag[i] > 1e-18 ? 1 / diag[i] : 0;
+      z[i] = r[i] * invD;
+      p[i] = z[i];
+      rz += r[i] * z[i];
+      const errEst = Math.abs(z[i]);
+      if (errEst > maxRes) maxRes = errEst;
+    }
+    maxResidualC = maxRes;
+    if (maxRes <= tol) {
+      converged = true;
+    } else {
+      for (let it = 1; it <= maxIter; it++) {
+        iterations = it;
+        applyA(p, Ap);
+        let pAp = 0;
+        for (let i = 0; i < nTotal; i++) pAp += p[i] * Ap[i];
+        if (!(pAp > 1e-30)) break;
+        const alpha = rz / pAp;
+        let rzNext = 0;
+        let maxStepC = 0;
+        for (let i = 0; i < nTotal; i++) {
+          const stepT = alpha * p[i];
+          T[i] += stepT;
+          r[i] -= alpha * Ap[i];
+          const invD = diag[i] > 1e-18 ? 1 / diag[i] : 0;
+          z[i] = r[i] * invD;
+          rzNext += r[i] * z[i];
+          const errC = Math.max(Math.abs(stepT), Math.abs(z[i]));
+          if (errC > maxStepC) maxStepC = errC;
+        }
+        maxResidualC = maxStepC;
+        if (maxStepC <= tol) {
+          converged = true;
+          break;
+        }
+        const beta = rz > 1e-30 ? rzNext / rz : 0;
+        for (let i = 0; i < nTotal; i++) p[i] = z[i] + beta * p[i];
+        rz = rzNext;
+      }
+    }
+  } else {
+    // Transient explicit finite-volume time stepping with automatic Fourier-number stability step
+    const duration = Math.max(1e-6, input.durationSec ?? 1.0);
+    const rhoCp = mat.densityKgPerM3 * mat.specificHeatJPerKgK;
+    // Maximum diagonal conductance (worst-case Dirichlet half-cell 2*g)
+    const maxDiagG = 2 * (gx + gy + gz) * 1.1;
+    const dtStable = 0.85 * (rhoCp / maxDiagG);
+    const steps = Math.max(1, Math.ceil(duration / dtStable));
+    const dt = duration / steps;
+    const Tnext = new Float64Array(nTotal);
+
+    for (let s = 1; s <= steps; s++) {
+      iterations = s;
+      let maxDiff = 0;
+      for (let iz = 0; iz < nz; iz++) {
+        for (let iy = 0; iy < ny; iy++) {
+          for (let ix = 0; ix < nx; ix++) {
+            const c = idx(ix, iy, iz);
+            const tc = T[c];
+            let netFluxVol = qDot[c];
+
+            if (ix > 0) netFluxVol += gx * (T[c - 1] - tc);
+            else { const f = faceTerm(bcMinX, dx, gx); netFluxVol += f.rhs - f.coeff * tc; }
+
+            if (ix < nx - 1) netFluxVol += gx * (T[c + 1] - tc);
+            else { const f = faceTerm(bcMaxX, dx, gx); netFluxVol += f.rhs - f.coeff * tc; }
+
+            if (iy > 0) netFluxVol += gy * (T[c - nx] - tc);
+            else { const f = faceTerm(bcMinY, dy, gy); netFluxVol += f.rhs - f.coeff * tc; }
+
+            if (iy < ny - 1) netFluxVol += gy * (T[c + nx] - tc);
+            else { const f = faceTerm(bcMaxY, dy, gy); netFluxVol += f.rhs - f.coeff * tc; }
+
+            if (iz > 0) netFluxVol += gz * (T[c - nx * ny] - tc);
+            else { const f = faceTerm(bcMinZ, dz, gz); netFluxVol += f.rhs - f.coeff * tc; }
+
+            if (iz < nz - 1) netFluxVol += gz * (T[c + nx * ny] - tc);
+            else { const f = faceTerm(bcMaxZ, dz, gz); netFluxVol += f.rhs - f.coeff * tc; }
+
+            const deltaT = (dt / rhoCp) * netFluxVol;
+            Tnext[c] = tc + deltaT;
+            if (Math.abs(deltaT) > maxDiff) maxDiff = Math.abs(deltaT);
+          }
+        }
+      }
+      T.set(Tnext);
+      maxResidualC = maxDiff;
+    }
+    simulatedTimeSec = duration;
+    converged = Number.isFinite(maxResidualC) && alpha > 0;
+  }
+
+  // Compute heat flux magnitude |q| = k * |grad(T)| and temperature stats
+  const heatFluxMagWPerM2 = new Float64Array(nTotal);
+  let minTempC = Infinity, maxTempC = -Infinity, sumT = 0, maxHeatFluxWPerM2 = 0;
+
+  for (let iz = 0; iz < nz; iz++) {
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const c = idx(ix, iy, iz);
+        const tc = T[c];
+        if (tc < minTempC) minTempC = tc;
+        if (tc > maxTempC) maxTempC = tc;
+        sumT += tc;
+
+        const dTdx = ix > 0 && ix < nx - 1
+          ? (T[c + 1] - T[c - 1]) / (2 * dx)
+          : ix === 0 ? (T[c + 1] - tc) / dx : (tc - T[c - 1]) / dx;
+        const dTdy = iy > 0 && iy < ny - 1
+          ? (T[c + nx] - T[c - nx]) / (2 * dy)
+          : iy === 0 ? (T[c + nx] - tc) / dy : (tc - T[c - nx]) / dy;
+        const dTdz = iz > 0 && iz < nz - 1
+          ? (T[c + nx * ny] - T[c - nx * ny]) / (2 * dz)
+          : iz === 0 ? (T[c + nx * ny] - tc) / dz : (tc - T[c - nx * ny]) / dz;
+        const qMag = k * Math.hypot(dTdx, dTdy, dTdz);
+        heatFluxMagWPerM2[c] = qMag;
+        if (qMag > maxHeatFluxWPerM2) maxHeatFluxWPerM2 = qMag;
+      }
+    }
+  }
+
+  return {
+    mode,
+    resolution: [nx, ny, nz],
+    converged,
+    iterations,
+    maxResidualC,
+    simulatedTimeSec,
+    temperaturesC: T,
+    heatFluxMagWPerM2,
+    minTempC,
+    maxTempC,
+    meanTempC: sumT / nTotal,
+    maxHeatFluxWPerM2,
+    totalHeatGenerationW,
+  };
+}
+
+// ---- 2D D2Q9 Lattice Boltzmann Method (LBM) Incompressible Fluid CFD ----
+
+export interface LbmCfd2DInput {
+  readonly nx: number;
+  readonly ny: number;
+  /** Inlet horizontal velocity in lattice units (keep <= 0.15 for low-Mach incompressibility, default: 0.08). */
+  readonly inletVelocityLU?: number;
+  /** Kinematic viscosity in lattice units (default: 0.02 -> tau = 0.56). */
+  readonly viscosityLU?: number;
+  /** Number of LBM collide-stream time steps (default: 400). */
+  readonly steps?: number;
+  /** Optional solid obstacle mask (length nx * ny, 1 = solid wall, 0 = fluid). Top/bottom walls are solid if channelWalls=true. */
+  readonly solidMask?: Uint8Array;
+  /** Enforce no-slip solid walls at y = 0 and y = ny - 1 (default: true). */
+  readonly channelWalls?: boolean;
+}
+
+export interface LbmCfd2DResult {
+  readonly nx: number;
+  readonly ny: number;
+  readonly steps: number;
+  readonly relaxationTau: number;
+  readonly reynoldsNumber: number;
+  readonly density: Float64Array;
+  readonly ux: Float64Array;
+  readonly uy: Float64Array;
+  readonly speed: Float64Array;
+  readonly vorticity: Float64Array;
+  readonly maxSpeedLU: number;
+  readonly pressureDropLU: number;
+  /** Momentum-exchange drag & lift forces on internal solid obstacles (lattice units). */
+  readonly obstacleDragLU: number;
+  readonly obstacleLiftLU: number;
+}
+
+// D2Q9 discrete velocities & weights
+const D2Q9_EX = [0, 1, 0, -1, 0, 1, -1, -1, 1] as const;
+const D2Q9_EY = [0, 0, 1, 0, -1, 1, 1, -1, -1] as const;
+const D2Q9_W  = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36] as const;
+const D2Q9_OPP = [0, 3, 4, 1, 2, 7, 8, 5, 6] as const;
+
+/**
+ * Runs a 2D D2Q9 BGK Lattice Boltzmann Method (LBM) incompressible fluid CFD simulation
+ * with Zou-He velocity inlet, bounce-back solid obstacles, momentum-exchange drag/lift,
+ * and vorticity/pressure-drop post-processing.
+ */
+export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
+  const nx = Math.max(8, Math.floor(input.nx));
+  const ny = Math.max(6, Math.floor(input.ny));
+  const uIn = Math.max(1e-4, Math.min(0.18, input.inletVelocityLU ?? 0.08));
+  const nu = Math.max(0.004, input.viscosityLU ?? 0.02);
+  const tau = 3 * nu + 0.5;
+  const omega = 1 / tau;
+  const steps = Math.max(1, Math.floor(input.steps ?? 400));
+  const channelWalls = input.channelWalls ?? true;
+
+  const nCells = nx * ny;
+  const solid = new Uint8Array(nCells);
+  const isObstacle = new Uint8Array(nCells);
+  if (input.solidMask) {
+    for (let i = 0; i < Math.min(nCells, input.solidMask.length); i++) {
+      if (input.solidMask[i]) {
+        solid[i] = 1;
+        isObstacle[i] = 1;
+      }
+    }
+  }
+  if (channelWalls) {
+    for (let x = 0; x < nx; x++) {
+      solid[x] = 1;
+      solid[(ny - 1) * nx + x] = 1;
+    }
+  }
+
+  let f = new Float64Array(nCells * 9);
+  let fNext = new Float64Array(nCells * 9);
+
+  // Initialize equilibrium at rest (rho = 1, u = 0)
+  for (let i = 0; i < nCells; i++) {
+    const o = i * 9;
+    for (let q = 0; q < 9; q++) f[o + q] = D2Q9_W[q];
+  }
+
+  const rhoArr = new Float64Array(nCells);
+  const uxArr = new Float64Array(nCells);
+  const uyArr = new Float64Array(nCells);
+  let obstacleDragLU = 0;
+  let obstacleLiftLU = 0;
+
+  for (let step = 0; step < steps; step++) {
+    // 1. Zou-He velocity inlet at x = 0 (fluid interior rows)
+    for (let y = 0; y < ny; y++) {
+      const i = y * nx;
+      if (solid[i]) continue;
+      const o = i * 9;
+      const rhoIn = (f[o] + f[o + 2] + f[o + 4] + 2 * (f[o + 3] + f[o + 6] + f[o + 7])) / (1 - uIn);
+      f[o + 1] = f[o + 3] + (2 / 3) * rhoIn * uIn;
+      f[o + 5] = f[o + 7] - 0.5 * (f[o + 2] - f[o + 4]) + (1 / 6) * rhoIn * uIn;
+      f[o + 8] = f[o + 6] + 0.5 * (f[o + 2] - f[o + 4]) + (1 / 6) * rhoIn * uIn;
+    }
+
+    // 2. Collision & Streaming with half-way bounce-back on solid cells
+    let dragStep = 0;
+    let liftStep = 0;
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++) {
+        const i = y * nx + x;
+        if (solid[i]) continue;
+        const o = i * 9;
+        let rho = 0, mx = 0, my = 0;
+        for (let q = 0; q < 9; q++) {
+          const fq = f[o + q];
+          rho += fq;
+          mx += fq * D2Q9_EX[q];
+          my += fq * D2Q9_EY[q];
+        }
+        const invRho = rho > 1e-12 ? 1 / rho : 1;
+        const ux = mx * invRho;
+        const uy = my * invRho;
+        const u2 = ux * ux + uy * uy;
+        rhoArr[i] = rho;
+        uxArr[i] = ux;
+        uyArr[i] = uy;
+
+        for (let q = 0; q < 9; q++) {
+          const eu = D2Q9_EX[q] * ux + D2Q9_EY[q] * uy;
+          const feq = D2Q9_W[q] * rho * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * u2);
+          const fPost = f[o + q] + omega * (feq - f[o + q]);
+
+          const nxPos = x + D2Q9_EX[q];
+          const nyPos = y + D2Q9_EY[q];
+          if (nxPos >= 0 && nxPos < nx && nyPos >= 0 && nyPos < ny) {
+            const nb = nyPos * nx + nxPos;
+            if (solid[nb]) {
+              // Bounce back into current cell with opposite velocity
+              fNext[o + D2Q9_OPP[q]] = fPost;
+              if (isObstacle[nb]) {
+                dragStep += 2 * fPost * D2Q9_EX[q];
+                liftStep += 2 * fPost * D2Q9_EY[q];
+              }
+            } else {
+              fNext[nb * 9 + q] = fPost;
+            }
+          } else {
+            fNext[o + q] = fPost;
+          }
+        }
+      }
+    }
+
+    // 3. Zero-gradient outflow at x = nx - 1
+    for (let y = 0; y < ny; y++) {
+      const iOut = y * nx + (nx - 1);
+      const iPrev = iOut - 1;
+      if (solid[iOut] || solid[iPrev]) continue;
+      for (let q = 0; q < 9; q++) fNext[iOut * 9 + q] = fNext[iPrev * 9 + q];
+    }
+
+    const tmp = f; f = fNext; fNext = tmp;
+    obstacleDragLU = dragStep;
+    obstacleLiftLU = liftStep;
+  }
+
+  // Final macroscopic fields & vorticity
+  const speed = new Float64Array(nCells);
+  const vorticity = new Float64Array(nCells);
+  let maxSpeedLU = 0;
+  let inletRhoSum = 0, inletCount = 0;
+  let outletRhoSum = 0, outletCount = 0;
+
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      const i = y * nx + x;
+      if (solid[i]) {
+        rhoArr[i] = 1; uxArr[i] = 0; uyArr[i] = 0; speed[i] = 0;
+        continue;
+      }
+      const sp = Math.hypot(uxArr[i], uyArr[i]);
+      speed[i] = sp;
+      if (sp > maxSpeedLU) maxSpeedLU = sp;
+      if (x === 1) { inletRhoSum += rhoArr[i]; inletCount++; }
+      if (x === nx - 2) { outletRhoSum += rhoArr[i]; outletCount++; }
+    }
+  }
+
+  for (let y = 1; y < ny - 1; y++) {
+    for (let x = 1; x < nx - 1; x++) {
+      const i = y * nx + x;
+      if (solid[i]) continue;
+      const dvdx = 0.5 * (uyArr[i + 1] - uyArr[i - 1]);
+      const dudy = 0.5 * (uxArr[i + nx] - uxArr[i - nx]);
+      vorticity[i] = dvdx - dudy;
+    }
+  }
+
+  // Pressure in D2Q9 is p = c_s^2 * rho = rho / 3
+  const pIn = inletCount > 0 ? (inletRhoSum / inletCount) / 3 : 1 / 3;
+  const pOut = outletCount > 0 ? (outletRhoSum / outletCount) / 3 : 1 / 3;
+  const charLen = channelWalls ? Math.max(1, ny - 2) : ny;
+
+  return {
+    nx,
+    ny,
+    steps,
+    relaxationTau: tau,
+    reynoldsNumber: (uIn * charLen) / nu,
+    density: rhoArr,
+    ux: uxArr,
+    uy: uyArr,
+    speed,
+    vorticity,
+    maxSpeedLU,
+    pressureDropLU: pIn - pOut,
+    obstacleDragLU,
+    obstacleLiftLU,
+  };
+}
+
+/**
+ * Generates a WebGPU WGSL compute shader for 2D D2Q9 BGK Lattice Boltzmann collide-and-stream.
+ */
+export function buildLbmCollideStreamWgsl(workgroupSizeX = 8, workgroupSizeY = 8): string {
+  const wx = Math.max(1, Math.min(32, Math.floor(workgroupSizeX)));
+  const wy = Math.max(1, Math.min(32, Math.floor(workgroupSizeY)));
+  return `// #1572 D2Q9 Lattice Boltzmann BGK Collide-and-Stream Compute Kernel
+struct LbmParams {
+  nx: u32,
+  ny: u32,
+  omega: f32,
+  _pad: f32,
+};
+
+@group(0) @binding(0) var<uniform> params: LbmParams;
+@group(0) @binding(1) var<storage, read> solid: array<u32>;
+@group(0) @binding(2) var<storage, read> fIn: array<f32>;
+@group(0) @binding(3) var<storage, read_write> fOut: array<f32>;
+
+const EX = array<i32, 9>(0, 1, 0, -1, 0, 1, -1, -1, 1);
+const EY = array<i32, 9>(0, 0, 1, 0, -1, 1, 1, -1, -1);
+const W  = array<f32, 9>(4.0/9.0, 1.0/9.0, 1.0/9.0, 1.0/9.0, 1.0/9.0, 1.0/36.0, 1.0/36.0, 1.0/36.0, 1.0/36.0);
+const OPP = array<u32, 9>(0u, 3u, 4u, 1u, 2u, 7u, 8u, 5u, 6u);
+
+@compute @workgroup_size(${wx}, ${wy})
+fn lbm_d2q9_step(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let x = gid.x;
+  let y = gid.y;
+  if (x >= params.nx || y >= params.ny) { return; }
+  let idx = y * params.nx + x;
+  if (solid[idx] != 0u) { return; }
+  let base = idx * 9u;
+
+  var rho: f32 = 0.0;
+  var mx: f32 = 0.0;
+  var my: f32 = 0.0;
+  for (var q: u32 = 0u; q < 9u; q = q + 1u) {
+    let fq = fIn[base + q];
+    rho = rho + fq;
+    mx = mx + fq * f32(EX[q]);
+    my = my + fq * f32(EY[q]);
+  }
+  let invRho = select(1.0, 1.0 / rho, rho > 1e-6);
+  let ux = mx * invRho;
+  let uy = my * invRho;
+  let u2 = ux * ux + uy * uy;
+
+  for (var q: u32 = 0u; q < 9u; q = q + 1u) {
+    let eu = f32(EX[q]) * ux + f32(EY[q]) * uy;
+    let feq = W[q] * rho * (1.0 + 3.0 * eu + 4.5 * eu * eu - 1.5 * u2);
+    let fPost = fIn[base + q] + params.omega * (feq - fIn[base + q]);
+    let nxPos = i32(x) + EX[q];
+    let nyPos = i32(y) + EY[q];
+    if (nxPos >= 0 && nxPos < i32(params.nx) && nyPos >= 0 && nyPos < i32(params.ny)) {
+      let nb = u32(nyPos) * params.nx + u32(nxPos);
+      if (solid[nb] != 0u) {
+        fOut[base + OPP[q]] = fPost;
+      } else {
+        fOut[nb * 9u + q] = fPost;
+      }
+    } else {
+      fOut[base + q] = fPost;
+    }
+  }
+}
+`;
+}
