@@ -477,6 +477,12 @@ export function intersectPatches(A: Patch, B: Patch, options: {
    * these): traced first, so a short piece by a patch's edge is not missed between grid seeds.
    */
   readonly seeds?: readonly Point[];
+  /** Locally subdivide curved coarse cells near the partner patch to catch small sub-cell loops (#1543). */
+  readonly adaptiveSeeds?: boolean;
+  /** Reject coincident 2D overlapping patches early before sweeping or marching (#1543). */
+  readonly detectOverlap?: boolean;
+  /** Adapt marching step size to local curve turning angle while preserving intersection tolerance (#1543). */
+  readonly adaptiveStep?: boolean;
 }): IntersectionChain[] {
   const n = options.grid ?? 24, h = options.step, tol = options.tolerance;
   if (!Number.isFinite(h) || !(h > 0)) throw new SurfaceIntersectionError('step must be a finite positive number');
@@ -711,6 +717,49 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   // No chain is longer than a few times both patches' size.
   const maxSteps = Math.min(20000, Math.ceil(8 * (GA.extent + GB.extent) / h) + 100);
   const bA = GA, bB = GB;
+  const nearestGridUV = (G: FlatPatchGrid, x: Point): XY => {
+    const data = G.data, xx = x[0], xy = x[1], xz = x[2];
+    let bestOff = 0, bestD2 = Infinity;
+    for (let off = 0; off < data.length; off += 5) {
+      const dx = data[off + 2] - xx, dy = data[off + 3] - xy, dz = data[off + 4] - xz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) { bestD2 = d2; bestOff = off; }
+    }
+    return [data[bestOff], data[bestOff + 1]];
+  };
+  // Early 2D coincident overlap detection (#1543): 3+ non-collinear coincident tangent points in A∩B.
+  if (options.detectOverlap && boxesMeet(bA, bB, tol)) {
+    const overlapTol = Math.max(tol, 1e-6);
+    const minArea2 = Math.max(1e-8, (10 * overlapTol) * (10 * overlapTol));
+    const hits2d: Point[] = [];
+    const dataA = GA.data;
+    const stridePts = Math.max(1, Math.floor((dataA.length / 5) / 25));
+    for (let idx = 0; idx < dataA.length; idx += stridePts * 5) {
+      const px = dataA[idx + 2], py = dataA[idx + 3], pz = dataA[idx + 4];
+      if (px < bB.min[0] - overlapTol || px > bB.max[0] + overlapTol
+        || py < bB.min[1] - overlapTol || py > bB.max[1] + overlapTol
+        || pz < bB.min[2] - overlapTol || pz > bB.max[2] + overlapTol) continue;
+      const pA: Point = [px, py, pz];
+      const uvA: XY = [dataA[idx], dataA[idx + 1]];
+      const uvB = project(B, pA, nearestGridUV(GB, pA));
+      if (!inside(B, uvB, 1e-9)) continue;
+      if (len(sub(pA, B.at(uvB))) > overlapTol) continue;
+      if (len(cross(normalOf(A, uvA), normalOf(B, uvB))) >= 1e-4) continue;
+      hits2d.push(pA);
+      if (hits2d.length >= 3) {
+        const p0 = hits2d[0];
+        for (let i = 1; i < hits2d.length - 1; i++) {
+          const e1 = sub(hits2d[i], p0);
+          for (let j = i + 1; j < hits2d.length; j++) {
+            const areaVec = cross(e1, sub(hits2d[j], p0));
+            if (dot(areaVec, areaVec) > minArea2) {
+              throw new SurfaceIntersectionError('surfaces overlap over a 2D region');
+            }
+          }
+        }
+      }
+    }
+  }
   // Facet crossings, refined onto both surfaces only when reached (most lie on a chain traced by then).
   const raw: { x: Point; ua: XY; ub: XY }[] = [];
   if (boxesMeet(bA, bB, tol)) {
@@ -792,6 +841,98 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         }
       }
     }
+  }
+  // Adaptive local subdivision seeding (#1543): catch small sub-cell loops missed by the coarse grid.
+  if (options.adaptiveSeeds) {
+    const maxSubDepth = 4;
+    const subdivideForSeeds = (P: Patch, GP: FlatPatchGrid, Q: Patch, GQ: FlatPatchGrid, pIsA: boolean): void => {
+      const qMin = GQ.min, qMax = GQ.max;
+      const evalSd = (p: Point, qSeed: XY): { uvQ: XY; sd: number; inQ: boolean } => {
+        const uvQ = project(Q, p, qSeed);
+        const q3 = Q.at(uvQ);
+        const nQ = normalOf(Q, uvQ);
+        return { uvQ, sd: dot(sub(p, q3), nQ), inQ: inside(Q, uvQ, 0.05) };
+      };
+      const probeCell = (u0: number, v0: number, u1: number, v1: number, p00: Point, p10: Point, p11: Point, p01: Point, depth: number): void => {
+        const cMinX = Math.min(p00[0], p10[0], p11[0], p01[0]), cMaxX = Math.max(p00[0], p10[0], p11[0], p01[0]);
+        const cMinY = Math.min(p00[1], p10[1], p11[1], p01[1]), cMaxY = Math.max(p00[1], p10[1], p11[1], p01[1]);
+        const cMinZ = Math.min(p00[2], p10[2], p11[2], p01[2]), cMaxZ = Math.max(p00[2], p10[2], p11[2], p01[2]);
+        const diag = Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+        const pad = Math.max(diag, tol);
+        if (cMaxX + pad < qMin[0] || cMinX - pad > qMax[0] || cMaxY + pad < qMin[1] || cMinY - pad > qMax[1] || cMaxZ + pad < qMin[2] || cMinZ - pad > qMax[2]) return;
+        const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
+        const pc = P.at([um, vm]);
+        const qSeed = nearestGridUV(GQ, pc);
+        const sc = evalSd(pc, qSeed);
+        const s00 = evalSd(p00, sc.uvQ), s10 = evalSd(p10, sc.uvQ), s11 = evalSd(p11, sc.uvQ), s01 = evalSd(p01, sc.uvQ);
+        const samples: { uvP: XY; p: Point; sd: number; uvQ: XY; inQ: boolean }[] = [
+          { uvP: [u0, v0], p: p00, ...s00 },
+          { uvP: [u1, v0], p: p10, ...s10 },
+          { uvP: [u1, v1], p: p11, ...s11 },
+          { uvP: [u0, v1], p: p01, ...s01 },
+          { uvP: [um, vm], p: pc, ...sc },
+        ];
+        let posSample: typeof samples[number] | null = null, negSample: typeof samples[number] | null = null;
+        let minAbsSd = Infinity;
+        for (const sm of samples) {
+          const a = Math.abs(sm.sd);
+          if (a < minAbsSd) minAbsSd = a;
+          if (sm.inQ) {
+            if (sm.sd >= 0 && (!posSample || sm.sd < posSample.sd)) posSample = sm;
+            if (sm.sd <= 0 && (!negSample || sm.sd > negSample.sd)) negSample = sm;
+          }
+        }
+        if (posSample && negSample && posSample !== negSample) {
+          const denom = posSample.sd - negSample.sd;
+          const t = denom > 1e-15 ? posSample.sd / denom : 0.5;
+          const xCross: Point = [
+            posSample.p[0] + (negSample.p[0] - posSample.p[0]) * t,
+            posSample.p[1] + (negSample.p[1] - posSample.p[1]) * t,
+            posSample.p[2] + (negSample.p[2] - posSample.p[2]) * t,
+          ];
+          const uvP: XY = [
+            posSample.uvP[0] + (negSample.uvP[0] - posSample.uvP[0]) * t,
+            posSample.uvP[1] + (negSample.uvP[1] - posSample.uvP[1]) * t,
+          ];
+          const uvQ: XY = [
+            posSample.uvQ[0] + (negSample.uvQ[0] - posSample.uvQ[0]) * t,
+            posSample.uvQ[1] + (negSample.uvQ[1] - posSample.uvQ[1]) * t,
+          ];
+          raw.push(pIsA ? { x: xCross, ua: uvP, ub: uvQ } : { x: xCross, ua: uvQ, ub: uvP });
+          return;
+        }
+        if (depth >= maxSubDepth || minAbsSd > 2 * pad) return;
+        const avgCorner: Point = [
+          0.25 * (p00[0] + p10[0] + p11[0] + p01[0]),
+          0.25 * (p00[1] + p10[1] + p11[1] + p01[1]),
+          0.25 * (p00[2] + p10[2] + p11[2] + p01[2]),
+        ];
+        const flatness = len(sub(pc, avgCorner));
+        if (depth >= 1 && flatness <= 1e-4 * pad) return;
+        const pm0 = P.at([um, v0]), pm1 = P.at([um, v1]), p0m = P.at([u0, vm]), p1m = P.at([u1, vm]);
+        probeCell(u0, v0, um, vm, p00, pm0, pc, p0m, depth + 1);
+        probeCell(um, v0, u1, vm, pm0, p10, p1m, pc, depth + 1);
+        probeCell(um, vm, u1, v1, pc, p1m, p11, pm1, depth + 1);
+        probeCell(u0, vm, um, v1, p0m, pc, pm1, p01, depth + 1);
+      };
+      const data = GP.data, stride = (n + 1) * 5;
+      for (let i = 0; i < n; i++) {
+        const row0 = i * stride, row1 = row0 + stride;
+        for (let j = 0; j < n; j++) {
+          const c00 = row0 + j * 5, c10 = row1 + j * 5, c11 = c10 + 5, c01 = c00 + 5;
+          probeCell(
+            data[c00], data[c00 + 1], data[c11], data[c11 + 1],
+            [data[c00 + 2], data[c00 + 3], data[c00 + 4]],
+            [data[c10 + 2], data[c10 + 3], data[c10 + 4]],
+            [data[c11 + 2], data[c11 + 3], data[c11 + 4]],
+            [data[c01 + 2], data[c01 + 3], data[c01 + 4]],
+            0,
+          );
+        }
+      }
+    };
+    subdivideForSeeds(A, GA, B, GB, true);
+    subdivideForSeeds(B, GB, A, GA, false);
   }
   const chains: IntersectionChain[] = [];
   const chainBvhs: Bvh3[] = [];
@@ -892,6 +1033,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       const trail = new SpatialHash3(h);
       let indexed = 1;
       let closed = false, k = 0;
+      let curStep = h;
+      const minAdaptStep = 0.2 * h, maxAdaptStep = 2.5 * h;
       const finishAtBoundary = (pa: XY, pb: XY, x: Point, tDir: Point): boolean => {
         const end = finishTangentBoundary(A, B, pa, pb, x, tDir, h, tol);
         if (!end) return false;
@@ -924,7 +1067,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // (`taken`: the step that found the point. The loop's update halves `step` once more after it, and the tests below
         // compared with that half: a closed curve passing its start between 0.375 and 0.75 of a step away went round
         // again, traced twice. L4 fuzz 119, D236.)
-        let step = h, taken = h, next: ReturnType<typeof onBoth> = null;
+        let step = options.adaptiveStep ? curStep : h, taken = step, next: ReturnType<typeof onBoth> = null;
         for (let tries = 0; tries < 6 && !next; tries++, step /= 2) {
           const guess = add(x, scale(t, step));
           const r = onBoth(A, B, project(A, guess, pa), project(B, guess, pb), { o: guess, n: t });
@@ -977,6 +1120,16 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           if (trail.queryRadiusAny(nx[0], nx[1], nx[2], backR, i => len(sub(nx, pts[i])) < backR)) break;
         }
         pts.push(next.x); uvA.push(next.pa); uvB.push(next.pb);
+        if (options.adaptiveStep) {
+          const cNext = cross(normalOf(A, next.pa), normalOf(B, next.pb));
+          if (len(cNext) >= 1e-4) {
+            const cosTurn = Math.min(1, Math.abs(dot(unit(cNext), t)));
+            const dTheta = Math.acos(cosTurn);
+            if (dTheta < 0.08) curStep = Math.min(maxAdaptStep, taken * 1.4);
+            else if (dTheta > 0.16) curStep = Math.max(minAdaptStep, taken * 0.65);
+            else curStep = taken;
+          }
+        }
       }
       if (k === maxSteps) throw new SurfaceIntersectionError('maximum marching steps reached before completion');
       for (let i = 0; i < pts.length; i++) if (!withinTolerance({ pa: uvA[i], pb: uvB[i], x: pts[i] })) {
