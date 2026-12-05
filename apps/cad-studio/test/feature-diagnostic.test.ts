@@ -9,6 +9,7 @@ import {
   buildDiagnosticAiHandoff,
   isKernelDiagnostic,
   resolveFeatureDiagnostic,
+  diagnosticMetricLabels,
   selectionFromDiagnostic,
   type KernelDiagnostic,
 } from '../src/app/featureDiagnostic';
@@ -298,4 +299,18 @@ test('an indeterminate Sew boundary is not presented as a proven safe repair', (
     assert.match(html, /Weld tolerance:/);
     assert.doesNotMatch(html, /Safe max:|apply-safe-limit/);
   }
+});
+
+test('Sew unmatched topology uses count labels, not gap dimensions or a tolerance repair', () => {
+  const error = { title: 'Sew left unmatched edges', hint: 'Repair the shell',
+    code: 'SEW_UNMATCHED_EDGES', detail: '8 unmatched edges',
+    diagnostic: { diagnosticCode: 'SEW_UNMATCHED_EDGES', measured: 8, limit: 0, unit: 'count' as const, entityIds: ['surface:2'] } };
+  const resolved = resolveFeatureDiagnostic({ error, bodies: [], commandId: 'sew', values: { tolerance: 0 } });
+  assert.equal(resolved.summary, 'Sew: 8 unmatched edges');
+  assert.equal(resolved.safeRepair, null);
+  const labels = { measured: 'Unmatched edges', limit: 'Required unmatched edges' };
+  assert.deepEqual(diagnosticMetricLabels(resolved.diagnostic, 'Requested'), labels);
+  assert.deepEqual(diagnosticMetricLabels(resolved.diagnostic, 'Measured'), labels);
+  assert.equal(diagnosticMetricLabels({ diagnosticCode: 'SEW_OPEN_GAP', unit: 'mm' }, 'Requested').measured, 'Requested');
+  assert.equal(diagnosticMetricLabels({ diagnosticCode: 'SEW_INDETERMINATE_CORNER', unit: 'mm' }, 'Measured').measured, 'Estimated gap');
 });
