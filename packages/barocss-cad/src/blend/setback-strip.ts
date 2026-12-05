@@ -20,6 +20,10 @@ export interface SetbackTopologyContext {
 export interface SetbackFinishOptions {
   readonly edgeRadii?: Readonly<Record<string, number>>;
   readonly radii?: readonly RadiusAt[];
+  /** Explicit setback margin multiplier relative to max corner radius (default: 0.45). */
+  readonly setbackFactor?: number;
+  /** Per-edge explicit setback distance in mm (keyed by edge name or id, floored to geometric minimum). */
+  readonly edgeSetbacks?: Readonly<Record<string, number>>;
   readonly cornerBoundDeg?: number;
   readonly reports?: FilletReport[];
 }
@@ -381,6 +385,7 @@ export function buildCornerStar(
   vertexId: string,
   incidentChainStrips: readonly EdgeStripData[],
   ctx: SetbackTopologyContext,
+  options: Pick<SetbackFinishOptions, 'setbackFactor' | 'edgeSetbacks'> = {},
 ): CornerStar | null {
   const V = body.vertices.find(v => v.id === vertexId)!.point;
   const convex = incidentChainStrips[0].convex;
@@ -449,7 +454,15 @@ export function buildCornerStar(
   }
 
   // Compute required local setback s_k on each arm so every sector contact ray intersection (Q_k) stays ahead of setback.
-  const margin = 0.45 * Math.max(...arms.map(a => a.strip.radius));
+  const factor = options.setbackFactor !== undefined && Number.isFinite(options.setbackFactor) && options.setbackFactor > 0
+    ? options.setbackFactor : 0.45;
+  const margin = factor * Math.max(...arms.map(a => a.strip.radius));
+  const customSetback = (arm: StarArm): number => {
+    const map = options.edgeSetbacks;
+    if (!map) return 0;
+    const v = (arm.strip.edge.name ? map[arm.strip.edge.name] : undefined) ?? map[arm.strip.edge.id];
+    return v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
+  };
   for (let k = 0; k < N; k++) {
     const aK = arms[k];
     const aNext = arms[(k + 1) % N];
@@ -459,8 +472,8 @@ export function buildCornerStar(
     const reqNext = (aNext.tPrev * cosAlpha + aK.tCurr) / sinAlpha + margin;
     const floorK = Math.max(aK.tPrev, aK.tCurr) + margin;
     const floorNext = Math.max(aNext.tPrev, aNext.tCurr) + margin;
-    const setK = Math.max(floorK, reqCurr);
-    const setNext = Math.max(floorNext, reqNext);
+    const setK = Math.max(floorK, reqCurr, customSetback(aK));
+    const setNext = Math.max(floorNext, reqNext, customSetback(aNext));
     if (aK.isStart) aK.strip.setback0 = Math.max(aK.strip.setback0, setK);
     else aK.strip.setback1 = Math.max(aK.strip.setback1, setK);
     if (aNext.isStart) aNext.strip.setback0 = Math.max(aNext.strip.setback0, setNext);

@@ -890,6 +890,25 @@ export {
   type KicadSexprNode,
 } from './io/kicad-pcb.js';
 export {
+  chordWidthRadiusForAngle,
+  analyzeEdgeCurvatureLimits,
+  computeChordWidthStations,
+  type EdgeCurvatureLimitEntry,
+  type EdgeCurvatureLimitReport,
+  type ChordWidthStationOptions,
+  type ChordWidthStationResult,
+} from './blend/blend-laws.js';
+export {
+  analyzeShellFeasibility,
+  approximateOffsetSurface,
+  type ShellFaceOffsetReport,
+  type ShellReentrantEdgeReport,
+  type ShellFeasibilityIssue,
+  type ShellFeasibilityReport,
+  type ApproximateOffsetOptions,
+  type ApproximateOffsetResult,
+} from './blend/shell-offset-analysis.js';
+export {
   solveGcs2D,
   decomposeGcsComponents,
   type GcsPoint2,
