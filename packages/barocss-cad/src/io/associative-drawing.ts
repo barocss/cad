@@ -574,8 +574,12 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
 
   // 4. Cross-section views with ANSI31 hatching
   const sections: PlacedSectionView[] = [];
-  const secStartX = layoutMinX + layoutW * 0.72;
-  let secCursorY = layoutMinY + layoutH * 0.35;
+  const sectionGap = 16;
+  const occupied = views.map(v => v.boundsSheetMM);
+  // Reserve the title/BOM row even when current views leave that corner empty.
+  const sectionFloor = Math.max(layoutMinY, m + 38 + (input.bom?.length ? 4 + 6 * (1 + input.bom.length) : 0) + sectionGap);
+  const sectionRight = sheet.widthMM - m - 12;
+  const sectionTop = sheet.heightMM - m - 12;
   for (const sec of input.sections ?? []) {
     const sliced = sliceBrepsWithPlane(input.breps, sec.planeOrigin, sec.planeNormal, sec.up);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -586,9 +590,19 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
       }
     }
     if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 0; maxY = 0; }
-    const midX = 0.5 * (minX + maxX), midY = 0.5 * (minY + maxY);
-    const ox = secStartX - midX * scale;
-    const oy = secCursorY - midY * scale;
+    const w = (maxX - minX) * scale, h = (maxY - minY) * scale;
+    const preferredX = layoutMinX + layoutW * 0.72 - w / 2;
+    const preferredY = Math.max(sectionFloor, layoutMinY + layoutH * 0.35 - h / 2);
+    const xs = [preferredX, layoutMinX, sectionRight - w, ...occupied.map(b => b[2] + sectionGap)];
+    const ys = [preferredY, sectionFloor, ...occupied.map(b => b[3] + sectionGap)];
+    const spots = ys.flatMap(y => xs.map(x => [x, y] as const));
+    const spot = spots.find(([x, y]) =>
+      x >= layoutMinX && y >= sectionFloor && x + w <= sectionRight && y + h <= sectionTop
+      && occupied.every(b => x + w + sectionGap <= b[0] || x >= b[2] + sectionGap
+        || y + h + sectionGap <= b[1] || y >= b[3] + sectionGap));
+    if (!spot) throw new RangeError(`Section '${sec.id}' does not fit; use a larger sheet or smaller scale`);
+    const ox = spot[0] - minX * scale;
+    const oy = spot[1] - minY * scale;
     const loopsSheet: ProjectedXY[][] = sliced.loops2D.map(lp =>
       lp.map(([x, y]): ProjectedXY => [ox + x * scale, oy + y * scale]),
     );
@@ -620,7 +634,7 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
       hatchLinesSheetMM: hatchLines,
       sectionAreaMM2: sliced.areaMM2,
     });
-    secCursorY += (maxY - minY) * scale + 24;
+    occupied.push(bounds);
   }
 
   // 5. Resolve associative dimensions against projected HLR geometry

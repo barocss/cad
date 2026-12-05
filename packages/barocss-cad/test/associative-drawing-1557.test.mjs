@@ -268,3 +268,20 @@ test('#1557 SVG and DXF draw orthogonal width extensions and the full dimension 
   const sy = +(sheet.sheet.heightMM - a[1]).toFixed(3);
   assert.ok(svg.includes(`<line x1="${+a[0].toFixed(3)}" y1="${sy}" x2="${+b[0].toFixed(3)}" y2="${sy}"/>`));
 });
+
+test('#1557 places section views inside the sheet and clear of orthographic/isometric ink bounds', () => {
+  const sheet = buildDrawingSheet({ breps: [makeBlockWithBore(120, 68, 20, 14)],
+    views: ['front', 'top', 'right', 'iso'], sheetSize: 'A2', scale: 1,
+    titleBlock: { title: 'Nest drawing layout' },
+    sections: [{ id: 'A', label: 'A', planeOrigin: [0, 0, 10], planeNormal: [0, 0, 1] }],
+  });
+  const [a] = sheet.sections;
+  const [x, y, r, t] = a.boundsSheetMM;
+  assert.ok(x > sheet.sheet.marginMM && y > sheet.sheet.marginMM
+    && r < sheet.sheet.widthMM - sheet.sheet.marginMM && t < sheet.sheet.heightMM - sheet.sheet.marginMM);
+  for (const v of sheet.views) {
+    const [vx, vy, vr, vt] = v.boundsSheetMM;
+    assert.ok(r + 15 <= vx || x >= vr + 15 || t + 15 <= vy || y >= vt + 15,
+      `section overlaps ${v.kind}: ${a.boundsSheetMM} / ${v.boundsSheetMM}`);
+  }
+});
