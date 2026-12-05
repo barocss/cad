@@ -686,14 +686,18 @@ struct TechnicalFragmentInput {
 
 @fragment
 fn fs_technical_section(in: TechnicalFragmentInput) -> @location(0) vec4<f32> {
+  // Implicit texture derivatives and hatch fwidth must run before fragment-varying discard and face selection.
+  let shaded = eval_technical_shading(in.worldNormal, in.viewNormal, in.viewDir);
+  var hatch = vec4<f32>(0.0);
+  if (sectionHatch.hatchParams1.w > 0.5) {
+    hatch = eval_iso128_hatch(in.worldPos, sectionHatch.planes[0].xyz);
+  }
   if (section_is_clipped(in.worldPos)) {
     discard;
   }
   if (!in.frontFacing && sectionHatch.hatchParams1.w > 0.5) {
-    let activePlaneN = sectionHatch.planes[0].xyz;
-    return eval_iso128_hatch(in.worldPos, activePlaneN);
+    return hatch;
   }
-  let shaded = eval_technical_shading(in.worldNormal, in.viewNormal, in.viewDir);
   return vec4<f32>(shaded, 1.0);
 }
 `.trim();
