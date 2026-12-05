@@ -40,6 +40,7 @@ const PACKAGES = {
       features: 3,
       analysis: 3,
       blend: 3,
+      cam: 3,
       'frame-sheet': 3,
       machine: 3,
       io: 3,
