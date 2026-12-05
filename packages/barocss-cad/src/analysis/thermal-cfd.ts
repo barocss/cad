@@ -134,9 +134,11 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
   const nz = Math.max(2, Math.floor(input.resolution[2]));
   const nTotal = nx * ny * nz;
 
-  const lx = Math.max(1e-6, (bMax[0] - bMin[0]) * 1e-3);
-  const ly = Math.max(1e-6, (bMax[1] - bMin[1]) * 1e-3);
-  const lz = Math.max(1e-6, (bMax[2] - bMin[2]) * 1e-3);
+  const width = bMax.map((v, i) => v - bMin[i]);
+  if (!width.every(v => Number.isFinite(v) && v > 0)) {
+    throw new RangeError('Thermal domain bounds need three positive finite extents');
+  }
+  const [lx, ly, lz] = width.map(v => v * 1e-3);
   const dx = lx / nx;
   const dy = ly / ny;
   const dz = lz / nz;
@@ -152,25 +154,32 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
   // Build volumetric heat generation field qDot (W/m^3)
   const qDot = new Float64Array(nTotal);
   if (input.volumetricHeatWPerM3) qDot.fill(input.volumetricHeatWPerM3);
-  for (const src of input.heatSources ?? []) {
+  for (const [sourceIndex, src] of (input.heatSources ?? []).entries()) {
     const [sMin, sMax] = src.boundsMM;
-    const cells: number[] = [];
-    for (let iz = 0; iz < nz; iz++) {
-      const z = bMin[2] + ((iz + 0.5) / nz) * (bMax[2] - bMin[2]);
-      if (z < sMin[2] || z > sMax[2]) continue;
-      for (let iy = 0; iy < ny; iy++) {
-        const y = bMin[1] + ((iy + 0.5) / ny) * (bMax[1] - bMin[1]);
-        if (y < sMin[1] || y > sMax[1]) continue;
-        for (let ix = 0; ix < nx; ix++) {
-          const x = bMin[0] + ((ix + 0.5) / nx) * (bMax[0] - bMin[0]);
-          if (x < sMin[0] || x > sMax[0]) continue;
-          cells.push(idx(ix, iy, iz));
-        }
-      }
+    if (!Number.isFinite(src.powerW) || !sMin.every((v, axis) => (
+      Number.isFinite(v) && Number.isFinite(sMax[axis])
+      && v >= bMin[axis] && sMax[axis] <= bMax[axis] && sMax[axis] > v
+    ))) {
+      throw new RangeError(`Thermal heatSources[${sourceIndex}] needs finite power and positive bounds entirely inside the domain`);
     }
-    if (cells.length > 0) {
-      const perCellVolumetric = src.powerW / (cells.length * cellVol);
-      for (const ci of cells) qDot[ci] += perCellVolumetric;
+    const axes = [nx, ny, nz].map((count, axis) => {
+      const stride = width[axis] / count;
+      const first = Math.max(0, Math.floor((sMin[axis] - bMin[axis]) / stride));
+      const last = Math.min(count - 1, Math.ceil((sMax[axis] - bMin[axis]) / stride) - 1);
+      const overlaps: { cell: number; fraction: number }[] = [];
+      let total = 0;
+      for (let cell = first; cell <= last; cell++) {
+        const lo = bMin[axis] + cell * stride;
+        const hi = cell + 1 === count ? bMax[axis] : bMin[axis] + (cell + 1) * stride;
+        const overlap = Math.min(sMax[axis], hi) - Math.max(sMin[axis], lo);
+        if (overlap > 0) { overlaps.push({ cell, fraction: overlap }); total += overlap; }
+      }
+      if (!(total > 0)) throw new RangeError(`Thermal heatSources[${sourceIndex}] could not be mapped to mesh cells`);
+      return overlaps.map(({ cell, fraction }) => ({ cell, fraction: fraction / total }));
+    });
+    for (const z of axes[2]) for (const y of axes[1]) for (const x of axes[0]) {
+      const share = x.fraction * y.fraction * z.fraction;
+      qDot[idx(x.cell, y.cell, z.cell)] += src.powerW * share / cellVol;
     }
   }
 
@@ -219,6 +228,11 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
   let simulatedTimeSec = 0;
 
   if (mode === 'steady') {
+    const boundaries = [bcMinX, bcMaxX, bcMinY, bcMaxY, bcMinZ, bcMaxZ];
+    if (!boundaries.some(bc => (bc.kind === 'fixed-temp' && Number.isFinite(bc.tempC))
+      || (bc.kind === 'convection' && Number.isFinite(bc.hWPerM2K) && bc.hWPerM2K > 0 && Number.isFinite(bc.ambientTempC)))) {
+      throw new RangeError('Thermal steady solve requires a temperature reference (fixed temperature or positive convection)');
+    }
     const tol = Math.max(1e-10, input.toleranceC ?? 1e-5);
     const maxIter = Math.max(10, Math.floor(input.maxIterations ?? 5000));
 

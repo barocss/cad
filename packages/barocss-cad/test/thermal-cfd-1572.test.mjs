@@ -117,3 +117,36 @@ test('#1572 2D D2Q9 LBM channel flow develops Poiseuille parabolic profile, obst
   assert.ok(wgsl.includes('@compute @workgroup_size(8, 8)'));
   assert.ok(wgsl.includes('fn lbm_d2q9_step'));
 });
+
+test('#1572 a contained sub-cell source deposits all prescribed power at both resolutions', () => {
+  const input = {
+    boundsMM: [[0, 0, 0], [20, 20, 20]], material: 'aluminum-6061',
+    boundaries: { minZ: { kind: 'fixed-temp', tempC: 25 } },
+    heatSources: [{ boundsMM: [[9.5, 9.5, 11], [10.5, 10.5, 12]], powerW: 10 }],
+  };
+  for (const n of [4, 8]) {
+    const r = solveThermalConduction3D({ ...input, resolution: [n, n, n] });
+    assert.ok(r.converged);
+    assert.ok(Math.abs(r.totalHeatGenerationW - 10) < 1e-10);
+    assert.ok(r.maxTempC > 25);
+  }
+  assert.throws(() => solveThermalConduction3D({
+    ...input, resolution: [4, 4, 4], heatSources: [{ boundsMM: [[19, 1, 1], [21, 2, 2]], powerW: 10 }],
+  }), /heatSources\[0\].*inside/);
+  assert.throws(() => solveThermalConduction3D({
+    ...input, resolution: [4, 4, 4], boundaries: {},
+  }), /steady.*temperature reference/);
+});
+
+test('#1572 a transient straddling source distributes energy in proportion to overlap', () => {
+  const r = solveThermalConduction3D({
+    boundsMM: [[0, 0, 0], [20, 20, 20]], resolution: [4, 4, 4],
+    material: 'aluminum-6061', boundaries: {}, mode: 'transient', initialTempC: 0,
+    durationSec: 1e-8, heatSources: [{ boundsMM: [[9, 1, 1], [10.5, 2, 2]], powerW: 10 }],
+  });
+  assert.equal(r.iterations, 1);
+  assert.ok(Math.abs(r.totalHeatGenerationW - 10) < 1e-10);
+  assert.ok(r.temperaturesC[2] > 0);
+  assert.ok(Math.abs(r.temperaturesC[1] / r.temperaturesC[2] - 2) < 1e-9);
+  assert.equal(r.temperaturesC.filter(t => t > 0).length, 2);
+});
