@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createFlow } from './flow-helper.mjs';
 
+const backend = process.env.SECTION_BACKEND === 'webgl2' ? 'webgl2' : 'webgpu';
 const fixture = 'apps/cad-studio/test/fixtures/bracket.bcad';
 const pins = [
   fixture, 'apps/cad-studio/test/flow-helper.mjs', 'apps/cad-studio/src/App.tsx',
@@ -12,9 +13,9 @@ const pins = [
 ];
 const f = await createFlow({
   name: 'section-instance-picking', envFrozen: 'D772_SOURCE_FROZEN', output: process.argv[2],
-  qualification: 'B10-03 current WebGPU section clipping, pixels and public occurrence selection',
+  qualification: 'B10-03 ' + backend + ' section clipping, pixels and public occurrence selection',
   initialFiles: pins, requiredFrozen: pins,
-  limits: ['One desktop WebGPU assembly with two spaced identical occurrences and a middle X plane.'],
+  limits: ['One desktop assembly with two spaced identical occurrences and a middle X plane.'],
   inspectorSource: String.raw`
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -47,7 +48,7 @@ print(json.dumps({"status":"PASS","planeX":45,"eachVolume":2160,"separation":30}
 `,
   snapshotExtra: () => ({
     section: window.__studioSection(),
-    selectedOccurrence: document.querySelector('.outliner .ol.instance.sel')?.textContent ?? null,
+    selectedOccurrence: document.querySelector('button[data-browser-instance-path].sel')?.textContent ?? null,
     dirty: !!document.querySelector('[aria-label="Unsaved changes"]'),
   }),
 });
@@ -64,7 +65,7 @@ await f.run(async () => {
     });
     return context;
   };
-  await f.newPage();
+  await f.newPage({ backend });
   const page = f.page;
   const button = name => page.getByRole('button', { name, exact: true });
   const part = JSON.parse(await readFile(join(f.repo, fixture), 'utf8'));
@@ -81,7 +82,7 @@ await f.run(async () => {
   const expectHits = ids => page.waitForFunction(([points, ids]) => points.every((point, i) =>
     (window.__studioInstanceAt?.(point)?.id ?? null) === ids[i]), [points, ids]);
   const project = () => page.evaluate(points => points.map(point => window.__studioScreenOf(point)), points);
-  const selected = page.locator('.outliner .ol.instance.sel');
+  const selected = page.locator('button[data-browser-instance-path].sel');
   const clear = async () => {
     await page.keyboard.press('Escape');
     await selected.waitFor({ state: 'hidden' });
@@ -148,7 +149,7 @@ await f.run(async () => {
   await button('Section across X').click();
   await expectHits([null, 'right']);
   const cut = await f.snapshot('positive-x');
-  assert.equal(cut.section.gpu, true);
+  assert.equal(cut.section.gpu, backend === 'webgpu');
   assert.equal(cut.section.mode, 'plane');
   assert.deepEqual(cut.section.planes, [{ normal: [1,0,0], offset: 45, axis: 'x' }]);
   checkDoc(cut, baseline);

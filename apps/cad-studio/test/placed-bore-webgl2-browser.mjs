@@ -12,6 +12,8 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH 
 const fixture = placedBrackets();
 const tilt = Number(process.env.PROBE_TILT ?? 0);
 const backend = process.env.PROBE_BACKEND ?? 'webgl2';
+const stack = process.env.PROBE_STACK === '1';
+assert.ok(!stack || tilt === 0, 'stack fixture is axis-aligned');
 const world = ([x,y,z], degrees = tilt) => {
   const a = degrees * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
   return [200+x, 100+c*y-s*z, s*y+c*z];
@@ -139,9 +141,11 @@ try {
         {kind:'extrude',sketch:0,height:2},
       ],outputs:{b1:{node:1,side:'solid'}}},
     };
-    const withBehind = {...fixture,instances:[...fixture.instances,behind]};
+    const middle = { ...fixture.instances[60], id:'middle-bored', name:'second bored plate', position:[200,100,-7] };
+    if (stack) behind.position = [202,100,-12];
+    const withBehind = {...fixture,instances:[...fixture.instances,...(stack ? [middle] : []),behind]};
     await input.setInputFiles({name:'placed-brackets-with-catch.bcad',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(withBehind))});
-    await page.waitForFunction(()=>window.__studioFresh && window.__studioInstanceBounds?.().length===121);
+    await page.waitForFunction(n => window.__studioFresh && window.__studioInstanceBounds?.().length === n, withBehind.instances.length);
     await view('Top').click();
     await frame();
     let rearClick = await findClick();
@@ -164,6 +168,32 @@ try {
     assert.equal(await page.evaluate(() => JSON.stringify(window.__studioDoc)), withRearBefore);
     console.log(JSON.stringify({ rearClick, rearReads, selected: 'behind' }));
     await page.screenshot({ path: join(output, 'rear-plate-picked-through-bore.png') });
+
+    if (stack) {
+      // On this left-rim click, moving the middle bracket +0.5 mm makes the ray hit its solid.
+      assert.ok(rearClick.at[0] < 205, 'use the left edge of the front bore for the middle-wall control');
+      const blocked = { ...withBehind, instances: withBehind.instances.map(it => it.id === middle.id
+        ? { ...it, position:[200.5,100,-7] } : it) };
+      await input.setInputFiles({name:'placed-brackets-with-middle-wall.bcad',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(blocked))});
+      await page.waitForFunction(() => window.__studioFresh && window.__studioDoc.instances?.find(it => it.id==='middle-bored')?.position[0] === 200.5);
+      await view('Top').click();
+      await frame();
+      let wallClick = await findClick();
+      for (let zoom=0;zoom<18&&!wallClick;zoom++) {
+        const b=await canvas.boundingBox(), p=await page.evaluate(point=>window.__studioProject(point), world([6,6,6]));
+        await page.mouse.move(b.x+p[0],b.y+p[1]);
+        await page.mouse.wheel(0,-110);
+        await frame();
+        wallClick=await findClick();
+      }
+      assert.ok(wallClick && wallClick.at[0]<205.9);
+      await page.locator('.left-nav-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+      await page.locator('[data-browser-instance-path=middle-bored]').waitFor();
+      await readSample(wallClick);
+      await page.waitForFunction(()=>document.querySelector('[data-browser-instance-path=middle-bored]').classList.contains('sel'));
+      console.log(JSON.stringify({wallClick, selected:'middle-bored', behindNotSelected:true}));
+      await page.screenshot({path:join(output,'middle-stock-stops-selection.png')});
+    }
   }
   assert.deepEqual(errors, []);
 } finally {
