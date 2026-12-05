@@ -91,7 +91,7 @@ export type DrawingDimensionSpec =
       readonly id: string;
       readonly view: DrawingViewKind;
       readonly kind: 'linear-x' | 'linear-y' | 'aligned';
-      /** Persistent B-rep edge name (substring or exact match) for point A and point B. */
+      /** Persistent B-rep edge name (unique exact match or unique substring) for point A and point B. */
       readonly edgeA: string;
       readonly edgeB: string;
       readonly offsetMM?: number;
@@ -102,7 +102,7 @@ export type DrawingDimensionSpec =
       readonly id: string;
       readonly view: DrawingViewKind;
       readonly kind: 'diameter' | 'radius';
-      /** Persistent B-rep circular edge name (substring or exact match). */
+      /** Persistent B-rep circular edge name (unique exact match or unique substring). */
       readonly edge: string;
       readonly leaderAngleDeg?: number;
       readonly leaderLengthMM?: number;
@@ -247,6 +247,7 @@ export interface DrawingSheetResult {
   readonly datums: readonly { readonly datum: string; readonly atSheetMM: ProjectedXY; readonly leaderToSheetMM: ProjectedXY }[];
   readonly bom: readonly DrawingBomEntry[];
   readonly danglingDimensionCount: number;
+  readonly danglingAnnotations: readonly { readonly kind: 'gdt' | 'datum'; readonly id: string; readonly view: DrawingViewKind; readonly targetEdge?: string }[];
 }
 
 const GDT_UNICODE: Readonly<Record<GdtFcfCharacteristic, string>> = {
@@ -309,9 +310,10 @@ function edgeMidpoint2D(edge: ProjectedEdge): ProjectedXY | null {
 }
 
 function findMatchingEdge(proj: BrepProjection, query: string): ProjectedEdge | null {
-  const exact = proj.edges.find(e => e.name === query);
-  if (exact) return exact;
-  return proj.edges.find(e => e.name.includes(query)) ?? null;
+  if (!query) return null;
+  const exact = proj.edges.filter(e => e.name === query);
+  const matches = exact.length ? exact : proj.edges.filter(e => e.name.includes(query));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function toSheet(view: PlacedDrawingView, pt: ProjectedXY): ProjectedXY {
@@ -412,11 +414,9 @@ function sliceBrepsWithPlane(
       const dB = Math.hypot(sb[0] - tail[0], sb[1] - tail[1]);
       chain.push(dA <= dB ? sb : sa);
     }
-    if (chain.length >= 3) {
-      // Remove duplicate closing point if present
-      const first = chain[0], last = chain[chain.length - 1];
-      if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= tol * 2) chain.pop();
-      if (chain.length >= 3) loops2D.push(chain);
+    if (chain.length >= 4 && keyOf(chain[0]) === keyOf(chain[chain.length - 1])) {
+      chain.pop();
+      loops2D.push(chain);
     }
   }
 
@@ -430,11 +430,20 @@ function sliceBrepsWithPlane(
     }
     return 0.5 * s;
   });
-  // Outer loops contribute positive area, inner holes subtract if enclosed
-  const absAreas = signedAreas.map(Math.abs).sort((a, b) => b - a);
-  if (absAreas.length > 0) {
-    totalArea = absAreas[0];
-    for (let i = 1; i < absAreas.length; i++) totalArea = Math.max(0, totalArea - absAreas[i]);
+  // Use the same even–odd nesting rule as the hatch. Disjoint material islands each add
+  // area; only a loop inside an odd number of other loops removes material.
+  const inside = ([x, y]: ProjectedXY, loop: readonly ProjectedXY[]): boolean => {
+    let hit = false;
+    for (let i = 0; i < loop.length; i++) {
+      const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+      if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) hit = !hit;
+    }
+    return hit;
+  };
+  for (let i = 0; i < loops2D.length; i++) {
+    const area = Math.abs(signedAreas[i]);
+    const depth = loops2D.filter((loop, j) => i !== j && Math.abs(signedAreas[j]) > area && inside(loops2D[i][0], loop)).length;
+    totalArea += depth % 2 === 0 ? area : -area;
   }
 
   return { loops2D, areaMM2: totalArea };
@@ -584,8 +593,16 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
       lp.map(([x, y]): ProjectedXY => [ox + x * scale, oy + y * scale]),
     );
     const dxfLoops: DxfHatchLoop[] = loopsSheet.map(pts => ({ points: pts }));
+    const hatchAngle = sec.hatchAngleDeg ?? 45, hatchSpacing = sec.hatchSpacingMM ?? 3;
+    if (!Number.isFinite(hatchAngle) || !Number.isFinite(hatchSpacing) || hatchSpacing <= 0) {
+      throw new RangeError(`Section '${sec.id}' needs a finite hatch angle and positive finite spacing`);
+    }
+    // Bound synchronous work, including spacing values so small that the scan index stalls.
+    if (4 * scale * Math.max(Math.abs(minX), Math.abs(maxX), Math.abs(minY), Math.abs(maxY)) / hatchSpacing > 100_000) {
+      throw new RangeError(`Section '${sec.id}' exceeds the hatch density limit`);
+    }
     const hatchLines = dxfLoops.length > 0
-      ? dxfHatchLines(dxfLoops, sec.hatchAngleDeg ?? 45, sec.hatchSpacingMM ?? 3.0, [ox, oy])
+      ? dxfHatchLines(dxfLoops, hatchAngle, hatchSpacing, [ox, oy])
       : [];
     const bounds: [number, number, number, number] = [
       ox + minX * scale,
@@ -711,22 +728,28 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
 
   // 6. Resolve GD&T Feature Control Frames
   const gdtFrames: ResolvedGdtFrame[] = [];
+  const danglingAnnotations: DrawingSheetResult['danglingAnnotations'][number][] = [];
+  const targetsOn = (view: DrawingViewKind, target: string | undefined, fallback: (p: PlacedDrawingView) => ProjectedXY): ProjectedXY | null => {
+    const placed = placedMap.get(view);
+    if (!placed) return null;
+    if (target === undefined) return fallback(placed);
+    const edge = findMatchingEdge(placed.projection, target);
+    const midpoint = edge ? edgeMidpoint2D(edge) : null;
+    return midpoint ? toSheet(placed, midpoint) : null;
+  };
   for (let i = 0; i < (input.gdtFrames ?? []).length; i++) {
     const f = input.gdtFrames![i];
-    const pv = placedMap.get(f.view);
+
     const sym = GDT_UNICODE[f.characteristic];
     const tolStr = `${f.diameterZone ? 'Ø' : ''}${f.toleranceMM.toFixed(3)}${f.materialCondition ? MODIFIER_SYMBOL[f.materialCondition] : ''}`;
     const cells: string[] = [sym, tolStr];
     for (const d of f.datums ?? []) {
       cells.push(`${d.datum}${d.modifier ? MODIFIER_SYMBOL[d.modifier] : ''}`);
     }
-    let anchor: ProjectedXY = pv
-      ? [pv.boundsSheetMM[2], pv.boundsSheetMM[3] - 6 * i]
-      : [m + 40, m + 40 + 10 * i];
-    if (pv && f.targetEdge) {
-      const ed = findMatchingEdge(pv.projection, f.targetEdge);
-      const mp = ed ? edgeMidpoint2D(ed) : null;
-      if (mp) anchor = toSheet(pv, mp);
+    const anchor = targetsOn(f.view, f.targetEdge, pv => [pv.boundsSheetMM[2], pv.boundsSheetMM[3] - 6 * i]);
+    if (!anchor) {
+      danglingAnnotations.push({ kind: 'gdt', id: f.id, view: f.view, targetEdge: f.targetEdge });
+      continue;
     }
     const off = f.anchorOffsetMM ?? [14, 10 + i * 9];
     const boxOrigin: ProjectedXY = [anchor[0] + off[0], anchor[1] + off[1]];
@@ -748,12 +771,10 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
   const datums: { readonly datum: string; readonly atSheetMM: ProjectedXY; readonly leaderToSheetMM: ProjectedXY }[] = [];
   for (let i = 0; i < (input.datums ?? []).length; i++) {
     const d = input.datums![i];
-    const pv = placedMap.get(d.view);
-    let anchor: ProjectedXY = pv ? [pv.boundsSheetMM[0], pv.boundsSheetMM[1]] : [m + 20, m + 20];
-    if (pv && d.targetEdge) {
-      const ed = findMatchingEdge(pv.projection, d.targetEdge);
-      const mp = ed ? edgeMidpoint2D(ed) : null;
-      if (mp) anchor = toSheet(pv, mp);
+    const anchor = targetsOn(d.view, d.targetEdge, pv => [pv.boundsSheetMM[0], pv.boundsSheetMM[1]]);
+    if (!anchor) {
+      danglingAnnotations.push({ kind: 'datum', id: d.datum, view: d.view, targetEdge: d.targetEdge });
+      continue;
     }
     const off = d.anchorOffsetMM ?? [0, -10];
     datums.push({
@@ -776,7 +797,28 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
     datums,
     bom: input.bom ?? [],
     danglingDimensionCount: dimensions.filter(d => d.status === 'dangling').length,
+    danglingAnnotations,
   };
+}
+
+// Use the same dimension segments for both formats. The old two converging
+// lines implied a triangular distance instead of projecting onto a dimension line.
+function drawingDimensionSegments(d: ResolvedDrawingDimension): readonly (readonly [ProjectedXY, ProjectedXY])[] {
+  let a: ProjectedXY, b: ProjectedXY;
+  if (d.kind === 'radius' || d.kind === 'diameter') return [[d.p1, d.p2], [d.p2, d.textAt]];
+  if (d.kind === 'overall-width' || d.kind === 'linear-x') {
+    a = [d.p1[0], d.lineAt[1]]; b = [d.p2[0], d.lineAt[1]];
+  } else if (d.kind === 'overall-height' || d.kind === 'linear-y') {
+    a = [d.lineAt[0], d.p1[1]]; b = [d.lineAt[0], d.p2[1]];
+  } else {
+    const x = d.p2[0] - d.p1[0], y = d.p2[1] - d.p1[1], length = Math.hypot(x, y);
+    if (length === 0) return [];
+    const nx = -y / length, ny = x / length;
+    const offset = (d.lineAt[0] - d.p1[0]) * nx + (d.lineAt[1] - d.p1[1]) * ny;
+    a = [d.p1[0] + offset * nx, d.p1[1] + offset * ny];
+    b = [d.p2[0] + offset * nx, d.p2[1] + offset * ny];
+  }
+  return [[d.p1, a], [d.p2, b], [a, b]];
 }
 
 /** Converts a projected 2D curve into DXF entities on the target layer in sheet space. */
@@ -900,8 +942,7 @@ export function drawingSheetToDxfDocument(drawing: DrawingSheetResult, showHidde
   // 5. Associative dimensions
   for (const dim of drawing.dimensions) {
     if (dim.status !== 'resolved') continue;
-    entities.push({ type: 'line', a: dim.p1, b: dim.lineAt, layer: 'DIM' });
-    entities.push({ type: 'line', a: dim.p2, b: dim.lineAt, layer: 'DIM' });
+    for (const [a, b] of drawingDimensionSegments(dim)) entities.push({ type: 'line', a, b, layer: 'DIM' });
     entities.push({ type: 'text', at: dim.textAt, height: 2.8, text: dim.formattedText, align: 'center', layer: 'DIM' });
   }
 
@@ -1062,6 +1103,7 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
     for (const [a, b] of sec.hatchLinesSheetMM) {
       parts.push(`<line x1="${sx(a[0])}" y1="${sy(a[1])}" x2="${sx(b[0])}" y2="${sy(b[1])}" stroke="#666" stroke-width="0.15"/>`);
     }
+    parts.push(`<text x="${sx((sec.boundsSheetMM[0] + sec.boundsSheetMM[2]) / 2)}" y="${sy(sec.boundsSheetMM[1] - 6)}" font-family="sans-serif" font-size="3.2" text-anchor="middle" fill="#222">${escapeXml(sec.label)}</text>`);
     parts.push(`</g>`);
   }
 
@@ -1069,8 +1111,9 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
   for (const d of drawing.dimensions) {
     if (d.status !== 'resolved') continue;
     parts.push(`<g data-dim="${escapeXml(d.id)}" stroke="#0066aa" stroke-width="0.2" fill="#0066aa">`);
-    parts.push(`<line x1="${sx(d.p1[0])}" y1="${sy(d.p1[1])}" x2="${sx(d.lineAt[0])}" y2="${sy(d.lineAt[1])}"/>`);
-    parts.push(`<line x1="${sx(d.p2[0])}" y1="${sy(d.p2[1])}" x2="${sx(d.lineAt[0])}" y2="${sy(d.lineAt[1])}"/>`);
+    for (const [a, b] of drawingDimensionSegments(d)) {
+      parts.push(`<line x1="${sx(a[0])}" y1="${sy(a[1])}" x2="${sx(b[0])}" y2="${sy(b[1])}"/>`);
+    }
     parts.push(`<text x="${sx(d.textAt[0])}" y="${sy(d.textAt[1])}" font-family="sans-serif" font-size="3.0" text-anchor="middle" stroke="none">${escapeXml(d.formattedText)}</text>`);
     parts.push(`</g>`);
   }
@@ -1092,7 +1135,8 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
   const tbY = M;
   parts.push(`<rect x="${sx(tbX)}" y="${sy(tbY + tbH)}" width="${tbW.toFixed(2)}" height="${tbH}" fill="#fafafa" stroke="#111" stroke-width="0.35"/>`);
   parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 25)}" font-family="sans-serif" font-size="4.0" font-weight="bold" fill="#111">${escapeXml(drawing.titleBlock.title)}</text>`);
-  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 6)}" font-family="sans-serif" font-size="2.6" fill="#333">SCALE ${escapeXml(drawing.scaleLabel)} | ${escapeXml(drawing.projectionStandard.toUpperCase())}</text>`);
+  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 15)}" font-family="sans-serif" font-size="2.8" fill="#333">P/N: ${escapeXml(drawing.titleBlock.partNumber ?? '-')} | REV: ${escapeXml(drawing.titleBlock.revision ?? 'A')}</text>`);
+  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 6)}" font-family="sans-serif" font-size="2.6" fill="#333">SCALE ${escapeXml(drawing.scaleLabel)} | ${escapeXml(drawing.projectionStandard.toUpperCase())} | ${escapeXml(drawing.titleBlock.unitsLabel ?? 'MM')}</text>`);
   parts.push(`</svg>`);
   return parts.join('\n');
 }

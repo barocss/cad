@@ -6,6 +6,7 @@ import {
   booleanAnalytic,
   buildDrawingSheet,
   exportDrawingSheetDxf,
+  drawingSheetToDxfDocument,
   exportDrawingSheetSvg,
   DRAWING_SHEET_SIZES,
 } from '../dist/index.js';
@@ -82,7 +83,7 @@ test('#1557 associative dimensions auto-update when 3D model resizes and detect 
   const dims = [
     { id: 'd_w', view: 'front', kind: 'overall-width', tolerancePlusMM: 0.1, toleranceMinusMM: 0.1 },
     { id: 'd_h', view: 'front', kind: 'overall-height' },
-    { id: 'd_bore', view: 'top', kind: 'diameter', edge: 'hole' },
+    { id: 'd_bore', view: 'top', kind: 'diameter', edge: 'block.top|hole.side0#2' },
     { id: 'd_bad', view: 'top', kind: 'diameter', edge: 'nonexistent_edge_xyz' },
   ];
 
@@ -134,7 +135,7 @@ test('#1557 cross-section plane slicing generates closed loops, ANSI31 hatch lin
     titleBlock: { title: 'HOUSING BLOCK', partNumber: 'HB-01', revision: 'B', material: 'Steel 1018' },
     dimensions: [
       { id: 'w', view: 'front', kind: 'overall-width' },
-      { id: 'bore', view: 'top', kind: 'diameter', edge: 'hole' },
+      { id: 'bore', view: 'top', kind: 'diameter', edge: 'block.top|hole.side0#2' },
     ],
     gdtFrames: [
       {
@@ -145,7 +146,7 @@ test('#1557 cross-section plane slicing generates closed loops, ANSI31 hatch lin
         diameterZone: true,
         materialCondition: 'MMC',
         datums: [{ datum: 'A' }, { datum: 'B', modifier: 'MMC' }, { datum: 'C' }],
-        targetEdge: 'hole',
+        targetEdge: 'block.top|hole.side0#2',
       },
       {
         id: 'fcf_flat',
@@ -199,4 +200,71 @@ test('#1557 cross-section plane slicing generates closed loops, ANSI31 hatch lin
   assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'));
   assert.ok(svg.includes('data-view="front"') && svg.includes('data-section="sec_a"') && svg.includes('data-gdt="fcf_pos"'));
   assert.ok(svg.includes('HOUSING BLOCK'));
+});
+
+test('#1557 adds disjoint section islands without hatching the bore or assembly gap', () => {
+  const fixture = makeBlockWithBore(60, 40, 20, 8);
+  const stop = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'stop-profile', kind: 'sketch', profile: 'rectangle', min: [76, 10], max: [96, 30] },
+      { id: 'stop', kind: 'extrude', sketch: 'stop-profile', height: 20, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const plane = { id: 'bore-plane', label: 'A', planeOrigin: [0, 0, 10], planeNormal: [0, 0, 1],
+    hatchAngleDeg: 0, hatchSpacingMM: 2 };
+  const options = { views: ['top'], sections: [plane], scale: 1 };
+  const alone = buildDrawingSheet({ ...options, breps: [fixture] }).sections[0];
+  const both = buildDrawingSheet({ ...options, breps: [fixture, stop] }).sections[0];
+  assert.equal(both.loopsSheetMM.length, 3);
+  assert.ok(Math.abs(both.sectionAreaMM2 - alone.sectionAreaMM2 - 400) < 1e-6,
+    `independent stop must add 400 mm², got ${both.sectionAreaMM2 - alone.sectionAreaMM2}`);
+  const lowerX = Math.min(...both.loopsSheetMM.flat().map(p => p[0]));
+  const minY = Math.min(...both.loopsSheetMM.flat().map(p => p[1]));
+  const centerline = both.hatchLinesSheetMM.filter(([a]) => Math.abs(a[1] - minY - 20) < 1e-8);
+  assert.equal(centerline.length, 3, 'centerline cuts fixture in two places and the stop once');
+  for (const [a, b] of centerline) {
+    const lo = Math.min(a[0], b[0]) - lowerX, hi = Math.max(a[0], b[0]) - lowerX;
+    assert.ok(hi <= 22.001 || (lo >= 37.999 && hi <= 60.001) || lo >= 75.999,
+      `hatch crosses bore or gap: ${lo}–${hi}`);
+  }
+});
+
+test('#1557 rejects nonfinite or unbounded hatch scan settings', () => {
+  const breps = [makeBlockWithBore(60, 40, 20, 8)];
+  const plane = { id: 'A', label: 'A', planeOrigin: [30, 20, 10], planeNormal: [0, 0, 1] };
+  for (const overrides of [
+    { hatchSpacingMM: 0 }, { hatchSpacingMM: -1 }, { hatchSpacingMM: Infinity },
+    { hatchSpacingMM: 1e-20 }, { hatchAngleDeg: NaN },
+  ]) {
+    assert.throws(() => buildDrawingSheet({ breps, views: ['top'], sections: [{ ...plane, ...overrides }] }),
+      /Section 'A'.*hatch/);
+  }
+});
+
+test('#1557 refuses ambiguous or missing edge annotations rather than redrawing on a different edge', () => {
+  const part = makeBlockWithBore(80, 50, 20, 10);
+  const sheet = buildDrawingSheet({ breps: [part], views: ['top'], titleBlock: { title: 'Edge identity' },
+    dimensions: [{ id: 'ambiguous', kind: 'diameter', view: 'top', edge: 'hole' }],
+    gdtFrames: [{ id: 'frame', view: 'top', characteristic: 'position', toleranceMM: 0.05, targetEdge: 'hole' }],
+    datums: [{ datum: 'B', view: 'top', targetEdge: 'deleted-edge' }],
+  });
+  assert.equal(sheet.dimensions[0].status, 'dangling');
+  assert.deepEqual(sheet.danglingAnnotations.map(x => [x.kind, x.id]), [['gdt', 'frame'], ['datum', 'B']]);
+  assert.deepEqual(sheet.gdtFrames, []);
+  assert.deepEqual(sheet.datums, []);
+  assert.ok(!exportDrawingSheetSvg(sheet).includes('data-gdt="frame"'));
+});
+
+test('#1557 SVG and DXF draw orthogonal width extensions and the full dimension span', () => {
+  const sheet = buildDrawingSheet({ breps: [makeBlockWithBore(80, 50, 20, 10)], scale: 1, views: ['front'],
+    titleBlock: { title: 'Dimension geometry' }, dimensions: [{ id: 'span', kind: 'overall-width', view: 'front' }] });
+  const [d] = sheet.dimensions;
+  const a = [d.p1[0], d.lineAt[1]], b = [d.p2[0], d.lineAt[1]];
+  const segments = drawingSheetToDxfDocument(sheet).entities.filter(e => e.layer === 'DIM' && e.type === 'line');
+  assert.deepEqual(segments.map(e => [e.a, e.b]), [[d.p1, a], [d.p2, b], [a, b]]);
+  assert.equal(b[0] - a[0], 80);
+  const svg = exportDrawingSheetSvg(sheet);
+  const sy = +(sheet.sheet.heightMM - a[1]).toFixed(3);
+  assert.ok(svg.includes(`<line x1="${+a[0].toFixed(3)}" y1="${sy}" x2="${+b[0].toFixed(3)}" y2="${sy}"/>`));
 });
