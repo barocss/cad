@@ -153,3 +153,58 @@ test('#1575 real OS thread (Node worker_threads) writes zero-copy geometry into 
   assert.equal(alloc.view[500], 1001);
   assert.equal(alloc.view[1023], 2047);
 });
+
+test('#1575 cancelling a running job settles immediately but does not reuse its busy slot', async () => {
+  let rejectTransport, emitProgress, firstStarted;
+  const started = new Promise(r => { firstStarted = r; });
+  const progress = [];
+  const pool = new WorkerComputePool({transports:[{workerIndex:0, execute(message,ctx) {
+    if (message.payload === 'held') return new Promise((_, reject) => {
+      rejectTransport = reject; emitProgress = ctx.reportProgress; firstStarted();
+    });
+    return Promise.resolve({jobId:message.jobId,ok:true,result:message.payload});
+  }}]});
+  const old = pool.submit('measure','held',{onProgress:f=>progress.push(f)});
+  const outcome = assert.rejects(old.promise,{name:'ComputeJobCancelledError'});
+  const next = pool.submit('measure',756);
+  await started;
+  old.cancel();
+  await outcome;
+  assert.equal(old.getStatus(),'cancelled');
+  assert.equal(next.getStatus(),'queued');
+  emitProgress(.95);
+  rejectTransport(new Error('transport unwinding after cancellation'));
+  assert.equal(await next.promise,756);
+  assert.deepEqual(progress,[]);
+  assert.equal(pool.getStats().failedJobs,0);
+  assert.equal(pool.getStats().cancelledJobs,1);
+  await pool.shutdown();
+});
+
+test('#1575 shutdown cancels running and pending jobs even when terminate leaves execute unresolved', async () => {
+  let enter, terminations=0;
+  const entered = new Promise(r=>{enter=r;});
+  const pool = new WorkerComputePool({transports:[{workerIndex:0,execute(){enter();return new Promise(()=>{});},
+    terminate(){terminations++;}}]});
+  const running=pool.submit('measure',42), queued=pool.submit('measure',18);
+  const outcomes=[running,queued].map(h=>assert.rejects(h.promise,{name:'ComputeJobCancelledError'}));
+  await entered;
+  await Promise.all([pool.shutdown(),pool.shutdown(),...outcomes]);
+  assert.deepEqual([running.getStatus(),queued.getStatus()],['cancelled','cancelled']);
+  assert.equal(pool.getStats().activeJobs,0);
+  assert.equal(pool.getStats().cancelledJobs,2);
+  assert.equal(terminations,1);
+});
+
+test('#1575 transport identity and synchronous failure cannot deliver a mismatched job result', async () => {
+  const pool = new WorkerComputePool({transports:[{workerIndex:0,execute(msg){
+    if(msg.payload==='throws')throw new Error('transport open failed');
+    if(msg.payload==='stale')return Promise.resolve({jobId:msg.jobId-1,ok:true,result:41});
+    return Promise.resolve({jobId:msg.jobId,ok:true,result:42});
+  }}]});
+  await assert.rejects(pool.submit('area','throws').promise,/transport open failed/);
+  await assert.rejects(pool.submit('area','stale').promise,/did not match job/);
+  assert.equal(await pool.submit('area','current').promise,42);
+  assert.equal(pool.getStats().failedJobs,2);
+  await pool.shutdown();
+});
