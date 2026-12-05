@@ -283,5 +283,34 @@ export { showScene, SceneViewError } from './scene/scene-viewer.js';
 export type { SceneView, SceneViewOptions } from './scene/scene-viewer.js';
 export { materialShader, bindingShader, uv01Shader, uvRepeatingShader } from './material/material-viewer.js';
 export type { MaterialShaderResult, MaterialUniform } from './material/material-viewer.js';
+export {
+  MAX_SECTION_PLANES,
+  TECHNICAL_SHADING_UNIFORM_BYTES,
+  SECTION_HATCH_UNIFORM_BYTES,
+  ISO128_MATERIAL_IDS,
+  GOOCH_PRESETS,
+  resolveGoochConfig,
+  packTechnicalShadingUniforms,
+  packSectionHatchUniforms,
+  evaluateGoochShading,
+  evaluateMatCapUV,
+  generateProceduralMatCapTexture,
+  sampleMatCapRGBA8,
+  evaluateSectionClipping,
+  evaluateIso128Hatch,
+  buildTechnicalShadingWGSL,
+  type TechnicalShadingMode,
+  type GoochPresetName,
+  type MatCapPresetName,
+  type Iso128MaterialKind,
+  type Vec3Tuple,
+  type GoochShadingConfig,
+  type MatCapShadingConfig,
+  type TechnicalShadingConfig,
+  type SectionPlaneSpec,
+  type SectionHatchConfig,
+  type ProceduralMatCapTexture,
+  type TechnicalShadingWGSLModule,
+} from './material/technical-shading-wgsl.js';
 /** @deprecated Use `@barocss/gpu/experimental` instead. */
 export * as computeExperimental from './compute/index.js';
