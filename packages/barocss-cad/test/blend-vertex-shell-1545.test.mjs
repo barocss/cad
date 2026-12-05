@@ -215,7 +215,24 @@ test('#1545 N-sided (5-edge pentagonal pyramid) vertex blend produces G1 valid s
   const reopenedCorner = auditSetbackCornerTopology(reopened, SETBACK_G1_ANGULAR_BOUND_DEG);
   assert.ok(reopenedCorner.valid, JSON.stringify(reopenedCorner));
   assert.equal(reopenedCorner.corners[0].boundaryEdgeCount, 10);
-  assert.ok(tessellateBrep(reopened).indices.length > 0);
+  // A convex fillet must remove material: even interior tessellation samples
+  // must stay within every plane of the original pyramid, not just its trim.
+  for (const candidate of [res, reopened]) {
+    const mesh = tessellateBrep(candidate);
+    assert.ok(mesh.indices.length > 0);
+    const planes = pentPyr.faces.map(face => face.analytic);
+    let highZ = -Infinity;
+    let outside = -Infinity;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      highZ = Math.max(highZ, mesh.positions[i + 2]);
+      for (const { origin, normal } of planes) {
+        const d = normal.reduce((sum, n, j) => sum + n * (mesh.positions[i + j] - origin[j]), 0);
+        outside = Math.max(outside, d);
+      }
+    }
+    assert.ok(highZ < 22, `filleted vertex Z=${highZ} reaches the original apex Z=22 mm`);
+    assert.ok(outside < 1e-4, `fillet exceeds the original solid by ${outside} mm`);
+  }
 });
 
 test('#1545 custom setbackFactor & edgeSetbacks trigger setback vertex blend on equal-radius 3-edge corner', () => {

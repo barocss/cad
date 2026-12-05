@@ -361,9 +361,11 @@ export function tryBuildLocalSetbackSolid(
     // Prioritize positional agreement on long multi-arm rims. Their exact shared edges must
     // still bind to the fitted carrier after STEP has replaced individual edge tolerances
     // with bounded file accuracy. Keep the existing right-angle three-arm fit unchanged.
-    const multiArmPositionWeight = 4096;
+    // Stronger second-difference smoothing also limits interior oscillation: a
+    // boundary-only accuracy improvement can otherwise raise a spike at the apex.
+    const graphFit = multiArmGraph ? { positionWeight: 4096, fairnessWeight: 0.005 } : undefined;
     const graph = orthogonal || multiArmGraph
-      ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID, multiArmGraph ? multiArmPositionWeight : 1)
+      ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID, graphFit)
       : undefined;
     const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal);
     const project = (p: Point) => projectPointToSurface(patchSurface, p, graph?.parametersOf(p));

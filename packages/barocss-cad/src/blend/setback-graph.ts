@@ -17,7 +17,8 @@ type Term = readonly [pole: number, coefficient: number];
  * The exact shared edges trim the resulting surface inside its rectangular parameter domain.
  */
 export function fitCornerHeightGraph(
-  id: string, edges: readonly Boundary[], normal: Point, count: number, positionWeight = 1,
+  id: string, edges: readonly Boundary[], normal: Point, count: number,
+  { positionWeight = 1, fairnessWeight = 1e-5 }: { positionWeight?: number; fairnessWeight?: number } = {},
 ): { surface: Surface; parametersOf: (point: Point) => readonly [number, number] } {
   const degree = 3;
   const origin = edges[0].curve.controlPoints[0];
@@ -90,8 +91,8 @@ export function fitCornerHeightGraph(
   for (let i = 0; i < count; i++) {
     for (let j = 0; j < count; j++) {
       const k = i * count + j;
-      if (i > 0 && i + 1 < count) equation([[k - count, 1], [k, -2], [k + count, 1]], 1e-5, 0);
-      if (j > 0 && j + 1 < count) equation([[k - 1, 1], [k, -2], [k + 1, 1]], 1e-5, 0);
+      if (i > 0 && i + 1 < count) equation([[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
+      if (j > 0 && j + 1 < count) equation([[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
     }
   }
 
