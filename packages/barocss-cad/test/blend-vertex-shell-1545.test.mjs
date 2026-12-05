@@ -6,6 +6,9 @@ import {
   buildBrep,
   lineCurve,
   checkBrep,
+  exportStep,
+  importStep,
+  tessellateBrep,
   brepFromPrismatic,
   prismaticFromProfile,
   finishBrepEdges,
@@ -202,6 +205,17 @@ test('#1545 N-sided (5-edge pentagonal pyramid) vertex blend produces G1 valid s
   assert.ok(audit.valid, JSON.stringify(audit));
   assert.equal(audit.corners[0].boundaryEdgeCount, 10); // 5 arcs + 5 trims
   assert.equal(audit.corners[0].twinCoedgeCount, 10);
+
+  // STEP stores file accuracy, not the native per-edge budgets. Passing topology validation
+  // on either side alone missed the old corner carrier/edge gap during viewport tessellation.
+  const reopened = importStep(exportStep(res, { name: 'Five edge setback' }));
+  const reopenedCheck = checkBrep(reopened, { strict: true });
+  assert.ok(reopenedCheck.valid, reopenedCheck.issues.join('\n'));
+  assert.deepEqual(reopenedCheck.counts, chk.counts);
+  const reopenedCorner = auditSetbackCornerTopology(reopened, SETBACK_G1_ANGULAR_BOUND_DEG);
+  assert.ok(reopenedCorner.valid, JSON.stringify(reopenedCorner));
+  assert.equal(reopenedCorner.corners[0].boundaryEdgeCount, 10);
+  assert.ok(tessellateBrep(reopened).indices.length > 0);
 });
 
 test('#1545 custom setbackFactor & edgeSetbacks trigger setback vertex blend on equal-radius 3-edge corner', () => {

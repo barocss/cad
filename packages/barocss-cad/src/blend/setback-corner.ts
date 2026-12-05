@@ -358,7 +358,13 @@ export function tryBuildLocalSetbackSolid(
     // On a convex or concave N-arm (N >= 4) star each minor cylinder arc interpolates
     // between the sector normals. Positive hemisphere components keep local slopes finite.
     const multiArmGraph = N >= 4 && star.arms.every(arm => dot(arm.nCurr, star.avgNormal) > 0.125);
-    const graph = orthogonal || multiArmGraph ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID) : undefined;
+    // Prioritize positional agreement on long multi-arm rims. Their exact shared edges must
+    // still bind to the fitted carrier after STEP has replaced individual edge tolerances
+    // with bounded file accuracy. Keep the existing right-angle three-arm fit unchanged.
+    const multiArmPositionWeight = 4096;
+    const graph = orthogonal || multiArmGraph
+      ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID, multiArmGraph ? multiArmPositionWeight : 1)
+      : undefined;
     const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal);
     const project = (p: Point) => projectPointToSurface(patchSurface, p, graph?.parametersOf(p));
 
