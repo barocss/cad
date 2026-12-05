@@ -30,6 +30,7 @@ import { ReviewPanel } from './review/ReviewPanel';
 import { ReviewViewport } from './review/ReviewViewport';
 import { CadViewport } from '@barocss/cad-react/sdk';
 import { exchangeFormat, exchangePreviewScale, readExchangePreview, type ExchangePreview } from './exchangePreview';
+import { prepareWebGL2ExchangeViewport, type WebGL2ExchangeViewport } from './exchangeWebGL2';
 import {
   createSampleReviewDocument,
   evaluateParameterPreview,
@@ -188,8 +189,10 @@ export function App() {
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
   const [compactPanel, setCompactPanel] = useState<CompactPanel | null>(null);
   const [studioReview, setStudioReview] = useState<StudioReviewDocument | null>(null);
-  const [exchangePreview, setExchangePreview] = useState<ExchangePreview | null>(null);
+  const [exchangePreview, setExchangePreview] = useState<(ExchangePreview & { fallback: WebGL2ExchangeViewport | null }) | null>(null);
   const [exchangeStatus, setExchangeStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const fallbackHost = useRef<HTMLDivElement>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [fileOpenError, setFileOpenError] = useState<string | null>(null);
   const [studioStatus, setStudioStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [studioSearch, setStudioSearch] = useState('');
@@ -256,6 +259,15 @@ export function App() {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const fallback = exchangePreview?.fallback;
+    const host = fallbackHost.current;
+    if (!fallback || !host) return;
+    try { fallback.mount(host, setFallbackNotice); }
+    catch { setFallbackNotice('WebGL2 preview could not be mounted. Reopen the file to retry.'); }
+    return () => fallback.dispose();
+  }, [exchangePreview]);
+
   const clearStudioReview = () => {
     studioEpochRef.current++;
     proposalEpochRef.current++;
@@ -289,6 +301,7 @@ export function App() {
       clearStudioReview();
       const firstOpen = loaded.proposals.find(p => p.status === 'open') ?? loaded.proposals[0] ?? null;
       setExchangePreview(null);
+      setFallbackNotice(null);
       setExchangeStatus(null);
       setStudioReview(loaded);
       setStudioSearch('');
@@ -313,13 +326,17 @@ export function App() {
     const request = beginFileOpen();
     if (exchangeFormat(file.name)) {
       try {
-        if (model.startupState !== 'available') throw new Error('STEP/STL preview requires WebGPU.');
         const next = await readExchangePreview(file, request);
         if (request !== studioEpochRef.current) return;
-        if (model.ready && !api()?.closeDocument()) throw new Error('The current document could not be closed.');
+        const fallback = model.startupState === 'available' ? null : prepareWebGL2ExchangeViewport(next);
+        if (model.ready && !api()?.closeDocument()) {
+          fallback?.dispose();
+          throw new Error('The current document could not be closed.');
+        }
         api()?.cancelCandidate();
         clearStudioReview();
-        setExchangePreview(next);
+        setFallbackNotice(null);
+        setExchangePreview({ ...next, fallback });
         setExchangeStatus({ text: next.format + ' display-only preview. ' + next.units + '.', error: false });
       } catch (error) {
         if (request !== studioEpochRef.current) return;
@@ -535,12 +552,12 @@ export function App() {
       [feature.id, feature.kind, feature.label].join(' ').toLowerCase().includes(studioFilter))
     : [];
   const activeDocumentTitle = exchangePreview?.label || studioReview?.label || model.active?.label || 'No document';
-  const activeStatusText = fileOpenError ?? (exchangeStatus ? exchangeStatus.text : studioReview && studioStatus
+  const activeStatusText = fileOpenError ?? (exchangePreview ? fallbackNotice : null) ?? (exchangeStatus ? exchangeStatus.text : studioReview && studioStatus
     ? studioStatus.text
     : model.deviceStatus === 'WebGPU device recreated'
       ? `${model.deviceStatus} · ${model.status}`
       : model.deviceStatus || model.status);
-  const activeStatusError = Boolean(fileOpenError) || (exchangeStatus ? exchangeStatus.error : studioReview && studioStatus
+  const activeStatusError = Boolean(fileOpenError || (exchangePreview && fallbackNotice)) || (exchangeStatus ? exchangeStatus.error : studioReview && studioStatus
     ? studioStatus.error
     : model.statusError || model.deviceStatus === 'WebGPU device lost'
       || model.deviceStatus === 'WebGPU recovery failed');
@@ -804,11 +821,17 @@ export function App() {
               aria-label={model.measurement.active ? 'Distance tool. Click two points in the same asset. Press Escape to cancel.'
                 : 'CAD model. Drag to orbit, Shift-drag to pan, and scroll to zoom.'} />
             {exchangePreview && (
-              <div className="review-viewport-host" data-exchange-preview={exchangePreview.format} aria-label={exchangePreview.format + ' display-only preview'}>
-                <CadViewport key={exchangePreview.meshes.revision} meshes={exchangePreview.meshes}
-                  mmToSceneUnit={exchangePreviewScale} background={[.026,.033,.045]}
-                  onError={error => setExchangeStatus({ text: 'Preview display unavailable: ' + error.message, error:true })} />
-                <div className="review-viewport-banner"><span>Display only · {exchangePreview.units}. No editing or exact measurement.</span></div>
+              <div className="review-viewport-host" data-exchange-preview={exchangePreview.format}
+                data-exchange-backend={exchangePreview.fallback ? 'webgl2' : 'webgpu'}
+                aria-label={exchangePreview.format + ' display-only preview'}>
+                {exchangePreview.fallback
+                  ? <div className="exchange-webgl2-host" ref={fallbackHost} />
+                  : <CadViewport key={exchangePreview.meshes.revision} meshes={exchangePreview.meshes}
+                      mmToSceneUnit={exchangePreviewScale} background={[.026,.033,.045]}
+                      onError={error => setExchangeStatus({ text: 'Preview display unavailable: ' + error.message, error:true })} />}
+                <div className="review-viewport-banner"><span>
+                  Display only · {exchangePreview.fallback ? 'WebGL2 · ' : ''}{exchangePreview.units}. No editing or exact measurement.
+                </span></div>
               </div>
             )}
             {studioReview && activeStudioEvaluation && (
@@ -858,7 +881,7 @@ export function App() {
                   ? model.startupFailure : 'No CAD file open'}</h2>
                 {model.startupState === 'failed' && (
                   <p className="empty-fallback-note">
-                    3D WebGPU rendering is unavailable in this browser, but <code>.bcad</code> reviews, proposal diffs,
+                    WebGPU is unavailable. STEP/STL previews can use WebGL2. <code>.bcad</code> reviews, proposal diffs,
                     Quick-Fit sliders, and approval evidence work in interactive 2D HLR mode.
                   </p>
                 )}
@@ -869,7 +892,7 @@ export function App() {
                     </Button>
                   ) : model.startupState === 'failed' ? (
                     <Button id="empty-open-bcad" variant="outline" size="sm" onClick={openDocumentPicker}>
-                      Open .bcad file
+                      Open STEP / STL / .bcad
                     </Button>
                   ) : null}
                   <Button
@@ -1101,7 +1124,7 @@ export function App() {
 
       <footer className="statusbar">
         <div className="status-main"><span className="status-indicator" aria-hidden="true" />
-          <span id="status" role="status" aria-live={model.startupState === 'failed' && !fileOpenError ? 'off' : 'polite'}
+          <span id="status" role="status" aria-live={model.startupState === 'failed' && !fileOpenError && !exchangePreview ? 'off' : 'polite'}
             data-level={activeStatusError ? 'error' : 'info'}
             tabIndex={activeStatusError || model.deviceStatus ? 0 : undefined}
             title={activeStatusText}>
