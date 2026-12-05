@@ -7,3 +7,5 @@ export { WALL_THICKNESS_WGSL, cpuWallThickness, gpuWallThickness, wallRays, type
 export { runCompute, type ComputeDevice, type ComputeJob } from './dispatch.js';
 export { BVH_WGSL, NO_SKIP } from './bvhWgsl.js';
 export { ACCESS_DIRECTIONS, ACCESS_WGSL, accessByTriangle, accessSampleSet, cpuAccessMasks, gpuAccessMasks, type AccessSamples } from './access.js';
+export { CLEARANCE_WGSL, clearanceCentroids, cpuClearance, gpuClearance, type ClearanceResult } from './clearance.js';
+export { UNDERCUT_WGSL, cpuUndercut, gpuUndercut, undercutSamples, type UndercutClass, type UndercutResult, type UndercutSamples } from './undercut.js';

@@ -36,3 +36,13 @@ test('path trace refuses invalid output sizes before allocation', () => {
   for (const pair of [[0, 1], [1.5, 2], [1, NaN], [4097, 1]]) assert.throws(() => traceSize(...pair, 4096), { code: 'SIZE_INVALID' });
   assert.doesNotThrow(() => traceSize(321, 241, 4096));
 });
+test('path trace packs dielectric transmission and ior into TraceMaterial without altering stride', () => {
+  const glass = mesh({ material: { color: '#d8f0ff', roughness: 0.08, transmission: 0.92, ior: 1.58 } });
+  const fallback = mesh({ material: { color: '#ffffff' } });
+  const p = traceScene([glass, fallback]);
+  assert.equal(p.materials.length, 96);
+  assert.ok(Math.abs(p.materials[46] - 0.92) < 1e-6);
+  assert.ok(Math.abs(p.materials[47] - 1.58) < 1e-6);
+  assert.equal(p.materials[48 + 46], 0);
+  assert.equal(p.materials[48 + 47], 1.5);
+});

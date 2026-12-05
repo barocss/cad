@@ -31,7 +31,7 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
       layer(m.map), m.doubleSided ? 1 : 0, m.alphaCutoff ?? 0, (m.map?.options.wrap === 'repeat' ? 1 : 0) + (m.map?.options.filter === 'nearest' ? 2 : 0));
     const normalScale = m.normalScale ?? [1, 1];
     materials.push(dataLayer(m.normalMap), dataLayer(m.roughnessMap), dataLayer(m.metallicMap),
-      flags(m.normalMap) | (flags(m.roughnessMap) << 2) | (flags(m.metallicMap) << 4), normalScale[0], normalScale[1], 0, 0);
+      flags(m.normalMap) | (flags(m.roughnessMap) << 2) | (flags(m.metallicMap) << 4), normalScale[0], normalScale[1], m.transmission ?? 0, m.ior ?? 1.5);
     const copies = mesh.instances?.matrices ?? [identity()], colors = mesh.instances ? new Uint8Array(mesh.instances.data) : null;
     for (let instance = 0; instance < copies.length; instance++) {
       const model = multiply(mesh.transform, copies[instance]), inv = invert(model);

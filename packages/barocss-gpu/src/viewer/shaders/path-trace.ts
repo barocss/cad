@@ -105,14 +105,15 @@ fn baseAt(h: Hit) -> vec4f {
   let uv = a.uv01.xy * b.x + a.uv01.zw * b.y + a.uv2.xy * b.z;
   return (a.c0 * b.x + a.c1 * b.y + a.c2 * b.z) * object.color * texel(uv, i32(object.tex.x), u32(object.tex.w));
 }
-// Alpha is coverage (stochastic straight-through); this is not dielectric refraction.
+// Alpha is coverage (stochastic straight-through); transmissive dielectrics also intersect back faces for exit refraction.
 fn surface(o: vec3f, d: vec3f) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
     let h = closest(o, d, minT); if (h.index == 0xffffffffu) { return h; }
     let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
     let base = baseAt(h); let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
-    if ((!back || object.tex.y > 0.5) && base.a >= object.tex.z && random() < base.a) { return h; }
+    let transmissive = object.normalScale.z > 0.0;
+    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < base.a) { return h; }
     minT = h.t + max(1e-7, abs(h.t) * 2e-7);
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
@@ -161,11 +162,19 @@ fn primary(pixel: vec2f) -> vec3f {
   let q = pixel / vec2f(params.size.xy) * 2.0 - 1.0;
   return params.right.xyz * q.x * params.right.w - params.up.xyz * q.y * params.up.w;
 }
+fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
+  let shift = vec2f(
+    fract(52.9829189 * fract(0.06711056 * f32(pixel.x) + 0.00583715 * f32(pixel.y))),
+    fract(52.9829189 * fract(0.06711056 * f32(pixel.y) + 0.00583715 * f32(pixel.x) + 0.3712))
+  );
+  let n = f32(sampleIdx + 1u);
+  return fract(shift + vec2f(0.7548776662 * n, 0.5698402910 * n));
+}
 @compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size.xy)) { return; }
   let index = id.y * params.size.x + id.x;
   rng = ((index + 1u) * 747796405u) ^ ((params.size.z + 1u) * 2891336453u); if (rng == 0u) { rng = 1u; }
-  let offset = primary(vec2f(id.xy) + vec2f(random(), random()));
+  let offset = primary(vec2f(id.xy) + r2Jitter(id.xy, params.size.z));
   var o = params.eye.xyz; var d = normalize(params.forward.xyz + offset);
   if (params.eye.w == 0.0) { o += offset; d = params.forward.xyz; }
   // Stable central geometry guides: no temporal mixing across moving silhouettes.
@@ -185,7 +194,10 @@ fn primary(pixel: vec2f) -> vec3f {
     if (bounce == 0u) { alpha = 1.0; }
     let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
     let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
-    let world = o + d * h.t; var gn = normalize(cross(tr.b - tr.a, tr.c - tr.a)); if (dot(gn, d) > 0.0) { gn = -gn; }
+    let world = o + d * h.t;
+    let rawGn = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+    let entering = dot(rawGn, d) < 0.0;
+    var gn = select(-rawGn, rawGn, entering);
     var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
     let base = baseAt(h).rgb;
     if (object.params.w > 0.5) { radiance += throughput * base; break; }
@@ -199,8 +211,36 @@ fn primary(pixel: vec2f) -> vec3f {
     let footprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
     let layer = finishLayer(meshPoint(world), n, clamp(rough, 0.04, 1.0), footprint);
     metal = clamp(metal, 0.0, 1.0); let v = -d;
-    let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
     let epsilon = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
+    let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
+    if (transmission > 0.0 && random() < transmission) {
+      let ior = clamp(object.normalScale.w, 1.0, 2.5);
+      let eta = select(ior, 1.0 / ior, entering);
+      var hVec = select(layer.n, halfSample(layer.n, layer.along, layer.rough * layer.rough, layer.aniso), layer.rough > 0.045);
+      if (dot(hVec, v) < 0.0) { hVec = -hVec; }
+      let cosI = clamp(dot(v, hVec), 0.0, 1.0);
+      let sin2T = eta * eta * max(0.0, 1.0 - cosI * cosI);
+      var fresnel = 1.0;
+      if (sin2T < 1.0) {
+        let cosT = sqrt(max(0.0, 1.0 - sin2T));
+        let rs = (eta * cosI - cosT) / max(eta * cosI + cosT, 1e-6);
+        let rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1e-6);
+        fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+      }
+      if (sin2T >= 1.0 || random() < fresnel) {
+        let refl = reflect(d, hVec);
+        if (dot(gn, refl) <= 0.0) { break; }
+        o = world + gn * epsilon; d = normalize(refl);
+      } else {
+        let refr = refract(d, hVec, eta);
+        if (dot(refr, refr) < 1e-12) { break; }
+        throughput *= sqrt(clamp(base, vec3f(0.001), vec3f(1.0)));
+        o = world - gn * epsilon; d = normalize(refr);
+      }
+      if (bounce >= 2u) { let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95); if (random() > survive) { break; } throughput /= survive; }
+      continue;
+    }
+    let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
     let origin = world + gn * epsilon;
     // Central-light next-event estimation, with optional disk-filtered visibility. Preserve the material across traversal.
     let own = object;
@@ -239,30 +279,58 @@ fn primary(pixel: vec2f) -> vec3f {
 `;
 export const pathTraceWGSL = BVH_WGSL + hitWGSL + dataWGSL + materialLayerWGSL;
 
+// Multi-pass À-Trous wavelet denoiser (5x5 B3-spline kernel, step sizes 1, 2, 4 -> 17x17 receptive field).
+export const pathTraceAtrousWGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> src: array<vec4f>;
+@group(0) @binding(1) var<storage, read> guides: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(3) var<uniform> atrous: vec4u;
+const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
+@compute @workgroup_size(8, 8) fn denoise(@builtin(global_invocation_id) id: vec3u) {
+  let size = atrous.xy;
+  if (any(id.xy >= size)) { return; }
+  let index = id.y * size.x + id.x;
+  let center = src[index];
+  let guide = guides[index];
+  if (guide.w <= 0.0 || center.a <= 0.99) {
+    dst[index] = center;
+    return;
+  }
+  let step = i32(atrous.z);
+  let samples = max(f32(atrous.w), 1.0);
+  let colorSigma = (0.35 + 0.5 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
+  let depthSigma = max(guide.w * 0.01 * f32(step), 1e-6);
+  var sum = vec4f(0.0);
+  var weight = 0.0;
+  for (var dy = -2; dy <= 2; dy++) {
+    let ky = K[dy + 2];
+    for (var dx = -2; dx <= 2; dx++) {
+      let p = vec2i(id.xy) + vec2i(dx * step, dy * step);
+      if (any(p < vec2i(0)) || any(p >= vec2i(size))) { continue; }
+      let k = u32(p.y) * size.x + u32(p.x);
+      let g = guides[k];
+      let c = src[k];
+      if (g.w <= 0.0 || c.a <= 0.99) { continue; }
+      let spatial = K[dx + 2] * ky;
+      let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), 32.0);
+      let depth = exp(-abs(g.w - guide.w) / depthSigma);
+      let color = exp(-length(c.rgb - center.rgb) / max(colorSigma, 1e-4));
+      let w = spatial * normal * depth * color;
+      sum += c * w;
+      weight += w;
+    }
+  }
+  dst[index] = select(center, sum / weight, weight > 1e-8);
+}
+`;
+
 export const pathTraceDisplayWGSL = outputStructWGSL + outputColorWGSL + /* wgsl */ `
 @group(0) @binding(0) var<storage, read> accumulation: array<vec4f>;
-@group(0) @binding(1) var<storage, read> guides: array<vec4f>;
-@group(0) @binding(2) var<uniform> output: Output;
-@group(0) @binding(3) var imageOut: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(4) var<uniform> options: vec4u;
+@group(0) @binding(1) var<uniform> output: Output;
+@group(0) @binding(2) var imageOut: texture_storage_2d<rgba8unorm, write>;
 @compute @workgroup_size(8, 8) fn display(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(imageOut); if (any(id.xy >= size)) { return; }
-  let index = id.y * size.x + id.x; let center = accumulation[index]; let guide = guides[index];
-  var s = center;
-  if (options.x != 0u && guide.w > 0.0 && center.a > 0.99) {
-    // A 5x5 joint bilateral filter in linear light. Keep silhouettes, surface orientation and depth discontinuities.
-    var sum = vec4f(0.0); var weight = 0.0;
-    for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
-      let p = vec2i(id.xy) + vec2i(x, y); if (any(p < vec2i(0)) || any(p >= vec2i(size))) { continue; }
-      let k = u32(p.y) * size.x + u32(p.x); let g = guides[k]; let c = accumulation[k];
-      if (g.w <= 0.0 || c.a < 0.99) { continue; }
-      let spatial = exp(-f32(x * x + y * y) / 4.0); let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), 32.0);
-      let depth = exp(-abs(g.w - guide.w) / max(guide.w * 0.01, 1e-6));
-      let color = exp(-length(c.rgb - center.rgb) / (0.25 + 0.5 * length(center.rgb)));
-      let w = spatial * normal * depth * color; sum += c * w; weight += w;
-    } }
-    s = sum / max(weight, 1e-8);
-  }
+  let index = id.y * size.x + id.x; let s = accumulation[index];
   var rgb = vec3f(0.0); if (s.a > 1e-8) { rgb = s.rgb / s.a * output.exposure; }
   if (output.toneMapping == 1u) { rgb = aces(rgb); } else if (output.toneMapping == 2u) { rgb = agx(rgb); }
   let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
