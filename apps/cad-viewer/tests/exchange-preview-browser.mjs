@@ -48,6 +48,7 @@ try{
   await open('preview-plate.step',step);
   await page.getByText('10 × 8 × 3 mm',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Save review'}).isDisabled(),true);
+  assert.equal(await page.locator('#document-title').innerText(),'preview-plate.step');
   await verifyRendered('STEP','step-preview.png');
   await open('invalid.step','no geometry');
   await page.getByText(/Preview not opened/).waitFor();

@@ -618,9 +618,9 @@ export function App() {
           data-compact-open={compact && compactPanel === 'document'} hidden={compact && compactPanel !== 'document'}
           onKeyDown={event => closeCompactPanel('document', event)} aria-label={studioReview ? 'Studio document structure' : isAssembly ? 'Assembly instances' : 'Document bodies'}>
           <div className="panel-heading document-heading">
-            <span className="panel-label">{studioReview ? 'Studio Review' : isAssembly ? 'Assembly' : 'Document'}</span>
-            <h1 id="document-title">{studioReview?.label || model.active?.label || 'Untitled session'}</h1>
-            <p id="document-subtitle">{studioReview
+            <span className="panel-label">{exchangePreview ? 'Exchange Preview' : studioReview ? 'Studio Review' : isAssembly ? 'Assembly' : 'Document'}</span>
+            <h1 id="document-title">{exchangePreview?.label || studioReview?.label || model.active?.label || 'Untitled session'}</h1>
+            <p id="document-subtitle">{exchangePreview ? exchangePreview.units : studioReview
               ? `schema v${studioReview.metadata.schema} · ${studioReview.metadata.units} · ${studioReview.metadata.documentDigest.slice(0, 12)}`
               : model.active ? `${model.active.id} · revision ${model.active.revision}` : 'No document open'}</p>
           </div>
