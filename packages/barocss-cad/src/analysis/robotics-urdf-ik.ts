@@ -221,21 +221,29 @@ function rotationErrorVec(Rtarget: readonly number[], mCur: readonly number[]): 
 
   const trace = Math.max(-1, Math.min(3, r00 + r11 + r22));
   const cosTheta = Math.max(-1, Math.min(1, 0.5 * (trace - 1)));
-  const theta = Math.acos(cosTheta);
+  const skew: RobotVec3 = [r21 - r12, r02 - r20, r10 - r01];
+  const sinTheta = 0.5 * Math.hypot(...skew);
+  const theta = Math.atan2(sinTheta, cosTheta);
   if (theta < 1e-7) {
-    return [0.5 * (r21 - r12), 0.5 * (r02 - r20), 0.5 * (r10 - r01)];
+    return [0.5 * skew[0], 0.5 * skew[1], 0.5 * skew[2]];
   }
-  const s = Math.sin(theta);
-  if (Math.abs(s) < 1e-6) {
-    // Near 180° rotation: extract unit axis from diagonal
-    const ax = Math.sqrt(Math.max(0, 0.5 * (r00 + 1)));
-    const ay = Math.sqrt(Math.max(0, 0.5 * (r11 + 1)));
-    const az = Math.sqrt(Math.max(0, 0.5 * (r22 + 1)));
-    const l = Math.hypot(ax, ay, az) || 1;
-    return [(ax / l) * theta, (ay / l) * theta, (az / l) * theta];
+  if (sinTheta < 1e-6) {
+    // At π, skew is zero but the symmetric off-diagonal terms retain
+    // the relative axis signs. Anchor on the largest diagonal to avoid
+    // dividing by a small component, then use skew to pick the near-π sign.
+    const diag = [r00, r11, r22];
+    const k = diag[0] >= diag[1] && diag[0] >= diag[2] ? 0 : diag[1] >= diag[2] ? 1 : 2;
+    const axis: [number, number, number] = [0, 0, 0];
+    const d = 1 - cosTheta;
+    axis[k] = Math.sqrt(Math.max(0, (diag[k] - cosTheta) / d));
+    const symmetric = [[0, r01 + r10, r02 + r20], [r01 + r10, 0, r12 + r21], [r02 + r20, r12 + r21, 0]];
+    for (let j = 0; j < 3; j++) if (j !== k) axis[j] = symmetric[k][j] / (2 * d * axis[k]);
+    const u = normalize3(axis);
+    const sign = sinTheta > 1e-12 && (u[0] * skew[0] + u[1] * skew[1] + u[2] * skew[2]) < 0 ? -1 : 1;
+    return [theta * sign * u[0], theta * sign * u[1], theta * sign * u[2]];
   }
-  const f = theta / (2 * s);
-  return [(r21 - r12) * f, (r02 - r20) * f, (r10 - r01) * f];
+  const f = theta / (2 * sinTheta);
+  return [skew[0] * f, skew[1] * f, skew[2] * f];
 }
 
 function solveDenseLinear(A: number[][], b: readonly number[]): number[] | null {
@@ -523,7 +531,12 @@ export function solveInverseKinematics(
           }
           A[a][a] += lambda * lambda;
         }
-        const y = solveDenseLinear(A, cur.errVec);
+        // Exactly opposite orientation admits two equivalent log vectors.
+        // A joint limit can block the first direction but permit the other.
+        const rhs = useOri && Math.abs(cur.oriErr - Math.PI) <= 1e-10 && tries % 2 === 1
+          ? cur.errVec.map((x, i) => i < 3 ? x : -x)
+          : cur.errVec;
+        const y = solveDenseLinear(A, rhs);
         if (!y) { lambda = Math.min(10, lambda * 5); continue; }
 
         // dq = J^T * y

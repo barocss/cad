@@ -125,3 +125,36 @@ test('#1566 prismatic + revolute SCARA arm IK and workspace envelope sampling', 
   assert.equal(env.sampleCount, 300);
   assert.ok(env.maxReachRadius > 0.5 && env.maxReachRadius <= 0.7);
 });
+
+test('#1566 inverse kinematics preserves mixed axis signs at an exact or near half-turn', () => {
+  const robot = {
+    name: 'mixed_axis_wrist', links: [{ name: 'base' }, { name: 'tip' }],
+    joints: [{ name: 'turn', type: 'continuous', parent: 'base', child: 'tip',
+      origin: { xyz: [0, 0, 0] }, axis: [1, -1, 0] }],
+  };
+  for (const angle of [Math.PI, Math.PI - 2e-7, -Math.PI + 2e-7, 2.7]) {
+    const pose = solveForwardKinematics(robot, { turn: angle }).linkPoses.tip;
+    const solved = solveInverseKinematics(robot, {
+      endEffectorLink: 'tip', position: pose.position, rotationRpyRad: pose.rotationRpyRad,
+    }, { orientationTolRad: 1e-6 });
+    assert.ok(solved.converged, `A reachable target at ${angle} rad failed: ${solved.orientationErrorRad}`);
+    // Independent orientation check: rotations on this axis are equal iff
+    // their joint angles differ by an integer multiple of 2π.
+    const delta = solved.jointPositions.turn - angle;
+    assert.ok(Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) <= 1e-6);
+  }
+});
+
+test('#1566 exact half-turn tries the equivalent direction when the joint limit blocks the first', () => {
+  const robot = {
+    name: 'limited_wrist', links: [{ name: 'base' }, { name: 'tip' }],
+    joints: [{ name: 'turn', type: 'revolute', parent: 'base', child: 'tip',
+      origin: { xyz: [0, 0, 0] }, axis: [1, -1, 0], limit: { lower: -Math.PI, upper: 0 } }],
+  };
+  const pose = solveForwardKinematics(robot, { turn: -Math.PI }).linkPoses.tip;
+  const solved = solveInverseKinematics(robot, {
+    endEffectorLink: 'tip', position: pose.position, rotationRpyRad: pose.rotationRpyRad,
+  }, { orientationTolRad: 1e-6 });
+  assert.ok(solved.converged);
+  assert.ok(Math.abs(solved.jointPositions.turn + Math.PI) <= 1e-6);
+});
