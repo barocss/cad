@@ -14,6 +14,7 @@ import {
   checkBrep,
   evaluateSurface,
   extrudeProfileWithHoles,
+  mergeBreps,
 } from '../dist/index.js';
 
 function makeCubeCage(size = 20) {
@@ -116,7 +117,7 @@ test('#1587 nurbsSurfaceToSubdCage solves exact limit-surface inversion and roun
   // Exact separable tridiagonal inversion achieves machine-precision grid interpolation
   assert.ok(conv.maxFitErrorMM < 1e-11, `expected exact limit inversion, got ${conv.maxFitErrorMM}`);
 
-  // Round-trip back to NURBS B-Rep and measure continuous Hausdorff deviation
+  // Round-trip back to NURBS B-Rep and measure sampled nearest-surface deviation
   const bridged = subdToNurbsBridge(conv.cage, { id: 'dome_rt' });
   const check = checkBrep(bridged.brep);
   assert.equal(check.valid, true, `round-trip B-Rep check failed: ${JSON.stringify(check.issues)}`);
@@ -200,4 +201,53 @@ test('#1587 brepToSubdCage converts multi-face B-Rep box with welded seams and a
     cage: conv.cage,
   });
   assert.equal(report.withinTolerance, true, `box round-trip maxDev=${report.maxDeviationMM} mm`);
+});
+
+test('#1587 rejects invalid sample and tolerance controls before granting a pass', () => {
+  const cage = makeCubeCage();
+  const left = subdToNurbsBridge(cage, {id:'left'}).brep;
+  const right = subdToNurbsBridge({...cage, positions:cage.positions.map((v, i) => i % 3 === 0 ? v + 100 : v)}, {id:'right'}).brep;
+  assert.ok(checkBrep(left).valid && checkBrep(right).valid);
+  for (const samplesPerFace of [NaN, Infinity, -1, 0, 2.5, 33]) {
+    assert.throws(() => analyzeSubdNurbsBridge(left, right, {samplesPerFace}), /integer from 2 to 32/);
+  }
+  for (const toleranceMM of [NaN, Infinity, -1]) {
+    assert.throws(() => analyzeSubdNurbsBridge(left, right, {toleranceMM}), /finite and nonnegative/);
+  }
+  assert.throws(() => analyzeSubdNurbsBridge(left, right, {samplesPerFace:32}), /projection budget/);
+  assert.throws(() => analyzeSubdNurbsBridge({...left, faces:[]}, right, {samplesPerFace:2}), /at least one result/);
+  const report = analyzeSubdNurbsBridge(left, right, {samplesPerFace:2});
+  assert.ok(report.sampleCount > 0 && Math.abs(report.maxDeviationMM - 100) < 1e-7);
+  assert.equal(report.withinTolerance, false);
+  const invalidCage = analyzeSubdNurbsBridge(left, left, {samplesPerFace:2, cage:{positions:[], faces:[]}});
+  assert.equal(invalidCage.cageValid, false);
+  assert.equal(invalidCage.withinTolerance, false);
+});
+
+test('#1587 reverse samples detect a missing component in a valid NURBS B-Rep assembly', () => {
+  const cage = makeCubeCage();
+  const left = subdToNurbsBridge(cage, {id:'left'}).brep;
+  const right = subdToNurbsBridge({...cage, positions:cage.positions.map((v, i) => i % 3 === 0 ? v + 100 : v)}, {id:'right'}).brep;
+  const reference = mergeBreps([left, right], 'subd');
+  assert.ok(checkBrep(reference).valid);
+  const options = {samplesPerFace:2, toleranceMM:0.05};
+  const complete = analyzeSubdNurbsBridge(reference, reference, options);
+  assert.equal(complete.withinTolerance, true);
+  const omitted = analyzeSubdNurbsBridge(left, reference, options);
+  assert.equal(omitted.sampleCount, 9 * (left.faces.length + reference.faces.length));
+  assert.ok(omitted.resultToReferenceMaxMM < 1e-7);
+  assert.ok(Math.abs(omitted.referenceToResultMaxMM - 100) < 1e-7);
+  assert.equal(omitted.withinTolerance, false);
+});
+
+test('#1587 refuses a trimmed face rather than measuring its untrimmed support', () => {
+  const ring = extrudeProfileWithHoles({
+    id: 'inspection_fixture',
+    outer: [[0, 0], [40, 0], [40, 30], [0, 30]].map(start => ({kind:'line', start})),
+    holes: [[[12, 10], [12, 20], [26, 20], [26, 10]].map(start => ({kind:'line', start}))],
+    height: 5,
+  });
+  const solid = subdToNurbsBridge(makeCubeCage(), {id:'result'}).brep;
+  assert.ok(checkBrep(ring).valid && ring.faces.some(face => face.loops.length > 1));
+  assert.throws(() => analyzeSubdNurbsBridge(solid, ring, {samplesPerFace:2}), /trimmed and faceted faces are unsupported/);
 });

@@ -2,12 +2,13 @@
 // - SubD → NURBS with DeRose–Kass–Truong (1998) weighted semi-sharp creases & face-ID provenance
 // - NURBS Surface → SubD Cage via exact separable tridiagonal Catmull–Clark limit-surface inversion
 // - Multi-Face B-Rep → SubD Cage with vertex welding & automatic dihedral crease detection
-// - Bidirectional round-trip Hausdorff / RMS deviation diagnostics
+// - Bidirectional sampled nearest-surface deviation diagnostics for whole NURBS patches
 import { KernelError } from '../core/barocss-error.js';
 import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
 import { dot, len, sub } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Brep } from '../brep/brep-core.js';
+import { wholePatchTest } from '../brep/brep-mass-quadrature.js';
 import type { Point, Surface } from '../types.js';
 import { validateCage, type Cage, type CageValidation } from './subd-cage.js';
 import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary } from './subd.js';
@@ -102,6 +103,8 @@ export interface BridgeDeviationReport {
   readonly rmsDeviationMM: number;
   readonly meanDeviationMM: number;
   readonly sampleCount: number;
+  readonly resultToReferenceMaxMM: number;
+  readonly referenceToResultMaxMM: number;
   readonly brepFaceCount: number;
   readonly cageFaceCount: number;
   readonly cageValid: boolean;
@@ -912,65 +915,88 @@ export function brepToSubdCage(
 
 // ---- 4. Bidirectional Round-Trip Deviation Diagnostics ----
 
+function bridgeWholePatches(brep: Brep, side: string): Surface[] {
+  if (!brep.faces.length) throw new KernelError(`Deviation check requires at least one ${side} NURBS face`);
+  const whole = wholePatchTest(brep);
+  return brep.faces.map(face => {
+    if (face.surface.kind !== 'surface' || !whole(face)) {
+      throw new KernelError(`Deviation check requires a whole NURBS patch on ${side} face "${face.id}"; trimmed and faceted faces are unsupported`);
+    }
+    return face.surface;
+  });
+}
+
 /**
- * Measures the geometric deviation (Hausdorff max, RMS, and mean distance in mm) between
- * a SubD-derived NURBS B-Rep and a reference NURBS `Surface` or `Brep`.
+ * Compare sampled nearest points in both directions on full NURBS patches.
+ * `samplesPerFace` is the number of intervals per parameter axis (2 through 32).
+ * This checks the sampled tolerance only. It is not a certified continuous Hausdorff
+ * bound and refuses faces whose trims would make support-surface distances misleading.
  */
 export function analyzeSubdNurbsBridge(
   subdBrepResult: Brep,
   reference: Surface | Brep,
   options: { readonly samplesPerFace?: number; readonly toleranceMM?: number; readonly cage?: SubdCage } = {},
 ): BridgeDeviationReport {
-  const n = Math.max(2, Math.floor(options.samplesPerFace ?? 5));
+  const n = options.samplesPerFace ?? 5;
   const toleranceMM = options.toleranceMM ?? 0.05;
-
-  const refSurfaces: Surface[] = 'kind' in reference && reference.kind === 'surface'
-    ? [reference]
-    : (reference as Brep).faces.flatMap(f => (f.surface.kind === 'surface' ? [f.surface] : []));
-  if (refSurfaces.length === 0) {
-    throw new KernelError('analyzeSubdNurbsBridge requires at least one NURBS reference surface');
+  if (!Number.isInteger(n) || n < 2 || n > 32) throw new KernelError('Deviation samplesPerFace must be an integer from 2 to 32');
+  if (!Number.isFinite(toleranceMM) || toleranceMM < 0) throw new KernelError('Deviation tolerance must be finite and nonnegative');
+  const singleReference = 'kind' in reference && reference.kind === 'surface';
+  const resultFaceCount = subdBrepResult.faces.length;
+  const referenceFaceCount = singleReference ? 1 : (reference as Brep).faces.length;
+  if (2 * (n + 1) ** 2 * resultFaceCount * referenceFaceCount > 250_000) {
+    throw new KernelError('Deviation check exceeds the 250000 projection budget; lower samplesPerFace or compare fewer faces');
   }
-  const refGrids = refSurfaces.map(s => ({ surface: s, grid: surfaceSeedGrid(s, 16) }));
+  const refSurfaces = singleReference ? [reference] : bridgeWholePatches(reference as Brep, 'reference');
+  const subdSurfaces = bridgeWholePatches(subdBrepResult, 'result');
 
-  const subdSurfaces: Surface[] = subdBrepResult.faces.flatMap(f => (f.surface.kind === 'surface' ? [f.surface] : []));
-  let maxDev = 0;
   let sumSq = 0;
   let sum = 0;
   let sampleCount = 0;
-
-  for (const surf of subdSurfaces) {
-    const dom = surfaceDomain(surf);
-    for (let i = 0; i <= n; i++) {
-      const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * i) / n;
-      for (let j = 0; j <= n; j++) {
-        const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * j) / n;
-        const pt = evaluateSurface(surf, u, v);
-        let bestDist = Infinity;
-        for (const rg of refGrids) {
-          const cp = closestPointOnSurface(rg.surface, pt, { grid: rg.grid, iterations: 15 });
-          if (cp.distance < bestDist) bestDist = cp.distance;
+  const direction = (sources: Surface[], targets: Surface[]): number => {
+    const grids = targets.map(surface => ({ surface, grid: surfaceSeedGrid(surface, 16) }));
+    let max = 0;
+    for (const surf of sources) {
+      const dom = surfaceDomain(surf);
+      for (let i = 0; i <= n; i++) {
+        const u = i === n ? dom.u[1] : dom.u[0] + (dom.u[1] - dom.u[0]) * (i / n);
+        for (let j = 0; j <= n; j++) {
+          const v = j === n ? dom.v[1] : dom.v[0] + (dom.v[1] - dom.v[0]) * (j / n);
+          const pt = evaluateSurface(surf, u, v);
+          let bestDist = Infinity;
+          for (const g of grids) {
+            const { distance } = closestPointOnSurface(g.surface, pt, { grid: g.grid, iterations: 15 });
+            if (!Number.isFinite(distance)) throw new KernelError('Deviation check produced a non-finite projection distance');
+            bestDist = Math.min(bestDist, distance);
+          }
+          max = Math.max(max, bestDist);
+          sumSq += bestDist * bestDist;
+          sum += bestDist;
+          sampleCount++;
         }
-        if (bestDist > maxDev) maxDev = bestDist;
-        sumSq += bestDist * bestDist;
-        sum += bestDist;
-        sampleCount++;
       }
     }
+    return max;
+  };
+
+  const resultToReferenceMaxMM = direction(subdSurfaces, refSurfaces);
+  const referenceToResultMaxMM = direction(refSurfaces, subdSurfaces);
+  const maxDeviationMM = Math.max(resultToReferenceMaxMM, referenceToResultMaxMM);
+  if (!sampleCount || !Number.isFinite(sumSq) || !Number.isFinite(sum)) {
+    throw new KernelError('Deviation check produced no finite sample statistics');
   }
-
-  const rmsDeviationMM = sampleCount > 0 ? Math.sqrt(sumSq / sampleCount) : 0;
-  const meanDeviationMM = sampleCount > 0 ? sum / sampleCount : 0;
-  const cageValid = options.cage ? validateCage(options.cage as Cage).valid : true;
-
+  const cageValid = options.cage ? options.cage.faces.length > 0 && validateCage(options.cage as Cage).valid : true;
   return {
-    maxDeviationMM: maxDev,
-    rmsDeviationMM,
-    meanDeviationMM,
+    maxDeviationMM,
+    rmsDeviationMM: Math.sqrt(sumSq / sampleCount),
+    meanDeviationMM: sum / sampleCount,
     sampleCount,
+    resultToReferenceMaxMM,
+    referenceToResultMaxMM,
     brepFaceCount: subdSurfaces.length,
     cageFaceCount: options.cage ? options.cage.faces.length : 0,
     cageValid,
-    withinTolerance: maxDev <= toleranceMM,
+    withinTolerance: cageValid && maxDeviationMM <= toleranceMM,
     toleranceMM,
   };
 }
