@@ -1101,7 +1101,6 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
-
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1129,3 +1128,31 @@ export {
   type DrawingSheetInput,
   type DrawingSheetResult,
 } from './io/associative-drawing.js';
+export {
+  analyzeCurveContinuity,
+  matchCurveContinuity,
+  analyzeSurfaceContinuity,
+  matchSurfaceBoundary,
+  sampleCurvatureComb,
+  evaluateZebraField,
+  fairSurface,
+  type ClassAContinuityOrder,
+  type TargetContinuityOrder,
+  type CurveEnd,
+  type SurfaceBoundaryEdge,
+  type ClassAContinuityTolerances,
+  type CurveContinuityReport,
+  type CurveMatchOptions,
+  type CurveMatchResult,
+  type SurfaceBoundaryStation,
+  type SurfaceContinuityReport,
+  type SurfaceMatchOptions,
+  type SurfaceMatchResult,
+  type CurvatureCombSample,
+  type CurvatureCombResult,
+  type ZebraFieldOptions,
+  type ZebraSample,
+  type ZebraFieldResult,
+  type SurfaceFairingOptions,
+  type SurfaceFairingResult,
+} from './nurbs/surfaces/class-a-surfacing.js';
