@@ -206,3 +206,66 @@ test('#1570 insufficient evictable capacity preserves pinned parts and coarse fa
   assert.equal(cache.hasChunk('incoming_bracket', 2), true);
   assert.equal(cache.getStats().usedBytes, 6144);
 });
+
+function visibleStreamingFrame(highPriorityBytes, lowerPriorityBytes) {
+  const definition = (definitionId, lod0Bytes) => ({definitionId, lod0Bytes, lod0Triangles: 100});
+  const instance = (instanceId, definitionId, x) => ({instanceId, definitionId, bounds: [x-10,-10,-10,x+10,10,10]});
+  const tree = buildAssemblyHlodTree(
+    [definition('inspection_fixture', highPriorityBytes), definition('mount_bracket', lowerPriorityBytes)],
+    [instance('fixture_left', 'inspection_fixture', -24), instance('fixture_center', 'inspection_fixture', 0), instance('bracket', 'mount_bracket', 24)],
+  );
+  const frame = evaluateAssemblyStreamingFrame(tree,
+    {eye:[0,-90,0],target:[0,0,0],up:[0,0,1],fovYDeg:55,aspect:1.5,viewportHeightPx:900},
+    {enableHlodClusters:false,lodPixelThresholds:[0,0,0]});
+  assert.deepEqual(frame.drawBatches.map(b => [b.definitionId,b.lodLevel,b.definitionBytes,b.instanceCount]),
+    [['inspection_fixture',0,highPriorityBytes,2],['mount_bracket',0,lowerPriorityBytes,1]]);
+  return frame;
+}
+
+test('#1570 skips an impossible 8 KiB fetch before spending the only request slot', () => {
+  const frame = visibleStreamingFrame(8192, 2048);
+  const cache = new AssemblyStreamingCache({memoryBudgetBytes:4096,maxRequestsPerFrame:1});
+  const plan = cache.planStreamingStep(frame);
+  assert.equal(plan.missingCount, 2, 'both parts are still missing before the eligible load');
+  assert.deepEqual(plan.requestsToLoad.map(r => [r.definitionId,r.estimatedBytes]), [['mount_bracket',2048]]);
+  const request = plan.requestsToLoad[0];
+  cache.commitLoadedChunk(request.definitionId, request.lodLevel, request.estimatedBytes);
+  for (let i = 0; i < 3; i++) {
+    const next = cache.planStreamingStep(frame);
+    assert.equal(next.residentHitCount, 1);
+    assert.equal(next.missingCount, 1);
+    assert.deepEqual(next.requestsToLoad, []);
+  }
+  assert.equal(cache.getStats().usedBytes, 2048);
+});
+
+test('#1570 pinned memory defers a higher-priority upgrade but leaves its coarse fallback visible', () => {
+  const frame = visibleStreamingFrame(4096, 1536);
+  const cache = new AssemblyStreamingCache({memoryBudgetBytes:8192,maxRequestsPerFrame:1});
+  cache.commitLoadedChunk('jig_base', 0, 6144);
+  cache.pinDefinition('jig_base');
+  cache.commitLoadedChunk('inspection_fixture', 2, 512);
+  const held = cache.planStreamingStep(frame);
+  assert.equal(held.fallbackRenderCount, 1);
+  assert.equal(held.missingCount, 1);
+  assert.deepEqual(held.requestsToLoad.map(r => r.definitionId), ['mount_bracket']);
+  cache.commitLoadedChunk('mount_bracket', 0, 1536);
+  assert.equal(cache.getStats().usedBytes, 8192);
+  cache.unpinDefinition('jig_base');
+  assert.deepEqual(cache.planStreamingStep(frame).requestsToLoad.map(r => r.definitionId), ['inspection_fixture']);
+});
+
+test('#1570 also filters HLOD proxies before the per-frame request cap', () => {
+  const {definitions, instances} = makeLargeAssembly(5, 5, 5);
+  const tree = buildAssemblyHlodTree(definitions, instances);
+  const frame = evaluateAssemblyStreamingFrame(tree,
+    {eye:[-2000,-2000,1000],target:[240,240,240],fovYDeg:45,aspect:1.5,viewportHeightPx:900},
+    {hlodPixelErrorThreshold:1000});
+  assert.ok(frame.hlodClusters.length > 0);
+  const small = new AssemblyStreamingCache({memoryBudgetBytes:512,maxRequestsPerFrame:1});
+  const rejected = small.planStreamingStep(frame);
+  assert.equal(rejected.missingCount, frame.hlodClusters.length);
+  assert.deepEqual(rejected.requestsToLoad, []);
+  const largeEnough = new AssemblyStreamingCache({memoryBudgetBytes:256*1024,maxRequestsPerFrame:1});
+  assert.equal(largeEnough.planStreamingStep(frame).requestsToLoad[0]?.kind, 'hlod-proxy');
+});

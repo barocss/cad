@@ -981,7 +981,9 @@ export class AssemblyStreamingCache {
   /**
    * Plans one frame of Out-of-Core streaming from a `StreamingFrameResult`:
    * marks resident chunks as hot, identifies coarse-LOD fallbacks for missing chunks,
-   * and returns the top-K priority-ranked fetch requests.
+   * and returns the top-K priority-ranked fetches that could individually fit
+   * without evicting pinned data. Actual concurrent completions still need the
+   * hard admission check in commitLoadedChunk.
    */
   planStreamingStep(frame: StreamingFrameResult): StreamingStepPlan {
     this.frameCounter++;
@@ -990,6 +992,15 @@ export class AssemblyStreamingCache {
     let fallbackRenderCount = 0;
     let missingCount = 0;
     const pending: StreamingChunkRequest[] = [];
+    let requestCapacity = this.budgetBytes;
+    if (this.pinnedDefs.size) {
+      for (const chunk of this.chunks.values()) {
+        if (this.pinnedDefs.has(chunk.definitionId)) requestCapacity -= chunk.byteSize;
+      }
+    }
+    const canRequest = (bytes: number): boolean =>
+      Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= requestCapacity;
+
 
     // 1. Evaluate instanced part batches
     for (const batch of frame.drawBatches) {
@@ -1012,6 +1023,9 @@ export class AssemblyStreamingCache {
         } else {
           missingCount++;
         }
+        // A request that would be refused even after eviction must not use the only load slot.
+        // Keep miss/fallback accounting above intact even if this revision cannot be fetched.
+        if (!canRequest(batch.definitionBytes)) continue;
         const lodUrgency = 4 - batch.lodLevel;
         const priority = batch.instanceCount * lodUrgency * (fallback === null ? 2.0 : 1.0);
         pending.push({
@@ -1039,6 +1053,7 @@ export class AssemblyStreamingCache {
       } else {
         this.totalMisses++;
         missingCount++;
+        if (!canRequest(cluster.proxyBytes)) continue;
         pending.push({
           chunkKey: key,
           kind: 'hlod-proxy',
