@@ -1,0 +1,976 @@
+// #1587: SubD ↔ NURBS Bidirectional Bridge
+// - SubD → NURBS with DeRose–Kass–Truong (1998) weighted semi-sharp creases & face-ID provenance
+// - NURBS Surface → SubD Cage via exact separable tridiagonal Catmull–Clark limit-surface inversion
+// - Multi-Face B-Rep → SubD Cage with vertex welding & automatic dihedral crease detection
+// - Bidirectional round-trip Hausdorff / RMS deviation diagnostics
+import { KernelError } from '../core/barocss-error.js';
+import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
+import { dot, len, sub } from '../core/vec3.js';
+import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
+import type { Brep } from '../brep/brep-core.js';
+import type { Point, Surface } from '../types.js';
+import { validateCage, type Cage, type CageValidation } from './subd-cage.js';
+import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary } from './subd.js';
+
+export interface SemiSharpCrease {
+  readonly edge: readonly [number, number];
+  /**
+   * DeRose–Kass–Truong crease sharpness:
+   * - `0`: smooth
+   * - `0 < s < 10`: semi-sharp (decays by 1 per Catmull–Clark subdivision level)
+   * - `>= 10` (or `Infinity`): infinitely sharp
+   */
+  readonly sharpness: number;
+}
+
+export interface SemiSharpSubdCage extends SubdCage {
+  /** Optional weighted semi-sharp creases in addition to binary infinite `creases`. */
+  readonly weightedCreases?: readonly SemiSharpCrease[];
+}
+
+export interface SemiSharpRefineResult {
+  readonly cage: SemiSharpSubdCage;
+  /** For each refined quad face index, the original parent face index it came from. */
+  readonly parentFaces: readonly number[];
+  readonly maxRemainingFiniteSharpness: number;
+}
+
+export interface SubdToNurbsBridgeOptions extends SubdOptions {
+  /** Max semi-sharp Catmull–Clark subdivision levels before converting to NURBS (default: 3). */
+  readonly maxSemiSharpSteps?: number;
+}
+
+export interface SubdToNurbsBridgeResult {
+  readonly brep: Brep;
+  readonly build: SubdBuild;
+  readonly summary: SubdSummary;
+  /** Number of DeRose–Kass–Truong semi-sharp subdivision steps performed before NURBS conversion. */
+  readonly semiSharpSteps: number;
+  /** Resolved binary-crease SubD cage passed into `buildSubd`. */
+  readonly resolvedCage: SubdCage;
+  /** Bidirectional provenance: original input cage face index → generated B-Rep face IDs. */
+  readonly cageFaceToBrepFaces: Readonly<Record<number, readonly string[]>>;
+}
+
+export interface NurbsToSubdOptions {
+  /** Number of quad spans along U (default: clamped [4, 16] based on control net). */
+  readonly spansU?: number;
+  /** Number of quad spans along V (default: clamped [4, 16] based on control net). */
+  readonly spansV?: number;
+  /** Apply exact Catmull–Clark limit-surface inversion so the limit surface interpolates the NURBS surface (default: true). */
+  readonly fitLimitSurface?: boolean;
+  /** Automatically detect periodic/closed U or V seams and weld them into a seamless cage (default: true). */
+  readonly detectClosed?: boolean;
+  /** Seam detection tolerance in mm (default: 1e-4). */
+  readonly seamToleranceMM?: number;
+}
+
+export interface NurbsToSubdResult {
+  readonly cage: SubdCage;
+  readonly spansU: number;
+  readonly spansV: number;
+  readonly closedU: boolean;
+  readonly closedV: boolean;
+  readonly maxFitErrorMM: number;
+  readonly rmsFitErrorMM: number;
+  readonly validation: CageValidation;
+}
+
+export interface BrepToSubdOptions {
+  /** Quad spans per B-Rep face along each parameter axis (default: 2). */
+  readonly spansPerFace?: number;
+  /** Dihedral angle threshold in degrees above which shared edges become sharp creases (default: 30°). */
+  readonly creaseAngleDeg?: number;
+  /** Vertex welding tolerance across adjacent B-Rep faces in mm (default: 1e-4). */
+  readonly weldToleranceMM?: number;
+  /** Apply exact limit-surface inversion per face patch before welding (default: true). */
+  readonly fitLimitSurface?: boolean;
+}
+
+export interface BrepToSubdResult {
+  readonly cage: SubdCage;
+  /** Mapping from each B-Rep face ID to the array of SubD cage face indices generated from it. */
+  readonly faceMap: Readonly<Record<string, readonly number[]>>;
+  readonly detectedCreaseCount: number;
+  readonly originalFaceCount: number;
+  readonly weldedVertexCount: number;
+  readonly validation: CageValidation;
+}
+
+export interface BridgeDeviationReport {
+  readonly maxDeviationMM: number;
+  readonly rmsDeviationMM: number;
+  readonly meanDeviationMM: number;
+  readonly sampleCount: number;
+  readonly brepFaceCount: number;
+  readonly cageFaceCount: number;
+  readonly cageValid: boolean;
+  readonly withinTolerance: boolean;
+  readonly toleranceMM: number;
+}
+
+// ---- Internal Math & Topology Helpers ----
+
+const INFINITE_SHARPNESS = 10;
+
+function edgeKey(a: number, b: number): string {
+  return a < b ? `${a}_${b}` : `${b}_${a}`;
+}
+
+function getPt(positions: ArrayLike<number>, idx: number): Point {
+  const k = 3 * idx;
+  return [positions[k], positions[k + 1], positions[k + 2]];
+}
+
+function lerpPt(a: Point, b: Point, t: number): Point {
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+}
+
+function faceNewellNormal(positions: ArrayLike<number>, face: readonly number[]): Point {
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  const n = face.length;
+  for (let i = 0; i < n; i++) {
+    const p = getPt(positions, face[i]);
+    const q = getPt(positions, face[(i + 1) % n]);
+    nx += (p[1] - q[1]) * (p[2] + q[2]);
+    ny += (p[2] - q[2]) * (p[0] + q[0]);
+    nz += (p[0] - q[0]) * (p[1] + q[1]);
+  }
+  const l = Math.hypot(nx, ny, nz);
+  return l > 1e-12 ? [nx / l, ny / l, nz / l] : [0, 0, 1];
+}
+
+/**
+ * Solves the strictly diagonally dominant 1D Catmull–Clark limit tridiagonal system:
+ *   row 0:     x[0] = rhs[0]
+ *   row i:     (x[i-1] + 4*x[i] + x[i+1]) / 6 = rhs[i]   (1 <= i <= n - 2)
+ *   row n - 1: x[n-1] = rhs[n-1]
+ * Returns exact 3D control points in O(n) via the Thomas algorithm.
+ */
+function solveOpenLimitTridiagonal(rhs: readonly Point[]): Point[] {
+  const n = rhs.length;
+  if (n <= 2) return rhs.map(p => [p[0], p[1], p[2]] as Point);
+
+  const cPrime = new Float64Array(n);
+  const d0 = new Float64Array(n);
+  const d1 = new Float64Array(n);
+  const d2 = new Float64Array(n);
+
+  cPrime[0] = 0;
+  d0[0] = rhs[0][0];
+  d1[0] = rhs[0][1];
+  d2[0] = rhs[0][2];
+
+  const a = 1 / 6;
+  const b = 4 / 6;
+  const c = 1 / 6;
+  for (let i = 1; i < n - 1; i++) {
+    const denom = b - a * cPrime[i - 1];
+    cPrime[i] = c / denom;
+    d0[i] = (rhs[i][0] - a * d0[i - 1]) / denom;
+    d1[i] = (rhs[i][1] - a * d1[i - 1]) / denom;
+    d2[i] = (rhs[i][2] - a * d2[i - 1]) / denom;
+  }
+
+  const out: Point[] = new Array(n);
+  out[n - 1] = [rhs[n - 1][0], rhs[n - 1][1], rhs[n - 1][2]];
+  for (let i = n - 2; i >= 0; i--) {
+    out[i] = [
+      d0[i] - cPrime[i] * out[i + 1][0],
+      d1[i] - cPrime[i] * out[i + 1][1],
+      d2[i] - cPrime[i] * out[i + 1][2],
+    ];
+  }
+  return out;
+}
+
+/**
+ * Solves the periodic cyclic tridiagonal Catmull–Clark limit system:
+ *   (x[(i-1+n)%n] + 4*x[i] + x[(i+1)%n]) / 6 = rhs[i]
+ * using the Sherman–Morrison rank-1 update + Thomas algorithm in O(n).
+ */
+function solvePeriodicLimitTridiagonal(rhs: readonly Point[]): Point[] {
+  const n = rhs.length;
+  if (n <= 2) return rhs.map(p => [p[0], p[1], p[2]] as Point);
+
+  const a = 1 / 6;
+  const b = 4 / 6;
+  const c = 1 / 6;
+  const gamma = -b;
+
+  const diag = new Float64Array(n);
+  diag.fill(b);
+  diag[0] = b - gamma;
+  diag[n - 1] = b - (a * c) / gamma;
+
+  const solveTri = (r0: Float64Array, r1?: Float64Array, r2?: Float64Array): Float64Array[] => {
+    const cp = new Float64Array(n);
+    const y0 = new Float64Array(n);
+    const y1 = r1 ? new Float64Array(n) : null;
+    const y2 = r2 ? new Float64Array(n) : null;
+
+    cp[0] = c / diag[0];
+    y0[0] = r0[0] / diag[0];
+    if (y1 && r1) y1[0] = r1[0] / diag[0];
+    if (y2 && r2) y2[0] = r2[0] / diag[0];
+
+    for (let i = 1; i < n; i++) {
+      const m = diag[i] - a * cp[i - 1];
+      cp[i] = i + 1 < n ? c / m : 0;
+      y0[i] = (r0[i] - a * y0[i - 1]) / m;
+      if (y1 && r1) y1[i] = (r1[i] - a * y1[i - 1]) / m;
+      if (y2 && r2) y2[i] = (r2[i] - a * y2[i - 1]) / m;
+    }
+    for (let i = n - 2; i >= 0; i--) {
+      y0[i] -= cp[i] * y0[i + 1];
+      if (y1) y1[i] -= cp[i] * y1[i + 1];
+      if (y2) y2[i] -= cp[i] * y2[i + 1];
+    }
+    return y1 && y2 ? [y0, y1, y2] : [y0];
+  };
+
+  const r0 = new Float64Array(n);
+  const r1 = new Float64Array(n);
+  const r2 = new Float64Array(n);
+  const u = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    r0[i] = rhs[i][0];
+    r1[i] = rhs[i][1];
+    r2[i] = rhs[i][2];
+  }
+  u[0] = gamma;
+  u[n - 1] = c;
+
+  const [y0, y1, y2] = solveTri(r0, r1, r2);
+  const [z] = solveTri(u);
+
+  const v0 = 1;
+  const vn = a / gamma;
+  const denom = 1 + v0 * z[0] + vn * z[n - 1];
+  const f0 = (v0 * y0[0] + vn * y0[n - 1]) / denom;
+  const f1 = (v0 * y1[0] + vn * y1[n - 1]) / denom;
+  const f2 = (v0 * y2[0] + vn * y2[n - 1]) / denom;
+
+  const out: Point[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = [y0[i] - f0 * z[i], y1[i] - f1 * z[i], y2[i] - f2 * z[i]];
+  }
+  return out;
+}
+
+/** Evaluates the exact Catmull–Clark limit grid of a regular (nu × nv) control net. */
+function evaluateRegularLimitGrid(
+  grid: readonly (readonly Point[])[],
+  closedU: boolean,
+  closedV: boolean,
+): Point[][] {
+  const nU = grid.length;
+  const nV = grid[0].length;
+
+  const apply1D = (line: readonly Point[], closed: boolean): Point[] => {
+    const m = line.length;
+    const res: Point[] = new Array(m);
+    for (let i = 0; i < m; i++) {
+      if (!closed && (i === 0 || i === m - 1)) {
+        res[i] = [line[i][0], line[i][1], line[i][2]];
+      } else {
+        const prev = line[(i - 1 + m) % m];
+        const curr = line[i];
+        const next = line[(i + 1) % m];
+        res[i] = [
+          (prev[0] + 4 * curr[0] + next[0]) / 6,
+          (prev[1] + 4 * curr[1] + next[1]) / 6,
+          (prev[2] + 4 * curr[2] + next[2]) / 6,
+        ];
+      }
+    }
+    return res;
+  };
+
+  const temp: Point[][] = Array.from({ length: nU }, () => new Array<Point>(nV));
+  for (let j = 0; j < nV; j++) {
+    const col = Array.from({ length: nU }, (_, i) => grid[i][j]);
+    const smoothed = apply1D(col, closedU);
+    for (let i = 0; i < nU; i++) temp[i][j] = smoothed[i];
+  }
+  return temp.map(row => apply1D(row, closedV));
+}
+
+// ---- 1. DeRose–Kass–Truong Semi-Sharp Catmull–Clark Subdivision & SubD → NURBS Bridge ----
+
+/**
+ * Performs one DeRose–Kass–Truong (1998) semi-sharp Catmull–Clark subdivision step on a polygon cage.
+ * Sharpness values `0 < s < 10` decay by 1 per step (`s' = max(0, s - 1)`); `s >= 10` remains infinitely sharp.
+ */
+export function subdivideSemiSharpCage(cage: SemiSharpSubdCage): SemiSharpRefineResult {
+  const nv = Math.floor(cage.positions.length / 3);
+  if (nv < 3 || cage.faces.length < 1) {
+    throw new KernelError('SubD cage must contain at least 3 vertices and 1 face');
+  }
+
+  // Merge binary infinite creases + weighted semi-sharp creases
+  const sharpnessMap = new Map<string, number>();
+  for (const [a, b] of cage.creases ?? []) {
+    sharpnessMap.set(edgeKey(a, b), Infinity);
+  }
+  for (const wc of cage.weightedCreases ?? []) {
+    const [a, b] = wc.edge;
+    const s = wc.sharpness >= INFINITE_SHARPNESS ? Infinity : Math.max(0, wc.sharpness);
+    if (s > 0) {
+      const k = edgeKey(a, b);
+      sharpnessMap.set(k, Math.max(sharpnessMap.get(k) ?? 0, s));
+    }
+  }
+
+  // Build edge and vertex incidence
+  interface EdgeInfo {
+    readonly a: number;
+    readonly b: number;
+    readonly faces: number[];
+    readonly sharpness: number;
+    edgePointIdx: number;
+  }
+  const edges = new Map<string, EdgeInfo>();
+  const vertFaces: number[][] = Array.from({ length: nv }, () => []);
+  const vertEdges: EdgeInfo[][] = Array.from({ length: nv }, () => []);
+
+  for (let fIdx = 0; fIdx < cage.faces.length; fIdx++) {
+    const f = cage.faces[fIdx];
+    const m = f.length;
+    for (let i = 0; i < m; i++) {
+      const a = f[i];
+      const b = f[(i + 1) % m];
+      vertFaces[a].push(fIdx);
+      const key = edgeKey(a, b);
+      let info = edges.get(key);
+      if (!info) {
+        info = {
+          a: Math.min(a, b),
+          b: Math.max(a, b),
+          faces: [],
+          sharpness: sharpnessMap.get(key) ?? 0,
+          edgePointIdx: -1,
+        };
+        edges.set(key, info);
+        vertEdges[info.a].push(info);
+        vertEdges[info.b].push(info);
+      }
+      info.faces.push(fIdx);
+    }
+  }
+
+  const outPositions: number[] = new Array(nv * 3).fill(0);
+
+  // 1. Face points
+  const facePoints: Point[] = [];
+  const facePointIdx: number[] = [];
+  for (let fIdx = 0; fIdx < cage.faces.length; fIdx++) {
+    const f = cage.faces[fIdx];
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (const v of f) {
+      const p = getPt(cage.positions, v);
+      sx += p[0];
+      sy += p[1];
+      sz += p[2];
+    }
+    const fp: Point = [sx / f.length, sy / f.length, sz / f.length];
+    facePoints.push(fp);
+    facePointIdx.push(outPositions.length / 3);
+    outPositions.push(fp[0], fp[1], fp[2]);
+  }
+
+  // 2. Edge points (DeRose–Kass–Truong smooth / sharp blend)
+  for (const info of edges.values()) {
+    const pa = getPt(cage.positions, info.a);
+    const pb = getPt(cage.positions, info.b);
+    const eSharp = lerpPt(pa, pb, 0.5);
+    let ep: Point;
+    if (info.faces.length < 2 || info.sharpness >= 1) {
+      ep = eSharp;
+    } else {
+      const f0 = facePoints[info.faces[0]];
+      const f1 = facePoints[info.faces[1]];
+      const eSmooth: Point = [
+        (pa[0] + pb[0] + f0[0] + f1[0]) * 0.25,
+        (pa[1] + pb[1] + f0[1] + f1[1]) * 0.25,
+        (pa[2] + pb[2] + f0[2] + f1[2]) * 0.25,
+      ];
+      ep = info.sharpness > 0 ? lerpPt(eSmooth, eSharp, info.sharpness) : eSmooth;
+    }
+    info.edgePointIdx = outPositions.length / 3;
+    outPositions.push(ep[0], ep[1], ep[2]);
+  }
+
+  // 3. Updated original vertices (smooth, crease, corner, and boundary rules)
+  for (let v = 0; v < nv; v++) {
+    const pv = getPt(cage.positions, v);
+    const incEdges = vertEdges[v];
+    const incFaces = vertFaces[v];
+    const n = incEdges.length;
+    if (n === 0) {
+      outPositions[3 * v] = pv[0];
+      outPositions[3 * v + 1] = pv[1];
+      outPositions[3 * v + 2] = pv[2];
+      continue;
+    }
+
+    const boundaryEdges = incEdges.filter(e => e.faces.length === 1);
+    const sharpEdges = incEdges.filter(e => e.sharpness > 0);
+
+    let vp: Point;
+    if (boundaryEdges.length >= 2) {
+      // OpenSubdiv "edge and corner" boundary rule
+      if (boundaryEdges.length === 2 && n === 2) {
+        vp = pv; // Boundary corner interpolated
+      } else if (boundaryEdges.length === 2 && sharpEdges.filter(e => e.faces.length === 2).length === 0) {
+        const w1 = boundaryEdges[0].a === v ? boundaryEdges[0].b : boundaryEdges[0].a;
+        const w2 = boundaryEdges[1].a === v ? boundaryEdges[1].b : boundaryEdges[1].a;
+        const p1 = getPt(cage.positions, w1);
+        const p2 = getPt(cage.positions, w2);
+        vp = [
+          (p1[0] + 6 * pv[0] + p2[0]) / 8,
+          (p1[1] + 6 * pv[1] + p2[1]) / 8,
+          (p1[2] + 6 * pv[2] + p2[2]) / 8,
+        ];
+      } else {
+        vp = pv; // Boundary dart / multi-crease corner pinned
+      }
+    } else {
+      // Smooth interior Catmull–Clark rule
+      let fx = 0;
+      let fy = 0;
+      let fz = 0;
+      for (const fi of incFaces) {
+        fx += facePoints[fi][0];
+        fy += facePoints[fi][1];
+        fz += facePoints[fi][2];
+      }
+      const fCount = Math.max(1, incFaces.length);
+      fx /= fCount;
+      fy /= fCount;
+      fz /= fCount;
+
+      let rx = 0;
+      let ry = 0;
+      let rz = 0;
+      for (const e of incEdges) {
+        const w = e.a === v ? e.b : e.a;
+        const pw = getPt(cage.positions, w);
+        rx += 0.5 * (pv[0] + pw[0]);
+        ry += 0.5 * (pv[1] + pw[1]);
+        rz += 0.5 * (pv[2] + pw[2]);
+      }
+      rx /= n;
+      ry /= n;
+      rz /= n;
+
+      const vSmooth: Point = [
+        (fx + 2 * rx + (n - 3) * pv[0]) / n,
+        (fy + 2 * ry + (n - 3) * pv[1]) / n,
+        (fz + 2 * rz + (n - 3) * pv[2]) / n,
+      ];
+
+      if (sharpEdges.length === 2) {
+        const w1 = sharpEdges[0].a === v ? sharpEdges[0].b : sharpEdges[0].a;
+        const w2 = sharpEdges[1].a === v ? sharpEdges[1].b : sharpEdges[1].a;
+        const p1 = getPt(cage.positions, w1);
+        const p2 = getPt(cage.positions, w2);
+        const vCrease: Point = [
+          (p1[0] + 6 * pv[0] + p2[0]) / 8,
+          (p1[1] + 6 * pv[1] + p2[1]) / 8,
+          (p1[2] + 6 * pv[2] + p2[2]) / 8,
+        ];
+        const sAvg = 0.5 * (
+          Math.min(1, sharpEdges[0].sharpness) + Math.min(1, sharpEdges[1].sharpness)
+        );
+        vp = lerpPt(vSmooth, vCrease, sAvg);
+      } else if (sharpEdges.length >= 3) {
+        const sAvg = sharpEdges.reduce((acc, e) => acc + Math.min(1, e.sharpness), 0) / sharpEdges.length;
+        vp = lerpPt(vSmooth, pv, sAvg);
+      } else {
+        vp = vSmooth;
+      }
+    }
+
+    outPositions[3 * v] = vp[0];
+    outPositions[3 * v + 1] = vp[1];
+    outPositions[3 * v + 2] = vp[2];
+  }
+
+  // 4. Child quads (one per corner of each input face)
+  const outFaces: number[][] = [];
+  const parentFaces: number[] = [];
+  for (let fIdx = 0; fIdx < cage.faces.length; fIdx++) {
+    const f = cage.faces[fIdx];
+    const m = f.length;
+    const fpIdx = facePointIdx[fIdx];
+    for (let i = 0; i < m; i++) {
+      const vCurr = f[i];
+      const vNext = f[(i + 1) % m];
+      const vPrev = f[(i - 1 + m) % m];
+      const eNext = edges.get(edgeKey(vCurr, vNext))!.edgePointIdx;
+      const ePrev = edges.get(edgeKey(vPrev, vCurr))!.edgePointIdx;
+      outFaces.push([vCurr, eNext, fpIdx, ePrev]);
+      parentFaces.push(fIdx);
+    }
+  }
+
+  // 5. Propagate & decay creases
+  const outInfCreases: [number, number][] = [];
+  const outWeightedCreases: SemiSharpCrease[] = [];
+  let maxRemainingFiniteSharpness = 0;
+  for (const info of edges.values()) {
+    if (info.sharpness <= 0) continue;
+    if (!Number.isFinite(info.sharpness) || info.sharpness >= INFINITE_SHARPNESS) {
+      outInfCreases.push([info.a, info.edgePointIdx], [info.edgePointIdx, info.b]);
+    } else {
+      const nextS = Math.max(0, info.sharpness - 1);
+      if (nextS > 0) {
+        if (nextS > maxRemainingFiniteSharpness) maxRemainingFiniteSharpness = nextS;
+        outWeightedCreases.push(
+          { edge: [info.a, info.edgePointIdx], sharpness: nextS },
+          { edge: [info.edgePointIdx, info.b], sharpness: nextS },
+        );
+      }
+    }
+  }
+
+  const nextCage: SemiSharpSubdCage = {
+    positions: outPositions,
+    faces: outFaces,
+    ...(outInfCreases.length ? { creases: outInfCreases } : {}),
+    ...(outWeightedCreases.length ? { weightedCreases: outWeightedCreases } : {}),
+  };
+
+  return {
+    cage: nextCage,
+    parentFaces,
+    maxRemainingFiniteSharpness,
+  };
+}
+
+/**
+ * Converts a SubD control cage (with optional DeRose–Kass–Truong weighted semi-sharp creases)
+ * into a watertight NURBS B-Rep solid or sheet with full cage-face → B-Rep-face provenance.
+ */
+export function subdToNurbsBridge(
+  cage: SemiSharpSubdCage,
+  options: SubdToNurbsBridgeOptions = {},
+): SubdToNurbsBridgeResult {
+  const maxSteps = Math.max(0, Math.min(4, Math.floor(options.maxSemiSharpSteps ?? 3)));
+  let current: SemiSharpSubdCage = cage;
+  let faceAncestry: number[] = cage.faces.map((_, idx) => idx);
+  let semiSharpSteps = 0;
+
+  // Determine how many semi-sharp steps are required for finite creases to decay
+  const finiteSharp = (cage.weightedCreases ?? [])
+    .filter(c => c.sharpness > 0 && c.sharpness < INFINITE_SHARPNESS)
+    .map(c => c.sharpness);
+  const neededSteps = finiteSharp.length > 0 ? Math.min(maxSteps, Math.ceil(Math.max(...finiteSharp))) : 0;
+
+  for (let s = 0; s < neededSteps; s++) {
+    const refined = subdivideSemiSharpCage(current);
+    current = refined.cage;
+    faceAncestry = refined.parentFaces.map(parentIdx => faceAncestry[parentIdx]);
+    semiSharpSteps++;
+  }
+
+  // Promote any remaining creases >= INFINITE_SHARPNESS into binary creases for exact buildSubd
+  const finalCreases: [number, number][] = [...(current.creases ?? []).map(([a, b]) => [a, b] as [number, number])];
+  const seenCrease = new Set(finalCreases.map(([a, b]) => edgeKey(a, b)));
+  for (const wc of current.weightedCreases ?? []) {
+    if (wc.sharpness >= INFINITE_SHARPNESS) {
+      const k = edgeKey(wc.edge[0], wc.edge[1]);
+      if (!seenCrease.has(k)) {
+        seenCrease.add(k);
+        finalCreases.push([wc.edge[0], wc.edge[1]]);
+      }
+    }
+  }
+
+  const resolvedCage: SubdCage = {
+    positions: current.positions,
+    faces: current.faces,
+    ...(finalCreases.length ? { creases: finalCreases } : {}),
+  };
+
+  const build = buildSubd(resolvedCage, {
+    ...(options.id !== undefined ? { id: options.id } : {}),
+    ...(options.steps !== undefined ? { steps: options.steps } : {}),
+  });
+  const summary = subdSummary(build);
+
+  // Reconstruct cageFaceToBrepFaces provenance map
+  const provenanceSets = new Map<number, Set<string>>();
+  for (let i = 0; i < cage.faces.length; i++) provenanceSets.set(i, new Set());
+
+  const brepFaces = build.brep.faces;
+  build.cells.forEach((blockCells, blockIdx) => {
+    const faceId = brepFaces[blockIdx]?.id;
+    if (!faceId) return;
+    for (const cell of blockCells) {
+      let resolvedIdx = cell.face;
+      if (build.labels && build.labels[cell.face]) {
+        const rootToken = Number.parseInt(build.labels[cell.face].split('_')[0], 10);
+        if (Number.isFinite(rootToken)) resolvedIdx = rootToken;
+      }
+      const origIdx = faceAncestry[resolvedIdx] ?? resolvedIdx;
+      let set = provenanceSets.get(origIdx);
+      if (!set) {
+        set = new Set();
+        provenanceSets.set(origIdx, set);
+      }
+      set.add(faceId);
+    }
+  });
+
+  const cageFaceToBrepFaces: Record<number, readonly string[]> = {};
+  for (const [k, s] of provenanceSets) {
+    cageFaceToBrepFaces[k] = [...s];
+  }
+
+  return {
+    brep: build.brep,
+    build,
+    summary,
+    semiSharpSteps,
+    resolvedCage,
+    cageFaceToBrepFaces,
+  };
+}
+
+// ---- 2. NURBS Surface → SubD Cage (Exact Limit-Surface Inversion) ----
+
+/**
+ * Converts a NURBS surface into a regular Catmull–Clark SubD control cage.
+ * When `fitLimitSurface` is enabled (default), solves the exact separable tridiagonal
+ * Catmull–Clark limit-surface inversion so the SubD limit surface interpolates the NURBS
+ * surface at every grid node to machine precision.
+ */
+export function nurbsSurfaceToSubdCage(
+  surface: Surface,
+  options: NurbsToSubdOptions = {},
+): NurbsToSubdResult {
+  validateSurface(surface);
+  const dom = surfaceDomain(surface);
+  const spansU = Math.max(2, Math.floor(options.spansU ?? Math.max(4, Math.min(16, surface.controlPoints.length - 1))));
+  const spansV = Math.max(2, Math.floor(options.spansV ?? Math.max(4, Math.min(16, surface.controlPoints[0].length - 1))));
+  const fitLimit = options.fitLimitSurface ?? true;
+  const detectClosed = options.detectClosed ?? true;
+  const seamTol = options.seamToleranceMM ?? 1e-4;
+
+  // Evaluate target grid (spansU + 1) × (spansV + 1)
+  const target: Point[][] = Array.from({ length: spansU + 1 }, (_, i) => {
+    const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * i) / spansU;
+    return Array.from({ length: spansV + 1 }, (_, j) => {
+      const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * j) / spansV;
+      return evaluateSurface(surface, u, v);
+    });
+  });
+
+  let closedU = false;
+  let closedV = false;
+  if (detectClosed && spansU >= 3) {
+    closedU = true;
+    for (let j = 0; j <= spansV; j++) {
+      if (len(sub(target[0][j], target[spansU][j])) > seamTol) {
+        closedU = false;
+        break;
+      }
+    }
+  }
+  if (detectClosed && spansV >= 3) {
+    closedV = true;
+    for (let i = 0; i <= spansU; i++) {
+      if (len(sub(target[i][0], target[i][spansV])) > seamTol) {
+        closedV = false;
+        break;
+      }
+    }
+  }
+
+  const nU = closedU ? spansU : spansU + 1;
+  const nV = closedV ? spansV : spansV + 1;
+  const reducedTarget: Point[][] = Array.from({ length: nU }, (_, i) =>
+    Array.from({ length: nV }, (_, j) => target[i][j]),
+  );
+
+  let controlGrid: Point[][];
+  if (fitLimit) {
+    // Exact separable 2D Catmull–Clark limit inversion: L_u^{-1} then L_v^{-1}
+    const afterU: Point[][] = Array.from({ length: nU }, () => new Array<Point>(nV));
+    for (let j = 0; j < nV; j++) {
+      const col = Array.from({ length: nU }, (_, i) => reducedTarget[i][j]);
+      const solved = closedU ? solvePeriodicLimitTridiagonal(col) : solveOpenLimitTridiagonal(col);
+      for (let i = 0; i < nU; i++) afterU[i][j] = solved[i];
+    }
+    controlGrid = afterU.map(row => (closedV ? solvePeriodicLimitTridiagonal(row) : solveOpenLimitTridiagonal(row)));
+  } else {
+    controlGrid = reducedTarget;
+  }
+
+  // Verify exact limit-surface fit error at grid nodes
+  const limitGrid = evaluateRegularLimitGrid(controlGrid, closedU, closedV);
+  let maxFitErrorMM = 0;
+  let sumSq = 0;
+  let count = 0;
+  for (let i = 0; i < nU; i++) {
+    for (let j = 0; j < nV; j++) {
+      const err = len(sub(limitGrid[i][j], reducedTarget[i][j]));
+      if (err > maxFitErrorMM) maxFitErrorMM = err;
+      sumSq += err * err;
+      count++;
+    }
+  }
+  const rmsFitErrorMM = count > 0 ? Math.sqrt(sumSq / count) : 0;
+
+  // Pack positions & quad faces
+  const positions: number[] = [];
+  for (let i = 0; i < nU; i++) {
+    for (let j = 0; j < nV; j++) {
+      const p = controlGrid[i][j];
+      positions.push(p[0], p[1], p[2]);
+    }
+  }
+  const vid = (i: number, j: number) => (i % nU) * nV + (j % nV);
+  const faces: number[][] = [];
+  for (let i = 0; i < spansU; i++) {
+    for (let j = 0; j < spansV; j++) {
+      faces.push([vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)]);
+    }
+  }
+
+  const cage: SubdCage = { positions, faces };
+  const validation = validateCage(cage as Cage);
+
+  return {
+    cage,
+    spansU,
+    spansV,
+    closedU,
+    closedV,
+    maxFitErrorMM,
+    rmsFitErrorMM,
+    validation,
+  };
+}
+
+// ---- 3. Multi-Face B-Rep → SubD Cage ----
+
+/**
+ * Converts a multi-face NURBS B-Rep solid or sheet into a unified manifold quad SubD control cage.
+ * Welds coincident seam vertices across neighboring B-Rep faces and automatically tags sharp
+ * dihedral seams exceeding `creaseAngleDeg` as SubD creases.
+ */
+export function brepToSubdCage(
+  brep: Brep,
+  options: BrepToSubdOptions = {},
+): BrepToSubdResult {
+  const spans = Math.max(1, Math.floor(options.spansPerFace ?? 2));
+  const creaseAngleDeg = options.creaseAngleDeg ?? 30;
+  const weldTol = Math.max(1e-7, options.weldToleranceMM ?? 1e-4);
+  const fitLimit = options.fitLimitSurface ?? true;
+
+  const allFaces = brep.faces;
+  if (allFaces.length === 0) {
+    throw new KernelError('brepToSubdCage requires a B-Rep with at least one face');
+  }
+
+  const positions: number[] = [];
+  const spatialMap = new Map<string, number[]>();
+  let weldedVertexCount = 0;
+
+  const addOrWeldVertex = (p: Point): number => {
+    const gx = Math.round(p[0] / weldTol);
+    const gy = Math.round(p[1] / weldTol);
+    const gz = Math.round(p[2] / weldTol);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = spatialMap.get(`${gx + dx},${gy + dy},${gz + dz}`);
+          if (!bucket) continue;
+          for (const idx of bucket) {
+            const q = getPt(positions, idx);
+            if (len(sub(p, q)) <= weldTol) {
+              weldedVertexCount++;
+              return idx;
+            }
+          }
+        }
+      }
+    }
+    const idx = positions.length / 3;
+    positions.push(p[0], p[1], p[2]);
+    const key = `${gx},${gy},${gz}`;
+    const bucket = spatialMap.get(key);
+    if (bucket) bucket.push(idx);
+    else spatialMap.set(key, [idx]);
+    return idx;
+  };
+
+  const cageFaces: number[][] = [];
+  const faceMap: Record<string, number[]> = {};
+
+  for (const face of allFaces) {
+    if (face.surface.kind !== 'surface') continue;
+    const surf: Surface = face.surface;
+    const dom = surfaceDomain(surf);
+
+    const grid: Point[][] = Array.from({ length: spans + 1 }, (_, i) => {
+      const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * i) / spans;
+      return Array.from({ length: spans + 1 }, (_, j) => {
+        const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * j) / spans;
+        return evaluateSurface(surf, u, v);
+      });
+    });
+
+    let controlGrid: Point[][];
+    if (fitLimit && spans >= 2) {
+      const afterU: Point[][] = Array.from({ length: spans + 1 }, () => new Array<Point>(spans + 1));
+      for (let j = 0; j <= spans; j++) {
+        const col = Array.from({ length: spans + 1 }, (_, i) => grid[i][j]);
+        const solved = solveOpenLimitTridiagonal(col);
+        for (let i = 0; i <= spans; i++) afterU[i][j] = solved[i];
+      }
+      controlGrid = afterU.map(row => solveOpenLimitTridiagonal(row));
+    } else {
+      controlGrid = grid;
+    }
+
+    const vIdx: number[][] = controlGrid.map(row => row.map(pt => addOrWeldVertex(pt)));
+    const created: number[] = [];
+
+    for (let i = 0; i < spans; i++) {
+      for (let j = 0; j < spans; j++) {
+        const quad = face.sense === 'reversed'
+          ? [vIdx[i][j], vIdx[i][j + 1], vIdx[i + 1][j + 1], vIdx[i + 1][j]]
+          : [vIdx[i][j], vIdx[i + 1][j], vIdx[i + 1][j + 1], vIdx[i][j + 1]];
+        // Deduplicate consecutive collapsed vertices (e.g. spherical poles)
+        const dedup = quad.filter((v, idx, arr) => v !== arr[(idx + arr.length - 1) % arr.length]);
+        if (dedup.length >= 3 && new Set(dedup).size === dedup.length) {
+          created.push(cageFaces.length);
+          cageFaces.push(dedup);
+        }
+      }
+    }
+    faceMap[face.id] = created;
+  }
+
+  // Detect sharp dihedral edges between adjacent cage faces
+  const faceNormals = cageFaces.map(f => faceNewellNormal(positions, f));
+  const edgeToFaces = new Map<string, { a: number; b: number; faces: number[] }>();
+  cageFaces.forEach((f, fIdx) => {
+    for (let i = 0; i < f.length; i++) {
+      const a = f[i];
+      const b = f[(i + 1) % f.length];
+      const k = edgeKey(a, b);
+      let rec = edgeToFaces.get(k);
+      if (!rec) {
+        rec = { a: Math.min(a, b), b: Math.max(a, b), faces: [] };
+        edgeToFaces.set(k, rec);
+      }
+      rec.faces.push(fIdx);
+    }
+  });
+
+  const creases: [number, number][] = [];
+  const cosThresh = Math.cos((creaseAngleDeg * Math.PI) / 180);
+  for (const rec of edgeToFaces.values()) {
+    if (rec.faces.length === 2) {
+      const n0 = faceNormals[rec.faces[0]];
+      const n1 = faceNormals[rec.faces[1]];
+      if (dot(n0, n1) < cosThresh) {
+        creases.push([rec.a, rec.b]);
+      }
+    }
+  }
+
+  const cage: SubdCage = {
+    positions,
+    faces: cageFaces,
+    ...(creases.length ? { creases } : {}),
+  };
+  const validation = validateCage(cage as Cage);
+
+  return {
+    cage,
+    faceMap,
+    detectedCreaseCount: creases.length,
+    originalFaceCount: allFaces.length,
+    weldedVertexCount,
+    validation,
+  };
+}
+
+// ---- 4. Bidirectional Round-Trip Deviation Diagnostics ----
+
+/**
+ * Measures the geometric deviation (Hausdorff max, RMS, and mean distance in mm) between
+ * a SubD-derived NURBS B-Rep and a reference NURBS `Surface` or `Brep`.
+ */
+export function analyzeSubdNurbsBridge(
+  subdBrepResult: Brep,
+  reference: Surface | Brep,
+  options: { readonly samplesPerFace?: number; readonly toleranceMM?: number; readonly cage?: SubdCage } = {},
+): BridgeDeviationReport {
+  const n = Math.max(2, Math.floor(options.samplesPerFace ?? 5));
+  const toleranceMM = options.toleranceMM ?? 0.05;
+
+  const refSurfaces: Surface[] = 'kind' in reference && reference.kind === 'surface'
+    ? [reference]
+    : (reference as Brep).faces.flatMap(f => (f.surface.kind === 'surface' ? [f.surface] : []));
+  if (refSurfaces.length === 0) {
+    throw new KernelError('analyzeSubdNurbsBridge requires at least one NURBS reference surface');
+  }
+  const refGrids = refSurfaces.map(s => ({ surface: s, grid: surfaceSeedGrid(s, 16) }));
+
+  const subdSurfaces: Surface[] = subdBrepResult.faces.flatMap(f => (f.surface.kind === 'surface' ? [f.surface] : []));
+  let maxDev = 0;
+  let sumSq = 0;
+  let sum = 0;
+  let sampleCount = 0;
+
+  for (const surf of subdSurfaces) {
+    const dom = surfaceDomain(surf);
+    for (let i = 0; i <= n; i++) {
+      const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * i) / n;
+      for (let j = 0; j <= n; j++) {
+        const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * j) / n;
+        const pt = evaluateSurface(surf, u, v);
+        let bestDist = Infinity;
+        for (const rg of refGrids) {
+          const cp = closestPointOnSurface(rg.surface, pt, { grid: rg.grid, iterations: 15 });
+          if (cp.distance < bestDist) bestDist = cp.distance;
+        }
+        if (bestDist > maxDev) maxDev = bestDist;
+        sumSq += bestDist * bestDist;
+        sum += bestDist;
+        sampleCount++;
+      }
+    }
+  }
+
+  const rmsDeviationMM = sampleCount > 0 ? Math.sqrt(sumSq / sampleCount) : 0;
+  const meanDeviationMM = sampleCount > 0 ? sum / sampleCount : 0;
+  const cageValid = options.cage ? validateCage(options.cage as Cage).valid : true;
+
+  return {
+    maxDeviationMM: maxDev,
+    rmsDeviationMM,
+    meanDeviationMM,
+    sampleCount,
+    brepFaceCount: subdSurfaces.length,
+    cageFaceCount: options.cage ? options.cage.faces.length : 0,
+    cageValid,
+    withinTolerance: maxDev <= toleranceMM,
+    toleranceMM,
+  };
+}

@@ -1101,7 +1101,6 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
-
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1142,7 +1141,6 @@ export {
   type DirectMoveFaceSpec,
   type DirectModelingResult,
 } from './features/direct-modeling.js';
-
 export {
   analyzeCurveContinuity,
   matchCurveContinuity,
@@ -1171,3 +1169,20 @@ export {
   type SurfaceFairingOptions,
   type SurfaceFairingResult,
 } from './nurbs/surfaces/class-a-surfacing.js';
+export {
+  subdivideSemiSharpCage,
+  subdToNurbsBridge,
+  nurbsSurfaceToSubdCage,
+  brepToSubdCage,
+  analyzeSubdNurbsBridge,
+  type SemiSharpCrease,
+  type SemiSharpSubdCage,
+  type SemiSharpRefineResult,
+  type SubdToNurbsBridgeOptions,
+  type SubdToNurbsBridgeResult,
+  type NurbsToSubdOptions,
+  type NurbsToSubdResult,
+  type BrepToSubdOptions,
+  type BrepToSubdResult,
+  type BridgeDeviationReport,
+} from './features/subd-nurbs-bridge.js';

@@ -1,0 +1,203 @@
+// #1587: SubD ↔ NURBS Bidirectional Bridge tests
+// - DeRose–Kass–Truong weighted semi-sharp creases & SubD → NURBS with provenance
+// - NURBS Surface → SubD Cage exact limit-surface inversion (open & periodic)
+// - Multi-Face B-Rep → SubD Cage vertex welding & automatic dihedral crease detection
+// - Bidirectional round-trip NURBS → SubD → NURBS Hausdorff/RMS fidelity
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  subdivideSemiSharpCage,
+  subdToNurbsBridge,
+  nurbsSurfaceToSubdCage,
+  brepToSubdCage,
+  analyzeSubdNurbsBridge,
+  checkBrep,
+  evaluateSurface,
+  extrudeProfileWithHoles,
+} from '../dist/index.js';
+
+function makeCubeCage(size = 20) {
+  const h = size / 2;
+  const positions = [
+    -h, -h, -h,  h, -h, -h,  h,  h, -h, -h,  h, -h,
+    -h, -h,  h,  h, -h,  h,  h,  h,  h, -h,  h,  h,
+  ];
+  const faces = [
+    [0, 3, 2, 1], // -Z
+    [4, 5, 6, 7], // +Z
+    [0, 1, 5, 4], // -Y
+    [2, 3, 7, 6], // +Y
+    [0, 4, 7, 3], // -X
+    [1, 2, 6, 5], // +X
+  ];
+  return { positions, faces };
+}
+
+function makeBicubicDomeSurface(id, nU = 5, nV = 5) {
+  const clampedKnots = (n, deg) => {
+    const internal = n - deg - 1;
+    const k = [];
+    for (let i = 0; i <= deg; i++) k.push(0);
+    for (let i = 1; i <= internal; i++) k.push(i / (internal + 1));
+    for (let i = 0; i <= deg; i++) k.push(1);
+    return k;
+  };
+  const controlPoints = Array.from({ length: nU }, (_, i) => {
+    const u = i / (nU - 1);
+    return Array.from({ length: nV }, (_, j) => {
+      const v = j / (nV - 1);
+      return [
+        40 * u,
+        30 * v,
+        6 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v),
+      ];
+    });
+  });
+  const weights = Array.from({ length: nU }, () => new Array(nV).fill(1));
+  return {
+    kind: 'surface',
+    id,
+    degreeU: 3,
+    degreeV: 3,
+    knotsU: clampedKnots(nU, 3),
+    knotsV: clampedKnots(nV, 3),
+    controlPoints,
+    weights,
+  };
+}
+
+test('#1587 subdToNurbsBridge converts semi-sharp weighted SubD cube to watertight NURBS B-Rep with provenance', () => {
+  const base = makeCubeCage(20);
+  // Top rim edges have semi-sharpness 1.5 (beveled soft crease), bottom rim smooth
+  const semiSharpCage = {
+    ...base,
+    weightedCreases: [
+      { edge: [4, 5], sharpness: 1.5 },
+      { edge: [5, 6], sharpness: 1.5 },
+      { edge: [6, 7], sharpness: 1.5 },
+      { edge: [7, 4], sharpness: 1.5 },
+    ],
+  };
+
+  // Single semi-sharp step decays 1.5 -> 0.5
+  const step1 = subdivideSemiSharpCage(semiSharpCage);
+  assert.equal(step1.cage.faces.length, 24);
+  assert.ok(Math.abs(step1.maxRemainingFiniteSharpness - 0.5) < 1e-12);
+
+  // Full bridge runs 2 semi-sharp steps (1.5 -> 0.5 -> 0) and builds exact NURBS B-Rep
+  const res = subdToNurbsBridge(semiSharpCage, { id: 'semi_cube' });
+  assert.equal(res.semiSharpSteps, 2);
+  const check = checkBrep(res.brep);
+  assert.equal(check.valid, true, `B-Rep check failed: ${JSON.stringify(check.issues)}`);
+  assert.equal(res.brep.bodies[0].kind, 'solid');
+
+  // Every original cube face (0..5) maps to at least one generated NURBS B-Rep face
+  for (let f = 0; f < 6; f++) {
+    assert.ok(res.cageFaceToBrepFaces[f].length > 0, `missing provenance for cage face ${f}`);
+  }
+
+  // Semi-sharp top rim should stay noticeably closer to z = +10 than smooth bottom rim stays to z = -10
+  let maxZ = -Infinity;
+  let minZ = Infinity;
+  for (const face of res.brep.faces) {
+    const p = evaluateSurface(face.surface, 0.5, 0.5);
+    if (p[2] > maxZ) maxZ = p[2];
+    if (p[2] < minZ) minZ = p[2];
+  }
+  assert.ok(maxZ > Math.abs(minZ), `semi-sharp top maxZ=${maxZ.toFixed(3)} should exceed smooth bottom |minZ|=${Math.abs(minZ).toFixed(3)}`);
+});
+
+test('#1587 nurbsSurfaceToSubdCage solves exact limit-surface inversion and round-trips NURBS -> SubD -> NURBS', () => {
+  const dome = makeBicubicDomeSurface('dome', 6, 6);
+  const conv = nurbsSurfaceToSubdCage(dome, { spansU: 6, spansV: 6, fitLimitSurface: true });
+  assert.equal(conv.validation.valid, true);
+  assert.equal(conv.closedU, false);
+  assert.equal(conv.closedV, false);
+  // Exact separable tridiagonal inversion achieves machine-precision grid interpolation
+  assert.ok(conv.maxFitErrorMM < 1e-11, `expected exact limit inversion, got ${conv.maxFitErrorMM}`);
+
+  // Round-trip back to NURBS B-Rep and measure continuous Hausdorff deviation
+  const bridged = subdToNurbsBridge(conv.cage, { id: 'dome_rt' });
+  const check = checkBrep(bridged.brep);
+  assert.equal(check.valid, true, `round-trip B-Rep check failed: ${JSON.stringify(check.issues)}`);
+
+  const report = analyzeSubdNurbsBridge(bridged.brep, dome, {
+    samplesPerFace: 5,
+    toleranceMM: 0.05,
+    cage: conv.cage,
+  });
+  assert.equal(report.cageValid, true);
+  assert.equal(report.withinTolerance, true, `round-trip maxDev=${report.maxDeviationMM} mm`);
+  assert.ok(report.rmsDeviationMM < 0.02, `expected low RMS deviation, got ${report.rmsDeviationMM}`);
+});
+
+test('#1587 nurbsSurfaceToSubdCage detects periodic cylindrical surface and welds seam cleanly', () => {
+  const nU = 12;
+  const nV = 4;
+  const radius = 15;
+  const height = 30;
+  // Linear-in-U periodic ring (degree 1 in U, degree 1 in V) forming a closed cylinder
+  const controlPoints = Array.from({ length: nU + 1 }, (_, i) => {
+    const theta = (2 * Math.PI * i) / nU;
+    return Array.from({ length: nV }, (_, j) => [
+      radius * Math.cos(theta),
+      radius * Math.sin(theta),
+      (height * j) / (nV - 1),
+    ]);
+  });
+  const weights = Array.from({ length: nU + 1 }, () => new Array(nV).fill(1));
+  const knotsU = [0, 0, ...Array.from({ length: nU - 1 }, (_, i) => (i + 1) / nU), 1, 1];
+  const knotsV = [0, 0, 1 / 3, 2 / 3, 1, 1];
+  const cylSurf = {
+    kind: 'surface',
+    id: 'cyl',
+    degreeU: 1,
+    degreeV: 1,
+    knotsU,
+    knotsV,
+    controlPoints,
+    weights,
+  };
+
+  const conv = nurbsSurfaceToSubdCage(cylSurf, { spansU: 12, spansV: 3, fitLimitSurface: true, detectClosed: true });
+  assert.equal(conv.closedU, true);
+  assert.equal(conv.closedV, false);
+  assert.equal(conv.validation.valid, true);
+  assert.ok(conv.maxFitErrorMM < 1e-11);
+  // Closed U seam means boundary edges only exist on bottom & top rims (2 * 12 = 24 edges)
+  assert.equal(conv.validation.boundaryEdges.length, 24);
+});
+
+test('#1587 brepToSubdCage converts multi-face B-Rep box with welded seams and automatic 90-deg dihedral creases', () => {
+  const boxBrep = extrudeProfileWithHoles({
+    id: 'box_src',
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [20, 0] },
+      { kind: 'line', start: [20, 15] },
+      { kind: 'line', start: [0, 15] },
+    ],
+    height: 10,
+  });
+
+  const conv = brepToSubdCage(boxBrep, { spansPerFace: 2, creaseAngleDeg: 30 });
+  assert.equal(conv.originalFaceCount, 6);
+  assert.equal(conv.cage.faces.length, 24); // 6 faces * (2x2) quads
+  assert.equal(conv.validation.valid, true, `invalid cage: ${JSON.stringify(conv.validation)}`);
+  assert.equal(conv.validation.boundaryEdges.length, 0); // watertight closed cage
+  assert.ok(conv.weldedVertexCount > 0);
+  // 12 box edges * 2 spans = 24 sharp 90-degree crease edges detected automatically
+  assert.equal(conv.detectedCreaseCount, 24);
+
+  // Round-trip welded creased SubD cage back to NURBS B-Rep and verify sub-0.01mm fidelity!
+  const rt = subdToNurbsBridge(conv.cage, { id: 'box_rt' });
+  const check = checkBrep(rt.brep);
+  assert.equal(check.valid, true, `box round-trip check failed: ${JSON.stringify(check.issues)}`);
+
+  const report = analyzeSubdNurbsBridge(rt.brep, boxBrep, {
+    samplesPerFace: 3,
+    toleranceMM: 1e-3,
+    cage: conv.cage,
+  });
+  assert.equal(report.withinTolerance, true, `box round-trip maxDev=${report.maxDeviationMM} mm`);
+});
