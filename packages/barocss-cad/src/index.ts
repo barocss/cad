@@ -1199,3 +1199,21 @@ export {
   type StreamingCacheStats,
   type AssemblyRaycastHit,
 } from './document/assembly-streaming-hlod.js';
+
+export {
+  subdivideSemiSharpCage,
+  subdToNurbsBridge,
+  nurbsSurfaceToSubdCage,
+  brepToSubdCage,
+  analyzeSubdNurbsBridge,
+  type SemiSharpCrease,
+  type SemiSharpSubdCage,
+  type SemiSharpRefineResult,
+  type SubdToNurbsBridgeOptions,
+  type SubdToNurbsBridgeResult,
+  type NurbsToSubdOptions,
+  type NurbsToSubdResult,
+  type BrepToSubdOptions,
+  type BrepToSubdResult,
+  type BridgeDeviationReport,
+} from './features/subd-nurbs-bridge.js';
