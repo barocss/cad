@@ -17,3 +17,4 @@ export { drivingDimensions, drivingValue } from './sketch/outlineFields';
 export * from './sketch/offset';
 export * from './sketch/offsets';
 export { nextIdOf, sidesOf, withIds } from './sketch/entityIds';
+export * from './sketch/redundant';
