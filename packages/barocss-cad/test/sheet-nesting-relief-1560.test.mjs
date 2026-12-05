@@ -108,3 +108,19 @@ test('#1560 oversized part that exceeds stock sheet is cleanly reported in unpla
   assert.equal(res.totalPlaced, 1);
   assert.deepEqual(res.unplacedPartIds, ['huge']);
 });
+
+test('#1560 explicit rotation angles cannot override a grain lock', () => {
+  const plate = { outer: rectPoly(40, 15), rotationAnglesDeg: [90] };
+  const sheet = { widthMM: 30, heightMM: 60, marginMM: 2 };
+  const result = nestSheetParts2D([
+    { ...plate, id: 'locked', grainLocked: true },
+    { ...plate, id: 'unlocked' },
+  ], sheet);
+  assert.deepEqual(result.unplacedPartIds, ['locked']);
+  assert.deepEqual(result.sheets.flatMap(s => s.placements.map(p => [p.partId, p.rotationDeg])), [['unlocked', 90]]);
+
+  const allowed = nestSheetParts2D([
+    { ...plate, id: 'locked', grainLocked: true, rotationAnglesDeg: [90, -180] },
+  ], { widthMM: 60, heightMM: 30, marginMM: 2 });
+  assert.equal(allowed.sheets[0].placements[0].rotationDeg, 180);
+});

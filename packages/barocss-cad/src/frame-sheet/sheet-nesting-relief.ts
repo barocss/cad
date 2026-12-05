@@ -414,7 +414,8 @@ interface NormalizedVariant {
 function buildPartVariants(part: NestPart2D): readonly NormalizedVariant[] {
   const rawAngles = part.rotationAnglesDeg
     ?? (part.grainLocked ? [0, 180] : [0, 90, 180, 270]);
-  const angles = [...new Set(rawAngles.map(a => ((a % 360) + 360) % 360))];
+  const angles = [...new Set(rawAngles.map(a => ((a % 360) + 360) % 360))]
+    .filter(a => Number.isFinite(a) && (!part.grainLocked || a === 0 || a === 180));
   const holes = part.holes ?? [];
 
   return angles.map(angleDeg => {
@@ -482,7 +483,7 @@ export function nestSheetParts2D(
   }
 
   // Sort largest area first (classic FFD / BLF heuristic for maximum sheet utilization).
-  instances.sort((a, b) => b.areaMM2 - a.areaMM2 || b.variants[0].height - a.variants[0].height);
+  instances.sort((a, b) => b.areaMM2 - a.areaMM2 || (b.variants[0]?.height ?? 0) - (a.variants[0]?.height ?? 0));
 
   interface ActiveSheet {
     readonly sheetIndex: number;
