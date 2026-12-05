@@ -219,20 +219,39 @@ test('#1549 computeAdaptivePatchTessellation & tessellateBicubicPatchAdaptive re
   }
 });
 
-test('#1549 WGSL compute shader generators emit valid WebGPU shaders for Hi-Z, Indirect Cull, and Adaptive Tessellation', () => {
+test('#1549 WGSL compute shader generators emit the expected WebGPU declarations for Hi-Z, Indirect Cull, and Adaptive Tessellation', () => {
   const hizStd = buildHiZDownsampleWgsl({ reverseZ: false });
   const hizRev = buildHiZDownsampleWgsl({ reverseZ: true });
-  assert.ok(hizStd.includes('@compute @workgroup_size(8, 8, 1)') && hizStd.includes('max(max(d00, d10)'));
-  assert.ok(hizRev.includes('min(min(d00, d10)'));
+  assert.ok(hizStd.includes('@compute @workgroup_size(8, 8, 1)') && hizStd.includes('depth = max(depth, srcDepth'));
+  assert.ok(hizRev.includes('depth = min(depth, srcDepth'));
 
   const cullWgsl = buildGpuDrivenCullWgsl({ workgroupSize: 64, enableHiZ: true, reverseZ: false });
   assert.ok(cullWgsl.includes('@compute @workgroup_size(64, 1, 1)'));
   assert.ok(cullWgsl.includes('struct DrawIndexedIndirectArgs'));
-  assert.ok(cullWgsl.includes('atomicAdd(&indirectArgs[inst.batchIndex].instanceCount, 1u)'));
+  assert.ok(cullWgsl.includes('atomicCompareExchangeWeak'));
   assert.ok(cullWgsl.includes('hizMip0'));
 
   const tessWgsl = buildAdaptiveTessellationWgsl({ workgroupSize: 64, maxTessLevel: 32 });
   assert.ok(tessWgsl.includes('@compute @workgroup_size(64, 1, 1)'));
   assert.ok(tessWgsl.includes('struct PatchTessFactors'));
   assert.ok(tessWgsl.includes('sqrt((0.75 * maxD2)'));
+});
+
+test('#1549 odd Hi-Z footprints preserve an opening at a mip partition', () => {
+  const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
+  const lip = [-.18,-.4,.6,-.02,.48,.7]; // over base column 2; over one base row tall, so tests mip 1
+  for (const reverseZ of [false,true]) {
+    const raw = new Float32Array(15).fill(reverseZ ? .9 : .3);
+    assert.equal(testAabbHiZOcclusion(lip,identity,buildHiZPyramid(raw,5,3,reverseZ)),true);
+    raw[7] = reverseZ ? 0 : 1;
+    assert.equal(testAabbHiZOcclusion(lip,identity,buildHiZPyramid(raw,5,3,reverseZ)),false);
+  }
+});
+
+test('#1549 disabled CPU instances are not compacted into an indirect draw', () => {
+  const viewProj = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
+  const result = executeGpuDrivenCullPass([{batchId:'plates',indexCount:36,firstIndex:0,baseVertex:0,maxInstances:1}],
+    [{instanceId:'hidden',batchIndex:0,flags:0,bounds:[-.1,-.1,.2,.1,.1,.3]}],
+    {viewProj,viewportWidth:100,viewportHeight:100});
+  assert.equal(result.indirectArgs[1],0);
 });

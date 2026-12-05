@@ -423,16 +423,17 @@ export function testAabbHiZOcclusion(
   );
   const lvl = pyramid.levels[mip];
 
-  const x0 = Math.min(lvl.width - 1, Math.max(0, Math.floor(minU * lvl.width)));
-  const x1 = Math.min(lvl.width - 1, Math.max(0, Math.floor(maxU * lvl.width)));
-  const y0 = Math.min(lvl.height - 1, Math.max(0, Math.floor(minV * lvl.height)));
-  const y1 = Math.min(lvl.height - 1, Math.max(0, Math.floor(maxV * lvl.height)));
+  const x0 = Math.min(lvl.width - 1, Math.max(0, Math.floor(minU * pyramid.width / (2 ** mip))));
+  const x1 = Math.min(lvl.width - 1, Math.max(0, Math.floor(maxU * pyramid.width / (2 ** mip))));
+  const y0 = Math.min(lvl.height - 1, Math.max(0, Math.floor(minV * pyramid.height / (2 ** mip))));
+  const y1 = Math.min(lvl.height - 1, Math.max(0, Math.floor(maxV * pyramid.height / (2 ** mip))));
 
   // Sample conservative depth across the covered mip footprint (at most 2x2 texels at chosen mip)
   let hizDepth = pyramid.reverseZ ? Infinity : -Infinity;
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
       const d = lvl.data[ty * lvl.width + tx];
+      if (!(d >= 0 && d <= 1)) return false;
       if (pyramid.reverseZ) {
         if (d < hizDepth) hizDepth = d;
       } else {
@@ -503,7 +504,7 @@ export function executeGpuDrivenCullPass(
   for (let i = 0; i < instances.length; i++) {
     const inst = instances[i];
     const batchIdx = inst.batchIndex;
-    if (batchIdx < 0 || batchIdx >= templates.length) continue;
+    if (batchIdx < 0 || batchIdx >= templates.length || inst.flags === 0) continue;
 
     if (isAabbOutsideFrustum(inst.bounds, planes)) {
       frustumCulled++;
@@ -916,7 +917,8 @@ export function tessellateBicubicPatchAdaptive(
 // ---- 5. WebGPU WGSL Compute Shader Generators ----
 
 /**
- * Generates a WebGPU WGSL compute shader for 2x2 Hierarchical-Z (Hi-Z) depth pyramid downsampling.
+ * Generates one Hierarchical-Z downsample step with floor-halved destination dimensions (min 1).
+ * The final footprint absorbs any trailing odd row or column.
  */
 export function buildHiZDownsampleWgsl(options: HiZDownsampleWgslOptions = {}): string {
   const wgX = Math.max(1, Math.min(16, Math.floor(options.workgroupSizeX ?? 8)));
@@ -942,23 +944,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let sx0 = gid.x * 2u;
   let sy0 = gid.y * 2u;
-  let sx1 = min(sx0 + 1u, params.srcWidth - 1u);
-  let sy1 = min(sy0 + 1u, params.srcHeight - 1u);
-
-  let d00 = srcDepth[sy0 * params.srcWidth + sx0];
-  let d10 = srcDepth[sy0 * params.srcWidth + sx1];
-  let d01 = srcDepth[sy1 * params.srcWidth + sx0];
-  let d11 = srcDepth[sy1 * params.srcWidth + sx1];
-
-  var reduced = ${reduceOp}(${reduceOp}(d00, d10), ${reduceOp}(d01, d11));
-  dstDepth[gid.y * params.dstWidth + gid.x] = reduced;
+  let sx1 = select(min(sx0 + 1u, params.srcWidth - 1u), params.srcWidth - 1u, gid.x + 1u == params.dstWidth);
+  let sy1 = select(min(sy0 + 1u, params.srcHeight - 1u), params.srcHeight - 1u, gid.y + 1u == params.dstHeight);
+  var depth = srcDepth[sy0 * params.srcWidth + sx0];
+  for (var y = sy0; y <= sy1; y++) {
+    for (var x = sx0; x <= sx1; x++) {
+      depth = ${reduceOp}(depth, srcDepth[y * params.srcWidth + x]);
+    }
+  }
+  dstDepth[gid.y * params.dstWidth + gid.x] = depth;
 }
 `;
 }
 
 /**
  * Generates a WebGPU WGSL compute shader for GPU-driven 6-plane frustum culling, optional Hi-Z
- * occlusion culling, and atomic `DrawIndexedIndirectArgs` compaction.
+ * occlusion culling, and atomic `DrawIndexedIndirectArgs` compaction. Hi-Z checks
+ * at most 8×8 covered base texels; larger footprints conservatively remain visible.
  */
 export function buildGpuDrivenCullWgsl(options: GpuDrivenWgslOptions = {}): string {
   const wg = Math.max(32, Math.min(256, Math.floor(options.workgroupSize ?? 64)));
@@ -1035,28 +1037,58 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let centerClip = cam.viewProj * vec4<f32>(inst.boundingSphere.xyz, 1.0);
-  if (centerClip.w > 1e-4) {
-    let projPx = (inst.boundingSphere.w * cam.viewport.y) / centerClip.w;
-    if (projPx < cam.minScreenPixels) {
+  var uvMin = vec2<f32>(1e20);
+  var uvMax = vec2<f32>(-1e20);
+  var nearestZ = ${reverseZ ? '0.0' : '1.0'};
+  var completeProjection = true;
+  for (var i = 0u; i < 8u; i++) {
+    let p = select(inst.boundsMin, inst.boundsMax, (vec3<u32>(i) & vec3<u32>(1u, 2u, 4u)) != vec3<u32>(0u));
+    let clip = cam.viewProj * vec4<f32>(p, 1.0);
+    if (!(clip.w > 1e-5)) {
+      completeProjection = false;
+      break;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    uvMin = min(uvMin, uv);
+    uvMax = max(uvMax, uv);
+    nearestZ = ${reverseZ ? 'max' : 'min'}(nearestZ, clamp(ndc.z, 0.0, 1.0));
+  }
+  if (completeProjection) {
+    if (length((uvMax - uvMin) * cam.viewport) < cam.minScreenPixels) {
       return;
     }
-${enableHiZ ? `    let ndc = centerClip.xyz / centerClip.w;
-    let u = clamp(ndc.x * 0.5 + 0.5, 0.0, 1.0);
-    let v = clamp(0.5 - ndc.y * 0.5, 0.0, 1.0);
-    let tx = min(cam.hizWidth - 1u, u32(u * f32(cam.hizWidth)));
-    let ty = min(cam.hizHeight - 1u, u32(v * f32(cam.hizHeight)));
-    let hizDepth = hizMip0[ty * cam.hizWidth + tx];
-    let nearestZ = clamp(ndc.z, 0.0, 1.0);
-    if (${hizCompare}) {
-      return;
+${enableHiZ ? `    // Bound per-instance work. Larger or unavailable footprints remain visible.
+    if (cam.hizWidth != 0u && cam.hizHeight != 0u) {
+      let dims = vec2<u32>(cam.hizWidth, cam.hizHeight);
+      let lo = min(dims - 1u, vec2<u32>(clamp(uvMin, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(dims)));
+      let hi = min(dims - 1u, vec2<u32>(clamp(uvMax, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(dims)));
+      let span = hi - lo + 1u;
+      if (span.x <= 8u && span.y <= 8u && cam.hizHeight <= arrayLength(&hizMip0) / cam.hizWidth) {
+        var hidden = true;
+        for (var y = lo.y; y <= hi.y; y++) {
+          for (var x = lo.x; x <= hi.x; x++) {
+            let hizDepth = hizMip0[y * cam.hizWidth + x];
+            hidden = hidden && hizDepth >= 0.0 && hizDepth <= 1.0 && (${hizCompare});
+          }
+        }
+        if (hidden) { return; }
+      }
     }` : ''}
   }
 
-  let slot = atomicAdd(&indirectArgs[inst.batchIndex].instanceCount, 1u);
-  if (slot < batchMaxInstances[inst.batchIndex]) {
-    let dst = indirectArgs[inst.batchIndex].firstInstance + slot;
-    visibleInstances[dst] = inst.instanceIndex;
+  let first = indirectArgs[inst.batchIndex].firstInstance;
+  let visibleLength = arrayLength(&visibleInstances);
+  if (first >= visibleLength) { return; }
+  let capacity = min(batchMaxInstances[inst.batchIndex], visibleLength - first);
+  loop {
+    let slot = atomicLoad(&indirectArgs[inst.batchIndex].instanceCount);
+    if (slot >= capacity) { return; }
+    let reserved = atomicCompareExchangeWeak(&indirectArgs[inst.batchIndex].instanceCount, slot, slot + 1u);
+    if (reserved.exchanged) {
+      visibleInstances[first + slot] = inst.instanceIndex;
+      return;
+    }
   }
 }
 `;
