@@ -131,3 +131,28 @@ test('#1583 compareManufacturingProcesses identifies volume breakeven crossover 
   const highQty = compareManufacturingProcesses({ ...plasticHousing, quantity: 20_000 });
   assert.equal(highQty.recommendedProcess, 'injection-molding', 'high qty 20k should recommend injection molding');
 });
+
+test('#1583 cost crossover search keeps the earlier switch and reversal at a mold-class step', () => {
+  const housing = {
+    boundingBoxMM: [90, 55, 22], partVolumeMM3: 16_000, surfaceAreaMM2: 16_000,
+    material: 'abs', quantity: 1, cnc: { machineRatePerHrUSD: 10 },
+  };
+  const processes = ['cnc-milling', 'injection-molding'];
+  const { crossovers } = compareManufacturingProcesses(housing, processes);
+  // Independent integer-by-integer search over this known fixture, with the
+  // same cost functions but without the production search's breakpoints.
+  const witness = [];
+  let previous;
+  for (let quantity = 1; quantity <= 100_000; quantity++) {
+    const options = { ...housing, quantity };
+    const cnc = estimateCncCost(options).unitCostUSD;
+    const molding = estimateInjectionMoldingCost(options).unitCostUSD;
+    const winner = cnc < molding ? processes[0] : processes[1];
+    if (previous && winner !== previous) {
+      witness.push({ lowVolumeProcess: previous, highVolumeProcess: winner, breakevenQuantity: quantity });
+    }
+    previous = winner;
+  }
+  assert.deepEqual(witness.map(x => x.breakevenQuantity), [3617, 5000, 5521]);
+  assert.deepEqual(crossovers, witness);
+});

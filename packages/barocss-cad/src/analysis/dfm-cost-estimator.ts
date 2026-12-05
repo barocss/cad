@@ -197,9 +197,11 @@ export interface ManufacturingCostEstimate {
   readonly drivers: readonly DfmCostDriverItem[];
 }
 
+/** A pairwise change in the strictly cheaper option, not a global process recommendation. */
 export interface ProcessCrossoverPoint {
   readonly lowVolumeProcess: ManufacturingProcessKind;
   readonly highVolumeProcess: ManufacturingProcessKind;
+  /** First integer quantity where the new winner is strictly cheaper. */
   readonly breakevenQuantity: number;
 }
 
@@ -210,6 +212,14 @@ export interface ProcessComparisonResult {
   readonly estimates: readonly ManufacturingCostEstimate[];
   readonly crossovers: readonly ProcessCrossoverPoint[];
 }
+
+const IM_P20_START = 5_000;
+const IM_TWO_CAVITY_START = 10_000;
+const IM_FOUR_CAVITY_START = 50_000;
+const IM_H13_START = 100_000;
+const AM_BUILD_CAPACITY = 4;
+const SLS_BUILD_CAPACITY = 12;
+const CROSSOVER_MAX_QUANTITY = 100_000;
 
 function resolveMaterial(mat: DfmMaterialId | DfmMaterialSpec): DfmMaterialSpec {
   return typeof mat === 'string' ? DFM_MATERIALS[mat] : mat;
@@ -428,10 +438,10 @@ export function estimateInjectionMoldingCost(input: DfmPartCostInput): Manufactu
   const [sx, sy, sz] = input.boundingBoxMM;
   const im = input.injectionMold ?? {};
 
-  const cavities = Math.max(1, Math.floor(im.cavityCount ?? (qty >= 50_000 ? 4 : qty >= 10_000 ? 2 : 1)));
+  const cavities = Math.max(1, Math.floor(im.cavityCount ?? (qty >= IM_FOUR_CAVITY_START ? 4 : qty >= IM_TWO_CAVITY_START ? 2 : 1)));
   const sideActions = Math.max(0, Math.floor(im.sideActionsCount ?? 0));
   const wallT = Math.max(0.8, im.wallThicknessMM ?? 2.5);
-  const moldClass = im.moldClass ?? (qty >= 100_000 ? 'high-volume-h13' : qty >= 5_000 ? 'production-p20' : 'prototype-aluminum');
+  const moldClass = im.moldClass ?? (qty >= IM_H13_START ? 'high-volume-h13' : qty >= IM_P20_START ? 'production-p20' : 'prototype-aluminum');
 
   const classMult = moldClass === 'high-volume-h13' ? 2.4 : moldClass === 'production-p20' ? 1.55 : 1.0;
   const envCm3 = Math.max(10, (sx * sy * sz) / 1000);
@@ -527,7 +537,7 @@ export function estimateAdditiveCost(
 
   const layers = Math.max(1, Math.ceil(sz / layerH));
   // Batch nesting shares Z-recoat time across parts on the build plate (up to 8 per plate)
-  const partsPerBuild = amProcess === 'additive-sls' ? Math.min(qty, 12) : Math.min(qty, 4);
+  const partsPerBuild = Math.min(qty, amProcess === 'additive-sls' ? SLS_BUILD_CAPACITY : AM_BUILD_CAPACITY);
   const recoatMinPerUnit = ((layers * cfg.recoatSec) / 60) / partsPerBuild;
   const scanMinPerUnit = (totalVolCm3 / cfg.depCm3Hr) * 60;
   const cycleTimeMinPerUnit = scanMinPerUnit + recoatMinPerUnit;
@@ -597,36 +607,43 @@ export function compareManufacturingProcesses(
 
   const estimates = list.map(p => evalOne(p, input.quantity)).sort((a, b) => a.unitCostUSD - b.unitCostUSD);
 
-  // Find pairwise breakeven quantities across [1 .. 100_000] where a high-NRE/low-unit-cost process beats another.
+  // Every unit-cost formula is A + B/q between these model breakpoints.
+  // Search inside each monotone segment and compare across each model jump.
+  // Binary searching across a jump can miss an earlier switch and reversal.
+  const starts = [
+    1, AM_BUILD_CAPACITY, SLS_BUILD_CAPACITY, IM_P20_START, IM_TWO_CAVITY_START,
+    IM_FOUR_CAVITY_START, IM_H13_START, CROSSOVER_MAX_QUANTITY + 1,
+  ];
   const crossovers: ProcessCrossoverPoint[] = [];
-  const sampleQtys = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
       const pA = list[i], pB = list[j];
-      let prevQ = sampleQtys[0];
-      let prevDiff = evalOne(pA, prevQ).unitCostUSD - evalOne(pB, prevQ).unitCostUSD;
-      for (let qi = 1; qi < sampleQtys.length; qi++) {
-        const q = sampleQtys[qi];
-        const diff = evalOne(pA, q).unitCostUSD - evalOne(pB, q).unitCostUSD;
-        if ((prevDiff < 0 && diff >= 0) || (prevDiff > 0 && diff <= 0)) {
-          // Binary search integer breakeven quantity in [prevQ, q]
-          let lo = prevQ, hi = q;
-          const aWasCheaper = prevDiff < 0;
-          while (hi - lo > 1) {
-            const mid = Math.floor((lo + hi) / 2);
-            const dMid = evalOne(pA, mid).unitCostUSD - evalOne(pB, mid).unitCostUSD;
-            if ((aWasCheaper && dMid < 0) || (!aWasCheaper && dMid > 0)) lo = mid;
-            else hi = mid;
-          }
-          crossovers.push({
-            lowVolumeProcess: aWasCheaper ? pA : pB,
-            highVolumeProcess: aWasCheaper ? pB : pA,
-            breakevenQuantity: hi,
-          });
-          break;
+      const winnerAt = (qty: number): ManufacturingProcessKind | undefined => {
+        const diff = evalOne(pA, qty).unitCostUSD - evalOne(pB, qty).unitCostUSD;
+        // Avoid treating floating-point noise or a tie as a change of winner.
+        return diff < -1e-9 ? pA : diff > 1e-9 ? pB : undefined;
+      };
+      let previous: ManufacturingProcessKind | undefined;
+      const record = (winner: ManufacturingProcessKind | undefined, qty: number) => {
+        if (winner === undefined) return;
+        if (previous !== undefined && previous !== winner) {
+          crossovers.push({ lowVolumeProcess: previous, highVolumeProcess: winner, breakevenQuantity: qty });
         }
-        prevQ = q;
-        prevDiff = diff;
+        previous = winner;
+      };
+      for (let k = 0; k + 1 < starts.length; k++) {
+        const start = starts[k], end = starts[k + 1] - 1;
+        const first = winnerAt(start);
+        record(first, start);
+        const last = winnerAt(end);
+        if (last === undefined || last === first) continue;
+        let lo = start, hi = end;
+        while (hi - lo > 1) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (winnerAt(mid) === last) hi = mid;
+          else lo = mid;
+        }
+        record(last, hi);
       }
     }
   }
