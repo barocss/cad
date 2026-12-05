@@ -436,7 +436,7 @@ export interface LbmCfd2DInput {
   readonly steps?: number;
   /** Optional solid obstacle mask (length nx * ny, 1 = solid wall, 0 = fluid). Top/bottom walls are solid if channelWalls=true. */
   readonly solidMask?: Uint8Array;
-  /** Enforce no-slip solid walls at y = 0 and y = ny - 1 (default: true). */
+  /** No-slip solid rows (default true); false uses periodic transverse boundaries. */
   readonly channelWalls?: boolean;
 }
 
@@ -524,7 +524,10 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
       f[o + 8] = f[o + 6] + 0.5 * (f[o + 2] - f[o + 4]) + (1 / 6) * rhoIn * uIn;
     }
 
-    // 2. Collision & Streaming with half-way bounce-back on solid cells
+    // 2. Collision & Streaming with half-way bounce-back on solid cells.
+    // Boundary populations at an open X edge come from the inlet/outlet
+    // conditions, not a second writer in the same streaming slot.
+    fNext.fill(0);
     let dragStep = 0;
     let liftStep = 0;
     for (let y = 0; y < ny; y++) {
@@ -553,7 +556,8 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
           const fPost = f[o + q] + omega * (feq - f[o + q]);
 
           const nxPos = x + D2Q9_EX[q];
-          const nyPos = y + D2Q9_EY[q];
+          const destY = y + D2Q9_EY[q];
+          const nyPos = channelWalls ? destY : (destY + ny) % ny;
           if (nxPos >= 0 && nxPos < nx && nyPos >= 0 && nyPos < ny) {
             const nb = nyPos * nx + nxPos;
             if (solid[nb]) {
@@ -566,8 +570,6 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
             } else {
               fNext[nb * 9 + q] = fPost;
             }
-          } else {
-            fNext[o + q] = fPost;
           }
         }
       }
@@ -644,6 +646,9 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
 /**
  * Generates a WebGPU WGSL compute shader for 2D D2Q9 BGK Lattice Boltzmann collide-and-stream.
  */
+/** Single closed-domain BGK step with reflected exterior and obstacle links.
+ * Not the CPU channel solver's open inlet/outlet boundary model.
+ */
 export function buildLbmCollideStreamWgsl(workgroupSizeX = 8, workgroupSizeY = 8): string {
   const wx = Math.max(1, Math.min(32, Math.floor(workgroupSizeX)));
   const wy = Math.max(1, Math.min(32, Math.floor(workgroupSizeY)));
@@ -702,7 +707,7 @@ fn lbm_d2q9_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         fOut[nb * 9u + q] = fPost;
       }
     } else {
-      fOut[base + q] = fPost;
+      fOut[base + OPP[q]] = fPost;
     }
   }
 }

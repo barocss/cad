@@ -150,3 +150,18 @@ test('#1572 a transient straddling source distributes energy in proportion to ov
   assert.ok(Math.abs(r.temperaturesC[1] / r.temperaturesC[2] - 2) < 1e-9);
   assert.equal(r.temperaturesC.filter(t => t > 0).length, 2);
 });
+
+test('#1572 open channel with periodic transverse boundaries preserves row symmetry', () => {
+  const nx = 24, ny = 9;
+  const r = solveLbmCfd2D({
+    nx, ny, channelWalls: false, inletVelocityLU: 0.05, viscosityLU: 0.04, steps: 200,
+  });
+  assert.ok(r.ux.every(Number.isFinite) && r.density.every(x => x > 0));
+  assert.ok(r.ux[12] > 0);
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      const i = y * nx + x;
+      assert.ok(Math.abs(r.ux[i] - r.ux[x]) < 1e-12 && Math.abs(r.uy[i]) < 1e-12);
+    }
+  }
+});
