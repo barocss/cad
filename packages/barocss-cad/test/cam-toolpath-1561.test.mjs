@@ -118,7 +118,7 @@ test('#1561 3-axis ball-nose surface lace finishing produces zero gouges on a cu
   assert.ok(sim.removedVolumeMM3 > 1000);
 });
 
-test('#1561 emitGCode outputs valid modal Fanuc and GRBL CNC programs', () => {
+test('#1561 emitGCode emits a bounded Fanuc and stock Grbl preview', () => {
   const tool = { number: 1, kind: 'flat-endmill', diameterMM: 6 };
   const params = { spindleRpm: 12000, feedRateMMPerMin: 800, safeZMM: 10, stepdownMM: 5 };
   const tp = generateProfileToolpath2D(tool, params, {
@@ -129,8 +129,8 @@ test('#1561 emitGCode outputs valid modal Fanuc and GRBL CNC programs', () => {
   });
 
   const grbl = emitGCode([tp], { programName: 'BRACKET_01', dialect: 'grbl' });
-  assert.ok(grbl.includes('G90 G21 G17'));
-  assert.ok(grbl.includes('T1 M6'));
+  assert.ok(grbl.includes('G90 G21 G17 G94'));
+  assert.doesNotMatch(grbl, /\bM0?6\b/);
   assert.ok(grbl.includes('S12000 M3'));
   assert.ok(grbl.includes('G0'));
   assert.ok(grbl.includes('G1'));
@@ -201,4 +201,30 @@ test('#1561 posted entry clears a synthetic fixture before lateral travel', () =
     assert.equal(collides(lift, positioned), false);
   }
   assert.throws(() => emitGCode([{ ...path, moves: path.moves.slice(2) }]), /finite rapid entry/);
+});
+
+test('#1561 stock Grbl preview resets inherited feed mode and refuses a tool change', () => {
+  const tool = { number: 2, kind: 'flat-endmill', diameterMM: 4 };
+  const params = { spindleRpm: 12000, feedRateMMPerMin: 800, safeZMM: 8, stepdownMM: 2 };
+  const path = generateProfileToolpath2D(tool, params, {
+    contour: rectPoly(0, 0, 20, 20), topZMM: 0, bottomZMM: -2, side: 'outside',
+  });
+  const options = { dialect: 'grbl', includeComments: false, lineNumbers: true };
+  // Minimal output audit for the two tagged v1.1h modal rules, not a controller emulator.
+  let feedMode = 'G93', motion = null, observedModalFeed = false;
+  for (const line of emitGCode([path, path], options).trim().split('\n')) {
+    const words = line.split(' ');
+    if (words.includes('G94')) feedMode = 'G94';
+    if (words.includes('G0')) motion = 'G0';
+    if (words.includes('G1')) motion = 'G1';
+    assert.ok(!words.some(w => w === 'M6' || w === 'M06'));
+    if (motion === 'G1' && words.some(w => /^[XYZ]/.test(w)) && !words.some(w => /^F/.test(w))) {
+      assert.equal(feedMode, 'G94');
+      observedModalFeed = true;
+    }
+  }
+  assert.ok(observedModalFeed);
+  for (const other of [{ ...tool, number: 3 }, { ...tool, diameterMM: 6 }]) {
+    assert.throws(() => emitGCode([path, { ...path, tool: other }], options), /one preinstalled tool/);
+  }
 });

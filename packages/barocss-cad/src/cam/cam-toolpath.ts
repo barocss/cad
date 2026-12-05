@@ -134,6 +134,7 @@ export interface CamCutSimulationResult {
 
 export interface CamGCodeOptions {
   readonly programName?: string;
+  /** Stock Grbl supports one preinstalled tool; no automatic tool-change command is emitted. */
   readonly dialect?: 'fanuc' | 'grbl';
   readonly lineNumbers?: boolean;
   readonly includeComments?: boolean;
@@ -721,6 +722,15 @@ export function emitGCode(
   options: CamGCodeOptions = {},
 ): string {
   const dialect = options.dialect ?? 'grbl';
+  if (dialect === 'grbl') {
+    const active = toolpaths.filter(tp => tp.moves.length > 0);
+    const tool = active[0]?.tool;
+    if (tool && active.some(({ tool: other }) =>
+      (other.number ?? 1) !== (tool.number ?? 1) || other.kind !== tool.kind
+      || other.diameterMM !== tool.diameterMM || (other.cornerRadiusMM ?? 0) !== (tool.cornerRadiusMM ?? 0)
+      || other.fluteLengthMM !== tool.fluteLengthMM
+    )) throw new RangeError('Stock Grbl preview requires one preinstalled tool; split programs by tool');
+  }
   const decimals = Math.max(1, Math.min(6, Math.floor(options.decimals ?? 3)));
   const useN = options.lineNumbers ?? false;
   const comments = options.includeComments ?? true;
@@ -740,7 +750,7 @@ export function emitGCode(
   if (comments) {
     lines.push(`(${options.programName ?? 'BAROCSS_CAM'} - ${dialect.toUpperCase()})`);
   }
-  push('G90 G21 G17');
+  push(dialect === 'grbl' ? 'G90 G21 G17 G94' : 'G90 G21 G17');
 
   let lastToolNum = -1;
   for (const tp of toolpaths) {
@@ -754,8 +764,8 @@ export function emitGCode(
     if (comments) {
       lines.push(`(OP: ${tp.operation}, T${tNum} ${tp.tool.kind} D${fmt(tp.tool.diameterMM)}mm)`);
     }
-    if (tNum !== lastToolNum) {
-      push(dialect === 'fanuc' ? `T${tNum} M06` : `T${tNum} M6`);
+    if (dialect === 'fanuc' && tNum !== lastToolNum) {
+      push(`T${tNum} M06`);
       lastToolNum = tNum;
     }
     push(`S${Math.round(tp.params.spindleRpm)} M3`);
