@@ -979,3 +979,20 @@ export {
   type NestedSheetSummary,
   type NestResult2D,
 } from './frame-sheet/sheet-nesting-relief.js';
+export {
+  evaluateTpmsField,
+  generateTpmsLatticeMesh,
+  analyzeAmPrintability,
+  build3mfModelXml,
+  build3mfPackageFiles,
+  type TpmsKind,
+  type TpmsSolidMode,
+  type TpmsLatticeSpec,
+  type IndexedTriangleMesh3D,
+  type TpmsLatticeResult,
+  type AmPrintabilityOptions,
+  type AmPrintabilityReport,
+  type ThreeMfObjectInput,
+  type ThreeMfBuildOptions,
+  type ThreeMfPackageFiles,
+} from './mesh/tpms-lattice-3mf.js';
