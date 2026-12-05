@@ -1101,3 +1101,15 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
+export {
+  recognizeDirectFeatures,
+  deleteFacesAndHeal,
+  resizeCylindricalFeature,
+  directMoveFaces,
+  type DirectFeatureKind,
+  type RecognizedDirectFeature,
+  type DirectFeatureRecognitionResult,
+  type DeleteFaceHealOptions,
+  type DirectMoveFaceSpec,
+  type DirectModelingResult,
+} from './features/direct-modeling.js';
