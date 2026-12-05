@@ -1,0 +1,783 @@
+// #1571: 3D Tolerance Stack-Up & Statistical Process Capability Engine
+// (Worst-Case, RSS / Modified RSS, 3D Sensitivity Jacobian, Seeded Monte Carlo, Cp/Cpk/Pp/Ppk & DPMO).
+
+export type Vec3 = readonly [number, number, number];
+
+export type ToleranceDistribution = 'normal' | 'uniform' | 'triangular';
+
+export type GdtToleranceKind =
+  | 'linear'
+  | 'angular'
+  | 'position'
+  | 'flatness'
+  | 'parallelism'
+  | 'perpendicularity'
+  | 'runout'
+  | 'profile';
+
+export interface ToleranceSpecLimits {
+  /** Lower Specification Limit (optional for one-sided upper spec). */
+  readonly lsl?: number;
+  /** Upper Specification Limit (optional for one-sided lower spec). */
+  readonly usl?: number;
+  /** Optional nominal target value. */
+  readonly target?: number;
+}
+
+export interface ToleranceContributor1D {
+  readonly id: string;
+  readonly name?: string;
+  /** Nominal dimension value (mm or rad). */
+  readonly nominal: number;
+  /** Positive tolerance (+tol >= 0). */
+  readonly plusTol: number;
+  /** Negative tolerance magnitude (-tol >= 0; e.g. 0.1 means nominal - 0.1). */
+  readonly minusTol: number;
+  /** Linear loop sensitivity coefficient (default: +1; use -1 for opposing dimensions). */
+  readonly sensitivity?: number;
+  /** Statistical distribution model (default: 'normal'). */
+  readonly distribution?: ToleranceDistribution;
+  /** Assumed process capability Cp for normal distribution (default: 1.0 -> 3 sigma = halfTol). */
+  readonly processCp?: number;
+  /** Optional systematic mean shift from tolerance midpoint. */
+  readonly meanShift?: number;
+  /** Optional GD&T classification for reporting. */
+  readonly gdtKind?: GdtToleranceKind;
+}
+
+export interface ToleranceVariable3D {
+  readonly id: string;
+  readonly name?: string;
+  readonly nominal: number;
+  readonly plusTol: number;
+  readonly minusTol: number;
+  readonly distribution?: ToleranceDistribution;
+  readonly processCp?: number;
+  readonly meanShift?: number;
+  readonly gdtKind?: GdtToleranceKind;
+}
+
+export interface StackUpOptions {
+  readonly spec?: ToleranceSpecLimits;
+  /** Number of Monte Carlo trials (default: 10000; set 0 to skip simulation). */
+  readonly samples?: number;
+  /** Deterministic PRNG seed for reproducible Monte Carlo results (default: 0x51a7c0de). */
+  readonly seed?: number;
+  /** Bender / Modified RSS inflation factor (default: 1.5). */
+  readonly modifiedRssFactor?: number;
+  /** Number of histogram bins for Monte Carlo output (default: 20). */
+  readonly histogramBins?: number;
+  /** Central-difference step for 3D Jacobian sensitivity (default: 1e-5). */
+  readonly sensitivityStep?: number;
+}
+
+export interface ContributorSensitivityReport {
+  readonly id: string;
+  readonly name: string;
+  readonly gdtKind: GdtToleranceKind;
+  readonly nominal: number;
+  readonly mean: number;
+  readonly halfTol: number;
+  readonly sigma: number;
+  readonly sensitivity: number;
+  readonly worstCaseContribution: number;
+  readonly varianceContribution: number;
+  /** Percentage of total analytical RSS variance [0..100]. */
+  readonly percentContribution: number;
+}
+
+export interface ProcessCapabilityReport {
+  readonly cp: number | null;
+  readonly cpk: number | null;
+  readonly cpl: number | null;
+  readonly cpu: number | null;
+  readonly sigmaLevel: number | null;
+  readonly yieldRate: number;
+  readonly defectRatePPM: number;
+  readonly outOfSpecLowRate: number;
+  readonly outOfSpecHighRate: number;
+  readonly passesSpec: boolean;
+}
+
+export interface HistogramBin {
+  readonly min: number;
+  readonly max: number;
+  readonly count: number;
+  readonly frequency: number;
+}
+
+export interface MonteCarloReport {
+  readonly sampleCount: number;
+  readonly seed: number;
+  readonly mean: number;
+  readonly stdDev: number;
+  readonly min: number;
+  readonly max: number;
+  readonly percentiles: {
+    readonly p00135: number;
+    readonly p01: number;
+    readonly p05: number;
+    readonly p50: number;
+    readonly p95: number;
+    readonly p99: number;
+    readonly p99865: number;
+  };
+  readonly empiricalYieldRate: number;
+  readonly empiricalDefectRatePPM: number;
+  readonly pp: number | null;
+  readonly ppk: number | null;
+  readonly histogram: readonly HistogramBin[];
+}
+
+export interface ToleranceStackUpResult {
+  readonly nominal: number;
+  readonly mean: number;
+  readonly worstCase: {
+    readonly min: number;
+    readonly max: number;
+    readonly halfBand: number;
+    readonly passesSpec: boolean;
+  };
+  readonly rss: {
+    readonly sigma: number;
+    readonly threeSigmaHalfBand: number;
+    readonly min3Sigma: number;
+    readonly max3Sigma: number;
+    readonly modifiedRssFactor: number;
+    readonly modifiedHalfBand: number;
+    readonly modifiedMin: number;
+    readonly modifiedMax: number;
+    readonly capability: ProcessCapabilityReport;
+  };
+  readonly monteCarlo: MonteCarloReport | null;
+  /** Contributors sorted descending by percentContribution (Pareto sensitivity ranking). */
+  readonly contributors: readonly ContributorSensitivityReport[];
+}
+
+export interface ChainLink3D {
+  readonly id: string;
+  /** Nominal translation [dx, dy, dz] in local link frame (mm). */
+  readonly translation: Vec3;
+  /** Optional symmetric or asymmetric tolerances per axis: [plus, minus] in mm. */
+  readonly translationTol?: {
+    readonly x?: readonly [number, number];
+    readonly y?: readonly [number, number];
+    readonly z?: readonly [number, number];
+  };
+  /** Optional nominal Euler XYZ rotation [rx, ry, rz] in radians. */
+  readonly rotationRad?: Vec3;
+  /** Optional angular tolerances per axis: [plus, minus] in radians. */
+  readonly rotationTolRad?: {
+    readonly x?: readonly [number, number];
+    readonly y?: readonly [number, number];
+    readonly z?: readonly [number, number];
+  };
+  readonly distribution?: ToleranceDistribution;
+  readonly processCp?: number;
+}
+
+export interface ChainStackUp3DInput {
+  readonly links: readonly ChainLink3D[];
+  /** Optional measurement projection axis (unit vector). If omitted, measures Euclidean 3D distance from origin. */
+  readonly measureAxis?: Vec3;
+  /** Optional reference target point; if provided, measures distance/projection from targetPoint to chain tip. */
+  readonly referencePoint?: Vec3;
+}
+
+// ---- Math & Statistics Helpers ----
+
+/** High-accuracy erf(x) (Abramowitz & Stegun 7.1.26, max error < 1.5e-7). */
+function erfApprox(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * ax);
+  const poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
+  return sign * (1 - poly * Math.exp(-ax * ax));
+}
+
+/** Standard normal CDF Phi(z). */
+export function normalCdf(z: number): number {
+  return 0.5 * (1 + erfApprox(z / Math.SQRT2));
+}
+
+/** Deterministic Mulberry32 PRNG returning numbers in [0, 1). */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function sampleStandardNormal(rng: () => number): number {
+  let u1 = rng();
+  while (u1 <= 1e-12) u1 = rng();
+  const u2 = rng();
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+}
+
+interface NormalizedVariable {
+  readonly id: string;
+  readonly name: string;
+  readonly gdtKind: GdtToleranceKind;
+  readonly nominal: number;
+  readonly minVal: number;
+  readonly maxVal: number;
+  readonly midpoint: number;
+  readonly mean: number;
+  readonly halfTol: number;
+  readonly sigma: number;
+  readonly distribution: ToleranceDistribution;
+}
+
+function normalizeVariable(v: ToleranceVariable3D): NormalizedVariable {
+  const plus = Math.max(0, v.plusTol);
+  const minus = Math.max(0, v.minusTol);
+  const minVal = v.nominal - minus;
+  const maxVal = v.nominal + plus;
+  const midpoint = 0.5 * (minVal + maxVal);
+  const halfTol = 0.5 * (plus + minus);
+  const mean = midpoint + (v.meanShift ?? 0);
+  const distribution: ToleranceDistribution = v.distribution ?? 'normal';
+  const cp = Math.max(1e-6, v.processCp ?? 1.0);
+
+  let sigma: number;
+  if (halfTol <= 0) {
+    sigma = 0;
+  } else if (distribution === 'uniform') {
+    sigma = halfTol / Math.sqrt(3);
+  } else if (distribution === 'triangular') {
+    sigma = halfTol / Math.sqrt(6);
+  } else {
+    // Normal: halfTol = 3 * Cp * sigma
+    sigma = halfTol / (3 * cp);
+  }
+
+  return {
+    id: v.id,
+    name: v.name ?? v.id,
+    gdtKind: v.gdtKind ?? 'linear',
+    nominal: v.nominal,
+    minVal,
+    maxVal,
+    midpoint,
+    mean,
+    halfTol,
+    sigma,
+    distribution,
+  };
+}
+
+function sampleVariable(v: NormalizedVariable, rng: () => number): number {
+  if (v.halfTol <= 0) return v.mean;
+  switch (v.distribution) {
+    case 'uniform':
+      return v.mean + (rng() * 2 - 1) * v.halfTol;
+    case 'triangular': {
+      // Symmetric triangular distribution over [-halfTol, +halfTol] via sum of two uniforms.
+      return v.mean + (rng() + rng() - 1) * v.halfTol;
+    }
+    case 'normal':
+    default:
+      return v.mean + sampleStandardNormal(rng) * v.sigma;
+  }
+}
+
+/**
+ * Computes analytical process capability indices (Cp, Cpk, Cpl, Cpu, sigma level, yield, DPMO)
+ * for a normal distribution with `mean` and `stdDev` against `spec` limits.
+ */
+export function computeProcessCapability(
+  mean: number,
+  stdDev: number,
+  spec?: ToleranceSpecLimits,
+): ProcessCapabilityReport {
+  const hasLsl = spec?.lsl !== undefined && Number.isFinite(spec.lsl);
+  const hasUsl = spec?.usl !== undefined && Number.isFinite(spec.usl);
+  const lsl = hasLsl ? spec!.lsl! : -Infinity;
+  const usl = hasUsl ? spec!.usl! : Infinity;
+
+  if (!hasLsl && !hasUsl) {
+    return {
+      cp: null,
+      cpk: null,
+      cpl: null,
+      cpu: null,
+      sigmaLevel: null,
+      yieldRate: 1,
+      defectRatePPM: 0,
+      outOfSpecLowRate: 0,
+      outOfSpecHighRate: 0,
+      passesSpec: true,
+    };
+  }
+
+  if (stdDev <= 1e-15) {
+    const lowFail = hasLsl && mean < lsl ? 1 : 0;
+    const highFail = hasUsl && mean > usl ? 1 : 0;
+    const ok = lowFail === 0 && highFail === 0;
+    return {
+      cp: hasLsl && hasUsl ? Infinity : null,
+      cpk: ok ? Infinity : -Infinity,
+      cpl: hasLsl ? (mean >= lsl ? Infinity : -Infinity) : null,
+      cpu: hasUsl ? (mean <= usl ? Infinity : -Infinity) : null,
+      sigmaLevel: ok ? Infinity : 0,
+      yieldRate: ok ? 1 : 0,
+      defectRatePPM: ok ? 0 : 1_000_000,
+      outOfSpecLowRate: lowFail,
+      outOfSpecHighRate: highFail,
+      passesSpec: ok,
+    };
+  }
+
+  const cpl = hasLsl ? (mean - lsl) / (3 * stdDev) : null;
+  const cpu = hasUsl ? (usl - mean) / (3 * stdDev) : null;
+  const cp = hasLsl && hasUsl ? (usl - lsl) / (6 * stdDev) : null;
+  const cpk = cpl !== null && cpu !== null ? Math.min(cpl, cpu) : (cpl ?? cpu);
+  const sigmaLevel = cpk !== null ? 3 * cpk : null;
+
+  const outLow = hasLsl ? normalCdf((lsl - mean) / stdDev) : 0;
+  const outHigh = hasUsl ? 1 - normalCdf((usl - mean) / stdDev) : 0;
+  const defectRate = Math.min(1, Math.max(0, outLow + outHigh));
+  const yieldRate = Math.max(0, 1 - defectRate);
+
+  return {
+    cp,
+    cpk,
+    cpl,
+    cpu,
+    sigmaLevel,
+    yieldRate,
+    defectRatePPM: defectRate * 1_000_000,
+    outOfSpecLowRate: outLow,
+    outOfSpecHighRate: outHigh,
+    passesSpec: (cpk ?? 0) >= 1.0,
+  };
+}
+
+function buildMonteCarloReport(
+  values: Float64Array,
+  seed: number,
+  spec: ToleranceSpecLimits | undefined,
+  binCount: number,
+): MonteCarloReport {
+  const n = values.length;
+  let sum = 0;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  let oosCount = 0;
+  const hasLsl = spec?.lsl !== undefined && Number.isFinite(spec.lsl);
+  const hasUsl = spec?.usl !== undefined && Number.isFinite(spec.usl);
+  const lsl = hasLsl ? spec!.lsl! : -Infinity;
+  const usl = hasUsl ? spec!.usl! : Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const v = values[i];
+    sum += v;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+    if (v < lsl || v > usl) oosCount++;
+  }
+  const mean = sum / n;
+  let varSum = 0;
+  for (let i = 0; i < n; i++) {
+    const d = values[i] - mean;
+    varSum += d * d;
+  }
+  const stdDev = n > 1 ? Math.sqrt(varSum / (n - 1)) : 0;
+
+  const sorted = Float64Array.from(values).sort();
+  const pct = (p: number): number => {
+    const idx = Math.max(0, Math.min(n - 1, Math.floor(p * (n - 1))));
+    return sorted[idx];
+  };
+
+  const bins = Math.max(4, Math.floor(binCount));
+  const span = maxV - minV;
+  const histogram: HistogramBin[] = [];
+  if (span <= 1e-15) {
+    histogram.push({ min: minV, max: maxV, count: n, frequency: 1 });
+  } else {
+    const counts = new Int32Array(bins);
+    const width = span / bins;
+    for (let i = 0; i < n; i++) {
+      const b = Math.min(bins - 1, Math.max(0, Math.floor((values[i] - minV) / width)));
+      counts[b]++;
+    }
+    for (let b = 0; b < bins; b++) {
+      histogram.push({
+        min: minV + b * width,
+        max: minV + (b + 1) * width,
+        count: counts[b],
+        frequency: counts[b] / n,
+      });
+    }
+  }
+
+  const empiricalDefectRate = oosCount / n;
+  const cap = computeProcessCapability(mean, stdDev, spec);
+
+  return {
+    sampleCount: n,
+    seed,
+    mean,
+    stdDev,
+    min: minV,
+    max: maxV,
+    percentiles: {
+      p00135: pct(0.00135),
+      p01: pct(0.01),
+      p05: pct(0.05),
+      p50: pct(0.5),
+      p95: pct(0.95),
+      p99: pct(0.99),
+      p99865: pct(0.99865),
+    },
+    empiricalYieldRate: 1 - empiricalDefectRate,
+    empiricalDefectRatePPM: empiricalDefectRate * 1_000_000,
+    pp: cap.cp,
+    ppk: cap.cpk,
+    histogram,
+  };
+}
+
+/**
+ * Performs a 1D linear tolerance stack-up analysis (Worst-Case, RSS, Modified RSS,
+ * Monte Carlo simulation, Cp/Cpk/DPMO, and Pareto variance contributor ranking).
+ */
+export function analyzeToleranceStackUp1D(
+  contributors: readonly ToleranceContributor1D[],
+  options: StackUpOptions = {},
+): ToleranceStackUpResult {
+  const vars = contributors.map(c => ({
+    norm: normalizeVariable(c),
+    sens: c.sensitivity ?? 1,
+  }));
+
+  let nominal = 0;
+  let mean = 0;
+  let wcMin = 0;
+  let wcMax = 0;
+  let totalVar = 0;
+
+  for (const { norm, sens } of vars) {
+    nominal += sens * norm.nominal;
+    mean += sens * norm.mean;
+    const vMin = sens >= 0 ? sens * norm.minVal : sens * norm.maxVal;
+    const vMax = sens >= 0 ? sens * norm.maxVal : sens * norm.minVal;
+    wcMin += vMin;
+    wcMax += vMax;
+    totalVar += (sens * norm.sigma) ** 2;
+  }
+
+  const sigma = Math.sqrt(totalVar);
+  const modFactor = Math.max(1.0, options.modifiedRssFactor ?? 1.5);
+  const threeSigmaHalfBand = 3 * sigma;
+  const modifiedHalfBand = modFactor * threeSigmaHalfBand;
+  const wcHalfBand = 0.5 * (wcMax - wcMin);
+
+  const spec = options.spec;
+  const wcPasses =
+    (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
+    && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
+
+  const capability = computeProcessCapability(mean, sigma, spec);
+
+  const sampleCount = options.samples ?? 10_000;
+  const seed = options.seed ?? 0x51a7c0de;
+  let monteCarlo: MonteCarloReport | null = null;
+  if (sampleCount > 0) {
+    const rng = mulberry32(seed);
+    const results = new Float64Array(sampleCount);
+    for (let s = 0; s < sampleCount; s++) {
+      let acc = 0;
+      for (let i = 0; i < vars.length; i++) {
+        acc += vars[i].sens * sampleVariable(vars[i].norm, rng);
+      }
+      results[s] = acc;
+    }
+    monteCarlo = buildMonteCarloReport(results, seed, spec, options.histogramBins ?? 20);
+  }
+
+  const reports: ContributorSensitivityReport[] = vars.map(({ norm, sens }) => {
+    const varContrib = (sens * norm.sigma) ** 2;
+    return {
+      id: norm.id,
+      name: norm.name,
+      gdtKind: norm.gdtKind,
+      nominal: norm.nominal,
+      mean: norm.mean,
+      halfTol: norm.halfTol,
+      sigma: norm.sigma,
+      sensitivity: sens,
+      worstCaseContribution: Math.abs(sens) * norm.halfTol,
+      varianceContribution: varContrib,
+      percentContribution: totalVar > 1e-30 ? (varContrib / totalVar) * 100 : 0,
+    };
+  });
+  reports.sort((a, b) => b.percentContribution - a.percentContribution || b.worstCaseContribution - a.worstCaseContribution);
+
+  return {
+    nominal,
+    mean,
+    worstCase: {
+      min: wcMin,
+      max: wcMax,
+      halfBand: wcHalfBand,
+      passesSpec: wcPasses,
+    },
+    rss: {
+      sigma,
+      threeSigmaHalfBand,
+      min3Sigma: mean - threeSigmaHalfBand,
+      max3Sigma: mean + threeSigmaHalfBand,
+      modifiedRssFactor: modFactor,
+      modifiedHalfBand,
+      modifiedMin: mean - modifiedHalfBand,
+      modifiedMax: mean + modifiedHalfBand,
+      capability,
+    },
+    monteCarlo,
+    contributors: reports,
+  };
+}
+
+/**
+ * Performs a general nonlinear / 3D tolerance stack-up analysis on an arbitrary
+ * measurement function `measure(values)` using central-difference Jacobian sensitivities,
+ * sensitivity-signed Worst-Case evaluation, analytical RSS / Modified RSS, and
+ * full nonlinear seeded Monte Carlo simulation.
+ */
+export function analyzeToleranceStackUp3D(
+  variables: readonly ToleranceVariable3D[],
+  measure: (values: Readonly<Record<string, number>>) => number,
+  options: StackUpOptions = {},
+): ToleranceStackUpResult {
+  const norms = variables.map(normalizeVariable);
+  const nomMap: Record<string, number> = {};
+  const meanMap: Record<string, number> = {};
+  for (const v of norms) {
+    nomMap[v.id] = v.nominal;
+    meanMap[v.id] = v.mean;
+  }
+
+  const nominal = measure(nomMap);
+  const meanAtCenter = measure(meanMap);
+  const eps = Math.max(1e-9, options.sensitivityStep ?? 1e-5);
+
+  const sensitivities: number[] = [];
+  const workMap: Record<string, number> = { ...meanMap };
+  for (const v of norms) {
+    const base = meanMap[v.id];
+    const h = Math.max(eps, v.halfTol * 1e-3);
+    workMap[v.id] = base + h;
+    const fPlus = measure(workMap);
+    workMap[v.id] = base - h;
+    const fMinus = measure(workMap);
+    workMap[v.id] = base;
+    sensitivities.push((fPlus - fMinus) / (2 * h));
+  }
+
+  // Sensitivity-signed nonlinear worst-case endpoints
+  const wcMinMap: Record<string, number> = {};
+  const wcMaxMap: Record<string, number> = {};
+  let totalVar = 0;
+  for (let i = 0; i < norms.length; i++) {
+    const v = norms[i];
+    const s = sensitivities[i];
+    wcMinMap[v.id] = s >= 0 ? v.minVal : v.maxVal;
+    wcMaxMap[v.id] = s >= 0 ? v.maxVal : v.minVal;
+    totalVar += (s * v.sigma) ** 2;
+  }
+  const fWcLow = measure(wcMinMap);
+  const fWcHigh = measure(wcMaxMap);
+  const wcMin = Math.min(fWcLow, fWcHigh);
+  const wcMax = Math.max(fWcLow, fWcHigh);
+  const wcHalfBand = 0.5 * (wcMax - wcMin);
+
+  const sigma = Math.sqrt(totalVar);
+  const modFactor = Math.max(1.0, options.modifiedRssFactor ?? 1.5);
+  const threeSigmaHalfBand = 3 * sigma;
+  const modifiedHalfBand = modFactor * threeSigmaHalfBand;
+
+  const spec = options.spec;
+  const wcPasses =
+    (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
+    && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
+
+  const capability = computeProcessCapability(meanAtCenter, sigma, spec);
+
+  const sampleCount = options.samples ?? 10_000;
+  const seed = options.seed ?? 0x51a7c0de;
+  let monteCarlo: MonteCarloReport | null = null;
+  if (sampleCount > 0) {
+    const rng = mulberry32(seed);
+    const results = new Float64Array(sampleCount);
+    const sampleMap: Record<string, number> = {};
+    for (let s = 0; s < sampleCount; s++) {
+      for (let i = 0; i < norms.length; i++) {
+        sampleMap[norms[i].id] = sampleVariable(norms[i], rng);
+      }
+      results[s] = measure(sampleMap);
+    }
+    monteCarlo = buildMonteCarloReport(results, seed, spec, options.histogramBins ?? 20);
+  }
+
+  const reports: ContributorSensitivityReport[] = norms.map((v, i) => {
+    const s = sensitivities[i];
+    const varContrib = (s * v.sigma) ** 2;
+    return {
+      id: v.id,
+      name: v.name,
+      gdtKind: v.gdtKind,
+      nominal: v.nominal,
+      mean: v.mean,
+      halfTol: v.halfTol,
+      sigma: v.sigma,
+      sensitivity: s,
+      worstCaseContribution: Math.abs(s) * v.halfTol,
+      varianceContribution: varContrib,
+      percentContribution: totalVar > 1e-30 ? (varContrib / totalVar) * 100 : 0,
+    };
+  });
+  reports.sort((a, b) => b.percentContribution - a.percentContribution || b.worstCaseContribution - a.worstCaseContribution);
+
+  return {
+    nominal,
+    mean: meanAtCenter,
+    worstCase: {
+      min: wcMin,
+      max: wcMax,
+      halfBand: wcHalfBand,
+      passesSpec: wcPasses,
+    },
+    rss: {
+      sigma,
+      threeSigmaHalfBand,
+      min3Sigma: meanAtCenter - threeSigmaHalfBand,
+      max3Sigma: meanAtCenter + threeSigmaHalfBand,
+      modifiedRssFactor: modFactor,
+      modifiedHalfBand,
+      modifiedMin: meanAtCenter - modifiedHalfBand,
+      modifiedMax: meanAtCenter + modifiedHalfBand,
+      capability,
+    },
+    monteCarlo,
+    contributors: reports,
+  };
+}
+
+// ---- 3D Rigid Kinematic Chain Stack-Up Helper ----
+
+function mulMat3(a: readonly number[], b: readonly number[]): number[] {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function eulerXyzToMat3(rx: number, ry: number, rz: number): number[] {
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  return [
+    cy * cz, cz * sx * sy - cx * sz, cx * cz * sy + sx * sz,
+    cy * sz, cx * cz + sx * sy * sz, cx * sy * sz - cz * sx,
+    -sy, cy * sx, cx * cy,
+  ];
+}
+
+/**
+ * Evaluates a 3D tolerance chain of rigid links (translations + Euler XYZ rotations),
+ * automatically creating tolerance variables for all non-zero linear and angular tolerances
+ * and running full 3D Jacobian sensitivity + Monte Carlo stack-up analysis.
+ */
+export function analyzeKinematicChainStackUp3D(
+  input: ChainStackUp3DInput,
+  options: StackUpOptions = {},
+): ToleranceStackUpResult {
+  const variables: ToleranceVariable3D[] = [];
+  const axes = ['x', 'y', 'z'] as const;
+
+  for (const link of input.links) {
+    const dist = link.distribution ?? 'normal';
+    const cp = link.processCp ?? 1.0;
+    for (let ai = 0; ai < 3; ai++) {
+      const ax = axes[ai];
+      const tTol = link.translationTol?.[ax];
+      if (tTol && (tTol[0] > 0 || tTol[1] > 0)) {
+        variables.push({
+          id: `${link.id}.t${ax}`,
+          name: `${link.id} translation ${ax.toUpperCase()}`,
+          nominal: link.translation[ai],
+          plusTol: tTol[0],
+          minusTol: tTol[1],
+          distribution: dist,
+          processCp: cp,
+          gdtKind: 'linear',
+        });
+      }
+      const rTol = link.rotationTolRad?.[ax];
+      if (rTol && (rTol[0] > 0 || rTol[1] > 0)) {
+        variables.push({
+          id: `${link.id}.r${ax}`,
+          name: `${link.id} rotation ${ax.toUpperCase()}`,
+          nominal: link.rotationRad?.[ai] ?? 0,
+          plusTol: rTol[0],
+          minusTol: rTol[1],
+          distribution: dist,
+          processCp: cp,
+          gdtKind: 'angular',
+        });
+      }
+    }
+  }
+
+  let unitAxis: Vec3 | null = null;
+  if (input.measureAxis) {
+    const len = Math.hypot(input.measureAxis[0], input.measureAxis[1], input.measureAxis[2]);
+    if (len > 1e-12) {
+      unitAxis = [input.measureAxis[0] / len, input.measureAxis[1] / len, input.measureAxis[2] / len];
+    }
+  }
+  const refPt: Vec3 = input.referencePoint ?? [0, 0, 0];
+
+  const measure = (vals: Readonly<Record<string, number>>): number => {
+    let px = 0, py = 0, pz = 0;
+    let R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    for (const link of input.links) {
+      const dx = vals[`${link.id}.tx`] ?? link.translation[0];
+      const dy = vals[`${link.id}.ty`] ?? link.translation[1];
+      const dz = vals[`${link.id}.tz`] ?? link.translation[2];
+      // Transform translation by current accumulated frame R
+      px += R[0] * dx + R[1] * dy + R[2] * dz;
+      py += R[3] * dx + R[4] * dy + R[5] * dz;
+      pz += R[6] * dx + R[7] * dy + R[8] * dz;
+
+      const rx = vals[`${link.id}.rx`] ?? link.rotationRad?.[0] ?? 0;
+      const ry = vals[`${link.id}.ry`] ?? link.rotationRad?.[1] ?? 0;
+      const rz = vals[`${link.id}.rz`] ?? link.rotationRad?.[2] ?? 0;
+      if (rx !== 0 || ry !== 0 || rz !== 0) {
+        R = mulMat3(R, eulerXyzToMat3(rx, ry, rz));
+      }
+    }
+    const vx = px - refPt[0];
+    const vy = py - refPt[1];
+    const vz = pz - refPt[2];
+    if (unitAxis) {
+      return vx * unitAxis[0] + vy * unitAxis[1] + vz * unitAxis[2];
+    }
+    return Math.hypot(vx, vy, vz);
+  };
+
+  return analyzeToleranceStackUp3D(variables, measure, options);
+}
