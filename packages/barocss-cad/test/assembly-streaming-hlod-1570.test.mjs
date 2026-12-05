@@ -1,0 +1,173 @@
+// #1570: 10,000+ Part Large Assembly Out-of-Core Streaming, SAH-BVH HLOD Cut & LRU Cache tests.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildAssemblyHlodTree,
+  evaluateAssemblyStreamingFrame,
+  AssemblyStreamingCache,
+  raycastAssemblyHlod,
+  queryAssemblyBox,
+} from '../dist/index.js';
+
+/** Generates a synthetic 12,000-part 3D factory/machine assembly with 24 shared part prototypes. */
+function makeLargeAssembly(nx = 30, ny = 20, nz = 20) {
+  const definitions = Array.from({ length: 24 }, (_, d) => ({
+    definitionId: `proto_${d}`,
+    lod0Triangles: 200 + d * 80,
+    lod0Bytes: 16_384 + d * 4096,
+  }));
+
+  const instances = [];
+  let idx = 0;
+  for (let ix = 0; ix < nx; ix++) {
+    for (let iy = 0; iy < ny; iy++) {
+      for (let iz = 0; iz < nz; iz++) {
+        const cx = ix * 120;
+        const cy = iy * 120;
+        const cz = iz * 120;
+        const half = 12 + ((idx * 7) % 18); // 24..60 mm part sizes
+        instances.push({
+          instanceId: `part_${idx}`,
+          definitionId: `proto_${idx % definitions.length}`,
+          bounds: [cx - half, cy - half, cz - half, cx + half, cy + half, cz + half],
+          category: idx % 5 === 0 ? 'fastener' : 'structural',
+        });
+        idx++;
+      }
+    }
+  }
+  return { definitions, instances };
+}
+
+test('#1570 buildAssemblyHlodTree builds SAH-BVH over 12,000 instanced parts rapidly with valid bounds', () => {
+  const { definitions, instances } = makeLargeAssembly(30, 20, 20); // 12,000 parts!
+  assert.equal(instances.length, 12_000);
+
+  const t0 = performance.now();
+  const tree = buildAssemblyHlodTree(definitions, instances, { maxLeafSize: 8, sahBins: 12 });
+  const buildMs = performance.now() - t0;
+
+  assert.equal(tree.stats.instanceCount, 12_000);
+  assert.equal(tree.stats.uniqueDefinitionCount, 24);
+  assert.equal(tree.stats.instancingRatio, 500);
+  assert.ok(tree.stats.nodeCount > 1000);
+  assert.ok(tree.stats.maxDepth <= 32);
+  assert.ok(buildMs < 2000, `12,000-part SAH-BVH build took ${buildMs.toFixed(1)} ms`);
+
+  // Root bounds enclose every single instance
+  const rb = tree.totalBounds;
+  assert.ok(rb[0] < 0 && rb[3] > 29 * 120);
+  assert.ok(rb[1] < 0 && rb[4] > 19 * 120);
+  assert.ok(rb[2] < 0 && rb[5] > 19 * 120);
+});
+
+test('#1570 evaluateAssemblyStreamingFrame culls frustum, collapses distant HLOD clusters, and honors triangle budget', () => {
+  const { definitions, instances } = makeLargeAssembly(30, 20, 20); // 12,000 parts
+  const tree = buildAssemblyHlodTree(definitions, instances, { maxLeafSize: 8 });
+
+  // 1. Far overview camera looking at the assembly center: HLOD clusters collapse distant subtrees dramatically!
+  const farCam = {
+    eye: [-6000, -6000, 5000],
+    target: [1800, 1200, 1200],
+    fovYDeg: 45,
+    aspect: 16 / 9,
+    viewportHeightPx: 1080,
+  };
+  const farFrame = evaluateAssemblyStreamingFrame(tree, farCam, {
+    hlodPixelErrorThreshold: 4.0,
+    minInstancePixels: 1.5,
+    enableHlodClusters: true,
+  });
+
+  // All 12,000 instances are accounted for (culled + collapsed + rendered)
+  const accounted =
+    farFrame.stats.frustumCulledInstances +
+    farFrame.stats.subPixelCulledInstances +
+    farFrame.stats.hlodCollapsedInstances +
+    farFrame.stats.renderedIndividualInstances;
+  assert.equal(accounted, 12_000);
+  assert.ok(farFrame.hlodClusters.length > 0, 'distant view should activate HLOD cluster proxies');
+  assert.ok(farFrame.stats.hlodCollapsedInstances > 5000, `expected > 5000 HLOD-collapsed parts, got ${farFrame.stats.hlodCollapsedInstances}`);
+  assert.ok(farFrame.stats.triangleReductionRatio > 0.85, `expected > 85% triangle reduction, got ${(farFrame.stats.triangleReductionRatio * 100).toFixed(1)}%`);
+  assert.ok(farFrame.stats.drawCallCount < 400, `instancing + HLOD should keep draw calls compact (got ${farFrame.stats.drawCallCount})`);
+
+  // 2. Close-up inspection camera inside assembly center looking +X: > 60% behind/outside frustum + LOD0 near parts + triangle budget enforcement
+  const closeCam = {
+    eye: [1800, 1200, 1200],
+    target: [2400, 1200, 1200],
+    fovYDeg: 45,
+    aspect: 16 / 9,
+    viewportHeightPx: 1080,
+  };
+  const budgeted = evaluateAssemblyStreamingFrame(tree, closeCam, {
+    maxFrameTriangles: 250_000,
+  });
+  assert.ok(budgeted.stats.frustumCulledInstances > 6000, `close camera should frustum-cull > 50% of assembly (got ${budgeted.stats.frustumCulledInstances})`);
+  assert.ok(budgeted.stats.renderedTriangles <= 250_000, `triangle budget respected (${budgeted.stats.renderedTriangles} <= 250000)`);
+  assert.ok(budgeted.visibleInstances.some(v => v.lodLevel === 0), 'nearest parts render at full LOD0');
+});
+
+test('#1570 AssemblyStreamingCache enforces strict byte budget with LRU eviction, coarse-LOD fallback, and pinned parts', () => {
+  const { definitions, instances } = makeLargeAssembly(10, 10, 10); // 1,000 parts
+  const tree = buildAssemblyHlodTree(definitions, instances);
+
+  // Tight 200 KiB budget to exercise streaming, coarse fallback, pinning, and LRU eviction
+  const cache = new AssemblyStreamingCache({
+    memoryBudgetBytes: 200 * 1024,
+    maxRequestsPerFrame: 8,
+  });
+
+  // Pre-seed coarse LOD2 chunks for proto_0..proto_5 so fallback rendering works immediately
+  for (let d = 0; d < 6; d++) {
+    cache.commitLoadedChunk(`proto_${d}`, 2, 4096, 40);
+  }
+  // Pin proto_0 (e.g. currently selected/edited part) so it is never evicted
+  cache.pinDefinition('proto_0');
+
+  const cam = {
+    eye: [-80, -80, 80],
+    target: [300, 300, 300],
+    fovYDeg: 45,
+    aspect: 16 / 9,
+    viewportHeightPx: 1080,
+  };
+  const frame = evaluateAssemblyStreamingFrame(tree, cam, { enableHlodClusters: false });
+  const plan1 = cache.planStreamingStep(frame);
+  assert.ok(plan1.requestsToLoad.length > 0 && plan1.requestsToLoad.length <= 8);
+  assert.ok(plan1.fallbackRenderCount > 0, 'pre-seeded LOD2 chunks should provide coarse fallback while LOD0/1 stream in');
+
+  // Stream in chunks across multiple frames and push cache past 200 KiB to trigger LRU eviction
+  for (let step = 0; step < 6; step++) {
+    const plan = cache.planStreamingStep(frame);
+    for (const req of plan.requestsToLoad) {
+      cache.commitLoadedChunk(req.definitionId, req.lodLevel, req.estimatedBytes, req.estimatedTriangles);
+    }
+  }
+
+  // Force extra cold chunks to guarantee eviction pressure
+  for (let k = 0; k < 12; k++) {
+    cache.commitLoadedChunk(`cold_asset_${k}`, 0, 32_768, 500);
+  }
+
+  const stats = cache.getStats();
+  assert.ok(stats.usedBytes <= stats.budgetBytes, `cache stayed within byte budget (${stats.usedBytes} <= ${stats.budgetBytes})`);
+  assert.ok(stats.evictionCount > 0, 'cold unpinned chunks were evicted by LRU');
+  assert.equal(cache.hasChunk('proto_0', 2), true, 'pinned definition proto_0 survived eviction pressure');
+});
+
+test('#1570 raycastAssemblyHlod and queryAssemblyBox perform exact O(log N) picking and section-box queries', () => {
+  const { definitions, instances } = makeLargeAssembly(20, 20, 20); // 8,000 parts
+  const tree = buildAssemblyHlodTree(definitions, instances);
+
+  // Ray straight along +X through row (y=240, z=360) hits all 20 parts along ix = 0..19 in ascending distance order!
+  const hits = raycastAssemblyHlod(tree, [-200, 240, 360], [1, 0, 0]);
+  assert.equal(hits.length, 20, `expected 20 hits along row, got ${hits.length}`);
+  for (let i = 1; i < hits.length; i++) {
+    assert.ok(hits[i].tEnter >= hits[i - 1].tEnter, 'raycast hits must be sorted nearest-first');
+  }
+  assert.ok(Math.abs(hits[0].distanceMM - (200 - (tree.instances[hits[0].instanceIndex].bounds[3] - 0))) < 50);
+
+  // 3D Section-box query covering a 3 x 3 x 3 sub-block of parts (ix in [2..4], iy in [3..5], iz in [1..3])
+  const boxHits = queryAssemblyBox(tree, [210, 330, 90, 510, 630, 390]);
+  assert.equal(boxHits.length, 27, `expected 3x3x3 = 27 parts in section box, got ${boxHits.length}`);
+});

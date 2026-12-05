@@ -948,7 +948,7 @@ export {
   analyzeToleranceStackUp1D,
   analyzeToleranceStackUp3D,
   analyzeKinematicChainStackUp3D,
-  type ToleranceVec3,
+  type Vec3,
   type ToleranceDistribution,
   type GdtToleranceKind,
   type ToleranceSpecLimits,
@@ -963,7 +963,6 @@ export {
   type ChainLink3D,
   type ChainStackUp3DInput,
 } from './analysis/tolerance-stackup.js';
-
 export {
   recommendedCornerReliefSize,
   generateCornerRelief,
@@ -1101,7 +1100,6 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
-
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1129,7 +1127,6 @@ export {
   type DrawingSheetInput,
   type DrawingSheetResult,
 } from './io/associative-drawing.js';
-
 export {
   recognizeDirectFeatures,
   deleteFacesAndHeal,
@@ -1142,7 +1139,6 @@ export {
   type DirectMoveFaceSpec,
   type DirectModelingResult,
 } from './features/direct-modeling.js';
-
 export {
   analyzeCurveContinuity,
   matchCurveContinuity,
@@ -1171,3 +1167,31 @@ export {
   type SurfaceFairingOptions,
   type SurfaceFairingResult,
 } from './nurbs/surfaces/class-a-surfacing.js';
+export {
+  buildAssemblyHlodTree,
+  evaluateAssemblyStreamingFrame,
+  AssemblyStreamingCache,
+  raycastAssemblyHlod,
+  queryAssemblyBox,
+  type StreamVec3,
+  type StreamAabb3,
+  type LodLevel,
+  type StreamingPartDefinition,
+  type StreamingInstanceSpec,
+  type HlodBuildOptions,
+  type HlodClusterProxy,
+  type AssemblyHlodNode,
+  type AssemblyHlodTree,
+  type ResolvedPartDefinition,
+  type StreamingCameraState,
+  type StreamingFrameOptions,
+  type VisibleInstanceEntry,
+  type VisibleHlodClusterEntry,
+  type InstancedDrawBatch,
+  type StreamingFrameResult,
+  type StreamingChunkRequest,
+  type StreamingCacheOptions,
+  type StreamingStepPlan,
+  type StreamingCacheStats,
+  type AssemblyRaycastHit,
+} from './document/assembly-streaming-hlod.js';
