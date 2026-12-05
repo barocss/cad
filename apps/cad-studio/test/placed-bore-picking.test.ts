@@ -34,7 +34,7 @@ test('admitted translated bore rejects false top and wall hits only strictly ins
   assert.equal(passesPlacedBore(body, top, [206, 106, 28], [.05, 0, -1]), true, 'oblique ray inside both rims');
 });
 
-test('blind bores, incomplete native rim evidence, and oblique placement retain the display hit', () => {
+test('blind bores and incomplete native rim evidence retain the display hit', () => {
   const blind = plate(3);
   assert.equal(passesPlacedBore(blind,topOf(blind),[206,106,32],[0,0,-1]),false);
   const unbound = structuredClone(plate());
@@ -42,7 +42,31 @@ test('blind bores, incomplete native rim evidence, and oblique placement retain 
   assert.ok(wall);
   unbound.mesh.edges = unbound.mesh.edges.filter(e=>e.nativeCircle?.centre[2]!==20);
   assert.equal(passesPlacedBore(unbound,wall.index,[206,106,32],[0,0,-1]),false);
-  const inclined = plate(undefined, [.2,0,0]);
-  assert.equal(inclined.boundsBasis,'display mesh');
-  assert.equal(passesPlacedBore(inclined,0,[206,106,32],[0,0,-1]),false);
+});
+
+test('a tilted occurrence proves the void in its original exact frame, leaving its world bounds unchanged', () => {
+  const body = plate(undefined, [30, 0, 0]);
+  assert.equal(body.boundsBasis, 'display mesh');
+  assert.equal(body.nativeBounds, undefined);
+  const c = Math.sqrt(3) / 2, s = .5;
+  type V = [number, number, number];
+  const worldVector = ([x, y, z]: V): V => [x, c*y-s*z, s*y+c*z];
+  const worldPoint = (v: V): V => {
+    const [x, y, z] = worldVector(v);
+    return [x+200, y+100, z+20];
+  };
+  const top = body.mesh.faces.find(f => f.exact?.kind === 'plane' && Math.abs(f.exact.n[2] - c) < 1e-12);
+  const wall = body.mesh.faces.find(f => f.nativeBoreDiameter === 4);
+  assert.ok(top && wall);
+  const o = worldPoint([7.997,6,12]), down = worldVector([0,0,-1]);
+  assert.equal(passesPlacedBore(body, top.index, o, down), true);
+  assert.equal(passesPlacedBore(body, wall.index, o, down), true);
+  assert.equal(passesPlacedBore(body, top.index, worldPoint([7.7,6,8]), worldVector([.08,0,-1])), false, 'hits the exit wall');
+  assert.equal(passesPlacedBore(body, top.index, worldPoint([8.007,6,12]), down), false);
+  const frame = body.nativeSourceFrame;
+  assert.ok(frame);
+  assert.equal(passesPlacedBore({ ...body, nativeSourceFrame: undefined }, top.index, o, down), false);
+  assert.equal(passesPlacedBore({ ...body, nativeSourceFrame: { ...frame, m: frame.m.map((v, i) => i < 3 ? -v : v) } }, top.index, o, down), false);
+  assert.equal(passesPlacedBore({ ...body, nativeSourceFrame: { ...frame, m: frame.m.map(v => v * 2) } }, top.index, o, down), false);
+  assert.equal(passesPlacedBore({ ...body, nativeSourceFrame: { ...frame, t: [201,100,20] } }, top.index, o, down), false);
 });
