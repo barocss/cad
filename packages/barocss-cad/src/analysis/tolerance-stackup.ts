@@ -1,7 +1,7 @@
 // #1571: 3D Tolerance Stack-Up & Statistical Process Capability Engine
 // (Worst-Case, RSS / Modified RSS, 3D Sensitivity Jacobian, Seeded Monte Carlo, Cp/Cpk/Pp/Ppk & DPMO).
 
-export type Vec3 = readonly [number, number, number];
+export type ToleranceVec3 = readonly [number, number, number];
 
 export type ToleranceDistribution = 'normal' | 'uniform' | 'triangular';
 
@@ -157,7 +157,7 @@ export interface ToleranceStackUpResult {
 export interface ChainLink3D {
   readonly id: string;
   /** Nominal translation [dx, dy, dz] in local link frame (mm). */
-  readonly translation: Vec3;
+  readonly translation: ToleranceVec3;
   /** Optional symmetric or asymmetric tolerances per axis: [plus, minus] in mm. */
   readonly translationTol?: {
     readonly x?: readonly [number, number];
@@ -165,7 +165,7 @@ export interface ChainLink3D {
     readonly z?: readonly [number, number];
   };
   /** Optional nominal Euler XYZ rotation [rx, ry, rz] in radians. */
-  readonly rotationRad?: Vec3;
+  readonly rotationRad?: ToleranceVec3;
   /** Optional angular tolerances per axis: [plus, minus] in radians. */
   readonly rotationTolRad?: {
     readonly x?: readonly [number, number];
@@ -179,9 +179,9 @@ export interface ChainLink3D {
 export interface ChainStackUp3DInput {
   readonly links: readonly ChainLink3D[];
   /** Optional measurement projection axis (unit vector). If omitted, measures Euclidean 3D distance from origin. */
-  readonly measureAxis?: Vec3;
+  readonly measureAxis?: ToleranceVec3;
   /** Optional reference target point; if provided, measures distance/projection from targetPoint to chain tip. */
-  readonly referencePoint?: Vec3;
+  readonly referencePoint?: ToleranceVec3;
 }
 
 // ---- Math & Statistics Helpers ----
@@ -742,14 +742,14 @@ export function analyzeKinematicChainStackUp3D(
     }
   }
 
-  let unitAxis: Vec3 | null = null;
+  let unitAxis: ToleranceVec3 | null = null;
   if (input.measureAxis) {
     const len = Math.hypot(input.measureAxis[0], input.measureAxis[1], input.measureAxis[2]);
     if (len > 1e-12) {
       unitAxis = [input.measureAxis[0] / len, input.measureAxis[1] / len, input.measureAxis[2] / len];
     }
   }
-  const refPt: Vec3 = input.referencePoint ?? [0, 0, 0];
+  const refPt: ToleranceVec3 = input.referencePoint ?? [0, 0, 0];
 
   const measure = (vals: Readonly<Record<string, number>>): number => {
     let px = 0, py = 0, pz = 0;

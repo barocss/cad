@@ -929,7 +929,7 @@ export {
   analyzeToleranceStackUp1D,
   analyzeToleranceStackUp3D,
   analyzeKinematicChainStackUp3D,
-  type Vec3,
+  type ToleranceVec3,
   type ToleranceDistribution,
   type GdtToleranceKind,
   type ToleranceSpecLimits,
