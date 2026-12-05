@@ -83,6 +83,7 @@ export async function gpuClearance(
   threshold = 0,
 ): Promise<ClearanceResult> {
   const count = Math.floor(queryPoints.length / 3);
+  if (count === 0) return { distances: new Float32Array(0), minDistance: Infinity, minIndex: -1, violationCount: 0 };
   const maxD2 = Number.isFinite(maxDistance) ? Math.min(maxDistance * maxDistance, 1e38) : 1e38;
   const params = new ArrayBuffer(16);
   new Float32Array(params, 0, 1)[0] = maxD2;
