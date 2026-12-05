@@ -28,6 +28,32 @@ export function geometryOf(d: DirectGeometry, o: DirectObject): Curve | Surface 
   return g as Curve | Surface;
 }
 
+/** Name visible objects whose sources cannot supply geometry, without rewriting those sources. */
+export function directOpenProblems(d: DirectGeometry | undefined): string[] {
+  if (!d || !Array.isArray(d.objects)) return [];
+  const problems: string[] = [];
+  const sources = new Map<string, string>();
+  for (const o of d.objects) {
+    if (!o || o.hidden) continue;
+    let result: Model | string | undefined = sources.get(o.source);
+    if (result === undefined) {
+      const source = d.sources && Object.hasOwn(d.sources, o.source) ? d.sources[o.source] : undefined;
+      if (typeof source !== 'string') result = 'The CAD source is missing.';
+      else {
+        try { result = modelOf(source); }
+        catch (e) { result = e instanceof Error ? e.message : 'The CAD source could not be read.'; }
+      }
+      if (typeof result === 'string') sources.set(o.source, result);
+    }
+    const reason = typeof result === 'string' ? result
+      : result.objects.some(g => g.id === o.geometry && (g.kind === 'curve' || g.kind === 'surface'))
+        ? null : `Curve or surface #${o.geometry} is missing.`;
+    if (reason) problems.push(`${o.name || o.id} (source ${o.source}): ${reason}`);
+    if (problems.length === 4) break; // Enough to show three examples and signal truncation.
+  }
+  return problems;
+}
+
 function directObject(d: DirectGeometry, id: string): DirectObject {
   const o = d.objects.find(x => x.id === id);
   if (!o) throw refusal('DIRECT_PICK', 'No such object.');

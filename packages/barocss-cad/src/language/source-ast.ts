@@ -102,6 +102,9 @@ export function parseCadAst(source: string, sourceVersion: 0 | 1 | 2 | 3): CadMo
   const numeric = (required: boolean): CadAstValue | undefined => {
     skip(); const start = at, match = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)/.exec(source.slice(at));
     if (!match) { if (required) fail('VALUE', 'Expected finite decimal literal'); return undefined; }
+    const end = start + match[0].length;
+    const exponent = source[end] === 'e' || source[end] === 'E' ? /^[eE][+-]?\d+/.exec(source.slice(end)) : null;
+    if (exponent) fail('SYNTAX', 'Scientific notation is not supported here. Use a plain decimal with the same value.', end, end + exponent[0].length);
     chargeToken(); at += match[0].length; const value = Number(match[0]);
     if (!Number.isFinite(value)) fail('VALUE', 'Number must be finite', required ? start : at, required ? at : Math.min(source.length, at + 1));
     chargeNode(true); return { kind: 'number', value, range: range(start, at) };
