@@ -861,6 +861,7 @@ export function evaluateAssemblyStreamingFrame(
 
 interface ResidentChunk {
   readonly chunkKey: string;
+  readonly kind: StreamingChunkRequest['kind'];
   readonly definitionId: string;
   readonly lodLevel: LodLevel;
   readonly byteSize: number;
@@ -891,8 +892,9 @@ export class AssemblyStreamingCache {
     this.maxRequestsPerFrame = Math.max(1, Math.floor(options.maxRequestsPerFrame ?? 16));
   }
 
-  static chunkKey(definitionId: string, lodLevel: LodLevel): string {
-    return `${definitionId}@L${lodLevel}`;
+  /** Definition keys retain their existing form; proxy keys have a disjoint suffix. */
+  static chunkKey(definitionId: string, lodLevel: LodLevel, kind: StreamingChunkRequest['kind'] = 'definition'): string {
+    return `${definitionId}@${kind === 'hlod-proxy' ? 'P' : 'L'}${lodLevel}`;
   }
 
   pinDefinition(definitionId: string): void {
@@ -903,8 +905,12 @@ export class AssemblyStreamingCache {
     this.pinnedDefs.delete(definitionId);
   }
 
-  hasChunk(definitionId: string, lodLevel: LodLevel): boolean {
-    return this.chunks.has(AssemblyStreamingCache.chunkKey(definitionId, lodLevel));
+  hasChunk(definitionId: string, lodLevel: LodLevel, kind: StreamingChunkRequest['kind'] = 'definition'): boolean {
+    return this.chunks.has(AssemblyStreamingCache.chunkKey(definitionId, lodLevel, kind));
+  }
+
+  private isPinned(chunk: ResidentChunk): boolean {
+    return chunk.kind === 'definition' && this.pinnedDefs.has(chunk.definitionId);
   }
 
   /** Finds the finest resident coarser LOD fallback for `definitionId` while `targetLod` streams in. */
@@ -918,7 +924,7 @@ export class AssemblyStreamingCache {
   }
 
   /**
-   * Commits a freshly streamed geometry chunk into the resident cache, evicting cold unpinned
+   * Commits a freshly streamed definition chunk into the resident cache, evicting cold unpinned
    * LRU chunks first if needed to remain within `memoryBudgetBytes`.
    * Invalid sizes and chunks that cannot fit without evicting a pinned definition
    * leave the cache unchanged. Use `hasChunk` to distinguish refusal from a
@@ -930,7 +936,26 @@ export class AssemblyStreamingCache {
     byteSize: number,
     triangleCount = 0,
   ): readonly string[] {
-    const key = AssemblyStreamingCache.chunkKey(definitionId, lodLevel);
+    return this.commit('definition', definitionId, lodLevel, byteSize, triangleCount);
+  }
+
+  /** Commit a planned load using its kind and actual resident byte size. */
+  commitLoadedRequest(
+    request: StreamingChunkRequest,
+    byteSize: number,
+    triangleCount = request.estimatedTriangles,
+  ): readonly string[] {
+    return this.commit(request.kind, request.definitionId, request.lodLevel, byteSize, triangleCount);
+  }
+
+  private commit(
+    kind: StreamingChunkRequest['kind'],
+    definitionId: string,
+    lodLevel: LodLevel,
+    byteSize: number,
+    triangleCount: number,
+  ): readonly string[] {
+    const key = AssemblyStreamingCache.chunkKey(definitionId, lodLevel, kind);
     const existing = this.chunks.get(key);
     if (existing) {
       existing.lastUsedFrame = this.frameCounter;
@@ -943,7 +968,7 @@ export class AssemblyStreamingCache {
     if (deficit > 0) {
       let reclaimable = 0;
       for (const current of this.chunks.values()) {
-        if (!this.pinnedDefs.has(current.definitionId)) reclaimable += current.byteSize;
+        if (!this.isPinned(current)) reclaimable += current.byteSize;
         if (reclaimable >= deficit) break;
       }
       if (reclaimable < deficit) return [];
@@ -951,6 +976,7 @@ export class AssemblyStreamingCache {
     const evicted = this.evictForSpace(size, new Set([key]));
     this.chunks.set(key, {
       chunkKey: key,
+      kind,
       definitionId,
       lodLevel,
       byteSize: size,
@@ -964,7 +990,7 @@ export class AssemblyStreamingCache {
   private evictForSpace(neededBytes: number, protectedKeys: ReadonlySet<string>): string[] {
     if (neededBytes <= this.budgetBytes - this.usedBytes) return [];
     const candidates = [...this.chunks.values()]
-      .filter(c => !protectedKeys.has(c.chunkKey) && !this.pinnedDefs.has(c.definitionId))
+      .filter(c => !protectedKeys.has(c.chunkKey) && !this.isPinned(c))
       .sort((a, b) => a.lastUsedFrame - b.lastUsedFrame || b.byteSize - a.byteSize);
 
     const evicted: string[] = [];
@@ -983,7 +1009,7 @@ export class AssemblyStreamingCache {
    * marks resident chunks as hot, identifies coarse-LOD fallbacks for missing chunks,
    * and returns the top-K priority-ranked fetches that could individually fit
    * without evicting pinned data. Actual concurrent completions still need the
-   * hard admission check in commitLoadedChunk.
+   * hard admission check in commitLoadedRequest. The cache is scoped to one assembly tree.
    */
   planStreamingStep(frame: StreamingFrameResult): StreamingStepPlan {
     this.frameCounter++;
@@ -995,7 +1021,7 @@ export class AssemblyStreamingCache {
     let requestCapacity = this.budgetBytes;
     if (this.pinnedDefs.size) {
       for (const chunk of this.chunks.values()) {
-        if (this.pinnedDefs.has(chunk.definitionId)) requestCapacity -= chunk.byteSize;
+        if (this.isPinned(chunk)) requestCapacity -= chunk.byteSize;
       }
     }
     const canRequest = (bytes: number): boolean =>
@@ -1043,7 +1069,7 @@ export class AssemblyStreamingCache {
 
     // 2. Evaluate HLOD cluster proxies
     for (const cluster of frame.hlodClusters) {
-      const key = AssemblyStreamingCache.chunkKey(cluster.proxyId, 3);
+      const key = AssemblyStreamingCache.chunkKey(cluster.proxyId, 3, 'hlod-proxy');
       activeKeys.add(key);
       const resident = this.chunks.get(key);
       if (resident) {

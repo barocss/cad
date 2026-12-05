@@ -140,7 +140,7 @@ test('#1570 AssemblyStreamingCache enforces strict byte budget with LRU eviction
   for (let step = 0; step < 6; step++) {
     const plan = cache.planStreamingStep(frame);
     for (const req of plan.requestsToLoad) {
-      cache.commitLoadedChunk(req.definitionId, req.lodLevel, req.estimatedBytes, req.estimatedTriangles);
+      cache.commitLoadedRequest(req, req.estimatedBytes);
     }
   }
 
@@ -268,4 +268,56 @@ test('#1570 also filters HLOD proxies before the per-frame request cap', () => {
   assert.deepEqual(rejected.requestsToLoad, []);
   const largeEnough = new AssemblyStreamingCache({memoryBudgetBytes:256*1024,maxRequestsPerFrame:1});
   assert.equal(largeEnough.planStreamingStep(frame).requestsToLoad[0]?.kind, 'hlod-proxy');
+});
+
+function collidingStreamingFrames() {
+  const definitionId = 'hlod_n0';
+  const tree = buildAssemblyHlodTree([{definitionId,lod0Bytes:4096,lod0Triangles:96}],
+    Array.from({length:16},(_,i)=>({instanceId:'mount_'+i,definitionId,bounds:[i*30-8,-8,-8,i*30+8,8,8]})));
+  const camera = {eye:[225,-2000,0],target:[225,0,0],up:[0,0,1],fovYDeg:45,aspect:1.5,viewportHeightPx:900};
+  const overview = evaluateAssemblyStreamingFrame(tree,camera,{enableHlodClusters:true,hlodPixelErrorThreshold:1000});
+  const individual = evaluateAssemblyStreamingFrame(tree,camera,{enableHlodClusters:false,lodPixelThresholds:[10000,9000,8000]});
+  assert.deepEqual(overview.hlodClusters.map(x=>[x.proxyId,x.proxyBytes,x.proxyTriangles]), [[definitionId,5243,123]]);
+  assert.deepEqual(individual.drawBatches.map(x=>[x.definitionId,x.lodLevel,x.definitionBytes,x.trianglesPerInstance]), [[definitionId,3,256,12]]);
+  return {overview,individual,definitionId};
+}
+
+test('#1570 a proxy and definition with the same ID are independently requested in both load orders', () => {
+  const {overview,individual,definitionId} = collidingStreamingFrames();
+  for (const frames of [[overview,individual],[individual,overview]]) {
+    const cache = new AssemblyStreamingCache({memoryBudgetBytes:64*1024});
+    const keys = [];
+    for (const frame of frames) {
+      const plan = cache.planStreamingStep(frame);
+      assert.equal(plan.residentHitCount,0);
+      assert.equal(plan.missingCount,1);
+      assert.equal(plan.requestsToLoad.length,1);
+      const request = plan.requestsToLoad[0];
+      keys.push(request.chunkKey);
+      assert.equal(request.fallbackLodLevel,null);
+      assert.deepEqual(cache.commitLoadedRequest(request,request.estimatedBytes),[]);
+      assert.equal(cache.planStreamingStep(frame).residentHitCount,1);
+      if (request.kind === 'hlod-proxy' && keys.length === 1) assert.equal(cache.findCoarserFallback(definitionId,0),null);
+    }
+    assert.equal(new Set(keys).size,2);
+    assert.equal(cache.hasChunk(definitionId,3),true);
+    assert.equal(cache.hasChunk(definitionId,3,'hlod-proxy'),true);
+    assert.equal(cache.findCoarserFallback(definitionId,0),3);
+    assert.equal(cache.getStats().usedBytes,5499);
+    assert.equal(cache.getStats().residentChunkCount,2);
+  }
+});
+
+test('#1570 pinning a native definition does not protect a same-name proxy from eviction', () => {
+  const {overview,individual,definitionId} = collidingStreamingFrames();
+  const cache = new AssemblyStreamingCache({memoryBudgetBytes:6000});
+  for (const frame of [overview,individual]) {
+    const request = cache.planStreamingStep(frame).requestsToLoad[0];
+    cache.commitLoadedRequest(request,request.estimatedBytes);
+  }
+  cache.pinDefinition(definitionId);
+  assert.deepEqual(cache.commitLoadedChunk('other',0,4096),[AssemblyStreamingCache.chunkKey(definitionId,3,'hlod-proxy')]);
+  assert.equal(cache.hasChunk(definitionId,3),true);
+  assert.equal(cache.hasChunk(definitionId,3,'hlod-proxy'),false);
+  assert.equal(cache.getStats().usedBytes,4352);
 });
