@@ -220,6 +220,12 @@ test('#1545 custom setbackFactor & edgeSetbacks trigger setback vertex blend on 
   const audit = auditSetbackCornerTopology(res, SETBACK_G1_ANGULAR_BOUND_DEG);
   assert.ok(audit.valid, JSON.stringify(audit));
   assert.ok(audit.worstNormalDevDeg < 1.0);
+  const factorOnly = finishBrepEdges(cube, cornerEdges, 2, 'fillet', 'fs', { setbackFactor: 1.2 });
+  assert.notDeepEqual(res.vertices.map(v => v.point), factorOnly.vertices.map(v => v.point));
+  assert.throws(() => finishBrepEdges(cube, [cornerEdges[0]], 2, 'fillet', 'ff', { setbackFactor: 1.2 }),
+    /do not support a per-edge setback fillet/);
+  assert.throws(() => finishBrepEdges(cube, cornerEdges, 2, 'fillet', 'ff', { edgeSetbacks: { missing: 6 } }),
+    /only for selected fillet edges/);
 });
 
 test('#1545 analyzeShellFeasibility detects cylinder fold, near-radius warning, and L-prism reentrant edge', () => {
