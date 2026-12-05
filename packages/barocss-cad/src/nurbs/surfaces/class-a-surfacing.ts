@@ -51,6 +51,8 @@ export interface CurveMatchResult {
 
 export interface SurfaceBoundaryStation {
   readonly fraction: number;
+  /** Whether the two inward directions point to opposite sides of the seam at this station. */
+  readonly opposedPatchSides: boolean;
   readonly pointA: Point;
   readonly pointB: Point;
   readonly positionGapMM: number;
@@ -63,6 +65,7 @@ export interface SurfaceBoundaryStation {
 
 export interface SurfaceContinuityReport {
   readonly achievedOrder: ClassAContinuityOrder;
+  readonly opposedPatchSides: boolean;
   readonly maxPositionGapMM: number;
   readonly maxNormalAngleDeg: number;
   readonly maxNormalCurvatureDiffPerMM: number;
@@ -253,12 +256,23 @@ function geometricInvariantsFromD3(d1: Point, d2: Point, d3: Point): {
 }
 
 function resolveTolerances(t?: ClassAContinuityTolerances): Required<ClassAContinuityTolerances> {
-  return {
+  const result = {
     positionTolMM: t?.positionTolMM ?? 1e-3,
     angleTolDeg: t?.angleTolDeg ?? 0.1,
     curvatureTolPerMM: t?.curvatureTolPerMM ?? 1e-3,
     curvatureDerivativeTolPerMM2: t?.curvatureDerivativeTolPerMM2 ?? 5e-3,
   };
+  if (Object.values(result).some(v => !Number.isFinite(v) || v < 0)) {
+    throw new KernelError('Class-A continuity tolerances must be finite and nonnegative');
+  }
+  return result;
+}
+
+function countInRange(value: number, minimum: number, maximum: number, label: string): number {
+  if (!Number.isFinite(value) || value > maximum) {
+    throw new KernelError(`Class-A ${label} must be finite and no greater than ${maximum}`);
+  }
+  return Math.max(minimum, Math.floor(value));
 }
 
 function classifyOrder(
@@ -310,7 +324,8 @@ export function analyzeCurveContinuity(
 
   const positionGapMM = len(sub(da.p, db.p));
   const cosAng = Math.max(-1, Math.min(1, dot(invA.tangent, invB.tangent)));
-  const tangentAngleDeg = Math.acos(cosAng) * (180 / Math.PI);
+  const tangentAngleDeg = invA.speed === 0 || invB.speed === 0
+    ? Infinity : Math.acos(cosAng) * (180 / Math.PI);
   const curvatureDiffPerMM = Math.abs(invA.curvatureMag - invB.curvatureMag);
   const curvatureVectorDiffPerMM = len(sub(invA.curvatureVec, invB.curvatureVec));
   const curvatureDerivativeDiffPerMM2 = len(sub(invA.dKappaDs, invB.dKappaDs));
@@ -473,6 +488,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   readonly point: Point;
   readonly normal: Point;
   readonly normalCurvature: number;
+  readonly inwardConormal: Point;
   readonly dNormalCurvatureDs: number;
 } {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
@@ -484,6 +500,8 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   const dirSign = (edge === 'u0' || edge === 'v0') ? 1 : -1;
   const dCross = alongU ? scale(d2.du, dirSign) : scale(d2.dv, dirSign);
   const dCross2 = alongU ? d2.duu : d2.dvv;
+  const seamTangent = unit(alongU ? d2.dv : d2.du);
+  const inwardConormal = sub(dCross, scale(seamTangent, dot(dCross, seamTangent)));
   const speed = Math.max(1e-12, len(dCross));
   const kn0 = dot(n, dCross2) / (speed * speed);
 
@@ -500,7 +518,7 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   const ds = Math.max(1e-12, len(sub(d2Next.point, d2.point)));
   const dKnDs = (kn1 - kn0) / ds;
 
-  return { point: d2.point, normal: n, normalCurvature: kn0, dNormalCurvatureDs: dKnDs };
+  return { point: d2.point, normal: n, normalCurvature: kn0, dNormalCurvatureDs: dKnDs, inwardConormal };
 }
 
 /**
@@ -520,10 +538,11 @@ export function analyzeSurfaceContinuity(
   validateSurface(surfaceA);
   validateSurface(surfaceB);
   const tol = resolveTolerances(options.tolerances);
-  const count = Math.max(3, Math.floor(options.samples ?? 17));
+  const count = countInRange(options.samples ?? 17, 3, 16_384, 'seam sample count');
   const revB = Boolean(options.reverseB);
 
   const stations: SurfaceBoundaryStation[] = [];
+  let opposedPatchSides = true;
   let maxPositionGapMM = 0;
   let maxNormalAngleDeg = 0;
   let maxNormalCurvatureDiffPerMM = 0;
@@ -536,6 +555,9 @@ export function analyzeSurfaceContinuity(
     const jB = surfaceBoundaryJet(surfaceB, options.edgeB, fracB);
 
     const positionGapMM = len(sub(jA.point, jB.point));
+    // Coplanar faces with parallel normals can still double back over the same patch.
+    const opposed = dot(jA.inwardConormal, jB.inwardConormal) < -1e-9 * len(jA.inwardConormal) * len(jB.inwardConormal);
+    opposedPatchSides &&= opposed;
     const nSign = dot(jA.normal, jB.normal) >= 0 ? 1 : -1;
     const cosAng = Math.max(-1, Math.min(1, Math.abs(dot(jA.normal, jB.normal))));
     const normalAngleDeg = Math.acos(cosAng) * (180 / Math.PI);
@@ -551,6 +573,7 @@ export function analyzeSurfaceContinuity(
 
     stations.push({
       fraction: fracA,
+      opposedPatchSides: opposed,
       pointA: jA.point,
       pointB: jB.point,
       positionGapMM,
@@ -562,7 +585,7 @@ export function analyzeSurfaceContinuity(
     });
   }
 
-  const achievedOrder = classifyOrder(
+  const measuredOrder = classifyOrder(
     maxPositionGapMM,
     maxNormalAngleDeg,
     maxNormalCurvatureDiffPerMM,
@@ -571,7 +594,8 @@ export function analyzeSurfaceContinuity(
   );
 
   return {
-    achievedOrder,
+    achievedOrder: opposedPatchSides || measuredOrder === 'discontinuous' ? measuredOrder : 'G0',
+    opposedPatchSides,
     maxPositionGapMM,
     maxNormalAngleDeg,
     maxNormalCurvatureDiffPerMM,
@@ -581,9 +605,9 @@ export function analyzeSurfaceContinuity(
 }
 
 /**
- * Matches a target clamped non-rational B-spline surface boundary (`targetEdge`) to a reference
- * surface boundary (`refEdge`) with exact G0, G1, G2, or G3 cross-boundary continuity across
- * all isoparametric control rows/columns.
+ * Matches cross-boundary control rows on compatible non-rational B-spline patches.
+ * The aligned boundary must have the same degree and normalized knot basis.
+ * The requested order is checked at boundary stations; this is not a global G2/G3 certificate.
  */
 export function matchSurfaceBoundary(
   refSurface: Surface,
@@ -593,6 +617,23 @@ export function matchSurfaceBoundary(
   validateSurface(refSurface);
   validateSurface(targetSurface);
 
+  const boundaryBasis = (surface: Surface, edge: SurfaceBoundaryEdge) => {
+    const alongV = edge === 'u0' || edge === 'u1';
+    const knots = alongV ? surface.knotsV : surface.knotsU;
+    const degree = alongV ? surface.degreeV : surface.degreeU;
+    const lo = knots[degree], hi = knots[knots.length - degree - 1];
+    return { degree, knots: knots.map(k => (k - lo) / (hi - lo)) };
+  };
+  const refBasis = boundaryBasis(refSurface, options.refEdge);
+  const targetBasis = boundaryBasis(targetSurface, options.targetEdge);
+  const targetKnots = options.reverseTarget ? [...targetBasis.knots].reverse().map(k => 1 - k) : targetBasis.knots;
+  if (refBasis.degree !== targetBasis.degree || refBasis.knots.length !== targetKnots.length
+    || refBasis.knots.some((k, i) => !Number.isFinite(k) || !Number.isFinite(targetKnots[i]) || Math.abs(k - targetKnots[i]) > 1e-12)) {
+    throw new KernelError('Class-A matchSurfaceBoundary requires a compatible along-seam boundary knot basis');
+  }
+  if ([refSurface, targetSurface].some(s => s.weights.some(row => row.some(w => Math.abs(w - 1) > 1e-12)))) {
+    throw new KernelError('Class-A matchSurfaceBoundary currently requires non-rational reference and target surfaces');
+  }
   const continuityBefore = analyzeSurfaceContinuity(refSurface, targetSurface, {
     edgeA: options.refEdge,
     edgeB: options.targetEdge,
@@ -653,11 +694,11 @@ export function matchSurfaceBoundary(
     tolerances: options.tolerances,
   });
 
-  return {
-    surface: matchedSurface,
-    continuityBefore,
-    continuityAfter,
-  };
+  const rank: readonly ClassAContinuityOrder[] = ['discontinuous', 'G0', 'G1', 'G2', 'G3'];
+  if (rank.indexOf(continuityAfter.achievedOrder) < rank.indexOf(options.continuity)) {
+    throw new KernelError(`Class-A surface match did not reach ${options.continuity} at the checked stations (got ${continuityAfter.achievedOrder})`);
+  }
+  return { surface: matchedSurface, continuityBefore, continuityAfter };
 }
 
 // ---- 3. Curvature Comb & Zebra Highlight Diagnostics ----
@@ -672,7 +713,7 @@ export function sampleCurvatureComb(
 ): CurvatureCombResult {
   validateCurve(curve);
   const [t0, t1] = curveDomain(curve);
-  const count = Math.max(5, Math.floor(options.samples ?? 41));
+  const count = countInRange(options.samples ?? 41, 5, 16_384, 'comb sample count');
   const combScale = options.combScale ?? 10.0;
 
   const samples: CurvatureCombSample[] = [];
@@ -730,8 +771,8 @@ export function sampleCurvatureComb(
 export function evaluateZebraField(surface: Surface, options: ZebraFieldOptions = {}): ZebraFieldResult {
   validateSurface(surface);
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const nu = Math.max(4, Math.floor(options.samplesU ?? 16));
-  const nv = Math.max(4, Math.floor(options.samplesV ?? 16));
+  const nu = countInRange(options.samplesU ?? 16, 4, 512, 'zebra U count');
+  const nv = countInRange(options.samplesV ?? 16, 4, 512, 'zebra V count');
   const V = unit(options.viewDirection ?? [0, 0, 1]);
   const axis = unit(options.stripeAxis ?? [0, 1, 0]);
   const stripeCount = Math.max(1, options.stripeCount ?? 12);
@@ -820,7 +861,7 @@ function discreteBendingEnergy(cp: readonly (readonly Point[])[]): number {
  */
 export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {}): SurfaceFairingResult {
   validateSurface(surface);
-  const iters = Math.max(1, Math.floor(options.iterations ?? 20));
+  const iters = countInRange(options.iterations ?? 20, 1, 10_000, 'fairing iteration count');
   const alpha = Math.max(0.01, Math.min(0.45, options.stepFactor ?? 0.22));
   const fidelity = Math.max(0, options.fidelityWeight ?? 0.05);
   const lockRings = options.preserveContinuity === 'G2' ? 3 : options.preserveContinuity === 'G0' ? 1 : 2;

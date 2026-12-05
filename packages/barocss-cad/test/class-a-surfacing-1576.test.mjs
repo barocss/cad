@@ -198,3 +198,48 @@ test('#1576 fairSurface reduces bending energy of noisy surface while strictly p
     }
   }
 });
+
+test('#1576 refuses equal pole counts with different along-seam knot distributions', () => {
+  const ref = makeBicubicPatch('reference', (u, v) => [40 * u, 30 * v, 3 * v * v], 4, 5);
+  const target = makeBicubicPatch('target', (u, v) => [42 + 40 * u, 30 * v, 5 + v * v], 4, 5);
+  const bad = { ...target, knotsV: [0, 0, 0, 0, 0.2, 1, 1, 1, 1] };
+  const snap = JSON.stringify(bad);
+  assert.throws(() => matchSurfaceBoundary(ref, bad, { refEdge: 'u1', targetEdge: 'u0', continuity: 'G0' }), /boundary knot basis/);
+  assert.equal(JSON.stringify(bad), snap);
+  const shifted = { ...target, knotsV: target.knotsV.map(k => 5 + 3 * k) };
+  const good = matchSurfaceBoundary(ref, shifted, { refEdge: 'u1', targetEdge: 'u0', continuity: 'G0' });
+  assert.ok(good.continuityAfter.maxPositionGapMM < 1e-9);
+});
+
+test('#1576 aligns normalized knots in the reversed boundary direction', () => {
+  const ref = { ...makeBicubicPatch('a', (u, v) => [40 * u, 30 * v, 3 * v * v], 4, 5), knotsV: [0,0,0,0,0.2,1,1,1,1] };
+  const target = { ...makeBicubicPatch('b', (u, v) => [42 + 40 * u, 30 * (1 - v), 2 + v], 4, 5), knotsV: [2,2,2,2,6,7,7,7,7] };
+  const report = matchSurfaceBoundary(ref, target, { refEdge:'u1',targetEdge:'u0',reverseTarget:true,continuity:'G0' });
+  assert.ok(report.continuityAfter.maxPositionGapMM < 1e-9);
+  assert.throws(() => matchSurfaceBoundary(ref, target, { refEdge:'u1',targetEdge:'u0',continuity:'G0' }), /boundary knot basis/);
+});
+
+test('#1576 rejects non-finite diagnostics and never rates a zero-speed endpoint G1+', () => {
+  const a = makeCubicBezierCurve('a', [[-1,0,0],[0,0,0],[0,0,0],[0,0,0]]);
+  const b = makeCubicBezierCurve('b', [[0,0,0],[0,0,0],[0,0,0],[1,0,0]]);
+  assert.equal(analyzeCurveContinuity(a,b).achievedOrder, 'G0');
+  const patch = makeBicubicPatch('s', (u,v) => [10*u,10*v,0]);
+  assert.throws(() => analyzeSurfaceContinuity(patch,patch,{edgeA:'u0', edgeB:'u0', samples:NaN}), /seam sample count/);
+  assert.throws(() => analyzeCurveContinuity(a,b,{tolerances:{positionTolMM:NaN}}), /tolerances/);
+  assert.throws(() => fairSurface(patch,{iterations:Infinity}), /fairing iteration count/);
+  const rational = {...patch, weights:patch.weights.map((row,i)=>row.map((w,j)=>i===3&&j===1?2:w))};
+  assert.throws(() => matchSurfaceBoundary(rational,patch,{refEdge:'u1',targetEdge:'u0',continuity:'G0'}), /non-rational reference and target/);
+});
+
+test('#1576 coincident patches on the same side of a seam are not a smooth join', () => {
+  const left = makeBicubicPatch('left', (u,v) => [40*u,30*v,0]);
+  const duplicate = makeBicubicPatch('duplicate', (u,v) => [40*u,30*v,0]);
+  const trueRight = makeBicubicPatch('right', (u,v) => [40+40*u,30*v,0]);
+  const overlap = analyzeSurfaceContinuity(left,duplicate,{edgeA:'u1',edgeB:'u1'});
+  assert.ok(overlap.maxPositionGapMM<1e-9);
+  assert.equal(overlap.achievedOrder,'G0');
+  assert.equal(overlap.opposedPatchSides,false);
+  const valid = analyzeSurfaceContinuity(left,trueRight,{edgeA:'u1',edgeB:'u0'});
+  assert.equal(valid.achievedOrder,'G3');
+  assert.equal(valid.opposedPatchSides,true);
+});
