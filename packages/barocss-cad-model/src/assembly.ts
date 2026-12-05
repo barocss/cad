@@ -103,3 +103,4 @@ export {
   type PcbFitValidityStatus,
   type PcbTargetResolution,
 } from './io/pcbRevision';
+export * from './bom/ecoDiff';
