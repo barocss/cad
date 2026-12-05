@@ -943,6 +943,28 @@ export {
   type AssemblySolveResult3D,
 } from './document/assembly-mate-solver.js';
 export {
+  normalCdf,
+  computeProcessCapability,
+  analyzeToleranceStackUp1D,
+  analyzeToleranceStackUp3D,
+  analyzeKinematicChainStackUp3D,
+  type ToleranceVec3,
+  type ToleranceDistribution,
+  type GdtToleranceKind,
+  type ToleranceSpecLimits,
+  type ToleranceContributor1D,
+  type ToleranceVariable3D,
+  type StackUpOptions,
+  type ContributorSensitivityReport,
+  type ProcessCapabilityReport,
+  type HistogramBin,
+  type MonteCarloReport,
+  type ToleranceStackUpResult,
+  type ChainLink3D,
+  type ChainStackUp3DInput,
+} from './analysis/tolerance-stackup.js';
+
+export {
   recommendedCornerReliefSize,
   generateCornerRelief,
   applyCornerReliefsToLoop,

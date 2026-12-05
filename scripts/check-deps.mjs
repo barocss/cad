@@ -38,6 +38,7 @@ const PACKAGES = {
       brep: 2,
       mesh: 2,
       features: 3,
+      analysis: 3,
       blend: 3,
       'frame-sheet': 3,
       machine: 3,
