@@ -6,7 +6,7 @@ import { normalize } from './math.js';
 import { ImageTexture, type Mesh } from './scene.js';
 import { traceLights } from './path-trace-lights.js';
 import { traceDataMapPixels, traceMapPixels, traceScene, traceSize } from './path-trace-scene.js';
-import { pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
+import { pathTraceAtrousWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
 import { ViewerError } from './viewer-error.js';
 
 export interface PathTraceOptions {
@@ -31,11 +31,13 @@ export class PathTraceSession {
   private dataAtlas!: Texture;
   private target!: Texture;
   private params!: Buffer;
-  private options!: Buffer;
   private tracePipeline!: Pipeline;
+  private atrousPipeline!: Pipeline;
   private displayPipeline!: Pipeline;
   private traceGroup!: BindGroup;
+  private atrousSteps!: readonly { readonly group: BindGroup; readonly params: Buffer; readonly step: number }[];
   private displayGroup!: BindGroup;
+  private displayDenoisedGroup!: BindGroup;
   private block!: Float32Array;
   private constructor(private readonly device: Device, readonly width: number, readonly height: number, private readonly removed: (session: PathTraceSession) => void) {}
   get samples(): number { return this.count; }
@@ -70,15 +72,17 @@ export class PathTraceSession {
     let scope = true;
     try {
       const traceModule = device.createShaderModule({ code: pathTraceWGSL, label: 'path trace transport' });
-      const displayModule = device.createShaderModule({ code: pathTraceDisplayWGSL, label: 'path trace denoise/output' });
-      const diagnostics = await Promise.all([traceModule.getCompilationInfo(), displayModule.getCompilationInfo()]);
+      const atrousModule = device.createShaderModule({ code: pathTraceAtrousWGSL, label: 'path trace a-trous denoise' });
+      const displayModule = device.createShaderModule({ code: pathTraceDisplayWGSL, label: 'path trace output' });
+      const diagnostics = await Promise.all([traceModule.getCompilationInfo(), atrousModule.getCompilationInfo(), displayModule.getCompilationInfo()]);
       const errors = diagnostics.flatMap(info => info.messages.filter(m => m.type === 'error').map(m => `${m.lineNum}: ${m.message}`));
       if (errors.length) throw new ViewerError('SHADER', errors.join('\n'));
-      const [trace, display] = await Promise.all([
+      const [trace, atrous, display] = await Promise.all([
         device.createComputePipelineAsync({ label: 'viewer path trace', layout: 'auto', compute: { module: traceModule, entryPoint: 'trace' } }),
+        device.createComputePipelineAsync({ label: 'viewer path trace a-trous', layout: 'auto', compute: { module: atrousModule, entryPoint: 'denoise' } }),
         device.createComputePipelineAsync({ label: 'viewer path trace denoise/output', layout: 'auto', compute: { module: displayModule, entryPoint: 'display' } }),
       ]);
-      session.tracePipeline = trace; session.displayPipeline = display;
+      session.tracePipeline = trace; session.atrousPipeline = atrous; session.displayPipeline = display;
       const storage = (data: ArrayBuffer | Float32Array | number, label: string, uniform = false) => {
         const size = typeof data === 'number' ? data : data.byteLength;
         if (size > device.limits.maxBufferSize || (!uniform && size > device.limits.maxStorageBufferBindingSize)) throw new ViewerError('SIZE_INVALID', 'Path tracing data exceeds the device buffer limit');
@@ -89,6 +93,7 @@ export class PathTraceSession {
       const nodes = storage(scene.bvh.nodes, 'trace BVH nodes'), triangles = storage(scene.bvh.triangles, 'trace BVH triangles');
       const attributes = storage(scene.attributes, 'trace triangle attributes'), materials = storage(scene.materials, 'trace materials');
       const accumulation = storage(width * height * 16, 'trace accumulation'), guides = storage(width * height * 16, 'trace guides');
+      const denoiseA = storage(width * height * 16, 'trace denoise A'), denoiseB = storage(width * height * 16, 'trace denoise B');
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
       const basis = camera.basis(), aspect = width / height, half = camera.projection === 'perspective' ? Math.tan(camera.fovY * Math.PI / 360) : camera.halfHeight;
       const f = new Float32Array(36), u = new Uint32Array(f.buffer);
@@ -106,13 +111,29 @@ export class PathTraceSession {
       const dataWhite = new Uint8Array(dataWidth * dataHeight * 4).fill(255);
       for (const [i, data] of [dataWhite, ...dataPixels].entries()) device.queue.writeTexture({ texture: session.dataAtlas, origin: [0, 0, i] }, data, { bytesPerRow: dataWidth * 4 }, [dataWidth, dataHeight, 1]);
       session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }] });
+      const atrousLayout = atrous.getBindGroupLayout(0);
+      const makeAtrousStep = (step: number, src: Buffer, dst: Buffer) => {
+        const params = storage(new Uint32Array([width, height, step, 1]).buffer, `trace atrous step ${step}`, true);
+        const group = device.createBindGroup({ layout: atrousLayout, entries: [
+          { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: guides } },
+          { binding: 2, resource: { buffer: dst } }, { binding: 3, resource: { buffer: params } },
+        ] });
+        return { group, params, step };
+      };
+      session.atrousSteps = [
+        makeAtrousStep(1, accumulation, denoiseA),
+        makeAtrousStep(2, denoiseA, denoiseB),
+        makeAtrousStep(4, denoiseB, denoiseA),
+      ];
       session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC });
       const output = storage(packOutput(env, [], 0, snapshot.background), 'trace tone/grading', true);
-      session.options = storage(new Uint32Array(4).buffer, 'trace denoiser options', true);
-      session.displayGroup = device.createBindGroup({ layout: display.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: { buffer: accumulation } }, { binding: 1, resource: { buffer: guides } }, { binding: 2, resource: { buffer: output } },
-        { binding: 3, resource: session.target.createView() }, { binding: 4, resource: { buffer: session.options } },
+      const displayLayout = display.getBindGroupLayout(0);
+      const makeDisplayGroup = (src: Buffer) => device.createBindGroup({ layout: displayLayout, entries: [
+        { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: output } },
+        { binding: 2, resource: session.target.createView() },
       ] });
+      session.displayGroup = makeDisplayGroup(accumulation);
+      session.displayDenoisedGroup = makeDisplayGroup(denoiseA);
       const error = await device.popErrorScope(); scope = false;
       if (error) throw new ViewerError('PIPELINE', error.message);
       return session;
@@ -152,12 +173,20 @@ export class PathTraceSession {
     return this.enqueue(async () => {
       if (!this.count) throw new ViewerError('PATH_TRACE_BUSY', 'Sample the still before capturing it');
       const samples = this.count;
-      this.device.queue.writeBuffer(this.options, 0, new Uint32Array([denoise ? 1 : 0, 0, 0, 0]));
+      const wgX = Math.ceil(this.width / 8), wgY = Math.ceil(this.height / 8);
       const row = Math.ceil(this.width * 4 / 256) * 256;
       const read = this.device.createBuffer({ size: row * this.height, usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ, label: 'trace PNG readback' });
       try {
-        const enc = this.device.createCommandEncoder(), pass = enc.beginComputePass({ label: 'trace denoise and output' });
-        pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, this.displayGroup); pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8)); pass.end();
+        const enc = this.device.createCommandEncoder();
+        if (denoise) {
+          for (const s of this.atrousSteps) {
+            this.device.queue.writeBuffer(s.params, 0, new Uint32Array([this.width, this.height, s.step, samples]));
+            const dPass = enc.beginComputePass({ label: `trace atrous step ${s.step}` });
+            dPass.setPipeline(this.atrousPipeline); dPass.setBindGroup(0, s.group); dPass.dispatchWorkgroups(wgX, wgY); dPass.end();
+          }
+        }
+        const pass = enc.beginComputePass({ label: 'trace denoise and output' });
+        pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, denoise ? this.displayDenoisedGroup : this.displayGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
         enc.copyTextureToBuffer({ texture: this.target }, { buffer: read, bytesPerRow: row }, [this.width, this.height]); this.device.queue.submit([enc.finish()]);
         await read.mapAsync(MapMode.READ); this.alive();
         const src = new Uint8Array(read.getMappedRange()), data = new Uint8Array(this.width * this.height * 4);

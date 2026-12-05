@@ -144,7 +144,7 @@ export async function createViewerPipelines(
         { shaderLocation: 2, offset: 24, format: 'unorm8x4' }, { shaderLocation: 3, offset: 28, format: 'unorm8x4' },
       ] }],
     },
-    fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, ...(t ? { blend } : {}) }] },
+    fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
     primitive: { topology: 'triangle-list' },
     // Lines test depth but do not write it: no occlusion halos around them. (Over the scene: not tested; their hidden
     // parts: only behind a surface.)
@@ -157,7 +157,7 @@ export async function createViewerPipelines(
       module: modules.line, entryPoint: 'vsContour',
       buffers: [{ arrayStride: 72, stepMode: 'instance', attributes: [0, 1, 2, 3, 4, 5].map(k => ({ shaderLocation: k, offset: 12 * k, format: 'float32x3' })) }],
     },
-    fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, ...(t ? { blend } : {}) }] },
+    fragment: { module: modules.line, entryPoint: t === 'hidden' ? 'fsHidden' : 'fs', targets: [{ format: SCENE_FORMAT, blend }] },
     primitive: { topology: 'triangle-list' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: t === 'over' ? 'always' : t === 'hidden' ? 'less' : 'greater-equal' },
     multisample: ms,
