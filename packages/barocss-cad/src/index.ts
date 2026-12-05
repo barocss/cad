@@ -479,7 +479,8 @@ export { checkBrep, assertValidBrep, buildBrep, coedgeVertices, isFacetFace, lin
 export type { BrepErrorReason } from './brep/brep-core.js';
 export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdge, BrepVertex, BrepCheckReport, BrepBodyTopology, BrepBuildInput, BrepFaceInput, BrepLoopInput, BrepShellInput, AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind, BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution } from './brep/brep-core.js';
 export { analyticPlane, analyticCylinder, analyticCone, analyticSphere, analyticTorus, analyticOfFace, flipAnalyticDescriptor, transformAnalyticDescriptor, validateAnalyticDescriptor } from './brep/analytic-descriptor.js';
-export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage } from './brep/brep-lineage.js';
+export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage, captureEntitySignature, resolveEntityV3, compactLineageTable } from './brep/brep-lineage.js';
+export type { BrepFaceSignature, BrepEdgeSignature, BrepVertexSignature, BrepEntitySignature, TnpV3Candidate, TnpV3Resolution, TnpV3ResolveOptions } from './brep/brep-lineage.js';
 export { measureBrepEdgeContinuity } from './brep/edge-continuity.js';
 export type { BrepEdgeContinuityRefusal, BrepEdgeContinuityResult, BrepEdgeCurvatureResult, BrepEdgeContinuityOptions } from './brep/edge-continuity.js';
 export { BrepEditor, BrepEulerError } from './brep/brep-euler.js';
@@ -907,3 +908,17 @@ export {
   type ApproximateOffsetOptions,
   type ApproximateOffsetResult,
 } from './blend/shell-offset-analysis.js';
+export {
+  solveGcs2D,
+  decomposeGcsComponents,
+  type GcsPoint2,
+  type GcsLine2,
+  type GcsCircle2,
+  type GcsConstraint2,
+  type GcsDragTarget2,
+  type GcsSketch2,
+  type GcsSolveOptions2,
+  type GcsSolveStatus2,
+  type GcsResidual2,
+  type GcsSolveResult2,
+} from './sketch/gcs-2d.js';
