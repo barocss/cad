@@ -285,3 +285,43 @@ test('#1557 places section views inside the sheet and clear of orthographic/isom
       `section overlaps ${v.kind}: ${a.boundsSheetMM} / ${v.boundsSheetMM}`);
   }
 });
+
+test('#1557 preserves datum placement and BOM rows in both DXF and SVG exports', () => {
+  const boreRef = 'block.top|hole.side0#2';
+  const sheet = buildDrawingSheet({
+    breps: [makeBlockWithBore(80, 50, 20, 10)], views: ['front', 'top'], titleBlock: { title: 'Inspection nest' },
+    datums: [
+      { datum: 'A', view: 'front' },
+      { datum: 'B', view: 'top', targetEdge: boreRef, anchorOffsetMM: [13, 10] },
+      { datum: 'C', view: 'top', targetEdge: 'deleted-edge' },
+    ],
+    bom: [
+      { itemNumber: 1, partNumber: 'NEST-024', description: 'Case <LH> & locating plate', quantity: 1 },
+      { itemNumber: 2, partNumber: 'STOP-01', description: 'Keyed stop', quantity: 2 },
+    ],
+    gdtFrames: [{ id: 'locating-fit', view: 'top', characteristic: 'position', toleranceMM: 0.08,
+      targetEdge: boreRef, datums: [{ datum: 'A' }, { datum: 'B' }] }],
+  });
+  const { entities } = drawingSheetToDxfDocument(sheet);
+  const svg = exportDrawingSheetSvg(sheet);
+  assert.deepEqual(sheet.danglingAnnotations.map(a => a.id), ['C']);
+  const round = v => +v.toFixed(3);
+  const sy = v => round(sheet.sheet.heightMM - v);
+  for (const d of sheet.datums) {
+    const [, markup] = svg.match(new RegExp(`data-datum="${d.datum}">([\\s\\S]*?)</g>`)) ?? [];
+    assert.ok(markup, `SVG omitted datum ${d.datum}`);
+    const leader = entities.find(e => e.type === 'line' && e.layer === 'GDT' && e.a === d.leaderToSheetMM && e.b === d.atSheetMM);
+    assert.ok(leader, 'DXF datum leader is bound to the resolved edge');
+    assert.match(markup, />[AB]<\/text>/);
+    assert.ok(markup.includes(`x1="${round(leader.a[0])}" y1="${sy(leader.a[1])}" x2="${round(leader.b[0])}" y2="${sy(leader.b[1])}"`));
+  }
+  assert.ok(!svg.includes('data-datum="C"'));
+  const bom = entities.filter(e => e.layer === 'BOM' && e.type === 'text');
+  assert.deepEqual(bom.map(e => e.text), ['ITEM | PART NO | DESCRIPTION | QTY', '1 | NEST-024 | Case <LH> & locating plate | 1', '2 | STOP-01 | Keyed stop | 2']);
+  const [, rows] = svg.match(/data-bom="true">([\s\S]*?)<\/g>/) ?? [];
+  assert.ok(rows, 'SVG omitted the BOM table');
+  assert.ok(rows.includes('Case &lt;LH&gt; &amp; locating plate'));
+  for (const row of bom) {
+    assert.ok(rows.includes(`x="${round(row.at[0])}" y="${sy(row.at[1])}"`), 'same BOM baseline in sheet space');
+  }
+});

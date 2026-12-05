@@ -1101,6 +1101,7 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
+
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1128,6 +1129,20 @@ export {
   type DrawingSheetInput,
   type DrawingSheetResult,
 } from './io/associative-drawing.js';
+
+export {
+  recognizeDirectFeatures,
+  deleteFacesAndHeal,
+  resizeCylindricalFeature,
+  directMoveFaces,
+  type DirectFeatureKind,
+  type RecognizedDirectFeature,
+  type DirectFeatureRecognitionResult,
+  type DeleteFaceHealOptions,
+  type DirectMoveFaceSpec,
+  type DirectModelingResult,
+} from './features/direct-modeling.js';
+
 export {
   analyzeCurveContinuity,
   matchCurveContinuity,
