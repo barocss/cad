@@ -183,7 +183,7 @@ export interface StreamingChunkRequest {
 }
 
 export interface StreamingCacheOptions {
-  /** Maximum resident geometry memory budget in bytes (default: 256 MiB). */
+  /** Maximum resident geometry memory budget in bytes (default: 256 MiB). Nonnegative safe integer. */
   readonly memoryBudgetBytes?: number;
   /** Maximum new chunk load requests scheduled per frame (default: 16). */
   readonly maxRequestsPerFrame?: number;
@@ -885,7 +885,9 @@ export class AssemblyStreamingCache {
   private evictionCount = 0;
 
   constructor(options: StreamingCacheOptions = {}) {
-    this.budgetBytes = Math.max(4096, Math.floor(options.memoryBudgetBytes ?? 256 * 1024 * 1024));
+    const budget = options.memoryBudgetBytes ?? 256 * 1024 * 1024;
+    if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('Memory budget must be a nonnegative safe integer in bytes');
+    this.budgetBytes = budget;
     this.maxRequestsPerFrame = Math.max(1, Math.floor(options.maxRequestsPerFrame ?? 16));
   }
 
@@ -918,6 +920,9 @@ export class AssemblyStreamingCache {
   /**
    * Commits a freshly streamed geometry chunk into the resident cache, evicting cold unpinned
    * LRU chunks first if needed to remain within `memoryBudgetBytes`.
+   * Invalid sizes and chunks that cannot fit without evicting a pinned definition
+   * leave the cache unchanged. Use `hasChunk` to distinguish refusal from a
+   * successful admission that did not require eviction.
    */
   commitLoadedChunk(
     definitionId: string,
@@ -932,7 +937,17 @@ export class AssemblyStreamingCache {
       return [];
     }
 
-    const size = Math.max(0, Math.floor(byteSize));
+    const size = byteSize;
+    if (!Number.isSafeInteger(size) || size < 0 || size > this.budgetBytes) return [];
+    const deficit = size - (this.budgetBytes - this.usedBytes);
+    if (deficit > 0) {
+      let reclaimable = 0;
+      for (const current of this.chunks.values()) {
+        if (!this.pinnedDefs.has(current.definitionId)) reclaimable += current.byteSize;
+        if (reclaimable >= deficit) break;
+      }
+      if (reclaimable < deficit) return [];
+    }
     const evicted = this.evictForSpace(size, new Set([key]));
     this.chunks.set(key, {
       chunkKey: key,
@@ -947,14 +962,14 @@ export class AssemblyStreamingCache {
   }
 
   private evictForSpace(neededBytes: number, protectedKeys: ReadonlySet<string>): string[] {
-    if (this.usedBytes + neededBytes <= this.budgetBytes) return [];
+    if (neededBytes <= this.budgetBytes - this.usedBytes) return [];
     const candidates = [...this.chunks.values()]
       .filter(c => !protectedKeys.has(c.chunkKey) && !this.pinnedDefs.has(c.definitionId))
       .sort((a, b) => a.lastUsedFrame - b.lastUsedFrame || b.byteSize - a.byteSize);
 
     const evicted: string[] = [];
     for (const cand of candidates) {
-      if (this.usedBytes + neededBytes <= this.budgetBytes) break;
+      if (neededBytes <= this.budgetBytes - this.usedBytes) break;
       this.chunks.delete(cand.chunkKey);
       this.usedBytes = Math.max(0, this.usedBytes - cand.byteSize);
       this.evictionCount++;

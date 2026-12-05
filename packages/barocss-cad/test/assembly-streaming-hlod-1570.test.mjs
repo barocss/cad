@@ -171,3 +171,38 @@ test('#1570 raycastAssemblyHlod and queryAssemblyBox perform exact O(log N) pick
   const boxHits = queryAssemblyBox(tree, [210, 330, 90, 510, 630, 390]);
   assert.equal(boxHits.length, 27, `expected 3x3x3 = 27 parts in section box, got ${boxHits.length}`);
 });
+
+test('#1570 refuses oversize and invalid streamed chunks without evicting residents', () => {
+  const cache = new AssemblyStreamingCache({memoryBudgetBytes: 1024});
+  cache.commitLoadedChunk('coarse_fixture', 2, 768);
+  const before = cache.getStats();
+  for (const size of [1025, NaN, Infinity, -1, 1.25]) {
+    assert.deepEqual(cache.commitLoadedChunk('oversize_fixture', 0, size), []);
+    assert.equal(cache.hasChunk('oversize_fixture', 0), false);
+    assert.deepEqual(cache.getStats(), before);
+  }
+  assert.equal(before.budgetBytes, 1024);
+  assert.equal(cache.hasChunk('coarse_fixture', 2), true);
+  assert.throws(() => new AssemblyStreamingCache({memoryBudgetBytes: Infinity}), RangeError);
+  assert.throws(() => new AssemblyStreamingCache({memoryBudgetBytes: -1}), RangeError);
+  assert.throws(() => new AssemblyStreamingCache({memoryBudgetBytes: 1.5}), RangeError);
+});
+
+test('#1570 insufficient evictable capacity preserves pinned parts and coarse fallback', () => {
+  const cache = new AssemblyStreamingCache({memoryBudgetBytes: 8192});
+  cache.commitLoadedChunk('held_fixture', 0, 6144);
+  cache.pinDefinition('held_fixture');
+  cache.commitLoadedChunk('incoming_bracket', 2, 2048);
+  const before = cache.getStats();
+  assert.deepEqual(cache.commitLoadedChunk('incoming_bracket', 0, 4096), []);
+  assert.deepEqual(cache.getStats(), before);
+  assert.equal(cache.findCoarserFallback('incoming_bracket', 0), 2);
+  assert.equal(cache.hasChunk('incoming_bracket', 0), false);
+  assert.equal(cache.hasChunk('held_fixture', 0), true);
+
+  cache.unpinDefinition('held_fixture');
+  assert.deepEqual(cache.commitLoadedChunk('incoming_bracket', 0, 4096), ['held_fixture@L0']);
+  assert.equal(cache.hasChunk('incoming_bracket', 0), true);
+  assert.equal(cache.hasChunk('incoming_bracket', 2), true);
+  assert.equal(cache.getStats().usedBytes, 6144);
+});
