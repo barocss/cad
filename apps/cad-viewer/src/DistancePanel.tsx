@@ -77,7 +77,7 @@ export function DistancePanel({ measurement, onStart, onCancel, onClear }: Dista
   </section>;
 }
 
-export type ProjectedMeasurementPoint = { label: 'A' | 'B'; xCss: number; yCss: number };
+export type ProjectedMeasurementPoint = { label: 'A' | 'B'; xCss: number; yCss: number; occluded?: boolean };
 
 export function MeasurementOverlay({ points, width, height }: {
   points: ProjectedMeasurementPoint[];
@@ -89,16 +89,21 @@ export function MeasurementOverlay({ points, width, height }: {
   const [first, second] = visiblePoints;
   const labelInsetX = Math.min(10, width / 2);
   const labelInsetY = Math.min(14, height / 2);
+  const lineOccluded = Boolean(first?.occluded || second?.occluded);
 
   return <svg className="measurement-overlay" data-testid="measure-overlay" viewBox={`0 0 ${width} ${height}`}
     width={width} height={height} preserveAspectRatio="none" aria-hidden="true" focusable="false"
     style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
-    {first && second && <g>
-      <line className="measurement-line-underlay" x1={first.xCss} y1={first.yCss} x2={second.xCss} y2={second.yCss} />
-      <line className="measurement-line" x1={first.xCss} y1={first.yCss} x2={second.xCss} y2={second.yCss} />
+    {first && second && <g data-occluded={lineOccluded} opacity={lineOccluded ? 0.45 : undefined}>
+      <line className="measurement-line-underlay" x1={first.xCss} y1={first.yCss} x2={second.xCss} y2={second.yCss}
+        strokeDasharray={lineOccluded ? '4 3' : undefined} />
+      <line className="measurement-line" x1={first.xCss} y1={first.yCss} x2={second.xCss} y2={second.yCss}
+        strokeDasharray={lineOccluded ? '4 3' : undefined} />
     </g>}
-    {visiblePoints.map(point => <g key={point.label}>
-      <circle className="measurement-point" cx={point.xCss} cy={point.yCss} r="4" />
+    {visiblePoints.map(point => <g key={point.label} data-occluded={Boolean(point.occluded)}
+      opacity={point.occluded ? 0.42 : undefined}>
+      <circle className="measurement-point" cx={point.xCss} cy={point.yCss} r="4"
+        strokeDasharray={point.occluded ? '2 2' : undefined} />
       <text className="measurement-point-text" x={Math.max(labelInsetX, Math.min(width - labelInsetX, point.xCss + 10))}
         y={Math.max(labelInsetY, Math.min(height - labelInsetY, point.yCss - 10))}>{point.label}</text>
     </g>)}
