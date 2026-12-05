@@ -744,6 +744,12 @@ export function emitGCode(
 
   let lastToolNum = -1;
   for (const tp of toolpaths) {
+    const first = tp.moves[0];
+    if (!first) continue;
+    if (first.kind !== 'rapid' || ![first.x, first.y, first.z, tp.params.safeZMM].every(Number.isFinite)) {
+      throw new RangeError('CAM post requires a finite rapid entry and clearance plane');
+    }
+    const clearanceZ = Math.max(tp.params.safeZMM, first.z);
     const tNum = tp.tool.number ?? 1;
     if (comments) {
       lines.push(`(OP: ${tp.operation}, T${tNum} ${tp.tool.kind} D${fmt(tp.tool.diameterMM)}mm)`);
@@ -754,10 +760,14 @@ export function emitGCode(
     }
     push(`S${Math.round(tp.params.spindleRpm)} M3`);
 
-    let lastG = '';
-    let lastX: number | null = null;
-    let lastY: number | null = null;
-    let lastZ: number | null = null;
+    // Do not rely on controller-specific interpolation of an initial XYZ rapid.
+    // Establish the configured clearance before issuing any lateral travel.
+    push(`G0 Z${fmt(clearanceZ)}`);
+    push(`G0 X${fmt(first.x)} Y${fmt(first.y)}`);
+    let lastG = 'G0';
+    let lastX = first.x;
+    let lastY = first.y;
+    let lastZ = clearanceZ;
     let lastF: number | null = null;
 
     for (const m of tp.moves) {

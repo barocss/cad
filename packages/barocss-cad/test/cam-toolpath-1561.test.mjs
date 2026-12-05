@@ -156,3 +156,49 @@ test('#1561 concave pocket raster preserves the uncut central web', () => {
   assert.ok(path.moves.some((m, i) => i > 0 && m.kind === 'rapid' && m.z === params.safeZMM && m.y > 7
     && Math.min(m.x, path.moves[i - 1].x) < 14 && Math.max(m.x, path.moves[i - 1].x) > 16));
 });
+
+test('#1561 posted entry clears a synthetic fixture before lateral travel', () => {
+  const tool = { kind: 'flat-endmill', diameterMM: 2 };
+  const params = { spindleRpm: 10000, feedRateMMPerMin: 800, safeZMM: 5, stepdownMM: 2 };
+  const path = generatePocketToolpath2D(tool, params, {
+    boundary: rectPoly(9, 4, 24, 16), topZMM: 0, bottomZMM: -2, finishPerimeter: false,
+  });
+
+  // Independently decode the first two G0 blocks from the posted text, not the source moves.
+  const start = [0, 5, 1];
+  const fixture = [[2, 4, 0], [5, 6, 4]];
+  const radius = 1;
+  const collides = (a, b) => {
+    let enter = 0, leave = 1;
+    for (let i = 0; i < 3; i++) {
+      const padding = i < 2 ? radius : 0;
+      const lo = fixture[0][i] - padding, hi = fixture[1][i] + padding;
+      const d = b[i] - a[i];
+      if (d === 0) { if (a[i] < lo || a[i] > hi) return false; }
+      else {
+        const p = (lo - a[i]) / d, q = (hi - a[i]) / d;
+        enter = Math.max(enter, Math.min(p, q));
+        leave = Math.min(leave, Math.max(p, q));
+        if (enter > leave) return false;
+      }
+    }
+    return true;
+  };
+  for (const dialect of ['fanuc', 'grbl']) {
+    const rapid = emitGCode([path], { dialect, includeComments: false, lineNumbers: true })
+      .split('\n').map(line => line.replace(/^N\d+ /, '')).filter(line => /^G0 /.test(line));
+    assert.match(rapid[0], /^G0 Z[^ ]+$/);
+    assert.match(rapid[1], /^G0 X[^ ]+ Y[^ ]+$/);
+    const replay = (from, block) => from.map((v, i) => {
+      const value = block.match(new RegExp(`[${'XYZ'[i]}](-?[\\d.]+)`));
+      return value ? Number(value[1]) : v;
+    });
+    const lift = replay(start, rapid[0]);
+    const positioned = replay(lift, rapid[1]);
+    // Red control: treating the old combined XYZ command as simultaneous hits the fixture.
+    assert.equal(collides(start, positioned), true);
+    assert.equal(collides(start, lift), false);
+    assert.equal(collides(lift, positioned), false);
+  }
+  assert.throws(() => emitGCode([{ ...path, moves: path.moves.slice(2) }]), /finite rapid entry/);
+});
