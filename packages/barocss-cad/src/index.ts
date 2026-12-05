@@ -948,7 +948,7 @@ export {
   analyzeToleranceStackUp1D,
   analyzeToleranceStackUp3D,
   analyzeKinematicChainStackUp3D,
-  type Vec3,
+  type ToleranceVec3,
   type ToleranceDistribution,
   type GdtToleranceKind,
   type ToleranceSpecLimits,
@@ -963,6 +963,7 @@ export {
   type ChainLink3D,
   type ChainStackUp3DInput,
 } from './analysis/tolerance-stackup.js';
+
 export {
   recommendedCornerReliefSize,
   generateCornerRelief,
@@ -1100,6 +1101,7 @@ export {
   type LbmCfd2DInput,
   type LbmCfd2DResult,
 } from './analysis/thermal-cfd.js';
+
 export {
   DRAWING_SHEET_SIZES,
   STANDARD_VIEW_DIRECTIONS,
@@ -1127,6 +1129,7 @@ export {
   type DrawingSheetInput,
   type DrawingSheetResult,
 } from './io/associative-drawing.js';
+
 export {
   recognizeDirectFeatures,
   deleteFacesAndHeal,
@@ -1139,6 +1142,7 @@ export {
   type DirectMoveFaceSpec,
   type DirectModelingResult,
 } from './features/direct-modeling.js';
+
 export {
   analyzeCurveContinuity,
   matchCurveContinuity,
