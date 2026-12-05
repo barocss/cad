@@ -535,10 +535,15 @@ test('STEP Open discloses unapplied layer and PMI records without attaching thei
       `${n(2)}=SHAPE_ASPECT('Body datum','',${product},.T.);`,
       `${n(3)}=DIMENSIONAL_SIZE(${n(2)},'width');`,
     ]);
-    await h.files.open(makeFile('Decorated.step', decorated, 'model/step'));
-    assert.equal(h.notice?.title, title);
-    assert.match(h.notice?.hint ?? '', /1 presentation-layer record and 1 semantic PMI record were not applied/);
-    assert.equal(h.notice?.documentOpen, true);
+    const commented = decorated
+      .replace('=PRESENTATION_LAYER_ASSIGNMENT(', '=PRESENTATION_LAYER_ASSIGNMENT /* assigned layer */(')
+      .replace('=DIMENSIONAL_SIZE(', '=DIMENSIONAL_SIZE/* annotated size */(');
+    for (const [name, contents] of [['Decorated.step', decorated], ['Commented.step', commented]]) {
+      await h.files.open(makeFile(name, contents, 'model/step'));
+      assert.equal(h.notice?.title, title);
+      assert.match(h.notice?.hint ?? '', /1 presentation-layer record and 1 semantic PMI record were not applied/);
+      assert.equal(h.notice?.documentOpen, true);
+    }
     const ordinary = inject(source, n => [`${n(1)}=DESCRIPTIVE_REPRESENTATION_ITEM('note','PRESENTATION_LAYER_ASSIGNMENT( DIMENSIONAL_SIZE(');`]);
     await h.files.open(makeFile('Ordinary.step', ordinary, 'model/step'));
     assert.equal(h.notice?.title, title);

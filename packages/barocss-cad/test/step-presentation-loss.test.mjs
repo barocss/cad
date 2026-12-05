@@ -56,3 +56,27 @@ test('STEP import reports scoped layer/PMI metadata loss without replacing, appl
   assert.ok(Math.abs(brepMassProperties(imported.brep, 1).volume - 240) < 1e-8);
   assert.equal(exportStep(imported.brep, { timestamp: stamp }), exportStep(baseline.brep, { timestamp: stamp }));
 });
+
+test('STEP presentation notices recognize comments between entity names and argument lists', () => {
+  const source = asAp242(box());
+  const id = Math.max(...Array.from(source.matchAll(/^#(\d+)=/gm), m => Number(m[1])));
+  const body = source.match(/^(#\d+)=MANIFOLD_SOLID_BREP\(/m)?.[1];
+  const product = source.match(/^(#\d+)=PRODUCT_DEFINITION_SHAPE\(/m)?.[1];
+  assert.ok(body && product);
+  const n = offset => '#' + (id + offset);
+  const inject = records => source.replace(/ENDSEC;\nEND-ISO-10303-21;/, records.join('\n') + '\nENDSEC;\nEND-ISO-10303-21;');
+  const commented = inject([
+    `${n(1)}=PRESENTATION_LAYER_ASSIGNMENT/* line 1\nline 2 */ /* adjacent */('Inspection','',(${body}));`,
+    `${n(2)}=SHAPE_ASPECT('Datum','',${product},.T.);`,
+    `${n(3)}=DIMENSIONAL_SIZE /* dimensional annotation */(${n(2)},'width');`,
+  ]);
+  const decoys = inject([
+    '/* PRESENTATION_LAYER_ASSIGNMENT( and DIMENSIONAL_SIZE( are not records */',
+    `${n(1)}=DESCRIPTIVE_REPRESENTATION_ITEM('note','maker''s PRESENTATION_LAYER_ASSIGNMENT/* layer */( DIMENSIONAL_SIZE(');`,
+  ]);
+  const native = importStepWithReport(commented);
+  assert.ok(Math.abs(brepMassProperties(native.brep, 1).volume - 240) < 1e-8);
+  assert.deepEqual(native.presentationLosses.map(x => x.entity), [id + 1, id + 3]);
+  assert.deepEqual(inspectStepPresentationLosses(commented), { layers: 1, semanticPmi: 1 });
+  assert.deepEqual(inspectStepPresentationLosses(decoys), { layers: 0, semanticPmi: 0 });
+});
