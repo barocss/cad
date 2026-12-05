@@ -16,6 +16,17 @@ export interface UndercutSamples {
   readonly count: number;
 }
 
+export interface PartingLineEdges {
+  /** Line-segment endpoint pairs [ax, ay, az, bx, by, bz, ...] along the mold parting boundary. */
+  readonly segments: Float32Array;
+  /** Number of extracted parting-line segments (`segments.length / 6`). */
+  readonly segmentCount: number;
+  /** Total Euclidean length of all extracted parting-line segments. */
+  readonly totalLength: number;
+}
+
+export type PartingLineMode = 'auto' | 'strict' | 'with-draft';
+
 export interface UndercutResult {
   readonly classes: Uint32Array;
   readonly undercutCount: number;
@@ -121,6 +132,77 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+/**
+ * Extract mold parting-line boundary segments from classified triangle faces (`classes`).
+ * Matches shared geometric edges (quantized to 1e-4) so flat-shaded / split-vertex meshes are handled.
+ * - `strict`: cavity (0) <-> core (1) transitions only.
+ * - `with-draft`: cavity (0) <-> core (1) plus cavity (0) <-> low-draft wall (2).
+ * - `auto` (default): uses cavity <-> core transitions when present, falling back to cavity <-> low-draft walls.
+ */
+export function extractPartingLineEdges(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+  classes: ArrayLike<number>,
+  mode: PartingLineMode = 'auto',
+): PartingLineEdges {
+  const triCount = Math.min(Math.floor(indices.length / 3), classes.length);
+  const q = (v: number) => Math.round(v * 1e4);
+  const vKey = (idx: number) => `${q(positions[3 * idx])},${q(positions[3 * idx + 1])},${q(positions[3 * idx + 2])}`;
+
+  interface EdgeRec {
+    readonly cls: number;
+    readonly ax: number; readonly ay: number; readonly az: number;
+    readonly bx: number; readonly by: number; readonly bz: number;
+  }
+  const seen = new Map<string, EdgeRec>();
+  const strictSegs: number[] = [];
+  const draftSegs: number[] = [];
+
+  for (let t = 0; t < triCount; t++) {
+    const cls = classes[t];
+    const i0 = indices[3 * t], i1 = indices[3 * t + 1], i2 = indices[3 * t + 2];
+    const pairs: readonly [number, number][] = [[i0, i1], [i1, i2], [i2, i0]];
+    for (const [u, v] of pairs) {
+      const ku = vKey(u), kv = vKey(v);
+      if (ku === kv) continue;
+      const key = ku < kv ? `${ku}|${kv}` : `${kv}|${ku}`;
+      const prev = seen.get(key);
+      if (!prev) {
+        seen.set(key, {
+          cls,
+          ax: positions[3 * u], ay: positions[3 * u + 1], az: positions[3 * u + 2],
+          bx: positions[3 * v], by: positions[3 * v + 1], bz: positions[3 * v + 2],
+        });
+      } else {
+        const lo = Math.min(prev.cls, cls), hi = Math.max(prev.cls, cls);
+        if (lo === 0 && hi === 1) {
+          strictSegs.push(prev.ax, prev.ay, prev.az, prev.bx, prev.by, prev.bz);
+        } else if (lo === 0 && hi === 2) {
+          draftSegs.push(prev.ax, prev.ay, prev.az, prev.bx, prev.by, prev.bz);
+        }
+      }
+    }
+  }
+
+  let chosen: number[];
+  if (mode === 'strict') chosen = strictSegs;
+  else if (mode === 'with-draft') chosen = strictSegs.concat(draftSegs);
+  else chosen = strictSegs.length > 0 ? strictSegs : draftSegs;
+
+  const segments = new Float32Array(chosen);
+  const segmentCount = segments.length / 6;
+  let totalLength = 0;
+  for (let i = 0; i < segmentCount; i++) {
+    const o = 6 * i;
+    totalLength += Math.hypot(
+      segments[o + 3] - segments[o],
+      segments[o + 4] - segments[o + 1],
+      segments[o + 5] - segments[o + 2],
+    );
+  }
+  return { segments, segmentCount, totalLength };
+}
+
 /** Classify mold pull accessibility and trapped undercuts on the GPU. */
 export async function gpuUndercut(
   device: ComputeDevice,
@@ -130,6 +212,9 @@ export async function gpuUndercut(
   minDraftDeg = 2,
   maxPins = 16,
 ): Promise<UndercutResult> {
+  if (samples.count === 0) {
+    return { classes: new Uint32Array(0), undercutCount: 0, lowDraftCount: 0, undercutPins: [] };
+  }
   const [px, py, pz] = normalizePull(pullDir);
   const sinDraft = Math.sin(Math.max(0, Math.min(45, minDraftDeg)) * Math.PI / 180);
   const params = new ArrayBuffer(32);
