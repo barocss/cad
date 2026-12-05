@@ -126,6 +126,15 @@ export function formatDiagnosticValue(value: number, unit: KernelDiagnosticUnit 
   return `${rounded} mm`;
 }
 
+const isSewUnmatchedCount = (diagnostic: KernelDiagnostic): boolean =>
+  diagnostic.diagnosticCode === 'SEW_UNMATCHED_EDGES' && diagnostic.unit === 'count';
+
+export function diagnosticMetricLabels(diagnostic: KernelDiagnostic, measurementDefault: 'Requested' | 'Measured') {
+  if (isSewUnmatchedCount(diagnostic)) return { measured: 'Unmatched edges', limit: 'Required unmatched edges' };
+  if (isIndeterminateSewCorner(diagnostic)) return { measured: 'Estimated gap', limit: 'Weld tolerance' };
+  return { measured: measurementDefault, limit: 'Safe max' };
+}
+
 export const isIndeterminateSewCorner = (diagnostic: KernelDiagnostic): boolean => diagnostic.diagnosticCode === 'SEW_INDETERMINATE_CORNER';
 
 /** Classifies a feature refusal into one of the top CAD diagnostic families. */
@@ -139,6 +148,8 @@ export function classifyDiagnosticFamily(
   const text = `${error.title} ${error.detail} ${error.hint}`.toLowerCase();
   const cmd = (commandId ?? node?.kind ?? '').toLowerCase();
 
+  // Native Sew topology diagnostics must win over a generic ‘shell’ in recovery copy.
+  if (code === 'SEW_UNMATCHED_EDGES') return 'sew';
   if (code.startsWith('SHELL') || cmd === 'shell' || /\bshell\b/.test(text)) return 'shell';
   if (code.startsWith('CHAMFER') || cmd === 'chamfer' || /\bchamfer\b/.test(text)) return 'chamfer';
   if (code.startsWith('FILLET') || code.includes('RADIUS_EXCEEDS') || cmd.includes('fillet') || cmd === 'full-round' || /\bfillet\b/.test(text)) return 'fillet';
@@ -443,6 +454,10 @@ function buildDiagnosticSummary(
   }
   if (family === 'sew') {
     if (isIndeterminateSewCorner(diagnostic)) return failure.title;
+    if (isSewUnmatchedCount(diagnostic)) {
+      const n = diagnostic.measured;
+      return n === undefined ? 'Sew has unmatched edges' : `Sew: ${formatDiagnosticValue(n, 'count')} unmatched ${n === 1 ? 'edge' : 'edges'}`;
+    }
     const gapText = diagnostic.measured !== undefined ? ` ${formatDiagnosticValue(diagnostic.measured, 'mm')} gap` : ' open gap';
     const locText = diagnostic.location
       ? ` at (${diagnostic.location.map(n => Number(n.toFixed(2))).join(', ')}) mm`
@@ -512,7 +527,7 @@ export function resolveFeatureDiagnostic(input: ResolveFeatureDiagnosticInput): 
   // Compute 1-click deterministic safe-limit repair when a finite safe numeric bound exists.
   let safeRepair: SafeLimitRepair | null = null;
   const fieldKey = fieldKeyForFamily(family, values, node);
-  if (fieldKey && limit !== undefined && Number.isFinite(limit) && unit && !isIndeterminateSewCorner(diagnostic)) {
+  if (fieldKey && limit !== undefined && Number.isFinite(limit) && unit && !isIndeterminateSewCorner(diagnostic) && !isSewUnmatchedCount(diagnostic)) {
     let candidate = limit;
     if (unit === 'deg' && family === 'draft') {
       const sign = measured !== undefined && measured < 0 && candidate > 0 ? -1 : 1;
