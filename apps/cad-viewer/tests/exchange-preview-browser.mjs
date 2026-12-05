@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { createRequire } from 'node:module';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const out=process.argv[2], url=process.env.VIEWER_URL;
+assert.ok(out && url && process.env.PW_DIR && process.env.CHROME);
+const require=createRequire(join(process.env.PW_DIR,'package.json'));
+const { chromium }=require('playwright');
+const { PNG }=require('playwright-core/lib/utilsBundle');
+const bundled=await build({ stdin:{ contents:"export { evaluateCadPart, exportStep } from '@barocss/cad';",
+  resolveDir:new URL('..',import.meta.url).pathname },bundle:true,write:false,platform:'node',format:'esm'});
+const {evaluateCadPart,exportStep}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const source=evaluateCadPart({format:'barocss-cad-part',version:1,units:'mm',parameters:{},features:[
+  {id:'s',kind:'sketch',profile:'rectangle',min:[0,0],max:[10,8]},{id:'pad',kind:'extrude',sketch:'s',height:3},
+]}).outputs[0];
+const step=exportStep(source,{name:'preview plate',timestamp:'2026-12-05T00:00:00'});
+const stl=Buffer.alloc(134); stl.writeUInt32LE(1,80); stl.writeFloatLE(1,92); stl.writeFloatLE(10,108); stl.writeFloatLE(8,124);
+await mkdir(out,{recursive:true});
+const browser=await chromium.launch({executablePath:process.env.CHROME,headless:false,args:['--enable-unsafe-webgpu']});
+try{
+  const page=await browser.newPage({viewport:{width:1440,height:960}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const origin=new URL(url).origin;
+  await page.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  await page.goto(url);
+  await page.getByRole('button',{name:'Open CAD or .bcad file'}).waitFor();
+  await page.getByRole('button',{name:'Open CAD / .bcad'}).waitFor();
+  const open=(name,data)=>page.locator('#document-file').setInputFiles({name,mimeType:'application/octet-stream',buffer:Buffer.from(data)});
+  const fixture=(kind)=>page.locator('[data-exchange-preview="'+kind+'"]');
+  async function verifyRendered(kind, filename) {
+    const canvas=fixture(kind).locator('canvas'); await canvas.waitFor();
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+    const rect=await canvas.boundingBox();
+    assert.ok(rect?.height>100 && rect?.width>150);
+    const screenshot=PNG.sync.read(await canvas.screenshot());
+    const {width,height,data}=screenshot;
+    const rgb=(x,y)=>data.slice((x+y*width)*4,(x+y*width)*4+3);
+    const bg=rgb(10,10);
+    let changed=0;
+    for(let y=height*.25|0;y<height*.75;y+=5) for(let x=width*.25|0;x<width*.75;x+=5){
+      if(rgb(x,y).some((v,i)=>Math.abs(v-bg[i])>18))changed++;
+    }
+    assert.ok(changed>30,'expected visible shaded geometry, got '+changed);
+    await page.screenshot({path:join(out,filename)});
+  }
+  await open('preview-plate.step',step);
+  await page.getByText('10 × 8 × 3 mm',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Save review'}).isDisabled(),true);
+  assert.equal(await page.locator('#document-title').innerText(),'preview-plate.step');
+  await verifyRendered('STEP','step-preview.png');
+  await open('invalid.step','no geometry');
+  await page.getByText(/Preview not opened/).waitFor();
+  assert.equal(await fixture('STEP').count(),1);
+  assert.equal(await page.locator('#document-tab-title').innerText(),'preview-plate.step');
+  await page.evaluate(bytes=>{
+    const original=File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer=function(){
+      if(this.name!=='slow.step') return original.call(this);
+      return new Promise(resolve=>{
+        window.releaseExchangeRead=()=>original.call(this).then(resolve);
+      });
+    };
+    const dt=new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(bytes)],'slow.step'));
+    const field=document.querySelector('#document-file');
+    field.files=dt.files;
+    field.dispatchEvent(new Event('change',{bubbles:true}));
+  },[...Buffer.from(step)]);
+  await page.waitForFunction(()=>typeof window.releaseExchangeRead==='function');
+  await open('triangle.stl',stl);
+  await page.getByText('10 × 8 × 0 mm',{exact:true}).waitFor();
+  await page.evaluate(()=>window.releaseExchangeRead());
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.equal(await page.locator('#document-tab-title').innerText(),'triangle.stl');
+  assert.match(await fixture('STL').innerText(),/mm assumed/);
+  await verifyRendered('STL','stl-preview.png');
+  await page.getByRole('button',{name:'Document sample'}).click();
+  await page.getByRole('button',{name:'Load bodies'}).click();
+  await page.waitForFunction(()=>document.querySelector('#viewport').hidden===false);
+  assert.equal(await fixture('STL').count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS: exact STEP preview extents, invalid-file retention, late file refusal, binary STL pixels, native sample transition');
+} finally { await browser.close(); }
+

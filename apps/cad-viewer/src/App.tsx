@@ -28,6 +28,8 @@ import type { DocumentInspection } from './DocumentInspector';
 import type { GeometryInspection } from './GeometryMetrics';
 import { ReviewPanel } from './review/ReviewPanel';
 import { ReviewViewport } from './review/ReviewViewport';
+import { CadViewport } from '@barocss/cad-react/sdk';
+import { exchangeFormat, exchangePreviewScale, readExchangePreview, type ExchangePreview } from './exchangePreview';
 import {
   createSampleReviewDocument,
   evaluateParameterPreview,
@@ -186,6 +188,8 @@ export function App() {
   const [compact, setCompact] = useState(() => window.matchMedia(compactQuery).matches);
   const [compactPanel, setCompactPanel] = useState<CompactPanel | null>(null);
   const [studioReview, setStudioReview] = useState<StudioReviewDocument | null>(null);
+  const [exchangePreview, setExchangePreview] = useState<ExchangePreview | null>(null);
+  const [exchangeStatus, setExchangeStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [studioStatus, setStudioStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [studioSearch, setStudioSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'properties'>('review');
@@ -251,6 +255,10 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (model.ready) { setExchangePreview(null); setExchangeStatus(null); }
+  }, [model.ready, model.active?.id]);
+
   const clearStudioReview = () => {
     studioEpochRef.current++;
     proposalEpochRef.current++;
@@ -276,6 +284,8 @@ export function App() {
       if (model.ready) api()?.closeDocument();
       api()?.cancelCandidate();
       const firstOpen = loaded.proposals.find(p => p.status === 'open') ?? loaded.proposals[0] ?? null;
+      setExchangePreview(null);
+      setExchangeStatus(null);
       setStudioReview(loaded);
       setStudioSearch('');
       setSelectedProposalId(firstOpen?.id ?? null);
@@ -299,8 +309,27 @@ export function App() {
   };
 
   const openDocumentFile = async (file: File) => {
+    const request = ++studioEpochRef.current;
+    setExchangeStatus(null);
+    if (exchangeFormat(file.name)) {
+      try {
+        if (model.startupState !== 'available') throw new Error('STEP/STL preview requires WebGPU.');
+        const next = await readExchangePreview(file, request);
+        if (request !== studioEpochRef.current) return;
+        if (model.ready && !api()?.closeDocument()) throw new Error('The current document could not be closed.');
+        api()?.cancelCandidate();
+        clearStudioReview();
+        setExchangePreview(next);
+        setExchangeStatus({ text: next.format + ' display-only preview. ' + next.units + '.', error: false });
+      } catch (error) {
+        if (request !== studioEpochRef.current) return;
+        setExchangeStatus({ text: 'Preview not opened: ' + (error instanceof Error ? error.message : String(error)), error: true });
+      }
+      return;
+    }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (request !== studioEpochRef.current) return;
       if (isStudioReviewBytes(bytes, file.name)) {
         await openStudioReviewInput(bytes, file.name);
         return;
@@ -308,6 +337,7 @@ export function App() {
     } catch {
       // Fall back to standard native CAD document/assembly loader.
     }
+    if (request !== studioEpochRef.current) return;
     clearStudioReview();
     void api()?.openDocument(file);
   };
@@ -423,6 +453,7 @@ export function App() {
     admissionOriginRef.current = origin; setAdmissionTarget(id); setReplacementId(null); api()?.openBodies();
   };
   const openDocumentPicker = () => {
+    studioEpochRef.current++;
     admissionOriginRef.current = null; setAdmissionTarget(null);
     api()?.beginDocumentPick();
     documentFileRef.current?.click();
@@ -485,13 +516,13 @@ export function App() {
     ? studioReview.features.filter(feature => !studioFilter ||
       [feature.id, feature.kind, feature.label].join(' ').toLowerCase().includes(studioFilter))
     : [];
-  const activeDocumentTitle = studioReview?.label || model.active?.label || 'No document';
-  const activeStatusText = studioReview && studioStatus
+  const activeDocumentTitle = exchangePreview?.label || studioReview?.label || model.active?.label || 'No document';
+  const activeStatusText = exchangeStatus ? exchangeStatus.text : studioReview && studioStatus
     ? studioStatus.text
     : model.deviceStatus === 'WebGPU device recreated'
       ? `${model.deviceStatus} · ${model.status}`
       : model.deviceStatus || model.status;
-  const activeStatusError = studioReview && studioStatus
+  const activeStatusError = exchangeStatus ? exchangeStatus.error : studioReview && studioStatus
     ? studioStatus.error
     : model.statusError || model.deviceStatus === 'WebGPU device lost'
       || model.deviceStatus === 'WebGPU recovery failed';
@@ -513,7 +544,7 @@ export function App() {
         </div>
         <div className="app-toolbar">
           <div className="toolbar-group file-actions" aria-label="Document actions">
-            <input ref={documentFileRef} id="document-file" type="file" accept=".bcad,.json,.igs,.iges,application/json" hidden
+            <input ref={documentFileRef} id="document-file" type="file" accept=".bcad,.json,.igs,.iges,.step,.stp,.stl,application/json" hidden
               onChange={event => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = '';
@@ -524,10 +555,12 @@ export function App() {
               <Icon name="open" />
             </Button>
             <Button id="close-document" className="toolbar-icon h-[32px] w-[32px] p-0 [&_svg]:size-[18px]" variant="ghost" size="sm"
-              aria-label="Close CAD file" title="Close CAD file" disabled={!model.ready && !studioReview}
+              aria-label="Close CAD file" title="Close CAD file" disabled={!model.ready && !studioReview && !exchangePreview}
               onClick={() => {
-                if (studioReview) {
+                if (studioReview || exchangePreview) {
                   clearStudioReview();
+                  setExchangePreview(null);
+                  setExchangeStatus(null);
                   document.getElementById('open-document')?.focus();
                   return;
                 }
@@ -585,13 +618,17 @@ export function App() {
           data-compact-open={compact && compactPanel === 'document'} hidden={compact && compactPanel !== 'document'}
           onKeyDown={event => closeCompactPanel('document', event)} aria-label={studioReview ? 'Studio document structure' : isAssembly ? 'Assembly instances' : 'Document bodies'}>
           <div className="panel-heading document-heading">
-            <span className="panel-label">{studioReview ? 'Studio Review' : isAssembly ? 'Assembly' : 'Document'}</span>
-            <h1 id="document-title">{studioReview?.label || model.active?.label || 'Untitled session'}</h1>
-            <p id="document-subtitle">{studioReview
+            <span className="panel-label">{exchangePreview ? 'Exchange Preview' : studioReview ? 'Studio Review' : isAssembly ? 'Assembly' : 'Document'}</span>
+            <h1 id="document-title">{exchangePreview?.label || studioReview?.label || model.active?.label || 'Untitled session'}</h1>
+            <p id="document-subtitle">{exchangePreview ? exchangePreview.units : studioReview
               ? `schema v${studioReview.metadata.schema} · ${studioReview.metadata.units} · ${studioReview.metadata.documentDigest.slice(0, 12)}`
               : model.active ? `${model.active.id} · revision ${model.active.revision}` : 'No document open'}</p>
           </div>
-          {studioReview ? <>
+          {exchangePreview ? <section className="studio-tree-section" aria-label="Imported CAD preview details">
+            <div className="asset-heading"><span>{exchangePreview.format} preview</span><small>Read only</small></div>
+            <div className="studio-tree-row"><span>Triangles</span><small>{exchangePreview.triangles}</small></div>
+            <div className="studio-tree-row"><span>Display extent</span><small>{exchangePreview.extent.map(x => +x.toFixed(3)).join(' × ')} mm</small></div>
+          </section> : studioReview ? <>
             <div className="body-toolbar">
               <label className="search-field" htmlFor="body-search"><Icon name="search" />
                 <Input id="body-search" type="search" className="h-auto min-w-0 border-0 bg-transparent p-0 text-xs shadow-none focus-visible:ring-0"
@@ -739,11 +776,19 @@ export function App() {
           </div>
           <div ref={stageRef} id="viewport-stage" className="viewport-stage">
             <canvas ref={canvasRef} id="viewport" tabIndex={model.ready ? 0 : -1} data-measuring={model.measurement.active}
-              hidden={Boolean(studioReview)}
+              hidden={Boolean(studioReview || exchangePreview)}
               aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight F Shift+F Escape"
               title="Arrow keys: orbit · Shift+arrows: pan · +/−: zoom"
               aria-label={model.measurement.active ? 'Distance tool. Click two points in the same asset. Press Escape to cancel.'
                 : 'CAD model. Drag to orbit, Shift-drag to pan, and scroll to zoom.'} />
+            {exchangePreview && (
+              <div className="review-viewport-host" data-exchange-preview={exchangePreview.format} aria-label={exchangePreview.format + ' display-only preview'}>
+                <CadViewport key={exchangePreview.meshes.revision} meshes={exchangePreview.meshes}
+                  mmToSceneUnit={exchangePreviewScale} background={[.026,.033,.045]}
+                  onError={error => setExchangeStatus({ text: 'Preview display unavailable: ' + error.message, error:true })} />
+                <div className="review-viewport-banner"><span>Display only · {exchangePreview.units}. No editing or exact measurement.</span></div>
+              </div>
+            )}
             {studioReview && activeStudioEvaluation && (
               <div className="review-viewport-host" data-review-viewport="active">
                 <ReviewViewport
@@ -784,7 +829,7 @@ export function App() {
                 <Button id="device-reload" className="button-primary" variant="default" size="sm" onClick={() => window.location.reload()}>Reload page</Button>
               </div>
             </div>}
-            <div id="empty-state" className="empty-state" hidden={model.ready || Boolean(studioReview)}>
+            <div id="empty-state" className="empty-state" hidden={model.ready || Boolean(studioReview || exchangePreview)}>
               <div className="empty-content" role={model.startupState === 'failed' ? 'alert' : undefined}>
                 <svg className="empty-document-icon" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M9 4h10l5 5v19H9V4Z" /><path d="M19 4v6h5M13 16h7m-7 5h7" /></svg>
                 <h2>{model.startupState === 'starting' ? 'Starting Viewer…' : model.startupState === 'failed'
@@ -848,7 +893,11 @@ export function App() {
               </button>
             </div>
           )}
-          {studioReview && inspectorTab === 'review' ? (
+          {exchangePreview ? <section className="studio-tree-section" aria-label="Preview limits">
+            <div className="asset-heading"><span>Display-only preview</span></div>
+            <p className="list-empty">Orbit, pan, and zoom to inspect the shape. Exact selection, measurements, drawing views, and review export are unavailable for this preview.</p>
+            {exchangePreview.format === 'STEP' && <p className="list-empty">Assembly structure, colours and PMI are not carried into this display mesh. Use CAD Studio for native import.</p>}
+          </section> : studioReview && inspectorTab === 'review' ? (
             <ReviewPanel
               review={studioReview}
               selectedProposalId={selectedProposalId}
@@ -1037,7 +1086,7 @@ export function App() {
             {activeStatusText}</span>
         </div>
         <span id="export-status" className="export-status" role="status" aria-live="polite">{model.exportStatus}</span>
-        <span id="session-meta" className="session-meta">{studioReview
+        <span id="session-meta" className="session-meta">{exchangePreview ? exchangePreview.format + " · display only" : studioReview
           ? `${studioReview.proposals.length} proposals · ${studioReview.requirementsSummary.pass}/${studioReview.requirementsSummary.total} specs · ${studioReview.metadata.units}`
           : model.ready
             ? `${state?.visibleGeometry.length ?? 0} visible · ${model.admitted.length} loaded · mm`
