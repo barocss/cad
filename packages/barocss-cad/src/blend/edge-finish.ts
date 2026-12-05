@@ -152,6 +152,16 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
   if (options.cornerBoundDeg !== undefined && !(Number.isFinite(options.cornerBoundDeg) && options.cornerBoundDeg >= 0 && options.cornerBoundDeg <= 180)) {
     refuse('PARAMETER', 'The setback angle bound must be finite and between 0 and 180 degrees.');
   }
+  const hasCustomSetback = options.setbackFactor !== undefined || !!Object.keys(options.edgeSetbacks ?? {}).length;
+  if (hasCustomSetback && (kind !== 'fillet' || (options.shape && options.shape.kind !== 'circular'))) {
+    refuse('PARAMETER', 'Custom setbacks require a circular fillet.');
+  }
+  if (options.setbackFactor !== undefined && !(Number.isFinite(options.setbackFactor) && options.setbackFactor > 0)) {
+    refuse('PARAMETER', 'The setback factor must be finite and positive.');
+  }
+  if (Object.values(options.edgeSetbacks ?? {}).some(value => !(Number.isFinite(value) && value > 0))) {
+    refuse('PARAMETER', 'Per-edge setbacks must be finite, positive distances in mm.');
+  }
   const n0 = options.reports?.length ?? 0;
   // (A variable radius has no closed form: every chain is the rolling ball's, R10.5, D100.)
   // (A conic or G2 section likewise: the rolling ball's sections, R10.5b, D103.)
@@ -210,7 +220,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -378,6 +388,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       if (nConvex === 0 || nConvex === here.length) continue;
       const pt = body.vertices.find(x => x.id === v)!.point;
       const where = pt.map(x => +x.toFixed(3)).join(', ');
+      if (options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length) {
+        refuse('CAPABILITY', 'Custom setbacks are not supported at mixed convex/concave corners.', vertexBlendDiagnostic(here[0].name));
+      }
       if (here.length > 3) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] ${here.length} finished edges meet at (${where}), the two ways round; blending more than three there is not supported yet`, {
         diagnosticCode: 'VERTEX_BLEND_UNSUPPORTED',
         entityIds: here.map(e => e.name ?? e.id),
@@ -411,7 +424,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     }
   }
 
-  // Local-trim shared-topology setback corners for unequal-radius N>=3 or same-convexity N>=4 planar corners.
+  if (options.edgeSetbacks) {
+    const targets = new Set([...chain.values()].flatMap(edge => [edge.name, edge.id]));
+    if (Object.keys(options.edgeSetbacks).some(key => !targets.has(key))) {
+      refuse('PARAMETER', 'Specify per-edge setbacks only for selected fillet edges.');
+    }
+  }
+  // Local-trim shared topology for unequal-radius, explicit-setback, or same-convexity N>=4 planar corners.
   if (kind === 'fillet' && (!options.shape || options.shape.kind === 'circular')) {
     const setback = tryBuildLocalSetbackSolid(
       body,
@@ -423,13 +442,15 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         ...(options.edgeRadii ? { edgeRadii: options.edgeRadii } : {}),
         ...(options.radii ? { radii: options.radii } : {}),
         ...(options.cornerBoundDeg !== undefined ? { cornerBoundDeg: options.cornerBoundDeg } : {}),
+        ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
+        ...(options.edgeSetbacks ? { edgeSetbacks: options.edgeSetbacks } : {}),
         ...(options.reports ? { reports: options.reports } : {}),
       },
     );
     if (setback) return setback;
   }
 
-  if (options.edgeRadii) {
+  if (options.edgeRadii || options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length) {
     refuse('CAPABILITY', 'The selected edges do not support a per-edge setback fillet.', vertexBlendDiagnostic(names[0]));
   }
 

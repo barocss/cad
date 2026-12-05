@@ -18,6 +18,7 @@ type Term = readonly [pole: number, coefficient: number];
  */
 export function fitCornerHeightGraph(
   id: string, edges: readonly Boundary[], normal: Point, count: number,
+  { positionWeight = 1, fairnessWeight = 1e-5 }: { positionWeight?: number; fairnessWeight?: number } = {},
 ): { surface: Surface; parametersOf: (point: Point) => readonly [number, number] } {
   const degree = 3;
   const origin = edges[0].curve.controlPoints[0];
@@ -82,7 +83,7 @@ export function fitCornerHeightGraph(
   const slopeWeight = 1 / (count - degree) ** 2;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
-    equation(row(u, v, 0, 0), 1, p.height);
+    equation(row(u, v, 0, 0), positionWeight, p.height);
     equation(row(u, v, 1, 0), slopeWeight, p.slopeX * width);
     equation(row(u, v, 0, 1), slopeWeight, p.slopeY * height);
   }
@@ -90,8 +91,8 @@ export function fitCornerHeightGraph(
   for (let i = 0; i < count; i++) {
     for (let j = 0; j < count; j++) {
       const k = i * count + j;
-      if (i > 0 && i + 1 < count) equation([[k - count, 1], [k, -2], [k + count, 1]], 1e-5, 0);
-      if (j > 0 && j + 1 < count) equation([[k - 1, 1], [k, -2], [k + 1, 1]], 1e-5, 0);
+      if (i > 0 && i + 1 < count) equation([[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
+      if (j > 0 && j + 1 < count) equation([[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
     }
   }
 

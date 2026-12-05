@@ -31,6 +31,7 @@ test('#1571 1D stack-up computes exact Worst-Case, RSS, Modified RSS, and Pareto
   assert.ok(Math.abs(res.worstCase.min - 0.79) < 1e-12);
   assert.ok(Math.abs(res.worstCase.max - 1.21) < 1e-12);
   assert.equal(res.worstCase.passesSpec, true);
+  assert.equal(res.worstCase.coverage, 'exact-linear');
 
   // RSS 3-sigma half-band = sqrt(0.10^2 + 0.05^2 + 0.03^2 + 0.03^2) = sqrt(0.0143) ≈ 0.1195826
   const expectedRss = Math.sqrt(0.10 ** 2 + 0.05 ** 2 + 0.03 ** 2 + 0.03 ** 2);
@@ -89,7 +90,8 @@ test('#1571 3D nonlinear stack-up computes central-difference Jacobian sensitivi
   // Exact worst-case: sqrt(30.3^2 + 40.4^2) = 50.5, sqrt(29.7^2 + 39.6^2) = 49.5
   assert.ok(Math.abs(res.worstCase.max - 50.5) < 1e-9);
   assert.ok(Math.abs(res.worstCase.min - 49.5) < 1e-9);
-  assert.equal(res.worstCase.passesSpec, true);
+  assert.equal(res.worstCase.passesSpec, null);
+  assert.equal(res.worstCase.coverage, 'sampled-nonlinear');
 
   // Determinism check: re-running with same seed produces bit-identical Monte Carlo mean
   const res2 = analyzeToleranceStackUp3D(
@@ -154,4 +156,23 @@ test('#1571 uniform and triangular distributions scale variance accurately vs no
   assert.ok(norm.rss.sigma < tri.rss.sigma && tri.rss.sigma < unif.rss.sigma);
   assert.ok(Math.abs(unif.monteCarlo.stdDev - halfTol / Math.sqrt(3)) < 0.005);
   assert.ok(Math.abs(tri.monteCarlo.stdDev - halfTol / Math.sqrt(6)) < 0.005);
+});
+
+test('#1571 endpoints cannot certify a nonlinear arm clearance', () => {
+  const tolerance = Math.PI / 12;
+  const input = {
+    links: [
+      { id: 'joint', translation: [0, 0, 0], rotationTolRad: { z: [tolerance, tolerance] } },
+      { id: 'arm', translation: [100, 0, 0] },
+    ],
+    measureAxis: [1, 0, 0],
+  };
+  // Both 15-degree endpoints fit, while the nominal pose crosses the limit.
+  const fail = analyzeKinematicChainStackUp3D(input, { spec: { usl: 98.5 }, samples: 0 }).worstCase;
+  assert.ok(Math.abs(fail.min - 100 * Math.cos(tolerance)) < 1e-9);
+  assert.equal(fail.max, 100);
+  assert.equal(fail.coverage, 'sampled-nonlinear');
+  assert.equal(fail.passesSpec, false);
+  const unproven = analyzeKinematicChainStackUp3D(input, { spec: { usl: 101 }, samples: 0 }).worstCase;
+  assert.equal(unproven.passesSpec, null);
 });

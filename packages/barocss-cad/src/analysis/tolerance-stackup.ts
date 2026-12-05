@@ -133,10 +133,13 @@ export interface ToleranceStackUpResult {
   readonly nominal: number;
   readonly mean: number;
   readonly worstCase: {
+    /** Exact linear interval, or only the extrema of evaluated nonlinear poses. */
+    readonly coverage: 'exact-linear' | 'sampled-nonlinear';
     readonly min: number;
     readonly max: number;
     readonly halfBand: number;
-    readonly passesSpec: boolean;
+    /** Null when sampled nonlinear poses show no violation but do not certify the domain. */
+    readonly passesSpec: boolean | null;
   };
   readonly rss: {
     readonly sigma: number;
@@ -523,6 +526,7 @@ export function analyzeToleranceStackUp1D(
     nominal,
     mean,
     worstCase: {
+      coverage: 'exact-linear',
       min: wcMin,
       max: wcMax,
       halfBand: wcHalfBand,
@@ -547,7 +551,7 @@ export function analyzeToleranceStackUp1D(
 /**
  * Performs a general nonlinear / 3D tolerance stack-up analysis on an arbitrary
  * measurement function `measure(values)` using central-difference Jacobian sensitivities,
- * sensitivity-signed Worst-Case evaluation, analytical RSS / Modified RSS, and
+ * sensitivity-signed endpoint and in-domain center evaluation, approximate RSS / Modified RSS, and
  * full nonlinear seeded Monte Carlo simulation.
  */
 export function analyzeToleranceStackUp3D(
@@ -593,8 +597,12 @@ export function analyzeToleranceStackUp3D(
   }
   const fWcLow = measure(wcMinMap);
   const fWcHigh = measure(wcMaxMap);
-  const wcMin = Math.min(fWcLow, fWcHigh);
-  const wcMax = Math.max(fWcLow, fWcHigh);
+  // An arbitrary measurement need not be monotonic. The nominal pose is always
+  // in-domain; include the process mean only when it also lies in the input box.
+  const evaluated = [fWcLow, fWcHigh, nominal];
+  if (norms.every(v => v.mean >= v.minVal && v.mean <= v.maxVal)) evaluated.push(meanAtCenter);
+  const wcMin = Math.min(...evaluated);
+  const wcMax = Math.max(...evaluated);
   const wcHalfBand = 0.5 * (wcMax - wcMin);
 
   const sigma = Math.sqrt(totalVar);
@@ -648,10 +656,11 @@ export function analyzeToleranceStackUp3D(
     nominal,
     mean: meanAtCenter,
     worstCase: {
+      coverage: 'sampled-nonlinear',
       min: wcMin,
       max: wcMax,
       halfBand: wcHalfBand,
-      passesSpec: wcPasses,
+      passesSpec: wcPasses ? null : false,
     },
     rss: {
       sigma,
