@@ -1061,3 +1061,374 @@ export function resolvePartBrepLineage<P extends LineageAwarePart<P>>(
   return raw;
 }
 
+// ---- TNP v3 (#1544): Geometric-signature split disambiguation, vertex resolution & lineage compaction ----
+
+export interface BrepFaceSignature {
+  readonly kind: 'face';
+  readonly entityId: string;
+  readonly centroid: Point;
+  readonly normal?: Point;
+  readonly loopCount: number;
+  readonly edgeCount: number;
+  readonly adjacentFaces: readonly string[];
+}
+
+export interface BrepEdgeSignature {
+  readonly kind: 'edge';
+  readonly entityId: string;
+  readonly midpoint: Point;
+  readonly direction?: Point;
+  readonly length: number;
+  readonly adjacentFaces: readonly string[];
+}
+
+export interface BrepVertexSignature {
+  readonly kind: 'vertex';
+  readonly entityId: string;
+  readonly point: Point;
+  readonly incidentFaces: readonly string[];
+  readonly incidentEdges: readonly string[];
+}
+
+export type BrepEntitySignature = BrepFaceSignature | BrepEdgeSignature | BrepVertexSignature;
+
+export interface TnpV3Candidate {
+  readonly entityId: string;
+  readonly score: number;
+  readonly distanceMM: number;
+  readonly adjacencyOverlap: number;
+}
+
+export interface TnpV3Resolution {
+  readonly status: 'unique' | 'disambiguated' | 'recovered' | 'ambiguous' | 'deleted' | 'missing';
+  readonly target: string | null;
+  readonly targets: readonly string[];
+  readonly confidence: number;
+  readonly method: 'lineage' | 'lineage+geometry' | 'geometry-fallback' | 'vertex-topology' | 'none';
+  readonly roots: readonly string[];
+  readonly candidates: readonly TnpV3Candidate[];
+}
+
+export interface TnpV3ResolveOptions {
+  readonly kind?: 'face' | 'edge' | 'vertex';
+  readonly signature?: BrepEntitySignature;
+  readonly scaleMM?: number;
+  readonly minConfidence?: number;
+  readonly margin?: number;
+}
+
+function newellNormalOfFace(fp: FaceFingerprint): Point | undefined {
+  if (!fp.faceLoops.length) return undefined;
+  const loop = fp.topology.loops.get(fp.faceLoops[0]);
+  if (!loop || loop.coedges.length < 3) return undefined;
+  const pts: Point[] = [];
+  for (let i = 0; i < loop.coedges.length; i++) {
+    const p = fp.topology.coedgeV0.get(loop.coedges[i]);
+    if (p) pts.push(p);
+  }
+  if (pts.length < 3) return undefined;
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    nx += (a[1] - b[1]) * (a[2] + b[2]);
+    ny += (a[2] - b[2]) * (a[0] + b[0]);
+    nz += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const l = Math.hypot(nx, ny, nz);
+  return l > 1e-12 ? [nx / l, ny / l, nz / l] : undefined;
+}
+
+function brepModelScaleMM(brep: Brep): number {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < brep.vertices.length; i++) {
+    const p = brep.vertices[i].point;
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+    if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+  }
+  if (!Number.isFinite(minX)) return 10;
+  return Math.max(1, 0.25 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+}
+
+function jaccardOverlap(expected: ReadonlySet<string>, actual: readonly string[]): number {
+  if (expected.size === 0 && actual.length === 0) return 1;
+  if (expected.size === 0 || actual.length === 0) return 0;
+  let hits = 0;
+  const actualSet = new Set<string>();
+  for (let i = 0; i < actual.length; i++) {
+    const a = actual[i];
+    actualSet.add(a);
+    if (expected.has(a) || expected.has(stripPieceSuffix(a))) hits++;
+  }
+  const union = expected.size + actualSet.size - hits;
+  return union > 0 ? hits / union : 0;
+}
+
+/** Captures a serializable geometric + topological signature for a face, edge, or vertex in `brep`. */
+export function captureEntitySignature(
+  brep: Brep,
+  entityId: string,
+  kind: 'face' | 'edge' | 'vertex',
+): BrepEntitySignature | null {
+  const fp = fingerprintBrep(brep);
+  if (kind === 'face') {
+    const face = fp.faces.find(f => f.key === entityId || f.id === entityId);
+    if (!face) return null;
+    const adj = new Set<string>();
+    for (let i = 0; i < fp.edges.length; i++) {
+      const ef = fp.edges[i].faces;
+      if (!ef.includes(face.key)) continue;
+      for (let j = 0; j < ef.length; j++) if (ef[j] !== face.key) adj.add(ef[j]);
+    }
+    const normal = newellNormalOfFace(face);
+    return {
+      kind: 'face',
+      entityId: face.key,
+      centroid: [face.centroid[0], face.centroid[1], face.centroid[2]],
+      ...(normal ? { normal } : {}),
+      loopCount: face.loopCount,
+      edgeCount: face.edgeCount,
+      adjacentFaces: [...adj].sort(),
+    };
+  }
+  if (kind === 'edge') {
+    const edge = fp.edges.find(e => e.key === entityId || e.id === entityId);
+    if (!edge) return null;
+    const dx = edge.p1[0] - edge.p0[0], dy = edge.p1[1] - edge.p0[1], dz = edge.p1[2] - edge.p0[2];
+    const length = Math.hypot(dx, dy, dz);
+    const direction: Point | undefined = length > 1e-12 ? [dx / length, dy / length, dz / length] : undefined;
+    return {
+      kind: 'edge',
+      entityId: edge.key,
+      midpoint: [(edge.p0[0] + edge.p1[0]) * 0.5, (edge.p0[1] + edge.p1[1]) * 0.5, (edge.p0[2] + edge.p1[2]) * 0.5],
+      ...(direction ? { direction } : {}),
+      length,
+      adjacentFaces: [...edge.faces],
+    };
+  }
+  const vertex = brep.vertices.find(v => v.id === entityId);
+  if (!vertex) return null;
+  const incidentEdges: string[] = [];
+  const incidentFaces = new Set<string>();
+  for (let i = 0; i < brep.edges.length; i++) {
+    const e = brep.edges[i];
+    if (e.vertices[0] !== vertex.id && e.vertices[1] !== vertex.id) continue;
+    const efp = fp.edges[i];
+    incidentEdges.push(efp.key);
+    for (let j = 0; j < efp.faces.length; j++) incidentFaces.add(efp.faces[j]);
+  }
+  incidentEdges.sort();
+  return {
+    kind: 'vertex',
+    entityId: vertex.id,
+    point: [vertex.point[0], vertex.point[1], vertex.point[2]],
+    incidentFaces: [...incidentFaces].sort(),
+    incidentEdges,
+  };
+}
+
+/**
+ * Resolves a face, edge, or vertex reference from `beforeBrep` to `afterBrep` using TNP v3:
+ * 1. Exact lineage resolution when unambiguous (`unique`).
+ * 2. Multi-signal geometric + topological disambiguation when a face/edge splits into multiple pieces (`disambiguated` / `ambiguous`).
+ * 3. Bounded geometric + topological fallback when lineage is broken or deleted (`recovered` / `deleted` / `missing`).
+ * 4. Incident-face + proximity matching for vertices across topology regeneration (`vertex-topology`).
+ */
+export function resolveEntityV3(
+  beforeBrep: Brep,
+  afterBrep: Brep,
+  entityId: string,
+  options: TnpV3ResolveOptions = {},
+): TnpV3Resolution {
+  const kind = options.kind ?? options.signature?.kind ?? 'face';
+  const scale = Math.max(1e-3, options.scaleMM ?? brepModelScaleMM(afterBrep));
+  const minConfidence = options.minConfidence ?? 0.55;
+  const margin = options.margin ?? 0.06;
+
+  const mapExpectedFaces = (faces: readonly string[]): Set<string> => {
+    const out = new Set<string>();
+    for (let i = 0; i < faces.length; i++) {
+      const res = resolveEntityAcrossLineage(beforeBrep.lineage, afterBrep.lineage, faces[i], 'face');
+      if (res.targets.length > 0) {
+        for (let j = 0; j < res.targets.length; j++) out.add(res.targets[j]);
+      } else {
+        out.add(faces[i]);
+        out.add(stripPieceSuffix(faces[i]));
+      }
+    }
+    return out;
+  };
+
+  if (kind === 'vertex') {
+    const sig = (options.signature?.kind === 'vertex' ? options.signature : captureEntitySignature(beforeBrep, entityId, 'vertex')) as BrepVertexSignature | null;
+    if (!sig) return { status: 'missing', target: null, targets: [], confidence: 0, method: 'none', roots: [entityId], candidates: [] };
+    const expectedFaces = mapExpectedFaces(sig.incidentFaces);
+    const candidates: TnpV3Candidate[] = [];
+    for (let i = 0; i < afterBrep.vertices.length; i++) {
+      const v = afterBrep.vertices[i];
+      const vSig = captureEntitySignature(afterBrep, v.id, 'vertex') as BrepVertexSignature | null;
+      if (!vSig) continue;
+      const dist = Math.hypot(v.point[0] - sig.point[0], v.point[1] - sig.point[1], v.point[2] - sig.point[2]);
+      const prox = Math.exp(-dist / scale);
+      const adj = jaccardOverlap(expectedFaces, vSig.incidentFaces);
+      const score = 0.55 * adj + 0.45 * prox;
+      candidates.push({ entityId: v.id, score, distanceMM: dist, adjacencyOverlap: adj });
+    }
+    candidates.sort((a, b) => b.score - a.score || a.distanceMM - b.distanceMM || a.entityId.localeCompare(b.entityId));
+    if (candidates.length === 0) return { status: 'missing', target: null, targets: [], confidence: 0, method: 'none', roots: [entityId], candidates: [] };
+    const best = candidates[0], second = candidates[1];
+    if (best.score >= minConfidence && (!second || best.score - second.score >= margin)) {
+      const status = best.score >= 0.98 ? 'unique' : 'disambiguated';
+      return { status, target: best.entityId, targets: [best.entityId], confidence: best.score, method: 'vertex-topology', roots: [entityId], candidates: candidates.slice(0, 5) };
+    }
+    return { status: 'ambiguous', target: null, targets: candidates.slice(0, 5).map(c => c.entityId), confidence: best.score, method: 'vertex-topology', roots: [entityId], candidates: candidates.slice(0, 5) };
+  }
+
+  const afterFp = fingerprintBrep(afterBrep);
+  const afterKeys = new Set<string>(kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key));
+  const lineageRes = resolveEntityAcrossLineage(beforeBrep.lineage, afterBrep.lineage, entityId, kind);
+  const existingTargets = lineageRes.targets.filter(t => afterKeys.has(t));
+
+  if (lineageRes.status === 'unique' && existingTargets.length === 1) {
+    return {
+      status: 'unique',
+      target: existingTargets[0],
+      targets: existingTargets,
+      confidence: 1,
+      method: 'lineage',
+      roots: lineageRes.roots,
+      candidates: [{ entityId: existingTargets[0], score: 1, distanceMM: 0, adjacencyOverlap: 1 }],
+    };
+  }
+
+  const sig = (options.signature?.kind === kind ? options.signature : captureEntitySignature(beforeBrep, entityId, kind));
+  const scorePool = (pool: readonly string[]): TnpV3Candidate[] => {
+    if (!sig || sig.kind === 'vertex') return pool.map(id => ({ entityId: id, score: 0, distanceMM: Infinity, adjacencyOverlap: 0 }));
+    const expectedAdj = mapExpectedFaces(sig.adjacentFaces);
+    const out: TnpV3Candidate[] = [];
+    for (let i = 0; i < pool.length; i++) {
+      const candId = pool[i];
+      const cSig = captureEntitySignature(afterBrep, candId, kind);
+      if (!cSig) continue;
+      if (sig.kind === 'face' && cSig.kind === 'face') {
+        const dist = Math.hypot(cSig.centroid[0] - sig.centroid[0], cSig.centroid[1] - sig.centroid[1], cSig.centroid[2] - sig.centroid[2]);
+        const prox = Math.exp(-dist / scale);
+        const normalSim = sig.normal && cSig.normal
+          ? Math.max(0, sig.normal[0] * cSig.normal[0] + sig.normal[1] * cSig.normal[1] + sig.normal[2] * cSig.normal[2])
+          : 0.5;
+        const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
+        const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
+        const score = 0.40 * prox + 0.25 * normalSim + 0.25 * adj + 0.10 * topoSim;
+        out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
+      } else if (sig.kind === 'edge' && cSig.kind === 'edge') {
+        const dist = Math.hypot(cSig.midpoint[0] - sig.midpoint[0], cSig.midpoint[1] - sig.midpoint[1], cSig.midpoint[2] - sig.midpoint[2]);
+        const prox = Math.exp(-dist / scale);
+        const dirSim = sig.direction && cSig.direction
+          ? Math.abs(sig.direction[0] * cSig.direction[0] + sig.direction[1] * cSig.direction[1] + sig.direction[2] * cSig.direction[2])
+          : 0.5;
+        const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
+        const maxLen = Math.max(sig.length, cSig.length, 1e-6);
+        const lenSim = Math.min(sig.length, cSig.length) / maxLen;
+        const score = 0.40 * prox + 0.25 * dirSim + 0.25 * adj + 0.10 * lenSim;
+        out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
+      }
+    }
+    out.sort((a, b) => b.score - a.score || a.distanceMM - b.distanceMM || a.entityId.localeCompare(b.entityId));
+    return out;
+  };
+
+  if (existingTargets.length > 1) {
+    const candidates = scorePool(existingTargets);
+    const best = candidates[0], second = candidates[1];
+    if (best && best.score >= minConfidence && (!second || best.score - second.score >= margin)) {
+      return {
+        status: 'disambiguated',
+        target: best.entityId,
+        targets: [best.entityId],
+        confidence: best.score,
+        method: 'lineage+geometry',
+        roots: lineageRes.roots,
+        candidates,
+      };
+    }
+    return {
+      status: 'ambiguous',
+      target: null,
+      targets: candidates.map(c => c.entityId),
+      confidence: best?.score ?? 0,
+      method: 'lineage+geometry',
+      roots: lineageRes.roots,
+      candidates,
+    };
+  }
+
+  // Fallback: lineage broken/untracked or deleted — try strict geometric+topological recovery.
+  if (sig) {
+    const allPool = kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key);
+    const candidates = scorePool(allPool);
+    const best = candidates[0], second = candidates[1];
+    const recoveryMin = Math.max(0.75, minConfidence);
+    if (best && best.score >= recoveryMin && (!second || best.score - second.score >= margin)) {
+      return {
+        status: 'recovered',
+        target: best.entityId,
+        targets: [best.entityId],
+        confidence: best.score,
+        method: 'geometry-fallback',
+        roots: lineageRes.roots,
+        candidates: candidates.slice(0, 5),
+      };
+    }
+    return {
+      status: lineageRes.status === 'deleted' ? 'deleted' : 'missing',
+      target: null,
+      targets: [],
+      confidence: best?.score ?? 0,
+      method: 'none',
+      roots: lineageRes.roots,
+      candidates: candidates.slice(0, 5),
+    };
+  }
+
+  return {
+    status: lineageRes.status === 'deleted' ? 'deleted' : 'missing',
+    target: null,
+    targets: [],
+    confidence: 0,
+    method: 'none',
+    roots: lineageRes.roots,
+    candidates: [],
+  };
+}
+
+/**
+ * Compacts a `BrepLineageTable` by eliding redundant identity `retained` entries once an entity is
+ * already recorded in the table, preserving `traceEntityLineage` and `ancestorsOfEntity` results.
+ */
+export function compactLineageTable(table: BrepLineageTable): BrepLineageTable {
+  if (!table.entries.length) return table;
+  const seenEntities = new Set<string>();
+  const compacted: BrepLineageEntry[] = [];
+  for (let i = 0; i < table.entries.length; i++) {
+    const e = table.entries[i];
+    const kindPrefix = e.entityKind ?? '';
+    const isIdentityRetained =
+      e.relation === 'retained'
+      && e.sourceEntityIds.length === 1
+      && e.targetEntityIds.length === 1
+      && e.sourceEntityIds[0] === e.targetEntityIds[0];
+    if (isIdentityRetained) {
+      const k = `${kindPrefix}|${e.sourceEntityIds[0]}`;
+      if (seenEntities.has(k)) continue;
+      seenEntities.add(k);
+      compacted.push(e);
+      continue;
+    }
+    for (let s = 0; s < e.sourceEntityIds.length; s++) seenEntities.add(`${kindPrefix}|${e.sourceEntityIds[s]}`);
+    for (let t = 0; t < e.targetEntityIds.length; t++) seenEntities.add(`${kindPrefix}|${e.targetEntityIds[t]}`);
+    compacted.push(e);
+  }
+  return compacted.length === table.entries.length ? table : { version: 1, entries: compacted };
+}
+
