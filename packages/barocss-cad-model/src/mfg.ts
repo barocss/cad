@@ -35,3 +35,4 @@ export {
   type PrinterProfile,
   type ProcessProfile,
 } from './doc/materials';
+export * from './print/dfmPins';
