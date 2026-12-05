@@ -867,6 +867,59 @@ function projectedCurveToDxf(curve: ProjectedCurve, view: PlacedDrawingView, lay
   return [{ type: 'lwpolyline', points: pts, closed: full, layer }];
 }
 
+type DrawingAnnotationMark = Extract<DxfEntity, { type: 'line' | 'text' | 'lwpolyline' }>;
+
+function drawingDatumMarks(d: DrawingSheetResult['datums'][number]): readonly DrawingAnnotationMark[] {
+  const [x, y] = d.atSheetMM;
+  return [
+    { type: 'line', a: d.leaderToSheetMM, b: d.atSheetMM, layer: 'GDT' },
+    { type: 'lwpolyline', points: [[x - 3.5, y - 3.5], [x + 3.5, y - 3.5], [x + 3.5, y + 3.5], [x - 3.5, y + 3.5]],
+      closed: true, layer: 'GDT' },
+    { type: 'text', at: [x, y - 1.5], height: 2.8, text: d.datum, align: 'center', layer: 'GDT' },
+  ];
+}
+
+function drawingTitleBlockBounds(sheet: DrawingSheetSpec) {
+  const { widthMM, marginMM } = sheet;
+  const tbW = Math.min(130, (widthMM - 2 * marginMM) * 0.45);
+  return { tbW, tbH: 34, tbX: widthMM - marginMM - tbW, tbY: marginMM };
+}
+
+function drawingBomMarks(drawing: DrawingSheetResult): readonly DrawingAnnotationMark[] {
+  const { tbX, tbY, tbW, tbH } = drawingTitleBlockBounds(drawing.sheet);
+  const entities: DrawingAnnotationMark[] = [];
+  if (drawing.bom.length > 0) {
+    const rowH = 6;
+    const bomY0 = tbY + tbH + 4;
+    const bomH = (drawing.bom.length + 1) * rowH;
+    entities.push({
+      type: 'lwpolyline',
+      points: [[tbX, bomY0], [tbX + tbW, bomY0], [tbX + tbW, bomY0 + bomH], [tbX, bomY0 + bomH]],
+      closed: true,
+      layer: 'BOM',
+    });
+    entities.push({
+      type: 'text',
+      at: [tbX + 2, bomY0 + bomH - 4.2],
+      height: 2.4,
+      text: 'ITEM | PART NO | DESCRIPTION | QTY',
+      layer: 'BOM',
+    });
+    drawing.bom.forEach((row, ri) => {
+      const ry = bomY0 + bomH - (ri + 2) * rowH;
+      entities.push({ type: 'line', a: [tbX, ry + rowH], b: [tbX + tbW, ry + rowH], layer: 'BOM' });
+      entities.push({
+        type: 'text',
+        at: [tbX + 2, ry + 1.8],
+        height: 2.2,
+        text: `${row.itemNumber} | ${row.partNumber} | ${row.description} | ${row.quantity}`,
+        layer: 'BOM',
+      });
+    });
+  }
+  return entities;
+}
+
 /**
  * Converts a `DrawingSheetResult` into a standards-compliant `DxfDocument` with dedicated CAD layers
  * (VISIBLE, HIDDEN, DIM, GDT, HATCH, BORDER, TITLEBLOCK, BOM).
@@ -884,10 +937,7 @@ export function drawingSheetToDxfDocument(drawing: DrawingSheetResult, showHidde
   });
 
   // 2. Title block (bottom-right)
-  const tbW = Math.min(130, (W - 2 * M) * 0.45);
-  const tbH = 34;
-  const tbX = W - M - tbW;
-  const tbY = M;
+  const { tbX, tbY, tbW, tbH } = drawingTitleBlockBounds(drawing.sheet);
   entities.push({
     type: 'lwpolyline',
     points: [[tbX, tbY], [tbX + tbW, tbY], [tbX + tbW, tbY + tbH], [tbX, tbY + tbH]],
@@ -979,49 +1029,9 @@ export function drawingSheetToDxfDocument(drawing: DrawingSheetResult, showHidde
     });
   }
 
-  // 7. Datum symbols
-  for (const d of drawing.datums) {
-    entities.push({ type: 'line', a: d.leaderToSheetMM, b: d.atSheetMM, layer: 'GDT' });
-    const [dx, dy] = d.atSheetMM;
-    entities.push({
-      type: 'lwpolyline',
-      points: [[dx - 3.5, dy - 3.5], [dx + 3.5, dy - 3.5], [dx + 3.5, dy + 3.5], [dx - 3.5, dy + 3.5]],
-      closed: true,
-      layer: 'GDT',
-    });
-    entities.push({ type: 'text', at: [dx, dy - 1.5], height: 2.8, text: d.datum, align: 'center', layer: 'GDT' });
-  }
-
-  // 8. BOM Table (above title block)
-  if (drawing.bom.length > 0) {
-    const rowH = 6;
-    const bomY0 = tbY + tbH + 4;
-    const bomH = (drawing.bom.length + 1) * rowH;
-    entities.push({
-      type: 'lwpolyline',
-      points: [[tbX, bomY0], [tbX + tbW, bomY0], [tbX + tbW, bomY0 + bomH], [tbX, bomY0 + bomH]],
-      closed: true,
-      layer: 'BOM',
-    });
-    entities.push({
-      type: 'text',
-      at: [tbX + 2, bomY0 + bomH - 4.2],
-      height: 2.4,
-      text: 'ITEM | PART NO | DESCRIPTION | QTY',
-      layer: 'BOM',
-    });
-    drawing.bom.forEach((row, ri) => {
-      const ry = bomY0 + bomH - (ri + 2) * rowH;
-      entities.push({ type: 'line', a: [tbX, ry + rowH], b: [tbX + tbW, ry + rowH], layer: 'BOM' });
-      entities.push({
-        type: 'text',
-        at: [tbX + 2, ry + 1.8],
-        height: 2.2,
-        text: `${row.itemNumber} | ${row.partNumber} | ${row.description} | ${row.quantity}`,
-        layer: 'BOM',
-      });
-    });
-  }
+  // 7–8. Shared datum and bill-of-materials marks
+  for (const d of drawing.datums) entities.push(...drawingDatumMarks(d));
+  entities.push(...drawingBomMarks(drawing));
 
   return {
     units: 'mm',
@@ -1142,11 +1152,29 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
     parts.push(`</g>`);
   }
 
+  const pushAnnotation = (mark: DrawingAnnotationMark) => {
+    if (mark.type === 'line') {
+      parts.push(`<line x1="${sx(mark.a[0])}" y1="${sy(mark.a[1])}" x2="${sx(mark.b[0])}" y2="${sy(mark.b[1])}"/>`);
+    } else if (mark.type === 'lwpolyline') {
+      const points = mark.points.map(([x, y]) => `${sx(x)},${sy(y)}`).join(' ');
+      parts.push(`<polygon points="${points}" fill="#fff"/>`);
+    } else {
+      parts.push(`<text x="${sx(mark.at[0])}" y="${sy(mark.at[1])}" font-size="${mark.height}" text-anchor="${mark.align === 'center' ? 'middle' : 'start'}" stroke="none">${escapeXml(mark.text)}</text>`);
+    }
+  };
+  for (const d of drawing.datums) {
+    parts.push(`<g stroke="#007744" fill="#007744" stroke-width="0.25" font-family="sans-serif" data-datum="${escapeXml(d.datum)}">`);
+    drawingDatumMarks(d).forEach(pushAnnotation);
+    parts.push('</g>');
+  }
+  if (drawing.bom.length) {
+    parts.push('<g stroke="#333" fill="#222" stroke-width="0.2" font-family="sans-serif" data-bom="true">');
+    drawingBomMarks(drawing).forEach(pushAnnotation);
+    parts.push('</g>');
+  }
+
   // Title Block
-  const tbW = Math.min(130, (W - 2 * M) * 0.45);
-  const tbH = 34;
-  const tbX = W - M - tbW;
-  const tbY = M;
+  const { tbX, tbY, tbW, tbH } = drawingTitleBlockBounds(drawing.sheet);
   parts.push(`<rect x="${sx(tbX)}" y="${sy(tbY + tbH)}" width="${tbW.toFixed(2)}" height="${tbH}" fill="#fafafa" stroke="#111" stroke-width="0.35"/>`);
   parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 25)}" font-family="sans-serif" font-size="4.0" font-weight="bold" fill="#111">${escapeXml(drawing.titleBlock.title)}</text>`);
   parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 15)}" font-family="sans-serif" font-size="2.8" fill="#333">P/N: ${escapeXml(drawing.titleBlock.partNumber ?? '-')} | REV: ${escapeXml(drawing.titleBlock.revision ?? 'A')}</text>`);
