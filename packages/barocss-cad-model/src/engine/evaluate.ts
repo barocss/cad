@@ -149,6 +149,8 @@ export interface BodyResult {
   /** Native enclosing axis-aligned bounding box (mm) via `brepEnclosingBounds`; `'display mesh'` on mesh fallbacks or oblique placements. */
   nativeBounds?: { min: [number, number, number]; max: [number, number, number] };
   boundsBasis?: 'native' | 'display mesh';
+  /** Source-frame bounds of one rigid placement, not a native world AABB. */
+  nativeSourceFrame?: { bounds: NonNullable<BodyResult['nativeBounds']>; m: readonly number[]; t: readonly number[] };
   /**
    * O179 (the kernel's D200): a tessellated volume's reported change from a mesh of half the segments.
    * `bound` is an error estimate in mm³, not a certified bound. An absent basis alone does not establish exactness.
@@ -1192,6 +1194,7 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
   const element = b.element?.kind === 'weld-bead' ? { ...b.element, report: { ...b.element.report,
     sharedSeams: b.element.report.sharedSeams.map(s => ({ ...s, path: [move(m, t, s.path[0]), move(m, t, s.path[1])] as const })) } } : b.element;
   const placedBody = { ...b };
+  delete placedBody.nativeSourceFrame;
   delete placedBody.sheetBendOwners;
   delete placedBody.nativeFilletTorus;
   delete placedBody.nativeFilletTorusPair;
@@ -1226,6 +1229,7 @@ export function placeBody(b: BodyResult, m: readonly number[], t: readonly numbe
   } else {
     delete placedBody.nativeBounds;
     placedBody.boundsBasis = 'display mesh';
+    if (b.nativeBounds && b.boundsBasis === 'native') placedBody.nativeSourceFrame = { bounds: b.nativeBounds, m: [...m], t: [...t] };
   }
   return { ...placedBody, mesh, ...placedMass(b, m, t), ...(b.massRef !== undefined ? { massPlace: [...(b.massPlace ?? []), { m: [...m], t: [...t] }] } : {}), ...(element ? { element } : {}) };
 }

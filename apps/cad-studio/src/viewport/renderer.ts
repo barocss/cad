@@ -10,6 +10,7 @@ import { BASE } from '@barocss/cad-model/assembly/mates';
 import type { ProposalOverlay } from '../engine/client';
 import { dot, sub, type Vec3 } from '@barocss/cad-model/engine/mesh';
 import { OrbitCamera } from './camera';
+import { passesPlacedBore } from './placedBorePick';
 import { invert, multiply } from '@barocss/gpu/viewer';
 import { topologyKey, movedCopy } from './instanceGeometry';
 import { silhouetteLines } from './silhouette';
@@ -1183,11 +1184,11 @@ export class Renderer implements ViewRenderer {
    * The pick pass (G16): the opaque bodies (moved as drawn) and the direct surfaces, an id and a depth at each pixel, as
    * the frame's depth test sees them (the bodies' polygon offset too). Drawn again only when the scene or the camera changed.
    */
-  private pickPass(camera: OrbitCamera, view: ViewState) {
+  private pickPass(camera: OrbitCamera, view: ViewState, excludedInstance?: string) {
     if (this.isLost()) return;
     const gl = this.gl; const [w, h] = [this.canvas.width, this.canvas.height];
     const vp = camera.viewProjection();
-    if (this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
+    if (excludedInstance === undefined && this.pickFbo && this.pickSize[0] === w && this.pickSize[1] === h && this.pickSerial === this.serial && sameMatrix4(this.pickVP, vp)) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo); return; }
     if (!this.pickFbo || this.pickSize[0] !== w || this.pickSize[1] !== h) {
       if (this.pickFbo) { gl.deleteFramebuffer(this.pickFbo); gl.deleteTexture(this.pickTex); gl.deleteTexture(this.pickDepthTex); gl.deleteRenderbuffer(this.pickDepth); }
       this.pickTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.pickTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
@@ -1221,7 +1222,7 @@ export class Renderer implements ViewRenderer {
     let next = INSTANCE_ID;
     this.instanceIds.clear();
     for (const it of this.instances) it.bodies.forEach(({ gpu }, bi) => {
-      if (this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
+      if (it.item.id === excludedInstance || this.fadedInstance(it.item.id) || it.looks[bi]?.hidden || it.looks[bi]?.ghost) return;
       const m = gpu.result.mesh, count = m.faces.length;
       if (next + count > 0xffffffff) throw new Error('Instance pick ID capacity exceeded.');
       this.placeInstance(this.pick, it, bi); gl.uniform1ui(this.u(this.pick, 'uInstanceId'), next);
@@ -1234,15 +1235,21 @@ export class Renderer implements ViewRenderer {
     });
     gl.uniform1ui(this.u(this.pick, 'uInstanceId'), 0);
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.bindVertexArray(null);
-    this.pickSerial = this.serial; this.pickVP.set(vp);
+    // A retry omits one occurrence; the next ordinary query must draw the complete scene.
+    this.pickSerial = excludedInstance === undefined ? this.serial : -1; this.pickVP.set(vp);
+  }
+
+  private pickPixel(x: number, y: number): readonly [number, number] {
+    const h = this.canvas.height, dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    return [Math.floor(x * dpr), Math.floor(h - y * dpr)];
   }
 
   /** The pick pass's id at CSS pixel (x, y): 0 for none. */
-  private idAt(x: number, y: number, camera: OrbitCamera, view: ViewState): number {
-    const gl = this.gl; this.pickPass(camera, view);
-    const h = this.canvas.height, dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth), px = new Uint8Array(4);
+  private idAt(x: number, y: number, camera: OrbitCamera, view: ViewState, excludedInstance?: string): number {
+    const gl = this.gl; this.pickPass(camera, view, excludedInstance);
+    const [pxX, pxY] = this.pickPixel(x, y), px = new Uint8Array(4);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.readPixels(Math.floor(x * dpr), Math.floor(h - y * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.readPixels(pxX, pxY, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return px[0] + px[1] * 256 + px[2] * 65536 + px[3] * 16777216;
   }
@@ -1336,7 +1343,27 @@ export class Renderer implements ViewRenderer {
   pickInstance(x: number, y: number, camera: OrbitCamera): string | null { return this.pickInstanceFace(x, y, camera)?.id ?? null; }
   pickInstanceFace(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null {
     if (!this.instances.length || !this.view) return null;
-    const id = this.idAt(x, y, camera, this.view), hit = this.instanceIds.get(id);
+    let hit = this.instanceIds.get(this.idAt(x, y, camera, this.view));
+    if (!hit || hit.body < 0 || hit.face < 0 || hit.cap) return hit && hit.body >= 0 ? { ...hit } : null;
+    const it = this.instances.find(candidate => candidate.item.id === hit!.id);
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (it?.bodies.length === 1 && hit.body === 0 && w > 0 && h > 0
+      && !it.item.sourceBodies && !it.item.sourceFaces && !it.item.sourceEdges
+      && this.instancePreview?.id !== hit.id && !this.instanceTransforms?.has(hit.id)) {
+      const exact = it.bodies[0].gpu.result;
+      const ray = camera.ray(2 * x / w - 1, 1 - 2 * y / h);
+      if (passesPlacedBore(exact, hit.face, ray.origin, ray.dir)) {
+        const [px, py] = this.pickPixel(x, y), W = this.canvas.width, H = this.canvas.height;
+        if (px >= 0 && px < W && py >= 0 && py < H) {
+          // The raster samples a pixel centre, not the pointer ray. Require both to cross the proved void.
+          const dpr = W / w;
+          const sample = camera.ray(2 * (px + .5) / W - 1, 1 - 2 * (H - py - .5) / (dpr * h));
+          if (passesPlacedBore(exact, hit.face, sample.origin, sample.dir)) {
+            hit = this.instanceIds.get(this.idAt(x, y, camera, this.view, hit.id));
+          }
+        }
+      }
+    }
     return hit && hit.body >= 0 ? { ...hit } : null;
   }
   pickInstanceEdge(x: number, y: number, camera: OrbitCamera, radius = 6): { id: string; body: number; edge: number } | null {
