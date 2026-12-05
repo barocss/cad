@@ -381,8 +381,20 @@ export function generatePocketToolpath2D(
   const zLevels = buildZLevels(options.topZMM, options.bottomZMM, params.stepdownMM);
   const finishPerim = options.finishPerimeter ?? true;
 
+  // Short links are only defensible for convex offsets: a chord between
+  // separate raster spans of a concave pocket can cross retained stock.
+  const convexInset = insetPoly.every((p, i) => {
+    const a = insetPoly[(i + 1) % insetPoly.length], b = insetPoly[(i + 2) % insetPoly.length];
+    return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]) >= -1e-9;
+  });
   const moves: CamMove[] = [];
-  let atZ = safeZ;
+  const enterStroke = (xy: CamXY2D, z: number) => {
+    const prev = moves.at(-1);
+    if (prev && prev.z !== safeZ) moves.push({ kind: 'rapid', x: prev.x, y: prev.y, z: safeZ });
+    moves.push({ kind: 'rapid', x: xy[0], y: xy[1], z: safeZ });
+    if (retractZ !== safeZ) moves.push({ kind: 'rapid', x: xy[0], y: xy[1], z: retractZ });
+    moves.push({ kind: 'plunge', x: xy[0], y: xy[1], z, feedMMPerMin: plunge });
+  };
 
   for (const z of zLevels) {
     let rowIdx = 0;
@@ -393,41 +405,22 @@ export function generatePocketToolpath2D(
       for (const [x0, x1] of ordered) {
         const pStart = toWorld(reverse ? x1 : x0, y);
         const pEnd = toWorld(reverse ? x0 : x1, y);
-        if (moves.length === 0 || Math.abs(atZ - z) > 1e-6) {
-          moves.push({ kind: 'rapid', x: pStart[0], y: pStart[1], z: safeZ });
-          moves.push({ kind: 'rapid', x: pStart[0], y: pStart[1], z: retractZ });
-          moves.push({ kind: 'plunge', x: pStart[0], y: pStart[1], z, feedMMPerMin: plunge });
-          atZ = z;
-        } else {
-          // Stay at cut Z if short stepover transition, otherwise retract for island/disjoint jump
-          const prev = moves[moves.length - 1];
-          const jump = Math.hypot(pStart[0] - prev.x, pStart[1] - prev.y);
-          if (jump <= stepover * 2.2) {
-            moves.push({ kind: 'feed', x: pStart[0], y: pStart[1], z, feedMMPerMin: feed });
-          } else {
-            moves.push({ kind: 'rapid', x: prev.x, y: prev.y, z: retractZ });
-            moves.push({ kind: 'rapid', x: pStart[0], y: pStart[1], z: retractZ });
-            moves.push({ kind: 'plunge', x: pStart[0], y: pStart[1], z, feedMMPerMin: plunge });
-          }
-        }
+        const prev = moves.at(-1);
+        const keepDown = convexInset && prev && Math.abs(prev.z - z) <= 1e-6
+          && Math.hypot(pStart[0] - prev.x, pStart[1] - prev.y) <= stepover * 2.2;
+        if (keepDown) moves.push({ kind: 'feed', x: pStart[0], y: pStart[1], z, feedMMPerMin: feed });
+        else enterStroke(pStart, z);
         moves.push({ kind: 'feed', x: pEnd[0], y: pEnd[1], z, feedMMPerMin: feed });
       }
       rowIdx++;
     }
 
     if (finishPerim) {
-      const p0 = insetPoly[0];
-      if (moves.length > 0) {
-        const prev = moves[moves.length - 1];
-        moves.push({ kind: 'rapid', x: prev.x, y: prev.y, z: retractZ });
-      }
-      moves.push({ kind: 'rapid', x: p0[0], y: p0[1], z: retractZ });
-      moves.push({ kind: 'plunge', x: p0[0], y: p0[1], z, feedMMPerMin: plunge });
+      enterStroke(insetPoly[0], z);
       for (let i = 1; i <= insetPoly.length; i++) {
         const pt = insetPoly[i % insetPoly.length];
         moves.push({ kind: 'feed', x: pt[0], y: pt[1], z, feedMMPerMin: feed });
       }
-      atZ = z;
     }
   }
 

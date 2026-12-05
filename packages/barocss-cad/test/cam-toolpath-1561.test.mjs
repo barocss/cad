@@ -142,3 +142,17 @@ test('#1561 emitGCode outputs valid modal Fanuc and GRBL CNC programs', () => {
   assert.ok(fanuc.includes('T1 M06'));
   assert.ok(fanuc.trimEnd().endsWith('%'));
 });
+
+test('#1561 concave pocket raster preserves the uncut central web', () => {
+  const tool = { kind: 'flat-endmill', diameterMM: 2 };
+  const params = { spindleRpm: 10000, feedRateMMPerMin: 800, safeZMM: 5, stepdownMM: 2, stepoverRatio: 1 };
+  const boundary = [[0, 0], [30, 0], [30, 20], [16, 20], [16, 6], [14, 6], [14, 20], [0, 20]];
+  const path = generatePocketToolpath2D(tool, params, { boundary, topZMM: 0, bottomZMM: -2, finishPerimeter: false });
+  const z = simulateCutZMap(path, { minX: 0, minY: 0, maxX: 30, maxY: 20, stockTopZMM: 0, stockBottomZMM: -4, nx: 120, ny: 80 });
+  // This cell sits between two spans at a row that formerly crossed the web at cut Z.
+  assert.equal(z.zGrid[60 + 120 * 44], 0);
+  assert.equal(z.zGrid[40 + 120 * 44], -2);
+  assert.equal(z.zGrid[80 + 120 * 44], -2);
+  assert.ok(path.moves.some((m, i) => i > 0 && m.kind === 'rapid' && m.z === params.safeZMM && m.y > 7
+    && Math.min(m.x, path.moves[i - 1].x) < 14 && Math.max(m.x, path.moves[i - 1].x) > 16));
+});
