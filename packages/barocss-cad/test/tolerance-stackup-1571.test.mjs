@@ -176,3 +176,49 @@ test('#1571 endpoints cannot certify a nonlinear arm clearance', () => {
   const unproven = analyzeKinematicChainStackUp3D(input, { spec: { usl: 101 }, samples: 0 }).worstCase;
   assert.equal(unproven.passesSpec, null);
 });
+
+const seededDisplacement1606 = [{
+  id: 'x', nominal: 0, minusTol: 1, plusTol: 1, distribution: 'uniform',
+}];
+const seededOptions1606 = { samples: 1000, seed: 1571, spec: { lsl: -1, usl: 1 } };
+
+test('#1606 rejects a seeded run with an unmeasurable interior pose instead of reporting 100% yield', () => {
+  assert.throws(
+    () => analyzeToleranceStackUp3D(seededDisplacement1606, ({ x }) => (
+      x > 0.25 && x < 0.75 ? NaN : x
+    ), seededOptions1606),
+    { name: 'RangeError', message: /non-finite measurement at Monte Carlo trial \d+ of 1000/ },
+  );
+});
+
+test('#1606 rejects an entirely unmeasurable model and infinite sampled values', () => {
+  assert.throws(
+    () => analyzeToleranceStackUp3D(seededDisplacement1606, () => NaN, seededOptions1606),
+    { name: 'RangeError', message: /non-finite measurement at nominal pose/ },
+  );
+  assert.throws(
+    () => analyzeToleranceStackUp3D(seededDisplacement1606, ({ x }) => (
+      x > 0.25 && x < 0.75 ? Infinity : x
+    ), seededOptions1606),
+    { name: 'RangeError', message: /non-finite measurement at Monte Carlo trial/ },
+  );
+});
+
+test('#1606 complete finite runs still distinguish real out-of-spec samples', () => {
+  const measured = [];
+  const measure = ({ x }) => { measured.push(x); return x; };
+  const complete = analyzeToleranceStackUp3D(seededDisplacement1606, measure, seededOptions1606).monteCarlo;
+  assert.equal(complete.empiricalYieldRate, 1);
+  assert.equal(complete.empiricalDefectRatePPM, 0);
+  assert.equal(complete.histogram.reduce((sum, bin) => sum + bin.count, 0), 1000);
+
+  measured.length = 0;
+  const narrowed = analyzeToleranceStackUp3D(
+    seededDisplacement1606, measure, { ...seededOptions1606, spec: { lsl: -1, usl: 0.75 } },
+  ).monteCarlo;
+  const outOfSpec = measured.slice(-1000).filter(x => x > 0.75).length;
+  assert.ok(outOfSpec > 0);
+  assert.equal(narrowed.empiricalYieldRate, 1 - outOfSpec / 1000);
+  assert.equal(narrowed.empiricalDefectRatePPM, outOfSpec / 1000 * 1_000_000);
+  assert.equal(narrowed.histogram.reduce((sum, bin) => sum + bin.count, 0), 1000);
+});
