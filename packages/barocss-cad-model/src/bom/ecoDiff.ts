@@ -49,11 +49,26 @@ export interface EcoDrawingDelta {
   readonly kind: string;
 }
 
+export interface EcoInstanceDelta {
+  readonly id: string;
+  readonly name: string;
+  readonly status: 'added' | 'removed' | 'moved' | 'changed';
+  readonly positionBefore: readonly [number, number, number] | null;
+  readonly positionAfter: readonly [number, number, number] | null;
+  readonly translationMM: number;
+  readonly rotationBefore: readonly [number, number, number] | null;
+  readonly rotationAfter: readonly [number, number, number] | null;
+  readonly maxRotationDeltaDeg: number;
+  readonly hiddenBefore: boolean | null;
+  readonly hiddenAfter: boolean | null;
+}
+
 export interface EcoRevisionDiffReport {
   readonly bom: BomDiffReport;
   readonly parameters: readonly EcoParameterDelta[];
   readonly features: readonly EcoFeatureDelta[];
   readonly drawingDimensions: readonly EcoDrawingDelta[];
+  readonly instances: readonly EcoInstanceDelta[];
   readonly hasChanges: boolean;
   readonly summary: string;
 }
@@ -202,8 +217,74 @@ export function computeEcoRevisionDiff(
     }
   }
 
+  const instances: EcoInstanceDelta[] = [];
+  const biMap = new Map((beforeDoc.instances ?? []).map(inst => [inst.id, inst]));
+  const aiMap = new Map((afterDoc.instances ?? []).map(inst => [inst.id, inst]));
+  for (const id of new Set([...biMap.keys(), ...aiMap.keys()])) {
+    const bi = biMap.get(id);
+    const ai = aiMap.get(id);
+    if (!bi && ai) {
+      instances.push({
+        id,
+        name: ai.name,
+        status: 'added',
+        positionBefore: null,
+        positionAfter: [...ai.position],
+        translationMM: 0,
+        rotationBefore: null,
+        rotationAfter: [...ai.rotation],
+        maxRotationDeltaDeg: 0,
+        hiddenBefore: null,
+        hiddenAfter: !!ai.hidden,
+      });
+    } else if (bi && !ai) {
+      instances.push({
+        id,
+        name: bi.name,
+        status: 'removed',
+        positionBefore: [...bi.position],
+        positionAfter: null,
+        translationMM: 0,
+        rotationBefore: [...bi.rotation],
+        rotationAfter: null,
+        maxRotationDeltaDeg: 0,
+        hiddenBefore: !!bi.hidden,
+        hiddenAfter: null,
+      });
+    } else if (bi && ai) {
+      const dx = ai.position[0] - bi.position[0];
+      const dy = ai.position[1] - bi.position[1];
+      const dz = ai.position[2] - bi.position[2];
+      const translationMM = r3(Math.hypot(dx, dy, dz));
+      const maxRotationDeltaDeg = r3(Math.max(
+        Math.abs(ai.rotation[0] - bi.rotation[0]),
+        Math.abs(ai.rotation[1] - bi.rotation[1]),
+        Math.abs(ai.rotation[2] - bi.rotation[2]),
+      ));
+      const hiddenChanged = !!bi.hidden !== !!ai.hidden;
+      const moved = translationMM > 1e-6 || maxRotationDeltaDeg > 1e-6;
+      const metaChanged = hiddenChanged || bi.name !== ai.name || JSON.stringify(bi.doc) !== JSON.stringify(ai.doc);
+      if (moved || metaChanged) {
+        instances.push({
+          id,
+          name: ai.name,
+          status: moved && !metaChanged ? 'moved' : 'changed',
+          positionBefore: [...bi.position],
+          positionAfter: [...ai.position],
+          translationMM,
+          rotationBefore: [...bi.rotation],
+          rotationAfter: [...ai.rotation],
+          maxRotationDeltaDeg,
+          hiddenBefore: !!bi.hidden,
+          hiddenAfter: !!ai.hidden,
+        });
+      }
+    }
+  }
+
   const hasChanges = bom.addedCount > 0 || bom.removedCount > 0 || bom.changedCount > 0
-    || parameters.length > 0 || features.length > 0 || drawingDimensions.length > 0;
+    || parameters.length > 0 || features.length > 0 || drawingDimensions.length > 0
+    || instances.length > 0;
 
   const parts: string[] = [];
   if (bom.addedCount + bom.removedCount + bom.changedCount > 0) {
@@ -212,12 +293,14 @@ export function computeEcoRevisionDiff(
   if (parameters.length > 0) parts.push(`${parameters.length} param${parameters.length === 1 ? '' : 's'}`);
   if (features.length > 0) parts.push(`${features.length} feature${features.length === 1 ? '' : 's'}`);
   if (drawingDimensions.length > 0) parts.push(`${drawingDimensions.length} drawing dim${drawingDimensions.length === 1 ? '' : 's'}`);
+  if (instances.length > 0) parts.push(`${instances.length} instance${instances.length === 1 ? '' : 's'}`);
 
   return {
     bom,
     parameters,
     features,
     drawingDimensions,
+    instances,
     hasChanges,
     summary: hasChanges ? `ECO diff: ${parts.join(', ')}` : 'No ECO changes',
   };

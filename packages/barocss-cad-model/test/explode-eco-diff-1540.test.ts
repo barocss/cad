@@ -90,7 +90,48 @@ test('#1540 diffAssemblyBom and computeEcoRevisionDiff report BOM, parameter, fe
   assert.equal(eco.hasChanges, true);
   assert.equal(eco.parameters.length, 2); // W changed (+10), R added
   assert.equal(eco.features.length, 1);   // hole added at index 2
+  assert.equal(eco.instances.length, 0);
   assert.match(eco.summary, /BOM \(\+1\/-1\/~2\)/);
   assert.match(eco.summary, /2 params/);
   assert.match(eco.summary, /1 feature/);
+});
+
+test('#1540 computeEcoRevisionDiff detects moved/rotated assembly occurrence with unchanged BOM', () => {
+  const sameBom: Bom = {
+    lines: [
+      { item: 'Mount Bracket', qty: 1, material: 'al-6061', mass: 4.536, source: null },
+    ],
+    total: 4.536,
+  };
+  let bracketDoc = emptyDoc();
+  bracketDoc = withNode(bracketDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 14] });
+  bracketDoc = withNode(bracketDoc, { kind: 'extrude', sketch: 0, height: 6 });
+
+  const beforeDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'mount', name: 'Mount Bracket', doc: bracketDoc, position: [5, 0, 0], rotation: [0, 0, 0] },
+    ],
+  };
+  const afterDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'mount', name: 'Mount Bracket', doc: bracketDoc, position: [17, 0, 0], rotation: [0, 0, 0] },
+    ],
+  };
+
+  const eco = computeEcoRevisionDiff(beforeDoc, afterDoc, sameBom, sameBom);
+  assert.equal(eco.hasChanges, true);
+  assert.equal(eco.bom.changedCount, 0);
+  assert.equal(eco.instances.length, 1);
+  assert.equal(eco.instances[0].id, 'mount');
+  assert.equal(eco.instances[0].status, 'moved');
+  assert.equal(eco.instances[0].translationMM, 12);
+  assert.deepEqual(eco.instances[0].positionBefore, [5, 0, 0]);
+  assert.deepEqual(eco.instances[0].positionAfter, [17, 0, 0]);
+  assert.match(eco.summary, /1 instance/);
+
+  const unchanged = computeEcoRevisionDiff(beforeDoc, beforeDoc, sameBom, sameBom);
+  assert.equal(unchanged.hasChanges, false);
+  assert.equal(unchanged.instances.length, 0);
 });
