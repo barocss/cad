@@ -223,6 +223,20 @@ export interface ViewRenderer {
   trackFrameCost(on: boolean): void;
   /** O10: the last frame tracked in each display mode, for the bodies shown now (work counts, not time). */
   frameCosts(): Partial<Record<DisplayMode, FrameCost>>;
+  /** #1667: read-only live WebGPU technical shading, per-part ISO cap hatching, and GPU silhouette state. */
+  technicalSectionStats?(): {
+    backend: 'webgpu';
+    displayMode: DisplayMode;
+    clipActive: boolean;
+    clipPlanesCount: number;
+    partCount: number;
+    technicalInstancesActive: number;
+    hatchedCapCount: number;
+    distinctHatchStyles: { angle: number; spacing: number; pattern: string }[];
+    gpuSilhouetteMeshCount: number;
+    gpuSilhouetteClippedCount: number;
+    viewerStats: { cpuTime: number; drawCalls: number; triangles: number; deviceLosses: number };
+  };
   /** The visible surface's world point, including curved faces, instances and section caps (Render focus). */
   pickSurfacePoint?(x: number, y: number, camera: OrbitCamera): Vec3 | null;
   pickFace(x: number, y: number, camera: OrbitCamera, view: ViewState): FaceRef | null;

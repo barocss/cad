@@ -901,3 +901,72 @@ export function benchmarkTechnicalAssemblyExtraction(
   const elapsedMs = performance.now() - t0;
   return { partCount, totalEdges: edges.length, extractedCount: extracted.length, elapsedMs };
 }
+
+/** ISO 128 cap hatch pattern kinds synchronized with `surface.ts` `capShade` (`object.hatch.w`). */
+export type PartIsoHatchPattern = 'single' | 'cross' | 'double';
+
+export interface PartIsoHatchStyle {
+  readonly angle: number;
+  readonly spacing: number;
+  readonly pattern: PartIsoHatchPattern;
+}
+
+const ISO_PART_ANGLES = [45, 135, 30, 120, 60, 150] as const;
+const ISO_PART_PATTERNS: readonly PartIsoHatchPattern[] = ['single', 'double', 'cross'];
+const ISO_PART_SCALES = [1.0, 0.85, 1.15] as const;
+
+/**
+ * Deterministically assigns distinct per-part ISO 128 section cap hatching (angle, pattern, spacing scale)
+ * so adjacent cut parts read clearly apart in multi-part assemblies (#1667).
+ */
+export function selectPartIsoHatch(partIndex: number, baseSpacing: number): PartIsoHatchStyle {
+  const idx = Math.max(0, Math.floor(partIndex));
+  const spacing = Math.max(1e-6, baseSpacing) * ISO_PART_SCALES[idx % ISO_PART_SCALES.length];
+  return {
+    angle: ISO_PART_ANGLES[idx % ISO_PART_ANGLES.length],
+    spacing,
+    pattern: ISO_PART_PATTERNS[idx % ISO_PART_PATTERNS.length],
+  };
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * CPU reference evaluator matching the exact Nyquist anti-moiré ISO 128 formula in `surface.ts` `capShade`.
+ * `hw` / `hw2` are cycles per physical pixel (`length(vec2f(dpdx(h), dpdy(h)))`).
+ */
+export function evaluateCapHatchCoverage(
+  h: number,
+  hw: number,
+  pattern: PartIsoHatchPattern = 'single',
+  linePx = 1,
+  h2 = 0,
+  hw2 = hw,
+): number {
+  const fract = (v: number) => v - Math.floor(v);
+  const safeHw = Math.max(hw, 1e-12);
+  const d1 = Math.abs(fract(h + 0.5) - 0.5) / safeHw;
+  const raw1 = clamp01(0.5 * linePx + 0.5 - d1);
+  const avg1 = Math.min(0.55, Math.max(0, linePx * hw));
+  const fade1 = 1 - smoothstep(0.28, 0.55, hw);
+  let cov = avg1 + (raw1 - avg1) * fade1;
+  if (pattern === 'double') {
+    const dPair = Math.abs(fract(h + 0.78) - 0.5) / safeHw;
+    const rawPair = clamp01(0.5 * linePx + 0.5 - dPair);
+    const avgPair = Math.min(0.65, Math.max(0, 2 * linePx * hw));
+    const fadePair = 1 - smoothstep(0.20, 0.42, hw);
+    cov = avgPair + (Math.max(raw1, rawPair) - avgPair) * fadePair;
+  } else if (pattern === 'cross') {
+    const safeHw2 = Math.max(hw2, 1e-12);
+    const d2 = Math.abs(fract(h2 + 0.5) - 0.5) / safeHw2;
+    const raw2 = clamp01(0.5 * linePx + 0.5 - d2);
+    const avg2 = Math.min(0.55, Math.max(0, linePx * hw2));
+    const fade2 = 1 - smoothstep(0.28, 0.55, hw2);
+    const cov2 = avg2 + (raw2 - avg2) * fade2;
+    cov = 1 - (1 - cov) * (1 - cov2);
+  }
+  return cov;
+}
