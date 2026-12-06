@@ -107,10 +107,10 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
       )}
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-        <Button type="button" size="xs" variant={autonomyLevel === 2 ? 'default' : 'outline'} onClick={() => setAutonomyLevel(2)}>
+        <Button type="button" size="xs" variant={autonomyLevel === 2 ? 'secondary' : 'outline'} onClick={() => setAutonomyLevel(2)}>
           L2 Smart Copilot
         </Button>
-        <Button type="button" size="xs" variant={autonomyLevel === 1 ? 'default' : 'outline'} onClick={() => setAutonomyLevel(1)}>
+        <Button type="button" size="xs" variant={autonomyLevel === 1 ? 'secondary' : 'outline'} onClick={() => setAutonomyLevel(1)}>
           L1 Review All
         </Button>
       </div>
@@ -136,7 +136,7 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
             <Button
               type="button"
               size="xs"
-              variant="default"
+              variant="outline"
               disabled={busy}
               onClick={() => void triggerDirectApply('edit-parameter', 'plateHeight', { value: nextParamHeight }, `plateHeight → ${nextParamHeight} mm`)}
             >
@@ -157,7 +157,7 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
           <Button
             type="button"
             size="xs"
-            variant="default"
+            variant="outline"
             disabled={busy}
             onClick={() => void triggerDirectApply('edit-extrude', liveInfo.firstBodyKey!, { height: nextExtrudeHeight }, `Extrude → ${nextExtrudeHeight} mm`)}
           >
@@ -169,7 +169,7 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
             <Button
               type="button"
               size="xs"
-              variant="default"
+              variant="outline"
               disabled={busy}
               onClick={() => void triggerDirectApply('first-box', 'empty-part', { width: 80, depth: 50, height: 10 }, 'First Box 80×50×10')}
             >
@@ -186,7 +186,7 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
             </Button>
           </>
         )}
-        <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void runFullMatrix()}>
+        <Button type="button" size="xs" variant="default" disabled={busy} onClick={() => void runFullMatrix()}>
           Run Full L2 Parity & Security Matrix
         </Button>
       </div>

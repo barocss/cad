@@ -81,13 +81,13 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-        <Button type="button" size="xs" variant="default" onClick={() => loadCantilever(displayScale, activeRun?.tipDisplacementY_MM)}>
+        <Button type="button" size="xs" variant="outline" onClick={() => loadCantilever(displayScale, activeRun?.tipDisplacementY_MM)}>
           Load Cantilever (200×20×10)
         </Button>
         <Button
           type="button"
           size="xs"
-          variant={displayScale === 'true-1x' ? 'default' : 'outline'}
+          variant={displayScale === 'true-1x' ? 'secondary' : 'outline'}
           onClick={() => loadCantilever('true-1x', activeRun?.tipDisplacementY_MM)}
         >
           1× True Scale
@@ -95,7 +95,7 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
         <Button
           type="button"
           size="xs"
-          variant={displayScale === 'exaggerated-10x' ? 'default' : 'outline'}
+          variant={displayScale === 'exaggerated-10x' ? 'secondary' : 'outline'}
           onClick={() => loadCantilever('exaggerated-10x', activeRun?.tipDisplacementY_MM)}
         >
           10× Visual Only
@@ -108,7 +108,7 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
             key={f}
             type="button"
             size="xs"
-            variant={formulation === f ? 'default' : 'outline'}
+            variant={formulation === f ? 'secondary' : 'outline'}
             onClick={() => runSingleSolve(f, grid)}
           >
             {FORMULATION_LABELS[f]}
@@ -122,7 +122,7 @@ export function FemSolidValidationPanel({ doc, onCommit }: FemSolidValidationPan
             key={g}
             type="button"
             size="xs"
-            variant={grid === g ? 'default' : 'outline'}
+            variant={grid === g ? 'secondary' : 'outline'}
             onClick={() => runSingleSolve(formulation, g)}
           >
             {g}
