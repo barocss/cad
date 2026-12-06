@@ -61,6 +61,7 @@ export {
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';
 export { boundsOf, bodyBounds, nativeBoundsOf, type BoundsBasis, type BoundsWithBasis } from './engine/bounds';
+export { revisionOf } from './util/revision';
 export {
   MAX_NAMED_SELECTIONS,
   MAX_NAMED_SELECTION_NAME_LENGTH,

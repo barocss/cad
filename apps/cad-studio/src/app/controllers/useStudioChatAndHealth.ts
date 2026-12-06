@@ -1,6 +1,7 @@
-import { useCallback, useMemo, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
-import { applyDfmFixProposal, extractDfmSpatialPins, printability } from '@barocss/cad-model/mfg';
+import { revisionOf } from '@barocss/cad-model/engine';
+import { extractDfmSpatialPins, printability, type DfmSpatialPin } from '@barocss/cad-model/mfg';
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -10,6 +11,7 @@ import type { DisplayMode } from '../../viewport/renderer';
 import type { SketchState, ViewportHandle } from '../../viewport/Viewport';
 import type { Active } from '../commandState';
 import { computeDesignHealth, type DesignHealthInput, type HealthCheckItem } from '../designHealth';
+import { executeHealthQuickFix } from '../healthQuickFix';
 import { computeLiveStability } from '../liveStability';
 import { createStudioChatTurnActions } from '../studioChatTurnActions';
 import type { StudioNotice } from '../studioNotice';
@@ -164,6 +166,33 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     return computeLiveStability(doc, bodies, instanceBodies);
   }, [doc, bodies, instanceBodies, fresh, busy, modelUnavailable]);
 
+  const docRevision = useMemo(() => revisionOf(doc), [doc]);
+  const [dfmPinsState, setDfmPinsState] = useState<{ readonly revision: string; readonly pins: readonly DfmSpatialPin[] }>({
+    revision: '',
+    pins: [],
+  });
+
+  useEffect(() => {
+    if (!fresh || busy || !bodies.length || modelUnavailable) {
+      setDfmPinsState({ revision: docRevision, pins: [] });
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const report = await printability(doc, bodies, async () => null);
+        if (cancelled) return;
+        const pins = extractDfmSpatialPins(doc, bodies, report);
+        if (!cancelled) setDfmPinsState({ revision: docRevision, pins });
+      } catch {
+        if (!cancelled) setDfmPinsState({ revision: docRevision, pins: [] });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [doc, bodies, docRevision, fresh, busy, modelUnavailable]);
+
+  const dfmPins = dfmPinsState.revision === docRevision ? dfmPinsState.pins : [];
+
   const designHealth = useMemo(() => computeDesignHealth({
     doc,
     spec,
@@ -172,11 +201,13 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     interference: fresh ? interferenceResult : null,
     bodies,
     printWarnings,
+    dfmPins,
+    docRevision,
     modelUnavailable,
     refProblems,
     assemblyProblems,
     stability: liveStability,
-  }), [doc, spec, specRunning, specStale, fresh, interferenceResult, bodies, printWarnings, modelUnavailable, refProblems, assemblyProblems, liveStability]);
+  }), [doc, spec, specRunning, specStale, fresh, interferenceResult, bodies, printWarnings, dfmPins, docRevision, modelUnavailable, refProblems, assemblyProblems, liveStability]);
 
   const selectHealthEntities = useCallback((item: HealthCheckItem) => {
     setInstanceSel([]);
@@ -192,27 +223,15 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
   }, [bodies, setDirectSel, setInstanceSel, setSelection]);
 
   const applyHealthQuickFix = useCallback((item: HealthCheckItem) => {
-    void (async () => {
-      const report = await printability(doc, bodies, async () => null);
-      const pins = extractDfmSpatialPins(doc, bodies, report);
-      const matchingPin = pins.find(pin =>
-        pin.fixes.some(f => !f.advisoryOnly)
-        && (item.id.includes(pin.ruleId) || item.label.toLowerCase().includes(pin.ruleId) || pin.entities.some(e => item.entities?.includes(e)))
-      ) ?? pins.find(pin => pin.fixes.some(f => !f.advisoryOnly));
-      const proposal = matchingPin?.fixes.find(f => !f.advisoryOnly);
-      if (!proposal) {
-        setToast({ title: 'No deterministic quick fix', hint: 'Try Fix with AI for this check.', detail: '' });
-        return;
-      }
-      const applied = applyDfmFixProposal(doc, proposal);
-      if (!applied.ok) {
-        setToast({ title: 'Quick fix refused', hint: applied.reason ?? 'Quick fix could not be applied.', detail: '' });
-        return;
-      }
-      commit(applied.doc, true);
-      setToast({ title: 'Quick fix applied', hint: proposal.label, detail: '' });
-    })();
-  }, [doc, bodies, commit, setToast]);
+    void executeHealthQuickFix({
+      item,
+      doc,
+      bodies,
+      currentRevision: docRevision,
+      commit,
+      setToast,
+    });
+  }, [doc, bodies, docRevision, commit, setToast]);
 
   const fixHealthWithAi = useCallback((prompt: string) => {
     setChat(true);

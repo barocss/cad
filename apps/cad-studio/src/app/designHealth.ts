@@ -6,6 +6,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { featureId } from '@barocss/cad-model/engine/ids';
 import type { Problem as RefProblem } from '@barocss/cad-model/engine/references';
 import type { Outcome, Requirement } from '@barocss/cad-model/engine/schema/spec';
+import type { DfmSpatialPin } from '@barocss/cad-model/mfg';
 import type { InterferenceReport } from './checkInterference';
 
 export type HealthStatus = 'ok' | 'warn' | 'fail' | 'idle';
@@ -24,6 +25,21 @@ export interface StabilityHealthInput {
   readonly advisory?: boolean;
 }
 
+export interface HealthQuickFixBinding {
+  /** Stable proposal identifier from `extractDfmSpatialPins`. */
+  readonly id: string;
+  /** Exact DFM rule identifier (`hole`, `wall`, `inside-radius`, etc.). */
+  readonly ruleId: string;
+  /** Human-readable action label shown for this specific warning. */
+  readonly label: string;
+  /** Target body key owning this warning, when resolved. */
+  readonly bodyKey?: string;
+  /** Target entity names owning this warning. */
+  readonly entities: readonly string[];
+  /** Document revision against which this warning and proposal were computed. */
+  readonly revision: string;
+}
+
 export interface HealthCheckItem {
   id: string;
   category: HealthItemCategory;
@@ -34,6 +50,8 @@ export interface HealthCheckItem {
   entities?: string[];
   /** Optional direct body indices (e.g., for colliding body pairs). */
   bodyIndices?: number[];
+  /** Target-bound deterministic quick fix, present ONLY when this exact warning has a matching non-advisory fix. */
+  quickFix?: HealthQuickFixBinding;
 }
 
 export interface SpecSummaryReport {
@@ -50,6 +68,10 @@ export interface DesignHealthInput {
   interference?: InterferenceReport | 'busy' | null;
   bodies?: readonly BodyResult[];
   printWarnings?: readonly string[];
+  /** Evaluated spatial DFM pins (from `extractDfmSpatialPins`) for the current document revision. */
+  dfmPins?: readonly DfmSpatialPin[];
+  /** Current document revision used to bind deterministic quick-fix proposals without cross-revision staleness. */
+  docRevision?: string;
   modelUnavailable?: boolean;
   refProblems?: readonly RefProblem[];
   assemblyProblems?: readonly AssemblyProblem[];
@@ -283,20 +305,54 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
     });
   });
 
-  // 6. Print / DFM warnings
+  // 6. Print / DFM warnings (advisory / open-surface warnings have no deterministic quick fix)
   printWarnings.forEach((warning, idx) => {
     const keyMatch = warning.match(/\((b\d+(?:_[^)]+)?)\)/);
-    const entities = keyMatch ? [keyMatch[1]] : undefined;
-    const bodyIndex = keyMatch ? bodies.findIndex(body => body.key === keyMatch[1]) : -1;
+    const bodyKey = keyMatch?.[1];
+    const entities = bodyKey ? [bodyKey] : undefined;
+    const bodyIndex = bodyKey ? bodies.findIndex(body => body.key === bodyKey) : -1;
     warnItems.push({
-      id: `dfm:${idx}`,
+      id: `dfm:open-surface:${bodyKey ?? idx}`,
       category: 'dfm',
       severity: 'warn',
-      label: 'Print / DFM warning',
+      label: /open surface/i.test(warning) ? 'Open surface included' : 'Print / DFM warning',
       detail: warning,
       entities,
       bodyIndices: bodyIndex >= 0 ? [bodyIndex] : undefined,
     });
+  });
+
+  // 6b. Spatial DFM rule pins (bound strictly by ruleId + target + revision; quickFix attached ONLY when a non-advisory fix matches this pin)
+  const dfmPins = input.dfmPins ?? [];
+  const docRevision = input.docRevision ?? '';
+  dfmPins.forEach((pin, idx) => {
+    const targetKey = pin.bodyKey ?? (pin.entities.length ? pin.entities.join(',') : String(idx));
+    const bodyIndex = pin.bodyKey ? bodies.findIndex(body => body.key === pin.bodyKey) : -1;
+    const entities = pin.entities.length
+      ? [...pin.entities]
+      : (pin.bodyKey ? [pin.bodyKey] : undefined);
+    const deterministicFix = pin.fixes.find(fix => !fix.advisoryOnly);
+    const item: HealthCheckItem = {
+      id: `dfm:${pin.ruleId}:${targetKey}:${docRevision || '0'}`,
+      category: 'dfm',
+      severity: pin.severity,
+      label: pin.title,
+      detail: pin.detail,
+      entities,
+      bodyIndices: bodyIndex >= 0 ? [bodyIndex] : undefined,
+      ...(deterministicFix ? {
+        quickFix: {
+          id: deterministicFix.id,
+          ruleId: pin.ruleId,
+          label: deterministicFix.label,
+          ...(pin.bodyKey ? { bodyKey: pin.bodyKey } : {}),
+          entities: [...pin.entities],
+          revision: docRevision,
+        },
+      } : {}),
+    };
+    if (pin.severity === 'fail') failItems.push(item);
+    else warnItems.push(item);
   });
 
   // 7. Static tipping stability
@@ -381,7 +437,7 @@ export function computeDesignHealth(input: DesignHealthInput): DesignHealthRepor
       specUnknown,
       clashes,
       interferenceFailures,
-      printWarnings: printWarnings.length,
+      printWarnings: printWarnings.length + dfmPins.length,
       refProblems: refProblems.length,
       assemblyProblems: assemblyProblems.length,
       stabilityIssues,

@@ -175,11 +175,12 @@ export function DesignHealthPill({ report, onSelectEntities, onApplyQuickFix, on
                             <Icon name="my_location" small />Locate
                           </Button>
                         )}
-                        {onApplyQuickFix && item.category === 'dfm' && (
+                        {onApplyQuickFix && item.quickFix && (
                           <Button
                             size="xs"
                             variant="default"
-                            aria-label={`Quick fix: ${item.label}`}
+                            aria-label={`Quick fix: ${item.quickFix.label}`}
+                            title={item.quickFix.label}
                             onClick={() => { setOpen(false); onApplyQuickFix(item); }}
                           >
                             <Icon name="build" small />Quick fix
