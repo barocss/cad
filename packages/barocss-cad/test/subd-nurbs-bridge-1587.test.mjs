@@ -11,6 +11,9 @@ import {
   nurbsSurfaceToSubdCage,
   brepToSubdCage,
   analyzeSubdNurbsBridge,
+  enforceSubdCageSymmetry,
+  applySubdSculptBrush,
+  createSubdParametricSession,
   checkBrep,
   evaluateSurface,
   extrudeProfileWithHoles,
@@ -250,4 +253,72 @@ test('#1587 refuses a trimmed face rather than measuring its untrimmed support',
   const solid = subdToNurbsBridge(makeCubeCage(), {id:'result'}).brep;
   assert.ok(checkBrep(ring).valid && ring.faces.some(face => face.loops.length > 1));
   assert.throws(() => analyzeSubdNurbsBridge(solid, ring, {samplesPerFace:2}), /trimmed and faceted faces are unsupported/);
+});
+
+test('#1587 Phase 2: enforceSubdCageSymmetry mirrors vertices across symmetry plane', () => {
+  const cage = makeCubeCage(20);
+  // Perturb +X vertex 1 (10, -10, -10) -> (14, -10, -10)
+  const perturbed = { ...cage, positions: [...cage.positions] };
+  perturbed.positions[3] = 14;
+  const sym = enforceSubdCageSymmetry(perturbed, { axis: 'x', offsetMM: 0, mirrorToleranceMM: 6 });
+  assert.equal(sym.pairedVertices, 4);
+  // Mirror vertex 0 (-10, -10, -10) should now be at X = -14
+  assert.ok(Math.abs(sym.cage.positions[0] - (-14)) < 1e-6);
+});
+
+test('#1587 Phase 2: applySubdSculptBrush supports grab, inflate, smooth, flatten, crease with symmetry lock', () => {
+  const cage = makeCubeCage(20);
+  // Grab +X top-front corner (10, 10, 10) outward by (+4, 0, +2) with X=0 symmetry
+  const grabbed = applySubdSculptBrush(cage, {
+    mode: 'grab',
+    center: [10, 10, 10],
+    radiusMM: 6,
+    strength: 1,
+    delta: [4, 0, 2],
+    symmetry: { axis: 'x', offsetMM: 0 },
+  });
+  assert.ok(grabbed.affectedVertexIndices.length >= 1);
+  assert.ok(grabbed.mirroredVertexIndices.length >= 1);
+  assert.ok(grabbed.maxDisplacementMM > 3);
+  // Vertex 6 (+10,+10,+10) moved to (+14,+10,+12); mirror vertex 7 (-10,+10,+10) moved to (-14,+10,+12)
+  assert.ok(Math.abs(grabbed.cage.positions[6 * 3] - 14) < 1e-6);
+  assert.ok(Math.abs(grabbed.cage.positions[7 * 3] - (-14)) < 1e-6);
+  assert.ok(Math.abs(grabbed.cage.positions[7 * 3 + 2] - 12) < 1e-6);
+
+  // Inflate + smooth + flatten + crease
+  const inflated = applySubdSculptBrush(cage, { mode: 'inflate', center: [10, 10, 10], radiusMM: 12, strength: 0.6 });
+  assert.ok(inflated.maxDisplacementMM > 0);
+  const smoothed = applySubdSculptBrush(inflated.cage, { mode: 'smooth', center: [10, 10, 10], radiusMM: 12, strength: 0.5 });
+  assert.ok(smoothed.affectedVertexIndices.length > 0);
+  const flattened = applySubdSculptBrush(inflated.cage, { mode: 'flatten', center: [0, 0, 10], radiusMM: 25, strength: 0.8, delta: [0, 0, 1] });
+  assert.ok(flattened.affectedVertexIndices.length > 0);
+  const creased = applySubdSculptBrush(cage, { mode: 'crease', center: [0, 10, 10], radiusMM: 12, strength: 1, creaseSharpness: 2.5 });
+  assert.ok((creased.cage.weightedCreases?.length ?? 0) >= 1);
+});
+
+test('#1587 Phase 2: createSubdParametricSession propagates TNP v3 face IDs under <300ms interactive sculpt rebuild', () => {
+  const session = createSubdParametricSession(makeCubeCage(20), { id: 'sculpt_body', interactiveBudgetMs: 300 });
+  assert.equal(session.revision, 1);
+  assert.equal(session.latest.resolvedRatio, 1);
+  assert.equal(session.latest.withinInteractiveBudget, true, `initial build took ${session.latest.elapsedMs}ms`);
+  assert.ok(checkBrep(session.latest.result.brep).valid);
+
+  const initialTopFaces = session.resolveFace('subd.face.1');
+  assert.ok(initialTopFaces.length >= 1);
+
+  const { sculpt, update } = session.applyBrush({
+    mode: 'grab',
+    center: [10, 10, 10],
+    radiusMM: 8,
+    strength: 0.9,
+    delta: [3, 1, 4],
+    symmetry: { axis: 'x', offsetMM: 0 },
+  });
+  assert.equal(update.revision, 2);
+  assert.ok(sculpt.maxDisplacementMM > 2);
+  assert.equal(update.resolvedRatio, 1);
+  assert.equal(update.withinInteractiveBudget, true, `interactive sculpt rebuild took ${update.elapsedMs}ms`);
+  assert.ok(checkBrep(update.result.brep).valid);
+  const nextTopFaces = session.resolveFace('subd.face.1');
+  assert.ok(nextTopFaces.length >= 1);
 });
