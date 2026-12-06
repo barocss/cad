@@ -1,5 +1,6 @@
 import { useCallback, useMemo, type RefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
+import { applyDfmFixProposal, extractDfmSpatialPins, printability } from '@barocss/cad-model/mfg';
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -190,6 +191,29 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     }
   }, [bodies, setDirectSel, setInstanceSel, setSelection]);
 
+  const applyHealthQuickFix = useCallback((item: HealthCheckItem) => {
+    void (async () => {
+      const report = await printability(doc, bodies, async () => null);
+      const pins = extractDfmSpatialPins(doc, bodies, report);
+      const matchingPin = pins.find(pin =>
+        pin.fixes.some(f => !f.advisoryOnly)
+        && (item.id.includes(pin.ruleId) || item.title.toLowerCase().includes(pin.ruleId) || pin.entities.some(e => item.entities?.includes(e)))
+      ) ?? pins.find(pin => pin.fixes.some(f => !f.advisoryOnly));
+      const proposal = matchingPin?.fixes.find(f => !f.advisoryOnly);
+      if (!proposal) {
+        setToast({ tone: 'info', text: 'No deterministic quick fix available for this check — try Fix with AI.' });
+        return;
+      }
+      const applied = applyDfmFixProposal(doc, proposal);
+      if (!applied.ok) {
+        setToast({ tone: 'warn', text: applied.reason ?? 'Quick fix could not be applied.' });
+        return;
+      }
+      commit(applied.doc, true);
+      setToast({ tone: 'ok', text: `Applied quick fix: ${proposal.label}` });
+    })();
+  }, [doc, bodies, commit, setToast]);
+
   const fixHealthWithAi = useCallback((prompt: string) => {
     setChat(true);
     setChatOutbox({ id: Date.now(), text: prompt });
@@ -209,6 +233,7 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     captureLiveViewport,
     designHealth,
     selectHealthEntities,
+    applyHealthQuickFix,
     fixHealthWithAi,
     askDrawingAi,
   };

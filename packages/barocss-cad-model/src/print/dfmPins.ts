@@ -16,6 +16,7 @@ export type DfmPinCategory =
 
 export type DfmFixKind =
   | 'increase-shell-thickness'
+  | 'decrease-shell-thickness'
   | 'widen-hole-diameter'
   | 'increase-fillet-radius'
   | 'add-corner-fillet'
@@ -72,6 +73,7 @@ export interface DfmFixPreviewDiff {
   readonly beforeWarnCount: number;
   readonly afterWarnCount: number | null;
   readonly resolvedRuleIds: readonly string[];
+  readonly newlyAffectedEntities?: readonly string[];
 }
 
 const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
@@ -151,6 +153,33 @@ function resolveEntitiesPosition(
   return { position: bodyBoundsCenter(bodies[0]), bodyKey: bodies[0].key };
 }
 
+function bodyAncestorNodes(doc: StudioDoc, bodies: readonly BodyResult[], bodyKey?: string): Set<number> | null {
+  if (!bodyKey) return null;
+  const body = bodies.find(b => b.key === bodyKey);
+  const rootIdx = body?.ref?.node;
+  if (typeof rootIdx !== 'number' || !Number.isInteger(rootIdx) || rootIdx < 0 || rootIdx >= doc.nodes.length) {
+    return null;
+  }
+  const visited = new Set<number>();
+  const stack: number[] = [rootIdx];
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    if (visited.has(idx) || idx < 0 || idx >= doc.nodes.length) continue;
+    visited.add(idx);
+    const node = doc.nodes[idx] as Record<string, unknown>;
+    for (const key of ['parent', 'target', 'tool', 'base'] as const) {
+      const ref = node[key] as { node?: number } | undefined;
+      if (ref && typeof ref.node === 'number') stack.push(ref.node);
+    }
+    if (Array.isArray(node.parents)) {
+      for (const ref of node.parents as Array<{ node?: number }>) {
+        if (ref && typeof ref.node === 'number') stack.push(ref.node);
+      }
+    }
+  }
+  return visited;
+}
+
 function proposalsForRule(
   doc: StudioDoc,
   bodies: readonly BodyResult[],
@@ -161,28 +190,51 @@ function proposalsForRule(
 ): DfmFixProposal[] {
   const out: DfmFixProposal[] = [];
   const limit = rule.limit;
+  const allowedNodes = bodyAncestorNodes(doc, bodies, bodyKey);
 
   if (category === 'thin-wall' && typeof limit === 'number' && limit > 0) {
-    const target = r3(Math.ceil(limit * 10) / 10);
-    doc.nodes.forEach((node, idx) => {
-      if (node.suppressed) return;
-      if (node.kind === 'shell' && typeof node.thickness === 'number' && node.thickness < limit - 1e-6) {
-        out.push({
-          id: `fix:${rule.id}:shell:${idx}`,
-          kind: 'increase-shell-thickness',
-          label: `Increase shell thickness to ${target} mm`,
-          summary: `Update feature #${idx} shell thickness from ${r3(node.thickness)} mm to ${target} mm`,
-          nodeIndex: idx,
-          targetValueMM: target,
-        });
-      }
-    });
+    const isOverMax = rule.id === 'wall-material' && typeof rule.value === 'number' && rule.value > limit + 1e-6;
+    if (isOverMax) {
+      // Two-sided material wall rule exceeded on the thick side: propose thinning within the upper bound.
+      const target = r3(Math.max(0.4, Math.floor(limit * 10) / 10));
+      doc.nodes.forEach((node, idx) => {
+        if (node.suppressed) return;
+        if (allowedNodes && !allowedNodes.has(idx)) return;
+        if (node.kind === 'shell' && typeof node.thickness === 'number' && node.thickness > limit + 1e-6) {
+          out.push({
+            id: `fix:${rule.id}:shell-thin:${idx}`,
+            kind: 'decrease-shell-thickness',
+            label: `Reduce shell thickness to ${target} mm`,
+            summary: `Update feature #${idx} shell thickness from ${r3(node.thickness)} mm to ${target} mm`,
+            nodeIndex: idx,
+            targetValueMM: target,
+          });
+        }
+      });
+    } else {
+      const target = r3(Math.ceil(limit * 10) / 10);
+      doc.nodes.forEach((node, idx) => {
+        if (node.suppressed) return;
+        if (allowedNodes && !allowedNodes.has(idx)) return;
+        if (node.kind === 'shell' && typeof node.thickness === 'number' && node.thickness < limit - 1e-6) {
+          out.push({
+            id: `fix:${rule.id}:shell:${idx}`,
+            kind: 'increase-shell-thickness',
+            label: `Increase shell thickness to ${target} mm`,
+            summary: `Update feature #${idx} shell thickness from ${r3(node.thickness)} mm to ${target} mm`,
+            nodeIndex: idx,
+            targetValueMM: target,
+          });
+        }
+      });
+    }
   }
 
   if (category === 'small-hole' && rule.id === 'hole' && typeof limit === 'number' && limit > 0) {
     const targetDia = r3(Math.ceil(limit * 10) / 10);
     doc.nodes.forEach((node, idx) => {
       if (node.suppressed) return;
+      if (allowedNodes && !allowedNodes.has(idx)) return;
       if (node.kind === 'hole' && typeof node.radius === 'number' && node.radius * 2 < limit - 1e-6) {
         out.push({
           id: `fix:${rule.id}:hole:${idx}`,
@@ -341,7 +393,23 @@ export function applyDfmFixProposal(doc: StudioDoc, proposal: DfmFixProposal): D
     const target = proposal.targetValueMM;
     if (idx === undefined || target === undefined || !(target > 0)) return { ok: false, doc, reason: 'Invalid shell thickness target' };
     const node = doc.nodes[idx];
-    if (!node || node.kind !== 'shell') return { ok: false, doc, reason: `Feature #${idx} is not a shell node` };
+    if (!node || node.kind !== 'shell' || node.suppressed) return { ok: false, doc, reason: `Feature #${idx} is not an active shell node` };
+    if (typeof node.thickness === 'number' && node.thickness >= target - 1e-6) {
+      return { ok: false, doc, reason: `Stale proposal: feature #${idx} shell thickness (${r3(node.thickness)} mm) already meets ${target} mm` };
+    }
+    const nodes = doc.nodes.map((n, i) => (i === idx ? { ...node, thickness: target } : n));
+    return { ok: true, doc: { ...doc, nodes } };
+  }
+
+  if (proposal.kind === 'decrease-shell-thickness') {
+    const idx = proposal.nodeIndex;
+    const target = proposal.targetValueMM;
+    if (idx === undefined || target === undefined || !(target > 0)) return { ok: false, doc, reason: 'Invalid shell thickness target' };
+    const node = doc.nodes[idx];
+    if (!node || node.kind !== 'shell' || node.suppressed) return { ok: false, doc, reason: `Feature #${idx} is not an active shell node` };
+    if (typeof node.thickness === 'number' && node.thickness <= target + 1e-6) {
+      return { ok: false, doc, reason: `Stale proposal: feature #${idx} shell thickness (${r3(node.thickness)} mm) is already within ${target} mm` };
+    }
     const nodes = doc.nodes.map((n, i) => (i === idx ? { ...node, thickness: target } : n));
     return { ok: true, doc: { ...doc, nodes } };
   }
@@ -351,7 +419,10 @@ export function applyDfmFixProposal(doc: StudioDoc, proposal: DfmFixProposal): D
     const targetDia = proposal.targetValueMM;
     if (idx === undefined || targetDia === undefined || !(targetDia > 0)) return { ok: false, doc, reason: 'Invalid hole diameter target' };
     const node = doc.nodes[idx];
-    if (!node || node.kind !== 'hole') return { ok: false, doc, reason: `Feature #${idx} is not a hole node` };
+    if (!node || node.kind !== 'hole' || node.suppressed) return { ok: false, doc, reason: `Feature #${idx} is not an active hole node` };
+    if (typeof node.radius === 'number' && node.radius * 2 >= targetDia - 1e-6) {
+      return { ok: false, doc, reason: `Stale proposal: feature #${idx} hole diameter (Ø${r3(node.radius * 2)} mm) already meets Ø${targetDia} mm` };
+    }
     const nodes = doc.nodes.map((n, i) => (i === idx ? { ...node, radius: targetDia / 2 } : n));
     return { ok: true, doc: { ...doc, nodes } };
   }
@@ -361,7 +432,10 @@ export function applyDfmFixProposal(doc: StudioDoc, proposal: DfmFixProposal): D
     const targetR = proposal.targetValueMM;
     if (idx === undefined || targetR === undefined || !(targetR > 0)) return { ok: false, doc, reason: 'Invalid fillet radius target' };
     const node = doc.nodes[idx];
-    if (!node || node.kind !== 'fillet') return { ok: false, doc, reason: `Feature #${idx} is not a fillet node` };
+    if (!node || node.kind !== 'fillet' || node.suppressed) return { ok: false, doc, reason: `Feature #${idx} is not an active fillet node` };
+    if (typeof node.radius === 'number' && node.radius >= targetR - 1e-6) {
+      return { ok: false, doc, reason: `Stale proposal: feature #${idx} fillet radius (R${r3(node.radius)} mm) already meets R${targetR} mm` };
+    }
     const nodes = doc.nodes.map((n, i) => (i === idx ? { ...node, radius: targetR } : n));
     return { ok: true, doc: { ...doc, nodes } };
   }
@@ -477,6 +551,23 @@ export async function previewDfmFixDiff(
     }
   }
 
+  const beforeBadEntities = new Set<string>();
+  for (const r of beforeReport.rules) {
+    if (r.status === 'fail' || r.status === 'warn') {
+      for (const ent of r.entities ?? []) beforeBadEntities.add(ent);
+    }
+  }
+  const newlyAffectedEntities: string[] = [];
+  for (const r of afterReport.rules) {
+    if (r.status === 'fail' || r.status === 'warn') {
+      for (const ent of r.entities ?? []) {
+        if (!beforeBadEntities.has(ent) && !newlyAffectedEntities.includes(ent)) {
+          newlyAffectedEntities.push(ent);
+        }
+      }
+    }
+  }
+
   return {
     ok: true,
     nextDoc: applied.doc,
@@ -488,5 +579,6 @@ export async function previewDfmFixDiff(
     beforeWarnCount,
     afterWarnCount,
     resolvedRuleIds,
+    newlyAffectedEntities,
   };
 }

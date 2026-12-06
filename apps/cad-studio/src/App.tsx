@@ -444,7 +444,12 @@ function StudioShell() {
             urdf: robotMotion.jointTree && activeDomainPacks.has('robotics') ? { run: robotMotion.robotExports.exportUrdfFile, disabled: !robotMotion.robotReady } : undefined,
             mjcf: robotMotion.jointTree && activeDomainPacks.has('robotics') ? { run: robotMotion.robotExports.exportMjcfFile, disabled: !robotMotion.robotReady } : undefined,
           }}
-          health={{ report: chatAndHealth.designHealth, onSelectEntities: chatAndHealth.selectHealthEntities, onFixWithAi: chatAndHealth.fixHealthWithAi }}
+          health={{
+            report: chatAndHealth.designHealth,
+            onSelectEntities: chatAndHealth.selectHealthEntities,
+            onApplyQuickFix: chatAndHealth.applyHealthQuickFix,
+            onFixWithAi: chatAndHealth.fixHealthWithAi,
+          }}
         />
       </Profiler>
 
