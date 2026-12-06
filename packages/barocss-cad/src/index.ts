@@ -1613,3 +1613,18 @@ export {
   type AgentExternalVerificationReport,
   type MultiAgentQualificationResult,
 } from './analysis/kernel-qualification-suite.js';
+
+export {
+  evaluateSignedScrewPitchLaw,
+  sampleSignedScrewCenterline,
+  buildSignedSmoothScrewSolid,
+  qualifySignedSmoothScrewSolid,
+  type SignedScrewPitchLaw,
+  type SignedScrewAxisFrame,
+  type SignedScrewSectionSpec,
+  type SignedSmoothScrewSpec,
+  type PitchLawEvaluation,
+  type SignedScrewCenterlineSample,
+  type SmoothScrewAcceptanceGroupStatus,
+  type SmoothScrewQualificationReport,
+} from './features/smooth-screw.js';

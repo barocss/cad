@@ -9,6 +9,46 @@ import { SectionRationalContext } from '../section-rational-internal.js';
 
 type XY = readonly [number, number];
 const maximumStep = Math.PI / 6;
+const MAX_TURN_SPANS = 15;
+const MAX_SCREW_SPANS = 24; // up to 2 full turns (±720°) at <= 30° per station span
+
+/**
+ * Verifies that strictly increasing station heights follow either a linear (constant pitch)
+ * or quadratic (linear variable pitch ramp p0 -> p1) law over uniform t_i = i / last:
+ *   z(t) = z0 + a * t + b * t^2
+ * with strictly positive local pitch throughout [0, 1] (a > 0 and a + 2b > 0).
+ */
+function fitQuadraticHeightLaw(
+  heights: readonly number[],
+  stations: readonly number[],
+  allowQuadratic: boolean,
+): { z0: number; a: number; b: number } | null {
+  const last = heights.length - 1;
+  if (last < 2 || stations.length !== heights.length) return null;
+  const z0 = heights[0];
+  const dz = heights[last] - z0;
+  if (!Number.isFinite(z0) || !Number.isFinite(dz) || dz <= 0) return null;
+  for (let i = 0; i <= last; i++) {
+    if (!Number.isFinite(heights[i]) || !Number.isFinite(stations[i])) return null;
+    if (Math.abs(stations[i] - i / last) > 1e-9) return null;
+    if (i > 0 && heights[i] <= heights[i - 1]) return null;
+  }
+  const mid = Math.floor(last / 2);
+  const tm = stations[mid];
+  const dm = heights[mid] - z0;
+  const b = (dm - dz * tm) / (tm * (tm - 1));
+  const a = dz - b;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  if (a <= 0 || a + 2 * b <= 0) return null;
+  const tol = 1e-9 * Math.max(1, dz);
+  if (!allowQuadratic && Math.abs(b) > tol) return null;
+  for (let i = 0; i <= last; i++) {
+    const t = stations[i];
+    const expected = z0 + a * t + b * t * t;
+    if (Math.abs(heights[i] - expected) > tol) return null;
+  }
+  return Math.abs(b) <= tol ? { z0, a: dz, b: 0 } : { z0, a, b };
+}
 const dot = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
 const cross = (a: XY, b: XY) => a[0] * b[1] - a[1] * b[0];
 const sub = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
@@ -112,7 +152,7 @@ export function fitRectangularScrew(
   const x = dot(offset, u) / width, y = dot(offset, v) / depth;
   const clearance = Math.hypot(Math.max(-x, 0, x - width), Math.max(-y, 0, y - depth));
   if (!(clearance > tol)) return null;
-  return fitTurn(rows, heights, stations, origin, u, width, tol);
+  return fitTurn(rows, heights, stations, origin, u, width, tol, undefined, true, false, true);
 }
 
 /** A single convex triangle turning about its centroid. */
@@ -135,22 +175,19 @@ export function fitTriangularScrew(
   const tol = triangleScrewAxisTolerance(rows[0]);
   if (tol === undefined || !triangleClearsScrewAxis(rows[0])) return null;
   const u = sub(rows[0][1], rows[0][0]), width = Math.hypot(...u);
-  return fitTurn(rows, heights, stations, [0, 0], u, width, tol);
+  return fitTurn(rows, heights, stations, [0, 0], u, width, tol, undefined, true, false, true);
 }
 
 /** Preserve authored corner correspondence for an external-axis strictly convex polygon Screw. */
 export function fitConvexPolygonScrew(
   rows: readonly (readonly XY[])[], heights: readonly number[], stations: readonly number[],
 ): { knots: number[]; rails: Point[][] } | null {
-  if (rows.length < 7 || rows.length > 16 || heights.length !== rows.length || stations.length !== rows.length) return null;
-  const first = rows[0], count = first.length, last = rows.length - 1;
+  if (rows.length < 7 || rows.length > MAX_SCREW_SPANS + 1 || heights.length !== rows.length || stations.length !== rows.length) return null;
+  const first = rows[0], count = first.length;
   // Triangles and rectangles retain their existing specialized admission paths.
   if (count < 4 || count > ExtrudedProfileLimits.segments || rows.some(row => row.length !== count)
     || (count === 4 && rectangle(first))) return null;
-  const base = heights[0], height = heights[last] - base;
-  if (!Number.isFinite(height) || height <= 0 || heights.some((z, i) => !Number.isFinite(z) || (i > 0 && z <= heights[i - 1]))
-    || stations.some((t, i) => !Number.isFinite(t) || Math.abs(t - i / last) > 1e-9
-      || Math.abs((heights[i] - base) / height - t) > 1e-9)) return null;
+  if (!fitQuadraticHeightLaw(heights, stations, true)) return null;
   let tolerance = 0;
   for (const row of rows) {
     const tol = convexPolygonScrewAxisTolerance(row);
@@ -163,7 +200,60 @@ export function fitConvexPolygonScrew(
   const reference = first.reduce((best, point, i) => dot(point, point) > dot(first[best], first[best]) ? i : best, 0);
   const u = first[reference], direction = rows[1][reference];
   if (Math.atan2(cross(u, direction), dot(u, direction)) === 0) return null;
-  return fitTurn(rows, heights, stations, [0, 0], u, Math.hypot(...u), tolerance, reference);
+  return fitTurn(rows, heights, stations, [0, 0], u, Math.hypot(...u), tolerance, reference, true, false, true);
+}
+
+/** A closed circular cross-section (wire coil / helical spring) rotating about an external axis outside its disc (#790). */
+export function fitCircularScrew(
+  loops: readonly ProfileLoop[], rows: readonly (readonly RationalPiece[])[],
+  heights: readonly number[], stations: readonly number[],
+): LineArcFit | null {
+  const last = loops.length - 1;
+  if (last < 6 || last > MAX_SCREW_SPANS || rows.length !== loops.length || heights.length !== loops.length || stations.length !== loops.length) return null;
+  const first = loops[0], pieces = rows[0];
+  if (first.segments.length !== 1 || first.segments[0].kind !== 'arc') return null;
+  const arc = first.segments[0];
+  if (Math.abs(arc.sweep - 2 * Math.PI) > 1e-6 || !(arc.radius > 0)) return null;
+  const tolerance = linearToleranceMM(2 * arc.radius);
+  if (!fitQuadraticHeightLaw(heights, stations, true)) return null;
+  const weightTolerance = Math.min(1e-9, tolerance / Math.max(1, 4 * arc.radius));
+  if (pieces.length !== 4 || pieces.some(p => p.p.length !== 3 || p.w.length !== 3)) return null;
+  const valid = loops.every((loop, k) => {
+    const seg = loop.segments[0], row = rows[k];
+    return loop.reversed === first.reversed && loop.segments.length === 1 && seg.kind === 'arc'
+      && Math.abs(seg.radius - arc.radius) <= tolerance
+      && Math.abs(seg.sweep - arc.sweep) * arc.radius <= tolerance
+      && discClearsOrigin(seg.center, seg.radius, tolerance)
+      && row.length === pieces.length
+      && row.every((piece, i) => {
+        const base = pieces[i];
+        return piece.p.length === 3 && piece.w.length === 3
+          && piece.w[0] === 1 && piece.w[2] === 1
+          && piece.p.every(pt => pt.every(Number.isFinite))
+          && piece.w.every((w, j) => w > 0 && w <= 1 && Math.abs(w - base.w[j]) <= weightTolerance);
+      });
+  });
+  if (!valid) return null;
+
+  const controls = rows.map((row, k) => {
+    const seg = loops[k].segments[0];
+    return [...row.flatMap(piece => piece.p), seg.kind === 'arc' ? seg.center : [0, 0] as XY];
+  });
+  const reference = controls[0].reduce((best, pt, i) => dot(pt, pt) > dot(controls[0][best], controls[0][best]) ? i : best, 0);
+  const u = controls[0][reference], direction = controls[1][reference];
+  if (Math.atan2(cross(u, direction), dot(u, direction)) === 0) return null;
+  const fit = fitTurn(controls, heights, stations, [0, 0], u, Math.hypot(...u), tolerance, reference, false, false, true);
+  if (!fit) return null;
+  let column = 0;
+  const nets = pieces.map(piece => piece.p.map((_, j) => {
+    const rail = fit.rails[column++], weight = piece.w[j];
+    return rail.map(([x, y, z]): HomogeneousPoint => [x * weight, y * weight, z * weight, weight]);
+  }));
+  const cap = (at: number): CapPiece[] => nets.map(net => ({
+    p: net.map(col => [col[at][0] / col[at][3], col[at][1] / col[at][3]]),
+    w: net.map(col => col[at][3]),
+  }));
+  return { knots: fit.knots, nets, caps: [cap(0), cap(last)] };
 }
 
 /** One closed circular segment rotating about a normal outside its entire supporting disc. */
@@ -187,16 +277,15 @@ function fitLineArc(
   heights: readonly number[], stations: readonly number[], centered: boolean,
 ): LineArcFit | null {
   const last = loops.length - 1;
-  if (last < 6 || last > 15 || rows.length !== loops.length || heights.length !== loops.length || stations.length !== loops.length) return null;
+  const maxSpans = centered ? MAX_TURN_SPANS : MAX_SCREW_SPANS;
+  if (last < 6 || last > maxSpans || rows.length !== loops.length || heights.length !== loops.length || stations.length !== loops.length) return null;
   const first = loops[0], pieces = rows[0];
   if (first.segments.length !== 2 || first.segments.filter(segment => segment.kind === 'line').length !== 1) return null;
   const arcIndex = first.segments.findIndex(segment => segment.kind === 'arc'), arc = first.segments[arcIndex];
   if (arc.kind !== 'arc' || !(arc.sweep > 0 && arc.sweep < 2 * Math.PI)) return null;
   const pivot: XY = centered ? circularSegmentCentroid(arc) : [0, 0];
-  const tolerance = linearToleranceMM(2 * arc.radius), height = heights[last] - heights[0];
-  if (!(height > 0) || !Number.isFinite(height) || heights.some((z, i) => !Number.isFinite(z) || (i > 0 && z <= heights[i - 1]))
-    || stations.some((t, i) => !Number.isFinite(t) || Math.abs(t - i / last) > 1e-9
-      || Math.abs((heights[i] - heights[0]) / height - t) > 1e-9)) return null;
+  const tolerance = linearToleranceMM(2 * arc.radius);
+  if (!fitQuadraticHeightLaw(heights, stations, !centered)) return null;
   const weightTolerance = Math.min(1e-9, tolerance / Math.max(1, 4 * arc.radius));
   const arcs = loops.map(loop => loop.segments[arcIndex]);
   if (pieces.filter(piece => piece.p.length === 2).length !== 1 || pieces.length < 2 || pieces.length > 5
@@ -226,7 +315,7 @@ function fitLineArc(
   const reference = initial.reduce((best, point, i) => dot(point, point) > dot(initial[best], initial[best]) ? i : best, 0);
   const u = initial[reference], direction = centered ? sub(controls[1][reference], pivot) : controls[1][reference];
   if (Math.atan2(cross(u, direction), dot(u, direction)) === 0) return null;
-  const fit = fitTurn(controls, heights, stations, pivot, u, Math.hypot(...u), tolerance, reference, false, centered);
+  const fit = fitTurn(controls, heights, stations, pivot, u, Math.hypot(...u), tolerance, reference, false, centered, !centered);
   if (!fit) return null;
   let column = 0;
   const nets = pieces.map(piece => piece.p.map((_, j) => {
@@ -244,10 +333,14 @@ function fitLineArc(
 function fitTurn(
   rows: readonly (readonly XY[])[], heights: readonly number[], stations: readonly number[],
   centre: XY, u: XY, width: number, tol: number, referenceCorner?: number, preserveEnds = true, fullStationPhase = false,
+  allowExtendedScrew = false,
 ): { knots: number[]; rails: Point[][] } | null {
   const last = rows.length - 1;
+  const maxSpans = allowExtendedScrew ? MAX_SCREW_SPANS : MAX_TURN_SPANS;
   // The compact basis uses one pole per station and stays within the native surface limit.
-  if (last < 6 || last > 15 || stations.some((t, i) => Math.abs(t - i / last) > 1e-9)) return null;
+  if (last < 6 || last > maxSpans || stations.some((t, i) => Math.abs(t - i / last) > 1e-9)) return null;
+  const heightLaw = fitQuadraticHeightLaw(heights, stations, allowExtendedScrew);
+  if (!heightLaw) return null;
   const offsets = rows[0].map(point => sub(point, centre));
   const factors: XY[] = [];
   for (const row of rows) {
@@ -266,13 +359,20 @@ function fitTurn(
   const fit = interpolateCurvePlain(factors.map(([c, s]) => [c, s, 0]), 3, stations);
   // A nonzero signed angular derivative also keeps the section away from a point collapse.
   if (step !== 0 && !followsTurn(fit, Math.sign(step))) return null;
-  const height = heights[last] - heights[0];
   const rails = offsets.map((offset, corner): Point[] => fit.points.map(([c, s], index) => {
     if (preserveEnds && (index === 0 || index === last)) return [...rows[index][corner], heights[index]];
     const xy = rotated([c, s], offset);
-    // Cubic Greville abscissae reproduce linear height over the shared V basis.
-    const t = (fit.knots[index + 1] + fit.knots[index + 2] + fit.knots[index + 3]) / 3;
-    return [centre[0] + xy[0], centre[1] + xy[1], index === 0 || index === last ? heights[index] : heights[0] + height * t];
+    // Linear (xi) & quadratic (eta) Marsden/Blossom identities reproduce z(t) = z0 + a*t + b*t^2
+    // EXACTLY to machine precision over the shared cubic B-spline V basis!
+    const k1 = fit.knots[index + 1], k2 = fit.knots[index + 2], k3 = fit.knots[index + 3];
+    const xi = (k1 + k2 + k3) / 3;
+    const eta = (k1 * k2 + k2 * k3 + k3 * k1) / 3;
+    const zPole = index === 0 || index === last
+      ? heights[index]
+      : heightLaw.b === 0
+        ? heightLaw.z0 + heightLaw.a * xi
+        : heightLaw.z0 + heightLaw.a * xi + heightLaw.b * eta;
+    return [centre[0] + xy[0], centre[1] + xy[1], zPole];
   }));
   return { knots: fit.knots, rails };
 }
