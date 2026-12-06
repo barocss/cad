@@ -1,4 +1,4 @@
-import { memo, Profiler, Suspense, lazy, useMemo, useState } from 'react';
+import { memo, Profiler, Suspense, lazy, useCallback, useMemo, useState } from 'react';
 import { bodyName } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { useStoreValue, type ValueStore } from '../../state/valueStore';
@@ -123,6 +123,10 @@ export function StudioStageOverlays({
     spatialPinPrompt, workspace, showLeftTab, enterQuickFit, activeDomainPacks, activateDomainPack,
     requestSketchWorkspace,
   } = c;
+  const readGpuDrivenStats = useCallback(
+    () => viewport.current?.meshAssemblyGpuDrivenStats?.() ?? null,
+    [viewport],
+  );
 
   const [shotsStripCollapsed, setShotsStripCollapsed] = useState(false);
   const [shotsStripBottom, setShotsStripBottom] = useState(156);
@@ -336,7 +340,9 @@ export function StudioStageOverlays({
         hasInstances={(doc.instances?.length ?? 0) > 0}
         viewportInstances={viewportInstances}
         instanceEntries={sceneInstanceBodies}
-        placedBusy={placedBusy} meshOccurrences={meshAssembly.count}
+        placedBusy={placedBusy}
+        meshOccurrences={meshAssembly.count}
+        getGpuDrivenStats={readGpuDrivenStats}
         quickMeasurementEnabled={quickMeasurement.enabled}
         hideQuickMeasurement={Boolean(sketch || rendering || drawing)}
         cursorSink={cursorSink}

@@ -7,6 +7,7 @@ import {
 } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
+import { buildLargeMeshAssemblyDoc } from '../viewport/meshAssembly';
 
 export interface AssemblyPreviewScalingPanelProps {
   doc: StudioDoc;
@@ -49,6 +50,26 @@ export function AssemblyPreviewScalingPanel({ doc, onCommit }: AssemblyPreviewSc
         </Button>
         <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => loadAssembly(12, true)}>
           12 Brackets
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="secondary"
+          disabled={busy}
+          data-load-gpu-assembly="1200"
+          onClick={() => onCommit(buildLargeMeshAssemblyDoc(1200), true)}
+        >
+          1,200-Part Cell (GPU)
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={busy}
+          data-load-gpu-assembly="5000"
+          onClick={() => onCommit(buildLargeMeshAssemblyDoc(5000), true)}
+        >
+          5,000-Part Rack (GPU)
         </Button>
         <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void runAudit()}>
           Run Scaling &amp; Pick Audit
