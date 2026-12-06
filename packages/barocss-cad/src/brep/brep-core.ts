@@ -31,12 +31,13 @@ import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '..
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { validateAnalyticDescriptor, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { mergeLineageTables, validateLineageTable, type BrepLineageTable } from './brep-lineage.js';
+import type { ToleranceGrowthRecord, ToleranceLedger } from '../exact-proof/certified-predicates.js';
 export type { AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind } from './analytic-descriptor.js';
 export type { BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution, RemapCandidate, CrossEditRecoveryContext } from './brep-lineage.js';
 
-export interface BrepVertex { readonly id: string; readonly point: Point; readonly tolerance: number }
+export interface BrepVertex { readonly id: string; readonly point: Point; readonly tolerance: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }
 /** An edge runs along `curve` over its whole domain, from vertices[0] (domain start) to vertices[1] (domain end). */
-export interface BrepEdge { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly tolerance: number; readonly name?: string }
+export interface BrepEdge { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly tolerance: number; readonly name?: string; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }
 /**
  * One use of an edge by a loop. `forward` traverses the edge from vertices[0] to vertices[1].
  * `pcurve` (optional) is the edge in the face's (u, v) parameter space, as a curve with z = 0 and the
@@ -60,6 +61,8 @@ export interface Brep {
   readonly loops: readonly BrepLoop[]; readonly coedges: readonly BrepCoedge[]; readonly edges: readonly BrepEdge[]; readonly vertices: readonly BrepVertex[];
   /** Optional serializable topology evolution table (TNP v2) recording operation-level face/edge lineage. */
   readonly lineage?: BrepLineageTable;
+  /** Optional recorded entity tolerance growth ledger (#8). */
+  readonly toleranceLedger?: readonly ToleranceGrowthRecord[];
 }
 
 export interface BrepBodyTopology {
@@ -280,12 +283,46 @@ export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = new Map(b
  * `strict` adds the L0 geometric checks (brep-check-geometry.ts): edges on their faces' surfaces, loops
  * not crossing in a face's parameters, no sliver faces, tolerances under a cap of the model's size.
  */
-export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean } = {}): BrepCheckReport {
+export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number } = {}): BrepCheckReport {
   const issues: string[] = [], add = (kind: string, detail: string) => { if (issues.length < 32) issues.push(`${kind}: ${detail}`); };
   const bodies = index(brep.bodies, 'body', issues), shells = index(brep.shells, 'shell', issues), faces = index(brep.faces, 'face', issues);
   const loops = index(brep.loops, 'loop', issues), coedges = index(brep.coedges, 'coedge', issues), edges = index(brep.edges, 'edge', issues), vertices = index(brep.vertices, 'vertex', issues);
   const need = <T>(map: Map<string, T>, id: string | null, what: string): T | undefined => { const v = id === null ? undefined : map.get(id); if (!v) add('reference', `${what} → missing ${id}`); return v; };
   let maximumVertexGap = 0, maximumPcurveGap = 0;
+
+  // #8: Validate per-entity recorded tolerance growth entries whenever present, and enforce recorded reasons above threshold if requested.
+  const checkEntityToleranceGrowth = (kind: 'vertex' | 'edge', id: string, tol: number, growth?: readonly ToleranceGrowthRecord[]) => {
+    if (!Number.isFinite(tol) || tol <= 0) { add('geometry', `${kind} ${id} has non-positive tolerance ${tol}`); return; }
+    let maxRecorded = 0;
+    if (growth !== undefined) {
+      for (let gi = 0; gi < growth.length; gi++) {
+        const rec = growth[gi];
+        if (!rec.reason || rec.reason.trim().length === 0) add('geometry', `${kind} ${id} tolerance growth #${gi} is missing a recorded reason`);
+        if (!Number.isFinite(rec.previousTolMM) || rec.previousTolMM < 0 || !Number.isFinite(rec.newTolMM) || rec.newTolMM < rec.previousTolMM) {
+          add('geometry', `${kind} ${id} tolerance growth #${gi} is not monotonic (${rec.previousTolMM} -> ${rec.newTolMM})`);
+        }
+        if (rec.newTolMM > tol + 1e-15) add('geometry', `${kind} ${id} tolerance growth #${gi} (${rec.newTolMM} mm) exceeds entity tolerance (${tol} mm)`);
+        if (rec.newTolMM > maxRecorded) maxRecorded = rec.newTolMM;
+      }
+    }
+    if (options.requireGrowthReasonAboveMM !== undefined && tol > options.requireGrowthReasonAboveMM + 1e-15) {
+      if (!growth || growth.length === 0 || maxRecorded + 1e-15 < tol) {
+        add('geometry', `${kind} ${id} tolerance ${tol} mm exceeds ${options.requireGrowthReasonAboveMM} mm without a recorded growth reason`);
+      }
+    }
+  };
+  for (let vi = 0; vi < brep.vertices.length; vi++) {
+    const v = brep.vertices[vi];
+    if (v.toleranceGrowth !== undefined || options.requireGrowthReasonAboveMM !== undefined) {
+      checkEntityToleranceGrowth('vertex', v.id, v.tolerance, v.toleranceGrowth);
+    }
+  }
+  for (let ei = 0; ei < brep.edges.length; ei++) {
+    const e = brep.edges[ei];
+    if (e.toleranceGrowth !== undefined || options.requireGrowthReasonAboveMM !== undefined) {
+      checkEntityToleranceGrowth('edge', e.id, e.tolerance, e.toleranceGrowth);
+    }
+  }
 
   // D417: exact bounded proof of an edge/surface contradiction, including faces without pcurves.
   for (const face of brep.faces) { const contradiction = faceBoundaryContradiction(brep, face); if (contradiction) add('geometry', contradiction); }
@@ -677,12 +714,13 @@ export interface BrepShellInput { readonly id: string; readonly faces: readonly 
 export interface BrepBuildInput {
   readonly source: Brep['source'];
   /** (`tolerance` on a vertex or an edge: its own, for one that is tolerant — a fitted offset's, D110; else the B-rep's.) */
-  readonly vertices: readonly { readonly id: string; readonly point: Point; readonly tolerance?: number }[];
-  readonly edges: readonly { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly name?: string; readonly tolerance?: number }[];
+  readonly vertices: readonly { readonly id: string; readonly point: Point; readonly tolerance?: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }[];
+  readonly edges: readonly { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly name?: string; readonly tolerance?: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }[];
   readonly bodies: readonly { readonly id: string; readonly color?: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly BrepShellInput[] }[];
   /** Entity tolerance; defaults to CadNumericPolicy.linearTolerance at the geometry's scale. */
   readonly tolerance?: number;
   readonly lineage?: BrepLineageTable;
+  readonly toleranceLedger?: readonly ToleranceGrowthRecord[];
 }
 
 export function buildBrep(input: BrepBuildInput): Brep {
@@ -719,9 +757,82 @@ export function buildBrep(input: BrepBuildInput): Brep {
   for (const c of mutable) coedges.push(c);
   return {
     format: 'barocss-brep', version: 0, lengthUnit: 'mm', source: input.source, bodies, shells, faces, loops, coedges,
-    edges: input.edges.map(e => ({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as const, tolerance: Math.max(tol, e.tolerance ?? 0), ...(e.name === undefined ? {} : { name: e.name }) })),
-    vertices: input.vertices.map(v => ({ id: v.id, point: [v.point[0], v.point[1], v.point[2]] as Point, tolerance: Math.max(tol, v.tolerance ?? 0) })),
+    edges: input.edges.map(e => ({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] as const, tolerance: Math.max(tol, e.tolerance ?? 0), ...(e.name === undefined ? {} : { name: e.name }), ...(e.toleranceGrowth === undefined ? {} : { toleranceGrowth: e.toleranceGrowth }) })),
+    vertices: input.vertices.map(v => ({ id: v.id, point: [v.point[0], v.point[1], v.point[2]] as Point, tolerance: Math.max(tol, v.tolerance ?? 0), ...(v.toleranceGrowth === undefined ? {} : { toleranceGrowth: v.toleranceGrowth }) })),
     ...(input.lineage === undefined ? {} : { lineage: input.lineage }),
+    ...(input.toleranceLedger === undefined ? {} : { toleranceLedger: input.toleranceLedger }),
+  };
+}
+
+/**
+ * Grow a B-rep vertex's tolerance ONLY with a recorded reason (#8).
+ * Throws BrepError('INPUT', ...) if the reason is empty or the growth is non-monotonic.
+ */
+export function growVertexTolerance(
+  vertex: BrepVertex,
+  newTolMM: number,
+  info: { readonly measuredGapMM: number; readonly reason: string; readonly dRecord?: string; readonly fuzzCase?: string; readonly predicate?: string },
+  ledger?: ToleranceLedger,
+): BrepVertex {
+  if (!Number.isFinite(newTolMM) || newTolMM < vertex.tolerance) {
+    throw new BrepError('INPUT', `growVertexTolerance(${vertex.id}): newTolMM (${newTolMM}) must be >= current tolerance (${vertex.tolerance})`);
+  }
+  if (!info.reason || info.reason.trim().length === 0) {
+    throw new BrepError('INPUT', `growVertexTolerance(${vertex.id}): tolerance growth requires a non-empty recorded reason`);
+  }
+  const rec: ToleranceGrowthRecord = Object.freeze({
+    entityKind: 'vertex',
+    entityId: vertex.id,
+    previousTolMM: vertex.tolerance,
+    newTolMM,
+    measuredGapMM: info.measuredGapMM,
+    multiplier: vertex.tolerance > 0 ? newTolMM / vertex.tolerance : 1,
+    reason: info.reason,
+    dRecord: info.dRecord,
+    fuzzCase: info.fuzzCase,
+    predicate: info.predicate,
+  });
+  if (ledger) ledger.record(rec);
+  return {
+    ...vertex,
+    tolerance: newTolMM,
+    toleranceGrowth: [...(vertex.toleranceGrowth ?? []), rec],
+  };
+}
+
+/**
+ * Grow a B-rep edge's tolerance ONLY with a recorded reason (#8).
+ * Throws BrepError('INPUT', ...) if the reason is empty or the growth is non-monotonic.
+ */
+export function growEdgeTolerance(
+  edge: BrepEdge,
+  newTolMM: number,
+  info: { readonly measuredGapMM: number; readonly reason: string; readonly dRecord?: string; readonly fuzzCase?: string; readonly predicate?: string },
+  ledger?: ToleranceLedger,
+): BrepEdge {
+  if (!Number.isFinite(newTolMM) || newTolMM < edge.tolerance) {
+    throw new BrepError('INPUT', `growEdgeTolerance(${edge.id}): newTolMM (${newTolMM}) must be >= current tolerance (${edge.tolerance})`);
+  }
+  if (!info.reason || info.reason.trim().length === 0) {
+    throw new BrepError('INPUT', `growEdgeTolerance(${edge.id}): tolerance growth requires a non-empty recorded reason`);
+  }
+  const rec: ToleranceGrowthRecord = Object.freeze({
+    entityKind: 'edge',
+    entityId: edge.id,
+    previousTolMM: edge.tolerance,
+    newTolMM,
+    measuredGapMM: info.measuredGapMM,
+    multiplier: edge.tolerance > 0 ? newTolMM / edge.tolerance : 1,
+    reason: info.reason,
+    dRecord: info.dRecord,
+    fuzzCase: info.fuzzCase,
+    predicate: info.predicate,
+  });
+  if (ledger) ledger.record(rec);
+  return {
+    ...edge,
+    tolerance: newTolMM,
+    toleranceGrowth: [...(edge.toleranceGrowth ?? []), rec],
   };
 }
 

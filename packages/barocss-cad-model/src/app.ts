@@ -59,3 +59,4 @@ export * from './app/booleanContactQualification';
 export * from './app/nurbsSurfaceJoinQualification';
 export * from './app/directManipulationQualification';
 export * from './app/exactThickenQualification';
+export * from './app/certifiedPredicatesQualification';
