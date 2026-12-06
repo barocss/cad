@@ -149,8 +149,9 @@ function resolveEntitiesPosition(
     if (count > 0) {
       return { position: [r3(sx / count), r3(sy / count), r3(sz / count)], bodyKey };
     }
+    return { position: bodyBoundsCenter(bodies[0]), bodyKey: undefined };
   }
-  return { position: bodyBoundsCenter(bodies[0]), bodyKey: bodies[0].key };
+  return { position: bodyBoundsCenter(bodies[0]), bodyKey: bodies.length === 1 ? bodies[0].key : undefined };
 }
 
 function bodyAncestorNodes(doc: StudioDoc, bodies: readonly BodyResult[], bodyKey?: string): Set<number> | null {
@@ -167,7 +168,7 @@ function bodyAncestorNodes(doc: StudioDoc, bodies: readonly BodyResult[], bodyKe
     if (visited.has(idx) || idx < 0 || idx >= doc.nodes.length) continue;
     visited.add(idx);
     const node = doc.nodes[idx] as Record<string, unknown>;
-    for (const key of ['parent', 'target', 'tool', 'base'] as const) {
+    for (const key of ['parent', 'target', 'tool', 'base', 'left', 'right'] as const) {
       const ref = node[key] as { node?: number } | undefined;
       if (ref && typeof ref.node === 'number') stack.push(ref.node);
     }
@@ -252,6 +253,7 @@ function proposalsForRule(
     const targetR = r3(Math.max(0.5, Math.ceil(limit * 10) / 10));
     doc.nodes.forEach((node, idx) => {
       if (node.suppressed) return;
+      if (allowedNodes && !allowedNodes.has(idx)) return;
       if (node.kind === 'fillet' && typeof node.radius === 'number' && node.radius < limit - 1e-6) {
         out.push({
           id: `fix:${rule.id}:fillet:${idx}`,
