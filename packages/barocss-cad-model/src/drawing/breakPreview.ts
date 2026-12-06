@@ -180,7 +180,7 @@ function collectAnnotationAnchors(
     const viewId = dim.view as OrthoViewId;
     const map = viewAxisMapping(views[viewId], axis);
     if (!map) continue;
-    const r = resolveDimension(views, dim, undefined, !!settings.hiddenLines);
+    const r = resolveDimension(views, dim, undefined, !!settings.hidden);
     if (!r.ok) continue;
     if (r.kind === 'linear') {
       pushViewCoord(viewId, r.a[map.viewAxis], `dim:${dim.id}:a`);
@@ -198,8 +198,7 @@ function collectAnnotationAnchors(
       pushViewSpan(viewId, r.centerA[map.viewAxis] - r.radiusA, r.centerA[map.viewAxis] + r.radiusA, `dim:${dim.id}:ca`);
       pushViewSpan(viewId, r.centerB[map.viewAxis] - r.radiusB, r.centerB[map.viewAxis] + r.radiusB, `dim:${dim.id}:cb`);
     } else if (r.kind === 'chamfer') {
-      pushViewCoord(viewId, r.ends[0][map.viewAxis], `dim:${dim.id}:end0`);
-      pushViewCoord(viewId, r.ends[1][map.viewAxis], `dim:${dim.id}:end1`);
+      pushViewCoord(viewId, r.midpoint[map.viewAxis], `dim:${dim.id}:midpoint`);
     }
   }
 

@@ -61,7 +61,7 @@ function settingsWithOverall500Dim(views: DrawingViews): DrawingSettings {
     sheet: 'A3',
     scale: 0.5,
     views: ['front', 'top', 'right'],
-    hiddenLines: true,
+    hidden: true,
     dimensions: [{
       id: 'd-overall-500',
       view: 'front',
