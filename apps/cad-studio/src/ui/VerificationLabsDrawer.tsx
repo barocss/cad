@@ -20,6 +20,9 @@ const DirectModelingLabPanel = lazy(() =>
 const SheetMetalNestingLabPanel = lazy(() =>
   import('./SheetMetalNestingLabPanel').then(m => ({ default: m.SheetMetalNestingLabPanel })),
 );
+const StructuralFeaLabPanel = lazy(() =>
+  import('./StructuralFeaLabPanel').then(m => ({ default: m.StructuralFeaLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -27,7 +30,8 @@ export type VerificationLabId =
   | 'assembly-kinematics'
   | 'associative-drawing'
   | 'direct-modeling'
-  | 'sheet-metal-nesting';
+  | 'sheet-metal-nesting'
+  | 'structural-fea';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -41,6 +45,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'associative-drawing', label: 'Associative 2D Drawing' },
   { id: 'direct-modeling', label: 'Direct Modeling & Heal' },
   { id: 'sheet-metal-nesting', label: 'Sheet Relief & Nesting' },
+  { id: 'structural-fea', label: 'Structural FEA' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -115,6 +120,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'sheet-metal-nesting' && (
               <SheetMetalNestingLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'structural-fea' && (
+              <StructuralFeaLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
