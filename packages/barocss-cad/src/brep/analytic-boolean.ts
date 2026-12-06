@@ -1901,13 +1901,14 @@ function faceViewOf(p: Piece): GFace {
 /** Each Boolean's pieces and their classes (debugging and tests; unset in use). */
 let booleanTrace: ((pieces: { face: string; solid: number; where: string; at: P3; area: number; cuts: number; ends: P3[][]; ring: P3[][]; raw: unknown }[]) => void) | null = null;
 export function setBooleanTrace(f: typeof booleanTrace): void { booleanTrace = f; }
-export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[] } = {}): Brep {
+export type NonManifoldMode = 'refuse' | 'split' | 'keep';
+export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode } = {}): Brep {
   const trace = faceSourceTrace(a, b);
   const brep = analyticBoolean(a, b, operation, options, true, trace);
   const receipt = trace.results.get(brep);
   return attachBooleanLineage(brep, a, b, options.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
 }
-type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[] };
+type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode };
 /**
  * INTERNAL: the ordinary Boolean plus exhaustive possible input-face sources for each returned face.
  * Not exported from the package entrypoint or stored in B-rep JSON. A merged face may list extra sources from its
@@ -2125,9 +2126,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (k === 'keep' && stitchFreezing.on && far.has(p) && !(p.face.surf.kind === 'nurbs' && p.face.surf.poles.length)) { const src = p.face.solid === 0 ? a : b, face = faceById(src).get(p.face.id); if (face) frozen.set(q, { face, brep: src }); }
     return [q]; });
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
+  const nonManifold: NonManifoldMode = options.nonManifold ?? 'refuse';
   const inputTol = maxInputTolerance(a, b);
   let stitched: Brep;
-  try { stitched = stitch(mergePieces(kept, tols, trace), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace); }
+  try { stitched = stitch(mergePieces(kept, tols, trace), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace, nonManifold); }
   catch (failure) {
     if (operation !== 'intersection' || !(failure instanceof StitchIncidenceError) || exactDomainMap
       || !A.some(f => f.tracedGeneralPair) || !B.some(f => f.tracedGeneralPair)) throw failure;
@@ -2150,13 +2152,17 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
     const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);
     const retainedChord = A.some(usedChord) || B.some(usedChord);
-    if (curvedDifference || retainedChord || A.some(f => f.isolatedSeam)) {
+    if (nonManifold !== 'keep' && (curvedDifference || retainedChord || A.some(f => f.isolatedSeam))) {
       const report = checkBrep(result, { strict: true });
       const context = curvedDifference ? 'sphere/cylinder difference'
         : retainedChord ? 'result with a retained cylinder chord' : 'result after isolated sphere/cone seam checks';
       if (!report.valid) throw new BrepError('GEOMETRY', `analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
     }
-    return touchChecked(result, touchedAt);
+    return nonManifold === 'keep' ? result : touchChecked(result, touchedAt);
+  }
+  if (nonManifold === 'keep') {
+    if (!checkBrep(result, { allowNonManifold: true }).valid) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
+    return result;
   }
   // (A piece re-judged where a surface only touches it leaves the result's boundary touching there. Two lumps meeting
   // there are two bodies, as D204 has them; one lump touching itself — empty on both sides of the touch, or the same
@@ -3134,13 +3140,13 @@ function clusterSortAxis(
 /** A kept piece that is an input face as it was (`frozen`): its loops and edges are taken from its B-rep, not rebuilt. */
 export interface FrozenFace { readonly face: BrepFaceRecord; readonly brep: Brep }
 type BrepFaceRecord = Brep['faces'][number];
-export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace): Brep {
+export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode = 'refuse'): Brep {
   // (Frozen faces — far from the other operand, kept whole — keep their input loops; their edges are put in first, and a
   // neighbour's boundary along one finds it as a copy of a curve is found. If that does not close up, the whole is rebuilt.)
-  if (frozen?.size) { try { return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, frozen, trace); } catch (e) { if (!(e instanceof BrepError)) throw e; } }
-  return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, undefined, trace);
+  if (frozen?.size) { try { return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, frozen, trace, nonManifold); } catch (e) { if (!(e instanceof BrepError)) throw e; } }
+  return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, undefined, trace, nonManifold);
 }
-function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace): Brep {
+function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode = 'refuse'): Brep {
   const tol = tols.baseTol, { solveTol, edgeFitTol, curveSnapTol, vertexMergeTol, marchTol, broadPhasePadTol } = tols;
   const frozenAt = pieces.map(p => frozen?.get(p) ?? null);
   // Vertices merge a little more loosely than curves are fitted: an edge meeting a surface it touches
@@ -3320,41 +3326,45 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     ls.forEach((ring, k) => unspike(ring, k > 0 ? 0 : 3, f.surf.kind !== 'plane' ? f : undefined, edges, marchTol));
     for (let k = ls.length - 1; k > 0; k--) if (!ls[k].length) ls.splice(k, 1);
   });
+  const keepNonManifold = nonManifold === 'keep';
   // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
   // each way — and every further lump's pair gets an edge of its own, so each lump is a body on its own, as lumps apart
-  // are. A lump touching itself there, more than two uses in one component, stays
-  // refused below. L4 fuzz 49, 50, 100, 131, D204.)
-  splitTouchingEdges(loops, edges, id, pieces.length);
-  // Vertices: one per disc of faces around a point (two solids touching at a point keep two vertices).
+  // are. In `nonManifold: 'keep'` mode, keep shared 2k-use edges intact for general bodies (#9).)
+  if (!keepNonManifold) splitTouchingEdges(loops, edges, id, pieces.length);
+  // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
   const vSlots = edges.length * 2;
   const vparent = new Int32Array(vSlots);
   for (let i = 0; i < vSlots; i++) vparent[i] = i;
   const vfind = (x: number): number => { while (vparent[x] !== x) x = vparent[x] = vparent[vparent[x]]; return x; };
   const slotOf = (p: number, e: number): number => (p === edges[e].v[0] ? (e << 1) : (e << 1) | 1);
-  for (let pi = 0; pi < loops.length; pi++) {
-    const ls = loops[pi];
-    for (let li = 0; li < ls.length; li++) {
-      const ring = ls[li], rLen = ring.length;
-      for (let k = 0; k < rLen; k++) {
-        const u = ring[k], n = ring[k + 1 < rLen ? k + 1 : 0];
-        const uv = edges[u.index].v, nv = edges[n.index].v;
-        const pu = u.sense === 'forward' ? uv[1] : uv[0];
-        const pn = n.sense === 'forward' ? nv[0] : nv[1];
-        const ra = vfind(slotOf(pu, u.index)), rb = vfind(slotOf(pn, n.index));
-        if (ra !== rb) vparent[ra] = rb;
+  if (!keepNonManifold) {
+    for (let pi = 0; pi < loops.length; pi++) {
+      const ls = loops[pi];
+      for (let li = 0; li < ls.length; li++) {
+        const ring = ls[li], rLen = ring.length;
+        for (let k = 0; k < rLen; k++) {
+          const u = ring[k], n = ring[k + 1 < rLen ? k + 1 : 0];
+          const uv = edges[u.index].v, nv = edges[n.index].v;
+          const pu = u.sense === 'forward' ? uv[1] : uv[0];
+          const pn = n.sense === 'forward' ? nv[0] : nv[1];
+          const ra = vfind(slotOf(pu, u.index)), rb = vfind(slotOf(pn, n.index));
+          if (ra !== rb) vparent[ra] = rb;
+        }
       }
     }
   }
-  const vertexIds = new Array<string | undefined>(vSlots), vertexList: { id: string; point: P3 }[] = [];
+  const vertexIds = new Array<string | undefined>(keepNonManifold ? P.length : vSlots), vertexList: { id: string; point: P3 }[] = [];
   const vertexAt = (p: number, e: number) => {
-    const r = vfind(slotOf(p, e));
+    const r = keepNonManifold ? p : vfind(slotOf(p, e));
     let v = vertexIds[r];
     if (v === undefined) { v = `${id}_v${vertexList.length}`; vertexIds[r] = v; vertexList.push({ id: v, point: P[p] }); }
     return v;
   };
-  // Every edge is used once in each direction (flat typed arrays avoid Map/object churn).
+  // Every edge is used once in each direction (or 2k balanced uses in `keep` mode).
   const edgeLen = edges.length;
   const useCount = new Int32Array(edgeLen);
+  const fwdCount = new Int32Array(edgeLen);
+  const revCount = new Int32Array(edgeLen);
   const usePiece0 = new Int32Array(edgeLen), usePiece1 = new Int32Array(edgeLen);
   const useSense0 = new Int8Array(edgeLen), useSense1 = new Int8Array(edgeLen);
   for (let pi = 0; pi < loops.length; pi++) {
@@ -3366,14 +3376,22 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         if (cnt === 0) { usePiece0[idx] = pi; useSense0[idx] = sgn; }
         else if (cnt === 1) { usePiece1[idx] = pi; useSense1[idx] = sgn; }
         useCount[idx] = cnt + 1;
+        if (sgn > 0) fwdCount[idx]++; else revCount[idx]++;
       }
     }
   }
+  let hasNonManifoldEdge = false;
   for (let e = 0; e < edgeLen; e++) {
     const cnt = useCount[e];
     if (cnt === 0) continue;
-    if (cnt !== 2 || useSense0[e] === useSense1[e])
+    if (keepNonManifold) {
+      if (cnt < 2 || cnt % 2 !== 0 || fwdCount[e] !== revCount[e]) {
+        throw new StitchIncidenceError(`analytic Boolean: the result has an open or unbalanced edge (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses: fwd ${fwdCount[e]}, rev ${revCount[e]})`);
+      }
+      if (cnt > 2) hasNonManifoldEdge = true;
+    } else if (cnt !== 2 || useSense0[e] === useSense1[e]) {
       throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`);
+    }
   }
   // Shells by connectivity, signed volume by the divergence theorem (exact on these pieces).
   const root = new Int32Array(pieces.length);
@@ -3499,7 +3517,16 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // 20261024 #51 and 20261023 #114, D275.)
   const vertexPoints = new Map<string, P3>();
   for (let vi = 0; vi < vertexList.length; vi++) vertexPoints.set(vertexList[vi].id, vertexList[vi].point);
-  loops.forEach((ls, pi) => { if (!frozenAt[pi] && pieces[pi].face.surf.kind === 'plane') { const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol); if (at) throw new BrepError('GEOMETRY', `analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`); } });
+  let hadPinchedFace = false;
+  loops.forEach((ls, pi) => {
+    if (!frozenAt[pi] && pieces[pi].face.surf.kind === 'plane') {
+      const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol);
+      if (at) {
+        if (keepNonManifold) { hadPinchedFace = true; }
+        else throw new BrepError('GEOMETRY', `analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
+      }
+    }
+  });
   const surface = (pi: number): { surface: Surface; sense: 'forward' | 'reversed' } => {
     const p = pieces[pi], s = p.face.surf, z = frozenAt[pi];
     if (z) return { surface: { ...(z.face.surface as Surface), id: `${id}_s${pi}` }, sense: z.face.sense };
@@ -3576,17 +3603,70 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     usedVertices.add(e.vertices[0]);
     usedVertices.add(e.vertices[1]);
   }
+  let builtBodies: { id: string; kind: 'solid' | 'general'; shells: { id: string; closed: boolean; faces: ReturnType<typeof faceInput>[] }[] }[];
+  if (!keepNonManifold) {
+    builtBodies = bodies.map((bd, k) => ({
+      id: `${id}_body${k}`,
+      kind: 'solid' as const,
+      shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })),
+    }));
+  } else {
+    // Group touching lumps (sharing any non-manifold edge or shared vertex) into one `'general'` body (#9).
+    const bParent = Array.from({ length: bodies.length }, (_, i) => i);
+    const bFind = (x: number): number => { while (bParent[x] !== x) x = bParent[x] = bParent[bParent[x]]; return x; };
+    const bUnion = (x: number, y: number) => { const rx = bFind(x), ry = bFind(y); if (rx !== ry) bParent[rx] = ry; };
+    const pieceBody = new Int32Array(pieces.length).fill(-1);
+    bodies.forEach((bd, bi) => {
+      for (const g of [bd.outer, ...bd.cavities]) for (const pi of g.members) pieceBody[pi] = bi;
+    });
+    const edgeOwners = new Map<number, number>();
+    const vertOwners = new Map<string, number>();
+    for (let pi = 0; pi < loops.length; pi++) {
+      const bi = pieceBody[pi];
+      if (bi < 0) continue;
+      for (const ring of loops[pi]) {
+        for (const u of ring) {
+          const prevE = edgeOwners.get(u.index);
+          if (prevE !== undefined && prevE !== bi) bUnion(prevE, bi);
+          else edgeOwners.set(u.index, bi);
+          const ev = edgeList[u.index].vertices;
+          for (let vk = 0; vk < 2; vk++) {
+            const prevV = vertOwners.get(ev[vk]);
+            if (prevV !== undefined && prevV !== bi) bUnion(prevV, bi);
+            else vertOwners.set(ev[vk], bi);
+          }
+        }
+      }
+    }
+    const grouped = new Map<number, number[]>();
+    for (let bi = 0; bi < bodies.length; bi++) {
+      const r = bFind(bi);
+      const list = grouped.get(r);
+      if (list) list.push(bi); else grouped.set(r, [bi]);
+    }
+    let outIdx = 0;
+    builtBodies = [];
+    for (const members of grouped.values()) {
+      const allShells: ShellGroup[] = [];
+      for (const bi of members) allShells.push(bodies[bi].outer, ...bodies[bi].cavities);
+      const isGeneral = members.length > 1 || hasNonManifoldEdge || hadPinchedFace;
+      builtBodies.push({
+        id: `${id}_body${outIdx++}`,
+        kind: isGeneral ? 'general' : 'solid',
+        shells: allShells.map((g, si) => ({ id: 's' + si, closed: true, faces: g.members.map(faceInput) })),
+      });
+    }
+  }
   const result = buildBrep({ source: { family: 'analytic-boolean', id },
     vertices: vertexList.filter(v => usedVertices.has(v.id)),
     edges: usedEdges,
-    bodies: bodies.map((bd, k) => ({ id: `${id}_body${k}`, kind: 'solid' as const, shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
-      faces: g.members.map(faceInput) })) })),
+    bodies: builtBodies,
     tolerance: Math.max(tol, inputTol) });
-  // Solids that touch at a vertex give a non-manifold result; refuse it plainly (as for edges).
-  const report = checkBrep(result);
+  // Solids that touch at a vertex give a non-manifold result; refuse it plainly (unless `nonManifold: 'keep'`).
+  const report = checkBrep(result, keepNonManifold ? { allowNonManifold: true } : undefined);
   if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report);
   // A collapsed sliver (above) can leave a face's loops crossing — a wrong body, its volume off: refused, typed (D186).
-  if (collapsed) {
+  if (collapsed && !keepNonManifold) {
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
   }
