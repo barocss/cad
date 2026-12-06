@@ -363,19 +363,23 @@ function sliceBrepsWithPlane(
       const d1 = dot(sub(p1, origin), n);
       const d2 = dot(sub(p2, origin), n);
 
+      // Strict half-space partitioning (d >= 0 vs d < 0) eliminates duplicate/missing
+      // crossings when mesh vertices lie exactly on the cutting plane (e.g. bore centerlines).
+      const s0 = d0 >= 0;
+      const s1 = d1 >= 0;
+      const s2 = d2 >= 0;
+      if (s0 === s1 && s1 === s2) continue;
+
       const hits: Point[] = [];
-      const checkEdge = (a: Point, da: number, bPt: Point, db: number) => {
-        if ((da > 1e-9 && db < -1e-9) || (da < -1e-9 && db > 1e-9)) {
-          const f = da / (da - db);
-          hits.push([a[0] + f * (bPt[0] - a[0]), a[1] + f * (bPt[1] - a[1]), a[2] + f * (bPt[2] - a[2])]);
-        } else if (Math.abs(da) <= 1e-9 && Math.abs(db) > 1e-9) {
-          hits.push(a);
-        }
+      const interp = (a: Point, da: number, bPt: Point, db: number): Point => {
+        const denom = da - db;
+        const f = Math.abs(denom) > 1e-15 ? da / denom : 0.5;
+        return [a[0] + f * (bPt[0] - a[0]), a[1] + f * (bPt[1] - a[1]), a[2] + f * (bPt[2] - a[2])];
       };
-      checkEdge(p0, d0, p1, d1);
-      checkEdge(p1, d1, p2, d2);
-      checkEdge(p2, d2, p0, d0);
-      if (hits.length >= 2) {
+      if (s0 !== s1) hits.push(interp(p0, d0, p1, d1));
+      if (s1 !== s2) hits.push(interp(p1, d1, p2, d2));
+      if (s2 !== s0) hits.push(interp(p2, d2, p0, d0));
+      if (hits.length === 2) {
         const a2 = project2(hits[0]);
         const b2 = project2(hits[1]);
         if (Math.hypot(b2[0] - a2[0], b2[1] - a2[1]) > 1e-6) {
@@ -385,18 +389,13 @@ function sliceBrepsWithPlane(
     }
   }
 
-  // Chain 2D segments into closed loops
-  const tol = 1e-3;
-  const keyOf = (p: ProjectedXY) => `${Math.round(p[0] / tol)},${Math.round(p[1] / tol)}`;
-  const adj = new Map<string, number[]>();
-  segments.forEach(([a, b], si) => {
-    for (const k of [keyOf(a), keyOf(b)]) {
-      let list = adj.get(k);
-      if (!list) { list = []; adj.set(k, list); }
-      list.push(si);
-    }
-  });
-
+  // Chain 2D segments into closed loops using distance-based endpoint matching (avoids grid-boundary splits)
+  const stitchTol = 2e-2;
+  const stitchTol2 = stitchTol * stitchTol;
+  const dist2 = (a: ProjectedXY, b: ProjectedXY) => {
+    const dx = a[0] - b[0], dy = a[1] - b[1];
+    return dx * dx + dy * dy;
+  };
   const used = new Uint8Array(segments.length);
   const loops2D: ProjectedXY[][] = [];
   for (let i = 0; i < segments.length; i++) {
@@ -406,15 +405,23 @@ function sliceBrepsWithPlane(
     let guard = 0;
     while (guard++ < segments.length) {
       const tail = chain[chain.length - 1];
-      const nextIdx = (adj.get(keyOf(tail)) ?? []).find(si => !used[si]);
-      if (nextIdx === undefined) break;
-      used[nextIdx] = 1;
-      const [sa, sb] = segments[nextIdx];
-      const dA = Math.hypot(sa[0] - tail[0], sa[1] - tail[1]);
-      const dB = Math.hypot(sb[0] - tail[0], sb[1] - tail[1]);
-      chain.push(dA <= dB ? sb : sa);
+      if (chain.length >= 4 && dist2(chain[0], tail) <= stitchTol2) break;
+      let bestIdx = -1;
+      let bestD2 = stitchTol2;
+      let bestPickB = true;
+      for (let j = 0; j < segments.length; j++) {
+        if (used[j]) continue;
+        const [sa, sb] = segments[j];
+        const da = dist2(sa, tail);
+        if (da <= bestD2) { bestD2 = da; bestIdx = j; bestPickB = true; }
+        const db = dist2(sb, tail);
+        if (db <= bestD2) { bestD2 = db; bestIdx = j; bestPickB = false; }
+      }
+      if (bestIdx < 0) break;
+      used[bestIdx] = 1;
+      chain.push(bestPickB ? segments[bestIdx][1] : segments[bestIdx][0]);
     }
-    if (chain.length >= 4 && keyOf(chain[0]) === keyOf(chain[chain.length - 1])) {
+    if (chain.length >= 4 && dist2(chain[0], chain[chain.length - 1]) <= stitchTol2) {
       chain.pop();
       loops2D.push(chain);
     }
