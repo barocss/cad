@@ -1,4 +1,5 @@
 // #1540: Unified 3D + 2D Drawing + BOM revision / ECO diff engine.
+import type { DrawingFrame } from '../doc/drawingTypes';
 import type { StudioDoc } from '../doc/types';
 import type { Bom, BomLine } from './core';
 
@@ -49,6 +50,17 @@ export interface EcoDrawingDelta {
   readonly kind: string;
 }
 
+export interface EcoDrawingFrameDelta {
+  readonly id: string;
+  readonly status: 'added' | 'removed' | 'changed';
+  readonly characteristicBefore: string | null;
+  readonly characteristicAfter: string | null;
+  readonly toleranceBefore: number | null;
+  readonly toleranceAfter: number | null;
+  readonly toleranceDelta: number | null;
+  readonly sheet?: string;
+}
+
 export interface EcoInstanceDelta {
   readonly id: string;
   readonly name: string;
@@ -68,12 +80,56 @@ export interface EcoRevisionDiffReport {
   readonly parameters: readonly EcoParameterDelta[];
   readonly features: readonly EcoFeatureDelta[];
   readonly drawingDimensions: readonly EcoDrawingDelta[];
+  readonly drawingFrames: readonly EcoDrawingFrameDelta[];
   readonly instances: readonly EcoInstanceDelta[];
   readonly hasChanges: boolean;
   readonly summary: string;
 }
 
 const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
+const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
+
+function canonicalize(value: unknown): unknown {
+  if (typeof value === 'number') return Object.is(value, -0) ? 0 : value;
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = canonicalize(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+interface IndexedDrawingFrame {
+  readonly key: string;
+  readonly id: string;
+  readonly frame: DrawingFrame;
+  readonly sheet?: string;
+}
+
+function collectDrawingFrames(doc: StudioDoc): Map<string, IndexedDrawingFrame> {
+  const map = new Map<string, IndexedDrawingFrame>();
+  const topFrames = doc.drawing?.frames ?? [];
+  for (const frame of topFrames) {
+    map.set(frame.id, { key: frame.id, id: frame.id, frame });
+  }
+  const sheets = doc.drawing?.sheets ?? [];
+  sheets.forEach((sheet, idx) => {
+    const sheetFrames = (sheet as { frames?: readonly DrawingFrame[] }).frames ?? [];
+    const sheetLabel = (sheet as { name?: string }).name ?? `Sheet ${idx + 1}`;
+    for (const frame of sheetFrames) {
+      if (idx === 0 && map.has(frame.id)) continue;
+      const key = idx === 0 ? frame.id : `${sheetLabel}:${frame.id}`;
+      if (!map.has(key)) {
+        map.set(key, { key, id: frame.id, frame, ...(idx > 0 ? { sheet: sheetLabel } : {}) });
+      }
+    }
+  });
+  return map;
+}
 
 function lineKey(l: BomLine): string {
   return `${l.item}|${l.kind ?? 'part'}|${l.size ?? ''}|${l.row ?? ''}`;
@@ -217,6 +273,48 @@ export function computeEcoRevisionDiff(
     }
   }
 
+  const drawingFrames: EcoDrawingFrameDelta[] = [];
+  const bfMap = collectDrawingFrames(beforeDoc);
+  const afMap = collectDrawingFrames(afterDoc);
+  for (const key of new Set([...bfMap.keys(), ...afMap.keys()])) {
+    const bf = bfMap.get(key);
+    const af = afMap.get(key);
+    if (!bf && af) {
+      drawingFrames.push({
+        id: af.id,
+        status: 'added',
+        characteristicBefore: null,
+        characteristicAfter: af.frame.characteristic,
+        toleranceBefore: null,
+        toleranceAfter: af.frame.value,
+        toleranceDelta: null,
+        ...(af.sheet ? { sheet: af.sheet } : {}),
+      });
+    } else if (bf && !af) {
+      drawingFrames.push({
+        id: bf.id,
+        status: 'removed',
+        characteristicBefore: bf.frame.characteristic,
+        characteristicAfter: null,
+        toleranceBefore: bf.frame.value,
+        toleranceAfter: null,
+        toleranceDelta: null,
+        ...(bf.sheet ? { sheet: bf.sheet } : {}),
+      });
+    } else if (bf && af && JSON.stringify(canonicalize(bf.frame)) !== JSON.stringify(canonicalize(af.frame))) {
+      drawingFrames.push({
+        id: af.id,
+        status: 'changed',
+        characteristicBefore: bf.frame.characteristic,
+        characteristicAfter: af.frame.characteristic,
+        toleranceBefore: bf.frame.value,
+        toleranceAfter: af.frame.value,
+        toleranceDelta: r4(af.frame.value - bf.frame.value),
+        ...(af.sheet ? { sheet: af.sheet } : {}),
+      });
+    }
+  }
+
   const instances: EcoInstanceDelta[] = [];
   const biMap = new Map((beforeDoc.instances ?? []).map(inst => [inst.id, inst]));
   const aiMap = new Map((afterDoc.instances ?? []).map(inst => [inst.id, inst]));
@@ -284,7 +382,7 @@ export function computeEcoRevisionDiff(
 
   const hasChanges = bom.addedCount > 0 || bom.removedCount > 0 || bom.changedCount > 0
     || parameters.length > 0 || features.length > 0 || drawingDimensions.length > 0
-    || instances.length > 0;
+    || drawingFrames.length > 0 || instances.length > 0;
 
   const parts: string[] = [];
   if (bom.addedCount + bom.removedCount + bom.changedCount > 0) {
@@ -293,6 +391,7 @@ export function computeEcoRevisionDiff(
   if (parameters.length > 0) parts.push(`${parameters.length} param${parameters.length === 1 ? '' : 's'}`);
   if (features.length > 0) parts.push(`${features.length} feature${features.length === 1 ? '' : 's'}`);
   if (drawingDimensions.length > 0) parts.push(`${drawingDimensions.length} drawing dim${drawingDimensions.length === 1 ? '' : 's'}`);
+  if (drawingFrames.length > 0) parts.push(`${drawingFrames.length} drawing frame${drawingFrames.length === 1 ? '' : 's'}`);
   if (instances.length > 0) parts.push(`${instances.length} instance${instances.length === 1 ? '' : 's'}`);
 
   return {
@@ -300,6 +399,7 @@ export function computeEcoRevisionDiff(
     parameters,
     features,
     drawingDimensions,
+    drawingFrames,
     instances,
     hasChanges,
     summary: hasChanges ? `ECO diff: ${parts.join(', ')}` : 'No ECO changes',
