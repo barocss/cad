@@ -358,16 +358,39 @@ const involute = (rb: number, t: number): [number, number] => [rb * (Math.cos(t)
 const involuteD = (rb: number, t: number): [number, number] => [rb * t * Math.cos(t), rb * t * Math.sin(t)];
 
 /**
- * One flank's Bézier control points (3N + 1, z 0) in the tooth's frame, over the roll t0 → t1, N C¹ Hermite pieces:
+ * One flank's Bézier control points (3N + 1, z 0) in the tooth's frame, over the roll t0 → t1, N G¹ Hermite pieces
+ * matching exact endpoints, exact unit tangents (non-degenerate even at the base circle t = 0), and exact roll midpoints:
  * the involute turned by `turn`, mirrored in its x axis first when `mirror`.
  */
 export function flankPoles(rb: number, t0: number, t1: number, N: number, turn: number, mirror: boolean): Point[] {
   const c = Math.cos(turn), s = Math.sin(turn), out: Point[] = [];
   const put = (p: [number, number]) => { const y = mirror ? -p[1] : p[1]; out.push([c * p[0] - s * y, s * p[0] + c * y, 0]); };
   for (let k = 0; k < N; k++) {
-    const ta = t0 + (t1 - t0) * k / N, tb = t0 + (t1 - t0) * (k + 1) / N, h = tb - ta, P0 = involute(rb, ta), P3 = involute(rb, tb), D0 = involuteD(rb, ta), D3 = involuteD(rb, tb);
+    const ta = t0 + (t1 - t0) * k / N, tb = t0 + (t1 - t0) * (k + 1) / N, tm = (ta + tb) / 2;
+    const P0 = involute(rb, ta), P3 = involute(rb, tb), M = involute(rb, tm);
+    const Ta: [number, number] = [Math.cos(ta), Math.sin(ta)], Tb: [number, number] = [Math.cos(tb), Math.sin(tb)];
+    const det = Ta[0] * (-Tb[1]) - Ta[1] * (-Tb[0]);
+    let P1: [number, number], P2: [number, number];
+    if (Math.abs(det) > 1e-12) {
+      const rx = (8 / 3) * M[0] - (4 / 3) * (P0[0] + P3[0]);
+      const ry = (8 / 3) * M[1] - (4 / 3) * (P0[1] + P3[1]);
+      const alpha = (rx * (-Tb[1]) - ry * (-Tb[0])) / det;
+      const beta = (Ta[0] * ry - Ta[1] * rx) / det;
+      if (alpha > 0 && beta > 0) {
+        P1 = [P0[0] + alpha * Ta[0], P0[1] + alpha * Ta[1]];
+        P2 = [P3[0] - beta * Tb[0], P3[1] - beta * Tb[1]];
+      } else {
+        const h = tb - ta, D0 = involuteD(rb, ta), D3 = involuteD(rb, tb);
+        P1 = [P0[0] + h / 3 * D0[0], P0[1] + h / 3 * D0[1]];
+        P2 = [P3[0] - h / 3 * D3[0], P3[1] - h / 3 * D3[1]];
+      }
+    } else {
+      const h = tb - ta, D0 = involuteD(rb, ta), D3 = involuteD(rb, tb);
+      P1 = [P0[0] + h / 3 * D0[0], P0[1] + h / 3 * D0[1]];
+      P2 = [P3[0] - h / 3 * D3[0], P3[1] - h / 3 * D3[1]];
+    }
     if (k === 0) put(P0);
-    put([P0[0] + h / 3 * D0[0], P0[1] + h / 3 * D0[1]]); put([P3[0] - h / 3 * D3[0], P3[1] - h / 3 * D3[1]]); put(P3);
+    put(P1); put(P2); put(P3);
   }
   return out;
 }
@@ -407,11 +430,15 @@ export function spurGearProfile(spec: SpurGearSpec): { pieces: Piece[]; bore: Pi
   const g = spurGearDimensions(spec), m = g.mn, z = spec.teeth, root = g.root;
   const tol = spec.profileTolerance ?? 1e-4 * m;
   if (!(Number.isFinite(tol) && tol > 0)) throw gearError('INVALID_INPUT', 'profileTolerance must be a number of mm above 0');
+  // For helical gears (beta !== 0), default fit targets 1e-5·m within the 5-piece cubic budget so helical flank
+  // accuracy supports <= 1e-6 relative Boolean intersection volume against the ideal involute oracle (#1668),
+  // while preserving spur-gear profile selection and the declared 1e-4·m profileTolerance contract unchanged.
+  const targetTol = spec.profileTolerance ?? (g.beta !== 0 ? 1e-5 * m : tol);
   // (The involute starts at max(rb, rf) under the schematic root; at the form circle, or the undercut's crossing, under a generated one.)
   const r0 = g.rs, t0 = Math.sqrt(Math.max(0, (r0 / g.rb) ** 2 - 1)), t1 = Math.sqrt((g.ra / g.rb) ** 2 - 1);
   // As few pieces as the tolerance asks; past the budget, refused (never a looser tolerance).
   let N = 1, deviation = flankDeviation(g.rb, t0, t1, 1);
-  while (deviation > tol && N < MAX_PIECES) deviation = flankDeviation(g.rb, t0, t1, ++N);
+  while (deviation > targetTol && N < MAX_PIECES) deviation = flankDeviation(g.rb, t0, t1, ++N);
   if (deviation > tol) throw gearError('PROFILE_BUDGET_EXCEEDED', `a flank within ${tol} mm of the involute needs more than ${MAX_PIECES} cubic pieces (${MAX_PIECES} come to ${deviation.toExponential(2)} mm)`);
   // A generated root's fillet: as few pieces as the tolerance asks, at most five to a face and three faces (the
   // envelope bends hard near the root, ρ-tight); past that refused, likewise.
@@ -498,8 +525,15 @@ export function helixTwist(spec: SpurGearSpec, g: ReturnType<typeof spurGearDime
   if (g.beta === 0) return null;
   const angle = spec.faceWidth * Math.tan(g.beta) / g.r;
   let K = 1; while (twistDeviation(Math.abs(angle) / K) * g.ra > tol && K <= 4 * MAX_SEGMENTS) K++;
-  const S = Math.ceil(K / 4), N = Math.ceil(K / S), dev = twistDeviation(Math.abs(angle) / (S * N)) * g.ra;
-  if (S > MAX_SEGMENTS || dev > tol) throw gearError('PROFILE_BUDGET_EXCEEDED', `the twist of ${(angle * 180 / Math.PI).toFixed(2)}° over the face needs more than ${MAX_SEGMENTS} axial segments to stay within ${tol} mm`);
+  const S = Math.ceil(K / 4);
+  if (S > MAX_SEGMENTS || twistDeviation(Math.abs(angle) / K) * g.ra > tol) {
+    throw gearError('PROFILE_BUDGET_EXCEEDED', `the twist of ${(angle * 180 / Math.PI).toFixed(2)}° over the face needs more than ${MAX_SEGMENTS} axial segments to stay within ${tol} mm`);
+  }
+  // Refine cubic twist pieces within the same axial segment count (<= 4 pieces/segment) to keep radial twist sag
+  // <= 1e-6·m_n without adding axial segment faces or changing segment boundaries (#1668).
+  const twistTarget = Math.min(tol, 1e-6 * g.mn);
+  while (K < 4 * S && twistDeviation(Math.abs(angle) / K) * g.ra > twistTarget) K++;
+  const N = Math.ceil(K / S), dev = twistDeviation(Math.abs(angle) / (S * N)) * g.ra;
   return { twist: { angle, segments: S, pieces: N }, helix: { normalModule: g.mn, transverseModule: g.mt, transversePressureAngle: g.alpha * 180 / Math.PI, helixAngle: spec.helixAngle!, hand: g.beta > 0 ? 'right' : 'left',
     lead: 2 * Math.PI * g.r / Math.tan(Math.abs(g.beta)), twist: angle * 180 / Math.PI, twistDeviation: dev, axialSegments: S, piecesPerSegment: N } };
 }
@@ -556,6 +590,26 @@ export function twistDeviation(step: number): number {
 const turnPoint = (p: Point, c: number, s: number, z: number): Point => [c * p[0] - s * p[1], s * p[0] + c * p[1], z];
 const slid = (p: Point, shear: number): Point => shear ? [p[0] + shear * p[2], p[1], p[2]] : p;
 
+/** C¹-continuous cubic B-spline knots over N uniform spans (interior multiplicity 2, so derivatives exist everywhere). */
+const c1CubicKnots = (N: number): number[] => {
+  const k = [0, 0, 0, 0];
+  for (let i = 1; i < N; i++) k.push(i, i);
+  k.push(N, N, N, N);
+  return k;
+};
+
+/** Exact C¹ B-spline poles (2N + 2) for `rotationPoles(a, b, N)` over `c1CubicKnots(N)` (removes redundant C⁰ midpoints). */
+function c1RotationPoles(a: number, b: number, pieces: number): [number, number][] {
+  const bez = rotationPoles(a, b, pieces);
+  if (pieces <= 1) return bez;
+  const out: [number, number][] = [];
+  for (let i = 0; i < bez.length; i++) {
+    if (i > 0 && i < bez.length - 1 && i % 3 === 0) continue;
+    out.push(bez[i]);
+  }
+  return out;
+}
+
 /**
  * One closed loop's side faces between z 0 and `depth` — straight, or turning (`twist`: in its axial segments) — their
  * edges at every level, and the edge uses of the bottom and top levels (for the end faces).
@@ -575,10 +629,10 @@ function ring(id: string, tag: string, list: readonly { name: string; curve: Cur
     levels.push(level);
   }
   for (let j = 0; j < S; j++) {
-    const za = zAt(j), zb = zAt(j + 1), rot = twist ? rotationPoles(angleAt(j), angleAt(j + 1), N) : null;
-    const zs = rot ? rot.map((_, k) => za + (zb - za) * k / (rot.length - 1)) : [za, zb];
-    const knotsV = rot ? bezierKnots(N) : [0, 0, 1, 1], degreeV = rot ? 3 : 1;
-    // (A cubic Bézier chain's control z's evenly spaced: z exactly linear in v.)
+    const za = zAt(j), zb = zAt(j + 1), rot = twist ? c1RotationPoles(angleAt(j), angleAt(j + 1), N) : null;
+    const knotsV = rot ? c1CubicKnots(N) : [0, 0, 1, 1], degreeV = rot ? 3 : 1;
+    // Greville abscissae keep z(v) identically linear in v for any C¹ cubic B-spline knot vector.
+    const zs = rot ? rot.map((_, k) => za + (zb - za) * ((knotsV[k + 1] + knotsV[k + 2] + knotsV[k + 3]) / (3 * N))) : [za, zb];
     const side = (p: Point, k: number): Point => rot ? turnPoint(p, rot[k][0], rot[k][1], zs[k]) : [p[0] + shear * zs[k], p[1], zs[k]];
     list.forEach((p, i) => {
       const s0 = p.curve.controlPoints[0], eid = S === 1 ? `${id}_${tag}${i}ev` : `${id}_${tag}${i}ev${j}`;
