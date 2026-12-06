@@ -1316,3 +1316,48 @@ export {
   type CamCutSimulationResult,
   type CamGCodeOptions,
 } from './cam/cam-toolpath.js';
+
+export {
+  compareHlc,
+  FeatureGraphCrdt,
+  computeGeometryDiff,
+  resolveReviewPin,
+  type HlcTimestamp,
+  type CrdtFeatureEntry,
+  type CrdtFeatureOp,
+  type GeometryRegionSummary,
+  type GeometryDiffReport,
+  type ReviewPinComment,
+  type FaceAnchoredReviewPin,
+} from './document/crdt-collab.js';
+
+export {
+  synthesizeParametricGraph,
+  checkCopilotGraphDfm,
+  autoRepairGraphDfm,
+  type CopilotParameter,
+  type CopilotFeatureNode,
+  type CopilotFeatureGraph,
+  type CopilotDfmViolation,
+  type CopilotRepairReport,
+} from './document/ai-copilot-graph.js';
+
+export {
+  CadNodeGraphEngine,
+  type PluginCapability,
+  type CadNodeDefinition,
+  type CadGraphNodeInstance,
+  type CadGraphEdge,
+  type CadNodeGraph,
+  type CadPluginManifest,
+  type NodeGraphEvalResult,
+} from './document/node-scripting-sdk.js';
+
+export {
+  PlmVault,
+  type PlmLifecycleState,
+  type PlmBomChildRef,
+  type PlmPartRevision,
+  type IndentedBomLine,
+  type WhereUsedImpactReport,
+} from './document/plm-revision-graph.js';
