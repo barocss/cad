@@ -1758,3 +1758,5 @@ export {
 } from './exact-proof/certified-predicates.js';
 export { growVertexTolerance, growEdgeTolerance } from './brep/brep-core.js';
 export { curveFaceRegionsAudited } from './brep/curved-arrangement.js';
+export type { NonManifoldMode } from './brep/analytic-boolean.js';
+export type { BrepNonManifoldSummary } from './brep/brep-core.js';

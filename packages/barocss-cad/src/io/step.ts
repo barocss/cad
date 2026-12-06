@@ -111,11 +111,13 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
 
   const solids: string[] = [];
   const surfaces: string[] = [];
+  const generalLossNotes: string[] = [];
   const colours = new Map<string, string>();
   const exportedFaces: { readonly brepIndex: number; readonly faceId: string; readonly faceName?: string; readonly stepRef: string; readonly isSurface: boolean }[] = [];
   for (let bi = 0; bi < breps.length; bi++) {
     const brep = breps[bi];
     const shapes = b.shapesOf(brep);
+    if (shapes.lossNotes?.length) generalLossNotes.push(...shapes.lossNotes);
     const isSurfaceBody = shapes.solids.length === 0 && shapes.surfaces.length > 0;
     if (hasFlatnessPmi) {
       for (const face of brep.faces) {
@@ -176,7 +178,9 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
     writeFlatnessPmi(add_, shape, mm, pmiTargets);
   }
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
-  const description = (options.description?.length ? options.description : ['BaroCSS CAD part']).map(text).join(',');
+  const descBase = options.description?.length ? [...options.description] : ['BaroCSS CAD part'];
+  if (generalLossNotes.length) descBase.push(...generalLossNotes);
+  const description = descBase.map(text).join(',');
   return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
     `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
 }

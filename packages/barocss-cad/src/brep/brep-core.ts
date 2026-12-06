@@ -52,7 +52,7 @@ export interface BrepLoop { readonly id: string; readonly face: string; readonly
 /** `name` (optional) is a persistent name: it follows the authored feature that made the face, not its id. */
 export interface BrepFace { readonly color?: string; readonly id: string; readonly shell: string; readonly surface: Surface | FacetPatch; readonly sense: 'forward' | 'reversed'; readonly loops: readonly string[]; readonly name?: string; readonly analytic?: AnalyticSurfaceDescriptor }
 export interface BrepShell { readonly id: string; readonly body: string; readonly faces: readonly string[]; readonly closed: boolean }
-export interface BrepBody { readonly color?: string; readonly id: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly string[] }
+export interface BrepBody { readonly color?: string; readonly id: string; readonly kind: 'solid' | 'sheet' | 'general'; readonly shells: readonly string[] }
 export interface Brep {
   readonly format: 'barocss-brep'; readonly version: 0; readonly lengthUnit: 'mm';
   /** Which body family and native result this B-rep was converted from (provenance only). */
@@ -70,6 +70,13 @@ export interface BrepBodyTopology {
   /** Sum of shell genera. Null when an open body's incidence does not certify connected orientable manifold shells. Closed bodies retain their numerical Euler diagnostic. */
   readonly genus: number | null;
 }
+export interface BrepNonManifoldSummary {
+  readonly nonManifoldEdgeCount: number;
+  readonly maxEdgeUses: number;
+  readonly multiDiscVertexCount: number;
+  readonly maxVertexDiscs: number;
+  readonly generalBodyCount: number;
+}
 export interface BrepCheckReport {
   readonly valid: boolean;
   /** First problems found (at most 32), as `kind: detail`. Empty when valid. */
@@ -80,6 +87,8 @@ export interface BrepCheckReport {
   readonly maximumVertexGap: number; readonly maximumPcurveGap: number;
   /** With `strict`: the largest distance of an edge's sample from a surface of a face using it (else 0). */
   readonly maximumEdgeSurfaceGap: number;
+  /** Present when the B-rep has `general` bodies or `allowNonManifold` is enabled (#9). */
+  readonly nonManifold?: BrepNonManifoldSummary;
 }
 
 /**
@@ -283,7 +292,7 @@ export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = new Map(b
  * `strict` adds the L0 geometric checks (brep-check-geometry.ts): edges on their faces' surfaces, loops
  * not crossing in a face's parameters, no sliver faces, tolerances under a cap of the model's size.
  */
-export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number } = {}): BrepCheckReport {
+export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number; readonly allowNonManifold?: boolean } = {}): BrepCheckReport {
   const issues: string[] = [], add = (kind: string, detail: string) => { if (issues.length < 32) issues.push(`${kind}: ${detail}`); };
   const bodies = index(brep.bodies, 'body', issues), shells = index(brep.shells, 'shell', issues), faces = index(brep.faces, 'face', issues);
   const loops = index(brep.loops, 'loop', issues), coedges = index(brep.coedges, 'coedge', issues), edges = index(brep.edges, 'edge', issues), vertices = index(brep.vertices, 'vertex', issues);
@@ -458,15 +467,38 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     }
   }
   const shellOfCoedge = (c: BrepCoedge) => faces.get(loops.get(c.loop)?.face ?? '')?.shell;
+  const generalBodyIds = new Set(brep.bodies.filter(b => b.kind === 'general').map(b => b.id));
+  const nonManifoldAware = options.allowNonManifold === true || generalBodyIds.size > 0;
+  const isGeneralCoedge = (c: BrepCoedge) => {
+    if (options.allowNonManifold === true) return true;
+    const sh = shells.get(shellOfCoedge(c) ?? '');
+    return sh !== undefined && generalBodyIds.has(sh.body);
+  };
+  let nonManifoldEdgeCount = 0;
+  let maxEdgeUses = 0;
   for (let ei = 0; ei < brep.edges.length; ei++) {
     const e = brep.edges[ei];
     const uses = usesOfEdge.get(e.id), len = uses ? uses.length : 0;
+    if (len > maxEdgeUses) maxEdgeUses = len;
     const closed = len > 0 && shells.get(shellOfCoedge(uses![0]) ?? '')?.closed;
-    if (closed && len !== 2) add('topology', `edge ${e.id} has ${len} uses in a closed shell (needs 2)`);
+    if (closed) {
+      const allowNM = uses!.every(isGeneralCoedge);
+      if (allowNM) {
+        let fwd = 0, rev = 0;
+        for (let ui = 0; ui < len; ui++) { if (uses![ui].sense === 'forward') fwd++; else rev++; }
+        if (len < 2 || len % 2 !== 0 || fwd !== rev) {
+          add('topology', `edge ${e.id} has unbalanced ${len} uses (fwd ${fwd}, rev ${rev}) in a general closed shell`);
+        } else if (len > 2) {
+          nonManifoldEdgeCount++;
+        }
+      } else if (len !== 2) {
+        add('topology', `edge ${e.id} has ${len} uses in a closed shell (needs 2)`);
+      }
+    }
     if (len === 0) add('topology', `edge ${e.id} is unused`);
   }
 
-  // Vertex links: around every vertex of a closed shell, twin(prev(c)) walks one single cycle.
+  // Vertex links: around every vertex of a closed shell, twin(next(c)) walks one single cycle (or disjoint disc cycles for general bodies).
   const endingAt = new Map<string, BrepCoedge[]>();
   for (let ci = 0; ci < brep.coedges.length; ci++) {
     const c = brep.coedges[ci], e = edges.get(c.edge);
@@ -477,17 +509,51 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     list.push(c);
   }
   const seenLink = new Set<string>();
+  let multiDiscVertexCount = 0;
+  let maxVertexDiscs = 0;
   for (const [v, list] of endingAt) {
     if (!shells.get(shellOfCoedge(list[0]) ?? '')?.closed) continue;
-    seenLink.clear();
-    let c: BrepCoedge | undefined = list[0];
-    while (c && !seenLink.has(c.id) && seenLink.size <= list.length) { seenLink.add(c.id); const out = coedges.get(c.next); c = out?.twin ? coedges.get(out.twin) : undefined; }
-    // (The walk may run on past this vertex's coedges on a broken B-rep, one step beyond the count to show it: the
-    // message counts only this vertex's own.)
-    if (seenLink.size !== list.length) {
-      let count = 0;
-      for (let i = 0; i < list.length; i++) if (seenLink.has(list[i].id)) count++;
-      add('topology', `vertex ${v} is not manifold (${count} of ${list.length} incoming coedges in one cycle)`);
+    const allowNM = list.every(isGeneralCoedge);
+    if (!allowNM) {
+      seenLink.clear();
+      let c: BrepCoedge | undefined = list[0];
+      while (c && !seenLink.has(c.id) && seenLink.size <= list.length) { seenLink.add(c.id); const out = coedges.get(c.next); c = out?.twin ? coedges.get(out.twin) : undefined; }
+      if (seenLink.size !== list.length) {
+        let count = 0;
+        for (let i = 0; i < list.length; i++) if (seenLink.has(list[i].id)) count++;
+        add('topology', `vertex ${v} is not manifold (${count} of ${list.length} incoming coedges in one cycle)`);
+      }
+    } else {
+      // Partition incoming coedges around vertex v into disjoint closed discs via twin(next(c)).
+      const listSet = new Set(list.map(c => c.id));
+      const visited = new Set<string>();
+      let discs = 0;
+      let broken = false;
+      for (let i = 0; i < list.length; i++) {
+        const start = list[i];
+        if (visited.has(start.id)) continue;
+        let c: BrepCoedge | undefined = start;
+        let steps = 0;
+        const cycle = new Set<string>();
+        while (c && !cycle.has(c.id) && steps <= list.length) {
+          cycle.add(c.id);
+          steps++;
+          const out = coedges.get(c.next);
+          c = out?.twin ? coedges.get(out.twin) : undefined;
+        }
+        if (c?.id !== start.id) {
+          broken = true;
+          break;
+        }
+        for (const cid of cycle) if (listSet.has(cid)) visited.add(cid);
+        discs++;
+      }
+      if (broken || visited.size !== list.length) {
+        add('topology', `vertex ${v} in general body does not partition into closed face discs (${visited.size} of ${list.length} incoming coedges closed)`);
+      } else {
+        if (discs > maxVertexDiscs) maxVertexDiscs = discs;
+        if (discs > 1) multiDiscVertexCount++;
+      }
     }
   }
 
@@ -694,6 +760,15 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     valid: issues.length === 0, issues,
     counts: { bodies: brep.bodies.length, shells: brep.shells.length, faces: brep.faces.length, loops: brep.loops.length, coedges: brep.coedges.length, edges: brep.edges.length, vertices: brep.vertices.length },
     topology, maximumVertexGap: maximumVertexGap, maximumPcurveGap: maximumPcurveGap, maximumEdgeSurfaceGap: maximumEdgeSurfaceGapMM,
+    ...(nonManifoldAware ? {
+      nonManifold: {
+        nonManifoldEdgeCount,
+        maxEdgeUses,
+        multiDiscVertexCount,
+        maxVertexDiscs,
+        generalBodyCount: generalBodyIds.size,
+      },
+    } : {}),
   };
 }
 
@@ -716,7 +791,7 @@ export interface BrepBuildInput {
   /** (`tolerance` on a vertex or an edge: its own, for one that is tolerant — a fitted offset's, D110; else the B-rep's.) */
   readonly vertices: readonly { readonly id: string; readonly point: Point; readonly tolerance?: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }[];
   readonly edges: readonly { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly name?: string; readonly tolerance?: number; readonly toleranceGrowth?: readonly ToleranceGrowthRecord[] }[];
-  readonly bodies: readonly { readonly id: string; readonly color?: string; readonly kind: 'solid' | 'sheet'; readonly shells: readonly BrepShellInput[] }[];
+  readonly bodies: readonly { readonly id: string; readonly color?: string; readonly kind: 'solid' | 'sheet' | 'general'; readonly shells: readonly BrepShellInput[] }[];
   /** Entity tolerance; defaults to CadNumericPolicy.linearTolerance at the geometry's scale. */
   readonly tolerance?: number;
   readonly lineage?: BrepLineageTable;
@@ -749,10 +824,29 @@ export function buildBrep(input: BrepBuildInput): Brep {
     }
     bodies.push({ ...(b.color ? { color: b.color } : {}), id: b.id, kind: b.kind, shells: shellIds });
   }
-  // Twins: the two uses of each edge (only when there are exactly two).
+  // Twins: the two uses of each edge (or per-shell opposite-sense pairs for 2k-use edges in general bodies).
+  const loopToShell = new Map<string, string>();
+  const faceToShell = new Map(faces.map(f => [f.id, f.shell]));
+  for (const lp of loops) loopToShell.set(lp.id, faceToShell.get(lp.face) ?? '');
   const byEdge = new Map<string, typeof mutable>();
   for (const c of mutable) { const list = byEdge.get(c.edge); if (list) list.push(c); else byEdge.set(c.edge, [c]); }
-  for (const uses of byEdge.values()) if (uses.length === 2 && uses[0].sense !== uses[1].sense) { uses[0].twin = uses[1].id; uses[1].twin = uses[0].id; }
+  for (const uses of byEdge.values()) {
+    if (uses.length === 2 && uses[0].sense !== uses[1].sense) {
+      uses[0].twin = uses[1].id; uses[1].twin = uses[0].id;
+    } else if (uses.length >= 4 && uses.length % 2 === 0) {
+      const byShell = new Map<string, typeof mutable>();
+      for (const u of uses) {
+        const sh = loopToShell.get(u.loop) ?? '';
+        const list = byShell.get(sh);
+        if (list) list.push(u); else byShell.set(sh, [u]);
+      }
+      for (const shUses of byShell.values()) {
+        if (shUses.length === 2 && shUses[0].sense !== shUses[1].sense) {
+          shUses[0].twin = shUses[1].id; shUses[1].twin = shUses[0].id;
+        }
+      }
+    }
+  }
   // (One at a time: a spread of a large solid's coedges overflows a worker's call stack.)
   for (const c of mutable) coedges.push(c);
   return {

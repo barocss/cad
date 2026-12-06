@@ -213,6 +213,7 @@ export interface StepShapes {
   readonly solids: string[];
   readonly surfaces: string[];
   readonly faceIds: ReadonlyMap<string, string>;
+  readonly lossNotes?: readonly string[];
 }
 
 export interface StepEntityBuilder {
@@ -327,6 +328,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
     const shellOf = new Map(brep.shells.map(s => [s.id, s]));
     const solids: string[] = [];
     const surfaces: string[] = [];
+    const lossNotes: string[] = [];
     for (const b of brep.bodies) {
       if (b.kind === 'solid') {
         const shells = b.shells.map(sid => add_(`CLOSED_SHELL('',(${shellOf.get(sid)!.faces.map(fid => faceId.get(fid)).join(',')}))`));
@@ -334,6 +336,16 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
         else {
           const voids = shells.slice(1).map(s => add_(`ORIENTED_CLOSED_SHELL('',*,${s},.F.)`));
           solids.push(add_(`BREP_WITH_VOIDS(${text(b.id)},${shells[0]},(${voids.join(',')}))`));
+        }
+      } else if (b.kind === 'general') {
+        // #9: Export each closed lump shell of a non-manifold general body as its own MANIFOLD_SOLID_BREP with a loss note.
+        const lumpShells = b.shells.map(sid => shellOf.get(sid)!).filter(sh => sh && sh.closed);
+        lumpShells.forEach((sh, si) => {
+          const closedRef = add_(`CLOSED_SHELL('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
+          solids.push(add_(`MANIFOLD_SOLID_BREP(${text(`${b.id}_lump${si}`)},${closedRef})`));
+        });
+        if (lumpShells.length > 0) {
+          lossNotes.push(`non-manifold general body ${b.id} exported as ${lumpShells.length} separate MANIFOLD_SOLID_BREP lump(s)`);
         }
       } else if (b.kind === 'sheet') {
         const shells = b.shells.map(sid => {
@@ -343,7 +355,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
         surfaces.push(add_(`SHELL_BASED_SURFACE_MODEL(${text(b.id)},(${shells.join(',')}))`));
       }
     }
-    return { solids, surfaces, faceIds: faceId };
+    return { solids, surfaces, faceIds: faceId, ...(lossNotes.length ? { lossNotes } : {}) };
   }
 
   return { lines, add_, point, direction, placement, shapesOf, solidsOf: brep => shapesOf(brep).solids, tessellatedOf };
@@ -351,7 +363,7 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
 
 /** Extract only solid bodies/shells/faces from a mixed Brep so divergence-theorem mass ignores open sheets. */
 export function solidMassSubset(brep: Brep): Brep | null {
-  const solidBodies = brep.bodies.filter(body => body.kind === 'solid');
+  const solidBodies = brep.bodies.filter(body => body.kind === 'solid' || body.kind === 'general');
   if (!solidBodies.length) return null;
   if (solidBodies.length === brep.bodies.length) return brep;
   const solidShellIds = new Set(solidBodies.flatMap(body => body.shells));
