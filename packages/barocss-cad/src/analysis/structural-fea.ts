@@ -1,7 +1,10 @@
 // #1562: 3D Matrix-Free Linear Elastic Structural FEA Solver (H8 Hexahedral & Tet4 Tetrahedral)
 // Uses element-by-element matrix-free Preconditioned Conjugate Gradient (Jacobi-PCG),
-// 8-point Gauss-Legendre quadrature for H8, exact constant-strain Tet4, von Mises stress,
-// Factor of Safety, reaction force equilibrium, and WebGPU WGSL matvec kernel generation.
+// 8-point Gauss-Legendre / Selective Reduced Integration (SRI) for H8, exact constant-strain Tet4,
+// B-Rep voxel-hexahedral meshing, TNP v3 planar boundary binding, von Mises stress,
+// Factor of Safety, reaction force equilibrium, SVG heatmap projection, and WebGPU WGSL matvec generation.
+import type { Brep } from '../brep/brep-core.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
 
 export type FeaVec3 = readonly [number, number, number];
 
@@ -119,6 +122,8 @@ export interface FeaSolveInput {
   readonly tolerance?: number;
   /** Maximum PCG iterations (default: 4000). */
   readonly maxIterations?: number;
+  /** Hex8 integration formulation: 'standard' (full 2x2x2 Gauss) or 'sri' (Selective Reduced Integration, locking-free bending). */
+  readonly formulation?: 'standard' | 'sri';
 }
 
 export interface FeaElementStress {
@@ -415,9 +420,35 @@ function accumulateBtDB(
   }
 }
 
-function buildHex8Stiffness(coords: Float64Array, D: Float64Array): { Ke: Float64Array; volume: number } {
+function buildHex8Stiffness(
+  coords: Float64Array,
+  D: Float64Array,
+  formulation: 'standard' | 'sri' = 'standard',
+): { Ke: Float64Array; volume: number } {
   const Ke = new Float64Array(24 * 24);
   let volume = 0;
+  if (formulation === 'sri') {
+    // Selective Reduced Integration (SRI): full 2x2x2 Gauss on normal/dilatational rows (0..2),
+    // 1-point center Gauss on shear rows (3..5) to eliminate parasitic bending shear locking.
+    const Dnorm = new Float64Array(36);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) Dnorm[r * 6 + c] = D[r * 6 + c];
+    }
+    const Dshear = new Float64Array(36);
+    Dshear[21] = D[21];
+    Dshear[28] = D[28];
+    Dshear[35] = D[35];
+
+    for (let g = 0; g < 8; g++) {
+      const [xi, eta, zet] = HEX8_GAUSS[g];
+      const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
+      volume += detJ;
+      accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, Dnorm, detJ);
+    }
+    const center = hex8ShapeDersAt(0, 0, 0, coords);
+    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dshear, 8 * center.detJ);
+    return { Ke, volume };
+  }
   for (let g = 0; g < 8; g++) {
     const [xi, eta, zet] = HEX8_GAUSS[g];
     const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
@@ -426,6 +457,29 @@ function buildHex8Stiffness(coords: Float64Array, D: Float64Array): { Ke: Float6
     accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, D, w);
   }
   return { Ke, volume };
+}
+
+function congruentAxisAlignedHexKey(coords: Float64Array): string | null {
+  // Check if element is an axis-aligned rectangular brick matching standard H8 ordering:
+  // 0:(0,0,0) 1:(dx,0,0) 2:(dx,dy,0) 3:(0,dy,0) 4:(0,0,dz) 5:(dx,0,dz) 6:(dx,dy,dz) 7:(0,dy,dz)
+  const x0 = coords[0], y0 = coords[1], z0 = coords[2];
+  const dx = coords[3] - x0, dy = coords[10] - y0, dz = coords[14] - z0;
+  if (!(dx > 0 && dy > 0 && dz > 0)) return null;
+  const eps = 1e-9 * Math.max(1, dx, dy, dz);
+  const exp: readonly (readonly [number, number, number])[] = [
+    [0, 0, 0], [dx, 0, 0], [dx, dy, 0], [0, dy, 0],
+    [0, 0, dz], [dx, 0, dz], [dx, dy, dz], [0, dy, dz],
+  ];
+  for (let i = 1; i < 8; i++) {
+    if (
+      Math.abs((coords[i * 3] - x0) - exp[i][0]) > eps
+      || Math.abs((coords[i * 3 + 1] - y0) - exp[i][1]) > eps
+      || Math.abs((coords[i * 3 + 2] - z0) - exp[i][2]) > eps
+    ) {
+      return null;
+    }
+  }
+  return `${dx.toFixed(6)}|${dy.toFixed(6)}|${dz.toFixed(6)}`;
 }
 
 function buildTet4Stiffness(coords: Float64Array, D: Float64Array): {
@@ -606,6 +660,8 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
   const maxIter = Math.max(10, Math.floor(input.maxIterations ?? 4000));
 
   const D = isotropicDMatrix(mat.youngsModulusMPa, mat.poissonsRatio);
+  const formulation = input.formulation ?? 'standard';
+  const hexKeCache = new Map<string, { Ke: Float64Array; volume: number }>();
 
   // Precompute compact per-element stiffness matrices Ke & volumes (O(nElem) memory, never global N x N)
   const elemK = new Array<Float64Array>(nElem);
@@ -624,9 +680,19 @@ export function solveStructuralFea3D(input: FeaSolveInput): FeaSolveResult {
       coords[i * 3 + 1] = mesh.nodes[ni * 3 + 1];
       coords[i * 3 + 2] = mesh.nodes[ni * 3 + 2];
     }
-    const built = mesh.elementKind === 'hex8'
-      ? buildHex8Stiffness(coords, D)
-      : buildTet4Stiffness(coords, D);
+    let built: { Ke: Float64Array; volume: number };
+    if (mesh.elementKind === 'hex8') {
+      const cacheKey = congruentAxisAlignedHexKey(coords);
+      const cached = cacheKey ? hexKeCache.get(cacheKey) : undefined;
+      if (cached) {
+        built = cached;
+      } else {
+        built = buildHex8Stiffness(coords, D, formulation);
+        if (cacheKey) hexKeCache.set(cacheKey, built);
+      }
+    } else {
+      built = buildTet4Stiffness(coords, D);
+    }
     elemK[e] = built.Ke;
     elemVol[e] = built.volume;
     totalVolumeMM3 += built.volume;
@@ -906,4 +972,352 @@ fn fea_matvec_ebE(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 `;
+}
+
+// ---- B-Rep Voxel-Hexahedral Meshing, TNP Plane BC Selection & Stress Heatmap SVG ----
+
+export interface BrepVoxelFeaMeshResult {
+  readonly mesh: FeaMesh3D;
+  readonly boundsMM: readonly [FeaVec3, FeaVec3];
+  readonly voxelSizeMM: readonly [number, number, number];
+  readonly gridDivisions: readonly [number, number, number];
+  readonly occupiedCount: number;
+  readonly volumeMM3: number;
+}
+
+function rayCrossesTrianglePosX(
+  ox: number, oy: number, oz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): boolean {
+  // Fast 2D point-in-triangle in YZ plane followed by X intersection check
+  const e1y = by - ay, e1z = bz - az;
+  const e2y = cy - ay, e2z = cz - az;
+  const det = e1y * e2z - e1z * e2y;
+  if (Math.abs(det) < 1e-14) return false;
+  const invDet = 1 / det;
+  const dy = oy - ay, dz = oz - az;
+  const u = (dy * e2z - dz * e2y) * invDet;
+  if (u < 0 || u > 1) return false;
+  const v = (e1y * dz - e1z * dy) * invDet;
+  if (v < 0 || u + v > 1) return false;
+  const hitX = ax + u * (bx - ax) + v * (cx - ax);
+  return hitX > ox;
+}
+
+/**
+ * Generates a face-connected conforming 3D H8 voxel-hexahedral FEA mesh directly from any
+ * watertight B-Rep solid (e.g., L-brackets, gusseted mounts, pocketed housings).
+ */
+export function voxelizeBrepToHexFeaMesh(
+  brep: Brep,
+  targetVoxelSizeMM: number,
+): BrepVoxelFeaMeshResult {
+  if (!(Number.isFinite(targetVoxelSizeMM) && targetVoxelSizeMM > 0.1)) {
+    throw new RangeError(`targetVoxelSizeMM must be > 0.1 mm (got ${targetVoxelSizeMM})`);
+  }
+  const tess = tessellateBrep(brep);
+  const pos = tess.positions;
+  const idx = tess.indices;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const spanX = maxX - minX, spanY = maxY - minY, spanZ = maxZ - minZ;
+  if (!(spanX > 1e-4 && spanY > 1e-4 && spanZ > 1e-4)) {
+    throw new RangeError('B-Rep bounding box is degenerate for voxel FEA meshing');
+  }
+
+  const nx = Math.max(1, Math.round(spanX / targetVoxelSizeMM));
+  const ny = Math.max(1, Math.round(spanY / targetVoxelSizeMM));
+  const nz = Math.max(1, Math.round(spanZ / targetVoxelSizeMM));
+  const dx = spanX / nx, dy = spanY / ny, dz = spanZ / nz;
+
+  const nTri = idx.length / 3;
+  // Precompute per-triangle YZ bounding boxes for fast ray-cast culling
+  const triMinY = new Float64Array(nTri);
+  const triMaxY = new Float64Array(nTri);
+  const triMinZ = new Float64Array(nTri);
+  const triMaxZ = new Float64Array(nTri);
+  const triMaxX = new Float64Array(nTri);
+  for (let t = 0; t < nTri; t++) {
+    const i0 = idx[t * 3] * 3, i1 = idx[t * 3 + 1] * 3, i2 = idx[t * 3 + 2] * 3;
+    const x0 = pos[i0], y0 = pos[i0 + 1], z0 = pos[i0 + 2];
+    const x1 = pos[i1], y1 = pos[i1 + 1], z1 = pos[i1 + 2];
+    const x2 = pos[i2], y2 = pos[i2 + 1], z2 = pos[i2 + 2];
+    triMinY[t] = Math.min(y0, y1, y2);
+    triMaxY[t] = Math.max(y0, y1, y2);
+    triMinZ[t] = Math.min(z0, z1, z2);
+    triMaxZ[t] = Math.max(z0, z1, z2);
+    triMaxX[t] = Math.max(x0, x1, x2);
+  }
+
+  const totalCells = nx * ny * nz;
+  const occ = new Uint8Array(totalCells);
+  const cellIdx = (ix: number, iy: number, iz: number) => (iz * ny + iy) * nx + ix;
+
+  for (let iz = 0; iz < nz; iz++) {
+    const cz = minZ + (iz + 0.5) * dz + 1.79e-7;
+    for (let iy = 0; iy < ny; iy++) {
+      const cy = minY + (iy + 0.5) * dy + 1.13e-7;
+      for (let ix = 0; ix < nx; ix++) {
+        const cx = minX + (ix + 0.5) * dx;
+        let hits = 0;
+        for (let t = 0; t < nTri; t++) {
+          if (triMaxX[t] <= cx || cy < triMinY[t] || cy > triMaxY[t] || cz < triMinZ[t] || cz > triMaxZ[t]) continue;
+          const i0 = idx[t * 3] * 3, i1 = idx[t * 3 + 1] * 3, i2 = idx[t * 3 + 2] * 3;
+          if (rayCrossesTrianglePosX(
+            cx, cy, cz,
+            pos[i0], pos[i0 + 1], pos[i0 + 2],
+            pos[i1], pos[i1 + 1], pos[i1 + 2],
+            pos[i2], pos[i2 + 1], pos[i2 + 2],
+          )) {
+            hits++;
+          }
+        }
+        if ((hits & 1) === 1) occ[cellIdx(ix, iy, iz)] = 1;
+      }
+    }
+  }
+
+  // Keep only the largest 6-face-connected component so no free-floating or corner-only hinge voxels exist
+  const visited = new Uint8Array(totalCells);
+  let bestComp: number[] = [];
+  const queue = new Int32Array(totalCells);
+  for (let c = 0; c < totalCells; c++) {
+    if (!occ[c] || visited[c]) continue;
+    let head = 0, tail = 0;
+    queue[tail++] = c;
+    visited[c] = 1;
+    const comp: number[] = [];
+    while (head < tail) {
+      const cur = queue[head++];
+      comp.push(cur);
+      const ix = cur % nx;
+      const tmp = (cur - ix) / nx;
+      const iy = tmp % ny;
+      const iz = (tmp - iy) / ny;
+      const tryNb = (nx2: number, ny2: number, nz2: number) => {
+        if (nx2 < 0 || nx2 >= nx || ny2 < 0 || ny2 >= ny || nz2 < 0 || nz2 >= nz) return;
+        const nb = cellIdx(nx2, ny2, nz2);
+        if (occ[nb] && !visited[nb]) {
+          visited[nb] = 1;
+          queue[tail++] = nb;
+        }
+      };
+      tryNb(ix - 1, iy, iz); tryNb(ix + 1, iy, iz);
+      tryNb(ix, iy - 1, iz); tryNb(ix, iy + 1, iz);
+      tryNb(ix, iy, iz - 1); tryNb(ix, iy, iz + 1);
+    }
+    if (comp.length > bestComp.length) bestComp = comp;
+  }
+
+  if (bestComp.length === 0) {
+    throw new RangeError('Voxelizer produced 0 solid elements for B-Rep');
+  }
+
+  // Compact active grid vertices
+  const vx = nx + 1, vy = ny + 1, vz = nz + 1;
+  const gridNodeId = (ix: number, iy: number, iz: number) => (iz * vy + iy) * vx + ix;
+  const remap = new Int32Array(vx * vy * vz).fill(-1);
+  const nodeCoords: number[] = [];
+  const getOrAddNode = (ix: number, iy: number, iz: number): number => {
+    const gid = gridNodeId(ix, iy, iz);
+    let local = remap[gid];
+    if (local === -1) {
+      local = nodeCoords.length / 3;
+      remap[gid] = local;
+      nodeCoords.push(minX + ix * dx, minY + iy * dy, minZ + iz * dz);
+    }
+    return local;
+  };
+
+  const elements = new Uint32Array(bestComp.length * 8);
+  for (let e = 0; e < bestComp.length; e++) {
+    const cur = bestComp[e];
+    const ix = cur % nx;
+    const tmp = (cur - ix) / nx;
+    const iy = tmp % ny;
+    const iz = (tmp - iy) / ny;
+    const off = e * 8;
+    elements[off]     = getOrAddNode(ix,     iy,     iz);
+    elements[off + 1] = getOrAddNode(ix + 1, iy,     iz);
+    elements[off + 2] = getOrAddNode(ix + 1, iy + 1, iz);
+    elements[off + 3] = getOrAddNode(ix,     iy + 1, iz);
+    elements[off + 4] = getOrAddNode(ix,     iy,     iz + 1);
+    elements[off + 5] = getOrAddNode(ix + 1, iy,     iz + 1);
+    elements[off + 6] = getOrAddNode(ix + 1, iy + 1, iz + 1);
+    elements[off + 7] = getOrAddNode(ix,     iy + 1, iz + 1);
+  }
+
+  return {
+    mesh: {
+      elementKind: 'hex8',
+      nodes: Float64Array.from(nodeCoords),
+      elements,
+      nodeCount: nodeCoords.length / 3,
+      elementCount: bestComp.length,
+    },
+    boundsMM: [[minX, minY, minZ], [maxX, maxY, maxZ]],
+    voxelSizeMM: [dx, dy, dz],
+    gridDivisions: [nx, ny, nz],
+    occupiedCount: bestComp.length,
+    volumeMM3: bestComp.length * dx * dy * dz,
+  };
+}
+
+/**
+ * Selects all FEA mesh node indices lying within `tolMM` of a planar face `(origin, normal)`,
+ * enabling automatic TNP v3 face-reference BC & load rebinding after parametric edits.
+ */
+export function selectFeaNodesOnPlane(
+  mesh: FeaMesh3D,
+  origin: FeaVec3,
+  normal: FeaVec3,
+  tolMM = 1e-2,
+  filter?: (x: number, y: number, z: number) => boolean,
+): number[] {
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const nx = normal[0] / nLen, ny = normal[1] / nLen, nz = normal[2] / nLen;
+  const out: number[] = [];
+  for (let i = 0; i < mesh.nodeCount; i++) {
+    const x = mesh.nodes[i * 3];
+    const y = mesh.nodes[i * 3 + 1];
+    const z = mesh.nodes[i * 3 + 2];
+    const dist = Math.abs((x - origin[0]) * nx + (y - origin[1]) * ny + (z - origin[2]) * nz);
+    if (dist <= tolMM && (!filter || filter(x, y, z))) {
+      out.push(i);
+    }
+  }
+  return out;
+}
+
+function stressTurboRgb(tRaw: number): string {
+  const t = Math.max(0, Math.min(1, tRaw));
+  // 5-stop engineering FEA heatmap: deep blue -> cyan -> green -> yellow -> red
+  const stops: readonly (readonly [number, number, number])[] = [
+    [37, 99, 235],
+    [6, 182, 212],
+    [34, 197, 94],
+    [250, 204, 21],
+    [239, 68, 68],
+  ];
+  const scaled = t * (stops.length - 1);
+  const lo = Math.min(stops.length - 2, Math.floor(scaled));
+  const f = scaled - lo;
+  const r = Math.round(stops[lo][0] + (stops[lo + 1][0] - stops[lo][0]) * f);
+  const g = Math.round(stops[lo][1] + (stops[lo + 1][1] - stops[lo][1]) * f);
+  const b = Math.round(stops[lo][2] + (stops[lo + 1][2] - stops[lo][2]) * f);
+  return `rgb(${r},${g},${b})`;
+}
+
+/**
+ * Renders a crisp 2D orthographic/isometric SVG Von Mises stress & deformed-shape heatmap
+ * with undeformed dashed wireframe overlay, Safety Factor callout, and stress colorbar legend.
+ */
+export function renderFeaStressHeatmapSvg(
+  mesh: FeaMesh3D,
+  result: FeaSolveResult,
+  options: {
+    readonly title?: string;
+    readonly deformScale?: number;
+    readonly view?: 'xz' | 'iso';
+  } = {},
+): string {
+  const view = options.view ?? 'xz';
+  const title = options.title ?? 'VON MISES STRESS & SAFETY FACTOR';
+  const maxVm = Math.max(1e-6, result.maxVonMisesMPa);
+  const autoScale = result.maxDisplacementMM > 1e-9 ? Math.min(60, 12 / result.maxDisplacementMM) : 1;
+  const deformScale = options.deformScale ?? autoScale;
+
+  const project = (x: number, y: number, z: number): readonly [number, number, number] => {
+    if (view === 'iso') {
+      const u = (x - y) * 0.866;
+      const v = -(z + (x + y) * 0.35);
+      const depth = x + y - z * 0.2;
+      return [u, v, depth];
+    }
+    return [x, -z, y];
+  };
+
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let i = 0; i < mesh.nodeCount; i++) {
+    const x = mesh.nodes[i * 3], y = mesh.nodes[i * 3 + 1], z = mesh.nodes[i * 3 + 2];
+    const dx = result.displacementsMM[i * 3] * deformScale;
+    const dy = result.displacementsMM[i * 3 + 1] * deformScale;
+    const dz = result.displacementsMM[i * 3 + 2] * deformScale;
+    for (const [u, v] of [project(x, y, z), project(x + dx, y + dy, z + dz)]) {
+      if (u < minU) minU = u; if (u > maxU) maxU = u;
+      if (v < minV) minV = v; if (v > maxV) maxV = v;
+    }
+  }
+  const spanU = Math.max(1, maxU - minU);
+  const spanV = Math.max(1, maxV - minV);
+  const W = 520, H = 260;
+  const padX = 24, padTop = 34, padBot = 38;
+  const scale = Math.min((W - padX * 2) / spanU, (H - padTop - padBot) / spanV);
+  const offX = padX + ((W - padX * 2) - spanU * scale) * 0.5 - minU * scale;
+  const offY = padTop + ((H - padTop - padBot) - spanV * scale) * 0.5 - minV * scale;
+
+  const mapNode = (ni: number, deformed: boolean): readonly [number, number, number] => {
+    const x = mesh.nodes[ni * 3] + (deformed ? result.displacementsMM[ni * 3] * deformScale : 0);
+    const y = mesh.nodes[ni * 3 + 1] + (deformed ? result.displacementsMM[ni * 3 + 1] * deformScale : 0);
+    const z = mesh.nodes[ni * 3 + 2] + (deformed ? result.displacementsMM[ni * 3 + 2] * deformScale : 0);
+    const [u, v, d] = project(x, y, z);
+    return [offX + u * scale, offY + v * scale, d];
+  };
+
+  // Collect front-facing deformed element quads sorted by depth
+  const faceDefs = mesh.elementKind === 'hex8'
+    ? [[0, 1, 5, 4], [1, 2, 6, 5], [4, 5, 6, 7], [2, 3, 7, 6]]
+    : [[0, 1, 2], [0, 1, 3], [1, 2, 3]];
+  const nodesPerElem = mesh.elementKind === 'hex8' ? 8 : 4;
+  const drawList: { depth: number; pts: string; fill: string }[] = [];
+  const wirePolys: string[] = [];
+
+  for (let e = 0; e < mesh.elementCount; e++) {
+    const vm = result.elementStresses[e]?.vonMisesMPa ?? 0;
+    const fill = stressTurboRgb(vm / maxVm);
+    const off = e * nodesPerElem;
+    // Undeformed reference outline on first face
+    const refFace = faceDefs[0];
+    const refPts = refFace.map(k => {
+      const [px, py] = mapNode(mesh.elements[off + k], false);
+      return `${px.toFixed(1)},${py.toFixed(1)}`;
+    }).join(' ');
+    wirePolys.push(`<polygon points="${refPts}" fill="none" stroke="#475569" stroke-width="0.6" stroke-dasharray="2,2" opacity="0.55"/>`);
+
+    const facesToDraw = view === 'iso' ? faceDefs : [faceDefs[0]];
+    for (const fd of facesToDraw) {
+      let depth = 0;
+      const pts: string[] = [];
+      for (const k of fd) {
+        const [px, py, d] = mapNode(mesh.elements[off + k], true);
+        depth += d;
+        pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+      }
+      drawList.push({ depth: depth / fd.length, pts: pts.join(' '), fill });
+    }
+  }
+  drawList.sort((a, b) => a.depth - b.depth);
+  const sfLabel = Number.isFinite(result.minSafetyFactor) ? result.minSafetyFactor.toFixed(2) : '∞';
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">`,
+    `<defs><linearGradient id="feaGrad" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="rgb(37,99,235)"/><stop offset="25%" stop-color="rgb(6,182,212)"/><stop offset="50%" stop-color="rgb(34,197,94)"/><stop offset="75%" stop-color="rgb(250,204,21)"/><stop offset="100%" stop-color="rgb(239,68,68)"/></linearGradient></defs>`,
+    `<rect width="100%" height="100%" fill="#0f172a"/>`,
+    `<text x="16" y="20" fill="#f8fafc" font-family="monospace" font-size="11" font-weight="bold">${title} · MAX ${result.maxVonMisesMPa.toFixed(1)} MPa · MIN SF ${sfLabel} · δ ${result.maxDisplacementMM.toFixed(3)} mm</text>`,
+    ...wirePolys,
+    ...drawList.map(d => `<polygon points="${d.pts}" fill="${d.fill}" fill-opacity="0.92" stroke="#0f172a" stroke-width="0.4"/>`),
+    `<rect x="16" y="${H - 22}" width="180" height="8" rx="2" fill="url(#feaGrad)"/>`,
+    `<text x="16" y="${H - 5}" fill="#94a3b8" font-family="monospace" font-size="9">0 MPa</text>`,
+    `<text x="196" y="${H - 5}" fill="#fca5a5" font-family="monospace" font-size="9" text-anchor="end">${result.maxVonMisesMPa.toFixed(1)} MPa</text>`,
+    `<text x="${W - 16}" y="${H - 8}" fill="#cbd5e1" font-family="monospace" font-size="9" text-anchor="end">Deform ${deformScale.toFixed(0)}× · ${result.dofCount.toLocaleString()} DOF · Dashed = Undeformed</text>`,
+    `</svg>`,
+  ].join('');
 }

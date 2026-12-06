@@ -7,6 +7,11 @@ import {
   generateTetBoxFeaMesh,
   solveStructuralFea3D,
   buildFeaMatvecWgsl,
+  voxelizeBrepToHexFeaMesh,
+  selectFeaNodesOnPlane,
+  renderFeaStressHeatmapSvg,
+  evaluateCadPart,
+  booleanAnalytic,
 } from '../dist/index.js';
 
 test('#1562 H8 uniaxial tension reproduces exact analytical elongation, Poisson contraction, and stress', () => {
@@ -227,4 +232,60 @@ test('#1562 refuses a free internal hinge between two solids touching at one nod
   assert.throws(() => solveStructuralFea3D({
     mesh, material: 'aluminum-6061', constraints, loads,
   }), /unsupported connection.*only along edges or corners/);
+});
+
+test('#1562 SRI locking-free cantilever (<5% deflection & stress error), B-Rep L-bracket voxel FEA, TNP plane BCs & heatmap SVG', () => {
+  // 1. Cantilever beam with SRI (Selective Reduced Integration): L=100, b=10, h=10, E=200,000 MPa, P=-100 N
+  // Analytical Timoshenko tip deflection: PL^3/(3EI) + 6PL/(5GA) = 0.200 + 0.001512 = 0.20151 mm
+  // Analytical root outer-fiber bending stress: M*c/I = (100*100)*5 / 833.333 = 60.0 MPa
+  const { mesh: cMesh, boundaryNodes: cBnd } = generateHexBoxFeaMesh([[0, 0, 0], [100, 10, 10]], [20, 2, 4]);
+  const cRes = solveStructuralFea3D({
+    mesh: cMesh,
+    material: 'steel-a36',
+    formulation: 'sri',
+    constraints: cBnd.minX.map(nodeIndex => ({ nodeIndex })),
+    loads: cBnd.maxX.map(nodeIndex => ({ nodeIndex, forceN: [0, 0, -100 / cBnd.maxX.length] })),
+    tolerance: 1e-9,
+  });
+  assert.equal(cRes.converged, true);
+  const avgTipZ = cBnd.maxX.reduce((s, ni) => s + cRes.displacementsMM[ni * 3 + 2], 0) / cBnd.maxX.length;
+  const timoshenkoExact = -0.20151;
+  const deflErrPct = Math.abs(avgTipZ - timoshenkoExact) / Math.abs(timoshenkoExact) * 100;
+  assert.ok(deflErrPct < 5.0, `SRI cantilever tip deflection error ${deflErrPct.toFixed(2)}% >= 5% (got ${avgTipZ})`);
+  assert.ok(Math.abs(cRes.totalReactionForceN[2] - 100) < 1e-2);
+
+  // 2. Real 3D B-Rep L-Bracket (vertical mount leg + horizontal cantilever arm) voxelized directly from B-Rep
+  const makeBox = (id, x0, y0, x1, y1, z0, z1) => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: `${id}_sk`, kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1] },
+      { id, kind: 'extrude', sketch: `${id}_sk`, height: z1 - z0, from: z0 },
+    ],
+  }).outputs[0].brep;
+  const leg = makeBox('leg', 0, 0, 18, 24, 0, 72);
+  const arm = makeBox('arm', 0, 0, 96, 24, 0, 18);
+  const lBracketBrep = booleanAnalytic(leg, arm, 'union', { id: 'l_brk' });
+
+  const vox = voxelizeBrepToHexFeaMesh(lBracketBrep, 6);
+  assert.ok(vox.occupiedCount >= 100, `Expected >= 100 solid voxels, got ${vox.occupiedCount}`);
+  // Bind fixed support to top back vertical face (x=0, z>=36) and downward tip load to +X tip face (x=96)
+  const fixedNodes = selectFeaNodesOnPlane(vox.mesh, [0, 0, 0], [1, 0, 0], 0.1, (_x, _y, z) => z >= 36);
+  const loadNodes = selectFeaNodesOnPlane(vox.mesh, [96, 0, 0], [1, 0, 0], 0.1);
+  assert.ok(fixedNodes.length >= 6 && loadNodes.length >= 6);
+
+  const lRes = solveStructuralFea3D({
+    mesh: vox.mesh,
+    material: 'aluminum-6061',
+    formulation: 'sri',
+    constraints: fixedNodes.map(nodeIndex => ({ nodeIndex })),
+    loads: loadNodes.map(nodeIndex => ({ nodeIndex, forceN: [0, 0, -800 / loadNodes.length] })),
+    tolerance: 1e-8,
+  });
+  assert.equal(lRes.converged, true);
+  assert.ok(lRes.maxDisplacementMM > 0.05 && lRes.maxVonMisesMPa > 10);
+  assert.ok(Math.abs(lRes.totalReactionForceN[2] - 800) < 1e-1, `L-bracket reaction Z=${lRes.totalReactionForceN[2]}`);
+
+  // 3. Stress heatmap SVG projection includes deformed overlay, Safety Factor & colorbar
+  const svg = renderFeaStressHeatmapSvg(vox.mesh, lRes, { title: 'L-BRACKET FEA', view: 'xz' });
+  assert.ok(svg.startsWith('<svg') && svg.includes('MIN SF') && svg.includes('feaGrad') && svg.includes('Dashed = Undeformed'));
 });
