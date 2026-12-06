@@ -955,6 +955,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
     w.__studioCameraBasis = () => { const c = camera.current, b = c.basis(); return { ...b, roll: c.roll, freeOrbit: c.freeOrbit, viewAngleLock: { ...c.viewAngleLock } }; };
     // (O10, for the flow: tracking on or off, and the last frame tracked in each display mode.)
     w.__studioFrameCost = (on?: boolean) => { if (on !== undefined) { frameCostOn.current = on; renderer.current?.trackFrameCost(on); requestRef.current(); } return renderer.current?.frameCosts() ?? {}; };
+    w.__studioTechnicalSectionStats = () => renderer.current?.technicalSectionStats?.() ?? null;
     w.__studioDirectAt = (p: Vec3) => { const q = screen(p); return renderer.current?.pickDirect?.(q[0], q[1], camera.current) ?? null; };
     w.__studioDirectSegments = (id: string) => {
       const item = uploadedDirect.current?.items.find(candidate => candidate.id === id && candidate.kind === 'curve');

@@ -442,7 +442,7 @@ export class Mesh {
   get capHatch(): CapHatch | null { return this._capHatch; }
   set capHatch(h: CapHatch | null) {
     const next = h ? hatchOf(h) : null, had = this._capHatch;
-    if (next === had || (next && had && next.angle === had.angle && next.spacing === had.spacing)) return;
+    if (next === had || (next && had && next.angle === had.angle && next.spacing === had.spacing && (next.pattern ?? 'single') === (had.pattern ?? 'single'))) return;
     this._capHatch = next; this.touch();
   }
   /**
@@ -514,7 +514,7 @@ export class Mesh {
     if (this.geometry.topology === 'lines') {
       const hiddenDash = m.lineHiddenDash === undefined ? m.lineDash : m.lineHiddenDash;
       f[o + 48] = (hiddenDash?.[0] ?? 0) * pixelRatio; f[o + 49] = (hiddenDash?.[1] ?? 0) * pixelRatio; f[o + 50] = 0; f[o + 51] = 0;
-    } else if (h) { const a = (h.angle * Math.PI) / 180; f[o + 48] = Math.cos(a); f[o + 49] = Math.sin(a); f[o + 50] = h.spacing; f[o + 51] = 1; } else f.fill(0, o + 48, o + 52);
+    } else if (h) { const a = (h.angle * Math.PI) / 180; f[o + 48] = Math.cos(a); f[o + 49] = Math.sin(a); f[o + 50] = h.spacing; f[o + 51] = h.pattern === 'double' ? 3 : h.pattern === 'cross' ? 2 : 1; } else f.fill(0, o + 48, o + 52);
     // (G15a: the finish — kind from 1, scale, strength, clearcoat; axis and the coat's roughness; origin and the oil film.
     // Surfaces only; zeros otherwise.)
     const fin = m.finish, surface = this.geometry.topology === 'triangles';
@@ -529,11 +529,15 @@ export class Mesh {
   }
 }
 
-/** Hatch lines on a cap (G19.3): `angle` in degrees in the cap plane (capHatchAxes), `spacing` in world units (> 0). */
-export interface CapHatch { angle: number; spacing: number }
+/** ISO 128 cap hatch pattern: single diagonal (steel/general), cross-hatch (polymer), or double-line (alloy). */
+export type CapHatchPattern = 'single' | 'cross' | 'double';
+/** Hatch lines on a cap (G19.3): `angle` in degrees in the cap plane (capHatchAxes), `spacing` in world units (> 0), optional ISO 128 `pattern`. */
+export interface CapHatch { angle: number; spacing: number; pattern?: CapHatchPattern }
 /** @internal (R2c: used by the viewer too.) */
 export function hatchOf(h: CapHatch): CapHatch | null {
-  return Number.isFinite(h.angle) && Number.isFinite(h.spacing) && h.spacing > 0 ? { angle: h.angle, spacing: h.spacing } : null;
+  if (!Number.isFinite(h.angle) || !Number.isFinite(h.spacing) || !(h.spacing > 0)) return null;
+  const pattern: CapHatchPattern | undefined = h.pattern === 'cross' || h.pattern === 'double' ? h.pattern : h.pattern === 'single' ? 'single' : undefined;
+  return pattern ? { angle: h.angle, spacing: h.spacing, pattern } : { angle: h.angle, spacing: h.spacing };
 }
 
 /** @internal (R2c: used by the viewer too.) */

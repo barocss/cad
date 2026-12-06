@@ -316,8 +316,12 @@ export {
   extractSilhouetteCreaseWGSL,
   extractSilhouetteCreaseEdges,
   benchmarkTechnicalAssemblyExtraction,
+  selectPartIsoHatch,
+  evaluateCapHatchCoverage,
   type TechnicalEdgeAdjacency,
   type ExtractedTechnicalEdge,
+  type PartIsoHatchPattern,
+  type PartIsoHatchStyle,
 } from './material/technical-shading-wgsl.js';
 /** @deprecated Use `@barocss/gpu/experimental` instead. */
 export * as computeExperimental from './compute/index.js';

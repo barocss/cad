@@ -598,11 +598,16 @@ fn hatchAcross(n0: vec3f, c: f32, s: f32) -> vec3f {
 /** A cap's colour (lit, hatched; rgb) and its depth (w) at a back face's fragment — discarded where it is no cap. */
 fn capShade(in: VOut, sample: u32) -> vec4f {
   let q = capPoint(in.world);
-  // (The hatch's coordinate and its change per pixel — across the lines, so a line is 1 pixel wide at any angle —
-  // before any fragment is discarded.)
-  let across = hatchAcross(frame.clips[u32(max(q.w - 0.5, 0.0))].xyz, object.hatch.x, object.hatch.y);
-  let h = dot(q.xyz, across) / max(object.hatch.z, 1e-12);
+  // (The hatch's coordinates and derivatives per pixel — across primary and orthogonal ISO 128 axes, so lines stay
+  // 1 CSS pixel wide and band-limited without moiré at any zoom — computed before any fragment is discarded.)
+  let planeN = frame.clips[u32(max(q.w - 0.5, 0.0))].xyz;
+  let across = hatchAcross(planeN, object.hatch.x, object.hatch.y);
+  let along = cross(normalize(planeN), across);
+  let spacing = max(object.hatch.z, 1e-12);
+  let h = dot(q.xyz, across) / spacing;
   let hw = length(vec2f(dpdx(h), dpdy(h)));
+  let h2 = dot(q.xyz, along) / spacing;
+  let hw2 = length(vec2f(dpdx(h2), dpdy(h2)));
   if (!${capSamples ? 'capFirstSample(in.clip, in.key, sample)' : 'capFirst(in.clip)'}) { discard; }
   let z = capDepth(q);
   if (z < 0.0) { discard; }
@@ -610,10 +615,29 @@ fn capShade(in: VOut, sample: u32) -> vec4f {
   let base = select(frame.clipColor.rgb, object.cap.rgb * object.color.rgb, object.cap.w > 0.5);
   var c = base;
   if (object.params.w < 0.5) { c = shade(q.xyz, n, base, object.params.x, object.params.y, 0.0, (object.pick.z & 1u) == 1u); }
-  // (Lines 1 CSS pixel wide, antialiased: the cap's colour × 0.45 on them.)
+  // (ISO 128 per-part cap hatching: 1=single, 2=cross, 3=double; 1 CSS px antialiased with Nyquist anti-moiré fade.)
   if (object.hatch.w > 0.5) {
-    let d = abs(fract(h + 0.5) - 0.5) / max(hw, 1e-12);
-    c = c * (1.0 - 0.55 * clamp(0.5 * frame.viewport.z + 0.5 - d, 0.0, 1.0));
+    let linePx = frame.viewport.z;
+    let d1 = abs(fract(h + 0.5) - 0.5) / max(hw, 1e-12);
+    let raw1 = clamp(0.5 * linePx + 0.5 - d1, 0.0, 1.0);
+    let avg1 = clamp(linePx * hw, 0.0, 0.55);
+    let fade1 = 1.0 - smoothstep(0.28, 0.55, hw);
+    var cov = mix(avg1, raw1, fade1);
+    if (object.hatch.w > 2.5) {
+      let dPair = abs(fract(h + 0.78) - 0.5) / max(hw, 1e-12);
+      let rawPair = clamp(0.5 * linePx + 0.5 - dPair, 0.0, 1.0);
+      let avgPair = clamp(2.0 * linePx * hw, 0.0, 0.65);
+      let fadePair = 1.0 - smoothstep(0.20, 0.42, hw);
+      cov = mix(avgPair, max(raw1, rawPair), fadePair);
+    } else if (object.hatch.w > 1.5) {
+      let d2 = abs(fract(h2 + 0.5) - 0.5) / max(hw2, 1e-12);
+      let raw2 = clamp(0.5 * linePx + 0.5 - d2, 0.0, 1.0);
+      let avg2 = clamp(linePx * hw2, 0.0, 0.55);
+      let fade2 = 1.0 - smoothstep(0.28, 0.55, hw2);
+      let cov2 = mix(avg2, raw2, fade2);
+      cov = 1.0 - (1.0 - cov) * (1.0 - cov2);
+    }
+    c = c * (1.0 - 0.55 * cov);
   }
   return vec4f(c, z);
 }

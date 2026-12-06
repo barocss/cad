@@ -10,7 +10,7 @@ import { createViewportRecovery, type ViewportRecoveryNotice } from './viewportR
 import { instanceBodyLit, instanceLit, parseInstanceSelection, type ParsedInstanceSelection } from './instanceSelection';
 import { ACCENT, EDGE_OPACITY, FADED, GHOST_OPACITY, HIDDEN_DASH, HIDDEN_LINE_SHARE, HOVERED_EDGE_WIDTH, ISOLATION_WIREFRAME_EDGE_OPACITY, PICKED_EDGE_WIDTH, SELECT_MIX, SELECTION_MIX, SELECTION_HOVER_MIX, SELECTION_EDGE_WIDTH, SELECTION_OUTLINE_WIDTH, edgeStateOf, faceStateOf, showsRearEdges } from './displayPolicy';
 import { clipBox, createViewer, invert, multiply, rotation, studioEnvironment, translation, type Geometry, type ImageTexture, type Light, type Mesh, type ShaderMaterial, type SurfaceAnalysisOptions, type Viewer } from '@barocss/gpu/viewer';
-import { TECHNICAL_GOOCH_SURFACE_SHADER } from '@barocss/gpu';
+import { TECHNICAL_GOOCH_SURFACE_SHADER, selectPartIsoHatch } from '@barocss/gpu';
 import { analysisKeyOf, overhang, surfaceAnalysisOptionsOf, type Analysis } from './analysis';
 import { BASE } from '@barocss/cad-model/assembly/mates';
 import { faceRuns, paintFaces, type FaceRuns, type Painted } from './facePaint';
@@ -96,7 +96,7 @@ import {
   type ViewRenderer,
   type ViewState,
 } from './viewportSceneShared';
-import { hatchAngle, isValidSectionClip } from './sectionView';
+import { isValidSectionClip } from './sectionView';
 import { bodyLooksOf, faceColorsOfMesh, type InstanceRenderLook } from './instanceLook';
 import type { ScalarMap } from './scalarMaps';
 import type { ProposalOverlay } from '../engine/client';
@@ -757,10 +757,10 @@ export class GpuRenderer implements ViewRenderer {
       if (b.points) { b.points.clipped = bodies; cut.add(b.points); }
       for (let i = 0; i < b.highlights.length; i++) { const h = b.highlights[i]; h.clipped = bodies; cut.add(h); }
     }
-    // (G19.3: each surface's cap hatched at its angle by its turn — the bodies', then the placed parts'.)
+    // (G19.3 / #1667: each surface's cap hatched with distinct per-part ISO 128 angle, pattern & spacing by turn.)
     let turn = 0;
     for (const b of this.bodies) {
-      const capHatch = spacing > 0 && bodies ? { angle: hatchAngle(turn), spacing } : null;
+      const capHatch = spacing > 0 && bodies ? selectPartIsoHatch(turn, spacing) : null;
       b.surface.cap = true; b.surface.capHatch = capHatch;
       if (b.analysisSurface) { b.analysisSurface.cap = true; b.analysisSurface.capHatch = capHatch; }
       turn++;
@@ -770,7 +770,7 @@ export class GpuRenderer implements ViewRenderer {
       for (let i = 0; i < it.surfaces.length; i++) {
         const m = it.surfaces[i];
         m.clipped = clipped; cut.add(m);
-        m.cap = clipped; m.capHatch = spacing > 0 && clipped ? { angle: hatchAngle(turn), spacing } : null; turn++;
+        m.cap = clipped; m.capHatch = spacing > 0 && clipped ? selectPartIsoHatch(turn, spacing) : null; turn++;
       }
       for (let i = 0; i < it.edges.length; i++) { const m = it.edges[i]; m.clipped = clipped; cut.add(m); }
       if (it.threads) { it.threads.clipped = clipped; cut.add(it.threads); }
@@ -1150,6 +1150,49 @@ export class GpuRenderer implements ViewRenderer {
     for (const it of this.instances) for (const m of it.surfaces) shown.push(this.tally.recordOf(m));
     return this.tally.report('webgpu', shown);
   }
+  /** #1667: read-only live WebGPU technical shading, per-part ISO cap hatching, and GPU silhouette state. */
+  technicalSectionStats() {
+    const distinctMap = new Map<string, { angle: number; spacing: number; pattern: string }>();
+    let hatchedCapCount = 0;
+    let technicalInstancesActive = 0;
+    const recordHatch = (m: Mesh) => {
+      if (!m.cap || !m.capHatch || !m.clipped) return;
+      hatchedCapCount++;
+      const pat = m.capHatch.pattern ?? 'single';
+      const key = `${m.capHatch.angle}|${m.capHatch.spacing.toFixed(4)}|${pat}`;
+      if (!distinctMap.has(key)) distinctMap.set(key, { angle: m.capHatch.angle, spacing: m.capHatch.spacing, pattern: pat });
+    };
+    for (const b of this.bodies) recordHatch(b.surface);
+    for (const it of this.instances) {
+      for (const m of it.surfaces) {
+        recordHatch(m);
+        if (m.material.shader === TECHNICAL_GOOCH_SURFACE_SHADER) technicalInstancesActive++;
+      }
+    }
+    let gpuSilhouetteMeshCount = 0;
+    let gpuSilhouetteClippedCount = 0;
+    if (this.silhouettes) {
+      for (const entry of this.silhouettes.values()) {
+        if (!entry.line || !entry.line.visible) continue;
+        gpuSilhouetteMeshCount++;
+        if (entry.line.clipped) gpuSilhouetteClippedCount++;
+      }
+    }
+    const s = this.viewer.stats;
+    return {
+      backend: 'webgpu' as const,
+      displayMode: this.displayMode.effective,
+      clipActive: !!this.clip && this.clip.planes.length > 0,
+      clipPlanesCount: this.clip?.planes.length ?? 0,
+      partCount: this.bodies.length + this.instances.length,
+      technicalInstancesActive,
+      hatchedCapCount,
+      distinctHatchStyles: Array.from(distinctMap.values()),
+      gpuSilhouetteMeshCount,
+      gpuSilhouetteClippedCount,
+      viewerStats: { cpuTime: s.cpuTime, drawCalls: s.drawCalls, triangles: s.triangles, deviceLosses: s.deviceLosses },
+    };
+  }
   /** A body's surface with its silhouette, edges and highlight counted under its record. */
   private countMeshes(r: CostRecord, surface: Mesh, other: Mesh | null, highlights: readonly Mesh[] = []): void {
     const T = this.tally, costs = this.viewer.meshCosts();
@@ -1243,7 +1286,7 @@ export class GpuRenderer implements ViewRenderer {
     if (entry.line) place(entry.line, surface.transform);
     const edge = this.theme.edge;
     if (entry.line && (entry.mode !== mode || entry.opacity !== opacity || entry.edgeR !== edge[0] || entry.edgeG !== edge[1] || entry.edgeB !== edge[2] || entry.clipped !== surface.clipped)) {
-      entry.line.material = { color: edge, opacity, lineOver: mode === 'wireframe', lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
+      entry.line.material = { color: edge, opacity, lineWidth: mode === 'technical' ? 1.8 : 1.2, lineOver: mode === 'wireframe', lineHidden: mode === 'hidden-lines-dashed' ? HIDDEN_LINE_SHARE : 0, lineHiddenDash: mode === 'hidden-lines-dashed' ? HIDDEN_DASH : null };
       entry.mode = mode;
       entry.opacity = opacity;
       entry.edgeR = edge[0];
@@ -1792,7 +1835,10 @@ export class GpuRenderer implements ViewRenderer {
         const baseOpacity = customOpacity !== undefined
           ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))
           : ghost ? Math.min(GHOST_OPACITY, lookOpacity) : lookOpacity;
-        m.material = look ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: dm && !shared ? this.mapFor(m.geometry, dm, look, tiles) : null, alphaCutoff: look.cutout ?? 0, ...finishOf(look, dm?.positions ?? null) }
+        const isTechnical = mode === 'technical' && !this.analysis;
+        m.material = isTechnical
+          ? { color: '#ffffff', metallic: 0, roughness: 0.85, opacity: baseOpacity, shader: TECHNICAL_GOOCH_SURFACE_SHADER, unlit: true, map: null, alphaCutoff: 0, ...finishOf(null, null) }
+          : look ? { color: look.color, metallic: look.metallic, roughness: look.roughness, opacity: baseOpacity, shader: this.shaderOf(look.shader), doubleSided: !!look.twoSided, map: dm && !shared ? this.mapFor(m.geometry, dm, look, tiles) : null, alphaCutoff: look.cutout ?? 0, ...finishOf(look, dm?.positions ?? null) }
           : { color: '#ffffff', metallic: 0, roughness: 0.62, opacity: baseOpacity, shader: this.analysis, unlit: !!this.analysis, map: null, alphaCutoff: 0, ...finishOf(null, null) };
         // X-ray changes appearance only; picks retain the original material's transparency policy.
         m.pickTransparent = fadeContext || ghost || baseOpacity < 1;
