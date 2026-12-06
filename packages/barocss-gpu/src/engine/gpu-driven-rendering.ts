@@ -1170,3 +1170,113 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 }
+
+// --- Phase 2 (#1549): Screen-Space Error NURBS Meshlet LOD & Large Assembly Benchmark ---
+
+export interface NurbsMeshletPatchInput {
+  readonly center: readonly [number, number, number];
+  readonly spanMM: number;
+  readonly maxCurvaturePerMM: number;
+}
+
+export interface NurbsMeshletLodDecision {
+  readonly patchIndex: number;
+  readonly screenErrorPx: number;
+  readonly tessLevel: number;
+  readonly triangleCount: number;
+  readonly lodTier: 0 | 1 | 2 | 3;
+}
+
+/**
+ * Evaluates screen-space chord error `e_px = (k_max * L^2 * focalPx) / (8 * dist)` for each NURBS
+ * meshlet patch and assigns an adaptive tessellation subdivision level `[4..64]` and LOD tier.
+ */
+export function computeNurbsMeshletLod(
+  patches: readonly NurbsMeshletPatchInput[],
+  eyePos: readonly [number, number, number],
+  viewportHeightPx: number,
+  fovYDeg = 45,
+  targetErrorPx = 0.75,
+): NurbsMeshletLodDecision[] {
+  const focalPx = (0.5 * viewportHeightPx) / Math.tan((fovYDeg * Math.PI) / 360);
+  const out: NurbsMeshletLodDecision[] = new Array(patches.length);
+  const safeErr = Math.max(0.1, targetErrorPx);
+  for (let i = 0; i < patches.length; i++) {
+    const p = patches[i];
+    const dist = Math.max(1e-3, Math.hypot(p.center[0] - eyePos[0], p.center[1] - eyePos[1], p.center[2] - eyePos[2]));
+    const chordErrPx = (Math.max(1e-4, p.maxCurvaturePerMM) * p.spanMM * p.spanMM * focalPx) / (8 * dist);
+    const rawLevel = Math.ceil(Math.sqrt(chordErrPx / safeErr));
+    const tessLevel = Math.max(4, Math.min(64, rawLevel));
+    const lodTier: 0 | 1 | 2 | 3 = tessLevel >= 32 ? 0 : tessLevel >= 16 ? 1 : tessLevel >= 8 ? 2 : 3;
+    out[i] = {
+      patchIndex: i,
+      screenErrorPx: chordErrPx,
+      tessLevel,
+      triangleCount: 2 * tessLevel * tessLevel,
+      lodTier,
+    };
+  }
+  return out;
+}
+
+/** Benchmarks GPU-driven frustum culling + NURBS meshlet LOD across a large assembly (default 5,000 instances). */
+export function benchmarkLargeAssemblyGpuDrivenLod(
+  instanceCount = 5000,
+): {
+  readonly instanceCount: number;
+  readonly visibleInstances: number;
+  readonly drawCallBatches: number;
+  readonly totalMeshletTriangles: number;
+  readonly elapsedMs: number;
+} {
+  const batchCount = 25;
+  const batches: GpuIndirectDrawTemplate[] = Array.from({ length: batchCount }, (_, b) => ({
+    batchId: `batch_${b}`,
+    indexCount: 360,
+    firstIndex: b * 360,
+    baseVertex: 0,
+    maxInstances: Math.ceil(instanceCount / batchCount),
+  }));
+  const instances: GpuDrivenInstanceInput[] = new Array(instanceCount);
+  const patches: NurbsMeshletPatchInput[] = new Array(instanceCount);
+  const grid = Math.ceil(Math.cbrt(instanceCount));
+  for (let i = 0; i < instanceCount; i++) {
+    const gx = (i % grid) * 25;
+    const gy = (Math.floor(i / grid) % grid) * 25;
+    const gz = Math.floor(i / (grid * grid)) * 25;
+    instances[i] = {
+      instanceId: `inst_${i}`,
+      batchIndex: i % batchCount,
+      bounds: [gx - 5, gy - 5, gz - 5, gx + 5, gy + 5, gz + 5],
+      flags: 1,
+    };
+    patches[i] = {
+      center: [gx, gy, gz],
+      spanMM: 10,
+      maxCurvaturePerMM: 0.08 + (i % 5) * 0.02,
+    };
+  }
+  const viewProj = [
+    0.005, 0, 0, 0,
+    0, 0.005, 0, 0,
+    0, 0, -0.002, 0,
+    -0.5, -0.5, 0.5, 1,
+  ];
+  const t0 = performance.now();
+  const cull = executeGpuDrivenCullPass(batches, instances, {
+    viewProj,
+    viewportWidth: 1920,
+    viewportHeight: 1080,
+  }, { minScreenPixels: 1.5 });
+  const lods = computeNurbsMeshletLod(patches, [100, 100, 400], 1080, 45, 0.75);
+  let totalMeshletTriangles = 0;
+  for (let i = 0; i < lods.length; i++) totalMeshletTriangles += lods[i].triangleCount;
+  const elapsedMs = performance.now() - t0;
+  return {
+    instanceCount,
+    visibleInstances: cull.stats.visibleInstances,
+    drawCallBatches: cull.stats.activeBatchCount,
+    totalMeshletTriangles,
+    elapsedMs,
+  };
+}
