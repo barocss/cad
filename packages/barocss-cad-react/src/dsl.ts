@@ -94,6 +94,20 @@ export {
   evaluateCadElement,
 } from './dsl-compiler.js';
 export type { CadDslErrorCode } from './dsl-compiler.js';
+export {
+  inferCadParameterUnit,
+  deriveCadParameterBounds,
+  deriveCadParameterDefinitions,
+  extractDslParameters,
+  bindDslParameters,
+  serializeDslParametersSnippet,
+} from './dsl-binding.js';
+export type {
+  DerivedParameterBounds,
+  ExtractedDslParameters,
+  BoundDslParametersResult,
+  SerializeDslParametersOptions,
+} from './dsl-binding.js';
 export { param, isParam } from '@barocss/cad/api';
 export type {
   Param,
