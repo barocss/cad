@@ -1234,6 +1234,16 @@ export {
   type BrepToSubdOptions,
   type BrepToSubdResult,
   type BridgeDeviationReport,
+  enforceSubdCageSymmetry,
+  applySubdSculptBrush,
+  createSubdParametricSession,
+  type SymmetryPlaneSpec,
+  type SubdSculptBrushMode,
+  type SubdSculptBrushSpec,
+  type SubdSculptResult,
+  type SubdTnpFaceMapping,
+  type SubdParametricUpdate,
+  type SubdParametricSession,
 } from './features/subd-nurbs-bridge.js';
 
 export {

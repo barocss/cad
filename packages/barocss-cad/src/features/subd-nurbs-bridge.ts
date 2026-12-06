@@ -1000,3 +1000,398 @@ export function analyzeSubdNurbsBridge(
     toleranceMM,
   };
 }
+
+// ---- 5. Phase 2: Symmetry Plane Lock, Sculpting Brushes & Live TNP v3 Parametric Session ----
+
+export interface SymmetryPlaneSpec {
+  /** Axis-aligned symmetry plane ('x' => X=offset, 'y' => Y=offset, 'z' => Z=offset). */
+  readonly axis?: 'x' | 'y' | 'z';
+  readonly offsetMM?: number;
+  /** Optional general plane origin & unit normal (overrides `axis` when provided). */
+  readonly origin?: Point;
+  readonly normal?: Point;
+  /** Vertices within this distance of the symmetry plane snap exactly onto the plane (default: 0.25 mm). */
+  readonly seamSnapMM?: number;
+  /** Mirror-vertex pairing tolerance in mm (default: 0.5 mm). */
+  readonly mirrorToleranceMM?: number;
+}
+
+export type SubdSculptBrushMode = 'grab' | 'inflate' | 'smooth' | 'flatten' | 'crease';
+
+export interface SubdSculptBrushSpec {
+  readonly mode: SubdSculptBrushMode;
+  readonly center: Point;
+  readonly radiusMM: number;
+  /** Brush strength in [0, 1] (default: 0.5). */
+  readonly strength?: number;
+  /** Displacement vector in mm for `'grab'` mode (or target plane normal for `'flatten'`). */
+  readonly delta?: Point;
+  /** Target crease sharpness for `'crease'` mode (default: 2.0). */
+  readonly creaseSharpness?: number;
+  /** Optional symmetry plane lock applied to the sculpted stroke. */
+  readonly symmetry?: SymmetryPlaneSpec;
+}
+
+export interface SubdSculptResult {
+  readonly cage: SemiSharpSubdCage;
+  readonly affectedVertexIndices: readonly number[];
+  readonly mirroredVertexIndices: readonly number[];
+  readonly maxDisplacementMM: number;
+}
+
+export interface SubdTnpFaceMapping {
+  readonly cageFaceIndex: number;
+  readonly stableTnpId: string;
+  readonly brepFaceIds: readonly string[];
+  readonly previousBrepFaceIds: readonly string[];
+}
+
+export interface SubdParametricUpdate {
+  readonly revision: number;
+  readonly cage: SemiSharpSubdCage;
+  readonly result: SubdToNurbsBridgeResult;
+  readonly tnpMappings: readonly SubdTnpFaceMapping[];
+  readonly resolvedRatio: number;
+  readonly elapsedMs: number;
+  readonly withinInteractiveBudget: boolean;
+}
+
+export interface SubdParametricSession {
+  readonly revision: number;
+  readonly cage: SemiSharpSubdCage;
+  readonly latest: SubdParametricUpdate;
+  /** Resolve a stable SubD TNP ID (e.g. `subd.face.0`) to its current B-Rep face IDs. */
+  resolveFace(stableTnpId: string): readonly string[];
+  /** Update the control cage and propagate TNP v3 face provenance to the rebuilt NURBS B-Rep. */
+  updateCage(nextCage: SemiSharpSubdCage): SubdParametricUpdate;
+  /** Apply an interactive sculpting brush (with optional symmetry lock) and rebuild NURBS + TNP v3. */
+  applyBrush(brush: SubdSculptBrushSpec): { readonly sculpt: SubdSculptResult; readonly update: SubdParametricUpdate };
+}
+
+function resolveSymmetryPlane(spec: SymmetryPlaneSpec): { origin: Point; normal: Point; seamSnap: number; mirrorTol: number } {
+  const seamSnap = spec.seamSnapMM ?? 0.25;
+  const mirrorTol = spec.mirrorToleranceMM ?? 0.5;
+  if (spec.origin && spec.normal) {
+    const nLen = Math.hypot(spec.normal[0], spec.normal[1], spec.normal[2]) || 1;
+    return {
+      origin: [spec.origin[0], spec.origin[1], spec.origin[2]],
+      normal: [spec.normal[0] / nLen, spec.normal[1] / nLen, spec.normal[2] / nLen],
+      seamSnap,
+      mirrorTol,
+    };
+  }
+  const axis = spec.axis ?? 'x';
+  const offset = spec.offsetMM ?? 0;
+  if (axis === 'y') return { origin: [0, offset, 0], normal: [0, 1, 0], seamSnap, mirrorTol };
+  if (axis === 'z') return { origin: [0, 0, offset], normal: [0, 0, 1], seamSnap, mirrorTol };
+  return { origin: [offset, 0, 0], normal: [1, 0, 0], seamSnap, mirrorTol };
+}
+
+function reflectPointAcrossPlane(p: Point, origin: Point, normal: Point): Point {
+  const d = (p[0] - origin[0]) * normal[0] + (p[1] - origin[1]) * normal[1] + (p[2] - origin[2]) * normal[2];
+  return [p[0] - 2 * d * normal[0], p[1] - 2 * d * normal[1], p[2] - 2 * d * normal[2]];
+}
+
+function projectPointOntoPlane(p: Point, origin: Point, normal: Point): Point {
+  const d = (p[0] - origin[0]) * normal[0] + (p[1] - origin[1]) * normal[1] + (p[2] - origin[2]) * normal[2];
+  return [p[0] - d * normal[0], p[1] - d * normal[1], p[2] - d * normal[2]];
+}
+
+/**
+ * Enforces mirror symmetry across `symmetry` on a SubD control cage:
+ * - Snaps seam vertices within `seamSnapMM` onto the symmetry plane.
+ * - Pairs vertices on the positive half-space with their mirror counterparts on the negative
+ *   half-space and symmetrizes their positions.
+ */
+export function enforceSubdCageSymmetry(
+  cage: SemiSharpSubdCage,
+  symmetry: SymmetryPlaneSpec,
+): { readonly cage: SemiSharpSubdCage; readonly snappedVertices: number; readonly pairedVertices: number } {
+  const { origin, normal, seamSnap, mirrorTol } = resolveSymmetryPlane(symmetry);
+  const nextPos = new Float64Array(cage.positions);
+  const vCount = Math.floor(nextPos.length / 3);
+  let snappedVertices = 0;
+  let pairedVertices = 0;
+
+  const side = new Int8Array(vCount);
+  for (let i = 0; i < vCount; i++) {
+    const p = getPt(nextPos, i);
+    const signed = (p[0] - origin[0]) * normal[0] + (p[1] - origin[1]) * normal[1] + (p[2] - origin[2]) * normal[2];
+    if (Math.abs(signed) <= seamSnap) {
+      const snapped = projectPointOntoPlane(p, origin, normal);
+      nextPos[3 * i] = snapped[0];
+      nextPos[3 * i + 1] = snapped[1];
+      nextPos[3 * i + 2] = snapped[2];
+      side[i] = 0;
+      snappedVertices++;
+    } else {
+      side[i] = signed > 0 ? 1 : -1;
+    }
+  }
+
+  for (let i = 0; i < vCount; i++) {
+    if (side[i] !== 1) continue;
+    const p = getPt(nextPos, i);
+    const mirrored = reflectPointAcrossPlane(p, origin, normal);
+    let bestJ = -1;
+    let bestD = mirrorTol;
+    for (let j = 0; j < vCount; j++) {
+      if (side[j] !== -1) continue;
+      const q = getPt(nextPos, j);
+      const d = Math.hypot(q[0] - mirrored[0], q[1] - mirrored[1], q[2] - mirrored[2]);
+      if (d <= bestD) {
+        bestD = d;
+        bestJ = j;
+      }
+    }
+    if (bestJ >= 0) {
+      nextPos[3 * bestJ] = mirrored[0];
+      nextPos[3 * bestJ + 1] = mirrored[1];
+      nextPos[3 * bestJ + 2] = mirrored[2];
+      pairedVertices++;
+    }
+  }
+
+  return {
+    cage: { ...cage, positions: Array.from(nextPos) },
+    snappedVertices,
+    pairedVertices,
+  };
+}
+
+/**
+ * Applies an interactive sculpting brush (`grab`, `inflate`, `smooth`, `flatten`, `crease`)
+ * to a SubD control cage with smooth cubic falloff and optional symmetry plane lock.
+ */
+export function applySubdSculptBrush(
+  cage: SemiSharpSubdCage,
+  brush: SubdSculptBrushSpec,
+): SubdSculptResult {
+  const radius = Math.max(1e-6, brush.radiusMM);
+  const strength = Math.max(0, Math.min(1, brush.strength ?? 0.5));
+  const vCount = Math.floor(cage.positions.length / 3);
+  const nextPos = new Float64Array(cage.positions);
+  const affected: number[] = [];
+  const mirrored: number[] = [];
+
+  // Compute vertex normals and 1-ring neighbors for inflate / smooth brushes.
+  const vNorm = new Float64Array(vCount * 3);
+  const neighbors: Set<number>[] = Array.from({ length: vCount }, () => new Set<number>());
+  for (const face of cage.faces) {
+    const fn = faceNewellNormal(cage.positions, face);
+    for (let k = 0; k < face.length; k++) {
+      const a = face[k];
+      const b = face[(k + 1) % face.length];
+      neighbors[a].add(b);
+      neighbors[b].add(a);
+      vNorm[3 * a] += fn[0];
+      vNorm[3 * a + 1] += fn[1];
+      vNorm[3 * a + 2] += fn[2];
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    const l = Math.hypot(vNorm[3 * i], vNorm[3 * i + 1], vNorm[3 * i + 2]) || 1;
+    vNorm[3 * i] /= l;
+    vNorm[3 * i + 1] /= l;
+    vNorm[3 * i + 2] /= l;
+  }
+
+  let nextWeightedCreases = cage.weightedCreases ? [...cage.weightedCreases] : [];
+  let maxDisp = 0;
+
+  const applyStrokeAt = (center: Point, deltaVec: Point | undefined, targetList: number[]) => {
+    if (brush.mode === 'crease') {
+      const sharp = Math.max(0, Math.min(INFINITE_SHARPNESS, brush.creaseSharpness ?? 2));
+      const seen = new Set<string>();
+      for (const face of cage.faces) {
+        for (let k = 0; k < face.length; k++) {
+          const a = face[k];
+          const b = face[(k + 1) % face.length];
+          const key = edgeKey(a, b);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const pa = getPt(cage.positions, a);
+          const pb = getPt(cage.positions, b);
+          const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
+          const d = Math.hypot(mid[0] - center[0], mid[1] - center[1], mid[2] - center[2]);
+          if (d <= radius) {
+            const w = (1 - (d / radius) ** 2) ** 2 * strength;
+            const existingIdx = nextWeightedCreases.findIndex(c => edgeKey(c.edge[0], c.edge[1]) === key);
+            const nextSharp = Math.min(INFINITE_SHARPNESS, sharp * w + (existingIdx >= 0 ? nextWeightedCreases[existingIdx].sharpness : 0));
+            if (existingIdx >= 0) nextWeightedCreases[existingIdx] = { edge: [a, b], sharpness: nextSharp };
+            else nextWeightedCreases.push({ edge: [a, b], sharpness: nextSharp });
+            if (!targetList.includes(a)) targetList.push(a);
+            if (!targetList.includes(b)) targetList.push(b);
+          }
+        }
+      }
+      return;
+    }
+
+    const flatN = deltaVec
+      ? (() => {
+          const l = Math.hypot(deltaVec[0], deltaVec[1], deltaVec[2]) || 1;
+          return [deltaVec[0] / l, deltaVec[1] / l, deltaVec[2] / l] as Point;
+        })()
+      : ([0, 0, 1] as Point);
+
+    for (let i = 0; i < vCount; i++) {
+      const p = getPt(cage.positions, i);
+      const d = Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]);
+      if (d > radius) continue;
+      const t = d / radius;
+      const w = (1 - t * t) ** 2 * strength;
+      if (w <= 1e-9) continue;
+
+      let dx = 0;
+      let dy = 0;
+      let dz = 0;
+      if (brush.mode === 'grab' && deltaVec) {
+        dx = deltaVec[0] * w;
+        dy = deltaVec[1] * w;
+        dz = deltaVec[2] * w;
+      } else if (brush.mode === 'inflate') {
+        const mag = radius * 0.25 * w;
+        dx = vNorm[3 * i] * mag;
+        dy = vNorm[3 * i + 1] * mag;
+        dz = vNorm[3 * i + 2] * mag;
+      } else if (brush.mode === 'smooth' && neighbors[i].size > 0) {
+        let ax = 0, ay = 0, az = 0;
+        for (const nb of neighbors[i]) {
+          const q = getPt(cage.positions, nb);
+          ax += q[0]; ay += q[1]; az += q[2];
+        }
+        const inv = 1 / neighbors[i].size;
+        dx = (ax * inv - p[0]) * w;
+        dy = (ay * inv - p[1]) * w;
+        dz = (az * inv - p[2]) * w;
+      } else if (brush.mode === 'flatten') {
+        const signed = (p[0] - center[0]) * flatN[0] + (p[1] - center[1]) * flatN[1] + (p[2] - center[2]) * flatN[2];
+        dx = -signed * flatN[0] * w;
+        dy = -signed * flatN[1] * w;
+        dz = -signed * flatN[2] * w;
+      }
+
+      nextPos[3 * i] += dx;
+      nextPos[3 * i + 1] += dy;
+      nextPos[3 * i + 2] += dz;
+      maxDisp = Math.max(maxDisp, Math.hypot(dx, dy, dz));
+      if (!targetList.includes(i)) targetList.push(i);
+    }
+  };
+
+  applyStrokeAt(brush.center, brush.delta, affected);
+
+  if (brush.symmetry) {
+    const { origin, normal, seamSnap } = resolveSymmetryPlane(brush.symmetry);
+    const centerDist = Math.abs(
+      (brush.center[0] - origin[0]) * normal[0]
+      + (brush.center[1] - origin[1]) * normal[1]
+      + (brush.center[2] - origin[2]) * normal[2],
+    );
+    if (centerDist > seamSnap) {
+      const mCenter = reflectPointAcrossPlane(brush.center, origin, normal);
+      const mDelta = brush.delta
+        ? reflectPointAcrossPlane([origin[0] + brush.delta[0], origin[1] + brush.delta[1], origin[2] + brush.delta[2]], origin, normal)
+        : undefined;
+      const mDeltaVec: Point | undefined = mDelta
+        ? [mDelta[0] - origin[0], mDelta[1] - origin[1], mDelta[2] - origin[2]]
+        : undefined;
+      applyStrokeAt(mCenter, mDeltaVec, mirrored);
+    }
+    // Keep seam vertices pinned on the symmetry plane after displacement.
+    for (let i = 0; i < vCount; i++) {
+      const p0 = getPt(cage.positions, i);
+      const s0 = (p0[0] - origin[0]) * normal[0] + (p0[1] - origin[1]) * normal[1] + (p0[2] - origin[2]) * normal[2];
+      if (Math.abs(s0) <= seamSnap) {
+        const snapped = projectPointOntoPlane(getPt(nextPos, i), origin, normal);
+        nextPos[3 * i] = snapped[0];
+        nextPos[3 * i + 1] = snapped[1];
+        nextPos[3 * i + 2] = snapped[2];
+      }
+    }
+  }
+
+  return {
+    cage: {
+      ...cage,
+      positions: Array.from(nextPos),
+      ...(nextWeightedCreases.length ? { weightedCreases: nextWeightedCreases } : {}),
+    },
+    affectedVertexIndices: affected,
+    mirroredVertexIndices: mirrored,
+    maxDisplacementMM: maxDisp,
+  };
+}
+
+/**
+ * Creates a live SubD ↔ NURBS parametric session with persistent TNP v3 face provenance.
+ * Every control-cage edit or sculpting stroke rebuilds the exact NURBS B-Rep and propagates
+ * stable `subd.face.<k>` IDs to downstream parametric features (`extrude`/`fillet`/`shell`)
+ * within the `< 300 ms` interactive rebuild budget.
+ */
+export function createSubdParametricSession(
+  initialCage: SemiSharpSubdCage,
+  options: SubdToNurbsBridgeOptions & { readonly interactiveBudgetMs?: number } = {},
+): SubdParametricSession {
+  const budgetMs = options.interactiveBudgetMs ?? 300;
+  let revision = 0;
+  let currentCage: SemiSharpSubdCage = initialCage;
+  let prevMap = new Map<string, readonly string[]>();
+
+  const buildUpdate = (cage: SemiSharpSubdCage): SubdParametricUpdate => {
+    const t0 = performance.now();
+    const result = subdToNurbsBridge(cage, options);
+    const elapsedMs = Math.max(0, performance.now() - t0);
+    revision++;
+    currentCage = cage;
+
+    const tnpMappings: SubdTnpFaceMapping[] = [];
+    const nextMap = new Map<string, readonly string[]>();
+    let resolvedCount = 0;
+    for (let fi = 0; fi < cage.faces.length; fi++) {
+      const stableTnpId = `subd.face.${fi}`;
+      const brepFaceIds = result.cageFaceToBrepFaces[fi] ?? [];
+      const previousBrepFaceIds = prevMap.get(stableTnpId) ?? [];
+      if (brepFaceIds.length > 0) resolvedCount++;
+      nextMap.set(stableTnpId, brepFaceIds);
+      tnpMappings.push({
+        cageFaceIndex: fi,
+        stableTnpId,
+        brepFaceIds,
+        previousBrepFaceIds,
+      });
+    }
+    prevMap = nextMap;
+
+    return {
+      revision,
+      cage,
+      result,
+      tnpMappings,
+      resolvedRatio: cage.faces.length > 0 ? resolvedCount / cage.faces.length : 1,
+      elapsedMs,
+      withinInteractiveBudget: elapsedMs < budgetMs,
+    };
+  };
+
+  let latest = buildUpdate(initialCage);
+
+  return {
+    get revision() { return revision; },
+    get cage() { return currentCage; },
+    get latest() { return latest; },
+    resolveFace(stableTnpId: string): readonly string[] {
+      return prevMap.get(stableTnpId) ?? [];
+    },
+    updateCage(nextCage: SemiSharpSubdCage): SubdParametricUpdate {
+      latest = buildUpdate(nextCage);
+      return latest;
+    },
+    applyBrush(brush: SubdSculptBrushSpec) {
+      const sculpt = applySubdSculptBrush(currentCage, brush);
+      latest = buildUpdate(sculpt.cage);
+      return { sculpt, update: latest };
+    },
+  };
+}
