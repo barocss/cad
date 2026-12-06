@@ -126,3 +126,153 @@ test('path trace BVH shadows and secondary emissive transport have independent i
     assert.equal(result.transport.direct,0); assert.ok(result.transport.indirect > 10,'secondary paths carry red emission onto the floor'); assert.deepEqual(s.errors,[]);
   } finally { await s.close(); }
 });
+
+test('#1738: temporal reprojection wires into capture, a-trous denoise, and canvas renderToView with disocclusion rejection', { timeout: 120000 }, async t => {
+  const s = await open(t); if (!s) return;
+  try {
+    const result = await s.page.evaluate(async () => {
+      const api = await import('/viewer/index.js');
+      const canvas = document.getElementById('c');
+      const camA = { position: [0, 0, 5], target: [0, 0, 0], up: [0, 1, 0], projection: 'perspective' };
+      const camB = { position: [1.8, 0.7, 4.6], target: [0, 0, 0], up: [0, 1, 0], projection: 'perspective' };
+      const v = await api.createViewer(canvas, {
+        controls: false,
+        pixelRatio: 1,
+        antialias: false,
+        camera: camA,
+        background: { top: [0.02, 0.03, 0.06], bottom: [0.02, 0.03, 0.06] },
+        lights: [{ kind: 'directional', direction: [-0.35, -0.45, -1], intensity: 1.4 }],
+        environment: { sky: '#ffffff', ground: '#30343d', ambient: 0.9, toneMapping: 'none' },
+      });
+      const quad = (a, b, c, d) => ({ positions: [...a, ...b, ...c, ...a, ...c, ...d] });
+      // Multi-part occluding assembly: large cool-blue back plate at z=0 occluded by a bright crimson foreground plate at z=1.6
+      v.add(quad([-4, -3, 0], [4, -3, 0], [4, 3, 0], [-4, 3, 0]), {
+        material: { color: '#4c78a8', roughness: 0.85, doubleSided: true },
+      });
+      v.add(quad([-0.65, -0.75, 1.6], [0.65, -0.75, 1.6], [0.65, 0.75, 1.6], [-0.65, 0.75, 1.6]), {
+        material: { color: '#e63946', roughness: 0.75, doubleSided: true },
+      });
+
+      const W = 96, H = 64;
+      // Ground truth at camB (64 spp, temporal off)
+      const refTr = await v.createPathTrace({ width: W, height: H, bounces: 4, temporalReprojection: false });
+      await refTr.setCamera(camB);
+      await refTr.sample(64);
+      const refB = await refTr.capture(false);
+      refTr.dispose();
+
+      // Session OFF (legacy baseline)
+      const offTr = await v.createPathTrace({ width: W, height: H, bounces: 4, temporalReprojection: false });
+      await offTr.sample(16);
+      await offTr.setCamera(camB);
+      await offTr.sample(2);
+      const offRaw = await offTr.capture(false);
+      const offDenoised = await offTr.capture(true);
+      offTr.dispose();
+
+      // Session ON (temporal reprojection enabled)
+      const onTr = await v.createPathTrace({ width: W, height: H, bounces: 4, temporalReprojection: true });
+      await onTr.sample(16);
+      await onTr.setCamera(camB);
+      await onTr.sample(2);
+      const onRaw = await onTr.capture(false);
+      const onDenoised = await onTr.capture(true);
+
+      // Also verify renderToView() directly onto a real WebGPU canvas using PathTraceSession.create on a live GPUDevice
+      const { PathTraceSession } = await import('/viewer/path-trace.js');
+      const { Geometry, Mesh } = await import('/viewer/scene.js');
+      const { prepareGeometry } = await import('/viewer/geometry.js');
+      const { Camera } = await import('/viewer/camera.js');
+      const adapter = await navigator.gpu.requestAdapter();
+      const rawDevice = await adapter.requestDevice();
+      const fmt = navigator.gpu.getPreferredCanvasFormat();
+      const gpuCanvas = document.createElement('canvas');
+      gpuCanvas.width = W; gpuCanvas.height = H;
+      const gpuCtx = gpuCanvas.getContext('webgpu');
+      gpuCtx.configure({ device: rawDevice, format: fmt, alphaMode: 'opaque' });
+      const readCanvas = document.createElement('canvas');
+      readCanvas.width = W; readCanvas.height = H;
+      const read2d = readCanvas.getContext('2d', { willReadFrequently: true });
+      const owner = { requestRender() {}, sceneMoved() {} };
+      const snapMeshes = [
+        new Mesh(new Geometry(prepareGeometry(quad([-4, -3, 0], [4, -3, 0], [4, 3, 0], [-4, 3, 0])), owner), owner, 1, { material: { color: '#4c78a8', roughness: 0.85, doubleSided: true } }),
+        new Mesh(new Geometry(prepareGeometry(quad([-0.65, -0.75, 1.6], [0.65, -0.75, 1.6], [0.65, 0.75, 1.6], [-0.65, 0.75, 1.6])), owner), owner, 2, { material: { color: '#e63946', roughness: 0.75, doubleSided: true } }),
+      ];
+      const snap = {
+        meshes: snapMeshes,
+        camera: new Camera(camA),
+        environment: { sky: '#ffffff', ground: '#30343d', ambient: 0.9, toneMapping: 'none' },
+        lights: [{ kind: 'directional', direction: [-0.35, -0.45, -1], intensity: 1.4 }],
+        background: { top: [0.02, 0.03, 0.06], bottom: [0.02, 0.03, 0.06] },
+        width: W,
+        height: H,
+        clipped: false,
+      };
+      const blitAndRead = async (temporalReprojection) => {
+        const sess = await PathTraceSession.create(rawDevice, snap, { width: W, height: H, bounces: 4, temporalReprojection }, () => {});
+        await sess.sample(16);
+        await sess.setCamera(camB);
+        await sess.sample(2);
+        await sess.renderToView(gpuCtx.getCurrentTexture().createView(), fmt, false);
+        await rawDevice.queue.onSubmittedWorkDone();
+        read2d.drawImage(gpuCanvas, 0, 0);
+        const rgba = new Uint8Array(read2d.getImageData(0, 0, W, H).data);
+        sess.dispose();
+        return rgba;
+      };
+      const canvasOff = await blitAndRead(false);
+      const canvasOn = await blitAndRead(true);
+      rawDevice.destroy();
+      onTr.dispose();
+
+      const diffCount = (a, b) => {
+        let n = 0;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+        return n;
+      };
+      // Identify shared blue back-plate pixels (blue > red + 25 in refB) and disoccluded zone where red foreground moved left
+      let offMseShared = 0, onMseShared = 0, sharedCount = 0;
+      let maxGhostRedInDisocc = -255, disoccCount = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          const rr = refB.data[i], rg = refB.data[i + 1], rb = refB.data[i + 2];
+          if (rb > rr + 25) {
+            const dOff = (offRaw.data[i] - rr) ** 2 + (offRaw.data[i + 1] - rg) ** 2 + (offRaw.data[i + 2] - rb) ** 2;
+            const dOn = (onRaw.data[i] - rr) ** 2 + (onRaw.data[i + 1] - rg) ** 2 + (onRaw.data[i + 2] - rb) ** 2;
+            offMseShared += dOff / 3;
+            onMseShared += dOn / 3;
+            sharedCount++;
+            // Center-right region occluded by crimson plate in camA, newly disoccluded blue backplate in camB
+            if (x >= 44 && x <= 58 && y >= 22 && y <= 42) {
+              disoccCount++;
+              const redExcess = onRaw.data[i] - onRaw.data[i + 2];
+              if (redExcess > maxGhostRedInDisocc) maxGhostRedInDisocc = redExcess;
+            }
+          }
+        }
+      }
+
+      v.dispose();
+      return {
+        rawDiffBytes: diffCount(offRaw.data, onRaw.data),
+        denoisedDiffBytes: diffCount(offDenoised.data, onDenoised.data),
+        canvasDiffBytes: diffCount(canvasOff, canvasOn),
+        offMseShared: offMseShared / Math.max(1, sharedCount),
+        onMseShared: onMseShared / Math.max(1, sharedCount),
+        sharedCount,
+        disoccCount,
+        maxGhostRedInDisocc,
+      };
+    });
+    t.diagnostic(JSON.stringify(result));
+    assert.ok(result.rawDiffBytes > 2000, `expected raw capture RGBA to differ with temporal ON, got ${result.rawDiffBytes} bytes`);
+    assert.ok(result.denoisedDiffBytes > 2000, `expected denoised capture RGBA to differ with temporal ON, got ${result.denoisedDiffBytes} bytes`);
+    assert.ok(result.canvasDiffBytes > 2000, `expected canvas renderToView RGBA to differ with temporal ON, got ${result.canvasDiffBytes} bytes`);
+    assert.ok(result.sharedCount > 500, `expected shared visible pixels > 500, got ${result.sharedCount}`);
+    assert.ok(result.onMseShared < result.offMseShared * 0.75, `expected temporal reprojection to reduce MSE on shared regions: off=${result.offMseShared.toFixed(2)} vs on=${result.onMseShared.toFixed(2)}`);
+    assert.ok(result.disoccCount > 30, `expected disoccluded blue pixels where red plate moved away, got ${result.disoccCount}`);
+    assert.ok(result.maxGhostRedInDisocc <= 5, `expected zero red occluder ghosting in disoccluded blue region, got max R-B=${result.maxGhostRedInDisocc}`);
+    assert.deepEqual(s.errors, []);
+  } finally { await s.close(); }
+});

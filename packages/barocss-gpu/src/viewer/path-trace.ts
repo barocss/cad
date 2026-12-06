@@ -80,6 +80,14 @@ export class PathTraceSession {
   private temporalPipeline: Pipeline | null = null;
   private temporalGroup: BindGroup | null = null;
   private temporalParams: Buffer | null = null;
+  private temporalBlock: Float32Array | null = null;
+  private temporalGuidesBuf: Buffer | null = null;
+  private temporalHistoryColorBuf: Buffer | null = null;
+  private temporalHistoryGuideBuf: Buffer | null = null;
+  private temporalHistoryCountBuf: Buffer | null = null;
+  private temporalOutBuf: Buffer | null = null;
+  private temporalOutCountBuf: Buffer | null = null;
+  private hasTemporalHistory = false;
   private temporalFrames = 0;
   private cameraUpdates = 0;
   private envCdfCacheHit = false;
@@ -147,16 +155,22 @@ export class PathTraceSession {
           : Promise.resolve(null),
       ]);
       session.tracePipeline = trace; session.atrousPipeline = atrous; session.displayPipeline = display; session.temporalPipeline = temporal;
-      const storage = (data: ArrayBuffer | Float32Array | number, label: string, uniform = false) => {
+      const storage = (data: ArrayBuffer | Float32Array | number, label: string, uniform = false, copySrc = false) => {
         const size = typeof data === 'number' ? data : data.byteLength;
         if (size > device.limits.maxBufferSize || (!uniform && size > device.limits.maxStorageBufferBindingSize)) throw new ViewerError('SIZE_INVALID', 'Path tracing data exceeds the device buffer limit');
-        const b = device.createBuffer({ size: Math.max(16, size), usage: BufferUsage.COPY_DST | (uniform ? BufferUsage.UNIFORM : BufferUsage.STORAGE), label }); session.buffers.push(b);
+        const b = device.createBuffer({
+          size: Math.max(16, size),
+          usage: BufferUsage.COPY_DST | (copySrc ? BufferUsage.COPY_SRC : 0) | (uniform ? BufferUsage.UNIFORM : BufferUsage.STORAGE),
+          label,
+        });
+        session.buffers.push(b);
         if (typeof data !== 'number') device.queue.writeBuffer(b, 0, data instanceof ArrayBuffer ? new Uint8Array(data) : data);
         return b;
       };
       const nodes = storage(scene.bvh.nodes, 'trace BVH nodes'), triangles = storage(scene.bvh.triangles, 'trace BVH triangles');
       const attributes = storage(scene.attributes, 'trace triangle attributes'), materials = storage(scene.materials, 'trace materials');
-      const accumulation = storage(width * height * 16, 'trace accumulation'), guides = storage(width * height * 16, 'trace guides');
+      const accumulation = storage(width * height * 16, 'trace accumulation');
+      const guides = storage(width * height * 16, 'trace guides', false, temporalEnabled);
       const denoiseA = storage(width * height * 16, 'trace denoise A'), denoiseB = storage(width * height * 16, 'trace denoise B');
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
       session.activeCamera = camera;
@@ -199,6 +213,46 @@ export class PathTraceSession {
       const dataWhite = new Uint8Array(dataWidth * dataHeight * 4).fill(255);
       for (const [i, data] of [dataWhite, ...dataPixels].entries()) device.queue.writeTexture({ texture: session.dataAtlas, origin: [0, 0, i] }, data, { bytesPerRow: dataWidth * 4 }, [dataWidth, dataHeight, 1]);
       session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }] });
+      let displaySource = accumulation;
+      if (temporalEnabled && temporal) {
+        const historyColor = storage(width * height * 16, 'trace temporal history color');
+        const historyGuide = storage(width * height * 16, 'trace temporal history guide');
+        const historyCount = storage(width * height * 4, 'trace temporal history count');
+        const temporalOut = storage(width * height * 16, 'trace temporal output', false, true);
+        const temporalOutCount = storage(width * height * 4, 'trace temporal output count', false, true);
+        const tBlock = new Float32Array(44);
+        const tU32 = new Uint32Array(tBlock.buffer);
+        tU32.set([width, height, 1, 0], 0);
+        // minAlpha=0.1, maxHistory=32, depthThreshold=0.04, normalThreshold=0.85
+        tBlock.set([0.1, 32, 0.04, 0.85], 4);
+        // varianceGamma=1.75
+        tBlock.set([1.75, 0, 0, 0], 8);
+        // Current & initial previous camera basis (words 0..15 of session.block)
+        tBlock.set(f.subarray(0, 16), 12);
+        tBlock.set(f.subarray(0, 16), 28);
+        session.temporalBlock = tBlock;
+        session.temporalGuidesBuf = guides;
+        session.temporalHistoryColorBuf = historyColor;
+        session.temporalHistoryGuideBuf = historyGuide;
+        session.temporalHistoryCountBuf = historyCount;
+        session.temporalOutBuf = temporalOut;
+        session.temporalOutCountBuf = temporalOutCount;
+        session.temporalParams = storage(tBlock, 'trace temporal params', true);
+        session.temporalGroup = device.createBindGroup({
+          layout: temporal.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: accumulation } },
+            { binding: 1, resource: { buffer: guides } },
+            { binding: 2, resource: { buffer: historyColor } },
+            { binding: 3, resource: { buffer: historyGuide } },
+            { binding: 4, resource: { buffer: historyCount } },
+            { binding: 5, resource: { buffer: temporalOut } },
+            { binding: 6, resource: { buffer: temporalOutCount } },
+            { binding: 7, resource: { buffer: session.temporalParams } },
+          ],
+        });
+        displaySource = temporalOut;
+      }
       const atrousLayout = atrous.getBindGroupLayout(0);
       const makeAtrousStep = (step: number, src: Buffer, dst: Buffer) => {
         const params = storage(new Uint32Array([width, height, step, 1]).buffer, `trace atrous step ${step}`, true);
@@ -209,32 +263,10 @@ export class PathTraceSession {
         return { group, params, step };
       };
       session.atrousSteps = [
-        makeAtrousStep(1, accumulation, denoiseA),
+        makeAtrousStep(1, displaySource, denoiseA),
         makeAtrousStep(2, denoiseA, denoiseB),
         makeAtrousStep(4, denoiseB, denoiseA),
       ];
-      if (temporalEnabled && temporal) {
-        const historyColor = storage(width * height * 16, 'trace temporal history color');
-        const historyGuide = storage(width * height * 16, 'trace temporal history guide');
-        const motionUv = storage(width * height * 8, 'trace temporal motion vectors');
-        const temporalOut = storage(width * height * 16, 'trace temporal output');
-        const tParamsBuf = new ArrayBuffer(32);
-        new Uint32Array(tParamsBuf, 0, 2).set([width, height]);
-        new Float32Array(tParamsBuf, 8, 6).set([0.1, 32, 0.05, 0.85, 1.5, 0]);
-        session.temporalParams = storage(tParamsBuf, 'trace temporal params', true);
-        session.temporalGroup = device.createBindGroup({
-          layout: temporal.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: { buffer: accumulation } },
-            { binding: 1, resource: { buffer: guides } },
-            { binding: 2, resource: { buffer: motionUv } },
-            { binding: 3, resource: { buffer: historyColor } },
-            { binding: 4, resource: { buffer: historyGuide } },
-            { binding: 5, resource: { buffer: temporalOut } },
-            { binding: 6, resource: { buffer: session.temporalParams } },
-          ],
-        });
-      }
       session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC | TextureUsage.TEXTURE_BINDING });
       const output = storage(packOutput(env, [], 0, snapshot.background), 'trace tone/grading', true);
       const displayLayout = display.getBindGroupLayout(0);
@@ -242,7 +274,7 @@ export class PathTraceSession {
         { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: output } },
         { binding: 2, resource: session.target.createView() },
       ] });
-      session.displayGroup = makeDisplayGroup(accumulation);
+      session.displayGroup = makeDisplayGroup(displaySource);
       session.displayDenoisedGroup = makeDisplayGroup(denoiseA);
       const error = await device.popErrorScope(); scope = false;
       if (error) throw new ViewerError('PIPELINE', error.message);
@@ -264,6 +296,32 @@ export class PathTraceSession {
    */
   setCamera(nextCamera: Camera | CameraState): Promise<void> {
     return this.enqueue(async () => {
+      // Snapshot the converged temporal output, guides, sample counts, and camera basis into history
+      // BEFORE updating the camera so subsequent samples reproject against this view.
+      if (
+        this.temporalEnabled &&
+        this.count > 0 &&
+        this.temporalBlock &&
+        this.temporalOutBuf &&
+        this.temporalHistoryColorBuf &&
+        this.temporalGuidesBuf &&
+        this.temporalHistoryGuideBuf &&
+        this.temporalOutCountBuf &&
+        this.temporalHistoryCountBuf
+      ) {
+        this.temporalBlock.set(this.block.subarray(0, 16), 28);
+        this.hasTemporalHistory = true;
+        const enc = this.device.createCommandEncoder();
+        if (enc.copyBufferToBuffer) {
+          const rgbaBytes = this.width * this.height * 16;
+          const countBytes = this.width * this.height * 4;
+          enc.copyBufferToBuffer(this.temporalOutBuf, 0, this.temporalHistoryColorBuf, 0, rgbaBytes);
+          enc.copyBufferToBuffer(this.temporalGuidesBuf, 0, this.temporalHistoryGuideBuf, 0, rgbaBytes);
+          enc.copyBufferToBuffer(this.temporalOutCountBuf, 0, this.temporalHistoryCountBuf, 0, countBytes);
+        }
+        this.device.queue.submit([enc.finish()]);
+      }
+
       const cam = nextCamera instanceof Camera ? new Camera(nextCamera.state()) : new Camera(structuredClone(nextCamera));
       if (nextCamera instanceof Camera) cam.near = nextCamera.near;
       else cam.near = this.activeCamera.near;
@@ -281,6 +339,13 @@ export class PathTraceSession {
       this.cameraUpdates++;
       new Uint32Array(this.block.buffer)[26] = 0;
       this.device.queue.writeBuffer(this.params, 0, this.block);
+      if (this.temporalEnabled && this.temporalBlock && this.temporalParams) {
+        this.temporalBlock.set(this.block.subarray(0, 16), 12);
+        const tU32 = new Uint32Array(this.temporalBlock.buffer);
+        tU32[2] = 1;
+        tU32[3] = this.hasTemporalHistory ? 1 : 0;
+        this.device.queue.writeBuffer(this.temporalParams, 0, this.temporalBlock);
+      }
     });
   }
   private one(): Promise<number> {
@@ -288,6 +353,12 @@ export class PathTraceSession {
       if (this.count >= 16777215) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing reached its f32 sample count limit');
       const wgX = Math.ceil(this.width / 8), wgY = Math.ceil(this.height / 8);
       new Uint32Array(this.block.buffer)[26] = this.count; this.device.queue.writeBuffer(this.params, 0, this.block);
+      if (this.temporalEnabled && this.temporalBlock && this.temporalParams) {
+        const tU32 = new Uint32Array(this.temporalBlock.buffer);
+        tU32[2] = this.count + 1;
+        tU32[3] = this.hasTemporalHistory ? 1 : 0;
+        this.device.queue.writeBuffer(this.temporalParams, 0, this.temporalBlock);
+      }
       const enc = this.device.createCommandEncoder(), pass = enc.beginComputePass({ label: 'progressive still sample' });
       pass.setPipeline(this.tracePipeline); pass.setBindGroup(0, this.traceGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
       if (this.temporalEnabled && this.temporalPipeline && this.temporalGroup) {

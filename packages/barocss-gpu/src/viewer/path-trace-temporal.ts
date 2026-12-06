@@ -61,38 +61,129 @@ export interface TemporalReprojectionResult {
 
 export const TEMPORAL_REPROJECTION_WGSL = /* wgsl */ `
 struct ReprojParams {
-  width: u32,
-  height: u32,
-  minAlpha: f32,
-  maxHistory: f32,
-  depthThreshold: f32,
-  normalThreshold: f32,
-  varianceGamma: f32,
-  pad0: f32,
+  dims: vec4<u32>,        // x = width, y = height, z = currSampleCount, w = hasPrevCamera
+  thresholds: vec4<f32>,  // x = minAlpha, y = maxHistory, z = depthThreshold, w = normalThreshold
+  tuning: vec4<f32>,      // x = varianceGamma, yzw = reserved
+  currEye: vec4<f32>,     // xyz = origin, w = 1 perspective / 0 ortho
+  currRight: vec4<f32>,   // xyz = right, w = half * aspect
+  currUp: vec4<f32>,      // xyz = up, w = half
+  currForward: vec4<f32>, // xyz = forward, w = 0
+  prevEye: vec4<f32>,     // xyz = origin, w = 1 perspective / 0 ortho
+  prevRight: vec4<f32>,   // xyz = right, w = half * aspect
+  prevUp: vec4<f32>,      // xyz = up, w = half
+  prevForward: vec4<f32>, // xyz = forward, w = 0
 };
 
 @group(0) @binding(0) var<storage, read> currentColor: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> currentGuide: array<vec4<f32>>; // xyz = normal, w = depth
-@group(0) @binding(2) var<storage, read> motionUv: array<vec2<f32>>;
-@group(0) @binding(3) var<storage, read> historyColor: array<vec4<f32>>; // rgb = accum, w = count
-@group(0) @binding(4) var<storage, read> historyGuide: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> currentGuide: array<vec4<f32>>; // xyz = world normal, w = hit t
+@group(0) @binding(2) var<storage, read> historyColor: array<vec4<f32>>; // rgb = radiance, a = alpha
+@group(0) @binding(3) var<storage, read> historyGuide: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> historyCount: array<f32>;
 @group(0) @binding(5) var<storage, read_write> outColor: array<vec4<f32>>;
-@group(0) @binding(6) var<uniform> params: ReprojParams;
+@group(0) @binding(6) var<storage, read_write> outCount: array<f32>;
+@group(0) @binding(7) var<uniform> params: ReprojParams;
 
 @compute @workgroup_size(8, 8)
 fn reproject(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= params.width || gid.y >= params.height) { return; }
-  let w = i32(params.width);
-  let h = i32(params.height);
-  let idx = gid.y * params.width + gid.x;
-  let curr = currentColor[idx].xyz;
+  if (gid.x >= params.dims.x || gid.y >= params.dims.y) { return; }
+  let w = i32(params.dims.x);
+  let h = i32(params.dims.y);
+  let idx = gid.y * params.dims.x + gid.x;
+  let curr = currentColor[idx];
   let gCurr = currentGuide[idx];
+  let currSamples = max(1.0, f32(params.dims.z));
+  let varianceGamma = params.tuning.x;
+
   if (gCurr.w <= 0.0 || gCurr.w >= 1e30) {
-    outColor[idx] = vec4<f32>(curr, 1.0);
+    outColor[idx] = curr;
+    outCount[idx] = 0.0;
     return;
   }
 
-  // 3x3 neighborhood mean & variance for ghost-free AABB clamping
+  if (params.dims.w == 0u) {
+    outColor[idx] = curr;
+    outCount[idx] = currSamples;
+    return;
+  }
+
+  // Reconstruct world-space hit point from current camera ray and central geometry guide t.
+  let ndcCurr = ((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(params.dims.x), f32(params.dims.y))) * 2.0 - 1.0;
+  let center = params.currRight.xyz * (ndcCurr.x * params.currRight.w) + params.currUp.xyz * (-ndcCurr.y * params.currUp.w);
+  let co = select(params.currEye.xyz + center, params.currEye.xyz, params.currEye.w > 0.0);
+  let cd = select(params.currForward.xyz, normalize(params.currForward.xyz + center), params.currEye.w > 0.0);
+  let worldPos = co + cd * gCurr.w;
+
+  // Reproject worldPos into the previous camera frame and compute expected previous ray distance.
+  let rel = worldPos - params.prevEye.xyz;
+  let pz = dot(rel, params.prevForward.xyz);
+  if (pz <= 1e-5) {
+    outColor[idx] = curr;
+    outCount[idx] = currSamples;
+    return;
+  }
+
+  var prevNdcX: f32;
+  var prevNdcY: f32;
+  var prevExpectedT: f32;
+  if (params.prevEye.w > 0.0) {
+    prevNdcX = dot(rel, params.prevRight.xyz) / max(1e-6, pz * params.prevRight.w);
+    prevNdcY = dot(rel, params.prevUp.xyz) / max(1e-6, pz * params.prevUp.w);
+    prevExpectedT = length(rel);
+  } else {
+    prevNdcX = dot(rel, params.prevRight.xyz) / max(1e-6, params.prevRight.w);
+    prevNdcY = dot(rel, params.prevUp.xyz) / max(1e-6, params.prevUp.w);
+    prevExpectedT = pz;
+  }
+
+  let prevU = prevNdcX * 0.5 + 0.5;
+  let prevV = 0.5 - prevNdcY * 0.5;
+  if (prevU < 0.0 || prevU >= 1.0 || prevV < 0.0 || prevV >= 1.0) {
+    outColor[idx] = curr;
+    outCount[idx] = currSamples;
+    return;
+  }
+
+  // 2x2 bilinear guide-validated history lookup with world-space depth & normal disocclusion rejection.
+  let fx = prevU * f32(params.dims.x) - 0.5;
+  let fy = prevV * f32(params.dims.y) - 0.5;
+  let bx = i32(floor(fx));
+  let by = i32(floor(fy));
+  let tx = fract(fx);
+  let ty = fract(fy);
+
+  var histRgbSum = vec3<f32>(0.0);
+  var histCountSum = 0.0;
+  var weightSum = 0.0;
+
+  for (var dy = 0; dy <= 1; dy = dy + 1) {
+    for (var dx = 0; dx <= 1; dx = dx + 1) {
+      let sx = bx + dx;
+      let sy = by + dy;
+      if (sx < 0 || sx >= w || sy < 0 || sy >= h) { continue; }
+      let pIdx = u32(sy * w + sx);
+      let gPrev = historyGuide[pIdx];
+      let hCnt = historyCount[pIdx];
+      if (gPrev.w <= 0.0 || hCnt <= 0.0) { continue; }
+      let depthRel = abs(prevExpectedT - gPrev.w) / max(1e-4, prevExpectedT);
+      let normDot = dot(gCurr.xyz, gPrev.xyz);
+      if (depthRel > params.thresholds.z || normDot < params.thresholds.w) { continue; }
+      let bw = select(1.0 - tx, tx, dx == 1) * select(1.0 - ty, ty, dy == 1);
+      histRgbSum = histRgbSum + historyColor[pIdx].xyz * bw;
+      histCountSum = histCountSum + hCnt * bw;
+      weightSum = weightSum + bw;
+    }
+  }
+
+  if (weightSum <= 1e-4) {
+    outColor[idx] = curr;
+    outCount[idx] = currSamples;
+    return;
+  }
+
+  let histRgb = histRgbSum / weightSum;
+  let histCnt = histCountSum / weightSum;
+
+  // 3x3 normal-aware neighborhood variance clamping to eliminate ghosting while preserving noise reduction.
   var m1 = vec3<f32>(0.0);
   var m2 = vec3<f32>(0.0);
   var nCount = 0.0;
@@ -100,43 +191,28 @@ fn reproject(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var ox = -1; ox <= 1; ox = ox + 1) {
       let nx = clamp(i32(gid.x) + ox, 0, w - 1);
       let ny = clamp(i32(gid.y) + oy, 0, h - 1);
-      let c = currentColor[u32(ny * w + nx)].xyz;
+      let nIdx = u32(ny * w + nx);
+      let gN = currentGuide[nIdx];
+      if (gN.w <= 0.0 || dot(gN.xyz, gCurr.xyz) < 0.7) { continue; }
+      let c = currentColor[nIdx].xyz;
       m1 = m1 + c;
       m2 = m2 + c * c;
       nCount = nCount + 1.0;
     }
   }
-  let mean = m1 / nCount;
-  let sigma = sqrt(max(vec3<f32>(0.0), m2 / nCount - mean * mean));
-  let cMin = mean - sigma * params.varianceGamma;
-  let cMax = mean + sigma * params.varianceGamma;
 
-  let mv = motionUv[idx];
-  let prevU = (f32(gid.x) + 0.5) / f32(params.width) + mv.x;
-  let prevV = (f32(gid.y) + 0.5) / f32(params.height) + mv.y;
-  if (prevU < 0.0 || prevU >= 1.0 || prevV < 0.0 || prevV >= 1.0) {
-    outColor[idx] = vec4<f32>(curr, 1.0);
-    return;
-  }
+  let mean = select(curr.xyz, m1 / nCount, nCount > 0.0);
+  let sigma = select(vec3<f32>(0.0), sqrt(max(vec3<f32>(0.0), m2 / nCount - mean * mean)), nCount > 0.0);
+  let cMin = mean - sigma * varianceGamma;
+  let cMax = mean + sigma * varianceGamma;
 
-  let px = u32(clamp(i32(floor(prevU * f32(params.width))), 0, w - 1));
-  let py = u32(clamp(i32(floor(prevV * f32(params.height))), 0, h - 1));
-  let pIdx = py * params.width + px;
-  let gPrev = historyGuide[pIdx];
-  let depthRel = abs(gCurr.w - gPrev.w) / max(1e-4, gCurr.w);
-  let normDot = dot(gCurr.xyz, gPrev.xyz);
-
-  if (gPrev.w <= 0.0 || depthRel > params.depthThreshold || normDot < params.normalThreshold) {
-    outColor[idx] = vec4<f32>(curr, 1.0);
-    return;
-  }
-
-  let hist = historyColor[pIdx];
-  let clampedHist = clamp(hist.xyz, cMin, cMax);
-  let nextCount = min(params.maxHistory, hist.w + 1.0);
-  let alpha = max(params.minAlpha, 1.0 / nextCount);
-  let blended = mix(clampedHist, curr, alpha);
-  outColor[idx] = vec4<f32>(blended, nextCount);
+  let clampedHist = clamp(histRgb, cMin, cMax);
+  let effectiveHist = min(params.thresholds.y, histCnt);
+  let totalCount = min(params.thresholds.y, effectiveHist + currSamples);
+  let alpha = max(params.thresholds.x, currSamples / max(1.0, effectiveHist + currSamples));
+  let blended = mix(clampedHist, curr.xyz, alpha);
+  outColor[idx] = vec4<f32>(blended, curr.a);
+  outCount[idx] = totalCount;
 }
 `;
 
