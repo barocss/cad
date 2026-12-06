@@ -342,6 +342,8 @@
 | `[THREE_POINT_PLANE_COINCIDENT]` | `core/error-codes.ts (declared)`, `features` | Three-point plane requires three distinct points. |
 | `[THREE_POINT_PLANE_COLLINEAR]` | `core/error-codes.ts (declared)`, `features` | Three points are collinear and do not define a unique plane. |
 | `[TOLERANCE]` | `core/error-codes.ts (declared)` | — |
+| `[TOLERANCE_GROWTH_INVALID]` | `exact-proof` | invalid previousTolMM … |
+| `[TOLERANCE_GROWTH_REFUSED]` | `brep` | Curved arrangement: … … loose-end gap … mm exceeds base eps … mm under refuse policy (…: …) |
 | `[TOOTH_FORM]` | `core/error-codes.ts (declared)` | — |
 | `[TOO_FEW]` | `core/error-codes.ts (declared)` | — |
 | `[TOPOLOGY]` | `core/error-codes.ts (declared)` | — |
