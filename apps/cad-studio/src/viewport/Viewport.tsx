@@ -36,6 +36,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { composeArcSweepExterior } from '@barocss/cad-model/engine/arcSweepExteriorDetail';
 import type { BoundedDisplayMesh, CylinderDisplayTier, Vec3 } from '@barocss/cad-model/engine/mesh';
 import { OrbitCamera } from './camera';
+import { resolvePickPixel } from './pickPixelCoords';
 import { copyInspectionCamera } from '../app/namedInspection';
 import { orthographicSketchScale } from './sketchOutlinePick';
 import { sweepCylinderScale } from './cylinderProjection';
@@ -962,6 +963,7 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
       return item ? Array.from(item.positions) : null;
     };
     w.__studioInstanceAt = (p: Vec3) => { const q = screen(p); return renderer.current?.pickInstanceFace?.(q[0], q[1], camera.current) ?? null; };
+    w.__studioPickPixelAt = (p: Vec3) => { const q = screen(p); const c = canvas.current; return c ? resolvePickPixel(q[0], q[1], c.clientWidth, c.clientHeight, c.width, c.height) : null; };
     w.__studioInstanceEdgeAt = (p: Vec3) => { const q = screen(p); return renderer.current?.pickInstanceEdge?.(q[0], q[1], camera.current) ?? null; };
     w.__studioProject = (p: Vec3) => screen(p);
     // (RS2, for the flow: the links marked in contact as a motion plays.)

@@ -11,6 +11,7 @@ import type { ProposalOverlay } from '../engine/client';
 import { dot, sub, type Vec3 } from '@barocss/cad-model/engine/mesh';
 import { OrbitCamera } from './camera';
 import { passesPlacedBore } from './placedBorePick';
+import { resolvePickPixel } from './pickPixelCoords';
 import { invert, multiply } from '@barocss/gpu/viewer';
 import { topologyKey, movedCopy } from './instanceGeometry';
 import { silhouetteLines } from './silhouette';
@@ -1241,16 +1242,18 @@ export class Renderer implements ViewRenderer {
   }
 
   private pickPixel(x: number, y: number): readonly [number, number] {
-    const h = this.canvas.height, dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
-    return [Math.floor(x * dpr), Math.floor(h - y * dpr)];
+    const resolved = resolvePickPixel(x, y, this.canvas.clientWidth, this.canvas.clientHeight, this.canvas.width, this.canvas.height);
+    return [resolved.px, resolved.py];
   }
 
   /** The pick pass's id at CSS pixel (x, y): 0 for none. */
   private idAt(x: number, y: number, camera: OrbitCamera, view: ViewState, excludedInstances?: ReadonlySet<string>): number {
+    const resolved = resolvePickPixel(x, y, this.canvas.clientWidth, this.canvas.clientHeight, this.canvas.width, this.canvas.height);
+    if (!resolved.inBounds) return 0;
     const gl = this.gl; this.pickPass(camera, view, excludedInstances);
-    const [pxX, pxY] = this.pickPixel(x, y), px = new Uint8Array(4);
+    const px = new Uint8Array(4);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.readPixels(pxX, pxY, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.readPixels(resolved.px, resolved.py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return px[0] + px[1] * 256 + px[2] * 65536 + px[3] * 16777216;
   }
@@ -1269,9 +1272,9 @@ export class Renderer implements ViewRenderer {
    */
   private depthsAround(x: number, y: number, radius: number, camera: OrbitCamera, view: ViewState): (p: Vec3) => boolean {
     const gl = this.gl; this.pickPass(camera, view);
-    const W = this.canvas.width, H = this.canvas.height, cw = Math.max(1, this.canvas.clientWidth), ch = Math.max(1, this.canvas.clientHeight), dpr = W / cw;
-    const x0 = Math.max(0, Math.floor((x - radius - 2) * dpr)), x1 = Math.min(W, Math.ceil((x + radius + 2) * dpr));
-    const y0 = Math.max(0, Math.floor(H - (y + radius + 2) * dpr)), y1 = Math.min(H, Math.ceil(H - (y - radius - 2) * dpr));
+    const W = this.canvas.width, H = this.canvas.height, cw = Math.max(1, this.canvas.clientWidth), ch = Math.max(1, this.canvas.clientHeight), dprX = W / cw, dprY = H / ch;
+    const x0 = Math.max(0, Math.floor((x - radius - 2) * dprX)), x1 = Math.min(W, Math.ceil((x + radius + 2) * dprX));
+    const y0 = Math.max(0, Math.floor(H - (y + radius + 2) * dprY)), y1 = Math.min(H, Math.ceil(H - (y - radius - 2) * dprY));
     const rw = Math.max(0, x1 - x0), rh = Math.max(0, y1 - y0), px = new Uint8Array(rw * rh * 4);
     gl.readBuffer(gl.COLOR_ATTACHMENT1);
     if (rw && rh) gl.readPixels(x0, y0, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -1345,9 +1348,8 @@ export class Renderer implements ViewRenderer {
   pickInstanceFace(x: number, y: number, camera: OrbitCamera): { id: string; body: number; face: number; cap?: true } | null {
     if (!this.instances.length || !this.view) return null;
     let hit = this.instanceIds.get(this.idAt(x, y, camera, this.view));
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    const [px, py] = this.pickPixel(x, y), W = this.canvas.width, H = this.canvas.height;
-    if (!(w > 0 && h > 0 && px >= 0 && px < W && py >= 0 && py < H)) return hit && hit.body >= 0 ? { ...hit } : null;
+    const resolved = resolvePickPixel(x, y, this.canvas.clientWidth, this.canvas.clientHeight, this.canvas.width, this.canvas.height);
+    if (!resolved.inBounds) return hit && hit.body >= 0 ? { ...hit } : null;
     let ray: ReturnType<OrbitCamera['ray']> | undefined;
     let sample: ReturnType<OrbitCamera['ray']> | undefined;
     let excluded: Set<string> | undefined;
@@ -1356,10 +1358,10 @@ export class Renderer implements ViewRenderer {
       if (it?.bodies.length !== 1 || it.item.sourceBodies || it.item.sourceFaces || it.item.sourceEdges
         || this.instancePreview?.id === id || this.instanceTransforms?.has(id)) break;
       const exact = it.bodies[0].gpu.result;
-      ray ??= camera.ray(2 * x / w - 1, 1 - 2 * y / h);
+      ray ??= camera.ray(resolved.pointerNdcX, resolved.pointerNdcY);
       if (!passesPlacedBore(exact, hit.face, ray.origin, ray.dir)) break;
       // The raster samples a pixel centre, not the pointer. Require both to cross the proved void.
-      sample ??= camera.ray(2 * (px + .5) / W - 1, 1 - 2 * (H - py - .5) / (W / w * h));
+      sample ??= camera.ray(resolved.sampleNdcX, resolved.sampleNdcY);
       if (!passesPlacedBore(exact, hit.face, sample.origin, sample.dir)) break;
       // Bound ID-pass work in large aligned stacks. Never select a hit already proved to be a void.
       if (excluded?.has(id) || excluded?.size === MAX_BORE_PICK_RETRIES) return null;

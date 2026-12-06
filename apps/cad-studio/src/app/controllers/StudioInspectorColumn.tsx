@@ -50,6 +50,7 @@ const KernelThroughputPanel = lazy(() => import('../../ui/KernelThroughputPanel'
 const WebMcpPolicyPanel = lazy(() => import('../../ui/WebMcpPolicyPanel').then(m => ({ default: m.WebMcpPolicyPanel })));
 const MultiAgentDeliveryPanel = lazy(() => import('../../ui/MultiAgentDeliveryPanel').then(m => ({ default: m.MultiAgentDeliveryPanel })));
 const AgentBenchmarkPanel = lazy(() => import('../../ui/AgentBenchmarkPanel').then(m => ({ default: m.AgentBenchmarkPanel })));
+const AssemblyPreviewScalingPanel = lazy(() => import('../../ui/AssemblyPreviewScalingPanel').then(m => ({ default: m.AssemblyPreviewScalingPanel })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
 const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
@@ -624,6 +625,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             <WebMcpPolicyPanel doc={doc} onCommit={commit} />
             <MultiAgentDeliveryPanel doc={doc} onCommit={commit} />
             <AgentBenchmarkPanel doc={doc} onCommit={commit} />
+            <AssemblyPreviewScalingPanel doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}
