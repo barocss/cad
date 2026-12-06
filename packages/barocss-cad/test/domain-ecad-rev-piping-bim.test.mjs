@@ -4,6 +4,9 @@ import {
   checkPcbEnclosureClearance,
   analyzePcbThermalPath,
   routeWireHarness3D,
+  computeEcadMcadSyncDiff,
+  routeMultiBranchHarness3D,
+  generateHarnessNailboardSvg,
   fitPlaneFromPointCloud,
   fitSphereFromPointCloud,
   computeScanDeviationHeatmap,
@@ -38,6 +41,77 @@ test('#1565 ECAD-MCAD checks PCB enclosure clearance, thermal via path, and 3D w
   });
   assert.equal(harness.totalLengthMM, 60);
   assert.equal(harness.bendRadiusOk, true);
+
+  // Bidirectional IDX/KiCad sync diff
+  const sync = computeEcadMcadSyncDiff(
+    {
+      revision: 'ECAD-R1',
+      widthMM: 100,
+      heightMM: 64,
+      thicknessMM: 1.6,
+      mountingHoles: [{ id: 'MH1', xMM: 6, yMM: 6, diameterMM: 3.2 }],
+      keepouts: [],
+    },
+    {
+      revision: 'MCAD-R2',
+      widthMM: 108,
+      heightMM: 64,
+      thicknessMM: 1.6,
+      mountingHoles: [
+        { id: 'MH1', xMM: 8, yMM: 6, diameterMM: 3.2 },
+        { id: 'MH2', xMM: 100, yMM: 58, diameterMM: 3.2 },
+      ],
+      keepouts: [{ id: 'LID_RIB', minMM: [40, 0, 14], maxMM: [60, 64, 18] }],
+    },
+  );
+  assert.equal(sync.inSync, false);
+  assert.equal(sync.changes.length, 4);
+
+  // 3-branch filleted wire harness with exact arc-length error < 0.5 mm and 0 bend radius violations
+  const multi = routeMultiBranchHarness3D(
+    'WH-CTRL-01',
+    [35, 32, 12],
+    [
+      {
+        branchId: 'BR-PWR',
+        fromConnector: 'SPL-1',
+        toConnector: 'J1_PWR',
+        gaugeAwg: 16,
+        colorHex: '#ef4444',
+        waypoints: [[35, 32, 12], [65, 32, 12], [65, 10, 12], [88, 10, 8]],
+        outerDiameterMM: 3.6,
+        minBendRadiusMM: 8,
+      },
+      {
+        branchId: 'BR-CAN',
+        fromConnector: 'SPL-1',
+        toConnector: 'J2_CAN',
+        gaugeAwg: 22,
+        colorHex: '#38bdf8',
+        waypoints: [[35, 32, 12], [75, 32, 12], [95, 32, 8]],
+        outerDiameterMM: 2.4,
+        minBendRadiusMM: 6,
+      },
+      {
+        branchId: 'BR-ENC',
+        fromConnector: 'SPL-1',
+        toConnector: 'J3_ENC',
+        gaugeAwg: 24,
+        colorHex: '#22c55e',
+        waypoints: [[35, 32, 12], [60, 32, 12], [60, 54, 12], [86, 54, 8]],
+        outerDiameterMM: 2.2,
+        minBendRadiusMM: 6,
+      },
+    ],
+    [{ id: 'HEATSINK', minMM: [40, 18, 2], maxMM: [54, 26, 10] }],
+  );
+  assert.equal(multi.allValid, true);
+  assert.equal(multi.bendRadiusViolations, 0);
+  assert.equal(multi.obstacleViolations, 0);
+  assert.ok(multi.maxLengthErrorMM < 0.5, `arc len error ${multi.maxLengthErrorMM} >= 0.5 mm`);
+
+  const svg = generateHarnessNailboardSvg(multi);
+  assert.ok(svg.startsWith('<svg') && svg.includes('NAILBOARD') && svg.includes('J1_PWR') && svg.includes('J3_ENC'));
 });
 
 test('#1568 Reverse Engineering fits planes and spheres from noisy 3D scans with signed deviation heatmaps', () => {

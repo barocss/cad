@@ -29,6 +29,9 @@ const MultiplayerCollabLabPanel = lazy(() =>
 const AdditiveTpmsSimpLabPanel = lazy(() =>
   import('./AdditiveTpmsSimpLabPanel').then(m => ({ default: m.AdditiveTpmsSimpLabPanel })),
 );
+const EcadMcadHarnessLabPanel = lazy(() =>
+  import('./EcadMcadHarnessLabPanel').then(m => ({ default: m.EcadMcadHarnessLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -39,7 +42,8 @@ export type VerificationLabId =
   | 'sheet-metal-nesting'
   | 'structural-fea'
   | 'multiplayer-collab'
-  | 'additive-tpms-simp';
+  | 'additive-tpms-simp'
+  | 'ecad-mcad-harness';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -56,6 +60,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'structural-fea', label: 'Structural FEA' },
   { id: 'multiplayer-collab', label: 'CRDT Collab & Diff' },
   { id: 'additive-tpms-simp', label: 'TPMS, SIMP & 3MF' },
+  { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -139,6 +144,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'additive-tpms-simp' && (
               <AdditiveTpmsSimpLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'ecad-mcad-harness' && (
+              <EcadMcadHarnessLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
