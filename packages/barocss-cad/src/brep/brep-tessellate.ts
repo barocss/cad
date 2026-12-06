@@ -18,7 +18,7 @@ import { circleFromCommonWeightGauge } from './brep-circle-gauge.js';
 //   other faces        refused (BrepError GEOMETRY): poles, seams inside one face, edges off the surface
 import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-core.js';
 import { curveEvaluator, evaluateCurve, curveDomain, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
-import type { Curve, FacetPatch, Point, Surface } from '../types.js';
+import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
@@ -34,7 +34,6 @@ export type NativeMeshPreparationKind = 'source-records' | 'edge-stations' | 'bo
 export interface NativeMeshPreparationGuard { check(kind: NativeMeshPreparationKind, owner: string, nextCount: number): void }
 
 
-type XY = [number, number];
 const isLine = (c: Curve) => c.degree === 1 && c.controlPoints.length === 2;
 
 /**

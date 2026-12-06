@@ -34,11 +34,7 @@ function reverseCopy<T>(arr: readonly T[]): T[] {
   return out;
 }
 import { circleOf } from './brep-tessellate.js';
-import {
-  curveFaceRegions, intersectSegments, locateInRegion, paramOf as paramOfCurve,
-  regionArea, regionInteriorPoint, segAt as segAtAny, segDistance, segReverse,
-  type CurveRegion2, type CurveSegment2, type XY,
-} from './curved-arrangement.js';
+import { curveFaceRegions, intersectSegments, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segAt as segAtAny, segDistance, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
 
 export type { P3, XY, GFace, Surf, Plane, Cylinder, Nurbs, Curve3 };
 
@@ -595,9 +591,7 @@ export function fitBestPlane(points: readonly Point[]): { origin: Point; normal:
 
 // ---- B-rep <-> GFace conversion & intersection ---------------------------------------------------
 
-export function regionRings(region: CurveRegion2): readonly (readonly CurveSegment2[])[] {
-  return region.holes.length === 0 ? [region.outer] : [region.outer, ...region.holes];
-}
+export { regionRings };
 
 export function curve3FromBrepCurve(c: Curve, forward: boolean): Curve3 {
   const [t0, t1] = curveDomain(c);

@@ -45,7 +45,7 @@ import { checkOffsetBoundary, checkOffsetSourceEndpoints, checkSphereOffsetPatch
 import { buildNurbsOffsetSurface, checkNurbsOffsetBoundary, type NurbsOffsetSurfaceResult } from './step-nurbs-offset-internal.js';
 import { periodicCoords, resolveCircularGap, trySplitPeriodicFace, validateVertexLoopOnSurface } from './step-periodic-internal.js';
 import { verifyStepCavityShells } from './step-cavity-internal.js';
-import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement } from './step-assembly-graph-internal.js';
+import { composeStepPlacement, hasStepAssemblyStructure, resolveStepAssemblyGraph, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepFrameLike } from './step-assembly-graph-internal.js';
 import { chooseSplitParameter, rankSplitCandidates, splitSurfaceAtParameterExact, surfaceIsoCurveExact, trimCurveDomainExact } from './step-nurbs-split.js';
 
 // ---- Part 21 -----------------------------------------------------------------------------------------
@@ -549,7 +549,7 @@ const TAU = 2 * Math.PI;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
 
 // ---- geometry ----------------------------------------------------------------------------------------
-interface Frame { o: Point; x: Point; y: Point; z: Point }
+type Frame = StepFrameLike;
 /** An edge's geometry, in its own direction: a line, a conic over an angle range, or a B-spline. */
 type Geo = { kind: 'line'; p: Point; q: Point } | { kind: 'conic'; f: Frame; a: number; b: number; t0: number; sweep: number } | { kind: 'curve'; c: Curve };
 /** A swept curve: a B-spline over its whole domain, or a conic (param: its angle). */

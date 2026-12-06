@@ -21,7 +21,8 @@ import {
   type NurbsCurve2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 
-export type XY = [number, number];
+import type { XY } from '../types.js';
+export type { XY };
 /**
  * A line from a to b, or an arc about c with radius r from angle t0 through the signed sweep. `tag`
  * (optional) names where the segment came from; pieces of it keep the tag through every Boolean.
@@ -33,6 +34,10 @@ export type CurveSegment2 =
   | { readonly kind: 'curve'; readonly f: (t: number) => XY; readonly t0: number; readonly t1: number; readonly tag?: string; readonly src?: (t: number) => readonly [number, number, number]; readonly nurbs?: NurbsCurve2 };
 /** A region: closed rings (material on the left: outer counter-clockwise, holes clockwise). */
 export type CurveRegion2 = { readonly outer: readonly CurveSegment2[]; readonly holes: readonly (readonly CurveSegment2[])[] };
+/** Outer boundary followed by any hole rings of a 2D curve region. */
+export function regionRings(region: CurveRegion2): readonly (readonly CurveSegment2[])[] {
+  return region.holes.length === 0 ? [region.outer] : [region.outer, ...region.holes];
+}
 export type CurveBooleanOperation = 'union' | 'intersection' | 'difference' | 'xor';
 /** This module's refusal (R7.3a batch 2: the CurvedArrangementError class folded, D279): a BarocssError, `details.source` 'curved-arrangement'. */
 export const curvedArrangementError = (detail: string) => kernelRefusal('curved-arrangement', 'CURVED_ARRANGEMENT', 'Curved arrangement: ' + detail) as KernelError & { readonly code: 'CURVED_ARRANGEMENT' };

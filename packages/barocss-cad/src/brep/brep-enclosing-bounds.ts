@@ -16,10 +16,9 @@ import { readFaceGeometry } from './analytic-surface.js';
 import type { AnalyticSurfaceDescriptor, Brep, BrepFace } from './brep-core.js';
 import { wholePatchTest } from './brep-mass-quadrature.js';
 import { planar, tessellateBrepWithParameters, type BrepMesh, type FaceParameters } from './brep-tessellate.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 
 type H4 = [number, number, number, number];
-type XY = [number, number];
 export interface EnclosingBounds3 { min: Point; max: Point }
 
 const SURFACE_BNB_REL_TOL = 1e-12;

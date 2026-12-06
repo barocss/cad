@@ -2,7 +2,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { BrepError, checkBrep, type Brep, type BrepFace, type BrepVertex } from '../brep/brep-core.js';
 import { dot, len, scale, sub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 import { capSurface } from './extruded-profile-solid.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
 
@@ -428,7 +428,7 @@ export function offsetDraftedFace(brep: Brep, faceName: string, distance: number
   return offsetWall(brep, taper, face, wall, distance);
 }
 
-type ReplacementPlane = { readonly origin: Point; readonly normal: Point };
+type ReplacementPlane = Readonly<PlaneOriginNormal>;
 type CertifiedBoxFace = FaceRole & { readonly box: Taper; readonly face: BrepFace; readonly normal: Point };
 
 function certifiedBoxFace(brep: Brep, faceName: string): CertifiedBoxFace | undefined {

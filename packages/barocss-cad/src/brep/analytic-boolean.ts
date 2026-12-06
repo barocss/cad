@@ -26,9 +26,9 @@ import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './an
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace } from './brep-lineage.js';
 import { cylinderRulingBinding, nativeRulingMatches, planarRulingBinding, rulingDirection } from './native-chart-boundary.js';
-import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies } from './boolean-strategies.js';
+import { needsStrategyFaceTrace, prepareFiniteContactStrategy, runPostBooleanStrategies, runPreBooleanStrategies, type BooleanStrategyFaceSource } from './boolean-strategies.js';
 import { circleOf, tessellateBrep } from './brep-tessellate.js';
-import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY } from './curved-arrangement.js';
+import { booleanCurveRegions, regionBox, curveFaceRegions, intersectSegments, segmentsApart, segAt as segAtAny, locateInRegion, paramOf as paramOfCurve, regionArea, regionInteriorPoint, segDistance, segIntegral, segReverse, type CurveRegion2, type CurveSegment2, type XY, regionRings } from './curved-arrangement.js';
 import { nameEdges } from '../features/prismatic-solid.js';
 import { baseName } from './polyhedral-boolean.js';
 import { evaluateCurve, curveDomain, curveEvaluator, validateCurve } from '../core/math.js';
@@ -58,9 +58,7 @@ const _rateD1 = new Float64Array(9);
 function appendAll<T>(dst: T[], src: readonly T[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]);
 }
-export function regionRings(region: CurveRegion2): readonly (readonly CurveSegment2[])[] {
-  return region.holes.length === 0 ? [region.outer] : [region.outer, ...region.holes];
-}
+export { regionRings };
 export function maxInputTolerance(...breps: readonly Brep[]): number {
   let m = 0;
   for (const b of breps) {
@@ -1755,7 +1753,7 @@ function rayMissesBox(lo: P3, hi: P3, x: P3, dir: P3, pad: number): boolean {
 
 // ---- the Boolean -------------------------------------------------------------------------------------
 export interface Piece { face: GFace; region: CurveRegion2; out: 1 | -1; key: P3 }
-interface BooleanFaceSource { readonly operand: 0 | 1; readonly faceId: string }
+type BooleanFaceSource = BooleanStrategyFaceSource;
 /** Exhaustive possible sources, not an exact area attribution after coplanar/cylindrical merging. */
 interface BooleanFaceSourceSet { readonly sources: readonly BooleanFaceSource[]; readonly complete: boolean }
 interface BooleanEdgeSourceOwner { readonly operand: 0 | 1; readonly edgeId: string }

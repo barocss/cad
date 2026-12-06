@@ -1,6 +1,21 @@
 /** Coordinates are in millimetres. Parameter values and weights have no unit. */
 export type Point = [number, number, number];
 
+/** 2D coordinates in millimetres (or UV parameters). */
+export type XY = [number, number];
+
+/** Parametric [u0, u1] × [v0, v1] domain of a NURBS surface. */
+export interface SurfaceDomain {
+  u: [number, number];
+  v: [number, number];
+}
+
+/** A 3D plane defined by a point and normal vector. */
+export interface PlaneOriginNormal {
+  origin: Point;
+  normal: Point;
+}
+
 export interface Curve {
   kind: 'curve';
   id: string;
@@ -20,6 +35,16 @@ export interface Surface {
   knotsV: number[];
   controlPoints: Point[][];
   weights: number[][];
+}
+
+/** A copied whole, untrimmed NURBS support, with no native identity or live source reference. */
+export interface RawNurbsSurface {
+  readonly degreeU: number;
+  readonly degreeV: number;
+  readonly knotsU: readonly number[];
+  readonly knotsV: readonly number[];
+  readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[];
+  readonly weights: readonly (readonly number[])[];
 }
 
 /**

@@ -35,7 +35,7 @@ import { circleOf, segmentKey, tessellateBrepForHiddenLine, type FaceParameters 
 import { hiddenGeneratorAlias, type HiddenGenerator, type HiddenGeneratorRun } from './brep-hidden-alias.js';
 import { nativeSubdFaceDirections, normalRegionSegment } from './brep-face-guides.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
 import { cross, dot, len, lerp as lerp3, sub, unit } from '../core/vec3.js';
 
@@ -118,7 +118,6 @@ export interface HiddenLineOptions {
   readonly faceGuides?: boolean;
 }
 
-type XY = [number, number];
 interface Candidate {
   name: string; kind: ProjectedEdge['kind']; tangent?: true; faceGuide?: true; guideSource?: ProjectedEdge['guideSource']; ends: [Point, Point] | null; circle: ProjectedEdge['circle'];
   s0: number; s1: number; at(s: number): Point; out(s0: number, s1: number, nativeVisibleOutput?: boolean): ProjectedCurve;

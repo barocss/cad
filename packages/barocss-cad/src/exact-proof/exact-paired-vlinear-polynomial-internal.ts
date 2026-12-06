@@ -1,10 +1,10 @@
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, SurfaceDomain } from '../types.js';
 import type { SectionFraction, SectionRational, SectionRationalContext } from '../section-rational-internal.js';
 import { KernelError } from '../core/barocss-error.js';
 
 type F = SectionFraction;
 type R = SectionRational;
-type Domains = { u: [number, number]; v: [number, number] };
+type Domains = SurfaceDomain;
 type Profile = {
   assetIndex: 0 | 1; degreeU: 1 | 2; degreeV: 1; domain: Domains;
   uniformWeight: F; originalCartesian: F[][][];

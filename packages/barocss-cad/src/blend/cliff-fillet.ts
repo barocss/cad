@@ -2,9 +2,9 @@ import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { Geo } from './edge-finish-reach.js';
 import { dot, len, sub, unit } from '../core/vec3.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
 
-export type XY = [number, number];
+export type { XY };
 
 export interface CliffSideInfo {
   readonly face: BrepFace;

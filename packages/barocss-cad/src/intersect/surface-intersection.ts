@@ -5,7 +5,7 @@
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
@@ -16,7 +16,6 @@ import {
   type NurbsCurve2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 
-type XY = [number, number];
 export interface NurbsCurve3 {
   readonly degree: number;
   readonly knots: readonly number[];

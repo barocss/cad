@@ -7,10 +7,11 @@ import { SectionRationalContext, type SectionRational } from '../section-rationa
 import { linearToleranceMM } from '../numeric-policy.js';
 import { normalOn, ringFillet, sheetOf, type FilletReport } from './rolling-ball.js';
 import type { Curve, Point, Surface } from '../types.js';
+import type { BooleanStrategyFaceSource } from '../brep/boolean-strategies.js';
 
 type RationalPoint = [SectionRational, SectionRational, SectionRational];
 interface ExactPlane { readonly origin: RationalPoint; readonly normal: RationalPoint; readonly point: Point; readonly outward: Point }
-interface Source { readonly operand: 0 | 1; readonly faceId: string }
+type Source = BooleanStrategyFaceSource;
 interface Sources { readonly sources: readonly Source[]; readonly complete: boolean }
 interface Receipt { readonly brep: Brep; readonly complete: boolean; readonly faceSources: ReadonlyMap<string, Sources> }
 interface Records {

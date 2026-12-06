@@ -8,8 +8,9 @@
 import { BrepError } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import type { XY } from '../types.js';
 
-export type XY = [number, number];
+export type { XY };
 /** A face in the section: a line through p along d (unit), or a circle about c of radius r. */
 export type SectionCurve = { readonly kind: 'line'; readonly p: XY; readonly d: XY } | { readonly kind: 'circle'; readonly c: XY; readonly r: number };
 /** A face at the edge's point X: its curve, the direction into it (w, square to the edge) and its outward normal n. */

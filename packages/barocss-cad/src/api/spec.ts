@@ -14,6 +14,8 @@ import { Sketch, type SketchData } from './sketch.js';
 import type { AxisName, EdgeInfo } from './select.js';
 import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
 export type { RawNurbsPath } from '../features/curve-cut-pattern.js';
+import type { RawNurbsSurface } from '../types.js';
+export type { RawNurbsSurface } from '../types.js';
 
 export type BooleanCommand = 'union' | 'difference' | 'intersect';
 
@@ -117,15 +119,6 @@ export interface HoleOptions { d: Dim; x: Dim; y: Dim; type?: 'through' | 'blind
 export interface FilletOptions { radius: Dim; endRadius?: Dim; keepTopEdge?: boolean; rollOver?: boolean }
 /** `chamfer`: on the edges a selector picks — equal 45° (`distance`), two distances (`distance2`), or distance + bevel angle (`angle` in (0, 90)°). */
 export interface ChamferOptions { distance: Dim; distance2?: Dim; angle?: number; flip?: boolean }
-/** A copied whole, untrimmed NURBS support, with no native identity or live source reference. */
-export interface RawNurbsSurface {
-  readonly degreeU: number;
-  readonly degreeV: number;
-  readonly knotsU: readonly number[];
-  readonly knotsV: readonly number[];
-  readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[];
-  readonly weights: readonly (readonly number[])[];
-}
 /** Total thickness t along du × dv by default. Exact modes accept whole planar quadrilaterals, certified upright single-span circular sectors and two-quarter semicylinders. */
 export interface ThickenOptions { t: Dim; side?: 'normal' | 'reverse' | 'both'; mode?: ThickenMode }
 /** `sew`: tolerance in mm; omitted or 0 uses the native automatic tolerance. */

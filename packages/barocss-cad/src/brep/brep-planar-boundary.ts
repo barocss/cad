@@ -1,6 +1,6 @@
 import type { BrepCoedge, BrepEdge } from './brep-core.js';
+import type { XY } from '../types.js';
 
-type XY = [number, number];
 export type Triangle = [number, number, number];
 export const turn = (o: XY, a: XY, b: XY) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 

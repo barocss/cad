@@ -17,7 +17,7 @@
 // as it rolls on the pitch circle: its flat tip gives the root circle, its tip round (radius ρ, 0.38 m by default) the
 // fillet, the envelope of the round in closed form (D129), up to where it meets the involute — tangentially at the form
 // circle, or, when the gear is undercut, where it crosses it (the involute below is cut away).
-import { buildBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
@@ -408,7 +408,7 @@ export function flankDeviation(rb: number, t0: number, t1: number, N: number): n
   return worst;
 }
 export const bezierKnots = (N: number) => { const k = [0, 0, 0, 0]; for (let i = 1; i < N; i++) k.push(i, i, i); k.push(N, N, N, N); return k; };
-export const lineCurve = (id: string, a: Point, b: Point): Curve => ({ kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1] });
+export { lineCurve };
 /** A circular arc about the origin, radius r, from angle a0 counter-clockwise by sweep (> 0; spans of at most 90°), or clockwise when sweep < 0. */
 export function arcCurve(id: string, r: number, a0: number, sweep: number): Curve {
   const spans = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-12)), dt = sweep / spans, w = Math.cos(Math.abs(dt) / 2);

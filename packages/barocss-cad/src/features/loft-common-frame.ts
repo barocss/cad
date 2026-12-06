@@ -6,13 +6,13 @@ import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import type { loftSolid } from './loft.js';
 import type { Point } from '../types.js';
+import { dot } from '../core/vec3.js';
 
 export interface LoftFrameBasis { readonly origin: Point; readonly u: Point; readonly v: Point }
 export interface LoftCommonFrame extends LoftFrameBasis { readonly n: Point }
 export interface LoftFrameOffset { readonly shift: [number, number]; readonly height: number }
 type Fail = (detail: string) => never;
 type BuiltLoft = ReturnType<typeof loftSolid>;
-const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 export function admitLoftCommonFrame(frames: readonly LoftFrameBasis[], fail: Fail): LoftCommonFrame {
   const a = frames[0], u = a.u, v = a.v, n: Point = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];

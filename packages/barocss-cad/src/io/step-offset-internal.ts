@@ -2,8 +2,9 @@
 import { BrepError } from '../brep/brep-core.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
+import type { StepFrameLike } from './step-assembly-graph-internal.js';
 
-export interface OffsetFrame { o: Point; x: Point; y: Point; z: Point }
+export type OffsetFrame = StepFrameLike;
 interface OffsetInput { origin: Point; axis: Point; distance: number; radius?: number }
 type ReducedOffsetSupport = ({ kind: 'plane'; f: OffsetFrame } | { kind: 'cylinder'; f: OffsetFrame; r: number }) & { input?: OffsetInput };
 type SphereOffsetSupport = { kind: 'sphere'; f: OffsetFrame; r: number; input: OffsetInput & { radius: number } };

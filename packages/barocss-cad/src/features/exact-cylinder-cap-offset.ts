@@ -5,11 +5,11 @@ import { isThickenCylinderError, thickenCylinderWallOffsetSolid, thickenCylinder
 import { validateSurface } from '../core/math.js';
 import { len } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 import { encloseAxialSideTrims, mapCapStation } from './bored-cap-offset.js';
 
 type Source = { id: string; surface: Surface; thickness: number; side?: 'normal' | 'reverse' | 'both' };
-type ReplacementPlane = { origin: Point; normal: Point };
+type ReplacementPlane = PlaneOriginNormal;
 type PriorWallOffset = { face: string; distance: number };
 type PriorCapReplacement = { face: string; plane: ReplacementPlane };
 

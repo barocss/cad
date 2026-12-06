@@ -10,10 +10,9 @@ import { BrepError, isFacetFace, mergeBreps, type Brep } from '../brep/brep-core
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import { facetBrepsFromTriangles, weldVertices } from './facet-brep.js';
 import { isMeshBrepError } from './mesh-brep.js';
-import type { FacetPatch, Point } from '../types.js';
+import type { FacetPatch, Point, XY } from '../types.js';
 import { cross as crossOf } from '../core/vec3.js';
 
-type XY = [number, number];
 export interface FacetSplitOptions {
   /** The plane n·p = offset (n need not be unit); below is n·p < offset. */
   readonly normal: Point | readonly number[];

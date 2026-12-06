@@ -5,10 +5,9 @@ import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../c
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
-type XY = [number, number];
 export type EdgeFinishKind = 'fillet' | 'chamfer';
 /** Optional asymmetric solid chamfer profile: either two distances (`distance2`) or distance + bevel angle (`angle` in degrees), with optional `flip`. */
 export interface ChamferProfile {

@@ -4,7 +4,7 @@ import type { SurfaceKnotInsertionProvenance, SurfaceKnotUnchangedPole, SurfaceK
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
-import type { Surface, Model, Point } from '../../types.js';
+import type { Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 
 export interface SurfaceParameterSplitOptions { axis: 'u' | 'v'; parameter: number; lowerSurfaceId: string; upperSurfaceId: string }
@@ -41,7 +41,6 @@ export interface SurfaceParameterSplitReport {
   limits: { maximumGridAxis: 16; maximumPoles: 256; maximumDegree: 3; authoredIdCharacters: 48;
     snapshotValues: 4096; snapshotDepth: 8; arrayElements: 64; recordFields: 8; stringCharacters: 128; maximumObservations: 128; observationComparison: 1e-7 };
 }
-type SurfaceDomain = { u: [number, number]; v: [number, number] };
 export interface SurfaceParameterSplitResult {
   original: Surface; refined: Surface; lower: Surface; upper: Surface; source: string; sourceVersion: 0; model: Model;
   provenance: SurfaceParameterSplitProvenance; report: SurfaceParameterSplitReport;

@@ -5,9 +5,8 @@ import { curveDomain, surfaceDomain, validateCurve } from '../core/math.js';
 import { add, dot, len, scale, sub } from '../core/vec3.js';
 import { invertOn, sheetOf } from '../blend/rolling-ball.js';
 import { geometryScaleMM } from '../numeric-policy.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 
-type XY = [number, number];
 interface Sample { t: number; uv: Point; derivative: Point }
 interface Span { a: Sample; b: Sample }
 class BindingRefusal extends Error {}

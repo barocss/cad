@@ -3,9 +3,8 @@
 // patches revolve, STEP import and drafted or rounded features make (cones, spheres, tori).
 import { circleOf } from '../../brep/brep-tessellate.js';
 import { cross, dot, len, scale, sub, unit } from '../../core/vec3.js';
-import type { Point, Surface } from '../../types.js';
+import type { Point, Surface, XY } from '../../types.js';
 
-type XY = [number, number];
 /** About the axis through c along a (frame e1, e2): the meridian profile in (ρ, h), h along a from c. */
 export interface Revolution {
   readonly c: Point; readonly a: Point; readonly e1: Point; readonly e2: Point;
