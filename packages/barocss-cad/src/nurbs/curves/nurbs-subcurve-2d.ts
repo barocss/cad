@@ -160,6 +160,111 @@ export function evaluateNurbs2D1(c: NurbsCurve2, u: number): { point: [number, n
   };
 }
 
+/** Basis functions N_{i,p}(u) and derivatives up to order `order` (<= 2) (NURBS Book A2.3). */
+export function dersBasisFunsOrder(
+  span: number,
+  u: number,
+  p: number,
+  order: number,
+  U: readonly number[],
+): number[][] {
+  const maxK = Math.min(order, p);
+  const ndu: number[][] = Array.from({ length: p + 1 }, () => new Array<number>(p + 1).fill(0));
+  const left = new Array<number>(p + 1).fill(0);
+  const right = new Array<number>(p + 1).fill(0);
+  ndu[0][0] = 1;
+  for (let j = 1; j <= p; j++) {
+    left[j] = u - U[span + 1 - j];
+    right[j] = U[span + j] - u;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      ndu[j][r] = right[r + 1] + left[j - r];
+      const temp = ndu[j][r] === 0 ? 0 : ndu[r][j - 1] / ndu[j][r];
+      ndu[r][j] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    ndu[j][j] = saved;
+  }
+  const ders: number[][] = Array.from({ length: order + 1 }, () => new Array<number>(p + 1).fill(0));
+  for (let j = 0; j <= p; j++) ders[0][j] = ndu[j][p];
+  const a: [number[], number[]] = [new Array<number>(p + 1).fill(0), new Array<number>(p + 1).fill(0)];
+  for (let r = 0; r <= p; r++) {
+    let s1 = 0, s2 = 1;
+    a[0][0] = 1;
+    for (let k = 1; k <= maxK; k++) {
+      let d = 0;
+      const rk = r - k;
+      const pk = p - k;
+      if (r >= k) {
+        const denom = ndu[pk + 1][rk];
+        a[s2][0] = denom === 0 ? 0 : a[s1][0] / denom;
+        d = a[s2][0] * ndu[rk][pk];
+      }
+      const j1 = rk >= -1 ? 1 : -rk;
+      const j2 = r - 1 <= pk ? k - 1 : p - r;
+      for (let j = j1; j <= j2; j++) {
+        const denom = ndu[pk + 1][rk + j];
+        a[s2][j] = denom === 0 ? 0 : (a[s1][j] - a[s1][j - 1]) / denom;
+        d += a[s2][j] * ndu[rk + j][pk];
+      }
+      if (r <= pk) {
+        const denom = ndu[pk + 1][r];
+        a[s2][k] = denom === 0 ? 0 : -a[s1][k - 1] / denom;
+        d += a[s2][k] * ndu[r][pk];
+      }
+      ders[k][r] = d;
+      const tmp = s1; s1 = s2; s2 = tmp;
+    }
+  }
+  let rFac = p;
+  for (let k = 1; k <= maxK; k++) {
+    for (let j = 0; j <= p; j++) ders[k][j] *= rFac;
+    rFac *= (p - k);
+  }
+  return ders;
+}
+
+/** Evaluate 2D NURBS position and analytic 1st and 2nd parameter derivatives dC/du, d²C/du² at `u`. */
+export function evaluateNurbs2D2(c: NurbsCurve2, u: number): {
+  point: [number, number];
+  d1: [number, number];
+  d2: [number, number];
+} {
+  const p = c.degree;
+  const U = c.knots;
+  const P = c.controlPoints;
+  const W = c.weights;
+  const n = P.length - 1;
+  const span = findSpan(n, p, u, U);
+  const ders = dersBasisFunsOrder(span, u, p, 2, U);
+  const N0 = ders[0], N1 = ders[1], N2 = ders[2];
+  let ax = 0, ay = 0, w0 = 0;
+  let dax = 0, day = 0, w1 = 0;
+  let ddax = 0, dday = 0, w2 = 0;
+  for (let j = 0; j <= p; j++) {
+    const idx = span - p + j;
+    const weight = W ? W[idx] : 1;
+    const px = P[idx][0], py = P[idx][1];
+    const b0 = N0[j] * weight;
+    const b1 = N1[j] * weight;
+    const b2 = N2[j] * weight;
+    ax += b0 * px; ay += b0 * py; w0 += b0;
+    dax += b1 * px; day += b1 * py; w1 += b1;
+    ddax += b2 * px; dday += b2 * py; w2 += b2;
+  }
+  const cx = ax / w0;
+  const cy = ay / w0;
+  const d1x = (dax - w1 * cx) / w0;
+  const d1y = (day - w1 * cy) / w0;
+  const d2x = (ddax - 2 * w1 * d1x - w2 * cx) / w0;
+  const d2y = (dday - 2 * w1 * d1y - w2 * cy) / w0;
+  return {
+    point: [cx, cy],
+    d1: [d1x, d1y],
+    d2: [d2x, d2y],
+  };
+}
+
 /** Distinct strictly-increasing knot span endpoints within the active domain. */
 export function nurbs2KnotBreaks(c: Pick<NurbsCurve2, 'degree' | 'knots' | 'controlPoints'>): number[] {
   const [t0, t1] = nurbs2Domain(c);

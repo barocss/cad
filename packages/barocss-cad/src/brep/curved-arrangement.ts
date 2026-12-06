@@ -13,7 +13,13 @@
 // method, its area and crossings with a horizontal line by Gauss–Legendre and bisection.
 import { linearToleranceMM } from '../numeric-policy.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import type { NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
+import {
+  evaluateNurbs2D1,
+  evaluateNurbs2D2,
+  nurbs2Domain,
+  restrictNurbs2Interval,
+  type NurbsCurve2,
+} from '../nurbs/curves/nurbs-subcurve-2d.js';
 
 export type XY = [number, number];
 /**
@@ -55,11 +61,136 @@ const GL8 = (() => {
 export function segIntegral(s: CurveSegment2, g: (p: XY, d: XY) => number): number { return integrate(s, g); }
 function integrate(s: CurveSegment2, g: (p: XY, d: XY) => number): number {
   let acc = 0; const pieces = 16, h = 1e-6;
+  if (s.kind === 'curve' && s.nurbs) {
+    const dt = s.t1 - s.t0;
+    for (let k = 0; k < pieces; k++) for (const [x, w] of GL8) {
+      const u = (k + x) / pieces;
+      const { point, derivative } = evaluateNurbs2D1(s.nurbs, s.t0 + dt * u);
+      acc += g(point, [derivative[0] * dt, derivative[1] * dt]) * w / pieces;
+    }
+    return acc;
+  }
   for (let k = 0; k < pieces; k++) for (const [x, w] of GL8) {
     const u = (k + x) / pieces, p = segAt(s, u), a = segAt(s, Math.max(0, u - h)), b = segAt(s, Math.min(1, u + h)), du = Math.min(1, u + h) - Math.max(0, u - h);
     acc += g(p, [(b[0] - a[0]) / du, (b[1] - a[1]) / du]) * w / pieces;
   }
   return acc;
+}
+
+/** 2D convex hull (CCW, Andrew's monotone chain) for NURBS control-polygon pruning (#1543). */
+function convexHull2D(pts: readonly (readonly [number, number])[]): XY[] {
+  const n = pts.length;
+  if (n <= 1) return pts.map(p => [p[0], p[1]]);
+  const sorted: XY[] = pts.map(p => [p[0], p[1]]);
+  sorted.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross2 = (o: XY, a: XY, b: XY) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: XY[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = sorted[i];
+    if (lower.length && lower[lower.length - 1][0] === p[0] && lower[lower.length - 1][1] === p[1]) continue;
+    while (lower.length >= 2 && cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: XY[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const p = sorted[i];
+    if (upper.length && upper[upper.length - 1][0] === p[0] && upper[upper.length - 1][1] === p[1]) continue;
+    while (upper.length >= 2 && cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  if (lower.length === 1) return lower;
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+const nurbsHullCache = new WeakMap<ParamCurve, { hull: XY[]; lo: XY; hi: XY }>();
+function nurbsHullOf(s: ParamCurve): { hull: XY[]; lo: XY; hi: XY } {
+  let cached = nurbsHullCache.get(s);
+  if (cached) return cached;
+  const nurbs = s.nurbs!;
+  let ctrl: (readonly [number, number])[] = nurbs.controlPoints as (readonly [number, number])[];
+  try {
+    const [dom0, dom1] = nurbs2Domain(nurbs);
+    const u0 = Math.min(s.t0, s.t1), u1 = Math.max(s.t0, s.t1);
+    const tol = 1e-12 * Math.max(1, Math.abs(dom0), Math.abs(dom1));
+    if (u0 > dom0 + tol || u1 < dom1 - tol) {
+      const sub = restrictNurbs2Interval(nurbs, u0, u1, 64);
+      const pts: [number, number][] = [];
+      for (let i = 0; i < sub.length; i++) {
+        for (const p of sub[i].controlPoints) pts.push(p);
+      }
+      if (pts.length >= 2) ctrl = pts;
+    }
+  } catch {
+    // Fall back conservatively to full curve control polygon.
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < ctrl.length; i++) {
+    const x = ctrl[i][0], y = ctrl[i][1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const hull = convexHull2D(ctrl);
+  cached = { hull, lo: [x0, y0], hi: [x1, y1] };
+  nurbsHullCache.set(s, cached);
+  return cached;
+}
+
+/** True iff point `p` lies strictly outside CCW convex polygon `hull` by more than `eps`. */
+function pointOutsideHull(px: number, py: number, hull: readonly XY[], eps: number): boolean {
+  const m = hull.length;
+  if (m < 3) return false;
+  for (let i = 0; i < m; i++) {
+    const a = hull[i], b = hull[(i + 1) % m];
+    const ex = b[0] - a[0], ey = b[1] - a[1];
+    const el = Math.hypot(ex, ey);
+    if (!(el > 0)) continue;
+    // Outward normal for CCW polygon is (ey, -ex) / el.
+    const dist = ((px - a[0]) * ey - (py - a[1]) * ex) / el;
+    if (dist > eps) return true;
+  }
+  return false;
+}
+
+/** Separating Axis Theorem test: true iff convex polygons `A` and `B` are separated by strictly more than `eps`. */
+function hullsSeparated(A: readonly XY[], B: readonly XY[], eps: number): boolean {
+  if (!A.length || !B.length) return false;
+  const checkAxes = (poly: readonly XY[]): boolean => {
+    const m = poly.length;
+    const edgeCount = m === 2 ? 1 : m;
+    for (let i = 0; i < edgeCount; i++) {
+      const a = poly[i], b = poly[(i + 1) % m];
+      const ex = b[0] - a[0], ey = b[1] - a[1];
+      const el = Math.hypot(ex, ey);
+      if (!(el > 0)) continue;
+      const nx = ey / el, ny = -ex / el;
+      let aMin = Infinity, aMax = -Infinity;
+      for (let k = 0; k < A.length; k++) {
+        const v = A[k][0] * nx + A[k][1] * ny;
+        if (v < aMin) aMin = v; if (v > aMax) aMax = v;
+      }
+      let bMin = Infinity, bMax = -Infinity;
+      for (let k = 0; k < B.length; k++) {
+        const v = B[k][0] * nx + B[k][1] * ny;
+        if (v < bMin) bMin = v; if (v > bMax) bMax = v;
+      }
+      if (bMin - aMax > eps || aMin - bMax > eps) return true;
+    }
+    return false;
+  };
+  return checkAxes(A) || checkAxes(B);
+}
+
+function segmentConvexHull(s: CurveSegment2): readonly XY[] {
+  if (s.kind === 'line') return [s.a, s.b];
+  if (s.kind === 'arc') {
+    const cx = s.c[0], cy = s.c[1], r = Math.abs(s.r);
+    return [[cx - r, cy - r], [cx + r, cy - r], [cx + r, cy + r], [cx - r, cy + r]];
+  }
+  if (s.nurbs) return nurbsHullOf(s).hull;
+  const { lo, hi } = samples(s);
+  return [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]];
 }
 /** Points along a parametric curve's polyline (n pieces, both ends included). */
 const areas = new WeakMap<CurveSegment2, number>();
@@ -133,8 +264,17 @@ export function regionBox(region: CurveRegion2): readonly [number, number, numbe
   }
   return b;
 }
-/** Whether p is surely farther than eps from a general curve (outside its padded sample box). */
-const surelyOff = (s: CurveSegment2, p: XY, eps: number) => { if (s.kind !== 'curve') return false; const { lo, hi } = samples(s); return p[0] < lo[0] - eps || p[1] < lo[1] - eps || p[0] > hi[0] + eps || p[1] > hi[1] + eps; };
+/** Whether p is surely farther than eps from a general curve (outside its padded sample box or NURBS convex hull). */
+const surelyOff = (s: CurveSegment2, p: XY, eps: number) => {
+  if (s.kind !== 'curve') return false;
+  if (s.nurbs) {
+    const { hull, lo, hi } = nurbsHullOf(s);
+    if (p[0] < lo[0] - eps || p[1] < lo[1] - eps || p[0] > hi[0] + eps || p[1] > hi[1] + eps) return true;
+    return pointOutsideHull(p[0], p[1], hull, eps);
+  }
+  const { lo, hi } = samples(s);
+  return p[0] < lo[0] - eps || p[1] < lo[1] - eps || p[0] > hi[0] + eps || p[1] > hi[1] + eps;
+};
 const CURVE_SAMPLES = 64;
 /** Where liesAlong looks first: the middle, then the ends. */
 const LIES_ALONG_FIRST: readonly number[] = [0.5, 0, 1];
@@ -334,8 +474,14 @@ function pointWithinSegXY(s: CurveSegment2, px: number, py: number, eps: number,
     const t = s.t0 + s.sweep * u;
     return hypotWithin(cx + r * Math.cos(t) - px, cy + r * Math.sin(t) - py, eps);
   }
-  const { lo, hi } = samples(s);
-  if (px < lo[0] - eps || py < lo[1] - eps || px > hi[0] + eps || py > hi[1] + eps) return false;
+  if (s.nurbs) {
+    const { hull, lo, hi } = nurbsHullOf(s);
+    if (px < lo[0] - eps || py < lo[1] - eps || px > hi[0] + eps || py > hi[1] + eps) return false;
+    if (pointOutsideHull(px, py, hull, eps)) return false;
+  } else {
+    const { lo, hi } = samples(s);
+    if (px < lo[0] - eps || py < lo[1] - eps || px > hi[0] + eps || py > hi[1] + eps) return false;
+  }
   paramOf(s, pt ?? [px, py]);
   return hypotWithin(_gnDx, _gnDy, eps);
 }
@@ -467,6 +613,10 @@ function pushIntersectionEnds(s: CurveSegment2, t: CurveSegment2, eps: number, o
 export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: number, graze = false): XY[] {
   const out: XY[] = [];
   if (s.kind === 'curve' || t.kind === 'curve') {
+    // Fast NURBS control-polygon convex-hull pruning via 2D SAT (#1543).
+    if ((s.kind === 'curve' && s.nurbs) || (t.kind === 'curve' && t.nurbs)) {
+      if (hullsSeparated(segmentConvexHull(s), segmentConvexHull(t), 2 * eps)) return out;
+    }
     // (One lying along the other — every one of its 65 samples within eps of it: a contact curve cut twice, from the face
     // that made it and from a coincident face's boundary — shares with it only the ends of their run. The search below
     // found points all along such a pair, each tested for a touch by walking the rest of the curve, and overlapEnds then
@@ -514,14 +664,30 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
         let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
         const fromEnd = u === 1 || v === 1;
         for (let it = 0; it < 30; it++) {
-          const P = segAt(s, u), Q = segAt(t, v), fx = P[0] - Q[0], fy = P[1] - Q[1], h = 1e-7;
+          let P: XY, Q: XY, j00: number, j10: number, j01: number, j11: number;
+          const sNurbs = s.kind === 'curve' && s.nurbs ? s.nurbs : null;
+          const tNurbs = t.kind === 'curve' && t.nurbs ? t.nurbs : null;
+          if (sNurbs) {
+            const dtS = (s as ParamCurve).t1 - (s as ParamCurve).t0;
+            const dS = evaluateNurbs2D1(sNurbs, (s as ParamCurve).t0 + dtS * u);
+            P = dS.point; j00 = dS.derivative[0] * dtS; j10 = dS.derivative[1] * dtS;
+          } else {
+            P = segAt(s, u);
+            const h = 1e-7, hu = Math.min(1, u + h) - u || -h, Pu = segAt(s, u + hu);
+            j00 = (Pu[0] - P[0]) / hu; j10 = (Pu[1] - P[1]) / hu;
+          }
+          if (tNurbs) {
+            const dtT = (t as ParamCurve).t1 - (t as ParamCurve).t0;
+            const dT = evaluateNurbs2D1(tNurbs, (t as ParamCurve).t0 + dtT * v);
+            Q = dT.point; j01 = -dT.derivative[0] * dtT; j11 = -dT.derivative[1] * dtT;
+          } else {
+            Q = segAt(t, v);
+            const h = 1e-7, hv = Math.min(1, v + h) - v || -h, Qv = segAt(t, v + hv);
+            j01 = -(Qv[0] - Q[0]) / hv; j11 = -(Qv[1] - Q[1]) / hv;
+          }
+          const fx = P[0] - Q[0], fy = P[1] - Q[1];
           // (Started at an end that already meets the other segment, it stays there: the end is the point.)
           if (it === 0 && (u === 1 || v === 1) && hypotWithin(fx, fy, eps)) break;
-          // (At a segment's end the difference is taken back from it: forward, it was taken at the end itself and came out
-          // zero, and Newton stopped before its first step — a crossing just inside the end, the chords meeting past it, was
-          // lost. L4 fuzz 20261026 #184, D259.)
-          const hu = Math.min(1, u + h) - u || -h, hv = Math.min(1, v + h) - v || -h, Pu = segAt(s, u + hu), Qv = segAt(t, v + hv);
-          const j00 = (Pu[0] - P[0]) / hu, j01 = -(Qv[0] - Q[0]) / hv, j10 = (Pu[1] - P[1]) / hu, j11 = -(Qv[1] - Q[1]) / hv;
           const det = j00 * j11 - j01 * j10;
           if (Math.abs(det) < 1e-300) break;
           const du = (fx * j11 - fy * j01) / det, dv = (j00 * fy - j10 * fx) / det;
@@ -593,6 +759,7 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
 function boxInto(s: CurveSegment2, out: Float64Array): void {
   if (s.kind === 'line') { out[0] = Math.min(s.a[0], s.b[0]); out[1] = Math.min(s.a[1], s.b[1]); out[2] = Math.max(s.a[0], s.b[0]); out[3] = Math.max(s.a[1], s.b[1]); return; }
   if (s.kind === 'arc') { out[0] = s.c[0] - s.r; out[1] = s.c[1] - s.r; out[2] = s.c[0] + s.r; out[3] = s.c[1] + s.r; return; }
+  if (s.nurbs) { const { lo, hi } = nurbsHullOf(s); out[0] = lo[0]; out[1] = lo[1]; out[2] = hi[0]; out[3] = hi[1]; return; }
   const { lo, hi } = samples(s); out[0] = lo[0]; out[1] = lo[1]; out[2] = hi[0]; out[3] = hi[1];
 }
 const boxS = new Float64Array(4), boxT = new Float64Array(4);
@@ -907,6 +1074,39 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
       const t1 = t0 + s.sweep, dir1 = -dir0;
       let a1 = Math.atan2(Math.cos(t1) * dir1, -Math.sin(t1) * dir1); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
       halfAngle[h1] = a1; halfCurv[h1] = dir1 / s.r;
+    } else if (s.nurbs) {
+      // Analytic 1st and 2nd derivatives for NURBS curve segments (#1543).
+      const dt = s.t1 - s.t0;
+      const d0 = evaluateNurbs2D2(s.nurbs, s.t0);
+      const vx0 = d0.d1[0] * dt, vy0 = d0.d1[1] * dt;
+      const sp0 = Math.hypot(vx0, vy0);
+      if (sp0 > 1e-12) {
+        const ax0 = d0.d2[0] * dt * dt, ay0 = d0.d2[1] * dt * dt;
+        let a0 = Math.atan2(vy0, vx0); if (a0 <= -Math.PI + 1e-12) a0 += TWO_PI;
+        halfAngle[h0] = a0; halfCurv[h0] = (vx0 * ay0 - vy0 * ax0) / (sp0 * sp0 * sp0);
+      } else {
+        const d = 1e-4;
+        const p0 = segAt(s, 0), p1 = segAt(s, d), p2 = segAt(s, 2 * d);
+        const vx = (p1[0] - p0[0]) / d, vy = (p1[1] - p0[1]) / d;
+        const ax = (p2[0] - 2 * p1[0] + p0[0]) / (d * d), ay = (p2[1] - 2 * p1[1] + p0[1]) / (d * d);
+        let a0 = Math.atan2(vy, vx); if (a0 <= -Math.PI + 1e-12) a0 += TWO_PI;
+        halfAngle[h0] = a0; halfCurv[h0] = (vx * ay - vy * ax) / Math.hypot(vx, vy) ** 3;
+      }
+      const d1 = evaluateNurbs2D2(s.nurbs, s.t1);
+      const vx1 = -d1.d1[0] * dt, vy1 = -d1.d1[1] * dt;
+      const sp1 = Math.hypot(vx1, vy1);
+      if (sp1 > 1e-12) {
+        const ax1 = d1.d2[0] * dt * dt, ay1 = d1.d2[1] * dt * dt;
+        let a1 = Math.atan2(vy1, vx1); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
+        halfAngle[h1] = a1; halfCurv[h1] = (vx1 * ay1 - vy1 * ax1) / (sp1 * sp1 * sp1);
+      } else {
+        const d = 1e-4, sr = segReverse(s);
+        const p0 = segAt(sr, 0), p1 = segAt(sr, d), p2 = segAt(sr, 2 * d);
+        const vx = (p1[0] - p0[0]) / d, vy = (p1[1] - p0[1]) / d;
+        const ax = (p2[0] - 2 * p1[0] + p0[0]) / (d * d), ay = (p2[1] - 2 * p1[1] + p0[1]) / (d * d);
+        let a1 = Math.atan2(vy, vx); if (a1 <= -Math.PI + 1e-12) a1 += TWO_PI;
+        halfAngle[h1] = a1; halfCurv[h1] = (vx * ay - vy * ax) / Math.hypot(vx, vy) ** 3;
+      }
     } else {
       const d = 1e-4;
       let p0 = segAt(s, 0), p1 = segAt(s, d), p2 = segAt(s, 2 * d);

@@ -556,8 +556,9 @@ export { surfaceIsoclines } from './nurbs/surfaces/surface-isocline.js';
 export type { SurfaceIsocline, SurfaceIsoclineOptions } from './nurbs/surfaces/surface-isocline.js';
 export type { FaceGeometry } from './brep/analytic-boolean.js';
 /** General marching intersection of two parametric patches (used inside the analytic Booleans). */
-export { intersectPatches, chainCurve, SurfaceIntersectionError } from './intersect/surface-intersection.js';
-export type { Patch, IntersectionChain } from './intersect/surface-intersection.js';
+export { intersectPatches, chainCurve, fitSynchronizedIntersectionCurve, evaluateNurbs3, acquireMarchScratch, releaseMarchScratch, SurfaceIntersectionError } from './intersect/surface-intersection.js';
+export type { Patch, IntersectionChain, MarchScratch, NurbsCurve3, SynchronizedIntersectionCurve, SynchronizedIntersectionCertification } from './intersect/surface-intersection.js';
+export { evaluateNurbs2D2 } from './nurbs/curves/nurbs-subcurve-2d.js';
 export { CAD_KERNEL_VERSION, LIBRARY_REFUSED_KINDS, loadCadLibrary, instantiateLibraryPart, parseLibraryExpression, evaluateLibraryExpression, expressionNames, CadLibraryError, CadLibraryLimits, type CadLibrary, type CadLibraryManifest, type CadLibraryPart, type CadLibraryParameter, type CadLibraryVariant, type CadLibraryRecipeFeature, type CadLibraryInterface, type CadLibraryInstance, type CadLibraryOrigin, type CadLibraryErrorCode } from './features/library.js';
 export { placeByInterfaces, checkLibraryFit, type LibraryPlacement, type LibraryFitReport } from './features/library-fit.js';
 export type { FilletCornerReport, FilletReport } from './blend/rolling-ball.js';
