@@ -46,6 +46,7 @@ const DirectManipulationPanel = lazy(() => import('../../ui/DirectManipulationPa
 const ExactThickenPanel = lazy(() => import('../../ui/ExactThickenPanel').then(m => ({ default: m.ExactThickenPanel })));
 const CertifiedPredicatesPanel = lazy(() => import('../../ui/CertifiedPredicatesPanel').then(m => ({ default: m.CertifiedPredicatesPanel })));
 const NonManifoldBooleanPanel = lazy(() => import('../../ui/NonManifoldBooleanPanel').then(m => ({ default: m.NonManifoldBooleanPanel })));
+const KernelThroughputPanel = lazy(() => import('../../ui/KernelThroughputPanel').then(m => ({ default: m.KernelThroughputPanel })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
 const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
@@ -616,6 +617,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             <ExactThickenPanel doc={doc} onCommit={commit} />
             <CertifiedPredicatesPanel doc={doc} onCommit={commit} />
             <NonManifoldBooleanPanel doc={doc} onCommit={commit} />
+            <KernelThroughputPanel doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}

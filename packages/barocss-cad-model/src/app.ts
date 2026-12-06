@@ -61,3 +61,4 @@ export * from './app/directManipulationQualification';
 export * from './app/exactThickenQualification';
 export * from './app/certifiedPredicatesQualification';
 export * from './app/nonManifoldBooleanQualification';
+export * from './app/kernelThroughputBenchmark';

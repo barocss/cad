@@ -293,6 +293,28 @@ const CASES = {
   'hidden-lines-tee': () => { const b = out([...tee(60), ff('ff', 'u', ['m.side0', 'b.side0'], 2)], 'ff').brep; return K.projectBrepHiddenLines([b], { toward: [1, -1, -0.6], up: [0, 0, 1] }); },
   'hidden-lines-only': () => { const b = (globalThis.__hlBrep ??= out([...tee(60), ff('ff', 'u', ['m.side0', 'b.side0'], 2)], 'ff').brep); return K.projectBrepHiddenLines([b], { toward: [1, -1, -0.6], up: [0, 0, 1] }); },
   'tee60-over-round': () => out([...tee(60), ff('f2', 'u', ['m.side0', 'b.side0'], 2), ff('ff', 'f2', ['m.side0', 'b.side0'], 4)], 'ff').brep,
+  // #18 Increment 1: large-model scaling benchmark rows (thousands of faces)
+  'patterned-plate-holes-100': () => K.buildPatternedHolePlateBrep(10, 10, { id: 'plate100' }).brep,
+  'patterned-plate-holes-500': () => K.buildPatternedHolePlateBrep(25, 20, { id: 'plate500' }).brep,
+  'patterned-plate-holes-1000': () => K.buildPatternedHolePlateBrep(40, 25, { id: 'plate1000' }).brep,
+  'patterned-plate-holes-2000': () => K.buildPatternedHolePlateBrep(50, 40, { id: 'plate2000' }).brep,
+  'boolean-100face-pair': (() => {
+    let pair;
+    const run = ([a, b]) => K.booleanAnalytic(a, b, 'union', { id: 'bool100' });
+    run.prepare = () => (pair ??= [
+      K.buildPatternedHolePlateBrep(8, 6, { origin: [0, 0, 0], id: 'pA' }).brep,
+      K.buildPatternedHolePlateBrep(8, 6, { origin: [75, 0, 4], id: 'pB' }).brep,
+    ]);
+    run.batch = 1; run.warmup = 1;
+    return run;
+  })(),
+  'box-fillet-12-edges': () => {
+    const base = [{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] }, { id: 'p', kind: 'extrude', sketch: 's', height: 20 }];
+    const edges = out(base, 'p').brep.edges.map(e => e.name).filter(Boolean);
+    return out([...base, { id: 'f', kind: 'fillet', target: 'p', edges, radius: 2 }], 'f').brep;
+  },
+  'ellipse-extrude-24': () => K.outputOf(K.evaluateCadPart(K.buildEllipseExtrudeDoc(24)), 'ex').brep,
+  'ellipse-extrude-48': () => K.outputOf(K.evaluateCadPart(K.buildEllipseExtrudeDoc(48)), 'ex').brep,
 };
 // Shape of a result, for changes judged within tolerance: validity, counts, volume and centroid (B-rep), or the lines'
 // count and total length (a projection).
