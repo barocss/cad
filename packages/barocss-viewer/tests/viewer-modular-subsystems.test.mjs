@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+const root = new URL('../../../', import.meta.url);
+const built = await build({
+  stdin: {
+    contents: `
+export { computeOrbitCamera, computePanCamera, computeZoomCamera } from './packages/barocss-viewer/src/viewer-camera.ts';
+export { projectNativePointToScreen } from './packages/barocss-viewer/src/viewer-native-measurement.ts';
+export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
+`,
+    resolveDir: root.pathname,
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+  plugins: [{
+    name: 'own-source',
+    setup(builder) {
+      builder.onResolve({ filter: /^@barocss\// }, async ({ path }) => {
+        const parts = path.split('/');
+        const directory = new URL('packages/barocss-' + parts[1] + '/', root);
+        const manifest = JSON.parse(await readFile(new URL('package.json', directory), 'utf8'));
+        const entry = manifest.exports[parts.length === 2 ? '.' : './' + parts.slice(2).join('/')];
+        return { path: new URL(typeof entry === 'string' ? entry : entry.import, directory).pathname };
+      });
+    },
+  }],
+});
+
+const temp = await mkdtemp(tmpdir() + '/viewer-modular-subsystems-');
+let api;
+try {
+  await writeFile(temp + '/subsystems.mjs', built.outputFiles[0].contents);
+  api = await import(pathToFileURL(temp + '/subsystems.mjs').href);
+} finally {
+  await rm(temp, { recursive: true });
+}
+
+const { computeOrbitCamera, computePanCamera, computeZoomCamera, projectNativePointToScreen, prepareViewerReviewCandidate } = api;
+
+const BASE_CAMERA = {
+  eye: [0, 0, 10],
+  target: [0, 0, 0],
+  up: [0, 1, 0],
+  fovY: 45,
+  near: 0.01,
+  far: 1000,
+};
+
+test('viewer-camera pure helpers preserve orbit distance, pan translation, and zoom clip scaling', () => {
+  const orbited = computeOrbitCamera(BASE_CAMERA, Math.PI / 2, 0);
+  const distBefore = Math.hypot(...BASE_CAMERA.eye);
+  const distAfter = Math.hypot(...orbited.eye);
+  assert.ok(Math.abs(distAfter - distBefore) < 1e-9);
+  assert.ok(Math.abs(orbited.eye[0] - 10) < 1e-6);
+  assert.ok(Math.abs(orbited.eye[2]) < 1e-6);
+
+  const panned = computePanCamera(BASE_CAMERA, 2, -1);
+  assert.deepEqual(panned.target.map(n => Number(n.toFixed(6))), [2, -1, 0]);
+  assert.deepEqual(panned.eye.map(n => Number(n.toFixed(6))), [2, -1, 10]);
+
+  const zoomed = computeZoomCamera(BASE_CAMERA, 2);
+  assert.ok(Math.abs(zoomed.eye[2] - 5) < 1e-9);
+  assert.ok(Math.abs(zoomed.near - 0.005) < 1e-9);
+  assert.ok(Math.abs(zoomed.far - 5000) < 1e-6);
+});
+
+test('projectNativePointToScreen projects visible native points into CSS coordinates and returns null outside frustum', () => {
+  const canvas = {
+    width: 800,
+    height: 600,
+    getBoundingClientRect: () => ({ width: 400, height: 300 }),
+  };
+  const center = projectNativePointToScreen(
+    { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [0, 0, 0] },
+    undefined,
+    1,
+    BASE_CAMERA,
+    canvas,
+    null,
+  );
+  assert.ok(center);
+  assert.ok(Math.abs(center.xCss - 200) < 1e-6);
+  assert.ok(Math.abs(center.yCss - 150) < 1e-6);
+  assert.ok(Math.abs(center.depthScene - 10) < 1e-6);
+
+  const behind = projectNativePointToScreen(
+    { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [0, 0, 20] },
+    undefined,
+    1,
+    BASE_CAMERA,
+    canvas,
+    null,
+  );
+  assert.equal(behind, null);
+});
+
+test('prepareViewerReviewCandidate validates scene pins, visibility, and material guards deterministically', () => {
+  const scene = { kind: 'document', id: 'doc-1', revision: 1, mmToSceneUnit: 0.001, members: ['["b1"]'] };
+  const refA = { kind: 'surface', modelId: 'm1', surfaceId: 's1' };
+  const refB = { kind: 'curve', modelId: 'm1', curveId: 'c1' };
+
+  const candidate = prepareViewerReviewCandidate(
+    {
+      schema: 'barocss-viewer-review',
+      version: 1,
+      scene,
+      camera: BASE_CAMERA,
+      visibleGeometry: [refA],
+      selectedGeometry: refA,
+    },
+    {
+      scene,
+      inventory: [refA, refB],
+      hasClothFrame: false,
+      hasFluidFrame: false,
+      surfaceMaterials: [],
+    },
+  );
+  assert.equal(candidate.visible.length, 1);
+  assert.equal(candidate.hidden.length, 1);
+  assert.deepEqual(candidate.surface, { modelId: 'm1', surfaceId: 's1' });
+
+  assert.throws(
+    () => prepareViewerReviewCandidate(
+      {
+        schema: 'barocss-viewer-review',
+        version: 1,
+        scene,
+        camera: BASE_CAMERA,
+        visibleGeometry: [refB],
+        selectedGeometry: refA,
+      },
+      {
+        scene,
+        inventory: [refA, refB],
+        hasClothFrame: false,
+        hasFluidFrame: false,
+        surfaceMaterials: [],
+      },
+    ),
+    /Review selection must be visible/,
+  );
+});
