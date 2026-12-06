@@ -35,7 +35,7 @@ export function DirectManipulationPanel({ doc, onCommit }: DirectManipulationPan
   return (
     <div className="part-summary" data-direct-manip-panel="true">
       <div className="card-title">
-        <span>DIRECT MANIPULATION · #797</span>
+        <span>DIRECT MANIPULATION</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>

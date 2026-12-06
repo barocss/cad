@@ -61,7 +61,7 @@ export function StepNamedUcsPanel({ doc, onCommit }: StepNamedUcsPanelProps) {
   return (
     <div className="part-summary" data-step-named-ucs-panel="true">
       <div className="card-title">
-        <span>STEP NAMED UCS · #205</span>
+        <span>STEP NAMED UCS</span>
       </div>
       <div className="kv">Root Plane Datums <b>{planeDatums.length}</b></div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>

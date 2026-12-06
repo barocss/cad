@@ -37,7 +37,7 @@ export function ExactThickenPanel({ doc, onCommit }: ExactThickenPanelProps) {
   return (
     <div className="part-summary" data-exact-thicken-panel="true">
       <div className="card-title">
-        <span>EXACT THICKEN &amp; OFFSET · #11</span>
+        <span>EXACT THICKEN &amp; OFFSET</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>

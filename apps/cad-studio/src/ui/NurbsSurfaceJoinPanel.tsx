@@ -37,7 +37,7 @@ export function NurbsSurfaceJoinPanel({ doc, onCommit }: NurbsSurfaceJoinPanelPr
   return (
     <div className="part-summary" data-nurbs-join-panel="true">
       <div className="card-title">
-        <span>NURBS &amp; SURFACE JOIN · #838</span>
+        <span>NURBS &amp; SURFACE JOIN</span>
       </div>
 
       <div className="kv">

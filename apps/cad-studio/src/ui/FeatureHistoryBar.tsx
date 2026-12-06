@@ -274,7 +274,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
       {groupPanelOpen && !busy && (
         <div className="card history-group-popover" role="dialog" aria-label="History display groups">
           <div className="history-group-popover-head">
-            <span>HISTORY GROUPS · #764 (DISPLAY ONLY)</span>
+            <span>HISTORY GROUPS (DISPLAY ONLY)</span>
             <button type="button" className="ghost small" aria-label="Close history groups" onClick={() => setGroupPanelOpen(false)}>Close</button>
           </div>
           <div className="history-group-row">

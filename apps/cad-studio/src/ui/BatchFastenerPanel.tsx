@@ -38,7 +38,7 @@ export function BatchFastenerPanel({ doc, onCommit }: BatchFastenerPanelProps) {
   return (
     <div className="part-summary" data-testid="batch-fastener-panel">
       <div className="card-title">
-        <span>BATCH FASTENER PREVIEW · #1311</span>
+        <span>BATCH FASTENER PREVIEW</span>
       </div>
       <div className="kv">
         <span>Fastener BOM total</span>

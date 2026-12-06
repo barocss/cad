@@ -35,7 +35,7 @@ export function SmoothScrewPanel({ doc, onCommit }: SmoothScrewPanelProps) {
   return (
     <div className="part-summary" data-smooth-screw-panel="true">
       <div className="card-title">
-        <span>SMOOTH SCREW · #790</span>
+        <span>SMOOTH SCREW</span>
       </div>
       <div className="kv">Section <b>{config.profileKind}</b></div>
       <div className="kv">Turns &amp; Hand <b>{`${absTurns} turns · ${hand}`}</b></div>

@@ -45,7 +45,7 @@ export function FitCouponPanel({ doc, onCommit }: FitCouponPanelProps) {
   return (
     <div className="part-summary" data-testid="fit-coupon-panel">
       <div className="card-title">
-        <span>PHYSICAL FIT-TEST COUPONS · #1610</span>
+        <span>PHYSICAL FIT-TEST COUPONS</span>
       </div>
       <div className="kv">
         <span>Measured ref</span>
