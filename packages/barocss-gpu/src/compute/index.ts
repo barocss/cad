@@ -71,3 +71,18 @@ export {
   type LbmStreamline,
   type LbmThermalCfdResult,
 } from './lbm-thermal-cfd.js';
+export {
+  NVH_MODAL_DEFORM_WGSL,
+  NVH_RAYLEIGH_ACOUSTICS_WGSL,
+  analyticalShellEigenfrequencyHz,
+  solveMotorHousingModalAnalysis,
+  computeModalFrfAndResonance,
+  evaluateRayleighAcousticField,
+  type MotorHousingModalSpec,
+  type StructuralEigenmode,
+  type MotorHousingModalResult,
+  type FrfExcitationSource,
+  type FrfResonanceAlert,
+  type ModalFrfResult,
+  type RayleighAcousticFieldResult,
+} from './nvh-modal-acoustics.js';
