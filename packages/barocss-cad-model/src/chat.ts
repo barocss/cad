@@ -35,3 +35,4 @@ export {
 export * from './chat/turnGhostDiff';
 export * from './chat/browserDirectApply';
 export * from './chat/webMcpPolicyQualification';
+export * from './team/multiAgentDelivery';
