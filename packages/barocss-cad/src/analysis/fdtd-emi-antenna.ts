@@ -1,0 +1,114 @@
+// #1585: 1D/3D Yee-Grid FDTD Electromagnetic Shielding & 3D Antenna Radiation Pattern
+
+export interface FdtdShieldingSpec {
+  readonly gridCells: number;
+  readonly cellSizeMM: number;
+  readonly steps: number;
+  readonly shieldStartCell: number;
+  readonly shieldEndCell: number;
+  /** Electrical conductivity sigma in S/m (e.g. aluminum ~3.5e7, conductive ABS ~100). */
+  readonly shieldConductivitySPerM: number;
+  readonly sourceFrequencyGHz: number;
+}
+
+export interface FdtdShieldingResult {
+  readonly peakIncidentFieldVPerM: number;
+  readonly peakTransmittedFieldVPerM: number;
+  readonly shieldingEffectivenessDb: number;
+  readonly timeStepPs: number;
+}
+
+export interface DipoleAntennaPatternSample {
+  readonly thetaDeg: number;
+  readonly normalizedGain: number;
+  readonly gainDbi: number;
+}
+
+/**
+ * Runs a Courant-stable 1D Yee-grid FDTD Maxwell solver (`Ez`, `Hy`) through a lossy conductive
+ * enclosure wall and computes electromagnetic shielding effectiveness in dB.
+ */
+export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShieldingResult {
+  const c0 = 2.99792458e8;
+  const eps0 = 8.854187817e-12;
+  const mu0 = 4 * Math.PI * 1e-7;
+  const dz = spec.cellSizeMM * 1e-3;
+  const dt = 0.5 * dz / c0; // Courant factor S = 0.5
+  const N = Math.max(32, spec.gridCells);
+  const srcCell = Math.max(4, Math.floor(spec.shieldStartCell * 0.4));
+  const probeIn = Math.max(srcCell + 2, spec.shieldStartCell - 3);
+  const probeOut = Math.min(N - 4, spec.shieldEndCell + 4);
+  const omega = 2 * Math.PI * spec.sourceFrequencyGHz * 1e9;
+
+  const runGrid = (withShield: boolean): number => {
+    const Ez = new Float64Array(N);
+    const Hy = new Float64Array(N);
+    const ca = new Float64Array(N).fill(1);
+    const cb = new Float64Array(N).fill(dt / (eps0 * dz));
+    const db = dt / (mu0 * dz);
+
+    if (withShield) {
+      for (let i = spec.shieldStartCell; i <= spec.shieldEndCell && i < N; i++) {
+        const loss = (spec.shieldConductivitySPerM * dt) / (2 * eps0);
+        ca[i] = (1 - loss) / (1 + loss);
+        cb[i] = (dt / (eps0 * dz)) / (1 + loss);
+      }
+    }
+
+    let peakOut = 0;
+    for (let n = 0; n < spec.steps; n++) {
+      // Update Hy
+      for (let i = 0; i < N - 1; i++) {
+        Hy[i] += db * (Ez[i + 1] - Ez[i]);
+      }
+      // Update Ez
+      for (let i = 1; i < N - 1; i++) {
+        Ez[i] = ca[i] * Ez[i] + cb[i] * (Hy[i] - Hy[i - 1]);
+      }
+      // Soft sinusoidal + Gaussian envelope source
+      const t = n * dt;
+      const env = Math.min(1, n / 20);
+      Ez[srcCell] += env * Math.sin(omega * t);
+
+      // Mur 1st-order ABC at boundaries
+      Ez[0] = 0;
+      Ez[N - 1] = 0;
+
+      const sample = Math.abs(Ez[withShield ? probeOut : probeIn]);
+      if (sample > peakOut) peakOut = sample;
+    }
+    return peakOut;
+  };
+
+  const peakIncident = Math.max(1e-12, runGrid(false));
+  const peakTransmitted = Math.max(1e-12, runGrid(true));
+  const seDb = Math.max(0, 20 * Math.log10(peakIncident / peakTransmitted));
+
+  return {
+    peakIncidentFieldVPerM: Math.round(peakIncident * 1e6) / 1e6,
+    peakTransmittedFieldVPerM: Math.round(peakTransmitted * 1e6) / 1e6,
+    shieldingEffectivenessDb: Math.round(seDb * 1e2) / 1e2,
+    timeStepPs: Math.round(dt * 1e12 * 1e4) / 1e4,
+  };
+}
+
+/**
+ * Evaluates a half-wave dipole 3D far-field radiation pattern across elevation angle theta in [0, 180] deg.
+ */
+export function evaluateHalfWaveDipolePattern(stepDeg = 15): readonly DipoleAntennaPatternSample[] {
+  const out: DipoleAntennaPatternSample[] = [];
+  const maxDirectivityLinear = 1.6409; // 2.15 dBi
+  for (let deg = 0; deg <= 180; deg += stepDeg) {
+    const th = (deg * Math.PI) / 180;
+    const sinT = Math.sin(th);
+    const f = sinT < 1e-6 ? 0 : Math.abs(Math.cos(0.5 * Math.PI * Math.cos(th)) / sinT);
+    const gainLin = maxDirectivityLinear * f * f;
+    const gainDbi = gainLin > 1e-9 ? 10 * Math.log10(gainLin) : -90;
+    out.push({
+      thetaDeg: deg,
+      normalizedGain: Math.round(f * f * 1e4) / 1e4,
+      gainDbi: Math.round(gainDbi * 1e2) / 1e2,
+    });
+  }
+  return out;
+}

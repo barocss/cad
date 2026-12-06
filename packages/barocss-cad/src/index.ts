@@ -1369,3 +1369,174 @@ export {
   type IndentedBomLine,
   type WhereUsedImpactReport,
 } from './document/plm-revision-graph.js';
+
+export {
+  checkPcbEnclosureClearance,
+  analyzePcbThermalPath,
+  routeWireHarness3D,
+  type PcbComponentBox,
+  type EnclosureKeepoutBox,
+  type EcadClearanceFinding,
+  type ThermalViaPathResult,
+  type WireHarnessSpec,
+  type RoutedWireHarness,
+} from './analysis/ecad-mcad-harness.js';
+
+export {
+  fitPlaneFromPointCloud,
+  fitSphereFromPointCloud,
+  computeScanDeviationHeatmap,
+  type ScanPoint3,
+  type FittedPlanePrimitive,
+  type FittedSpherePrimitive,
+  type ScanDeviationHeatmap,
+} from './analysis/reverse-engineering.js';
+
+export {
+  routePipe3D,
+  type PipeVec3,
+  type PipeSpec,
+  type PipeObstacleBox,
+  type PipeSpoolSegment,
+  type PipeRouteResult,
+} from './analysis/piping-hvac-routing.js';
+
+export {
+  rebaseToFloatingOrigin,
+  clipElementsByStoreyElevation,
+  detectBimMepClashes,
+  exportIfc43Snippet,
+  type BimVec3,
+  type Ifc43Element,
+  type FloatingOriginFrame,
+  type BimClashReport,
+} from './analysis/bim-ifc43.js';
+
+export {
+  OPTICAL_BK7,
+  OPTICAL_SF11,
+  refractiveIndexCauchy,
+  fresnelReflectanceUnpolarized,
+  traceSpectralDispersion,
+  type OpticalGlassMaterial,
+  type SpectralRaySample,
+  type SpectralPrismTraceResult,
+} from './analysis/spectral-optics.js';
+
+export {
+  simulateFdtdEmiShielding,
+  evaluateHalfWaveDipolePattern,
+  type FdtdShieldingSpec,
+  type FdtdShieldingResult,
+  type DipoleAntennaPatternSample,
+} from './analysis/fdtd-emi-antenna.js';
+
+export {
+  solveStructuralModalNvh,
+  type ModalModeResult,
+  type ModalAnalysisResult,
+} from './analysis/nvh-modal-acoustics.js';
+
+export {
+  simulateMbdSpringFriction,
+  type MbdSpringDamperBody,
+  type MbdTimeSample,
+  type MbdSimulationResult,
+} from './analysis/multibody-dynamics.js';
+
+export {
+  evaluateDigitalTwinOverlay,
+  type IoTSensorBinding,
+  type IoTTelemetrySample,
+  type DigitalTwinOverlayState,
+} from './analysis/digital-twin-iot.js';
+
+export {
+  xrMetersToCadMM,
+  computeDualHandSectionPlane,
+  measureXrSpatialDistance,
+  type XrVec3,
+  type XrHandPose,
+  type XrSectionPlane,
+  type XrSpatialMeasurement,
+} from './analysis/webxr-spatial-review.js';
+
+export {
+  evaluateCompositeLaminateClt,
+  analyzeKinematicDrapingShear,
+  type CompositePlySpec,
+  type LaminateStiffnessSummary,
+  type DrapingWrinkleReport,
+} from './analysis/composite-ply-draping.js';
+
+export {
+  solveAcTrunnionIk,
+  generateFiveAxisSwarfToolpath,
+  type Cam5Vec3,
+  type FiveAxisWaypoint,
+  type FiveAxisSwarfResult,
+} from './analysis/five-axis-cam.js';
+
+export {
+  synthesize321FixturePlan,
+  type FixVec3,
+  type FixtureLocatorPin,
+  type FixtureClampSpec,
+  type WorkholdingPlanResult,
+} from './analysis/workholding-fixture.js';
+
+export {
+  generateCmmDmisAndFai,
+  type CmmVec3,
+  type CmmInspectionFeature,
+  type CmmFaiLineItem,
+  type CmmDmisFaiResult,
+} from './analysis/cmm-dmis-fai.js';
+
+export {
+  getManikinAnthropometry,
+  evaluateManikinServiceability,
+  type ErgoVec3,
+  type ManikinPercentile,
+  type ManikinAnthropometry,
+  type ServiceabilityCheckResult,
+} from './analysis/ergonomics-manikin.js';
+
+export {
+  serializeSelectionSets,
+  resolveSelectionSetOnReload,
+  type NamedBodySelectionSet,
+  type SelectionSetReloadResult,
+} from './document/selection-sets.js';
+
+export {
+  generateFitTestCoupon,
+  type FitCouponRequest,
+  type FitCouponVariant,
+  type FitCouponSpec,
+} from './document/fit-coupon.js';
+
+export {
+  qualifyHingeCableAcrossPoses,
+  type CableVec3,
+  type HingeCableSpec,
+  type HingePoseCableSample,
+  type HingeCableQualificationReport,
+} from './document/hinge-cable-check.js';
+
+export {
+  transformRigidSketchBlock,
+  evaluateRigidSketchBlock,
+  type RigidBlockPoint2D,
+  type RigidSketchBlock,
+  type EvaluatedRigidBlock,
+} from './document/rigid-sketch-block.js';
+
+export {
+  buildBatchFastenerPreview,
+  selectApprovedFastenerPlacements,
+  type AssemblyHoleCandidate,
+  type FastenerCandidateStatus,
+  type BatchFastenerProposalRow,
+  type BatchFastenerPreview,
+} from './document/batch-fastener-preview.js';
