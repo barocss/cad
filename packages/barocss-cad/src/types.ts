@@ -37,6 +37,16 @@ export interface Surface {
   weights: number[][];
 }
 
+/** A copied whole, untrimmed NURBS support, with no native identity or live source reference. */
+export interface RawNurbsSurface {
+  readonly degreeU: number;
+  readonly degreeV: number;
+  readonly knotsU: readonly number[];
+  readonly knotsV: readonly number[];
+  readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[];
+  readonly weights: readonly (readonly number[])[];
+}
+
 /**
  * A facet face's geometry (F0): a region of a triangle mesh, kept as typed arrays — not a surface a parameter
  * maps. `positions` x, y, z per vertex (the region's own); `indices` three per triangle, wound so the right-hand
