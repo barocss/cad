@@ -114,8 +114,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
       ? { ...local, scope: { kind: 'assembly' as const } }
       : local;
   }, [wholeSettings, current, drawingSetWantsBom]);
+  const allSections = useMemo(
+    () => (wholeSettings.sheets?.length ? sectionsOf(wholeSettings) : undefined),
+    [wholeSettings],
+  );
   // (The sheet's pipeline, shared with the viewport's 3D annotations, G24: views, layout, sheet and what they are built from.)
-  const sheetPipeline = useDrawingSheet(true, { engine, doc: sourceDoc, bodies: sourceBodies, settings, fileName, modelInput, workerSession, sourceCurrent, drawingSetWantsBom, ...(wholeSettings.sheets?.length ? { allSections: sectionsOf(wholeSettings) } : {}) });
+  const sheetPipeline = useDrawingSheet(true, { engine, doc: sourceDoc, bodies: sourceBodies, settings, fileName, modelInput, workerSession, sourceCurrent, drawingSetWantsBom, ...(allSections ? { allSections } : {}) });
   const { bodyScope, scopeRead, scope, scopeKey, doc, model, currentModel, bodies, views, projectionCurrent, cutsMade, sectionList, error, empty, busy, title, cuts, sectionA, cutA, layout, callout, threads, bom, bomError, tableContentOf, hasSheet, hasFrame, kinds, hasBought, weldJoints, bodyFaces, bodyMassSources, svgSectionTextClearance, sheet } = sheetPipeline;
   const comBodyList = useMemo(() => bodyMassSources ? [...bodyMassSources.values()] : [], [bodyMassSources]);
   const [comBodyChoice, setComBodyChoice] = useState<string>('');
@@ -147,8 +151,9 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const cropOwner = useMemo(() => ({}), [wholeSettings, sourceDoc, model, modelInput, workerSession, current, cropReady]);
   const liveCrop = useRef({ owner: cropOwner, settings: wholeSettings, ready: cropReady, model });
   liveCrop.current = { owner: cropOwner, settings: wholeSettings, ready: cropReady, model };
+  const annotatedDetails = useMemo(() => annotatedDetailLetters(wholeSettings), [wholeSettings]);
   const crop = {
-    owner: cropOwner, ready: cropReady, annotated: annotatedDetailLetters(wholeSettings),
+    owner: cropOwner, ready: cropReady, annotated: annotatedDetails,
     apply(detail: NonNullable<DrawingSettings['details']>[number], fields: Parameters<typeof editDetailCrop>[2], owner: object) {
       const live = liveCrop.current;
       const result = editDetailCrop(live.settings, detail, fields, owner, live.owner, live.ready && currentModel.current === live.model);

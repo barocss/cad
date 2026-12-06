@@ -1,4 +1,4 @@
-import { Profiler, type ReactNode, type Ref } from 'react';
+import { memo, Profiler, type ReactNode, type Ref } from 'react';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { LEFT_PANEL_TABS, type LeftPanelTab } from '../app/workspaceIa';
 import { onBlockRender } from '../devRenders';
@@ -24,7 +24,7 @@ export interface LeftNavigationPanelProps {
  * Replaces the single scrolling right dock's stacked Browser/Specs/Versions pile
  * with 3 clean tabs: Tree, Specs, and Versions.
  */
-export function LeftNavigationPanel({
+export const LeftNavigationPanel = memo(function LeftNavigationPanel({
   ref,
   open,
   tab,
@@ -121,4 +121,4 @@ export function LeftNavigationPanel({
       </aside>
     </Profiler>
   );
-}
+});
