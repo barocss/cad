@@ -1442,11 +1442,23 @@ export {
 
 export {
   PlmVault,
+  evaluateEcoReleaseGate,
+  exportBomToCsv,
+  exportBomToErpJson,
+  runPlm500PartEcoBenchmark,
   type PlmLifecycleState,
+  type PlmProcessCategory,
   type PlmBomChildRef,
   type PlmPartRevision,
   type IndentedBomLine,
+  type FlattenedMbomLine,
+  type RollupBomReport,
   type WhereUsedImpactReport,
+  type EcoGateChecks,
+  type EcoGateVerdict,
+  type EcoImpactAnalysis,
+  type EcoReleasePackage,
+  type Plm500PartBenchmarkResult,
 } from './document/plm-revision-graph.js';
 
 export {

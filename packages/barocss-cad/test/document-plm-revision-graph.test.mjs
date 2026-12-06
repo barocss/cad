@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PlmVault,
+  evaluateEcoReleaseGate,
+  exportBomToCsv,
+  exportBomToErpJson,
+  runPlm500PartEcoBenchmark,
+} from '../dist/index.js';
+
+test('#1588 PlmVault enforces immutable RELEASED revisions, content hashes & cyclic BOM protection', () => {
+  const vault = new PlmVault();
+  const rA = vault.addRevision({
+    partId: 'SHAFT_X',
+    revision: 'A',
+    name: 'Drive Shaft',
+    unitMassG: 500,
+    unitCostUsd: 24.5,
+    processCategory: 'cnc',
+    children: [],
+    requiredApprovals: 1,
+  });
+  assert.match(rA.contentHash ?? '', /^plm-[0-9a-f]{16}$/);
+  vault.submitForReview('SHAFT_X', 'A');
+  const released = vault.approve('SHAFT_X', 'A', 'chief-eng');
+  assert.equal(released.state, 'RELEASED');
+
+  // Immutability guard: overwriting a RELEASED revision must throw
+  assert.throws(() => {
+    vault.addRevision({
+      partId: 'SHAFT_X',
+      revision: 'A',
+      name: 'Tampered Shaft',
+      unitMassG: 400,
+      children: [],
+      requiredApprovals: 1,
+    });
+  }, /Immutable RELEASED revision/);
+
+  // Cyclic BOM detection
+  vault.addRevision({ partId: 'CYC_A', revision: 'A', name: 'A', unitMassG: 10, children: [{ partId: 'CYC_B', revision: 'A', qty: 1 }], requiredApprovals: 1 });
+  vault.addRevision({ partId: 'CYC_B', revision: 'A', name: 'B', unitMassG: 10, children: [{ partId: 'CYC_A', revision: 'A', qty: 1 }], requiredApprovals: 1 });
+  assert.throws(() => vault.computeIndentedBom('CYC_A', 'A'), /Cyclic BOM/);
+});
+
+test('#1588 ECO Release Gate enforces checkBrep, zero DFM criticals, zero clashes & required approvals', () => {
+  const blocked = evaluateEcoReleaseGate({
+    brepValid: false,
+    dfmCriticalCount: 2,
+    assemblyInterferenceCount: 1,
+    approversSigned: ['eng1'],
+    requiredApprovals: 2,
+  });
+  assert.equal(blocked.passed, false);
+  assert.equal(blocked.blockingReasons.length, 4);
+
+  const passed = evaluateEcoReleaseGate({
+    brepValid: true,
+    dfmCriticalCount: 0,
+    assemblyInterferenceCount: 0,
+    approversSigned: ['eng1', 'qa1'],
+    requiredApprovals: 2,
+  });
+  assert.equal(passed.passed, true);
+  assert.equal(passed.blockingReasons.length, 0);
+});
+
+test('#1588 500+ Part 4-Level EV Powertrain PLM benchmark executes Where-Used in < 100 ms & builds ECO Release Package', () => {
+  const bench = runPlm500PartEcoBenchmark();
+  assert.ok(bench.totalUniqueParts >= 500, `expected >= 500 unique parts, got ${bench.totalUniqueParts}`);
+  assert.equal(bench.totalAssemblyLevels, 4);
+  assert.ok(bench.whereUsedQueryMs < 100, `expected Where-Used < 100 ms, got ${bench.whereUsedQueryMs} ms`);
+  assert.equal(bench.blockedGateAttempt.passed, false);
+  assert.equal(bench.releasePackage.gateVerdict.passed, true);
+  assert.equal(bench.meetsAllCriteria, true);
+
+  // Verify blast radius climbs cleanly through all 3 parent levels up to EV_EDU_TOP_ASSY
+  assert.deepEqual(bench.impact.whereUsed.directParents, ['SUB_INPUT_SHAFT_TRAIN']);
+  assert.deepEqual(bench.impact.whereUsed.affectedTopAssemblies, ['EV_EDU_TOP_ASSY']);
+  assert.ok(bench.impact.whereUsed.affectedDrawingIds.length >= 4);
+  assert.ok(bench.impact.whereUsed.affectedMateIds.length >= 4);
+  assert.ok(bench.impact.whereUsed.affectedSimIds.length >= 3);
+  assert.equal(bench.impact.deltaAssemblyMassG, 38);
+  assert.equal(bench.impact.deltaAssemblyCostUsd, 4.2);
+
+  // Verify multi-discipline BOM rollup (sheet metal area, harness length, cost breakdown) & ERP exports
+  assert.ok(bench.ebomsBefore.totalSheetAreaMM2 > 0);
+  assert.ok(bench.ebomsBefore.totalHarnessLengthMM > 0);
+  assert.ok(bench.ebomsBefore.totalCostUsd > 1000);
+
+  const csv = exportBomToCsv(bench.ebomsBefore);
+  assert.match(csv, /^PartId,Revision,Name,Process,TotalQty/);
+  const erp = JSON.parse(exportBomToErpJson(bench.ebomsBefore));
+  assert.equal(erp.schema, 'barocss.plm.bom.v1');
+  assert.equal(erp.root.partId, 'EV_EDU_TOP_ASSY');
+});
