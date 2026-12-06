@@ -64,3 +64,4 @@ export * from './app/nonManifoldBooleanQualification';
 export * from './app/kernelThroughputBenchmark';
 export * from './app/webMcpFixtures';
 export * from './app/multiAgentDeliveryFixtures';
+export * from './app/agentBenchmarkFixtures';
