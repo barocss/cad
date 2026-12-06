@@ -72,6 +72,7 @@ export * from './app/nativePointTangentQueries';
 export * from './app/assemblyKinematicsStress';
 export * from './app/directModelingStress';
 export * from './app/structuralFeaStress';
+export * from './app/additiveTpmsSimpStress';
 export * from './app/associativeDrawingStress';
 export * from './app/sheetMetalNestingStress';
 export * from './app/multiplayerCollabStress';
