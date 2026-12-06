@@ -1,0 +1,83 @@
+import { Suspense, lazy, useState } from 'react';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import { Button } from '@/components/ui/button';
+
+const LocalVisualReviewPanel = lazy(() =>
+  import('./LocalVisualReviewPanel').then(m => ({ default: m.LocalVisualReviewPanel })),
+);
+
+export type VerificationLabId = 'local-visual-review';
+
+interface VerificationLabEntry {
+  readonly id: VerificationLabId;
+  readonly label: string;
+}
+
+const LAB_ENTRIES: readonly VerificationLabEntry[] = [
+  { id: 'local-visual-review', label: 'Local Visual Review' },
+];
+
+export interface VerificationLabsDrawerProps {
+  doc: StudioDoc;
+  onCommit(next: StudioDoc, reset?: boolean): boolean;
+}
+
+/**
+ * Collapsible Verification Labs drawer: keeps developer/QA qualification workbenches
+ * out of the default Design inspector and shows at most one active lab at a time.
+ */
+export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawerProps) {
+  const [open, setOpen] = useState(false);
+  const [activeLab, setActiveLab] = useState<VerificationLabId>('local-visual-review');
+
+  return (
+    <div
+      className="block"
+      data-verification-labs-drawer="true"
+      style={{
+        marginTop: 8,
+        paddingTop: 8,
+        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+      }}
+    >
+      <div
+        className="block-title"
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+      >
+        <span>VERIFICATION LABS</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          data-verification-labs-toggle="true"
+          onClick={() => setOpen(v => !v)}
+        >
+          {open ? 'Hide Labs' : `Open (${LAB_ENTRIES.length})`}
+        </Button>
+      </div>
+
+      {open && (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+            {LAB_ENTRIES.map(entry => (
+              <Button
+                key={entry.id}
+                type="button"
+                size="xs"
+                variant={activeLab === entry.id ? 'secondary' : 'outline'}
+                onClick={() => setActiveLab(entry.id)}
+              >
+                {entry.label}
+              </Button>
+            ))}
+          </div>
+          <Suspense fallback={null}>
+            {activeLab === 'local-visual-review' && (
+              <LocalVisualReviewPanel doc={doc} onCommit={onCommit} />
+            )}
+          </Suspense>
+        </div>
+      )}
+    </div>
+  );
+}
