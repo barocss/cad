@@ -512,3 +512,13 @@ export {
   type AcrylicLightGuideSpec,
   type AcrylicLightGuideResult,
 } from './compute/spectral-optics.js';
+export {
+  LBM_D3Q19_STEP_WGSL,
+  LBM_RK4_STREAMLINE_WGSL,
+  traceLbmStreamlinesRk4,
+  runLbmThermalCfdSimulation,
+  type LbmHeatsinkDuctInput,
+  type LbmStreamlinePoint,
+  type LbmStreamline,
+  type LbmThermalCfdResult,
+} from './compute/lbm-thermal-cfd.js';
