@@ -11,6 +11,10 @@ import {
   validateLineageTable,
   traceEntityLineage,
   ancestorsOfEntity,
+  deriveOperationLineage,
+  resolveEntityAcrossLineage,
+  attachSketchSegmentLineage,
+  LINEAGE_PART_FEATURE_KINDS,
 } from '../dist/index.js';
 
 function makeBox(id, x0, y0, x1, y1, z0, z1) {
@@ -115,4 +119,76 @@ test('#1544 compactLineageTable elides redundant retained entries while preservi
   for (const id of ['f_top#1', 'f_top#2', 'f_bot']) {
     assert.deepEqual(ancestorsOfEntity(compacted, id, 'face'), ancestorsOfEntity(table, id, 'face'));
   }
+});
+
+test('#1544 Phase 2: deriveOperationLineage emits merged relation for many-to-one face merges and traces both ways', () => {
+  const left = makeBox('left', 0, 0, 10, 10, 0, 10);
+  const right = makeBox('right', 10, 0, 20, 10, 0, 10);
+  const mergedBox = makeBox('merged', 0, 0, 20, 10, 0, 10);
+  const leftTop = left.faces.find(f => (f.name ?? f.id).endsWith('.top'));
+  const rightTop = right.faces.find(f => (f.name ?? f.id).endsWith('.top'));
+  const outTop = mergedBox.faces.find(f => (f.name ?? f.id).endsWith('.top'));
+  assert.ok(leftTop && rightTop && outTop);
+
+  const origins = new Map([[outTop.id, [leftTop.name ?? leftTop.id, rightTop.name ?? rightTop.id]]]);
+  const entries = deriveOperationLineage({
+    opId: 'heal_merge',
+    opKind: 'union',
+    inputs: [left, right],
+    output: mergedBox,
+    pieceFaceOrigins: origins,
+  });
+  const table = { version: 1, entries };
+  assert.equal(validateLineageTable(table), null);
+  const mergedEntry = entries.find(e => e.relation === 'merged');
+  assert.ok(mergedEntry, 'expected a merged lineage entry');
+  assert.deepEqual(mergedEntry.targetEntityIds, [outTop.name ?? outTop.id]);
+  assert.equal(mergedEntry.sourceEntityIds.length, 2);
+
+  const traceLeft = traceEntityLineage(table, leftTop.name ?? leftTop.id, 'face');
+  assert.equal(traceLeft.status, 'merged');
+  assert.deepEqual(traceLeft.targets, [outTop.name ?? outTop.id]);
+  const anc = ancestorsOfEntity(table, outTop.name ?? outTop.id, 'face');
+  assert.equal(anc.length, 2);
+});
+
+test('#1544 Phase 2: LINEAGE_PART_FEATURE_KINDS covers core generative/direct-edit ops and sketch segment binding tracks side faces', () => {
+  for (const k of ['extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face']) {
+    assert.ok(LINEAGE_PART_FEATURE_KINDS.has(k), `expected LINEAGE_PART_FEATURE_KINDS to include ${k}`);
+  }
+  const box = makeBox('ext_seg', 0, 0, 10, 10, 0, 10);
+  const side0 = box.faces.find(f => (f.name ?? f.id).includes('side')) ?? box.faces[0];
+  const sideName = side0.name ?? side0.id;
+  const bound = attachSketchSegmentLineage(box, 'ext_seg', 'extrude', { 'sk1:seg_front': sideName });
+  assert.equal(validateLineageTable(bound.lineage), null);
+  assert.deepEqual(ancestorsOfEntity(bound.lineage, sideName, 'face'), ['sk1:seg_front']);
+});
+
+test('#1544 Phase 2: scale-invariant geometric signature recovers faces across 5x scale + translation and emits scored RemapCandidates', () => {
+  const small = makeBox('part_v1', 0, 0, 10, 10, 0, 10);
+  // Scaled 5x and translated by (+200, +100, +50) with no shared lineage table.
+  const large = makeBox('part_v2', 200, 100, 250, 150, 50, 100);
+  const topFace = small.faces.find(f => (f.name ?? f.id).endsWith('.top'));
+  assert.ok(topFace);
+  const topName = topFace.name ?? topFace.id;
+  const sig = captureEntitySignature(small, topName, 'face');
+  assert.ok(sig && sig.kind === 'face' && sig.relativeCentroid);
+  assert.ok(Math.abs(sig.relativeCentroid[2] - 1) < 1e-6, 'top face relative z should be 1.0');
+
+  const v3 = resolveEntityV3(small, large, topName, { kind: 'face', signature: sig });
+  assert.equal(v3.status, 'recovered', `expected recovered across 5x scale+translation, got ${v3.status} (conf=${v3.confidence})`);
+  assert.ok(v3.target && v3.target.endsWith('.top'), `expected .top face, got ${v3.target}`);
+
+  // Also test resolveEntityAcrossLineage scored RemapCandidate[] diagnostics (#1538 UI hook).
+  const cross = resolveEntityAcrossLineage(small.lineage, large.lineage, topName, 'face', {
+    beforeBrep: small,
+    afterBrep: large,
+    signature: sig,
+    maxCandidates: 3,
+  });
+  assert.ok(Array.isArray(cross.remapCandidates) && cross.remapCandidates.length >= 1);
+  assert.ok(cross.remapCandidates[0].entityId.endsWith('.top'));
+  assert.ok(cross.remapCandidates[0].score > 0.75);
+  assert.ok(cross.remapCandidates[0].relativeDistance < 1e-6);
+  assert.ok(cross.remapCandidates[0].normalSimilarity > 0.99);
 });
