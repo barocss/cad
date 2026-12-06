@@ -1,8 +1,12 @@
-// #1542: AI Copilot per-turn 3D ghost diff, parameter/feature delta summary, and one-click checkpoint rollback.
+// #1542 / #1665: AI Copilot per-turn 3D ghost diff, pose-equivalent placement comparison,
+// parameter/feature delta summary, and one-click checkpoint rollback.
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
+import { DEG, matMul, rotationMatrix, type Mat3 } from '../util/rotation';
 
 export const MAX_TURN_CHECKPOINTS = 25;
+const POSE_TRANSLATION_EPS_MM = 1e-6;
+const POSE_ROTATION_EPS_DEG = 1e-6;
 
 export interface TurnParameterDelta {
   readonly name: string;
@@ -25,7 +29,30 @@ export interface TurnInstanceDelta {
   readonly status: 'added' | 'removed' | 'moved' | 'rotated' | 'changed';
   readonly translationDeltaMM?: readonly [number, number, number];
   readonly distanceMM?: number;
+  /** Shortest relative SO(3) rotation vector (axis × angle in degrees) from before pose to after pose. */
   readonly rotationDeltaDeg?: readonly [number, number, number];
+  /** Shortest relative SO(3) geodesic rotation angle in degrees, in [0, 180]. */
+  readonly rotationAngleDeg?: number;
+  /** Raw authored Euler tuple difference when it differs from the shortest relative rotation (e.g. 359° → 1°). */
+  readonly authoredRotationDeltaDeg?: readonly [number, number, number];
+}
+
+export interface TurnAuthoredPlacementEdit {
+  readonly id: string;
+  readonly name: string;
+  readonly beforeRotationDeg: readonly [number, number, number];
+  readonly afterRotationDeg: readonly [number, number, number];
+  readonly authoredRotationDeltaDeg: readonly [number, number, number];
+  /** True when the authored Euler tuple changed but the evaluated 3D rotation matrix is identical (e.g. 0° → 360°). */
+  readonly poseEquivalent: boolean;
+}
+
+export interface InstanceRotationComparison {
+  readonly poseEquivalent: boolean;
+  readonly rotationAngleDeg: number;
+  readonly rotationDeltaDeg: readonly [number, number, number];
+  readonly authoredRotationChanged: boolean;
+  readonly authoredRotationDeltaDeg: readonly [number, number, number];
 }
 
 export interface TurnGhostOverlayBody {
@@ -49,6 +76,8 @@ export interface TurnGhostCheckpoint {
   readonly parameterDeltas: readonly TurnParameterDelta[];
   readonly featureDeltas: readonly TurnFeatureDelta[];
   readonly instanceDeltas: readonly TurnInstanceDelta[];
+  /** Authored Euler rotation edits separated from geometric pose deltas (includes pose-equivalent edits like 0° → 360°). */
+  readonly authoredPlacementEdits: readonly TurnAuthoredPlacementEdit[];
   readonly summary: string;
 }
 
@@ -75,8 +104,113 @@ export interface RollbackTurnResult {
   readonly ledger: TurnCheckpointLedger;
 }
 
-const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
+const r3 = (v: number) => {
+  const n = Math.round(v * 1e3) / 1e3;
+  return Object.is(n, -0) ? 0 : n;
+};
 const totalVol = (bodies: readonly BodyResult[]) => bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+
+function transpose3(m: Mat3): Mat3 {
+  return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+}
+
+function wrapSigned180(deg: number): number {
+  const mod = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return mod === -180 && deg > 0 ? 180 : mod;
+}
+
+/**
+ * Compares two instance XYZ Euler rotations in degrees using their evaluated SO(3) rotation matrices
+ * (`R = Rz · Ry · Rx`), returning pose equivalence, shortest relative rotation vector/angle, and
+ * raw authored Euler delta separately.
+ */
+export function compareInstanceRotation(
+  beforeDeg: readonly [number, number, number],
+  afterDeg: readonly [number, number, number],
+): InstanceRotationComparison {
+  const rawDx = afterDeg[0] - beforeDeg[0];
+  const rawDy = afterDeg[1] - beforeDeg[1];
+  const rawDz = afterDeg[2] - beforeDeg[2];
+  const authoredRotationChanged = Math.hypot(rawDx, rawDy, rawDz) > POSE_ROTATION_EPS_DEG;
+  const authoredRotationDeltaDeg: readonly [number, number, number] = [r3(rawDx), r3(rawDy), r3(rawDz)];
+
+  const rBefore = rotationMatrix(beforeDeg);
+  const rAfter = rotationMatrix(afterDeg);
+  const rRel = matMul(rAfter, transpose3(rBefore));
+
+  const sx = (rRel[7] - rRel[5]) / 2;
+  const sy = (rRel[2] - rRel[6]) / 2;
+  const sz = (rRel[3] - rRel[1]) / 2;
+  const s = Math.hypot(sx, sy, sz);
+  const c = Math.max(-1, Math.min(1, (rRel[0] + rRel[4] + rRel[8] - 1) / 2));
+  const angleDegRaw = Math.atan2(s, c) / DEG;
+
+  if (angleDegRaw <= POSE_ROTATION_EPS_DEG) {
+    return {
+      poseEquivalent: true,
+      rotationAngleDeg: 0,
+      rotationDeltaDeg: [0, 0, 0],
+      authoredRotationChanged,
+      authoredRotationDeltaDeg,
+    };
+  }
+
+  let ux: number;
+  let uy: number;
+  let uz: number;
+  if (s > 1e-8) {
+    ux = sx / s;
+    uy = sy / s;
+    uz = sz / s;
+  } else {
+    // 180° half-turn: extract unit axis from (R_rel + I) / 2.
+    const d0 = Math.max(0, (rRel[0] + 1) / 2);
+    const d1 = Math.max(0, (rRel[4] + 1) / 2);
+    const d2 = Math.max(0, (rRel[8] + 1) / 2);
+    if (d0 >= d1 && d0 >= d2) {
+      ux = Math.sqrt(d0);
+      uy = ux > 1e-12 ? (rRel[1] + rRel[3]) / (4 * ux) : 0;
+      uz = ux > 1e-12 ? (rRel[2] + rRel[6]) / (4 * ux) : 0;
+    } else if (d1 >= d0 && d1 >= d2) {
+      uy = Math.sqrt(d1);
+      ux = uy > 1e-12 ? (rRel[1] + rRel[3]) / (4 * uy) : 0;
+      uz = uy > 1e-12 ? (rRel[5] + rRel[7]) / (4 * uy) : 0;
+    } else {
+      uz = Math.sqrt(d2);
+      ux = uz > 1e-12 ? (rRel[2] + rRel[6]) / (4 * uz) : 0;
+      uy = uz > 1e-12 ? (rRel[5] + rRel[7]) / (4 * uz) : 0;
+    }
+    const len = Math.hypot(ux, uy, uz) || 1;
+    ux /= len;
+    uy /= len;
+    uz /= len;
+    // Canonicalize ±u sign at 180° using wrapped raw Euler direction, falling back to first positive component.
+    const wx = wrapSigned180(rawDx);
+    const wy = wrapSigned180(rawDy);
+    const wz = wrapSigned180(rawDz);
+    const align = ux * wx + uy * wy + uz * wz;
+    if (align < -1e-6) {
+      ux = -ux;
+      uy = -uy;
+      uz = -uz;
+    } else if (Math.abs(align) <= 1e-6) {
+      const firstNonZero = Math.abs(ux) > 1e-6 ? ux : Math.abs(uy) > 1e-6 ? uy : uz;
+      if (firstNonZero < 0) {
+        ux = -ux;
+        uy = -uy;
+        uz = -uz;
+      }
+    }
+  }
+
+  return {
+    poseEquivalent: false,
+    rotationAngleDeg: r3(angleDegRaw),
+    rotationDeltaDeg: [r3(ux * angleDegRaw), r3(uy * angleDegRaw), r3(uz * angleDegRaw)],
+    authoredRotationChanged,
+    authoredRotationDeltaDeg,
+  };
+}
 
 export function createTurnCheckpointLedger(): TurnCheckpointLedger {
   return { checkpoints: [], activeGhostTurnId: null };
@@ -120,6 +254,7 @@ export function recordTurnCheckpoint(
   }
 
   const instanceDeltas: TurnInstanceDelta[] = [];
+  const authoredPlacementEdits: TurnAuthoredPlacementEdit[] = [];
   const beforeInsts = new Map((input.beforeDoc.instances ?? []).map(inst => [inst.id, inst]));
   const afterInsts = new Map((input.afterDoc.instances ?? []).map(inst => [inst.id, inst]));
   for (const id of new Set([...beforeInsts.keys(), ...afterInsts.keys()])) {
@@ -130,22 +265,43 @@ export function recordTurnCheckpoint(
     } else if (bi && !ai) {
       instanceDeltas.push({ id, name: bi.name, status: 'removed' });
     } else if (bi && ai) {
-      const dx = r3(ai.position[0] - bi.position[0]);
-      const dy = r3(ai.position[1] - bi.position[1]);
-      const dz = r3(ai.position[2] - bi.position[2]);
-      const dist = r3(Math.hypot(dx, dy, dz));
-      const rx = r3(ai.rotation[0] - bi.rotation[0]);
-      const ry = r3(ai.rotation[1] - bi.rotation[1]);
-      const rz = r3(ai.rotation[2] - bi.rotation[2]);
-      const moved = dist > 1e-6;
-      const rotated = Math.hypot(rx, ry, rz) > 1e-6;
+      const rawDx = ai.position[0] - bi.position[0];
+      const rawDy = ai.position[1] - bi.position[1];
+      const rawDz = ai.position[2] - bi.position[2];
+      const rawDist = Math.hypot(rawDx, rawDy, rawDz);
+      const dx = r3(rawDx);
+      const dy = r3(rawDy);
+      const dz = r3(rawDz);
+      const dist = r3(rawDist);
+      const rot = compareInstanceRotation(bi.rotation, ai.rotation);
+      if (rot.authoredRotationChanged) {
+        authoredPlacementEdits.push({
+          id,
+          name: ai.name,
+          beforeRotationDeg: [r3(bi.rotation[0]), r3(bi.rotation[1]), r3(bi.rotation[2])],
+          afterRotationDeg: [r3(ai.rotation[0]), r3(ai.rotation[1]), r3(ai.rotation[2])],
+          authoredRotationDeltaDeg: rot.authoredRotationDeltaDeg,
+          poseEquivalent: rot.poseEquivalent,
+        });
+      }
+      const moved = rawDist > POSE_TRANSLATION_EPS_MM;
+      const rotated = !rot.poseEquivalent;
       if (moved || rotated) {
+        const authoredDiffersFromRelative = rotated && (
+          Math.abs(rot.authoredRotationDeltaDeg[0] - rot.rotationDeltaDeg[0]) > POSE_ROTATION_EPS_DEG
+          || Math.abs(rot.authoredRotationDeltaDeg[1] - rot.rotationDeltaDeg[1]) > POSE_ROTATION_EPS_DEG
+          || Math.abs(rot.authoredRotationDeltaDeg[2] - rot.rotationDeltaDeg[2]) > POSE_ROTATION_EPS_DEG
+        );
         instanceDeltas.push({
           id,
           name: ai.name,
           status: moved && rotated ? 'changed' : moved ? 'moved' : 'rotated',
           ...(moved ? { translationDeltaMM: [dx, dy, dz] as const, distanceMM: dist } : {}),
-          ...(rotated ? { rotationDeltaDeg: [rx, ry, rz] as const } : {}),
+          ...(rotated ? {
+            rotationDeltaDeg: rot.rotationDeltaDeg,
+            rotationAngleDeg: rot.rotationAngleDeg,
+            ...(authoredDiffersFromRelative ? { authoredRotationDeltaDeg: rot.authoredRotationDeltaDeg } : {}),
+          } : {}),
         });
       } else if (!!bi.hidden !== !!ai.hidden || JSON.stringify(bi.doc) !== JSON.stringify(ai.doc)) {
         instanceDeltas.push({ id, name: ai.name, status: 'changed' });
@@ -159,6 +315,8 @@ export function recordTurnCheckpoint(
   if (instanceDeltas.length > 0) {
     if (instanceDeltas.length === 1 && instanceDeltas[0].status === 'moved' && instanceDeltas[0].distanceMM !== undefined) {
       parts.push(`1 occurrence moved (${instanceDeltas[0].distanceMM} mm)`);
+    } else if (instanceDeltas.length === 1 && instanceDeltas[0].status === 'rotated' && instanceDeltas[0].rotationAngleDeg !== undefined) {
+      parts.push(`1 occurrence rotated (${instanceDeltas[0].rotationAngleDeg}°)`);
     } else {
       parts.push(`${instanceDeltas.length} occurrence${instanceDeltas.length === 1 ? '' : 's'}`);
     }
@@ -180,6 +338,7 @@ export function recordTurnCheckpoint(
     parameterDeltas,
     featureDeltas,
     instanceDeltas,
+    authoredPlacementEdits,
     summary: parts.length ? parts.join(' · ') : 'No geometry change',
   };
 
