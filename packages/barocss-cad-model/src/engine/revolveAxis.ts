@@ -4,9 +4,9 @@ import { featureId } from '../doc/ids';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
 
 import type { RevolveAxisRef } from '../doc/refTypes';
+import type { XY } from '../doc/drawingTypes';
 export type { RevolveAxisRef } from '../doc/refTypes';
 export type RevolveNode = Extract<ModelNode, { kind: 'revolve' }>;
-type XY = [number, number];
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const isXY = (p: DocPlane | undefined) => p === undefined || (Array.isArray(p?.origin) && p.origin.length === 3

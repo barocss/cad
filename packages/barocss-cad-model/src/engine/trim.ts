@@ -9,9 +9,9 @@ type At = (u: number, v: number) => readonly number[];
 
 type UV = [number, number];
 import type { TrimLoop } from '../doc/renderTypes';
+import { sub as sub3 } from './vec3';
 export type { TrimLoop } from '../doc/renderTypes';
 
-const sub3 = (a: readonly number[], b: readonly number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len3 = (a: readonly number[]) => Math.hypot(a[0], a[1], a[2]);
 
 /** The nearest point of the surface to p, from a seed (u, v): the kernel's `closestPointOnSurface` (K4), on the exact tangents. */

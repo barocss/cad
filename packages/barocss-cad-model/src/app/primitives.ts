@@ -7,6 +7,7 @@ import type { CamLawName, LoopSegment, ModelNode, StudioDoc } from '../doc/types
 import type { Command, Ctx, HandleSpec, Values } from './commands';
 import { refusal } from '../engine/refusal';
 import { subdPrimitiveValues } from './subdPrimitiveRecipe';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
 const ok = { ok: true as const };
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -75,7 +76,6 @@ export function boxCage(w: number, d: number, h: number, n: number, [x, y, z]: [
 }
 const circleLoop = (cx: number, cy: number, r: number): LoopSegment[] => [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }];
 
-type V3 = [number, number, number];
 const n = (v: Values, ...keys: string[]) => keys.map(k => Number(v[k]));
 /** A puck at (x, y, z) that slides the shape on its plane (its X and Y values). */
 export const puck = (at: V3): HandleSpec => ({ key: 'x', at, dir: [1, 0, 0], pair: { key: 'y', dir: [0, 1, 0] } });

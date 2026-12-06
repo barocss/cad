@@ -4,8 +4,8 @@ import type { SketchPlane } from './plane';
 import { toWorld } from './plane';
 import type { NurbsCurve } from '../engine/curveSource';
 import type { Vec3 } from '../engine/mesh';
+import type { XY as P2 } from '../doc/drawingTypes';
 
-type P2 = [number, number];
 
 /** The point of the curve at t in [0, 1] (de Casteljau). */
 export function bezierPoint(poles: readonly P2[], t: number): P2 {

@@ -3,9 +3,10 @@
 // verifying true-shape view alignment, shared 3D vertex, opposite perpendicular parent wall, and
 // exact 45° equal-setback geometry before any display rounding.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { isOrthographicView } from './foreshorten';
 import type { DimView, EdgeRef, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 export interface ChamferGeometry {
   /** Shared 3D corner vertex between chamfer bevel and adjacent parent edge. */
@@ -38,9 +39,6 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function mid3(a: readonly number[], b: readonly number[]): Vec3 {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
@@ -51,9 +49,6 @@ function unit3(v: Vec3): Vec3 | null {
   return len > 1e-9 ? [v[0] / len, v[1] / len, v[2] / len] : null;
 }
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isTrueShapeStraightEdge(pr: BrepProjection, edge: ProjectedEdge): boolean {
   if (edge.kind !== 'line' || !edge.ends || edge.circle) return false;

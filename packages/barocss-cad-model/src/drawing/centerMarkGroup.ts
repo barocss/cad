@@ -3,9 +3,10 @@
 // (`front`, `top`, `right`). Computes ordered center-to-center connecting segments independent of
 // pick order without duplicating automatic center crosses or auto-enrolling future holes.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';
 import type { CentreRef, DrawingCenterMarkGroup, SectionViewId, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 export const MIN_CENTER_MARK_GROUP_MEMBERS = 3;
 export const MAX_CENTER_MARK_GROUP_MEMBERS = 32;
@@ -51,13 +52,7 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isPrincipalOrthoView(view: string): view is SectionViewId {
   return view === 'front' || view === 'top' || view === 'right';

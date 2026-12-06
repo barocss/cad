@@ -11,8 +11,8 @@ import { evaluateEquationCurveShape, wellFormedEquationCurve, type EquationCurve
 import { toLocal, type SketchPlane } from './plane';
 import { arcOf } from './profile';
 import type { SketchShape } from './types';
+import type { XY } from '../doc/drawingTypes';
 
-type XY = [number, number];
 export type SnapKind = 'end' | 'mid' | 'centre' | 'quadrant' | 'origin' | 'calculated' | 'crossing';
 export interface SnapPoint { at: XY; kind: SnapKind }
 /** The shapes the snaps come from (SketchShape, as far as its points go). */

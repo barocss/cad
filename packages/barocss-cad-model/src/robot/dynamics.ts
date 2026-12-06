@@ -15,6 +15,7 @@ import { linkFrames, linkInertia, type Mat3, type V3 } from './inertia';
 import { pathOf } from './sweep';
 import { onSegment, sCurve, trapezoid, type Profile, type ProfileKind, type Segment } from './profile';
 import { refusal } from '../engine/refusal';
+import { matTranspose as tr3, cross as cr, add as ad, sub as sb, dot as dt3 } from '../engine/vec3';
 
 export const STANDARD_GRAVITY = 9.80665;
 /** A link's mass (kg) and its centre of mass at home (world, mm). */
@@ -101,13 +102,8 @@ export function linkBodies(tree: JointTree, partOf: Parameters<typeof linkMasses
 }
 // (Not engine/placement's product: this sums each entry from 0, which makes a −0 entry +0.)
 const mul3 = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const tr3 = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const mv = (m: ArrayLike<number>, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-const cr = (a: readonly number[], b: readonly number[]): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const ad = (a: readonly number[], b: readonly number[]): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sb = (a: readonly number[], b: readonly number[]): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const sc = (a: readonly number[], s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dt3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** The posed tree: each joint's axis and point (m), each link's centre (m) and world inertia, at q. */
 function posed(tree: JointTree, bodies: ReadonlyMap<string, LinkBody>, q: Readonly<Record<string, number>>) {

@@ -9,8 +9,8 @@ import type { SketchNode } from '../doc/types';
 import { planeOfDisplayFace, toLocal } from '../sketch/plane';
 import type { LoopSegment } from '../sketch/profile';
 import { signedArea as area } from '../engine/geom2';
+import type { XY } from '../doc/drawingTypes';
 
-type XY = [number, number];
 // Fit local outlines from display vertices to 0.1 µm.
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4 || 0;
 

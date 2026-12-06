@@ -12,10 +12,9 @@ import type { StudioDoc } from '../doc/types';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
 import { besideEdge, wallsOf } from '../mould/walls';
 import { concaveSpan, extent } from './holes';
+import { dot, cross } from '../engine/vec3';
 
 type V = readonly number[];
-const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V, b: V) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (a: V) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
 const nameOf = (m: DisplayMesh, f: number) => m.faces[f].name.split('+')[0];
 

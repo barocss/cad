@@ -5,11 +5,11 @@ import { frameGeometry, withNode } from '../doc/graph';
 import { dimNumber, type Dim, type ModelNode } from '../doc/types';
 import type { Command, Ctx, Field } from './commands';
 import { refusal } from '../engine/refusal';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
 const ok = { ok: true as const };
 const no = (reason: string) => ({ ok: false as const, reason });
 type FrameNode = Extract<ModelNode, { kind: 'frame' }>;
-type V3 = [number, number, number];
 
 /** A picked body's frame and member: the frame node, its index, the member (its side `part<k>`, or the one member). */
 function memberOf(ctx: Ctx, body: number): { node: FrameNode; index: number; member: number } | null {

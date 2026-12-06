@@ -14,6 +14,8 @@ import { tablesFor } from '../assembly/faces';
 import { mateFacesOf } from '../assembly/mates';
 import { solveDoc } from '../assembly/edit';
 import { refusal } from '../engine/refusal';
+import type { Vec3 as V3 } from '../doc/refTypes';
+import { dot as dot3 } from '../engine/vec3';
 
 export interface Closure {
   /** The loop's two parts (links), and the pin both share at the solved pose (world, mm) and its axis. */
@@ -107,7 +109,6 @@ export function closeLoop(tree: JointTree, c: Closure, driver: string, value: nu
 // moves with its leader); damped Gauss–Newton on the analytic Jacobian from the previous pose, reached by continuation
 // in steps of at most 5° (5 mm), halved near trouble, so the assembled branch is kept. Where the passive joints lose
 // rank against the assembled pose (a dead point), the step is refused, never let wander onto the other branch.
-type V3 = [number, number, number];
 /** A loop mate's term: rows of residual, world at the solved pose. `p`: points on a (home world); `o`, `d` on b. */
 export interface LoopTerm { mate: string; kind: 'line' | 'plane' | 'normal' | 'angle' | 'point'; a: string; b: string; p: V3[]; n: V3; o: V3; d: V3; at0: number }
 const ROWS = { line: 6, plane: 1, normal: 3, angle: 1, point: 9 } as const;
@@ -117,7 +118,6 @@ export const LOOP_RESIDUAL_MM = 1e-9;
 const STEP_TURN = (5 * Math.PI) / 180, STEP_SLIDE = 5, MIN_STEP = 1e-3 / 5, LOOP_ITER = 60;
 
 const unit3 = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
-const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** The loops' terms from the document's own mates (solved), refused where a mate has no term (LOOP_MATE_UNSUPPORTED). */
 export function loopTermsOf(doc: StudioDoc, tree: JointTree): LoopTerm[] {
   const solved = solveDoc(doc).doc, tables = tablesFor(solved), out: LoopTerm[] = [];

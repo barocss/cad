@@ -12,8 +12,8 @@ import { resolveSketchDims } from '../sketch/reopen';
 import { bandProfile } from '../sketch/band';
 import { isRefusal, refusal } from '../engine/refusal';
 import { dot, sub } from '../engine/vec3';
+import type { XY } from '../doc/drawingTypes';
 
-type XY = [number, number];
 const num = (v: unknown) => Number(v);
 type Params = Readonly<Record<string, number>>;
 // A stored sketch with its `{ parameter }` sizes as numbers now; refuses a missing or non-finite parameter (as reopen does).

@@ -17,6 +17,7 @@ import { resolveOrdinateGroup } from './ordinate';
 import { presetFor } from './standard';
 import { ALL_VIEW_IDS, baseViewOf, detailLetter, isDetailRef, isSectionRef, isViewId, sectionLetter, sectionsOf, VIEW_IDS, withSections, type DimView, type SectionRef, type DrawingSection, type DrawingSettings, type DrawingViews, type SheetViewId, type ViewId, type XY } from './types';
 import { sectionDepth, type Orientation } from './views';
+import { dot } from '../engine/vec3';
 
 export const REORIENT_VERSION = 'cad-studio-reorient-v1';
 
@@ -28,7 +29,6 @@ export type ReorientResult =
   | { ok: false; code: 'SECTION_KIND'; message: string };
 
 const ORTHO: readonly ViewId[] = ['front', 'top', 'right'];
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const orientationOf = (s: DrawingSettings): Orientation => s.orientation ?? 'y-';
 
 /** For each old orthographic view, the new view looking along the same axis, and how its points map. */

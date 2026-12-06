@@ -17,11 +17,9 @@ import { closedPairedRectangularDuctEvidence } from './closedPairedRectangularDu
 import { pairedArcLineDuctEvidence, pairedLineArcDuctEvidence } from './pairedLineArcDuctEvidence';
 import { pairedEndedSpacedArcDuctEvidence, pairedLeadingSpacedArcDuctEvidence, pairedOppositeArcDuctEvidence, pairedSameTurnArcDuctEvidence, pairedSpacedArcDuctEvidence } from './pairedSpacedArcDuctEvidence';
 import { directInspectionRevision } from './sweepSource';
+import { sub, dot, cross } from '../engine/vec3';
 
 const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= CadNumericPolicy.linearTolerance;
-const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Point, b: Point): Point => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 function rectangularOpening(hole: NonNullable<SketchNode['holes']>[number]) {
   if (hole.length !== 4 || hole.some(segment => segment.kind !== 'line' ||

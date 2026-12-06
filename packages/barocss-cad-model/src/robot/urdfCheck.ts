@@ -5,6 +5,7 @@
 // External checkers (check_urdf, MuJoCo, PyBullet) are test oracles outside the product (scripts/urdf-oracle.py).
 import { symmetricEigenvalues3 } from './eigen';
 import { refusal } from '../engine/refusal';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
 /** A malformed XML input, where it is: "[XML_MALFORMED] XML at N: …", N in `details.at`. */
 export const xmlError = (message: string, at: number) => refusal('XML_MALFORMED', `XML at ${at}: ${message}`, { at });
@@ -52,7 +53,6 @@ export function parseXml(text: string, o: { text?: boolean } = {}): XmlNode {
   return top.children[0];
 }
 
-type V3 = [number, number, number];
 export interface UrdfLink { name: string; inertial?: { xyz: V3; rpy: V3; mass: number; I: [number, number, number, number, number, number] }; meshes: string[] }
 export interface UrdfJoint { name: string; type: string; parent: string; child: string; xyz: V3; rpy: V3; axis: V3; limit?: { lower?: number; upper?: number; effort?: number; velocity?: number }; mimic?: { joint: string; multiplier: number; offset: number } }
 export interface UrdfModel { name: string; links: UrdfLink[]; joints: UrdfJoint[] }

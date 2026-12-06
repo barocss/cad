@@ -11,6 +11,7 @@ import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { wallSamples } from '../analysis/analysis';
 import { faceTableOf } from '../assembly/faces';
 import { rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
+import { dot } from '../engine/vec3';
 
 export interface Rib { body: string; faces: [string, string]; thickness: number }
 export interface Boss { outer: string; inner: string; wall: number }
@@ -22,7 +23,6 @@ export interface WallReport {
   ribs: Rib[]; bosses: Boss[]; fillets: InsideCorner[]; sharp: SharpCorner[]; thick: ThickSection | null;
 }
 
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const name = (m: DisplayMesh, f: number) => m.faces[f]?.name.split('+')[0] ?? '?';
 /** The area-weighted q-quantile of the finite values. */
 function quantile(v: Float64Array, w: Float64Array, q: number): number | null {

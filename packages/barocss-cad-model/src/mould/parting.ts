@@ -10,6 +10,7 @@ import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { draftField, exactNormals } from './draft';
+import { dot } from '../engine/vec3';
 
 export type Half = '+' | '-';
 export interface PartingLoop { body: string; points: Vec3[]; closed: boolean; length: number; /** Its extent along the pull: flat when 0 (to the mesh's single precision). */ pullRange: [number, number]; flat: boolean }
@@ -24,7 +25,6 @@ type Seg = [number, number, number, number, number, number];
 const SIGN = 1e-12, FLAT = 1e-4;
 /** Back at its start (mm): the mesh's shared vertices, to single precision. */
 const CLOSE = 1e-4;
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** The isocline's crossing on a mesh edge a–b, by bisection on the face's exact normal (sa: n·d's sign at a). */
 function crossing(normal: (p: readonly number[]) => Vec3, a: readonly number[], b: readonly number[], d: Vec3, sa: number): Vec3 {

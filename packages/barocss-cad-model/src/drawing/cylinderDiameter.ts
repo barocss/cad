@@ -6,6 +6,7 @@ import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
 import { dot } from '../engine/vec3';
 import { isOrthographicView } from './foreshorten';
 import type { CylinderFaceRef, DimView, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 export interface CylinderDiameterGeometry {
   /** 2D endpoints of the chosen visible silhouette generator line (view mm). */
@@ -53,9 +54,6 @@ function distPointToSegment3(p: readonly number[], a: readonly number[], b: read
   return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dy * t, p[2] - a[2] - dz * t);
 }
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function geometryFromEdge(pr: BrepProjection, edge: ProjectedEdge): CylinderDiameterResolveResult {
   if (edge.kind !== 'silhouette' || edge.circle || !edge.ends) {

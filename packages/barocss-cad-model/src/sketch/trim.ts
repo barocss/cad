@@ -7,8 +7,8 @@ import { ExtrudedProfileLimits } from '@barocss/cad';
 import type { SketchShape } from './types';
 import { arcOf } from './profile';
 import { carryPolygon, inheritIds, nextIdOf, withIds } from './entityIds';
+import type { XY as P2 } from '../doc/drawingTypes';
 
-type P2 = [number, number];
 type Poly = { points: P2[]; bulges: number[]; closed: boolean };
 /** A piece of an outline on t ∈ [0, 1]: a line a→b, or an arc about c from angle t0 by sw (a full circle: sw = 2π). */
 type Piece = { kind: 'line'; a: P2; b: P2 } | { kind: 'arc'; c: P2; r: number; t0: number; sw: number };

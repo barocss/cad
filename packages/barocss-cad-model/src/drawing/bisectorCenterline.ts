@@ -3,9 +3,10 @@
 // Computes exact model-mm bisector geometry independent of endpoint order or pick order; sheet rendering
 // extends each end by a fixed paper-mm overshoot (`BISECTOR_EXTENSION_MM`) matching `centres.ts`.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';
 import type { DrawingBisectorCenterline, EdgeRef, SectionViewId, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 /** Paper-mm extension past each native end of a straight bisector centerline (matches `centres.ts`). */
 export const BISECTOR_EXTENSION_MM = 2.5;
@@ -50,17 +51,11 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function mid3(a: readonly number[], b: readonly number[]): Vec3 {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 }
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isPrincipalOrthoView(view: string): view is SectionViewId {
   return view === 'front' || view === 'top' || view === 'right';

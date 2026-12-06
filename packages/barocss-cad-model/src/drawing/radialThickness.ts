@@ -2,9 +2,10 @@
 // coplanar, concentric full circular edges in an ordinary unbroken orthographic view (`front`,
 // `top`, `right`) and measures their exact radial wall thickness `R - r` (mm) along the placement ray.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { isOrthographicView } from './foreshorten';
 import type { DimView, EdgeRef, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 export interface RadialThicknessGeometry {
   /** Shared 2D center in view coordinates (mm). */
@@ -36,13 +37,7 @@ export type RadialThicknessEdgePickResult =
 const TWO_PI = 2 * Math.PI;
 const NORMAL_TOL = 1e-6;
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
   return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;

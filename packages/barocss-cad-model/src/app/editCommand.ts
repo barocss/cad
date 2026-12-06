@@ -30,8 +30,8 @@ import { linearSpanHandles } from './linearSpanHandles';
 import { namedHoleEntry } from './holeEntry';
 import { splitPlaneHandle } from './splitPlaneHandle';
 import { holePatternEditProblem } from './holePatternInput';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
-type V3 = [number, number, number];
 const ok = { ok: true as const };
 const num = (v: unknown) => typeof v === 'number' ? v : NaN;
 

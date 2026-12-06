@@ -93,6 +93,7 @@ import {
 } from './draftInputs';
 import { splitPlaneHandle } from './splitPlaneHandle';
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
 export interface FaceSel { body: number; face: number }
 export interface EdgeSel { body: number; edge: number }
@@ -331,7 +332,6 @@ const edgeSteps = (ctx: Ctx) => {
   return [{ label: 'Edges', text: !n ? 'pick edges or a face' : `${n} edge${n === 1 ? '' : 's'}${faces ? ` round the picked face${faces === 1 ? '' : 's'}` : ''}`, done: n > 0 }];
 };
 
-type V3 = [number, number, number];
 export interface PlacedHole { d: number; depth: number; through: boolean }
 /** Which way a placed shape stands (`up`: +z as built, or ±x, ±y, −z out of a side or lower face). */
 const upOf = (n: readonly number[]) => { const k = [0, 1, 2].reduce((b, i) => Math.abs(n[i]) > Math.abs(n[b]) ? i : b, 2); return (n[k] < 0 ? '-' : '+') + 'xyz'[k]; };

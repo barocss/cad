@@ -7,13 +7,13 @@
 import { parseXml, type XmlNode } from './urdfCheck';
 import type { Mat3, V3 } from './inertia';
 import { refusal } from '../engine/refusal';
+import { matTranspose as tr } from '../engine/vec3';
 
 export interface ModelLink { name: string; R: Mat3; o: V3; mass: number; com: V3; inertia: Mat3 }
 export interface ModelJoint { name: string; type: string; parent: string; child: string; axis: V3; limit?: { lower?: number; upper?: number; effort?: number; velocity?: number }; mimic?: { joint: string; multiplier: number; offset: number } }
 export interface RobotModel { links: ModelLink[]; joints: ModelJoint[]; closures: { name: string; a: string; b: string }[] }
 
 const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const tr = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 /** R = Rz(yaw) · Ry(pitch) · Rx(roll) (URDF's and SDF's order). */
 function fromRpy(r: number, p: number, y: number): Mat3 {

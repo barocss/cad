@@ -21,7 +21,7 @@
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
 import type { ModelNode, StudioDoc } from '../doc/types';
 type HoleNode = Extract<ModelNode, { kind: 'hole' }>;
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';
 import type { DrawingBodyMassSource } from './centerOfMass';
 import { inView, resolvePoint } from './dimensions';
@@ -130,9 +130,6 @@ export function holeTagOk(tag: unknown): tag is string {
   return typeof tag === 'string' && tag.trim().length >= 1 && tag.trim().length <= 16 && !/[\r\n\t]/.test(tag);
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function sameCenter2(a: readonly unknown[], b: readonly unknown[]): boolean {
   return typeof a[0] === 'number' && typeof a[1] === 'number'

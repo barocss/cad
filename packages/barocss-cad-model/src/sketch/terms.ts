@@ -5,13 +5,13 @@ import type { solveXYNumericalSketch } from '@barocss/cad';
 import { endpointPerpendicular, hasEndpointMarker } from './endpointPerpendicular';
 import { patternOffset, type SketchLinearPattern } from './linearPattern';
 
-type P2 = [number, number];
 type Doc = Parameters<typeof solveXYNumericalSketch>[0];
 export type KernelConstraint = Doc['constraints'][number];
 export type KernelSegment = Doc['segments'][number];
 export type KernelPoint = Doc['points'][number];
 
 import type { SketchRule } from '../doc/sketchTypes';
+import type { XY as P2 } from '../doc/drawingTypes';
 export type { AxisDiameterRule, EdgeCircleGapRule, PatternCopyDimRule, SketchRevolutionAxis, SketchRule } from '../doc/sketchTypes';
 
 const angle = (v: P2) => Math.atan2(v[1], v[0]);

@@ -11,7 +11,7 @@ import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
 import { isFlexibleChildPart, isFlexibleInstance, linkOfPart, reposeFlexibleFace, solveFlexibleOccurrenceMates, subassemblyTreeOf, unposeFlexibleFace, type FlexibleTermInput } from './flexible';
-import { dot, cross, add, sub, len } from '../engine/vec3';
+import { dot, cross, add, sub, len, matTranspose as transpose } from '../engine/vec3';
 import { axisAngle, clean, DEG, eulerOf, matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { arcSegmentFromCircle, evaluatePathAtArcLength, projectPointOntoSegments, segmentsLength, transformCurveSegment, type CurveSegment, type PathProjection, type PathSample } from './pathCurve';
 export type { CurveSegment, PathProjection, PathSample };
@@ -228,7 +228,6 @@ const apply = (m: Mat3, v: Vec3): Vec3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[
 const IDENTITY: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 /** Columns c0, c1, c2 as a matrix, and a frame's transpose. */
 const fromColumns = (c0: Vec3, c1: Vec3, c2: Vec3): Mat3 => [c0[0], c1[0], c2[0], c0[1], c1[1], c2[1], c0[2], c1[2], c2[2]];
-const transpose = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 /** The smallest rotation taking unit `from` onto unit `to`; a half turn about the perpendicular nearest +Z (else +X) when they are opposed. */
 function turnOnto(from: Vec3, to: Vec3): Mat3 {
   const c = dot(from, to);

@@ -28,8 +28,8 @@ import { applyMat3, axisAngle, DEG, IDENTITY_MAT3, matMul, rotationMatrixToSteps
 import { refOf, selectedBodies } from './bodyRef';
 import type { Command, Ctx, EdgeSel, FaceSel, Field, Values, VertexSel } from './commands';
 import { roundFaceAxis } from './measure';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
-type V3 = [number, number, number];
 type AlignMode = 'min' | 'center' | 'max';
 type AlignReference = 'anchor' | 'bounds';
 type DistributeMode = 'centers' | 'gaps';

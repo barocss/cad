@@ -13,9 +13,9 @@ import { concaveSpan, extent, holesOf, tappedHoles, type Hole } from './holes';
 import { narrowest } from './cavities';
 import { DIRECTION_NAMES, DIRECTIONS } from './access';
 import { r6 } from '../util/round';
+import { dot } from '../engine/vec3';
 
 type V = readonly number[];
-const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const AXES: readonly V[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
 export type FeatureKind = 'pocket' | 'slot' | 'step' | 'hole' | 'boss';

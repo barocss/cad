@@ -4,7 +4,7 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
 import { isSectionRef } from './types';
 import type { CentreRef, DimPoint, DimView, DrawingDimension, DrawingViews, EdgeRef, Vec3, XY } from './types';
-import { dot } from '../engine/vec3';
+import { dot, sub as sub3, dist as dist3, cross as cross3 } from '../engine/vec3';
 import type { DrawingFrame } from './controls';
 import { nextFreeId } from '../util/ids';
 import { formatNumber, type LengthFormat, type UnitPrecision } from './standard';
@@ -18,8 +18,6 @@ import { resolveCircleSeparationEdges } from './circleSeparation';
 import { resolveVirtualSharpInProjection } from './virtualSharp';
 import { resolveCenterOfMassPoint, type DrawingBodyMassSource } from './centerOfMass';
 
-const sub3 = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dist3 = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 /** A model point in the view's 2D frame (mm). */
 export const inView = (pr: BrepProjection, p: readonly number[]): XY => [dot(p, pr.right), dot(p, pr.up)];
 
@@ -155,7 +153,6 @@ export function pitchCircle(pr: BrepProjection, ring: readonly CentreRef[]): { c
   const even = angles.every((x, i) => Math.abs((i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI) - x - step) <= 1e-6);
   return { center, radius, normal, members, even };
 }
-const cross3 = (a: readonly number[], b: readonly number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 export interface ResolvedArcLength {
   ok: true;

@@ -17,6 +17,7 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { nodeIndexOf } from '../doc/ids';
 import type { Signature, Vec3 } from '../doc/refTypes';
 import type { BodyResult } from './evaluate';
+import { dist as dist3 } from './vec3';
 
 /** Cosine of the largest angle between directions taken as the same (1°). */
 const SAME_DIRECTION = Math.cos(Math.PI / 180);
@@ -185,7 +186,6 @@ export function resolveRematchViaLineage(
   return narrowed.length ? { kind: 'ambiguous', candidates: narrowed } : null;
 }
 
-const dist3 = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /**
  * Checks whether another candidate sits right on the stored signature position while `target`

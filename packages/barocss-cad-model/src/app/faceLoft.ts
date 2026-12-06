@@ -8,9 +8,9 @@ import { resolveSketchDims } from '../sketch/reopen';
 import type { Ctx } from './commands';
 import { faceProfile } from './faceProfile';
 import { planeOf } from './profiles';
+import type { XY } from '../doc/drawingTypes';
 
 type Params = Readonly<Record<string, number>>;
-type XY = [number, number];
 
 export interface FaceLoftSectionZ {
   readonly node: SketchNode;
