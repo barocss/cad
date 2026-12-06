@@ -87,14 +87,15 @@ const uiRenderers = await (async () => {
   }
 })();
 
-test('5 task-intent workspaces exclude Sketch as a sibling and normalize legacy modes', () => {
+test('6 task-intent workspaces exclude Sketch as a sibling and normalize legacy modes', () => {
   assert.deepEqual(
     STUDIO_WORKSPACES.map(w => w.id),
-    ['Design', 'Assemble', 'Draw', 'Manufacture', 'Render'],
+    ['Design', 'Assemble', 'Draw', 'Manufacture', 'Simulate', 'Render'],
   );
   assert.equal(normalizeWorkspaceMode('Model'), 'Design');
   assert.equal(normalizeWorkspaceMode('Drawing'), 'Draw');
   assert.equal(normalizeWorkspaceMode('Manufacture'), 'Manufacture');
+  assert.equal(normalizeWorkspaceMode('Simulate'), 'Simulate');
   assert.equal(normalizeWorkspaceMode('Assemble'), 'Assemble');
   assert.equal(normalizeWorkspaceMode('Render'), 'Render');
 });
@@ -146,7 +147,7 @@ test('StudioTopBar renders 5 workspaces and contextual Sketch focus banner insid
     },
   });
 
-  for (const ws of ['Design', 'Assemble', 'Draw', 'Manufacture', 'Render']) {
+  for (const ws of ['Design', 'Assemble', 'Draw', 'Manufacture', 'Simulate', 'Render']) {
     assert.match(designHtml, new RegExp(`data-workspace-btn="${ws}"`));
   }
   assert.doesNotMatch(designHtml, /data-sketch-focus/);

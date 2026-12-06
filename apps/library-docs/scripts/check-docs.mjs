@@ -94,9 +94,10 @@ const sourceText = [
   'packages/barocss-cad-model/src',
 ].flatMap(d => filesUnder(resolve(docs, '../../..', d), n => /\.(?:tsx?|vue)$/.test(n)))
   .map(f => readFileSync(f, 'utf8')).join('\n').replace(/&amp;/g, '&').replace(/\\u2019/g, '’').toLowerCase();
-// (5-Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
+// (Workspace IA sync guard: studio/tour.md must name every workspace declared in workspaceIa.ts.)
 const iaSource = readFileSync(resolve(docs, '../../../apps/cad-studio/src/app/workspaceIa.ts'), 'utf8');
-const wsLabels = [...iaSource.matchAll(/\{\s*id:\s*'([^']+)',\s*label:\s*'([^']+)'/g)].map(m => m[2]).slice(0, 5);
+const wsBlock = /export const STUDIO_WORKSPACES[\s\S]*?=\s*\[([\s\S]*?)\];/.exec(iaSource)?.[1] ?? '';
+const wsLabels = [...wsBlock.matchAll(/\{\s*id:\s*'([^']+)',\s*label:\s*'([^']+)'/g)].map(m => m[2]);
 const tourPage = readFileSync(join(docs, 'studio/tour.md'), 'utf8');
 for (const ws of wsLabels) if (!tourPage.includes(`**${ws}**`)) problems.push(`studio/tour.md: workspace **${ws}** from workspaceIa.ts is missing`);
 const allowed = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'labels-allow.json'), 'utf8'));
