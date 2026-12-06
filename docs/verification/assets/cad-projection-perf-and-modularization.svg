@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barBefore" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <linearGradient id="barAfter" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="680" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="678" rx="15" fill="none" stroke="#1f2937" stroke-width="2"/>
+
+  <!-- Header -->
+  <rect x="32" y="26" width="160" height="24" rx="12" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1"/>
+  <text x="112" y="42" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="700" letter-spacing="0.6">@BAROCSS/PROJECTION</text>
+  <text x="206" y="44" fill="#f8fafc" font-size="22" font-weight="800">CPU Projection Modularization &amp; Hot-Path Optimization</text>
+  <text x="32" y="68" fill="#94a3b8" font-size="13">100% Bit-Identical SHA-256 Output Parity · Scanline-Clipped Shaded Rasterizer · Cell-Scoped Z-Buffer · Flat 8×8 Retained Grid</text>
+
+  <!-- KPI Row (4 Cards) -->
+  <!-- Card 1 -->
+  <rect x="32" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="48" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">SHADED TRIANGLE RASTER</text>
+  <text x="48" y="144" fill="#f8fafc" font-size="24" font-weight="800">157.6 → 8.4 ms</text>
+  <text x="48" y="166" fill="#34d399" font-size="12" font-weight="700">18.7× faster (-94.6%) · Bit-Exact</text>
+
+  <!-- Card 2 -->
+  <rect x="320" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="336" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">4-VIEW 1600px FILL PNG</text>
+  <text x="336" y="144" fill="#f8fafc" font-size="24" font-weight="800">65.5 → 48.6 ms</text>
+  <text x="336" y="166" fill="#34d399" font-size="12" font-weight="700">-25.8% CPU · -75% Z-Buf RAM</text>
+
+  <!-- Card 3 -->
+  <rect x="608" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="624" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">FILL VISIBILITY CLIPPING</text>
+  <text x="624" y="144" fill="#f8fafc" font-size="24" font-weight="800">10.3 → 8.3 ms</text>
+  <text x="624" y="166" fill="#34d399" font-size="12" font-weight="700">-18.8% (3,997 polys · Flat Grid)</text>
+
+  <!-- Card 4 -->
+  <rect x="896" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="912" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">BARREL &amp; EXPORTS</text>
+  <text x="912" y="144" fill="#f8fafc" font-size="24" font-weight="800">373 → 58 LOC</text>
+  <text x="912" y="166" fill="#60a5fa" font-size="12" font-weight="700">-84.5% index.ts · 3 → 8 Exports</text>
+
+  <!-- Left Panel: Measured Before vs After CPU & Memory Charts -->
+  <rect x="32" y="198" width="600" height="450" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="52" y="226" fill="#f8fafc" font-size="15" font-weight="700">1. Measured Before vs After Hot-Path Latency &amp; Memory</text>
+
+  <!-- Metric 1: Shaded Triangle Raster (400 slender strips) -->
+  <text x="52" y="258" fill="#e2e8f0" font-size="12.5" font-weight="700">Shaded Triangle Rasterizer (400 slender strips · 500×500)</text>
+  <text x="52" y="278" fill="#fda4af" font-size="11.5">Before (naive full-AABB)</text>
+  <text x="610" y="278" text-anchor="end" fill="#fda4af" font-size="11.5" font-weight="700">157.63 ms</text>
+  <rect x="52" y="284" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="284" width="558" height="14" rx="5" fill="url(#barBefore)"/>
+  <text x="52" y="314" fill="#6ee7b7" font-size="11.5">After (scanline span-clipped)</text>
+  <text x="610" y="314" text-anchor="end" fill="#6ee7b7" font-size="11.5" font-weight="700">8.44 ms (18.7× faster)</text>
+  <rect x="52" y="320" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="320" width="30" height="14" rx="5" fill="url(#barAfter)"/>
+
+  <!-- Metric 2: 4-View 1600px Fill PNG Time & Z-Buffer Memory -->
+  <text x="52" y="362" fill="#e2e8f0" font-size="12.5" font-weight="700">4-View 1600×1600 Vector-Fill PNG (renderPng · cell-scoped Z-buffer)</text>
+  <text x="52" y="382" fill="#fda4af" font-size="11.5">Before (4× full 1600×1600 Z-buf · 81.9 MB)</text>
+  <text x="610" y="382" text-anchor="end" fill="#fda4af" font-size="11.5" font-weight="700">65.54 ms</text>
+  <rect x="52" y="388" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="388" width="558" height="14" rx="5" fill="url(#barBefore)"/>
+  <text x="52" y="418" fill="#6ee7b7" font-size="11.5">After (4× cell 800×800 Z-buf · 20.5 MB, -75% RAM)</text>
+  <text x="610" y="418" text-anchor="end" fill="#6ee7b7" font-size="11.5" font-weight="700">48.63 ms (-25.8%)</text>
+  <rect x="52" y="424" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="424" width="414" height="14" rx="5" fill="url(#barAfter)"/>
+
+  <!-- Metric 3: visibleTriangleFills -->
+  <text x="52" y="466" fill="#e2e8f0" font-size="12.5" font-weight="700">visibleTriangleFills (heavy 8×8 retainedPieces · 3,997 polygons)</text>
+  <text x="52" y="486" fill="#fda4af" font-size="11.5">Before (Map&lt;number, Set&lt;number&gt;&gt; + Set per query)</text>
+  <text x="610" y="486" text-anchor="end" fill="#fda4af" font-size="11.5" font-weight="700">10.27 ms</text>
+  <rect x="52" y="492" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="492" width="558" height="14" rx="5" fill="url(#barBefore)"/>
+  <text x="52" y="522" fill="#6ee7b7" font-size="11.5">After (flat 64-slot array + Int32Array stamp dedup)</text>
+  <text x="610" y="522" text-anchor="end" fill="#6ee7b7" font-size="11.5" font-weight="700">8.34 ms (-18.8%)</text>
+  <rect x="52" y="528" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="528" width="453" height="14" rx="5" fill="url(#barAfter)"/>
+
+  <!-- SHA-256 Bit-Exactness Box -->
+  <rect x="52" y="560" width="558" height="68" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="66" y="582" fill="#38bdf8" font-size="12" font-weight="700">SHA-256 Bit-Identical Output Parity (Before === After)</text>
+  <text x="66" y="601" fill="#cbd5e1" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">inspectPNG: 06b54a5d27cc0be4  ·  fillPNG: 6172ad1e8ccc0869</text>
+  <text x="66" y="618" fill="#cbd5e1" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">compactSVG: 5d9a0dcdf2322405  ·  fillsJSON: bf59e7a941eec7d2</text>
+
+  <!-- Right Panel: Modular Architecture & Verification -->
+  <rect x="652" y="198" width="516" height="450" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="672" y="226" fill="#f8fafc" font-size="15" font-weight="700">2. Modular Architecture &amp; Subpath Entrypoints</text>
+
+  <!-- Box A: Module Split -->
+  <rect x="672" y="242" width="476" height="114" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="263" fill="#60a5fa" font-size="12.5" font-weight="700">Clean Module Separation (Zero Breaking API Changes)</text>
+  <text x="686" y="284" fill="#cbd5e1" font-size="11.5">• src/index.ts: 373 → 58 LOC (-84.5%) pure public barrel</text>
+  <text x="686" y="302" fill="#cbd5e1" font-size="11.5">• src/render.ts (321 LOC): layout, curveSvg, renderSvg, renderPng</text>
+  <text x="686" y="320" fill="#cbd5e1" font-size="11.5">• src/inspect-raster.ts (284 LOC): scanline-clipped shaded raster,</text>
+  <text x="686" y="337" fill="#cbd5e1" font-size="11.5">  Chamfer distance transform, Set-of-Mark badges, clipTriangleByPlane</text>
+
+  <!-- Box B: Subpath Exports -->
+  <rect x="672" y="368" width="476" height="90" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="389" fill="#a78bfa" font-size="12.5" font-weight="700">Tree-Shakeable Subpath Exports (3 → 8 Entrypoints)</text>
+  <text x="686" y="410" fill="#cbd5e1" font-size="11.5">Existing:  .  ·  ./compression  ·  ./inspect</text>
+  <text x="686" y="428" fill="#cbd5e1" font-size="11.5">Added:     ./render  ·  ./views  ·  ./detail  ·  ./diff  ·  ./explode</text>
+  <text x="686" y="446" fill="#94a3b8" font-size="11">Both src exports and publishConfig dist exports + sideEffects: false</text>
+
+  <!-- Box C: Hot-Path Cleanups -->
+  <rect x="672" y="470" width="476" height="62" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="491" fill="#34d399" font-size="12.5" font-weight="700">Inspect Sheet Allocation Cleanups</text>
+  <text x="686" y="511" fill="#cbd5e1" font-size="11.5">Pre-projected mesh vertices (Float64Array), direct opaque pixel writes,</text>
+  <text x="686" y="525" fill="#cbd5e1" font-size="11.5">and nested y/x loops removing 4M modulo/div ops per 4-view sheet.</text>
+
+  <!-- Box D: Verification -->
+  <rect x="672" y="544" width="476" height="84" rx="8" fill="#052e16" stroke="#15803d" stroke-width="1"/>
+  <text x="686" y="566" fill="#86efac" font-size="12.5" font-weight="700">Verified Gates (0 Errors · 100% Pass)</text>
+  <text x="686" y="585" fill="#dcfce7" font-size="11.5">✓ tsc --noEmit + eslint --quiet + check:coverage (107 features)</text>
+  <text x="686" y="602" fill="#dcfce7" font-size="11.5">✓ test:fast (126/126) · test:fills (PASS) · new parity tests (4/4)</text>
+  <text x="686" y="619" fill="#dcfce7" font-size="11.5">✓ build:library + test:consumer (packed tarball &amp; NodeNext .d.ts)</text>
+</svg>

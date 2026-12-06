@@ -7,7 +7,13 @@ import {
 import { curvePoints } from './curves.js';
 import { preparedMeshFor } from './fill-visibility.js';
 import { encodePng } from './png.js';
-import { rasterDepthTriangle, rasterSegment } from './raster.js';
+import { rasterSegment } from './raster.js';
+import {
+  clipTriangleByPlane,
+  computeDistanceTransform,
+  drawBadge,
+  rasterShadedDepthTriangle,
+} from './inspect-raster.js';
 import { VIEW_IDS, viewsFor, type Orientation, type ViewId } from './views.js';
 import type { ProjectionCamera } from './project.js';
 
@@ -90,150 +96,6 @@ export interface InspectionResult {
   readonly notes: string[];
 }
 
-/** 3 × 5 bitmap font for digits 0-9 and uppercase 'E' (index 10). */
-const GLYPHS: Record<string, readonly number[]> = {
-  '0': [7, 5, 5, 5, 7],
-  '1': [2, 6, 2, 2, 7],
-  '2': [7, 1, 7, 4, 7],
-  '3': [7, 1, 7, 1, 7],
-  '4': [5, 5, 7, 1, 1],
-  '5': [7, 4, 7, 1, 7],
-  '6': [7, 4, 7, 5, 7],
-  '7': [7, 1, 1, 1, 1],
-  '8': [7, 5, 7, 5, 7],
-  '9': [7, 5, 7, 1, 7],
-  E: [7, 4, 7, 4, 7],
-};
-
-function blendPixel(img: Uint8ClampedArray, W: number, H: number, x: number, y: number, r: number, g: number, b: number, a: number): void {
-  if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
-  const i = (y * W + x) * 4;
-  const k = a < 1 ? a : 1;
-  img[i] = img[i] * (1 - k) + r * k;
-  img[i + 1] = img[i + 1] * (1 - k) + g * k;
-  img[i + 2] = img[i + 2] * (1 - k) + b * k;
-}
-
-function drawBadge(
-  img: Uint8ClampedArray,
-  W: number,
-  H: number,
-  x: number,
-  y: number,
-  text: string,
-  rimR: number,
-  rimG: number,
-  rimB: number,
-  bgR = 255,
-  bgG = 255,
-  bgB = 255,
-): void {
-  const S = 2;
-  const w = text.length * 4 * S + S;
-  const h = 5 * S + 2 * S;
-  const x0 = Math.round(x - w / 2);
-  const y0 = Math.round(y - h / 2);
-  for (let yy = -1; yy <= h; yy++) {
-    for (let xx = -1; xx <= w; xx++) {
-      const rim = yy === -1 || xx === -1 || yy === h || xx === w;
-      if (rim) blendPixel(img, W, H, x0 + xx, y0 + yy, rimR, rimG, rimB, 1);
-      else blendPixel(img, W, H, x0 + xx, y0 + yy, bgR, bgG, bgB, 1);
-    }
-  }
-  for (let c = 0; c < text.length; c++) {
-    const g = GLYPHS[text[c]];
-    if (!g) continue;
-    for (let row = 0; row < 5; row++) {
-      for (let col = 0; col < 3; col++) {
-        if (g[row] & (4 >> col)) {
-          for (let sy = 0; sy < S; sy++) {
-            for (let sx = 0; sx < S; sx++) {
-              blendPixel(img, W, H, x0 + S + c * 4 * S + col * S + sx, y0 + S + row * S + sy, 20, 20, 20, 1);
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-/** Chamfer (1, √2) distance transform on an arbitrary-sized ID buffer (re-entrant). */
-function computeDistanceTransform(ids: Int32Array, dist: Float32Array, W: number, H: number): void {
-  for (let y = 0; y < H; y++) {
-    const row = y * W;
-    for (let x = 0; x < W; x++) {
-      const k = row + x;
-      const f = ids[k];
-      dist[k] =
-        f < 0 || x === 0 || y === 0 || x === W - 1 || y === H - 1 ||
-        ids[k - 1] !== f || ids[k + 1] !== f || ids[k - W] !== f || ids[k + W] !== f
-          ? 0
-          : Infinity;
-    }
-  }
-  for (let y = 1; y < H; y++) {
-    const row = y * W;
-    for (let x = 1; x < W - 1; x++) {
-      const k = row + x;
-      dist[k] = Math.min(dist[k], dist[k - 1] + 1, dist[k - W] + 1, dist[k - W - 1] + Math.SQRT2, dist[k - W + 1] + Math.SQRT2);
-    }
-  }
-  for (let y = H - 2; y >= 0; y--) {
-    const row = y * W;
-    for (let x = W - 2; x >= 1; x--) {
-      const k = row + x;
-      dist[k] = Math.min(dist[k], dist[k + 1] + 1, dist[k + W] + 1, dist[k + W + 1] + Math.SQRT2, dist[k + W - 1] + Math.SQRT2);
-    }
-  }
-}
-
-function rasterShadedDepthTriangle(
-  ids: Int32Array,
-  depth: Float32Array,
-  shade: Uint8Array | null,
-  W: number,
-  H: number,
-  ax: number, ay: number, az: number,
-  bx: number, by: number, bz: number,
-  cx: number, cy: number, cz: number,
-  id: number,
-  shadeVal: number,
-): void {
-  if (!shade) {
-    rasterDepthTriangle(ids, depth, W, H, ax, ay, az, bx, by, bz, cx, cy, cz, id);
-    return;
-  }
-  const xa = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
-  const xb = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cx)));
-  const ya = Math.max(0, Math.floor(Math.min(ay, by, cy)));
-  const yb = Math.min(H - 1, Math.ceil(Math.max(ay, by, cy)));
-  if (xa > xb || ya > yb) return;
-  const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-  if (Math.abs(area) < 1e-12) return;
-  const positive = area > 0;
-  for (let y = ya; y <= yb; y++) {
-    const py = y + 0.5;
-    const ayPy = ay - py, byPy = by - py, cyPy = cy - py;
-    const row = y * W;
-    for (let x = xa; x <= xb; x++) {
-      const px = x + 0.5;
-      const e0 = (bx - px) * cyPy - byPy * (cx - px);
-      if (positive ? e0 < 0 : e0 > 0) continue;
-      const e1 = (cx - px) * ayPy - cyPy * (ax - px);
-      if (positive ? e1 < 0 : e1 > 0) continue;
-      const w0 = e0 / area, w1 = e1 / area, w2 = 1 - w0 - w1;
-      if (w2 < 0) continue;
-      const z = w0 * az + w1 * bz + w2 * cz;
-      const k = row + x;
-      if (z > depth[k]) {
-        depth[k] = z;
-        ids[k] = id;
-        shade[k] = shadeVal;
-      }
-    }
-  }
-}
-
 function cameraToView(camera: ProjectionCamera): HiddenLineView {
   const tx = camera.position[0] - camera.target[0];
   const ty = camera.position[1] - camera.target[1];
@@ -267,34 +129,6 @@ export function inspectionMeshesFromBreps(
     });
     return { positions: mesh.positions, indices: mesh.indices, faces, faceRanges };
   });
-}
-
-function clipTriangleByPlane(
-  p0: readonly [number, number, number],
-  p1: readonly [number, number, number],
-  p2: readonly [number, number, number],
-  nx: number, ny: number, nz: number, offset: number,
-): [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]][] {
-  const pts = [p0, p1, p2];
-  const d = pts.map(p => p[0] * nx + p[1] * ny + p[2] * nz - offset);
-  const inside = d.map(v => v <= 1e-9);
-  const count = (inside[0] ? 1 : 0) + (inside[1] ? 1 : 0) + (inside[2] ? 1 : 0);
-  if (count === 0) return [];
-  if (count === 3) return [[p0, p1, p2]];
-  const poly: [number, number, number][] = [];
-  for (let i = 0; i < 3; i++) {
-    const j = (i + 1) % 3;
-    const a = pts[i], b = pts[j], da = d[i], db = d[j];
-    const inA = inside[i], inB = inside[j];
-    if (inA) poly.push([a[0], a[1], a[2]]);
-    if (inA !== inB) {
-      const t = da / (da - db);
-      poly.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
-    }
-  }
-  if (poly.length === 3) return [[poly[0], poly[1], poly[2]]];
-  if (poly.length === 4) return [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]];
-  return [];
 }
 
 /**
@@ -449,8 +283,53 @@ export async function renderInspectionSheet(
     };
 
     if (shading !== 'none' || labelFaces) {
+      const r0 = R[0], r1 = R[1], r2 = R[2];
+      const u0 = U[0], u1 = U[1], u2 = U[2];
+      const t0 = T[0], t1 = T[1], t2 = T[2];
+      const minX = pr.min[0], minY = pr.min[1];
       meshes.forEach((m, bi) => {
         const P = m.positions, I = m.indices, base = faceBase[bi];
+        if (!clip) {
+          const vCount = P.length / 3;
+          const proj = new Float64Array(vCount * 3);
+          for (let v = 0, o = 0; v < vCount; v++, o += 3) {
+            const x = P[o], y = P[o + 1], z = P[o + 2];
+            proj[o] = cx + ((x * r0 + y * r1 + z * r2) - minX) * scale;
+            proj[o + 1] = cellSize - cy - ((x * u0 + y * u1 + z * u2) - minY) * scale;
+            proj[o + 2] = x * t0 + y * t1 + z * t2;
+          }
+          const drawProjectedRange = (start: number, end: number, fixedFace?: number) => {
+            for (let t = start; t < end; t += 3) {
+              const ia = I[t] * 3, ib = I[t + 1] * 3, ic = I[t + 2] * 3;
+              const fid = fixedFace !== undefined ? base + fixedFace : base + (m.faceOfVertex ? m.faceOfVertex[I[t]] : 0);
+              let sVal = 255;
+              if (shadeBuf) {
+                const p0x = P[ia], p0y = P[ia + 1], p0z = P[ia + 2];
+                const e1x = P[ib] - p0x, e1y = P[ib + 1] - p0y, e1z = P[ib + 2] - p0z;
+                const e2x = P[ic] - p0x, e2y = P[ic + 1] - p0y, e2z = P[ic + 2] - p0z;
+                const nx = e1y * e2z - e1z * e2y;
+                const ny = e1z * e2x - e1x * e2z;
+                const nz = e1x * e2y - e1y * e2x;
+                const nl = Math.hypot(nx, ny, nz);
+                const ndotl = nl > 1e-12 ? Math.abs((nx * lx + ny * ly + nz * lz) / nl) : 0.85;
+                sVal = Math.round((0.68 + 0.32 * ndotl) * 255);
+              }
+              rasterShadedDepthTriangle(
+                ids, depth, shadeBuf, cellSize, cellSize,
+                proj[ia], proj[ia + 1], proj[ia + 2],
+                proj[ib], proj[ib + 1], proj[ib + 2],
+                proj[ic], proj[ic + 1], proj[ic + 2],
+                fid, sVal,
+              );
+            }
+          };
+          if (m.faceRanges) {
+            for (const fr of m.faceRanges) drawProjectedRange(fr.indexOffset, fr.indexOffset + fr.indexCount, fr.faceIndex);
+          } else {
+            drawProjectedRange(0, I.length);
+          }
+          return;
+        }
         const drawRange = (start: number, end: number, fixedFace?: number) => {
           for (let t = start; t < end; t += 3) {
             const ia = I[t] * 3, ib = I[t + 1] * 3, ic = I[t + 2] * 3;
@@ -458,12 +337,8 @@ export async function renderInspectionSheet(
             const p0: [number, number, number] = [P[ia], P[ia + 1], P[ia + 2]];
             const p1: [number, number, number] = [P[ib], P[ib + 1], P[ib + 2]];
             const p2: [number, number, number] = [P[ic], P[ic + 1], P[ic + 2]];
-            if (clip) {
-              for (const tri of clipTriangleByPlane(p0, p1, p2, clip.nx, clip.ny, clip.nz, clip.offset)) {
-                emitTri(tri[0], tri[1], tri[2], fid);
-              }
-            } else {
-              emitTri(p0, p1, p2, fid);
+            for (const tri of clipTriangleByPlane(p0, p1, p2, clip.nx, clip.ny, clip.nz, clip.offset)) {
+              emitTri(tri[0], tri[1], tri[2], fid);
             }
           }
         };
@@ -476,19 +351,51 @@ export async function renderInspectionSheet(
     }
 
     const count = new Float64Array(nFaces);
-    for (let y = 0; y < cellSize; y++) {
-      const row = y * cellSize;
-      for (let x = 0; x < cellSize; x++) {
-        const k = row + x;
+    if (shading === 'none') {
+      for (let k = 0; k < ids.length; k++) {
         const f = ids[k];
-        if (f < 0) continue;
-        count[f]++;
-        if (shading === 'none') continue;
-        const factor = shadeBuf ? shadeBuf[k] / 255 : 1;
-        if (hotFaceFlags[f]) {
-          blendPixel(img, W, H, ox + x, oy + y, Math.round(255 * factor), Math.round(205 * factor), Math.round(205 * factor), 1);
-        } else {
-          blendPixel(img, W, H, ox + x, oy + y, Math.round(236 * factor), Math.round(238 * factor), Math.round(242 * factor), 1);
+        if (f >= 0) count[f]++;
+      }
+    } else if (shadeBuf) {
+      for (let y = 0; y < cellSize; y++) {
+        const srcRow = y * cellSize;
+        const dstRow = (oy + y) * W + ox;
+        for (let x = 0; x < cellSize; x++) {
+          const k = srcRow + x;
+          const f = ids[k];
+          if (f < 0) continue;
+          count[f]++;
+          const factor = shadeBuf[k] / 255;
+          const at = (dstRow + x) * 4;
+          if (hotFaceFlags[f]) {
+            img[at] = Math.round(255 * factor);
+            img[at + 1] = Math.round(205 * factor);
+            img[at + 2] = Math.round(205 * factor);
+          } else {
+            img[at] = Math.round(236 * factor);
+            img[at + 1] = Math.round(238 * factor);
+            img[at + 2] = Math.round(242 * factor);
+          }
+        }
+      }
+    } else {
+      for (let y = 0; y < cellSize; y++) {
+        const srcRow = y * cellSize;
+        const dstRow = (oy + y) * W + ox;
+        for (let x = 0; x < cellSize; x++) {
+          const f = ids[srcRow + x];
+          if (f < 0) continue;
+          count[f]++;
+          const at = (dstRow + x) * 4;
+          if (hotFaceFlags[f]) {
+            img[at] = 255;
+            img[at + 1] = 205;
+            img[at + 2] = 205;
+          } else {
+            img[at] = 236;
+            img[at + 1] = 238;
+            img[at + 2] = 242;
+          }
         }
       }
     }
@@ -556,20 +463,40 @@ export async function renderInspectionSheet(
       const mx = new Float64Array(nFaces), my = new Float64Array(nFaces);
       const near = new Float64Array(nFaces).fill(Infinity);
       if (labelFaces) {
-        for (let k = 0; k < cellSize * cellSize; k++) {
-          const f = ids[k];
-          if (f < 0) continue;
-          mx[f] += k % cellSize;
-          my[f] += Math.floor(k / cellSize);
-          if (dist[k] > deepest[f]) deepest[f] = dist[k];
+        for (let y = 0; y < cellSize; y++) {
+          const row = y * cellSize;
+          for (let x = 0; x < cellSize; x++) {
+            const k = row + x;
+            const f = ids[k];
+            if (f < 0) continue;
+            mx[f] += x;
+            my[f] += y;
+            if (dist[k] > deepest[f]) deepest[f] = dist[k];
+          }
         }
-        for (let k = 0; k < cellSize * cellSize; k++) {
-          const f = ids[k];
-          if (f < 0 || dist[k] < 0.85 * deepest[f]) continue;
-          const d = (k % cellSize - mx[f] / count[f]) ** 2 + (Math.floor(k / cellSize) - my[f] / count[f]) ** 2;
-          if (d < near[f]) {
-            near[f] = d;
-            at[f] = k;
+        const cxMean = new Float64Array(nFaces);
+        const cyMean = new Float64Array(nFaces);
+        const minDist = new Float64Array(nFaces);
+        for (let f = 0; f < nFaces; f++) {
+          if (count[f] > 0) {
+            cxMean[f] = mx[f] / count[f];
+            cyMean[f] = my[f] / count[f];
+            minDist[f] = 0.85 * deepest[f];
+          }
+        }
+        for (let y = 0; y < cellSize; y++) {
+          const row = y * cellSize;
+          for (let x = 0; x < cellSize; x++) {
+            const k = row + x;
+            const f = ids[k];
+            if (f < 0 || dist[k] < minDist[f]) continue;
+            const dx = x - cxMean[f];
+            const dy = y - cyMean[f];
+            const d = dx * dx + dy * dy;
+            if (d < near[f]) {
+              near[f] = d;
+              at[f] = k;
+            }
           }
         }
       }
