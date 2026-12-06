@@ -176,3 +176,126 @@ test('#1546 diagnostics distinguish over-constrained (redundant) vs conflicting 
   assert.equal(conflicting.status, 'conflicting');
   assert.ok(conflicting.conflictingConstraintIds.includes('len10') || conflicting.conflictingConstraintIds.includes('len20'));
 });
+
+test('#1546 Phase 2: trimmed arc tangency (tangent-line-arc, tangent-arc-arc, arc-radius)', () => {
+  // Horizontal line from (0, 0) to (10, 0) tangent to a trimmed arc of radius 5 centered at (10, 5)
+  const res = solveGcs2D({
+    points: [
+      { id: 'p0', x: 0, y: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0.4 },
+      { id: 'p2', x: 14.5, y: 5.5 },
+      { id: 'ac0', x: 9.8, y: 4.7 },
+    ],
+    lines: [{ id: 'l0', startPointId: 'p0', endPointId: 'p1' }],
+    arcs: [{ id: 'a0', centerPointId: 'ac0', startPointId: 'p1', endPointId: 'p2', radius: 4.5 }],
+    constraints: [
+      { id: 'h0', kind: 'horizontal', lineId: 'l0' },
+      { id: 'len0', kind: 'length', lineId: 'l0', value: 10 },
+      { id: 'ar0', kind: 'arc-radius', arcId: 'a0', value: 5 },
+      { id: 'tla', kind: 'tangent-line-arc', lineId: 'l0', arcId: 'a0' },
+    ],
+  });
+  assert.equal(res.converged, true, `maxResidual=${res.maxResidual}`);
+  const p = Object.fromEntries(res.points.map(pt => [pt.id, pt]));
+  assert.ok(Math.abs(p.p1.x - 10) < 1e-6 && Math.abs(p.p1.y) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(p.p1.x - p.ac0.x, p.p1.y - p.ac0.y) - 5) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(p.p2.x - p.ac0.x, p.p2.y - p.ac0.y) - 5) < 1e-6);
+  assert.ok(Math.abs(Math.abs(p.ac0.y) - 5) < 1e-6);
+  assert.ok(Math.abs(res.arcs[0].radius - 5) < 1e-6);
+
+  // Two externally tangent trimmed arcs (R1=4, R2=6 -> center distance = 10)
+  const arcPair = solveGcs2D({
+    points: [
+      { id: 'c1', x: 0, y: 0, fixed: true },
+      { id: 's1', x: 0, y: 4, fixed: true },
+      { id: 'e1', x: 3.8, y: 0.3 },
+      { id: 'c2', x: 11, y: 0.2 },
+      { id: 'e2', x: 16.5, y: 0.5 },
+    ],
+    arcs: [
+      { id: 'a1', centerPointId: 'c1', startPointId: 's1', endPointId: 'e1', radius: 4, fixedRadius: true },
+      { id: 'a2', centerPointId: 'c2', startPointId: 'e1', endPointId: 'e2', radius: 6, fixedRadius: true },
+    ],
+    constraints: [
+      { id: 'taa', kind: 'tangent-arc-arc', arcA: 'a1', arcB: 'a2', mode: 'external' },
+    ],
+  });
+  assert.equal(arcPair.converged, true, `arcPair maxResidual=${arcPair.maxResidual}`);
+  const ap = Object.fromEntries(arcPair.points.map(pt => [pt.id, pt]));
+  assert.ok(Math.abs(Math.hypot(ap.c2.x - ap.c1.x, ap.c2.y - ap.c1.y) - 10) < 1e-6);
+});
+
+test('#1546 Phase 2: cubic spline tangency (tangent-line-spline & tangent-spline-spline)', () => {
+  const res = solveGcs2D({
+    points: [
+      { id: 'l0', x: 0, y: 0, fixed: true },
+      { id: 'l1', x: 10, y: 0, fixed: true },
+      { id: 's1_p1', x: 15, y: 2.5 },
+      { id: 's1_p2', x: 20, y: 8 },
+      { id: 's1_p3', x: 25, y: 10, fixed: true },
+      { id: 's2_p1', x: 30, y: 14 },
+      { id: 's2_p2', x: 35, y: 12, fixed: true },
+      { id: 's2_p3', x: 40, y: 10, fixed: true },
+    ],
+    lines: [{ id: 'base', startPointId: 'l0', endPointId: 'l1' }],
+    splines: [
+      { id: 'sp1', controlPointIds: ['l1', 's1_p1', 's1_p2', 's1_p3'] },
+      { id: 'sp2', controlPointIds: ['s1_p3', 's2_p1', 's2_p2', 's2_p3'] },
+    ],
+    constraints: [
+      { id: 'tls', kind: 'tangent-line-spline', lineId: 'base', splineId: 'sp1', end: 'start' },
+      { id: 'tss', kind: 'tangent-spline-spline', splineA: 'sp1', endA: 'end', splineB: 'sp2', endB: 'start' },
+    ],
+  });
+  assert.equal(res.converged, true, `spline maxResidual=${res.maxResidual}`);
+  const p = Object.fromEntries(res.points.map(pt => [pt.id, pt]));
+  // Start handle of sp1 must be collinear with horizontal base line (y === 0)
+  assert.ok(Math.abs(p.s1_p1.y) < 1e-6, `expected s1_p1.y ~ 0, got ${p.s1_p1.y}`);
+  // Joint tangents at s1_p3 must be collinear
+  const t1x = p.s1_p3.x - p.s1_p2.x, t1y = p.s1_p3.y - p.s1_p2.y;
+  const t2x = p.s2_p1.x - p.s1_p3.x, t2y = p.s2_p1.y - p.s1_p3.y;
+  const crossNorm = Math.abs(t1x * t2y - t1y * t2x) / (Math.hypot(t1x, t1y) * Math.hypot(t2x, t2y));
+  assert.ok(crossNorm < 1e-6, `expected G1 spline-spline tangency, got cross=${crossNorm}`);
+});
+
+test('#1546 Phase 2: 60fps interactive soft-drag performance budget (<16.6ms/frame across 60 frames)', () => {
+  let sketch = {
+    points: [
+      { id: 'p0', x: 0, y: 0, fixed: true },
+      { id: 'p1', x: 20, y: 0 },
+      { id: 'p2', x: 20, y: 12 },
+      { id: 'p3', x: 0, y: 12 },
+      { id: 'ac', x: 20, y: 6 },
+      { id: 'sp1', x: 5, y: 15 },
+      { id: 'sp2', x: 15, y: 15 },
+    ],
+    lines: [
+      { id: 'bot', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'left', startPointId: 'p3', endPointId: 'p0' },
+    ],
+    arcs: [
+      { id: 'rightArc', centerPointId: 'ac', startPointId: 'p1', endPointId: 'p2', radius: 6 },
+    ],
+    splines: [
+      { id: 'topSp', controlPointIds: ['p3', 'sp1', 'sp2', 'p2'] },
+    ],
+    constraints: [
+      { id: 'h_bot', kind: 'horizontal', lineId: 'bot' },
+      { id: 'v_left', kind: 'vertical', lineId: 'left' },
+      { id: 't_bot_arc', kind: 'tangent-line-arc', lineId: 'bot', arcId: 'rightArc' },
+      { id: 'r_arc', kind: 'arc-radius', arcId: 'rightArc', value: 6 },
+    ],
+  };
+
+  const t0 = performance.now();
+  for (let frame = 0; frame < 60; frame++) {
+    const targetX = 20 + 6 * Math.sin((frame / 60) * Math.PI * 2);
+    const res = solveGcs2D(sketch, {
+      drag: [{ pointId: 'p1', x: targetX, y: 0, weight: 1e-2 }],
+    });
+    assert.equal(res.converged, true, `frame ${frame} failed: maxResidual=${res.maxResidual}`);
+    sketch = { ...sketch, points: res.points, arcs: res.arcs };
+  }
+  const avgMs = (performance.now() - t0) / 60;
+  assert.ok(avgMs < 16.6, `expected 60fps interactive drag (<16.6ms/frame), got ${avgMs.toFixed(2)}ms/frame`);
+});
