@@ -110,12 +110,13 @@ test('R10.5b G2 and a conic round a boss\'s foot (a closed circle between a plat
   }
 });
 
-test('R10.5b refusals: ρ outside (0, 1), tension outside (0, 1), an unknown section (INPUT); a conic where the ball rolls round an edge at a corner (CAPABILITY)', () => {
+test('R10.5b refusals & corner-rolling support (#1545): ρ outside (0, 1), tension outside (0, 1), an unknown section (INPUT); conic corner rolling succeeds on a box boss foot', () => {
   const o0 = out(box), edge = at(o0.brep, 0, 10);
   for (const section of [{ kind: 'conic', rho: 1 }, { kind: 'conic', rho: 0 }, { kind: 'g2', tension: 1.2 }, { kind: 'spline' }])
     assert.throws(() => out([...box, { id: 'f', kind: 'fillet', target: 'e', edges: [edge], radius: 2, section }]), e => e.code === 'INPUT', JSON.stringify(section));
   const boss = [{ id: 'ps', kind: 'sketch', profile: 'rectangle', min: [-30, -30], max: [30, 30] }, { id: 'p', kind: 'extrude', sketch: 'ps', height: 10 },
     { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [-10, -6], max: [10, 6] }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 15, from: 10 }, { id: 'u', kind: 'union', target: 'p', tool: 'b' }];
   const foot = out(boss).brep.edges.filter(e => /p\.top/.test(e.name) && /b\.side/.test(e.name)).map(e => e.name);
-  assert.throws(() => out([...boss, { id: 'f', kind: 'fillet', target: 'u', edges: foot, radius: 1, section: { kind: 'conic', rho: 0.5 } }]), e => e.code === 'CAPABILITY' && /conic fillet where the ball rolls round an edge/.test(e.message));
+  const res = out([...boss, { id: 'f', kind: 'fillet', target: 'u', edges: foot, radius: 1, section: { kind: 'conic', rho: 0.5 } }]);
+  assert.ok(res.brep.faces.length > 0 && res.brep.edges.length > 0);
 });

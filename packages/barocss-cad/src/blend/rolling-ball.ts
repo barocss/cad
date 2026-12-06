@@ -626,10 +626,7 @@ export function ringFillet(body: Brep, input: RingInput): { brep: Brep; report: 
   }
 }
 function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: FilletReport; contactFaces: string[]; sides: string[] } {
-  // (A variable radius — R10.5, D100 — along plain chains for now: not where the ball rolls round an edge or onto one.)
-  if (input.corners?.length && input.radii) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${input.names[0]}: a variable-radius fillet where the ball rolls round an edge at a corner is not supported yet`);
   const shaped = input.shape && input.shape.kind !== 'circular' ? input.shape : null;
-  if (input.corners?.length && shaped) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${input.names[0]}: a ${shaped.kind === 'conic' ? 'conic' : 'G2'} fillet where the ball rolls round an edge at a corner is not supported yet`);
   if (input.corners?.length) return cornerFillet(body, input);
   const { r, id, scaleMM, tolMM } = input, closed = input.closed !== false, sigma = input.convex ? -1 : 1, name = input.names[0];
   const quarterContact = input.quarterSweepContact && closed && input.convex && !input.radii && !shaped
@@ -692,7 +689,7 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     for (let k = 0; !got && k < 3 && growSides(body, As, Bs, first.at(-1) ?? { a: 0, b: 0 }, !closed, scaleMM); k++) got = solveAt(x, first.at(-1), beside(x));
     // (Still off them: perhaps at a sharp edge of a face, where the ball rolls on along that edge — the span machinery's,
     // R10.4b, D96.)
-    if (!got && input.facesOf && !input.noCliffs && !prof && !shaped) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
+    if (!got && input.facesOf && !input.noCliffs) return cornerFillet(body, { ...input, corners: [], noCliffs: true });
     if (!got) throw leaves(x);
     first.push({ ...got, s: x });
   }
@@ -1059,7 +1056,10 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
   const As = input.sideA.map(f => sideOf(body, f, !closed, scaleMM)), Bs = input.sideB.map(f => sideOf(body, f, !closed, scaleMM));
   const alpha = Math.acos(Math.max(-1, Math.min(1, dot(input.start.wA, input.start.wB))));
   if (alpha > Math.PI - 1e-6) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: its faces meet tangentially; there is no corner to finish`);
-  const back = r / Math.tan(alpha / 2), path = chainPath(input.loop, closed), L = path.length, g = 0.5 * r, ext: Ext = [[], []], P = (x: number) => pastAt(path, closed, ext, x).X;
+  const shaped = input.shape && input.shape.kind !== 'circular' ? input.shape : null;
+  const path = chainPath(input.loop, closed, input.endTangents), L = path.length;
+  const prof = input.radii ? radiusProfile(path, closed, input.radii, scaleMM, name) : null;
+  const rAt = (x: number) => prof ? radiusOn(prof, x) : r, back = rAt(0) / Math.tan(alpha / 2), rMin = prof ? prof.min : r, g = 0.5 * r, ext: Ext = [[], []], P = (x: number) => pastAt(path, closed, ext, x).X;
   const corners = [...(input.corners ?? [])].sort((a, b) => a.after - b.after);
   // Each corner: the faces, its first and last balls, and where the chain's stations reach them.
   const rolls = corners.map(k => {
@@ -1068,13 +1068,14 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const S = list[si], before = sheetOf(k.before.surface as Surface, k.before.sense), next = sheetOf(k.next.surface as Surface, k.next.sense);
     if (!closed && k.after >= n - 1) throw unsupported('a corner past the chain\'s end');
     const sV = k.after + 1 < n ? path.starts[k.after + 1] : L, lo = path.starts[k.after], hi = k.after + 2 < n ? path.starts[k.after + 2] : k.after + 1 < n ? L : L + path.starts[1];
-    // (Seeded at the vertex: the foot about r up the edge, the shared face's contact under the centre.)
+    const rk = rAt(sV);
+    // (Seeded at the vertex: the foot about rk up the edge, the shared face's contact under the centre.)
     const V = path.at(sV).X, tV = footOn(k.edge, V), nV = normalOn(S.sheet, ...invertOn(S.sheet, V));
     const at = (theta: number, prev?: { uvS: XY; t: number }) => {
-      if (prev) return solveCorner(S.sheet, sigma, r, k.edge, before, next, theta, prev.uvS, prev.t, scaleMM);
+      if (prev) return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, prev.uvS, prev.t, scaleMM);
       const e = unit(curveTangent(k.edge, tV)), fr = edgeNormals(before, next, V, [undefined, undefined]), m = slerpUnit(across(scale(fr.n1, sigma), e), across(scale(fr.n2, sigma), e), theta);
-      const guess = add(V, add(scale(m, r), scale(nV, sigma * r)));
-      return solveCorner(S.sheet, sigma, r, k.edge, before, next, theta, invertOn(S.sheet, sub(guess, scale(nV, sigma * r))), footOn(k.edge, guess, tV), scaleMM);
+      const guess = add(V, add(scale(m, rk), scale(nV, sigma * rk)));
+      return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, invertOn(S.sheet, sub(guess, scale(nV, sigma * rk))), footOn(k.edge, guess, tV), scaleMM);
     };
     // (The last ball stepped to from the first: Newton from across the turn need not find it.)
     const b0 = at(0);
@@ -1082,11 +1083,11 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     for (let j = 1; j <= 8 && b1; j++) b1 = at(j / 8, b1);
     if (!b0 || !b1) throw unsupported(`the ball does not roll round the edge at the corner near (${V.map(x => +x.toFixed(3)).join(', ')})`, V);
     // The span before ends where its station plane passes through b0's centre; the span after starts at b1's.
-    const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * r, f0 = dot(sub(b0.c, V), spanAt(P, hh, sV, lo, sV).t), f1 = dot(sub(b1.c, V), spanAt(P, hh, sV, sV, hi).t), eps = 1e-9 * scaleMM;
+    const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * rk, f0 = dot(sub(b0.c, V), spanAt(P, hh, sV, lo, sV).t), f1 = dot(sub(b1.c, V), spanAt(P, hh, sV, sV, hi).t), eps = 1e-9 * scaleMM;
     if (f0 > eps || f1 < -eps) throw unsupported(`the ball meets the edge past the corner near (${V.map(x => +x.toFixed(3)).join(', ')}); a setback there is not supported yet`, V);
     const s1 = f0 >= -eps ? sV : planeThrough(P, hh, b0.c, Math.max(lo, sV - reachMM), sV, lo, sV);
     const s2 = f1 <= eps ? sV : planeThrough(P, hh, b1.c, sV, Math.min(hi, sV + reachMM), sV, hi);
-    const om = Math.acos(Math.max(-1, Math.min(1, dot(sub(b0.c, b0.foot), sub(b1.c, b1.foot)) / (r * r))));
+    const om = Math.acos(Math.max(-1, Math.min(1, dot(sub(b0.c, b0.foot), sub(b1.c, b1.foot)) / (rk * rk))));
     // (The tool grows from the edge into the wedge between its faces, along their bisector — away from both, so none of
     // its faces lies along one; σ as for the ball: into the material behind a concave fillet's contact, out of it for a
     // convex one.)
@@ -1095,7 +1096,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     // the tool's wall there is a fan, not a line.)
     const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), wedge = scale(unit(add(fr.n1, fr.n2)), -sigma);
     const w0 = unit(add(wedge, scale(fr.n1, -sigma))), w1 = unit(add(wedge, scale(fr.n2, -sigma)));
-    return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, length: Math.max(r * om, 1e-3 * r) };
+    return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, rk, length: Math.max(rk * om, 1e-3 * rk) };
   });
   // The spans in order. A loop: from the end of the last corner round, an edge span (wrapped below 0) and its corner, and
   // so on. An open chain: from its start, edge span, corner, …, edge span to its end (run past either end, R10.2b).
@@ -1130,7 +1131,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const ia = As.map((_, i) => i).filter(i => own.has(As[i].face.id)), ib = Bs.map((_, i) => i).filter(i => own.has(Bs[i].face.id));
     return { ia, ib, Asp: ia.map(i => As[i]), Bsp: ib.map(i => Bs[i]) };
   };
-  const N0 = Math.max(64, 2 * Math.ceil((L + rolls.reduce((a, x) => a + x.length, 0)) / (r / 4) / 2)), h = L / N0, hd = 1e-6 * L;
+  const N0 = Math.max(64, 2 * Math.ceil((L + rolls.reduce((a, x) => a + x.length, 0)) / (rMin / 4) / 2)), h = L / N0, hd = 1e-6 * L;
   // (Within reach of an end run past, a contact may run off its face across that end — beyond it, it is not checked —
   // but not off across the face's side, D97.)
   const reach = back + 2 * g, endsPast = closed ? [] : pastEnds(input.past, path.at(L / 2).X, scaleMM), beside = (x: number): Check => closed || (x >= (input.past?.[0] ? reach : 0) && x <= L - (input.past?.[1] ? reach : 0)) || endsPast;
@@ -1140,7 +1141,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const { ia, ib, Asp, Bsp } = facesIn(sp);
     return { Asp, Bsp, ia, ib, solve: (x: number, prev: { st: Station; a: number; b: number } | undefined, check: Check) => {
       const { X, t } = spanAt(P, hd, x, sp.lo, sp.hi);
-      const got = stationOn(Asp, Bsp, prev ? [Math.max(0, ia.indexOf(prev.a)), Math.max(0, ib.indexOf(prev.b))] : [0, 0], sigma, r, X, t, prev ? prev.st.pA : seed.pA, prev ? prev.st.pB : seed.pB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
+      const got = stationOn(Asp, Bsp, prev ? [Math.max(0, ia.indexOf(prev.a)), Math.max(0, ib.indexOf(prev.b))] : [0, 0], sigma, rAt(x), X, t, prev ? prev.st.pA : seed.pA, prev ? prev.st.pB : seed.pB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
       return got && { st: got.st, a: ia[got.a], b: ib[got.b] };
     } };
   };
@@ -1148,8 +1149,8 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
   const neighbour = (si: number, d: -1 | 1): Span | null => { const k = si + d; return k >= 0 && k < spans.length ? spans[k] : closed && spans.length > 1 ? spans[(k + spans.length) % spans.length] : null; };
   const seedOf = (si: number, x: number) => {
     const prev = neighbour(si, -1), X = path.at(Math.max(0, Math.min(L, x))).X;
-    if (prev?.kind === 'corner') { const roll = rolls[prev.k], st = cornerStation(roll.b1, roll.k.side, sigma, r, X, X); return { pA: st.pA, pB: st.pB }; }
-    if (prev?.kind === 'cliff') { const st = cornerStation(prev.last, prev.c.side, sigma, r, X, X); return { pA: st.pA, pB: st.pB }; }
+    if (prev?.kind === 'corner') { const roll = rolls[prev.k], st = cornerStation(roll.b1, roll.k.side, sigma, roll.rk, X, X); return { pA: st.pA, pB: st.pB }; }
+    if (prev?.kind === 'cliff') { const st = cornerStation(prev.last, prev.c.side, sigma, rAt(prev.x1), X, X); return { pA: st.pA, pB: st.pB }; }
     return { pA: add(X, scale(input.start.wA, back)), pB: add(X, scale(input.start.wB, back)) };
   };
   // (Into the wedge at a cliff's foot: −σ along the bisector of its two faces' normals.)
@@ -1160,7 +1161,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const got = solve(x, undefined, false);
     if (!got) throw leaves(path.at(x).X);
     const first: FirstStation[] = [{ ...got, s: x }];
-    const stop = marchPast(k as 0 | 1, plane, { path, ext, As: Asp, Bs: Bsp, first, solveAt: (y, prev, check) => solve(y, prev, check), sigma, r, g, h, N0, scaleMM, name, leaves: y => leaves(path.at(y < 0 ? 0 : L).X) });
+    const stop = marchPast(k as 0 | 1, plane, { path, ext, As: Asp, Bs: Bsp, first, solveAt: (y, prev, check) => solve(y, prev, check), sigma, r: rAt(k ? L : 0), g, h, N0, scaleMM, name, leaves: y => leaves(path.at(y < 0 ? 0 : L).X) });
     if (k) { sp.x1 = stop; sp.hi = Infinity; } else { sp.x0 = stop; sp.lo = -Infinity; }
     sp.length = sp.x1 - sp.x0;
   }
@@ -1171,11 +1172,11 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
   const byId = new Map(body.faces.map(f => [f.id, f])), loopsById = new Map(body.loops.map(l => [l.id, l])), coById = new Map(body.coedges.map(c => [c.id, c])), edgesById = new Map(body.edges.map(e => [e.id, e]));
   const facesOfEdge = new Map<string, string[]>(); for (const c of body.coedges) facesOfEdge.set(c.edge, [...(facesOfEdge.get(c.edge) ?? []), loopsById.get(c.loop)!.face]);
   const own = new Set(input.loop.map(l => l.curve));
-  const findCliff = (face: { st: Station; a: number; b: number }, X: Point, t: Point): { c: Cliff; ball: CliffBall } | null => {
+  const findCliff = (face: { st: Station; a: number; b: number }, X: Point, t: Point, rx: number): { c: Cliff; ball: CliffBall } | null => {
     // (The side whose contact runs off its face: the ball on the last faces, unchecked, here.)
     // (On the faces' surfaces carried on along their straight directions: past a face's end its own patch stops.)
     const ext = (sd: Side) => sheetOf(extendedSurface(sd.face.surface as Surface), sd.face.sense), eA = ext(As[face.a]), eB = ext(Bs[face.b]);
-    const off = solveStation(eA, sigma, eB, sigma, r, X, t, invertOn(eA, face.st.pA), invertOn(eB, face.st.pB), scaleMM);
+    const off = solveStation(eA, sigma, eB, sigma, rx, X, t, invertOn(eA, face.st.pA), invertOn(eB, face.st.pB), scaleMM);
     if (!off) return null;
     const outA = !insideFace(As[face.a], invertOn(As[face.a].sheet, off.pA)) || len(sub(pointOn(As[face.a].sheet, ...invertOn(As[face.a].sheet, off.pA)), off.pA)) > 1e-6 * scaleMM;
     const outB = !insideFace(Bs[face.b], invertOn(Bs[face.b].sheet, off.pB)) || len(sub(pointOn(Bs[face.b].sheet, ...invertOn(Bs[face.b].sheet, off.pB)), off.pB)) > 1e-6 * scaleMM;
@@ -1185,10 +1186,10 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       // (The face's edge nearest where the contact runs off — not one of the chain's own edges.)
       let best: { e: Brep['edges'][number]; d: number } | null = null;
       for (const lid of F.face.loops) for (const cid of loopsById.get(lid)!.coedges) { const e = edgesById.get(coById.get(cid)!.edge)!; if (own.has(e.curve)) continue; const d = curveDistance(e.curve, q); if (!best || d < best.d) best = { e, d }; }
-      if (!best || best.d > r) continue;
+      if (!best || best.d > rx) continue;
       const otherId = (facesOfEdge.get(best.e.id) ?? []).find(f => f !== F.face.id), other = otherId ? byId.get(otherId) : undefined;
       if (!other) continue;
-      const F2 = sheetOf(other.surface as Surface, other.sense), ball = solveCliff(S.sheet, sigma, r, best.e.curve, X, t, uvS, footOn(best.e.curve, q), scaleMM);
+      const F2 = sheetOf(other.surface as Surface, other.sense), ball = solveCliff(S.sheet, sigma, rx, best.e.curve, X, t, uvS, footOn(best.e.curve, q), scaleMM);
       if (!ball) continue;
       const fr = edgeNormals(F.sheet, F2, ball.foot, [undefined, undefined]);
       if (len(sub(fr.n1, fr.n2)) < 1e-6 || !withinWedge(ball.m, fr.n1, fr.n2, sigma)) continue;
@@ -1201,7 +1202,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     let solver = solverOn(sp, seedOf(si, sp.x0)), cur: Extract<Span, { kind: 'edge' }> = { ...sp };
     let face: { st: Station; a: number; b: number; x: number } | null = null, cl: { c: Cliff; first: CliffBall; last: CliffBall; x0: number; xLast: number } | null = null;
     for (let j = 0; j <= m; j++) {
-      const x = sp.x0 + sp.length * j / m, { X, t } = spanAt(P, hd, x, sp.lo, sp.hi);
+      const x = sp.x0 + sp.length * j / m, { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), rx = rAt(x);
       if (!cl) {
         const got = solver.solve(x, face ?? undefined, beside(x));
         if (got) { face = { ...got, x }; continue; }
@@ -1210,28 +1211,28 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
           const seed = seedOf(si, x);
           for (const a of solver.ia) for (const b of solver.ib) {
             const eA = sheetOf(extendedSurface(As[a].face.surface as Surface), As[a].face.sense), eB = sheetOf(extendedSurface(Bs[b].face.surface as Surface), Bs[b].face.sense);
-            const st = solveStation(eA, sigma, eB, sigma, r, X, t, invertOn(eA, seed.pA), invertOn(eB, seed.pB), scaleMM), found0 = st && findCliff({ st, a, b }, X, t);
+            const st = solveStation(eA, sigma, eB, sigma, rx, X, t, invertOn(eA, seed.pA), invertOn(eB, seed.pB), scaleMM), found0 = st && findCliff({ st, a, b }, X, t, rx);
             if (found0) { cl = { c: found0.c, first: found0.ball, last: found0.ball, x0: x, xLast: x }; break; }
           }
           if (cl) continue;
         }
-        const fc = face as { st: Station; a: number; b: number; x: number } | null, found: { c: Cliff; ball: CliffBall } | null = fc ? findCliff(fc, X, t) : null;
+        const fc = face as { st: Station; a: number; b: number; x: number } | null, found: { c: Cliff; ball: CliffBall } | null = fc ? findCliff(fc, X, t, rx) : null;
         if (!fc || !found) return [sp];
         face = fc;
         // (Where the face ball's contact reaches the edge: its last station strictly on the face, by bisection.)
         const F = found.c.side === 'B' ? Bs[face.b] : As[face.a];
         let lo = face.x, hi = x;
         for (let k = 0; k < 60; k++) {
-          const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[face.a].sheet, sigma, Bs[face.b].sheet, sigma, r, at.X, at.t, face.st.uvA, face.st.uvB, scaleMM);
+          const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[face.a].sheet, sigma, Bs[face.b].sheet, sigma, rAt(mid), at.X, at.t, face.st.uvA, face.st.uvB, scaleMM);
           if (st && strictlyInside(F, found.c.side === 'B' ? st.uvB : st.uvA)) lo = mid; else hi = mid;
         }
         const at0 = spanAt(P, hd, hi, sp.lo, sp.hi), q0 = found.c.side === 'B' ? face.st.pB : face.st.pA, uv0 = found.c.side === 'B' ? face.st.uvA : face.st.uvB;
-        const first = solveCliff(found.c.S.sheet, sigma, r, found.c.edge, at0.X, at0.t, uv0, footOn(found.c.edge, q0), scaleMM) ?? found.ball;
+        const first = solveCliff(found.c.S.sheet, sigma, rAt(hi), found.c.edge, at0.X, at0.t, uv0, footOn(found.c.edge, q0), scaleMM) ?? found.ball;
         if (hi - cur.x0 > 1e-6 * L) { cur.x1 = hi; cur.length = hi - cur.x0; parts.push(cur); }
         cl = { c: found.c, first, last: found.ball, x0: hi, xLast: x };
         continue;
       }
-      const b = solveCliff(cl.c.S.sheet, sigma, r, cl.c.edge, X, t, cl.last.uvS, cl.last.t, scaleMM), fr = b && edgeNormals(cl.c.F, cl.c.F2, b.foot, [undefined, undefined]);
+      const b = solveCliff(cl.c.S.sheet, sigma, rx, cl.c.edge, X, t, cl.last.uvS, cl.last.t, scaleMM), fr = b && edgeNormals(cl.c.F, cl.c.F2, b.foot, [undefined, undefined]);
       if (b && fr && withinWedge(b.m, fr.n1, fr.n2, sigma) && insideFace(cl.c.S, b.uvS)) { cl.last = b; cl.xLast = x; continue; }
       // (Across a seam — the other contact onto the next face of its side, or the foot off the end of its edge onto the
       // edge going on from there (a rim's halves) with their faces: a new cliff span from where the old one stops holding,
@@ -1255,7 +1256,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
             for (const S of list) for (const dx of [0, 0.01 * sp.length / m]) {
               // (Just past where the edges meet too: there the foot sits at the end of both, and neither holds it inside.)
               const at = dx ? spanAt(P, hd, x + dx, sp.lo, sp.hi) : { X, t };
-              const bb = solveCliff(S.sheet, sigma, r, e.curve, at.X, at.t, invertOn(S.sheet, (b ?? now.last).pS), footOn(e.curve, (b ?? now.last).foot), scaleMM), c: Cliff = { side: now.c.side, S, edge: e.curve, F: s1, F2: s2, F2face: f2 };
+              const bb = solveCliff(S.sheet, sigma, rAt(x + dx), e.curve, at.X, at.t, invertOn(S.sheet, (b ?? now.last).pS), footOn(e.curve, (b ?? now.last).foot), scaleMM), c: Cliff = { side: now.c.side, S, edge: e.curve, F: s1, F2: s2, F2face: f2 };
               if (holds(c, bb)) return { c, ball: bb! };
             }
           }
@@ -1266,7 +1267,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       if (nx) {
         let lo: number = cl.xLast, hi: number = x, keep: CliffBall = cl.last;
         for (let k = 0; k < 60; k++) {
-          const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), bm = solveCliff(cl.c.S.sheet, sigma, r, cl.c.edge, at.X, at.t, keep.uvS, keep.t, scaleMM);
+          const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), bm = solveCliff(cl.c.S.sheet, sigma, rAt(mid), cl.c.edge, at.X, at.t, keep.uvS, keep.t, scaleMM);
           if (holds(cl.c, bm)) { lo = mid; keep = bm!; } else hi = mid;
         }
         parts.push({ kind: 'cliff', x0: cl.x0, x1: lo, lo: sp.lo, hi: sp.hi, rho: 0, length: lo - cl.x0, c: cl.c, first: cl.first, last: keep });
@@ -1279,14 +1280,14 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       // the edge among them.)
       let lo = cl.xLast, hi = x, keep = cl.last;
       for (let k = 0; k < 60; k++) {
-        const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), bm = solveCliff(cl.c.S.sheet, sigma, r, cl.c.edge, at.X, at.t, keep.uvS, keep.t, scaleMM), fm = bm && edgeNormals(cl.c.F, cl.c.F2, bm.foot, [undefined, undefined]);
+        const mid = (lo + hi) / 2, at = spanAt(P, hd, mid, sp.lo, sp.hi), bm = solveCliff(cl.c.S.sheet, sigma, rAt(mid), cl.c.edge, at.X, at.t, keep.uvS, keep.t, scaleMM), fm = bm && edgeNormals(cl.c.F, cl.c.F2, bm.foot, [undefined, undefined]);
         if (bm && fm && withinWedge(bm.m, fm.n1, fm.n2, sigma, 0)) { lo = mid; keep = bm; } else hi = mid;
       }
       parts.push({ kind: 'cliff', x0: cl.x0, x1: lo, lo: sp.lo, hi: sp.hi, rho: 0, length: lo - cl.x0, c: cl.c, first: cl.first, last: keep });
       const f2id = cl.c.F2face.id;
       if (!Bs.some(sd => sd.face.id === f2id) && !As.some(sd => sd.face.id === f2id)) (cl.c.side === 'B' ? Bs : As).push(sideOf(body, cl.c.F2face, !closed, scaleMM));
       cur = { kind: 'edge', x0: lo, x1: sp.x1, lo: sp.lo, hi: sp.hi, rho: 0, length: sp.x1 - lo, extra: [...(sp.extra ?? []), cl.c.F2face] };
-      const st0 = cornerStation(keep, cl.c.side, sigma, r, X, t);
+      const st0 = cornerStation(keep, cl.c.side, sigma, rAt(lo), X, t);
       solver = solverOn(cur, { pA: st0.pA, pB: st0.pB }); cl = null;
       const got = solver.solve(x, undefined, beside(x));
       if (!got) throw leaves(X);
@@ -1334,7 +1335,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       const roll = rolls[sp.k];
       let prev: { uvS: XY; t: number } = roll.b0;
       for (let j = 0; j <= 8; j++) {
-        const b = solveCorner(roll.S.sheet, sigma, r, roll.k.edge, roll.before, roll.next, j / 8, prev.uvS, prev.t, scaleMM);
+        const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, j / 8, prev.uvS, prev.t, scaleMM);
         if (!b || !insideFace(roll.S, b.uvS)) throw leaves(b?.pS ?? path.at(Math.max(0, Math.min(L, roll.sV))).X);
         prev = b;
       }
@@ -1352,7 +1353,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     const inner: { rho: number; a: number; b: number; span: number }[] = [];
     const pushInnerBreak = (rhoAt: number, pair: { a: number; b: number; st: Station }) => {
       if (!closed && trimmedEnds.length) {
-        rhoAt = breakBeyond(trimmedEnds, rhoAt, h, u => { const { X, t } = spanAt(P, hd, u, sp.lo, sp.hi), st = solveStation(As[pair.a].sheet, sigma, Bs[pair.b].sheet, sigma, r, X, t, pair.st.uvA, pair.st.uvB, scaleMM); return st && sectionOf(st, sigma, sigma, r, g); }, true);
+        rhoAt = breakBeyond(trimmedEnds, rhoAt, h, u => { const { X, t } = spanAt(P, hd, u, sp.lo, sp.hi), rx = rAt(u), st = solveStation(As[pair.a].sheet, sigma, Bs[pair.b].sheet, sigma, rx, X, t, pair.st.uvA, pair.st.uvB, scaleMM); return st && sectionOf(st, sigma, sigma, rx, g); }, true);
         rhoAt = Math.max(sp.x0, Math.min(sp.x1, rhoAt));
         if (!(rhoAt < sp.x1 - 1e-6 * total)) return;
       }
@@ -1365,10 +1366,10 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       const past = p.x < 0 || p.x > L || q.x < 0 || q.x > L, sp0 = state(p);
       let lo = p.x, hi = q.x;
       for (let k = 0; k < 60; k++) {
-        const mid = (lo + hi) / 2, { X, t } = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, r, X, t, p.st.uvA, p.st.uvB, scaleMM);
+        const mid = (lo + hi) / 2, { X, t } = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, rAt(mid), X, t, p.st.uvA, p.st.uvB, scaleMM);
         if (st && (past ? state({ st, a: p.a, b: p.b }) === sp0 : strictlyInside(As[p.a], st.uvA) && strictlyInside(Bs[p.b], st.uvB))) lo = mid; else hi = mid;
       }
-      if (!closed) hi = breakOnEnd(clippedEnds, hi, p.x, q.x, x => { const { X, t } = spanAt(P, hd, x, sp.lo, sp.hi); return solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, r, X, t, p.st.uvA, p.st.uvB, scaleMM); }, scaleMM);
+      if (!closed) hi = breakOnEnd(clippedEnds, hi, p.x, q.x, x => { const { X, t } = spanAt(P, hd, x, sp.lo, sp.hi); return solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, rAt(x), X, t, p.st.uvA, p.st.uvB, scaleMM); }, scaleMM);
       pushInnerBreak(hi, q);
     }
     // (An open chain run past an end: where the path turns from the edge to the run — a jump in its curvature — a break
@@ -1376,6 +1377,13 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     for (const [k, x] of [[0, 0], [1, L]] as const) if (!closed && input.past?.[k] && x > sp.x0 && x < sp.x1 && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 2 * h)) {
       const f = first.reduce((best, c) => Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best);
       pushInnerBreak(x, f);
+    }
+    if (prof) {
+      const knots = closed ? prof.x.slice(1, -1).flatMap(k0 => [k0 - L, k0, k0 + L]) : prof.x.slice(1, -1);
+      for (const x of knots) if (x > sp.x0 + 2 * h && x < sp.x1 - 2 * h && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 2 * h)) {
+        const f = first.reduce((best, c) => Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best);
+        pushInnerBreak(x, f);
+      }
     }
     inner.sort((a, b) => a.rho - b.rho);
     breaks.push(...inner);
@@ -1386,7 +1394,7 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
   const edgesRolled = [...rolls.map(x => x.k.edge), ...spans.flatMap(sp => sp.kind === 'cliff' ? [sp.c.edge] : [])];
   for (let N = fixedStations ?? N0, tries = 0; ; tries++) {
     if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
-    const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [];
+    const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total, cnt = Math.max(4, 2 * Math.round(N * (a1 - a0) / total / 2)), sp = spans[br.span], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
@@ -1394,9 +1402,11 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
         const roll = rolls[sp.k];
         let prev: { uvS: XY; t: number } = roll.b0;
         for (let j = 0; j < cnt; j++) {
-          const b = solveCorner(roll.S.sheet, sigma, r, roll.k.edge, roll.before, roll.next, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length, prev.uvS, prev.t, scaleMM);
+          const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length, prev.uvS, prev.t, scaleMM);
           if (!b) throw unsupported('the ball does not roll round the edge all the way');
-          sols.push(cornerStation(b, roll.k.side, sigma, r, b.foot, unit(curveTangent(roll.k.edge, b.t)))); prev = b;
+          sols.push(cornerStation(b, roll.k.side, sigma, roll.rk, b.foot, unit(curveTangent(roll.k.edge, b.t)))); prev = b;
+          radiiOf.push(roll.rk);
+          sheetsOf.push(roll.k.side === 'A' ? [null, roll.S.sheet] : [roll.S.sheet, null]);
           const w = slerpUnit(roll.w0, roll.w1, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length);
           grows.push(roll.k.side === 'A' ? [w, undefined] : [undefined, w]);
         }
@@ -1405,10 +1415,12 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       if (sp.kind === 'cliff') {
         let prev: CliffBall = sp.first;
         for (let j = 0; j < cnt + (last ? 1 : 0); j++) {
-          const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi);
-          const b = j === 0 ? sp.first : solveCliff(sp.c.S.sheet, sigma, r, sp.c.edge, X, t, prev.uvS, prev.t, scaleMM);
+          const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), rx = rAt(x);
+          const b = j === 0 ? sp.first : solveCliff(sp.c.S.sheet, sigma, rx, sp.c.edge, X, t, prev.uvS, prev.t, scaleMM);
           if (!b) throw leaves(X);
-          sols.push(cornerStation(b, sp.c.side, sigma, r, X, t)); prev = b;
+          sols.push(cornerStation(b, sp.c.side, sigma, rx, X, t)); prev = b;
+          radiiOf.push(rx);
+          sheetsOf.push(sp.c.side === 'A' ? [null, sp.c.S.sheet] : [sp.c.S.sheet, null]);
           const w = cliffWedge(sp.c, b.foot);
           grows.push(sp.c.side === 'A' ? [w, undefined] : [undefined, w]);
         }
@@ -1419,14 +1431,16 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
       const tIn = target(neighbour(br.span, -1), false), tOut = target(neighbour(br.span, 1), true), blend = Math.min(2 * r, sp.length / 3);
       const A = As[br.a], B = Bs[br.b];
       for (let j = 0; j < cnt + (last ? 1 : 0); j++) {
-        const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), prev = sols.at(-1);
+        const x = sp.x0 + (a0 + (a1 - a0) * j / cnt - sp.rho), { X, t } = spanAt(P, hd, x, sp.lo, sp.hi), prev = sols.at(-1), rx = rAt(x);
         // (A stretch's first station seeded afresh on its faces from the last contact — or, the chain's first, from the
         // first pass's nearest.)
         const near = prev ?? firsts.reduce((best, c) => Math.abs(c.rho - a0) < Math.abs(best.rho - a0) ? c : best).st;
         const seedA = j ? invertOn(A.sheet, near.pA, near.uvA) : invertOn(A.sheet, near.pA), seedB = j ? invertOn(B.sheet, near.pB, near.uvB) : invertOn(B.sheet, near.pB);
-        const st = solveStation(A.sheet, sigma, B.sheet, sigma, r, X, t, seedA, seedB, scaleMM);
+        const st = solveStation(A.sheet, sigma, B.sheet, sigma, rx, X, t, seedA, seedB, scaleMM);
         if (!st || !contactOk(A, st.uvA, st.pA, beside(x)) || !contactOk(B, st.uvB, st.pB, beside(x))) throw leaves(X);
         sols.push(st);
+        radiiOf.push(rx);
+        sheetsOf.push([A.sheet, B.sheet]);
         const grow: [Point | undefined, Point | undefined] = [undefined, undefined];
         for (const [tg, d] of [[tIn, x - sp.x0], [tOut, sp.x1 - x]] as const) if (tg && d < blend) {
           const kk = tg.side === 'A' ? 0 : 1, own = scale(kk ? st.nB : st.nA, -sigma), w = smooth(1 - d / blend);
@@ -1439,13 +1453,13 @@ function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report: Fille
     // to the edge the feet are one point — a horn torus's apex — which every face there must share exactly.)
     const feet = rolls.flatMap(x => [x.b0.foot, x.b1.foot]), snapTo = (q: Point) => feet.find(f => len(sub(f, q)) <= 1e-9 * scaleMM) ?? q;
     for (let i = 0; i < sols.length; i++) { const st = sols[i]; sols[i] = { ...st, pA: snapTo(st.pA), pB: snapTo(st.pB) }; }
-    const sections = sols.map((st, i) => sectionOf(st, sigma, sigma, r, g, grows[i][0], grows[i][1]));
+    const sections = sols.map((st, i) => sectionOf(st, sigma, sigma, radiiOf[i], g, grows[i][0], grows[i][1], shaped ? shapeAt(shaped, st, sheetsOf[i][0], sheetsOf[i][1], radiiOf[i]) : undefined));
     if (sections.some(x => !x)) throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
     cornerTrace?.({ sols, cuts, spans, breaks });
     const { brep, report, contactFaces } = loftTool(sections as Section[], id, cuts, closed);
     const { contact, turn } = contactsOf(brep, id, As, Bs, edgesRolled);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM });
-    let ball = 0; for (const st of sols) ball = Math.max(ball, Math.abs(len(sub(st.c, st.pA)) - r), Math.abs(len(sub(st.c, st.pB)) - r));
+    let ball = 0; sols.forEach((st, i) => { ball = Math.max(ball, Math.abs(len(sub(st.c, st.pA)) - radiiOf[i]), Math.abs(len(sub(st.c, st.pB)) - radiiOf[i])); });
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / (4 * tolMM));

@@ -214,14 +214,10 @@ test('G2 sharp miter (#1197): non-90 degree prisms (60 deg tri, 120 deg hex, 150
   assertManifoldStrict(l2.brep, 'lshape-2convex');
 
   const lEdges = topEdgesOf(evalFeature(lBase, 'b').brep, 'b');
-  assert.throws(
-    () => evalFeature([...lBase, { id: 'f', kind: 'fillet', target: 'b', edges: lEdges, radius: 3, section: { kind: 'g2', tension: 0.5 } }]),
-    (e) => e?.code === 'CAPABILITY',
-  );
-  assert.throws(
-    () => evalFeature([...lBase, { id: 'f', kind: 'fillet', target: 'b', edges: lEdges, radius: 3, section: { kind: 'conic', rho: 0.5 } }]),
-    (e) => e?.code === 'CAPABILITY',
-  );
+  const lG2 = evalFeature([...lBase, { id: 'f', kind: 'fillet', target: 'b', edges: lEdges, radius: 3, section: { kind: 'g2', tension: 0.5 } }]);
+  assertManifoldStrict(lG2.brep, 'lshape-6edge-g2');
+  const lConic = evalFeature([...lBase, { id: 'f', kind: 'fillet', target: 'b', edges: lEdges, radius: 3, section: { kind: 'conic', rho: 0.5 } }]);
+  assertManifoldStrict(lConic.brep, 'lshape-6edge-conic');
 });
 
 test('G2 sharp miter (#1197): concave pocket floor miters, single-edge G2, concave step G2, and circular rim controls pass strictly', () => {
