@@ -246,6 +246,7 @@
     }
   },
   "type": "module",
+  "sideEffects": false,
   "description": "Native CAD loaders, renderer adapters, and glTF preview export",
   "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-cad-interop"},
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-interop#readme",

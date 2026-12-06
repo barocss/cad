@@ -1,26 +1,15 @@
 import type { StudioDoc } from '../doc/types';
 import { bodyKeyFor } from '../doc/ids';
-import type { Requirement } from '../engine/schema/spec';
 import { documentRevision } from '../team/bundle';
 import { nestedRequirementScope } from '../team/requirementScope';
-import { freshnessOf, requirementResults, type Freshness, type Result } from '../team/freshness';
+import { freshnessOf, requirementResults } from '../team/freshness';
 import { requirementEvidenceRevision } from '../util/digest';
 import { checkRequirement } from './spec';
 import type { Evaluate } from './tools';
+import { isCurrentRequirement, type RequirementEvidence, type RequirementEvidenceRow } from './requirementEvidenceCheck';
 
-interface RequirementEvidenceRow { requirement?: Requirement; result: Result; freshness: Freshness }
-export interface RequirementEvidence {
-  format: 'barocss-requirement-evidence'; version: 1; checker: 'checkSpec';
-  revision: string; documentRevision: string; part: string; definitionRevision: string; evidence: RequirementEvidenceRow[];
-}
+export { isCurrentRequirement, type RequirementEvidence };
 const bad = (message: string) => ({ error: `[OUTPUT_INPUT] ${message}` });
-
-export function isCurrentRequirement(row: RequirementEvidenceRow, part: string, revision: string): boolean {
-  const { result, requirement, freshness } = row;
-  return result.kind === 'requirement' && (result.part ?? 'base') === part && result.run === revision &&
-    result.subject === requirement?.id && !result.late && result.status === 'ok' && freshness.state === 'current' &&
-    (result.number === null || Number.isFinite(result.number));
-}
 
 /** One part's authored requirements and evidence on this exact document revision. */
 export async function requirementEvidenceOf(doc: StudioDoc, part: string, evaluate: Evaluate, expectedRevision?: string): Promise<RequirementEvidence | { error: string }> {

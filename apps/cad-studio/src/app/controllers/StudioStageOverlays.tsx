@@ -1,13 +1,11 @@
 import { memo, Profiler, Suspense, lazy, useMemo, useState } from 'react';
-import { bodyName } from '@barocss/cad-model/app/bodies';
+import { bodyName } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { useStoreValue, type ValueStore } from '../../state/valueStore';
 import type { HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
-import { partCutList } from '@barocss/cad-model/app/cutList';
 import { defaultDrawing } from '@barocss/cad-model/drawing/types';
 import { featureLabel } from '@barocss/cad-model/engine/doc';
-import { nestCutList } from '@barocss/cad-model/frames/nesting';
 import { onBlockRender } from '../../devRenders';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { ViewportStatusBar } from '../../ui/ViewportStatusBar';
@@ -29,7 +27,7 @@ import { PALETTE_EXTRA } from '../studioConstants';
 import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
-const CutListDialog = lazy(() => import('../../ui/CutListDialog').then(m => ({ default: m.CutListDialog })));
+const CutListModal = lazy(() => import('../../ui/CutListDialog').then(m => ({ default: m.CutListModal })));
 const DeleteDependentsDialog = lazy(() => import('../../ui/DeleteDependentsDialog').then(m => ({ default: m.DeleteDependentsDialog })));
 const FeatureHistoryMenu = lazy(() => import('../../ui/FeatureHistoryMenu').then(m => ({ default: m.FeatureHistoryMenu })));
 const FlatPatternDialog = lazy(() => import('../../ui/FlatPatternDialog').then(m => ({ default: m.FlatPatternDialog })));
@@ -611,10 +609,11 @@ export function StudioStageOverlays({
         </Suspense>
       )}
 
-      {cutListView && (() => {
-        const list = partCutList(doc, bodies, material);
-        return list ? <Suspense fallback={null}><CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /></Suspense> : null;
-      })()}
+      {cutListView && (
+        <Suspense fallback={null}>
+          <CutListModal doc={doc} bodies={bodies} material={material} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} />
+        </Suspense>
+      )}
       {flatPattern && <Suspense fallback={null}><FlatPatternDialog {...flatPattern} /></Suspense>}
       {!workerFailure && (meshAsk || repairAsk || stlAsk) && (
         <Suspense fallback={null}>

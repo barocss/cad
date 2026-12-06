@@ -1,11 +1,10 @@
-import { checkAssembly } from '@barocss/cad-model/assembly';
 import { useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { stripHistory } from '@barocss/cad-model/chat/proposals';
 import { readDrawing } from '@barocss/cad-model/drawing/types';
 import { collectRecoveryBlobs } from '@barocss/cad-model/engine/blobs';
 import type { EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
-import { directOpenProblems } from '@barocss/cad-model/engine/directModel';
+import { directOpenProblems } from '@barocss/cad-model/engine';
 import { matchesStudioFileDigest, readStudioWorkingCopy } from '@barocss/cad-model/engine/container';
 import { placedDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { placementOf } from '@barocss/cad-model/engine/placement';
@@ -25,9 +24,10 @@ import { placedProposalPreview } from '../viewport/instanceEvaluation';
 import { prepareSignedFinishOpen, readDocumentFile, saveDocumentFile, verifyDocumentFile, verifyStoredNativeOpen, writeDocumentFile } from './documentFile';
 import { stageInstantOpenBodies } from './instantOpenCache';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
-import { isImportedFile, openImportedFile } from './importedFile';
-import { MAX_TASK_CHECKPOINT_BYTES, readTaskCheckpoint, TASK_CHECKPOINT_EXT, verifyTaskCheckpoint, type CheckpointReview } from './taskCheckpoint';
-import { pairedCandidateReview, candidateReviewOnBaseline, decodeCandidateReview, matchesCurrentCandidateReview, MAX_TASK_CANDIDATE_BYTES, TASK_CANDIDATE_EXT, verifyCandidateReview, type CandidateReview, type CandidateReviewReceipt } from './taskCandidateReview';
+import { isImportedFile } from './importedFilePredicates';
+import { MAX_TASK_CANDIDATE_BYTES, MAX_TASK_CHECKPOINT_BYTES, TASK_CANDIDATE_EXT, TASK_CHECKPOINT_EXT } from './taskReviewConstants';
+import type { CheckpointReview } from './taskCheckpoint';
+import type { CandidateReview, CandidateReviewReceipt } from './taskCandidateReview';
 import { MAX_TASK_RUN_HANDOFF_BYTES, TASK_RUN_HANDOFF_EXT } from './taskRunHandoffConstants';
 import { useMeshImport } from './useMeshImport';
 import { downloadBytes, type SaveFileOutcome } from '../ui/files';
@@ -356,6 +356,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   };
 
   const verifyCheckpoint = async (bytes: Uint8Array, current: () => boolean, request?: TaskRunCheckpointRequest) => {
+    const { readTaskCheckpoint, verifyTaskCheckpoint } = await import('./taskCheckpoint');
     const checkpoint = await readTaskCheckpoint(bytes, current);
     if (!checkpoint || !current()) return;
     if (request && !('error' in checkpoint)) {
@@ -511,6 +512,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
   };
 
   const prepareCandidate = async (receipt: CandidateReviewReceipt, baseline: StudioDoc, current: () => boolean): Promise<CandidateReview | undefined> => {
+    const { candidateReviewOnBaseline, verifyCandidateReview } = await import('./taskCandidateReview');
     const candidate = candidateReviewOnBaseline(receipt, baseline);
     if ('error' in candidate) throw new Error(candidate.error);
     const verified = await verifyCandidateReview(candidate, d => current() ? engine.part(d, nextRevision(), 'read') : Promise.resolve(null));
@@ -543,6 +545,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       if (file.size > MAX_TASK_CANDIDATE_BYTES) throw new Error('The worker candidate exceeds the supported file size.');
       const text = await file.text();
       if (!current()) return;
+      const { decodeCandidateReview } = await import('./taskCandidateReview');
       const receipt = decodeCandidateReview(text);
       if ('error' in receipt) throw new Error(receipt.error);
       const review = await prepareCandidate(receipt, baseline, current);
@@ -568,6 +571,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     const read = async (pin: TaskRunReviewRequest): Promise<{ receipt: CandidateReviewReceipt; decision: TaskRunDecisionRequest }> => {
       const value = await localTaskRunJSON('review', JSON.stringify(pin));
       if (typeof value?.review !== 'string') throw new Error('The local candidate service returned an invalid result.');
+      const { decodeCandidateReview } = await import('./taskCandidateReview');
       const receipt = decodeCandidateReview(value.review);
       if ('error' in receipt || receipt.runId !== pin.runId || receipt.submission.taskId !== pin.taskId
         || receipt.attemptId !== pin.attemptId || receipt.candidateDigest !== pin.candidateDigest
@@ -581,8 +585,10 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
       const otherRequest = companion && { ...companion, baselineDigest: request.baselineDigest };
       const other = otherRequest && await read(otherRequest);
       const { receipt, decision } = await read(request);
+      const { matchesCurrentCandidateReview, pairedCandidateReview } = await import('./taskCandidateReview');
       if (other && current()) {
         const pair = pairedCandidateReview(receipt, other.receipt, baseline);
+        const { checkAssembly } = await import('./assemblyCheckRuntime');
         const assembly = await checkAssembly(pair.doc, d => current() ? engine.part(d, nextRevision(), 'read') : Promise.resolve(null),
           { requireComplete: true });
         if (assembly.verdict !== 'pass') throw new Error('Combined assembly: ' + assembly.findings.map(f => f.message).join(' '));
@@ -682,6 +688,7 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
         return;
       }
       if (isImportedFile(file.name)) {
+        const { openImportedFile } = await import('./importedFile');
         await openImportedFile(file, { doc, ownership: owner, worker: { engine, nextRevision }, mesh: meshImport, onNotice: setToast,
           changes: { commitDoc: next => commit(next), commitDirect, fitLater: fitImportedLater, onOpened: (next, name, onAccepted) => {
             ownership.requestNativeOpen(() => {

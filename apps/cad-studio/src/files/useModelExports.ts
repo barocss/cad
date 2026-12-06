@@ -3,10 +3,9 @@ import { hasExportTriangles, hasStlTriangles } from '@barocss/cad-model/engine/e
 import { printSourceScope } from '../viewport/printSettings';
 import { bodyTopologyLabel, nativeBoundaryLabel } from '../ui/bodyTopologyLabel';
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { encodeBinaryStl, transformStlPositions } from '@barocss/cad';
 import { editableStepSourceShape } from '@barocss/cad-model/engine/editableStepSource';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc, type BodyResult, type StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
+import type { BodyResult, StudioStepRootScope } from '@barocss/cad-model/engine/evaluate';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import { bodyName, lookOf } from '@barocss/cad-model/app/bodies';
 import { draftWarning } from '@barocss/cad-model/chat/drafts';
@@ -14,20 +13,15 @@ import { sourceBytes, sourceRecord } from '@barocss/cad-model/team/source';
 import { withCutNodes } from '@barocss/cad-model/assembly/cuts';
 import {
   assessDocumentPrintFacePlacement,
-  assessPartBodiesPrintFacePlacement,
   bodyPrintDirection,
-  isPngBytes,
-  meshToNamedFaceAsciiStl,
   printBedTransformOf,
-  renderFallbackThreeMfThumbnail,
-  threeMfModelOf,
-  write3mf,
   type ThreeMfLengthUnit,
   type ThreeMfObjectsMode,
   type PrinterProfile,
+  type write3mf as Write3mfFn,
 } from '@barocss/cad-model/mfg';
 import { looksOnFold } from '@barocss/cad-model/assembly/looks';
-import { revisionOf } from '@barocss/cad-model/util/revision';
+import { revisionOf } from '@barocss/cad-model/engine';
 import { placedLooksOf } from '../state/useInstanceLooks';
 import type { EngineClient } from '../engine/client';
 import { downloadBytes, lumpStls, meshToStl } from '../ui/files';
@@ -51,7 +45,6 @@ import {
   type SlicerHandoffRecord,
 } from './slicerHandoff';
 import { writeDocumentFile } from './documentFile';
-import { buildReleaseEvidenceBundle } from './releaseEvidenceBundle';
 
 export interface ModelExportContext {
   doc: StudioDoc;
@@ -238,15 +231,21 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
 
     const transform = direction ? printBedTransformOf([body.mesh.positions], direction).affine12 : undefined;
     if (captured.format === 'ascii-named-faces') {
-      const bytes = kernel ?? meshToNamedFaceAsciiStl(body.mesh, { unitScale, ...(transform ? { transform } : {}) });
+      const bytes: Uint8Array = kernel
+        ? kernel
+        : (await import('./exportRuntime')).meshToNamedFaceAsciiStl(body.mesh, { unitScale, ...(transform ? { transform } : {}) });
       if (!asciiHasFacets(bytes)) return { error: emptyBodyExportHint(captured.doc, body) };
       return { bytes, fallback: !kernel };
     }
-    const rawBytes = kernel ?? (
-      transform
-        ? encodeBinaryStl(transformStlPositions(body.mesh.positions, transform, 1), body.mesh.indices, `barocss studio mesh ${body.key}`)
-        : meshToStl(body.mesh, body.key)
-    );
+    let rawBytes: Uint8Array;
+    if (kernel) {
+      rawBytes = kernel;
+    } else if (transform) {
+      const { encodeBinaryStl, transformStlPositions } = await import('./exportRuntime');
+      rawBytes = encodeBinaryStl(transformStlPositions(body.mesh.positions, transform, 1), body.mesh.indices, `barocss studio mesh ${body.key}`);
+    } else {
+      rawBytes = meshToStl(body.mesh, body.key);
+    }
     if (!hasStlTriangles(rawBytes)) return { error: emptyBodyExportHint(captured.doc, body) };
     const bytes = captured.unit === 'mm'
       ? rawBytes
@@ -358,7 +357,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     // Match the shown decoration and evaluated feature prefix that own these bodies.
     const captured = { ...model.shown, nodes: evaluated.nodes, outputs: evaluated.outputs };
     try {
-      const { quotePackage } = await import('@barocss/cad-model/mould/quote');
+      const { quotePackage, evaluateDoc } = await import('./exportRuntime');
       if (!owns()) return;
       const q = await quotePackage(captured, bodies, async d => evaluateDoc(d, 0), { name: owner.name });
       if (!owns()) return;
@@ -390,6 +389,14 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
       const bodies = latest.model.instanceBodies.get(i.id)!.bodies;
       return { doc: withCutNodes(i.doc, i, captured), bodies, name: i.name, looks: looksOnFold(i, placedLooksOf(i, captured, bodies).targets) };
     })];
+    const {
+      assessPartBodiesPrintFacePlacement,
+      isPngBytes,
+      renderFallbackThreeMfThumbnail,
+      threeMfModelOf,
+      write3mf,
+    } = await import('./exportRuntime');
+    if (!current()) return { kind: 'cancelled' as const };
     let thumbnail: Uint8Array | undefined;
     if (includeThumb) {
       try {
@@ -427,7 +434,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
               : 'Could not write 3MF';
       return { kind: 'error' as const, errorTitle, errorHint: model, current };
     }
-    let r: Awaited<ReturnType<typeof write3mf>>;
+    let r: Awaited<ReturnType<typeof Write3mfFn>>;
     try {
       r = await write3mf(unit === 'mm' ? model : { ...model, unit });
     } catch (e) {
@@ -599,6 +606,7 @@ export function useModelExports({ model, engine, fileName, current, onNotice, ca
     setReleaseBundleBusy(true);
     try {
       const captured = { ...model.shown, nodes: evaluated.nodes, outputs: evaluated.outputs };
+      const { buildReleaseEvidenceBundle } = await import('./releaseEvidenceBundle');
       const bundle = await buildReleaseEvidenceBundle({
         doc: captured,
         name: fileName,

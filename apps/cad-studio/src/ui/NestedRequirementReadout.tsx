@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { requirementEvidenceOf } from '@barocss/cad-model/chat/requirementEvidence';
-import { expectedOf } from '@barocss/cad-model/chat/spec';
+import type { requirementEvidenceOf } from '@barocss/cad-model/chat/requirementEvidence';
+import { expectedOf } from '@barocss/cad-model/chat';
 import type { Evaluate } from '@barocss/cad-model/chat/tools';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { missingFaceDiagnosis, type FaceDiagnosisSelection } from '../chat/faceDiagnosis';
@@ -16,10 +16,12 @@ export function NestedRequirementReadout({ doc, part, evaluate, onAttachFaceDiag
   const [settled, setSettled] = useState<{ scope: Scope; report: Report }>();
   useEffect(() => {
     let active = true;
-    void requirementEvidenceOf(scope.doc, scope.part, input => active ? scope.evaluate(input) : Promise.resolve(null)).then(
-      report => { if (active) setSettled({ scope, report }); },
-      () => { if (active) setSettled({ scope, report: { error: 'The requirements could not be checked.' } }); },
-    );
+    void import('../chat/chatToolsRuntime')
+      .then(({ requirementEvidenceOf }) => requirementEvidenceOf(scope.doc, scope.part, input => active ? scope.evaluate(input) : Promise.resolve(null)))
+      .then(
+        report => { if (active) setSettled({ scope, report }); },
+        () => { if (active) setSettled({ scope, report: { error: 'The requirements could not be checked.' } }); },
+      );
     return () => { active = false; };
   }, [scope]);
 

@@ -1,5 +1,5 @@
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
-import { placedMassFields, type BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { placedMassFields, type BodyResult } from '@barocss/cad-model/engine';
 import { matchesNativeMassPatch } from '@barocss/cad-model/engine/nativeMassWire';
 export type MassFields = Pick<BodyResult, 'volume' | 'mass' | 'centroid' | 'inertia' | 'volumeBasis' | 'massMethod'>;
 /** O18: the same bodies to draw — each key and mesh as before (only masses may differ). */

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult, EvalResult } from '@barocss/cad-model/engine';
-import { acceptProposal, runTool } from '@barocss/cad-model/chat';
 import {
   VariantWorkerPool,
   appendVariantHistory,
@@ -76,6 +75,7 @@ export async function stageVariantProposal(
     ? ` (${candidate.massDeltaPct > 0 ? '+' : ''}${candidate.massDeltaPct}% mass)`
     : '';
   const title = `Variant: ${candidate.label}${deltaText}`;
+  const { runTool } = await import('../chat/chatToolsRuntime');
   const out = await runTool(
     { doc: state.doc, bodies: state.bodies },
     'propose',
@@ -106,6 +106,7 @@ export async function acceptVariantThroughProposal(
   if (canStageParameterProposal(state.doc, candidate.doc)) {
     const staged = await stageVariantProposal(state, candidate, evaluate);
     if (!('error' in staged)) {
+      const { acceptProposal } = await import('../chat/chatToolsRuntime');
       const accepted = await acceptProposal(
         { doc: staged.doc, bodies: state.bodies },
         staged.proposal.id,

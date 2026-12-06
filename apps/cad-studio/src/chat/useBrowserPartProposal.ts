@@ -3,7 +3,7 @@ import { CadPartLimits } from '@barocss/cad';
 import { browserBoxDepthReferenceSides, browserBoxHeightReferenceSides, browserBoxReferenceSides, browserBoxWidthTargets, browserCylinderTarget, browserExtrudeTarget, browserProposalMinimum,
   canProposeBrowserPrimitive, isBrowserBoxDepthReferenceSide, isBrowserBoxHeightReferenceSide, isBrowserBoxReferenceSide,
   validBoxDimension, validClosedShellDimensions, validCylinderRadius, validExtrudeDistance, validHoleDiameter, validShellThickness } from '@barocss/cad-model/chat/browserProposalTargets';
-import { proposeBrowserBox, proposeBrowserBoxDepth, proposeBrowserBoxHeight, proposeBrowserBoxWidth, proposeBrowserClosedShell, proposeBrowserCylinder, proposeBrowserExtrude, proposeBrowserHole, type ChatState, type Evaluate } from '@barocss/cad-model/chat/tools';
+import type { ChatState, Evaluate } from '@barocss/cad-model/chat/tools';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { browserBodyField, browserRevisionField, browserToolFailure, modelContext, plainInput,
@@ -216,6 +216,16 @@ export function useBrowserPartProposal(source: BrowserPartSummarySource | undefi
               const deadline = AbortSignal.timeout(proposalTimeoutMs);
               const execution = AbortSignal.any(signal ? [signal, controller.signal, deadline] : [controller.signal, deadline]);
               const evaluate = cancellableEvaluation(evaluateWith.evaluate, execution);
+              const {
+                proposeBrowserBox,
+                proposeBrowserBoxDepth,
+                proposeBrowserBoxHeight,
+                proposeBrowserBoxWidth,
+                proposeBrowserClosedShell,
+                proposeBrowserCylinder,
+                proposeBrowserExtrude,
+                proposeBrowserHole,
+              } = await import('./chatToolsRuntime');
               const pending = request.kind === 'Box' ? proposeBrowserBox(state, request.args, evaluate)
                 : request.kind === 'Cylinder' ? proposeBrowserCylinder(state, request.args, evaluate)
                 : request.kind === 'Extrude' ? proposeBrowserExtrude(state, request.args, evaluate)

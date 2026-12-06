@@ -3,8 +3,10 @@
 // (O116): with the shop's stock lengths loaded, the pieces nested into them — the bars, the waste, the kerf and its CSV.
 // O16: its table and actions on shadcn's Table and Button; the dialog's box is the studio's (G12f's shell).
 import { cutListCsv, type CutEnd } from '@barocss/cad';
-import type { PartCutList } from '@barocss/cad-model/app/cutList';
-import { nestingCsv, type NestResult } from '@barocss/cad-model/frames/nesting';
+import { partCutList, type PartCutList } from '@barocss/cad-model/app/cutList';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyResult } from '@barocss/cad-model/engine';
+import { nestCutList, nestingCsv, type NestResult } from '@barocss/cad-model/frames/nesting';
 import { downloadBytes } from './files';
 import { Icon } from './atoms';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -50,4 +52,22 @@ export function CutListDialog({ list, nesting, name, onClose }: { list: PartCutL
       </div>
     </div>
   </div>;
+}
+
+export function CutListModal({
+  doc,
+  bodies,
+  material,
+  name,
+  onClose,
+}: {
+  doc: StudioDoc;
+  bodies: BodyResult[];
+  material: string;
+  name: string;
+  onClose: () => void;
+}) {
+  const list = partCutList(doc, bodies, material);
+  if (!list) return null;
+  return <CutListDialog list={list} nesting={nestCutList(doc, list)} name={name} onClose={onClose} />;
 }

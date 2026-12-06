@@ -1,11 +1,8 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
-import {
-  applyDfmFixProposal,
-  extractDfmSpatialPins,
-  printability,
-  type DfmFixProposal,
-  type DfmSpatialPin,
+import type {
+  DfmFixProposal,
+  DfmSpatialPin,
 } from '@barocss/cad-model/mfg';
 import type { HealthCheckItem } from './designHealth';
 import type { StudioNotice } from './studioNotice';
@@ -96,9 +93,10 @@ export async function executeHealthQuickFix({
     return { ok: false, committed: false, reason };
   }
 
+  const mfg = await import('./dfmRuntime');
   const pins = resolvePins
     ? await resolvePins(doc, bodies)
-    : extractDfmSpatialPins(doc, bodies, await printability(doc, bodies, async () => null));
+    : mfg.extractDfmSpatialPins(doc, bodies, await mfg.printability(doc, bodies, async () => null));
 
   const matched = resolveHealthQuickFixProposal(item, pins, currentRevision);
   if (!matched.ok || !matched.proposal) {
@@ -107,7 +105,7 @@ export async function executeHealthQuickFix({
     return { ok: false, committed: false, reason };
   }
 
-  const applied = applyDfmFixProposal(doc, matched.proposal);
+  const applied = mfg.applyDfmFixProposal(doc, matched.proposal);
   if (!applied.ok) {
     const reason = applied.reason ?? 'Quick fix could not be applied.';
     setToast({ title: 'Quick fix refused', hint: reason, detail: '' });

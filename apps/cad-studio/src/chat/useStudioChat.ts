@@ -11,13 +11,12 @@ import { receivePersonRowFiles, revokePersonRowFiles, pastedRowFile, type RowFil
 import { diffLine, withHistory } from '@barocss/cad-model/chat/proposals';
 import { treeDiff } from '@barocss/cad-model/chat/transactions';
 import { latestPump, reshareNodes, type LatestPump } from '@barocss/cad-model/chat/pump';
-import { modelHash } from '@barocss/cad-model/chat/spec';
+import { modelHash } from '@barocss/cad-model/chat';
 import { nextSerial } from '@barocss/cad-model/engine/ids';
-import { changedDuring, mergeTurn, type Merged, type TurnOp } from '@barocss/cad-model/chat/merge';
+import type { Merged, TurnOp } from '@barocss/cad-model/chat/merge';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { holdSweeps } from '@barocss/cad-model/engine/blobs';
 import { newChatBlobs, runServerTurn, type ChatStatus } from './client';
-import { runBrowserByokTurn } from './browserAiRunner';
 import { useAiRuntime } from './useAiRuntime';
 import { imageUrl, type ChatImage } from './images';
 import { MAX_CONVERSATION_IMAGE_TRACES } from './imageLimits';
@@ -106,21 +105,24 @@ export function useStudioChat(props: ChatPanelProps) {
     // again while merging: merged again, twice at most; then every call waits.)
     let merged: Merged | undefined, from = base;
     const model = statusRef.current?.model;
-    if (doc && ops.length && !t.inputs.selectedFaceDiagnosis && changedDuring(base, latest.current.base())) {
-      const patch = { id: `${session.current ?? 'turn'}#${said.current.length}`, by: { agent: 'chat', ...(model ? { model } : {}) }, base: revisionOf(base), nextId: nextSerial(base), ops };
-      try {
-        for (let tries = 0; ; tries++) {
-          const now = latest.current.base();
-          merged = await mergeTurn(base, now, patch, latest.current.check, { rowFiles: rowAuthority.current, ...(tries < 3 ? {} : { deferAll: 'you kept editing the part while the turn was merged onto it' }) });
-          from = now;
-          if (tries === 3 || !changedDuring(now, latest.current.base())) break;
+    if (doc && ops.length && !t.inputs.selectedFaceDiagnosis) {
+      const { changedDuring, mergeTurn } = await import('./chatToolsRuntime');
+      if (changedDuring(base, latest.current.base())) {
+        const patch = { id: `${session.current ?? 'turn'}#${said.current.length}`, by: { agent: 'chat', ...(model ? { model } : {}) }, base: revisionOf(base), nextId: nextSerial(base), ops };
+        try {
+          for (let tries = 0; ; tries++) {
+            const now = latest.current.base();
+            merged = await mergeTurn(base, now, patch, latest.current.check, { rowFiles: rowAuthority.current, ...(tries < 3 ? {} : { deferAll: 'you kept editing the part while the turn was merged onto it' }) });
+            from = now;
+            if (tries === 3 || !changedDuring(now, latest.current.base())) break;
+          }
+          const repairDeferred = merged.deferred.some(conflict => ops[conflict.op]?.effect.proposals.some(proposal => proposal.follow_up_repair));
+          if (repairDeferred) notices.push('The working revision changed. Attach the saved follow-up again to recheck the repair.');
+          doc = repairDeferred && !merged.applied.length && !merged.proposal ? null : merged.doc;
+        } catch (e) {
+          notices.push(`The turn could not be merged with your edits: ${e instanceof Error ? e.message : String(e)}. Nothing of it was applied.`);
+          doc = null; merged = undefined;
         }
-        const repairDeferred = merged.deferred.some(conflict => ops[conflict.op]?.effect.proposals.some(proposal => proposal.follow_up_repair));
-        if (repairDeferred) notices.push('The working revision changed. Attach the saved follow-up again to recheck the repair.');
-        doc = repairDeferred && !merged.applied.length && !merged.proposal ? null : merged.doc;
-      } catch (e) {
-        notices.push(`The turn could not be merged with your edits: ${e instanceof Error ? e.message : String(e)}. Nothing of it was applied.`);
-        doc = null; merged = undefined;
       }
     }
     if (!moved && t.attachmentIsCurrent?.() === false) {
@@ -152,6 +154,7 @@ export function useStudioChat(props: ChatPanelProps) {
         const active = runtimeRef.current;
         const resolved = active.resolved;
         if (resolved.mode === 'byok') {
+          const { runBrowserByokTurn } = await import('./browserAiRunner');
           return runBrowserByokTurn({
             byok: active.settings.byok,
             text: turnOptions.text,

@@ -2,6 +2,7 @@
   "name": "@barocss/cad-projection",
   "version": "0.0.0",
   "type": "module",
+  "sideEffects": false,
   "description": "Headless CPU hidden-line CAD projection, deterministic SVG/PNG renderer, and AI Visual Oracle",
   "license": "MIT",
   "main": "./src/index.ts",

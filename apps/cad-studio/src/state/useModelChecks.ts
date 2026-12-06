@@ -6,7 +6,6 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
 import type { Outcome } from '@barocss/cad-model/engine/schema/spec';
 import { checkKeepouts, readReferences, referenceLocal, withKeepout } from '@barocss/cad-model/chat/references';
-import { checkSpec } from '@barocss/cad-model/chat/spec';
 import type { Active } from '../app/commandState';
 import type { SketchState } from '../viewport/Viewport';
 import type { EngineClient } from '../engine/client';
@@ -79,7 +78,9 @@ export function useModelChecks({ model, worker, onNotice: setToast }: ModelCheck
     const t = setTimeout(() => {
       setSpecRunning(true);
       // Body looks and the brief can change without a geometry rebuild.
-      void checkSpec(requirementInput, bodies, d => engine.part(d, nextRevision(), 'check')).then(r => {
+      void import('../chat/chatToolsRuntime')
+        .then(({ checkSpec }) => checkSpec(requirementInput, bodies, d => engine.part(d, nextRevision(), 'check')))
+        .then(r => {
         if (!live) return;
         const passed = new Set<string>(), broke: string[] = [];
         for (const { id, hard, check } of requirementInput.requirements ?? []) {

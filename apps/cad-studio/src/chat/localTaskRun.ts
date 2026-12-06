@@ -1,6 +1,6 @@
 import { sha256Hex } from '@barocss/cad-model/util/digest';
 import { isObj } from '@barocss/cad-model/util/guards';
-import { MAX_TASK_CHECKPOINT_BYTES } from '../files/taskCheckpoint';
+import { MAX_TASK_CHECKPOINT_BYTES } from '../files/taskReviewConstants';
 import { isLocalTaskRunHost, type TaskRunBaselineRequest, type TaskRunCheckpointRequest } from './taskRunOffer';
 
 export class CandidateReviewRequiredError extends Error {}

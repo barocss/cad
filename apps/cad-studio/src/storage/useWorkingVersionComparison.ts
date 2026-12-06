@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type RefObject } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
-import { modelHash } from '@barocss/cad-model/chat/spec';
+import { modelHash } from '@barocss/cad-model/chat';
 import { versionsOf } from '@barocss/cad-model/versions/log';
 import type { EngineClient, ProposalOverlay } from '../engine/client';
 import type { Lanes } from '../engine/lanes';

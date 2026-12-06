@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": false,
   "type": "module",
+  "sideEffects": false,
   "description": "CAD engineering verification engine (assembly stability, motion clearance, drop-settle) and fixed-step rigid-body simulation",
   "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-physics"},
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-physics#readme",

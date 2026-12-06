@@ -1,6 +1,6 @@
 import { pairedCandidateReview, isReceipt, type CandidateReviewReceipt } from './taskCandidateReview';
 import type { TaskRunCheckpointRequest } from '../chat/taskRunOffer';
-import { modelHash } from '@barocss/cad-model/chat/spec';
+import { modelHash } from '@barocss/cad-model/chat';
 import { isCurrentRequirement, type RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import type { PartInstance } from '@barocss/cad-model/engine/doc';
 import type { Evaluate } from '@barocss/cad-model/chat/toolKit';

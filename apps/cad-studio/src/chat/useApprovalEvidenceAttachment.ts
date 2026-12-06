@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { readSavedFaceRepairAttachment } from '../storage/checkSavedFaceRepair';
 import type { ApprovalAttachmentPayload } from '../storage/faceRepairEvidence';
-import { readSavedApprovalArtifact, readSavedFollowUpArtifact, type SavedApprovalSource } from '../storage/savedApprovalEvidence';
+import type { SavedApprovalSource } from '../storage/savedApprovalEvidence';
 
 export type ApprovalEvidenceAttachment = {
   payload: ApprovalAttachmentPayload; part: string; kind: 'approval' | 'follow-up' | 'face repair'; versionIds: readonly string[]; snapshots: readonly string[];
@@ -25,6 +24,7 @@ export function useApprovalEvidenceAttachment(enabled: boolean, ownerKey: () => 
     const ticket = ++generation.current;
     const isCurrent = () => current() && generation.current === ticket;
     if ('kind' in source) {
+      const { readSavedFaceRepairAttachment } = await import('../storage/checkSavedFaceRepair');
       const read = await readSavedFaceRepairAttachment(source);
       if (!read || !isCurrent()) return false;
       setPending({ payload: read.payload, part: read.part, kind: 'face repair',
@@ -32,6 +32,7 @@ export function useApprovalEvidenceAttachment(enabled: boolean, ownerKey: () => 
       return true;
     }
     const followUp = 'review' in source;
+    const { readSavedApprovalArtifact, readSavedFollowUpArtifact } = await import('../storage/savedApprovalEvidence');
     const read = followUp ? await readSavedFollowUpArtifact(source) : await readSavedApprovalArtifact(source);
     if (!read || 'error' in read || !isCurrent()) return false;
     const { from, to, part } = (followUp ? source.review : source).context;

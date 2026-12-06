@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { runTool } from '@barocss/cad-model/chat/tools';
 import { matchesFaceName } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -48,6 +47,7 @@ function planeName(body: BodyResult, direction: Direction) {
 }
 
 async function readPart(doc: StudioDoc, bodies: BodyResult[], query: Record<string, unknown>) {
+  const { runTool } = await import('./chatToolsRuntime');
   const outcome = await runTool({ doc, bodies, approvalRequired: true }, 'query', query, async () => null).catch(() => null);
   if (!outcome || outcome.isError || outcome.changed || outcome.state.doc !== doc ||
     outcome.content.length > 65_536 || new TextEncoder().encode(outcome.content).byteLength > 65_536) return;

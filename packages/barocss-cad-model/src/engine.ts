@@ -1,4 +1,5 @@
 // Curated domain entrypoint (`@barocss/cad-model/engine`): document evaluation, part/mesh outputs, references, direct edits, and refusals.
+export { placeBody, placedMassFields } from './engine/placeBody';
 export * from './engine/evaluate';
 export { placementOf, rotationSteps } from './engine/placement';
 export { evaluationKey } from './engine/evalMemo';
@@ -9,6 +10,7 @@ export * from './engine/mesh';
 export * from './engine/pointCloud';
 export * from './engine/references';
 export * from './engine/direct';
+export { directOpenProblems } from './engine/directModel';
 export { supportsSewTrim } from './engine/sewTrim';
 export * from './engine/flatten';
 export * from './engine/rematch';

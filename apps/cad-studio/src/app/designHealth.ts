@@ -1,6 +1,6 @@
 import { bodyName } from '@barocss/cad-model/app/bodies';
 import { mateLabel, type Mate, type Problem as AssemblyProblem } from '@barocss/cad-model/assembly/mates';
-import { expectedOf } from '@barocss/cad-model/chat/spec';
+import { expectedOf } from '@barocss/cad-model/chat';
 import { featureLabel, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { featureId } from '@barocss/cad-model/engine/ids';

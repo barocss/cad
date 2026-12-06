@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Shared shadcn/ui primitives for BaroCSS CAD Studio and CAD Viewer",
   "license": "MIT",
   "repository": {
