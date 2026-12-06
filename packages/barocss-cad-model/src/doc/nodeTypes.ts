@@ -1,6 +1,28 @@
 // Pure AST / feature-node schema types for barocss-cad-model documents.
 import type { FillFeaturePatternRegion, CurveFeaturePatternPath, ThickenOptions } from '@barocss/cad/api';
-import type { BendTable, Brep, CadLibraryInterface, CadLibraryOrigin, CadPartFeature, CadPartPathSegment, Curve, LoftInput, LoftSectionFrame, MeshRepairReport, MeshRepairSteps } from '@barocss/cad';
+import type {
+  BendTable,
+  Brep,
+  CadLibraryInterface,
+  CadLibraryOrigin,
+  CadPartFeature,
+  CadPartPathSegment,
+  CamLaw,
+  Curve,
+  CurveBodyPatternAnchor,
+  CurveBodyPatternOrientation,
+  CurveBodyPatternResultMode,
+  CurveBodyPatternSpacingMode,
+  FrameAnchor,
+  LoftInput,
+  LoftSectionFrame,
+  MeshRepairReport,
+  MeshRepairSteps,
+  PointCloudAxis,
+  PointCloudColorMode,
+  PointCloudColormap,
+  PointCloudFormat,
+} from '@barocss/cad';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -16,7 +38,7 @@ export type Axis = 'x' | 'y' | 'z';
 /** A loft section: a legacy height or an explicit world-mm frame, never both. */
 export type LoftSection = { sketch: number } & ({ z: Dim; frame?: never } | { frame: LoftSectionFrame; z?: never });
 /** A cam's motion laws (R12c.6a, D160): closed forms, the kernel's. */
-export type CamLawName = 'uniform' | 'harmonic' | 'cycloidal' | 'polynomial-345' | 'modified-trapezoid';
+export type CamLawName = CamLaw;
 /**
  * What a frame follows (FRf, O121; FRf2, O125): a skeleton or a sketch of this document by index, or a placed part's
  * sketch by its stable feature id — `revision` the part's A7 revision when the person linked it (its staleness).
@@ -55,7 +77,7 @@ export interface FrameCorners {
 export type FrameTrim = { member: number; end: 'start' | 'end' } & ({ plane: { origin: [number, number, number]; normal: [number, number, number] } } | { body: BodyRef });
 /** One member of a frame set apart (FR2, D124): its own section, anchor, offset, roll or mirror. */
 export interface FrameOverride { member: number; section?: MemberSection; anchor?: FrameAnchor; offset?: [Dim, Dim]; roll?: number; mirror?: boolean }
-export type FrameAnchor = 'centroid' | 'origin' | 'bottom-left' | 'bottom' | 'bottom-right' | 'left' | 'center' | 'right' | 'top-left' | 'top' | 'top-right';
+export type { FrameAnchor };
 /** `part<k>`: solid k of an imported STEP file that holds several (see the import node's `solids`). */
 export type Side = 'solid' | 'negative' | 'positive' | 'instance1' | 'instance2' | 'instance3' | `part${number}`;
 export interface BodyRef { node: number; side: Side }
@@ -455,10 +477,10 @@ export type ModelFrameSegment = [number, number] | { from: number; to: number; t
 export interface ModelFrameBend { point: number; radius: Dim }
 export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] => Array.isArray(segment) ? segment : [segment.from, segment.to];
 
-export type PointCloudFileFormat = 'ply' | 'xyz' | 'pts' | 'e57';
-export type PointCloudDisplayColorMode = 'rgb' | 'elevation' | 'intensity' | 'scalar' | 'uniform';
-export type PointCloudDisplayColormap = 'turbo' | 'viridis' | 'grayscale' | 'coolwarm';
-export type PointCloudDisplayAxis = 'x' | 'y' | 'z';
+export type PointCloudFileFormat = PointCloudFormat;
+export type PointCloudDisplayColorMode = PointCloudColorMode;
+export type PointCloudDisplayColormap = PointCloudColormap;
+export type PointCloudDisplayAxis = PointCloudAxis;
 
 export interface PointCloudBlobRefs {
   positions: string;
@@ -505,10 +527,7 @@ export interface PointCloudNode {
 
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
-export type CurveBodyPatternSpacingMode = 'count' | 'spacing' | 'ratios';
-export type CurveBodyPatternOrientation = 'follow-tangent' | 'keep-orientation' | 'surface-normal';
-export type CurveBodyPatternResultMode = 'one' | 'separate';
-export type CurveBodyPatternAnchor = 'center' | 'origin' | 'relative';
+export type { CurveBodyPatternSpacingMode, CurveBodyPatternOrientation, CurveBodyPatternResultMode, CurveBodyPatternAnchor };
 export type CurveBodyPatternPath =
   | { objectId: string }
   | { sketch: number }

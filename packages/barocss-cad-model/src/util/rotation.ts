@@ -1,6 +1,8 @@
 // Pure 3x3 rotation matrix helpers (Rodrigues & XYZ Euler degrees).
+import type { Vec3 } from '../doc/refTypes';
+
 export type Mat3 = [number, number, number, number, number, number, number, number, number];
-export type Vec3Tuple = readonly [number, number, number];
+export type Vec3Tuple = Readonly<Vec3>;
 
 export const matMul = (a: Mat3, b: Mat3): Mat3 => {
   const r = new Array(9).fill(0) as Mat3;
