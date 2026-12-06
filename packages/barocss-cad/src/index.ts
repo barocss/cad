@@ -1102,6 +1102,12 @@ export {
   type MoldCoolingInput,
   type MoldCoolingChannel,
   type MoldCoolingDesignResult,
+  buildWatertightMoldToolingAssembly,
+  translateMoldBrep,
+  renderMoldCrossSectionSvg,
+  type WatertightMoldAssemblySpec,
+  type ConformalCoolingLoop,
+  type WatertightMoldToolingAssembly,
 } from './analysis/mold-design.js';
 export {
   solveForwardKinematics,
