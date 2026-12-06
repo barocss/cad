@@ -537,12 +537,14 @@ export { finishBrepEdges } from './blend/edge-finish.js';
 export { draftedExtrusion } from './features/drafted-extrusion.js';
 export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
-  exportStep, importStep, importStepWithReport, inspectStepFlatnessPmi, inspectStepPresentationLosses, verifyAp242FlatnessPmi,
+  exportStep, importStep, importStepWithReport, inspectStepFlatnessPmi, inspectStepNamedCoordinateSystems, inspectStepPresentationLosses, verifyAp242FlatnessPmi,
+  validateNamedCoordinateSystemSpec, transformLocalPointByNamedUcs, decodeStepPart21String,
   STEP_SUPPORTED_PMI_TYPES, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
   type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry, type StepPresentationLossSummary,
   type StepFlatnessPmiSpec, type StepFlatnessPmiRecord, type StepUnsupportedPmiEntry, type StepInvalidFlatnessPmiEntry, type StepPmiInspectionReport, type ExpectedFlatnessPmiBinding, type Ap242FlatnessVerificationResult,
+  type StepNamedCoordinateSystemSpec, type StepNamedCoordinateSystemRecord, type StepInvalidNamedCoordinateSystemEntry, type StepNamedCoordinateSystemReport,
   type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,

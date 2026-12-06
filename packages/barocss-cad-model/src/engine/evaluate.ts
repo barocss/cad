@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
 import { pairNativeBounds } from './bounds';
 
 export interface EvalOperationOptions {
@@ -1260,6 +1260,11 @@ export interface StudioStepOptions {
   schema?: StepSchema;
   /** Supported AP242 semantic PMI: FLATNESS_TOLERANCE bound to exact exported ADVANCED_FACE entities (#1672). */
   flatnessPmi?: readonly StepFlatnessPmiSpec[];
+  /**
+   * Optional root plane datum IDs to export semantically as ISO 10303-21 named coordinate systems (UCS) (#205).
+   * Default off (omitted or empty): all root datums stay in `omittedRootDatums`.
+   */
+  includeRootDatumIds?: readonly string[];
   /** The file's time (ISO 8601, seconds), so a test or a doc writes the same bytes each time; left out: now (R7 finding). */
   timestamp?: string;
 }
@@ -1281,6 +1286,7 @@ export interface StudioStep {
   source: string;
   omitted?: string[];
   omittedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
+  exportedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
   exportedFlatnessPmi?: readonly StepFlatnessPmiSpec[];
   scope: StudioStepScope;
 }
@@ -1309,14 +1315,22 @@ function stepNativeNameLosses(breps: readonly Brep[]): string[] {
 export const stepDirectGeometryLoss = 'Direct curves and surfaces are not included.';
 
 // These losses describe this exporter, not STEP's full format capabilities. They do not affect bytes or revision.
-function stepProfileLosses(doc: StudioDoc, written: ReadonlyMap<BodyLook, Set<string | undefined>>): string[] {
+function stepProfileLosses(
+  doc: StudioDoc,
+  written: ReadonlyMap<BodyLook, Set<string | undefined>>,
+  exportedRootDatumIdSet: ReadonlySet<string> = new Set(),
+): string[] {
   let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
-  const visit = (part: StudioDoc) => {
+  const visit = (part: StudioDoc, isRoot: boolean) => {
     history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh' && node.kind !== 'base-feature');
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
     directGeometry ||= !!part.direct?.objects.length;
     pmi ||= !!part.drawing;
-    datums ||= !!part.references?.datums.length;
+    if (part.references?.datums.length) {
+      datums ||= isRoot
+        ? part.references.datums.some(d => !exportedRootDatumIdSet.has(d.id))
+        : true;
+    }
     for (const look of Object.values(part.bodies ?? {})) {
       bodyLabels ||= !!look.name;
       const included = written.get(look);
@@ -1324,10 +1338,10 @@ function stepProfileLosses(doc: StudioDoc, written: ReadonlyMap<BodyLook, Set<st
     }
     for (const occurrence of part.instances ?? []) if (!occurrence.hidden) {
       for (const look of Object.values(occurrence.looks ?? {})) appearance ||= !!(look.color || look.material || Object.keys(look.faces ?? {}).length);
-      visit(occurrence.doc);
+      visit(occurrence.doc, false);
     }
   };
-  visit(doc);
+  visit(doc, true);
   return [
     ...(history ? ['Native feature history is not included; STEP contains the resulting geometry.'] : []),
     ...(parameters ? ['Native parameters and expressions are not included.'] : []),
@@ -1522,6 +1536,39 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   }
   if (rootScope === 'visible') scope.excludedHiddenRootBodies = excludedHiddenRootBodies;
 
+  const allRootDatums = doc.references?.datums ?? [];
+  const requestedDatumIds = options.includeRootDatumIds ?? [];
+  const exportedRootDatumIdSet = new Set<string>();
+  const namedCoordinateSystems: StepNamedCoordinateSystemSpec[] = [];
+  if (requestedDatumIds.length > 0) {
+    if (rootOccurrences.length > 0) {
+      throw refusal('VALUE', 'STEP named coordinate system export is bounded to root parts; assembly occurrence datums are not supported yet.');
+    }
+    const datumById = new Map(allRootDatums.map(d => [d.id, d]));
+    for (const reqId of requestedDatumIds) {
+      if (exportedRootDatumIdSet.has(reqId)) continue;
+      const d = datumById.get(reqId);
+      if (!d) {
+        throw refusal('VALUE', `Selected root datum "${reqId}" is missing or deleted from the current document.`);
+      }
+      if (d.kind !== 'plane') {
+        throw refusal('VALUE', `Selected root datum "${reqId}" (${d.name}) has kind "${d.kind}"; only plane datums can be exported as STEP named UCS.`);
+      }
+      if (!d.normal || !d.xAxis) {
+        throw refusal('VALUE', `Selected root plane datum "${reqId}" (${d.name}) is missing explicit normal or xAxis basis vectors.`);
+      }
+      exportedRootDatumIdSet.add(d.id);
+      namedCoordinateSystems.push({
+        id: d.id,
+        name: d.name,
+        origin: d.origin,
+        zAxis: d.normal,
+        xAxis: d.xAxis,
+        owner: 'root',
+      });
+    }
+  }
+
   const nativeNameLosses = stepNativeNameLosses(allUniqueBreps);
   // (O9: the header names the source revision the file was made from.)
   const source = revisionOf(doc);
@@ -1547,17 +1594,24 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         name,
         description: ['BaroCSS CAD part', `source revision ${source}`],
         ...(meshes ? { meshes } : {}),
+        ...(namedCoordinateSystems.length ? { namedCoordinateSystems } : {}),
         ...(options.flatnessPmi?.length ? { flatnessPmi: options.flatnessPmi } : {}),
         ...(options.timestamp ? { timestamp: options.timestamp } : {}),
       });
-  const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc, written), ...stepNameLosses(name), ...nativeNameLosses];
+  const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc, written, exportedRootDatumIdSet), ...stepNameLosses(name), ...nativeNameLosses];
   // This inspects only our writer's fixed record; text() removes newlines from names.
   // A quoted product name therefore cannot forge a whole bbox record.
   if (!/^#\d+=REPRESENTATION\('bounding box',\(#\d+,#\d+\),#\d+\);$/m.test(text)) omitted.push('Bounding-box validation is not included in this STEP file.');
-  const omittedRootDatums = doc.references?.datums.map(({ id, name, kind }) => ({ id, name, kind }));
+  const exportedRootDatums = allRootDatums
+    .filter(d => exportedRootDatumIdSet.has(d.id))
+    .map(({ id, name, kind }) => ({ id, name, kind }));
+  const omittedRootDatums = allRootDatums
+    .filter(d => !exportedRootDatumIdSet.has(d.id))
+    .map(({ id, name, kind }) => ({ id, name, kind }));
   return { text, source, ...(omitted.length ? { omitted } : {}), scope,
     ...(options.flatnessPmi?.length ? { exportedFlatnessPmi: options.flatnessPmi } : {}),
-    ...(omittedRootDatums?.length ? { omittedRootDatums } : {}) };
+    ...(exportedRootDatums.length ? { exportedRootDatums } : {}),
+    ...(omittedRootDatums.length ? { omittedRootDatums } : {}) };
 }
 
 /** Return null for unavailable tessellation. A Float32 serialization refusal must stop export instead of triggering a fallback. */

@@ -38,6 +38,7 @@ const FitCouponPanel = lazy(() => import('../../ui/FitCouponPanel').then(m => ({
 const HingeCablePanel = lazy(() => import('../../ui/HingeCablePanel').then(m => ({ default: m.HingeCablePanel })));
 const BatchFastenerPanel = lazy(() => import('../../ui/BatchFastenerPanel').then(m => ({ default: m.BatchFastenerPanel })));
 const SmoothScrewPanel = lazy(() => import('../../ui/SmoothScrewPanel').then(m => ({ default: m.SmoothScrewPanel })));
+const StepNamedUcsPanel = lazy(() => import('../../ui/StepNamedUcsPanel').then(m => ({ default: m.StepNamedUcsPanel })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
 const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
@@ -600,6 +601,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             <HingeCablePanel doc={doc} onCommit={commit} />
             <BatchFastenerPanel doc={doc} onCommit={commit} />
             <SmoothScrewPanel doc={doc} onCommit={commit} />
+            <StepNamedUcsPanel doc={doc} onCommit={next => commit(next, false)} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}

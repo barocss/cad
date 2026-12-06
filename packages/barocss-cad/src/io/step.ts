@@ -11,6 +11,10 @@ import {
   type StepFlatnessPmiSpec,
   type StepFlatnessPmiTarget,
 } from './step-pmi.js';
+import {
+  writeNamedCoordinateSystems,
+  type StepNamedCoordinateSystemSpec,
+} from './step-ucs.js';
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import {
   AP214,
@@ -46,6 +50,11 @@ export interface StepExportOptions {
   readonly surfaceColour?: (brep: Brep, face?: Brep['faces'][number]) => string | undefined;
   /** Supported AP242 semantic PMI: FLATNESS_TOLERANCE bound to exact exported ADVANCED_FACE entities. */
   readonly flatnessPmi?: readonly StepFlatnessPmiSpec[];
+  /**
+   * Optional ISO 10303-21 semantic named coordinate systems (UCS / plane datums) to include via
+   * CONSTRUCTIVE_GEOMETRY_REPRESENTATION + AXIS2_PLACEMENT_3D (#205). Default off (omitted/empty).
+   */
+  readonly namedCoordinateSystems?: readonly StepNamedCoordinateSystemSpec[];
   /** The product's name (and the file name in the header). */
   readonly name?: string;
   /** ISO 8601 time stamp for the header (default: now). */
@@ -144,6 +153,9 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   if (options.validationProperties !== false) writeValidationProperties(given, add_, shape, context, mm, name);
 
   writeSurfaceColours(add_, context, colours);
+  if (options.namedCoordinateSystems?.length) {
+    writeNamedCoordinateSystems(add_, primaryRep, context, options.namedCoordinateSystems);
+  }
   if (hasFlatnessPmi && options.flatnessPmi) {
     const pmiTargets: StepFlatnessPmiTarget[] = [];
     for (const spec of options.flatnessPmi) {
@@ -173,6 +185,7 @@ export {
   importStep,
   importStepWithReport,
   inspectStepFlatnessPmi,
+  inspectStepNamedCoordinateSystems,
   inspectStepPresentationLosses,
   verifyAp242FlatnessPmi,
   stepMeshes,
@@ -199,6 +212,15 @@ export {
   type ExpectedFlatnessPmiBinding,
   type Ap242FlatnessVerificationResult,
 } from './step-pmi.js';
+export {
+  validateNamedCoordinateSystemSpec,
+  transformLocalPointByNamedUcs,
+  decodeStepPart21String,
+  type StepNamedCoordinateSystemSpec,
+  type StepNamedCoordinateSystemRecord,
+  type StepInvalidNamedCoordinateSystemEntry,
+  type StepNamedCoordinateSystemReport,
+} from './step-ucs.js';
 export {
   exportStepAssembly,
   importStepAssembly,
