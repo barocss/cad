@@ -1542,3 +1542,16 @@ export {
   type BatchFastenerProposalRow,
   type BatchFastenerPreview,
 } from './document/batch-fastener-preview.js';
+
+export {
+  createFrozenB01B05B06B09Manifest,
+  verifyMultiAgentWebMcpDelivery,
+  type AgentScenarioScope,
+  type AgentScenarioManifestEntry,
+  type AgentQualificationManifest,
+  type AgentScenarioOutcome,
+  type AgentScopeMismatch,
+  type AgentRevisionMismatch,
+  type AgentExternalVerificationReport,
+  type MultiAgentQualificationResult,
+} from './analysis/kernel-qualification-suite.js';
