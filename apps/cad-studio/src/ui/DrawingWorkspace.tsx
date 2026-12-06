@@ -13,7 +13,7 @@ import { drawingFixControlLoss } from '@barocss/cad-model/drawing/fixProtection'
 // section A–A also alone as a 1:1 DXF.
 import { drawingCanDeleteSelection } from './drawing/drawingDeletePolicy';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { modelAnnotations } from '@barocss/cad-model/drawing/annotations3d';
 import type { ProjectedEdge } from '@barocss/cad';
@@ -92,6 +92,13 @@ import '../drawing/drawing.css';
 
 export type { DrawingReferenceLabel, DrawingReferencePreview };
 
+const EMPTY_REVISIONS: readonly NonNullable<DrawingSettings['revisions']>[number][] = [];
+
+const MemoDrawingToolRail = memo(DrawingToolRail);
+const MemoDrawingAiCopilotBar = memo(DrawingAiCopilotBar);
+const MemoSheetTabs = memo(SheetTabs);
+const MemoDrawingInspectorTabs = memo(DrawingInspectorTabs);
+
 export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies, settings: wholeSettings, modelInput, workerSession, sourceCurrent, fileName, onChange: sourceOnChange, onToast, onClearToast, referencePreview, onClearReferencePreview, onReferenceLabels, onAskDrawingAi }: {
   engine: EngineClient; doc: StudioDoc; bodies?: readonly BodyResult[]; settings: DrawingSettings; modelInput: StudioDoc; workerSession: number; sourceCurrent: boolean; fileName: string;
   onChange(next: DrawingSettings): boolean; onToast(e: FriendlyError): void; onClearToast(e: FriendlyError): void;
@@ -124,7 +131,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const comBodyList = useMemo(() => bodyMassSources ? [...bodyMassSources.values()] : [], [bodyMassSources]);
   const [comBodyChoice, setComBodyChoice] = useState<string>('');
   const activeComBodyKey = comBodyList.some(b => b.key === comBodyChoice) ? comBodyChoice : (comBodyList.length === 1 ? comBodyList[0].key : '');
-  const recordedRevisions = wholeSettings.revisions ?? [];
+  const recordedRevisions = wholeSettings.revisions ?? EMPTY_REVISIONS;
   const [revMarkerChoice, setRevMarkerChoice] = useState<string>('');
   const [breakPreview, setBreakPreview] = useState<FeatureSafeBreakProposal | null>(null);
   const breakRevision = useMemo(
@@ -152,16 +159,16 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const liveCrop = useRef({ owner: cropOwner, settings: wholeSettings, ready: cropReady, model });
   liveCrop.current = { owner: cropOwner, settings: wholeSettings, ready: cropReady, model };
   const annotatedDetails = useMemo(() => annotatedDetailLetters(wholeSettings), [wholeSettings]);
-  const crop = {
+  const crop = useMemo(() => ({
     owner: cropOwner, ready: cropReady, annotated: annotatedDetails,
     apply(detail: NonNullable<DrawingSettings['details']>[number], fields: Parameters<typeof editDetailCrop>[2], owner: object) {
       const live = liveCrop.current;
       const result = editDetailCrop(live.settings, detail, fields, owner, live.owner, live.ready && currentModel.current === live.model);
       if ('error' in result) return result.error;
       if (result.settings === live.settings) return null;
-      return commitWhole(result.settings) ? null : 'The drawing could not be changed. Reopen the crop editor.';
+      return latestActionsRef.current.commitWhole(result.settings) ? null : 'The drawing could not be changed. Reopen the crop editor.';
     },
-  };
+  }), [cropOwner, cropReady, annotatedDetails]);
   const [dxfSection, setDxfSection] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [circleGapMode, setCircleGapMode] = useState<CircleSeparationMode>('min');
@@ -2534,27 +2541,351 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   );
   const canAutoDimension = !!views && !!layout && sourceCurrent && !busy && scope.kind !== 'assembly';
   const canFixIssues = !!views && !!layout && sourceCurrent && !busy && issues.some(x => x.fix && (scope.kind !== 'assembly' || x.fix.kind !== 'auto-dimension'));
+  const currentRadiusMoveDimId = currentRadiusMove?.dim.id;
+  const breakReady = sourceCurrent && projectionCurrent && !busy && currentModel.current === model;
+  const canExportInspectionCsv = !!exportableSheet && allInspectionResolved.length > 0 && !busy && sourceCurrent;
+
+  // Keep latest handlers in a ref so memoized chrome and active inspector panel bail out cleanly
+  // during 60fps 2D canvas hover/pan/zoom/drag without risking stale closures when clicked.
+  const latestActionsRef = useRef({
+    cancel, openShortcutHelp, autoDimension, fixEvery, selectSheet, commitWhole,
+    wholeSettings, sheetTotal, onChange, onToast, turnTo, removeDetail, commitDims,
+    changeFrame, startNoteAttach, selectAnnotationRow, removeAnnotation, removeNoteLeader,
+    duplicateNote, chooseNoteEndpoint, changeDimensionDecimals, changeDimensionTemplate,
+    editRadius, radiusReady, selDim, radiusPlacement, extensionOwner, changeArrow,
+    changeCrossingBreak, changeExtensionJog, changeExtension, previewExtension,
+    startReattachment, startChamferReselect, startRadialThicknessReselect,
+    startCylinderDiameterReselect, startCircleSeparationReselect, changeCircleSeparationMode,
+    toggleCenterMarkGroupLines, toggleCenterOfMassHidden, moveOrdinateBaseline,
+    toggleOrdinateAutoSpace, toggleOrdinateMemberJog, removeOrdinateMember,
+    moveBaselineLine, removeBaselineMember, nudgeHoleTable, renameHoleTableTag,
+    moveHoleTableRow, nudgeRevisionMarker, toggleRevisionMarkerHidden,
+    addInspectionItemForDim, recordInspectionBaseline, renumberInspectionItem,
+    updateEdgeCondition, fixIssue, acceptEvery, focusChecksTargetTab, settings, placementAt,
+    targetDraft, pending, layout, chooseTarget, commitTargets, placeFrame, removeFrame,
+    exportDimensionCsv, exportInspectionCsv, exportSvg, exportPdf, exportDxf,
+    exportSectionDxf, setExportLoss, setDxfVersion, setPdfTextMode, setDxfSection,
+    exportConfirmation,
+  });
+  latestActionsRef.current = {
+    cancel, openShortcutHelp, autoDimension, fixEvery, selectSheet, commitWhole,
+    wholeSettings, sheetTotal, onChange, onToast, turnTo, removeDetail, commitDims,
+    changeFrame, startNoteAttach, selectAnnotationRow, removeAnnotation, removeNoteLeader,
+    duplicateNote, chooseNoteEndpoint, changeDimensionDecimals, changeDimensionTemplate,
+    editRadius, radiusReady, selDim, radiusPlacement, extensionOwner, changeArrow,
+    changeCrossingBreak, changeExtensionJog, changeExtension, previewExtension,
+    startReattachment, startChamferReselect, startRadialThicknessReselect,
+    startCylinderDiameterReselect, startCircleSeparationReselect, changeCircleSeparationMode,
+    toggleCenterMarkGroupLines, toggleCenterOfMassHidden, moveOrdinateBaseline,
+    toggleOrdinateAutoSpace, toggleOrdinateMemberJog, removeOrdinateMember,
+    moveBaselineLine, removeBaselineMember, nudgeHoleTable, renameHoleTableTag,
+    moveHoleTableRow, nudgeRevisionMarker, toggleRevisionMarkerHidden,
+    addInspectionItemForDim, recordInspectionBaseline, renumberInspectionItem,
+    updateEdgeCondition, fixIssue, acceptEvery, focusChecksTargetTab, settings, placementAt,
+    targetDraft, pending, layout, chooseTarget, commitTargets, placeFrame, removeFrame,
+    exportDimensionCsv, exportInspectionCsv, exportSvg, exportPdf, exportDxf,
+    exportSectionDxf, setExportLoss, setDxfVersion, setPdfTextMode, setDxfSection,
+    exportConfirmation,
+  };
+
+  const handleSelectTool = useCallback((next: Tool) => {
+    setTool(next);
+    latestActionsRef.current.cancel();
+  }, []);
+  const handleOpenShortcutHelp = useCallback(() => {
+    latestActionsRef.current.openShortcutHelp();
+  }, []);
+  const handleFitSheet = useCallback(() => setBox(null), []);
+  const handleAutoDimension = useCallback(() => {
+    void latestActionsRef.current.autoDimension();
+  }, []);
+  const handleFixIssues = useCallback(() => {
+    latestActionsRef.current.fixEvery();
+  }, []);
+  const handleSelectSheetTab = useCallback((k: number) => {
+    latestActionsRef.current.selectSheet(k);
+  }, []);
+  const handleAddSheetTab = useCallback(() => {
+    const a = latestActionsRef.current;
+    if (a.commitWhole({ ...a.wholeSettings, sheets: [...(a.wholeSettings.sheets ?? []), { id: newSheetId(a.wholeSettings), views: [] }] })) {
+      a.selectSheet(a.sheetTotal);
+    }
+  }, []);
+  const handleSelectInspectorTab = useCallback((next: Parameters<typeof selectInspectorTab>[1]) => {
+    setInspectorTabState(prev => selectInspectorTab(prev, next));
+  }, []);
+
+  const activeTab = inspectorTabState.tab;
+  const activeInspectorPanel = useMemo(() => {
+    const a = () => latestActionsRef.current;
+    if (activeTab === 'sheet') {
+      return <>
+        <SheetSettings
+          sheet={{ bodyScope, scopeRead, scope, views, layout, sectionA, sectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy }}
+          settings={settings} wholeSettings={wholeSettings} sourceDoc={sourceDoc} fileName={fileName}
+          onChange={next => a().onChange(next)}
+          onToast={toast => a().onToast(toast)}
+          onScopeChanged={() => { setPending(null); setSelected(null); setSelectedTarget(null); setSelectedFrame(null); setTargetChoices([]); setReselectTarget(null); setHover(null); setDrag(null); }}
+          turnTo={o => a().turnTo(o)}
+          later={current > 0}
+        />
+
+        <SheetsMenu whole={wholeSettings} current={current} onChange={(next, then) => { if (a().commitWhole(next) && then !== undefined) a().selectSheet(then); }} />
+
+        <DetailsList crop={crop} settings={settings} sheet={sheet} layout={layout} onChange={next => a().onChange(next)} onRemove={id => a().removeDetail(id)} detailShape={detailShape} setDetailShape={setDetailShape} />
+
+        <BreaksList
+          settings={settings}
+          views={views}
+          revision={breakRevision}
+          ready={breakReady}
+          preview={breakPreview}
+          onPreviewChange={setBreakPreview}
+          onChange={next => a().onChange(next)}
+          onRefused={why => a().onToast({ title: 'Break unchanged', hint: why, detail: '' })}
+        />
+      </>;
+    }
+    if (activeTab === 'inspect') {
+      return <>
+        <ToleranceEditor selDim={selDim} settings={settings} tolDraft={tolDraft} setTolDraft={setTolDraft} commitDims={dims => a().commitDims(dims)} setMessage={setMessage} />
+
+        <FrameEditor key={selectedFrame ? `frame:${selectedFrame}` : selDim?.id ?? 'none'} dim={selectedFrame ? undefined : selDim?.id} frameId={selectedFrame ?? undefined} settings={settings} allFrames={wholeSettings.frames ?? []} onChange={next => a().changeFrame(next)} onRefused={setMessage} />
+
+        <NotesList
+          onAttach={note => a().startNoteAttach(note)}
+          attachReady={noteAttachReady}
+          attachmentStatus={note => { if (!note.leader?.target) return note.leader ? 'Free-coordinate leader' : 'Paper note'; if (!noteAttachReady || !views) return 'Needs confirmation: current drawing not ready'; const r = resolveNoteLeader(views, note, settings); return r.ok ? 'Connected endpoint' : `Needs confirmation: ${r.reason}`; }}
+          settings={settings} selected={selNote?.id ?? null} selNote={selNote} noteDraft={noteDraft} setNoteDraft={setNoteDraft} noteBox={noteBox}
+          onSelect={n => { a().cancel(); a().selectAnnotationRow('note', n.id); setNoteDraft(n.text); }}
+          remove={id => a().removeAnnotation({ kind: 'note', id })}
+          onRemoveLeader={id => a().removeNoteLeader(id)}
+          onDuplicate={id => a().duplicateNote(id)}
+          onChange={next => a().onChange(next)}
+        />
+        {noteAttach && <div role="group" aria-label="Note endpoint selection">
+          <Button variant="ghost" onClick={() => a().cancel()}>Cancel note endpoint selection</Button>
+          {noteAttach.choices?.points.map((point, i) => <Button key={i} variant="ghost" onClick={() => a().chooseNoteEndpoint(noteAttach.choices!.view, point)}>{point.edge} · {point.endpoint} · {point.near.join(', ')}</Button>)}
+        </div>}
+
+        <DimensionsList
+          decimalsReady={decimalsReady}
+          onDecimals={(id, d) => a().changeDimensionDecimals(id, d)}
+          onTemplate={(id, tpl) => a().changeDimensionTemplate(id, tpl)}
+          foreshortenMovingId={currentRadiusMoveDimId}
+          onForeshorten={id => { a().editRadius(id, 'add'); }}
+          onForeshortenMove={id => {
+            const cur = a();
+            if (cur.radiusReady && cur.selDim?.id === id && cur.radiusPlacement && !cur.radiusPlacement.hidden && !cur.radiusPlacement.breaks?.length) {
+              cur.cancel(); setDrag(null); setTool('select'); setRadiusMove({ owner: cur.extensionOwner, dim: cur.selDim }); svg.current?.focus();
+            }
+          }}
+          onForeshortenRemove={id => { setRadiusMove(null); a().editRadius(id, 'remove'); }}
+          extensionReady={extensionReady} arrowReady={arrowReady}
+          onArrow={(id, side, placement) => a().changeArrow(id, side, placement)}
+          crossingBreakReady={arrowReady} crossingBreakCandidates={crossingBreakCandidates}
+          onCrossingBreak={(id, action) => a().changeCrossingBreak(id, action)}
+          extensionJogReady={arrowReady}
+          onExtensionJog={(id, jog) => a().changeExtensionJog(id, jog)}
+          onExtension={(id, side) => a().changeExtension(id, side)}
+          onExtensionPreview={p => a().previewExtension(p)}
+          sheet={sheet} views={views} layout={layout} scope={scope} settings={settings} occurrenceReasons={lossByDimension}
+          onReattach={id => a().startReattachment(id)}
+          onReselectChamfer={id => a().startChamferReselect(id)}
+          onReselectRadialThickness={id => a().startRadialThicknessReselect(id)}
+          onReselectCylinderDiameter={id => a().startCylinderDiameterReselect(id)}
+          onReselectCircleSeparation={id => a().startCircleSeparationReselect(id)}
+          onCircleSeparationMode={(id, mode) => a().changeCircleSeparationMode(id, mode)}
+          selected={selDim?.id ?? null}
+          onSelect={id => { a().selectAnnotationRow('dimension', id); setNoteDraft(null); }}
+          remove={id => a().removeAnnotation({ kind: 'dimension', id })}
+          autoDimension={() => a().autoDimension()}
+        />
+
+        <AnnotationLists
+          settings={settings}
+          wholeSettings={wholeSettings}
+          sheet={sheet}
+          tool={tool}
+          busy={busy}
+          current={current}
+          selected={selected}
+          selDim={selDim}
+          comBodyList={comBodyList}
+          activeComBodyKey={activeComBodyKey}
+          setComBodyChoice={setComBodyChoice}
+          recordedRevisions={recordedRevisions}
+          activeMarkerRevision={activeMarkerRevision}
+          setRevMarkerChoice={setRevMarkerChoice}
+          allInspectionResolved={allInspectionResolved}
+          ecDraft={ecDraft}
+          setEcDraft={setEcDraft}
+          onSelectAnnotation={(sel, sheetIdx) => {
+            a().cancel();
+            setTool('select');
+            if (sheetIdx !== undefined) a().selectSheet(sheetIdx);
+            setSelected(sel);
+            setSelectedTarget(null);
+            setSelectedFrame(null);
+          }}
+          onRemoveAnnotation={item => a().removeAnnotation(item)}
+          onToggleCenterMarkGroupLines={id => a().toggleCenterMarkGroupLines(id)}
+          onToggleCenterOfMassHidden={id => a().toggleCenterOfMassHidden(id)}
+          onStartOrdinateMembers={(view, groupId) => { setTool('ordinate'); setPending({ kind: 'ordinate-members', view, groupId }); setMessage(null); }}
+          onMoveOrdinateBaseline={(id, delta) => a().moveOrdinateBaseline(id, delta)}
+          onToggleOrdinateAutoSpace={id => a().toggleOrdinateAutoSpace(id)}
+          onToggleOrdinateMemberJog={(groupId, memberId) => a().toggleOrdinateMemberJog(groupId, memberId)}
+          onRemoveOrdinateMember={(groupId, memberId) => a().removeOrdinateMember(groupId, memberId)}
+          onStartBaselineMembers={(view, groupId) => { setTool('baseline'); setPending({ kind: 'baseline-members', view, groupId }); setMessage(null); }}
+          onMoveBaselineLine={(id, delta) => a().moveBaselineLine(id, delta)}
+          onRemoveBaselineMember={(groupId, memberId) => a().removeBaselineMember(groupId, memberId)}
+          onNudgeHoleTable={(id, dx, dy) => a().nudgeHoleTable(id, dx, dy)}
+          onRenameHoleTableTag={(tableId, memberId, tag) => a().renameHoleTableTag(tableId, memberId, tag)}
+          onMoveHoleTableRow={(tableId, memberId, dir) => a().moveHoleTableRow(tableId, memberId, dir)}
+          onNudgeRevisionMarker={(id, dx, dy) => a().nudgeRevisionMarker(id, dx, dy)}
+          onToggleRevisionMarkerHidden={id => a().toggleRevisionMarkerHidden(id)}
+          onCommitWhole={next => a().commitWhole(next)}
+          onAddInspectionItemForDim={dim => a().addInspectionItemForDim(dim)}
+          onRecordInspectionBaseline={() => a().recordInspectionBaseline()}
+          onRenumberInspectionItem={(id, raw) => a().renumberInspectionItem(id, raw)}
+          onUpdateEdgeCondition={(id, patch) => a().updateEdgeCondition(id, patch)}
+        />
+      </>;
+    }
+    if (activeTab === 'checks') {
+      return <>
+        <IssuesList
+          sheetLabel={sheetTotal > 1 ? `${sheetName(wholeSettings, current)} of ${sheetTotal}` : undefined}
+          issues={issues} scope={scope} views={views}
+          fixIssue={issue => a().fixIssue(issue)}
+          fixEvery={() => a().fixEvery()}
+          onSelectDimension={id => a().selectAnnotationRow('dimension', id)}
+          onSelectTarget={id => {
+            const cur = a();
+            const target = cur.settings.datumTargets?.find(t => t.id === id);
+            if (!target) return;
+            cur.cancel(); setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setDrag(null); setTool('select');
+            cur.focusChecksTargetTab(id);
+            const editor = document.querySelector<HTMLDetailsElement>('details[aria-label="Datum targets"]');
+            if (editor) { editor.open = true; editor.querySelector<HTMLButtonElement>(`button[data-target-id="${CSS.escape(id)}"]`)?.focus(); }
+          }}
+        />
+
+        <TolerancingList suggestions={suggestions} settings={settings} views={views} onChange={next => a().onChange(next)} acceptEvery={() => a().acceptEvery()} />
+
+        <ToleranceStack key={toleranceStackKey(wholeSettings, current, scopeKey)}
+          dimensions={sourceCurrent && projectionCurrent && !busy ? sheet?.dimensions ?? null : null} settings={settings} />
+
+        <DatumsEditor
+          settings={settings} allDatums={wholeSettings.datums ?? []}
+          availableViews={(['front', 'top', 'right'] as const).filter(id => { const placement = a().placementAt(id); return !!placement && !placement.hidden; })}
+          views={views} scale={layout?.scale ?? 1}
+          onChange={next => a().onChange(next)} onRefused={setMessage}
+        />
+
+        <DatumTargetsEditor
+          draft={targetDraft}
+          onDraft={next => {
+            const cur = a();
+            if (next.kind !== cur.targetDraft.kind && (cur.pending?.kind === 'datum-line' || (cur.pending?.kind === 'datum-target' && !cur.pending.moving))) cur.cancel();
+            else if (cur.pending?.kind === 'datum-target' && !cur.pending.moving && cur.pending.target.kind === 'area') {
+              const target = withDatumTargetAreaDraft(cur.pending.target, next);
+              const why = checkDatumTargetOptions({ datumTargets: [target] })[0];
+              if (why) setMessage(why.message);
+              else { setPending({ ...cur.pending, target }); setMessage('Click where the target symbol goes. Esc cancels.'); }
+            }
+            setTargetDraft(next);
+          }}
+          settings={settings} allTargets={wholeSettings.datumTargets} views={busy ? null : views}
+          hiddenViews={VIEW_IDS.filter(id => !!layout?.views[id].hidden)}
+          selected={selectedTarget} choices={targetChoices} onInspect={setInspectedTarget}
+          onChoose={target => { a().chooseTarget(target); svg.current?.focus(); }}
+          onSelect={id => { setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setTool('select'); a().cancel(); a().focusChecksTargetTab(id); }}
+          onAdd={() => { setTool('datum-target'); a().cancel(); }}
+          onMove={target => {
+            const cur = a();
+            cur.cancel();
+            if (cur.layout?.views[target.view].hidden) { setMessage('Show the target view before moving the symbol.'); return; }
+            setTool('datum-target'); cur.chooseTarget(target, true);
+          }}
+          onReselect={target => {
+            const cur = a();
+            cur.cancel();
+            if (cur.layout?.views[target.view].hidden) { setMessage('Show the target view before selecting its endpoint again.'); return; }
+            setTool('datum-target'); setReselectTarget(target); setSelected(null); setSelectedTarget(target.id); cur.focusChecksTargetTab(target.id);
+            setMessage(`Select the target endpoint again in the ${target.view} view. Its symbol position will be kept. Esc cancels.`);
+          }}
+          onCommit={targets => a().commitTargets(targets)} onRefused={setMessage}
+        />
+
+        <StandaloneFramesEditor
+          settings={settings} ready={!busy && !!views && !!layout} selected={selectedFrame}
+          availableViews={([...VIEW_IDS, ...(sheet?.sections ?? []).map(x => `section:${x.id}` as DimView), ...(sheet?.details ?? []).map(x => `detail:${x.id}` as DimView)]).filter(id => { const placement = a().placementAt(id); return !!placement && !placement.hidden; })}
+          onSelect={id => { a().cancel(); setSelected(null); setSelectedTarget(null); setSelectedFrame(id); setDrag(null); setTool('select'); }}
+          onAdd={view => a().placeFrame(view)}
+          onMove={frame => { if (frame.dim === undefined) a().placeFrame(frame.view, frame); }}
+          onRemove={id => a().removeFrame(id)}
+        />
+      </>;
+    }
+    return <>
+      <ExportActions
+        canExportDimensionCsv={!!dimensionCsvReady}
+        exportDimensionCsv={() => a().exportDimensionCsv()}
+        canExportInspectionCsv={canExportInspectionCsv}
+        exportInspectionCsv={() => a().exportInspectionCsv()}
+        sheets={sheetTotal} sheet={exportableSheet} canExportPdf={canExportPdf} layout={layout} views={views} cuts={cuts} settings={settings}
+        dxfVersion={dxfVersion}
+        setDxfVersion={version => { a().setExportLoss(null); a().setDxfVersion(version); }}
+        pdfTextMode={pdfTextMode} setPdfTextMode={mode => a().setPdfTextMode(mode)}
+        dxfCut={dxfCut} setDxfSection={id => a().setDxfSection(id)}
+        exportSvg={() => a().exportSvg()}
+        exportPdf={() => a().exportPdf()}
+        exportDxf={() => a().exportDxf()}
+        exportSectionDxf={() => a().exportSectionDxf()}
+        confirmation={exportConfirmation && {
+          format: exportConfirmation.format,
+          messages: exportConfirmation.messages,
+          onCancel: () => a().setExportLoss(null),
+          onConfirm: () => { const cur = a(); cur.setExportLoss(null); cur.exportConfirmation?.write(); },
+        }}
+      />
+    </>;
+  }, [
+    activeTab,
+    // Sheet tab inputs
+    bodyScope, scopeRead, scope, views, layout, sectionA, sectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy,
+    settings, wholeSettings, sourceDoc, fileName, current, crop, sheet, detailShape, breakRevision, breakReady, breakPreview,
+    // Inspect tab inputs
+    selDim, tolDraft, selectedFrame, noteAttachReady, selNote, noteDraft, noteAttach, decimalsReady, currentRadiusMoveDimId,
+    extensionReady, arrowReady, crossingBreakCandidates, lossByDimension, tool, selected, comBodyList, activeComBodyKey,
+    recordedRevisions, activeMarkerRevision, allInspectionResolved, ecDraft,
+    // Checks tab inputs
+    sheetTotal, issues, suggestions, scopeKey, sourceCurrent, projectionCurrent, targetDraft, selectedTarget, targetChoices,
+    // Export tab inputs
+    dimensionCsvReady, canExportInspectionCsv, exportableSheet, canExportPdf, cuts, dxfVersion, pdfTextMode, dxfCut, exportConfirmation,
+  ]);
 
   return (
     <div className="dw" aria-label="Drawing">
-      <DrawingToolRail
+      <MemoDrawingToolRail
         tool={tool}
-        onSelectTool={next => { setTool(next); cancel(); }}
-        onOpenShortcutHelp={openShortcutHelp}
+        onSelectTool={handleSelectTool}
+        onOpenShortcutHelp={handleOpenShortcutHelp}
         shortcutButtonRef={shortcutButton}
-        onFitSheet={() => setBox(null)}
+        onFitSheet={handleFitSheet}
       />
       {shortcutHelp && <ShortcutHelp drawingTools={TOOLS} returnFocus={shortcutOpener.current} onClose={() => setShortcutHelp(false)} />}
 
       <div className="dw-canvas">
-        <DrawingAiCopilotBar
+        <MemoDrawingAiCopilotBar
           context={drawingAiContext}
           canAutoDimension={canAutoDimension}
           canFixIssues={canFixIssues}
           issueCount={issues.length}
           busy={busy}
-          onAutoDimension={() => { void autoDimension(); }}
-          onFixIssues={fixEvery}
+          onAutoDimension={handleAutoDimension}
+          onFixIssues={handleFixIssues}
           onAskDrawingAi={onAskDrawingAi}
         />
         <div className="dw-paper">
@@ -2610,7 +2941,7 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
             if (currentControlDeletion.model === currentModel.current) currentControlDeletion.run();
           }}>Remove annotation and controls</Button>
         </div>}
-        <SheetTabs whole={wholeSettings} current={current} onSelect={selectSheet} onAdd={() => { if (commitWhole({ ...wholeSettings, sheets: [...(wholeSettings.sheets ?? []), { id: newSheetId(wholeSettings), views: [] }] })) selectSheet(sheetTotal); }} />
+        <MemoSheetTabs whole={wholeSettings} current={current} onSelect={handleSelectSheetTab} onAdd={handleAddSheetTab} />
         {(currentReattachment?.candidate || currentRimChoice || bomError || hint || selected || selectedTarget || selectedFrame) &&
         <div className={'card dw-hint' + (bomError || message ? ' warn' : '')} role="status">
           {currentReattachment?.candidate
@@ -2647,139 +2978,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
       <aside className="card dw-panel" aria-label="Drawing settings">
         {referenceInspection && <div role="status" aria-label="Reference preview" style={{ marginBottom: 8 }}>{referenceInspection.message}</div>}
-        <DrawingInspectorTabs
-          activeTab={inspectorTabState.tab}
-          onSelectTab={next => setInspectorTabState(prev => selectInspectorTab(prev, next))}
+        <MemoDrawingInspectorTabs
+          activeTab={activeTab}
+          onSelectTab={handleSelectInspectorTab}
           selection={inspectorSelection}
           issueCount={issues.length}
-          panels={{
-            sheet: <>
-              <SheetSettings sheet={{ bodyScope, scopeRead, scope, views, layout, sectionA, sectionList, cutA, cutsMade, hasSheet, hasFrame, kinds, hasBought, doc, title, busy }} settings={settings} wholeSettings={wholeSettings} sourceDoc={sourceDoc} fileName={fileName} onChange={onChange} onToast={onToast}
-                onScopeChanged={() => { setPending(null); setSelected(null); setSelectedTarget(null); setSelectedFrame(null); setTargetChoices([]); setReselectTarget(null); setHover(null); setDrag(null); }} turnTo={turnTo} later={current > 0} />
-
-              <SheetsMenu whole={wholeSettings} current={current} onChange={(next, then) => { if (commitWhole(next) && then !== undefined) selectSheet(then); }} />
-
-              <DetailsList crop={crop} settings={settings} sheet={sheet} layout={layout} onChange={onChange} onRemove={removeDetail} detailShape={detailShape} setDetailShape={setDetailShape} />
-
-              <BreaksList
-                settings={settings}
-                views={views}
-                revision={breakRevision}
-                ready={sourceCurrent && projectionCurrent && !busy && currentModel.current === model}
-                preview={breakPreview}
-                onPreviewChange={setBreakPreview}
-                onChange={onChange}
-                onRefused={why => onToast({ title: 'Break unchanged', hint: why, detail: '' })}
-              />
-            </>,
-            inspect: <>
-              <ToleranceEditor selDim={selDim} settings={settings} tolDraft={tolDraft} setTolDraft={setTolDraft} commitDims={commitDims} setMessage={setMessage} />
-
-              <FrameEditor key={selectedFrame ? `frame:${selectedFrame}` : selDim?.id ?? 'none'} dim={selectedFrame ? undefined : selDim?.id} frameId={selectedFrame ?? undefined} settings={settings} allFrames={wholeSettings.frames ?? []} onChange={changeFrame} onRefused={setMessage} />
-
-              <NotesList onAttach={startNoteAttach} attachReady={noteAttachReady} attachmentStatus={note => { if (!note.leader?.target) return note.leader ? 'Free-coordinate leader' : 'Paper note'; if (!noteAttachReady || !views) return 'Needs confirmation: current drawing not ready'; const r = resolveNoteLeader(views, note, settings); return r.ok ? 'Connected endpoint' : `Needs confirmation: ${r.reason}`; }} settings={settings} selected={selNote?.id ?? null} selNote={selNote} noteDraft={noteDraft} setNoteDraft={setNoteDraft} noteBox={noteBox} onSelect={n => { cancel(); selectAnnotationRow('note', n.id); setNoteDraft(n.text); }} remove={id => removeAnnotation({ kind: 'note', id })} onRemoveLeader={removeNoteLeader} onDuplicate={duplicateNote} onChange={onChange} />
-              {noteAttach && <div role="group" aria-label="Note endpoint selection">
-                <Button variant="ghost" onClick={cancel}>Cancel note endpoint selection</Button>
-                {noteAttach.choices?.points.map((point, i) => <Button key={i} variant="ghost" onClick={() => chooseNoteEndpoint(noteAttach.choices!.view, point)}>{point.edge} · {point.endpoint} · {point.near.join(', ')}</Button>)}
-              </div>}
-
-              <DimensionsList decimalsReady={decimalsReady} onDecimals={changeDimensionDecimals} onTemplate={changeDimensionTemplate}
-                foreshortenMovingId={currentRadiusMove?.dim.id} onForeshorten={id => { editRadius(id, 'add'); }}
-                onForeshortenMove={id => { if (radiusReady && selDim?.id === id && radiusPlacement && !radiusPlacement.hidden && !radiusPlacement.breaks?.length) {
-                  cancel(); setDrag(null); setTool('select'); setRadiusMove({ owner: extensionOwner, dim: selDim }); svg.current?.focus();
-                } }} onForeshortenRemove={id => { setRadiusMove(null); editRadius(id, 'remove'); }} extensionReady={extensionReady} arrowReady={arrowReady} onArrow={changeArrow} crossingBreakReady={arrowReady} crossingBreakCandidates={crossingBreakCandidates} onCrossingBreak={changeCrossingBreak} extensionJogReady={arrowReady} onExtensionJog={changeExtensionJog} onExtension={changeExtension} onExtensionPreview={previewExtension} sheet={sheet} views={views} layout={layout} scope={scope} settings={settings} occurrenceReasons={lossByDimension} onReattach={startReattachment} onReselectChamfer={startChamferReselect} onReselectRadialThickness={startRadialThicknessReselect} onReselectCylinderDiameter={startCylinderDiameterReselect} onReselectCircleSeparation={startCircleSeparationReselect} onCircleSeparationMode={changeCircleSeparationMode} selected={selDim?.id ?? null} onSelect={id => { selectAnnotationRow('dimension', id); setNoteDraft(null); }} remove={id => removeAnnotation({ kind: 'dimension', id })} autoDimension={autoDimension} />
-
-              <AnnotationLists
-                settings={settings}
-                wholeSettings={wholeSettings}
-                sheet={sheet}
-                tool={tool}
-                busy={busy}
-                current={current}
-                selected={selected}
-                selDim={selDim}
-                comBodyList={comBodyList}
-                activeComBodyKey={activeComBodyKey}
-                setComBodyChoice={setComBodyChoice}
-                recordedRevisions={recordedRevisions}
-                activeMarkerRevision={activeMarkerRevision}
-                setRevMarkerChoice={setRevMarkerChoice}
-                allInspectionResolved={allInspectionResolved}
-                ecDraft={ecDraft}
-                setEcDraft={setEcDraft}
-                onSelectAnnotation={(sel, sheetIdx) => {
-                  cancel();
-                  setTool('select');
-                  if (sheetIdx !== undefined) selectSheet(sheetIdx);
-                  setSelected(sel);
-                  setSelectedTarget(null);
-                  setSelectedFrame(null);
-                }}
-                onRemoveAnnotation={removeAnnotation}
-                onToggleCenterMarkGroupLines={toggleCenterMarkGroupLines}
-                onToggleCenterOfMassHidden={toggleCenterOfMassHidden}
-                onStartOrdinateMembers={(view, groupId) => { setTool('ordinate'); setPending({ kind: 'ordinate-members', view, groupId }); setMessage(null); }}
-                onMoveOrdinateBaseline={moveOrdinateBaseline}
-                onToggleOrdinateAutoSpace={toggleOrdinateAutoSpace}
-                onToggleOrdinateMemberJog={toggleOrdinateMemberJog}
-                onRemoveOrdinateMember={removeOrdinateMember}
-                onStartBaselineMembers={(view, groupId) => { setTool('baseline'); setPending({ kind: 'baseline-members', view, groupId }); setMessage(null); }}
-                onMoveBaselineLine={moveBaselineLine}
-                onRemoveBaselineMember={removeBaselineMember}
-                onNudgeHoleTable={nudgeHoleTable}
-                onRenameHoleTableTag={renameHoleTableTag}
-                onMoveHoleTableRow={moveHoleTableRow}
-                onNudgeRevisionMarker={nudgeRevisionMarker}
-                onToggleRevisionMarkerHidden={toggleRevisionMarkerHidden}
-                onCommitWhole={commitWhole}
-                onAddInspectionItemForDim={addInspectionItemForDim}
-                onRecordInspectionBaseline={recordInspectionBaseline}
-                onRenumberInspectionItem={renumberInspectionItem}
-                onUpdateEdgeCondition={updateEdgeCondition}
-              />
-            </>,
-            checks: <>
-              <IssuesList sheetLabel={sheetTotal > 1 ? `${sheetName(wholeSettings, current)} of ${sheetTotal}` : undefined} issues={issues} scope={scope} views={views} fixIssue={fixIssue} fixEvery={fixEvery} onSelectDimension={id => selectAnnotationRow('dimension', id)} onSelectTarget={id => {
-                const target = settings.datumTargets?.find(t => t.id === id);
-                if (!target) return;
-                cancel(); setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setDrag(null); setTool('select');
-                focusChecksTargetTab(id);
-                const editor = document.querySelector<HTMLDetailsElement>('details[aria-label="Datum targets"]');
-                if (editor) { editor.open = true; editor.querySelector<HTMLButtonElement>(`button[data-target-id="${CSS.escape(id)}"]`)?.focus(); }
-              }} />
-
-              <TolerancingList suggestions={suggestions} settings={settings} views={views} onChange={onChange} acceptEvery={acceptEvery} />
-
-              <ToleranceStack key={toleranceStackKey(wholeSettings, current, scopeKey)}
-                dimensions={sourceCurrent && projectionCurrent && !busy ? sheet?.dimensions ?? null : null} settings={settings} />
-
-              <DatumsEditor settings={settings} allDatums={wholeSettings.datums ?? []} availableViews={(['front', 'top', 'right'] as const).filter(id => { const placement = placementAt(id); return !!placement && !placement.hidden; })} views={views} scale={layout?.scale ?? 1} onChange={onChange} onRefused={setMessage} />
-
-              <DatumTargetsEditor draft={targetDraft} onDraft={next => {
-                if (next.kind !== targetDraft.kind && (pending?.kind === 'datum-line' || (pending?.kind === 'datum-target' && !pending.moving))) cancel();
-                else if (pending?.kind === 'datum-target' && !pending.moving && pending.target.kind === 'area') {
-                  const target = withDatumTargetAreaDraft(pending.target, next);
-                  const why = checkDatumTargetOptions({ datumTargets: [target] })[0];
-                  if (why) setMessage(why.message);
-                  else { setPending({ ...pending, target }); setMessage('Click where the target symbol goes. Esc cancels.'); }
-                }
-                setTargetDraft(next);
-              }} settings={settings} allTargets={wholeSettings.datumTargets} views={busy ? null : views} hiddenViews={VIEW_IDS.filter(id => !!layout?.views[id].hidden)} selected={selectedTarget} choices={targetChoices} onInspect={setInspectedTarget} onChoose={target => { chooseTarget(target); svg.current?.focus(); }} onSelect={id => { setSelectedTarget(id); setSelected(null); setSelectedFrame(null); setTool('select'); cancel(); focusChecksTargetTab(id); }}
-                onAdd={() => { setTool('datum-target'); cancel(); }} onMove={target => { cancel(); if (layout?.views[target.view].hidden) { setMessage('Show the target view before moving the symbol.'); return; } setTool('datum-target'); chooseTarget(target, true); }}
-                onReselect={target => { cancel(); if (layout?.views[target.view].hidden) { setMessage('Show the target view before selecting its endpoint again.'); return; } setTool('datum-target'); setReselectTarget(target); setSelected(null); setSelectedTarget(target.id); focusChecksTargetTab(target.id); setMessage(`Select the target endpoint again in the ${target.view} view. Its symbol position will be kept. Esc cancels.`); }}
-                onCommit={commitTargets} onRefused={setMessage} />
-
-              <StandaloneFramesEditor settings={settings} ready={!busy && !!views && !!layout} selected={selectedFrame}
-                availableViews={([...VIEW_IDS, ...(sheet?.sections ?? []).map(x => `section:${x.id}` as DimView), ...(sheet?.details ?? []).map(x => `detail:${x.id}` as DimView)]).filter(id => { const placement = placementAt(id); return !!placement && !placement.hidden; })}
-                onSelect={id => { cancel(); setSelected(null); setSelectedTarget(null); setSelectedFrame(id); setDrag(null); setTool('select'); }}
-                onAdd={view => placeFrame(view)} onMove={frame => { if (frame.dim === undefined) placeFrame(frame.view, frame); }} onRemove={removeFrame} />
-            </>,
-            export: <>
-              <ExportActions canExportDimensionCsv={!!dimensionCsvReady} exportDimensionCsv={exportDimensionCsv} canExportInspectionCsv={!!exportableSheet && allInspectionResolved.length > 0 && !busy && sourceCurrent} exportInspectionCsv={exportInspectionCsv} sheets={sheetTotal} sheet={exportableSheet} canExportPdf={canExportPdf} layout={layout} views={views} cuts={cuts} settings={settings} dxfVersion={dxfVersion} setDxfVersion={version => { setExportLoss(null); setDxfVersion(version); }} pdfTextMode={pdfTextMode} setPdfTextMode={setPdfTextMode} dxfCut={dxfCut} setDxfSection={setDxfSection} exportSvg={exportSvg} exportPdf={exportPdf} exportDxf={exportDxf} exportSectionDxf={exportSectionDxf}
-                confirmation={exportConfirmation && { format: exportConfirmation.format, messages: exportConfirmation.messages,
-                  onCancel: () => setExportLoss(null), onConfirm: () => { setExportLoss(null); exportConfirmation.write(); } }} />
-            </>,
-          }}
+          activePanel={activeInspectorPanel}
         />
       </aside>
     </div>

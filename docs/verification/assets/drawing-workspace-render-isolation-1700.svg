@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <rect width="1120" height="440" rx="12" fill="#0f172a"/>
+  <text x="36" y="42" fill="#f8fafc" font-size="21" font-weight="700">cad-studio DrawingWorkspace Render Isolation — Live Chromium Before vs After (#1700 Phase 2)</text>
+  <text x="36" y="66" fill="#94a3b8" font-size="13.5">75 interactions (60 pointermove sweeps + 15 wheel zooms = 71 React commits) · Commit CPU: 233.2ms → 40.9ms (-82.5%, 5.7× faster) · Sidebar renders: 630 → 0</text>
+  <rect x="760" y="84" width="14" height="14" rx="3" fill="#ef4444"/>
+  <text x="780" y="96" fill="#fca5a5" font-size="13" font-weight="600">Before (origin/main)</text>
+  <rect x="930" y="84" width="14" height="14" rx="3" fill="#22c55e"/>
+  <text x="950" y="96" fill="#86efac" font-size="13" font-weight="600">After (#1700 Phase 2)</text>
+  
+      <text x="40" y="133" fill="#e2e8f0" font-size="15" font-weight="600">DrawingWorkspace Commit CPU</text>
+      <rect x="330" y="118" width="466.4" height="16" rx="4" fill="#ef4444"/>
+      <text x="804.4" y="131" fill="#fca5a5" font-size="13" font-family="ui-monospace, Menlo, monospace">233.2 ms</text>
+      <rect x="330" y="138" width="81.8" height="16" rx="4" fill="#22c55e"/>
+      <text x="419.8" y="151" fill="#86efac" font-size="13" font-family="ui-monospace, Menlo, monospace">40.9 ms</text>
+    
+      <text x="40" y="187" fill="#e2e8f0" font-size="15" font-weight="600">DrawingInspectorTabs + 4 Panels</text>
+      <rect x="330" y="172" width="226.8" height="16" rx="4" fill="#ef4444"/>
+      <text x="564.8" y="185" fill="#fca5a5" font-size="13" font-family="ui-monospace, Menlo, monospace">113.4 ms (70 renders)</text>
+      <rect x="330" y="192" width="4.0" height="16" rx="4" fill="#22c55e"/>
+      <text x="342.0" y="205" fill="#86efac" font-size="13" font-family="ui-monospace, Menlo, monospace">0.0 ms (0 renders)</text>
+    
+      <text x="40" y="241" fill="#e2e8f0" font-size="15" font-weight="600">DrawingToolRail (Left Rail)</text>
+      <rect x="330" y="226" width="77.6" height="16" rx="4" fill="#ef4444"/>
+      <text x="415.6" y="239" fill="#fca5a5" font-size="13" font-family="ui-monospace, Menlo, monospace">38.8 ms (70 renders)</text>
+      <rect x="330" y="246" width="4.0" height="16" rx="4" fill="#22c55e"/>
+      <text x="342.0" y="259" fill="#86efac" font-size="13" font-family="ui-monospace, Menlo, monospace">0.0 ms (0 renders)</text>
+    
+      <text x="40" y="295" fill="#e2e8f0" font-size="15" font-weight="600">DrawingAiCopilotBar (Top Bar)</text>
+      <rect x="330" y="280" width="44.4" height="16" rx="4" fill="#ef4444"/>
+      <text x="382.4" y="293" fill="#fca5a5" font-size="13" font-family="ui-monospace, Menlo, monospace">22.2 ms (70 renders)</text>
+      <rect x="330" y="300" width="4.0" height="16" rx="4" fill="#22c55e"/>
+      <text x="342.0" y="313" fill="#86efac" font-size="13" font-family="ui-monospace, Menlo, monospace">0.0 ms (0 renders)</text>
+    
+      <text x="40" y="349" fill="#e2e8f0" font-size="15" font-weight="600">SheetTabs (Bottom Pill)</text>
+      <rect x="330" y="334" width="9.8" height="16" rx="4" fill="#ef4444"/>
+      <text x="347.8" y="347" fill="#fca5a5" font-size="13" font-family="ui-monospace, Menlo, monospace">4.9 ms (70 renders)</text>
+      <rect x="330" y="354" width="4.0" height="16" rx="4" fill="#22c55e"/>
+      <text x="342.0" y="367" fill="#86efac" font-size="13" font-family="ui-monospace, Menlo, monospace">0.0 ms (0 renders)</text>
+    
+  <text x="36" y="418" fill="#64748b" font-size="12">Measured via Playwright + Chrome React Fiber Profiler on apps/cad-studio Draw workspace (Bracket-01).</text>
+</svg>
