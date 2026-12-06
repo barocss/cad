@@ -6,6 +6,10 @@ import { refOf } from '@barocss/cad-model/app/bodyRef';
 import {
   GPU_DRIVEN_INSTANCE_THRESHOLD,
   MeshAssemblyScene,
+  buildLargeMeshAssemblyDoc,
+  evaluateMemoryGuard,
+  meshAssemblyBatches,
+  meshAssemblyPlan,
   planMeshAssemblyGpuDriven,
   type MeshAssemblyBatch,
 } from '../src/viewport/meshAssembly';
@@ -194,4 +198,47 @@ test('runStudioDfmSummary evaluates unified @barocss/gpu DFM pipeline on Studio 
   assert.ok(summary.minWallMM > 0 && summary.maxWallMM >= summary.minWallMM, JSON.stringify(summary));
   assert.ok(summary.partingLineSegments >= 0);
   assert.ok(summary.totalMs >= 0);
+});
+
+test('buildLargeMeshAssemblyDoc routes 5,000 parts through GPU-driven culling and memory guard (#1778)', () => {
+  const doc = buildLargeMeshAssemblyDoc(5000);
+  const plan = meshAssemblyPlan(doc);
+  assert.ok(plan !== null, 'expected large rigid mesh rack to take GPU-driven fast path');
+  const [[partDoc, placements]] = [...plan.parts.entries()];
+  assert.equal(placements.length, 5000);
+  const evaluated = evaluateDoc(partDoc, 1);
+  assert.ok(evaluated.ok);
+  const batches = meshAssemblyBatches(evaluated.bodies, placements);
+  assert.equal(batches.length, 1);
+
+  const cam = new OrbitCamera();
+  cam.aspect = 16 / 9;
+  cam.distance = 650;
+  cam.target = [0, 0, 20];
+
+  const { stats, framePlan } = planMeshAssemblyGpuDriven(batches, {
+    camera: {
+      viewProj: Array.from(cam.viewProjection()),
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    },
+  });
+  assert.equal(stats.active, true);
+  assert.equal(stats.instanceCount, 5000);
+  assert.ok(stats.drawCallReductionPct >= 99.9, `expected >= 99.9% reduction, got ${stats.drawCallReductionPct}`);
+  assert.ok(stats.gpuBufferBytes > 0);
+  assert.ok(stats.memoryStatus === 'ok' || stats.memoryStatus === 'warning');
+  assert.ok(framePlan !== null);
+  assert.equal(
+    stats.visibleParts + stats.frustumCulled + stats.hiZOccluded + stats.subPixelCulled,
+    5000,
+  );
+
+  // Verify memory guard thresholds cleanly
+  const okGuard = evaluateMemoryGuard(8 * 1024 * 1024, 512);
+  assert.equal(okGuard.memoryStatus, 'ok');
+  const warnGuard = evaluateMemoryGuard(400 * 1024 * 1024, 512);
+  assert.equal(warnGuard.memoryStatus, 'warning');
+  const critGuard = evaluateMemoryGuard(490 * 1024 * 1024, 512);
+  assert.equal(critGuard.memoryStatus, 'critical');
 });

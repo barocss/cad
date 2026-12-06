@@ -1,8 +1,10 @@
-import { memo, useMemo, type MutableRefObject } from 'react';
+import { memo, useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
+import type { MeshAssemblyGpuDrivenStats } from '../viewport/meshAssembly';
+import { GPU_DRIVEN_INSTANCE_THRESHOLD } from '../viewport/meshAssembly';
 import { computeQuickMeasurement } from '../app/quickMeasurement';
 import { formatShortcutBinding, formatShortcutKbd, type RepeatableTarget } from '../app/repeatCommand';
 import { Icon } from './atoms';
@@ -56,6 +58,7 @@ export interface ViewportStatusBarProps {
   readonly instanceEntries: ReadonlyMap<string, EvaluatedInstanceTiming>;
   readonly placedBusy: boolean;
   readonly meshOccurrences?: number;
+  readonly getGpuDrivenStats?: () => MeshAssemblyGpuDrivenStats | null;
   readonly quickMeasurementEnabled: boolean;
   readonly hideQuickMeasurement?: boolean;
   readonly cursorSink: MutableRefObject<((p: Vec3 | null) => void) | null>;
@@ -78,7 +81,7 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
   hasInstances,
   viewportInstances,
   instanceEntries,
-  placedBusy, meshOccurrences,
+  placedBusy, meshOccurrences, getGpuDrivenStats,
   quickMeasurementEnabled,
   hideQuickMeasurement = false,
   cursorSink,
@@ -91,6 +94,23 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
     }
     return computeQuickMeasurement({ doc, bodies, selection });
   }, [quickMeasurementEnabled, hideQuickMeasurement, modelUnavailable, fresh, busy, doc, bodies, selection]);
+
+  const [gpuStats, setGpuStats] = useState<MeshAssemblyGpuDrivenStats | null>(null);
+  const largeAssemblyActive = (meshOccurrences ?? 0) >= GPU_DRIVEN_INSTANCE_THRESHOLD;
+
+  useEffect(() => {
+    if (!largeAssemblyActive || !getGpuDrivenStats) {
+      setGpuStats(null);
+      return;
+    }
+    const sample = () => {
+      const next = getGpuDrivenStats();
+      setGpuStats(next && next.active ? next : null);
+    };
+    sample();
+    const id = window.setInterval(sample, 250);
+    return () => window.clearInterval(id);
+  }, [largeAssemblyActive, getGpuDrivenStats]);
 
   const statusText = meshOccurrences ? `${ortho ? 'Orthographic' : 'Perspective'} · ${meshOccurrences.toLocaleString('en-US')} mesh occurrences` : resolveStatusBarReadout({
     ortho,
@@ -133,6 +153,44 @@ export const ViewportStatusBar = memo(function ViewportStatusBar({
         {statusText}
         {!modelUnavailable && <CursorReadout sink={cursorSink} />}
       </span>
+      {gpuStats && gpuStats.active && (
+        <span
+          className="mono"
+          role="status"
+          data-gpu-driven-status="true"
+          data-memory-status={gpuStats.memoryStatus}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 5,
+            fontSize: 10,
+            padding: '2px 7px',
+            borderRadius: 99,
+            background: 'rgba(15, 23, 42, 0.9)',
+            border: `1px solid ${gpuStats.memoryStatus === 'critical' ? 'rgba(248,113,113,0.55)' : gpuStats.memoryStatus === 'warning' ? 'rgba(251,191,36,0.5)' : 'rgba(74,222,128,0.45)'}`,
+            color: '#e2e8f0',
+            whiteSpace: 'nowrap',
+            marginTop: 2,
+          }}
+        >
+          <span style={{ color: '#4ade80', fontWeight: 600 }}>GPU-Driven</span>
+          <span>
+            {gpuStats.visibleParts.toLocaleString('en-US')}/{gpuStats.instanceCount.toLocaleString('en-US')} vis
+          </span>
+          <span>· {gpuStats.drawCallReductionPct.toFixed(2)}% saved</span>
+          <span>· {gpuStats.fps} fps</span>
+          <span>· {(gpuStats.gpuBufferBytes / (1024 * 1024)).toFixed(2)} MB</span>
+          <span
+            style={{
+              color: gpuStats.memoryStatus === 'critical' ? '#f87171' : gpuStats.memoryStatus === 'warning' ? '#fbbf24' : '#4ade80',
+              fontWeight: 600,
+            }}
+          >
+            · MEM {gpuStats.memoryStatus.toUpperCase()}
+          </span>
+        </span>
+      )}
       {nav && navPrefs && (
         <div className="nav-status-bar" role="group" aria-label="Viewport navigation controls">
           <select

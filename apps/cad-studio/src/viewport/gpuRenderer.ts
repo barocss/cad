@@ -1137,7 +1137,19 @@ export class GpuRenderer implements ViewRenderer {
     // The display's pixel ratio as it is now (it changes with the browser zoom, or on another screen).
     this.updateSilhouettes();
     v.resize(viewportPixelRatio());
+    const gpuDrivenActive = this.meshAssembly.isGpuDrivenActive();
+    const frameStart = gpuDrivenActive ? performance.now() : 0;
+    if (gpuDrivenActive) {
+      this.meshAssembly.prepareGpuDrivenFrame({
+        viewProj: Array.from(camera.viewProjection()),
+        viewportWidth: Math.max(1, w),
+        viewportHeight: Math.max(1, h),
+      });
+    }
     v.render();
+    if (gpuDrivenActive) {
+      this.meshAssembly.recordFrameTiming(performance.now() - frameStart);
+    }
     this.submittedLabelCamera = pmiSvgCameraKey(camera, this.canvas);
     if (this.tally.tracking) this.countFrame();
   }

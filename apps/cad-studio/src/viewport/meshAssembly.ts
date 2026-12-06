@@ -8,12 +8,16 @@ import {
   type Viewer,
 } from '@barocss/gpu/viewer';
 import type { GpuAabb3, GpuDrivenCullCamera } from '@barocss/gpu';
-import type { PartInstance, StudioDoc } from '@barocss/cad-model/doc';
+import { emptyDoc, withNode, type PartInstance, type StudioDoc } from '@barocss/cad-model/doc';
 import { poseMatrix } from './instancePose';
 import { placementOf, rotationSteps, type BodyResult, type Vec3 } from '@barocss/cad-model/engine';
 
 /** Automatically activate GPU-driven indirect batching & culling telemetry above this total instance count. */
 export const GPU_DRIVEN_INSTANCE_THRESHOLD = 250;
+/** Soft memory guard budget (MB) covering JS heap + packed GPU instance/mesh buffers. */
+export const GPU_MEMORY_BUDGET_MB = 512;
+
+export type GpuMemoryGuardStatus = 'ok' | 'warning' | 'critical';
 
 export interface MeshAssemblyGpuDrivenStats {
   readonly active: boolean;
@@ -24,6 +28,12 @@ export interface MeshAssemblyGpuDrivenStats {
   readonly indirectDrawCalls: number;
   readonly drawCallReductionPct: number;
   readonly packedMatrixBytes: number;
+  readonly gpuBufferBytes: number;
+  readonly jsHeapUsedMB: number | null;
+  readonly memoryBudgetMB: number;
+  readonly memoryStatus: GpuMemoryGuardStatus;
+  readonly frameTimeMs: number;
+  readonly fps: number;
   readonly visibleParts: number;
   readonly frustumCulled: number;
   readonly hiZOccluded: number;
@@ -149,7 +159,42 @@ function transformLocalAabb(local: GpuAabb3, m: ArrayLike<number>, offset: numbe
   return [minX, minY, minZ, maxX, maxY, maxZ];
 }
 
-function emptyGpuDrivenStats(instanceCount = 0, batchCount = 0): MeshAssemblyGpuDrivenStats {
+export function computeBatchesBufferBytes(batches: readonly MeshAssemblyBatch[]): number {
+  let bytes = 0;
+  for (const b of batches) {
+    bytes += (b.geometry.positions?.length ?? 0) * 4;
+    bytes += (b.geometry.normals?.length ?? 0) * 4;
+    bytes += (b.geometry.indices?.length ?? 0) * 4;
+    bytes += b.transforms.length * 4;
+    bytes += b.colors.length * 4;
+  }
+  return bytes;
+}
+
+export function evaluateMemoryGuard(
+  gpuBufferBytes: number,
+  memoryBudgetMB = GPU_MEMORY_BUDGET_MB,
+): {
+  readonly gpuBufferBytes: number;
+  readonly jsHeapUsedMB: number | null;
+  readonly memoryBudgetMB: number;
+  readonly memoryStatus: GpuMemoryGuardStatus;
+} {
+  const perfMem = typeof performance !== 'undefined'
+    ? (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory
+    : undefined;
+  const jsHeapUsedMB = perfMem && Number.isFinite(perfMem.usedJSHeapSize)
+    ? Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(1))
+    : null;
+  const gpuMB = gpuBufferBytes / (1024 * 1024);
+  const effectiveMB = (jsHeapUsedMB ?? 0) + gpuMB;
+  const ratio = effectiveMB / Math.max(1, memoryBudgetMB);
+  const memoryStatus: GpuMemoryGuardStatus = ratio >= 0.9 ? 'critical' : ratio >= 0.7 ? 'warning' : 'ok';
+  return { gpuBufferBytes, jsHeapUsedMB, memoryBudgetMB, memoryStatus };
+}
+
+function emptyGpuDrivenStats(instanceCount = 0, batchCount = 0, gpuBufferBytes = 0): MeshAssemblyGpuDrivenStats {
+  const mem = evaluateMemoryGuard(gpuBufferBytes);
   return {
     active: false,
     threshold: GPU_DRIVEN_INSTANCE_THRESHOLD,
@@ -159,6 +204,12 @@ function emptyGpuDrivenStats(instanceCount = 0, batchCount = 0): MeshAssemblyGpu
     indirectDrawCalls: batchCount,
     drawCallReductionPct: instanceCount > 0 ? Number((((instanceCount - batchCount) / instanceCount) * 100).toFixed(2)) : 0,
     packedMatrixBytes: instanceCount * 64,
+    gpuBufferBytes: mem.gpuBufferBytes,
+    jsHeapUsedMB: mem.jsHeapUsedMB,
+    memoryBudgetMB: mem.memoryBudgetMB,
+    memoryStatus: mem.memoryStatus,
+    frameTimeMs: 0,
+    fps: 0,
     visibleParts: instanceCount,
     frustumCulled: 0,
     hiZOccluded: 0,
@@ -186,8 +237,9 @@ export function planMeshAssemblyGpuDriven(
 } {
   const threshold = options?.threshold ?? GPU_DRIVEN_INSTANCE_THRESHOLD;
   const instanceCount = batches.reduce((sum, b) => sum + b.paths.length, 0);
+  const gpuBufferBytes = computeBatchesBufferBytes(batches);
   if (instanceCount < threshold) {
-    return { stats: emptyGpuDrivenStats(instanceCount, batches.length), framePlan: null };
+    return { stats: emptyGpuDrivenStats(instanceCount, batches.length, gpuBufferBytes), framePlan: null };
   }
 
   const renderer = options?.renderer ?? new AssemblySceneRenderer({ enableHiZ: true });
@@ -216,6 +268,7 @@ export function planMeshAssemblyGpuDriven(
   const plan = renderer.setParts(parts);
   if (options?.selected) renderer.setSelection(options.selected);
   const framePlan = options?.camera ? renderer.prepareFrame(options.camera) : null;
+  const mem = evaluateMemoryGuard(gpuBufferBytes);
 
   const stats: MeshAssemblyGpuDrivenStats = framePlan
     ? {
@@ -227,6 +280,12 @@ export function planMeshAssemblyGpuDriven(
         indirectDrawCalls: framePlan.telemetry.indirectDrawCalls,
         drawCallReductionPct: framePlan.telemetry.drawCallReductionPct,
         packedMatrixBytes: plan.packedMatrixBytes,
+        gpuBufferBytes: mem.gpuBufferBytes,
+        jsHeapUsedMB: mem.jsHeapUsedMB,
+        memoryBudgetMB: mem.memoryBudgetMB,
+        memoryStatus: mem.memoryStatus,
+        frameTimeMs: Number(framePlan.telemetry.cullTimeMs.toFixed(2)),
+        fps: framePlan.telemetry.cullTimeMs > 0 ? Math.min(120, Math.round(1000 / Math.max(8, framePlan.telemetry.cullTimeMs))) : 60,
         visibleParts: framePlan.telemetry.visibleParts,
         frustumCulled: framePlan.telemetry.frustumCulled,
         hiZOccluded: framePlan.telemetry.hiZOccluded,
@@ -243,6 +302,12 @@ export function planMeshAssemblyGpuDriven(
         indirectDrawCalls: plan.batchedDrawCalls,
         drawCallReductionPct: plan.drawCallReductionPct,
         packedMatrixBytes: plan.packedMatrixBytes,
+        gpuBufferBytes: mem.gpuBufferBytes,
+        jsHeapUsedMB: mem.jsHeapUsedMB,
+        memoryBudgetMB: mem.memoryBudgetMB,
+        memoryStatus: mem.memoryStatus,
+        frameTimeMs: 0,
+        fps: 60,
         visibleParts: plan.visibleInputParts,
         frustumCulled: 0,
         hiZOccluded: 0,
@@ -260,6 +325,8 @@ export class MeshAssemblyScene {
   private readonly gpuDriven = new AssemblySceneRenderer({ enableHiZ: true });
   private gpuDrivenStats: MeshAssemblyGpuDrivenStats = emptyGpuDrivenStats();
   private lastFramePlan: SceneRenderFramePlan | null = null;
+  private gpuBufferBytes = 0;
+  private smoothedFrameMs = 0;
   bounds: Bounds | null = null;
 
   update(viewer: Viewer, batches: readonly MeshAssemblyBatch[]) {
@@ -275,6 +342,7 @@ export class MeshAssemblyScene {
         material: { color: '#ffffff', opacity: batch.opacity, doubleSided: true }, pickable: true });
       this.draws.set(batch, mesh); this.paths.set(mesh, batch.paths);
     }
+    this.gpuBufferBytes = computeBatchesBufferBytes(batches);
     const planned = planMeshAssemblyGpuDriven(batches, {
       renderer: this.gpuDriven,
       selected: this.selected,
@@ -302,6 +370,9 @@ export class MeshAssemblyScene {
     const plan = this.gpuDriven.prepareFrame(camera);
     this.lastFramePlan = plan;
     const batchPlan = this.gpuDriven.getBatchPlan();
+    const mem = evaluateMemoryGuard(this.gpuBufferBytes);
+    const frameTimeMs = this.smoothedFrameMs > 0 ? Number(this.smoothedFrameMs.toFixed(2)) : Number(plan.telemetry.cullTimeMs.toFixed(2));
+    const fps = frameTimeMs > 0 ? Math.min(120, Math.round(1000 / Math.max(8.33, frameTimeMs))) : 60;
     this.gpuDrivenStats = {
       active: true,
       threshold: GPU_DRIVEN_INSTANCE_THRESHOLD,
@@ -311,6 +382,12 @@ export class MeshAssemblyScene {
       indirectDrawCalls: plan.telemetry.indirectDrawCalls,
       drawCallReductionPct: plan.telemetry.drawCallReductionPct,
       packedMatrixBytes: batchPlan.packedMatrixBytes,
+      gpuBufferBytes: mem.gpuBufferBytes,
+      jsHeapUsedMB: mem.jsHeapUsedMB,
+      memoryBudgetMB: mem.memoryBudgetMB,
+      memoryStatus: mem.memoryStatus,
+      frameTimeMs,
+      fps,
       visibleParts: plan.telemetry.visibleParts,
       frustumCulled: plan.telemetry.frustumCulled,
       hiZOccluded: plan.telemetry.hiZOccluded,
@@ -319,6 +396,14 @@ export class MeshAssemblyScene {
       hiZActive: plan.telemetry.hiZActive,
     };
     return plan;
+  }
+
+  recordFrameTiming(renderMs: number): void {
+    if (!this.gpuDrivenStats.active || !Number.isFinite(renderMs) || renderMs < 0) return;
+    this.smoothedFrameMs = this.smoothedFrameMs === 0 ? renderMs : this.smoothedFrameMs * 0.82 + renderMs * 0.18;
+    const frameTimeMs = Number(this.smoothedFrameMs.toFixed(2));
+    const fps = Math.min(120, Math.round(1000 / Math.max(8.33, frameTimeMs)));
+    this.gpuDrivenStats = { ...this.gpuDrivenStats, frameTimeMs, fps };
   }
 
   getGpuDrivenStats(): MeshAssemblyGpuDrivenStats {
@@ -362,4 +447,69 @@ export class MeshAssemblyScene {
   }
 
   path(mesh: Mesh, index: number | null | undefined) { return this.paths.get(mesh)?.[index ?? 0]; }
+}
+
+const RACK_PALETTE = ['#60a5fa', '#38bdf8', '#818cf8', '#34d399', '#f59e0b', '#94a3b8'] as const;
+
+/**
+ * Constructs a rigid multi-tier mesh-assembly `StudioDoc` with `count` industrial module
+ * occurrences (e.g. 1,200 or 5,000 parts) that routes through the GPU-driven instanced path.
+ */
+export function buildLargeMeshAssemblyDoc(count = 1200): StudioDoc {
+  const n = Math.max(300, Math.floor(count));
+  const w = 18, d = 14, h = 10;
+  const positions = [
+    0, 0, 0, w, 0, 0, w, d, 0, 0, d, 0,
+    0, 0, h, w, 0, h, w, d, h, 0, d, h,
+  ];
+  const indices = [
+    0, 2, 1, 0, 3, 2,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    2, 3, 7, 2, 7, 6,
+    1, 2, 6, 1, 6, 5,
+    3, 0, 4, 3, 4, 7,
+  ];
+  const part = withNode(emptyDoc(), {
+    kind: 'mesh',
+    name: 'DriveModule',
+    unit: 'mm',
+    representation: 'facets',
+    positions,
+    indices,
+  });
+  const bodyKey = Object.keys(part.outputs)[0] ?? 'out_1';
+  const cols = Math.ceil(Math.sqrt(n / 2));
+  const rows = Math.ceil(Math.sqrt(n / 2));
+  const pitchX = 28;
+  const pitchY = 24;
+  const pitchZ = 18;
+  const instances: PartInstance[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const layer = Math.floor(i / (cols * rows));
+    const rem = i % (cols * rows);
+    const r = Math.floor(rem / cols);
+    const c = rem % cols;
+    const color = RACK_PALETTE[(layer * 2 + (c % 3)) % RACK_PALETTE.length];
+    instances[i] = {
+      id: `m_${i}`,
+      name: `Module ${i + 1}`,
+      doc: part,
+      position: [
+        (c - cols * 0.5) * pitchX,
+        (r - rows * 0.5) * pitchY,
+        layer * pitchZ,
+      ],
+      rotation: [0, 0, 0],
+      looks: { [bodyKey]: { color } },
+    };
+  }
+  const rack: PartInstance = {
+    id: 'gpu_factory_rack',
+    name: `${n.toLocaleString('en-US')}-Part Industrial Cell`,
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    doc: { ...emptyDoc(), instances },
+  };
+  return { ...emptyDoc(), instances: [rack] };
 }
