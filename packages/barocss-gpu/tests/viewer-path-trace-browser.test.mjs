@@ -85,15 +85,16 @@ test('path trace G15a finishes, colour map, coat/film, instances, direct shadows
       const left=at(12,12), right=at(21,12); tr.dispose();
       const refused = [];
       for (const options of [{width:0}, {bounces:0}]) { try { await v.createPathTrace(options); } catch(e) { refused.push(e.code); } }
-      v.clipPlane = { normal: [1,0,0], offset: 0 }; try { await v.createPathTrace(); } catch(e) { refused.push(e.code); }
+      v.clipPlane = { normal: [1,0,0], offset: 0 }; const clippedTr = await v.createPathTrace({ width: 16, height: 12, bounces: 2 }); await clippedTr.sample(2); const clippedImg = await clippedTr.capture(false); clippedTr.dispose();
       v.clipPlane = null; m.material = { shader: {expression:'vec3f(1.0)'} }; try { await v.createPathTrace(); } catch(e) { refused.push(e.code); }
-      const sessions = v.pathTraces.size; v.dispose(); return { sums, left, right, refused, sessions, frameSamples, colourMapSamples: image.samples };
+      const sessions = v.pathTraces.size; v.dispose(); return { sums, left, right, refused, sessions, frameSamples, colourMapSamples: image.samples, clippedSamples: clippedImg.samples };
     });
     t.diagnostic(JSON.stringify(result)); assert.ok(result.sums.every(x=>x>0)); assert.ok(new Set(result.sums).size >= 6, 'shared G15a finishes alter transport');
     assert.deepEqual(result.frameSamples, result.sums.map(() => 8), 'each finish capture records eight samples');
     assert.equal(result.colourMapSamples, 4, 'colour map capture records four samples');
+    assert.equal(result.clippedSamples, 2, 'clipped section path trace captures samples cleanly');
     assert.ok(result.left[0]>200 && result.left[1]<10); assert.ok(result.right[1]>200 && result.right[0]<10);
-    assert.deepEqual(result.refused, ['SIZE_INVALID','PATH_TRACE_UNSUPPORTED','PATH_TRACE_UNSUPPORTED','PATH_TRACE_UNSUPPORTED']); assert.equal(result.sessions,0); assert.deepEqual(s.errors,[]);
+    assert.deepEqual(result.refused, ['SIZE_INVALID','PATH_TRACE_UNSUPPORTED','PATH_TRACE_UNSUPPORTED']); assert.equal(result.sessions,0); assert.deepEqual(s.errors,[]);
   } finally { await s.close(); }
 });
 

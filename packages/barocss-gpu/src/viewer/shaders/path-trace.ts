@@ -38,7 +38,12 @@ const dataWGSL = /* wgsl */ `
 struct TraceMaterial { model: mat4x4f, color: vec4f, params: vec4f, finish: vec4f, finishAxis: vec4f, finishOrigin: vec4f, tex: vec4f, pbrMaps: vec4f, normalScale: vec4f }
 struct Attribute { n0: vec4f, n1: vec4f, n2: vec4f, c0: vec4f, c1: vec4f, c2: vec4f, uv01: vec4f, uv2: vec4f }
 struct Light { position: vec4f, direction: vec4f, color: vec4f, cone: vec4f }
-struct Params { eye: vec4f, right: vec4f, up: vec4f, forward: vec4f, sky: vec4f, ground: vec4f, size: vec4u, env: vec4f, upAxis: vec4f }
+struct Params {
+  eye: vec4f, right: vec4f, up: vec4f, forward: vec4f,
+  sky: vec4f, ground: vec4f, size: vec4u, env: vec4f, upAxis: vec4f,
+  clipMeta: vec4u,
+  clipPlanes: array<vec4f, 6>,
+}
 @group(0) @binding(2) var<storage, read> attrs: array<Attribute>;
 @group(0) @binding(3) var<storage, read> materials: array<TraceMaterial>;
 @group(0) @binding(4) var<storage, read_write> accumulation: array<vec4f>;
@@ -47,6 +52,7 @@ struct Params { eye: vec4f, right: vec4f, up: vec4f, forward: vec4f, sky: vec4f,
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
 @group(0) @binding(8) var atlas: texture_2d_array<f32>;
 @group(0) @binding(9) var dataAtlas: texture_2d_array<f32>;
+@group(0) @binding(10) var<storage, read> envCdf: array<f32>;
 var<private> object: TraceMaterial;
 var<private> rng: u32;
 const PI = 3.14159265359;
@@ -105,11 +111,70 @@ fn baseAt(h: Hit) -> vec4f {
   let uv = a.uv01.xy * b.x + a.uv01.zw * b.y + a.uv2.xy * b.z;
   return (a.c0 * b.x + a.c1 * b.y + a.c2 * b.z) * object.color * texel(uv, i32(object.tex.x), u32(object.tex.w));
 }
+fn clippedAway(world: vec3f) -> bool {
+  let count = min(params.clipMeta.x, 6u);
+  for (var i = 0u; i < count; i++) {
+    let pl = params.clipPlanes[i];
+    if (dot(world, pl.xyz) < pl.w) { return true; }
+  }
+  return false;
+}
+struct CapHit { hit: bool, t: f32, normal: vec3f, materialIdx: u32 }
+fn sectionCap(o: vec3f, d: vec3f) -> CapHit {
+  let count = min(params.clipMeta.x, 6u);
+  var out = CapHit(false, INF, vec3f(0.0, 0.0, 1.0), 0u);
+  if (count == 0u) { return out; }
+  var tEnter = 0.0;
+  var tExit = INF;
+  var enterIdx = -1;
+  for (var i = 0u; i < count; i++) {
+    let pl = params.clipPlanes[i];
+    let denom = dot(d, pl.xyz);
+    let dist = dot(o, pl.xyz) - pl.w;
+    if (abs(denom) < 1e-8) {
+      if (dist < 0.0) { return out; }
+    } else {
+      let t = -dist / denom;
+      if (denom > 0.0) {
+        if (t > tEnter) { tEnter = t; enterIdx = i32(i); }
+      } else {
+        tExit = min(tExit, t);
+      }
+    }
+  }
+  if (enterIdx < 0 || tEnter <= 1e-6 || tEnter >= tExit) { return out; }
+  // Parity probe: if the first unclipped surface beyond the kept-region entry is a back face,
+  // the ray entered the kept region inside a solid -> shade the section cap!
+  let probe = closest(o, d, tEnter + 1e-5);
+  if (probe.index != 0xffffffffu) {
+    let tr = tris[probe.index];
+    let rawGn = cross(tr.b - tr.a, tr.c - tr.a);
+    if (dot(rawGn, d) > 0.0) {
+      let pl = params.clipPlanes[u32(enterIdx)];
+      out = CapHit(true, tEnter, -normalize(pl.xyz), u32(attrs[tr.id].n0.w));
+    }
+  }
+  return out;
+}
+fn isoHatchColor(world: vec3f, n: vec3f, base: vec3f) -> vec3f {
+  if (params.clipMeta.y == 0u) { return base; }
+  let frame = basis(n);
+  let u = dot(world, frame[0]);
+  let v = dot(world, frame[1]);
+  let phase = fract((u + v) * 0.35);
+  let stripe = select(1.0, 0.42, phase < 0.16);
+  return mix(base * 0.85, vec3f(0.14, 0.17, 0.22), 1.0 - stripe);
+}
 // Alpha is coverage (stochastic straight-through); transmissive dielectrics also intersect back faces for exit refraction.
 fn surface(o: vec3f, d: vec3f) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
     let h = closest(o, d, minT); if (h.index == 0xffffffffu) { return h; }
+    let world = o + d * h.t;
+    if (clippedAway(world)) {
+      minT = h.t + max(1e-7, abs(h.t) * 2e-7);
+      continue;
+    }
     let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
     let base = baseAt(h); let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
@@ -117,6 +182,54 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
     minT = h.t + max(1e-7, abs(h.t) * 2e-7);
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
+}
+fn misBalance(pdfA: f32, pdfB: f32) -> f32 {
+  let denom = pdfA + pdfB;
+  return select(0.0, pdfA / denom, denom > 1e-12);
+}
+fn cdfLowerBound(start: u32, count: u32, u: f32) -> u32 {
+  var lo = 0u;
+  var hi = count - 1u;
+  while (lo < hi) {
+    let mid = (lo + hi) >> 1u;
+    if (envCdf[start + mid] < u) { lo = mid + 1u; } else { hi = mid; }
+  }
+  return lo;
+}
+struct EnvSample { dir: vec3f, radiance: vec3f, pdf: f32 }
+fn sampleEnvImportance() -> EnvSample {
+  let w = params.clipMeta.z;
+  let h = params.clipMeta.w;
+  if (w == 0u || h == 0u || params.env.x <= 0.0) { return EnvSample(vec3f(0.0, 0.0, 1.0), vec3f(0.0), 0.0); }
+  let u1 = clamp(random(), 0.0, 0.999999);
+  let u2 = clamp(random(), 0.0, 0.999999);
+  let y = cdfLowerBound(4u, h, u1);
+  let rowStart = 4u + h + y * w;
+  let x = cdfLowerBound(rowStart, w, u2);
+  let pRow = select(envCdf[4u + y] - envCdf[4u + y - 1u], envCdf[4u], y == 0u);
+  let pCol = select(envCdf[rowStart + x] - envCdf[rowStart + x - 1u], envCdf[rowStart], x == 0u);
+  let uv = vec2f((f32(x) + 0.5) / f32(w), (f32(y) + 0.5) / f32(h));
+  let phi = (uv.x - 0.5) * 2.0 * PI;
+  let theta = uv.y * PI;
+  let sinT = max(1e-4, sin(theta));
+  let dir = vec3f(sinT * cos(phi), sinT * sin(phi), cos(theta));
+  let pdf = max(0.0, pRow * pCol * f32(w * h) / (2.0 * PI * PI * sinT));
+  let rad = texel(uv, i32(params.env.x), 1u).rgb * params.env.y;
+  return EnvSample(dir, rad, pdf);
+}
+fn envImportancePdf(d: vec3f) -> f32 {
+  let w = params.clipMeta.z;
+  let h = params.clipMeta.w;
+  if (w == 0u || h == 0u || params.env.x <= 0.0) { return 0.0; }
+  let u = atan2(d.y, d.x) / (2.0 * PI) + 0.5;
+  let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
+  let x = min(w - 1u, u32(max(0.0, u * f32(w))));
+  let y = min(h - 1u, u32(max(0.0, v * f32(h))));
+  let rowStart = 4u + h + y * w;
+  let pRow = select(envCdf[4u + y] - envCdf[4u + y - 1u], envCdf[4u], y == 0u);
+  let pCol = select(envCdf[rowStart + x] - envCdf[rowStart + x - 1u], envCdf[rowStart], x == 0u);
+  let sinT = max(1e-4, sin(((f32(y) + 0.5) / f32(h)) * PI));
+  return max(0.0, pRow * pCol * f32(w * h) / (2.0 * PI * PI * sinT));
 }
 fn environment(d: vec3f) -> vec3f {
   if (params.env.x > 0.0) { let uv = vec2f(atan2(d.y, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI); return texel(uv, i32(params.env.x), 1u).rgb * params.env.y; }
@@ -188,9 +301,42 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
     guides[index] = guide;
   }
   var throughput = vec3f(1.0); var radiance = vec3f(0.0); var alpha = 0.0;
+  var lastBrdfPdf = 0.0;
+  var prevWasDelta = true;
   for (var bounce = 0u; bounce < params.size.w; bounce++) {
     let h = surface(o, d);
-    if (h.index == 0xffffffffu) { if (bounce > 0u) { radiance += throughput * environment(d); } break; }
+    let cap = sectionCap(o, d);
+    if (cap.hit && cap.t < h.t) {
+      if (bounce == 0u) { alpha = 1.0; }
+      let capWorld = o + d * cap.t;
+      let capMat = materials[cap.materialIdx];
+      let capColor = isoHatchColor(capWorld, cap.normal, capMat.color.rgb);
+      let capOrigin = capWorld + cap.normal * max(1e-5, length(capWorld) * 1e-6);
+      var capLit = capColor * 0.25 * environment(cap.normal);
+      for (var li = 0u; li < u32(params.env.z); li++) {
+        let light = lights[li];
+        var l = -light.direction.xyz; var dist = INF; var fall = 1.0;
+        if (light.position.w > 0.5) {
+          let to = light.position.xyz - capWorld; dist = length(to); l = to / max(dist, 1e-6); fall = 1.0 / max(dist * dist, 1e-4);
+        }
+        let nol = max(dot(cap.normal, l), 0.0);
+        if (nol > 0.0 && surface(capOrigin, l).t >= dist - 1e-4) {
+          capLit += capColor * light.color.rgb * light.color.w * fall * nol;
+        }
+      }
+      radiance += throughput * capLit;
+      break;
+    }
+    if (h.index == 0xffffffffu) {
+      if (bounce > 0u) {
+        var envMis = 1.0;
+        if (!prevWasDelta && params.clipMeta.z > 0u && params.env.x > 0.0) {
+          envMis = misBalance(lastBrdfPdf, envImportancePdf(d));
+        }
+        radiance += throughput * environment(d) * envMis;
+      }
+      break;
+    }
     if (bounce == 0u) { alpha = 1.0; }
     let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
     let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
@@ -213,6 +359,11 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
     metal = clamp(metal, 0.0, 1.0); let v = -d;
     let epsilon = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
+    // Beer-Lambert volumetric absorption when traversing inside a transmissive dielectric medium.
+    if (transmission > 0.0 && !entering) {
+      let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
+      throughput *= exp(-sigmaA * h.t);
+    }
     if (transmission > 0.0 && random() < transmission) {
       let ior = clamp(object.normalScale.w, 1.0, 2.5);
       let eta = select(ior, 1.0 / ior, entering);
@@ -234,14 +385,15 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
       } else {
         let refr = refract(d, hVec, eta);
         if (dot(refr, refr) < 1e-12) { break; }
-        throughput *= sqrt(clamp(base, vec3f(0.001), vec3f(1.0)));
         o = world - gn * epsilon; d = normalize(refr);
       }
+      prevWasDelta = true;
       if (bounce >= 2u) { let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95); if (random() > survive) { break; } throughput /= survive; }
       continue;
     }
     let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
     let origin = world + gn * epsilon;
+    let w = weights(metal, layer.coat);
     // Central-light next-event estimation, with optional disk-filtered visibility. Preserve the material across traversal.
     let own = object;
     for (var li = 0u; li < u32(params.env.z); li++) {
@@ -261,13 +413,26 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
       if (visible) { object = own; radiance += throughput * brdfLayered(v, l, base, metal, layer.rough * layer.rough, layer, tint) * light.color.rgb * light.color.w * fall * PI; }
       object = own;
     }
-    let w = weights(metal, layer.coat); let pick = random();
+    // HDRI 2D CDF Next-Event Estimation with balance-heuristic MIS against BRDF sampling.
+    if (params.clipMeta.z > 0u && params.env.x > 0.0) {
+      let es = sampleEnvImportance();
+      if (es.pdf > 1e-8 && dot(gn, es.dir) > 0.0 && surface(origin, es.dir).index == 0xffffffffu) {
+        object = own;
+        let brdfPdf = pdf(v, es.dir, layer, w);
+        let misW = misBalance(es.pdf, brdfPdf);
+        radiance += throughput * brdfLayered(v, es.dir, base, metal, layer.rough * layer.rough, layer, tint) * es.radiance * (misW / es.pdf);
+      }
+      object = own;
+    }
+    let pick = random();
     var next: vec3f;
     if (pick < w.x) { let r = sqrt(random()); let phi = random() * 2.0 * PI; next = basis(layer.n) * vec3f(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - r * r))); }
     else if (pick < w.x + w.y) { next = reflect(d, halfSample(layer.n, layer.along, layer.rough * layer.rough, layer.aniso)); }
     else { next = reflect(d, halfSample(layer.coatN, vec3f(0.0), layer.coatRough * layer.coatRough, 0.0)); }
     if (dot(gn, next) <= 0.0) { break; }
     let probability = pdf(v, next, layer, w); if (probability <= 1e-10) { break; }
+    lastBrdfPdf = probability;
+    prevWasDelta = false;
     throughput *= brdfLayered(v, next, base, metal, layer.rough * layer.rough, layer, tint) / probability;
     if (bounce >= 2u) { let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95); if (random() > survive) { break; } throughput /= survive; }
     o = origin; d = normalize(next);
@@ -339,5 +504,20 @@ export const pathTraceDisplayWGSL = outputStructWGSL + outputColorWGSL + /* wgsl
   let composite = encode(rgb) * s.a + bg.rgb * bg.a * (1.0 - s.a);
   var color = vec3f(0.0); if (alpha > 1e-8) { color = grade(composite / alpha, uv, vec2f(size)); }
   textureStore(imageOut, vec2i(id.xy), vec4f(color, alpha));
+}
+`;
+
+// Direct fullscreen-triangle canvas blit shader (zero CPU readback pipelining, #1547).
+export const pathTraceBlitWGSL = /* wgsl */ `
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSampler: sampler;
+struct VsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
+  var positions = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  var uvs = array<vec2f, 3>(vec2f(0.0, 1.0), vec2f(2.0, 1.0), vec2f(0.0, -1.0));
+  return VsOut(vec4f(positions[vid], 0.0, 1.0), uvs[vid]);
+}
+@fragment fn fs(in: VsOut) -> @location(0) vec4f {
+  return textureSample(srcTex, srcSampler, in.uv);
 }
 `;

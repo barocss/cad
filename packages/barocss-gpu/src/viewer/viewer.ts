@@ -1688,7 +1688,7 @@ export class Viewer {
       this.alive();
       if (device !== this.device || this.recovering) throw new ViewerError('DEVICE_LOST', 'Viewer changed device before creating a still');
       this.requireTraceClipping(); this.prepareCamera();
-      const session = await Session.create(device, { meshes: this.meshes, camera: this.camera, environment: this.environment, lights: this.lights, background: this.background, width: this.canvas.width, height: this.canvas.height, clipped: !!this.clip }, options, disposed => { this.pathTraces.delete(disposed); });
+      const session = await Session.create(device, { meshes: this.meshes, camera: this.camera, environment: this.environment, lights: this.lights, background: this.background, width: this.canvas.width, height: this.canvas.height, clipped: !!this.clip, clipPlanes: this.clip?.planes }, options, disposed => { this.pathTraces.delete(disposed); });
       if (this.disposed || this.device !== device || this.recovering) { session.dispose(); throw new ViewerError('DEVICE_LOST', 'Viewer changed device while creating a still'); }
       if (this.manualFiniteClipping()) { session.dispose(); throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing does not support manual finite raster clipping'); }
       this.pathTraces.add(session); return session;
