@@ -100,7 +100,8 @@ export interface ViewAnalysisControls {
   mapUnavailableReason?: string | null;
   mapNote?: string | null;
   mapScope: MapSourceScope;
-  mapHover: number | null;
+  mapHover?: number | null;
+  mapHoverStore?: ValueStore<number | null>;
   setMapHover: StateSetter<number | null>;
   mouldResult: ComponentProps<typeof MouldLegend>['result'];
   mouldSpread: number;
@@ -155,7 +156,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
   const { ortho, sketching, ao, setAo, theme, setTheme, rendering, printing, viewBackend, wheelZoom, sketchReopenCamera, autoScaleSketchOnFirstDimension, sketchAlignmentGuides, quickMeasurement, navigationPreferences, mouseGesturePreferences, fitActiveSketch } = view;
   const aoAvailable = !lineDisplayMode(effectiveDisplayMode), aoActive = aoAvailable && ao;
   const { section, documentSession, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye, sectionExclusion, vertexMove } = sectionState;
-  const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
+  const { analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover = null, mapHoverStore, setMapHover, mouldResult, mouldSpread, setMouldSpread } = analysisState;
   const {
     pickFilter, setPickFilter, cyclePickFilter,
     dragSelectMode = 'box', setDragSelectMode,
@@ -192,7 +193,7 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
             toggles, then the section bar nearest the row. None of it covers the history bar or the timeline.) */}
         <div className="corner-stack">
     {mapLegend ? (
-      <MapLegend map={mapLegend} hover={mapHover} scope={mapScope} note={mapNote} />
+      <MapLegend map={mapLegend} hover={mapHover} hoverStore={mapHoverStore} scope={mapScope} note={mapNote} />
     ) : mapKind === 'thickness' && mapUnavailableReason ? (
       <ThicknessUnavailableLegend scope={mapScope} reason={mapUnavailableReason} />
     ) : null}

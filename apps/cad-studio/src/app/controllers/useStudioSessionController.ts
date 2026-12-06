@@ -107,6 +107,7 @@ import { useVariants } from '../../state/useVariants';
 import { useVertexExtrudeEntry } from '../../state/useVertexExtrudeEntry';
 import { useViewportBodyDetails } from '../../state/useViewportBodyDetails';
 import { finishWork, workEditRefusal, type WorkHistory } from '../../state/workOwnership';
+import { createValueStore } from '../../state/valueStore';
 import { useStudioDomainSlices } from '../../state/store/useStudioSliceAdapters';
 import { useProject } from '../../storage/useProject';
 import { useWorkingVersionComparison } from '../../storage/useWorkingVersionComparison';
@@ -126,7 +127,7 @@ import { sceneSelection } from '../../viewport/sceneSelection';
 import { sewPreviewDirect } from '../../viewport/sewPreviewDirect';
 import { useAnalysisMaps } from '../../viewport/useAnalysisMaps';
 import { useModelAppearance } from '../../viewport/useModelAppearance';
-import { useOwnedScalarHover } from '../../viewport/useOwnedScalarHover';
+import { useOwnedScalarHoverStore } from '../../viewport/useOwnedScalarHoverStore';
 import { usePlacedCandidatePreview } from '../../viewport/usePlacedCandidatePreview';
 import { useRenderPlayback } from '../../viewport/useRenderPlayback';
 import { useSceneDisplayMode } from '../../viewport/useSceneDisplayMode';
@@ -260,7 +261,7 @@ export function useStudioSessionController() {
     lastMs, workerSession, importWorkerRecovery, workerFailure, inPlace, askDiscard,
     parameterEdit, candidateReview, checkpointReview, instanceBodies,
   } = docState;
-  const { selection, pick, instanceSel, directSel, skeletonSel, rowHover, renaming, expanded } = selState;
+  const { selection, pick, instanceSel, directSel, skeletonSel, renaming, expanded } = selState;
   const {
     workspace, leftPanelTab, manufactureTab, domainPackOverrides, invokedDomainPacks, quickFitMode, quickFitPreset,
     rendering, drawing, time, playing, ortho, fov, ao, viewBackend, previewMode,
@@ -280,7 +281,7 @@ export function useStudioSessionController() {
     setWorkerFailure, setInPlace, setAskDiscard, setParameterEdit, setCandidateReview,
     setCheckpointReview, setInstanceBodies, bumpWorkCompletionVersion,
     refs: { docNow, fileNameNow, dirtyNow, markerNow, bodiesRef, inPlaceNow, workerSessionNow, parameterEditNow },
-    setSelection, setPick, setInstanceSel, setDirectSel, setSkeletonSel, setRowHover, setRenaming, setExpanded,
+    setSelection, setPick, setInstanceSel, setDirectSel, setSkeletonSel, setRenaming, setExpanded,
     setWorkspace, setLeftPanelTab, setManufactureTab, setDomainPackOverrides, setInvokedDomainPacks,
     setQuickFitMode, setQuickFitPreset,
     setRendering, setDrawing, setTime, setPlaying, setOrtho, setFov, setAo, setViewBackend,
@@ -2121,7 +2122,9 @@ export function useStudioSessionController() {
   };
   const mapHoverOwner = useMemo(() => (fresh && previewMode === 'analysis' && mapLegend && scalarMaps?.length ? {} : null),
     [doc, evaluated, fresh, previewMode, mapKind, scalarMaps, mapLegend, shownBodies, hiddenBodies, viewBackend, animatedOffsets, dragTransforms, sectionClip, mapScope]);
-  const { hover: mapHover, setHover: setMapHover } = useOwnedScalarHover(mapHoverOwner);
+  const { store: mapHoverStore, setHover: setMapHover } = useOwnedScalarHoverStore(mapHoverOwner);
+  const rowHoverStore = useMemo(() => createValueStore<number | null>(null), []);
+  const setRowHover = rowHoverStore.set;
 
   const groupMoveBlocked = !fresh || busy || !renderGeometryReady || project.opening()
     || (doc.instances ?? []).some(i => !assembly.tableFor(i.id)) || assembly.problems.length
@@ -2198,29 +2201,41 @@ export function useStudioSessionController() {
       : [];
     return lit.length ? [...new Set([...own, ...lit])] : [...own];
   }, [stepsDisp, instanceSel, viewportInstanceSel, instanceBodies]);
-  const modelSelection = sceneSelection({
+  const routeModelPick = useCallback<typeof onPick>((hit, additive) => {
+    if (hit === null && !additive) setSkeletonSel([]);
+    bridge.rememberPick(hit, additive);
+    onPick(hit, additive);
+  }, [setSkeletonSel, bridge, onPick]);
+  const modelSelection = useMemo(() => sceneSelection({
     display: {
       selection: cageInputActive ? emptySel : viewportSelection.selection,
       pickedVertices: modelUnavailable || historyPreviewBodies ? undefined : selection.vertices,
-      hoverBody: shownPreviewBodies ? null : rowHover,
+      hoverBody: null,
       instanceSelection: assembly.draft ? assembly.highlight.instances : steppedSelection,
       instanceFaces: mateFaces ? assembly.highlight.instanceFaces : stepConnVisuals?.instanceFaces.length ? stepConnVisuals.instanceFaces : liveMeasurement.instanceFaces,
       selectOtherPreview: shownPreviewBodies || modelUnavailable ? null : selectOtherHover,
     },
-    actions: { ...picking, onPick: (hit, additive) => { if (hit === null && !additive) setSkeletonSel([]); bridge.rememberPick(hit, additive); onPick(hit, additive); } },
+    actions: { ...picking, onPick: routeModelPick },
     historyPreview: !!historyPreviewBodies,
     draftFace: !heldDraftFace.view ? null : heldDraftFace.view.kind === 'ready' ? { kind: 'ready' } : { kind: 'picking', pick: heldDraftFace.pick },
     shellFace: shellFaceEditor.current ? shellFaceEditor.pick : undefined,
     finishEdge: finishEdgePick, proposedInstances: placedProposal,
     filter: pickFilter, command: { active: !!active, edgeFillet: active?.fillet?.type === 'edge' },
     bandRailsAvailable: !section && !measure && !assembly.draft, meshBoxCrossing,
-  });
+  }), [
+    cageInputActive, viewportSelection.selection, modelUnavailable, historyPreviewBodies, selection.vertices,
+    assembly.draft, assembly.highlight.instances, assembly.highlight.instanceFaces, steppedSelection,
+    mateFaces, stepConnVisuals, liveMeasurement.instanceFaces, shownPreviewBodies, selectOtherHover,
+    picking, routeModelPick, heldDraftFace.view, heldDraftFace.pick, shellFaceEditor.current, shellFaceEditor.pick,
+    finishEdgePick, placedProposal, pickFilter, active, section, measure, meshBoxCrossing,
+  ]);
+  const hoverBodyStore = shownPreviewBodies ? null : rowHoverStore;
 
   const regions = useViewportHoleRegions({ active, editNode, nodes: doc.nodes, bodies, selectedBodies: selection.bodies, rendering, drawing, sketch });
   const routeGizmo = routeEditor.makeGizmo();
   const routeGuideUnderlays = useMemo(() => routeEditor.makeGuides(D, underlaysShown), [routePanelOpen, routeVisualDoc, routeViewDoc, routePhase, routeMove, doc, D, underlaysShown, busy, fresh, marker, active, sketch, rendering, drawing, measure, assembly.draft, cageEd.session, skel.session, ghost]);
   const viewportUnderlays = useMemo(() => (routeGuideUnderlays.length ? [...underlaysShown, ...routeGuideUnderlays] : underlaysShown), [underlaysShown, routeGuideUnderlays]);
-  const selBodies = selectedBodies(selection).map(i => bodies[i]).filter(Boolean);
+  const selBodies = useMemo(() => selectedBodies(selection).map(i => bodies[i]).filter(Boolean), [selection, bodies]);
 
   const edgeInspection = useNativeEdgeInspection({
     source: { doc, evaluated, docGeneration, workerSession, bodies, selection },
@@ -2317,9 +2332,10 @@ export function useStudioSessionController() {
     return out;
   }, [doc.instances, instanceBodies, instanceLooks]);
 
-  const [peekHit, setPeekHit] = useState<HiddenCursorHit | null>(null);
-  useEffect(() => { setPeekHit(null); }, [doc, marker]);
-  useEffect(() => { if (!peekHiddenActive) setPeekHit(null); }, [peekHiddenActive]);
+  const peekHitStore = useMemo(() => createValueStore<HiddenCursorHit | null>(null), []);
+  const setPeekHit = peekHitStore.set;
+  useEffect(() => { setPeekHit(null); }, [doc, marker, setPeekHit]);
+  useEffect(() => { if (!peekHiddenActive) setPeekHit(null); }, [peekHiddenActive, setPeekHit]);
 
   const restoreHiddenTarget = useCallback((hit: HiddenCursorHit) => {
     const current = docNow.current;
@@ -2348,7 +2364,7 @@ export function useStudioSessionController() {
       setToast({ title: plan.title, hint: plan.hint, detail: '' });
     }
     setPeekHit(null);
-  }, [docNow, shownBodies, instanceBodies, sketchSession, commitInstances, setToast]);
+  }, [docNow, shownBodies, instanceBodies, sketchSession, commitInstances, setToast, setPeekHit]);
 
   const restoreHiddenUnderCursor = useCallback(() => {
     const hit = viewport.current?.findHiddenUnderCursor() ?? null;
@@ -3024,6 +3040,12 @@ export function useStudioSessionController() {
 
   const hud = null as ReactNode; // Constructed in App.tsx shell and passed into overlays/dock.
 
+  const handleStepCameraInteract = useCallback(() => {
+    cancelOpenFit();
+    onStepCameraInteract();
+  }, [cancelOpenFit, onStepCameraInteract]);
+  const spacePanProps = useMemo(() => ({ heldRef: spaceHeldRef, usedRef: spaceUsedRef }), []);
+
   return {
     // Store & engine
     engine, viewport, revision, openIntent, layout, chat, setChat,
@@ -3035,7 +3057,7 @@ export function useStudioSessionController() {
     // Selection & UI state
     selection, setSelection, instanceSel, setInstanceSel, directSel, setDirectSel,
     skeletonSel: evaluatedSkeletonSel, setSkeletonSel, skeletonItems, skeletonBounds, pickSkeleton, toggleSkeletonHidden, openSkeletonEditor,
-    rowHover, setRowHover,
+    rowHoverStore, hoverBodyStore, setRowHover,
     renaming, setRenaming, expanded, setExpanded, selBodies,
     rendering, drawing, workspace, setWorkspace, leftPanelTab, setLeftPanelTab, openLeftTab, showLeftTab,
     leftPanelWidth, leftPanelHidden, manufactureTab, selectManufactureTab,
@@ -3045,7 +3067,7 @@ export function useStudioSessionController() {
     viewBackend, setViewBackend, previewMode, choosePreview, clearanceNear, setClearanceNear,
     camOptions, pmiEnabled, setPmiEnabled, isolatedInstances, setIsolatedInstances,
     isolatedBodies, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection, isolationContextMode, setIsolationContextMode,
-    peekHiddenActive, setPeekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget,
+    peekHiddenActive, setPeekHiddenActive, peekHitStore, setPeekHit, hiddenCursorInstances, restoreHiddenTarget,
     restoreHiddenUnderCursor, togglePeekHidden, toggleIsolateSelection,
     docGhostBodies, bodyOpacities, viewportGhost,
     analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, viewAnalysis, mapKind, setMapKind, mouldResult, mouldSpread, setMouldSpread,
@@ -3088,7 +3110,7 @@ export function useStudioSessionController() {
     flatPattern, loadBendTable, setFlatView,
     variants, rebuildStore, parameterActions, drivenState, effectiveParameters, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
     assembly, instanceBodies, sceneInstanceBodies, placedBusy, bearingEditor, instanceEdit, setInstanceEdit, cutEditor, deleteCut, patternEdit,
-    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract: () => { cancelOpenFit(); onStepCameraInteract(); },
+    insertPart, pickInstanceRow, editInstanceRow, stepsShown, openSteps, stepsPanel, stepsDisp, stepConnVisuals, onStepCameraInteract: handleStepCameraInteract,
     nestedPartPanel, faceDiagnosis, groupMoveBlocked, instancePreview, coupledInstanceTransforms, cpuInstanceSection, instGizmo,
     robotMotion, workspaceCloud,
     render, renderGeometryReady, renderShots, play, videoBusy, recordVideo, exportRenderVideo, exportImage,
@@ -3107,7 +3129,7 @@ export function useStudioSessionController() {
     discardDirectCandidateRef, bearingEditScope, ownsEvaluatedSource, nativeVertexReady,
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
     animatedOffsets, bodyColors, hiddenBodies, faceColors, placeSkip,
-    scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHoverOwner, mapHover, setMapHover,
+    scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,
@@ -3122,7 +3144,7 @@ export function useStudioSessionController() {
     pmiReason, pmiSheet, pmiItems, pmiSelected, pickAnnotation,
     modelWheelZoom, quickMeasurement, navigationPreferences, mouseGesturePreferences, repeatShortcutPref,
     navPrefsOpen, setNavPrefsOpen, navPrefsTab, setNavPrefsTab, openPreferencesDialog, spacePanActive,
-    spacePanProps: { heldRef: spaceHeldRef, usedRef: spaceUsedRef },
+    spacePanProps,
     selectSketchTool, toggleSketchConstruction, repeatLastCommand, lastRepeatableTarget, repeatFeedback,
     invokeGestureCommand, gestureSlotAvailability,
     cursorSink, onCursor, freeSketches, innerSteps, pickProfile,

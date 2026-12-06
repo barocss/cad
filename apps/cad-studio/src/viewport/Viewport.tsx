@@ -21,7 +21,7 @@ import type { CurvatureOverlay } from '../app/useEdgeCurvature';
 import type { MarkHandlers } from '../ui/SketchMarks';
 import { viewportRecoveryHost, type ViewportRecoveryNotice } from './viewportRecovery';
 import type { ClearanceDisplay } from './clearanceDisplay';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, forwardRef } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, forwardRef, memo } from 'react';
 import { countRender } from '../devRenders';
 import type { CamDisplay } from './camDisplay';
 import type { OverlayDrawing } from './overlayDrawing';
@@ -405,7 +405,7 @@ function sameInstanceFaces(a: readonly InstanceFace[], b: readonly InstanceFace[
 const NO_BODIES: BodyResult[] = [];
 const NO_DIRECT: DirectDisplay[] = [], NO_DIRECT_SELECTION: string[] = [];
 
-export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sourceProps, ref) {
+export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport(sourceProps, ref) {
   countRender('Viewport');
   const constraintInspection = useStoreValue(sourceProps.constraintInspection ?? NO_CONSTRAINT_INSPECTION);
   const props = usePrintViewport(sourceProps);
@@ -1682,4 +1682,4 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(sour
       {camError && <div className="vp-error" role="alert">{camError}</div>}
     </div>
   );
-});
+}));
