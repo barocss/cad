@@ -902,12 +902,21 @@ export {
 export {
   analyzeShellFeasibility,
   approximateOffsetSurface,
+  buildCurvedSurfaceChamfer,
+  approximateTrimmedOffsetSurface,
+  intersectOffsetFacePair,
   type ShellFaceOffsetReport,
   type ShellReentrantEdgeReport,
   type ShellFeasibilityIssue,
   type ShellFeasibilityReport,
   type ApproximateOffsetOptions,
   type ApproximateOffsetResult,
+  type CurvedSurfaceChamferOptions,
+  type CurvedSurfaceChamferResult,
+  type TrimmedOffsetLoopSample,
+  type TrimmedOffsetSurfaceResult,
+  type OffsetFaceIntersectionOptions,
+  type OffsetFaceIntersectionResult,
 } from './blend/shell-offset-analysis.js';
 export {
   solveGcs2D,

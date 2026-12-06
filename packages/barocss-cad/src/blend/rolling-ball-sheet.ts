@@ -348,11 +348,16 @@ export function sectionOf(st: Station, sA: number, sB: number, r: number, g: num
   return { corners: [T1, T1o, O, T2o, T2], mid, w, c };
 }
 /** A station's shape terms: a conic's weight, or G2's normal curvatures of the faces across its contacts. */
-export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: Station, A: Sheet, B: Sheet, r: number): ShapeAt {
+export function shapeAt(shape: Exclude<SectionShape, { kind: 'circular' }>, st: Station, A: Sheet | null, B: Sheet | null, r: number): ShapeAt {
   if (shape.kind === 'conic') return { kind: 'conic', w: shape.rho / (1 - shape.rho) };
   const a = sub(st.pA, st.c), b = sub(st.pB, st.c), w = Math.cos(Math.acos(Math.max(-1, Math.min(1, dot(unit(a), unit(b))))) / 2), Q = add(st.c, scale(unit(add(a, b)), r / w));
   const across = (T: Point, n: Point) => { const e = sub(Q, T); return unit(sub(e, scale(n, dot(e, n)))); };
-  return { kind: 'g2', tension: shape.tension, kA: normalCurvature(A, st.uvA, unit(a), across(st.pA, unit(a))), kB: normalCurvature(B, st.uvB, unit(b), across(st.pB, unit(b))) };
+  return {
+    kind: 'g2',
+    tension: shape.tension,
+    kA: A ? normalCurvature(A, st.uvA, unit(a), across(st.pA, unit(a))) : 0,
+    kB: B ? normalCurvature(B, st.uvB, unit(b), across(st.pB, unit(b))) : 0,
+  };
 }
 /** The fillet's section curve at t (0 at T2, 1 at T1): the quartic of its poles, or the conic of mid and w. */
 export function sectionAt(s: Section, t: number): Point {

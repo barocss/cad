@@ -10,7 +10,13 @@ import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSur
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { unitSurfaceNormal } from '../brep/setback-audit.js';
-import type { Point, Surface } from '../types.js';
+import {
+  fitSynchronizedIntersectionCurve,
+  intersectPatches,
+  type Patch,
+  type SynchronizedIntersectionCurve,
+} from '../intersect/surface-intersection.js';
+import type { Curve, Point, Surface } from '../types.js';
 
 const NEAR_RADIUS_MM = 0.01;
 const MAX_OFFSET_POLES = 16;
@@ -257,6 +263,24 @@ function faceNormalQuick(face: BrepFace, pt: Point): Point | null {
  * within the kernel's `<= 16` pole budget, returning verified position error, G1 normal deviation,
  * and curvature-fold diagnostics.
  */
+function safeUnitSurfaceNormal(
+  surface: Surface,
+  sense: 'forward' | 'reversed',
+  u: number,
+  v: number,
+): Point | null {
+  try {
+    const n = unitSurfaceNormal(surface, sense, u, v);
+    if (n) return n;
+  } catch { /* exact C0 interior knot (e.g., rational cylinder quadrant): fall back to finite-difference normal */ }
+  const { su, sv } = surfaceD1(surface, u, v);
+  const cr = cross(su, sv);
+  const L = len(cr);
+  if (!(L > 1e-12)) return null;
+  const n = scale(cr, 1 / L);
+  return sense === 'reversed' ? scale(n, -1) : n;
+}
+
 export function approximateOffsetSurface(
   surface: Surface,
   offsetMM: number,
@@ -293,7 +317,7 @@ export function approximateOffsetSurface(
       const bv = bsplineBasisDers(knotsV, deg, nPoles1D, sV, 0);
 
       const p = evaluateSurface(surface, u, v);
-      const n = unitSurfaceNormal(surface, sense, u, v);
+      const n = safeUnitSurfaceNormal(surface, sense, u, v);
       if (!n) throw new BrepError('GEOMETRY', `approximateOffsetSurface: degenerate normal at (${u}, ${v})`);
       const target = add(p, scale(n, offsetMM));
 
@@ -369,13 +393,13 @@ export function approximateOffsetSurface(
       const sV = (j + 0.5) / V;
       const v = v0 + (v1 - v0) * sV;
       const p = evaluateSurface(surface, u, v);
-      const nOrig = unitSurfaceNormal(surface, sense, u, v);
+      const nOrig = safeUnitSurfaceNormal(surface, sense, u, v);
       if (!nOrig) continue;
       const exact = add(p, scale(nOrig, offsetMM));
       const approx = evaluateSurface(outSurface, sU, sV);
       const err = len(sub(approx, exact));
       if (err > maxErrorMM) maxErrorMM = err;
-      const nApprox = unitSurfaceNormal(outSurface, sense, sU, sV);
+      const nApprox = safeUnitSurfaceNormal(outSurface, sense, sU, sV);
       if (nApprox) {
         const ang = Math.acos(Math.max(-1, Math.min(1, dot(nOrig, nApprox)))) * (180 / Math.PI);
         if (ang > maxNormalDevDeg) maxNormalDevDeg = ang;
@@ -393,5 +417,401 @@ export function approximateOffsetSurface(
     maxNormalDevDeg,
     minCurvatureRadiusMM,
     folded,
+  };
+}
+
+// --- Phase 2 (#1545): General curved-surface chamfer & trimmed NURBS shell offset integration ---
+
+export interface CurvedSurfaceChamferOptions {
+  readonly surfaceA: Surface;
+  readonly surfaceB: Surface;
+  readonly spine: Curve;
+  readonly distanceA: number;
+  readonly distanceB?: number;
+  readonly senseA?: 'forward' | 'reversed';
+  readonly senseB?: 'forward' | 'reversed';
+  readonly samples?: number;
+  readonly poleCount?: number;
+  readonly id?: string;
+}
+
+export interface CurvedSurfaceChamferResult {
+  readonly surface: Surface;
+  readonly contactPointsA: readonly Point[];
+  readonly contactPointsB: readonly Point[];
+  readonly maxContactErrorAMM: number;
+  readonly maxContactErrorBMM: number;
+  readonly maxDistanceErrorAMM: number;
+  readonly maxDistanceErrorBMM: number;
+}
+
+export interface TrimmedOffsetLoopSample {
+  readonly loopId: string;
+  readonly uvPoints: readonly (readonly [number, number])[];
+  readonly points3d: readonly Point[];
+  readonly maxBoundaryErrorMM: number;
+}
+
+export interface TrimmedOffsetSurfaceResult extends ApproximateOffsetResult {
+  readonly faceId: string;
+  readonly trimLoops: readonly TrimmedOffsetLoopSample[];
+  readonly maxTrimBoundaryErrorMM: number;
+}
+
+export interface OffsetFaceIntersectionOptions {
+  readonly tol?: number;
+}
+
+export interface OffsetFaceIntersectionResult {
+  readonly chains: readonly SynchronizedIntersectionCurve[];
+  readonly allCertified: boolean;
+  readonly maxDeviationMM: number;
+}
+
+function surfaceD1(surface: Surface, u: number, v: number): { p: Point; su: Point; sv: Point } {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  const hu = 1e-6 * Math.max(1e-6, u1 - u0);
+  const hv = 1e-6 * Math.max(1e-6, v1 - v0);
+  const ua = Math.max(u0, u - hu), ub = Math.min(u1, u + hu);
+  const va = Math.max(v0, v - hv), vb = Math.min(v1, v + hv);
+  const p = evaluateSurface(surface, u, v);
+  const su = scale(sub(evaluateSurface(surface, ub, v), evaluateSurface(surface, ua, v)), 1 / Math.max(1e-12, ub - ua));
+  const sv = scale(sub(evaluateSurface(surface, u, vb), evaluateSurface(surface, u, va)), 1 / Math.max(1e-12, vb - va));
+  return { p, su, sv };
+}
+
+function projectPointOnSurface(surface: Surface, target: Point, hint?: readonly [number, number]): [number, number] {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  let u = hint ? Math.max(u0, Math.min(u1, hint[0])) : 0.5 * (u0 + u1);
+  let v = hint ? Math.max(v0, Math.min(v1, hint[1])) : 0.5 * (v0 + v1);
+  if (!hint) {
+    let bestD2 = Infinity;
+    const G = 9;
+    for (let i = 0; i < G; i++) {
+      const ui = u0 + (u1 - u0) * (i / (G - 1));
+      for (let j = 0; j < G; j++) {
+        const vj = v0 + (v1 - v0) * (j / (G - 1));
+        const d = sub(evaluateSurface(surface, ui, vj), target);
+        const d2 = dot(d, d);
+        if (d2 < bestD2) { bestD2 = d2; u = ui; v = vj; }
+      }
+    }
+  }
+  for (let iter = 0; iter < 24; iter++) {
+    const { p, su, sv } = surfaceD1(surface, u, v);
+    const r = sub(p, target);
+    const g0 = dot(r, su), g1 = dot(r, sv);
+    const a00 = dot(su, su) + 1e-12, a01 = dot(su, sv), a11 = dot(sv, sv) + 1e-12;
+    const det = a00 * a11 - a01 * a01;
+    if (!(Math.abs(det) > 1e-24)) break;
+    const du = -(a11 * g0 - a01 * g1) / det;
+    const dv = -(-a01 * g0 + a00 * g1) / det;
+    const nu = Math.max(u0, Math.min(u1, u + du));
+    const nv = Math.max(v0, Math.min(v1, v + dv));
+    if (Math.hypot(nu - u, nv - v) <= 1e-12 * Math.max(1, u1 - u0, v1 - v0)) { u = nu; v = nv; break; }
+    u = nu; v = nv;
+  }
+  return [u, v];
+}
+
+function solveContactOnSurface(
+  surface: Surface,
+  spinePt: Point,
+  spineTan: Point,
+  dirHint: Point,
+  distMM: number,
+  seedUV?: readonly [number, number],
+): { readonly uv: [number, number]; readonly point: Point } {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  const guess3d = add(spinePt, scale(dirHint, distMM));
+  let [u, v] = projectPointOnSurface(surface, guess3d, seedUV);
+  const d2Target = distMM * distMM;
+  for (let iter = 0; iter < 28; iter++) {
+    const { p, su, sv } = surfaceD1(surface, u, v);
+    const diff = sub(p, spinePt);
+    const f1 = dot(diff, spineTan);
+    const f2 = dot(diff, diff) - d2Target;
+    if (Math.abs(f1) <= 1e-9 && Math.abs(f2) <= 1e-9 * Math.max(1, d2Target)) {
+      return { uv: [u, v], point: p };
+    }
+    const j00 = dot(su, spineTan), j01 = dot(sv, spineTan);
+    const j10 = 2 * dot(diff, su), j11 = 2 * dot(diff, sv);
+    const det = j00 * j11 - j01 * j10;
+    if (!(Math.abs(det) > 1e-20)) break;
+    let du = -(j11 * f1 - j01 * f2) / det;
+    let dv = -(-j10 * f1 + j00 * f2) / det;
+    // Clamp step to 25% of domain per iteration for robustness on strongly curved surfaces.
+    const maxDu = 0.25 * (u1 - u0), maxDv = 0.25 * (v1 - v0);
+    const scaleStep = Math.min(1, maxDu / Math.max(1e-15, Math.abs(du)), maxDv / Math.max(1e-15, Math.abs(dv)));
+    du *= scaleStep; dv *= scaleStep;
+    const nu = Math.max(u0, Math.min(u1, u + du));
+    const nv = Math.max(v0, Math.min(v1, v + dv));
+    if (Math.hypot(nu - u, nv - v) <= 1e-13 * Math.max(1, u1 - u0, v1 - v0)) { u = nu; v = nv; break; }
+    u = nu; v = nv;
+  }
+  return { uv: [u, v], point: evaluateSurface(surface, u, v) };
+}
+
+function fitCubicCurvePoles(points: readonly Point[], nPoles: number): { readonly knots: number[]; readonly poles: Point[] } {
+  const deg = 3;
+  const knots = clampedUniformKnots(nPoles, deg);
+  const M = points.length;
+  const A = new Float64Array(nPoles * nPoles);
+  const rx = new Float64Array(nPoles);
+  const ry = new Float64Array(nPoles);
+  const rz = new Float64Array(nPoles);
+  for (let i = 0; i < M; i++) {
+    const s = M > 1 ? i / (M - 1) : 0;
+    const b = bsplineBasisDers(knots, deg, nPoles, s, 0);
+    const w = (i === 0 || i === M - 1) ? 16 : 1;
+    const pt = points[i];
+    for (let a = 0; a <= deg; a++) {
+      const ia = b.span - deg + a;
+      const wa = w * b.ders[0][a];
+      rx[ia] += wa * pt[0];
+      ry[ia] += wa * pt[1];
+      rz[ia] += wa * pt[2];
+      const off = ia * nPoles;
+      for (let c = 0; c <= deg; c++) {
+        const ic = b.span - deg + c;
+        A[off + ic] += wa * b.ders[0][c];
+      }
+    }
+  }
+  for (let i = 0; i < nPoles; i++) A[i * nPoles + i] += 1e-12;
+  const px = solveSpdSystem(A, rx, nPoles);
+  const py = solveSpdSystem(A, ry, nPoles);
+  const pz = solveSpdSystem(A, rz, nPoles);
+  const poles: Point[] = Array.from({ length: nPoles }, (_, i) => [px[i], py[i], pz[i]] as Point);
+  // Pin endpoints exactly to the first and last solved contact points.
+  poles[0] = points[0];
+  poles[nPoles - 1] = points[M - 1];
+  return { knots, poles };
+}
+
+/**
+ * Construct a ruled NURBS chamfer surface between two general curved surfaces along a shared spine curve
+ * with symmetric or asymmetric chamfer setbacks `(distanceA, distanceB)`.
+ */
+export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions): CurvedSurfaceChamferResult {
+  const { surfaceA, surfaceB, spine, distanceA } = options;
+  const distanceB = options.distanceB ?? distanceA;
+  if (!(distanceA > 0) || !(distanceB > 0) || !Number.isFinite(distanceA) || !Number.isFinite(distanceB)) {
+    throw new BrepError('INPUT', `PARAMETER: chamfer distances must be positive finite numbers (got ${distanceA}, ${distanceB})`);
+  }
+  const senseA = options.senseA ?? 'forward';
+  const senseB = options.senseB ?? 'forward';
+  const nPoles = Math.max(4, Math.min(MAX_OFFSET_POLES, Math.floor(options.poleCount ?? 10)));
+  const M = Math.max(nPoles + 6, Math.floor(options.samples ?? 25));
+  const [t0, t1] = curveDomain(spine);
+  const h = 1e-6 * Math.max(1e-9, t1 - t0);
+
+  const domA = surfaceDomain(surfaceA);
+  const domB = surfaceDomain(surfaceB);
+  const midA = evaluateSurface(surfaceA, 0.5 * (domA.u[0] + domA.u[1]), 0.5 * (domA.v[0] + domA.v[1]));
+  const midB = evaluateSurface(surfaceB, 0.5 * (domB.u[0] + domB.u[1]), 0.5 * (domB.v[0] + domB.v[1]));
+
+  const contactPointsA: Point[] = [];
+  const contactPointsB: Point[] = [];
+  let prevUVA: [number, number] | undefined;
+  let prevUVB: [number, number] | undefined;
+  let maxContactErrorAMM = 0;
+  let maxContactErrorBMM = 0;
+  let maxDistanceErrorAMM = 0;
+  let maxDistanceErrorBMM = 0;
+
+  for (let i = 0; i < M; i++) {
+    const t = t0 + (t1 - t0) * (i / (M - 1));
+    const ta = Math.max(t0, t - h), tb = Math.min(t1, t + h);
+    const spinePt = evaluateCurve(spine, t);
+    const spineTan = unit(sub(evaluateCurve(spine, tb), evaluateCurve(spine, ta)));
+
+    const uvSpineA = projectPointOnSurface(surfaceA, spinePt);
+    const uvSpineB = projectPointOnSurface(surfaceB, spinePt);
+    const nA = safeUnitSurfaceNormal(surfaceA, senseA, uvSpineA[0], uvSpineA[1]);
+    const nB = safeUnitSurfaceNormal(surfaceB, senseB, uvSpineB[0], uvSpineB[1]);
+    if (!nA || !nB) throw new BrepError('GEOMETRY', `buildCurvedSurfaceChamfer: degenerate surface normal along spine at t=${t}`);
+
+    let dirA = unit(cross(nA, spineTan));
+    if (dot(dirA, sub(midA, spinePt)) < 0) dirA = scale(dirA, -1);
+    let dirB = unit(cross(nB, spineTan));
+    if (dot(dirB, sub(midB, spinePt)) < 0) dirB = scale(dirB, -1);
+
+    const cA = solveContactOnSurface(surfaceA, spinePt, spineTan, dirA, distanceA, prevUVA);
+    const cB = solveContactOnSurface(surfaceB, spinePt, spineTan, dirB, distanceB, prevUVB);
+    prevUVA = cA.uv;
+    prevUVB = cB.uv;
+    contactPointsA.push(cA.point);
+    contactPointsB.push(cB.point);
+
+    maxDistanceErrorAMM = Math.max(maxDistanceErrorAMM, Math.abs(len(sub(cA.point, spinePt)) - distanceA));
+    maxDistanceErrorBMM = Math.max(maxDistanceErrorBMM, Math.abs(len(sub(cB.point, spinePt)) - distanceB));
+  }
+
+  const fitA = fitCubicCurvePoles(contactPointsA, nPoles);
+  const fitB = fitCubicCurvePoles(contactPointsB, nPoles);
+  const chamferSurface: Surface = {
+    kind: 'surface',
+    id: options.id ?? `${surfaceA.id}_${surfaceB.id}_chamfer`,
+    degreeU: 1,
+    degreeV: 3,
+    knotsU: [0, 0, 1, 1],
+    knotsV: fitA.knots,
+    controlPoints: [fitA.poles, fitB.poles],
+    weights: [new Array<number>(nPoles).fill(1), new Array<number>(nPoles).fill(1)],
+  };
+  validateSurface(chamferSurface);
+
+  // Measure independent midpoint contact deviation against both parent surfaces.
+  const V = 13;
+  for (let i = 0; i < V; i++) {
+    const s = (i + 0.5) / V;
+    const pA = evaluateSurface(chamferSurface, 0, s);
+    const pB = evaluateSurface(chamferSurface, 1, s);
+    const uvA = projectPointOnSurface(surfaceA, pA);
+    const uvB = projectPointOnSurface(surfaceB, pB);
+    maxContactErrorAMM = Math.max(maxContactErrorAMM, len(sub(evaluateSurface(surfaceA, uvA[0], uvA[1]), pA)));
+    maxContactErrorBMM = Math.max(maxContactErrorBMM, len(sub(evaluateSurface(surfaceB, uvB[0], uvB[1]), pB)));
+  }
+
+  return {
+    surface: chamferSurface,
+    contactPointsA,
+    contactPointsB,
+    maxContactErrorAMM,
+    maxContactErrorBMM,
+    maxDistanceErrorAMM,
+    maxDistanceErrorBMM,
+  };
+}
+
+/**
+ * Approximate a trimmed B-rep NURBS face's offset surface while preserving and certifying
+ * its UV trim loop boundaries on the resulting offset surface.
+ */
+export function approximateTrimmedOffsetSurface(
+  body: Brep,
+  face: BrepFace,
+  offsetMM: number,
+  options: ApproximateOffsetOptions = {},
+): TrimmedOffsetSurfaceResult {
+  if (face.surface.kind !== 'surface') {
+    throw new BrepError('INPUT', `approximateTrimmedOffsetSurface: face '${face.name ?? face.id}' must carry a NURBS surface`);
+  }
+  const baseSurface = face.surface as Surface;
+  const safeId = options.id ?? `${(face.name ?? face.id).replace(/[^a-zA-Z0-9_-]/g, '_')}_offset`;
+  const base = approximateOffsetSurface(baseSurface, offsetMM, {
+    ...options,
+    sense: options.sense ?? face.sense,
+    id: safeId,
+  });
+  const sense = options.sense ?? face.sense;
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(baseSurface);
+  const duSpan = Math.max(1e-12, u1 - u0);
+  const dvSpan = Math.max(1e-12, v1 - v0);
+
+  const loopById = new Map(body.loops.map(l => [l.id, l]));
+  const coedgeById = new Map(body.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+
+  const trimLoops: TrimmedOffsetLoopSample[] = [];
+  let maxTrimBoundaryErrorMM = 0;
+
+  for (const loopId of face.loops) {
+    const loop = loopById.get(loopId);
+    if (!loop) continue;
+    const uvPoints: [number, number][] = [];
+    const points3d: Point[] = [];
+    let maxLoopErr = 0;
+    for (const cid of loop.coedges) {
+      const co = coedgeById.get(cid);
+      const edge = co ? edgeById.get(co.edge) : undefined;
+      if (!co || !edge) continue;
+      const [t0, t1] = curveDomain(edge.curve);
+      const segSamples = 8;
+      for (let k = 0; k < segSamples; k++) {
+        const frac = k / segSamples;
+        const t = co.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+        const pt = evaluateCurve(edge.curve, t);
+        const uv = projectPointOnSurface(baseSurface, pt);
+        const sU = Math.max(0, Math.min(1, (uv[0] - u0) / duSpan));
+        const sV = Math.max(0, Math.min(1, (uv[1] - v0) / dvSpan));
+        const n = safeUnitSurfaceNormal(baseSurface, sense, uv[0], uv[1]);
+        const approxPt = evaluateSurface(base.surface, sU, sV);
+        if (n) {
+          const exactPt = add(evaluateSurface(baseSurface, uv[0], uv[1]), scale(n, offsetMM));
+          const err = len(sub(approxPt, exactPt));
+          if (err > maxLoopErr) maxLoopErr = err;
+        }
+        uvPoints.push([sU, sV]);
+        points3d.push(approxPt);
+      }
+    }
+    if (maxLoopErr > maxTrimBoundaryErrorMM) maxTrimBoundaryErrorMM = maxLoopErr;
+    trimLoops.push({
+      loopId,
+      uvPoints,
+      points3d,
+      maxBoundaryErrorMM: maxLoopErr,
+    });
+  }
+
+  return {
+    ...base,
+    faceId: face.id,
+    trimLoops,
+    maxTrimBoundaryErrorMM,
+  };
+}
+
+function surfaceToPatch(surface: Surface): Patch {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  return {
+    at: ([u, v]) => evaluateSurface(
+      surface,
+      Math.max(u0, Math.min(u1, u)),
+      Math.max(v0, Math.min(v1, v)),
+    ),
+    box: [[u0, v0], [u1, v1]],
+  };
+}
+
+/**
+ * Re-intersect two adjacent offset NURBS surfaces using the synchronized SSI pipeline (#1543),
+ * returning certified 3D + UV pcurve intersection chains for trimmed shell face sewing.
+ */
+export function intersectOffsetFacePair(
+  surfaceA: Surface,
+  surfaceB: Surface,
+  options: OffsetFaceIntersectionOptions = {},
+): OffsetFaceIntersectionResult {
+  const tol = options.tol ?? 1e-3;
+  const patchA = surfaceToPatch(surfaceA);
+  const patchB = surfaceToPatch(surfaceB);
+  // Estimate characteristic surface span for marching step size.
+  const p00 = patchA.at([patchA.box[0][0], patchA.box[0][1]]);
+  const p11 = patchA.at([patchA.box[1][0], patchA.box[1][1]]);
+  const diag = Math.max(1, len(sub(p11, p00)));
+  const step = Math.max(tol * 20, diag / 40);
+  const rawChains = intersectPatches(patchA, patchB, {
+    step,
+    tolerance: tol,
+    adaptiveSeeds: true,
+    adaptiveStep: true,
+  });
+  const chains: SynchronizedIntersectionCurve[] = [];
+  let maxDeviationMM = 0;
+  let allCertified = rawChains.length > 0;
+  for (const chain of rawChains) {
+    if (chain.points.length < 2) continue;
+    const synced = fitSynchronizedIntersectionCurve(chain, patchA, patchB, { tolerance: tol });
+    chains.push(synced);
+    maxDeviationMM = Math.max(maxDeviationMM, synced.certification.maxDeviation);
+    if (!synced.certification.certified) allCertified = false;
+  }
+  return {
+    chains,
+    allCertified: chains.length > 0 && allCertified,
+    maxDeviationMM,
   };
 }

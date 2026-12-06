@@ -86,7 +86,7 @@ test('R10.5 on curved faces (an oblique groove\'s rim, ellipse arcs between a pl
   assert.ok(removed > at(0.6) && removed < at(1.2), `${at(0.6)} < ${removed} < ${at(1.2)}`);
 });
 
-test('R10.5 refusals: a radius point off the edges (SELECTION), radius and radii both (INPUT), one point (INPUT), a chain rolling round an edge at a corner (a box boss\'s foot, CAPABILITY)', () => {
+test('R10.5 refusals & corner-rolling support (#1545): a radius point off the edges (SELECTION), radius and radii both (INPUT), one point (INPUT); variable-radius corner rolling succeeds on a box boss foot', () => {
   const o0 = out(box), edge = at(o0.brep, 0, 10);
   assert.throws(() => out([...box, { id: 'f', kind: 'fillet', target: 'e', edges: [edge], radii: [{ at: [0, 0, 10], radius: 1 }, { at: [40, 1, 10], radius: 2 }] }]), e => e.code === 'SELECTION' && /off the chain|lies on none/.test(e.message));
   assert.throws(() => out([...box, { id: 'f', kind: 'fillet', target: 'e', edges: [edge], radius: 2, radii: [{ at: [0, 0, 10], radius: 1 }, { at: [40, 0, 10], radius: 2 }] }]), e => e.code === 'INPUT' && /radius or radii/.test(e.message));
@@ -94,7 +94,9 @@ test('R10.5 refusals: a radius point off the edges (SELECTION), radius and radii
   const boss = [{ id: 'ps', kind: 'sketch', profile: 'rectangle', min: [-30, -30], max: [30, 30] }, { id: 'p', kind: 'extrude', sketch: 'ps', height: 10 },
     { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [-10, -6], max: [10, 6] }, { id: 'b', kind: 'extrude', sketch: 'bs', height: 15, from: 10 }, { id: 'u', kind: 'union', target: 'p', tool: 'b' }];
   const foot = out(boss).brep.edges.filter(e => /p\.top/.test(e.name) && /b\.side/.test(e.name)).map(e => e.name);
-  assert.throws(() => out([...boss, { id: 'f', kind: 'fillet', target: 'u', edges: foot, radii: [{ at: [-10, -6, 10], radius: 1 }, { at: [10, 6, 10], radius: 2 }] }]), e => e.code === 'CAPABILITY' && /variable-radius fillet where the ball rolls round an edge/.test(e.message));
+  const res = out([...boss, { id: 'f', kind: 'fillet', target: 'u', edges: foot, radii: [{ at: [-10, -6, 10], radius: 1 }, { at: [10, 6, 10], radius: 2 }] }]);
+  const chk = checkBrep(res.brep, { strict: true });
+  assert.ok(chk.valid, chk.issues.join('\n'));
 });
 
 test('D102 the same fillet at any station count (150–400): no sliver at the trimmed end (strict check), the same faces of the body, the same volume to 1e-9 — HEAD left a two-vertex lens at 175, 200 and 350 (1e-4 mm³ off); and the groove\'s two rims (mirror images) filleted 1 the same to 1e-11 of the part (HEAD: 2.8e-3 mm³ apart, a lens on one)', () => {

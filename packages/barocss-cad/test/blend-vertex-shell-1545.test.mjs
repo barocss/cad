@@ -19,6 +19,9 @@ import {
   computeChordWidthStations,
   analyzeShellFeasibility,
   approximateOffsetSurface,
+  buildCurvedSurfaceChamfer,
+  approximateTrimmedOffsetSurface,
+  intersectOffsetFacePair,
   analyticPlane,
 } from '../dist/index.js';
 
@@ -327,4 +330,151 @@ test('#1545 approximateOffsetSurface fits G1-accurate NURBS offset within <=16 p
   // Excessive inward offset exceeding dome apex curvature radius triggers folded=true
   const over = approximateOffsetSurface(dome, -(safe.minCurvatureRadiusMM + 5), { poleCount: 10 });
   assert.equal(over.folded, true);
+});
+
+test('#1545 Phase 2: variable-radius & conic/G2 corner rolling fillets succeed on closed corner loop', () => {
+  // L-prism top perimeter has 6 edges with sharp vertical corners (ball rolls round concave corner).
+  const lPrism = prism([
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [40, 0] },
+    { kind: 'line', start: [40, 15] },
+    { kind: 'line', start: [15, 15] },
+    { kind: 'line', start: [15, 40] },
+    { kind: 'line', start: [0, 40] },
+  ], 15, 'lc');
+  const topEdges = lPrism.edges.filter(e => e.name?.includes('lc.top')).map(e => e.name);
+  assert.equal(topEdges.length, 6);
+
+  // Conic corner-rolling fillet
+  const conicRes = finishBrepEdges(lPrism, topEdges, 2.5, 'fillet', 'fc', {
+    shape: { kind: 'conic', rho: 0.6 },
+  });
+  const conicChk = checkBrep(conicRes, { strict: true });
+  assert.ok(conicChk.valid, conicChk.issues.join('\n'));
+
+  // G2 corner-rolling fillet
+  const g2Res = finishBrepEdges(lPrism, topEdges, 3.0, 'fillet', 'fg2', {
+    shape: { kind: 'g2', tension: 0.5 },
+  });
+  const g2Chk = checkBrep(g2Res, { strict: true });
+  assert.ok(g2Chk.valid, g2Chk.issues.join('\n'));
+
+  // Variable-radius corner-rolling fillet
+  const varRes = finishBrepEdges(lPrism, topEdges, 2.0, 'fillet', 'fvar', {
+    radii: [
+      { at: [0, 0, 15], radius: 1.5 },
+      { at: [40, 15, 15], radius: 2.5 },
+      { at: [15, 40, 15], radius: 1.8 },
+    ],
+  });
+  const varChk = checkBrep(varRes, { strict: true });
+  assert.ok(varChk.valid, varChk.issues.join('\n'));
+});
+
+test('#1545 Phase 2: buildCurvedSurfaceChamfer constructs symmetric & asymmetric ruled NURBS chamfers on curved surfaces', () => {
+  // Curved wavy surface A: z = 1.2 * sin(pi * v) * (u / 20), meeting plane B: x = 0 along spine (0, y, 0) -> (0, y, 0)
+  const n = 4;
+  const knots = [0, 0, 0, 0, 1, 1, 1, 1];
+  const surfA = {
+    kind: 'surface',
+    id: 'curved_top',
+    degreeU: 3,
+    degreeV: 3,
+    knotsU: knots,
+    knotsV: knots,
+    controlPoints: Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => {
+        const u = i / (n - 1), v = j / (n - 1);
+        const z = i === 0 ? 0 : 2.5 * u * Math.sin(Math.PI * v);
+        return [u * 20, v * 20, z];
+      }),
+    ),
+    weights: Array.from({ length: n }, () => new Array(n).fill(1)),
+  };
+  const surfB = {
+    kind: 'surface',
+    id: 'side_wall',
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [0, 0, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [[0, 0, 0], [0, 20, 0]],
+      [[0, 0, -20], [0, 20, -20]],
+    ],
+    weights: [[1, 1], [1, 1]],
+  };
+  const spine = lineCurve('spine_edge', [0, 0, 0], [0, 20, 0]);
+
+  const asym = buildCurvedSurfaceChamfer({
+    surfaceA: surfA,
+    surfaceB: surfB,
+    spine,
+    distanceA: 3.0,
+    distanceB: 5.0,
+    poleCount: 10,
+  });
+  assert.equal(asym.surface.degreeU, 1);
+  assert.equal(asym.surface.degreeV, 3);
+  assert.equal(asym.surface.controlPoints[0].length, 10);
+  assert.ok(asym.maxDistanceErrorAMM < 1e-3, `distanceA error too high: ${asym.maxDistanceErrorAMM}`);
+  assert.ok(asym.maxDistanceErrorBMM < 1e-3, `distanceB error too high: ${asym.maxDistanceErrorBMM}`);
+  assert.ok(asym.maxContactErrorAMM < 5e-3, `contactA error too high: ${asym.maxContactErrorAMM}`);
+  assert.ok(asym.maxContactErrorBMM < 5e-3, `contactB error too high: ${asym.maxContactErrorBMM}`);
+});
+
+test('#1545 Phase 2: approximateTrimmedOffsetSurface & intersectOffsetFacePair certify trimmed offset boundaries and SSI re-intersection', () => {
+  const cyl = brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [{ kind: 'arc', start: [10, 0], center: [0, 0], direction: 'ccw' }],
+      height: 20,
+      tag: 'tc',
+    }),
+    { id: 'tc' },
+  );
+  const sideFace = cyl.faces.find(f => f.name?.includes('side'));
+  assert.ok(sideFace);
+  const trimmed = approximateTrimmedOffsetSurface(cyl, sideFace, -1.5, { poleCount: 16 });
+  assert.equal(trimmed.faceId, sideFace.id);
+  assert.equal(trimmed.folded, false);
+  assert.ok(trimmed.trimLoops.length >= 1);
+  assert.ok(trimmed.maxTrimBoundaryErrorMM < 5e-3, `trim boundary error too high: ${trimmed.maxTrimBoundaryErrorMM}`);
+
+  // Re-intersect two offset NURBS surfaces using synchronized SSI (#1543)
+  const n = 4;
+  const knots = [0, 0, 0, 0, 1, 1, 1, 1];
+  const dome = {
+    kind: 'surface',
+    id: 'dome_a',
+    degreeU: 3,
+    degreeV: 3,
+    knotsU: knots,
+    knotsV: knots,
+    controlPoints: Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => {
+        const u = i / (n - 1), v = j / (n - 1);
+        const z = (i === 1 || i === 2) && (j === 1 || j === 2) ? 6 : 0;
+        return [u * 20, v * 20, z];
+      }),
+    ),
+    weights: Array.from({ length: n }, () => new Array(n).fill(1)),
+  };
+  const offDome = approximateOffsetSurface(dome, -1.0, { poleCount: 8 }).surface;
+  const cutPlane = {
+    kind: 'surface',
+    id: 'cut_b',
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [0, 0, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [[0, 0, 1.0], [0, 20, 1.0]],
+      [[20, 0, 1.0], [20, 20, 1.0]],
+    ],
+    weights: [[1, 1], [1, 1]],
+  };
+  const ssi = intersectOffsetFacePair(offDome, cutPlane, { tol: 1e-3 });
+  assert.ok(ssi.chains.length >= 1);
+  assert.equal(ssi.allCertified, true);
+  assert.ok(ssi.maxDeviationMM <= 1e-3, `SSI deviation exceeded tol: ${ssi.maxDeviationMM}`);
 });
