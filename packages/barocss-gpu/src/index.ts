@@ -352,4 +352,13 @@ export {
   type AdaptiveTessellationOptions,
   type AdaptivePatchTessFactors,
   type AdaptivePatchMesh,
+  computeNurbsMeshletLod,
+  benchmarkLargeAssemblyGpuDrivenLod,
+  type NurbsMeshletPatchInput,
+  type NurbsMeshletLodDecision,
 } from './engine/gpu-driven-rendering.js';
+export {
+  GpuDrivenIndirectController,
+  type IndirectDrawDispatchRecord,
+  type GpuDrivenIndirectFramePlan,
+} from './viewer/gpu-driven-pass.js';
