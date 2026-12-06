@@ -80,3 +80,4 @@ export * from './app/ecadMcadHarnessStress';
 export * from './app/roboticsUrdfIkStress';
 export * from './app/aiCopilotStress';
 export * from './app/reverseEngineeringStress';
+export * from './app/moldDesignStress';

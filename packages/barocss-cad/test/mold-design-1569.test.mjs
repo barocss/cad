@@ -7,6 +7,8 @@ import {
   splitCoreCavityMesh,
   findOptimalPullDirection,
   designMoldCoolingChannels,
+  buildWatertightMoldToolingAssembly,
+  renderMoldCrossSectionSvg,
 } from '../dist/index.js';
 
 /** Builds a closed tapered frustum mesh (drafted box) with outward CCW normals. */
@@ -158,4 +160,32 @@ test('#1569 compensated surface areas match the returned anisotropic meshes', ()
   }
   assert.equal(result.representation, 'surface-preview');
   assert.throws(() => splitCoreCavityMesh(mesh, { shrinkageFactor: -1 }), /shrinkage/);
+});
+
+test('#1569 watertight 4-body B-Rep Core/Cavity/Slider tooling split (<1e-4 mm parting gap) & conformal cooling SVG', () => {
+  const tooling = buildWatertightMoldToolingAssembly({
+    partWidthMM: 86,
+    partDepthMM: 56,
+    partHeightMM: 22,
+    wallThicknessMM: 2.5,
+    bossOuterRadiusMM: 9,
+    throughHoleRadiusMM: 5,
+    undercutPocketWidthMM: 18,
+    undercutPocketHeightMM: 10,
+    resin: 'abs',
+    steelMarginMM: 24,
+    coolingDiameterMM: 8,
+    coolingFlowLPerMin: 5.2,
+  });
+  assert.equal(tooling.allWatertight, true);
+  assert.equal(tooling.brepChecks.part.valid, true);
+  assert.equal(tooling.brepChecks.cavity.valid, true);
+  assert.equal(tooling.brepChecks.core.valid, true);
+  assert.equal(tooling.brepChecks.slider.valid, true);
+  assert.ok(tooling.partingGapMM < 1e-4, `partingGapMM=${tooling.partingGapMM}`);
+  assert.equal(tooling.cooling.isTurbulentFlow, true);
+  assert.equal(tooling.conformalLoops.length, 2);
+  assert.ok(tooling.conformalLoops.every(l => l.interferenceFree));
+  const svg = renderMoldCrossSectionSvg(tooling);
+  assert.ok(svg.startsWith('<svg') && svg.includes('MOLD SPLIT X-Z') && svg.includes('SLIDER +X'));
 });

@@ -41,6 +41,9 @@ const AiCopilotLabPanel = lazy(() =>
 const ReverseEngineeringLabPanel = lazy(() =>
   import('./ReverseEngineeringLabPanel').then(m => ({ default: m.ReverseEngineeringLabPanel })),
 );
+const MoldDesignLabPanel = lazy(() =>
+  import('./MoldDesignLabPanel').then(m => ({ default: m.MoldDesignLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -55,7 +58,8 @@ export type VerificationLabId =
   | 'ecad-mcad-harness'
   | 'robotics-urdf-ik'
   | 'ai-copilot'
-  | 'reverse-engineering';
+  | 'reverse-engineering'
+  | 'mold-design';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -76,6 +80,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK' },
   { id: 'ai-copilot', label: 'AI Parametric Copilot' },
   { id: 'reverse-engineering', label: 'Reverse Eng. Scan' },
+  { id: 'mold-design', label: 'Mold & Die Split' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -171,6 +176,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'reverse-engineering' && (
               <ReverseEngineeringLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'mold-design' && (
+              <MoldDesignLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
