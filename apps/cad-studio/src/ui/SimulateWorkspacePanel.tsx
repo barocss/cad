@@ -7,6 +7,8 @@ import type {
   SimulationLoadDirection,
   SimulationMaterialId,
   SimulationStudyDoc,
+  SimulationTelemetryBindingDoc,
+  SimulationTelemetryProtocol,
   StudioDoc,
 } from '@barocss/cad-model/doc';
 import { defaultSimulationStudy, type BodyResult } from '@barocss/cad-model/engine';
@@ -15,6 +17,10 @@ import {
   buildAutoCantileverStudy,
   type StudioSimulationOutcome,
 } from '../viewport/simulationFea';
+import {
+  buildAutoTelemetryBindings,
+  type StudioDigitalTwinSession,
+} from '../viewport/simulationDigitalTwin';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -24,7 +30,12 @@ export interface SimulateWorkspacePanelProps {
   doc: StudioDoc;
   bodies: readonly BodyResult[];
   selectedFaces: readonly FaceRef[];
+  mode: 'fea' | 'twin';
+  onMode(mode: 'fea' | 'twin'): void;
   outcome: StudioSimulationOutcome | null;
+  digitalTwinSession: StudioDigitalTwinSession | null;
+  twinReplayIndex: number;
+  onTwinReplayIndex(index: number): void;
   overlayEnabled: boolean;
   onOverlayEnabled(enabled: boolean): void;
   onCommitStudy(nextStudy: SimulationStudyDoc): void;
@@ -87,7 +98,12 @@ export function SimulateWorkspacePanel({
   doc,
   bodies,
   selectedFaces,
+  mode,
+  onMode,
   outcome,
+  digitalTwinSession,
+  twinReplayIndex,
+  onTwinReplayIndex,
   overlayEnabled,
   onOverlayEnabled,
   onCommitStudy,
@@ -97,6 +113,9 @@ export function SimulateWorkspacePanel({
   const study: SimulationStudyDoc = doc.simulation ?? defaultSimulationStudy();
   const [draftForceN, setDraftForceN] = useState(250);
   const [draftDirection, setDraftDirection] = useState<SimulationLoadDirection>('-z');
+  const [draftSensorLabel, setDraftSensorLabel] = useState('Bearing Temp');
+  const [draftSensorProtocol, setDraftSensorProtocol] = useState<SimulationTelemetryProtocol>('mqtt');
+  const [draftSensorTopic, setDraftSensorTopic] = useState('factory/cell1/sensor/temp_c');
 
   const picked = faceTargetFromPick(bodies, selectedFaces[0]);
   const matSpec = FEA_MATERIALS[study.material];
@@ -104,11 +123,45 @@ export function SimulateWorkspacePanel({
   const canSolve = bodies.some(b => b.mesh.indices.length > 0)
     && study.fixedFaces.length > 0
     && (study.loads.length > 0 || !!study.gravity);
+  const telemetryBindings = study.telemetryBindings ?? [];
+  const activeTwinFrame = digitalTwinSession
+    ? digitalTwinSession.frames[Math.max(0, Math.min(digitalTwinSession.frames.length - 1, twinReplayIndex))]
+    : null;
 
   const updateStudy = (patch: Partial<SimulationStudyDoc>, autoSolve = false) => {
     const next: SimulationStudyDoc = { ...study, ...patch, version: 1 };
     onCommitStudy(next);
     if (autoSolve) onSolve(next);
+  };
+
+  const addTelemetrySensor = () => {
+    if (!picked || !draftSensorLabel.trim() || !draftSensorTopic.trim()) return;
+    const nextBinding: SimulationTelemetryBindingDoc = {
+      id: `twin-${telemetryBindings.length + 1}-${Date.now().toString(36).slice(-4)}`,
+      label: draftSensorLabel.trim(),
+      protocol: draftSensorProtocol,
+      topic: draftSensorTopic.trim(),
+      unit: '°C',
+      target: picked.target,
+      minValue: 25,
+      maxValue: 95,
+      warningThreshold: 70,
+      criticalThreshold: 84,
+    };
+    updateStudy({ telemetryBindings: [...telemetryBindings, nextBinding] });
+    onOverlayEnabled(true);
+  };
+
+  const removeTelemetrySensor = (id: string) => {
+    updateStudy({ telemetryBindings: telemetryBindings.filter(b => b.id !== id) });
+  };
+
+  const runAutoTwinBind = () => {
+    const auto = buildAutoTelemetryBindings(bodies);
+    if (!auto.length) return;
+    updateStudy({ telemetryBindings: auto });
+    onOverlayEnabled(true);
+    onTwinReplayIndex(12);
   };
 
   const addFixedFace = () => {
@@ -152,14 +205,25 @@ export function SimulateWorkspacePanel({
     onSolve(next);
   };
 
-  const statusBadge = outcome?.ok
-    ? outcome.passesTargetSf ? 'PASS' : 'BELOW TARGET'
-    : canSolve ? 'READY' : 'SETUP';
+  const statusBadge = mode === 'twin'
+    ? activeTwinFrame
+      ? activeTwinFrame.hasAnomaly ? 'ALERT' : 'LIVE'
+      : 'SETUP'
+    : outcome?.ok
+      ? outcome.passesTargetSf ? 'PASS' : 'BELOW TARGET'
+      : canSolve ? 'READY' : 'SETUP';
+
+  const badgeGood = mode === 'twin'
+    ? !!activeTwinFrame && !activeTwinFrame.hasAnomaly
+    : !!outcome?.ok && outcome.passesTargetSf;
+  const badgeWarn = mode === 'twin'
+    ? !!activeTwinFrame?.hasAnomaly
+    : !!outcome?.ok && !outcome.passesTargetSf;
 
   return (
     <aside className="card props" aria-label="Simulate" data-simulate-workspace-panel="true">
       <div className="card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>SIMULATE · STRUCTURAL FEA</span>
+        <span>{mode === 'twin' ? 'SIMULATE · DIGITAL TWIN' : 'SIMULATE · STRUCTURAL FEA'}</span>
         <span
           className="mono"
           data-simulate-status={statusBadge}
@@ -167,18 +231,214 @@ export function SimulateWorkspacePanel({
             fontSize: 10,
             padding: '1px 6px',
             borderRadius: 99,
-            background: outcome?.ok
-              ? outcome.passesTargetSf ? 'rgba(34,197,94,0.18)' : 'rgba(239,68,68,0.2)'
-              : 'rgba(148,163,184,0.16)',
-            color: outcome?.ok
-              ? outcome.passesTargetSf ? '#4ade80' : '#f87171'
-              : '#cbd5e1',
+            background: badgeGood
+              ? 'rgba(34,197,94,0.18)'
+              : badgeWarn
+                ? 'rgba(239,68,68,0.2)'
+                : 'rgba(148,163,184,0.16)',
+            color: badgeGood ? '#4ade80' : badgeWarn ? '#f87171' : '#cbd5e1',
           }}
         >
           {statusBadge}
         </span>
       </div>
 
+      <div role="tablist" aria-label="Simulate mode" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 6, marginBottom: 4 }}>
+        <Button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'fea'}
+          size="xs"
+          variant={mode === 'fea' ? 'secondary' : 'outline'}
+          data-simulate-mode="fea"
+          onClick={() => onMode('fea')}
+        >
+          Structural FEA
+        </Button>
+        <Button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'twin'}
+          size="xs"
+          variant={mode === 'twin' ? 'secondary' : 'outline'}
+          data-simulate-mode="twin"
+          onClick={() => onMode('twin')}
+        >
+          Digital Twin
+        </Button>
+      </div>
+
+      {mode === 'twin' && (
+        <div data-simulate-twin-panel="true">
+          <div className="block" style={{ marginTop: 6 }}>
+            <div className="block-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>B-REP SENSOR BINDING (.bcad)</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-simulate-twin-autobind="true"
+                disabled={!bodies.some(b => b.mesh.indices.length > 0)}
+                onClick={runAutoTwinBind}
+              >
+                Auto-Bind &amp; Stream
+              </Button>
+            </div>
+            <div
+              className="muted small"
+              style={{
+                marginTop: 4,
+                padding: '5px 7px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+              }}
+              data-simulate-picked-face={picked ? picked.target.face : ''}
+            >
+              {picked ? (
+                <>
+                  Picked Face: <span className="mono">{picked.target.face}</span> ({picked.areaMM2.toFixed(1)} mm²)
+                </>
+              ) : (
+                'Click any B-Rep face in the 3D viewport to bind an IoT telemetry sensor.'
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 6, marginTop: 6 }}>
+              <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span>Sensor Label</span>
+                <Input
+                  type="text"
+                  aria-label="Telemetry sensor label"
+                  value={draftSensorLabel}
+                  onChange={e => setDraftSensorLabel(e.target.value)}
+                  onKeyDown={e => e.stopPropagation()}
+                />
+              </label>
+              <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span>Protocol</span>
+                <NativeSelect
+                  className={CONTROL}
+                  aria-label="Telemetry protocol"
+                  value={draftSensorProtocol}
+                  onChange={e => setDraftSensorProtocol(e.target.value as SimulationTelemetryProtocol)}
+                >
+                  <option value="mqtt">MQTT</option>
+                  <option value="opcua">OPC-UA</option>
+                  <option value="websocket">WebSocket</option>
+                </NativeSelect>
+              </label>
+            </div>
+            <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
+              <span>Topic / Node</span>
+              <Input
+                type="text"
+                aria-label="Telemetry topic"
+                value={draftSensorTopic}
+                onChange={e => setDraftSensorTopic(e.target.value)}
+                onKeyDown={e => e.stopPropagation()}
+              />
+            </label>
+            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                data-simulate-twin-add="true"
+                disabled={!picked}
+                onClick={addTelemetrySensor}
+              >
+                + Bind Sensor to Face
+              </Button>
+              {digitalTwinSession && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onOverlayEnabled(!overlayEnabled)}
+                >
+                  {overlayEnabled ? 'Hide 3D Thermal' : 'Show 3D Thermal'}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="block" style={{ marginTop: 8 }}>
+            <div className="block-title">BOUND SENSORS ({telemetryBindings.length})</div>
+            {telemetryBindings.length === 0 && (
+              <div className="muted small">No sensors bound yet. Click Auto-Bind &amp; Stream or pick a face.</div>
+            )}
+            {telemetryBindings.map(b => {
+              const ch = activeTwinFrame?.channels.find(c => c.channelId === b.id);
+              const anc = digitalTwinSession?.anchorResolutions.find(a => a.id === b.id);
+              return (
+                <div key={b.id} className="kv" style={{ alignItems: 'center', marginTop: 4, gap: 4 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 99, background: ch?.colorHex ?? '#38bdf8', display: 'inline-block' }} />
+                    <span>{b.label}</span>
+                    <span className="muted">({b.target.face})</span>
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {ch && (
+                      <span className="mono" style={{ fontSize: 11, color: ch.severity === 'critical' ? '#f87171' : ch.severity === 'warning' ? '#facc15' : '#4ade80' }}>
+                        {ch.value}{ch.unit}
+                      </span>
+                    )}
+                    {anc && <span className="muted mono" style={{ fontSize: 9.5 }}>{anc.strategy}</span>}
+                    <Button type="button" size="xs" variant="ghost" aria-label={`Remove sensor ${b.label}`} onClick={() => removeTelemetrySensor(b.id)}>
+                      ×
+                    </Button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {digitalTwinSession && activeTwinFrame && (
+            <div className="block" style={{ marginTop: 8 }} data-simulate-twin-replay="true">
+              <div className="block-title">TIME-TRAVEL REPLAY &amp; 3D THERMAL MAP</div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                <span className="muted small">Time</span>
+                <input
+                  type="range"
+                  aria-label="Digital twin 3D replay scrubber"
+                  min={0}
+                  max={Math.max(0, digitalTwinSession.frames.length - 1)}
+                  step={1}
+                  value={twinReplayIndex}
+                  onChange={e => onTwinReplayIndex(Number(e.target.value))}
+                  style={{ flex: 1 }}
+                />
+                <span className="mono" style={{ fontSize: 11 }}>{activeTwinFrame.elapsedSec.toFixed(2)} s</span>
+              </label>
+              <div className="kv" style={{ marginTop: 4 }}>
+                <span>Peak Surface Temp</span>
+                <span className="mono" style={{ color: activeTwinFrame.hasAnomaly ? '#f87171' : '#4ade80' }}>
+                  {activeTwinFrame.maxTempC.toFixed(1)} °C · {digitalTwinSession.anomalyCount} alerts
+                </span>
+              </div>
+              <div className="kv">
+                <span>Ring Buffer</span>
+                <span className="mono">{digitalTwinSession.packetsIngested} pkts · TNP v3 anchored</span>
+              </div>
+              <div style={{ marginTop: 6, background: '#0f172a', borderRadius: 4, padding: 6, border: '1px solid rgba(255,255,255,0.14)' }}>
+                <svg viewBox="0 0 300 58" width="100%" height="58" aria-label="Digital twin thermal replay sparkline">
+                  <text x="8" y="10" fill="#cbd5e1" fontFamily="ui-monospace, monospace" fontSize="8.2">
+                    Primary Sensor Thermal History (°C) · 2.0s Duty Cycle
+                  </text>
+                  <polyline fill="none" stroke="#f97316" strokeWidth="1.8" points={digitalTwinSession.sparklinePoints} />
+                  {(() => {
+                    const px = 8 + (twinReplayIndex / Math.max(1, digitalTwinSession.frames.length - 1)) * 284;
+                    return <line x1={px.toFixed(1)} y1="14" x2={px.toFixed(1)} y2="52" stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="3,2" />;
+                  })()}
+                </svg>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'fea' && <>
       <div className="block" style={{ marginTop: 6 }}>
         <div className="block-title">MATERIAL &amp; STUDY (.bcad)</div>
         <label className={FIELD}>
@@ -447,6 +707,7 @@ export function SimulateWorkspacePanel({
           </div>
         )}
       </div>
+      </>}
     </aside>
   );
 }

@@ -111,6 +111,21 @@ export interface SimulationForceLoad {
   direction: SimulationLoadDirection;
 }
 
+export type SimulationTelemetryProtocol = 'mqtt' | 'websocket' | 'opcua';
+
+export interface SimulationTelemetryBindingDoc {
+  id: string;
+  label: string;
+  protocol: SimulationTelemetryProtocol;
+  topic: string;
+  unit: string;
+  target: SimulationFaceTarget;
+  minValue: number;
+  maxValue: number;
+  warningThreshold?: number;
+  criticalThreshold?: number;
+}
+
 export interface SimulationStudyDoc {
   version: 1;
   material: SimulationMaterialId;
@@ -120,6 +135,7 @@ export interface SimulationStudyDoc {
   targetSafetyFactor?: number;
   displayField?: SimulationDisplayField;
   meshDivisions?: number;
+  telemetryBindings?: SimulationTelemetryBindingDoc[];
 }
 
 export interface StudioDoc {

@@ -127,6 +127,10 @@ import { sceneSelection } from '../../viewport/sceneSelection';
 import { sewPreviewDirect } from '../../viewport/sewPreviewDirect';
 import { useAnalysisMaps } from '../../viewport/useAnalysisMaps';
 import { solveStudioSimulation, type StudioSimulationOutcome } from '../../viewport/simulationFea';
+import {
+  buildDigitalTwinReplaySession,
+  buildDigitalTwinThermalScalarMap,
+} from '../../viewport/simulationDigitalTwin';
 import type { SimulationStudyDoc } from '@barocss/cad-model/doc';
 import { useModelAppearance } from '../../viewport/useModelAppearance';
 import { useOwnedScalarHoverStore } from '../../viewport/useOwnedScalarHoverStore';
@@ -1953,8 +1957,10 @@ export function useStudioSessionController() {
   const { scalarMaps: analysisScalarMaps, isoclines, mouldShown, mapLegend: analysisMapLegend, mapUnavailableReason, mapNote, dfmSummary } = useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch,
     previewBodies, viewport, engine, revision, lanes, mouldResult, setMouldResult, mouldSpread, halvesShownRef, viewBackend });
 
+  const [simulationMode, setSimulationMode] = useState<'fea' | 'twin'>('fea');
   const [simulationOutcome, setSimulationOutcome] = useState<StudioSimulationOutcome | null>(null);
   const [simulationOverlayEnabled, setSimulationOverlayEnabled] = useState(true);
+  const [twinReplayIndex, setTwinReplayIndex] = useState(12);
   useEffect(() => {
     setSimulationOutcome(null);
   }, [docGeneration, evaluated]);
@@ -1976,11 +1982,32 @@ export function useStudioSessionController() {
     setSimulationOutcome(null);
   }, []);
 
-  const simulationMapActive = workspace === 'Simulate' && simulationOverlayEnabled && !!simulationOutcome?.ok && !rendering && !drawing && !sketch;
-  const scalarMaps = simulationMapActive && simulationOutcome?.ok ? simulationOutcome.scalarMaps : analysisScalarMaps;
-  const mapLegend = simulationMapActive && simulationOutcome?.ok && viewBackend === 'webgpu'
-    ? simulationOutcome.scalarMaps[0] ?? null
-    : analysisMapLegend;
+  const digitalTwinSession = useMemo(
+    () => (workspace === 'Simulate' && simulationMode === 'twin'
+      ? buildDigitalTwinReplaySession(shownBodies, doc.simulation?.telemetryBindings ?? [])
+      : null),
+    [workspace, simulationMode, shownBodies, doc.simulation?.telemetryBindings],
+  );
+  const digitalTwinScalarMaps = useMemo(
+    () => (digitalTwinSession && simulationOverlayEnabled
+      ? [buildDigitalTwinThermalScalarMap(digitalTwinSession, twinReplayIndex)]
+      : null),
+    [digitalTwinSession, simulationOverlayEnabled, twinReplayIndex],
+  );
+
+  const feaMapActive = workspace === 'Simulate' && simulationMode === 'fea' && simulationOverlayEnabled && !!simulationOutcome?.ok && !rendering && !drawing && !sketch;
+  const twinMapActive = workspace === 'Simulate' && simulationMode === 'twin' && simulationOverlayEnabled && !!digitalTwinScalarMaps?.length && !rendering && !drawing && !sketch;
+  const simulationMapActive = feaMapActive || twinMapActive;
+  const scalarMaps = twinMapActive && digitalTwinScalarMaps
+    ? digitalTwinScalarMaps
+    : feaMapActive && simulationOutcome?.ok
+      ? simulationOutcome.scalarMaps
+      : analysisScalarMaps;
+  const mapLegend = twinMapActive && digitalTwinScalarMaps && viewBackend === 'webgpu'
+    ? digitalTwinScalarMaps[0] ?? null
+    : feaMapActive && simulationOutcome?.ok && viewBackend === 'webgpu'
+      ? simulationOutcome.scalarMaps[0] ?? null
+      : analysisMapLegend;
   const mapScope = mapSourceScope({ shownBodies, sectionBodies, sectionExactShown, gpuSection });
   const instanceLooks = useInstanceLooks(doc, instanceBodies);
   const sectionDisplay = useStudioSectionDisplay({
@@ -3161,7 +3188,9 @@ export function useStudioSessionController() {
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
     animatedOffsets, bodyColors, hiddenBodies, faceColors, placeSkip,
     scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
-    simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled, commitSimulationStudy, runSimulationSolve, clearSimulationResults,
+    simulationMode, setSimulationMode, simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled,
+    digitalTwinSession, twinReplayIndex, setTwinReplayIndex,
+    commitSimulationStudy, runSimulationSolve, clearSimulationResults,
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,
