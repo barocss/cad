@@ -220,8 +220,9 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .shapes .tool { width: 30px; height: 30px; }
 /* The right-hand tools (ui/ToolsTray.tsx): the bar's spacing between them; the rest in More tools, under its button at the right. */
 .tools-tray { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
-.tools-tray > .tool-group-start:not(:first-child) { position: relative; margin-left: 6px; }
-.tools-tray > .tool-group-start:not(:first-child)::before { content: ''; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 1px; background: var(--line); pointer-events: none; }
+.tools-tray > .tool-group-start:not(:first-child) { position: relative; margin-left: 11px; }
+.tools-tray > .tool-group-start:not(:first-child)::before { content: ''; position: absolute; left: -6px; top: 5px; bottom: 5px; width: 1px; background: rgba(255, 255, 255, 0.22); pointer-events: none; }
+:root[data-theme='light'] .tools-tray > .tool-group-start:not(:first-child)::before { background: rgba(0, 0, 0, 0.2); }
 .tools-more .tool-group-start { margin-left: 0; }
 .tools-more .tool-group-start::before { display: none; }
 .tools-more-anchor { position: relative; display: inline-flex; }
@@ -243,6 +244,12 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .tool.off { opacity: 0.4; }
 .tool.tiny { width: 22px; height: 22px; }
 .toolbar { position: absolute; top: 50px; left: calc(12px + var(--strip-w, 0px)); min-width: 44px; box-sizing: border-box; padding: 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; z-index: 2; max-height: calc(100vh - 110px); overflow-y: auto; scrollbar-width: none; }
+.toolbar.sketch-toolbar { min-width: 82px; padding: 6px 5px; align-items: stretch; }
+.sketch-tool-palette { display: flex; flex-direction: column; gap: 7px; }
+.sketch-tool-group { display: flex; flex-direction: column; gap: 3px; }
+.sketch-tool-group + .sketch-tool-group { padding-top: 6px; border-top: 1px solid var(--line-soft); }
+.sketch-tool-group-label { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0 2px; }
+.sketch-tool-grid { display: grid; grid-template-columns: repeat(2, 32px); gap: 3px; justify-content: center; }
 .model-toolbar { width: var(--rail-w); }
 .model-command-rail, .model-commands, .model-command-groups { width: 100%; display: flex; flex-direction: column; gap: 2px; }
 .model-command-groups { border-top: 1px solid var(--line-soft); margin-top: 2px; padding-top: 2px; }
