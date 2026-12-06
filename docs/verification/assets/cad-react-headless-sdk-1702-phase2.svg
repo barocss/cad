@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="656" viewBox="0 0 1200 656" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="656" rx="14" fill="url(#bg)"/>
+
+  <!-- Header -->
+  <text x="36" y="46" fill="#f8fafc" font-size="24" font-weight="700">@barocss/cad-react Phase 2 — Headless SDK Hooks &amp; Tree-Shakeable Build (#1702)</text>
+  <text x="36" y="72" fill="#94a3b8" font-size="14">Complete embeddable CAD SDK: 5 headless hooks + 3 memoized/resilient React components + ESM &amp; .d.ts dist/ artifacts</text>
+
+  <!-- KPI Pills -->
+  <rect x="36" y="90" width="278" height="32" rx="7" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="50" y="111" fill="#86efac" font-size="13.5" font-weight="700">SDK Headless Hooks: 2 → 5 (+3)</text>
+
+  <rect x="328" y="90" width="248" height="32" rx="7" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="342" y="111" fill="#86efac" font-size="13.5" font-weight="700">sideEffects: false (ESM)</text>
+
+  <rect x="590" y="90" width="286" height="32" rx="7" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="604" y="111" fill="#86efac" font-size="13.5" font-weight="700">Full Test Suite: 144 / 144 PASS</text>
+
+  <rect x="890" y="90" width="274" height="32" rx="7" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="904" y="111" fill="#7dd3fc" font-size="13.5" font-weight="700">type-check + test:types + lint: 0</text>
+
+  <!-- 3 New Hook Cards -->
+  <rect x="36" y="140" width="364" height="196" rx="10" fill="#111827" stroke="#22c55e" stroke-width="1.3"/>
+  <text x="54" y="170" fill="#4ade80" font-size="16" font-weight="700">useCadParameters(doc, defs?)</text>
+  <text x="54" y="190" fill="#94a3b8" font-size="12">Parametric slider/input bindings</text>
+  <text x="54" y="218" fill="#e2e8f0" font-size="12.5">• Clamps min/max &amp; rejects NaN/Infinity</text>
+  <text x="54" y="240" fill="#e2e8f0" font-size="12.5">• Tracks dirty state &amp; hasChanges flag</text>
+  <text x="54" y="262" fill="#e2e8f0" font-size="12.5">• Stable set / setMany / reset / resetAll</text>
+  <text x="54" y="294" fill="#86efac" font-size="11.5" font-family="ui-monospace, Menlo, monospace">entries[{ name, value, dirty, unit }]</text>
+  <text x="54" y="314" fill="#64748b" font-size="11.5">Zero boilerplate for parameter UIs</text>
+
+  <rect x="418" y="140" width="364" height="196" rx="10" fill="#111827" stroke="#a855f7" stroke-width="1.3"/>
+  <text x="436" y="170" fill="#c084fc" font-size="16" font-weight="700">useCadSection(options?)</text>
+  <text x="436" y="190" fill="#94a3b8" font-size="12">3D clipping / section plane controller</text>
+  <text x="436" y="218" fill="#e2e8f0" font-size="12.5">• X / Y / Z presets + custom normal</text>
+  <text x="436" y="240" fill="#e2e8f0" font-size="12.5">• Auto-normalizes &amp; guards zero/NaN</text>
+  <text x="436" y="262" fill="#e2e8f0" font-size="12.5">• flip(), toggle(), setOffset(), setCap()</text>
+  <text x="436" y="294" fill="#d8b4fe" font-size="11.5" font-family="ui-monospace, Menlo, monospace">clipPlane: { normal, offset, cap } | null</text>
+  <text x="436" y="314" fill="#64748b" font-size="11.5">Direct drop-in for @barocss/gpu</text>
+
+  <rect x="800" y="140" width="364" height="196" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="818" y="170" fill="#38bdf8" font-size="16" font-weight="700">useCadMeasure(options?)</text>
+  <text x="818" y="190" fill="#94a3b8" font-size="12">Two-point 3D distance measurement</text>
+  <text x="818" y="218" fill="#e2e8f0" font-size="12.5">• pickPoint() alternates A → B → new A</text>
+  <text x="818" y="240" fill="#e2e8f0" font-size="12.5">• Exact distanceMM, deltaMM, midpointMM</text>
+  <text x="818" y="262" fill="#e2e8f0" font-size="12.5">• Live mm / in unit formatting &amp; clear()</text>
+  <text x="818" y="294" fill="#7dd3fc" font-size="11.5" font-family="ui-monospace, Menlo, monospace">result: { distanceMM, formatted, ... }</text>
+  <text x="818" y="314" fill="#64748b" font-size="11.5">Finite 3D coordinate validation built-in</text>
+
+  <!-- Bottom Table: Real dist/ ESM + .d.ts build output -->
+  <rect x="36" y="352" width="1128" height="260" rx="10" fill="#0b1220" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="52" y="378" fill="#f8fafc" font-size="15.5" font-weight="700">Verified Library Build Output (npm run build:library → dist/ ESM + .d.ts)</text>
+  <text x="64" y="404" fill="#94a3b8" font-size="12" font-weight="700">Module</text>
+  <text x="330" y="404" fill="#7dd3fc" font-size="12" font-weight="700">ESM JS</text>
+  <text x="430" y="404" fill="#c4b5fd" font-size="12" font-weight="700">.d.ts</text>
+  <text x="530" y="404" fill="#94a3b8" font-size="12" font-weight="700">Export Role</text>
+  
+    <rect x="52" y="418" width="1096" height="24" rx="4" fill="#0f172a"/>
+    <text x="64" y="434" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="500">sdk.js / .d.ts</text>
+    <text x="330" y="434" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">615 B</text>
+    <text x="430" y="434" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">1.4 KB</text>
+    <text x="530" y="434" fill="#94a3b8" font-size="12.5">Barrel entry (tree-shakeable, sideEffects: false)</text>
+  
+    <rect x="52" y="446" width="1096" height="24" rx="4" fill="#052e16"/>
+    <text x="64" y="462" fill="#86efac" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="700">sdk-controls.js / .d.ts</text>
+    <text x="330" y="462" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">8.9 KB</text>
+    <text x="430" y="462" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">4.1 KB</text>
+    <text x="530" y="462" fill="#bbf7d0" font-size="12.5">NEW: useCadParameters, useCadSection, useCadMeasure</text>
+  
+    <rect x="52" y="474" width="1096" height="24" rx="4" fill="#0f172a"/>
+    <text x="64" y="490" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="500">sdk-hooks.js / .d.ts</text>
+    <text x="330" y="490" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">10.1 KB</text>
+    <text x="430" y="490" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">3.8 KB</text>
+    <text x="530" y="490" fill="#94a3b8" font-size="12.5">useCadDocument (sync + async evaluator), useCadSelection</text>
+  
+    <rect x="52" y="502" width="1096" height="24" rx="4" fill="#0f172a"/>
+    <text x="64" y="518" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="500">sdk-viewport.js / .d.ts</text>
+    <text x="330" y="518" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">8.4 KB</text>
+    <text x="430" y="518" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">2.7 KB</text>
+    <text x="530" y="518" fill="#94a3b8" font-size="12.5">Memoized &lt;CadViewport /&gt; WebGPU 3D display</text>
+  
+    <rect x="52" y="530" width="1096" height="24" rx="4" fill="#0f172a"/>
+    <text x="64" y="546" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="500">sdk-drawing.js / .d.ts</text>
+    <text x="330" y="546" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">11.3 KB</text>
+    <text x="430" y="546" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">4.3 KB</text>
+    <text x="530" y="546" fill="#94a3b8" font-size="12.5">Memoized &lt;CadDrawing /&gt; 2D HLR SVG projection</text>
+  
+    <rect x="52" y="558" width="1096" height="24" rx="4" fill="#0f172a"/>
+    <text x="64" y="574" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, Menlo, monospace" font-weight="500">sdk-error-boundary.js / .d.ts</text>
+    <text x="330" y="574" fill="#7dd3fc" font-size="12.5" font-family="ui-monospace, Menlo, monospace">1.3 KB</text>
+    <text x="430" y="574" fill="#c4b5fd" font-size="12.5" font-family="ui-monospace, Menlo, monospace">1.4 KB</text>
+    <text x="530" y="574" fill="#94a3b8" font-size="12.5">&lt;CadErrorBoundary /&gt; with resetKeys recovery</text>
+  
+
+  <text x="36" y="636" fill="#64748b" font-size="12">Measured from actual packages/barocss-cad-react/dist/ build output · npm test 144/144 PASS · npm run type-check &amp; test:types 0 errors.</text>
+</svg>

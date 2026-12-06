@@ -15,6 +15,26 @@ export type {
   UseCadSelectionResult,
 } from './sdk-hooks.js';
 export {
+  useCadParameters,
+  useCadSection,
+  useCadMeasure,
+} from './sdk-controls.js';
+export type {
+  CadVec3,
+  CadParameterDefinition,
+  CadParameterEntry,
+  UseCadParametersResult,
+  CadSectionAxis,
+  CadClipPlane,
+  UseCadSectionOptions,
+  UseCadSectionResult,
+  CadMeasureUnit,
+  CadMeasurementPoint,
+  CadMeasurementResult,
+  UseCadMeasureOptions,
+  UseCadMeasureResult,
+} from './sdk-controls.js';
+export {
   CadDrawing,
   renderCadDrawingSvg,
   extractDrawingHit,
