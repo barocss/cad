@@ -70,4 +70,5 @@ export * from './app/femCantileverFixtures';
 export * from './app/localVlmReviewFixtures';
 export * from './app/nativePointTangentQueries';
 export * from './app/assemblyKinematicsStress';
+export * from './app/directModelingStress';
 export * from './app/associativeDrawingStress';

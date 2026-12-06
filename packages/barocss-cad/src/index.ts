@@ -1153,12 +1153,16 @@ export {
   deleteFacesAndHeal,
   resizeCylindricalFeature,
   directMoveFaces,
+  directMoveFacesWithAutoReblend,
   type DirectFeatureKind,
   type RecognizedDirectFeature,
   type DirectFeatureRecognitionResult,
   type DeleteFaceHealOptions,
   type DirectMoveFaceSpec,
   type DirectModelingResult,
+  type ReblendBlendRecord,
+  type DirectAutoReblendOptions,
+  type DirectAutoReblendResult,
 } from './features/direct-modeling.js';
 
 export {

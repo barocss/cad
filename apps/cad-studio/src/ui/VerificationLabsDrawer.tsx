@@ -14,12 +14,16 @@ const AssemblyKinematicsLabPanel = lazy(() =>
 const AssociativeDrawingLabPanel = lazy(() =>
   import('./AssociativeDrawingLabPanel').then(m => ({ default: m.AssociativeDrawingLabPanel })),
 );
+const DirectModelingLabPanel = lazy(() =>
+  import('./DirectModelingLabPanel').then(m => ({ default: m.DirectModelingLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
   | 'native-point-tangent'
   | 'assembly-kinematics'
-  | 'associative-drawing';
+  | 'associative-drawing'
+  | 'direct-modeling';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -31,6 +35,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'native-point-tangent', label: 'Native Point & D1' },
   { id: 'assembly-kinematics', label: '3D Kinematics & Sweep' },
   { id: 'associative-drawing', label: 'Associative 2D Drawing' },
+  { id: 'direct-modeling', label: 'Direct Modeling & Heal' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -99,6 +104,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'associative-drawing' && (
               <AssociativeDrawingLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'direct-modeling' && (
+              <DirectModelingLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>

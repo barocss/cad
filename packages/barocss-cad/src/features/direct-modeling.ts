@@ -20,10 +20,11 @@ import {
 import { pointInPolygon, type XY } from '../brep/curved-arrangement.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { finishBrepEdges } from '../blend/edge-finish.js';
 import { transformFaceBrep } from './transform-face.js';
 
 export type DirectFeatureKind =
@@ -49,6 +50,8 @@ export interface RecognizedDirectFeature {
   readonly widthMM?: number;
   readonly angleDeg?: number;
   readonly convexity?: 'convex' | 'concave';
+  /** Surface continuity class for recognized blends ('G1' circular cylinder vs 'G2' curvature-continuous NURBS). */
+  readonly continuity?: 'G1' | 'G2';
 }
 
 export interface DirectFeatureRecognitionResult {
@@ -96,6 +99,41 @@ export interface DirectModelingResult {
   readonly operation: 'delete-face-heal' | 'unblend' | 'resize-cylinder' | 'move-face';
   readonly removedFaceNames: readonly string[];
   readonly modifiedFaceNames: readonly string[];
+  readonly volumeBeforeMM3: number;
+  readonly volumeAfterMM3: number;
+  readonly volumeDeltaMM3: number;
+  readonly check: BrepCheckReport;
+}
+
+export interface ReblendBlendRecord {
+  readonly featureId: string;
+  readonly kind: 'fillet' | 'chamfer';
+  readonly continuity: 'G1' | 'G2';
+  readonly sizeMM: number;
+  readonly supportFaceNames: readonly [string, string];
+  readonly supportNormals: readonly [Point, Point];
+  readonly faceNames: readonly string[];
+  readonly convexity?: 'convex' | 'concave';
+}
+
+export interface DirectAutoReblendOptions {
+  readonly id?: string;
+  /** Override continuity when restoring fillets ('G1' circular vs 'G2' curvature-continuous). */
+  readonly continuityOverride?: 'G1' | 'G2';
+  /** Tension in (0, 1) for G2 rolling-ball fillet restoration (default: 0.5). */
+  readonly g2Tension?: number;
+  /** Optional explicit recognized blend IDs to unblend/reblend; defaults to all blends touching moved faces. */
+  readonly blendFeatureIds?: readonly string[];
+}
+
+export interface DirectAutoReblendResult {
+  readonly brep: Brep;
+  readonly operation: 'move-face-auto-reblend';
+  readonly unblendedBlends: readonly ReblendBlendRecord[];
+  readonly reblendedEdgeNames: readonly string[];
+  readonly restoredContinuities: readonly ('G1' | 'G2' | 'chamfer')[];
+  readonly sharpIntermediateCheck: BrepCheckReport;
+  readonly movedSharpCheck: BrepCheckReport;
   readonly volumeBeforeMM3: number;
   readonly volumeAfterMM3: number;
   readonly volumeDeltaMM3: number;
@@ -354,6 +392,64 @@ function sameCylinderCarrier(
   return distToAxis <= Math.max(1e-4, 10 * tol);
 }
 
+function isStraightLineCurve(curve: Curve, tol = 1e-3): { readonly p0: Point; readonly p1: Point; readonly dir: Point; readonly length: number } | null {
+  const cps = curve.controlPoints;
+  if (cps.length < 2) return null;
+  const p0 = cps[0];
+  const p1 = cps[cps.length - 1];
+  const chord = sub(p1, p0);
+  const length = len(chord);
+  if (length < 1e-6) return null;
+  const dir = scale(chord, 1 / length);
+  for (let i = 1; i < cps.length - 1; i++) {
+    const v = sub(cps[i], p0);
+    const perp = len(cross(v, dir));
+    if (perp > tol) return null;
+  }
+  return { p0, p1, dir, length };
+}
+
+function surfaceNormalNearPoint(face: BrepFace, target: Point): Point | null {
+  if (face.surface.kind !== 'surface') return null;
+  const surf = face.surface;
+  const dom = surfaceDomain(surf);
+  const uMid = 0.5 * (dom.u[0] + dom.u[1]);
+  const vMid = 0.5 * (dom.v[0] + dom.v[1]);
+  const epsU = 1e-3 * (dom.u[1] - dom.u[0]);
+  const epsV = 1e-3 * (dom.v[1] - dom.v[0]);
+  const candidates: readonly [number, number][] = [
+    [dom.u[0] + epsU, vMid],
+    [dom.u[1] - epsU, vMid],
+    [uMid, dom.v[0] + epsV],
+    [uMid, dom.v[1] - epsV],
+    [uMid, vMid],
+  ];
+  let best: readonly [number, number] = candidates[0];
+  let bestDist = Infinity;
+  for (const [u, v] of candidates) {
+    const pt = evaluateSurface(surf, u, v);
+    const d = len(sub(pt, target));
+    if (d < bestDist) {
+      bestDist = d;
+      best = [u, v];
+    }
+  }
+  const d1 = surfaceD1Into(surf);
+  const out = new Float64Array(9);
+  if (!d1(best[0], best[1], out)) return null;
+  const du: Point = [out[3], out[4], out[5]];
+  const dv: Point = [out[6], out[7], out[8]];
+  const nRaw = cross(du, dv);
+  const nLen = len(nRaw);
+  if (nLen < 1e-12) return null;
+  const n = scale(nRaw, 1 / nLen);
+  return face.sense === 'reversed' ? scale(n, -1) : n;
+}
+
+function stableFaceName(f: BrepFace): string {
+  return f.name ?? (f.id.split('/').pop() ?? f.id);
+}
+
 function resolveFaceSelection(
   brep: Brep,
   faceNames: readonly string[],
@@ -365,6 +461,12 @@ function resolveFaceSelection(
     const exact = brep.faces.filter(f => f.name === name || f.id === name);
     if (exact.length > 0) {
       for (const f of exact) selected.add(f.id);
+      continue;
+    }
+    const suffix = name.split('/').pop() ?? name;
+    const bySuffix = brep.faces.filter(f => (f.id.split('/').pop() ?? f.id) === suffix);
+    if (bySuffix.length > 0) {
+      for (const f of bySuffix) selected.add(f.id);
       continue;
     }
     const base = brep.faces.filter(f => (f.name ?? '').split('#')[0] === name);
@@ -475,12 +577,12 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
 
     // Classify: Fillet vs Hole vs Boss
     if (tangentSupports.size >= 2 && sweepRad < Math.PI * 1.05) {
-      const supportNames = [...tangentSupports].map(id => idx.faceById.get(id)!.name ?? id);
+      const supportNames = [...tangentSupports].map(id => stableFaceName(idx.faceById.get(id)!));
       features.push({
         id: `fillet_${filletIdx++}`,
         kind: 'fillet',
         faceIds: group,
-        faceNames: group.map(id => idx.faceById.get(id)!.name ?? id),
+        faceNames: group.map(id => stableFaceName(idx.faceById.get(id)!)),
         supportFaceNames: supportNames,
         axis: g0.a,
         origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
@@ -488,6 +590,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         diameterMM: 2 * g0.r,
         depthMM: extent.span,
         convexity: g0.out === 1 ? 'convex' : 'concave',
+        continuity: 'G1',
       });
       for (const id of group) claimedFaces.add(id);
       continue;
@@ -508,8 +611,8 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         id: `hole_${holeIdx++}`,
         kind: isBlind ? 'blind-hole' : 'through-hole',
         faceIds: holeFaces,
-        faceNames: holeFaces.map(id => idx.faceById.get(id)!.name ?? id),
-        supportFaceNames: hostFaces.map(h => h.face.name ?? h.face.id),
+        faceNames: holeFaces.map(id => stableFaceName(idx.faceById.get(id)!)),
+        supportFaceNames: hostFaces.map(h => stableFaceName(h.face)),
         axis: g0.a,
         origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
         radiusMM: g0.r,
@@ -532,8 +635,8 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
           id: `boss_${bossIdx++}`,
           kind: 'boss',
           faceIds: bossFaces,
-          faceNames: bossFaces.map(id => idx.faceById.get(id)!.name ?? id),
-          supportFaceNames: hostFaces.map(h => h.face.name ?? h.face.id),
+          faceNames: bossFaces.map(id => stableFaceName(idx.faceById.get(id)!)),
+          supportFaceNames: hostFaces.map(h => stableFaceName(h.face)),
           axis: g0.a,
           origin: add(g0.c, scale(g0.a, 0.5 * (extent.minZ + extent.maxZ))),
           radiusMM: g0.r,
@@ -543,6 +646,139 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         });
       }
     }
+  }
+
+  // A2. Recognize G2 / General NURBS Edge Fillet Strips (1..N connected 4-sided NURBS blend patches
+  //     bridging two non-parallel planar support faces with tangent straight longitudinal edges).
+  interface NurbsBlendPatch {
+    readonly faceId: string;
+    readonly supPairKey: string;
+    readonly supAId: string;
+    readonly supBId: string;
+    readonly lineDir: Point;
+    readonly midA: Point;
+    readonly midB: Point;
+    readonly spanLength: number;
+    readonly convexity: 'convex' | 'concave';
+  }
+  const nurbsPatchByFace = new Map<string, NurbsBlendPatch>();
+  for (const f of brep.faces) {
+    if (claimedFaces.has(f.id) || f.loops.length !== 1) continue;
+    const g = idx.faceGeo.get(f.id);
+    if (g && g.kind !== 'other') continue;
+    const outer = idx.loopById.get(f.loops[0])!;
+    if (outer.coedges.length !== 4) continue;
+
+    const adj = outer.coedges.map(cid => {
+      const co = idx.coedgeById.get(cid)!;
+      if (!co.twin) return null;
+      const tw = idx.coedgeById.get(co.twin)!;
+      const nbFace = idx.faceById.get(idx.loopById.get(tw.loop)!.face)!;
+      const ed = idx.edgeById.get(co.edge)!;
+      return { co, nbFace, ed, nbGeo: idx.faceGeo.get(nbFace.id) };
+    });
+    if (adj.some(a => !a)) continue;
+
+    for (const [s0, s1] of [[0, 2], [1, 3]] as const) {
+      const a0 = adj[s0]!;
+      const a1 = adj[s1]!;
+      if (a0.nbFace.id === a1.nbFace.id) continue;
+      if (a0.nbGeo?.kind !== 'plane' || a1.nbGeo?.kind !== 'plane') continue;
+      const crossN = cross(a0.nbGeo.n, a1.nbGeo.n);
+      if (len(crossN) < 1e-4) continue;
+      const lineDir = unit(crossN);
+
+      const st0 = isStraightLineCurve(a0.ed.curve, Math.max(1e-3, 10 * idx.tol));
+      const st1 = isStraightLineCurve(a1.ed.curve, Math.max(1e-3, 10 * idx.tol));
+      if (!st0 || !st1) continue;
+      if (Math.abs(dot(st0.dir, lineDir)) < 0.98 || Math.abs(dot(st1.dir, lineDir)) < 0.98) continue;
+
+      const mid0 = scale(add(st0.p0, st0.p1), 0.5);
+      const mid1 = scale(add(st1.p0, st1.p1), 0.5);
+      const nBlend0 = surfaceNormalNearPoint(f, mid0);
+      const nBlend1 = surfaceNormalNearPoint(f, mid1);
+      if (!nBlend0 || !nBlend1) continue;
+      if (dot(nBlend0, a0.nbGeo.n) < 0.90 || dot(nBlend1, a1.nbGeo.n) < 0.90) continue;
+
+      const sortedSups = [a0.nbFace.id, a1.nbFace.id].sort();
+      const supPairKey = `${sortedSups[0]}::${sortedSups[1]}`;
+      // Determine convexity: compare blend center vs sharp intersection line along (nA + nB)
+      const sharpPt = intersectThreePlanes(a0.nbGeo, a1.nbGeo, { o: mid0, n: lineDir });
+      if (!sharpPt) continue;
+      const midChord = scale(add(mid0, mid1), 0.5);
+      const toMid = sub(midChord, sharpPt);
+      const avgN = add(a0.nbGeo.n, a1.nbGeo.n);
+      const convexity: 'convex' | 'concave' = dot(toMid, avgN) < 0 ? 'convex' : 'concave';
+
+      nurbsPatchByFace.set(f.id, {
+        faceId: f.id,
+        supPairKey,
+        supAId: sortedSups[0],
+        supBId: sortedSups[1],
+        lineDir,
+        midA: sortedSups[0] === a0.nbFace.id ? mid0 : mid1,
+        midB: sortedSups[0] === a0.nbFace.id ? mid1 : mid0,
+        spanLength: 0.5 * (st0.length + st1.length),
+        convexity,
+      });
+      break;
+    }
+  }
+
+  const visitedNurbs = new Set<string>();
+  for (const [startId, startPatch] of nurbsPatchByFace) {
+    if (visitedNurbs.has(startId)) continue;
+    const component: NurbsBlendPatch[] = [];
+    const queue = [startId];
+    visitedNurbs.add(startId);
+    while (queue.length > 0) {
+      const curId = queue.shift()!;
+      const curPatch = nurbsPatchByFace.get(curId)!;
+      component.push(curPatch);
+      for (const nbId of idx.faceNeighbors.get(curId) ?? []) {
+        if (visitedNurbs.has(nbId)) continue;
+        const nbPatch = nurbsPatchByFace.get(nbId);
+        if (nbPatch && nbPatch.supPairKey === startPatch.supPairKey) {
+          visitedNurbs.add(nbId);
+          queue.push(nbId);
+        }
+      }
+    }
+
+    const pA = idx.faceGeo.get(startPatch.supAId) as Extract<FaceGeometry, { kind: 'plane' }>;
+    const pB = idx.faceGeo.get(startPatch.supBId) as Extract<FaceGeometry, { kind: 'plane' }>;
+    const sharpPt = intersectThreePlanes(pA, pB, { o: startPatch.midA, n: startPatch.lineDir });
+    const dA = sharpPt ? len(sub(startPatch.midA, sharpPt)) : 0;
+    const dB = sharpPt ? len(sub(startPatch.midB, sharpPt)) : 0;
+    const dihedralNormalRad = Math.acos(Math.max(-1, Math.min(1, dot(pA.n, pB.n))));
+    const tanHalf = Math.tan(0.5 * dihedralNormalRad);
+    const estRadiusMM = tanHalf > 1e-4 ? (0.5 * (dA + dB)) / tanHalf : 0.5 * (dA + dB);
+    const totalLengthMM = component.reduce((s, p) => s + p.spanLength, 0);
+    const avgOrigin: Point = [
+      component.reduce((s, p) => s + 0.5 * (p.midA[0] + p.midB[0]), 0) / component.length,
+      component.reduce((s, p) => s + 0.5 * (p.midA[1] + p.midB[1]), 0) / component.length,
+      component.reduce((s, p) => s + 0.5 * (p.midA[2] + p.midB[2]), 0) / component.length,
+    ];
+    const compIds = component.map(p => p.faceId);
+    for (const id of compIds) claimedFaces.add(id);
+
+    features.push({
+      id: `fillet_${filletIdx++}`,
+      kind: 'fillet',
+      faceIds: compIds,
+      faceNames: compIds.map(id => stableFaceName(idx.faceById.get(id)!)),
+      supportFaceNames: [
+        stableFaceName(idx.faceById.get(startPatch.supAId)!),
+        stableFaceName(idx.faceById.get(startPatch.supBId)!),
+      ],
+      axis: startPatch.lineDir,
+      origin: avgOrigin,
+      radiusMM: estRadiusMM,
+      diameterMM: 2 * estRadiusMM,
+      depthMM: totalLengthMM,
+      convexity: startPatch.convexity,
+      continuity: 'G2',
+    });
   }
 
   // B. Recognize Edge Chamfers (narrow planar bevels bridging two non-parallel planar supports)
@@ -594,8 +830,8 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         id: `chamfer_${chamferIdx++}`,
         kind: 'chamfer',
         faceIds: [f.id],
-        faceNames: [f.name ?? f.id],
-        supportFaceNames: [adjFaces[s0].face.name ?? adjFaces[s0].face.id, adjFaces[s1].face.name ?? adjFaces[s1].face.id],
+        faceNames: [stableFaceName(f)],
+        supportFaceNames: [stableFaceName(adjFaces[s0].face), stableFaceName(adjFaces[s1].face)],
         widthMM,
         depthMM: lengthMM,
         angleDeg: angA,
@@ -605,7 +841,15 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     }
   }
 
-  // C. Recognize Planar Pockets (floor face bounded by concave vertical walls meeting an inner loop on a host plane)
+  // C. Recognize Planar Pockets (floor face bounded by concave vertical walls — directly or via concave floor fillets —
+  //    meeting an inner loop on a host plane)
+  const filletByFaceId = new Map<string, RecognizedDirectFeature>();
+  for (const feat of features) {
+    if (feat.kind === 'fillet' && feat.convexity === 'concave') {
+      for (const fid of feat.faceIds) filletByFaceId.set(fid, feat);
+    }
+  }
+
   for (const f of brep.faces) {
     if (claimedFaces.has(f.id) || f.loops.length !== 1) continue;
     const g = idx.faceGeo.get(f.id);
@@ -614,6 +858,7 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     if (outer.coedges.length < 3) continue;
 
     const wallIds: string[] = [];
+    const wallSeen = new Set<string>();
     const hostIds = new Set<string>();
     let allWallsConcavePerp = true;
     let avgDepth = 0;
@@ -622,38 +867,58 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
       const co = idx.coedgeById.get(cid)!;
       if (!co.twin) { allWallsConcavePerp = false; break; }
       const tw = idx.coedgeById.get(co.twin)!;
-      const wallFace = idx.faceById.get(idx.loopById.get(tw.loop)!.face)!;
+      let wallFace = idx.faceById.get(idx.loopById.get(tw.loop)!.face)!;
+      let viaConcaveFillet = false;
+
+      // If floor meets a concave floor fillet, trace across the fillet to its vertical wall support face
+      const floorFillet = filletByFaceId.get(wallFace.id);
+      if (floorFillet) {
+        const floorName = stableFaceName(f);
+        const otherSupName = floorFillet.supportFaceNames.find(n => n !== floorName && n !== f.id);
+        const resolvedWall = otherSupName
+          ? brep.faces.find(cand => cand.name === otherSupName || cand.id === otherSupName || stableFaceName(cand) === otherSupName)
+          : undefined;
+        if (!resolvedWall) { allWallsConcavePerp = false; break; }
+        wallFace = resolvedWall;
+        viaConcaveFillet = true;
+      }
+
       if (claimedFaces.has(wallFace.id)) { allWallsConcavePerp = false; break; }
       const wg = idx.faceGeo.get(wallFace.id);
       if (!wg || wg.kind !== 'plane' || Math.abs(dot(g.n, wg.n)) > 0.1) { allWallsConcavePerp = false; break; }
 
-      // Verify concave dihedral edge: dot(cross(n_floor, tangent), n_wall) > 0
-      const ed = idx.edgeById.get(co.edge)!;
-      const [t0, t1] = curveDomain(ed.curve);
-      const p0 = evaluateCurve(ed.curve, t0);
-      const p1 = evaluateCurve(ed.curve, t1);
-      const tan = unit(co.sense === 'forward' ? sub(p1, p0) : sub(p0, p1));
-      if (dot(cross(g.n, tan), wg.n) <= 0.1) { allWallsConcavePerp = false; break; }
+      // Verify concave dihedral edge (when meeting directly; fillets already verified concave)
+      if (!viaConcaveFillet) {
+        const ed = idx.edgeById.get(co.edge)!;
+        const [t0, t1] = curveDomain(ed.curve);
+        const p0 = evaluateCurve(ed.curve, t0);
+        const p1 = evaluateCurve(ed.curve, t1);
+        const tan = unit(co.sense === 'forward' ? sub(p1, p0) : sub(p0, p1));
+        if (dot(cross(g.n, tan), wg.n) <= 0.1) { allWallsConcavePerp = false; break; }
+      }
 
-      wallIds.push(wallFace.id);
-      // Find top host face sharing an inner loop with this wall
-      let wallDepth = 0;
-      for (const wlid of wallFace.loops) {
-        for (const wcid of idx.loopById.get(wlid)!.coedges) {
-          const wco = idx.coedgeById.get(wcid)!;
-          if (!wco.twin) continue;
-          const wtw = idx.coedgeById.get(wco.twin)!;
-          const nbLoop = idx.loopById.get(wtw.loop)!;
-          if (nbLoop.kind === 'inner') {
-            hostIds.add(nbLoop.face);
-            const hGeo = idx.faceGeo.get(nbLoop.face);
-            if (hGeo && hGeo.kind === 'plane') {
-              wallDepth = Math.abs(dot(sub(hGeo.o, g.o), g.n));
+      if (!wallSeen.has(wallFace.id)) {
+        wallSeen.add(wallFace.id);
+        wallIds.push(wallFace.id);
+        // Find top host face sharing an inner loop with this wall
+        let wallDepth = 0;
+        for (const wlid of wallFace.loops) {
+          for (const wcid of idx.loopById.get(wlid)!.coedges) {
+            const wco = idx.coedgeById.get(wcid)!;
+            if (!wco.twin) continue;
+            const wtw = idx.coedgeById.get(wco.twin)!;
+            const nbLoop = idx.loopById.get(wtw.loop)!;
+            if (nbLoop.kind === 'inner') {
+              hostIds.add(nbLoop.face);
+              const hGeo = idx.faceGeo.get(nbLoop.face);
+              if (hGeo && hGeo.kind === 'plane') {
+                wallDepth = Math.abs(dot(sub(hGeo.o, g.o), g.n));
+              }
             }
           }
         }
+        avgDepth += wallDepth;
       }
-      avgDepth += wallDepth;
     }
 
     if (allWallsConcavePerp && wallIds.length >= 3 && hostIds.size === 1) {
@@ -663,8 +928,8 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
         id: `pocket_${pocketIdx++}`,
         kind: 'pocket',
         faceIds: pocketFaces,
-        faceNames: pocketFaces.map(id => idx.faceById.get(id)!.name ?? id),
-        supportFaceNames: [...hostIds].map(id => idx.faceById.get(id)!.name ?? id),
+        faceNames: pocketFaces.map(id => stableFaceName(idx.faceById.get(id)!)),
+        supportFaceNames: [...hostIds].map(id => stableFaceName(idx.faceById.get(id)!)),
         depthMM: avgDepth / wallIds.length,
         convexity: 'concave',
       });
@@ -780,79 +1045,130 @@ function tryHealByInnerLoopRemoval(
 }
 
 /**
- * Unblends / unchamfers a single edge fillet or chamfer face bridging two non-parallel planar
- * support faces between two planar end-cap faces by extending the support planes to their exact
- * sharp intersection edge and trimming the end caps cleanly.
+ * Unblends / unchamfers a 1..N face edge blend strip (single-face G1 cylinder fillet, planar chamfer,
+ * or multi-patch G2 NURBS fillet strip) bridging two non-parallel planar support faces between two
+ * planar end-cap faces by extending the support planes to their exact sharp intersection edge and
+ * trimming the end caps cleanly.
  */
-function tryUnblendSingleEdgeFace(
+function tryUnblendBlendStrip(
   brep: Brep,
-  deleteFaceId: string,
+  stripFaceIds: ReadonlySet<string>,
   idx: BrepAdjacencyIndex,
   opId: string,
 ): Brep | null {
-  const delFace = idx.faceById.get(deleteFaceId);
-  if (!delFace || delFace.loops.length !== 1) return null;
-  const delLoop = idx.loopById.get(delFace.loops[0])!;
-  if (delLoop.coedges.length !== 4) return null;
+  if (stripFaceIds.size === 0) return null;
 
-  const coedges = delLoop.coedges.map(cid => idx.coedgeById.get(cid)!);
-  const neighbors = coedges.map(co => {
-    if (!co.twin) return null;
-    const tw = idx.coedgeById.get(co.twin)!;
-    const lp = idx.loopById.get(tw.loop)!;
-    const face = idx.faceById.get(lp.face)!;
-    const geo = idx.faceGeo.get(face.id);
-    return { co, tw, loop: lp, face, geo };
-  });
-  if (neighbors.some(n => !n || !n.geo || n.geo.kind !== 'plane')) return null;
+  interface ExtBoundaryCo {
+    readonly stripCo: BrepCoedge;
+    readonly nbCo: BrepCoedge;
+    readonly nbFace: BrepFace;
+    readonly nbGeo: Extract<FaceGeometry, { kind: 'plane' }>;
+    readonly edge: BrepEdge;
+  }
 
-  // Identify which opposite pair (0,2) or (1,3) are the two non-parallel support faces vs the two end caps.
-  // For a fillet/chamfer: the two longitudinal edges (support edges) are straight lines parallel to P_a ∩ P_b.
-  let supPair: readonly [number, number] | null = null;
-  let capPair: readonly [number, number] | null = null;
+  const extBoundary: ExtBoundaryCo[] = [];
+  const deletedEdges = new Set<string>();
+  const stripVerts = new Set<string>();
 
-  for (const [a, b, c, d] of [[0, 2, 1, 3], [1, 3, 0, 2]] as const) {
-    const gA = neighbors[a]!.geo!;
-    const gB = neighbors[b]!.geo!;
-    const gC = neighbors[c]!.geo!;
-    const gD = neighbors[d]!.geo!;
-    if (gA.kind !== 'plane' || gB.kind !== 'plane' || gC.kind !== 'plane' || gD.kind !== 'plane') continue;
+  for (const fid of stripFaceIds) {
+    const f = idx.faceById.get(fid);
+    if (!f || f.loops.length !== 1) return null;
+    const lp = idx.loopById.get(f.loops[0])!;
+    for (const cid of lp.coedges) {
+      const co = idx.coedgeById.get(cid)!;
+      if (!co.twin) return null;
+      const ed = idx.edgeById.get(co.edge)!;
+      deletedEdges.add(ed.id);
+      stripVerts.add(ed.vertices[0]);
+      stripVerts.add(ed.vertices[1]);
+      const tw = idx.coedgeById.get(co.twin)!;
+      const nbFaceId = idx.loopById.get(tw.loop)!.face;
+      if (stripFaceIds.has(nbFaceId)) continue;
+      const nbFace = idx.faceById.get(nbFaceId)!;
+      const nbGeo = idx.faceGeo.get(nbFaceId);
+      if (!nbGeo || nbGeo.kind !== 'plane') return null;
+      extBoundary.push({ stripCo: co, nbCo: tw, nbFace, nbGeo, edge: ed });
+    }
+  }
+
+  // Group external boundary coedges by neighbor face; a valid edge blend strip touches exactly 4 planar faces.
+  const byNeighbor = new Map<string, ExtBoundaryCo[]>();
+  for (const b of extBoundary) {
+    let list = byNeighbor.get(b.nbFace.id);
+    if (!list) { list = []; byNeighbor.set(b.nbFace.id, list); }
+    list.push(b);
+  }
+  const nbEntries = [...byNeighbor.entries()];
+  if (nbEntries.length !== 4) return null;
+
+  // Identify the pair of non-parallel support faces (longitudinal straight edges along cross(nA, nB))
+  // vs the two end-cap faces (transverse to cross(nA, nB)).
+  let supAEntry: readonly [string, ExtBoundaryCo[]] | null = null;
+  let supBEntry: readonly [string, ExtBoundaryCo[]] | null = null;
+  let cap0Entry: readonly [string, ExtBoundaryCo[]] | null = null;
+  let cap1Entry: readonly [string, ExtBoundaryCo[]] | null = null;
+
+  const pairIndices: readonly (readonly [number, number, number, number])[] = [
+    [0, 1, 2, 3], [0, 2, 1, 3], [0, 3, 1, 2],
+    [1, 2, 0, 3], [1, 3, 0, 2], [2, 3, 0, 1],
+  ];
+  const straightTol = Math.max(1e-3, 10 * idx.tol);
+
+  for (const [iA, iB, iC0, iC1] of pairIndices) {
+    const gA = nbEntries[iA][1][0].nbGeo;
+    const gB = nbEntries[iB][1][0].nbGeo;
+    const gC0 = nbEntries[iC0][1][0].nbGeo;
+    const gC1 = nbEntries[iC1][1][0].nbGeo;
     const lineDirRaw = cross(gA.n, gB.n);
     if (len(lineDirRaw) < 1e-4) continue;
     const lineDir = unit(lineDirRaw);
-    // Support edges should be straight and parallel to lineDir; end caps should intersect lineDir transversely.
-    const eA = idx.edgeById.get(neighbors[a]!.co.edge)!;
-    const eB = idx.edgeById.get(neighbors[b]!.co.edge)!;
-    if (eA.curve.degree !== 1 || eB.curve.degree !== 1) continue;
-    const dA = unit(sub(eA.curve.controlPoints[eA.curve.controlPoints.length - 1], eA.curve.controlPoints[0]));
-    const dB = unit(sub(eB.curve.controlPoints[eB.curve.controlPoints.length - 1], eB.curve.controlPoints[0]));
-    if (Math.abs(dot(dA, lineDir)) > 0.99 && Math.abs(dot(dB, lineDir)) > 0.99
-      && Math.abs(dot(gC.n, lineDir)) > 0.2 && Math.abs(dot(gD.n, lineDir)) > 0.2) {
-      supPair = [a, b];
-      capPair = [c, d];
+    if (Math.abs(dot(gC0.n, lineDir)) <= 0.2 || Math.abs(dot(gC1.n, lineDir)) <= 0.2) continue;
+
+    const allStraightAlong = (list: readonly ExtBoundaryCo[]): boolean => list.every(item => {
+      const st = isStraightLineCurve(item.edge.curve, straightTol);
+      return st !== null && Math.abs(dot(st.dir, lineDir)) > 0.98;
+    });
+    if (allStraightAlong(nbEntries[iA][1]) && allStraightAlong(nbEntries[iB][1])) {
+      supAEntry = nbEntries[iA];
+      supBEntry = nbEntries[iB];
+      cap0Entry = nbEntries[iC0];
+      cap1Entry = nbEntries[iC1];
       break;
     }
   }
-  if (!supPair || !capPair) return null;
+  if (!supAEntry || !supBEntry || !cap0Entry || !cap1Entry) return null;
 
-  const supA = neighbors[supPair[0]]!;
-  const supB = neighbors[supPair[1]]!;
-  const cap0 = neighbors[capPair[0]]!;
-  const cap1 = neighbors[capPair[1]]!;
-  const pA = supA.geo as Extract<FaceGeometry, { kind: 'plane' }>;
-  const pB = supB.geo as Extract<FaceGeometry, { kind: 'plane' }>;
-  const pC0 = cap0.geo as Extract<FaceGeometry, { kind: 'plane' }>;
-  const pC1 = cap1.geo as Extract<FaceGeometry, { kind: 'plane' }>;
+  const supAFace = supAEntry[1][0].nbFace;
+  const supBFace = supBEntry[1][0].nbFace;
+  const cap0Face = cap0Entry[1][0].nbFace;
+  const cap1Face = cap1Entry[1][0].nbFace;
+  const pA = supAEntry[1][0].nbGeo;
+  const pB = supBEntry[1][0].nbGeo;
+  const pC0 = cap0Entry[1][0].nbGeo;
+  const pC1 = cap1Entry[1][0].nbGeo;
 
   const sharpPt0 = intersectThreePlanes(pA, pB, pC0);
   const sharpPt1 = intersectThreePlanes(pA, pB, pC1);
   if (!sharpPt0 || !sharpPt1 || len(sub(sharpPt1, sharpPt0)) < 1e-5) return null;
 
-  // Map the 4 original corner vertices of delFace to sharpPt0 or sharpPt1 based on which cap edge they belong to.
-  const cap0Edge = idx.edgeById.get(cap0.co.edge)!;
-  const cap1Edge = idx.edgeById.get(cap1.co.edge)!;
-  const cap0Verts = new Set(cap0Edge.vertices);
-  const cap1Verts = new Set(cap1Edge.vertices);
+  const cap0Verts = new Set<string>();
+  for (const item of cap0Entry[1]) {
+    cap0Verts.add(item.edge.vertices[0]);
+    cap0Verts.add(item.edge.vertices[1]);
+  }
+  const cap1Verts = new Set<string>();
+  for (const item of cap1Entry[1]) {
+    cap1Verts.add(item.edge.vertices[0]);
+    cap1Verts.add(item.edge.vertices[1]);
+  }
+
+  // Vertices strictly inside the deleted strip (between multi-patch G2 segments) are dropped.
+  const survivingEdgeVerts = new Set<string>();
+  for (const e of brep.edges) {
+    if (deletedEdges.has(e.id)) continue;
+    survivingEdgeVerts.add(e.vertices[0]);
+    survivingEdgeVerts.add(e.vertices[1]);
+  }
 
   const vSharp0Id = `${opId}_vsharp0`;
   const vSharp1Id = `${opId}_vsharp1`;
@@ -864,28 +1180,45 @@ function tryUnblendSingleEdgeFace(
     return vid;
   };
 
-  // Build updated vertex map
   const vertexMap = new Map<string, { readonly id: string; readonly point: Point; readonly tolerance?: number }>();
   for (const v of brep.vertices) {
     if (cap0Verts.has(v.id) || cap1Verts.has(v.id)) continue;
+    if (stripVerts.has(v.id) && !survivingEdgeVerts.has(v.id)) continue;
     vertexMap.set(v.id, { id: v.id, point: v.point, tolerance: v.tolerance });
   }
   vertexMap.set(vSharp0Id, { id: vSharp0Id, point: sharpPt0, tolerance: idx.tol });
   vertexMap.set(vSharp1Id, { id: vSharp1Id, point: sharpPt1, tolerance: idx.tol });
 
-  const deletedEdges = new Set<string>([supA.co.edge, supB.co.edge, cap0.co.edge, cap1.co.edge]);
-
-  // Determine orientation of eSharp (from vSharp0Id -> vSharp1Id) on supA and supB.
-  // On supA, its twin coedge `supA.tw` ran from start(supA.tw) -> end(supA.tw).
   const coStartEnd = (co: BrepCoedge): [string, string] => {
     const ed = idx.edgeById.get(co.edge)!;
     return co.sense === 'forward' ? [ed.vertices[0], ed.vertices[1]] : [ed.vertices[1], ed.vertices[0]];
   };
-  const [supAStart, supAEnd] = coStartEnd(supA.tw);
-  const [supBStart, supBEnd] = coStartEnd(supB.tw);
-  const supASense: 'forward' | 'reversed' = remapVertex(supAStart) === vSharp0Id && remapVertex(supAEnd) === vSharp1Id ? 'forward' : 'reversed';
-  const supBSense: 'forward' | 'reversed' = remapVertex(supBStart) === vSharp0Id && remapVertex(supBEnd) === vSharp1Id ? 'forward' : 'reversed';
-  if (supASense === supBSense) return null;
+
+  const resolveSupportChainSense = (items: readonly ExtBoundaryCo[]): 'forward' | 'reversed' | null => {
+    let startMapped: string | null = null;
+    let endMapped: string | null = null;
+    for (const item of items) {
+      const [u, v] = coStartEnd(item.nbCo);
+      const ru = remapVertex(u);
+      const rv = remapVertex(v);
+      if (ru === vSharp0Id || ru === vSharp1Id) startMapped = ru;
+      if (rv === vSharp0Id || rv === vSharp1Id) endMapped = rv;
+    }
+    if (startMapped === vSharp0Id && endMapped === vSharp1Id) return 'forward';
+    if (startMapped === vSharp1Id && endMapped === vSharp0Id) return 'reversed';
+    return null;
+  };
+
+  const supASense = resolveSupportChainSense(supAEntry[1]);
+  const supBSense = resolveSupportChainSense(supBEntry[1]);
+  if (!supASense || !supBSense || supASense === supBSense) return null;
+
+  const supATwinIds = new Set(supAEntry[1].map(item => item.nbCo.id));
+  const supBTwinIds = new Set(supBEntry[1].map(item => item.nbCo.id));
+  const capTwinIds = new Set([
+    ...cap0Entry[1].map(item => item.nbCo.id),
+    ...cap1Entry[1].map(item => item.nbCo.id),
+  ]);
 
   // Rebuild surviving edges (updating endpoints that remapped to vSharp0 / vSharp1)
   const edgeMap = new Map<string, { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string]; readonly name?: string; readonly tolerance?: number }>();
@@ -897,7 +1230,7 @@ function tryUnblendSingleEdgeFace(
     if (!changed) {
       edgeMap.set(e.id, { id: e.id, curve: e.curve, vertices: e.vertices, ...(e.name ? { name: e.name } : {}), tolerance: e.tolerance });
     } else {
-      if (e.curve.degree !== 1) return null;
+      if (!isStraightLineCurve(e.curve, straightTol)) return null;
       const p0 = vertexMap.get(v0)!.point;
       const p1 = vertexMap.get(v1)!.point;
       if (len(sub(p1, p0)) < 1e-6) return null;
@@ -914,28 +1247,36 @@ function tryUnblendSingleEdgeFace(
     id: eSharpId,
     curve: lineCurve(`${eSharpId}_c`, sharpPt0, sharpPt1),
     vertices: [vSharp0Id, vSharp1Id],
-    name: `${supA.face.name ?? supA.face.id}|${supB.face.name ?? supB.face.id}`,
+    name: `${stableFaceName(supAFace)}|${stableFaceName(supBFace)}`,
     tolerance: idx.tol,
   });
 
   // Affected faces need their planar bilinear surface and pcurves rebuilt
-  const affectedFaceIds = new Set<string>([supA.face.id, supB.face.id, cap0.face.id, cap1.face.id]);
+  const affectedFaceIds = new Set<string>([supAFace.id, supBFace.id, cap0Face.id, cap1Face.id]);
   const faceInputs: BrepFaceInput[] = [];
 
   for (const f of brep.faces) {
-    if (f.id === deleteFaceId) continue;
+    if (stripFaceIds.has(f.id)) continue;
 
     const rawLoops: { readonly kind: 'outer' | 'inner'; readonly uses: { readonly edge: string; readonly sense: 'forward' | 'reversed'; readonly pcurve?: Curve | null }[] }[] = [];
     for (const lid of f.loops) {
       const lp = idx.loopById.get(lid)!;
       const uses: { readonly edge: string; readonly sense: 'forward' | 'reversed'; readonly pcurve?: Curve | null }[] = [];
+      let emittedSupA = false;
+      let emittedSupB = false;
       for (const cid of lp.coedges) {
         const co = idx.coedgeById.get(cid)!;
-        if (co.id === supA.tw.id) {
-          uses.push({ edge: eSharpId, sense: supASense });
-        } else if (co.id === supB.tw.id) {
-          uses.push({ edge: eSharpId, sense: supBSense });
-        } else if (co.id === cap0.tw.id || co.id === cap1.tw.id) {
+        if (supATwinIds.has(co.id)) {
+          if (!emittedSupA) {
+            uses.push({ edge: eSharpId, sense: supASense });
+            emittedSupA = true;
+          }
+        } else if (supBTwinIds.has(co.id)) {
+          if (!emittedSupB) {
+            uses.push({ edge: eSharpId, sense: supBSense });
+            emittedSupB = true;
+          }
+        } else if (capTwinIds.has(co.id)) {
           // Dropped! Its two adjacent edges in the cap loop now meet directly at vSharp0 / vSharp1!
           continue;
         } else {
@@ -945,6 +1286,7 @@ function tryUnblendSingleEdgeFace(
       rawLoops.push({ kind: lp.kind, uses });
     }
 
+    const faceName = stableFaceName(f);
     if (affectedFaceIds.has(f.id)) {
       const g = idx.faceGeo.get(f.id) as Extract<FaceGeometry, { kind: 'plane' }>;
       const pts: Point[] = [];
@@ -971,7 +1313,7 @@ function tryUnblendSingleEdgeFace(
         surface: surf,
         sense: 'forward',
         loops: rebuiltLoops,
-        ...(f.name !== undefined ? { name: f.name } : {}),
+        name: faceName,
         ...(analytic ? { analytic } : {}),
       });
     } else {
@@ -981,7 +1323,7 @@ function tryUnblendSingleEdgeFace(
         surface: f.surface,
         sense: f.sense,
         loops: rawLoops,
-        ...(f.name !== undefined ? { name: f.name } : {}),
+        name: faceName,
         ...(f.analytic !== undefined ? { analytic: f.analytic } : {}),
       });
     }
@@ -1045,22 +1387,76 @@ export function deleteFacesAndHeal(
     };
   }
 
-  // Strategy 2: Single-face (or sequential) edge unblend / unchamfer
-  if (deleteIds.size === 1) {
-    const targetId = [...deleteIds][0];
-    const unblended = tryUnblendSingleEdgeFace(brep, targetId, idx, opId);
-    if (unblended) {
-      const volAfter = safeVolume(unblended);
-      return {
-        brep: unblended,
-        operation: 'unblend',
-        removedFaceNames: removedNames,
-        modifiedFaceNames: [],
-        volumeBeforeMM3: volBefore,
-        volumeAfterMM3: volAfter,
-        volumeDeltaMM3: volAfter - volBefore,
-        check: checkBrep(unblended, { strict: true }),
-      };
+  // Strategy 2: Edge unblend / unchamfer (single-face G1/chamfer, multi-patch G2 NURBS strip, or multiple independent blend strips)
+  const unblendedSingleStrip = tryUnblendBlendStrip(brep, deleteIds, idx, opId);
+  if (unblendedSingleStrip) {
+    const volAfter = safeVolume(unblendedSingleStrip);
+    return {
+      brep: unblendedSingleStrip,
+      operation: 'unblend',
+      removedFaceNames: removedNames,
+      modifiedFaceNames: [],
+      volumeBeforeMM3: volBefore,
+      volumeAfterMM3: volAfter,
+      volumeDeltaMM3: volAfter - volBefore,
+      check: checkBrep(unblendedSingleStrip, { strict: true }),
+    };
+  }
+
+  if (deleteIds.size > 1) {
+    // Partition selected faces into connected components and unblend sequentially
+    const visited = new Set<string>();
+    const componentNameSets: string[][] = [];
+    for (const fid of deleteIds) {
+      if (visited.has(fid)) continue;
+      const compNames: string[] = [];
+      const queue = [fid];
+      visited.add(fid);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        compNames.push(stableFaceName(idx.faceById.get(cur)!));
+        for (const nb of idx.faceNeighbors.get(cur) ?? []) {
+          if (deleteIds.has(nb) && !visited.has(nb)) {
+            visited.add(nb);
+            queue.push(nb);
+          }
+        }
+      }
+      componentNameSets.push(compNames);
+    }
+
+    if (componentNameSets.length > 1) {
+      let current = brep;
+      let allSucceeded = true;
+      for (let i = 0; i < componentNameSets.length; i++) {
+        const curIdx = buildAdjacencyIndex(current);
+        let compIds: Set<string>;
+        try {
+          compIds = resolveFaceSelection(current, componentNameSets[i], false, curIdx);
+        } catch {
+          allSucceeded = false;
+          break;
+        }
+        const next = tryUnblendBlendStrip(current, compIds, curIdx, `${opId}_${i}`);
+        if (!next) {
+          allSucceeded = false;
+          break;
+        }
+        current = next;
+      }
+      if (allSucceeded) {
+        const volAfter = safeVolume(current);
+        return {
+          brep: current,
+          operation: 'unblend',
+          removedFaceNames: removedNames,
+          modifiedFaceNames: [],
+          volumeBeforeMM3: volBefore,
+          volumeAfterMM3: volAfter,
+          volumeDeltaMM3: volAfter - volBefore,
+          check: checkBrep(current, { strict: true }),
+        };
+      }
     }
   }
 
@@ -1323,5 +1719,196 @@ export function directMoveFaces(
     volumeAfterMM3: volAfter,
     volumeDeltaMM3: volAfter - volBefore,
     check: checkDirectPlanarTrim(moved),
+  };
+}
+
+// ---- 5. Unblend -> Move/Offset -> Auto-Reblend Pipeline ----
+
+function ensureNamedFacesAndEdges(brep: Brep): Brep {
+  const needsFaceNames = brep.faces.some(f => !f.name);
+  const needsEdgeNames = brep.edges.some(e => !e.name);
+  if (!needsFaceNames && !needsEdgeNames) return brep;
+  return {
+    ...brep,
+    faces: needsFaceNames
+      ? brep.faces.map((f, i) => (f.name ? f : { ...f, name: f.id.split('/').pop() ?? `face_${i}` }))
+      : brep.faces,
+    edges: needsEdgeNames
+      ? brep.edges.map((e, i) => (e.name ? e : { ...e, name: e.id.split('/').pop() ?? `edge_${i}` }))
+      : brep.edges,
+  };
+}
+
+function findSharedSharpEdgeBetweenSupports(
+  brep: Brep,
+  supportFaceNames: readonly [string, string],
+  supportNormals: readonly [Point, Point],
+): string | null {
+  const idx = buildAdjacencyIndex(brep);
+  const findFaceByNameOrNormal = (targetName: string, targetNormal: Point, excludeId?: string): BrepFace | null => {
+    const byName = brep.faces.find(
+      f => f.id !== excludeId && (f.name === targetName || f.id === targetName || stableFaceName(f) === targetName),
+    );
+    if (byName) return byName;
+    // Geometric normal fallback for history-free solids after topological rebuilds
+    let best: BrepFace | null = null;
+    let bestDot = 0.995;
+    for (const f of brep.faces) {
+      if (f.id === excludeId) continue;
+      const g = idx.faceGeo.get(f.id);
+      if (g?.kind === 'plane') {
+        const d = dot(g.n, targetNormal);
+        if (d > bestDot) {
+          bestDot = d;
+          best = f;
+        }
+      }
+    }
+    return best;
+  };
+
+  const faceA = findFaceByNameOrNormal(supportFaceNames[0], supportNormals[0]);
+  if (!faceA) return null;
+  const faceB = findFaceByNameOrNormal(supportFaceNames[1], supportNormals[1], faceA.id);
+  if (!faceB) return null;
+
+  const faceAEdges = new Set((idx.faceEdges.get(faceA.id) ?? []).map(e => e.id));
+  for (const ed of idx.faceEdges.get(faceB.id) ?? []) {
+    if (faceAEdges.has(ed.id)) {
+      return ed.name ?? ed.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Full history-free direct-modeling loop:
+ * 1. Recognizes adjacent G1/G2 edge fillets and chamfers touching the moved face(s) via AAG.
+ * 2. Records each blend's radius/width, support faces, normals, and G1/G2 continuity.
+ * 3. Unblends all affected fillets/chamfers back to a valid sharp manifold (`checkBrep().valid === true`).
+ * 4. Applies the direct face offset/translate/rotate edit on the sharp solid.
+ * 5. Automatically reblends the moved sharp edge(s) with the recorded G1/G2 continuity and size.
+ */
+export function directMoveFacesWithAutoReblend(
+  brep: Brep,
+  spec: DirectMoveFaceSpec,
+  options: DirectAutoReblendOptions = {},
+): DirectAutoReblendResult {
+  const opId = options.id ?? 'direct_auto_reblend';
+  const g2Tension = options.g2Tension ?? 0.5;
+  if (!(Number.isFinite(g2Tension) && g2Tension > 0 && g2Tension < 1)) {
+    throw new BrepError('INPUT', `PARAMETER: g2Tension must lie in (0, 1) (got ${g2Tension})`);
+  }
+
+  const working = ensureNamedFacesAndEdges(brep);
+  const volBefore = safeVolume(working);
+  const idx0 = buildAdjacencyIndex(working);
+  const movedIds0 = resolveFaceSelection(working, spec.faces, true, idx0);
+  const movedNames0 = new Set([...movedIds0].map(fid => stableFaceName(idx0.faceById.get(fid)!)));
+
+  const rec = recognizeDirectFeatures(working);
+  const explicitSet = options.blendFeatureIds ? new Set(options.blendFeatureIds) : null;
+
+  const affectedBlends: ReblendBlendRecord[] = [];
+  for (const feat of rec.features) {
+    if (feat.kind !== 'fillet' && feat.kind !== 'chamfer') continue;
+    if (feat.supportFaceNames.length !== 2) continue;
+    // Check if blend touches any moved face (either as a support face or as an end-cap face)
+    const neighborFaceNames = new Set<string>(feat.supportFaceNames);
+    for (const fid of feat.faceIds) {
+      for (const nbId of idx0.faceNeighbors.get(fid) ?? []) {
+        neighborFaceNames.add(stableFaceName(idx0.faceById.get(nbId)!));
+      }
+    }
+    const touchesMoved = [...movedNames0].some(mn => neighborFaceNames.has(mn));
+    if (explicitSet ? !explicitSet.has(feat.id) : !touchesMoved) continue;
+
+    const supFace0 = working.faces.find(f => stableFaceName(f) === feat.supportFaceNames[0] || f.id === feat.supportFaceNames[0]);
+    const supFace1 = working.faces.find(f => stableFaceName(f) === feat.supportFaceNames[1] || f.id === feat.supportFaceNames[1]);
+    const g0 = supFace0 ? idx0.faceGeo.get(supFace0.id) : undefined;
+    const g1 = supFace1 ? idx0.faceGeo.get(supFace1.id) : undefined;
+    if (!g0 || g0.kind !== 'plane' || !g1 || g1.kind !== 'plane') continue;
+
+    const sizeMM = feat.kind === 'fillet' ? (feat.radiusMM ?? 0) : (feat.widthMM ?? 0);
+    if (!(sizeMM > 1e-4)) continue;
+
+    affectedBlends.push({
+      featureId: feat.id,
+      kind: feat.kind,
+      continuity: feat.kind === 'fillet' ? (options.continuityOverride ?? feat.continuity ?? 'G1') : 'G1',
+      sizeMM,
+      supportFaceNames: [feat.supportFaceNames[0], feat.supportFaceNames[1]],
+      supportNormals: [g0.n, g1.n],
+      faceNames: [...feat.faceNames],
+      ...(feat.convexity ? { convexity: feat.convexity } : {}),
+    });
+  }
+
+  // Step 1: Sequentially unblend all affected blends to recover a sharp closed manifold
+  let sharpBrep = working;
+  for (let i = 0; i < affectedBlends.length; i++) {
+    const b = affectedBlends[i];
+    const unb = deleteFacesAndHeal(sharpBrep, b.faceNames, {
+      id: `${opId}_unblend_${i}`,
+      expandCoaxial: false,
+    });
+    sharpBrep = ensureNamedFacesAndEdges(unb.brep);
+  }
+  const sharpIntermediateCheck = checkBrep(sharpBrep, { strict: true });
+  if (!sharpIntermediateCheck.valid) {
+    throw new BrepError('GEOMETRY', `Direct auto-reblend sharp intermediate failed strict check: ${sharpIntermediateCheck.issues[0] ?? 'unknown'}`);
+  }
+
+  // Step 2: Move / offset / rotate the target face(s) on the sharp healed B-rep
+  const movedSpec: DirectMoveFaceSpec = {
+    ...spec,
+    faces: [...movedNames0],
+  };
+  const movedRes = directMoveFaces(sharpBrep, movedSpec, `${opId}_move`);
+  const movedSharpCheck = movedRes.check;
+  let currentBrep = ensureNamedFacesAndEdges(movedRes.brep);
+
+  // Step 3: Auto-reblend every recorded blend onto the moved sharp intersection edge(s)
+  const reblendedEdgeNames: string[] = [];
+  const restoredContinuities: ('G1' | 'G2' | 'chamfer')[] = [];
+
+  for (let i = 0; i < affectedBlends.length; i++) {
+    const b = affectedBlends[i];
+    const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
+    if (!edgeName) {
+      throw new BrepError(
+        'GEOMETRY',
+        `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
+      );
+    }
+    const finishOpts = b.kind === 'fillet' && b.continuity === 'G2'
+      ? { shape: { kind: 'g2' as const, tension: g2Tension } }
+      : {};
+    currentBrep = ensureNamedFacesAndEdges(
+      finishBrepEdges(currentBrep, [edgeName], b.sizeMM, b.kind, `${opId}_reblend_${i}`, finishOpts),
+    );
+    reblendedEdgeNames.push(edgeName);
+    restoredContinuities.push(b.kind === 'chamfer' ? 'chamfer' : b.continuity);
+  }
+
+  const finalCheck = checkBrep(currentBrep, { strict: true });
+  if (!finalCheck.valid) {
+    throw new BrepError('GEOMETRY', `Direct auto-reblend final solid failed strict check: ${finalCheck.issues[0] ?? 'unknown'}`);
+  }
+  const finalBrep = attachOperationLineage(currentBrep, [brep], opId, 'move-face-auto-reblend');
+  const volAfter = safeVolume(finalBrep);
+
+  return {
+    brep: finalBrep,
+    operation: 'move-face-auto-reblend',
+    unblendedBlends: affectedBlends,
+    reblendedEdgeNames,
+    restoredContinuities,
+    sharpIntermediateCheck,
+    movedSharpCheck,
+    volumeBeforeMM3: volBefore,
+    volumeAfterMM3: volAfter,
+    volumeDeltaMM3: volAfter - volBefore,
+    check: finalCheck,
   };
 }
