@@ -10,7 +10,7 @@ import { RenderTargetTexture, ViewerRenderTarget, type RenderTarget, type Render
 import { Camera } from './camera.js';
 import { orthographicDepth } from './orthographic-depth-internal.js';
 import { OrbitControls } from './controls.js';
-import { clippedRay, clippedRayFull, localPlane, nearestPoint, pointInstances, sceneNear, sceneRay, sceneTree, type SceneTree, prepareGeometry, scalarAt, segmentInstances, contourInstances, lineCount, nearestSegment, type ClippedHit, type GeometryInput } from './geometry.js';
+import { pointInstances, sceneRay, sceneTree, type SceneTree, prepareGeometry, segmentInstances, contourInstances, lineCount, type GeometryInput } from './geometry.js';
 import { BufferUsage, MapMode, TextureUsage, gpuOf, type BindGroup, type Buffer, type CanvasContext, type Device, type Pipeline, type RenderPass, type Texture } from './gpu.js';
 // (R2c: the scene objects are scene.ts's; their public names exported here as before.)
 import { Geometry, ImageTexture, INSTANCE_STRIDE, Mesh, ViewerError, packColorMap, packInstances, type AddMeshOptions, type CapHatch, type CapHatchPattern, type ClipPlane, type ColorMap, type InstancesInput, type Material, type ShaderMaterial, type TextureOptions, type TextureSource } from './scene.js';
@@ -19,7 +19,7 @@ export type { AddMeshOptions, CapHatch, CapHatchPattern, ClipPlane, ColorMap, In
 import { defaultLights, directionalLights, spotLights, pointLights, packFrame, packOutput, parseColor, type Background, type ClipFrame, type ContactFrame, type Environment, type GridFrame, type Light, type ShadowFrame } from './lights.js';
 import { spotShadowFrame, validateSpotShadowLights } from './spot-shadow.js';
 import { pointShadowFrames, validatePointShadowLights } from './point-shadow.js';
-import { add, cross, dot, identity, invert, lookAt, multiply, normalize, orthographic, scale, sub, transformPoint, type Mat4, type Vec3 } from './math.js';
+import { add, cross, dot, identity, invert, lookAt, multiply, normalize, orthographic, scale, sub, type Mat4, type Vec3 } from './math.js';
 import { captureRaster, decodeRasterPoint, packRasterMetadata, rasterInputs, rasterModel, sameRasterInputs, ZERO_RASTER_ORIGIN, type RasterCapture } from './relative-raster.js';
 import { rasterOrigin, rasterPositions, setRasterOrigin } from './geometry.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADOW_START, MAX_OUTLINES, OBJECT_BYTES, OBJECT_STRIDE, OUTPUT_BYTES, BRDF_LUT_SIZE, surfaceWGSL } from './shaders.js';
@@ -27,21 +27,27 @@ import {
   FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
   backgroundOf, pixelRatioOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
   type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisOptions,
-  type ViewerOptions, type PickHit, type LineHit,
+  type DeviceLostInfo, type ViewerOptions, type PickHit, type LineHit,
   type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
   type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
 } from './viewer-types.js';
 export { FRAME_PASSES };
-export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisOptions, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisOptions, DeviceLostInfo, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
 import {
-  clipBox, packLabelColor, labelInput, boxMissesRect, screenBoxMisses,
+  clipBox, packLabelColor, labelInput, boxMissesRect,
   computeContactFrame, computeOcclusionFrame,
-  NO_LIGHTS, SHADOW_VIEWPORT, ascending, MAX_HIDDEN_SEGMENTS,
+  NO_LIGHTS, SHADOW_VIEWPORT,
 } from './viewer-helpers.js';
 export { clipBox };
 import { createViewerPipelines } from './viewer-pipelines.js';
 import { ensureEnvLighting, generateTextureMips, runEnvPass } from './viewer-env.js';
 import { drawBloomChain, drawFocusPass, ensureBloomChain, isFocusEnabled, releaseBloomChain } from './viewer-post.js';
+import {
+  allocatePickTargets, capRayHit, instanceTransformOf, meshRayHit, pickLineInScene, pickPointInScene, pointIsHidden, raycastScene, scalarHitOf,
+  type PickingContext, type ViewerPickTargets,
+} from './viewer-picking.js';
+import { computeViewerResourceStats, type ViewerPipelineStats, type ViewerResourceStats } from './viewer-resources.js';
+export type { ViewerPipelineStats, ViewerResourceStats };
 
 export class Viewer {
   readonly camera: Camera;
@@ -64,6 +70,8 @@ export class Viewer {
   grid: GridOptions = { visible: false };
   /** Shadow map size (texels per side) for the shadow-casting directional light. */
   shadowMapSize = 2048;
+  /** Called immediately when the GPUDevice or canvas context is lost and automatic recovery begins. */
+  onDeviceLost: ((info: DeviceLostInfo) => void) | null = null;
   /** Called after a lost device has been replaced and the scene re-uploaded. */
   onRecover: (() => void) | null = null;
   /** Called when device recovery fails; the original failure is available as cause. */
@@ -206,7 +214,7 @@ export class Viewer {
   private black!: Texture;
   private targets: ViewerTargets | null = null;
   private outputBuffer!: Buffer;
-  private pickTargets: { width: number; height: number; id: Texture; depth: Texture; z: Texture; instance: Texture; read: Buffer; views: { id: View; z: View; instance: View; depth: View } } | null = null;
+  private pickTargets: ViewerPickTargets | null = null;
   private meshes: Mesh[] = [];
   /** Membership and accepted instance changes invalidate pending GPU pick readbacks. */
   private pickSceneRevision = 0;
@@ -245,6 +253,9 @@ export class Viewer {
     this._surfaceAnalysis = surfaceAnalysisOf(options.surfaceAnalysis);
     this.pixelRatio = pixelRatioOf(options.pixelRatio ?? Math.min(2, (globalThis as { devicePixelRatio?: number }).devicePixelRatio ?? 1));
     if (options.labelFont) this.atlas = new GlyphAtlas(options.labelFont);
+    if (options.onDeviceLost) this.onDeviceLost = options.onDeviceLost;
+    if (options.onRecover) this.onRecover = options.onRecover;
+    if (options.onRecoverError) this.onRecoverError = options.onRecoverError;
   }
 
   /** Open a viewer on a canvas. Throws a ViewerError when WebGPU or a device is not available. */
@@ -350,7 +361,7 @@ export class Viewer {
       this.bindFrames();
       this.objectCapacity = 0; this.growObjects(Math.max(64, this.nextSlot));
       for (const m of this.meshes) m.dirty = true;
-      device.lost.then(info => { if (!this.disposed && this.device === device) this.lose(info.message); });
+      device.lost.then(info => { if (!this.disposed && this.device === device) this.lose(info.message, info.reason); });
     } catch (error) {
       // dispose() may already have released a device published before an asynchronous pipeline wait.
       if (!this.disposed || this.device !== device) {
@@ -482,6 +493,33 @@ export class Viewer {
    * mesh is first drawn counting, dropped with it — and zeroed as each counted frame begins (a mesh not drawn: zeros).
    */
   meshCosts(): ReadonlyMap<Mesh, MeshCost> { return this.costRecords; }
+  /** Snapshot of active GPU allocations, pipeline cache counts, and device recovery state. */
+  resourceStats(): ViewerResourceStats {
+    return computeViewerResourceStats({
+      ready: this.ready,
+      recovering: this.recovering !== null,
+      disposed: this.disposed,
+      deviceLosses: this.stats.deviceLosses,
+      geometries: this.geometries,
+      textures: this.textures,
+      meshes: this.meshes,
+      renderTargetCount: this.renderTargets.size,
+      pathTraceCount: this.pathTraces.size,
+      objectBuffer: this.objectBuffer,
+      targets: this.targets,
+      pickTargets: this.pickTargets,
+      shadowMap: this.shadowMap,
+      shadowLayers: this.shadowLayers,
+      pipelines: {
+        surface: this.pipelines.size,
+        mip: this.mipPipelines.size,
+        env: this.envPipelines.size,
+        bloom: this.bloomPipelines.size,
+        focus: this.focusPipeline ? 1 : 0,
+        customShaders: this.shaders.size,
+      },
+    });
+  }
   /** One draw of a mesh counted (O10). */
   private tally(m: Mesh, pass: FramePass, triangles: number, lines: number, points: number): void {
     let c = m.cost;
@@ -1796,67 +1834,51 @@ export class Viewer {
     return { mesh, point, triangle: tri, face: tri !== null && faces ? faces[tri] : null, instance: mesh.instances ? instance : null, depth, cap: onCap, ...(onCap ? { capPlane: c!.plane } : {}), ...this.scalarHit(mesh, mesh.instances ? instance : null, tri, point) };
   }
 
-  /**
-   * A world ray against a mesh (or one of its instances): the nearest hit in the clip planes' kept region (caps are
-   * capHit's). Its parameter is the world ray's.
-   */
-  private meshRay(m: Mesh, instance: number | null, origin: Vec3, direction: Vec3): ClippedHit | null {
-    const clip = this.clip && m.clipped ? this.clip : null;
-    // (Cut open, a single-sided mesh without a cap shows no inside: the ray passes its back faces, as the draw culls them.)
-    return clippedRay(m.geometry.data, this.instanceTransform(m, instance), origin, direction, clip, false, !clip || (this.probed(m) && !(m.pickTransparent ?? m.transparent)) || m.material.doubleSided === true);
+  private pickingContext(): PickingContext {
+    return {
+      camera: this.camera,
+      aspect: this.aspect,
+      canvasWidth: this.canvas.width,
+      canvasHeight: this.canvas.height,
+      clientWidth: this.canvas.clientWidth,
+      clientHeight: this.canvas.clientHeight,
+      clip: this.clip,
+      accelerate: this.accelerate,
+      meshes: this.meshes,
+      probed: m => this.probed(m),
+      clipCamera: () => this.clipCamera(),
+      sceneTrees: () => this.sceneTrees(),
+      rayLeaves: (origin, direction, tmax) => this.rayLeaves(origin, direction, tmax),
+      hidden: p => this.hidden(p),
+    };
   }
-  /**
-   * The cap a world ray meets (G19), as the probe and the cap pass draw it: where the ray comes into the clip planes'
-   * kept region, when the first surface after that among the capped meshes (their faces unclipped, every instance) is a
-   * back face — that mesh's (instance's) cap, on the plane it came in through; a back face wins a tie. Null: none.
-   */
+
+  private hidden(p: Vec3): boolean {
+    return pointIsHidden(this.pickingContext(), p);
+  }
+
+  private meshRay(m: Mesh, instance: number | null, origin: Vec3, direction: Vec3) {
+    return meshRayHit(this.pickingContext(), m, instance, origin, direction);
+  }
   private capHit(
     origin: Vec3,
     direction: Vec3,
     includeBodies?: ReadonlySet<string>,
     excludeBodies?: ReadonlySet<string>,
-  ): { mesh: Mesh; instance: number | null; t: number; plane: number } | null {
-    if (!this.clip) return null;
-    let first: { mesh: Mesh; instance: number | null; t: number; back: boolean; entry: number; plane: number } | null = null;
-    for (const m of this.meshes) {
-      if (!m.visible || m.geometry.disposed || !this.probed(m)) continue;
-      if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
-      for (let i = 0; i < m.instanceCount; i++) {
-        const instance = m.instances ? i : null, r = clippedRayFull(m.geometry.data, this.instanceTransform(m, instance), origin, direction, this.clip, true, true);
-        if (!r.beyond) continue;
-        const b = r.beyond, tie = first ? Math.abs(b.t - first.t) <= 1e-9 * (1 + Math.abs(b.t)) : false;
-        if (!first || (b.t < first.t && !tie) || (tie && b.back && !first.back)) first = { mesh: m, instance, t: b.t, back: b.back, entry: r.entry, plane: r.plane };
-      }
-    }
-    // (A see-through mesh's cap is drawn, not picked — as its surface in the order-independent pass.)
-    return first && first.back && !(first.mesh.pickTransparent ?? first.mesh.transparent) ? { mesh: first.mesh, instance: first.instance, t: first.entry, plane: first.plane } : null;
+  ) {
+    return capRayHit(this.pickingContext(), origin, direction, includeBodies, excludeBodies);
   }
-
-  /** A hit's scalar (G6): the field at the point in the mesh's own space, when it has one and a triangle was hit. */
   private scalarHit(m: Mesh, instance: number | null, triangle: number | null, point: Vec3): { scalar?: number } {
-    if (!m.geometry.data.scalars || triangle === null) return {};
-    return { scalar: scalarAt(m.geometry.data, triangle, transformPoint(invert(this.instanceTransform(m, instance)), point)) };
+    return scalarHitOf(m, instance, triangle, point);
   }
-
-  /** The world transform of a mesh, or of one of its instances. */
   private instanceTransform(m: Mesh, instance: number | null): Mat4 {
-    return instance === null || !m.instances ? m.transform : multiply(m.transform, m.instances.matrices[instance]);
+    return instanceTransformOf(m, instance);
   }
 
-  private ensurePickTargets() {
-    const w = this.canvas.width, h = this.canvas.height, t = this.pickTargets;
-    if (t && t.width === w && t.height === h) return t;
-    this.pickTargets = null;
-    if (t) { t.id.destroy(); t.depth.destroy(); t.z.destroy(); t.instance.destroy(); t.read.destroy(); }
-    const tex = (format: string, label: string) => this.device.createTexture({ size: [w, h], format, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC, label });
-    const id = tex('r32uint', 'pick id'), z = tex('r32float', 'pick depth'), instance = tex('r32uint', 'pick instance');
-    const depth = this.device.createTexture({ size: [w, h], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'pick z-buffer' });
-    this.pickTargets = {
-      width: w, height: h, id, z, instance, depth,
-      read: this.device.createBuffer({ size: 768, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST, label: 'pick read' }),
-      views: { id: id.createView(), z: z.createView(), instance: instance.createView(), depth: depth.createView() },
-    };
-    return this.pickTargets;
+  private ensurePickTargets(): ViewerPickTargets {
+    const t = allocatePickTargets(this.device, this.canvas.width, this.canvas.height, this.pickTargets);
+    this.pickTargets = t;
+    return t;
   }
 
   /**
@@ -1869,156 +1891,23 @@ export class Viewer {
     options?: { bodies?: { include?: readonly string[] | ReadonlySet<string>; exclude?: readonly string[] | ReadonlySet<string> } },
   ): PickHit | null {
     this.alive();
-    const includeBodies = toBodyFilterSet(options?.bodies?.include);
-    const excludeBodies = toBodyFilterSet(options?.bodies?.exclude);
-    const cw = this.canvas.clientWidth || this.canvas.width, ch = this.canvas.clientHeight || this.canvas.height;
-    this.clipCamera();
-    const ray = this.camera.ray((x / cw) * 2 - 1, 1 - (y / ch) * 2, this.aspect);
-    let best: { mesh: Mesh; triangle: number | null; t: number; instance: number | null; cap: boolean; plane?: number; leaf: number } | null = null;
-    if (this.accelerate) {
-      // (Through the scene tree: the leaves the ray enters, nearest entry first, until one starts past the best hit; the
-      // nearest hit, ties to the earliest mesh and instance — the walk's answer.)
-      const S = this.sceneTrees(), { leaves, ts, order } = this.rayLeaves(ray.origin, ray.direction, Infinity);
-      for (const k of order) {
-        if (best && ts[k] > best.t) break;
-        const leaf = leaves[k], m = S.rayMesh[leaf];
-        if (!m.visible || !m.pickable || m.geometry.disposed) continue;
-        if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
-        const instance = S.rayInstance[leaf] < 0 ? null : S.rayInstance[leaf], hit = this.meshRay(m, instance, ray.origin, ray.direction);
-        if (hit && (!best || hit.t < best.t || (hit.t === best.t && leaf < best.leaf))) best = { mesh: m, triangle: hit.triangle, t: hit.t, instance, cap: hit.cap, plane: hit.plane, leaf };
-      }
-    } else for (const m of this.meshes) {
-      if (!m.visible || !m.pickable || m.geometry.topology !== 'triangles' || m.geometry.disposed) continue;
-      if (!meshAllowedByBodies(m.name, includeBodies, excludeBodies)) continue;
-      for (let i = 0; i < m.instanceCount; i++) {
-        const instance = m.instances ? i : null, hit = this.meshRay(m, instance, ray.origin, ray.direction);
-        if (hit && (!best || hit.t < best.t)) best = { mesh: m, triangle: hit.triangle, t: hit.t, instance, cap: hit.cap, plane: hit.plane, leaf: 0 };
-      }
-    }
-    // (The cap the ray meets, when nearer: G19 — a tie is the cap's, as the cap pass is drawn after the surfaces.)
-    const cap = this.capHit(ray.origin, ray.direction, includeBodies, excludeBodies);
-    if (cap && cap.mesh.pickable && (!best || cap.t <= best.t)) best = { mesh: cap.mesh, triangle: null, t: cap.t, instance: cap.instance, cap: true, plane: cap.plane, leaf: 0 };
-    if (!best) return null;
-    const point = add(ray.origin, scale(ray.direction, best.t)), faces = best.mesh.geometry.data.faces;
-    const v = transformPoint(this.camera.viewProjection(this.aspect), point);
-    return { mesh: best.mesh, point, triangle: best.triangle, face: best.triangle !== null && faces ? faces[best.triangle] : null, instance: best.instance, depth: v[2], cap: best.cap, ...(best.cap ? { capPlane: best.plane ?? 0 } : {}), ...this.scalarHit(best.mesh, best.instance, best.triangle, point) };
+    return raycastScene(this.pickingContext(), x, y, options);
   }
 
   /**
-   * The line segment drawn nearest a point of the canvas (CSS pixels), within radius pixels. Lines are
-   * thin, so this is a screen-space search, not a pixel read. A segment whose nearest point a surface hides (an opaque
-   * mesh more than about a pixel and a half in front of it along the eye's ray: what the depth test hides) is passed
-   * over for the next nearest (G3); `throughSurfaces` finds it anyway. Only the parts of segments on the clip plane's
-   * kept side are found, and only what the plane keeps hides them. Lines drawn over the scene (Material.lineOver) are
-   * never hidden unless respectSurfaceDepth explicitly keeps surface occlusion for display-only wireframe lines.
+   * The line segment drawn nearest a point of the canvas (CSS pixels), within radius pixels.
    */
   pickLine(x: number, y: number, radius = 6, options: { throughSurfaces?: boolean; respectSurfaceDepth?: boolean } = {}): LineHit | null {
     this.alive();
-    const cw = this.canvas.clientWidth || this.canvas.width, ch = this.canvas.clientHeight || this.canvas.height;
-    this.clipCamera();
-    const vp = this.camera.viewProjection(this.aspect);
-    let best: LineHit | null = null;
-    for (const m of this.markCandidates(vp, x, y, cw, ch, radius, 'lines')) {
-      if (!m.visible || !m.pickable || m.geometry.topology !== 'lines' || m.geometry.data.contour || m.geometry.disposed) continue;
-      const M = multiply(vp, m.transform), g = m.geometry.data, P = g.positions, I = g.indices;
-      // A mesh wholly in front of the eye whose box lands farther than the radius from the point: none of its segments can be nearer.
-      if (g.bounds && screenBoxMisses(M, g.bounds, x, y, cw, ch, radius)) continue;
-      // (Every segment, or for a large geometry those its segment boxes do not rule out: the same answer, ties to the lowest.)
-      // (The clip plane in the mesh's own space: only the kept parts of its segments.)
-      const plane = this.clip && m.clipped ? localPlane(m.transform, this.clip) : null;
-      hiddenSegments.clear();
-      for (let tries = 0; tries < MAX_HIDDEN_SEGMENTS; tries++) {
-        const hit = nearestSegment(g, M, x, y, cw, ch, radius, best ? best.distance : Infinity, plane, hiddenSegments);
-        if (!hit) break;
-        const ia = I ? I[2 * hit.segment] : 2 * hit.segment, ib = I ? I[2 * hit.segment + 1] : 2 * hit.segment + 1;
-        const A = transformPoint(m.transform, [P[3 * ia], P[3 * ia + 1], P[3 * ia + 2]]), B = transformPoint(m.transform, [P[3 * ib], P[3 * ib + 1], P[3 * ib + 2]]);
-        const point = add(A, scale(sub(B, A), hit.s));
-        // (Hidden: the next nearest of this mesh's segments, the hidden one left out.)
-        if (!options.throughSurfaces && (options.respectSurfaceDepth || !m.material.lineOver) && this.hidden(point)) { hiddenSegments.add(hit.segment); continue; }
-        best = { mesh: m, segment: hit.segment, edge: g.edges ? g.edges[hit.segment] : null, point, distance: hit.distance };
-        break;
-      }
-    }
-    return best;
+    return pickLineInScene(this.pickingContext(), x, y, radius, options);
   }
 
   /**
-   * The point drawn nearest a position of the canvas (CSS pixels, G8): among the visible, pickable point meshes, the one
-   * whose centre is nearest, within `radius` pixels past the point's own half size. As pickLine: a point an opaque surface
-   * hides is passed over for the next nearest (unless `throughSurfaces`, or its material draws it over the scene), and only
-   * points on the clip plane's kept side are found. A brute-force screen search a mesh, its box checked first.
+   * The point drawn nearest a position of the canvas (CSS pixels, G8).
    */
   pickPoint(x: number, y: number, radius = 6, options: { throughSurfaces?: boolean } = {}): PointHit | null {
     this.alive();
-    const cw = this.canvas.clientWidth || this.canvas.width, ch = this.canvas.clientHeight || this.canvas.height;
-    this.clipCamera();
-    const vp = this.camera.viewProjection(this.aspect);
-    let best: PointHit | null = null;
-    let half = 0;
-    if (this.accelerate) for (const m of this.sceneTrees().markMesh) if (m.geometry.topology === 'points' && m.material.pointSize! / 2 > half) half = m.material.pointSize! / 2;
-    for (const m of this.markCandidates(vp, x, y, cw, ch, radius + half, 'points')) {
-      if (!m.visible || !m.pickable || m.geometry.topology !== 'points' || m.geometry.disposed) continue;
-      const M = multiply(vp, m.transform), g = m.geometry.data, P = g.positions, I = g.indices, reach = radius + m.material.pointSize! / 2;
-      if (g.bounds && screenBoxMisses(M, g.bounds, x, y, cw, ch, reach)) continue;
-      const plane = this.clip && m.clipped ? localPlane(m.transform, this.clip) : null;
-      hiddenSegments.clear();
-      for (let tries = 0; tries < MAX_HIDDEN_SEGMENTS; tries++) {
-        const hit = nearestPoint(g, M, x, y, cw, ch, reach, best ? best.distance : Infinity, plane, hiddenSegments, this.accelerate);
-        if (!hit) break;
-        const a = I ? I[hit.index] : hit.index, point = transformPoint(m.transform, [P[3 * a], P[3 * a + 1], P[3 * a + 2]]);
-        if (!options.throughSurfaces && !m.material.lineOver && this.hidden(point)) { hiddenSegments.add(hit.index); continue; }
-        best = { mesh: m, index: hit.index, point, distance: hit.distance };
-        break;
-      }
-    }
-    return best;
-  }
-
-  /**
-   * The line or point meshes whose box lands within `reach` pixels of (x, y), in the order they were added (G9: through the
-   * scene tree; without acceleration, every mesh) — the per-mesh search then runs on these as before.
-   */
-  private markCandidates(vp: Mat4, x: number, y: number, cw: number, ch: number, reach: number, _kind: 'lines' | 'points'): readonly Mesh[] {
-    if (!this.accelerate) return this.meshes;
-    const S = this.sceneTrees(), n = sceneNear(S.marks, vp, x, y, cw, ch, reach, candLeaves);
-    candLeaves.length = n; candLeaves.sort(ascending);
-    markOut.length = 0; for (let k = 0; k < n; k++) markOut.push(S.markMesh[candLeaves[k]]);
-    return markOut;
-  }
-
-  /**
-   * Whether an opaque surface hides a world point (G3): the eye's ray to it hits a visible, opaque triangle mesh (its
-   * instances, the clip plane's kept side and caps) more than about a pixel and a half before it — lines are drawn over the
-   * surface they lie on, and slightly behind it they still show, as the depth test's bias lets them.
-   */
-  private hidden(p: Vec3): boolean {
-    const v = transformPoint(this.camera.viewProjection(this.aspect), p), ray = this.camera.ray(v[0], v[1], this.aspect);
-    const d = ray.direction, dd = dot(d, d), t = dot(sub(p, ray.origin), d) / dd;
-    // (A pixel in world units at the point's depth, over the ray's length: the slack, in the ray's parameter.)
-    const c = this.camera, h = this.canvas.clientHeight || this.canvas.height;
-    const pixel = (c.projection === 'perspective' ? 2 * Math.tan((c.fovY * Math.PI) / 360) * Math.sqrt(dd) * t : 2 * c.halfHeight) / Math.max(1, h);
-    const before = t - (1.5 * pixel) / Math.sqrt(dd);
-    // (A cap in front of it hides it too, G19.)
-    const cap = this.capHit(ray.origin, d);
-    if (cap && cap.t < before) return true;
-    if (this.accelerate) {
-      const S = this.sceneTrees(), { leaves } = this.rayLeaves(ray.origin, d, before);
-      for (let k = 0; k < leaves.length; k++) {
-        const leaf = leaves[k], m = S.rayMesh[leaf];
-        if (!m.visible || (m.pickTransparent ?? m.transparent) || m.geometry.disposed) continue;
-        const hit = this.meshRay(m, S.rayInstance[leaf] < 0 ? null : S.rayInstance[leaf], ray.origin, d);
-        if (hit && hit.t < before) return true;
-      }
-      return false;
-    }
-    for (const m of this.meshes) {
-      if (!m.visible || (m.pickTransparent ?? m.transparent) || m.geometry.topology !== 'triangles' || m.geometry.disposed) continue;
-      for (let i = 0; i < m.instanceCount; i++) {
-        const hit = this.meshRay(m, m.instances ? i : null, ray.origin, d);
-        if (hit && hit.t < before) return true;
-      }
-    }
-    return false;
+    return pickPointInScene(this.pickingContext(), x, y, radius, options);
   }
 
   /** The world point under a pixel, or where the view ray meets the plane through the target (zoom to cursor). */
@@ -2070,15 +1959,18 @@ export class Viewer {
       this.onCanvasContextRestored = () => {
         if (this.disposed) return;
         this.canvasContextLost = false;
-        if (!this.recovering) this.lose('webglcontextrestored');
+        if (!this.recovering) this.lose('webglcontextrestored', 'contextlost');
       };
       this.canvas.addEventListener('webglcontextrestored', this.onCanvasContextRestored);
     }
   }
 
-  private lose(message: string): void {
+  private lose(message: string, reason = 'unknown'): void {
     this.stats.deviceLosses++;
     this.invalidateLostSceneResources();
+    if (!this.disposed) {
+      try { this.onDeviceLost?.({ reason, message }); } catch (callbackError) { this.reportCallbackError('onDeviceLost', callbackError); }
+    }
     // Defer recovery work until after the promise is assigned, even if unconfigure throws synchronously.
     this.recovering = Promise.resolve().then(async () => {
       if (this.disposed) { this.recovering = null; return; }
@@ -2184,30 +2076,13 @@ export class Viewer {
   }
 }
 
-/** The segments of a mesh found hidden during one line pick (kept from pick to pick), and how many are tried. */
-const hiddenSegments = new Set<number>();
 // (G13: scratch kept across frames — the object block's normal matrix, its 32-bit words, a draw's dynamic offset.)
 const dynamicOffset = new Uint32Array(1), frameBlock = new Float32Array(FRAME_BYTES / 4), frameViewport = [1, 1, 1, 0];
 // (R2: the shadow pass's frame block and the output block, kept from frame to frame like frameBlock; the shadow frame's
 // arguments as constants.)
 const shadowFrameBlock = new Float32Array(FRAME_BYTES / 4), outputBlock = new ArrayBuffer(OUTPUT_BYTES), outputBytes = new Uint8Array(outputBlock);
 // (The scene trees' candidates, reused a pick: leaves, where a ray enters them, their order by entry; G9.)
-const candLeaves: number[] = [], candTs: number[] = [], candOrder: number[] = [], markOut: Mesh[] = [];
+const candLeaves: number[] = [], candTs: number[] = [], candOrder: number[] = [];
 const byEntry = (a: number, b: number): number => candTs[a] - candTs[b] || candLeaves[a] - candLeaves[b];
-
-function toBodyFilterSet(value: readonly string[] | ReadonlySet<string> | undefined): ReadonlySet<string> | undefined {
-  if (!value) return undefined;
-  return value instanceof Set ? value : new Set(value as readonly string[]);
-}
-
-function meshAllowedByBodies(
-  name: string | undefined,
-  includeBodies: ReadonlySet<string> | undefined,
-  excludeBodies: ReadonlySet<string> | undefined,
-): boolean {
-  if (excludeBodies && name !== undefined && excludeBodies.has(name)) return false;
-  if (includeBodies && (name === undefined || !includeBodies.has(name))) return false;
-  return true;
-}
 
 export const createViewer = (canvas: HTMLCanvasElement, options?: ViewerOptions): Promise<Viewer> => Viewer.create(canvas, options);

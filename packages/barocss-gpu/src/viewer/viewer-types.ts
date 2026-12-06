@@ -119,6 +119,11 @@ export const surfaceAnalysisOf = (input: SurfaceAnalysisOptions | null | undefin
   });
 };
 
+export interface DeviceLostInfo {
+  readonly reason: string;
+  readonly message: string;
+}
+
 export interface ViewerOptions {
   /** 4× multisampling (default true). */
   antialias?: boolean;
@@ -141,6 +146,12 @@ export interface ViewerOptions {
   autoResize?: boolean;
   /** GPU errors the browser reports outside any check (default: console.error). */
   onError?: (message: string) => void;
+  /** Called immediately when the GPUDevice or canvas context is lost and automatic recovery begins. */
+  onDeviceLost?: (info: DeviceLostInfo) => void;
+  /** Called after a lost device has been replaced and the active scene re-uploaded. */
+  onRecover?: () => void;
+  /** Called when automatic device-loss recovery fails; the original error is attached as `cause`. */
+  onRecoverError?: (error: ViewerError & { cause: unknown }) => void;
   /**
    * Host-driven frames: the viewer asks the host for a frame (a mesh, light or size changed) instead of scheduling its
    * own, and the host calls render() once in its own animation frame. An application that renders the viewer in its
