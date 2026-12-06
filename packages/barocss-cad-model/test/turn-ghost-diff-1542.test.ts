@@ -66,3 +66,49 @@ test('#1542 turn ghost checkpoint records 3D volume/parameter/feature deltas, bu
   const missing = rollbackToTurnCheckpoint(rolled.ledger, 'turn-999');
   assert.equal(missing.ok, false);
 });
+
+test('#1542 distinguishes moved/rotated StudioDoc.instances with zero volume delta from unchanged control', () => {
+  const partDoc = { format: 'barocss-cad-model' as const, schema: 4 as const, nodes: [] };
+  const docBefore = {
+    format: 'barocss-cad-model' as const,
+    schema: 4 as const,
+    nodes: [],
+    instances: [{ id: 'housing', name: 'Housing', doc: partDoc, position: [5, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number] }],
+  };
+  const docMoved = {
+    format: 'barocss-cad-model' as const,
+    schema: 4 as const,
+    nodes: [],
+    instances: [{ id: 'housing', name: 'Housing', doc: partDoc, position: [17, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number] }],
+  };
+  const fakeBody = [{ key: 'b0', volume: 4000 }] as unknown as import('../src/engine/evaluate').BodyResult[];
+
+  // Moved +12 mm on X with zero volume delta -> must NOT report "No geometry change"
+  const movedLedger = recordTurnCheckpoint(createTurnCheckpointLedger(), {
+    turnId: 'turn-move',
+    prompt: 'Move housing +12 mm along X',
+    beforeDoc: docBefore,
+    afterDoc: docMoved,
+    beforeBodies: fakeBody,
+    afterBodies: fakeBody,
+  });
+  const cpMoved = movedLedger.checkpoints[0];
+  assert.equal(cpMoved.volumeDeltaMM3, 0);
+  assert.equal(cpMoved.instanceDeltas.length, 1);
+  assert.equal(cpMoved.instanceDeltas[0].status, 'moved');
+  assert.equal(cpMoved.instanceDeltas[0].distanceMM, 12);
+  assert.notEqual(cpMoved.summary, 'No geometry change');
+  assert.ok(cpMoved.summary.includes('12 mm'), cpMoved.summary);
+
+  // Unchanged control -> still reports "No geometry change"
+  const sameLedger = recordTurnCheckpoint(createTurnCheckpointLedger(), {
+    turnId: 'turn-same',
+    prompt: 'No-op turn',
+    beforeDoc: docBefore,
+    afterDoc: docBefore,
+    beforeBodies: fakeBody,
+    afterBodies: fakeBody,
+  });
+  assert.equal(sameLedger.checkpoints[0].instanceDeltas.length, 0);
+  assert.equal(sameLedger.checkpoints[0].summary, 'No geometry change');
+});
