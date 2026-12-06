@@ -45,9 +45,9 @@
 .ai-runtime-ok { color: var(--ok); font-weight: 600; }
 .chat-setup-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
-/* First-60s Canvas Quickstart Overlay: anchored lower-center above the viewport bottom HUD bar. */
+/* First-60s Canvas Quickstart Overlay: anchored cleanly above bottom viewport status & navigation bars. */
 .quickstart-layer {
-  position: absolute; left: 0; right: 0; bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 28px); z-index: 12;
+  position: absolute; left: 0; right: 0; bottom: calc(max(132px, var(--corner-h, 36px) + 64px) + var(--history-height, 0px)); z-index: 12;
   display: flex; justify-content: center; padding: 0 16px; pointer-events: none;
 }
 .quickstart-card {

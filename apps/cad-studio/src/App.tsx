@@ -35,6 +35,7 @@ import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
 import { useMcpLiveBridge } from './app/useMcpLiveBridge';
+import { shouldShowCompactPreview } from './app/workspaceIa';
 import { viewportRecoveryToast, type ViewportRecoveryNotice } from './viewport/viewportRecovery';
 
 const EMPTY_PROFILES: never[] = [];
@@ -430,7 +431,11 @@ function StudioShell() {
   );
 
   const stageController = { ...c, hud };
-  const showCompactPreview = workspace !== 'Manufacture' && workspace !== 'Render' && workspace !== 'Draw' && !active && !stepAsk && !routePanelOpen;
+  const showCompactPreview = shouldShowCompactPreview(workspace, {
+    hasActiveCommand: !!active,
+    stepAsk: !!stepAsk,
+    routePanelOpen,
+  });
 
   return (
     <div

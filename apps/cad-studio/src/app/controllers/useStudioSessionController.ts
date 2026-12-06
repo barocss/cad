@@ -240,6 +240,7 @@ import {
 import {
   domainPackForCommand,
   resolveActiveDomainPacks,
+  resolvePreviewModeForWorkspace,
   type DomainPackId,
   type LeftPanelTab,
   type ManufactureTab,
@@ -1542,13 +1543,7 @@ export function useStudioSessionController() {
   }, [docNow, setManufactureTab, setMapKind, setPreviewMode]);
 
   const handleWorkspaceChanged = useCallback((nextWorkspace: StudioWorkspace) => {
-    if (nextWorkspace === 'Manufacture') {
-      if (manufactureTab === 'print') setPreviewMode('print');
-      else if (manufactureTab === 'cam') setPreviewMode('cnc');
-      else setPreviewMode('none');
-    } else if (nextWorkspace === 'Design' || nextWorkspace === 'Render' || nextWorkspace === 'Draw') {
-      setPreviewMode(current => (current === 'print' || current === 'cnc' ? 'none' : current));
-    }
+    setPreviewMode(current => resolvePreviewModeForWorkspace(current, nextWorkspace, manufactureTab));
   }, [manufactureTab, setPreviewMode]);
 
   const { showWorkspace, requestWorkspace, requestSketchWorkspace } = createWorkspaceNavigation({
@@ -2554,7 +2549,7 @@ export function useStudioSessionController() {
   const dockEdge = dockHidden || dockDocked ? 0 : (layout.dockSheet ? layout.dockWidth : 0);
   const historyLeft = HISTORY_LEFT_RAIL;
   const historyLayout = useFeatureHistoryLayout({
-    nodes: doc.nodes, marker, sketching: !!sketch, commandActive: !!active, rendering,
+    nodes: doc.nodes, marker, sketching: !!sketch, commandActive: !!active, rendering: rendering || drawing,
     left: historyLeft, strip: dockEdge + (chatColumnShown ? 0 : CHAT_STRIP),
   });
   const midpointReview = midpointSketch.currentReview();

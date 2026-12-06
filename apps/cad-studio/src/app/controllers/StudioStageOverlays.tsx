@@ -24,6 +24,7 @@ import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
 import { ViewDisplayControls } from '../../ui/ViewDisplayControls';
 import { PALETTE_EXTRA } from '../studioConstants';
+import { shouldShow3dStageChrome } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
@@ -320,6 +321,7 @@ export function StudioStageOverlays({
         </div>
       )}
 
+      {shouldShow3dStageChrome(drawing) && (
       <ViewportStatusBar
         ortho={ortho}
         busy={busy}
@@ -351,7 +353,9 @@ export function StudioStageOverlays({
           onRepeat: () => { repeatLastCommand(); },
         }}
       />
+      )}
 
+      {shouldShow3dStageChrome(drawing) && (
       <ViewDisplayControls
         inspection={inspection}
         doc={doc}
@@ -429,6 +433,7 @@ export function StudioStageOverlays({
         }}
         explodeStore={robotMotion.explodeStore}
       />
+      )}
 
       {!rendering && !drawing && !sketch && (
         <FloatingProposalBar
