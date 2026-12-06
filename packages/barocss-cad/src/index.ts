@@ -1324,3 +1324,44 @@ export {
   type CamCutSimulationResult,
   type CamGCodeOptions,
 } from './cam/cam-toolpath.js';
+
+export {
+  evaluateCompositeLaminateClt,
+  analyzeKinematicDrapingShear,
+  type CompositePlySpec,
+  type LaminateStiffnessSummary,
+  type DrapingWrinkleReport,
+} from './analysis/composite-ply-draping.js';
+
+export {
+  solveAcTrunnionIk,
+  generateFiveAxisSwarfToolpath,
+  type Cam5Vec3,
+  type FiveAxisWaypoint,
+  type FiveAxisSwarfResult,
+} from './analysis/five-axis-cam.js';
+
+export {
+  synthesize321FixturePlan,
+  type FixVec3,
+  type FixtureLocatorPin,
+  type FixtureClampSpec,
+  type WorkholdingPlanResult,
+} from './analysis/workholding-fixture.js';
+
+export {
+  generateCmmDmisAndFai,
+  type CmmVec3,
+  type CmmInspectionFeature,
+  type CmmFaiLineItem,
+  type CmmDmisFaiResult,
+} from './analysis/cmm-dmis-fai.js';
+
+export {
+  getManikinAnthropometry,
+  evaluateManikinServiceability,
+  type ErgoVec3,
+  type ManikinPercentile,
+  type ManikinAnthropometry,
+  type ServiceabilityCheckResult,
+} from './analysis/ergonomics-manikin.js';
