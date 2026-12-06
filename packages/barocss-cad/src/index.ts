@@ -1,4 +1,34 @@
 export type { Point, Curve, Surface, FacetPatch, Model, CurveSample, SurfaceSample } from './types.js';
+export {
+  add3,
+  sub3,
+  scale3,
+  dot3,
+  cross3,
+  len3,
+  dist3,
+  lerp3,
+  norm3,
+  clamp,
+  roundTo,
+  angleBetweenDeg,
+  orthonormalBasis3,
+  pointToSegmentDistance3,
+  pointToAabbDistance,
+  pointToAabbDistanceMM,
+  signedPointToAabbDistance,
+  aabbDistance,
+  aabbDistanceMM,
+  signedAabbDistance,
+  segmentToAabbDistanceMM,
+  rayIntersectAabb,
+  rayIntersectAabbMM,
+  symmetricEigenvaluesDesc,
+  type Vec3,
+  type Vec2,
+  type Aabb3,
+  type OrthonormalBasis3,
+} from './core/vec3.js';
 export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
 export { binary64Dyadic } from './core/dyadic.js';
 export { exportIGES, type IGESObjectReport, type IGESExportReport } from './io/iges.js';

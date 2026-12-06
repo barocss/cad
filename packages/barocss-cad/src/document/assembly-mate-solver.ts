@@ -5,6 +5,7 @@
 // on the 6-DOF tangent space se(3) per free body (zero gimbal lock), with connected-component
 // decomposition, interactive soft-drag + hard-projection polish, and Householder QR DOF diagnostics.
 import type { Point } from '../types.js';
+import { norm3, dot3, cross3, sub3 } from '../core/vec3.js';
 
 export type Quat4 = readonly [number, number, number, number]; // [qx, qy, qz, qw]
 
@@ -176,27 +177,6 @@ export interface AssemblySolveResult3D {
 }
 
 const IDENTITY_QUAT: Quat4 = [0, 0, 0, 1];
-
-function norm3(v: Point): [number, number, number] {
-  const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
-}
-
-function dot3(a: Point, b: Point): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: Point, b: Point): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function sub3(a: Point, b: Point): [number, number, number] {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
 
 function normalizeQuat(q?: Quat4): Quat4 {
   if (!q) return IDENTITY_QUAT;

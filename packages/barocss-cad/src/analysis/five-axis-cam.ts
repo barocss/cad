@@ -1,7 +1,24 @@
 // #1582: Simultaneous 5-Axis Swarf / Impeller Milling CAM, C2 Spherical Tool-Axis Smoothing,
 // Machine Kinematics IK (Trunnion A/C & Head-Head B/C), Holder Collision Avoidance & RTCP Post
 
-export type Cam5Vec3 = readonly [number, number, number];
+import {
+  add3,
+  sub3,
+  scale3,
+  dot3,
+  cross3,
+  len3,
+  norm3,
+  clamp,
+  roundTo,
+  angleBetweenDeg,
+  pointToSegmentDistance3 as pointToSegmentDistMM,
+  type Vec3,
+} from '../core/vec3.js';
+
+export type Cam5Vec3 = Vec3;
+
+const round3 = (v: number): number => roundTo(v, 3);
 
 export type FiveAxisKinematicsKind = 'trunnion-ac' | 'head-head-bc';
 
@@ -83,63 +100,7 @@ export interface Impeller5AxisBenchmarkResult {
   readonly meetsAllCriteria: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// 3D Vector & Spherical Geometry Helpers
-// ---------------------------------------------------------------------------
-
-function add3(a: Cam5Vec3, b: Cam5Vec3): Cam5Vec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function sub3(a: Cam5Vec3, b: Cam5Vec3): Cam5Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function scale3(a: Cam5Vec3, s: number): Cam5Vec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-function dot3(a: Cam5Vec3, b: Cam5Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: Cam5Vec3, b: Cam5Vec3): Cam5Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function len3(a: Cam5Vec3): number {
-  return Math.hypot(a[0], a[1], a[2]);
-}
-
-function norm3(a: Cam5Vec3): Cam5Vec3 {
-  const l = len3(a);
-  return l > 1e-10 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1];
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
-function round3(v: number): number {
-  return Math.round(v * 1e3) / 1e3;
-}
-
-function angleBetweenDeg(a: Cam5Vec3, b: Cam5Vec3): number {
-  return (Math.acos(clamp(dot3(norm3(a), norm3(b)), -1, 1)) * 180) / Math.PI;
-}
-
-/** Distance from point `p` to 3D line segment `a -> b`. */
-function pointToSegmentDistMM(p: Cam5Vec3, a: Cam5Vec3, b: Cam5Vec3): number {
-  const ab = sub3(b, a);
-  const ab2 = dot3(ab, ab);
-  const t = ab2 > 1e-10 ? clamp(dot3(sub3(p, a), ab) / ab2, 0, 1) : 0;
-  const closest = add3(a, scale3(ab, t));
-  return len3(sub3(p, closest));
-}
+// 3D vector, angle & point-to-segment helpers imported from ../core/vec3.js
 
 // ---------------------------------------------------------------------------
 // 1. Machine Kinematics IK (Trunnion A/C & Head-Head B/C) + Unwrapping
@@ -235,7 +196,7 @@ export function smoothToolAxesC2(
   const n = rawAxes.length;
   if (n <= 2) return rawAxes.map((a) => norm3(a));
 
-  let cur = rawAxes.map((a) => norm3(a));
+  let cur: Cam5Vec3[] = rawAxes.map((a) => norm3(a));
   for (let iter = 0; iter < iterations; iter++) {
     const next: Cam5Vec3[] = [cur[0]];
     for (let i = 1; i < n - 1; i++) {

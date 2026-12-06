@@ -6,8 +6,9 @@ import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { norm3 as normalize3, dot3, cross3, sub3, dist3, type Vec3 } from '../core/vec3.js';
 
-export type MoldVec3 = readonly [number, number, number];
+export type MoldVec3 = Vec3;
 
 export interface MoldMeshInput {
   readonly positions: ArrayLike<number>;
@@ -241,32 +242,7 @@ export interface MoldCoolingDesignResult {
   readonly warnings: readonly string[];
 }
 
-// ---- Geometry Helpers ----
-
-function normalize3(v: MoldVec3): MoldVec3 {
-  const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
-}
-
-function dot3(a: MoldVec3, b: MoldVec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: MoldVec3, b: MoldVec3): MoldVec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function sub3(a: MoldVec3, b: MoldVec3): MoldVec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function dist3(a: MoldVec3, b: MoldVec3): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
+// ---- Geometry Helpers (vector ops imported from ../core/vec3.js) ----
 
 function getVert(pos: ArrayLike<number>, idx: number): MoldVec3 {
   const o = idx * 3;

@@ -5,7 +5,9 @@
 // - Memory-budgeted Out-of-Core LRU streaming cache with coarse-LOD fallback & pinned active parts
 // - O(log N) BVH raycast picking and 3D section-box spatial queries
 
-export type StreamVec3 = readonly [number, number, number];
+import { sub3, dot3, cross3, norm3, type Vec3 } from '../core/vec3.js';
+
+export type StreamVec3 = Vec3;
 /** Axis-aligned bounding box [minX, minY, minZ, maxX, maxY, maxZ] in mm. */
 export type StreamAabb3 = readonly [number, number, number, number, number, number];
 
@@ -221,28 +223,7 @@ export interface AssemblyRaycastHit {
   readonly distanceMM: number;
 }
 
-// ---- Math & Geometry Helpers ----
-
-function sub3(a: StreamVec3, b: StreamVec3): [number, number, number] {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function dot3(a: StreamVec3, b: StreamVec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: StreamVec3, b: StreamVec3): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function norm3(v: StreamVec3): [number, number, number] {
-  const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
-}
+// ---- Math & Geometry Helpers (vector ops imported from ../core/vec3.js) ----
 
 function aabbSurfaceArea(b: StreamAabb3): number {
   const dx = Math.max(0, b[3] - b[0]);

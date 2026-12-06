@@ -1,7 +1,28 @@
 // #1592: Ergonomics Digital Human Model (Manikin) — Reach Envelope, Binocular Vision Cone,
 // Tool Swing Clearance, Multi-Segment IK & RULA/REBA Serviceability Analysis
 
-export type ErgoVec3 = readonly [number, number, number];
+import {
+  add3,
+  sub3,
+  scale3,
+  dot3,
+  cross3,
+  len3,
+  norm3 as coreNorm3,
+  clamp,
+  roundTo,
+  pointToAabbDistanceMM,
+  segmentToAabbDistanceMM,
+  rayIntersectAabbMM,
+  orthonormalBasis3 as orthonormalBasisFromAxis,
+  type Vec3,
+  type Aabb3,
+} from '../core/vec3.js';
+
+export type ErgoVec3 = Vec3;
+
+const norm3 = (v: ErgoVec3): ErgoVec3 => coreNorm3(v, [0, 1, 0], 1e-9);
+const round1 = (v: number): number => roundTo(v, 1);
 
 export type ManikinPercentile = '5th-female' | '50th-male' | '95th-male';
 
@@ -31,11 +52,9 @@ export interface ManikinJointRomLimits {
   readonly neckFlexionDeg: readonly [number, number];
 }
 
-export interface ErgoObstacleAabb {
+export interface ErgoObstacleAabb extends Aabb3 {
   readonly id: string;
   readonly label?: string;
-  readonly minMM: ErgoVec3;
-  readonly maxMM: ErgoVec3;
 }
 
 export interface ServiceabilityCheckResult {
@@ -254,114 +273,7 @@ export function getManikinAnthropometry(percentile: ManikinPercentile): ManikinA
   return ANTHROPOMETRY[percentile];
 }
 
-// ---------------------------------------------------------------------------
-// 3D Vector & Geometry Primitives
-// ---------------------------------------------------------------------------
-
-function sub3(a: ErgoVec3, b: ErgoVec3): ErgoVec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function add3(a: ErgoVec3, b: ErgoVec3): ErgoVec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function scale3(a: ErgoVec3, s: number): ErgoVec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-function dot3(a: ErgoVec3, b: ErgoVec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: ErgoVec3, b: ErgoVec3): ErgoVec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function len3(a: ErgoVec3): number {
-  return Math.hypot(a[0], a[1], a[2]);
-}
-
-function norm3(a: ErgoVec3): ErgoVec3 {
-  const l = len3(a);
-  return l > 1e-9 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 1, 0];
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
-function round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-
-function pointToAabbDistanceMM(p: ErgoVec3, box: ErgoObstacleAabb): number {
-  const dx = Math.max(box.minMM[0] - p[0], 0, p[0] - box.maxMM[0]);
-  const dy = Math.max(box.minMM[1] - p[1], 0, p[1] - box.maxMM[1]);
-  const dz = Math.max(box.minMM[2] - p[2], 0, p[2] - box.maxMM[2]);
-  return Math.hypot(dx, dy, dz);
-}
-
-function segmentToAabbDistanceMM(a: ErgoVec3, b: ErgoVec3, box: ErgoObstacleAabb, samples = 8): number {
-  let minD = Number.POSITIVE_INFINITY;
-  for (let i = 0; i <= samples; i++) {
-    const t = i / samples;
-    const p: ErgoVec3 = [
-      a[0] + (b[0] - a[0]) * t,
-      a[1] + (b[1] - a[1]) * t,
-      a[2] + (b[2] - a[2]) * t,
-    ];
-    const d = pointToAabbDistanceMM(p, box);
-    if (d < minD) minD = d;
-    if (minD <= 0) return 0;
-  }
-  return minD;
-}
-
-/** Exact Kay-Kajiya slab ray-AABB intersection returning hit distance in [tMin, tMax] or null. */
-function rayIntersectAabbMM(
-  origin: ErgoVec3,
-  dir: ErgoVec3,
-  maxDist: number,
-  box: ErgoObstacleAabb,
-): number | null {
-  let tmin = 0;
-  let tmax = maxDist;
-  for (let axis = 0; axis < 3; axis++) {
-    const d = dir[axis];
-    const o = origin[axis];
-    const bmin = box.minMM[axis];
-    const bmax = box.maxMM[axis];
-    if (Math.abs(d) < 1e-10) {
-      if (o < bmin || o > bmax) return null;
-    } else {
-      const inv = 1 / d;
-      let t1 = (bmin - o) * inv;
-      let t2 = (bmax - o) * inv;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-      }
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
-    }
-  }
-  return tmin >= 0 && tmin <= maxDist ? tmin : null;
-}
-
-function orthonormalBasisFromAxis(axisRaw: ErgoVec3): { readonly u: ErgoVec3; readonly v: ErgoVec3; readonly n: ErgoVec3 } {
-  const n = norm3(axisRaw);
-  const ref: ErgoVec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const u = norm3(cross3(ref, n));
-  const v = norm3(cross3(n, u));
-  return { u, v, n };
-}
+// 3D vector, AABB, segment, ray & basis helpers imported from ../core/vec3.js
 
 // ---------------------------------------------------------------------------
 // Backward-Compatible Quick Serviceability API

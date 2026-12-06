@@ -1,7 +1,25 @@
 // #1591: CMM 3D Touch Probe Path Generation (ISO 22093 DMIS & QIF 3.0) &
 // AS9102 GD&T First Article Inspection (FAI) Report with Datum A-B-C Alignment
 
-export type CmmVec3 = readonly [number, number, number];
+import {
+  add3,
+  sub3,
+  scale3,
+  dot3,
+  cross3,
+  len3,
+  norm3,
+  roundTo,
+  orthonormalBasis3 as orthonormalBasis,
+  pointToAabbDistanceMM,
+  type Vec3,
+  type Aabb3,
+} from '../core/vec3.js';
+
+export type CmmVec3 = Vec3;
+
+const round3 = (v: number): number => roundTo(v, 3);
+const round4 = (v: number): number => roundTo(v, 4);
 
 export type CmmFeatureKind = 'plane' | 'bore' | 'slot' | 'cone' | 'freeform';
 
@@ -38,11 +56,9 @@ export interface CmmDmisFaiResult {
   readonly allPassed: boolean;
 }
 
-export interface CmmObstacleAabb {
+export interface CmmObstacleAabb extends Aabb3 {
   readonly id: string;
   readonly label?: string;
-  readonly minMM: CmmVec3;
-  readonly maxMM: CmmVec3;
 }
 
 export interface CmmProbeSpec {
@@ -166,65 +182,7 @@ export interface GearboxCmmBenchmarkResult {
   readonly detectedFailedIds: readonly string[];
 }
 
-// ---------------------------------------------------------------------------
-// Vector & Geometry Helpers
-// ---------------------------------------------------------------------------
-
-function add3(a: CmmVec3, b: CmmVec3): CmmVec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function sub3(a: CmmVec3, b: CmmVec3): CmmVec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function scale3(a: CmmVec3, s: number): CmmVec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-function dot3(a: CmmVec3, b: CmmVec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: CmmVec3, b: CmmVec3): CmmVec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function len3(a: CmmVec3): number {
-  return Math.hypot(a[0], a[1], a[2]);
-}
-
-function norm3(a: CmmVec3): CmmVec3 {
-  const l = len3(a);
-  return l > 1e-10 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1];
-}
-
-function round4(v: number): number {
-  return Math.round(v * 1e4) / 1e4;
-}
-
-function round3(v: number): number {
-  return Math.round(v * 1e3) / 1e3;
-}
-
-function orthonormalBasis(axisRaw: CmmVec3): { readonly u: CmmVec3; readonly v: CmmVec3; readonly n: CmmVec3 } {
-  const n = norm3(axisRaw);
-  const ref: CmmVec3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const u = norm3(cross3(ref, n));
-  const v = norm3(cross3(n, u));
-  return { u, v, n };
-}
-
-function pointToAabbDistanceMM(p: CmmVec3, box: CmmObstacleAabb): number {
-  const dx = Math.max(box.minMM[0] - p[0], 0, p[0] - box.maxMM[0]);
-  const dy = Math.max(box.minMM[1] - p[1], 0, p[1] - box.maxMM[1]);
-  const dz = Math.max(box.minMM[2] - p[2], 0, p[2] - box.maxMM[2]);
-  return Math.hypot(dx, dy, dz);
-}
+// 3D vector, orthonormal basis & point-to-AABB helpers imported from ../core/vec3.js
 
 /** Tests whether a stylus + ruby tip moving linearly from `a` to `b` collides with any obstacle AABB. */
 function probeSegmentCollides(
