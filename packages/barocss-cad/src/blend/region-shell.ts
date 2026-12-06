@@ -368,7 +368,7 @@ function tangentShift(n: Point, N: Point, d: number, faceLabel: string): Point {
   const c = dot(n, N);
   const denom = 1 - c * c;
   if (!(denom > 2e-3)) {
-    refuse(`[SHELL_OPENING_TANGENT] face ${faceLabel} meets the opened face nearly tangentially: opening extension is not supported yet`);
+    refuse(`[SHELL_NOT_CLOSED] face ${faceLabel} meets the opened face nearly tangentially: opening extension is not supported yet`);
   }
   return scale(sub(n, scale(N, c)), d / denom);
 }
