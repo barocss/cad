@@ -1,5 +1,7 @@
 // Curated domain entrypoint (`@barocss/cad-model/drawing`): 2D drawing views, sheets, dimensions, tolerances, tables, welds, and issues.
 export * from './drawing/types';
+export * from './drawing/breaks';
+export * from './drawing/breakPreview';
 export * from './drawing/dimensions';
 export * from './drawing/project';
 export * from './drawing/issues';

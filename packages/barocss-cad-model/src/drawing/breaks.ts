@@ -178,3 +178,166 @@ export function suggestBreak(views: Parameters<typeof partSpan>[0], have: readon
   const L = best.hi - best.lo, b: DrawingBreak = { axis: best.axis, from: Math.round(best.lo + L / 3), to: Math.round(best.hi - L / 3) };
   return b.from < b.to && !have.some(o => breaksMeet(o, b)) ? b : null;
 }
+
+// ---- Feature- and anchor-safe break interval solver (#1670 / #783) ----
+
+export interface ProtectedBreakInterval {
+  readonly from: number;
+  readonly to: number;
+  readonly source?: string;
+}
+
+export interface BreakIntervalPreviewRequest {
+  readonly axis: DrawingBreak['axis'];
+  readonly from: number;
+  readonly to: number;
+  readonly protectedIntervals: readonly ProtectedBreakInterval[];
+  /** Non-negative clearance margin (mm) added to both sides of every protected interval. Default 2 mm; 0 is permitted. */
+  readonly marginMM?: number;
+  /** Minimum usable break length (mm). Default 10 mm. */
+  readonly minLengthMM?: number;
+  /**
+   * Optional rounding step (mm) for cut coordinates. When provided, coordinates ALWAYS round inward
+   * (`from` via ceil, `to` via floor) so cuts never enter a protected interval. Omit for full double precision.
+   */
+  readonly roundStepMM?: number;
+}
+
+export interface BreakIntervalCandidate {
+  readonly from: number;
+  readonly to: number;
+  readonly lengthMM: number;
+}
+
+export interface BreakIntervalPreviewResult {
+  readonly valid: boolean;
+  readonly break: DrawingBreak | null;
+  readonly candidates: readonly BreakIntervalCandidate[];
+  readonly normalizedProtected: readonly { readonly from: number; readonly to: number }[];
+  readonly reason?: string;
+}
+
+const GAP_TIE_EPS = 1e-9;
+
+function roundInward(rawFrom: number, rawTo: number, step: number): [number, number] {
+  // Use exact reciprocal scaling when step is a reciprocal of a clean integer (e.g. 1, 0.1, 0.01, 0.001)
+  // to avoid binary floating-point drift on decimal boundaries such as 100.000 mm.
+  const inv = 1 / step;
+  const invInt = Math.round(inv);
+  const useInv = Math.abs(inv - invInt) < 1e-12 && invInt > 0;
+  let from = useInv
+    ? Math.ceil(rawFrom * invInt - 1e-12) / invInt
+    : Math.ceil(rawFrom / step - 1e-12) * step;
+  let to = useInv
+    ? Math.floor(rawTo * invInt + 1e-12) / invInt
+    : Math.floor(rawTo / step + 1e-12) * step;
+  // Strict inward-safety guard: never allow rounded cut coordinates to enter the protected zone.
+  if (from < rawFrom) from = useInv ? Math.ceil(rawFrom * invInt) / invInt : Math.ceil(rawFrom / step) * step;
+  if (to > rawTo) to = useInv ? Math.floor(rawTo * invInt) / invInt : Math.floor(rawTo / step) * step;
+  if (from < rawFrom) from = rawFrom;
+  if (to > rawTo) to = rawTo;
+  return [Object.is(from, -0) ? 0 : from, Object.is(to, -0) ? 0 : to];
+}
+
+/**
+ * Computes a deterministic, permutation-invariant safe break interval inside `[from, to]` along `axis`
+ * that never enters any protected interval expanded by `marginMM`.
+ *
+ * Protected intervals are normalized (`min <= max`), expanded by `marginMM`, sorted, and unioned before
+ * gaps are enumerated. Tie-breaking is deterministic: longest span first, then midpoint closest to the
+ * requested band center, then smaller `from` coordinate. Cut coordinates keep full precision internally
+ * or round strictly inward when `roundStepMM` is specified.
+ */
+export function previewDrawingBreakInterval(req: BreakIntervalPreviewRequest): BreakIntervalPreviewResult {
+  if (!(BREAK_AXES as readonly string[]).includes(req.axis)) {
+    return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: `Unsupported break axis "${String(req.axis)}".` };
+  }
+  if (!finite(req.from) || !finite(req.to) || !(req.from < req.to)) {
+    return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: 'Requested break range must have finite coordinates with from < to.' };
+  }
+  const marginMM = req.marginMM ?? 2;
+  if (!finite(marginMM) || marginMM < 0) {
+    return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: 'Break margin must be a finite number >= 0.' };
+  }
+  const minLengthMM = req.minLengthMM ?? 10;
+  if (!finite(minLengthMM) || minLengthMM <= 0) {
+    return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: 'Minimum break length must be a finite number > 0.' };
+  }
+  const roundStepMM = req.roundStepMM;
+  if (roundStepMM !== undefined && (!finite(roundStepMM) || roundStepMM <= 0)) {
+    return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: 'Rounding step must be a finite number > 0 when specified.' };
+  }
+
+  const expanded: { from: number; to: number }[] = [];
+  for (let i = 0; i < req.protectedIntervals.length; i++) {
+    const p = req.protectedIntervals[i];
+    if (!p || !finite(p.from) || !finite(p.to)) {
+      return { valid: false, break: null, candidates: [], normalizedProtected: [], reason: `Protected interval #${i} has non-finite bounds.` };
+    }
+    const rawLo = Math.min(p.from, p.to) - marginMM;
+    const rawHi = Math.max(p.from, p.to) + marginMM;
+    if (rawHi <= req.from || rawLo >= req.to) continue;
+    expanded.push({ from: Math.max(req.from, rawLo), to: Math.min(req.to, rawHi) });
+  }
+
+  // Sort and union overlapping/touching protected intervals so results are 100% independent of input order.
+  expanded.sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged: { from: number; to: number }[] = [];
+  for (const iv of expanded) {
+    const last = merged[merged.length - 1];
+    if (last && iv.from <= last.to + 1e-12) {
+      last.to = Math.max(last.to, iv.to);
+    } else {
+      merged.push({ from: iv.from, to: iv.to });
+    }
+  }
+
+  // Enumerate complementary clear gaps inside [req.from, req.to].
+  const rawGaps: [number, number][] = [];
+  let cursor = req.from;
+  for (const p of merged) {
+    if (p.from > cursor) rawGaps.push([cursor, p.from]);
+    if (p.to > cursor) cursor = p.to;
+  }
+  if (req.to > cursor) rawGaps.push([cursor, req.to]);
+
+  const candidates: BreakIntervalCandidate[] = [];
+  for (const [rawFrom, rawTo] of rawGaps) {
+    const [from, to] = roundStepMM !== undefined ? roundInward(rawFrom, rawTo, roundStepMM) : [rawFrom, rawTo];
+    const lengthMM = to - from;
+    if (lengthMM + 1e-12 < minLengthMM) continue;
+    // Verify zero overrun against every merged protected interval.
+    const overruns = merged.some(p => from < p.to - 1e-15 && to > p.from + 1e-15);
+    if (overruns) continue;
+    candidates.push({ from, to, lengthMM });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      valid: false,
+      break: null,
+      candidates: [],
+      normalizedProtected: merged,
+      reason: `No clear break span of at least ${minLengthMM} mm preserves all protected features and annotation anchors.`,
+    };
+  }
+
+  // Deterministic tie-breaker: longest span, then midpoint closest to requested center, then smaller `from`.
+  const reqMid = (req.from + req.to) / 2;
+  candidates.sort((a, b) => {
+    const lenDiff = b.lengthMM - a.lengthMM;
+    if (Math.abs(lenDiff) > GAP_TIE_EPS) return lenDiff;
+    const midA = Math.abs((a.from + a.to) / 2 - reqMid);
+    const midB = Math.abs((b.from + b.to) / 2 - reqMid);
+    if (Math.abs(midA - midB) > GAP_TIE_EPS) return midA - midB;
+    return a.from - b.from;
+  });
+
+  const best = candidates[0];
+  return {
+    valid: true,
+    break: { axis: req.axis, from: best.from, to: best.to },
+    candidates,
+    normalizedProtected: merged,
+  };
+}

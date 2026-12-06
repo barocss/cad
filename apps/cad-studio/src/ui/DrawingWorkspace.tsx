@@ -38,7 +38,8 @@ import { MIN_CENTER_MARK_GROUP_MEMBERS, newCenterMarkGroupId, pickCenterMarkGrou
 import { newBisectorCenterlineId, pickBisectorCenterlineEdge, resolveBisectorCenterline } from '@barocss/cad-model/drawing/bisectorCenterline';
 import { newVirtualSharpId, pickVirtualSharpEdge, resolveVirtualSharp } from '@barocss/cad-model/drawing/virtualSharp';
 import { newCenterOfMassId } from '@barocss/cad-model/drawing/centerOfMass';
-import { baselineAxisFor, newBaselineGroupId, newBaselineMemberId } from '@barocss/cad-model/drawing';
+import { baselineAxisFor, breakPreviewBandsOnSheet, newBaselineGroupId, newBaselineMemberId, type FeatureSafeBreakProposal } from '@barocss/cad-model/drawing';
+import { revisionOf } from '@barocss/cad-model/engine';
 import { newOrdinateGroupId, newOrdinateMemberId, ordinateAxisFor } from '@barocss/cad-model/drawing/ordinate';
 import { HOLE_TABLE_MAX_MEMBERS, holeTagOk, newHoleTableId, newHoleTableMemberId, nextHoleTableTag, qualifyHoleTableRim } from '@barocss/cad-model/drawing/holeTable';
 import { borderZoneFor, newRevisionMarkerId, sheetIdForIndex } from '@barocss/cad-model/drawing/revisionMarkers';
@@ -121,6 +122,15 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
   const activeComBodyKey = comBodyList.some(b => b.key === comBodyChoice) ? comBodyChoice : (comBodyList.length === 1 ? comBodyList[0].key : '');
   const recordedRevisions = wholeSettings.revisions ?? [];
   const [revMarkerChoice, setRevMarkerChoice] = useState<string>('');
+  const [breakPreview, setBreakPreview] = useState<FeatureSafeBreakProposal | null>(null);
+  const breakRevision = useMemo(
+    () => `${revisionOf(sourceDoc)}:${current}:${JSON.stringify(settings.breaks ?? [])}:${JSON.stringify(settings.dimensions ?? [])}:${JSON.stringify(settings.views ?? [])}`,
+    [sourceDoc, current, settings.breaks, settings.dimensions, settings.views],
+  );
+  const breakPreviewBands = useMemo(
+    () => breakPreviewBandsOnSheet(views, layout, breakPreview),
+    [views, layout, breakPreview],
+  );
   const activeMarkerRevision = recordedRevisions.some(r => r.revision === revMarkerChoice)
     ? revMarkerChoice
     : (recordedRevisions.some(r => r.revision === wholeSettings.revision) ? wholeSettings.revision! : (recordedRevisions[recordedRevisions.length - 1]?.revision ?? ''));
@@ -2573,6 +2583,12 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
             {selectedTarget && !(drag && 'target' in drag) && sheet?.groups.filter(g => g.datumTarget && g.id === selectedTarget).length === 1 && <g className="dw-hover" pointerEvents="none" aria-label="Selected datum target" dangerouslySetInnerHTML={{ __html: marksSvg(sheet.groups.find(g => g.datumTarget && g.id === selectedTarget)!.marks) }} />}
             {selectedFrame && sheet?.groups.filter(g => g.standaloneFrame && g.id === selectedFrame).length === 1 && <g className="dw-hover" pointerEvents="none" aria-label="Selected standalone frame" dangerouslySetInnerHTML={{ __html: marksSvg(sheet.groups.find(g => g.standaloneFrame && g.id === selectedFrame)!.marks) }} />}
             {referenceInspection?.markup && <g className="dw-hover" pointerEvents="none" aria-label="Reference candidate preview" dangerouslySetInnerHTML={{ __html: referenceInspection.markup }} />}
+            {!!breakPreviewBands.length && <g pointerEvents="none" aria-label="Safe break interval preview">
+              {breakPreviewBands.map((band, idx) => <g key={`${band.view}-${idx}`} data-break-preview-view={band.view}>
+                <rect x={band.x} y={band.y} width={band.width} height={band.height} fill="rgba(245, 158, 11, 0.16)" stroke="#d97706" strokeWidth="0.4" strokeDasharray="3 2" />
+                {idx === 0 && <text x={band.x + band.width / 2} y={Math.max(6, band.y - 2)} textAnchor="middle" fontSize="3.2" fill="#b45309" fontFamily="Helvetica, Arial, sans-serif">{band.label}</text>}
+              </g>)}
+            </g>}
           </svg>}
           {busy && !views && <div className="dw-busy">Projecting views…</div>}
           {!busy && !views && <div className="dw-busy">{error ?? 'Nothing to draw.'}</div>}
@@ -2640,7 +2656,16 @@ export function DrawingWorkspace({ engine, doc: sourceDoc, bodies: sourceBodies,
 
               <DetailsList crop={crop} settings={settings} sheet={sheet} layout={layout} onChange={onChange} onRemove={removeDetail} detailShape={detailShape} setDetailShape={setDetailShape} />
 
-              <BreaksList settings={settings} views={views} onChange={onChange} onRefused={why => onToast({ title: 'Break unchanged', hint: why, detail: '' })} />
+              <BreaksList
+                settings={settings}
+                views={views}
+                revision={breakRevision}
+                ready={sourceCurrent && projectionCurrent && !busy && currentModel.current === model}
+                preview={breakPreview}
+                onPreviewChange={setBreakPreview}
+                onChange={onChange}
+                onRefused={why => onToast({ title: 'Break unchanged', hint: why, detail: '' })}
+              />
             </>,
             inspect: <>
               <ToleranceEditor selDim={selDim} settings={settings} tolDraft={tolDraft} setTolDraft={setTolDraft} commitDims={commitDims} setMessage={setMessage} />
