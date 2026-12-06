@@ -1,4 +1,13 @@
 import { readSurfaceColours } from './step-colours.js';
+import {
+  extractStepSchema,
+  readFlatnessPmiFromData,
+  verifyAp242FlatnessPmiBindings,
+  type Ap242FlatnessVerificationResult,
+  type ExpectedFlatnessPmiBinding,
+  type StepFlatnessPmiRecord,
+  type StepPmiInspectionReport,
+} from './step-pmi.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 // STEP (ISO 10303-21) import of B-rep solids into the shared B-rep, where every face is a bounded
 // NURBS patch without seams and every edge has two vertices.
@@ -1081,6 +1090,20 @@ export function inspectStepPresentationLosses(source: string): StepPresentationL
   return { layers, semanticPmi };
 }
 
+/** Independently inspects ISO 10303-242 FLATNESS_TOLERANCE entities and face links via Part 21 parsing. */
+export function inspectStepFlatnessPmi(source: string): StepPmiInspectionReport {
+  return readFlatnessPmiFromData(parseData(source), extractStepSchema(source));
+}
+
+/** Independently verifies expected AP242 flatness tolerances and face bindings against parsed Part 21 entities. */
+export function verifyAp242FlatnessPmi(
+  source: string,
+  expected: readonly ExpectedFlatnessPmiBinding[],
+  options?: { readonly allowUnsupportedPmi?: boolean; readonly toleranceEpsMM?: number },
+): Ap242FlatnessVerificationResult {
+  return verifyAp242FlatnessPmiBindings(inspectStepFlatnessPmi(source), expected, options);
+}
+
 export interface StepImportOptions {
   readonly id?: string;
   readonly signal?: CadAbortSignal;
@@ -1147,11 +1170,22 @@ export function importStepWithReport(
   readonly splitReport: StepPatchSplitReport | null;
   readonly offsetApproximations: readonly StepOffsetApproximationEntry[];
   readonly presentationLosses: readonly StepPresentationLossEntry[];
+  readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
+  readonly pmiReport: StepPmiInspectionReport;
 } {
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
   const offsetApproximations: StepOffsetApproximationEntry[] = [];
   let presentationLosses: StepPresentationLossEntry[] = [];
+  let pmiReport: StepPmiInspectionReport = {
+    schema: extractStepSchema(source),
+    isAp242: false,
+    supportedTypes: ['FLATNESS_TOLERANCE'],
+    flatness: [],
+    unsupportedPmi: [],
+    invalidFlatness: [],
+  };
+  const faceIdByStepEntity = new Map<number, string>();
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const data = parseData(source), id = options.id ?? 'step';
@@ -1165,7 +1199,7 @@ export function importStepWithReport(
         const node = graph.nodes.get(key)!;
         if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
         const approx: StepOffsetApproximationEntry[] = [];
-        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector, approx);
+        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector, approx, faceIdByStepEntity);
         const entry = { brep: b, approx };
         cache.set(key, entry);
         return entry;
@@ -1195,16 +1229,18 @@ export function importStepWithReport(
       };
       visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
       if (!placed.length) refuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
+      pmiReport = readFlatnessPmiFromData(data, extractStepSchema(source), faceIdByStepEntity);
       reportStageProgress('Complete', totalDefs, totalDefs);
       return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
-    const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations);
+    const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations, faceIdByStepEntity);
+    pmiReport = readFlatnessPmiFromData(data, extractStepSchema(source), faceIdByStepEntity);
     reportStageProgress('Complete', 1, 1);
     return result;
   });
   const splitReport: StepPatchSplitReport | null = resolved ? { ...resolved, splits: [...splits] } : null;
   if (splitReport) options.onPatchSplitReport?.(splitReport);
-  return { brep, splitReport, offsetApproximations, presentationLosses };
+  return { brep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport };
 }
 
 /** Internal solid/mesh importer for a whole STEP file or a specific product definition's solid/mesh subset. */
@@ -1214,6 +1250,7 @@ export function importStepSolidsFromData(
   filter?: { readonly solids?: ReadonlySet<number>; readonly meshes?: ReadonlySet<number> },
   splitCollector?: SplitCollector,
   offsetApproximations?: StepOffsetApproximationEntry[],
+  faceIdByStepEntity?: Map<number, string>,
 ): Brep {
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
@@ -1614,9 +1651,11 @@ export function importStepSolidsFromData(
     }
     if (coneIdentity) coneFrustumLoop(loops, edges);
     if (loops.length && !loops.some(l => l.outer)) loops[0].outer = true;
+    const faceEntityRef = refNo(v);
+    const faceId = `${id}_f${k}_${faceEntityRef}`;
     return {
-      color: colours.get(refNo(v)),
-      id: `${id}_f${k}_${refNo(v)}`,
+      color: colours.get(faceEntityRef),
+      id: faceId,
       sd,
       same: flag(e.args[3]),
       loops,
@@ -2336,7 +2375,14 @@ export function importStepSolidsFromData(
   const base = (eid: string) => [...new Set(byEdge.get(eid))].sort().join('|'), count = new Map<string, number>(), seen = new Map<string, number>();
   for (const e of brep.edges) if (!e.name) count.set(base(e.id), (count.get(base(e.id)) ?? 0) + 1);
   const analytic: Brep = { ...brep, edges: brep.edges.map(e => { if (e.name) return e; const b = base(e.id), k = (seen.get(b) ?? 0) + 1; seen.set(b, k); return { ...e, name: count.get(b)! > 1 ? `${b}#${k}` : b }; }) };
-  return meshes.length ? renumberDuplicateNames(mergeBreps([analytic, ...meshes], { family: 'step', id })) : analytic;
+  const finalBrep = meshes.length ? renumberDuplicateNames(mergeBreps([analytic, ...meshes], { family: 'step', id })) : analytic;
+  if (faceIdByStepEntity) {
+    for (const face of finalBrep.faces) {
+      const m = face.id.match(/_f\d+_(\d+)$/);
+      if (m) faceIdByStepEntity.set(Number(m[1]), face.id);
+    }
+  }
+  return finalBrep;
 }
 
 /** A STEP file's tessellated solids and shells as triangle meshes: each one's corners, triangles, faces (per triangle) and face names. */

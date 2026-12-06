@@ -1,9 +1,11 @@
 // Public file-exchange subpath (`@barocss/cad/io`): STEP, IGES, STL, and DXF readers and writers.
 export {
-  exportStep, importStep, importStepWithReport, inspectStepPresentationLosses, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes,
+  exportStep, importStep, importStepWithReport, inspectStepFlatnessPmi, inspectStepPresentationLosses, verifyAp242FlatnessPmi,
+  STEP_SUPPORTED_PMI_TYPES, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes,
   stepProductNameHasLoss, stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
   type StepExportOptions, type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry, type StepPresentationLossSummary, type StepValidationProperties, type ValidationCheck,
+  type StepFlatnessPmiSpec, type StepFlatnessPmiRecord, type StepUnsupportedPmiEntry, type StepInvalidFlatnessPmiEntry, type StepPmiInspectionReport, type ExpectedFlatnessPmiBinding, type Ap242FlatnessVerificationResult,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,
   type StepAssembly, type StepAssemblyInput, type StepAssemblyExportOptions, type StepAssemblyImportOptions,
 } from './step.js';
