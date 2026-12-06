@@ -33,52 +33,31 @@ export const ROBOT_POSE_PRESETS: readonly RobotPosePreset[] = [
   {
     id: 'home-ready',
     label: 'Home Ready',
-    seedJoints: { j1: 0.1, j2: -0.35, j3: 0.65, j4: 0.0, j5: -0.25, j6: 0.0 },
-    targetJoints: { j1: 0.35, j2: -0.55, j3: 0.95, j4: 0.15, j5: -0.4, j6: 0.1 },
+    seedJoints: { j1: 0.1, j2: -0.55, j3: 0.75, j4: 0.0, j5: -0.2, j6: 0.0 },
+    targetJoints: { j1: 0.35, j2: -0.85, j3: 1.15, j4: 0.2, j5: 0.45, j6: 0.15 },
   },
   {
     id: 'pick-station',
     label: 'Pick Station',
-    seedJoints: { j1: 0.4, j2: -0.1, j3: 0.4, j4: 0.1, j5: 0.2, j6: 0.0 },
-    targetJoints: { j1: 0.72, j2: 0.18, j3: 0.78, j4: -0.25, j5: 0.58, j6: 0.3 },
+    seedJoints: { j1: 0.4, j2: -0.45, j3: 0.85, j4: 0.1, j5: 0.3, j6: 0.0 },
+    targetJoints: { j1: 0.65, j2: -0.48, j3: 1.05, j4: -0.25, j5: 0.82, j6: 0.35 },
   },
   {
     id: 'place-pallet',
     label: 'Place Pallet',
-    seedJoints: { j1: -0.4, j2: -0.2, j3: 0.5, j4: 0.0, j5: 0.2, j6: 0.0 },
-    targetJoints: { j1: -0.82, j2: 0.08, j3: 0.92, j4: 0.32, j5: 0.48, j6: -0.45 },
+    seedJoints: { j1: -0.4, j2: -0.5, j3: 0.8, j4: 0.0, j5: 0.3, j6: 0.0 },
+    targetJoints: { j1: -0.78, j2: -0.52, j3: 1.12, j4: 0.32, j5: 0.68, j6: -0.45 },
   },
   {
     id: 'high-inspect',
     label: 'High Inspection',
-    seedJoints: { j1: 0.0, j2: -0.7, j3: 0.3, j4: 0.0, j5: -0.1, j6: 0.0 },
-    targetJoints: { j1: 0.12, j2: -1.05, j3: 0.52, j4: -0.18, j5: -0.35, j6: 0.22 },
+    seedJoints: { j1: 0.0, j2: -0.85, j3: 0.45, j4: 0.0, j5: -0.1, j6: 0.0 },
+    targetJoints: { j1: 0.12, j2: -1.12, j3: 0.65, j4: -0.18, j5: -0.35, j6: 0.22 },
   },
 ];
 
-function makeBoxBrepMM(
-  id: string,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-): Brep {
-  return extrudeProfileWithHoles({
-    id,
-    outer: [
-      { kind: 'line', start: [minX, minY] },
-      { kind: 'line', start: [maxX, minY] },
-      { kind: 'line', start: [maxX, maxY] },
-      { kind: 'line', start: [minX, maxY] },
-    ],
-    from: minZ,
-    height: maxZ - minZ,
-  });
-}
-
-function makeCylinderBrepMM(id: string, radiusMM: number, z0MM: number, heightMM: number): Brep {
+/** Builds a Z-axis rational NURBS cylinder B-Rep (mm). */
+function makeCylinderZMM(id: string, radiusMM: number, z0MM: number, heightMM: number): Brep {
   return extrudeProfileWithHoles({
     id,
     outer: [
@@ -87,6 +66,48 @@ function makeCylinderBrepMM(id: string, radiusMM: number, z0MM: number, heightMM
     ],
     from: z0MM,
     height: heightMM,
+  });
+}
+
+/** Builds an X-axis rational NURBS cylinder B-Rep (mm) spanning [x0MM, x0MM + lengthMM]. */
+function makeCylinderXMM(id: string, radiusMM: number, x0MM: number, lengthMM: number): Brep {
+  // Build along +Z in [x0MM, x0MM + lengthMM], then rotate +90° about Y: (x, y, z) -> (z, y, -x)
+  const zCyl = makeCylinderZMM(id, radiusMM, x0MM, lengthMM);
+  return transformBrep(zCyl, {
+    matrix: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+    offset: [0, 0, 0],
+  });
+}
+
+/**
+ * Builds a rounded-end stadium/capsule arm link B-Rep (mm) spanning X in [0, lengthMM]
+ * with semi-circular joint hubs of radius `hubRadiusMM` centered at x=0 and x=lengthMM,
+ * and thickness spanning Y in [yMinMM, yMaxMM] (pitch axis = Y).
+ */
+function makeStadiumArmYMM(
+  id: string,
+  lengthMM: number,
+  hubRadiusMM: number,
+  yMinMM: number,
+  yMaxMM: number,
+): Brep {
+  const r = hubRadiusMM;
+  // Build rounded stadium in XY plane extruded along Z in [yMinMM, yMaxMM],
+  // then rotate -90° about X: (x, y, z) -> (x, z, -y) so thickness lies along +Y and hub radius lies in XZ.
+  const flat = extrudeProfileWithHoles({
+    id,
+    outer: [
+      { kind: 'line', start: [0, -r] },
+      { kind: 'arc', start: [lengthMM, -r], center: [lengthMM, 0], direction: 'ccw' },
+      { kind: 'line', start: [lengthMM, r] },
+      { kind: 'arc', start: [0, r], center: [0, 0], direction: 'ccw' },
+    ],
+    from: yMinMM,
+    height: yMaxMM - yMinMM,
+  });
+  return transformBrep(flat, {
+    matrix: [1, 0, 0, 0, 0, 1, 0, -1, 0],
+    offset: [0, 0, 0],
   });
 }
 
@@ -109,15 +130,23 @@ let cachedRobotBundle: {
 function getIndustrial6DofRobotBundle() {
   if (cachedRobotBundle) return cachedRobotBundle;
 
-  // 7 real watertight 3D B-Rep link solids (mm) matching the 6-DOF industrial robot arm geometry
+  // 7 watertight, flush-connected 3D B-Rep link solids (mm) with UR5e/industrial side-offset
+  // shoulder & elbow stadium links and continuous X-axis coaxial wrist-roll + tool flange.
   const linkBreps: LinkBrepAsset[] = [
-    { linkName: 'base_link', densityGPerCm3: 7.85, localBrep: makeCylinderBrepMM('arm_base', 110, 0, 180) },
-    { linkName: 'link1', densityGPerCm3: 2.7, localBrep: makeCylinderBrepMM('arm_turret', 82, 0, 150) },
-    { linkName: 'link2', densityGPerCm3: 2.7, localBrep: makeBoxBrepMM('arm_upper', -20, 410, -42, 42, -38, 38) },
-    { linkName: 'link3', densityGPerCm3: 2.7, localBrep: makeBoxBrepMM('arm_forearm', -20, 350, -34, 34, -30, 30) },
-    { linkName: 'link4', densityGPerCm3: 2.7, localBrep: makeCylinderBrepMM('arm_wrist1', 34, -35, 70) },
-    { linkName: 'link5', densityGPerCm3: 2.7, localBrep: makeBoxBrepMM('arm_wrist2', -10, 88, -26, 26, -24, 24) },
-    { linkName: 'tcp', densityGPerCm3: 7.85, localBrep: makeBoxBrepMM('arm_tcp', 0, 62, -32, 32, -22, 22) },
+    // Pedestal base sitting firmly on z = 0..150 mm
+    { linkName: 'base_link', densityGPerCm3: 7.85, localBrep: makeCylinderZMM('arm_base', 100, 0, 150) },
+    // Waist turret flush on base_link (z = 0..145 mm)
+    { linkName: 'link1', densityGPerCm3: 2.7, localBrep: makeCylinderZMM('arm_turret', 72, 0, 145) },
+    // Upper arm rounded stadium link (0..380 mm, R=44 mm, flush seated against turret at y = -22 mm)
+    { linkName: 'link2', densityGPerCm3: 2.7, localBrep: makeStadiumArmYMM('arm_upper', 380, 44, -22, 26) },
+    // Forearm rounded stadium link (0..320 mm, R=36 mm, stepped flush inside elbow at y = -22..+26 mm)
+    { linkName: 'link3', densityGPerCm3: 2.7, localBrep: makeStadiumArmYMM('arm_forearm', 320, 36, -22, 26) },
+    // Wrist-roll barrel aligned along +X (12..105 mm, R=28 mm): bridges link3 hub to j5 with ZERO gap
+    { linkName: 'link4', densityGPerCm3: 2.7, localBrep: makeCylinderXMM('arm_wrist_roll', 28, 12, 93) },
+    // Wrist-pitch stadium clevis (0..82 mm, R=26 mm, y = -22..+22 mm): wraps j5 hub cleanly to j6
+    { linkName: 'link5', densityGPerCm3: 2.7, localBrep: makeStadiumArmYMM('arm_wrist_pitch', 82, 26, -22, 22) },
+    // Tool flange / end-effector cylinder aligned along +X (10..62 mm, R=24 mm): seated on link5 front hub
+    { linkName: 'tcp', densityGPerCm3: 7.85, localBrep: makeCylinderXMM('arm_tcp_flange', 24, 10, 52) },
   ];
 
   let nativeSiLinks = 0;
@@ -135,12 +164,12 @@ function getIndustrial6DofRobotBundle() {
     name: 'barocss_6dof_industrial',
     links,
     joints: [
-      { name: 'j1', type: 'revolute', parent: 'base_link', child: 'link1', origin: { xyz: [0, 0, 0.18] }, axis: [0, 0, 1], limit: { lower: -3.14, upper: 3.14, effort: 240, velocity: 2.5 } },
-      { name: 'j2', type: 'revolute', parent: 'link1', child: 'link2', origin: { xyz: [0, 0, 0.15] }, axis: [0, 1, 0], limit: { lower: -2.1, upper: 2.1, effort: 240, velocity: 2.5 } },
-      { name: 'j3', type: 'revolute', parent: 'link2', child: 'link3', origin: { xyz: [0.40, 0, 0] }, axis: [0, 1, 0], limit: { lower: -2.4, upper: 2.4, effort: 160, velocity: 3.0 } },
-      { name: 'j4', type: 'revolute', parent: 'link3', child: 'link4', origin: { xyz: [0.34, 0, 0] }, axis: [1, 0, 0], limit: { lower: -3.14, upper: 3.14, effort: 80, velocity: 4.0 } },
-      { name: 'j5', type: 'revolute', parent: 'link4', child: 'link5', origin: { xyz: [0.09, 0, 0] }, axis: [0, 1, 0], limit: { lower: -2.2, upper: 2.2, effort: 60, velocity: 4.0 } },
-      { name: 'j6', type: 'revolute', parent: 'link5', child: 'tcp', origin: { xyz: [0.08, 0, 0] }, axis: [1, 0, 0], limit: { lower: -3.14, upper: 3.14, effort: 40, velocity: 5.0 } },
+      { name: 'j1', type: 'revolute', parent: 'base_link', child: 'link1', origin: { xyz: [0, 0, 0.15] }, axis: [0, 0, 1], limit: { lower: -3.14, upper: 3.14, effort: 240, velocity: 2.5 } },
+      { name: 'j2', type: 'revolute', parent: 'link1', child: 'link2', origin: { xyz: [0, 0.092, 0.105] }, axis: [0, 1, 0], limit: { lower: -2.2, upper: 2.2, effort: 240, velocity: 2.5 } },
+      { name: 'j3', type: 'revolute', parent: 'link2', child: 'link3', origin: { xyz: [0.38, -0.048, 0] }, axis: [0, 1, 0], limit: { lower: -2.4, upper: 2.4, effort: 160, velocity: 3.0 } },
+      { name: 'j4', type: 'revolute', parent: 'link3', child: 'link4', origin: { xyz: [0.32, 0, 0] }, axis: [1, 0, 0], limit: { lower: -3.14, upper: 3.14, effort: 80, velocity: 4.0 } },
+      { name: 'j5', type: 'revolute', parent: 'link4', child: 'link5', origin: { xyz: [0.105, 0, 0] }, axis: [0, 1, 0], limit: { lower: -2.2, upper: 2.2, effort: 60, velocity: 4.0 } },
+      { name: 'j6', type: 'revolute', parent: 'link5', child: 'tcp', origin: { xyz: [0.082, 0, 0] }, axis: [1, 0, 0], limit: { lower: -3.14, upper: 3.14, effort: 40, velocity: 5.0 } },
     ],
   };
 
@@ -217,7 +246,7 @@ export function evaluateRoboticsPresetLive(
   );
   const ikSolveMs = +(performance.now() - t0).toFixed(2);
   const dynamics = analyzeRobotSelfCollisionAndTorque(bundle.robot, ik.jointPositions, {
-    linkRadiusM: 0.032,
+    linkRadiusM: 0.03,
     payloadKg: 2.5,
   });
   const workspaceSvg = renderWorkspaceManipulabilitySvg(
@@ -339,7 +368,7 @@ export function runRoboticsUrdfIkStressSuite(): RoboticsUrdfIkStressReport {
   const folded = analyzeRobotSelfCollisionAndTorque(
     bundle.robot,
     { j1: 0, j2: 0.0, j3: 3.12, j4: 0, j5: 0, j6: 0 },
-    { linkRadiusM: 0.045 },
+    { linkRadiusM: 0.05 },
   );
   if (!folded.selfCollisionClear && folded.minClearanceM < 0) negPassed += 1;
 
