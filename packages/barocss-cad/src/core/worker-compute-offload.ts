@@ -844,3 +844,224 @@ export class WorkerComputePool {
     };
   }
 }
+
+// ---- Phase 2: Frame-Time Telemetry, Incremental Feature DAG Scheduler & Parallel Face Dispatch ----
+
+export interface FeatureTimingRecord {
+  readonly featureId: string;
+  readonly kind: string;
+  readonly cpuMs: number;
+  readonly gpuMs: number;
+  readonly cacheHit: boolean;
+}
+
+export interface FrameTimeSummary {
+  readonly frameCount: number;
+  readonly avgFrameMs: number;
+  readonly p95FrameMs: number;
+  readonly maxFrameMs: number;
+  readonly budgetMs: number;
+  readonly within60FpsBudget: boolean;
+  readonly featureCount: number;
+  readonly cacheHitRate: number;
+  readonly totalCpuMs: number;
+  readonly totalGpuMs: number;
+}
+
+/**
+ * Tracks main-thread frame times against the 16.67 ms (60 fps) budget alongside per-feature
+ * CPU/GPU execution durations and incremental cache hit rates.
+ */
+export class FrameTimeTelemetry {
+  private readonly frames: number[] = [];
+  private readonly features: FeatureTimingRecord[] = [];
+  private readonly maxFrames: number;
+  private readonly budgetMs: number;
+
+  constructor(options: { readonly maxFrames?: number; readonly budgetMs?: number } = {}) {
+    this.maxFrames = Math.max(1, Math.floor(options.maxFrames ?? 240));
+    this.budgetMs = options.budgetMs ?? 16.67;
+  }
+
+  recordFrame(durationMs: number): void {
+    if (!Number.isFinite(durationMs) || durationMs < 0) return;
+    this.frames.push(durationMs);
+    if (this.frames.length > this.maxFrames) this.frames.shift();
+  }
+
+  recordFeature(record: FeatureTimingRecord): void {
+    this.features.push(record);
+  }
+
+  reset(): void {
+    this.frames.length = 0;
+    this.features.length = 0;
+  }
+
+  getSummary(): FrameTimeSummary {
+    const frameCount = this.frames.length;
+    const sorted = [...this.frames].sort((a, b) => a - b);
+    const avgFrameMs = frameCount > 0 ? this.frames.reduce((a, b) => a + b, 0) / frameCount : 0;
+    const p95FrameMs = frameCount > 0 ? sorted[Math.min(frameCount - 1, Math.floor(frameCount * 0.95))] : 0;
+    const maxFrameMs = frameCount > 0 ? sorted[frameCount - 1] : 0;
+    const featureCount = this.features.length;
+    const hits = this.features.filter(f => f.cacheHit).length;
+    const totalCpuMs = this.features.reduce((a, f) => a + f.cpuMs, 0);
+    const totalGpuMs = this.features.reduce((a, f) => a + f.gpuMs, 0);
+    return {
+      frameCount,
+      avgFrameMs,
+      p95FrameMs,
+      maxFrameMs,
+      budgetMs: this.budgetMs,
+      within60FpsBudget: p95FrameMs <= this.budgetMs,
+      featureCount,
+      cacheHitRate: featureCount > 0 ? hits / featureCount : 0,
+      totalCpuMs,
+      totalGpuMs,
+    };
+  }
+}
+
+export interface FeatureDagNode<TPayload = unknown> {
+  readonly id: string;
+  readonly kind: string;
+  readonly kernel: string;
+  readonly dependsOn: readonly string[];
+  readonly inputHash: string;
+  readonly payload: TPayload;
+  readonly priority?: ComputeJobPriority;
+}
+
+export interface FeatureDagResult<TResult = unknown> {
+  readonly results: ReadonlyMap<string, TResult>;
+  readonly waves: readonly (readonly string[])[];
+  readonly cacheHits: number;
+  readonly executedCount: number;
+  readonly elapsedMs: number;
+}
+
+/**
+ * Dependency-aware Feature DAG task scheduler with incremental input-hash caching.
+ * Independent DAG nodes in each topological wave execute concurrently across `WorkerComputePool`.
+ */
+export class FeatureDagScheduler {
+  private readonly cache = new Map<string, { readonly hash: string; readonly value: unknown }>();
+
+  clearCache(): void {
+    this.cache.clear();
+  }
+
+  async execute<TResult = unknown>(
+    nodes: readonly FeatureDagNode[],
+    pool: WorkerComputePool,
+    telemetry?: FrameTimeTelemetry,
+  ): Promise<FeatureDagResult<TResult>> {
+    const t0 = performance.now();
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const inDegree = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+    for (const n of nodes) {
+      inDegree.set(n.id, 0);
+      dependents.set(n.id, []);
+    }
+    for (const n of nodes) {
+      for (const dep of n.dependsOn) {
+        if (!byId.has(dep)) throw new Error(`Feature DAG node "${n.id}" depends on unknown node "${dep}"`);
+        inDegree.set(n.id, (inDegree.get(n.id) ?? 0) + 1);
+        dependents.get(dep)!.push(n.id);
+      }
+    }
+
+    const results = new Map<string, TResult>();
+    const waves: string[][] = [];
+    let cacheHits = 0;
+    let executedCount = 0;
+    let visited = 0;
+
+    let ready = nodes.filter(n => (inDegree.get(n.id) ?? 0) === 0).map(n => n.id);
+    while (ready.length > 0) {
+      waves.push([...ready]);
+      const wavePromises = ready.map(async id => {
+        const node = byId.get(id)!;
+        const cached = this.cache.get(id);
+        if (cached && cached.hash === node.inputHash) {
+          cacheHits++;
+          results.set(id, cached.value as TResult);
+          telemetry?.recordFeature({ featureId: id, kind: node.kind, cpuMs: 0, gpuMs: 0, cacheHit: true });
+          return;
+        }
+        const ft0 = performance.now();
+        const value = await pool.submit<unknown, TResult>(node.kernel, node.payload, {
+          priority: node.priority,
+        }).promise;
+        const dt = performance.now() - ft0;
+        executedCount++;
+        this.cache.set(id, { hash: node.inputHash, value });
+        results.set(id, value);
+        telemetry?.recordFeature({ featureId: id, kind: node.kind, cpuMs: dt, gpuMs: 0, cacheHit: false });
+      });
+      await Promise.all(wavePromises);
+      visited += ready.length;
+
+      const nextReady: string[] = [];
+      for (const id of ready) {
+        for (const child of dependents.get(id) ?? []) {
+          const deg = (inDegree.get(child) ?? 1) - 1;
+          inDegree.set(child, deg);
+          if (deg === 0) nextReady.push(child);
+        }
+      }
+      ready = nextReady;
+    }
+
+    if (visited !== nodes.length) {
+      throw new Error(`Feature DAG contains a cycle (${visited}/${nodes.length} nodes scheduled)`);
+    }
+
+    return {
+      results,
+      waves,
+      cacheHits,
+      executedCount,
+      elapsedMs: performance.now() - t0,
+    };
+  }
+}
+
+export interface ParallelFaceBatchResult<TResult = unknown> {
+  readonly faceCount: number;
+  readonly chunkCount: number;
+  readonly results: readonly TResult[];
+  readonly elapsedMs: number;
+}
+
+/**
+ * Partitions independent B-Rep face tasks (e.g. 500+ face tessellation) into balanced chunks
+ * and dispatches them concurrently across `WorkerComputePool`.
+ */
+export async function dispatchParallelFaceTasks<TFace, TResult>(
+  faces: readonly TFace[],
+  pool: WorkerComputePool,
+  kernel: string,
+  options: { readonly chunkSize?: number; readonly priority?: ComputeJobPriority } = {},
+): Promise<ParallelFaceBatchResult<TResult>> {
+  const t0 = performance.now();
+  const workerCount = Math.max(1, pool.getStats().workerCount);
+  const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? Math.ceil(faces.length / (workerCount * 2))));
+  const chunks: TFace[][] = [];
+  for (let i = 0; i < faces.length; i += chunkSize) {
+    chunks.push(faces.slice(i, i + chunkSize));
+  }
+  const chunkOutputs = await Promise.all(
+    chunks.map(chunk => pool.submit<TFace[], TResult[]>(kernel, chunk, { priority: options.priority }).promise),
+  );
+  const results: TResult[] = [];
+  for (const out of chunkOutputs) results.push(...out);
+  return {
+    faceCount: faces.length,
+    chunkCount: chunks.length,
+    results,
+    elapsedMs: performance.now() - t0,
+  };
+}
