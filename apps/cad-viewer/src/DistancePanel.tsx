@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { formatReviewDistance } from '@barocss/viewer/review';
 import { Button } from './components/ui/button';
 
 export type MeasurementPoint = {
@@ -23,10 +24,7 @@ type DistancePanelProps = {
 };
 
 function formatMM(value: number | undefined) {
-  if (value === undefined || !Number.isFinite(value)) return '—';
-  const fixed = value.toFixed(6);
-  const rounded = fixed.includes('.') && !fixed.includes('e') ? fixed.replace(/0+$/, '').replace(/\.$/, '') : fixed;
-  return rounded === '-0' ? '0' : rounded;
+  return formatReviewDistance(value, 'mm', 6);
 }
 
 export const DistancePanel = memo(function DistancePanel({ measurement, onStart, onCancel, onClear }: DistancePanelProps) {

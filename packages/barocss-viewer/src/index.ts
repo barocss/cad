@@ -1566,3 +1566,34 @@ export type {
   ViewerIgesDocumentResult,
   ViewerIgesDocumentExportResult,
 } from './iges-exchange.js';
+
+/** Shared collaborative 3D review overlay plugin: spatial pins, measurement overlays, and revision ghost diff (#1701). */
+export {
+  DEFAULT_GHOST_DIFF_STATE,
+  computeRevisionDiffSummary,
+  createReviewOverlayController,
+  formatReviewDistance,
+  projectWorldPointToScreen,
+} from './review-plugin.js';
+export type {
+  ProjectedMeasurementOverlay,
+  ProjectedScreenPoint,
+  ProjectedSpatialPin,
+  ReviewDistanceUnit,
+  ReviewGhostDiffMode,
+  ReviewGhostDiffState,
+  ReviewMeasurementInput,
+  ReviewMeasurementOverlay,
+  ReviewOverlayBundleV1,
+  ReviewOverlayController,
+  ReviewOverlayProjectionCamera,
+  ReviewOverlaySnapshot,
+  ReviewPinSeverity,
+  ReviewProjectionOptions,
+  ReviewSpatialPin,
+  ReviewSpatialPinInput,
+  RevisionDiffSummary,
+  RevisionPartChangeKind,
+  RevisionPartDiff,
+  RevisionPartMetrics,
+} from './review-plugin.js';
