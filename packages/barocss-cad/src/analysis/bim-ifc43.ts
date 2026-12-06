@@ -1,0 +1,126 @@
+// #1578: BIM / IFC 4.3 Interop — Floating-Origin Precision, Storey Clipping & MEP Clash Detection
+
+export type BimVec3 = readonly [number, number, number];
+
+export interface Ifc43Element {
+  readonly globalId: string;
+  readonly ifcClass: 'IfcWall' | 'IfcSlab' | 'IfcBeam' | 'IfcColumn' | 'IfcPipeSegment' | 'IfcDuctSegment';
+  readonly discipline: 'architectural' | 'structural' | 'mep';
+  readonly storeyName: string;
+  readonly worldMinMM: BimVec3;
+  readonly worldMaxMM: BimVec3;
+}
+
+export interface FloatingOriginFrame {
+  readonly originWorldMM: BimVec3;
+  readonly localElements: readonly (Ifc43Element & { readonly localMinMM: BimVec3; readonly localMaxMM: BimVec3 })[];
+  readonly maxFloat32UlpsErrorMM: number;
+}
+
+export interface BimClashReport {
+  readonly clashCount: number;
+  readonly clashes: readonly {
+    readonly elementA: string;
+    readonly elementB: string;
+    readonly disciplinePair: string;
+    readonly penetrationMM: number;
+  }[];
+}
+
+/**
+ * Rebases large-coordinate georeferenced BIM elements (e.g. 500 km UTM coordinates)
+ * into a local floating-origin frame so WebGPU Float32 rendering retains sub-millimeter precision.
+ */
+export function rebaseToFloatingOrigin(elements: readonly Ifc43Element[]): FloatingOriginFrame {
+  if (!elements.length) {
+    return { originWorldMM: [0, 0, 0], localElements: [], maxFloat32UlpsErrorMM: 0 };
+  }
+  let ox = 0, oy = 0, oz = 0;
+  for (const e of elements) {
+    ox += 0.5 * (e.worldMinMM[0] + e.worldMaxMM[0]);
+    oy += 0.5 * (e.worldMinMM[1] + e.worldMaxMM[1]);
+    oz += 0.5 * (e.worldMinMM[2] + e.worldMaxMM[2]);
+  }
+  const inv = 1 / elements.length;
+  const originWorldMM: BimVec3 = [ox * inv, oy * inv, oz * inv];
+
+  let maxErr = 0;
+  const localElements = elements.map(e => {
+    const localMinMM: BimVec3 = [
+      e.worldMinMM[0] - originWorldMM[0],
+      e.worldMinMM[1] - originWorldMM[1],
+      e.worldMinMM[2] - originWorldMM[2],
+    ];
+    const localMaxMM: BimVec3 = [
+      e.worldMaxMM[0] - originWorldMM[0],
+      e.worldMaxMM[1] - originWorldMM[1],
+      e.worldMaxMM[2] - originWorldMM[2],
+    ];
+    for (const v of [...localMinMM, ...localMaxMM]) {
+      const f32 = Math.fround(v);
+      const err = Math.abs(v - f32);
+      if (err > maxErr) maxErr = err;
+    }
+    return { ...e, localMinMM, localMaxMM };
+  });
+
+  return { originWorldMM, localElements, maxFloat32UlpsErrorMM: maxErr };
+}
+
+/**
+ * Filters IFC 4.3 elements by storey elevation slice `[zMinMM, zMaxMM]` (storey clipping).
+ */
+export function clipElementsByStoreyElevation(
+  elements: readonly Ifc43Element[],
+  zMinMM: number,
+  zMaxMM: number,
+): readonly Ifc43Element[] {
+  return elements.filter(e => e.worldMaxMM[2] >= zMinMM && e.worldMinMM[2] <= zMaxMM);
+}
+
+/**
+ * Detects hard clashes between cross-discipline BIM/MEP elements (e.g. MEP duct vs structural beam).
+ */
+export function detectBimMepClashes(elements: readonly Ifc43Element[], minPenetrationMM = 1.0): BimClashReport {
+  const clashes: { elementA: string; elementB: string; disciplinePair: string; penetrationMM: number }[] = [];
+  for (let i = 0; i < elements.length; i++) {
+    for (let j = i + 1; j < elements.length; j++) {
+      const a = elements[i], b = elements[j];
+      if (a.discipline === b.discipline) continue;
+      const ox = Math.min(a.worldMaxMM[0], b.worldMaxMM[0]) - Math.max(a.worldMinMM[0], b.worldMinMM[0]);
+      const oy = Math.min(a.worldMaxMM[1], b.worldMaxMM[1]) - Math.max(a.worldMinMM[1], b.worldMinMM[1]);
+      const oz = Math.min(a.worldMaxMM[2], b.worldMaxMM[2]) - Math.max(a.worldMinMM[2], b.worldMinMM[2]);
+      const pen = Math.min(ox, oy, oz);
+      if (pen >= minPenetrationMM) {
+        clashes.push({
+          elementA: a.globalId,
+          elementB: b.globalId,
+          disciplinePair: `${a.discipline}:${b.discipline}`,
+          penetrationMM: Math.round(pen * 1e3) / 1e3,
+        });
+      }
+    }
+  }
+  return { clashCount: clashes.length, clashes };
+}
+
+/**
+ * Emits a minimal valid IFC 4.3 STEP-P21 header & element summary string for BIM handoff.
+ */
+export function exportIfc43Snippet(projectName: string, elements: readonly Ifc43Element[]): string {
+  const lines = [
+    'ISO-10303-21;',
+    'HEADER;',
+    `FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');`,
+    `FILE_NAME('${projectName}.ifc','',('barocss/cad'),('barocss'),'','barocss-cad','');`,
+    `FILE_SCHEMA(('IFC4X3_ADD2'));`,
+    'ENDSEC;',
+    'DATA;',
+  ];
+  elements.forEach((e, i) => {
+    const id = 100 + i;
+    lines.push(`#${id}=${e.ifcClass.toUpperCase()}('${e.globalId}',$,'${e.storeyName}',$,$,$,$,$);`);
+  });
+  lines.push('ENDSEC;', 'END-ISO-10303-21;');
+  return lines.join('\n');
+}
