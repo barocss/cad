@@ -86,8 +86,9 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
   const { view } = project, log = view.log;
   const [browserName, setBrowserName] = useState('My project');
   const [cloudFormOpen, setCloudFormOpen] = useState(false);
-  const [cloudBaseUrl, setCloudBaseUrl] = useState('https://cloud.barocss.dev/api/v1');
+  const [cloudBaseUrl, setCloudBaseUrl] = useState('http://127.0.0.1:52022/api/v1');
   const [cloudProjectId, setCloudProjectId] = useState('hardware-team-demo');
+  const [cloudToken, setCloudToken] = useState('');
   const [cloudShare, setCloudShare] = useState<CloudSharePayload | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string | null>(null);
   const [teamLibs, setTeamLibs] = useState<TeamLibrary[] | null>(null);
@@ -217,13 +218,19 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
     {cloudFormOpen && typeof project.openCloud === 'function' && <form className="mt-1 space-y-1 rounded-md border border-[var(--line)] p-2 text-[11px]" aria-label="Cloud project connection" onSubmit={e => {
       e.preventDefault();
       if (cloudBaseUrl.trim() && cloudProjectId.trim()) {
-        void project.openCloud({ baseUrl: cloudBaseUrl.trim(), projectId: cloudProjectId.trim(), name: cloudProjectId.trim() });
+        void project.openCloud({
+          baseUrl: cloudBaseUrl.trim(),
+          projectId: cloudProjectId.trim(),
+          name: cloudProjectId.trim(),
+          ...(cloudToken.trim() ? { token: cloudToken.trim() } : {}),
+        });
         setCloudFormOpen(false);
       }
     }}>
       <div className="font-medium">Cloud ProjectStore</div>
-      <TextInput aria-label="Cloud server URL" placeholder="https://cloud.barocss.dev/api/v1" value={cloudBaseUrl} onChange={e => setCloudBaseUrl(e.target.value)} onKeyDown={stop} />
+      <TextInput aria-label="Cloud server URL" placeholder="http://127.0.0.1:52022/api/v1" value={cloudBaseUrl} onChange={e => setCloudBaseUrl(e.target.value)} onKeyDown={stop} />
       <TextInput aria-label="Cloud project ID" placeholder="Project ID" value={cloudProjectId} onChange={e => setCloudProjectId(e.target.value)} onKeyDown={stop} />
+      <TextInput aria-label="Cloud bearer token (optional)" type="password" placeholder="Bearer token (optional)" value={cloudToken} onChange={e => setCloudToken(e.target.value)} onKeyDown={stop} />
       <div className="flex flex-wrap gap-1">
         <Button type="submit" variant="default" size="xs" aria-label="Open cloud project">Connect</Button>
         <Button type="button" variant="ghost" size="xs" aria-label="Open local cloud sandbox" onClick={() => {
@@ -266,6 +273,20 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
           try { setTeamLibs(await cloudStore.teamLibraries.list()); }
           catch { setTeamLibs([]); }
         }}>Team libraries</Button>
+        <Button variant="ghost" size="xs" aria-label="Publish current part to team library" onClick={async () => {
+          try {
+            const rawName = (view.part ?? 'studio-part').replace(/\.bcad$/i, '');
+            const partId = rawName.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'studio-part';
+            const pub = await cloudStore.teamLibraries.publishPart('hardware-standard', {
+              id: partId,
+              name: rawName,
+              category: 'Team Published',
+              version: head ? `rev-${head.slice(0, 6)}` : '1.0.0',
+            }, doc);
+            setCloudSyncStatus(`Published ${pub.part.name} (${pub.sha256.slice(0, 8)})`);
+            setTeamLibs(await cloudStore.teamLibraries.list());
+          } catch (e) { setCloudSyncStatus(e instanceof Error ? e.message : String(e)); }
+        }}>Publish part</Button>
       </div>
       {cloudShare && <div className="rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-1 text-[10px]" aria-label="Cloud share link">
         <div className="text-muted-foreground">Shareable URL ({cloudShare.access})</div>
