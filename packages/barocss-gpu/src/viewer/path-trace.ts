@@ -5,8 +5,9 @@ import { linear, packOutput, parseColor, type Background, type Environment, type
 import { normalize } from './math.js';
 import { ImageTexture, type Mesh } from './scene.js';
 import { traceLights } from './path-trace-lights.js';
+import { buildEnvImportanceCdf, packEnvCdfBuffer } from './path-trace-env.js';
 import { traceDataMapPixels, traceMapPixels, traceScene, traceSize } from './path-trace-scene.js';
-import { pathTraceAtrousWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
+import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
 import { ViewerError } from './viewer-error.js';
 
 export interface PathTraceOptions {
@@ -14,10 +15,13 @@ export interface PathTraceOptions {
   width?: number; height?: number;
   /** Maximum surface bounces, 1–16 (default 6); finite-depth transport, with Russian roulette after bounce 3. */
   bounces?: number;
+  /** Enable ISO 128 diagonal hatching on clipped section caps (default true). */
+  hatchCaps?: boolean;
 }
 /** Pixels and their completed accumulation count, fixed when the queued capture runs. */
 export interface PathTraceImage { width: number; height: number; samples: number; data: Uint8Array }
-export interface TraceSnapshot { meshes: readonly Mesh[]; camera: Camera; environment: Environment; lights: readonly Light[]; background: Background; width: number; height: number; clipped: boolean }
+export interface TraceClipPlane { readonly normal: readonly [number, number, number]; readonly offset: number }
+export interface TraceSnapshot { meshes: readonly Mesh[]; camera: Camera; environment: Environment; lights: readonly Light[]; background: Background; width: number; height: number; clipped: boolean; clipPlanes?: readonly TraceClipPlane[] }
 
 /** Frozen still. start() samples until stop(); sample() permits deterministic, bounded batches for tools and tests. */
 export class PathTraceSession {
@@ -38,6 +42,8 @@ export class PathTraceSession {
   private atrousSteps!: readonly { readonly group: BindGroup; readonly params: Buffer; readonly step: number }[];
   private displayGroup!: BindGroup;
   private displayDenoisedGroup!: BindGroup;
+  private blitPipelines = new Map<string, Pipeline>();
+  private blitGroup: BindGroup | null = null;
   private block!: Float32Array;
   private constructor(private readonly device: Device, readonly width: number, readonly height: number, private readonly removed: (session: PathTraceSession) => void) {}
   get samples(): number { return this.count; }
@@ -48,7 +54,8 @@ export class PathTraceSession {
     const width = options.width ?? snapshot.width, height = options.height ?? snapshot.height, bounces = options.bounces ?? 6;
     traceSize(width, height, device.limits.maxTextureDimension2D);
     if (!Number.isInteger(bounces) || bounces < 1 || bounces > 16) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing bounces must be an integer from 1 to 16');
-    if (snapshot.clipped) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing section clips and caps is not supported');
+    const clipPlanes = snapshot.clipped ? (snapshot.clipPlanes ?? []).slice(0, 6) : [];
+    const hatchCaps = options.hatchCaps !== false;
     const frozenCamera = new Camera(structuredClone(snapshot.camera.state())); frozenCamera.near = snapshot.camera.near;
     snapshot = { ...snapshot, camera: frozenCamera, environment: { ...structuredClone({ ...snapshot.environment, map: null }), map: snapshot.environment.map }, lights: structuredClone(snapshot.lights), background: structuredClone(snapshot.background) };
     const lightData = traceLights(snapshot.lights);
@@ -96,12 +103,20 @@ export class PathTraceSession {
       const denoiseA = storage(width * height * 16, 'trace denoise A'), denoiseB = storage(width * height * 16, 'trace denoise B');
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
       const basis = camera.basis(), aspect = width / height, half = camera.projection === 'perspective' ? Math.tan(camera.fovY * Math.PI / 360) : camera.halfHeight;
-      const f = new Float32Array(36), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(64), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, 0], 12);
       f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), 0], 20);
       u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, 0], 28); f.set([...normalize(camera.up), 0], 32);
+      const envCdf = envLayer > 0 ? buildEnvImportanceCdf(pixels[envLayer - 1], atlasWidth, atlasHeight) : null;
+      const envCdfBuffer = storage(packEnvCdfBuffer(envCdf), 'trace env importance CDF');
+      u.set([clipPlanes.length, hatchCaps ? 1 : 0, envCdf?.width ?? 0, envCdf?.height ?? 0], 36);
+      for (let i = 0; i < clipPlanes.length; i++) {
+        const pl = clipPlanes[i];
+        const n = normalize([pl.normal[0], pl.normal[1], pl.normal[2]]);
+        f.set([n[0], n[1], n[2], pl.offset], 40 + i * 4);
+      }
       session.block = f; session.params = storage(f, 'trace camera', true);
       const lights = storage(lightData, 'trace lights');
       session.atlas = device.createTexture({ label: 'trace image atlas', size: [atlasWidth, atlasHeight, maps.length + 1], format: 'rgba8unorm-srgb', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
@@ -110,7 +125,7 @@ export class PathTraceSession {
       session.dataAtlas = device.createTexture({ label: 'trace data atlas', size: [dataWidth, dataHeight, dataMaps.length + 1], format: 'rgba8unorm', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
       const dataWhite = new Uint8Array(dataWidth * dataHeight * 4).fill(255);
       for (const [i, data] of [dataWhite, ...dataPixels].entries()) device.queue.writeTexture({ texture: session.dataAtlas, origin: [0, 0, i] }, data, { bytesPerRow: dataWidth * 4 }, [dataWidth, dataHeight, 1]);
-      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }] });
+      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }] });
       const atrousLayout = atrous.getBindGroupLayout(0);
       const makeAtrousStep = (step: number, src: Buffer, dst: Buffer) => {
         const params = storage(new Uint32Array([width, height, step, 1]).buffer, `trace atrous step ${step}`, true);
@@ -125,7 +140,7 @@ export class PathTraceSession {
         makeAtrousStep(2, denoiseA, denoiseB),
         makeAtrousStep(4, denoiseB, denoiseA),
       ];
-      session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC });
+      session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC | TextureUsage.TEXTURE_BINDING });
       const output = storage(packOutput(env, [], 0, snapshot.background), 'trace tone/grading', true);
       const displayLayout = display.getBindGroupLayout(0);
       const makeDisplayGroup = (src: Buffer) => device.createBindGroup({ layout: displayLayout, entries: [
@@ -195,9 +210,67 @@ export class PathTraceSession {
       } finally { read.destroy(); }
     });
   }
+  /** Direct GPU canvas blit pipelining: runs denoise/display compute passes and blits directly to a swapchain/texture view without CPU readback (#1547). */
+  renderToView(view: unknown, format: string, denoise = true): Promise<number> {
+    return this.enqueue(async () => {
+      if (!this.count) throw new ViewerError('PATH_TRACE_BUSY', 'Sample the still before rendering it');
+      const samples = this.count;
+      const wgX = Math.ceil(this.width / 8), wgY = Math.ceil(this.height / 8);
+      let blit = this.blitPipelines.get(format);
+      if (!blit) {
+        const mod = this.device.createShaderModule({ code: pathTraceBlitWGSL, label: 'path trace canvas blit' });
+        blit = await (this.device as unknown as {
+          createRenderPipelineAsync(desc: unknown): Promise<Pipeline>;
+        }).createRenderPipelineAsync({
+          label: `viewer path trace blit (${format})`,
+          layout: 'auto',
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: { module: mod, entryPoint: 'fs', targets: [{ format }] },
+          primitive: { topology: 'triangle-list' },
+        });
+        this.blitPipelines.set(format, blit);
+      }
+      if (!this.blitGroup) {
+        const sampler = (this.device as unknown as { createSampler(desc: unknown): unknown }).createSampler({
+          magFilter: 'linear',
+          minFilter: 'linear',
+        });
+        this.blitGroup = this.device.createBindGroup({
+          layout: blit.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: this.target.createView() },
+            { binding: 1, resource: sampler },
+          ],
+        });
+      }
+      const enc = this.device.createCommandEncoder();
+      if (denoise) {
+        for (const s of this.atrousSteps) {
+          this.device.queue.writeBuffer(s.params, 0, new Uint32Array([this.width, this.height, s.step, samples]));
+          const dPass = enc.beginComputePass({ label: `trace atrous step ${s.step}` });
+          dPass.setPipeline(this.atrousPipeline); dPass.setBindGroup(0, s.group); dPass.dispatchWorkgroups(wgX, wgY); dPass.end();
+        }
+      }
+      const pass = enc.beginComputePass({ label: 'trace denoise and output' });
+      pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, denoise ? this.displayDenoisedGroup : this.displayGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
+      const rPass = (enc as unknown as {
+        beginRenderPass(desc: unknown): { setPipeline(p: Pipeline): void; setBindGroup(i: number, g: BindGroup): void; draw(n: number): void; end(): void };
+      }).beginRenderPass({
+        label: 'path trace direct canvas blit',
+        colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      });
+      rPass.setPipeline(blit);
+      rPass.setBindGroup(0, this.blitGroup);
+      rPass.draw(3);
+      rPass.end();
+      this.device.queue.submit([enc.finish()]);
+      return samples;
+    });
+  }
   dispose(): void {
     if (this.dead) return; this.dead = true; this.stop();
     for (const b of this.buffers) b.destroy(); this.buffers.length = 0;
+    this.blitPipelines.clear(); this.blitGroup = null;
     this.atlas?.destroy(); this.dataAtlas?.destroy(); this.target?.destroy(); this.removed(this);
   }
 }

@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { traceScene, traceSize } from '../dist/viewer/path-trace-scene.js';
+import {
+  balanceHeuristicMis,
+  buildEnvImportanceCdf,
+  evalEnvImportancePdf,
+  packEnvCdfBuffer,
+  sampleEnvImportanceCdf,
+} from '../dist/viewer/path-trace-env.js';
+import { pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { Geometry, Mesh } from '../dist/viewer/scene.js';
 import { prepareGeometry } from '../dist/viewer/geometry.js';
 import { translation } from '../dist/viewer/math.js';
@@ -45,4 +53,51 @@ test('path trace packs dielectric transmission and ior into TraceMaterial withou
   assert.ok(Math.abs(p.materials[47] - 1.58) < 1e-6);
   assert.equal(p.materials[48 + 46], 0);
   assert.equal(p.materials[48 + 47], 1.5);
+});
+
+test('#1547 Phase 2: HDRI 2D CDF importance sampling concentrates rays on bright hotspot & satisfies MIS conservation', () => {
+  // 16x8 equirectangular map with a bright sun patch at (x=12, y=3)
+  const w = 16, h = 8;
+  const rgba = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    rgba[i * 4] = 8; rgba[i * 4 + 1] = 10; rgba[i * 4 + 2] = 14; rgba[i * 4 + 3] = 255;
+  }
+  const sunIdx = (3 * w + 12) * 4;
+  rgba[sunIdx] = 255; rgba[sunIdx + 1] = 250; rgba[sunIdx + 2] = 230;
+
+  const cdf = buildEnvImportanceCdf(rgba, w, h);
+  assert.ok(cdf.totalWeight > 0);
+  assert.equal(cdf.marginalCdf[h - 1], 1);
+  const packed = packEnvCdfBuffer(cdf);
+  assert.equal(packed.length, 4 + h + w * h);
+  assert.equal(packed[0], w);
+  assert.equal(packed[1], h);
+
+  // Sample 1000 stratified points: bright sun texel should capture a large fraction of samples
+  let sunHits = 0;
+  for (let i = 0; i < 40; i++) {
+    for (let j = 0; j < 25; j++) {
+      const s = sampleEnvImportanceCdf(cdf, (i + 0.5) / 40, (j + 0.5) / 25);
+      assert.ok(s.pdf > 0);
+      const sx = Math.floor(s.uv[0] * w), sy = Math.floor(s.uv[1] * h);
+      if (sx === 12 && sy === 3) sunHits++;
+      const evalPdf = evalEnvImportancePdf(cdf, s.dir);
+      assert.ok(evalPdf > 0);
+    }
+  }
+  assert.ok(sunHits > 200, `expected >200/1000 samples on bright sun hotspot, got ${sunHits}`);
+
+  // Balance heuristic MIS conservation: w(a,b) + w(b,a) === 1
+  const wA = balanceHeuristicMis(2.4, 0.6);
+  const wB = balanceHeuristicMis(0.6, 2.4);
+  assert.ok(Math.abs(wA + wB - 1) < 1e-12);
+});
+
+test('#1547 Phase 2: pathTraceWGSL & pathTraceBlitWGSL include section cap hatching, Beer-Lambert absorption, HDRI MIS & direct blit', () => {
+  assert.ok(pathTraceWGSL.includes('fn sectionCap('));
+  assert.ok(pathTraceWGSL.includes('fn isoHatchColor('));
+  assert.ok(pathTraceWGSL.includes('fn sampleEnvImportance('));
+  assert.ok(pathTraceWGSL.includes('fn misBalance('));
+  assert.ok(pathTraceWGSL.includes('exp(-sigmaA * h.t)'));
+  assert.ok(pathTraceBlitWGSL.includes('textureSample(srcTex, srcSampler, in.uv)'));
 });
