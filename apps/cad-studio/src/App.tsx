@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useEffect, useMemo, type CSSProperties } from 'react';
+import { Profiler, Suspense, lazy, useCallback, useEffect, useMemo, type CSSProperties } from 'react';
 import { setBlobStore } from '@barocss/cad-model/engine/blobs';
 import { boundsOf } from '@barocss/cad-model/engine/bounds';
 import { fmt, prefixDoc } from '@barocss/cad-model/engine/doc';
@@ -41,7 +41,10 @@ import {
 import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
-import { viewportRecoveryToast } from './viewport/viewportRecovery';
+import { viewportRecoveryToast, type ViewportRecoveryNotice } from './viewport/viewportRecovery';
+
+const EMPTY_PROFILES: never[] = [];
+const EMPTY_MODEL_DIMS: never[] = [];
 
 // (The recovery copy's blobs kept in this browser's IndexedDB: the store set before the studio reads or writes one — PKG-g2.)
 setBlobStore(indexedDbBlobStore());
@@ -77,8 +80,8 @@ function StudioShell() {
     pmiItems, pmiSelected, pickAnnotation, viewportDirect, benchCloud, workspaceCloud,
     viewportUnderlays, animatedOffsets, dragTransforms, meshAssembly, viewportInstances, viewportPlacements,
     clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, onStepCameraInteract, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
-    peekHiddenActive, peekHit, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
-    sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover,
+    peekHiddenActive, peekHitStore, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
+    sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover, hoverBodyStore,
     mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
     bodyColors, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
@@ -137,6 +140,49 @@ function StudioShell() {
     ],
     [activeFitReport, activeRevisionDiff],
   );
+  const handleRecoveryNotice = useCallback(
+    (next: ViewportRecoveryNotice) => setToast(current => viewportRecoveryToast(current, next)),
+    [setToast],
+  );
+  const extraInstanceTransforms = useMemo(() => (
+    c.coupledInstanceTransforms?.size && placeOnFace.instanceTransforms?.size
+      ? new Map([...c.coupledInstanceTransforms, ...placeOnFace.instanceTransforms])
+      : (c.coupledInstanceTransforms ?? placeOnFace.instanceTransforms ?? null)
+  ), [c.coupledInstanceTransforms, placeOnFace.instanceTransforms]);
+  const scenePoses = useMemo(() => ({
+    poseStore: robotMotion.poseStore,
+    explodeStore: robotMotion.explodeStore,
+    jointTree: robotMotion.jointTree,
+    bodies: drawnBodies,
+    instancesPlaced: viewportPlacements,
+    cpuInstanceSection: c.cpuInstanceSection,
+    extraInstanceTransforms,
+  }), [robotMotion.poseStore, robotMotion.explodeStore, robotMotion.jointTree, drawnBodies, viewportPlacements, c.cpuInstanceSection, extraInstanceTransforms]);
+  const viewportBodies = useMemo(
+    () => (cageInputActive ? cageEd.shown(shownBodies) : viewBodies),
+    [cageInputActive, cageEd, shownBodies, viewBodies],
+  );
+  const connectionHighlights = useMemo(
+    () => (stepConnVisuals && !displayScopeReason ? { instances: stepConnVisuals.partnerInstances, base: stepConnVisuals.partnerBase } : null),
+    [stepConnVisuals, displayScopeReason],
+  );
+  const stepConnectionOverlay = useMemo(
+    () => (stepConnVisuals && !displayScopeReason ? { segments: stepConnVisuals.segments, points: stepConnVisuals.points } : null),
+    [stepConnVisuals, displayScopeReason],
+  );
+  const sketchSnaps = useMemo(() => ({
+    twoPoint: sketchSession.twoPointSnap.input,
+    extension: sketchSession.arcExtensionSnap.input,
+    crossingBodies,
+    placed: placedSketchSnaps,
+    objectKinds: objectSnapKinds,
+  }), [sketchSession.twoPointSnap.input, sketchSession.arcExtensionSnap.input, crossingBodies, placedSketchSnaps, objectSnapKinds]);
+  const boundsBox = useMemo(() => {
+    if (!fresh || !showBox) return null;
+    const shown = selBodies.length ? selBodies : bodies;
+    const box = shown.length ? boundsOf(shown) : null;
+    return box ? { ...box, label: [0, 1, 2].map(k => fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100)).join(' × ') } : null;
+  }, [fresh, showBox, selBodies, bodies]);
   const viewportElement = (
     <ViewportErrorBoundary>
       <SceneViewport
@@ -153,16 +199,17 @@ function StudioShell() {
       spacePanActive={spacePanActive}
       ref={viewport}
       onProjectionChange={setOrtho}
-      onRecoveryNotice={next => setToast(current => viewportRecoveryToast(current, next))}
-      poses={{ poseStore: robotMotion.poseStore, explodeStore: robotMotion.explodeStore, jointTree: robotMotion.jointTree, bodies: drawnBodies, instancesPlaced: viewportPlacements, cpuInstanceSection: c.cpuInstanceSection, extraInstanceTransforms: c.coupledInstanceTransforms?.size && placeOnFace.instanceTransforms?.size ? new Map([...c.coupledInstanceTransforms, ...placeOnFace.instanceTransforms]) : (c.coupledInstanceTransforms ?? placeOnFace.instanceTransforms ?? null) }}
+      onRecoveryNotice={handleRecoveryNotice}
+      poses={scenePoses}
       liveSection={sectionLiveView}
       display={viewDisplay.viewport}
       onBackend={setViewBackend}
       modelUnavailable={modelUnavailable}
-      bodies={cageInputActive ? cageEd.shown(shownBodies) : viewBodies}
+      bodies={viewportBodies}
       bodyNames={c.bodyNames}
       dragSelectMode={c.dragSelectMode}
       modelSelection={modelSelection}
+      hoverBodyStore={hoverBodyStore}
       ghost={viewportGhost}
       docGhostBodies={docGhostBodies}
       bodyOpacities={bodyOpacities}
@@ -178,8 +225,8 @@ function StudioShell() {
       constraintInspection={constraintInspection}
       regions={regions}
       threads={threads}
-      profiles={active ? [] : profiles}
-      modelDims={active ? [] : modelDims}
+      profiles={active ? EMPTY_PROFILES : profiles}
+      modelDims={active ? EMPTY_MODEL_DIMS : modelDims}
       modelDimEdit={editingModelDim}
       modelDimParams={effectiveParameters}
       modelDimDoc={shownDoc}
@@ -198,8 +245,8 @@ function StudioShell() {
       instancePreview={instancePreview}
       contactStopFeedback={contactStop.feedback}
       contactLinks={robotMotion.contactShown && robotMotion.motionContact ? robotMotion.motionContact.links : undefined}
-      connectionHighlights={stepConnVisuals && !displayScopeReason ? { instances: stepConnVisuals.partnerInstances, base: stepConnVisuals.partnerBase } : null}
-      stepConnectionOverlay={stepConnVisuals && !displayScopeReason ? { segments: stepConnVisuals.segments, points: stepConnVisuals.points } : null}
+      connectionHighlights={connectionHighlights}
+      stepConnectionOverlay={stepConnectionOverlay}
       render={rendering ? render : null}
       analysis={rendering ? null : viewAnalysis}
       printDisplay={printDisplay}
@@ -226,7 +273,7 @@ function StudioShell() {
       isolatedInstances={displayScopeReason ? undefined : stepsDisp?.opaque ?? isolatedInstances}
       isolatedBodies={displayScopeReason || stepsDisp?.opaque ? undefined : isolatedBodies}
       isolationContextMode={stepsDisp?.opaque ? 'ghost' : isolationContextMode}
-      peekTarget={peekHit}
+      peekTargetStore={peekHitStore}
       peekHiddenActive={peekHiddenActive}
       hiddenCursorInstances={hiddenCursorInstances}
       onPeekHiddenHover={setPeekHit}
@@ -250,12 +297,9 @@ function StudioShell() {
       snapStep={snapStep}
       sketchAlignmentGuides={sketchSession.sketchAlignmentGuides.enabled}
       sketchActions={sketchSession.sketchViewportActions}
-      sketchSnaps={{ twoPoint: sketchSession.twoPointSnap.input, extension: sketchSession.arcExtensionSnap.input, crossingBodies, placed: placedSketchSnaps, objectKinds: objectSnapKinds }}
+      sketchSnaps={sketchSnaps}
       onCursor={onCursor}
-      boundsBox={fresh && showBox ? (() => {
-        const shown = selBodies.length ? selBodies : bodies, box = shown.length ? boundsOf(shown) : null;
-        return box ? { ...box, label: [0, 1, 2].map(k => fmt(Math.round((box.max[k] - box.min[k]) * 100) / 100)).join(' × ') } : null;
-      })() : null}
+      boundsBox={boundsBox}
       centreOfMass={measurementReadouts.centreOfMass}
       measureLine={measurementReadouts.measurementLine}
       />

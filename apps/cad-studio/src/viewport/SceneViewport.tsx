@@ -1,8 +1,9 @@
-import { forwardRef, useEffect, useMemo, type ComponentPropsWithoutRef } from 'react';
+import { forwardRef, memo, useEffect, useMemo, type ComponentPropsWithoutRef } from 'react';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import type { JointTree } from '@barocss/cad-model/robot/joints';
 import { Viewport, type FrameTriad, type ViewportHandle } from './Viewport';
+import type { HiddenCursorHit } from './hiddenUnderCursor';
 import { boundsUnder, instancePoses } from './instancePose';
 import { framePoses } from '@barocss/cad-model/robot/frames';
 import { poseKinematics } from '../state/useJoints';
@@ -25,6 +26,8 @@ export interface SceneViewportProps extends Omit<ViewportProps, 'instanceTransfo
   modelSelection: SceneSelection;
   sketchActions: SceneSketchActions;
   display: SceneDisplayMode;
+  hoverBodyStore?: ValueStore<number | null> | null;
+  peekTargetStore?: ValueStore<HiddenCursorHit | null> | null;
 }
 
 /** What the placed parts' matrices are made from, beside the pose and the explode factor (useScenePoses' inputs). */
@@ -47,13 +50,15 @@ export interface LiveSection {
   handles(s: Section): NonNullable<ViewportProps['handles']>;
 }
 const NO_SECTION = createValueStore<Section | null>(null);
+const NO_HOVER_BODY = createValueStore<number | null>(null);
+const NO_PEEK_TARGET = createValueStore<HiddenCursorHit | null>(null);
 
 /**
  * The viewport with the placed parts posed and exploded (R1c (3b)): subscribed to the pose and the explode factor, so a
  * joint played or an explode dragged renders this, not the App. The matrices as useScenePoses makes them. A section plane
  * dragged on WebGPU likewise: its clip and handles from the plane as it is dragged.
  */
-export const SceneViewport = forwardRef<ViewportHandle, SceneViewportProps>(function SceneViewport({ poses, liveSection, modelSelection, sketchActions, display, ...props }, ref) {
+export const SceneViewport = memo(forwardRef<ViewportHandle, SceneViewportProps>(function SceneViewport({ poses, liveSection, modelSelection, sketchActions, display, hoverBodyStore, peekTargetStore, ...props }, ref) {
   countRender('SceneViewport');
   const values = useStoreValue(poses.poseStore), explode = useStoreValue(poses.explodeStore);
   const fk = useMemo(() => poseKinematics(poses.jointTree, values), [poses.jointTree, values]);
@@ -101,16 +106,34 @@ export const SceneViewport = forwardRef<ViewportHandle, SceneViewportProps>(func
     }
   }, [instancesPlaced, poseMap]);
   const dragged = useStoreValue(liveSection?.store ?? NO_SECTION);
-  const handles = dragged && liveSection ? liveSection.handles(dragged) : null;
-  const live = dragged && liveSection ? { clip: liveSection.clip(dragged), ...(handles?.length ? { handles } : {}) } : null;
+  const liveHoverBody = useStoreValue(hoverBodyStore ?? NO_HOVER_BODY, !!hoverBodyStore);
+  const livePeekTarget = useStoreValue(peekTargetStore ?? NO_PEEK_TARGET, !!peekTargetStore);
+  const live = useMemo(() => {
+    if (!dragged || !liveSection) return null;
+    const handles = liveSection.handles(dragged);
+    return { clip: liveSection.clip(dragged), ...(handles?.length ? { handles } : {}) };
+  }, [dragged, liveSection]);
   const placed = props.sketchSnaps?.placed;
-  const placedSnaps = placed && explode === 0 && !poses.jointTree && !dragged && !poses.cpuInstanceSection
-    && !props.clip && !props.instancePreview && !props.isolatedInstances && !props.isolatedBodies?.size ? {
-      sources: placed.sources,
-      current: () => placed.current() && poses.explodeStore.get() === 0 && !liveSection?.store.get(),
-    } : undefined;
-  const sketchSnaps = props.sketchSnaps && { ...props.sketchSnaps, placed: placedSnaps };
+  const hasClip = !!props.clip;
+  const hasInstancePreview = !!props.instancePreview;
+  const hasIsolatedInstances = !!props.isolatedInstances;
+  const hasIsolatedBodies = !!props.isolatedBodies?.size;
+  const placedSnaps = useMemo(() => (
+    placed && explode === 0 && !poses.jointTree && !dragged && !poses.cpuInstanceSection
+      && !hasClip && !hasInstancePreview && !hasIsolatedInstances && !hasIsolatedBodies
+      ? {
+          sources: placed.sources,
+          current: () => placed.current() && poses.explodeStore.get() === 0 && !liveSection?.store.get(),
+        }
+      : undefined
+  ), [placed, explode, poses.jointTree, poses.cpuInstanceSection, poses.explodeStore, dragged, hasClip, hasInstancePreview, hasIsolatedInstances, hasIsolatedBodies, liveSection]);
+  const sketchSnaps = useMemo(
+    () => (props.sketchSnaps ? { ...props.sketchSnaps, placed: placedSnaps } : undefined),
+    [props.sketchSnaps, placedSnaps],
+  );
   const { actions: picking, ...selection } = modelSelection;
-  return <Viewport ref={ref} {...props} {...display} {...selection} {...picking} {...sketchActions} {...live} sketchSnaps={sketchSnaps}
+  const hoverBody = hoverBodyStore ? liveHoverBody : selection.hoverBody;
+  const peekTarget = peekTargetStore ? livePeekTarget : props.peekTarget;
+  return <Viewport ref={ref} {...props} {...display} {...selection} {...picking} {...sketchActions} {...live} hoverBody={hoverBody} peekTarget={peekTarget} sketchSnaps={sketchSnaps}
     frames={frames} frameSize={frameSize} instanceTransforms={poses.cpuInstanceSection ? undefined : poseMap} />;
-});
+}));

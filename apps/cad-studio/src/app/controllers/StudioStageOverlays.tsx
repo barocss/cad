@@ -1,5 +1,8 @@
-import { Profiler, Suspense, lazy, useMemo, useState } from 'react';
+import { memo, Profiler, Suspense, lazy, useMemo, useState } from 'react';
 import { bodyName } from '@barocss/cad-model/app/bodies';
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import { useStoreValue, type ValueStore } from '../../state/valueStore';
+import type { HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
 import { refOf, selectedBodies } from '@barocss/cad-model/app/commands';
 import { partCutList } from '@barocss/cad-model/app/cutList';
 import { defaultDrawing } from '@barocss/cad-model/drawing/types';
@@ -41,6 +44,36 @@ import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
 
+const PeekHiddenBanner = memo(function PeekHiddenBanner({
+  store,
+  active,
+  doc,
+  bodies,
+}: {
+  store: ValueStore<HiddenCursorHit | null>;
+  active: boolean;
+  doc: StudioDoc;
+  bodies: StudioSessionController['bodies'];
+}) {
+  const peekHit = useStoreValue(store);
+  if (!peekHit && !active) return null;
+  const targetName = peekHit
+    ? (peekHit.kind === 'body'
+        ? (bodies[peekHit.bodyIndex] ? bodyName(doc, bodies[peekHit.bodyIndex]) : peekHit.bodyKey)
+        : (peekHit.name ?? doc.instances?.find(it => it.id === peekHit.instanceId)?.name ?? peekHit.bodyKey))
+    : null;
+  return (
+    <div
+      className="peek-banner"
+      role="status"
+      data-peek-hidden={peekHit ? peekHit.state : 'idle'}
+      aria-label={peekHit ? 'Peek hidden target' : 'Peek hidden mode'}
+    >
+      {peekHit ? `Peek (${peekHit.state}): ${targetName} — Click or Alt+H to restore` : 'Peek hidden active — hover a hidden or ghost body'}
+    </div>
+  );
+});
+
 export function StudioStageOverlays({
   c,
   variantExplorerOpen = false,
@@ -63,13 +96,13 @@ export function StudioStageOverlays({
     stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
     inspection, viewDisplay, isolatedInstances, setIsolatedInstances, isolationReason,
     isolationSelection, isolatedBodyKeys, setIsolatedBodyKeys, isolationBodySelection,
-    isolationContextMode, setIsolationContextMode, peekHiddenActive, peekHit,
+    isolationContextMode, setIsolationContextMode, peekHiddenActive, peekHitStore,
     togglePeekHidden, toggleIsolateSelection, restoreHiddenUnderCursor,
     modelWheelZoom, quickMeasurement, sketchSession, ao, setAo, theme, setTheme,
     printing, viewBackend, section, setSection, sectionHatchOn, setSectionHatchOn,
     sectionBox, sectionFacePick, setSectionFacePick, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex, analysis, setAnalysis, mapKind, setMapKind,
-    mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread,
+    mapLegend, mapUnavailableReason, mapNote, mapScope, mapHoverStore, setMapHover, mouldResult, mouldSpread, setMouldSpread,
     pickFilter, setPickFilter, cyclePickFilter, dragSelectMode, setDragSelectMode, sharpEdgeAngle, setSharpEdgeAngle,
     snapStep, cycleSnapStep, contactStop, robotMotion,
     palette, setPalette, ctx, start, help, setHelp,
@@ -266,21 +299,7 @@ export function StudioStageOverlays({
         />
       )}
 
-      {(peekHit || peekHiddenActive) && (
-        <div
-          className="peek-banner"
-          role="status"
-          data-peek-hidden={peekHit ? peekHit.state : 'idle'}
-          aria-label={peekHit ? 'Peek hidden target' : 'Peek hidden mode'}
-        >
-          {peekHit ? (() => {
-            const targetName = peekHit.kind === 'body'
-              ? (bodies[peekHit.bodyIndex] ? bodyName(doc, bodies[peekHit.bodyIndex]) : peekHit.bodyKey)
-              : (peekHit.name ?? doc.instances?.find(it => it.id === peekHit.instanceId)?.name ?? peekHit.bodyKey);
-            return `Peek (${peekHit.state}): ${targetName} — Click or Alt+H to restore`;
-          })() : 'Peek hidden active — hover a hidden or ghost body'}
-        </div>
-      )}
+      <PeekHiddenBanner store={peekHitStore} active={peekHiddenActive} doc={doc} bodies={bodies} />
 
       {repeatFeedback && (
         <div
@@ -387,7 +406,7 @@ export function StudioStageOverlays({
           sectionExclusion: sectionExclusionControls,
           vertexMove: sectionVertex.controls,
         }}
-        analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHover, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
+        analysis={{ analysis, setAnalysis, mapKind, setMapKind, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHoverStore, setMapHover, mouldResult, mouldSpread, setMouldSpread }}
         picking={{
           pickFilter,
           setPickFilter,
