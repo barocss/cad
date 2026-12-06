@@ -50,6 +50,9 @@ const ToleranceStackUpLabPanel = lazy(() =>
 const PipingHvacLabPanel = lazy(() =>
   import('./PipingHvacLabPanel').then(m => ({ default: m.PipingHvacLabPanel })),
 );
+const OpenCadScriptingLabPanel = lazy(() =>
+  import('./OpenCadScriptingLabPanel').then(m => ({ default: m.OpenCadScriptingLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -67,7 +70,8 @@ export type VerificationLabId =
   | 'reverse-engineering'
   | 'mold-design'
   | 'tolerance-stackup'
-  | 'piping-hvac';
+  | 'piping-hvac'
+  | 'open-cad-scripting';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -91,6 +95,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'mold-design', label: 'Mold & Die Split' },
   { id: 'tolerance-stackup', label: 'Tolerance & Cpk' },
   { id: 'piping-hvac', label: 'Piping & HVAC ISO' },
+  { id: 'open-cad-scripting', label: 'Node Scripting & SDK' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -195,6 +200,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'piping-hvac' && (
               <PipingHvacLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'open-cad-scripting' && (
+              <OpenCadScriptingLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
