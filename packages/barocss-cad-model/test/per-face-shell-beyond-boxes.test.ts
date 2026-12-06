@@ -331,3 +331,75 @@ test('a closed Shell rebuilds the signed logical wall of a notched block after S
   assert.ok(!refused.ok);
   assert.match(refused.error.detail, /REFERENCE_MOVED.*n1\.side2/);
 });
+
+test('oblique and skew cross-bore per-face Shell builds via Studio HUD, edits, Save/Open round-trips, and refuses oblique tip collision', () => {
+  const doc = docOf([
+    { id: 'n0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 },
+    { id: 'n1', kind: 'extrude', sketch: 0, from: -22, height: 44 },
+    { id: 'n2', kind: 'sketch', profile: 'circle', center: [1.5, 0], radius: 3 },
+    { id: 'n3', kind: 'extrude', sketch: 2, from: -48, height: 96 },
+    { id: 'n4', kind: 'rotate', parent: { node: 3, side: 'solid' }, axis: 'x', angle: 60, pivot: [0, 0, 0] },
+    { id: 'n5', kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 4, side: 'solid' } },
+  ], { outputs: { b5: { node: 5, side: 'solid' } } });
+  const stock = evaluateDoc(doc, 1);
+  assert.ok(stock.ok, stock.ok ? '' : stock.error.detail);
+  const shell = commandById('shell')!;
+  const body = stock.bodies[0]!;
+  const topIdx = faceIndexByLogical(body, 'n1.top');
+  assert.ok(topIdx >= 0);
+
+  // 1. Open top cap with per-face barrel (2 mm), floor (3 mm), and oblique skew bore (1 mm)
+  const openCtx = { doc, bodies: stock.bodies, selection: { bodies: [], edges: [], faces: [{ body: 0, face: topIdx }] } };
+  const openVals = patchValues(shell, openCtx, shell.defaults!(openCtx), { wallMode: 'per-face' });
+  const openBuilt = shell.build!(openCtx, {
+    ...openVals,
+    [perFaceWallKey('n1.side0')]: 2,
+    [perFaceWallKey('n1.bottom')]: 3,
+    [perFaceWallKey('n3.side0')]: 1,
+  });
+  const opened = readStudioDoc(JSON.stringify(openBuilt));
+  assert.ok('doc' in opened, 'error' in opened ? opened.error : '');
+  const evalOpen = evaluateDoc(opened.doc, 2);
+  assert.ok(evalOpen.ok, evalOpen.ok ? '' : evalOpen.error.detail);
+  const openBrep = partBreps(opened.doc)[0]!.brep;
+  assert.equal(checkBrep(openBrep, { strict: true, pcurveSamples: 7 }).valid, true);
+  near(evalOpen.bodies[0]?.volume, 7376.598478, 1e-4, '60 deg skew +1.5mm open cross-bore volume');
+
+  // History edit: bump bore wall from 1 mm to 1.5 mm and confirm rebuilt strict solid
+  const hFields = editFields(opened.doc.nodes, opened.doc.nodes.length - 1);
+  const boreField = hFields.find(f => f.key === perFaceWallKey('n3.side0'));
+  assert.ok(boreField?.kind === 'number');
+  const editedDoc = { ...opened.doc, nodes: boreField.set(opened.doc.nodes, 1.5) };
+  const evalEdited = evaluateDoc(editedDoc, 3);
+  assert.ok(evalEdited.ok, evalEdited.ok ? '' : evalEdited.error.detail);
+  assert.ok((evalEdited.bodies[0]?.volume ?? 0) > (evalOpen.bodies[0]?.volume ?? 0));
+
+  // 2. Closed 2-shell oblique skew cross-bore (with ceiling 2.5 mm)
+  const closedCtx = { doc, bodies: stock.bodies, selection: { bodies: [0], edges: [], faces: [] } };
+  const closedVals = patchValues(shell, closedCtx, shell.defaults!(closedCtx), { wallMode: 'per-face' });
+  const closedBuilt = shell.build!(closedCtx, {
+    ...closedVals,
+    [perFaceWallKey('n1.side0')]: 2,
+    [perFaceWallKey('n1.bottom')]: 3,
+    [perFaceWallKey('n1.top')]: 2.5,
+    [perFaceWallKey('n3.side0')]: 1,
+  });
+  const reopenedClosed = readStudioDoc(JSON.stringify(closedBuilt));
+  assert.ok('doc' in reopenedClosed);
+  const evalClosed = evaluateDoc(reopenedClosed.doc, 4);
+  assert.ok(evalClosed.ok, evalClosed.ok ? '' : evalClosed.error.detail);
+  const closedBrep = partBreps(reopenedClosed.doc)[0]!.brep;
+  assert.equal(checkBrep(closedBrep, { strict: true, pcurveSamples: 7 }).valid, true);
+  assert.equal(closedBrep.shells.length, 2);
+
+  // 3. Radial skew collision (barrel 6.5 mm + bore 1 mm + skew 1.5 mm reaches inner radius) refuses with WALL_TOO_THIN
+  const thinBuilt = shell.build!(openCtx, {
+    ...openVals,
+    [perFaceWallKey('n1.side0')]: 6.5,
+    [perFaceWallKey('n1.bottom')]: 3,
+    [perFaceWallKey('n3.side0')]: 1,
+  });
+  const evalThin = evaluateDoc(thinBuilt, 5);
+  assert.ok(!evalThin.ok);
+  assert.match(evalThin.error.detail, /WALL_TOO_THIN/);
+});
