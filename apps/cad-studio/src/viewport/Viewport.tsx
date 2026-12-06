@@ -95,8 +95,12 @@ export interface ViewportHandle {
   setTheme(name: ThemeName): void; setAo(on: boolean): void;
   /** The frame as a PNG (WebGPU only). */
   capture(): Promise<Blob | null>;
-  /** Freeze a 640-pixel-wide still while the raster viewport stays interactive. */
-  createRenderPathTrace(): Promise<RenderPathTraceSession>;
+  /** Start a progressive 640-pixel-wide WebGPU path-tracing session (with optional temporal reprojection). */
+  createRenderPathTrace(options?: { temporalReprojection?: boolean }): Promise<RenderPathTraceSession>;
+  /** Push the live viewport camera into an active path-tracing session without rebuilding the BVH. */
+  syncRenderPathTraceCamera?(session: RenderPathTraceSession): Promise<void>;
+  /** Read-only GPU-driven large-assembly batching & culling stats. */
+  meshAssemblyGpuDrivenStats?(): import('./meshAssembly').MeshAssemblyGpuDrivenStats | null;
   /** A WebM of `count` frames at `fps`, frame i drawn by `draw(i)` first (RS2: a motion, the Render turntable). */
   recordVideo(count: number, fps: number, draw: (i: number) => void): Promise<Blob>;
   /** The camera as render settings keep it, and back. */
@@ -1128,14 +1132,26 @@ export const Viewport = memo(forwardRef<ViewportHandle, Props>(function Viewport
       r.render(camera.current, viewState());
       return r.capture();
     },
-    async createRenderPathTrace() {
+    async createRenderPathTrace(options) {
       const r = renderer.current, c = canvas.current;
       if (!propsRef.current.render || !r?.createPathTrace || !c) throw new Error('Path tracing needs the Render workspace and WebGPU.');
       r.render(camera.current, viewState());
       const width = 640, height = Math.max(1, Math.round(width * c.clientHeight / Math.max(1, c.clientWidth)));
-      const session = await r.createPathTrace(camera.current, { width, height });
+      const session = await r.createPathTrace(camera.current, {
+        width,
+        height,
+        temporalReprojection: options?.temporalReprojection ?? true,
+      });
       if (renderer.current !== r || !propsRef.current.render) { session.dispose(); throw new Error('The Render workspace closed before the still was ready.'); }
       return session;
+    },
+    async syncRenderPathTraceCamera(session) {
+      const r = renderer.current;
+      if (!r?.syncPathTraceCamera) return;
+      await r.syncPathTraceCamera(session, camera.current);
+    },
+    meshAssemblyGpuDrivenStats() {
+      return renderer.current?.meshAssemblyGpuDrivenStats?.() ?? null;
     },
     recordVideo(count, fps, draw) { return recordCanvas(canvas.current!, count, fps, draw, request, renderer.current?.drawNow ? () => renderer.current?.drawNow?.() : undefined); },
     pickRenderFocus(done) {

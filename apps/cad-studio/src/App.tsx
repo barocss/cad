@@ -94,7 +94,7 @@ function StudioShell() {
     discardRoute, detachRoute, previewMode, choosePreview,
     printOptions, commitPrintPreview, commitPrintDirection, printState, printWarnings, printScopeHint, printFaceControls, printPlacement, printPrinterControls,
     camOptions, patchCam, camState, clearanceNear, setClearanceNear, clearanceReason, clearanceLabels,
-    analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, printing, viewBackend, pmiEnabled, setPmiEnabled,
+    analysis, setAnalysis, surfaceAnalysisSettings, setSurfaceAnalysisSettings, mapKind, setMapKind, dfmSummary, printing, viewBackend, pmiEnabled, setPmiEnabled,
     pmiReason, pmiSheet, setMouldSpread,
     openProposals, decidedProposals, decidedShown, setDecidedShown, proposals, proposalReviewRecovery,
     project, parameterActions, handleQuickParameterChange, setPalette,
@@ -588,6 +588,7 @@ function StudioShell() {
               onMap: k => { setMapHover(null); setMouldSpread(0); setMapKind(k); },
               printing: !!printing,
               pull: !!doc.mould?.pull,
+              dfmSummary,
               mapsReason: viewBackend === 'webgl2' ? 'The analysis maps are drawn with WebGPU; this browser draws with WebGL2.' : undefined,
             }}
             annotations={{ enabled: pmiEnabled, onEnabledChange: setPmiEnabled, reason: pmiReason, error: pmiSheet.error, busy: pmiSheet.busy, items: pmiItems, sheetOnly: pmiSheet.annotations?.left.length, selected: pmiSelected }}

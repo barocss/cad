@@ -2001,9 +2001,26 @@ export class GpuRenderer implements ViewRenderer {
     return of(line?.mesh) ?? of(hit?.mesh);
   }
 
-  async createPathTrace(camera: OrbitCamera, options?: { width?: number; height?: number; bounces?: number }): Promise<RenderPathTraceSession> {
+  async createPathTrace(
+    camera: OrbitCamera,
+    options?: { width?: number; height?: number; bounces?: number; temporalReprojection?: boolean },
+  ): Promise<RenderPathTraceSession> {
     this.sync(camera);
-    return this.viewer.createPathTrace(options);
+    return this.viewer.createPathTrace({
+      ...options,
+      temporalReprojection: options?.temporalReprojection ?? true,
+    });
+  }
+
+  async syncPathTraceCamera(session: RenderPathTraceSession, camera: OrbitCamera): Promise<void> {
+    this.sync(camera);
+    if (session.setCamera) {
+      await session.setCamera(this.viewer.camera);
+    }
+  }
+
+  meshAssemblyGpuDrivenStats() {
+    return this.meshAssembly.getGpuDrivenStats();
   }
 
   /** The frame as drawn, as a PNG. */

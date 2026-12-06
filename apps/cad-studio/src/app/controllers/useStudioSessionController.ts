@@ -1948,7 +1948,7 @@ export function useStudioSessionController() {
     cage: cageEdRef,
   });
 
-  const { scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote } = useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch,
+  const { scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary } = useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch,
     previewBodies, viewport, engine, revision, lanes, mouldResult, setMouldResult, mouldSpread, halvesShownRef, viewBackend });
   const mapScope = mapSourceScope({ shownBodies, sectionBodies, sectionExactShown, gpuSection });
   const instanceLooks = useInstanceLooks(doc, instanceBodies);
@@ -3129,7 +3129,7 @@ export function useStudioSessionController() {
     discardDirectCandidateRef, bearingEditScope, ownsEvaluatedSource, nativeVertexReady,
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
     animatedOffsets, bodyColors, hiddenBodies, faceColors, placeSkip,
-    scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
+    scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,

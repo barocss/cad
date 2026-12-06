@@ -53,6 +53,9 @@ const FemSolidValidationPanel = lazy(() =>
 const AssemblyPreviewScalingPanel = lazy(() =>
   import('./AssemblyPreviewScalingPanel').then(m => ({ default: m.AssemblyPreviewScalingPanel })),
 );
+const GpuEngineShowcaseLabPanel = lazy(() =>
+  import('./GpuEngineShowcaseLabPanel').then(m => ({ default: m.GpuEngineShowcaseLabPanel })),
+);
 
 // AI & Agents Labs
 const AiCopilotLabPanel = lazy(() =>
@@ -152,6 +155,7 @@ export type VerificationLabId =
   | 'structural-fea'
   | 'fem-solid-validation'
   | 'assembly-preview-scaling'
+  | 'gpu-physics-xr'
   | 'ai-copilot'
   | 'multiplayer-collab'
   | 'local-visual-review'
@@ -200,6 +204,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'structural-fea', label: 'Structural FEA', category: 'simulation' },
   { id: 'fem-solid-validation', label: 'FEM Solid Validation', category: 'simulation' },
   { id: 'assembly-preview-scaling', label: 'Preview & LOD Scaling', category: 'simulation' },
+  { id: 'gpu-physics-xr', label: 'WebGPU Physics & XR', category: 'simulation' },
 
   // AI & Agents
   { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
@@ -355,6 +360,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
               {activeLab === 'fem-solid-validation' && <FemSolidValidationPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'assembly-preview-scaling' && (
                 <AssemblyPreviewScalingPanel doc={doc} onCommit={onCommit} />
+              )}
+              {activeLab === 'gpu-physics-xr' && (
+                <GpuEngineShowcaseLabPanel doc={doc} onCommit={onCommit} />
               )}
 
               {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}

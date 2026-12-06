@@ -223,7 +223,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               }}
               fov={fov}
               onPickFocus={done => viewport.current?.pickRenderFocus(done)}
-              onCreatePathTrace={() => viewport.current?.createRenderPathTrace() ?? Promise.reject(new Error('The viewport is not ready.'))}
+              onCreatePathTrace={options => viewport.current?.createRenderPathTrace(options) ?? Promise.reject(new Error('The viewport is not ready.'))}
+              onSyncPathTraceCamera={session => viewport.current?.syncRenderPathTraceCamera?.(session)}
               imageName={`${fileName}.png`}
               onFov={deg => { const cam = viewport.current?.getCamera(); if (cam) { viewport.current?.setCamera({ ...cam, fovY: deg * Math.PI / 180 }); setFov(deg); } }}
               onSaveCamera={() => { const cam = viewport.current?.getCamera(); if (cam) commitRender({ ...render, camera: cam }); }}

@@ -178,13 +178,32 @@ export interface SectionClip { /** Session-only whole occurrences kept uncut for
 /** The hatch on the cut drawn as lines (G19.3): each body's (by its index) segments, six numbers each. */
 export type SectionHatch = readonly { body: number; segments: Float32Array }[];
 
-/** A frozen still session; its camera and scene do not follow live raster edits. */
+/** Path-tracing session creation options (including interactive temporal reprojection). */
+export interface RenderPathTraceOptions {
+  width?: number;
+  height?: number;
+  bounces?: number;
+  temporalReprojection?: boolean;
+}
+
+/** Interactive WebGPU path tracing session statistics (when supported by the backend). */
+export interface RenderPathTraceStats {
+  readonly samples: number;
+  readonly cameraUpdates: number;
+  readonly temporalEnabled: boolean;
+  readonly temporalFrames: number;
+  readonly envCdfCacheHit: boolean;
+}
+
+/** Progressive path tracing session; supports optional live camera updates with temporal reprojection. */
 export interface RenderPathTraceSession {
   readonly width: number; readonly height: number; readonly samples: number; readonly running: boolean;
   sample(count?: number): Promise<number>;
   start(onProgress?: (samples: number) => void): Promise<void>;
   stop(): void;
   capture(denoise?: boolean): Promise<{ width: number; height: number; samples: number; data: Uint8Array }>;
+  setCamera?(camera: unknown): Promise<void>;
+  interactiveStats?(): RenderPathTraceStats;
   dispose(): void;
 }
 
@@ -247,8 +266,12 @@ export interface ViewRenderer {
   setRender?(settings: import('@barocss/cad-model/engine/render').RenderSettings | null): void;
   /** The frame as a PNG. */
   capture?(): Promise<Blob>;
-  /** Freeze the current Render camera and scene for a separate still. */
-  createPathTrace?(camera: OrbitCamera, options?: { width?: number; height?: number; bounces?: number }): Promise<RenderPathTraceSession>;
+  /** Create a progressive WebGPU path-tracing session (with optional temporal reprojection). */
+  createPathTrace?(camera: OrbitCamera, options?: RenderPathTraceOptions): Promise<RenderPathTraceSession>;
+  /** Synchronize the active viewport camera into a running path-tracing session without rebuilding its BVH. */
+  syncPathTraceCamera?(session: RenderPathTraceSession, camera: OrbitCamera): Promise<void>;
+  /** Read-only GPU-driven large-assembly batching & culling stats for the current mesh assembly. */
+  meshAssemblyGpuDrivenStats?(): import('./meshAssembly').MeshAssemblyGpuDrivenStats;
   /** Zebra stripes or the curvature map on the bodies (WebGPU only; null: off). */
   setAnalysis?(mode: import('./analysis').Analysis | null): void;
   /** Cosmetic thread rings (line segments, WebGPU only). */
