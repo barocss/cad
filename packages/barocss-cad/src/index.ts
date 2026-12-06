@@ -1529,11 +1529,24 @@ export {
 } from './document/hinge-cable-check.js';
 
 export {
+  createRigidSketchBlock,
+  computeRigidBlockDof,
   transformRigidSketchBlock,
   evaluateRigidSketchBlock,
+  solveRigidSketchBlock,
+  ungroupRigidSketchBlock,
+  verifyProperRigidTransform,
+  signedDoubleArea2D,
   type RigidBlockPoint2D,
+  type RigidBlockInternalConstraint,
+  type RigidBlockExternalAttachment,
   type RigidSketchBlock,
   type EvaluatedRigidBlock,
+  type RigidBlockDofReport,
+  type RigidBlockErrorCode,
+  type RigidBlockSolveResult,
+  type RigidBlockUngroupResult,
+  type ProperRigidVerification,
 } from './document/rigid-sketch-block.js';
 
 export {
