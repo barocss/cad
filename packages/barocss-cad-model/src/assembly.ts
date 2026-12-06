@@ -104,3 +104,4 @@ export {
   type PcbTargetResolution,
 } from './io/pcbRevision';
 export * from './bom/ecoDiff';
+export * from './assembly/hingeCable';

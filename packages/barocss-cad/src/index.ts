@@ -1544,10 +1544,23 @@ export {
 
 export {
   qualifyHingeCableAcrossPoses,
+  qualifyHingeCableRoute,
+  qualifyRoundedCableGuide,
+  evaluateCableTubeClearance,
+  segmentToBoxWitness,
   type CableVec3,
   type HingeCableSpec,
   type HingePoseCableSample,
   type HingeCableQualificationReport,
+  type OwnedCableAnchor,
+  type RoundedCableGuideSpec,
+  type CableObstacleBox,
+  type TubeClearanceStatus,
+  type TubeClearanceWitness,
+  type HingeCableRouteSpec,
+  type HingeCableRoutePoseResult,
+  type RoundedGuideBendReport,
+  type HingeCableRouteReport,
 } from './document/hinge-cable-check.js';
 
 export {
