@@ -2,7 +2,7 @@ import { missingNamedEntityMessage } from '@barocss/cad-model/chat/names';
 import { identifyNestedFaceRepair, isNestedFaceRepairEdit, nestedFaceRepairOp, type NestedFaceRepair } from '@barocss/cad-model/chat/nestedFaceRepair';
 import { outputFile } from '@barocss/cad-model/chat/outputFile';
 import { isCurrentRequirement, type RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
-import { modelHash } from '@barocss/cad-model/chat/spec';
+import { modelHash } from '@barocss/cad-model/chat';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { isObj } from '@barocss/cad-model/util/guards';
 import { canonical } from '@barocss/cad-model/util/revision';

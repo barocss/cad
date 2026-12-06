@@ -1,6 +1,7 @@
 {
   "name": "@barocss/cad", "version": "0.0.0", "private": false,
-  "type": "module", "description": "TypeScript CAD kernel for B-rep and NURBS modeling, geometry analysis, and file exchange",
+  "type": "module",
+  "sideEffects": false, "description": "TypeScript CAD kernel for B-rep and NURBS modeling, geometry analysis, and file exchange",
   "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-cad"},
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad#readme",
   "bugs": {"url": "https://github.com/barocss/cad/issues"},

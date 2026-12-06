@@ -13,9 +13,9 @@ import { bodyTopologyCounts } from '../ui/bodyTopologyLabel';
 import { quantityText } from '../ui/quantityText';
 import type { EngineClient } from '../engine/client';
 import type { MeshImportController } from './useMeshImport';
+import { isImportedFile, isPointCloudFile } from './importedFilePredicates';
+export { isImportedFile, isPointCloudFile };
 export interface ImportOwner { isCurrent(): boolean }
-export const isPointCloudFile = (name: string) => /\.(ply|xyz|csv|pts|e57)$/i.test(name);
-export const isImportedFile = (name: string) => /\.(dwg|step|stp|stl|obj|igs|iges|barocad|ply|xyz|csv|pts|e57|kicad_pcb)$/i.test(name);
 interface ImportedFileOptions {
   doc: StudioDoc;
   ownership: ImportOwner;

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Shared Web Worker CAD evaluation engine, request lanes, and auxiliary analysis worker router for BaroCSS apps and SDK",
   "license": "MIT",
   "repository": {

@@ -1,4 +1,4 @@
-import { isCurrentRequirement, requirementEvidenceOf, type RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
+import { isCurrentRequirement, type RequirementEvidence } from '@barocss/cad-model/chat';
 import type { Evaluate } from '@barocss/cad-model/chat/toolKit';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { inspectLocalHeightPlan } from '@barocss/cad-model/team/localHeightPlan';
@@ -22,6 +22,7 @@ export async function readWorkingApprovalChecks(doc: StudioDoc, review: Checkpoi
     return { error: 'The approved occurrence is unavailable in the working model.' };
   }
   if (!instance.doc.requirements?.length) return { error: 'The approved requirements are unavailable in the working model.' };
+  const { requirementEvidenceOf } = await import('../chat/chatToolsRuntime');
   return requirementEvidenceOf(doc, approved.part, evaluate);
 }
 

@@ -1,7 +1,8 @@
 // The joint-slider preview (RM2, O15): the instances shown moved by forward kinematics, the base part still (when the
 // robot's base link is an instance, every motion is shown relative to the base part's, the same relative motion).
 // Bodies are copied before they are moved: the evaluated ones stay as they were.
-import { placeBody, type BodyResult } from '../engine/evaluate';
+import type { BodyResult } from '../engine/evaluate';
+import { placeBody } from '../engine/placeBody';
 import { BASE } from '../assembly/mates';
 import { composeInto, invert, type FkResult, type Motion } from './fk';
 

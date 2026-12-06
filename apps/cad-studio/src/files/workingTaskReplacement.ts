@@ -1,6 +1,6 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { Requirement } from '@barocss/cad-model/engine/schema/spec';
-import { holeDiameterRequirementMm } from '@barocss/cad-model/chat/spec';
+import { holeDiameterRequirementMm } from '@barocss/cad-model/chat';
 import { taskAxis } from '@barocss/cad-model/team/taskPlan';
 import { inspectLocalHeightPlan } from '@barocss/cad-model/team/localHeightPlan';
 import { digestOf } from '@barocss/cad-model/util/digest';

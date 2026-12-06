@@ -1,5 +1,5 @@
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
-import { placeBody, type BodyResult } from '@barocss/cad-model/engine/evaluate';
+import { placeBody, type BodyResult } from '@barocss/cad-model/engine';
 import { placementOf } from '@barocss/cad-model/engine/placement';
 import { editDefinition, sharing } from '@barocss/cad-model/assembly/definitions';
 import type { SolveProblem } from '@barocss/cad-model/assembly';

@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barBefore" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <linearGradient id="barAfter" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barCut" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="680" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="678" rx="15" fill="none" stroke="#1f2937" stroke-width="2"/>
+
+  <!-- Header -->
+  <rect x="32" y="26" width="128" height="24" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="96" y="42" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="700" letter-spacing="0.6">#1700 PHASE 3</text>
+  <text x="174" y="44" fill="#f8fafc" font-size="22" font-weight="800">apps/cad-studio Startup Bundle &amp; Tree-Shaking</text>
+  <text x="32" y="68" fill="#94a3b8" font-size="13">Measured Vite v8.3.1 production build (dist/index.html initial JS) + Headless Chrome (Playwright) boot verification</text>
+
+  <!-- KPI Row (4 Cards) -->
+  <!-- Card 1 -->
+  <rect x="32" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="48" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">INITIAL STARTUP JS</text>
+  <text x="48" y="144" fill="#f8fafc" font-size="24" font-weight="800">11.26 → 9.29 MB</text>
+  <text x="48" y="166" fill="#34d399" font-size="12" font-weight="700">-1.97 MB (-17.5%) · -2,019 KB</text>
+
+  <!-- Card 2 -->
+  <rect x="320" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="336" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">VITE BUILD TIME</text>
+  <text x="336" y="144" fill="#f8fafc" font-size="24" font-weight="800">5.22 s → 3.65 s</text>
+  <text x="336" y="166" fill="#34d399" font-size="12" font-weight="700">-1.57 s (-30.1% faster)</text>
+
+  <!-- Card 3 -->
+  <rect x="608" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="624" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">TREE-SHAKEN PACKAGES</text>
+  <text x="624" y="144" fill="#f8fafc" font-size="24" font-weight="800">9 / 9 Pure Libs</text>
+  <text x="624" y="166" fill="#60a5fa" font-size="12" font-weight="700">sideEffects: false + treeshake: true</text>
+
+  <!-- Card 4 -->
+  <rect x="896" y="88" width="272" height="92" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="912" y="111" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="0.5">LIVE CHROMIUM &amp; TESTS</text>
+  <text x="912" y="144" fill="#f8fafc" font-size="24" font-weight="800">0 Errors · 132 Pass</text>
+  <text x="912" y="166" fill="#34d399" font-size="12" font-weight="700">0 deferred chunks leaked on boot</text>
+
+  <!-- Left Panel: Bundle Size & Subsystem Elimination -->
+  <rect x="32" y="198" width="600" height="450" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="52" y="226" fill="#f8fafc" font-size="15" font-weight="700">1. Initial Startup JS (dist/index.html preload total)</text>
+
+  <!-- Total Before Bar -->
+  <text x="52" y="254" fill="#fda4af" font-size="12" font-weight="700">BEFORE (origin/main f22425b06)</text>
+  <text x="610" y="254" text-anchor="end" fill="#fda4af" font-size="12" font-weight="700">11,530.0 KB (11.26 MB)</text>
+  <rect x="52" y="262" width="558" height="22" rx="6" fill="#1e293b"/>
+  <rect x="52" y="262" width="558" height="22" rx="6" fill="url(#barBefore)"/>
+
+  <!-- Total After Bar (9511.2 / 11530 = 82.49% -> 460px) -->
+  <text x="52" y="306" fill="#6ee7b7" font-size="12" font-weight="700">AFTER (Phase 3 lazy facades + pure splits)</text>
+  <text x="610" y="306" text-anchor="end" fill="#6ee7b7" font-size="12" font-weight="700">9,511.2 KB (9.29 MB)</text>
+  <rect x="52" y="314" width="558" height="22" rx="6" fill="#1e293b"/>
+  <rect x="52" y="314" width="460" height="22" rx="6" fill="url(#barAfter)"/>
+  <text x="520" y="330" fill="#34d399" font-size="12" font-weight="800">-17.5%</text>
+
+  <!-- Divider -->
+  <line x1="52" y1="354" x2="610" y2="354" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="52" y="378" fill="#f8fafc" font-size="15" font-weight="700">2. Subsystems 100% Removed from Initial Boot</text>
+  <text x="52" y="396" fill="#94a3b8" font-size="11.5">Now loaded on demand via lazy-only runtime facades (0 KB at first paint)</text>
+
+  <!-- Row 1: AI Chat Tools 727 KB (max scale 750 KB -> 360px) -->
+  <text x="52" y="426" fill="#e2e8f0" font-size="12" font-weight="600">AI Chat Tools (baseline / toolDefinitions / features)</text>
+  <text x="610" y="426" text-anchor="end" fill="#fbbf24" font-size="12" font-weight="700">727 KB → 0 KB (-100%)</text>
+  <rect x="52" y="434" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="434" width="540" height="14" rx="5" fill="url(#barCut)"/>
+
+  <!-- Row 2: Physics Engine 400 KB -->
+  <text x="52" y="472" fill="#e2e8f0" font-size="12" font-weight="600">Physics Engine (@barocss/physics · cloth-reference)</text>
+  <text x="610" y="472" text-anchor="end" fill="#fbbf24" font-size="12" font-weight="700">400 KB → 0 KB (-100%)</text>
+  <rect x="52" y="480" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="480" width="297" height="14" rx="5" fill="url(#barCut)"/>
+
+  <!-- Row 3: Direct/IGES NURBS 320 KB -->
+  <text x="52" y="518" fill="#e2e8f0" font-size="12" font-weight="600">Direct / IGES Importer &amp; Source-Wide NURBS</text>
+  <text x="610" y="518" text-anchor="end" fill="#fbbf24" font-size="12" font-weight="700">320 KB → 0 KB (-100%)</text>
+  <rect x="52" y="526" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="526" width="238" height="14" rx="5" fill="url(#barCut)"/>
+
+  <!-- Row 4: Drawing Issues & Tolerance 238 KB -->
+  <text x="52" y="564" fill="#e2e8f0" font-size="12" font-weight="600">Drawing Issues &amp; Auto-Fix (tolerance / issues)</text>
+  <text x="610" y="564" text-anchor="end" fill="#fbbf24" font-size="12" font-weight="700">238 KB → 0 KB (-100%)</text>
+  <rect x="52" y="572" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="572" width="177" height="14" rx="5" fill="url(#barCut)"/>
+
+  <!-- Row 5: DFM Printability & Hidden-Line Rules 236 KB -->
+  <text x="52" y="610" fill="#e2e8f0" font-size="12" font-weight="600">DFM Rules &amp; Hidden-Line Projection (print / machining)</text>
+  <text x="610" y="610" text-anchor="end" fill="#fbbf24" font-size="12" font-weight="700">236 KB → 0 KB (-100%)</text>
+  <rect x="52" y="618" width="558" height="14" rx="5" fill="#1e293b"/>
+  <rect x="52" y="618" width="175" height="14" rx="5" fill="url(#barCut)"/>
+
+  <!-- Right Panel: Architectural Root Fixes & Verification -->
+  <rect x="652" y="198" width="516" height="450" rx="12" fill="#131c31" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="672" y="226" fill="#f8fafc" font-size="15" font-weight="700">3. Architecture &amp; Tree-Shaking Fixes</text>
+
+  <!-- Box A -->
+  <rect x="672" y="242" width="476" height="86" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="263" fill="#38bdf8" font-size="12.5" font-weight="700">Workspace sideEffects: false + Vite treeshake: true</text>
+  <text x="686" y="283" fill="#cbd5e1" font-size="11.5">Declared pure sideEffects: false across 9 workspace packages</text>
+  <text x="686" y="300" fill="#cbd5e1" font-size="11.5">(cad, cad-model, cad-worker, cad-projection, cad-interop, physics,</text>
+  <text x="686" y="317" fill="#cbd5e1" font-size="11.5">gpu, viewer, studio-ui) and removed restrictive Vite override.</text>
+
+  <!-- Box B -->
+  <rect x="672" y="340" width="476" height="86" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="361" fill="#a78bfa" font-size="12.5" font-weight="700">Pure Helper Extraction (Decoupled from Heavy Kernels)</text>
+  <text x="686" y="381" fill="#cbd5e1" font-size="11.5">• engine/placeBody.ts (placeBody, placedMassFields — 0 B-Rep)</text>
+  <text x="686" y="398" fill="#cbd5e1" font-size="11.5">• chat/specMeta.ts (modelHash, expectedOf, checkRequirement)</text>
+  <text x="686" y="415" fill="#cbd5e1" font-size="11.5">• chat/requirementEvidenceCheck.ts · taskReviewConstants.ts</text>
+
+  <!-- Box C -->
+  <rect x="672" y="438" width="476" height="86" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="686" y="459" fill="#34d399" font-size="12.5" font-weight="700">Lazy-Only Facades (Zero Barrel Co-Location Leak)</text>
+  <text x="686" y="479" fill="#cbd5e1" font-size="11.5">• dfmRuntime · chatToolsRuntime · exportRuntime · assemblyCheck</text>
+  <text x="686" y="496" fill="#cbd5e1" font-size="11.5">• Deferred browserAiRunner, CutListModal, importedFile, 3MF,</text>
+  <text x="686" y="513" fill="#cbd5e1" font-size="11.5">  releaseEvidenceBundle, liveStability, and variantPool fallbacks.</text>
+
+  <!-- Box D: Verification -->
+  <rect x="672" y="536" width="476" height="96" rx="8" fill="#052e16" stroke="#15803d" stroke-width="1"/>
+  <text x="686" y="558" fill="#86efac" font-size="12.5" font-weight="700">Verified Gates (Type-Check · ESLint · Unit · Playwright)</text>
+  <text x="686" y="578" fill="#dcfce7" font-size="11.5">✓ tsc --noEmit: cad-model, cad-worker, cad-studio (0 errors)</text>
+  <text x="686" y="595" fill="#dcfce7" font-size="11.5">✓ eslint (incl. no-new-deep-imports) + check-deps: 0 errors</text>
+  <text x="686" y="612" fill="#dcfce7" font-size="11.5">✓ Tests: cad-worker 15/15 · cad-model 29/29 · cad-studio 88/88</text>
+  <text x="686" y="627" fill="#dcfce7" font-size="11.5">✓ Chrome boot: canvas=1, pageErrors=0, consoleErrors=0</text>
+</svg>

@@ -3,7 +3,7 @@ import { isEditableBox, updateBoxFootprint } from '../app/editCommand';
 import { briefGaps, readBrief } from '../chat/brief';
 import { unitAssumptions, unconfirmed } from '../chat/drafts';
 import { checkNode } from '../chat/features';
-import { checkRequirement, holeDiameterRequirementMm, meets, meetsHoleDiameterMm } from '../chat/spec';
+import { checkRequirement, holeDiameterRequirementMm, meets, meetsHoleDiameterMm } from '../chat/specMeta';
 import { bodyKey, withExtrusionHeight } from '../doc/graph';
 import type { BodyRef, PartInstance, StudioDoc } from '../doc/types';
 import { PARAMETER_NAME, parameterUses, withParameters } from '../engine/parameters';

@@ -2,7 +2,7 @@
 // preview. Turns run on the chat server (the claude CLI with the studio's tools); the part changes here
 // only through `onCommit`, once per turn, so one undo takes a turn back. O17: the messages are the AI SDK's (useChat,
 // chat/useStudioChat), each part drawn by the chat's components (components/ai).
-import { Fragment, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { Fragment, Suspense, lazy, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult, EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { NameSelection } from '@barocss/cad-model/chat/tools';
@@ -22,7 +22,7 @@ import { useBrowserPartProposal, type BrowserPartProposalSource } from '../chat/
 import { compactLocalPaths } from '../chat/localPathDisplay';
 import type { StudioMessage } from '../chat/transport';
 import { isLocalTaskRunHost, type SavedTaskRunPlan, type TaskRunChatOutput, type TaskRunCheckpointRequest, type TaskRunFindingSelection, type TaskRunLaunch, type TaskRunReplanSelection, type TaskRunReviewRequest, type TaskRunStatus } from '../chat/taskRunOffer';
-import { TaskRunApprovalHistory } from './TaskRunApprovalHistory';
+const TaskRunApprovalHistory = lazy(() => import('./TaskRunApprovalHistory').then(m => ({ default: m.TaskRunApprovalHistory })));
 import { ChatIntegrationsPopover } from './ChatIntegrationsPopover';
 import type { RequirementEvidence } from '@barocss/cad-model/chat/requirementEvidence';
 import type { WorkingApprovalChecks } from '../files/workingApprovalChecks';
@@ -582,10 +582,14 @@ function TaskRunActions({ plan, initialRun, actions, blocked, statuses, repair =
         <div>Accepted model SHA-256 <code>{result.replacement.acceptedSHA256}</code></div>
         <div>Task input digest <code>{result.replacement.inputDigest}</code></div>
       </details>}
-      {!!result.approvals?.length && <TaskRunApprovalHistory key={result.runId} run={result} read={actions.readApproval}
-        workingVersion={actions.workingVersion} checkWorking={actions.checkWorkingApproval}
-        prepareRepair={isLocalTaskRunHost(window.location.hostname) ? actions.prepareWorkingRepair : undefined}
-        repairBlocked={blocked} onPrepared={onPrepared} />}
+      {!!result.approvals?.length && (
+        <Suspense fallback={null}>
+          <TaskRunApprovalHistory key={result.runId} run={result} read={actions.readApproval}
+            workingVersion={actions.workingVersion} checkWorking={actions.checkWorkingApproval}
+            prepareRepair={isLocalTaskRunHost(window.location.hostname) ? actions.prepareWorkingRepair : undefined}
+            repairBlocked={blocked} onPrepared={onPrepared} />
+        </Suspense>
+      )}
     </div>}
   </>;
 }

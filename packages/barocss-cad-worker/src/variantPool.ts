@@ -5,11 +5,9 @@ import { withParameters } from '@barocss/cad-model/engine/parameters';
 import { wallThickness, materialFact } from '@barocss/cad-model/analysis/analysis';
 import { physicalTotalsOf } from '@barocss/cad-model/chat/observe';
 import { withHistory } from '@barocss/cad-model/chat/proposals';
-import { checkSpec } from '@barocss/cad-model/chat/spec';
 import { processProfile } from '@barocss/cad-model/library/materials';
-import { printability } from '@barocss/cad-model/print/rules';
 import { EngineClient, type EngineClientOptions } from './client';
-import { createSyncEnginePort, type CadEnginePort } from './port';
+import type { CadEnginePort } from './port';
 
 export type VariantPresetKind = 'lightweight' | 'stiff' | 'support-free' | 'balanced' | 'custom';
 
@@ -770,11 +768,14 @@ function createDefaultLane(index: number, workerOptions?: EngineClientOptions): 
       dispose: () => client.dispose(),
     };
   }
-  const syncPort = createSyncEnginePort();
+  let syncPortPromise: Promise<CadEnginePort> | null = null;
+  const getSyncPort = () => (syncPortPromise ??= import('./port').then(m => m.createSyncEnginePort()));
   return {
     index,
-    evaluate: (doc, revision) => syncPort.evaluate(doc, revision),
-    dispose: () => syncPort.dispose(),
+    evaluate: async (doc, revision) => (await getSyncPort()).evaluate(doc, revision),
+    dispose: () => {
+      if (syncPortPromise) void syncPortPromise.then(p => p.dispose());
+    },
   };
 }
 
@@ -929,6 +930,7 @@ export class VariantWorkerPool {
     let spec: VariantSpecSummary = emptySpecSummary();
     if ((candidateDoc.requirements?.length ?? 0) > 0 && !options.signal?.aborted) {
       try {
+        const { checkSpec } = await import('@barocss/cad-model/chat/spec');
         const report = await checkSpec(candidateDoc, bodies, evalAdapter);
         const total = report.summary.pass + report.summary.fail + report.summary.unknown;
         const status: VariantSpecSummary['status'] = report.summary.fail > 0
@@ -962,6 +964,7 @@ export class VariantWorkerPool {
           process: effectiveProcess,
           print: candidateDoc.print ?? { direction: [0, 0, 1] },
         };
+        const { printability } = await import('@barocss/cad-model/print/rules');
         const report = await printability(dfmDoc, bodies, evalAdapter);
         let pass = 0, warn = 0, fail = 0, unknown = 0;
         const issues: string[] = [];

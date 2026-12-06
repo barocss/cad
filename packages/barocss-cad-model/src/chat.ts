@@ -5,8 +5,18 @@ export * from './chat/contract';
 export * from './chat/groups';
 export * from './chat/merge';
 export * from './chat/brief';
+export {
+  checkNameOf,
+  checkRequirement,
+  expectedOf,
+  holeDiameterRequirementMm,
+  meets,
+  meetsHoleDiameterMm,
+  modelHash,
+} from './chat/specMeta';
 export * from './chat/spec';
-export { requirementEvidenceOf, isCurrentRequirement, type RequirementEvidence } from './chat/requirementEvidence';
+export { requirementEvidenceOf } from './chat/requirementEvidence';
+export { isCurrentRequirement, type RequirementEvidence } from './chat/requirementEvidenceCheck';
 export {
   buildTimelineScript,
   exportTimelineScript,

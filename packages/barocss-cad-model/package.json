@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": false,
   "type": "module",
+  "sideEffects": false,
   "description": "Editable CAD documents, assemblies, drawings, engineering checks, and agent tools",
   "license": "MIT",
   "repository": {

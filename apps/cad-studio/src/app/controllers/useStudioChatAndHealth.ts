@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import { revisionOf } from '@barocss/cad-model/engine';
-import { extractDfmSpatialPins, printability, type DfmSpatialPin } from '@barocss/cad-model/mfg';
+import type { DfmSpatialPin } from '@barocss/cad-model/mfg';
 import { resolveNames, type NameSelection } from '@barocss/cad-model/chat/names';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { FriendlyError } from '@barocss/cad-model/engine/errors';
@@ -10,9 +10,7 @@ import type { Problem as RefProblem } from '@barocss/cad-model/engine/references
 import type { DisplayMode } from '../../viewport/renderer';
 import type { SketchState, ViewportHandle } from '../../viewport/Viewport';
 import type { Active } from '../commandState';
-import { computeDesignHealth, type DesignHealthInput, type HealthCheckItem } from '../designHealth';
-import { executeHealthQuickFix } from '../healthQuickFix';
-import { computeLiveStability } from '../liveStability';
+import { computeDesignHealth, type DesignHealthInput, type HealthCheckItem, type StabilityHealthInput } from '../designHealth';
 import { createStudioChatTurnActions } from '../studioChatTurnActions';
 import type { StudioNotice } from '../studioNotice';
 import { buildCameraContext, buildStudioTurnContext, studioChatModeGuidance, studioWorkspaceMode, type StudioTurnContextInput } from '../../chat/studioTurnContext';
@@ -161,12 +159,34 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     });
   };
 
-  const liveStability = useMemo(() => {
-    if (!fresh || busy || !bodies.length || modelUnavailable) return null;
-    return computeLiveStability(doc, bodies, instanceBodies);
-  }, [doc, bodies, instanceBodies, fresh, busy, modelUnavailable]);
-
   const docRevision = useMemo(() => revisionOf(doc), [doc]);
+  const [liveStabilityState, setLiveStabilityState] = useState<{
+    readonly revision: string;
+    readonly value: StabilityHealthInput | null;
+  }>({ revision: '', value: null });
+
+  useEffect(() => {
+    if (!fresh || busy || !bodies.length || modelUnavailable) {
+      setLiveStabilityState({ revision: docRevision, value: null });
+      return;
+    }
+    let cancelled = false;
+    void import('../liveStability')
+      .then(({ computeLiveStability }) => {
+        if (cancelled) return;
+        setLiveStabilityState({
+          revision: docRevision,
+          value: computeLiveStability(doc, bodies, instanceBodies),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setLiveStabilityState({ revision: docRevision, value: null });
+      });
+    return () => { cancelled = true; };
+  }, [doc, bodies, instanceBodies, docRevision, fresh, busy, modelUnavailable]);
+
+  const liveStability = liveStabilityState.revision === docRevision ? liveStabilityState.value : null;
+
   const [dfmPinsState, setDfmPinsState] = useState<{ readonly revision: string; readonly pins: readonly DfmSpatialPin[] }>({
     revision: '',
     pins: [],
@@ -180,6 +200,8 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     let cancelled = false;
     void (async () => {
       try {
+        const { extractDfmSpatialPins, printability } = await import('../dfmRuntime');
+        if (cancelled) return;
         const report = await printability(doc, bodies, async () => null);
         if (cancelled) return;
         const pins = extractDfmSpatialPins(doc, bodies, report);
@@ -223,14 +245,14 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
   }, [bodies, setDirectSel, setInstanceSel, setSelection]);
 
   const applyHealthQuickFix = useCallback((item: HealthCheckItem) => {
-    void executeHealthQuickFix({
+    void import('../healthQuickFix').then(({ executeHealthQuickFix }) => executeHealthQuickFix({
       item,
       doc,
       bodies,
       currentRevision: docRevision,
       commit,
       setToast,
-    });
+    }));
   }, [doc, bodies, docRevision, commit, setToast]);
 
   const fixHealthWithAi = useCallback((prompt: string) => {

@@ -26,9 +26,10 @@ const chatOff: Connect.NextHandleFunction = (req, res, next) => {
 };
 const chatStatusOff: Plugin = { name: 'cad-studio-chat-status-off', configureServer: s => { s.middlewares.use(chatOff); }, configurePreviewServer: s => { s.middlewares.use(chatOff); } };
 
-// The kernel's modules have no side effects at load (checked: no top-level statements but declarations),
-// so unused kernel exports stay out of both the main bundle and every worker bundle.
-const kernelTreeshake = { moduleSideEffects: (id: string) => !/[\\/]packages[\\/]barocss-cad[\\/]src[\\/]/.test(id) };
+// Workspace CAD library packages declare `"sideEffects": false` in their package.json manifests,
+// allowing Rolldown/Vite to tree-shake unused kernel, physics, drawing, and chat-tool exports out of
+// both the main bundle and every worker bundle.
+const workspaceTreeshake = true;
 
 export default defineConfig({
   base: process.env.VITE_BASE || '/',
@@ -36,11 +37,11 @@ export default defineConfig({
   plugins: [tailwindcss(), chatStatusOff],
   // Linked workspace dependencies must share the app's React dispatcher.
   resolve: { alias: [{ find: /^@\//, replacement: resolve(import.meta.dirname, 'src') + '/' }], dedupe: ['react', 'react-dom'] },
-  worker: { format: 'es', rolldownOptions: { treeshake: kernelTreeshake } },
+  worker: { format: 'es', rolldownOptions: { treeshake: workspaceTreeshake } },
   server: { host: '127.0.0.1', port: 52020, strictPort: true, fs: { allow: [repo] }, proxy: { '/api/chat': chat } },
   preview: { proxy: { '/api/chat': chat } },
   build: {
     target: 'es2022', outDir: 'dist',
-    rolldownOptions: { treeshake: kernelTreeshake },
+    rolldownOptions: { treeshake: workspaceTreeshake },
   },
 });
