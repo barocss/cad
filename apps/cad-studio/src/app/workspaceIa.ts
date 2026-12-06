@@ -302,10 +302,10 @@ export function resolvePreviewModeForWorkspace(
  */
 export function shouldShowCompactPreview(
   workspace: StudioWorkspace,
-  flags: { hasActiveCommand: boolean; stepAsk: boolean; routePanelOpen: boolean },
+  flags: { hasActiveCommand: boolean; stepAsk: boolean; routePanelOpen: boolean; sketching?: boolean },
 ): boolean {
   if (workspace !== 'Design' && workspace !== 'Assemble') return false;
-  return !flags.hasActiveCommand && !flags.stepAsk && !flags.routePanelOpen;
+  return !flags.hasActiveCommand && !flags.stepAsk && !flags.routePanelOpen && !flags.sketching;
 }
 
 /** 3D camera navigation, status readout, view controls, and feature history stay hidden on the 2D Draw sheet. */

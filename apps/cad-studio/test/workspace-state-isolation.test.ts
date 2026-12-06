@@ -35,6 +35,7 @@ test('Compact Preview & Analysis dock panel never leaks into Manufacture, Simula
   assert.equal(shouldShowCompactPreview('Draw', clearFlags), false);
   assert.equal(shouldShowCompactPreview('Render', clearFlags), false);
   assert.equal(shouldShowCompactPreview('Design', { ...clearFlags, hasActiveCommand: true }), false);
+  assert.equal(shouldShowCompactPreview('Design', { ...clearFlags, sketching: true }), false);
 });
 
 test('3D stage chrome (status bar, view controls, feature history) hides completely in 2D Draw workspace', () => {

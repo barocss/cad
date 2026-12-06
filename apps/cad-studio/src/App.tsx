@@ -436,6 +436,7 @@ function StudioShell() {
     hasActiveCommand: !!active,
     stepAsk: !!stepAsk,
     routePanelOpen,
+    sketching: !!sketch,
   });
 
   return (

@@ -265,20 +265,21 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
       className="block"
       data-verification-labs-drawer="true"
       style={{
-        marginTop: 10,
-        paddingTop: 10,
-        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.12))',
+        marginTop: 8,
+        padding: open ? '10px 12px' : '6px 12px',
+        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+        opacity: open ? 1 : 0.72,
       }}
     >
       <div
         className="block-title"
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10.5 }}
       >
         <span>VERIFICATION LABS</span>
         <Button
           type="button"
           size="xs"
-          variant="outline"
+          variant={open ? 'outline' : 'ghost'}
           data-verification-labs-toggle="true"
           onClick={() => setOpen(v => !v)}
         >
