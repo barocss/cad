@@ -62,6 +62,11 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
   const visible = filterConstraintList(rows, kind, pickedOnly, picked, activeId);
   const redundantIds = useMemo(() => (solved && redundancy(solved) > 0 ? findRedundantConstraintIds(shape) : []), [shape, solved]);
   const redundantSet = useMemo(() => new Set(redundantIds), [redundantIds]);
+  const autoResolvePreview = useMemo(
+    () => (redundantIds.length > 0 ? autoResolveRedundantConstraints(shape) : null),
+    [shape, redundantIds.length],
+  );
+  const autoResolveCount = autoResolvePreview?.ok ? autoResolvePreview.removedIds.length : 0;
   const conflictRows = (conflictIds ?? []).flatMap(id => rows.filter(row => row.id === id));
   useLayoutEffect(() => {
     const id = focusTarget.current;
@@ -84,13 +89,12 @@ export function ConstraintList({ shape, owner, solved, conflictIds, documentScop
   };
 
   return <>
-    {redundantIds.length > 0 && <button type="button" data-sketch-action className="ghost"
-      aria-label="Auto-resolve redundant constraints"
+    {autoResolveCount > 0 && autoResolvePreview?.ok && <button type="button" data-sketch-action className="ghost"
+      aria-label={`Auto-resolve redundant constraints (removes ${autoResolveCount})`}
+      data-auto-resolve-count={autoResolveCount}
       onClick={() => {
-        const res = autoResolveRedundantConstraints(shape);
-        if (res.ok && res.removedIds.length > 0) onShape(res.shape);
-        else if (!res.ok) onRefuse?.(res.reason);
-      }}>Auto-resolve {redundantIds.length} redundant</button>}
+        onShape(autoResolvePreview.shape);
+      }}>Auto-resolve ({autoResolveCount} to remove)</button>}
     {conflictRows.map(row => <button key={row.id} type="button" data-sketch-action className="ghost"
       onClick={() => {
         focusTarget.current = row.id;
