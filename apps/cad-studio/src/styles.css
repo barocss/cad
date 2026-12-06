@@ -348,6 +348,35 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .hs.rolled { opacity: 0.35; }
 .marker { width: 4px; height: 26px; border: 0; border-radius: 2px; background: var(--accent); margin: 0 4px; cursor: pointer; }
 .history .marker { flex: none; }
+/* Named contiguous display groups for long modeling histories (#764) */
+.history-shell { display: contents; }
+.history-groups-btn, .history-jump-issue-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: #26282c; color: var(--text-2); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.history-groups-btn:hover, .history-groups-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.history-jump-issue-btn { border-color: rgba(224, 160, 48, 0.55); color: #f3c96b; background: rgba(224, 160, 48, 0.14); }
+.history-jump-issue-btn:hover { background: rgba(224, 160, 48, 0.25); }
+.hs-group { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); }
+.hs-group.collapsed { background: rgba(232, 194, 90, 0.08); border-color: rgba(232, 194, 90, 0.35); }
+.hs-group.has-issue { border-color: rgba(224, 160, 48, 0.65); }
+.hs-group-head { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.hs-group-head:hover { background: rgba(255, 255, 255, 0.07); }
+.hs-group-caret { color: var(--accent); font-size: 10px; }
+.hs-group-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.09); color: var(--muted); font-size: 10px; }
+.hs-group-issue-dot { width: 7px; height: 7px; border-radius: 50%; background: #e0a030; display: inline-block; }
+.hs-group-members { display: inline-flex; align-items: center; gap: 3px; }
+.hs-group-rename-input { width: 110px; height: 22px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 4px; background: #1a1c20; color: var(--text); font-size: 11px; }
+.history-group-popover { position: absolute; left: calc(var(--strip-w, 0px) + 10px); bottom: 46px; z-index: 15; width: min(560px, calc(100vw - 380px)); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 11px; background: var(--panel-solid); border: 1px solid var(--line); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45); }
+.history-group-popover-head { display: flex; align-items: center; justify-content: space-between; font-size: 10px; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.history-group-row, .history-group-create { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.history-group-input, .history-group-select { height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: #1d1f24; color: var(--text); font-size: 11px; }
+.history-group-input { flex: 1 1 150px; min-width: 120px; }
+.history-group-select { max-width: 140px; }
+.history-group-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; border-top: 1px solid var(--line-soft); padding-top: 6px; }
+.history-group-list-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.history-group-list-name { font-weight: 500; color: var(--text); }
+.history-group-list-actions { display: inline-flex; align-items: center; gap: 4px; }
+.history-group-issues { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line-soft); padding-top: 6px; }
+.history-group-issue-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.history-group-notice { font-size: 11px; color: var(--accent); }
 .hint-bar { position: absolute; left: 50%; top: 46px; transform: translateX(-50%); white-space: nowrap; padding: 7px 12px; display: flex; align-items: center; gap: 14px; color: var(--text-2); font-size: 11px; z-index: 2; }
 .hint-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--accent); }
 .peek-banner {

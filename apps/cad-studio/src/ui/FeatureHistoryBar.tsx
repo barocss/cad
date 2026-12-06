@@ -1,12 +1,39 @@
-import { useMemo, type Dispatch, type SetStateAction, type RefObject, type MouseEvent, type MouseEventHandler, type PointerEventHandler, type SyntheticEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type KeyboardEvent,
+  type MouseEvent,
+  type MouseEventHandler,
+  type PointerEventHandler,
+  type RefObject,
+  type SetStateAction,
+  type SyntheticEvent,
+} from 'react';
 import { featureLabel, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import type { Selection } from '@barocss/cad-model/app/commands';
+import {
+  createHistoryDisplayGroup,
+  expandGroupForNode,
+  projectHistoryDisplayItems,
+  renameHistoryDisplayGroup,
+  stepHistoryKeyboardFocus,
+  toggleHistoryDisplayGroupCollapsed,
+  ungroupHistoryDisplayGroup,
+  type HistoryDisplayGroup,
+  type HistoryDisplayGroupItem,
+  type Selection,
+} from '@barocss/cad-model/app';
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
 import { HISTORY_CHIP_STRIDE_PX, useHorizontalVirtualWindow, VIRTUALIZATION_THRESHOLD } from './useVirtualWindow';
+
 export type HistoryMenuTarget = { at: { x: number; y: number }; index: number; focus?: HTMLElement | null; opener: HTMLButtonElement };
+
 /** A busy bar's clicks stop at the bar: it stays hit-testable, so they reach neither its steps nor the viewport under it (not `inert`, which lets them through). */
 function swallow(e: SyntheticEvent) { e.preventDefault(); e.stopPropagation(); }
+
 interface FeatureHistoryBarProps {
   /** A command runs or a sketch is open: the bar is shown dimmed and takes no input (roadmap 21). */
   busy?: boolean;
@@ -19,6 +46,7 @@ interface FeatureHistoryBarProps {
   layout: { historyBar: RefObject<HTMLDivElement | null>; historyRows: boolean; setHistoryRows: Dispatch<SetStateAction<boolean>>; historyLabels: boolean; setHistoryLabels: Dispatch<SetStateAction<boolean>>; historyHidden: number };
   actions: { pickProfile(index: number, additive: boolean): void; openHistorySketch(index: number, opener: HTMLButtonElement): void; setMarker(marker: number | null): void; setHistoryMenu(target: HistoryMenuTarget): void; openHistoryFeature: MouseEventHandler<HTMLButtonElement>; rememberFocus: PointerEventHandler<HTMLButtonElement>; takeFocus(event: MouseEvent<HTMLButtonElement>): HTMLElement | null };
 }
+
 export function FeatureHistoryBar({ busy = false, doc, selection, editNode, highlightedNodeIndices, marker, source, layout, actions }: FeatureHistoryBarProps) {
   const { innerSteps, freeSketches } = source;
   const { historyBar, historyRows, setHistoryRows, historyLabels, setHistoryLabels, historyHidden } = layout;
@@ -27,6 +55,7 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
   const freeSketchSet = useMemo(() => new Set(freeSketches), [freeSketches]);
   const selectedSketchSet = useMemo(() => new Set(selection.sketches ?? []), [selection.sketches]);
   const readerNodeSet = useMemo(() => new Set(highlightedNodeIndices ?? []), [highlightedNodeIndices]);
+
   const visibleNodeIndices = useMemo(() => {
     const indices: number[] = [];
     for (let i = 0; i < doc.nodes.length; i++) {
@@ -38,17 +67,107 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
     return indices;
   }, [doc.nodes, innerSteps, freeSketchSet]);
 
-  const virtualExpanded = visibleNodeIndices.length > VIRTUALIZATION_THRESHOLD && historyRows && !historyLabels;
-  const virtualCollapsed = visibleNodeIndices.length > VIRTUALIZATION_THRESHOLD && !historyRows;
+  // Session-only named display groups (#764): pure display metadata keyed by stable featureId,
+  // never mutating doc.nodes, geometry, references, or document Undo/Redo history.
+  const [groups, setGroups] = useState<readonly HistoryDisplayGroup[]>([]);
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false);
+  const [groupNameInput, setGroupNameInput] = useState('');
+  const [rangeStart, setRangeStart] = useState<number>(visibleNodeIndices[0] ?? 0);
+  const [rangeEnd, setRangeEnd] = useState<number>(visibleNodeIndices[Math.min(2, Math.max(0, visibleNodeIndices.length - 1))] ?? 0);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [groupNotice, setGroupNotice] = useState<string | null>(null);
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [pendingJumpNode, setPendingJumpNode] = useState<number | null>(null);
+  const barRootRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep range dropdown defaults valid when visible steps change.
+  useEffect(() => {
+    if (visibleNodeIndices.length === 0) return;
+    if (!visibleNodeIndices.includes(rangeStart)) setRangeStart(visibleNodeIndices[0]);
+    if (!visibleNodeIndices.includes(rangeEnd)) setRangeEnd(visibleNodeIndices[visibleNodeIndices.length - 1]);
+  }, [visibleNodeIndices, rangeStart, rangeEnd]);
+
+  // When a jump target expands a collapsed group, focus and open the target chip on next frame.
+  useEffect(() => {
+    if (pendingJumpNode === null) return;
+    const target = pendingJumpNode;
+    setPendingJumpNode(null);
+    const bar = historyBar.current;
+    if (!bar) return;
+    const btn = bar.querySelector<HTMLButtonElement>(`button[data-node-index="${target}"]`);
+    if (btn) {
+      btn.scrollIntoView({ block: 'nearest', inline: 'center' });
+      btn.focus();
+      btn.click();
+    }
+  }, [pendingJumpNode, groups, historyBar]);
+
+  const projected = useMemo(
+    () => projectHistoryDisplayItems(doc, visibleNodeIndices, groups, { marker, query: filterQuery }),
+    [doc, visibleNodeIndices, groups, marker, filterQuery],
+  );
+
+  const hasGroupsOrFilter = projected.activeGroupCount > 0 || filterQuery.trim().length > 0;
+  const virtualExpanded = !hasGroupsOrFilter && visibleNodeIndices.length > VIRTUALIZATION_THRESHOLD && historyRows && !historyLabels;
+  const virtualCollapsed = !hasGroupsOrFilter && visibleNodeIndices.length > VIRTUALIZATION_THRESHOLD && !historyRows;
   const collapsedRenderLimit = VIRTUALIZATION_THRESHOLD;
   const hWindow = useHorizontalVirtualWindow(historyBar, virtualExpanded, visibleNodeIndices.length, HISTORY_CHIP_STRIDE_PX);
+
+  const handleCreateGroup = () => {
+    const res = createHistoryDisplayGroup(doc, visibleNodeIndices, groups, {
+      name: groupNameInput,
+      startIndex: rangeStart,
+      endIndex: rangeEnd,
+    });
+    if (!res.ok) {
+      setGroupNotice(res.reason);
+      return;
+    }
+    setGroups(res.groups);
+    setGroupNameInput('');
+    setGroupNotice(`Created display group "${res.group.name}" (${res.group.featureIds.length} steps).`);
+  };
+
+  const commitRename = (groupId: string) => {
+    const res = renameHistoryDisplayGroup(groups, groupId, renameDraft);
+    if (!res.ok) {
+      setGroupNotice(res.reason);
+      return;
+    }
+    setGroups(res.groups);
+    setRenamingGroupId(null);
+    setRenameDraft('');
+    setGroupNotice(`Renamed group to "${res.group.name}".`);
+  };
+
+  const jumpToFeature = (nodeIndex: number) => {
+    setGroups(prev => expandGroupForNode(doc, prev, nodeIndex));
+    setFilterQuery('');
+    setPendingJumpNode(nodeIndex);
+  };
+
+  const handleHistoryKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
+    const currentKey = target?.closest<HTMLElement>('[data-history-focus-key]')?.dataset.historyFocusKey ?? null;
+    const nextKey = stepHistoryKeyboardFocus(projected.items, currentKey, e.key === 'ArrowRight' ? 1 : -1);
+    if (!nextKey || !historyBar.current) return;
+    const nextEl = historyBar.current.querySelector<HTMLElement>(`[data-history-focus-key="${CSS.escape(nextKey)}"]`);
+    if (nextEl) {
+      e.preventDefault();
+      nextEl.focus();
+      nextEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  };
 
   const renderChip = (i: number) => {
     const n = doc.nodes[i];
     const isReader = readerNodeSet.has(i);
     if (n.kind === 'rounded-rectangle-inset') {
       return (
-        <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} type="button" aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (isReader ? ' param-reader-highlight' : '')}
+        <button key={i} data-node-index={i} data-history-focus-key={`step:${i}`} data-param-reader={isReader ? 'true' : undefined} type="button" aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (isReader ? ' param-reader-highlight' : '')}
           title={featureLabel(n, i, doc.nodes)} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}>
           <Icon name="cad-sketch" small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}
         </button>
@@ -57,22 +176,80 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
     if (n.kind === 'sketch' || n.kind === 'driven-sketch') {
       return (
         // A finished sketch no feature uses yet: click picks it as a profile (Shift adds) and opens its editor.
-        <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (selectedSketchSet.has(i) ? ' picked' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '')} title={`${featureLabel(n, i, doc.nodes)} · click to pick it as a profile (Shift: add) · double-click to roll back here`}
+        <button key={i} data-node-index={i} data-history-focus-key={`step:${i}`} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs sketch' + (i >= markerAt ? ' rolled' : '') + (selectedSketchSet.has(i) ? ' picked' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '')} title={`${featureLabel(n, i, doc.nodes)} · click to pick it as a profile (Shift: add) · double-click to roll back here`}
           onPointerDown={rememberFocus} onClick={e => { pickProfile(i, e.shiftKey); openHistorySketch(i, e.currentTarget); }} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}
           onContextMenu={e => { e.preventDefault(); setHistoryMenu({ at: { x: e.clientX, y: e.clientY }, index: i, focus: takeFocus(e), opener: e.currentTarget }); }}>
           <Icon name="cad-sketch" small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}</button>
       );
     }
     return (
-      <button key={i} data-node-index={i} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs' + (i >= markerAt ? ' rolled' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '') + (n.suppressed ? ' suppressed' : '') + (n.rematched || n.held ? ' rematched' : '')} title={`${featureLabel(n, i, doc.nodes)}${n.held ? ` (held: ${n.held})` : n.suppressed ? ' (suppressed)' : ''}${n.rematched ? ` · matched again: ${Object.entries(n.rematched).map(([now, was]) => `${was} → ${now}`).join(', ')}` : ''} · click to edit · double-click to roll back here`}
+      <button key={i} data-node-index={i} data-history-focus-key={`step:${i}`} data-param-reader={isReader ? 'true' : undefined} aria-label={featureLabel(n, i, doc.nodes)} className={'hs' + (i >= markerAt ? ' rolled' : '') + (editNode === i ? ' edit' : '') + (isReader ? ' param-reader-highlight' : '') + (n.suppressed ? ' suppressed' : '') + (n.rematched || n.held ? ' rematched' : '')} title={`${featureLabel(n, i, doc.nodes)}${n.held ? ` (held: ${n.held})` : n.suppressed ? ' (suppressed)' : ''}${n.rematched ? ` · matched again: ${Object.entries(n.rematched).map(([now, was]) => `${was} → ${now}`).join(', ')}` : ''} · click to edit · double-click to roll back here`}
         onPointerDown={rememberFocus} onClick={openHistoryFeature} onDoubleClick={() => setMarker(i + 1 >= totalNodes ? null : i + 1)}
         onContextMenu={e => { e.preventDefault(); setHistoryMenu({ at: { x: e.clientX, y: e.clientY }, index: i, focus: takeFocus(e), opener: e.currentTarget }); }}>
         <Icon name={iconFor(n)} small />{historyLabels && <span className="hs-label">{featureLabel(n, i, doc.nodes)}</span>}</button>
     );
   };
 
+  const renderGroupItem = (item: HistoryDisplayGroupItem) => {
+    const { group, memberIndices, issueIndices } = item;
+    const isRenaming = renamingGroupId === group.id;
+    return (
+      <div
+        key={`grp_${group.id}`}
+        className={'hs-group' + (group.collapsed ? ' collapsed' : ' expanded') + (issueIndices.length > 0 ? ' has-issue' : '')}
+        data-history-group-id={group.id}
+        data-history-group-collapsed={group.collapsed ? 'true' : 'false'}
+      >
+        {isRenaming ? (
+          <input
+            type="text"
+            className="hs-group-rename-input"
+            aria-label={`Rename group ${group.name}`}
+            value={renameDraft}
+            autoFocus
+            onChange={e => setRenameDraft(e.target.value)}
+            onBlur={() => commitRename(group.id)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') { e.preventDefault(); commitRename(group.id); }
+              if (e.key === 'Escape') { e.preventDefault(); setRenamingGroupId(null); }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="hs-group-head"
+            data-history-focus-key={`group:${group.id}`}
+            aria-expanded={!group.collapsed}
+            aria-label={`Display group ${group.name} (${memberIndices.length} steps)`}
+            title={`${group.name} (${memberIndices.length} steps) · click to ${group.collapsed ? 'expand' : 'collapse'} · double-click to rename`}
+            onClick={() => setGroups(prev => toggleHistoryDisplayGroupCollapsed(prev, group.id))}
+            onDoubleClick={e => {
+              e.stopPropagation();
+              setRenamingGroupId(group.id);
+              setRenameDraft(group.name);
+            }}
+          >
+            <span className="hs-group-caret" aria-hidden="true">{group.collapsed ? '▸' : '▾'}</span>
+            <span className="hs-group-name">{group.name}</span>
+            <span className="hs-group-count">{memberIndices.length}</span>
+            {issueIndices.length > 0 && (
+              <span className="hs-group-issue-dot" title={`${issueIndices.length} held or suppressed step(s) inside`} />
+            )}
+          </button>
+        )}
+        {!group.collapsed && (
+          <div className="hs-group-members">
+            {memberIndices.map(renderChip)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   let chipElements;
-  if (virtualExpanded) {
+  if (hasGroupsOrFilter) {
+    chipElements = projected.items.map(item => (item.kind === 'group' ? renderGroupItem(item) : renderChip(item.index)));
+  } else if (virtualExpanded) {
     chipElements = (
       <>
         {hWindow.leftSpacerPx > 0 && <span aria-hidden="true" style={{ flex: 'none', width: hWindow.leftSpacerPx }} />}
@@ -86,19 +263,164 @@ export function FeatureHistoryBar({ busy = false, doc, selection, editNode, high
     chipElements = visibleNodeIndices.map(renderChip);
   }
 
-  const displayedHidden = virtualCollapsed
-    ? Math.max(historyHidden, Math.max(0, visibleNodeIndices.length - collapsedRenderLimit))
-    : historyHidden;
+  const displayedHidden = hasGroupsOrFilter
+    ? 0
+    : virtualCollapsed
+      ? Math.max(historyHidden, Math.max(0, visibleNodeIndices.length - collapsedRenderLimit))
+      : historyHidden;
 
-  return <div className={'history' + (historyRows ? ' expanded' : '') + (historyLabels ? ' show-labels' : '') + (busy ? ' busy' : '')} role="group" aria-label="History" ref={historyBar}
+  return (
+    <div ref={barRootRef} className="history-shell">
+      {groupPanelOpen && !busy && (
+        <div className="card history-group-popover" role="dialog" aria-label="History display groups">
+          <div className="history-group-popover-head">
+            <span>HISTORY GROUPS · #764 (DISPLAY ONLY)</span>
+            <button type="button" className="ghost small" aria-label="Close history groups" onClick={() => setGroupPanelOpen(false)}>Close</button>
+          </div>
+          <div className="history-group-row">
+            <input
+              type="text"
+              className="history-group-input"
+              aria-label="Filter history or groups"
+              placeholder="Filter group or step name…"
+              value={filterQuery}
+              onChange={e => setFilterQuery(e.target.value)}
+            />
+            {filterQuery && (
+              <button type="button" className="ghost small" onClick={() => setFilterQuery('')}>Clear</button>
+            )}
+          </div>
+          {visibleNodeIndices.length > 0 && (
+            <div className="history-group-create">
+              <input
+                type="text"
+                className="history-group-input"
+                aria-label="New display group name"
+                placeholder="Group name (e.g. 베이스 / 체결 / 마감)"
+                value={groupNameInput}
+                onChange={e => setGroupNameInput(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleCreateGroup(); } }}
+              />
+              <select
+                aria-label="Group start step"
+                className="history-group-select"
+                value={rangeStart}
+                onChange={e => setRangeStart(Number(e.target.value))}
+              >
+                {visibleNodeIndices.map((idx, pos) => (
+                  <option key={idx} value={idx}>{`${pos + 1}. ${featureLabel(doc.nodes[idx], idx, doc.nodes)}`}</option>
+                ))}
+              </select>
+              <span className="muted">→</span>
+              <select
+                aria-label="Group end step"
+                className="history-group-select"
+                value={rangeEnd}
+                onChange={e => setRangeEnd(Number(e.target.value))}
+              >
+                {visibleNodeIndices.map((idx, pos) => (
+                  <option key={idx} value={idx}>{`${pos + 1}. ${featureLabel(doc.nodes[idx], idx, doc.nodes)}`}</option>
+                ))}
+              </select>
+              <button type="button" className="ghost small" onClick={handleCreateGroup}>Add Group</button>
+            </div>
+          )}
+          {groups.length > 0 && (
+            <div className="history-group-list">
+              {groups.map(g => (
+                <div key={g.id} className="history-group-list-row">
+                  <span className="history-group-list-name">{g.name} ({g.featureIds.length})</span>
+                  <div className="history-group-list-actions">
+                    <button
+                      type="button"
+                      className="ghost small"
+                      onClick={() => setGroups(prev => toggleHistoryDisplayGroupCollapsed(prev, g.id))}
+                    >
+                      {g.collapsed ? 'Expand' : 'Collapse'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      onClick={() => { setRenamingGroupId(g.id); setRenameDraft(g.name); }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      onClick={() => {
+                        setGroups(prev => ungroupHistoryDisplayGroup(prev, g.id));
+                        setGroupNotice(`Ungrouped "${g.name}" (features unchanged).`);
+                      }}
+                    >
+                      Ungroup
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {projected.issueTargets.length > 0 && (
+            <div className="history-group-issues">
+              <div className="muted">Jump to held / suppressed step:</div>
+              <div className="history-group-issue-pills">
+                {projected.issueTargets.map(target => (
+                  <button
+                    key={target.featureId}
+                    type="button"
+                    className="ghost small"
+                    onClick={() => jumpToFeature(target.index)}
+                  >
+                    {`${target.label} (${target.reason}${target.groupName ? ` · ${target.groupName}` : ''})`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {groupNotice && <div className="history-group-notice">{groupNotice}</div>}
+        </div>
+      )}
+      <div
+        className={'history' + (historyRows ? ' expanded' : '') + (historyLabels ? ' show-labels' : '') + (busy ? ' busy' : '')}
+        role="group"
+        aria-label="History"
+        ref={historyBar}
         data-virtual-chips-total={virtualCollapsed ? visibleNodeIndices.length : undefined}
-        aria-disabled={busy || undefined} title={busy ? 'Finish or cancel the command or sketch to use the History' : undefined}
-        onClickCapture={busy ? swallow : undefined} onDoubleClickCapture={busy ? swallow : undefined} onContextMenuCapture={busy ? swallow : undefined}>
+        aria-disabled={busy || undefined}
+        title={busy ? 'Finish or cancel the command or sketch to use the History' : undefined}
+        onKeyDown={handleHistoryKeyDown}
+        onClickCapture={busy ? swallow : undefined}
+        onDoubleClickCapture={busy ? swallow : undefined}
+        onContextMenuCapture={busy ? swallow : undefined}
+      >
         <button className="history-labels" aria-label="Show history step names" aria-pressed={historyLabels} title={historyLabels ? 'Hide step names' : 'Show step names'} onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') e.stopPropagation(); }} onClick={() => setHistoryLabels(shown => !shown)}><Icon name="short_text" small /></button>
+        <button
+          type="button"
+          className={'history-groups-btn' + (groupPanelOpen ? ' active' : '')}
+          aria-label="History display groups"
+          aria-expanded={groupPanelOpen}
+          title="Organize history into named display groups (session-only, does not alter geometry or Undo)"
+          onClick={() => setGroupPanelOpen(o => !o)}
+        >
+          <span>Groups{projected.activeGroupCount > 0 ? ` (${projected.activeGroupCount})` : ''}</span>
+        </button>
+        {projected.issueTargets.length > 0 && (
+          <button
+            type="button"
+            className="history-jump-issue-btn"
+            aria-label={`Jump to ${projected.issueTargets[0].label} (${projected.issueTargets[0].reason})`}
+            title={`Jump to ${projected.issueTargets[0].label} (${projected.issueTargets[0].reason})`}
+            onClick={() => jumpToFeature(projected.issueTargets[0].index)}
+          >
+            {`⚠ ${projected.issueTargets.length}`}
+          </button>
+        )}
         {chipElements}
         {(displayedHidden > 0 || historyRows) && <button className="hs-more" aria-label={historyRows ? 'Fewer history steps' : `${displayedHidden} more history steps`} aria-expanded={historyRows}
           title={historyRows ? 'Show fewer steps' : 'Show every step'} onClick={() => setHistoryRows(o => !o)}>{historyRows ? 'Less' : '+' + displayedHidden}</button>}
         <button className="marker" aria-label="Roll forward to the end" title="Rollback marker · click to roll forward" onClick={() => setMarker(null)} />
         {marker !== null && <span className="muted">rolled back · {totalNodes - markerAt} hidden</span>}
-      </div>;
+      </div>
+    </div>
+  );
 }

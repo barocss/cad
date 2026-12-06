@@ -52,3 +52,4 @@ export {
   type ResolvedFaceSource,
 } from './app/faceProvenance';
 export * from './app/unitProvenance';
+export * from './app/historyDisplayGroups';
