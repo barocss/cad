@@ -19,6 +19,15 @@ export interface TurnFeatureDelta {
   readonly afterKind: string | null;
 }
 
+export interface TurnInstanceDelta {
+  readonly id: string;
+  readonly name: string;
+  readonly status: 'added' | 'removed' | 'moved' | 'rotated' | 'changed';
+  readonly translationDeltaMM?: readonly [number, number, number];
+  readonly distanceMM?: number;
+  readonly rotationDeltaDeg?: readonly [number, number, number];
+}
+
 export interface TurnGhostOverlayBody {
   readonly key: string;
   readonly body: BodyResult;
@@ -39,6 +48,7 @@ export interface TurnGhostCheckpoint {
   readonly volumeDeltaMM3: number;
   readonly parameterDeltas: readonly TurnParameterDelta[];
   readonly featureDeltas: readonly TurnFeatureDelta[];
+  readonly instanceDeltas: readonly TurnInstanceDelta[];
   readonly summary: string;
 }
 
@@ -109,9 +119,50 @@ export function recordTurnCheckpoint(
     }
   }
 
+  const instanceDeltas: TurnInstanceDelta[] = [];
+  const beforeInsts = new Map((input.beforeDoc.instances ?? []).map(inst => [inst.id, inst]));
+  const afterInsts = new Map((input.afterDoc.instances ?? []).map(inst => [inst.id, inst]));
+  for (const id of new Set([...beforeInsts.keys(), ...afterInsts.keys()])) {
+    const bi = beforeInsts.get(id);
+    const ai = afterInsts.get(id);
+    if (!bi && ai) {
+      instanceDeltas.push({ id, name: ai.name, status: 'added' });
+    } else if (bi && !ai) {
+      instanceDeltas.push({ id, name: bi.name, status: 'removed' });
+    } else if (bi && ai) {
+      const dx = r3(ai.position[0] - bi.position[0]);
+      const dy = r3(ai.position[1] - bi.position[1]);
+      const dz = r3(ai.position[2] - bi.position[2]);
+      const dist = r3(Math.hypot(dx, dy, dz));
+      const rx = r3(ai.rotation[0] - bi.rotation[0]);
+      const ry = r3(ai.rotation[1] - bi.rotation[1]);
+      const rz = r3(ai.rotation[2] - bi.rotation[2]);
+      const moved = dist > 1e-6;
+      const rotated = Math.hypot(rx, ry, rz) > 1e-6;
+      if (moved || rotated) {
+        instanceDeltas.push({
+          id,
+          name: ai.name,
+          status: moved && rotated ? 'changed' : moved ? 'moved' : 'rotated',
+          ...(moved ? { translationDeltaMM: [dx, dy, dz] as const, distanceMM: dist } : {}),
+          ...(rotated ? { rotationDeltaDeg: [rx, ry, rz] as const } : {}),
+        });
+      } else if (!!bi.hidden !== !!ai.hidden || JSON.stringify(bi.doc) !== JSON.stringify(ai.doc)) {
+        instanceDeltas.push({ id, name: ai.name, status: 'changed' });
+      }
+    }
+  }
+
   const parts: string[] = [];
   if (featureDeltas.length > 0) parts.push(`${featureDeltas.length} feature${featureDeltas.length === 1 ? '' : 's'}`);
   if (parameterDeltas.length > 0) parts.push(`${parameterDeltas.length} param${parameterDeltas.length === 1 ? '' : 's'}`);
+  if (instanceDeltas.length > 0) {
+    if (instanceDeltas.length === 1 && instanceDeltas[0].status === 'moved' && instanceDeltas[0].distanceMM !== undefined) {
+      parts.push(`1 occurrence moved (${instanceDeltas[0].distanceMM} mm)`);
+    } else {
+      parts.push(`${instanceDeltas.length} occurrence${instanceDeltas.length === 1 ? '' : 's'}`);
+    }
+  }
   if (Math.abs(volumeDeltaMM3) > 1e-3) {
     parts.push(`${volumeDeltaMM3 > 0 ? '+' : ''}${volumeDeltaMM3} mm³`);
   }
@@ -128,6 +179,7 @@ export function recordTurnCheckpoint(
     volumeDeltaMM3,
     parameterDeltas,
     featureDeltas,
+    instanceDeltas,
     summary: parts.length ? parts.join(' · ') : 'No geometry change',
   };
 
