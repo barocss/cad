@@ -631,3 +631,375 @@ export function nestSheetParts2D(
     unplacedPartIds,
   };
 }
+
+// ---- 3. Variable K-Factor & Bend Table Lookup ----
+
+export type SheetMaterialGrade =
+  | 'aluminum-5052'
+  | 'aluminum-6061'
+  | 'mild-steel-crs'
+  | 'stainless-304'
+  | 'copper-c110';
+
+export type BendProcessKind = 'air-bending' | 'bottoming' | 'coining';
+
+export interface MaterialKFactorResult {
+  readonly material: SheetMaterialGrade;
+  readonly process: BendProcessKind;
+  readonly thicknessMM: number;
+  readonly bendRadiusMM: number;
+  readonly bendAngleDeg: number;
+  readonly rOverT: number;
+  readonly kFactor: number;
+  readonly neutralRadiusMM: number;
+  readonly bendAllowanceMM: number;
+  readonly outsideSetbackMM: number;
+  readonly bendDeductionMM: number;
+}
+
+const MATERIAL_K_CURVES: Record<SheetMaterialGrade, readonly (readonly [number, number])[]> = {
+  'aluminum-5052': [[0.5, 0.33], [1.0, 0.38], [2.0, 0.42], [4.0, 0.46], [8.0, 0.49]],
+  'aluminum-6061': [[0.5, 0.35], [1.0, 0.40], [2.0, 0.44], [4.0, 0.47], [8.0, 0.495]],
+  'mild-steel-crs': [[0.5, 0.36], [1.0, 0.41], [2.0, 0.445], [4.0, 0.475], [8.0, 0.495]],
+  'stainless-304': [[0.5, 0.39], [1.0, 0.44], [2.0, 0.465], [4.0, 0.485], [8.0, 0.498]],
+  'copper-c110': [[0.5, 0.32], [1.0, 0.36], [2.0, 0.405], [4.0, 0.45], [8.0, 0.485]],
+};
+
+const PROCESS_K_OFFSET: Record<BendProcessKind, number> = {
+  'air-bending': 0,
+  bottoming: 0.025,
+  coining: 0.045,
+};
+
+/**
+ * Looks up variable sheet-metal K-Factor by alloy grade, R/t ratio, and forming process,
+ * computing exact Bend Allowance (BA), Outside Setback (OSSB), and Bend Deduction (BD).
+ */
+export function lookupMaterialKFactor(
+  material: SheetMaterialGrade,
+  thicknessMM: number,
+  bendRadiusMM: number,
+  bendAngleDeg = 90,
+  process: BendProcessKind = 'air-bending',
+): MaterialKFactorResult {
+  if (!(Number.isFinite(thicknessMM) && thicknessMM > 0)) {
+    throw new Error(`thicknessMM must be > 0 (got ${thicknessMM})`);
+  }
+  if (!(Number.isFinite(bendRadiusMM) && bendRadiusMM >= 0)) {
+    throw new Error(`bendRadiusMM must be >= 0 (got ${bendRadiusMM})`);
+  }
+  if (!(Number.isFinite(bendAngleDeg) && bendAngleDeg > 0 && bendAngleDeg < 180)) {
+    throw new Error(`bendAngleDeg must lie in (0, 180) (got ${bendAngleDeg})`);
+  }
+  const curve = MATERIAL_K_CURVES[material];
+  const rOverT = bendRadiusMM / thicknessMM;
+  let k = curve[curve.length - 1][1];
+  if (rOverT <= curve[0][0]) {
+    k = curve[0][1];
+  } else {
+    for (let i = 0; i + 1 < curve.length; i++) {
+      const [x0, y0] = curve[i];
+      const [x1, y1] = curve[i + 1];
+      if (rOverT >= x0 && rOverT <= x1) {
+        const u = (rOverT - x0) / (x1 - x0);
+        k = y0 + (y1 - y0) * u;
+        break;
+      }
+    }
+  }
+  const kFactor = Math.max(0.25, Math.min(0.5, k + PROCESS_K_OFFSET[process]));
+  const rad = (bendAngleDeg * Math.PI) / 180;
+  const neutralRadiusMM = bendRadiusMM + kFactor * thicknessMM;
+  const bendAllowanceMM = rad * neutralRadiusMM;
+  const outsideSetbackMM = Math.tan(0.5 * rad) * (bendRadiusMM + thicknessMM);
+  const bendDeductionMM = 2 * outsideSetbackMM - bendAllowanceMM;
+
+  return {
+    material,
+    process,
+    thicknessMM,
+    bendRadiusMM,
+    bendAngleDeg,
+    rOverT,
+    kFactor,
+    neutralRadiusMM,
+    bendAllowanceMM,
+    outsideSetbackMM,
+    bendDeductionMM,
+  };
+}
+
+// ---- 4. Press Brake Bend-Sequence Collision Simulator ----
+
+export type EnclosureFlangeSide = 'front' | 'back' | 'left' | 'right';
+
+export interface BendSequenceFlange {
+  readonly id: string;
+  readonly side: EnclosureFlangeSide;
+  readonly heightMM: number;
+  readonly angleDeg?: number;
+  /** Optional inward return lip (hem/stiffening flange) length in mm. */
+  readonly returnLipMM?: number;
+}
+
+export interface PressBrakeToolingSpec {
+  readonly punchHeightMM: number;
+  readonly punchBodyWidthMM: number;
+  readonly gooseneckReliefMM: number;
+  readonly dieOpeningMM: number;
+}
+
+export interface BendSequenceStepResult {
+  readonly stepIndex: number;
+  readonly flangeId: string;
+  readonly side: EnclosureFlangeSide;
+  readonly clearanceMM: number;
+  readonly collision: boolean;
+  readonly reason: string;
+}
+
+export interface BendSequenceSimulationResult {
+  readonly collisionFree: boolean;
+  readonly collidingStepIndex: number | null;
+  readonly minClearanceMM: number;
+  readonly steps: readonly BendSequenceStepResult[];
+  readonly recommendedOrder: readonly string[];
+}
+
+/**
+ * Simulates a press-brake bend sequence on a multi-flange sheet-metal enclosure and checks
+ * punch-beam / gooseneck clearance against previously bent perpendicular and opposing walls.
+ */
+export function simulateBendSequence(
+  enclosure: {
+    readonly baseWidthMM: number;
+    readonly baseDepthMM: number;
+    readonly flanges: readonly BendSequenceFlange[];
+  },
+  order: readonly string[],
+  tooling: PressBrakeToolingSpec,
+): BendSequenceSimulationResult {
+  const flangeById = new Map(enclosure.flanges.map(f => [f.id, f]));
+  const evalOrder = (seq: readonly string[]): {
+    readonly collisionFree: boolean;
+    readonly collidingStepIndex: number | null;
+    readonly minClearanceMM: number;
+    readonly steps: BendSequenceStepResult[];
+  } => {
+    const bentSides = new Map<EnclosureFlangeSide, BendSequenceFlange>();
+    const steps: BendSequenceStepResult[] = [];
+    let minClearanceMM = Infinity;
+    let collidingStepIndex: number | null = null;
+
+    for (let i = 0; i < seq.length; i++) {
+      const fl = flangeById.get(seq[i]);
+      if (!fl) {
+        throw new Error(`Unknown flange id '${seq[i]}' in bend sequence`);
+      }
+      const isHorizontalAxis = fl.side === 'front' || fl.side === 'back';
+      const bendLengthMM = isHorizontalAxis ? enclosure.baseWidthMM : enclosure.baseDepthMM;
+      const oppSide: EnclosureFlangeSide =
+        fl.side === 'front' ? 'back' : fl.side === 'back' ? 'front' : fl.side === 'left' ? 'right' : 'left';
+      const perpSides: readonly EnclosureFlangeSide[] = isHorizontalAxis ? ['left', 'right'] : ['front', 'back'];
+
+      let clearanceMM = tooling.punchHeightMM - fl.heightMM;
+      let reason = 'clear';
+
+      // Check 1: Opposing flange vs gooseneck punch throat when box closes
+      const oppFlange = bentSides.get(oppSide);
+      if (oppFlange) {
+        const span = isHorizontalAxis ? enclosure.baseDepthMM : enclosure.baseWidthMM;
+        const effectiveSpan = span - (oppFlange.returnLipMM ?? 0) - (fl.returnLipMM ?? 0);
+        const oppClear = effectiveSpan - tooling.punchBodyWidthMM + tooling.gooseneckReliefMM;
+        if (oppClear < clearanceMM) {
+          clearanceMM = oppClear;
+          reason = oppClear < 0
+            ? `opposing ${oppSide} wall traps punch throat (span=${effectiveSpan.toFixed(1)} mm)`
+            : 'opposing wall clears gooseneck';
+        }
+      }
+
+      // Check 2: Previously bent perpendicular flanges constrain punch height & side horns
+      const bentPerps = perpSides.map(s => bentSides.get(s)).filter((x): x is BendSequenceFlange => x !== undefined);
+      if (bentPerps.length === 2) {
+        // Bending between two already-formed walls requires segmented horn clearance AND height clearance
+        const maxPerpH = Math.max(bentPerps[0].heightMM, bentPerps[1].heightMM);
+        const lipObstruction = (bentPerps[0].returnLipMM ?? 0) + (bentPerps[1].returnLipMM ?? 0);
+        const hornClear = Math.min(
+          tooling.punchHeightMM - maxPerpH - 4,
+          bendLengthMM - lipObstruction - tooling.punchBodyWidthMM,
+        );
+        if (hornClear < clearanceMM) {
+          clearanceMM = hornClear;
+          reason = hornClear < 0
+            ? `punch collides with previously bent ${perpSides.join('/')} walls (h=${maxPerpH} mm, lips=${lipObstruction} mm)`
+            : 'segmented punch clears side walls';
+        }
+      } else if (bentPerps.length === 1) {
+        const hClear = tooling.punchHeightMM - bentPerps[0].heightMM;
+        if (hClear < clearanceMM) {
+          clearanceMM = hClear;
+          reason = hClear < 0 ? `side wall ${bentPerps[0].id} exceeds punch height` : 'single side wall clears punch';
+        }
+      }
+
+      const collision = clearanceMM < 0;
+      if (collision && collidingStepIndex === null) collidingStepIndex = i;
+      if (clearanceMM < minClearanceMM) minClearanceMM = clearanceMM;
+
+      steps.push({
+        stepIndex: i,
+        flangeId: fl.id,
+        side: fl.side,
+        clearanceMM: +clearanceMM.toFixed(2),
+        collision,
+        reason,
+      });
+      bentSides.set(fl.side, fl);
+    }
+
+    return {
+      collisionFree: collidingStepIndex === null,
+      collidingStepIndex,
+      minClearanceMM: Number.isFinite(minClearanceMM) ? +minClearanceMM.toFixed(2) : 0,
+      steps,
+    };
+  };
+
+  const userEval = evalOrder(order);
+  // Compute recommended order: bend flanges with return lips / taller heights on the shorter opposing axis LAST,
+  // or bend open-ended longer axis first so shorter side walls do not trap the punch.
+  const horiz = enclosure.flanges.filter(f => f.side === 'front' || f.side === 'back').map(f => f.id);
+  const vert = enclosure.flanges.filter(f => f.side === 'left' || f.side === 'right').map(f => f.id);
+  const candidates: readonly (readonly string[])[] = [
+    order,
+    [...horiz, ...vert],
+    [...vert, ...horiz],
+  ];
+  let bestOrder = order;
+  let bestEval = userEval;
+  for (const cand of candidates) {
+    if (cand.length !== enclosure.flanges.length) continue;
+    const ev = evalOrder(cand);
+    if ((ev.collisionFree && !bestEval.collisionFree) || (ev.collisionFree === bestEval.collisionFree && ev.minClearanceMM > bestEval.minClearanceMM)) {
+      bestOrder = cand;
+      bestEval = ev;
+    }
+  }
+
+  return {
+    collisionFree: userEval.collisionFree,
+    collidingStepIndex: userEval.collidingStepIndex,
+    minClearanceMM: userEval.minClearanceMM,
+    steps: userEval.steps,
+    recommendedOrder: bestOrder,
+  };
+}
+
+// ---- 5. 2D Nesting Laser/CNC DXF & SVG Exporters ----
+
+function dxfLwPolyline(layer: string, pts: readonly XY2D[], closed = true): string {
+  const lines: string[] = [
+    '0', 'LWPOLYLINE',
+    '8', layer,
+    '90', String(pts.length),
+    '70', closed ? '1' : '0',
+  ];
+  for (const [x, y] of pts) {
+    lines.push('10', x.toFixed(4), '20', y.toFixed(4));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Exports a nested sheet layout into standard ASCII DXF with dedicated laser/CNC cut layers:
+ * `SHEET_BORDER`, `CUT_OUTER`, `CUT_INNER`, and `PART_LABEL`.
+ */
+export function exportNestedSheetDxf(sheet: NestedSheetSummary): string {
+  const entities: string[] = [];
+  entities.push(dxfLwPolyline('SHEET_BORDER', [
+    [0, 0],
+    [sheet.widthMM, 0],
+    [sheet.widthMM, sheet.heightMM],
+    [0, sheet.heightMM],
+  ], true));
+
+  for (const pl of sheet.placements) {
+    entities.push(dxfLwPolyline('CUT_OUTER', pl.outer, true));
+    for (const h of pl.holes) {
+      entities.push(dxfLwPolyline('CUT_INNER', h, true));
+    }
+    const cx = 0.5 * (pl.bounds[0] + pl.bounds[2]);
+    const cy = 0.5 * (pl.bounds[1] + pl.bounds[3]);
+    entities.push([
+      '0', 'TEXT',
+      '8', 'PART_LABEL',
+      '10', cx.toFixed(4),
+      '20', cy.toFixed(4),
+      '40', '12.0',
+      '1', `${pl.partId}#${pl.instanceIndex + 1}`,
+    ].join('\n'));
+  }
+
+  return [
+    '0', 'SECTION',
+    '2', 'HEADER',
+    '9', '$INSUNITS',
+    '70', '4',
+    '0', 'ENDSEC',
+    '0', 'SECTION',
+    '2', 'ENTITIES',
+    ...entities,
+    '0', 'ENDSEC',
+    '0', 'EOF',
+    '',
+  ].join('\n');
+}
+
+const NEST_PALETTE = ['#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#06b6d4', '#ec4899'];
+
+/**
+ * Renders a crisp 2D laser/CNC nesting sheet preview as SVG (with sheet stock border,
+ * placed part polygons, inner cutout holes, part labels, and utilization header).
+ */
+export function exportNestedSheetSvg(sheet: NestedSheetSummary): string {
+  const pad = Math.max(20, sheet.widthMM * 0.03);
+  const headerH = Math.max(40, sheet.heightMM * 0.07);
+  const vbW = sheet.widthMM + pad * 2;
+  const vbH = sheet.heightMM + pad * 2 + headerH;
+  const colorByPart = new Map<string, string>();
+  let ci = 0;
+  for (const pl of sheet.placements) {
+    if (!colorByPart.has(pl.partId)) {
+      colorByPart.set(pl.partId, NEST_PALETTE[ci++ % NEST_PALETTE.length]);
+    }
+  }
+  const mapY = (y: number) => pad + headerH + (sheet.heightMM - y);
+  const polyPath = (pts: readonly XY2D[]) =>
+    `${pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${(pad + x).toFixed(2)},${mapY(y).toFixed(2)}`).join(' ')} Z`;
+
+  const shapes: string[] = [];
+  for (const pl of sheet.placements) {
+    const fill = colorByPart.get(pl.partId) ?? '#3b82f6';
+    const dParts = [polyPath(pl.outer), ...pl.holes.map(polyPath)];
+    shapes.push(
+      `<path d="${dParts.join(' ')}" fill="${fill}" fill-opacity="0.32" fill-rule="evenodd" stroke="${fill}" stroke-width="${Math.max(1.2, sheet.widthMM * 0.0014).toFixed(2)}"/>`,
+    );
+    const cx = pad + 0.5 * (pl.bounds[0] + pl.bounds[2]);
+    const cy = mapY(0.5 * (pl.bounds[1] + pl.bounds[3]));
+    const fontSize = Math.max(10, Math.min(28, (pl.bounds[2] - pl.bounds[0]) * 0.12));
+    shapes.push(
+      `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" fill="#e2e8f0" font-family="monospace" font-size="${fontSize.toFixed(1)}" text-anchor="middle" dominant-baseline="central">${pl.partId}</text>`,
+    );
+  }
+
+  const titleFont = Math.max(16, sheet.widthMM * 0.018);
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW.toFixed(1)} ${vbH.toFixed(1)}">`,
+    `<rect width="100%" height="100%" fill="#0f172a"/>`,
+    `<text x="${pad.toFixed(1)}" y="${(pad + headerH * 0.55).toFixed(1)}" fill="#f8fafc" font-family="monospace" font-size="${titleFont.toFixed(1)}" font-weight="bold">SHEET ${sheet.sheetIndex + 1} · ${sheet.widthMM}×${sheet.heightMM} mm · UTIL ${(sheet.utilization * 100).toFixed(1)}% · ${sheet.placedCount} PARTS · ${sheet.totalPierces} PIERCES</text>`,
+    `<rect x="${pad.toFixed(1)}" y="${(pad + headerH).toFixed(1)}" width="${sheet.widthMM.toFixed(1)}" height="${sheet.heightMM.toFixed(1)}" fill="#1e293b" stroke="#64748b" stroke-width="${Math.max(1.5, sheet.widthMM * 0.002).toFixed(2)}"/>`,
+    ...shapes,
+    `</svg>`,
+  ].join('');
+}
