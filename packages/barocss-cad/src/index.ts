@@ -1401,12 +1401,22 @@ export {
   synthesizeParametricGraph,
   checkCopilotGraphDfm,
   autoRepairGraphDfm,
+  computeParameterImpact,
+  renderCopilotFeatureDagSvg,
+  type CopilotPartFamily,
   type CopilotParameter,
   type CopilotFeatureNode,
   type CopilotFeatureGraph,
   type CopilotDfmViolation,
   type CopilotRepairReport,
 } from './document/ai-copilot-graph.js';
+export {
+  compileCopilotGraphToBrep,
+  STANDARD_MECHANICAL_30_PROMPTS,
+  runCopilot30PromptBenchmark,
+  type CopilotBrepCompilationResult,
+  type Copilot30PromptBenchmarkReport,
+} from './analysis/ai-copilot-brep.js';
 
 export {
   CadNodeGraphEngine,

@@ -14,6 +14,10 @@ import {
   synthesizeParametricGraph,
   checkCopilotGraphDfm,
   autoRepairGraphDfm,
+  computeParameterImpact,
+  renderCopilotFeatureDagSvg,
+  compileCopilotGraphToBrep,
+  runCopilot30PromptBenchmark,
   CadNodeGraphEngine,
   PlmVault,
 } from '../dist/index.js';
@@ -159,6 +163,26 @@ test('#1567 synthesizeParametricGraph & autoRepairGraphDfm generate and auto-fix
   assert.equal(repair.fullyResolved, true);
   assert.equal(repair.violationsAfter.length, 0);
   assert.ok(repair.appliedFixes.length >= 2);
+
+  // Korean flange + 608 bearing seat standard library mapping + parameter impact + Feature-DAG SVG
+  const flange = synthesizeParametricGraph('M6 볼트 4개 플랜지, 608 베어링 시트 Ø22 mm CNC 알루미늄');
+  assert.equal(flange.family, 'flange');
+  assert.equal(flange.standardLibraryRef, 'bearing.ts (ISO 608)');
+  const impact = computeParameterImpact(flange, 'W');
+  assert.ok(impact.includes('sketch_base') && impact.includes('extrude_main'));
+  const dagSvg = renderCopilotFeatureDagSvg(flange, { highlightedParam: 'W' });
+  assert.ok(dagSvg.startsWith('<svg') && dagSvg.includes('FEATURE DAG'));
+
+  const compiled = compileCopilotGraphToBrep(flange);
+  assert.equal(compiled.check.valid, true);
+  assert.ok(compiled.holeCountBuilt >= 5, 'expected center bearing bore + 4 M6 bolt-circle holes');
+
+  // Full 30-prompt benchmark: >=90% first-pass valid B-Rep & >=95% DFM resolution
+  const bench = runCopilot30PromptBenchmark();
+  assert.equal(bench.qualified, true);
+  assert.equal(bench.totalPrompts, 30);
+  assert.ok(bench.firstPassBrepValidRatePct >= 90);
+  assert.ok(bench.dfmResolutionRatePct >= 95);
 });
 
 test('#1579 CadNodeGraphEngine evaluates DAG visual scripts and enforces plugin sandbox capabilities', () => {
