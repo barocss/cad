@@ -35,6 +35,9 @@ const EcadMcadHarnessLabPanel = lazy(() =>
 const RoboticsUrdfIkLabPanel = lazy(() =>
   import('./RoboticsUrdfIkLabPanel').then(m => ({ default: m.RoboticsUrdfIkLabPanel })),
 );
+const AiCopilotLabPanel = lazy(() =>
+  import('./AiCopilotLabPanel').then(m => ({ default: m.AiCopilotLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -47,7 +50,8 @@ export type VerificationLabId =
   | 'multiplayer-collab'
   | 'additive-tpms-simp'
   | 'ecad-mcad-harness'
-  | 'robotics-urdf-ik';
+  | 'robotics-urdf-ik'
+  | 'ai-copilot';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -66,6 +70,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'additive-tpms-simp', label: 'TPMS, SIMP & 3MF' },
   { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness' },
   { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK' },
+  { id: 'ai-copilot', label: 'AI Parametric Copilot' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -155,6 +160,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'robotics-urdf-ik' && (
               <RoboticsUrdfIkLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'ai-copilot' && (
+              <AiCopilotLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
