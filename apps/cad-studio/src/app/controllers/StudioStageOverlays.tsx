@@ -9,40 +9,40 @@ import { defaultDrawing } from '@barocss/cad-model/drawing/types';
 import { featureLabel } from '@barocss/cad-model/engine/doc';
 import { nestCutList } from '@barocss/cad-model/frames/nesting';
 import { onBlockRender } from '../../devRenders';
-import { MeshFileDialogs } from '../../files/MeshFileDialogs';
-import { ModelExportDialogs } from '../../files/ModelExportDialogs';
 import { ContextualActionChips } from '../../ui/ContextualActionChips';
 import { ViewportStatusBar } from '../../ui/ViewportStatusBar';
-import { CutListDialog } from '../../ui/CutListDialog';
 import { ContextMenu } from '../../ui/ContextMenu';
 import { switchTool } from '../sketchControls';
-import { DeleteDependentsDialog } from '../../ui/DeleteDependentsDialog';
 import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
-import { FeatureHistoryMenu } from '../../ui/FeatureHistoryMenu';
-import { FlatPatternDialog } from '../../ui/FlatPatternDialog';
 import { FloatingProposalBar } from '../../ui/FloatingProposalBar';
 import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
-import { Palette } from '../../ui/Palette';
 import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
-import { QuickstartOverlay } from '../../ui/QuickstartOverlay';
-import { RenderCompareOverlay } from '../../ui/RenderCompareOverlay';
-import { RenderShotsStrip } from '../../ui/RenderShotsStrip';
-import { SelectOtherMenu } from '../../ui/SelectOtherMenu';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
-import { NavigationPreferencesDialog } from '../../ui/NavigationPreferencesDialog';
 import { Icon, Kbd } from '../../ui/atoms';
 import { describeActiveGestureTrigger } from '../../viewport/mouseGestureRing';
 import { presetDefinitionOf } from '../../viewport/navigationPreferences';
 import { createRepeatLastCommandEntry, formatShortcutKbd } from '../repeatCommand';
-import { SpatialPinPrompt } from '../../ui/SpatialPinPrompt';
 import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
-import { ViewContextMenu } from '../../ui/ViewContextMenu';
 import { ViewDisplayControls } from '../../ui/ViewDisplayControls';
 import { PALETTE_EXTRA } from '../studioConstants';
 import type { StudioSessionController } from './useStudioSessionController';
 
 const DrawingWorkspace = lazy(() => import('../../ui/DrawingWorkspace').then(m => ({ default: m.DrawingWorkspace })));
+const CutListDialog = lazy(() => import('../../ui/CutListDialog').then(m => ({ default: m.CutListDialog })));
+const DeleteDependentsDialog = lazy(() => import('../../ui/DeleteDependentsDialog').then(m => ({ default: m.DeleteDependentsDialog })));
+const FeatureHistoryMenu = lazy(() => import('../../ui/FeatureHistoryMenu').then(m => ({ default: m.FeatureHistoryMenu })));
+const FlatPatternDialog = lazy(() => import('../../ui/FlatPatternDialog').then(m => ({ default: m.FlatPatternDialog })));
+const MeshFileDialogs = lazy(() => import('../../files/MeshFileDialogs').then(m => ({ default: m.MeshFileDialogs })));
+const ModelExportDialogs = lazy(() => import('../../files/ModelExportDialogs').then(m => ({ default: m.ModelExportDialogs })));
+const NavigationPreferencesDialog = lazy(() => import('../../ui/NavigationPreferencesDialog').then(m => ({ default: m.NavigationPreferencesDialog })));
+const Palette = lazy(() => import('../../ui/Palette').then(m => ({ default: m.Palette })));
+const QuickstartOverlay = lazy(() => import('../../ui/QuickstartOverlay').then(m => ({ default: m.QuickstartOverlay })));
+const RenderCompareOverlay = lazy(() => import('../../ui/RenderCompareOverlay').then(m => ({ default: m.RenderCompareOverlay })));
+const RenderShotsStrip = lazy(() => import('../../ui/RenderShotsStrip').then(m => ({ default: m.RenderShotsStrip })));
+const SelectOtherMenu = lazy(() => import('../../ui/SelectOtherMenu').then(m => ({ default: m.SelectOtherMenu })));
+const SpatialPinPrompt = lazy(() => import('../../ui/SpatialPinPrompt').then(m => ({ default: m.SpatialPinPrompt })));
+const ViewContextMenu = lazy(() => import('../../ui/ViewContextMenu').then(m => ({ default: m.ViewContextMenu })));
 
 const PeekHiddenBanner = memo(function PeekHiddenBanner({
   store,
@@ -139,14 +139,16 @@ export function StudioStageOverlays({
   return (
     <>
       {rendering && !sketch && renderShots.compare.active && (
-        <RenderCompareOverlay
-          compare={renderShots.compare}
-          shots={renderShots.shots}
-          stripCollapsed={shotsStripCollapsed}
-          labelsTop={shotsStripBottom + 10}
-          onSplitChange={renderShots.setCompareSplit}
-          onExit={() => renderShots.toggleCompare(false)}
-        />
+        <Suspense fallback={null}>
+          <RenderCompareOverlay
+            compare={renderShots.compare}
+            shots={renderShots.shots}
+            stripCollapsed={shotsStripCollapsed}
+            labelsTop={shotsStripBottom + 10}
+            onSplitChange={renderShots.setCompareSplit}
+            onExit={() => renderShots.toggleCompare(false)}
+          />
+        </Suspense>
       )}
 
       {drawing && (
@@ -175,14 +177,16 @@ export function StudioStageOverlays({
       {!dockDocked && hud}
 
       {rendering && !sketch && (
-        <RenderShotsStrip
-          controller={renderShots}
-          available={viewBackend === 'webgpu'}
-          geometryReady={renderGeometryReady}
-          collapsed={shotsStripCollapsed}
-          onCollapsedChange={setShotsStripCollapsed}
-          onBottomChange={setShotsStripBottom}
-        />
+        <Suspense fallback={null}>
+          <RenderShotsStrip
+            controller={renderShots}
+            available={viewBackend === 'webgpu'}
+            geometryReady={renderGeometryReady}
+            collapsed={shotsStripCollapsed}
+            onCollapsedChange={setShotsStripCollapsed}
+            onBottomChange={setShotsStripBottom}
+          />
+        </Suspense>
       )}
 
       {rendering && !sketch && (() => {
@@ -266,17 +270,19 @@ export function StudioStageOverlays({
         </div>
       )}
       {showQuickstart && (
-        <QuickstartOverlay
-          runtimeSettings={aiRuntime.settings}
-          resolvedRuntime={aiRuntime.resolved}
-          probingLocal={aiRuntime.probingLocal}
-          onUpdateRuntime={aiRuntime.updateSettings}
-          onRefreshLocal={() => { void aiRuntime.refreshLocalStatus(); }}
-          onSubmitPrompt={handleQuickstartPrompt}
-          onSelectCard={handleQuickstartCard}
-          onDropFiles={handleQuickstartDrop}
-          onDismiss={() => setQuickstartDismissed(true)}
-        />
+        <Suspense fallback={null}>
+          <QuickstartOverlay
+            runtimeSettings={aiRuntime.settings}
+            resolvedRuntime={aiRuntime.resolved}
+            probingLocal={aiRuntime.probingLocal}
+            onUpdateRuntime={aiRuntime.updateSettings}
+            onRefreshLocal={() => { void aiRuntime.refreshLocalStatus(); }}
+            onSubmitPrompt={handleQuickstartPrompt}
+            onSelectCard={handleQuickstartCard}
+            onDropFiles={handleQuickstartDrop}
+            onDismiss={() => setQuickstartDismissed(true)}
+          />
+        </Suspense>
       )}
       {!showQuickstart && !proposals.ghost && !variantExplorerOpen && !spatialPinPrompt.open && activeSurfacedParams.length > 0 && !sketch && !drawing && !rendering && !active && (
         <QuickParameterSliders
@@ -438,36 +444,40 @@ export function StudioStageOverlays({
           shortcutsDisabled={help || palette || spatialPinPrompt.open || !!active || !!sketch || rendering || drawing}
         />
       )}
-      {!rendering && !drawing && (
-        <SpatialPinPrompt
-          open={spatialPinPrompt.open}
-          pins={spatialPinPrompt.pins}
-          activePin={spatialPinPrompt.activePin}
-          canPinSelection={spatialPinPrompt.canPinSelection}
-          captureViewportAvailable={!!viewport.current || viewBackend !== null}
-          onPinSelection={spatialPinPrompt.pinCurrentSelection}
-          onSelectPin={spatialPinPrompt.selectPin}
-          onRemovePin={spatialPinPrompt.removePin}
-          onClearPins={spatialPinPrompt.clearPins}
-          onSubmit={spatialPinPrompt.submit}
-          onClose={spatialPinPrompt.close}
-        />
+      {!rendering && !drawing && (spatialPinPrompt.open || spatialPinPrompt.pins.length > 0) && (
+        <Suspense fallback={null}>
+          <SpatialPinPrompt
+            open={spatialPinPrompt.open}
+            pins={spatialPinPrompt.pins}
+            activePin={spatialPinPrompt.activePin}
+            canPinSelection={spatialPinPrompt.canPinSelection}
+            captureViewportAvailable={!!viewport.current || viewBackend !== null}
+            onPinSelection={spatialPinPrompt.pinCurrentSelection}
+            onSelectPin={spatialPinPrompt.selectPin}
+            onRemovePin={spatialPinPrompt.removePin}
+            onClearPins={spatialPinPrompt.clearPins}
+            onSubmit={spatialPinPrompt.submit}
+            onClose={spatialPinPrompt.close}
+          />
+        </Suspense>
       )}
 
       {palette && (
-        <Palette
-          ctx={ctx}
-          execution={{ showingVariant: variants.showing, fresh, busy }}
-          onRun={start}
-          onClose={() => setPalette(false)}
-          extra={paletteExtra}
-          activeDomainPacks={activeDomainPacks}
-          onActivateDomainPack={activateDomainPack}
-          autoFinishSketch={sketch ? {
-            hasGeometry: Boolean(sketch.shape || sketch.done?.length),
-            hasText: sketch.shape?.kind === 'text' || Boolean(sketch.done?.some(item => item.kind === 'text')),
-          } : undefined}
-        />
+        <Suspense fallback={null}>
+          <Palette
+            ctx={ctx}
+            execution={{ showingVariant: variants.showing, fresh, busy }}
+            onRun={start}
+            onClose={() => setPalette(false)}
+            extra={paletteExtra}
+            activeDomainPacks={activeDomainPacks}
+            onActivateDomainPack={activateDomainPack}
+            autoFinishSketch={sketch ? {
+              hasGeometry: Boolean(sketch.shape || sketch.done?.length),
+              hasText: sketch.shape?.kind === 'text' || Boolean(sketch.done?.some(item => item.kind === 'text')),
+            } : undefined}
+          />
+        </Suspense>
       )}
       {help && (
         <ShortcutHelp
@@ -477,37 +487,43 @@ export function StudioStageOverlays({
         />
       )}
       {navPrefsOpen && (
-        <NavigationPreferencesDialog
-          open={navPrefsOpen}
-          onClose={() => setNavPrefsOpen(false)}
-          navigation={navigationPreferences}
-          reverseWheelZoom={modelWheelZoom?.enabled}
-          onReverseWheelZoomChange={modelWheelZoom ? (next => modelWheelZoom.set(next)) : undefined}
-          mouseGestures={mouseGesturePreferences}
-          repeatShortcut={repeatShortcutPref}
-          initialTab={navPrefsTab}
-        />
+        <Suspense fallback={null}>
+          <NavigationPreferencesDialog
+            open={navPrefsOpen}
+            onClose={() => setNavPrefsOpen(false)}
+            navigation={navigationPreferences}
+            reverseWheelZoom={modelWheelZoom?.enabled}
+            onReverseWheelZoomChange={modelWheelZoom ? (next => modelWheelZoom.set(next)) : undefined}
+            mouseGestures={mouseGesturePreferences}
+            repeatShortcut={repeatShortcutPref}
+            initialTab={navPrefsTab}
+          />
+        </Suspense>
       )}
-      <FeatureHistoryMenu
-        doc={doc}
-        ctx={ctx}
-        marker={marker}
-        historyMenu={historyMenu}
-        close={() => setHistoryMenu(null)}
-        beforeEdit={action => workspaceModeExit.switchWhenReady(action, { originFocus: historyMenu?.focus, readFeature: readFeatureTransitionDraft })}
-        editors={{
-          setEditNode,
-          setInstanceSel,
-          setDirectSel,
-          editSketch: sketchSession.sketchActions.editSketch,
-          exportSketchDxf,
-          explodeText: explodeTextNode,
-          cancel,
-          beginSkeleton: skel.begin,
-          setSelection,
-        }}
-        history={{ toggleSuppress, reorder, setMarker, deleteNode, removeHistory }}
-      />
+      {historyMenu && (
+        <Suspense fallback={null}>
+          <FeatureHistoryMenu
+            doc={doc}
+            ctx={ctx}
+            marker={marker}
+            historyMenu={historyMenu}
+            close={() => setHistoryMenu(null)}
+            beforeEdit={action => workspaceModeExit.switchWhenReady(action, { originFocus: historyMenu?.focus, readFeature: readFeatureTransitionDraft })}
+            editors={{
+              setEditNode,
+              setInstanceSel,
+              setDirectSel,
+              editSketch: sketchSession.sketchActions.editSketch,
+              exportSketchDxf,
+              explodeText: explodeTextNode,
+              cancel,
+              beginSkeleton: skel.begin,
+              setSelection,
+            }}
+            history={{ toggleSuppress, reorder, setMarker, deleteNode, removeHistory }}
+          />
+        </Suspense>
+      )}
       {sketch && sketchSession.sketchMenu && (
         <ContextMenu
           at={sketchSession.sketchMenu.at}
@@ -555,44 +571,58 @@ export function StudioStageOverlays({
           ]}
         />
       )}
-      <ViewContextMenu
-        model={{
-          doc,
-          bodies,
-          ctx,
-          placed: placedMeasureContext ? liveMeasurement.placedSources : undefined,
-          placedMeasureContextReady,
-          canRotateAtEdge: () => nativeVertexReady && shownDoc === doc && previewMode === 'none' && !section && !measure &&
-            !rendering && !drawing && !sketch && !activeStore.get() && ownsEvaluatedSource(),
-        }}
-        menu={modelUnavailable ? null : menu}
-        setMenu={setMenu}
-        viewport={viewport}
-        onAskAi={spatialPinPrompt.openFromContextMenu}
-        onShowHiddenUnderCursor={restoreHiddenUnderCursor}
-        onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
-        onEditInPlace={!inPlace ? startInPlace : undefined}
-        onPrintFace={() => { void applyPrintFaceSelection(); }}
-        isolation={{
-          canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
-          active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
-          toggle: toggleIsolateSelection,
-        }}
-        changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }}
-      />
-      <SelectOtherMenu
-        menu={modelUnavailable ? null : selectOther}
-        onPick={pickSelectOtherCandidate}
-        onHover={setSelectOtherHover}
-        onClose={() => { setSelectOther(null); setSelectOtherHover(null); }}
-      />
+      {!modelUnavailable && menu && (
+        <Suspense fallback={null}>
+          <ViewContextMenu
+            model={{
+              doc,
+              bodies,
+              ctx,
+              placed: placedMeasureContext ? liveMeasurement.placedSources : undefined,
+              placedMeasureContextReady,
+              canRotateAtEdge: () => nativeVertexReady && shownDoc === doc && previewMode === 'none' && !section && !measure &&
+                !rendering && !drawing && !sketch && !activeStore.get() && ownsEvaluatedSource(),
+            }}
+            menu={menu}
+            setMenu={setMenu}
+            viewport={viewport}
+            onAskAi={spatialPinPrompt.openFromContextMenu}
+            onShowHiddenUnderCursor={restoreHiddenUnderCursor}
+            onOpenSelectOther={(at, candidates) => openSelectOther(at, candidates, false)}
+            onEditInPlace={!inPlace ? startInPlace : undefined}
+            onPrintFace={() => { void applyPrintFaceSelection(); }}
+            isolation={{
+              canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
+              active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
+              toggle: toggleIsolateSelection,
+            }}
+            changes={{ commit, start, deleteSelection, setSelection, setMeasure, setEditNode }}
+          />
+        </Suspense>
+      )}
+      {!modelUnavailable && selectOther && (
+        <Suspense fallback={null}>
+          <SelectOtherMenu
+            menu={selectOther}
+            onPick={pickSelectOtherCandidate}
+            onHover={setSelectOtherHover}
+            onClose={() => { setSelectOther(null); setSelectOtherHover(null); }}
+          />
+        </Suspense>
+      )}
 
       {cutListView && (() => {
         const list = partCutList(doc, bodies, material);
-        return list ? <CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /> : null;
+        return list ? <Suspense fallback={null}><CutListDialog list={list} nesting={nestCutList(doc, list)} name={fileName.replace(/[^\w.-]+/g, '_')} onClose={() => setCutListView(false)} /></Suspense> : null;
       })()}
-      {flatPattern && <FlatPatternDialog {...flatPattern} />}
-      {!workerFailure && <MeshFileDialogs controller={meshImport}><ModelExportDialogs controller={modelExports} /></MeshFileDialogs>}
+      {flatPattern && <Suspense fallback={null}><FlatPatternDialog {...flatPattern} /></Suspense>}
+      {!workerFailure && (meshAsk || repairAsk || stlAsk) && (
+        <Suspense fallback={null}>
+          <MeshFileDialogs controller={meshImport}>
+            {stlAsk ? <ModelExportDialogs controller={modelExports} /> : null}
+          </MeshFileDialogs>
+        </Suspense>
+      )}
       <StudioNoticeStack
         recovery={recovery}
         notice={workerFailure || (!cascade && !meshAsk && !repairAsk && !stepAsk && !stlAsk) ? toast : null}
@@ -600,7 +630,7 @@ export function StudioStageOverlays({
         discardRecovery={recoveryActions.discard}
         dismissNotice={workerFailure ? undefined : () => setToast(null)}
       >
-        <DeleteDependentsDialog request={cascade} onCancel={() => setCascade(null)} onDelete={deleteCascade} />
+        {cascade ? <Suspense fallback={null}><DeleteDependentsDialog request={cascade} onCancel={() => setCascade(null)} onDelete={deleteCascade} /></Suspense> : null}
       </StudioNoticeStack>
     </>
   );
