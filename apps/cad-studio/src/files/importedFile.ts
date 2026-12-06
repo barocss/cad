@@ -1,4 +1,4 @@
-import { BarocssError, DEFAULT_REPAIR, isAbortError, meshBrepError, type StepPresentationLossSummary } from '@barocss/cad';
+import { BarocssError, DEFAULT_REPAIR, inspectStepFlatnessPmi, isAbortError, meshBrepError, type StepPmiInspectionReport, type StepPresentationLossSummary } from '@barocss/cad';
 import { importKicadPcbDocumentAsync } from '@barocss/cad-model/assembly';
 import { emptyDoc, withNode, type Side, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { DirectGeometry } from '@barocss/cad-model/engine/direct';
@@ -28,6 +28,21 @@ function stepPresentationNotice(loss: StepPresentationLossSummary): string {
   const counts = [[loss.layers, 'presentation-layer'], [loss.semanticPmi, 'semantic PMI']] as const;
   const named = counts.filter(([count]) => count > 0).map(([count, name]) => `${count} ${name} record${count === 1 ? '' : 's'}`);
   return named.length ? ` ${named.join(' and ')} ${loss.layers + loss.semanticPmi === 1 ? 'was' : 'were'} not applied.` : '';
+}
+function stepFlatnessPmiNotice(pmi: StepPmiInspectionReport | null): string {
+  if (!pmi) return '';
+  const parts: string[] = [];
+  if (pmi.flatness.length > 0) {
+    const items = pmi.flatness.map(r => `${r.toleranceMM} mm on ${r.targetFaceNames.filter(Boolean).join('/') || `#${r.targetStepFaceEntityIds.join(',')}`}`);
+    parts.push(`${pmi.flatness.length} AP242 flatness PMI record${pmi.flatness.length === 1 ? '' : 's'} verified (${items.join('; ')}).`);
+  }
+  if (pmi.invalidFlatness.length > 0) {
+    parts.push(`${pmi.invalidFlatness.length} malformed flatness PMI record${pmi.invalidFlatness.length === 1 ? '' : 's'} rejected.`);
+  }
+  if (pmi.unsupportedPmi.length > 0) {
+    parts.push(`${pmi.unsupportedPmi.length} unsupported PMI record${pmi.unsupportedPmi.length === 1 ? '' : 's'} omitted.`);
+  }
+  return parts.length ? ` ${parts.join(' ')}` : '';
 }
 /** Format-specific import routes, valid only while their Open intent still owns the document. */
 export async function openImportedFile(file: File, { doc, ownership, worker, mesh, changes, onNotice: setToast }: ImportedFileOptions): Promise<void> {
@@ -125,9 +140,13 @@ export async function openImportedFile(file: File, { doc, ownership, worker, mes
         const hasColours = Object.keys(bodies).length > 0;
         if (hasColours) next = { ...next, bodies };
         if (unit.to !== 1) for (let k = 0; k < n; k++) next = withNode(next, { kind: 'scale', parent: { node: 0, side: n > 1 ? `part${k}` as Side : 'solid' }, factor: unit.to, pivot: [0, 0, 0] });
+        let flatnessNotice = '';
+        if (/\bFLATNESS_TOLERANCE\b/i.test(step)) {
+          try { flatnessNotice = stepFlatnessPmiNotice(inspectStepFlatnessPmi(step)); } catch { /* ignore malformed non-PMI STEP */ }
+        }
         onOpened(next, name, () => {
           const vol = read.bodies.reduce((t, b) => t + (b.volume ?? 0), 0) * unit.to ** 3;
-          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. ${hasColours ? 'Surface colours restored. Product and body labels and assembly structure are omitted.' : 'Product and body labels, colours and assembly structure are omitted.'}${presentationNotice}`, detail: '', documentOpen: true });
+          setToast({ title: 'STEP opened', hint: `${bodyTopologyCounts(read.bodies)}, ${unit.declared ? `in ${unit.name}` : 'no length unit declared (read as millimetres)'}${unit.to !== 1 ? `, scaled ×${unit.to} to millimetres` : ''}; ${quantityText(vol, Math.round(vol).toLocaleString('en-US'))} mm³ in all. ${hasColours ? 'Surface colours restored. Product and body labels and assembly structure are omitted.' : 'Product and body labels, colours and assembly structure are omitted.'}${flatnessNotice}${presentationNotice}`, detail: '', documentOpen: true });
         });
         return;
       }

@@ -6,6 +6,11 @@
 // expect. Face names travel as the faces' names. importStep (step-import.ts) reads these files back
 // exactly, and the analytic entities other systems write.
 import { writeSurfaceColours } from './step-colours.js';
+import {
+  writeFlatnessPmi,
+  type StepFlatnessPmiSpec,
+  type StepFlatnessPmiTarget,
+} from './step-pmi.js';
 import { BrepError, type Brep } from '../brep/brep-core.js';
 import {
   AP214,
@@ -39,6 +44,8 @@ export const stepProductNameHasLoss = (s: string): boolean => replaceNameControl
 export interface StepExportOptions {
   /** Explicit RGB on original exact bodies and faces in a single-part AP242 representation. */
   readonly surfaceColour?: (brep: Brep, face?: Brep['faces'][number]) => string | undefined;
+  /** Supported AP242 semantic PMI: FLATNESS_TOLERANCE bound to exact exported ADVANCED_FACE entities. */
+  readonly flatnessPmi?: readonly StepFlatnessPmiSpec[];
   /** The product's name (and the file name in the header). */
   readonly name?: string;
   /** ISO 8601 time stamp for the header (default: now). */
@@ -72,7 +79,8 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   const { lines, add_, placement } = b;
 
   // Product structure, units and the representation context.
-  const schema = meshes.some(mesh => mesh.bodies.length > 0) ? AP242 : AP214;
+  const hasFlatnessPmi = (options.flatnessPmi?.length ?? 0) > 0;
+  const schema = (meshes.some(mesh => mesh.bodies.length > 0) || hasFlatnessPmi) ? AP242 : AP214;
   const appContext = writeStepApplicationContext(add_, schema);
   const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
   const productLabel = unicodeNameText(name);
@@ -95,8 +103,19 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   const solids: string[] = [];
   const surfaces: string[] = [];
   const colours = new Map<string, string>();
-  for (const brep of breps) {
+  const exportedFaces: { readonly brepIndex: number; readonly faceId: string; readonly faceName?: string; readonly stepRef: string; readonly isSurface: boolean }[] = [];
+  for (let bi = 0; bi < breps.length; bi++) {
+    const brep = breps[bi];
     const shapes = b.shapesOf(brep);
+    const isSurfaceBody = shapes.solids.length === 0 && shapes.surfaces.length > 0;
+    if (hasFlatnessPmi) {
+      for (const face of brep.faces) {
+        const stepRef = shapes.faceIds.get(face.id);
+        if (stepRef) {
+          exportedFaces.push({ brepIndex: bi, faceId: face.id, ...(face.name ? { faceName: face.name } : {}), stepRef, isSurface: isSurfaceBody });
+        }
+      }
+    }
     if (schema === AP242 && options.surfaceColour) {
       const colour = options.surfaceColour(brep);
       if (colour) for (const item of [...shapes.solids, ...shapes.surfaces]) colours.set(item, colour);
@@ -125,6 +144,25 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
   if (options.validationProperties !== false) writeValidationProperties(given, add_, shape, context, mm, name);
 
   writeSurfaceColours(add_, context, colours);
+  if (hasFlatnessPmi && options.flatnessPmi) {
+    const pmiTargets: StepFlatnessPmiTarget[] = [];
+    for (const spec of options.flatnessPmi) {
+      const matched = exportedFaces.filter(
+        f => (spec.brepIndex === undefined || f.brepIndex === spec.brepIndex)
+          && (f.faceName === spec.targetFaceId || f.faceId === spec.targetFaceId),
+      );
+      if (matched.length === 0) {
+        throw new BrepError('INPUT', `STEP PMI: flatness target face "${spec.targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+      }
+      if (matched.length > 1) {
+        throw new BrepError('INPUT', `STEP PMI: flatness target face "${spec.targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
+      }
+      const target = matched[0];
+      const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
+      pmiTargets.push({ spec, faceRef: target.stepRef, representationRef: repRef });
+    }
+    writeFlatnessPmi(add_, shape, mm, pmiTargets);
+  }
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
   const description = (options.description?.length ? options.description : ['BaroCSS CAD part']).map(text).join(',');
   return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
@@ -134,7 +172,9 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
 export {
   importStep,
   importStepWithReport,
+  inspectStepFlatnessPmi,
   inspectStepPresentationLosses,
+  verifyAp242FlatnessPmi,
   stepMeshes,
   stepTessellatedChars,
   stepValidationProperties,
@@ -149,6 +189,16 @@ export {
   type StepValidationProperties,
   type ValidationCheck,
 } from './step-import.js';
+export {
+  STEP_SUPPORTED_PMI_TYPES,
+  type StepFlatnessPmiSpec,
+  type StepFlatnessPmiRecord,
+  type StepUnsupportedPmiEntry,
+  type StepInvalidFlatnessPmiEntry,
+  type StepPmiInspectionReport,
+  type ExpectedFlatnessPmiBinding,
+  type Ap242FlatnessVerificationResult,
+} from './step-pmi.js';
 export {
   exportStepAssembly,
   importStepAssembly,

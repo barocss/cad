@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, cutPiece, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, type CutPiece, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepSchema } from '@barocss/cad';
 import { pairNativeBounds } from './bounds';
 
 export interface EvalOperationOptions {
@@ -1258,6 +1258,8 @@ export interface StudioStepOptions {
   meshes?: 'auto' | 'tessellated' | 'planar';
   /** Optional STEP schema override for assembly exports ('AP214' default for B-rep; 'AP242' auto when tessellated). */
   schema?: StepSchema;
+  /** Supported AP242 semantic PMI: FLATNESS_TOLERANCE bound to exact exported ADVANCED_FACE entities (#1672). */
+  flatnessPmi?: readonly StepFlatnessPmiSpec[];
   /** The file's time (ISO 8601, seconds), so a test or a doc writes the same bytes each time; left out: now (R7 finding). */
   timestamp?: string;
 }
@@ -1279,6 +1281,7 @@ export interface StudioStep {
   source: string;
   omitted?: string[];
   omittedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
+  exportedFlatnessPmi?: readonly StepFlatnessPmiSpec[];
   scope: StudioStepScope;
 }
 function stepNameLosses(name: string): string[] {
@@ -1544,6 +1547,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         name,
         description: ['BaroCSS CAD part', `source revision ${source}`],
         ...(meshes ? { meshes } : {}),
+        ...(options.flatnessPmi?.length ? { flatnessPmi: options.flatnessPmi } : {}),
         ...(options.timestamp ? { timestamp: options.timestamp } : {}),
       });
   const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc, written), ...stepNameLosses(name), ...nativeNameLosses];
@@ -1552,6 +1556,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   if (!/^#\d+=REPRESENTATION\('bounding box',\(#\d+,#\d+\),#\d+\);$/m.test(text)) omitted.push('Bounding-box validation is not included in this STEP file.');
   const omittedRootDatums = doc.references?.datums.map(({ id, name, kind }) => ({ id, name, kind }));
   return { text, source, ...(omitted.length ? { omitted } : {}), scope,
+    ...(options.flatnessPmi?.length ? { exportedFlatnessPmi: options.flatnessPmi } : {}),
     ...(omittedRootDatums?.length ? { omittedRootDatums } : {}) };
 }
 
