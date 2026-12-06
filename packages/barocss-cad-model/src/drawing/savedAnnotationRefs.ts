@@ -7,10 +7,9 @@
  * crashes such as `sig.p is not iterable` while preserving the currently open document.
  */
 import { problem, type Problem } from '../engine/refusal';
-import { isVec3 } from '../util/guards';
+import { isVec3, isObj as isRecord } from '../util/guards';
 import { sigOk } from './types';
 
-const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 
 function checkRef(raw: unknown, label: string): Problem | null {
   if (!isRecord(raw)) return null;

@@ -1,7 +1,7 @@
 import { CadPartLimits } from '@barocss/cad';
 import { NODE_EXTRA_FIELDS } from '../doc/types';
+import { isObj as record } from '../util/guards';
 
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const recipeFields = new Set(['kind', 'version', 'parent', 'source', 'target', 'gap', 'lineUp', 'orientation', 'spinDeg']);
 const faceFields = new Set(['feature', 'face', 'axis', 'sign']);
 const targetFields = new Set([...faceFields, 'body']);

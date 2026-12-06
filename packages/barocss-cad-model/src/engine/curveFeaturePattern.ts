@@ -5,8 +5,8 @@ import { finiteBinary64Integer } from './binary64';
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
 import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { BarocssError, refusal } from './refusal';
+import { isObj as record } from '../util/guards';
 
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 // Error-free TwoSum: bounded coordinates cannot overflow and doubling is exact.
 function exactMidpoint(a: number, middle: number, b: number): boolean {
   const sum = a + b, virtualB = sum - a;

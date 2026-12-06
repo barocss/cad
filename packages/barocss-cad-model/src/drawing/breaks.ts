@@ -6,6 +6,7 @@
 // reads its true length while drawn shorter.
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
 import type { DrawingBreak, XY } from '../doc/drawingTypes';
+import { isFiniteNum as finite } from '../util/guards';
 
 export type { DrawingBreak };
 export const BREAK_AXES = ['x', 'y', 'z'] as const;
@@ -14,7 +15,6 @@ export const BREAK_GAP = 6;
 /** A break in a view's coordinates: along its horizontal (0) or vertical (1) axis, `from` < `to`; `gap` the model mm the band shrinks to. */
 export interface ViewBreak { axis: 0 | 1; from: number; to: number; gap: number }
 
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 /** One break as a file or a tool gives it. */
 export const breakOk = (x: unknown): x is DrawingBreak => { const b = x as DrawingBreak; return !!b && (BREAK_AXES as readonly string[]).includes(b.axis) && finite(b.from) && finite(b.to) && b.from < b.to; };
 /** Two breaks on one axis that overlap or touch (they would not read as two). */

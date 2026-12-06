@@ -4,8 +4,8 @@ import { partSnapshot } from '../engine/part';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import type { Command } from './commands';
+import { isFiniteNum as finite } from '../util/guards';
 const only = (v: object, keys: readonly string[]) => Object.keys(v).every(k => keys.includes(k));
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const pair = (v: unknown): v is [number,number] => Array.isArray(v) && v.length === 2 && v.every(finite);
 function rectangle(n: ModelNode): boolean {
  return n.kind === 'sketch' && n.profile === 'rectangle' && only(n,['id','kind','profile','min','max'])

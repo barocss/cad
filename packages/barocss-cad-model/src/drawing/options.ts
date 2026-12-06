@@ -10,6 +10,7 @@ import { framesProperty, checkDrawingFrames, readFrames } from './controls';
 import { checkDrawingMetadata, readTitleBlock, readRevisions } from './metadata';
 import { breakOk, breaksMeet, type DrawingBreak } from './breaks';
 import { checkSheetsInput, readSheets, sheetsProblem } from './sheets';
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 
 export const manufacturingDrawingProperties = {
   datums: datumsProperty,
@@ -26,8 +27,6 @@ export const manufacturingDrawingProperties = {
   tables: { type: 'array', description: 'Replaces all tables with model-derived source tables; [] clears them. Omitted keeps every existing table.', items: { type: 'object', properties: { id: { type: 'string', minLength: 1 }, from: { type: 'string', enum: ['bom', 'cut-list', 'weld-list', 'revisions', 'inspection'] }, title: { type: 'string' }, at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }, corner: { type: 'string', enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right'] }, whole: { type: 'boolean' } }, required: ['id', 'from'], additionalProperties: false } },
 };
 
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every(k => allowed.includes(k));
 // Check each required index: Array.every alone skips holes in direct JavaScript input.
 const finiteTuple = (v: unknown, length: 2 | 3): boolean => Array.isArray(v) && v.length === length && finite(v[0]) && finite(v[1]) && (length === 2 || finite(v[2]));

@@ -1,6 +1,7 @@
 // A copied world-mm seam guide. Later source edits do not drive the authored loft.
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from '../engine/directModule';
+import { isFiniteNum as finiteNumber } from '../util/guards';
 
 type Guide = NonNullable<Extract<ModelNode, { kind: 'loft' }>['guide']>;
 export type LoftGuideCopy =
@@ -58,6 +59,5 @@ export function copyLoftGuide(doc: Pick<StudioDoc, 'direct'>, objectId: string):
   }
 }
 
-function finiteNumber(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value); }
 function finitePoint(value: unknown): boolean { return Array.isArray(value) && value.length === 3 && Array.from(value).every(finiteNumber); }
 function copyPoint(point: readonly number[]): [number, number, number] { return [point[0], point[1], point[2]]; }

@@ -1,8 +1,8 @@
 import { CadPartLimits } from '@barocss/cad';
 import { NODE_EXTRA_FIELDS, type ModelNode } from '../doc/types';
+import { isObj as record } from '../util/guards';
 
 const fields = new Set(['kind', 'parent', 'axis', 'span', 'count']);
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 type Input = { spacing: number } | { code: 'VALUE' | 'BAD_REFERENCE'; message: string };
 export type LinearPatternNode = Extract<ModelNode, { kind: 'linear-pattern' | 'linear-span-pattern' }>;
 export type LinearPatternDistanceMode = 'spacing' | 'span';

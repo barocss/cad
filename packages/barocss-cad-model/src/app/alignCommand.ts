@@ -29,6 +29,7 @@ import { refOf, selectedBodies } from './bodyRef';
 import type { Command, Ctx, EdgeSel, FaceSel, Field, Values, VertexSel } from './commands';
 import { roundFaceAxis } from './measure';
 import type { Vec3 as V3 } from '../doc/refTypes';
+import { r6 } from '../util/round';
 
 type AlignMode = 'min' | 'center' | 'max';
 type AlignReference = 'anchor' | 'bounds';
@@ -51,7 +52,6 @@ export type ArbitraryTurn =
   | { axis: V3; deg: number; quat: [number, number, number, number]; matrix: Mat3; steps: TurnStep[] };
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
-const r6 = (x: number) => Math.round(x * 1e6) / 1e6 || 0;
 const cleanCoord = (x: number) => Math.round(x * 1e9) / 1e9 || 0;
 const CLEAR_GAP_TOL = 1e-6;
 const AXIS_INDEX: Readonly<Record<Axis, 0 | 1 | 2>> = { x: 0, y: 1, z: 2 };

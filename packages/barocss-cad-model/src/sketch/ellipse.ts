@@ -6,6 +6,7 @@ import type { SketchShape } from './types';
 import { arcOf } from './profile';
 import { outlineMatches, splineEditError, splineOutline } from './spline';
 import type { XY as P2 } from '../doc/drawingTypes';
+import { isFiniteNum as num } from '../util/guards';
 
 /** The fit points of every ellipse outline (the outline has twice as many points). Measured: 96 holds ELLIPSE_TOLERANCE for every ratio down to 1 : 5 (48 gives 6.7e-5, 80 gives 1.2e-5). */
 export const ELLIPSE_POINTS = 96;
@@ -21,7 +22,6 @@ type Poly = Extract<SketchShape, { kind: 'polygon' }>;
 /** An angle in degrees as stored: in [0, 360), never -0. */
 export const normalAngle = (a: number): number => { const r = ((a % 360) + 360) % 360; return r === 0 ? 0 : r; };
 const copyDef = (d: EllipseDef): EllipseDef => ({ center: [d.center[0], d.center[1]], rx: d.rx, ry: d.ry, angle: normalAngle(d.angle) });
-const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** The fit points (parameter steps 2πk/N from the +rx end) and the tangent directions there in degrees. */
 function fitOf(d: EllipseDef): { fit: P2[]; handles: number[] } {

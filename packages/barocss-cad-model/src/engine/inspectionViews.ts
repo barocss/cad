@@ -3,6 +3,7 @@
 // diagnosed at display time without altering geometry, history, Render camera, assembly steps, or export authority.
 import type { InspectionView, StudioDoc } from '../doc/types';
 import { problem, refused, type Problem } from './refusal';
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 
 export const MAX_INSPECTION_VIEWS = 2;
 export const MAX_INSPECTION_NAME_LENGTH = 80;
@@ -11,10 +12,6 @@ export const MAX_INSPECTION_ID_LENGTH = 80;
 const VIEW_FIELDS = new Set(['id', 'name', 'camera', 'visibleKeys']);
 const CAMERA_FIELDS = new Set(['target', 'distance', 'yaw', 'pitch', 'fovY', 'ortho']);
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-const finite = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
 const cleanZero = (value: number): number => (value === 0 ? 0 : value);
 
 function checkInspectionCamera(value: unknown, where: string): Problem[] {

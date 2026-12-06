@@ -2,8 +2,8 @@
 import { problem, type Problem } from '../engine/refusal';
 import { checkDrawingScope } from './scope';
 import { readDrawing, sectionsOf } from './types';
+import { isObj as record } from '../util/guards';
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const marked = (x: unknown): x is Record<string, unknown> & { hideHatch: unknown } => record(x) && Object.hasOwn(x, 'hideHatch');
 export function checkSavedSectionHatch(raw: unknown): Problem[] {
   if (!record(raw)) return [];

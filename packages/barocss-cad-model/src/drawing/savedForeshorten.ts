@@ -3,8 +3,8 @@ import { problem, type Problem } from '../engine/refusal';
 import { foreshortenOk, isOrthographicView } from './foreshorten';
 import { checkDrawingScope } from './scope';
 import { readDrawing, type DimView } from './types';
+import { isObj as record } from '../util/guards';
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 
 export function checkSavedForeshorten(raw: unknown): Problem[] {
   if (!record(raw) || !Array.isArray(raw.dimensions)) return [];

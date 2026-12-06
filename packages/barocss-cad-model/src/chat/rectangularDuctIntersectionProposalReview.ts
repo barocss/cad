@@ -5,7 +5,7 @@ import { partBreps } from '../engine/evaluate';
 import { bodyKeyFor, featureId } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { digestOf } from '../util/digest';
-import { isObj } from '../util/guards';
+import { isObj, isFiniteNum as finite } from '../util/guards';
 import { canonical, canonicalOf, revisionOf } from '../util/revision';
 import { closedDuctCircle, closedRectangularDuctEvidence } from './closedRectangularDuctEvidence';
 import { closedPairedRectangularDuctEvidence } from './closedPairedRectangularDuctEvidence';
@@ -15,7 +15,6 @@ import { pairedDuctSection, rectangularDuctSection } from './rectangularDuctProp
 
 const solid = (node: number): BodyRef => ({ node, side: 'solid' });
 const plain = (object: object, keys: readonly string[]) => Object.keys(object).every(key => keys.includes(key));
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 function scope(doc: StudioDoc) {
   if (doc.nodes.length !== 4 || doc.instances?.length || doc.direct) return;

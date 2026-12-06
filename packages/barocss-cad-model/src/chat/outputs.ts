@@ -13,11 +13,11 @@ import { outputFile as file } from './outputFile';
 import { camPackage } from '../machining/camPackage';
 import { printLayers } from '../print/layers';
 import { madeBodies } from '../engine/elements';
+import { isFiniteNum as finite } from '../util/guards';
 
 const json = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => ArrayBuffer.isView(v) && !(v instanceof DataView) ? Array.from(v as unknown as ArrayLike<number>) : v, 1) + '\n';
 type Output = { content: Record<string, unknown>; summary: string } | { error: string };
 const bad = (message: string): Output => ({ error: `[OUTPUT_INPUT] ${message}` });
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 export async function runOutputTool(doc: StudioDoc, _bodies: readonly BodyResult[], name: string, args: Record<string, unknown>, evaluate: Evaluate): Promise<Output> {
   const schema = OUTPUT_TOOLS.find(t => t.name === name);

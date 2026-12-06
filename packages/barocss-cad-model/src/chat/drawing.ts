@@ -19,6 +19,7 @@ import { ALL_VIEW_IDS, precisionOk, readDrawing, VIEW_IDS, type DrawingSettings,
 import { INCH_FRACTION_DENOMINATORS, inchFractionOk } from '../drawing/standard';
 import { SCALES, scaleLabel } from '../drawing/views';
 import { DRAWING_DIMENSIONS, DRAWING_TOLERANCE_STACK, STACK_READ_TOOLS, isStackRead, readDrawingStack } from './drawingToleranceStack';
+import { isObj as isRecord } from '../util/guards';
 
 export const DRAWING_TOOL_NAMES = new Set(['drawing_issues', 'tolerance_suggestions', DRAWING_DIMENSIONS, DRAWING_TOLERANCE_STACK, 'auto_dimension', 'fix_drawing', 'accept_tolerances', 'set_drawing']);
 /** Those that change the drawing (an agent proposes them). */
@@ -238,7 +239,6 @@ export function runDrawingTool(doc: StudioDoc, name: string, args: Record<string
   return { error: `No drawing tool ${name}.` };
 }
 
-const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const withMode = (s: DrawingSettings, mode: 'plus-minus' | 'geometric'): DrawingSettings => { const next = { ...s }; delete next.tolerancing; return mode === 'geometric' ? { ...next, tolerancing: 'geometric' } : next; };
 
 /** The handler also validates input: dispatch and saved proposal replay do not enforce JSON schema. */

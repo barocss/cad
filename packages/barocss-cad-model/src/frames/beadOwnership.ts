@@ -1,5 +1,5 @@
+import { isObj as record } from '../util/guards';
 export type { BeadOwnership } from '../doc/rowTypes';
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** The same refusal for a file, a tool input and a direct evaluation. Undefined means absent. */
 export function beadOwnershipError(value: unknown, where = 'frames.beadOwnership'): string | null {

@@ -3,9 +3,9 @@ import { NODE_EXTRA_FIELDS, type DocPlane, type FaceEndExtrudeNode, type ModelNo
 import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { finiteBinary64Integer as exact } from './binary64';
+import { isObj as record } from '../util/guards';
 
 const recipeFields = new Set(['kind', 'sketch', 'target']);
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const finiteCoordinate = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= CadNumericPolicy.coordinateAbs;
 const previous = (value: unknown, index: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < index;
 const withinTolerance = (a: number, b: number) => Math.abs(a - b) <= CadNumericPolicy.linearTolerance;

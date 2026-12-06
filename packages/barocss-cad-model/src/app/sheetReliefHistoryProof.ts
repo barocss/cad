@@ -7,11 +7,9 @@ import { partSnapshot } from '../engine/part';
 import { toSig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
-const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+import { isObj as record, isFiniteNum as finite, isXY as pair } from '../util/guards';
 const only=(v:object,keys:readonly string[])=>Object.keys(v).every(k=>keys.includes(k));
-const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
 const positive=(v:unknown):v is number=>finite(v)&&v>0;
-const pair=(v:unknown):v is [number,number]=>Array.isArray(v)&&v.length===2&&finite(v[0])&&finite(v[1]);
 function fail():never {throw refusal('BAD_REFERENCE','Open a valid single Corner relief on a plain rectangular sheet in History again.');}
 /** Explicit reattachment, not reference repair. Native proof runs in build, never during UI rendering. */
 export function prepareSheetReliefHistory(doc:StudioDoc,index:number){

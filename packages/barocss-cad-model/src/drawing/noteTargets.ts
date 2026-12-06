@@ -5,6 +5,7 @@ import type { DrawingNote, DrawingSettings, NoteTarget, XY } from '../doc/drawin
 import type { DrawingViews } from './types';
 import { viewBreaksOf } from './breaks';
 import { drawingScopeOf } from './scope';
+import { isObj as record } from '../util/guards';
 
 export type { NoteTarget };
 export type NoteTargetFailureCode = 'NOTE_TARGET_INVALID' | 'NOTE_TARGET_LOST' | 'NOTE_TARGET_AMBIGUOUS' | 'NOTE_TARGET_UNSUPPORTED' | 'NOTE_TARGET_UNVERIFIED';
@@ -12,7 +13,6 @@ export type NoteTargetFailure = { ok: false; code: NoteTargetFailureCode; reason
 export type NoteTargetResolution = { ok: true; at: Vec3; edge: string } | NoteTargetFailure;
 export type NoteLeaderResolution = { ok: true; at: XY; point?: Vec3 } | NoteTargetFailure;
 const fail = (code: NoteTargetFailureCode, reason: string): NoteTargetFailure => ({ ok: false, code, reason });
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const tuple = (x: unknown, n: number): x is number[] => Array.isArray(x) && x.length === n && Array.from({length:n},(_,k)=>Object.hasOwn(x,k) && typeof x[k] === 'number' && Number.isFinite(x[k])).every(Boolean);
 const keys = (x: Record<string, unknown>, allowed: string[]) => Object.keys(x).every(k => allowed.includes(k));
 export function noteTargetValid(raw: unknown): raw is NoteTarget {

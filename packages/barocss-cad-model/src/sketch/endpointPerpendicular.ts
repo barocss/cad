@@ -1,10 +1,10 @@
 import { CadNumericPolicy } from '@barocss/cad';
+import { isObj as record } from '../util/guards';
 
 type Point = readonly [number, number];
 const linear = CadNumericPolicy.linearTolerance;
 // The existing sketch solver and driven-sketch angular residual budget, in radians.
 const angular = 1e-9;
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const point = (value: unknown): value is Point => Array.isArray(value) && value.length === 2 && value.every(v => typeof v === 'number' && Number.isFinite(v));
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const vector = (a: Point, b: Point): Point => [b[0] - a[0], b[1] - a[1]];

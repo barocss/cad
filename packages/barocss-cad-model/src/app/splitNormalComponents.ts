@@ -2,9 +2,8 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import type { EditField } from '../doc/editFieldTypes';
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 const only = (v: object, keys: string[]) => Object.keys(v).every(k => keys.includes(k));
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const pair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every(finite);
 function admitted(doc: unknown, nodes: readonly ModelNode[], index: number): doc is StudioDoc {
  if (!record(doc) || doc.format !== 'barocss-cad-model' || doc.schema !== 3 || doc.units !== 'mm'

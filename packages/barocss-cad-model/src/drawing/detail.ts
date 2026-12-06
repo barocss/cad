@@ -6,6 +6,7 @@ import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } fr
 import { clipCurveToRegion, clipRingToRect } from '@barocss/cad-projection';
 import { SCALES } from './views';
 import type { DetailParent, DetailShape, DrawingDetail, XY } from '../doc/drawingTypes';
+import { isFiniteNum as finite } from '../util/guards';
 
 export type { DetailParent, DetailShape, DrawingDetail };
 export const DETAIL_PARENTS = ['front', 'top', 'right'] as const;
@@ -43,7 +44,6 @@ export function readDetails(raw: unknown): DrawingDetail[] | null {
   }
   return out.length ? out : null;
 }
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const xyOk = (p: unknown): p is XY => Array.isArray(p) && p.length === 2 && p.every(finite);
 /** One detail as a file or a tool gives it (no other keys checked here: the tool's own check refuses them). */
 export function detailOk(x: unknown): x is DrawingDetail {

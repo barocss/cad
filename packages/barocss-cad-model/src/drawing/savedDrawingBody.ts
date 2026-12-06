@@ -2,7 +2,7 @@
 import { refusal, refused } from '../engine/refusal';
 import { assertDrawingBodySettings, checkDrawingScope } from './scope';
 import { readDrawing } from './types';
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+import { isObj as record } from '../util/guards';
 export function assertSavedDrawingBody(doc: Record<string, unknown>): void {
   const raw = doc.drawing;
   if (!record(raw) || !record(raw.scope) || !Object.hasOwn(raw.scope, 'body')) return;

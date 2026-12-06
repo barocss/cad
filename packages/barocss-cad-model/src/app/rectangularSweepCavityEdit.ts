@@ -2,9 +2,9 @@ import { parentsOf } from '../doc/graph';
 import type { LoopSegment, ModelNode } from '../doc/types';
 import type { EditField } from './editFields';
 import { racetrackPathPattern } from './profileCommands';
+import { isFiniteNum as finite } from '../util/guards';
 
 export const rectangularSweepCavityWidthKey = 'cavityWidth';
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** Keep a History field tied to the accepted sketch while the worker checks candidate wall clearance. */
 export function rectangularSweepCavityWidthField(nodes: readonly ModelNode[], index: number): EditField | undefined {

@@ -8,6 +8,7 @@
 // (a grace generation: a holder not listed keeps its hash across one sweep, and is reported); the rest is dropped and
 // the worker's wire told (`onBlobsEvicted`). A dropped blob asked for again is logged as an error: a missed holder.
 import type { ModelNode, StudioDoc } from '../doc/types';
+import { isObj as refRecord } from '../util/guards';
 
 export type BlobArray = Float64Array | Float32Array | Uint32Array | Int32Array | Uint8Array;
 export type BlobType = 'f64' | 'f32' | 'u32' | 'i32' | 'u8';
@@ -109,7 +110,6 @@ export async function meshNodeBlobs<N extends object>(node: N, positions: ArrayL
 const FONT_JSON_LIMIT = 512 * 1024;
 const FONT_HASH = /^[a-f0-9]{64}$/;
 const fontJsonEncoder = new TextEncoder();
-function refRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 /** Collection only: a usable key is kept even while other source/recipe fields still need admission. */
 function fontHash(value: unknown): string | null {
   if (!refRecord(value)) return null;

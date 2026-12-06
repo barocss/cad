@@ -12,6 +12,7 @@ import type { Bom } from '../bom/core';
 import type { Mark, MarkGroup } from './sheet';
 import { toSheet, type SheetLayout, type ViewPlacement } from './views';
 import type { DrawingViews, ViewId, XY } from './types';
+import { stripSeamSuffix as faceOf } from '../util/ids';
 
 const R = 3.5, OUT = 6, GAP = 2 * R + 2, TRIES = 16, CLEAR = 1, TEXT = 3, ARROW = 2.2, ARROW_HALF = 0.55;
 type Side = 'left' | 'right' | 'top' | 'bottom';
@@ -25,7 +26,6 @@ export interface Balloons { readonly groups: MarkGroup[]; readonly placed: reado
 /** The base part's face names by body key (O177): what a `base:<body>` line's balloon points at. */
 export type BodyFaces = Readonly<Record<string, readonly string[]>>;
 /** A face's name less its piece suffix (`n0_env1#2` is `n0_env1`'s). */
-const faceOf = (f: string) => f.replace(/#\d+$/, '');
 /**
  * What a line's balloon may point at: an instance (`<inst>/`, `base` the part itself), an element (`<inst>/<node>.`), or
  * one of the base part's own bodies (`faces`: its face names, O177).

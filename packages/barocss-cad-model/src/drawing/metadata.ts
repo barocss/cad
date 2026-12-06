@@ -3,6 +3,7 @@ import { problem, type Problem } from '../engine/refusal';
 import type { TableContent } from './table';
 
 import { TITLE_FIELDS, type DrawingRevision, type DrawingTitleBlock, type TitleField } from '../doc/drawingTypes';
+import { isObj as record } from '../util/guards';
 
 export { TITLE_FIELDS };
 export type { DrawingRevision, DrawingTitleBlock, TitleField };
@@ -13,7 +14,6 @@ export interface RevisionTableLocationCell {
   readonly zones: string | null;
 }
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const text = (x: unknown, max: number): x is string => typeof x === 'string' && !!x.trim() && x.length <= max && !/[\r\n\t]/.test(x);
 const dateOk = (x: unknown): x is string => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x)) && new Date(x).toISOString().slice(0, 10) === x;
 const revisionOk = (x: unknown): x is DrawingRevision => record(x)

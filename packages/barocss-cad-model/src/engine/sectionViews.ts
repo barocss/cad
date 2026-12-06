@@ -3,6 +3,7 @@
 // or export authority and are stripped by evaluatedPart().
 import type { Axis, SectionView, SectionViewMode, SectionViewPlane, StudioDoc } from '../doc/types';
 import { problem, refused, type Problem } from './refusal';
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 
 export const MAX_SECTION_VIEWS = 32;
 export const MAX_SECTION_VIEW_PLANES = 6;
@@ -15,10 +16,6 @@ const PLANE_FIELDS = new Set(['normal', 'offset', 'axis', 'face']);
 const SECTION_MODES = new Set<SectionViewMode>(['plane', 'box', 'planes', 'cutout']);
 const AXES = new Set<Axis>(['x', 'y', 'z']);
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-const finite = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
 const cleanZero = (value: number): number => (value === 0 ? 0 : value);
 
 function checkSectionPlane(value: unknown, where: string): Problem[] {

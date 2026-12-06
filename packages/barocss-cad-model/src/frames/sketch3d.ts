@@ -9,6 +9,7 @@
 import type { Axis3, Constraint3D, V3 } from '../doc/renderTypes';
 import { refusal } from '../engine/refusal';
 import { sub, dot, cross } from '../engine/vec3';
+import { isObj as isRecord, isFiniteNum as isFiniteNumber } from '../util/guards';
 export type { Axis3, BoundConstraint3D, Constraint3D, V3, Value3D } from '../doc/renderTypes';
 
 export type Solve3DStatus = 'well' | 'under' | 'over' | 'conflict';
@@ -32,8 +33,6 @@ const unit = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[
 /** A residual row: its value and its nonzero Jacobian entries (column, derivative). */
 interface Row { r: number; j: [number, number][] }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isVec3 = (v: unknown): v is V3 => Array.isArray(v) && v.length === 3 && isFiniteNumber(v[0]) && isFiniteNumber(v[1]) && isFiniteNumber(v[2]);
 const isDirection3 = (v: unknown): v is V3 => {
   if (!isVec3(v)) return false;

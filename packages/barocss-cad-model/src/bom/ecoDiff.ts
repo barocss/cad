@@ -2,6 +2,7 @@
 import type { DrawingFrame } from '../doc/drawingTypes';
 import type { StudioDoc } from '../doc/types';
 import type { Bom, BomLine } from './core';
+import { r3Signed as r3 } from '../util/round';
 
 export type BomDiffStatus = 'added' | 'removed' | 'changed' | 'unchanged';
 
@@ -86,7 +87,6 @@ export interface EcoRevisionDiffReport {
   readonly summary: string;
 }
 
-const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
 function canonicalize(value: unknown): unknown {

@@ -1,6 +1,7 @@
 // Private native-file provenance. Public bodies, saved documents and mesh packets carry no added fields.
 import { readNativeSIInertia, type NativeSIInertiaResult } from '@barocss/cad';
 import type { BodyResult } from './evaluate';
+import { isObj as record } from '../util/guards';
 
 export type MassFields = Pick<BodyResult, 'volume' | 'mass' | 'centroid' | 'inertia' | 'volumeBasis' | 'massMethod'>;
 export interface NativeMassSource { epoch: number; requestId: number; revision: number; slot: string }
@@ -55,7 +56,6 @@ export function nativeMassEnvelope(source: NativeMassSource, body: MassFields & 
 function sameSource(a: NativeMassSource, b: NativeMassSource): boolean {
   return a.epoch === b.epoch && a.requestId === b.requestId && a.revision === b.revision && a.slot === b.slot;
 }
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const vector = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && Array.from(v).every(x => typeof x === 'number' && Number.isFinite(x));
 function validFields(body: Partial<BodyResult>): boolean {
   const scalar = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v));

@@ -54,6 +54,7 @@ import {
 } from './planeAlongPath';
 import { refusal } from './refusal';
 import { cross, type Vec3 } from './vec3';
+import { isObj as record } from '../util/guards';
 
 export type EvaluatedConstructionPlane =
   | (EvaluatedPlaneAlongPath & { readonly kind: 'plane-along-path' })
@@ -71,8 +72,6 @@ export type EvaluatedConstructionPlane =
       readonly parallel?: boolean;
     };
 
-const record = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const DEG_TO_RAD = Math.PI / 180;
 

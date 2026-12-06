@@ -1,8 +1,8 @@
 import { featureId } from '../doc/ids';
 import type { Axis, ModelNode } from '../doc/types';
+import { isFiniteNum as finite } from '../util/guards';
 
 type Nodes = readonly ModelNode[];
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const only = (value: object, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
 
 /** A plain box's terminal four quarter-turn copies, about a world-origin axis. */

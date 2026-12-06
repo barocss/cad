@@ -50,6 +50,7 @@ import { assertSavedDrawingDocument } from './savedDrawing';
 import { valuesProblem } from './jointValues';
 import { sketch3dRefusal, type Constraint3D, type V3 } from '../frames/sketch3d';
 import { hasEndpointMarker, savedEndpointPerpendicularProblem } from '../sketch/endpointPerpendicular';
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 
 /**
  * 3: bodies are keyed by feature ids (`b<k>` for `n<k>`), not by index. 4: the route bundle. Older schemas are refused.
@@ -244,7 +245,6 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
 }
 
 // Raw skeleton structure only: no solving, defaults or coordinate changes.
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 /** The stored Perpendicular rule is defined only for two distinct straight edges. */
 function savedPerpendicularProblem(nodes: readonly unknown[]): string | null {
   for (const [sketch, node] of nodes.entries()) {
@@ -274,7 +274,6 @@ function savedPerpendicularProblem(nodes: readonly unknown[]): string | null {
   return null;
 }
 
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const SKELETON_FIELDS = new Set(['kind', 'points', 'segments', 'name', 'constraints']);
 const FRAME_SEGMENT_FIELDS = new Set(['from', 'to', 'through', 'center']);
 const vector = (value: unknown): value is V3 => Array.isArray(value) && value.length === 3 && finite(value[0]) && finite(value[1]) && finite(value[2]);

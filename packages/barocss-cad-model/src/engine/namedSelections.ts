@@ -3,6 +3,7 @@
 // and are diagnosed safely on recall without altering geometry, visibility, camera, or feature history.
 import type { NamedBodySelection, StudioDoc } from '../doc/types';
 import { problem, refused, type Problem } from './refusal';
+import { isObj as record } from '../util/guards';
 
 export const MAX_NAMED_SELECTIONS = 32;
 export const MAX_NAMED_SELECTION_NAME_LENGTH = 80;
@@ -10,8 +11,6 @@ export const MAX_NAMED_SELECTION_ID_LENGTH = 80;
 
 const SELECTION_FIELDS = new Set(['id', 'name', 'bodyKeys']);
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Validate persisted named body selections: empty when valid or absent, or the first problem. */
 export function checkNamedSelections(value: unknown, where = 'namedSelections'): Problem[] {

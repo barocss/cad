@@ -7,15 +7,14 @@ import { sameDatumTargetSourceSig, toSig, type Sig } from '../doc/refTypes';
 import { PLAIN, formatLength, type StandardPreset } from './standard';
 import type { DatumTargetArea, DatumTargetKind, DatumTargetPoint, DrawingAreaDatumTarget, DrawingDatumTarget, DrawingLineDatumTarget, DrawingPointDatumTarget, XY } from '../doc/drawingTypes';
 import type { Vec3 } from '../doc/refTypes';
+import { isObj as record, isFiniteNum as finite } from '../util/guards';
 
 export type { DatumTargetArea, DatumTargetKind, DatumTargetPoint, DrawingAreaDatumTarget, DrawingDatumTarget, DrawingLineDatumTarget, DrawingPointDatumTarget };
 export type DatumTargetFailureCode = 'DATUM_TARGET_INVALID' | 'DATUM_TARGET_LOST' | 'DATUM_TARGET_AMBIGUOUS' | 'DATUM_TARGET_UNSUPPORTED' | 'DATUM_TARGET_DUPLICATE' | 'DATUM_TARGET_UNVERIFIED';
 /** A line or area target resolves to a model point on its view plane (no edge). */
 export type DatumTargetResolution = { ok: true; at: Vec3; edge?: string } | { ok: false; code: DatumTargetFailureCode; reason: string };
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const label = (x: unknown): x is string => typeof x === 'string' && !!x.trim() && x.length <= 512;
-const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const keys = (x: Record<string, unknown>, allowed: readonly string[]) => Object.keys(x).every(k => allowed.includes(k));
 function tuple(x: unknown, size: number): boolean {
   if (!Array.isArray(x) || x.length !== size) return false;

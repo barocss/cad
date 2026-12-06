@@ -152,7 +152,7 @@ export type {
 };
 import type { TableColumn } from '../doc/tableTypes';
 export type { TableCell, TableColumn } from '../doc/tableTypes';
-import { isVec3 } from '../util/guards';
+import { isVec3, isFiniteNum as finiteNum } from '../util/guards';
 import { readDetails } from './detail';
 import { readBreaks } from './breaks';
 import { MAX_PRECISION, inchFractionOk } from './standard';
@@ -243,7 +243,6 @@ export const sectionHatchVisibilitySupported = (s: DrawingSection): boolean => [
 export const sameSection = (a: DrawingSection, b: DrawingSection): boolean => a.id === b.id && a.view === b.view && a.at === b.at && JSON.stringify(a.dir ?? null) === JSON.stringify(b.dir ?? null)
   && JSON.stringify(a.half ?? null) === JSON.stringify(b.half ?? null) && JSON.stringify(a.steps ?? null) === JSON.stringify(b.steps ?? null) && (a.along ?? 'horizontal') === (b.along ?? 'horizontal')
   && !a.removed === !b.removed && !a.revolved === !b.revolved;
-const finiteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 /** DR-4: a removed section's options as given: an optional sheet point and an optional scale in (0, 1000]. */
 export const removedOk = (r: unknown): r is SectionRemoved => { const x = r as SectionRemoved; return !!x && typeof x === 'object' && !Array.isArray(x) && (x.at === undefined || (Array.isArray(x.at) && x.at.length === 2 && x.at.every(finiteNum))) && (x.scale === undefined || (finiteNum(x.scale) && x.scale > 0 && x.scale <= 1000)); };
 /** DR-4: the form a section is drawn in (full is every other: a plain, half, offset or aligned section in its row). */

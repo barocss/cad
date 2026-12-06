@@ -6,9 +6,9 @@ import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import type { Command } from './commands';
 import { racetrackPathPattern } from './profileCommands';
+import { isFiniteNum as finite } from '../util/guards';
 
 const only = (value: object, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const documentKeys = ['format', 'schema', 'units', 'parameters', 'nextId', 'nodes', 'outputs', 'direct'];
 const circleKeys = ['id', 'kind', 'profile', 'center', 'radius'];
 

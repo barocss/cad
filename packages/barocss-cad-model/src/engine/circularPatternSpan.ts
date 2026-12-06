@@ -1,10 +1,10 @@
+import { isObj as record } from '../util/guards';
 /** The authored Z spread: partial spreads include both endpoints; full turns share the turn. */
 export function circularPatternStep(span: number, count: number): number {
   if (count === 1) return 360;
   return Math.round((span >= 360 ? 360 / count : span / (count - 1)) * 1e6) / 1e6;
 }
 
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Validate optional intent metadata without changing legacy nodes or native pattern admission. */
 export function circularPatternSpanProblem(input: unknown): string | null {

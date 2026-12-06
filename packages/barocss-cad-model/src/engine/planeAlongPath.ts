@@ -32,6 +32,7 @@ import { circleCurve, outlineCurve, type NurbsCurve } from './curveSource';
 import { geometryOf } from './directModel';
 import { refusal } from './refusal';
 import { cross, type Vec3 } from './vec3';
+import { isObj as record } from '../util/guards';
 
 type SketchPlane = DocPlane;
 const xyPlane = (): DocPlane => ({ origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] });
@@ -57,8 +58,6 @@ export interface EvaluatedPlaneAlongPath {
   readonly curve: Curve;
 }
 
-const record = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
 
 const ALLOWED_FIELDS = new Set(['kind', 'name', 'source', 't', 'distanceMm', 'fromEnd', 'flip', ...NODE_EXTRA_FIELDS]);
 

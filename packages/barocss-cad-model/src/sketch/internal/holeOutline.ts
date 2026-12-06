@@ -1,8 +1,7 @@
 import type { HoleOutline, LoopSegment } from '../../doc/types';
 import { arcOf, inferTangents, outlineSegments, type P2 } from '../profile';
+import { isObj as record, isFiniteNum as finite } from '../../util/guards';
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
-const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const samePoint = (a: readonly unknown[], b: readonly unknown[]) => a[0] === b[0] && a[1] === b[1];
 const linearTolerance = 1e-7;
 

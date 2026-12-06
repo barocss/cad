@@ -12,6 +12,7 @@ import type { BodyResult } from '../engine/evaluate';
 import { refOf } from './bodyRef';
 import type { Command, Ctx, Values } from './commands';
 import { coded, refusal } from '../engine/refusal';
+import { r6 } from '../util/round';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 type Axis = 'x' | 'y' | 'z';
@@ -50,7 +51,6 @@ function faceExtent(body: BodyResult, face: number, k: number, a: number, b: num
   const depth = side === 'max' ? level - m.bounds.min[k] : m.bounds.max[k] - level;
   return { lo, hi, level, depth };
 }
-const r6 = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
 
 /** The nodes a mount adds, or its refusal (thrown, as every command's build). */
 export function mountNodes(ctx: Ctx, v: Values): StudioDoc {

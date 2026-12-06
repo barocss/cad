@@ -31,6 +31,7 @@ import type {
   Tolerance,
   XY,
 } from './types';
+import { r6 as round6 } from '../util/round';
 
 export const INSPECTION_NUMBER_MIN = 1;
 export const INSPECTION_NUMBER_MAX = 9999;
@@ -158,7 +159,6 @@ export function inspectionNumberReuseRevision(
   return null;
 }
 
-const round6 = (v: number): number => Math.round(v * 1e6) / 1e6 + 0;
 
 function toleranceDetail(nominalMm: number, tol: Tolerance | undefined, preset: StandardPreset): InspectionToleranceDetail {
   if (!tol) return { kind: 'none', summary: null, code: null, lowerMm: null, upperMm: null };
