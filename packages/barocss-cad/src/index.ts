@@ -1630,3 +1630,24 @@ export {
   type SmoothScrewAcceptanceGroupStatus,
   type SmoothScrewQualificationReport,
 } from './features/smooth-screw.js';
+
+export {
+  PROFILE_SIMILARITY_DESCRIPTOR_VERSION,
+  PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
+  buildProfileSimilarityIndex,
+  queryProfileSimilarity,
+  type ProfileSimilarityPoint2,
+  type ProfileSimilaritySegment,
+  type ProfileSimilarityMode,
+  type ProfileSimilarityRejectionCode,
+  type ProfileSimilarityCandidateReason,
+  type ProfileSimilarityInput,
+  type ProfileSimilarityExclusion,
+  type ProfileSimilarityIndexedEntry,
+  type ProfileSimilarityIndex,
+  type ProfileSimilarityStaleEntry,
+  type ProfileSimilarityAlignment,
+  type ProfileSimilarityCandidate,
+  type ProfileSimilarityQueryOptions,
+  type ProfileSimilarityQueryResult,
+} from './analysis/profile-similarity.js';
