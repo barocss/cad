@@ -65,6 +65,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `render` | The Render workspace's settings: appearances, lights, environment, camera, props, animation |
 | `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |
 | `sectionViews` | Saved named section analysis views (mode, 1–6 planes, active toggle, and hatch preference; stripped by evaluation so geometry, history, and exports are unchanged) |
+| `namedSelections` | Saved named body selection sets (display-only, keyed by stable body keys; never alters geometry, history, visibility, or exports) |
 
 ### Text recipe and font source
 
