@@ -3,8 +3,9 @@
 import type { Brep } from '../brep/brep-core.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { readNativeSIInertia } from '../brep/mass-si.js';
+import { norm3 as normalize3, cross3, type Vec3 } from '../core/vec3.js';
 
-export type RobotVec3 = readonly [number, number, number];
+export type RobotVec3 = Vec3;
 /** Row-major 4x4 homogeneous transformation matrix. */
 export type RobotMat4 = readonly number[];
 
@@ -136,19 +137,6 @@ function mulMat4(a: readonly number[], b: readonly number[]): number[] {
     }
   }
   return out;
-}
-
-function normalize3(v: RobotVec3): [number, number, number] {
-  const l = Math.hypot(v[0], v[1], v[2]);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
-}
-
-function cross3(a: readonly number[], b: readonly number[]): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
 }
 
 /** URDF standard RPY (roll about X, pitch about Y, yaw about Z: R = Rz(yaw) * Ry(pitch) * Rx(roll)). */

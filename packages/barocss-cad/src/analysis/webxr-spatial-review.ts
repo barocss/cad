@@ -1,6 +1,8 @@
 // #1577: WebXR Spatial CAD Design Review — 1:1 Scale Transform, Dual-Hand Section Plane & Spatial Measurement
 
-export type XrVec3 = readonly [number, number, number];
+import type { Vec3 } from '../core/vec3.js';
+
+export type XrVec3 = Vec3;
 
 export interface XrHandPose {
   readonly positionM: XrVec3;

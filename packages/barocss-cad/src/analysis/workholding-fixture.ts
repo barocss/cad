@@ -1,8 +1,22 @@
 // #1590: Automated Workholding / Fixture Design — 3-2-1 Kinematic Form Closure,
 // Modular Grid Mapping, CAM Keep-Out Clamps, CNC Soft Jaw Synthesis & Elastic Deflection
 
-export type FixVec3 = readonly [number, number, number];
-export type FixVec2 = readonly [number, number];
+import {
+  cross3,
+  sub3,
+  roundTo,
+  aabbDistanceMM,
+  symmetricEigenvaluesDesc,
+  type Vec3,
+  type Vec2,
+  type Aabb3,
+} from '../core/vec3.js';
+
+export type FixVec3 = Vec3;
+export type FixVec2 = Vec2;
+
+const round3 = (v: number): number => roundTo(v, 3);
+const round4 = (v: number): number => roundTo(v, 4);
 
 export interface FixtureLocatorPin {
   readonly id: string;
@@ -30,11 +44,9 @@ export interface WorkholdingPlanResult {
   readonly withinTolerance: boolean;
 }
 
-export interface CamKeepOutZoneAabb {
+export interface CamKeepOutZoneAabb extends Aabb3 {
   readonly id: string;
   readonly label?: string;
-  readonly minMM: FixVec3;
-  readonly maxMM: FixVec3;
 }
 
 export interface FormClosure6DofResult {
@@ -102,74 +114,8 @@ export interface AerospaceWorkholdingBenchmarkResult {
   readonly meetsAllCriteria: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Geometry & Linear Algebra Helpers
-// ---------------------------------------------------------------------------
-
-function cross3(a: FixVec3, b: FixVec3): FixVec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function sub3(a: FixVec3, b: FixVec3): FixVec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function round4(v: number): number {
-  return Math.round(v * 1e4) / 1e4;
-}
-
-function round3(v: number): number {
-  return Math.round(v * 1e3) / 1e3;
-}
-
 function snapToGridHole(x: number, y: number, pitchMM: number): readonly [number, number] {
   return [Math.round(x / pitchMM) * pitchMM, Math.round(y / pitchMM) * pitchMM];
-}
-
-function aabbDistanceMM(
-  a: { readonly minMM: FixVec3; readonly maxMM: FixVec3 },
-  b: { readonly minMM: FixVec3; readonly maxMM: FixVec3 },
-): number {
-  const dx = Math.max(a.minMM[0] - b.maxMM[0], b.minMM[0] - a.maxMM[0], 0);
-  const dy = Math.max(a.minMM[1] - b.maxMM[1], b.minMM[1] - a.maxMM[1], 0);
-  const dz = Math.max(a.minMM[2] - b.maxMM[2], b.minMM[2] - a.maxMM[2], 0);
-  return Math.hypot(dx, dy, dz);
-}
-
-/** Exact symmetric N×N Jacobi eigensolver returning descending eigenvalues. */
-function symmetricEigenvaluesDesc(M: number[][]): number[] {
-  const n = M.length;
-  const A = M.map((r) => [...r]);
-  for (let sweep = 0; sweep < 25; sweep++) {
-    for (let p = 0; p < n; p++) {
-      for (let q = p + 1; q < n; q++) {
-        const apq = A[p][q];
-        if (Math.abs(apq) < 1e-13) continue;
-        const tau = (A[q][q] - A[p][p]) / (2 * apq);
-        const t = Math.sign(tau || 1) / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
-        const c = 1 / Math.sqrt(1 + t * t);
-        const s = t * c;
-        A[p][p] -= t * apq;
-        A[q][q] += t * apq;
-        A[p][q] = 0;
-        A[q][p] = 0;
-        for (let r = 0; r < n; r++) {
-          if (r === p || r === q) continue;
-          const arp = A[r][p];
-          const arq = A[r][q];
-          A[r][p] = c * arp - s * arq;
-          A[p][r] = A[r][p];
-          A[r][q] = s * arp + c * arq;
-          A[q][r] = A[r][q];
-        }
-      }
-    }
-  }
-  return Array.from({ length: n }, (_, i) => A[i][i]).sort((a, b) => b - a);
 }
 
 // ---------------------------------------------------------------------------

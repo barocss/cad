@@ -4,7 +4,9 @@ import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
-export type ScanPoint3 = readonly [number, number, number];
+import type { Vec3 } from '../core/vec3.js';
+
+export type ScanPoint3 = Vec3;
 
 export interface FittedPlanePrimitive {
   readonly kind: 'plane';

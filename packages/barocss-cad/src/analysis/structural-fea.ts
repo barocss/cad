@@ -6,7 +6,9 @@
 import type { Brep } from '../brep/brep-core.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 
-export type FeaVec3 = readonly [number, number, number];
+import type { Vec3 } from '../core/vec3.js';
+
+export type FeaVec3 = Vec3;
 
 export type FeaMaterialId =
   | 'aluminum-6061'

@@ -1,20 +1,21 @@
 // #1565: ECAD–MCAD Bidirectional Co-Design — PCB Clearance, Thermal Path & 3D Wire Harness Routing
-import type { Point } from '../types.js';
+import {
+  signedAabbDistance as aabbDistance,
+  signedPointToAabbDistance as pointToAabbDist,
+  type Vec3,
+  type Aabb3,
+} from '../core/vec3.js';
 
-export type Vec3Tuple = Readonly<Point>;
+export type Vec3Tuple = Vec3;
 
-export interface PcbComponentBox {
+export interface PcbComponentBox extends Aabb3 {
   readonly refDes: string;
-  readonly minMM: Vec3Tuple;
-  readonly maxMM: Vec3Tuple;
   readonly powerW?: number;
   readonly maxJunctionTempC?: number;
 }
 
-export interface EnclosureKeepoutBox {
+export interface EnclosureKeepoutBox extends Aabb3 {
   readonly id: string;
-  readonly minMM: Vec3Tuple;
-  readonly maxMM: Vec3Tuple;
 }
 
 export interface EcadClearanceFinding {
@@ -50,20 +51,6 @@ export interface RoutedWireHarness {
   readonly bendCount: number;
   readonly minObservedBendRadiusMM: number;
   readonly bendRadiusOk: boolean;
-}
-
-function aabbDistance(aMin: Vec3Tuple, aMax: Vec3Tuple, bMin: Vec3Tuple, bMax: Vec3Tuple): number {
-  const dx = Math.max(0, Math.max(aMin[0] - bMax[0], bMin[0] - aMax[0]));
-  const dy = Math.max(0, Math.max(aMin[1] - bMax[1], bMin[1] - aMax[1]));
-  const dz = Math.max(0, Math.max(aMin[2] - bMax[2], bMin[2] - aMax[2]));
-  if (dx === 0 && dy === 0 && dz === 0) {
-    // Intersecting: return negative penetration depth
-    const ox = Math.min(aMax[0], bMax[0]) - Math.max(aMin[0], bMin[0]);
-    const oy = Math.min(aMax[1], bMax[1]) - Math.max(aMin[1], bMin[1]);
-    const oz = Math.min(aMax[2], bMax[2]) - Math.max(aMin[2], bMin[2]);
-    return -Math.min(ox, oy, oz);
-  }
-  return Math.hypot(dx, dy, dz);
 }
 
 /**
@@ -302,16 +289,6 @@ export interface MultiBranchHarnessReport {
   readonly bendRadiusViolations: number;
   readonly obstacleViolations: number;
   readonly allValid: boolean;
-}
-
-function pointToAabbDist(p: Vec3Tuple, bMin: Vec3Tuple, bMax: Vec3Tuple): number {
-  const dx = Math.max(0, bMin[0] - p[0], p[0] - bMax[0]);
-  const dy = Math.max(0, bMin[1] - p[1], p[1] - bMax[1]);
-  const dz = Math.max(0, bMin[2] - p[2], p[2] - bMax[2]);
-  if (dx === 0 && dy === 0 && dz === 0) {
-    return -Math.min(p[0] - bMin[0], bMax[0] - p[0], p[1] - bMin[1], bMax[1] - p[1], p[2] - bMin[2], bMax[2] - p[2]);
-  }
-  return Math.hypot(dx, dy, dz);
 }
 
 /**

@@ -1,6 +1,8 @@
 // #1578: BIM / IFC 4.3 Interop — Floating-Origin Precision, Storey Clipping & MEP Clash Detection
 
-export type BimVec3 = readonly [number, number, number];
+import type { Vec3 } from '../core/vec3.js';
+
+export type BimVec3 = Vec3;
 
 export interface Ifc43Element {
   readonly globalId: string;

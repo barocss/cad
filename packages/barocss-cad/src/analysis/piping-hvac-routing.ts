@@ -1,6 +1,8 @@
 // #1573: 3D Piping, HVAC Duct & Spec-Driven Auto-Routing with ISO Spool Bill
 
-export type PipeVec3 = readonly [number, number, number];
+import type { Vec3 } from '../core/vec3.js';
+
+export type PipeVec3 = Vec3;
 
 export interface PipeSpec {
   readonly specId: string;
