@@ -8,8 +8,11 @@ const LocalVisualReviewPanel = lazy(() =>
 const NativePointTangentPanel = lazy(() =>
   import('./NativePointTangentPanel').then(m => ({ default: m.NativePointTangentPanel })),
 );
+const AssemblyKinematicsLabPanel = lazy(() =>
+  import('./AssemblyKinematicsLabPanel').then(m => ({ default: m.AssemblyKinematicsLabPanel })),
+);
 
-export type VerificationLabId = 'local-visual-review' | 'native-point-tangent';
+export type VerificationLabId = 'local-visual-review' | 'native-point-tangent' | 'assembly-kinematics';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -19,6 +22,7 @@ interface VerificationLabEntry {
 const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'local-visual-review', label: 'Local Visual Review' },
   { id: 'native-point-tangent', label: 'Native Point & D1' },
+  { id: 'assembly-kinematics', label: '3D Kinematics & Sweep' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -81,6 +85,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'native-point-tangent' && (
               <NativePointTangentPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'assembly-kinematics' && (
+              <AssemblyKinematicsLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
