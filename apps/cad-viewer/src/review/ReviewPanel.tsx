@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import {
   CadDrawing,
   type CadDrawingEdgeHit,
@@ -62,7 +62,7 @@ function formatTimestamp(iso: string): string {
   return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 }
 
-export function ReviewPanel({
+export const ReviewPanel = memo(function ReviewPanel({
   review,
   selectedProposalId,
   previewMode,
@@ -688,4 +688,4 @@ export function ReviewPanel({
       )}
     </div>
   );
-}
+});

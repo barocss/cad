@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -29,7 +29,7 @@ function queryText(query: NativePointQuery) {
     : `u = ${numberText(query.u)}, v = ${numberText(query.v)}`;
 }
 
-export function DocumentInspector({ inspection, metrics, distanceActions, onInspect, onCalculate, onSetDistancePoint }: {
+export const DocumentInspector = memo(function DocumentInspector({ inspection, metrics, distanceActions, onInspect, onCalculate, onSetDistancePoint }: {
   inspection: DocumentInspection;
   metrics: GeometryInspection;
   distanceActions: { canSetA: boolean; canSetB: boolean; secondReason: string };
@@ -117,4 +117,4 @@ export function DocumentInspector({ inspection, metrics, distanceActions, onInsp
       </dl>
     </div>}
   </section>;
-}
+});

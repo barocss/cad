@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Button } from './components/ui/button';
 
 export type MeasurementPoint = {
@@ -28,7 +29,7 @@ function formatMM(value: number | undefined) {
   return rounded === '-0' ? '0' : rounded;
 }
 
-export function DistancePanel({ measurement, onStart, onCancel, onClear }: DistancePanelProps) {
+export const DistancePanel = memo(function DistancePanel({ measurement, onStart, onCancel, onClear }: DistancePanelProps) {
   const { active, points, result, error } = measurement;
   const distance = result && Number.isFinite(result.distanceMM) ? result.distanceMM : null;
 
@@ -75,11 +76,11 @@ export function DistancePanel({ measurement, onStart, onCancel, onClear }: Dista
     </div>
     {error && <p id="measure-error" className="distance-error" role="alert">{error}</p>}
   </section>;
-}
+});
 
 export type ProjectedMeasurementPoint = { label: 'A' | 'B'; xCss: number; yCss: number; occluded?: boolean };
 
-export function MeasurementOverlay({ points, width, height }: {
+export const MeasurementOverlay = memo(function MeasurementOverlay({ points, width, height }: {
   points: ProjectedMeasurementPoint[];
   width: number;
   height: number;
@@ -108,4 +109,4 @@ export function MeasurementOverlay({ points, width, height }: {
         y={Math.max(labelInsetY, Math.min(height - labelInsetY, point.yCss - 10))}>{point.label}</text>
     </g>)}
   </svg>;
-}
+});

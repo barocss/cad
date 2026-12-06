@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { ViewerGeometryRef, ViewerState } from '@barocss/viewer';
 import { Button } from './components/ui/button';
 import { ViewerIcon } from './components/ViewerIcon';
@@ -13,7 +13,7 @@ const sameRef = (a: ViewerGeometryRef, b: ViewerGeometryRef | null) => Boolean(b
   === (b.kind === 'surface' ? b.surfaceId : b.curveId));
 
 /** Full authored hierarchy. Unloaded parents remain metadata rows with expandable children. */
-export function AssemblyTree({ catalog, state, search, onSelect, onVisibility, onChooseUnloaded }: {
+export const AssemblyTree = memo(function AssemblyTree({ catalog, state, search, onSelect, onVisibility, onChooseUnloaded }: {
   catalog: AssemblyRow[]; state: ViewerState; search: string;
   onSelect: (ref: ViewerGeometryRef) => void;
   onVisibility: (ref: ViewerGeometryRef, visible: boolean) => void;
@@ -78,4 +78,4 @@ export function AssemblyTree({ catalog, state, search, onSelect, onVisibility, o
     <ul className="assembly-roots">{rows(null)}</ul>
     {matches.length === 0 && <p className="list-empty">No matching instances.</p>}
   </div>;
-}
+});

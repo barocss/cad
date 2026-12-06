@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import type {
   SurfaceAnalysisAxis,
@@ -41,6 +41,8 @@ import {
   type ProposalGeometryDelta,
   type StudioReviewDocument,
 } from './review/studioReview';
+
+const EXCHANGE_VIEWPORT_BG: readonly [number, number, number] = [0.026, 0.033, 0.045];
 
 type Body = {
   id: string;
@@ -454,23 +456,51 @@ export function App() {
       });
   };
 
-  const handleResetParameters = () => {
+  const handleResetParameters = useCallback(() => {
     paramEpochRef.current++;
     setParameterOverrides({});
     setParameterPreview(null);
     setParameterLoading(false);
-  };
+  }, []);
 
-  const handleDrawingEntitySelect = (selection: DrawingEntitySelection | null) => {
+  const handleDrawingEntitySelect = useCallback((selection: DrawingEntitySelection | null) => {
     setDrawingSelection(selection);
-    if (!selection?.item || studioReview || !state) return;
-    const match = state.documentBodies.find(entry => entry.binding.bodyId === selection.item);
+    const currentState = controllerRef.current ? model.state : null;
+    if (!selection?.item || studioReview || !currentState) return;
+    const match = currentState.documentBodies.find(entry => entry.binding.bodyId === selection.item);
     if (match) {
-      api()?.select(match.ref);
+      controllerRef.current?.select(match.ref);
     }
-  };
+  }, [model.state, studioReview]);
 
   const api = () => controllerRef.current;
+  const chooseUnloaded = useCallback((id: string, origin: HTMLButtonElement) => {
+    admissionOriginRef.current = origin; setAdmissionTarget(id); setReplacementId(null); controllerRef.current?.openBodies();
+  }, []);
+  const onSelectAssemblyRef = useCallback((ref: ViewerGeometryRef) => { controllerRef.current?.select(ref); }, []);
+  const onSetAssemblyVisibility = useCallback((ref: ViewerGeometryRef, visible: boolean) => { controllerRef.current?.setVisibility(ref, visible); }, []);
+  const onSelectProposal = useCallback((id: string | null) => { setSelectedProposalId(id); setPreviewMode('before'); }, []);
+  const onReviewStatus = useCallback((text: string) => { setStudioStatus({ text, error: false }); }, []);
+  const onExchangeError = useCallback((error: Error) => {
+    setExchangeStatus({ text: 'Preview display unavailable: ' + error.message, error: true });
+  }, []);
+  const onSaveNamedView = useCallback((name: string) => controllerRef.current?.saveNamedView(name) ?? Promise.resolve(false), []);
+  const onRestoreNamedView = useCallback((name: string) => controllerRef.current?.restoreNamedView(name), []);
+  const onRenameNamedView = useCallback((name: string, nextName: string) => controllerRef.current?.renameNamedView(name, nextName) ?? Promise.resolve(false), []);
+  const onDeleteNamedView = useCallback((name: string) => controllerRef.current?.deleteNamedView(name) ?? Promise.resolve(false), []);
+  const onCalculateDocumentGeometry = useCallback((options: Parameters<NonNullable<ReturnType<typeof createViewerController>>['calculateDocumentGeometry']>[0]) => {
+    void controllerRef.current?.calculateDocumentGeometry(options);
+  }, []);
+  const onSetInspectedMeasurementPoint = useCallback((endpoint: 'a' | 'b') => { controllerRef.current?.setInspectedMeasurementPoint(endpoint); }, []);
+  const onInspectDocumentPoint = useCallback((query: Parameters<NonNullable<ReturnType<typeof createViewerController>>['inspectDocumentPoint']>[0]) => controllerRef.current?.inspectDocumentPoint(query), []);
+  const onInspectAssemblyPoint = useCallback((query: Parameters<NonNullable<ReturnType<typeof createViewerController>>['inspectAssemblyPoint']>[0]) => controllerRef.current?.inspectAssemblyPoint(query), []);
+  const onSetAssemblyPoint = useCallback((endpoint: 'a' | 'b') => { controllerRef.current?.setAssemblyPoint(endpoint); }, []);
+  const onClearAssemblyPoints = useCallback(() => controllerRef.current?.clearAssemblyPoints(), []);
+  const onStartMeasurement = useCallback(() => controllerRef.current?.startMeasurement(), []);
+  const onCancelMeasurement = useCallback(() => { controllerRef.current?.cancelMeasurement(); measurementToolRef.current?.focus(); }, []);
+  const onClearMeasurement = useCallback(() => { controllerRef.current?.clearMeasurement(); measurementToolRef.current?.focus(); }, []);
+  const onApplyLighting = useCallback((input: Parameters<NonNullable<ReturnType<typeof createViewerController>>['applyLighting']>[0]) => controllerRef.current?.applyLighting(input), []);
+  const onResetLighting = useCallback(() => controllerRef.current?.resetLighting(), []);
   const toggleCompactPanel = (panel: CompactPanel, event: MouseEvent<HTMLButtonElement>) => {
     const openPanel = compactPanel === 'document' ? documentPanelRef.current : inspectorPanelRef.current;
     if (openPanel?.contains(document.activeElement)) event.currentTarget.focus({ preventScroll: true });
@@ -483,9 +513,6 @@ export function App() {
     event.preventDefault(); event.stopPropagation();
     (panel === 'document' ? documentToggleRef : inspectorToggleRef).current?.focus({ preventScroll: true });
     setCompactPanel(null);
-  };
-  const chooseUnloaded = (id: string, origin: HTMLButtonElement) => {
-    admissionOriginRef.current = origin; setAdmissionTarget(id); setReplacementId(null); api()?.openBodies();
   };
   const openDocumentPicker = () => {
     studioEpochRef.current++;
@@ -511,7 +538,7 @@ export function App() {
   const isolateBlocked = Boolean(selected && state?.surfaceMaterials.some(entry =>
     !sameRef({ kind: 'surface', ...entry.ref }, selected)));
   const filter = model.search.trim().toLowerCase();
-  const catalog = model.active?.catalog ?? [];
+  const catalog = useMemo(() => model.active?.catalog ?? [], [model.active?.catalog]);
   const filteredBodies = catalog.filter(body => !filter ||
     [body.name, body.id, body.geometryId, body.assetId].join(' ').toLowerCase().includes(filter));
   const assetIds = [...new Set(filteredBodies.map(body => body.assetId))];
@@ -717,8 +744,8 @@ export function App() {
           </div>
           <div id="body-list" className="body-list" aria-label={isAssembly ? 'Assembly instances' : 'Loaded bodies'}>
             {isAssembly && state ? <AssemblyTree key={`${model.active?.id}:${model.active?.revision}`} catalog={catalog}
-              state={state} search={model.search} onSelect={ref => api()?.select(ref)}
-              onChooseUnloaded={chooseUnloaded} onVisibility={(ref, visible) => api()?.setVisibility(ref, visible)} /> : assetIds.map(assetId => {
+              state={state} search={model.search} onSelect={onSelectAssemblyRef}
+              onChooseUnloaded={chooseUnloaded} onVisibility={onSetAssemblyVisibility} /> : assetIds.map(assetId => {
               const assetBodies = catalog.filter(body => body.assetId === assetId);
               const loadedCount = assetBodies.filter(body => state?.documentBodies.some(entry => entry.binding.bodyId === body.id)).length;
               return <section key={assetId} className="asset-group">
@@ -827,8 +854,8 @@ export function App() {
                 {exchangePreview.fallback
                   ? <div className="exchange-webgl2-host" ref={fallbackHost} />
                   : <CadViewport key={exchangePreview.meshes.revision} meshes={exchangePreview.meshes}
-                      mmToSceneUnit={exchangePreviewScale} background={[.026,.033,.045]}
-                      onError={error => setExchangeStatus({ text: 'Preview display unavailable: ' + error.message, error:true })} />}
+                      mmToSceneUnit={exchangePreviewScale} background={EXCHANGE_VIEWPORT_BG}
+                      onError={onExchangeError} />}
                 <div className="review-viewport-banner"><span>
                   Display only · {exchangePreview.fallback ? 'WebGL2 · ' : ''}{exchangePreview.units}. No editing or exact measurement.
                 </span></div>
@@ -840,7 +867,7 @@ export function App() {
                   displayMeshes={activeStudioEvaluation.displayMeshes}
                   projectionItems={activeStudioEvaluation.projectionItems}
                   label={studioReview.label}
-                  onStatus={text => setStudioStatus({ text, error: false })}
+                  onStatus={onReviewStatus}
                   onDrawingEntitySelect={setDrawingSelection}
                 />
                 {(hasParamOverrides || (previewMode === 'after' && selectedProposalId)) && (
@@ -952,7 +979,7 @@ export function App() {
               parameterOverrides={parameterOverrides}
               parameterPreview={parameterPreview}
               parameterLoading={parameterLoading}
-              onSelectProposal={id => { setSelectedProposalId(id); setPreviewMode('before'); }}
+              onSelectProposal={onSelectProposal}
               onPreviewModeChange={setPreviewMode}
               onParameterChange={handleParameterChange}
               onResetParameters={handleResetParameters}
@@ -989,22 +1016,22 @@ export function App() {
           ) : <>
           <NamedViewsPanel key={`${model.active?.kind}:${model.active?.id}:${model.active?.revision}`} names={model.namedViews}
             disabled={!model.ready || model.reviewBusy || model.namedBusy} measurementActive={model.measurement.active}
-            error={model.namedViewError} onSave={name => api()?.saveNamedView(name) ?? Promise.resolve(false)}
-            onRestore={name => api()?.restoreNamedView(name)}
-            onRename={(name, nextName) => api()?.renameNamedView(name, nextName) ?? Promise.resolve(false)}
-            onDelete={name => api()?.deleteNamedView(name) ?? Promise.resolve(false)} />
+            error={model.namedViewError} onSave={onSaveNamedView}
+            onRestore={onRestoreNamedView}
+            onRename={onRenameNamedView}
+            onDelete={onDeleteNamedView} />
           {!isAssembly && model.documentInspection && model.geometryInspection && <DocumentInspector inspection={model.documentInspection}
-            metrics={model.geometryInspection} onCalculate={options => { void api()?.calculateDocumentGeometry(options); }}
-            distanceActions={model.pointMeasurementActions} onSetDistancePoint={endpoint => api()?.setInspectedMeasurementPoint(endpoint)}
-            onInspect={query => api()?.inspectDocumentPoint(query)} />}
+            metrics={model.geometryInspection} onCalculate={onCalculateDocumentGeometry}
+            distanceActions={model.pointMeasurementActions} onSetDistancePoint={onSetInspectedMeasurementPoint}
+            onInspect={onInspectDocumentPoint} />}
           {isAssembly && model.assemblyInspection && <AssemblyInspector inspection={model.assemblyInspection}
-            onInspect={query => api()?.inspectAssemblyPoint(query)} onSetPoint={endpoint => api()?.setAssemblyPoint(endpoint)} />}
+            onInspect={onInspectAssemblyPoint} onSetPoint={onSetAssemblyPoint} />}
           {isAssembly && <AssemblyPoints points={model.assemblyPoints} distance={model.assemblyDistance}
-            error={model.assemblyDistanceError} onClear={() => api()?.clearAssemblyPoints()} />}
+            error={model.assemblyDistanceError} onClear={onClearAssemblyPoints} />}
           {(model.measurement.active || model.measurement.points.length > 0) && <DistancePanel measurement={model.measurement}
-            onStart={() => api()?.startMeasurement()}
-            onCancel={() => { api()?.cancelMeasurement(); measurementToolRef.current?.focus(); }}
-            onClear={() => { api()?.clearMeasurement(); measurementToolRef.current?.focus(); }} />}
+            onStart={onStartMeasurement}
+            onCancel={onCancelMeasurement}
+            onClear={onClearMeasurement} />}
           <section className="inspector-section selection-section">
             <div className="section-heading"><h3>Selection</h3></div>
             <p id="selection-empty" className="context-note" hidden={!model.ready || Boolean(selected)}>Select a body to inspect its properties.</p>
@@ -1038,7 +1065,7 @@ export function App() {
           {model.lightingCapabilities && <LightingPanel lighting={model.lightingCapabilities.lighting}
             disabled={!model.ready || !model.lightingCapabilities.supported}
             error={model.lightingError} reason={model.ready ? model.lightingCapabilities.reason : 'Load a Surface to adjust lighting.'}
-            onApply={input => api()?.applyLighting(input)} onReset={() => api()?.resetLighting()} />}
+            onApply={onApplyLighting} onReset={onResetLighting} />}
           <section className="inspector-section surface-analysis-section">
             <div className="section-heading">
               <h3>Surface Analysis</h3>

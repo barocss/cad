@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -36,7 +36,7 @@ function makeDraft(ambientStrength: number, directionalStrength: number, x: numb
   };
 }
 
-export function LightingPanel({ lighting, disabled, error, reason, onApply, onReset }: LightingPanelProps) {
+export const LightingPanel = memo(function LightingPanel({ lighting, disabled, error, reason, onApply, onReset }: LightingPanelProps) {
   const { ambientStrength, directionalStrength } = lighting;
   const [x, y, z] = lighting.direction;
   const [draft, setDraft] = useState(() => makeDraft(ambientStrength, directionalStrength, x, y, z));
@@ -120,4 +120,4 @@ export function LightingPanel({ lighting, disabled, error, reason, onApply, onRe
     </form>
     {visibleError && <p id="lighting-error" className="lighting-error" role="alert">{visibleError}</p>}
   </section>;
-}
+});
