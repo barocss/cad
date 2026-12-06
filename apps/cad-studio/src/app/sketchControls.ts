@@ -102,6 +102,18 @@ export const TOOLS: { tool: SketchTool; key: string; label: string; icon: string
   { tool: 'select', key: 'S', label: 'Select', icon: 'cad-sk-select', hint: 'Click points and edges (Shift adds), then constrain them in the panel' },
   { tool: 'dimension', key: 'D', label: 'Dimension', icon: 'cad-sk-dim', hint: 'Click an edge, an arc or two points, type the value, Enter · double-click to edit' },
 ];
+
+export interface SketchToolGroup {
+  readonly id: 'draw' | 'curves' | 'modify';
+  readonly label: string;
+  readonly tools: readonly SketchTool[];
+}
+
+export const SKETCH_TOOL_GROUPS: readonly SketchToolGroup[] = [
+  { id: 'draw', label: 'Draw', tools: ['rectangle', 'circle', 'polygon', 'arc', 'carc', 'slot'] },
+  { id: 'curves', label: 'Curves', tools: ['ellipse', 'spline', 'bezier', 'equation-curve', 'text', 'band'] },
+  { id: 'modify', label: 'Modify', tools: ['trim', 'extend', 'split', 'select', 'dimension'] },
+];
 /**
  * What the sketch camera frames: the bodies' XY extent (at least 60 mm, so the 1 mm snap stays usable),
  * or a 120 × 80 mm working area with the origin near the lower left when the part is empty.

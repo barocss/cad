@@ -3,7 +3,7 @@ import { commands, type Command, type Ctx } from '@barocss/cad-model/app/command
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { extrudeRailHelp } from '../app/extrudeRailHelp';
 import { BOOLEAN_COMMANDS, CONSTRUCTION_PLANE_COMMANDS, DESIGN_QUICK_COMMANDS } from '../app/modelRail';
-import { switchTool, TOOLS } from '../app/sketchControls';
+import { SKETCH_TOOL_GROUPS, switchTool, TOOLS } from '../app/sketchControls';
 import { GROUP_COMMANDS, PLACE_COMMANDS, TOOL_GROUPS } from '../app/studioConstants';
 import {
   DOMAIN_PACKS,
@@ -85,10 +85,11 @@ function InspectButtons({ bomOpen, setBomOpen, rebuildOpen, setRebuildOpen, vari
   </>;
 }
 
-function AssembleCommandRail({ command, panels, assembleActions, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'assembleActions' | 'openPalette'>) {
+function AssembleCommandRail({ command, panels, assembleActions, domainPacks, openPalette }: Pick<ModelToolsProps, 'command' | 'panels' | 'assembleActions' | 'domainPacks' | 'openPalette'>) {
   const { ctx, activeId, startTool, toolDragStart, toolDragEnd } = command;
   const handlers = { onStart: startTool, onDragStart: toolDragStart, onDragEnd: toolDragEnd };
   const railCommands = ['assembly-cut', 'interference', 'measure', 'align', 'distribute', 'center-between-faces', 'snap-move', 'place-on-face'].map(findCmd).filter((c): c is Command => !!c);
+  const jointsActive = !!domainPacks?.active.has('robotics');
   return (
     <div className="model-command-rail" data-rail-workspace="Assemble">
       <div className="model-commands" role="group" aria-label="Assemble commands">
@@ -118,6 +119,18 @@ function AssembleCommandRail({ command, panels, assembleActions, openPalette }: 
         >
           <Icon name="cad-bom" small /><span>BOM</span>
         </ToolIconButton>
+        {domainPacks && (
+          <ToolIconButton
+            state={jointsActive ? 'on' : 'idle'}
+            className="model-command justify-start px-2"
+            aria-label="Joints and kinematics"
+            data-tip="Joints & Kinematics"
+            data-tip-desc="Toggle assembly joints, URDF/MJCF tree, and kinematics inspector"
+            onClick={() => domainPacks.toggle('robotics')}
+          >
+            <Icon name="settings" small /><span>Joints</span>
+          </ToolIconButton>
+        )}
       </div>
       {openPalette && (
         <div className="model-command-groups">
@@ -374,34 +387,94 @@ function DesignCommandRail({ command, panels, sketchWorkspace, domainPacks, open
 export function ModelTools({ workspace = 'Design', sketch, setSketch, onSelectSketchTool, onToggleConstruction, clearSketchProfile, command, panels, sketchWorkspace, domainPacks, openPalette, assembleActions, referenceCanvases }: ModelToolsProps) {
   if (!sketch) {
     if (workspace === 'Assemble') {
-      return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} openPalette={openPalette} />;
+      return <AssembleCommandRail command={command} panels={panels} assembleActions={assembleActions} domainPacks={domainPacks} openPalette={openPalette} />;
     }
     if (workspace === 'Manufacture') {
       return <ManufactureCommandRail command={command} openPalette={openPalette} />;
     }
     return <DesignCommandRail command={command} panels={panels} sketchWorkspace={sketchWorkspace} domainPacks={domainPacks} openPalette={openPalette} referenceCanvases={referenceCanvases} />;
   }
-  return <>
-    {TOOLS.map(t => (
-      <ToolIconButton key={t.tool} state={sketch.tool === t.tool ? 'on' : 'idle'} data-tip={t.label} data-tip-key={t.key} data-tip-desc={t.hint} data-tip-focus aria-label={t.label} aria-pressed={sketch.tool === t.tool}
-        onClick={() => (onSelectSketchTool ? onSelectSketchTool(t.tool) : setSketch(s => s && switchTool(s, t.tool)))}><Icon name={t.icon} /></ToolIconButton>))}
-    <div className="sep" />
-    <ToolIconButton state={sketch.construct ? 'on' : 'idle'} data-tip="Construction" data-tip-focus aria-pressed={!!sketch.construct} data-tip-key="X" data-tip-desc="Draw references: dashed shapes to snap to, not part of the profile" aria-label="Construction"
-      onClick={() => (onToggleConstruction ? onToggleConstruction() : setSketch(s => s && { ...s, construct: !s.construct }))}><Icon name="cad-sk-construction" /></ToolIconButton>
-    {(sketch.done ?? []).some(d => d.construction) && <ToolIconButton state={sketch.hideConstruction ? 'on' : 'idle'} data-tip={sketch.hideConstruction ? 'Show construction' : 'Hide construction'} data-tip-desc="Hidden reference shapes stay with the sketch. They are excluded from snapping and Trim." aria-label={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
-      onClick={() => setSketch(s => s && { ...s, hideConstruction: !s.hideConstruction })}><Icon name={sketch.hideConstruction ? 'visibility_off' : 'visibility'} /></ToolIconButton>}
-    <ToolIconButton data-tip="Clear profile" data-tip-desc="Remove every shape drawn in this sketch" aria-label="Clear profile" onClick={clearSketchProfile}><Icon name="ink_eraser" /></ToolIconButton>
-    <div className="sep" />
-    {SKETCH_LAUNCH_FEATURES.map(cmd => (
+  const toolById = new Map(TOOLS.map(t => [t.tool, t]));
+  const renderSketchTool = (toolId: SketchTool) => {
+    const t = toolById.get(toolId);
+    if (!t) return null;
+    return (
       <ToolIconButton
-        key={cmd.id}
-        data-tip={`${cmd.label} (finishes sketch)`}
-        data-tip-desc="Auto-finish this sketch and start tool"
-        aria-label={cmd.label}
-        onClick={() => command.startTool(cmd)}
+        key={t.tool}
+        state={sketch.tool === t.tool ? 'on' : 'idle'}
+        data-tip={t.label}
+        data-tip-key={t.key}
+        data-tip-desc={t.hint}
+        data-tip-focus
+        aria-label={t.label}
+        aria-pressed={sketch.tool === t.tool}
+        onClick={() => (onSelectSketchTool ? onSelectSketchTool(t.tool) : setSketch(s => s && switchTool(s, t.tool)))}
       >
-        <Icon name={commandIconName(cmd.id, cmd.icon)} />
+        <Icon name={t.icon} />
       </ToolIconButton>
-    ))}
-  </>;
+    );
+  };
+  return (
+    <div className="sketch-tool-palette" data-sketch-palette="categorized">
+      {SKETCH_TOOL_GROUPS.map(group => (
+        <div key={group.id} className="sketch-tool-group" role="group" aria-label={group.label}>
+          <div className="sketch-tool-group-label">{group.label}</div>
+          <div className="sketch-tool-grid">
+            {group.tools.map(renderSketchTool)}
+            {group.id === 'modify' && (
+              <>
+                <ToolIconButton
+                  state={sketch.construct ? 'on' : 'idle'}
+                  data-tip="Construction"
+                  data-tip-focus
+                  aria-pressed={!!sketch.construct}
+                  data-tip-key="X"
+                  data-tip-desc="Draw references: dashed shapes to snap to, not part of the profile"
+                  aria-label="Construction"
+                  onClick={() => (onToggleConstruction ? onToggleConstruction() : setSketch(s => s && { ...s, construct: !s.construct }))}
+                >
+                  <Icon name="cad-sk-construction" />
+                </ToolIconButton>
+                {(sketch.done ?? []).some(d => d.construction) && (
+                  <ToolIconButton
+                    state={sketch.hideConstruction ? 'on' : 'idle'}
+                    data-tip={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
+                    data-tip-desc="Hidden reference shapes stay with the sketch. They are excluded from snapping and Trim."
+                    aria-label={sketch.hideConstruction ? 'Show construction' : 'Hide construction'}
+                    onClick={() => setSketch(s => s && { ...s, hideConstruction: !s.hideConstruction })}
+                  >
+                    <Icon name={sketch.hideConstruction ? 'visibility_off' : 'visibility'} />
+                  </ToolIconButton>
+                )}
+                <ToolIconButton
+                  data-tip="Clear profile"
+                  data-tip-desc="Remove every shape drawn in this sketch"
+                  aria-label="Clear profile"
+                  onClick={clearSketchProfile}
+                >
+                  <Icon name="ink_eraser" />
+                </ToolIconButton>
+              </>
+            )}
+          </div>
+        </div>
+      ))}
+      <div className="sketch-tool-group" role="group" aria-label="Create 3D">
+        <div className="sketch-tool-group-label">Create</div>
+        <div className="sketch-tool-grid">
+          {SKETCH_LAUNCH_FEATURES.map(cmd => (
+            <ToolIconButton
+              key={cmd.id}
+              data-tip={`${cmd.label} (finishes sketch)`}
+              data-tip-desc="Auto-finish this sketch and start tool"
+              aria-label={cmd.label}
+              onClick={() => command.startTool(cmd)}
+            >
+              <Icon name={commandIconName(cmd.id, cmd.icon)} />
+            </ToolIconButton>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }

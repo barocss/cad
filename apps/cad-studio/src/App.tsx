@@ -446,7 +446,7 @@ function StudioShell() {
         '--strip-w': '0px',
         '--dock-strip-w': dockEdge + 'px',
         '--chat-col-w': '0px',
-        '--rail-w': sketch || rendering || drawing ? '44px' : '116px',
+        '--rail-w': sketch ? '88px' : rendering || drawing ? '44px' : '116px',
       } as CSSProperties}
     >
       <Profiler id="topbar" onRender={onBlockRender}>
@@ -513,7 +513,7 @@ function StudioShell() {
         {viewportElement}
         <TooltipLayer />
         <Profiler id="toolbar" onRender={onBlockRender}>
-          <nav className={'card toolbar' + (sketch ? '' : ' model-toolbar')} aria-label="Tools" hidden={rendering || drawing}>
+          <nav className={'card toolbar' + (sketch ? ' sketch-toolbar' : ' model-toolbar')} aria-label="Tools" hidden={rendering || drawing}>
             <ModelTools
               workspace={workspace}
               sketch={sketch}
