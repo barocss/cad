@@ -1517,8 +1517,6 @@ export {
   generateFitTestCoupon,
   computeSleeveMatingFingerprint,
   extractSleeveFitCoupons,
-  buildSleeveCouponBrep,
-  measureSleeveCouponBrep,
   recordPhysicalFitTest,
   evaluatePhysicalFitStatus,
   proposeApplyFitDiameter,
@@ -1539,6 +1537,10 @@ export {
   type MeasuredSleeveCoupon,
   type CouponSavingsComparison,
 } from './document/fit-coupon.js';
+export {
+  buildSleeveCouponBrep,
+  measureSleeveCouponBrep,
+} from './part/fit-coupon-brep.js';
 
 export {
   qualifyHingeCableAcrossPoses,
