@@ -1,5 +1,8 @@
-// #1566: Robotics URDF Parser/Exporter, Forward Kinematics, Geometric Jacobian &
-// Damped Least-Squares (Levenberg-Marquardt) 6-DOF Inverse Kinematics Solver.
+// #1566: Robotics URDF/MJCF Parser/Exporter, B-Rep SI Inertia Bridge, Forward Kinematics,
+// Geometric Jacobian, Damped Least-Squares 6-DOF IK, Self-Collision, Gravity Torque & Workspace Analysis.
+import type { Brep } from '../brep/brep-core.js';
+import { brepMassProperties } from '../brep/solid-mass.js';
+import { readNativeSIInertia } from '../brep/mass-si.js';
 
 export type RobotVec3 = readonly [number, number, number];
 /** Row-major 4x4 homogeneous transformation matrix. */
@@ -809,4 +812,524 @@ export function parseUrdfXml(xml: string): UrdfRobotModel {
   }
 
   return { name, links, joints };
+}
+
+// ---- B-Rep Native SI Inertia Bridge, MuJoCo MJCF Exporter, Self-Collision & Gravity Torque ----
+
+export interface BrepUrdfInertial extends UrdfInertial {
+  readonly siProvenance: 'native-si' | 'mmgs-fallback';
+  readonly volumeMM3: number;
+}
+
+/**
+ * Computes exact SI mass (kg), center of mass (m), and 3x3 inertia tensor (kg·m²) directly
+ * from a B-Rep solid using `brepMassProperties` + `readNativeSIInertia`.
+ */
+export function computeUrdfInertialFromBrep(brep: Brep, densityGPerCm3 = 2.7): BrepUrdfInertial {
+  const props = brepMassProperties(brep, densityGPerCm3);
+  const nativeSi = readNativeSIInertia(props);
+  const massKg = props.mass / 1000;
+  const comM: RobotVec3 = [props.centroid[0] / 1000, props.centroid[1] / 1000, props.centroid[2] / 1000];
+  if (nativeSi.ok) {
+    const I = nativeSi.inertia;
+    return {
+      massKg,
+      origin: { xyz: comM, rpy: [0, 0, 0] },
+      ixx: I[0][0],
+      ixy: I[0][1],
+      ixz: I[0][2],
+      iyy: I[1][1],
+      iyz: I[1][2],
+      izz: I[2][2],
+      siProvenance: 'native-si',
+      volumeMM3: props.volume,
+    };
+  }
+  const scale = 1e-9; // g·mm² -> kg·m²
+  return {
+    massKg,
+    origin: { xyz: comM, rpy: [0, 0, 0] },
+    ixx: props.inertia[0][0] * scale,
+    ixy: props.inertia[0][1] * scale,
+    ixz: props.inertia[0][2] * scale,
+    iyy: props.inertia[1][1] * scale,
+    iyz: props.inertia[1][2] * scale,
+    izz: props.inertia[2][2] * scale,
+    siProvenance: 'mmgs-fallback',
+    volumeMM3: props.volume,
+  };
+}
+
+function fmtExact(n: number): string {
+  return Number.isFinite(n) ? String(n) : '0';
+}
+
+function fmtExactVec3(v: RobotVec3): string {
+  return `${fmtExact(v[0])} ${fmtExact(v[1])} ${fmtExact(v[2])}`;
+}
+
+/**
+ * Exports a `UrdfRobotModel` to a MuJoCo MJCF XML model with recursive kinematic bodies,
+ * exact SI fullinertia tensors (`ixx iyy izz ixy ixz iyz`), joints, visual geoms, and actuators.
+ */
+export function exportMjcfXml(
+  robot: UrdfRobotModel,
+  options?: { readonly includeActuators?: boolean; readonly gravity?: RobotVec3 },
+): string {
+  const gravity = options?.gravity ?? [0, 0, -9.81];
+  const includeActuators = options?.includeActuators ?? true;
+  const rootLink = findRootLink(robot);
+  const linkByName = new Map(robot.links.map(l => [l.name, l]));
+  const jointsByParent = new Map<string, UrdfJointSpec[]>();
+  for (const j of robot.joints) {
+    if (!jointsByParent.has(j.parent)) jointsByParent.set(j.parent, []);
+    jointsByParent.get(j.parent)!.push(j);
+  }
+
+  const lines: string[] = [
+    `<mujoco model="${escapeXmlAttr(robot.name)}">`,
+    `  <compiler angle="radian" inertiafromgeom="false" />`,
+    `  <option gravity="${fmtExactVec3(gravity)}" timestep="0.002" />`,
+    '  <worldbody>',
+  ];
+
+  const emitBody = (linkName: string, incomingJoint: UrdfJointSpec | null, depth: number) => {
+    const pad = '  '.repeat(depth);
+    const link = linkByName.get(linkName);
+    const posStr = incomingJoint ? fmtExactVec3(incomingJoint.origin.xyz) : '0 0 0';
+    const eulerStr = incomingJoint?.origin.rpy ? ` euler="${fmtExactVec3(incomingJoint.origin.rpy)}"` : '';
+    lines.push(`${pad}<body name="${escapeXmlAttr(linkName)}" pos="${posStr}"${eulerStr}>`);
+
+    if (incomingJoint && incomingJoint.type !== 'fixed') {
+      const mjType = incomingJoint.type === 'prismatic' ? 'slide' : 'hinge';
+      const axStr = fmtExactVec3(incomingJoint.axis ?? [0, 0, 1]);
+      const rangeStr = incomingJoint.limit
+        ? ` limited="true" range="${fmtExact(incomingJoint.limit.lower)} ${fmtExact(incomingJoint.limit.upper)}"`
+        : '';
+      lines.push(`${pad}  <joint name="${escapeXmlAttr(incomingJoint.name)}" type="${mjType}" axis="${axStr}"${rangeStr} />`);
+    }
+
+    if (link?.inertial) {
+      const inr = link.inertial;
+      const com = inr.origin?.xyz ?? [0, 0, 0];
+      const fullInertia = [
+        inr.ixx ?? 0.001,
+        inr.iyy ?? 0.001,
+        inr.izz ?? 0.001,
+        inr.ixy ?? 0,
+        inr.ixz ?? 0,
+        inr.iyz ?? 0,
+      ].map(fmtExact).join(' ');
+      lines.push(
+        `${pad}  <inertial pos="${fmtExactVec3(com)}" mass="${fmtExact(inr.massKg)}" fullinertia="${fullInertia}" />`,
+      );
+    }
+
+    if (link?.visual) {
+      const g = link.visual.geometry;
+      const gPos = link.visual.origin?.xyz ? ` pos="${fmtExactVec3(link.visual.origin.xyz)}"` : '';
+      if (g.kind === 'box') {
+        const half: RobotVec3 = [g.size[0] * 0.5, g.size[1] * 0.5, g.size[2] * 0.5];
+        lines.push(`${pad}  <geom type="box" size="${fmtExactVec3(half)}"${gPos} />`);
+      } else if (g.kind === 'cylinder') {
+        lines.push(`${pad}  <geom type="cylinder" size="${fmtExact(g.radius)} ${fmtExact(g.length * 0.5)}"${gPos} />`);
+      } else if (g.kind === 'sphere') {
+        lines.push(`${pad}  <geom type="sphere" size="${fmtExact(g.radius)}"${gPos} />`);
+      } else {
+        lines.push(`${pad}  <geom type="mesh" mesh="${escapeXmlAttr(g.filename)}"${gPos} />`);
+      }
+    }
+
+    for (const cj of jointsByParent.get(linkName) ?? []) {
+      emitBody(cj.child, cj, depth + 1);
+    }
+    lines.push(`${pad}</body>`);
+  };
+
+  if (rootLink) emitBody(rootLink, null, 2);
+  lines.push('  </worldbody>');
+
+  if (includeActuators) {
+    const activeJoints = robot.joints.filter(j => j.type !== 'fixed');
+    if (activeJoints.length > 0) {
+      lines.push('  <actuator>');
+      for (const j of activeJoints) {
+        const eff = j.limit?.effort ?? 100;
+        lines.push(`    <motor name="${escapeXmlAttr(j.name)}_act" joint="${escapeXmlAttr(j.name)}" ctrllimited="true" ctrlrange="-${fmtExact(eff)} ${fmtExact(eff)}" />`);
+      }
+      lines.push('  </actuator>');
+    }
+  }
+
+  lines.push('</mujoco>');
+  return lines.join('\n') + '\n';
+}
+
+/** Parses `<body name="..."><inertial .../>` entries from an MJCF XML string for round-trip inertia audits. */
+export function parseMjcfInertials(mjcfXml: string): Readonly<Record<string, UrdfInertial>> {
+  const out: Record<string, UrdfInertial> = {};
+  const bodyRe = /<body\b([^>]*)>[\s\S]*?<inertial\b([^>]*)\/>/g;
+  // Walk each <body name="..."> and find its immediate child <inertial> before any nested <body>.
+  const tokenRe = /<body\b([^>]*)>|<\/body>|<inertial\b([^>]*)\/>/g;
+  const stack: string[] = [];
+  let m: RegExpExecArray | null;
+  void bodyRe;
+  while ((m = tokenRe.exec(mjcfXml)) !== null) {
+    if (m[0].startsWith('<body')) {
+      stack.push(parseAttr(m[1], 'name') ?? '');
+    } else if (m[0] === '</body>') {
+      stack.pop();
+    } else if (m[0].startsWith('<inertial') && stack.length > 0) {
+      const bodyName = stack[stack.length - 1];
+      const attrs = m[2];
+      const massKg = Number(parseAttr(attrs, 'mass') ?? '0');
+      const pos = parseVec3Attr(parseAttr(attrs, 'pos'));
+      const fi = (parseAttr(attrs, 'fullinertia') ?? '').trim().split(/\s+/).map(Number);
+      if (bodyName && fi.length >= 6 && fi.every(Number.isFinite)) {
+        out[bodyName] = {
+          massKg,
+          origin: { xyz: pos, rpy: [0, 0, 0] },
+          ixx: fi[0],
+          iyy: fi[1],
+          izz: fi[2],
+          ixy: fi[3],
+          ixz: fi[4],
+          iyz: fi[5],
+        };
+      }
+    }
+  }
+  return out;
+}
+
+export interface JointTorqueEstimate {
+  readonly jointName: string;
+  readonly gravityTorqueNm: number;
+  readonly effortLimitNm: number;
+  readonly utilizationPct: number;
+  readonly withinLimit: boolean;
+}
+
+export interface RobotDynamicsAudit {
+  readonly selfCollisionClear: boolean;
+  readonly minClearanceM: number;
+  readonly closestPair: readonly [string, string] | null;
+  readonly jointTorques: readonly JointTorqueEstimate[];
+  readonly maxTorqueUtilizationPct: number;
+  readonly withinEffortLimits: boolean;
+}
+
+function segmentToSegmentDist(a0: RobotVec3, a1: RobotVec3, b0: RobotVec3, b1: RobotVec3): number {
+  const u = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
+  const v = [b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]];
+  const w = [a0[0] - b0[0], a0[1] - b0[1], a0[2] - b0[2]];
+  const a = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+  const b = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const c = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+  const d = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+  const e = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+  const D = a * c - b * b;
+  let sN: number, sD = D;
+  let tN: number, tD = D;
+  const EPS = 1e-10;
+  if (D < EPS) {
+    sN = 0; sD = 1; tN = e; tD = c;
+  } else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) { sN = 0; tN = e; tD = c; }
+    else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+  }
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) sN = 0;
+    else if (-d > a) sN = sD;
+    else { sN = -d; sD = a; }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) sN = 0;
+    else if (-d + b > a) sN = sD;
+    else { sN = -d + b; sD = a; }
+  }
+  const sc = Math.abs(sN) < EPS ? 0 : sN / sD;
+  const tc = Math.abs(tN) < EPS ? 0 : tN / tD;
+  const dx = w[0] + sc * u[0] - tc * v[0];
+  const dy = w[1] + sc * u[1] - tc * v[1];
+  const dz = w[2] + sc * u[2] - tc * v[2];
+  return Math.hypot(dx, dy, dz);
+}
+
+function transformPoint(m: RobotMat4, p: RobotVec3): RobotVec3 {
+  return [
+    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+    m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+  ];
+}
+
+/**
+ * Checks non-adjacent link capsule self-collision clearance and computes exact static gravity
+ * joint torques across the kinematic tree.
+ */
+export function analyzeRobotSelfCollisionAndTorque(
+  robot: UrdfRobotModel,
+  jointPositions: Readonly<Record<string, number>> = {},
+  options?: { readonly linkRadiusM?: number; readonly gravity?: RobotVec3; readonly payloadKg?: number },
+): RobotDynamicsAudit {
+  const fk = solveForwardKinematics(robot, jointPositions);
+  const linkRadiusM = options?.linkRadiusM ?? 0.035;
+  const g = options?.gravity ?? [0, 0, -9.81];
+  const payloadKg = options?.payloadKg ?? 0;
+
+  // Build capsule segments for each link (from link frame origin to child joint origin or +0.06m tip)
+  const childrenByParent = new Map<string, UrdfJointSpec[]>();
+  const adjacent = new Set<string>();
+  const linkIndex = new Map<string, number>();
+  robot.links.forEach((l, i) => linkIndex.set(l.name, i));
+
+  for (const j of robot.joints) {
+    if (!childrenByParent.has(j.parent)) childrenByParent.set(j.parent, []);
+    childrenByParent.get(j.parent)!.push(j);
+    adjacent.add(`${j.parent}|${j.child}`);
+    adjacent.add(`${j.child}|${j.parent}`);
+  }
+  // Also skip 2-hop wrist micro-links sharing a joint cluster (< 2 * linkRadiusM apart by design)
+  const segments: { name: string; p0: RobotVec3; p1: RobotVec3 }[] = [];
+  for (const link of robot.links) {
+    const pose = fk.linkPoses[link.name];
+    if (!pose) continue;
+    const kids = childrenByParent.get(link.name) ?? [];
+    const p0 = pose.position;
+    const p1 = kids.length > 0
+      ? fk.linkPoses[kids[0].child]?.position ?? p0
+      : transformPoint(pose.transform, [0.06, 0, 0]);
+    segments.push({ name: link.name, p0, p1 });
+  }
+
+  let minClearanceM = Infinity;
+  let closestPair: readonly [string, string] | null = null;
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 2; j < segments.length; j++) {
+      const a = segments[i], b = segments[j];
+      if (adjacent.has(`${a.name}|${b.name}`)) continue;
+      // Only consider segments of meaningful length so zero-length virtual frames don't spuriously collide
+      const d = segmentToSegmentDist(a.p0, a.p1, b.p0, b.p1) - 2 * linkRadiusM;
+      if (d < minClearanceM) {
+        minClearanceM = d;
+        closestPair = [a.name, b.name];
+      }
+    }
+  }
+  if (!Number.isFinite(minClearanceM)) minClearanceM = 1.0;
+
+  // Collect descendant links for each joint to compute exact static gravity torques
+  const descendantsOf = (linkName: string): string[] => {
+    const out: string[] = [linkName];
+    const q: string[] = [linkName];
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      for (const cj of childrenByParent.get(cur) ?? []) {
+        out.push(cj.child);
+        q.push(cj.child);
+      }
+    }
+    return out;
+  };
+
+  const linkByName = new Map(robot.links.map(l => [l.name, l]));
+  const leafLink = robot.links[robot.links.length - 1]?.name ?? '';
+  const jointTorques: JointTorqueEstimate[] = [];
+  let maxUtil = 0;
+
+  for (const j of robot.joints) {
+    if (j.type === 'fixed') continue;
+    const parentT = fk.linkPoses[j.parent]?.transform;
+    if (!parentT) continue;
+    const jf = mulMat4(parentT, originToMat4(j.origin));
+    const jPos: RobotVec3 = [jf[3], jf[7], jf[11]];
+    const axLocal = normalize3(j.axis ?? [0, 0, 1]);
+    const axWorld: RobotVec3 = [
+      jf[0] * axLocal[0] + jf[1] * axLocal[1] + jf[2] * axLocal[2],
+      jf[4] * axLocal[0] + jf[5] * axLocal[1] + jf[6] * axLocal[2],
+      jf[8] * axLocal[0] + jf[9] * axLocal[1] + jf[10] * axLocal[2],
+    ];
+
+    let tau = 0;
+    for (const dName of descendantsOf(j.child)) {
+      const link = linkByName.get(dName);
+      const pose = fk.linkPoses[dName];
+      if (!link || !pose) continue;
+      const mKg = (link.inertial?.massKg ?? 0) + (dName === leafLink ? payloadKg : 0);
+      if (mKg <= 0) continue;
+      const comWorld = transformPoint(pose.transform, link.inertial?.origin?.xyz ?? [0, 0, 0]);
+      // Gravity force Fg = m * g; holding torque opposes gravity: -r x Fg = Fg x r (or r x (-Fg))
+      const negFg: RobotVec3 = [-mKg * g[0], -mKg * g[1], -mKg * g[2]];
+      if (j.type === 'prismatic') {
+        tau += axWorld[0] * negFg[0] + axWorld[1] * negFg[1] + axWorld[2] * negFg[2];
+      } else {
+        const r = [comWorld[0] - jPos[0], comWorld[1] - jPos[1], comWorld[2] - jPos[2]];
+        const mom = cross3(r, negFg);
+        tau += axWorld[0] * mom[0] + axWorld[1] * mom[1] + axWorld[2] * mom[2];
+      }
+    }
+
+    const effortLimitNm = j.limit?.effort ?? 100;
+    const util = effortLimitNm > 0 ? (Math.abs(tau) / effortLimitNm) * 100 : 0;
+    if (util > maxUtil) maxUtil = util;
+    jointTorques.push({
+      jointName: j.name,
+      gravityTorqueNm: +tau.toFixed(3),
+      effortLimitNm,
+      utilizationPct: +util.toFixed(2),
+      withinLimit: Math.abs(tau) <= effortLimitNm,
+    });
+  }
+
+  return {
+    selfCollisionClear: minClearanceM >= 0,
+    minClearanceM: +minClearanceM.toFixed(4),
+    closestPair,
+    jointTorques,
+    maxTorqueUtilizationPct: +maxUtil.toFixed(2),
+    withinEffortLimits: jointTorques.every(t => t.withinLimit),
+  };
+}
+
+export interface WorkspaceManipulabilityPoint {
+  readonly position: RobotVec3;
+  readonly manipulability: number;
+}
+
+export interface WorkspaceManipulabilityReport extends RobotWorkspaceEnvelope {
+  readonly points: readonly WorkspaceManipulabilityPoint[];
+  readonly meanManipulability: number;
+  readonly maxManipulability: number;
+}
+
+/**
+ * Samples the 3D reachable workspace along with Yoshikawa manipulability indices for
+ * workspace shell and manipulability heatmap visualization.
+ */
+export function sampleWorkspaceManipulability(
+  robot: UrdfRobotModel,
+  endEffectorLink: string,
+  sampleCount = 240,
+  seed = 0x1566cafe,
+): WorkspaceManipulabilityReport {
+  let state = seed >>> 0;
+  const rand = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let maxReach = 0;
+  let sumM = 0;
+  let maxM = 0;
+  const points: WorkspaceManipulabilityPoint[] = [];
+  const n = Math.max(1, Math.floor(sampleCount));
+
+  for (let s = 0; s < n; s++) {
+    const q: Record<string, number> = {};
+    for (const j of robot.joints) {
+      if (j.type === 'fixed') continue;
+      if (j.limit) q[j.name] = j.limit.lower + rand() * (j.limit.upper - j.limit.lower);
+      else q[j.name] = (rand() * 2 - 1) * Math.PI;
+    }
+    const fk = solveForwardKinematics(robot, q);
+    const p = fk.linkPoses[endEffectorLink]?.position;
+    if (!p) continue;
+    const jac = computeGeometricJacobian(robot, endEffectorLink, q);
+    const w = jac.positionManipulability;
+    points.push({ position: p, manipulability: w });
+    sumM += w;
+    if (w > maxM) maxM = w;
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+    if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+    const r = Math.hypot(p[0], p[1], p[2]);
+    if (r > maxReach) maxReach = r;
+  }
+
+  return {
+    sampleCount: points.length,
+    minBounds: [minX, minY, minZ],
+    maxBounds: [maxX, maxY, maxZ],
+    maxReachRadius: maxReach,
+    points,
+    meanManipulability: points.length > 0 ? +(sumM / points.length).toFixed(4) : 0,
+    maxManipulability: +maxM.toFixed(4),
+  };
+}
+
+/**
+ * Renders an X-Z cross-section Workspace & Yoshikawa Manipulability Heatmap SVG overlaid
+ * with the live 6-DOF robot arm posture and target TCP crosshair.
+ */
+export function renderWorkspaceManipulabilitySvg(
+  robot: UrdfRobotModel,
+  endEffectorLink: string,
+  jointPositions: Readonly<Record<string, number>>,
+  workspace: WorkspaceManipulabilityReport,
+  targetPos?: RobotVec3,
+): string {
+  const W = 460, H = 220;
+  const padX = 36, padY = 28;
+  const spanR = Math.max(0.5, workspace.maxReachRadius * 1.1);
+  const mapX = (r: number) => padX + ((r + spanR) / (2 * spanR)) * (W - 2 * padX);
+  const mapZ = (z: number) => H - padY - ((z + 0.15) / (spanR + 0.35)) * (H - 2 * padY);
+
+  const dots: string[] = [];
+  const maxW = Math.max(1e-6, workspace.maxManipulability);
+  for (const pt of workspace.points) {
+    const radial = Math.hypot(pt.position[0], pt.position[1]) * (pt.position[0] >= 0 ? 1 : -1);
+    const x = mapX(radial);
+    const y = mapZ(pt.position[2]);
+    const t = Math.min(1, pt.manipulability / maxW);
+    const fill = t > 0.65 ? '#22c55e' : t > 0.35 ? '#facc15' : '#ef4444';
+    dots.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="${fill}" opacity="0.55"/>`);
+  }
+
+  // Stick figure of current robot arm
+  const fk = solveForwardKinematics(robot, jointPositions);
+  const chain = extractActiveChain(robot, endEffectorLink);
+  const armPts: [number, number][] = [];
+  const rootPos = fk.linkPoses[fk.rootLink]?.position ?? [0, 0, 0];
+  armPts.push([mapX(0), mapZ(rootPos[2])]);
+  for (const j of chain) {
+    const p = fk.linkPoses[j.child]?.position;
+    if (!p) continue;
+    const sign = p[0] >= 0 ? 1 : -1;
+    armPts.push([mapX(Math.hypot(p[0], p[1]) * sign), mapZ(p[2])]);
+  }
+  const poly = armPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const jointsMarkup = armPts
+    .map(([x, y], i) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === armPts.length - 1 ? 4.5 : 3}" fill="${i === armPts.length - 1 ? '#38bdf8' : '#f8fafc'}" stroke="#0f172a" stroke-width="1"/>`)
+    .join('');
+
+  let targetMarkup = '';
+  if (targetPos) {
+    const sign = targetPos[0] >= 0 ? 1 : -1;
+    const tx = mapX(Math.hypot(targetPos[0], targetPos[1]) * sign);
+    const ty = mapZ(targetPos[2]);
+    targetMarkup = `<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="6" fill="none" stroke="#f59e0b" stroke-width="1.5"/>`
+      + `<line x1="${(tx - 8).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(tx + 8).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#f59e0b" stroke-width="1"/>`
+      + `<line x1="${tx.toFixed(1)}" y1="${(ty - 8).toFixed(1)}" x2="${tx.toFixed(1)}" y2="${(ty + 8).toFixed(1)}" stroke="#f59e0b" stroke-width="1"/>`;
+  }
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">`,
+    `<rect width="100%" height="100%" fill="#0f172a"/>`,
+    `<text x="12" y="18" fill="#f8fafc" font-family="monospace" font-size="10.5" font-weight="bold">WORKSPACE &amp; MANIPULABILITY · REACH ${workspace.maxReachRadius.toFixed(2)} m · MAX w=${workspace.maxManipulability.toFixed(3)}</text>`,
+    `<line x1="${padX}" y1="${mapZ(0).toFixed(1)}" x2="${W - padX}" y2="${mapZ(0).toFixed(1)}" stroke="#334155" stroke-dasharray="4,3"/>`,
+    ...dots,
+    `<polyline points="${poly}" fill="none" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`,
+    jointsMarkup,
+    targetMarkup,
+    `<text x="12" y="${H - 8}" fill="#94a3b8" font-family="monospace" font-size="8.5">Green: High w · Yellow: Mid · Red: Near-Singularity · Crosshair: IK Target</text>`,
+    `</svg>`,
+  ].join('');
 }

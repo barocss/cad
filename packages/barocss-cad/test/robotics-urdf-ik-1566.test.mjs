@@ -8,6 +8,13 @@ import {
   sampleWorkspaceEnvelope,
   exportUrdfXml,
   parseUrdfXml,
+  computeUrdfInertialFromBrep,
+  exportMjcfXml,
+  parseMjcfInertials,
+  analyzeRobotSelfCollisionAndTorque,
+  sampleWorkspaceManipulability,
+  renderWorkspaceManipulabilitySvg,
+  extrudeProfileWithHoles,
 } from '../dist/index.js';
 
 /** Builds a classic 6-DOF articulated industrial robot arm (base + 6 revolute joints + tcp). */
@@ -157,4 +164,75 @@ test('#1566 exact half-turn tries the equivalent direction when the joint limit 
   }, { orientationTolRad: 1e-6 });
   assert.ok(solved.converged);
   assert.ok(Math.abs(solved.jointPositions.turn + Math.PI) <= 1e-6);
+});
+
+test('#1566 B-Rep native SI inertia -> URDF & MuJoCo MJCF round-trip preserves mass & inertia tensor (< 1e-6)', () => {
+  const linkBox = extrudeProfileWithHoles({
+    id: 'upper_arm',
+    outer: [
+      { kind: 'line', start: [0, -35] },
+      { kind: 'line', start: [400, -35] },
+      { kind: 'line', start: [400, 35] },
+      { kind: 'line', start: [0, 35] },
+    ],
+    from: -30,
+    height: 60,
+  });
+  const inr = computeUrdfInertialFromBrep(linkBox, 2.7);
+  assert.equal(inr.siProvenance, 'native-si');
+  // Analytical box mass: 0.4 * 0.07 * 0.06 m^3 * 2700 kg/m^3 = 4.536 kg
+  assert.ok(Math.abs(inr.massKg - 4.536) < 1e-6, `massKg=${inr.massKg}`);
+  assert.ok(Math.abs((inr.origin?.xyz[0] ?? 0) - 0.2) < 1e-6);
+
+  const arm = make6DofArm();
+  const brepArm = {
+    ...arm,
+    links: arm.links.map((l, idx) => (idx === 2 ? { ...l, inertial: inr } : l)),
+  };
+  const urdfXml = exportUrdfXml(brepArm);
+  const parsedUrdf = parseUrdfXml(urdfXml);
+  const uInr = parsedUrdf.links[2].inertial;
+  assert.ok(uInr);
+  assert.ok(Math.abs(uInr.massKg - inr.massKg) < 1e-9);
+  assert.ok(Math.abs((uInr.ixx ?? 0) - (inr.ixx ?? 0)) < 1e-9);
+  assert.ok(Math.abs((uInr.iyy ?? 0) - (inr.iyy ?? 0)) < 1e-9);
+  assert.ok(Math.abs((uInr.izz ?? 0) - (inr.izz ?? 0)) < 1e-9);
+
+  const mjcfXml = exportMjcfXml(brepArm);
+  assert.ok(mjcfXml.includes('<mujoco model="barocss_6dof_arm">'));
+  assert.ok(mjcfXml.includes('<actuator>'));
+  const mjInertials = parseMjcfInertials(mjcfXml);
+  const mInr = mjInertials.link2;
+  assert.ok(mInr);
+  assert.ok(Math.abs(mInr.massKg - inr.massKg) < 1e-9);
+  assert.ok(Math.abs((mInr.ixx ?? 0) - (inr.ixx ?? 0)) < 1e-9);
+  assert.ok(Math.abs((mInr.iyy ?? 0) - (inr.iyy ?? 0)) < 1e-9);
+  assert.ok(Math.abs((mInr.izz ?? 0) - (inr.izz ?? 0)) < 1e-9);
+});
+
+test('#1566 self-collision clearance, gravity joint torque, and workspace manipulability heatmap SVG', () => {
+  const arm = make6DofArm();
+  const clearPose = { j1: 0.3, j2: -0.4, j3: 0.6, j4: 0.1, j5: -0.3, j6: 0 };
+  const clearAudit = analyzeRobotSelfCollisionAndTorque(arm, clearPose, { payloadKg: 2.0 });
+  assert.equal(clearAudit.selfCollisionClear, true);
+  assert.ok(clearAudit.minClearanceM > 0.005, `minClearanceM=${clearAudit.minClearanceM}`);
+  assert.equal(clearAudit.withinEffortLimits, true);
+  const j2Torque = Math.abs(clearAudit.jointTorques.find(t => t.jointName === 'j2')?.gravityTorqueNm ?? 0);
+  const j5Torque = Math.abs(clearAudit.jointTorques.find(t => t.jointName === 'j5')?.gravityTorqueNm ?? 0);
+  assert.ok(j2Torque > j5Torque && j2Torque > 5, `expected shoulder torque (${j2Torque}) > wrist (${j5Torque})`);
+
+  // Negative control: arm folded back onto itself -> self-collision detected
+  const foldedAudit = analyzeRobotSelfCollisionAndTorque(
+    arm,
+    { j1: 0, j2: 0.0, j3: 3.12, j4: 0, j5: 0, j6: 0 },
+    { linkRadiusM: 0.045 },
+  );
+  assert.equal(foldedAudit.selfCollisionClear, false);
+  assert.ok(foldedAudit.minClearanceM < 0);
+
+  const ws = sampleWorkspaceManipulability(arm, 'tcp', 120, 1566);
+  assert.equal(ws.sampleCount, 120);
+  assert.ok(ws.maxManipulability > 0);
+  const svg = renderWorkspaceManipulabilitySvg(arm, 'tcp', clearPose, ws, [0.55, 0.2, 0.45]);
+  assert.ok(svg.includes('<svg') && svg.includes('WORKSPACE &amp; MANIPULABILITY'));
 });

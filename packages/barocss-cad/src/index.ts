@@ -1127,6 +1127,17 @@ export {
   type RobotIkOptions,
   type RobotIkResult,
   type RobotWorkspaceEnvelope,
+  computeUrdfInertialFromBrep,
+  exportMjcfXml,
+  parseMjcfInertials,
+  analyzeRobotSelfCollisionAndTorque,
+  sampleWorkspaceManipulability,
+  renderWorkspaceManipulabilitySvg,
+  type BrepUrdfInertial,
+  type JointTorqueEstimate,
+  type RobotDynamicsAudit,
+  type WorkspaceManipulabilityPoint,
+  type WorkspaceManipulabilityReport,
 } from './analysis/robotics-urdf-ik.js';
 export {
   THERMAL_MATERIALS,
