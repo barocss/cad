@@ -17,7 +17,11 @@ export interface DrawingInspectorTabsProps {
   onSelectTab?(tab: DrawingInspectorTabId): void;
   selection?: DrawingSelectionIdentity;
   issueCount: number;
-  panels: Record<DrawingInspectorTabId, ReactNode>;
+  panels?: Partial<Record<DrawingInspectorTabId, ReactNode>>;
+  /** Lazy panel builder invoked only for the active tab, avoiding allocating inactive tabs' JSX. */
+  renderPanel?(tab: DrawingInspectorTabId): ReactNode;
+  /** Pre-memoized active panel node, allowing React.memo bailout during high-frequency canvas pointer/drag updates. */
+  activePanel?: ReactNode;
 }
 
 export interface DrawingInspectorTabsViewProps {
@@ -25,7 +29,9 @@ export interface DrawingInspectorTabsViewProps {
   onSelectTab(tab: DrawingInspectorTabId): void;
   hasSelection: boolean;
   issueCount: number;
-  panels: Record<DrawingInspectorTabId, ReactNode>;
+  panels?: Partial<Record<DrawingInspectorTabId, ReactNode>>;
+  renderPanel?(tab: DrawingInspectorTabId): ReactNode;
+  activePanel?: ReactNode;
   setTabRef?(tab: DrawingInspectorTabId, el: HTMLButtonElement | null): void;
   focusTab?(tab: DrawingInspectorTabId): void;
 }
@@ -36,6 +42,8 @@ export function DrawingInspectorTabsView({
   hasSelection,
   issueCount,
   panels,
+  renderPanel,
+  activePanel,
   setTabRef,
   focusTab,
 }: DrawingInspectorTabsViewProps) {
@@ -91,7 +99,7 @@ export function DrawingInspectorTabsView({
         role="tabpanel"
         aria-labelledby={`dw-tab-${activeTab}`}
       >
-        {panels[activeTab]}
+        {activePanel !== undefined ? activePanel : renderPanel ? renderPanel(activeTab) : panels?.[activeTab]}
       </div>
     </div>
   );
@@ -104,6 +112,8 @@ export function DrawingInspectorTabs({
   selection,
   issueCount,
   panels,
+  renderPanel,
+  activePanel,
 }: DrawingInspectorTabsProps) {
   const [state, setState] = useState(() => createInspectorTabState(defaultTab));
   const tabRefs = useRef<Partial<Record<DrawingInspectorTabId, HTMLButtonElement | null>>>({});
@@ -131,6 +141,8 @@ export function DrawingInspectorTabs({
       hasSelection={hasSelection}
       issueCount={issueCount}
       panels={panels}
+      renderPanel={renderPanel}
+      activePanel={activePanel}
       setTabRef={(tab, el) => {
         tabRefs.current[tab] = el;
       }}
