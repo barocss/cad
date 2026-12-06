@@ -1,8 +1,8 @@
 // Auto-surfaced floating canvas parameter sliders (#929):
 // Appears over the live WebGPU viewport whenever a Quickstart parametric template or an AI turn
 // introduces top-level document parameters, enabling immediate tactile adjustment.
-import { useEffect, useState } from 'react';
-import { sliderBoundsForParameter } from '../app/quickstartTemplates';
+import { useEffect, useRef, useState } from 'react';
+import { sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 import './quickstart.css';
 
@@ -39,15 +39,86 @@ export function QuickParameterSliders({
 }: QuickParameterSlidersProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, number>>({});
+  const [lockedBounds, setLockedBounds] = useState<Record<string, ParameterSliderBounds>>({});
+  const draggingNameRef = useRef<string | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const pendingCommitRef = useRef<{ name: string; value: number } | null>(null);
 
   const visible = surfacedNames
     .filter(name => typeof parameters[name] === 'number' && Number.isFinite(parameters[name]))
     .slice(0, MAX_SLIDERS);
 
-  // Clear local slider drafts whenever the committed document parameters change externally.
+  // Initialize stable slider bounds per parameter (only widening if external value exceeds range,
+  // never shrinking or shifting the slider track while the user is dragging).
   useEffect(() => {
-    setDrafts({});
+    setLockedBounds(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const name of visible) {
+        const val = parameters[name];
+        const existing = next[name];
+        if (!existing) {
+          next[name] = sliderBoundsForParameter(name, val);
+          changed = true;
+        } else if (val < existing.min || val > existing.max) {
+          next[name] = {
+            ...existing,
+            min: Math.min(existing.min, val),
+            max: Math.max(existing.max, val),
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [parameters, visible.join('|')]);
+
+  // Clear local slider drafts ONLY for parameters not actively dragged or waiting for a queued commit,
+  // so pointer drags never snap back mid-evaluation.
+  useEffect(() => {
+    setDrafts(prev => {
+      const active = draggingNameRef.current;
+      const pending = pendingCommitRef.current?.name ?? null;
+      if (!active && !pending) return {};
+      const kept: Record<string, number> = {};
+      if (active && active in prev) kept[active] = prev[active];
+      if (pending && pending in prev) kept[pending] = prev[pending];
+      return kept;
+    });
   }, [parameters]);
+
+  // Flush any buffered slider value the instant worker evaluation becomes idle (`busy: true -> false`),
+  // preventing "Wait for mass results" rejections and ensuring final geometry matches the exact thumb value.
+  useEffect(() => {
+    if (busy) return;
+    const pending = pendingCommitRef.current;
+    if (!pending) return;
+    if (draggingNameRef.current === pending.name) return;
+    pendingCommitRef.current = null;
+    if (parameters[pending.name] !== pending.value) {
+      onChangeParameter(pending.name, pending.value);
+    } else {
+      setDrafts(prev => {
+        if (!(pending.name in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[pending.name];
+        return copy;
+      });
+    }
+  }, [busy, parameters, onChangeParameter]);
+
+  const flushCommit = (name: string, value: number) => {
+    if (busyRef.current) {
+      // Queue for immediate flush when `busy` clears so the final release value is never dropped.
+      pendingCommitRef.current = { name, value };
+      return;
+    }
+    pendingCommitRef.current = null;
+    if (parameters[name] !== value) {
+      onChangeParameter(name, value);
+    }
+  };
 
   if (!visible.length) return null;
 
@@ -102,7 +173,7 @@ export function QuickParameterSliders({
           {visible.map(name => {
             const committed = parameters[name];
             const current = drafts[name] ?? committed;
-            const bounds = sliderBoundsForParameter(name, committed);
+            const bounds = lockedBounds[name] ?? sliderBoundsForParameter(name, committed);
             const min = Math.min(bounds.min, current);
             const max = Math.max(bounds.max, current);
             const unit = parameterUnit(name);
@@ -119,12 +190,32 @@ export function QuickParameterSliders({
                   max={max}
                   step={bounds.step}
                   value={current}
-                  disabled={busy}
+                  onPointerDown={() => { draggingNameRef.current = name; }}
                   onChange={e => {
                     const next = Number(e.currentTarget.value);
                     if (!Number.isFinite(next)) return;
                     setDrafts(d => ({ ...d, [name]: next }));
-                    onChangeParameter(name, next);
+                    pendingCommitRef.current = { name, value: next };
+                  }}
+                  onPointerUp={e => {
+                    draggingNameRef.current = null;
+                    const next = Number(e.currentTarget.value);
+                    if (Number.isFinite(next)) flushCommit(name, next);
+                  }}
+                  onTouchEnd={e => {
+                    draggingNameRef.current = null;
+                    const next = Number(e.currentTarget.value);
+                    if (Number.isFinite(next)) flushCommit(name, next);
+                  }}
+                  onKeyUp={e => {
+                    draggingNameRef.current = null;
+                    const next = Number(e.currentTarget.value);
+                    if (Number.isFinite(next)) flushCommit(name, next);
+                  }}
+                  onBlur={() => {
+                    draggingNameRef.current = null;
+                    const pending = pendingCommitRef.current;
+                    if (pending && pending.name === name) flushCommit(pending.name, pending.value);
                   }}
                   onKeyDown={e => e.stopPropagation()}
                 />

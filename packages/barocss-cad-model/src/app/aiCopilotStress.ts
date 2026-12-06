@@ -1,5 +1,6 @@
 import {
   autoRepairGraphDfm,
+  brepMassProperties,
   checkCopilotGraphDfm,
   compileCopilotGraphToBrep,
   computeParameterImpact,
@@ -12,7 +13,9 @@ import {
   type CopilotFeatureGraph,
   type CopilotRepairReport,
 } from '@barocss/cad';
-import type { StudioDoc } from '../doc/types';
+import { emptyDoc, prefixDoc } from '../engine/doc';
+import { evaluateDoc } from '../engine/evaluate';
+import type { ModelNode, StudioDoc } from '../doc/types';
 
 export interface CopilotPromptPreset {
   readonly id: string;
@@ -85,23 +88,183 @@ export function evaluateCopilotPromptLive(
   };
 }
 
-export function buildCopilotStudioDoc(
-  prompt: string,
-  applyAutoDfmFix = true,
-): StudioDoc {
-  const live = evaluateCopilotPromptLive(prompt, applyAutoDfmFix);
-  return {
+function buildNativeParametricCopilotDoc(graph: CopilotFeatureGraph): StudioDoc | null {
+  const parameters: Record<string, number> = {};
+  for (const p of graph.parameters) {
+    if (Number.isFinite(p.valueMM)) parameters[p.name] = p.valueMM;
+  }
+  const hasW = typeof parameters.W === 'number' && parameters.W > 0;
+  const hasH = typeof parameters.H === 'number' && parameters.H > 0;
+  if (!hasW || !hasH) return null;
+
+  const sketchNode = graph.features.find(f => f.kind === 'sketch');
+  const isCircular = sketchNode?.params.profile === 'circle';
+  const hasBore = typeof parameters.BORE_DIA === 'number' && parameters.BORE_DIA > 0;
+  const hasHole = typeof parameters.HOLE_DIA === 'number' && parameters.HOLE_DIA > 0;
+  const hasWall = typeof parameters.WALL === 'number' && parameters.WALL > 0;
+  const hasShell = graph.features.some(f => f.kind === 'shell') && hasWall;
+  const hasD = typeof parameters.D === 'number' && parameters.D > 0;
+
+  const doc = emptyDoc();
+  if (isCircular) {
+    // Circular parts derive diameter directly from W; omit unused D so every exposed slider drives geometry.
+    const activeParams = { ...parameters };
+    delete activeParams.D;
+    doc.parameters = activeParams;
+  } else {
+    doc.parameters = parameters;
+  }
+  const nodes: ModelNode[] = [];
+
+  if (isCircular) {
+    // Circular flange / bearing seat / gear blank / O-ring gland
+    nodes.push({
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 0],
+      radius: { expr: 'W / 2' },
+    });
+    nodes.push({
+      kind: 'extrude',
+      sketch: 0,
+      height: { parameter: 'H' },
+    });
+    let parentIdx = 1;
+    if (hasBore) {
+      nodes.push({
+        kind: 'hole',
+        parent: { node: parentIdx, side: 'solid' },
+        center: [0, 0],
+        radius: { expr: 'BORE_DIA / 2' },
+      });
+      parentIdx = nodes.length - 1;
+    }
+    if (hasHole) {
+      const boltCoords: readonly [DimPair, DimPair][] = [
+        [{ expr: 'W * 0.34' }, 0],
+        [{ expr: '-W * 0.34' }, 0],
+        [0, { expr: 'W * 0.34' }],
+        [0, { expr: '-W * 0.34' }],
+      ];
+      for (const [cx, cy] of boltCoords) {
+        nodes.push({
+          kind: 'hole',
+          parent: { node: parentIdx, side: 'solid' },
+          center: [cx, cy],
+          radius: { expr: 'HOLE_DIA / 2' },
+        });
+        parentIdx = nodes.length - 1;
+      }
+    }
+  } else {
+    // Rectangular CNC plate / bracket / shelled injection enclosure
+    const dimD = hasD ? { parameter: 'D' } : { parameter: 'W' };
+    nodes.push({
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [0, 0],
+      max: [{ parameter: 'W' }, dimD],
+    });
+    nodes.push({
+      kind: 'extrude',
+      sketch: 0,
+      height: { parameter: 'H' },
+    });
+    let parentIdx = 1;
+    if (hasShell) {
+      nodes.push({
+        kind: 'shell',
+        parent: { node: parentIdx, side: 'solid' },
+        open: ['n1.top'],
+        thickness: { parameter: 'WALL' },
+      });
+      parentIdx = nodes.length - 1;
+    }
+    if (hasBore && !hasShell) {
+      nodes.push({
+        kind: 'hole',
+        parent: { node: parentIdx, side: 'solid' },
+        center: [{ expr: 'W / 2' }, hasD ? { expr: 'D / 2' } : { expr: 'W / 2' }],
+        radius: { expr: 'BORE_DIA / 2' },
+      });
+      parentIdx = nodes.length - 1;
+    }
+    if (hasHole && !hasShell) {
+      const insetX = { expr: 'W * 0.14' };
+      const farX = { expr: 'W * 0.86' };
+      const insetY = hasD ? { expr: 'D * 0.16' } : { expr: 'W * 0.16' };
+      const farY = hasD ? { expr: 'D * 0.84' } : { expr: 'W * 0.84' };
+      for (const [cx, cy] of [
+        [insetX, insetY],
+        [farX, insetY],
+        [insetX, farY],
+        [farX, farY],
+      ] as const) {
+        nodes.push({
+          kind: 'hole',
+          parent: { node: parentIdx, side: 'solid' },
+          center: [cx, cy],
+          radius: { expr: 'HOLE_DIA / 2' },
+        });
+        parentIdx = nodes.length - 1;
+      }
+    }
+  }
+
+  doc.nodes = nodes;
+  const finalized = prefixDoc(doc, nodes.length);
+  const check = evaluateDoc(finalized, 1);
+  return check.ok && check.bodies.length > 0 ? finalized : null;
+}
+
+type DimPair = number | { expr: string };
+
+export function compileCopilotGraphToStudioDoc(
+  graph: CopilotFeatureGraph,
+  options: { readonly highlightedParam?: string; readonly repairedFeatureIds?: readonly string[] } = {},
+): {
+  readonly doc: StudioDoc;
+  readonly compilation: CopilotBrepCompilationResult;
+  readonly volumeMM3: number;
+  readonly violations: readonly CopilotDfmViolation[];
+  readonly dagSvg: string;
+} {
+  const violations = checkCopilotGraphDfm(graph);
+  const compilation = compileCopilotGraphToBrep(graph);
+  const dagSvg = renderCopilotFeatureDagSvg(graph, {
+    violations,
+    repairedFeatureIds: options.repairedFeatureIds ?? [],
+    highlightedParam: options.highlightedParam ?? 'W',
+  });
+
+  // Prefer native live-editable parametric feature tree so QuickParameterSliders & Specs
+  // dynamically rebuild the real B-Rep on every parameter adjustment!
+  const nativeDoc = buildNativeParametricCopilotDoc(graph);
+  if (nativeDoc) {
+    const evalRes = evaluateDoc(nativeDoc, 1);
+    const nativeVol = evalRes.ok
+      ? Math.round(evalRes.bodies.reduce((s, b) => s + (b.volume ?? 0), 0) * 10) / 10
+      : Math.round(brepMassProperties(compilation.brep, 2.7).volume * 10) / 10;
+    return { doc: nativeDoc, compilation, volumeMM3: nativeVol, violations, dagSvg };
+  }
+
+  const volumeMM3 = Math.round(brepMassProperties(compilation.brep, 2.7).volume * 10) / 10;
+  const parameters: Record<string, number> = {};
+  for (const p of graph.parameters) {
+    if (Number.isFinite(p.valueMM)) parameters[p.name] = p.valueMM;
+  }
+  const doc: StudioDoc = {
     format: 'barocss-cad-model',
     schema: 3,
     nextId: 1,
     units: 'mm',
-    parameters: {},
+    parameters,
     nodes: [
       {
         kind: 'base-feature',
         id: 'n0',
-        name: `Copilot ${live.graph.family}`,
-        brep: live.compilation.brep,
+        name: `Copilot ${graph.family} (${graph.material.toUpperCase()})`,
+        brep: compilation.brep,
         units: 'mm',
       },
     ],
@@ -109,6 +272,15 @@ export function buildCopilotStudioDoc(
       copilotPart: { node: 0, side: 'solid' },
     },
   };
+  return { doc, compilation, volumeMM3, violations, dagSvg };
+}
+
+export function buildCopilotStudioDoc(
+  prompt: string,
+  applyAutoDfmFix = true,
+): StudioDoc {
+  const live = evaluateCopilotPromptLive(prompt, applyAutoDfmFix);
+  return compileCopilotGraphToStudioDoc(live.graph).doc;
 }
 
 export interface CopilotStressSuiteReport {
