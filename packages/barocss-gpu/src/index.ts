@@ -378,3 +378,23 @@ export {
   type InstanceCullClassification,
   type AssemblySceneRendererOptions,
 } from './viewer/scene-renderer.js';
+export {
+  runDfmAnalysisPipeline,
+  wallThicknessColorRgb,
+  type DfmMeshInput,
+  type DfmPipelineOptions,
+  type DfmWallThicknessSummary,
+  type DfmMoldDraftSummary,
+  type DfmOverallStatus,
+  type DfmAnalysisReport,
+} from './compute/dfm-pipeline.js';
+export {
+  TEMPORAL_REPROJECTION_WGSL,
+  computeCameraMotionVectors,
+  reprojectTemporalFrameCpu,
+  EnvImportanceCdfCache,
+  type TemporalReprojectionParams,
+  type TemporalReprojectionResult,
+  type CachedEnvImportanceEntry,
+  type EnvImportanceCacheStats,
+} from './viewer/path-trace-temporal.js';

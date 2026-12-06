@@ -9,3 +9,13 @@ export { BVH_WGSL, NO_SKIP } from './bvhWgsl.js';
 export { ACCESS_DIRECTIONS, ACCESS_WGSL, accessByTriangle, accessSampleSet, cpuAccessMasks, gpuAccessMasks, type AccessSamples } from './access.js';
 export { CLEARANCE_WGSL, clearanceCentroids, cpuClearance, gpuClearance, type ClearanceResult } from './clearance.js';
 export { UNDERCUT_WGSL, cpuUndercut, extractPartingLineEdges, gpuUndercut, undercutSamples, type PartingLineEdges, type PartingLineMode, type UndercutClass, type UndercutResult, type UndercutSamples } from './undercut.js';
+export {
+  runDfmAnalysisPipeline,
+  wallThicknessColorRgb,
+  type DfmMeshInput,
+  type DfmPipelineOptions,
+  type DfmWallThicknessSummary,
+  type DfmMoldDraftSummary,
+  type DfmOverallStatus,
+  type DfmAnalysisReport,
+} from './dfm-pipeline.js';

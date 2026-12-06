@@ -55,3 +55,13 @@ export {
   type InstanceCullClassification,
   type AssemblySceneRendererOptions,
 } from './scene-renderer.js';
+export {
+  TEMPORAL_REPROJECTION_WGSL,
+  computeCameraMotionVectors,
+  reprojectTemporalFrameCpu,
+  EnvImportanceCdfCache,
+  type TemporalReprojectionParams,
+  type TemporalReprojectionResult,
+  type CachedEnvImportanceEntry,
+  type EnvImportanceCacheStats,
+} from './path-trace-temporal.js';
