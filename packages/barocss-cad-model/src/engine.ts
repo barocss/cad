@@ -18,6 +18,11 @@ export * from './engine/refusal';
 export * from './engine/vec3';
 export * from './engine/constructionPlanes';
 export {
+  defaultSimulationStudy,
+  checkSimulationStudy,
+  checkDocumentSimulation,
+} from './engine/simulationStudy';
+export {
   evaluatePlaneAlongPathNode,
   lowerPlaneAlongPathFeature,
   planeAlongPathDocumentProblem,

@@ -1,7 +1,7 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
 
-/** The 5 task-intent workspaces in BaroCSS CAD Studio (#934). */
-export type StudioWorkspace = 'Design' | 'Assemble' | 'Draw' | 'Manufacture' | 'Render';
+/** The 6 task-intent workspaces in BaroCSS CAD Studio. */
+export type StudioWorkspace = 'Design' | 'Assemble' | 'Draw' | 'Manufacture' | 'Simulate' | 'Render';
 
 /** Legacy workspace labels accepted for backward-compatible mode transitions. */
 export type LegacyWorkspaceMode = StudioWorkspace | 'Model' | 'Drawing';
@@ -18,6 +18,7 @@ export const STUDIO_WORKSPACES: readonly WorkspaceMeta[] = [
   { id: 'Assemble', label: 'Assemble', icon: 'widgets', tip: 'Place parts, mates, steps, and clearance' },
   { id: 'Draw', label: 'Draw', icon: 'draw', tip: '2D engineering drawings and dimensions' },
   { id: 'Manufacture', label: 'Manufacture', icon: 'print', tip: '3D print, sheet metal, frames, mould, and CAM' },
+  { id: 'Simulate', label: 'Simulate', icon: 'science', tip: 'Structural FEA, B-Rep loads/supports, and 3D stress colormaps' },
   { id: 'Render', label: 'Render', icon: 'photo_camera', tip: 'Materials, lighting, camera, and animation' },
 ];
 
@@ -28,7 +29,7 @@ export function normalizeWorkspaceMode(mode: LegacyWorkspaceMode): StudioWorkspa
 }
 
 export function isLegacyModelWorkspace(workspace: StudioWorkspace): boolean {
-  return workspace === 'Design' || workspace === 'Assemble' || workspace === 'Manufacture';
+  return workspace === 'Design' || workspace === 'Assemble' || workspace === 'Manufacture' || workspace === 'Simulate';
 }
 
 /** 3 clean tabs in the collapsible Left Panel (#934). */
@@ -184,6 +185,7 @@ export type InspectorSurfaceId =
   | 'sketch'
   | 'render'
   | 'manufacture'
+  | 'simulate'
   | 'bom'
   | 'rebuild'
   | 'variants'
@@ -247,6 +249,7 @@ export function resolveInspectorSurface(input: InspectorSurfaceInput): Inspector
   if (input.sketching) return 'sketch';
   if (input.workspace === 'Render') return 'render';
   if (input.workspace === 'Manufacture') return 'manufacture';
+  if (input.workspace === 'Simulate') return 'simulate';
   if (input.libraryOpen) return 'library';
   if (input.bomOpen) return 'bom';
   if (input.rebuildOpen) return 'rebuild';

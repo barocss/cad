@@ -93,6 +93,35 @@ export type DrivenDimensionSpec =
   | { kind: 'face-distance'; a: DrivenFaceRef; b: DrivenFaceRef; mode?: 'normal' | 'min' }
   | { kind: 'edge-length'; target: DrivenEdgeRef };
 
+export type SimulationMaterialId = 'aluminum-6061' | 'steel-a36' | 'stainless-304' | 'titanium-ti6al4v' | 'abs';
+export type SimulationDisplayField = 'vonMises' | 'safetyFactor' | 'displacement';
+export type SimulationLoadDirection = 'normal' | '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
+
+export interface SimulationFaceTarget {
+  bodyKey: string;
+  face: string;
+  centroid?: [number, number, number];
+  normal?: [number, number, number];
+}
+
+export interface SimulationForceLoad {
+  id: string;
+  target: SimulationFaceTarget;
+  magnitudeN: number;
+  direction: SimulationLoadDirection;
+}
+
+export interface SimulationStudyDoc {
+  version: 1;
+  material: SimulationMaterialId;
+  fixedFaces: SimulationFaceTarget[];
+  loads: SimulationForceLoad[];
+  gravity?: boolean;
+  targetSafetyFactor?: number;
+  displayField?: SimulationDisplayField;
+  meshDivisions?: number;
+}
+
 export interface StudioDoc {
   format: 'barocss-cad-model';
   /** 4: explicit route bundles; 3: stable body keys (schema 1 and 2 files are refused on read, D365). */
@@ -159,6 +188,7 @@ export interface StudioDoc {
   history?: HistoryEntry[];
   pcb?: KicadPcbDocState;
   pcbFitBinding?: PcbFitBinding;
+  simulation?: SimulationStudyDoc;
 }
 
 /** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
@@ -208,7 +238,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

@@ -126,6 +126,8 @@ import { withPrintPreviewSettings, type PrintPreviewPatch } from '../../viewport
 import { sceneSelection } from '../../viewport/sceneSelection';
 import { sewPreviewDirect } from '../../viewport/sewPreviewDirect';
 import { useAnalysisMaps } from '../../viewport/useAnalysisMaps';
+import { solveStudioSimulation, type StudioSimulationOutcome } from '../../viewport/simulationFea';
+import type { SimulationStudyDoc } from '@barocss/cad-model/doc';
 import { useModelAppearance } from '../../viewport/useModelAppearance';
 import { useOwnedScalarHoverStore } from '../../viewport/useOwnedScalarHoverStore';
 import { usePlacedCandidatePreview } from '../../viewport/usePlacedCandidatePreview';
@@ -1948,8 +1950,37 @@ export function useStudioSessionController() {
     cage: cageEdRef,
   });
 
-  const { scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary } = useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch,
+  const { scalarMaps: analysisScalarMaps, isoclines, mouldShown, mapLegend: analysisMapLegend, mapUnavailableReason, mapNote, dfmSummary } = useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch,
     previewBodies, viewport, engine, revision, lanes, mouldResult, setMouldResult, mouldSpread, halvesShownRef, viewBackend });
+
+  const [simulationOutcome, setSimulationOutcome] = useState<StudioSimulationOutcome | null>(null);
+  const [simulationOverlayEnabled, setSimulationOverlayEnabled] = useState(true);
+  useEffect(() => {
+    setSimulationOutcome(null);
+  }, [docGeneration, evaluated]);
+  const commitSimulationStudy = useCallback((nextStudy: SimulationStudyDoc) => {
+    const current = docNow.current;
+    commit({ ...current, simulation: nextStudy });
+  }, [commit, docNow]);
+  const runSimulationSolve = useCallback((studyOverride?: SimulationStudyDoc) => {
+    const study = studyOverride ?? docNow.current.simulation;
+    if (!study) {
+      setSimulationOutcome({ ok: false, message: 'Configure at least one Fixed Support and Force Load first.' });
+      return;
+    }
+    const result = solveStudioSimulation(shownBodies, study);
+    setSimulationOutcome(result);
+    if (result.ok) setSimulationOverlayEnabled(true);
+  }, [docNow, shownBodies]);
+  const clearSimulationResults = useCallback(() => {
+    setSimulationOutcome(null);
+  }, []);
+
+  const simulationMapActive = workspace === 'Simulate' && simulationOverlayEnabled && !!simulationOutcome?.ok && !rendering && !drawing && !sketch;
+  const scalarMaps = simulationMapActive && simulationOutcome?.ok ? simulationOutcome.scalarMaps : analysisScalarMaps;
+  const mapLegend = simulationMapActive && simulationOutcome?.ok && viewBackend === 'webgpu'
+    ? simulationOutcome.scalarMaps[0] ?? null
+    : analysisMapLegend;
   const mapScope = mapSourceScope({ shownBodies, sectionBodies, sectionExactShown, gpuSection });
   const instanceLooks = useInstanceLooks(doc, instanceBodies);
   const sectionDisplay = useStudioSectionDisplay({
@@ -2120,8 +2151,8 @@ export function useStudioSessionController() {
     const cp = Math.cos(c.pitch);
     return [c.target[0] + c.distance * cp * Math.cos(c.yaw), c.target[1] + c.distance * cp * Math.sin(c.yaw), c.target[2] + c.distance * Math.sin(c.pitch)];
   };
-  const mapHoverOwner = useMemo(() => (fresh && previewMode === 'analysis' && mapLegend && scalarMaps?.length ? {} : null),
-    [doc, evaluated, fresh, previewMode, mapKind, scalarMaps, mapLegend, shownBodies, hiddenBodies, viewBackend, animatedOffsets, dragTransforms, sectionClip, mapScope]);
+  const mapHoverOwner = useMemo(() => (fresh && (previewMode === 'analysis' || simulationMapActive) && mapLegend && scalarMaps?.length ? {} : null),
+    [doc, evaluated, fresh, previewMode, simulationMapActive, mapKind, scalarMaps, mapLegend, shownBodies, hiddenBodies, viewBackend, animatedOffsets, dragTransforms, sectionClip, mapScope]);
   const { store: mapHoverStore, setHover: setMapHover } = useOwnedScalarHoverStore(mapHoverOwner);
   const rowHoverStore = useMemo(() => createValueStore<number | null>(null), []);
   const setRowHover = rowHoverStore.set;
@@ -3130,6 +3161,7 @@ export function useStudioSessionController() {
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
     animatedOffsets, bodyColors, hiddenBodies, faceColors, placeSkip,
     scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
+    simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled, commitSimulationStudy, runSimulationSolve, clearSimulationResults,
     section, sectionViews, setSection, sectionHatchOn, setSectionHatchOn, sectionBox, sectionFacePick, setSectionFacePick,
     sectionClip, sectionLiveView, sectionHatchLines, sectionDrag, sketchSection, cameraEye,
     sectionExclusionControls, sectionVertex,

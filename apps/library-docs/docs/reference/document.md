@@ -66,6 +66,7 @@ Only `format`, `schema`, `units`, `parameters`, `nodes` and `outputs` are always
 | `inspectionViews` | Saved named inspection views (up to two display-only camera and stable body visibility subsets; never alters geometry, history, Render camera, assembly steps, or exports) |
 | `sectionViews` | Saved named section analysis views (mode, 1–6 planes, active toggle, and hatch preference; stripped by evaluation so geometry, history, and exports are unchanged) |
 | `namedSelections` | Saved named body selection sets (display-only, keyed by stable body keys; never alters geometry, history, visibility, or exports) |
+| `simulation` | Saved structural FEA study setup (material, fixed B-Rep faces, force loads, gravity, target safety factor, and active 3D viewport scalar field; stripped by evaluation so geometry and exports are unchanged) |
 
 ### Text recipe and font source
 

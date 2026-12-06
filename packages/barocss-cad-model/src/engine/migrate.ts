@@ -36,6 +36,7 @@ import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentSectionViews } from './sectionViews';
+import { checkDocumentSimulation } from './simulationStudy';
 import { parsePcbFitBinding } from '../doc/pcbStepManifest';
 import { checkDocumentCanvases } from './canvases';
 import { checkDocumentBearingHousing } from './bearingContext';
@@ -87,6 +88,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (namedSelectionProblem) return { error: namedSelectionProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
+  const simulationProblem = firstProblem(checkDocumentSimulation(o));
+  if (simulationProblem) return { error: simulationProblem };
   if (o.pcbFitBinding !== undefined) {
     try { o.pcbFitBinding = parsePcbFitBinding(o.pcbFitBinding); }
     catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }

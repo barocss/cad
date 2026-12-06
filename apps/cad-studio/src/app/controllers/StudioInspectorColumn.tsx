@@ -31,6 +31,7 @@ const InsetSourceReview = lazy(() => import('../../ui/InsetSourceReview').then(m
 const KicadPcbPanel = lazy(() => import('../../ui/KicadPcbPanel').then(m => ({ default: m.KicadPcbPanel })));
 const LibraryPanel = lazy(() => import('../../ui/LibraryPanel').then(m => ({ default: m.LibraryPanel })));
 const ManufactureWorkspacePanel = lazy(() => import('../../ui/ManufactureWorkspacePanel').then(m => ({ default: m.ManufactureWorkspacePanel })));
+const SimulateWorkspacePanel = lazy(() => import('../../ui/SimulateWorkspacePanel').then(m => ({ default: m.SimulateWorkspacePanel })));
 const MatePanel = lazy(() => import('../../ui/MatePanel').then(m => ({ default: m.MatePanel })));
 const MidpointSketchReview = lazy(() => import('../../ui/MidpointSketchReview').then(m => ({ default: m.MidpointSketchReview })));
 const VerificationLabsDrawer = lazy(() => import('../../ui/VerificationLabsDrawer').then(m => ({ default: m.VerificationLabsDrawer })));
@@ -83,6 +84,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     applyPrintFace, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
+    simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled, commitSimulationStudy, runSimulationSolve, clearSimulationResults,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
     stepAsk, routePanelOpen, sectionViews, referenceCanvases,
     pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
@@ -290,6 +292,22 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onMapKind: kind => { setMapHover(null); setMouldSpread(0); setMapKind(kind); },
             }}
           />
+        )}
+
+        {surface === 'simulate' && (
+          <Suspense fallback={null}>
+            <SimulateWorkspacePanel
+              doc={doc}
+              bodies={bodies}
+              selectedFaces={selection.faces}
+              outcome={simulationOutcome}
+              overlayEnabled={simulationOverlayEnabled}
+              onOverlayEnabled={setSimulationOverlayEnabled}
+              onCommitStudy={commitSimulationStudy}
+              onSolve={runSimulationSolve}
+              onClearResults={clearSimulationResults}
+            />
+          </Suspense>
         )}
 
         {surface === 'library' && (
