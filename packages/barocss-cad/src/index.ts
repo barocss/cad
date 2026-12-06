@@ -1324,3 +1324,52 @@ export {
   type CamCutSimulationResult,
   type CamGCodeOptions,
 } from './cam/cam-toolpath.js';
+
+export {
+  OPTICAL_BK7,
+  OPTICAL_SF11,
+  refractiveIndexCauchy,
+  fresnelReflectanceUnpolarized,
+  traceSpectralDispersion,
+  type OpticalGlassMaterial,
+  type SpectralRaySample,
+  type SpectralPrismTraceResult,
+} from './analysis/spectral-optics.js';
+
+export {
+  simulateFdtdEmiShielding,
+  evaluateHalfWaveDipolePattern,
+  type FdtdShieldingSpec,
+  type FdtdShieldingResult,
+  type DipoleAntennaPatternSample,
+} from './analysis/fdtd-emi-antenna.js';
+
+export {
+  solveStructuralModalNvh,
+  type ModalModeResult,
+  type ModalAnalysisResult,
+} from './analysis/nvh-modal-acoustics.js';
+
+export {
+  simulateMbdSpringFriction,
+  type MbdSpringDamperBody,
+  type MbdTimeSample,
+  type MbdSimulationResult,
+} from './analysis/multibody-dynamics.js';
+
+export {
+  evaluateDigitalTwinOverlay,
+  type IoTSensorBinding,
+  type IoTTelemetrySample,
+  type DigitalTwinOverlayState,
+} from './analysis/digital-twin-iot.js';
+
+export {
+  xrMetersToCadMM,
+  computeDualHandSectionPlane,
+  measureXrSpatialDistance,
+  type XrVec3,
+  type XrHandPose,
+  type XrSectionPlane,
+  type XrSpatialMeasurement,
+} from './analysis/webxr-spatial-review.js';
