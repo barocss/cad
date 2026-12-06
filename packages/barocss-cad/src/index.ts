@@ -1691,3 +1691,13 @@ export {
   type DirectManipulationCaseReport,
   type DirectManipulationQualificationReport,
 } from './part/direct-manipulation-qualification.js';
+
+export {
+  offsetSurface,
+  isOffsetSurfaceError,
+  makeExactSphereCapSurface,
+  makeExactTorusPatchSurface,
+  type OffsetSurfaceKind,
+  type OffsetSurfaceOptions,
+  type OffsetSurfaceResult,
+} from './blend/offset-surface.js';
