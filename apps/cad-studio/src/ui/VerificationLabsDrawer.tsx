@@ -38,6 +38,9 @@ const RoboticsUrdfIkLabPanel = lazy(() =>
 const AiCopilotLabPanel = lazy(() =>
   import('./AiCopilotLabPanel').then(m => ({ default: m.AiCopilotLabPanel })),
 );
+const ReverseEngineeringLabPanel = lazy(() =>
+  import('./ReverseEngineeringLabPanel').then(m => ({ default: m.ReverseEngineeringLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -51,7 +54,8 @@ export type VerificationLabId =
   | 'additive-tpms-simp'
   | 'ecad-mcad-harness'
   | 'robotics-urdf-ik'
-  | 'ai-copilot';
+  | 'ai-copilot'
+  | 'reverse-engineering';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -71,6 +75,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness' },
   { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK' },
   { id: 'ai-copilot', label: 'AI Parametric Copilot' },
+  { id: 'reverse-engineering', label: 'Reverse Eng. Scan' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -163,6 +168,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'ai-copilot' && (
               <AiCopilotLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'reverse-engineering' && (
+              <ReverseEngineeringLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
