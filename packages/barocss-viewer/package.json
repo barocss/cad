@@ -10,6 +10,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./review": {
+        "types": "./dist/review-plugin.d.ts",
+        "import": "./dist/review-plugin.js"
       }
     }
   },
@@ -26,13 +30,17 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./review": {
+      "types": "./src/review-plugin.ts",
+      "import": "./src/review-plugin.ts"
     }
   },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
     "build:library": "tsc -p tsconfig.json",
     "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-viewer.tsbuildinfo",
-    "test": "node --test tests/clipping-contract.test.mjs tests/assembly-distance.test.mjs tests/assembly-native-capacity.test.mjs tests/device-events.test.mjs tests/presenter-lifetime.test.mjs tests/review-state.test.mjs tests/iges-exchange.test.mjs tests/display-mesh-validation.test.mjs tests/assembly-review-qualified-face-stability.test.mjs tests/dispose-cleanup.test.mjs tests/webgl-context-recovery.test.mjs tests/pick-bvh-filter.test.mjs tests/viewer-modular-subsystems.test.mjs"
+    "test": "node --test tests/clipping-contract.test.mjs tests/assembly-distance.test.mjs tests/assembly-native-capacity.test.mjs tests/device-events.test.mjs tests/presenter-lifetime.test.mjs tests/review-state.test.mjs tests/iges-exchange.test.mjs tests/display-mesh-validation.test.mjs tests/assembly-review-qualified-face-stability.test.mjs tests/dispose-cleanup.test.mjs tests/webgl-context-recovery.test.mjs tests/pick-bvh-filter.test.mjs tests/viewer-modular-subsystems.test.mjs tests/review-plugin.test.mjs"
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
