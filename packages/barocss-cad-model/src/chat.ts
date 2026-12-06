@@ -33,3 +33,5 @@ export {
   type TimelineStepPhase,
 } from './chat/timelineScript';
 export * from './chat/turnGhostDiff';
+export * from './chat/browserDirectApply';
+export * from './chat/webMcpPolicyQualification';
