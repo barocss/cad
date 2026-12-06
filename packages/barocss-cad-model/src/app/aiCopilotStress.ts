@@ -1,5 +1,6 @@
 import {
   autoRepairGraphDfm,
+  brepMassProperties,
   checkCopilotGraphDfm,
   compileCopilotGraphToBrep,
   computeParameterImpact,
@@ -85,23 +86,40 @@ export function evaluateCopilotPromptLive(
   };
 }
 
-export function buildCopilotStudioDoc(
-  prompt: string,
-  applyAutoDfmFix = true,
-): StudioDoc {
-  const live = evaluateCopilotPromptLive(prompt, applyAutoDfmFix);
-  return {
+export function compileCopilotGraphToStudioDoc(
+  graph: CopilotFeatureGraph,
+  options: { readonly highlightedParam?: string; readonly repairedFeatureIds?: readonly string[] } = {},
+): {
+  readonly doc: StudioDoc;
+  readonly compilation: CopilotBrepCompilationResult;
+  readonly volumeMM3: number;
+  readonly violations: readonly CopilotDfmViolation[];
+  readonly dagSvg: string;
+} {
+  const violations = checkCopilotGraphDfm(graph);
+  const compilation = compileCopilotGraphToBrep(graph);
+  const volumeMM3 = Math.round(brepMassProperties(compilation.brep, 2.7).volume * 10) / 10;
+  const dagSvg = renderCopilotFeatureDagSvg(graph, {
+    violations,
+    repairedFeatureIds: options.repairedFeatureIds ?? [],
+    highlightedParam: options.highlightedParam ?? 'W',
+  });
+  const parameters: Record<string, number> = {};
+  for (const p of graph.parameters) {
+    if (Number.isFinite(p.valueMM)) parameters[p.name] = p.valueMM;
+  }
+  const doc: StudioDoc = {
     format: 'barocss-cad-model',
     schema: 3,
     nextId: 1,
     units: 'mm',
-    parameters: {},
+    parameters,
     nodes: [
       {
         kind: 'base-feature',
         id: 'n0',
-        name: `Copilot ${live.graph.family}`,
-        brep: live.compilation.brep,
+        name: `Copilot ${graph.family} (${graph.material.toUpperCase()})`,
+        brep: compilation.brep,
         units: 'mm',
       },
     ],
@@ -109,6 +127,15 @@ export function buildCopilotStudioDoc(
       copilotPart: { node: 0, side: 'solid' },
     },
   };
+  return { doc, compilation, volumeMM3, violations, dagSvg };
+}
+
+export function buildCopilotStudioDoc(
+  prompt: string,
+  applyAutoDfmFix = true,
+): StudioDoc {
+  const live = evaluateCopilotPromptLive(prompt, applyAutoDfmFix);
+  return compileCopilotGraphToStudioDoc(live.graph).doc;
 }
 
 export interface CopilotStressSuiteReport {

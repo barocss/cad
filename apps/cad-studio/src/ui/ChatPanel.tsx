@@ -35,6 +35,7 @@ import { Reasoning } from '@/components/ai/reasoning';
 import { Icon } from './atoms';
 import { isVariantExplorerPrompt } from '../state/useVariantExplorer';
 import { InfoTip } from './InfoTip';
+import { LocalParametricCopilotPane } from './LocalParametricCopilotPane';
 import { cadContractAttrs } from './cadContract';
 import './chat.css';
 
@@ -138,6 +139,7 @@ export function ChatPanel(props: ChatPanelProps) {
   const browserProposal = useBrowserPartProposal(props.browserSummary, props.browserProposal, !!browserSummary?.enabled);
   useEffect(() => { props.onRunning?.(running); return () => props.onRunning?.(false); }, [running]);
   const [text, setText] = useState('');
+  const [copilotMode, setCopilotMode] = useState<'agent' | 'instant'>('agent');
   const [taskFinding, setTaskFinding] = useState<TaskRunFindingSelection>();
   const [runStatuses, setRunStatuses] = useState<ReadonlyMap<string, TaskRunStatus>>(() => new Map());
   const runStatusesNow = useRef(runStatuses);
@@ -231,11 +233,21 @@ export function ChatPanel(props: ChatPanelProps) {
   };
 
   const enabled = !!status?.enabled;
+  const activeMode: 'agent' | 'instant' = copilotMode === 'instant' ? 'instant' : 'agent';
   return (
     <aside className="card chat" aria-label="Chat"
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
       onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
       <div className="card-title">CHAT
+        <Button
+          type="button"
+          size="xs"
+          variant={activeMode === 'instant' ? 'secondary' : 'outline'}
+          data-instant-copilot-toggle="true"
+          onClick={() => setCopilotMode(m => (m === 'instant' ? 'agent' : 'instant'))}
+        >
+          {activeMode === 'instant' ? 'Agent Chat' : 'Instant CAD'}
+        </Button>
         <AiRuntimePopover
           settings={runtime.settings}
           resolved={runtime.resolved}
@@ -266,23 +278,30 @@ export function ChatPanel(props: ChatPanelProps) {
         <button className="tool small" aria-label="New conversation" title="New conversation" disabled={running || !messages.length} onClick={newConversation}><Icon name="restart_alt" small /></button>
         <button className="tool small" aria-label="Close chat" title="Close" onClick={props.onClose}><Icon name="close" small /></button>
       </div>
-      <div className="chat-log" ref={log} aria-live="polite">
-        {(browserSummary?.failed || browserProposal?.failed) && <div className="chat-msg notice" role="status">Browser tools are unavailable.</div>}
-        {status && !enabled && <div className="chat-setup" role="note">
-          <b>Chat is off.</b>
-          {status.reason ? <span>{status.reason}</span> : <>
-            <span>Connect a browser API key (BYOK), Instant Cloud Trial, or start the local Chat server:</span>
-            <code>{START_CHAT_COMMAND}</code>
-          </>}
-          <div className="chat-setup-actions">
-            <Button type="button" size="xs" variant="default" onClick={() => setRuntimePopoverOpen(true)}>
-              Use BYOK / Cloud Trial
-            </Button>
-            <Button type="button" size="xs" variant="outline" disabled={runtime.probingLocal} onClick={() => { void runtime.refreshLocalStatus(); }}>
-              {runtime.probingLocal ? 'Checking…' : 'Recheck Local MCP'}
-            </Button>
-          </div>
-        </div>}
+      {activeMode === 'instant' ? (
+        <LocalParametricCopilotPane onCommit={nextDoc => props.onCommit(nextDoc)} />
+      ) : (
+        <>
+          <div className="chat-log" ref={log} aria-live="polite">
+            {(browserSummary?.failed || browserProposal?.failed) && <div className="chat-msg notice" role="status">Browser tools are unavailable.</div>}
+            {status && !enabled && <div className="chat-setup" role="note">
+              <b>External Agent Chat is off.</b>
+              {status.reason ? <span>{status.reason}</span> : <>
+                <span>Use the built-in Instant CAD Parametric Copilot right now, or connect BYOK / Cloud Trial / local Chat server:</span>
+                <code>{START_CHAT_COMMAND}</code>
+              </>}
+              <div className="chat-setup-actions">
+                <Button type="button" size="xs" variant="default" onClick={() => setCopilotMode('instant')}>
+                  Open Instant CAD Copilot
+                </Button>
+                <Button type="button" size="xs" variant="outline" onClick={() => setRuntimePopoverOpen(true)}>
+                  BYOK / Cloud Trial
+                </Button>
+                <Button type="button" size="xs" variant="outline" disabled={runtime.probingLocal} onClick={() => { void runtime.refreshLocalStatus(); }}>
+                  {runtime.probingLocal ? 'Checking…' : 'Recheck MCP'}
+                </Button>
+              </div>
+            </div>}
         {enabled && !messages.length && !props.taskRun?.reopened && (
           <div className="chat-empty muted cad-scope-row" {...cadContractAttrs({ status: 'empty' })}>
             <span>Describe a part or change, or drop a sketch/photo.</span>
@@ -345,6 +364,8 @@ export function ChatPanel(props: ChatPanelProps) {
           ? <button type="button" className="ghost" onClick={chat.stop}>Stop</button>
           : <button type="submit" className="primary" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length && !includeViewport) || !!props.blocked}>Send</button>}
       </form>
+        </>
+      )}
     </aside>
   );
 }
