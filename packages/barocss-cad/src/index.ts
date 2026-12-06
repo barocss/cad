@@ -1047,6 +1047,10 @@ export {
   estimateInjectionMoldingCost,
   estimateAdditiveCost,
   compareManufacturingProcesses,
+  tagFeatureCostDrivers,
+  generateDfmWhatIfSavings,
+  computeMultiProcessVolumeCurve,
+  runDfmCost20PartBenchmark,
   type ManufacturingProcessKind,
   type DfmMaterialId,
   type DfmMaterialSpec,
@@ -1059,6 +1063,12 @@ export {
   type ManufacturingCostEstimate,
   type ProcessCrossoverPoint,
   type ProcessComparisonResult,
+  type GeometryFeatureCostProfile,
+  type ViewportCostDriverTag,
+  type DfmWhatIfRecommendation,
+  type VolumePriceCurvePoint,
+  type QuoteValidationSampleRow,
+  type DfmCost20PartBenchmarkResult,
 } from './analysis/dfm-cost-estimator.js';
 export {
   FEA_MATERIALS,
