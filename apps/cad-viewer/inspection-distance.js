@@ -63,10 +63,18 @@ export function measureInspectedDistance(viewer, source, inspection, firstInput)
 /**
  * Tests whether a projected 3D measurement pin is occluded by a closer visible surface
  * along the camera ray at `(projected.xCss, projected.yCss)`.
+ *
+ * Uses hit surface identity (`hit.ref`) and parametric coordinates (`hit.parameterUV`)
+ * when available so that:
+ * - A distinct closer surface (even a thin 0.05 mm cover viewed from afar) reliably
+ *   occludes the back pin across zoom levels.
+ * - Coarse display tessellation sagitta on the pin's own local surface patch does not
+ *   falsely self-occlude an isolated curved surface pin, while genuine self-occlusion
+ *   from a distant fold of the same surface is still detected.
  */
 export function isProjectedPointOccluded(viewer, projected) {
   if (!viewer || !projected || typeof viewer.pick !== 'function') return false;
-  const { xCss, yCss, displayPositionScene } = projected;
+  const { xCss, yCss, displayPositionScene, point } = projected;
   if (!Number.isFinite(xCss) || !Number.isFinite(yCss) || !Array.isArray(displayPositionScene)) return false;
   const camera = viewer.getState?.()?.camera;
   if (!camera || !Array.isArray(camera.eye)) return false;
@@ -79,6 +87,27 @@ export function isProjectedPointOccluded(viewer, projected) {
   try {
     const hit = viewer.pick(xCss, yCss);
     if (!hit || !Number.isFinite(hit.distanceScene)) return false;
+    const pinRef = point?.ref && typeof point.ref === 'object' ? point.ref : point;
+    const hasSurfacePin = point?.kind === 'surface'
+      && typeof pinRef?.modelId === 'string'
+      && typeof pinRef?.surfaceId === 'string';
+    const hasHitRef = Boolean(hit.ref && typeof hit.ref.modelId === 'string' && typeof hit.ref.surfaceId === 'string');
+    if (hasSurfacePin && hasHitRef) {
+      const sameSurface = hit.ref.modelId === pinRef.modelId && hit.ref.surfaceId === pinRef.surfaceId;
+      if (!sameSurface) {
+        // Distinct surface in front of the pin: only guard against floating-point noise.
+        const distinctBias = Math.max(1e-5, pointDist * 1e-6);
+        return hit.distanceScene < pointDist - distinctBias;
+      }
+      // Same surface: if the ray hits the pin's own local neighborhood, any small
+      // distance discrepancy comes from coarse display tessellation, not occlusion.
+      if (Array.isArray(hit.parameterUV)
+        && Number.isFinite(hit.parameterUV[0]) && Number.isFinite(hit.parameterUV[1])
+        && Number.isFinite(point.u) && Number.isFinite(point.v)) {
+        const uvDist = Math.hypot(hit.parameterUV[0] - point.u, hit.parameterUV[1] - point.v);
+        if (uvDist <= 0.25) return false;
+      }
+    }
     const bias = Math.max(1e-3, pointDist * 2e-3);
     return hit.distanceScene < pointDist - bias;
   } catch {

@@ -115,6 +115,113 @@ test('#1539 measurement pin occlusion detects blocking front surface and clears 
   assert.equal(api.isProjectedPointOccluded(viewer, backPinUnoccluded), false, 'pin becomes visible when blocker is hidden');
 });
 
+test('#1539 thin 0.05 mm planar cover remains occluded across zoom levels', () => {
+  const source = `@model thin_cover {
+    version: 0;
+    length-unit: mm;
+    @surface #back_plane {
+      type: nurbs;
+      degree-u: 1; degree-v: 1;
+      knots-u: [0, 0, 1, 1];
+      knots-v: [0, 0, 1, 1];
+      control-points: [[[-10, -10, 0], [-10, 10, 0]], [[10, -10, 0], [10, 10, 0]]];
+      weights: [[1, 1], [1, 1]];
+    }
+    @surface #front_plane {
+      type: nurbs;
+      degree-u: 1; degree-v: 1;
+      knots-u: [0, 0, 1, 1];
+      knots-v: [0, 0, 1, 1];
+      control-points: [[[-10, -10, 0.05], [-10, 10, 0.05]], [[10, -10, 0.05], [10, 10, 0.05]]];
+      weights: [[1, 1], [1, 1]];
+    }
+  }`;
+
+  const viewer = new api.Viewer(
+    new HTMLCanvasElement(),
+    { mmToSceneUnit: 0.1, background: [0, 0, 0] },
+    { show() {} },
+  );
+  viewer.loadNative(source, { sourceVersion: 0, countU: 4, countV: 4 });
+
+  for (const eyeZ of [0.5, 5, 25]) {
+    viewer.setView({
+      eye: [0, 0, eyeZ],
+      target: [0, 0, 0],
+      up: [0, 1, 0],
+      fovY: 45,
+      near: 0.01,
+      far: 200,
+    });
+    const backPin = viewer.projectNativePoint({
+      kind: 'surface',
+      modelId: 'thin_cover',
+      surfaceId: 'back_plane',
+      u: 0.5,
+      v: 0.5,
+    });
+    const frontPin = viewer.projectNativePoint({
+      kind: 'surface',
+      modelId: 'thin_cover',
+      surfaceId: 'front_plane',
+      u: 0.5,
+      v: 0.5,
+    });
+    assert.ok(backPin && frontPin);
+    assert.equal(api.isProjectedPointOccluded(viewer, frontPin), false, `front pin visible at eyeZ=${eyeZ}`);
+    assert.equal(api.isProjectedPointOccluded(viewer, backPin), true, `back pin occluded by 0.05mm cover at eyeZ=${eyeZ}`);
+  }
+});
+
+test('#1539 isolated curved trough center pin does not falsely self-occlude at coarse tessellation', () => {
+  const source = `@model curved_trough {
+    version: 0;
+    length-unit: mm;
+    @surface #trough {
+      type: nurbs;
+      degree-u: 2; degree-v: 1;
+      knots-u: [0, 0, 0, 1, 1, 1];
+      knots-v: [0, 0, 1, 1];
+      control-points: [
+        [[-10, -10, 4], [-10, 10, 4]],
+        [[0, -10, -4], [0, 10, -4]],
+        [[10, -10, 4], [10, 10, 4]]
+      ];
+      weights: [[1, 1], [1, 1], [1, 1]];
+    }
+  }`;
+
+  for (const countU of [4, 8]) {
+    const viewer = new api.Viewer(
+      new HTMLCanvasElement(),
+      { mmToSceneUnit: 0.1, background: [0, 0, 0] },
+      { show() {} },
+    );
+    viewer.loadNative(source, { sourceVersion: 0, countU, countV: 4 });
+    viewer.setView({
+      eye: [0, 0, 5],
+      target: [0, 0, 0],
+      up: [0, 1, 0],
+      fovY: 45,
+      near: 0.01,
+      far: 100,
+    });
+    const centerPin = viewer.projectNativePoint({
+      kind: 'surface',
+      modelId: 'curved_trough',
+      surfaceId: 'trough',
+      u: 0.5,
+      v: 0.5,
+    });
+    assert.ok(centerPin);
+    assert.equal(
+      api.isProjectedPointOccluded(viewer, centerPin),
+      false,
+      `isolated trough center pin must remain visible at countU=${countU}`,
+    );
+  }
+});
+
 test('#1539 isProjectedPointOccluded safely returns false for minimal mocks or throwing pickers', () => {
   assert.equal(api.isProjectedPointOccluded(null, null), false);
   assert.equal(api.isProjectedPointOccluded({}, { xCss: 10, yCss: 10, displayPositionScene: [0, 0, 0] }), false);
