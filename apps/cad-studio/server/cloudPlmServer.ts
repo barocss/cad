@@ -7,7 +7,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { encodeStudioFile, rectanglePart, type StudioDoc } from '@barocss/cad-model/doc';
+import type { HlcTimestamp } from '@barocss/cad';
 import type { CloudShareAccess, PublishTeamPartInput, TeamLibrary, TeamLibraryPart } from '../src/storage/cloudStore';
+import { CollabRoomHub } from './collabRoomHub';
 
 export interface CloudPlmServerOptions {
   /** Directory on disk where projects, blobs, shares, and libraries are persisted. */
@@ -460,6 +462,7 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
   const vault = new PersistentCloudVault(options.dataDir, {
     seedStarterLibraries: options.seedStarterLibraries,
   });
+  const collabHub = new CollabRoomHub(options.dataDir);
   const corsOrigin = options.corsOrigin ?? '*';
   const maxBodyBytes = options.maxBodyBytes ?? 32 * 1024 * 1024;
 
@@ -504,12 +507,15 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
         uptimeMs: Date.now() - startedAt,
         libraryCount: s.libraryCount,
         shareCount: s.shareCount,
+        activeCollabRooms: collabHub.activeRoomCount(),
       });
       return;
     }
 
-    // Optional Bearer Token authentication
-    if (options.requiredToken && !tokenMatches(req.headers.authorization, options.requiredToken)) {
+    // Optional Bearer Token authentication (supports `?token=` query param for browser EventSource SSE)
+    const queryToken = parsedUrl.searchParams.get('token');
+    const authHeader = req.headers.authorization ?? (queryToken ? `Bearer ${queryToken}` : undefined);
+    if (options.requiredToken && !tokenMatches(authHeader, options.requiredToken)) {
       sendText(res, 401, 'Unauthorized: valid Bearer token required');
       return;
     }
@@ -669,6 +675,118 @@ export function createCloudPlmHandler(options: CloudPlmServerOptions) {
         }
       }
 
+      // 4. Real-Time Multi-User CRDT Collaboration Rooms API: /api/v1/collab/rooms/:roomId/...
+      const roomStateMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/state$/);
+      if (roomStateMatch && method === 'GET') {
+        const roomId = safeId(decodeURIComponent(roomStateMatch[1]));
+        if (!roomId) { sendText(res, 400, 'Invalid roomId'); return; }
+        sendJson(res, 200, collabHub.getSnapshot(roomId));
+        return;
+      }
+
+      const roomStreamMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/stream$/);
+      if (roomStreamMatch && method === 'GET') {
+        const roomId = safeId(decodeURIComponent(roomStreamMatch[1]));
+        if (!roomId) { sendText(res, 400, 'Invalid roomId'); return; }
+        const peerId = safeId(parsedUrl.searchParams.get('peerId') ?? '') ?? `peer_${randomUUID().slice(0, 8)}`;
+        const userName = (parsedUrl.searchParams.get('userName') ?? 'Engineer').slice(0, 48);
+        const color = (parsedUrl.searchParams.get('color') ?? '#38bdf8').slice(0, 24);
+        const workspace = (parsedUrl.searchParams.get('workspace') ?? 'Design').slice(0, 32);
+        collabHub.attachStream(roomId, req, res, { peerId, userName, color, workspace }, corsOrigin);
+        return;
+      }
+
+      const roomPresenceMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/presence$/);
+      if (roomPresenceMatch && method === 'POST') {
+        const roomId = safeId(decodeURIComponent(roomPresenceMatch[1]));
+        if (!roomId) { sendText(res, 400, 'Invalid roomId'); return; }
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 32 * 1024))) as Record<string, unknown>;
+        const peerId = safeId(String(body.peerId ?? ''));
+        if (!peerId) { sendText(res, 400, 'Invalid peerId'); return; }
+        const peers = collabHub.updatePresence(roomId, {
+          peerId,
+          userName: String(body.userName ?? 'Engineer').slice(0, 48),
+          color: String(body.color ?? '#38bdf8').slice(0, 24),
+          workspace: String(body.workspace ?? 'Design').slice(0, 32),
+          ...(typeof body.selectedFaceId === 'string' ? { selectedFaceId: body.selectedFaceId } : {}),
+        });
+        sendJson(res, 200, { peers });
+        return;
+      }
+
+      const roomOpsMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/ops$/);
+      if (roomOpsMatch && method === 'POST') {
+        const roomId = safeId(decodeURIComponent(roomOpsMatch[1]));
+        if (!roomId) { sendText(res, 400, 'Invalid roomId'); return; }
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 256 * 1024))) as {
+          peerId?: string;
+          userName?: string;
+          hlc?: HlcTimestamp;
+          kind?: 'set-parameter' | 'feature-note';
+          paramName?: string;
+          value?: number;
+        };
+        const paramName = typeof body.paramName === 'string' ? body.paramName.trim() : '';
+        const value = Number(body.value);
+        if (!paramName || !Number.isFinite(value)) {
+          sendText(res, 400, 'Valid paramName and finite numeric value are required');
+          return;
+        }
+        const hlc: HlcTimestamp = body.hlc && typeof body.hlc.wallMs === 'number'
+          ? body.hlc
+          : { wallMs: Date.now(), logical: 0, peerId: String(body.peerId ?? 'server') };
+        const resOp = collabHub.applyOp(roomId, {
+          peerId: String(body.peerId ?? 'anon'),
+          userName: String(body.userName ?? 'Engineer').slice(0, 48),
+          hlc,
+          kind: body.kind ?? 'set-parameter',
+          paramName,
+          value,
+        });
+        sendJson(res, 200, resOp);
+        return;
+      }
+
+      const roomPinsMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/pins$/);
+      if (roomPinsMatch && method === 'POST') {
+        const roomId = safeId(decodeURIComponent(roomPinsMatch[1]));
+        if (!roomId) { sendText(res, 400, 'Invalid roomId'); return; }
+        const body = JSON.parse(new TextDecoder().decode(await readBody(req, 64 * 1024))) as {
+          faceKey?: string;
+          positionMM?: readonly [number, number, number];
+          author?: string;
+          authorColor?: string;
+          text?: string;
+        };
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) { sendText(res, 400, 'Pin text is required'); return; }
+        const pos = Array.isArray(body.positionMM) && body.positionMM.length === 3
+          ? ([Number(body.positionMM[0]), Number(body.positionMM[1]), Number(body.positionMM[2])] as const)
+          : ([0, 0, 0] as const);
+        const created = collabHub.createPin(roomId, {
+          faceKey: typeof body.faceKey === 'string' && body.faceKey.trim() ? body.faceKey.trim() : 'n1.top',
+          positionMM: pos,
+          author: String(body.author ?? 'Engineer').slice(0, 48),
+          authorColor: typeof body.authorColor === 'string' ? body.authorColor : '#38bdf8',
+          text: text.slice(0, 500),
+        });
+        sendJson(res, 201, created);
+        return;
+      }
+
+      const pinResolveMatch = pathname.match(/^\/api\/v1\/collab\/rooms\/([^/]+)\/pins\/([^/]+)\/resolve$/);
+      if (pinResolveMatch && method === 'POST') {
+        const roomId = safeId(decodeURIComponent(pinResolveMatch[1]));
+        const pinId = safeId(decodeURIComponent(pinResolveMatch[2]));
+        if (!roomId || !pinId) { sendText(res, 400, 'Invalid roomId or pinId'); return; }
+        const raw = await readBody(req, 16 * 1024);
+        const body = raw.byteLength ? (JSON.parse(new TextDecoder().decode(raw)) as { resolvedBy?: string }) : {};
+        const resolved = collabHub.resolvePin(roomId, pinId, String(body.resolvedBy ?? 'Engineer').slice(0, 48));
+        if (!resolved) { sendText(res, 404, 'Review pin not found'); return; }
+        sendJson(res, 200, resolved);
+        return;
+      }
+
       sendText(res, 404, `Route not found: ${method} ${pathname}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -704,6 +822,7 @@ export function startCloudPlmServer(
         dataDir: options.dataDir,
         close: () =>
           new Promise<void>((resClose, rejClose) => {
+            server.closeAllConnections?.();
             server.close(err => (err ? rejClose(err) : resClose()));
           }),
       });
