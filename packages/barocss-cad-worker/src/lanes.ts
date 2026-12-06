@@ -21,4 +21,10 @@ export class Lanes {
   }
   /** Every request waiting on the lane comes back stale (R4b: what the caller asked for is gone — an effect's cleanup). */
   cancel(lane: string): void { this.latest.set(lane, ++this.seq); }
+  /** Mark every active lane's pending requests stale (e.g., on worker restart or unmount). */
+  cancelAll(): void {
+    for (const lane of this.latest.keys()) {
+      this.latest.set(lane, ++this.seq);
+    }
+  }
 }

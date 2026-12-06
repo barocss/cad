@@ -53,6 +53,10 @@
       "types": "./src/port.ts",
       "import": "./src/port.ts"
     },
+    "./partEvaluator": {
+      "types": "./src/partEvaluator.ts",
+      "import": "./src/partEvaluator.ts"
+    },
     "./variantPool": {
       "types": "./src/variantPool.ts",
       "import": "./src/variantPool.ts"
