@@ -77,3 +77,4 @@ export * from './app/associativeDrawingStress';
 export * from './app/sheetMetalNestingStress';
 export * from './app/multiplayerCollabStress';
 export * from './app/ecadMcadHarnessStress';
+export * from './app/roboticsUrdfIkStress';
