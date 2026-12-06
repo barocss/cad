@@ -5,7 +5,7 @@ import { isoclinePolylines } from '@barocss/cad-model/mould/parting';
 import type { EngineClient } from '../engine/client';
 import type { Lanes } from '../engine/lanes';
 import type { SketchState, ViewportHandle } from './Viewport';
-import { useGpuAccessMaps } from './useGpuMaps';
+import { useGpuAccessMaps, useGpuDfmSummary } from './useGpuMaps';
 import { mapsOf, thicknessAvailability, type MapKind } from './scalarMaps';
 type MouldResult = Awaited<ReturnType<EngineClient['mould']>> | 'working' | null;
 export function useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, rendering, sketch, previewBodies, viewport, engine,
@@ -20,6 +20,12 @@ export function useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, renderin
   const mapsShown = (mapKind === 'thickness' || mapKind === 'draft' || mapKind === 'access') && !rendering && !sketch && !previewBodies;
   const computeDevice = useCallback(() => viewport.current?.computeDevice() ?? null, []);
   const gpuAccess = useGpuAccessMaps(mapsShown && mapKind === 'access', shownBodies, computeDevice);
+  const dfmSummary = useGpuDfmSummary(
+    mapsShown && (mapKind === 'thickness' || mapKind === 'draft'),
+    shownBodies,
+    computeDevice,
+    doc.mould?.pull,
+  );
   const cpuMaps = useMemo(() => mapsShown && !(mapKind === 'access' && gpuAccess.state !== 'cpu' && gpuAccess.state !== 'error') ? mapsOf(mapKind as MapKind, doc, shownBodies) : null, [mapsShown, mapKind, gpuAccess.state, shownBodies, doc]);
   const scalarMaps = mapKind === 'access' && gpuAccess.state === 'ready' ? gpuAccess.maps : mapKind === 'access' && gpuAccess.state === 'pending' ? null : cpuMaps;
   // (With the draft map, each body's isoclines n·d = 0 on its straddling faces, from the exact surface.)
@@ -52,5 +58,6 @@ export function useAnalysisMaps({ doc, evaluated, shownBodies, mapKind, renderin
     mapLegend,
     mapUnavailableReason: thicknessStatus.unavailableReason,
     mapNote: thicknessStatus.note,
+    dfmSummary,
   };
 }

@@ -32,7 +32,7 @@ export interface RenderPanelShotsActions {
  * contents on shadcn (Button, Input, NativeSelect, FIELD / NUM / SLIDER rows); the shell (its title and Export image),
  * the tabs, the colour and range inputs and the source editors are the studio's.
  */
-export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, imageName, onError, shots }: {
+export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, onSyncPathTraceCamera, imageName, onError, shots }: {
   render: RenderSettings;
   /** Body keys the appearance edits apply to; empty: the default appearance. */
   selectedKeys: string[];
@@ -51,17 +51,18 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   fov: number; onFov(degrees: number): void;
   /** Arm a one-shot viewport surface pick; null cancels without changing the document. */
   onPickFocus(done: (focus: number | null) => void): (() => void) | undefined;
-  onCreatePathTrace(): Promise<RenderPathTraceSession>;
+  onCreatePathTrace(options?: { temporalReprojection?: boolean }): Promise<RenderPathTraceSession>;
+  onSyncPathTraceCamera?(session: RenderPathTraceSession): Promise<void> | undefined;
   imageName: string;
   onError?(message: string): void;
   shots?: RenderPanelShotsActions;
 }) {
   const [method, setMethod] = useState<'raster' | 'path-tracing'>('raster');
   const [traceSamples, setTraceSamples] = useState(0), [tracePreviewSamples, setTracePreviewSamples] = useState(0), [traceRunning, setTraceRunning] = useState(false), [traceBusy, setTraceBusy] = useState(false);
-  const [traceError, setTraceError] = useState<string | null>(null), [denoise, setDenoise] = useState(true);
+  const [traceError, setTraceError] = useState<string | null>(null), [denoise, setDenoise] = useState(true), [temporalReprojection, setTemporalReprojection] = useState(true);
   const trace = useRef<RenderPathTraceSession | null>(null), traceEpoch = useRef(0), tracePreview = useRef<HTMLCanvasElement | null>(null);
   const queuedCapture = useRef<RenderPathTraceSession | null>(null);
-  const denoiseRef = useRef(true), captureInFlight = useRef<RenderPathTraceSession | null>(null), lastPreview = useRef(0);
+  const denoiseRef = useRef(true), temporalRef = useRef(true), captureInFlight = useRef<RenderPathTraceSession | null>(null), lastPreview = useRef(0);
   const lastRecordedTrace = useRef<{ session: RenderPathTraceSession; samples: number } | null>(null);
   const disposeTrace = () => {
     traceEpoch.current++;
@@ -113,7 +114,7 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
     setTraceSamples(0); setTracePreviewSamples(0); setTraceError(null); setTraceBusy(true); setTraceRunning(false);
     if (tracePreview.current) { tracePreview.current.width = 0; delete tracePreview.current.dataset.samples; }
     try {
-      const session = await onCreatePathTrace();
+      const session = await onCreatePathTrace({ temporalReprojection: temporalRef.current });
       if (traceEpoch.current !== epoch) { session.stop(); session.dispose(); return; }
       trace.current = session; setTraceBusy(false); setTraceRunning(true); lastPreview.current = 0;
       await session.start(samples => {
@@ -124,6 +125,21 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
       if (traceEpoch.current === epoch && trace.current === session) { setTraceRunning(false); setTraceSamples(session.samples); if (session.samples) void showTrace(session, epoch); }
     } catch (error) {
       if (traceEpoch.current === epoch) { setTraceBusy(false); setTraceRunning(false); setTraceError(error instanceof Error ? error.message : String(error)); }
+    }
+  };
+  const syncTraceCamera = async () => {
+    const session = trace.current, epoch = traceEpoch.current;
+    if (!session || !onSyncPathTraceCamera) return;
+    try {
+      await onSyncPathTraceCamera(session);
+      if (traceEpoch.current === epoch && trace.current === session) {
+        setTraceSamples(session.samples);
+        lastPreview.current = 0;
+      }
+    } catch (error) {
+      if (traceEpoch.current === epoch && trace.current === session) {
+        setTraceError(error instanceof Error ? error.message : String(error));
+      }
     }
   };
   const stopTrace = () => {
@@ -242,11 +258,14 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
         disposeTrace(); setTraceRunning(false); setTraceBusy(false); setTraceSamples(0); setTracePreviewSamples(0); setTraceError(null); setMethod(event.target.value as typeof method);
       }}><option value="raster">Raster</option><option value="path-tracing">Path tracing</option></NativeSelect></label>
       {method === 'path-tracing' && <div className="render-section" aria-label="Path tracing" data-trace-running={traceRunning}>
-        {available && <div className="muted small">A frozen still. Camera and scene changes stay in the live view. Start again to use them.</div>}
+        {available && <div className="muted small">{temporalReprojection
+          ? 'Temporal reprojection blends history across live camera updates. Click Sync view after orbiting.'
+          : 'A frozen still. Camera and scene changes stay in the live view. Start again to use them.'}</div>}
         {available && <div className="muted small">The still includes surfaces, materials, tone mapping and colour grading. Bloom, depth of field, outlines, overlays and shadow catchers stay in the live view.</div>}
         <div className="flex flex-wrap gap-1">
           <Button variant="ghost" aria-label="Start path tracing" aria-describedby={!available ? unavailableId : undefined} disabled={!available || !geometryReady || traceRunning || traceBusy} onClick={() => { void startTrace(); }}>Start</Button>
           <Button variant="ghost" aria-label="Stop path tracing" disabled={!traceRunning && !traceBusy} onClick={stopTrace}>Stop</Button>
+          {available && onSyncPathTraceCamera && <Button variant="ghost" aria-label="Sync path trace camera" title="Reproject path trace to the current viewport camera without rebuilding BVH" disabled={!trace.current || traceBusy} onClick={() => { void syncTraceCamera(); }}>Sync view</Button>}
           {shots && available && <Button variant="ghost" aria-label="Save path trace shot" disabled={!geometryReady || !traceSamples} onClick={() => { void saveTraceShot(false); }}>Save shot</Button>}
         </div>
         {available && <output aria-label="Path trace samples">{traceBusy ? 'Preparing still…' : `${traceSamples} samples`}</output>}
@@ -254,8 +273,11 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
           denoiseRef.current = event.target.checked; setDenoise(event.target.checked);
           if (trace.current?.samples) void showTrace(trace.current, traceEpoch.current);
         }} /></label>}
+        {available && <label className={FIELD}><span>Temporal reprojection</span><input type="checkbox" className={TICK} aria-label="Temporal reprojection" checked={temporalReprojection} onChange={event => {
+          temporalRef.current = event.target.checked; setTemporalReprojection(event.target.checked);
+        }} /></label>}
         <canvas ref={tracePreview} aria-label="Path trace preview" width={0} height={0} style={{ width: '100%', height: 'auto' }} />
-        {tracePreviewSamples > 0 && <div className="muted small">{trace.current?.width} × {trace.current?.height} px · preview {tracePreviewSamples} samples · frozen still</div>}
+        {tracePreviewSamples > 0 && <div className="muted small">{trace.current?.width} × {trace.current?.height} px · preview {tracePreviewSamples} samples · {trace.current?.interactiveStats?.().temporalEnabled ? 'temporal WebGPU' : 'frozen still'}</div>}
         {traceError && <div role="alert" className="diag">{traceError}</div>}
       </div>}
       <div className="tabs" role="tablist">
