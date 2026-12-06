@@ -1501,11 +1501,18 @@ export {
 
 export {
   routePipe3D,
+  STANDARD_PIPE_SPECS,
+  routeSkidPipingNetwork,
+  renderPipingIsometricSvg,
   type PipeVec3,
   type PipeSpec,
   type PipeObstacleBox,
   type PipeSpoolSegment,
   type PipeRouteResult,
+  type SkidBranchInput,
+  type PipeFittingBomItem,
+  type RoutedSkidBranch,
+  type SkidPipingNetworkReport,
 } from './analysis/piping-hvac-routing.js';
 
 export {

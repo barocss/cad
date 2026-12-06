@@ -15,6 +15,9 @@ import {
   reconstructFlangeBrepFromScanCloud,
   renderScanDeviationHeatmapSvg,
   routePipe3D,
+  STANDARD_PIPE_SPECS,
+  routeSkidPipingNetwork,
+  renderPipingIsometricSvg,
   rebaseToFloatingOrigin,
   clipElementsByStoreyElevation,
   detectBimMepClashes,
@@ -171,6 +174,34 @@ test('#1573 Piping & HVAC auto-routes around obstacles with pressure drop and IS
   assert.ok(route.totalLengthMM > 300);
   assert.ok(route.elbowCount >= 2);
   assert.ok(route.pressureDropPa > 0);
+
+  // 22-branch industrial plant skid piping & HVAC network: 100% alignment, 0 clashes, <0.1mm cut-length error
+  const obs = [{ id: 'PUMP-01', minMM: [220, 120, 0], maxMM: [340, 260, 180] }];
+  const branches = [];
+  for (let i = 0; i < 20; i++) {
+    const y = 30 + (i % 5) * 85;
+    const z = 260 + Math.floor(i / 5) * 90;
+    branches.push({
+      branchId: `BR-${i + 1}`,
+      spoolTag: `SP-${String(i + 1).padStart(2, '0')}`,
+      spec: i % 3 === 0 ? STANDARD_PIPE_SPECS['DN50-SCH40'] : i % 3 === 1 ? STANDARD_PIPE_SPECS['DN40-SCH40'] : STANDARD_PIPE_SPECS['DN25-SCH40'],
+      start: [0, y, z],
+      end: [620, y + 35, z + 20],
+      startFitting: i % 2 === 0 ? 'flange-wn' : 'tee',
+      endFitting: 'flange-wn',
+    });
+  }
+  branches.push(
+    { branchId: 'HVAC-01', spoolTag: 'DU-01', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [0, 460, 620], end: [620, 460, 620], startFitting: 'flange-wn', endFitting: 'flange-wn' },
+    { branchId: 'HVAC-02', spoolTag: 'DU-02', spec: STANDARD_PIPE_SPECS['HVAC-DUCT-120'], start: [300, 460, 620], end: [300, 40, 620], startFitting: 'tee', endFitting: 'flange-wn' },
+  );
+  const net = routeSkidPipingNetwork('SKID-01', branches, obs);
+  assert.equal(net.branchCount, 22);
+  assert.equal(net.fittingAlignmentPct, 100);
+  assert.equal(net.collisionCount, 0);
+  assert.ok(net.maxCutLengthErrorMM < 0.1, `maxCutLengthErrorMM=${net.maxCutLengthErrorMM}`);
+  const isoSvg = renderPipingIsometricSvg(net);
+  assert.ok(isoSvg.startsWith('<svg') && isoSvg.includes('PIPING ISO'));
 });
 
 test('#1578 BIM / IFC 4.3 preserves sub-mm floating-origin precision at 500km UTM, clips storeys & detects MEP clashes', () => {
