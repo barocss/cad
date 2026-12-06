@@ -1571,10 +1571,29 @@ export {
 
 export {
   generateCmmDmisAndFai,
+  computeProbeHeadIndexAB,
+  sampleCmmGdtFeaturePoints,
+  planCmmCollisionFreePath,
+  alignMeasuredCloudToDatumAbc,
+  transformPointToDatumFrame,
+  runGearboxCmmInspectionBenchmark,
   type CmmVec3,
+  type CmmFeatureKind,
+  type GdtCharacteristicType,
   type CmmInspectionFeature,
   type CmmFaiLineItem,
   type CmmDmisFaiResult,
+  type CmmObstacleAabb,
+  type CmmProbeSpec,
+  type CmmProbeHeadIndex,
+  type CmmSamplePoint,
+  type CmmGdtFeatureSpec,
+  type CmmPathWaypoint,
+  type CmmPlannedPathResult,
+  type DatumAbcTransform,
+  type CmmDeviationWhisker,
+  type As9102FaiCharacteristicRow,
+  type GearboxCmmBenchmarkResult,
 } from './analysis/cmm-dmis-fai.js';
 
 export {
