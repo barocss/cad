@@ -5,8 +5,11 @@ import { Button } from '@/components/ui/button';
 const LocalVisualReviewPanel = lazy(() =>
   import('./LocalVisualReviewPanel').then(m => ({ default: m.LocalVisualReviewPanel })),
 );
+const NativePointTangentPanel = lazy(() =>
+  import('./NativePointTangentPanel').then(m => ({ default: m.NativePointTangentPanel })),
+);
 
-export type VerificationLabId = 'local-visual-review';
+export type VerificationLabId = 'local-visual-review' | 'native-point-tangent';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -15,6 +18,7 @@ interface VerificationLabEntry {
 
 const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'local-visual-review', label: 'Local Visual Review' },
+  { id: 'native-point-tangent', label: 'Native Point & D1' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -74,6 +78,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
           <Suspense fallback={null}>
             {activeLab === 'local-visual-review' && (
               <LocalVisualReviewPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'native-point-tangent' && (
+              <NativePointTangentPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
