@@ -83,7 +83,7 @@ export function ProfileSimilarityPanel({ doc, onCommit }: ProfileSimilarityPanel
   return (
     <div className="part-summary" data-profile-similarity-panel="true">
       <div className="card-title">
-        <span>PROFILE SIMILARITY · #215</span>
+        <span>PROFILE SIMILARITY</span>
       </div>
 
       <div className="kv">

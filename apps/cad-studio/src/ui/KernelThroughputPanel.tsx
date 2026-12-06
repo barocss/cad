@@ -37,7 +37,7 @@ export function KernelThroughputPanel({ doc, onCommit }: KernelThroughputPanelPr
   return (
     <div className="part-summary" data-kernel-throughput-panel="true">
       <div className="card-title">
-        <span>KERNEL THROUGHPUT · #18</span>
+        <span>KERNEL THROUGHPUT</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>

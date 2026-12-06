@@ -102,7 +102,7 @@ export function MultiAgentDeliveryPanel({ doc, onCommit }: MultiAgentDeliveryPan
 
   return (
     <div className="block" data-multi-agent-delivery-panel="true">
-      <div className="block-title">MULTI-AGENT DELIVERY · #793</div>
+      <div className="block-title">MULTI-AGENT DELIVERY</div>
       <div className="kv"><span>Assembly Rev</span><span className="mono">{info.revision} · {info.partCount} parts</span></div>
       <div className="kv">
         <span>Occurrences</span>
@@ -135,7 +135,7 @@ export function MultiAgentDeliveryPanel({ doc, onCommit }: MultiAgentDeliveryPan
           </>
         )}
         <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void handleRunSuite()}>
-          Run Full #793 Delivery Suite
+          Run Full Delivery Suite
         </Button>
       </div>
 

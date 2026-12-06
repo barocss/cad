@@ -29,7 +29,7 @@ export function HingeCablePanel({ doc, onCommit }: HingeCablePanelProps) {
   return (
     <div className="part-summary" data-testid="hinge-cable-panel">
       <div className="card-title">
-        <span>HINGE CABLE QUALIFICATION · #1534</span>
+        <span>HINGE CABLE QUALIFICATION</span>
       </div>
       <div className="kv">
         <span>Route status</span>

@@ -40,7 +40,7 @@ export function BooleanContactPanel({ doc, onCommit }: BooleanContactPanelProps)
   return (
     <div className="part-summary" data-boolean-contact-panel="true">
       <div className="card-title">
-        <span>BOOLEAN CONTACT · #798</span>
+        <span>BOOLEAN CONTACT</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>
@@ -52,7 +52,7 @@ export function BooleanContactPanel({ doc, onCommit }: BooleanContactPanelProps)
       <div className="kv">4-Seed Fuzz (800) <b>{`${L.totalOk}/${L.totalCases} OK · ${L.totalRefused} routed · ${L.totalWrong} WRONG`}</b></div>
       <div className="kv">Commutativity <b>{`${L.commutativitySame}/${L.commutativityPairs} SAME · ${L.commutativityOneSided} ONE-SIDED`}</b></div>
       <div className="kv">
-        Refusal Routing <b>{`#9:32 · #6:2 · #8:3`}</b>
+        Refusal Routing <b>Non-Manifold:32 · Solver:2 · Predicate:3</b>
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>

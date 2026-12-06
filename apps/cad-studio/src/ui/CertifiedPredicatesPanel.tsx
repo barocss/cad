@@ -35,7 +35,7 @@ export function CertifiedPredicatesPanel({ doc, onCommit }: CertifiedPredicatesP
   return (
     <div className="part-summary" data-certified-predicates-panel="true">
       <div className="card-title">
-        <span>CERTIFIED PREDICATES · #8</span>
+        <span>CERTIFIED PREDICATES</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>

@@ -93,7 +93,7 @@ export function WebMcpPolicyPanel({ doc, onCommit }: WebMcpPolicyPanelProps) {
 
   return (
     <div className="block" data-webmcp-policy-panel="true">
-      <div className="block-title">WEBMCP L2 POLICY · #796</div>
+      <div className="block-title">WEBMCP L2 POLICY</div>
       <div className="kv"><span>Policy Gate</span><span className="mono">{liveInfo.protection.ok ? `ELIGIBLE (L${autonomyLevel} Direct-Apply)` : `REFUSE (${liveInfo.protection.code})`}</span></div>
       <div className="kv"><span>Revision</span><span className="mono">{liveInfo.rev} · {liveInfo.faces} faces</span></div>
       <div className="kv"><span>Solid Volume</span><span className="mono">{liveInfo.volume.toFixed(1)} mm³ · {liveInfo.bodyCount} body</span></div>

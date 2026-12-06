@@ -36,7 +36,7 @@ export function NonManifoldBooleanPanel({ doc, onCommit }: NonManifoldBooleanPan
   return (
     <div className="part-summary" data-non-manifold-panel="true">
       <div className="card-title">
-        <span>NON-MANIFOLD BOOLEAN · #9</span>
+        <span>NON-MANIFOLD BOOLEAN</span>
       </div>
 
       <div className="kv">Scene <b>{readout.label}</b></div>
