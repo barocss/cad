@@ -53,6 +53,9 @@ const PipingHvacLabPanel = lazy(() =>
 const OpenCadScriptingLabPanel = lazy(() =>
   import('./OpenCadScriptingLabPanel').then(m => ({ default: m.OpenCadScriptingLabPanel })),
 );
+const CompositePlyDrapingLabPanel = lazy(() =>
+  import('./CompositePlyDrapingLabPanel').then(m => ({ default: m.CompositePlyDrapingLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -71,7 +74,8 @@ export type VerificationLabId =
   | 'mold-design'
   | 'tolerance-stackup'
   | 'piping-hvac'
-  | 'open-cad-scripting';
+  | 'open-cad-scripting'
+  | 'composite-ply-draping';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -96,6 +100,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'tolerance-stackup', label: 'Tolerance & Cpk' },
   { id: 'piping-hvac', label: 'Piping & HVAC ISO' },
   { id: 'open-cad-scripting', label: 'Node Scripting & SDK' },
+  { id: 'composite-ply-draping', label: 'CFRP Ply & Draping' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -203,6 +208,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'open-cad-scripting' && (
               <OpenCadScriptingLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'composite-ply-draping' && (
+              <CompositePlyDrapingLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>

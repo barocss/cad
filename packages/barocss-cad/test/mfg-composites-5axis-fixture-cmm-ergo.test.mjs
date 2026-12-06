@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateCompositeLaminateClt,
+  evaluateCompositeLaminateAbd,
+  buildCompositePlyDropOffSchedule,
   analyzeKinematicDrapingShear,
+  simulatePinJointedDraping,
+  exportPlyFlatPatternsDxf,
+  exportLaserProjectionContours,
+  renderCompositeDrapingHeatmapSvg,
   solveAcTrunnionIk,
   generateFiveAxisSwarfToolpath,
   synthesize321FixturePlan,
@@ -27,6 +33,72 @@ test('#1581 Composite CLT evaluates quasi-isotropic laminate stiffness and detec
   const badDrape = analyzeKinematicDrapingShear([0.002], 500, 35);
   assert.equal(badDrape.drapingFeasible, false);
   assert.equal(badDrape.wrinkledCellCount, 1);
+});
+
+test('#1581 Pin-Jointed Net Draping (<500ms), Dart Wrinkle Relief, <1% Flat-Pattern Area Conservation, DXF & Laser Projection', () => {
+  const plies = [0, 45, -45, 90, 0, 45, -45, 90, 90, -45, 45, 0, 90, -45, 45, 0].map((angleDeg, i) => ({
+    plyId: `CFRP_P${i + 1}`,
+    angleDeg,
+    thicknessMM: 0.25,
+    zoneId: i < 4 || i >= 12 ? 'ZONE-CROWN' : 'ZONE-ROOT',
+  }));
+  const abd = evaluateCompositeLaminateAbd(plies);
+  assert.equal(abd.symmetric, true);
+  assert.equal(abd.balanced, true);
+  assert.equal(abd.BMaxAbs, 0, 'symmetric laminate must have zero [B] coupling matrix');
+  assert.ok(abd.D[0] > 0 && abd.arealDensityGPerM2 > 6000);
+
+  const zones = buildCompositePlyDropOffSchedule([
+    { zoneId: 'ZONE-ROOT', label: 'Root Mounting Flange (16-ply)', anglesDeg: [0, 45, -45, 90, 0, 45, -45, 90, 90, -45, 45, 0, 90, -45, 45, 0], plyThicknessMM: 0.25, rampLengthMM: 45 },
+    { zoneId: 'ZONE-MID', label: 'Mid Aero Fairing (10-ply)', anglesDeg: [0, 45, -45, 90, 0, 0, 90, -45, 45, 0], plyThicknessMM: 0.25, rampLengthMM: 35 },
+    { zoneId: 'ZONE-CROWN', label: 'Nose Crown Shell (6-ply)', anglesDeg: [0, 45, -45, -45, 45, 0], plyThicknessMM: 0.25, rampLengthMM: 25 },
+  ]);
+  assert.equal(zones.every(z => z.dropOffValid), true);
+
+  // Steep doubly-curved fairing without dart relief triggers >35 deg locking-angle wrinkles
+  const rawSteep = simulatePinJointedDraping({
+    halfLengthMM: 160,
+    halfWidthMM: 120,
+    domeHeightMM: 115,
+    gridHalfSteps: 8,
+    rosetteAngleDeg: 0,
+    lockAngleDeg: 35,
+    dartReliefEnabled: false,
+  });
+  assert.ok(rawSteep.elapsedMs < 500, `draping elapsed ${rawSteep.elapsedMs}ms >= 500ms`);
+  assert.ok(rawSteep.areaConservationErrorPct < 1.0, `area error ${rawSteep.areaConservationErrorPct}% >= 1%`);
+  assert.ok(rawSteep.maxShearAngleDeg > 35 && rawSteep.wrinkledCellCount > 0, 'steep dome without darts must flag wrinkles');
+  assert.ok(rawSteep.dartProposals.length >= 2, 'must propose automatic dart relief cuts');
+
+  // With automatic Dart/Splice relief cuts enabled -> wrinkles eliminated (0 wrinkled cells)
+  const relieved = simulatePinJointedDraping({
+    halfLengthMM: 160,
+    halfWidthMM: 120,
+    domeHeightMM: 115,
+    gridHalfSteps: 8,
+    rosetteAngleDeg: 0,
+    lockAngleDeg: 35,
+    dartReliefEnabled: true,
+  });
+  assert.ok(relieved.elapsedMs < 500);
+  assert.equal(relieved.drapingFeasible, true);
+  assert.equal(relieved.wrinkledCellCount, 0);
+  assert.ok(relieved.areaConservationErrorPct < 1.0, `relieved area err ${relieved.areaConservationErrorPct}% >= 1%`);
+
+  // CNC DXF & Overhead Laser Projection export + Heatmap SVG
+  const dxf = exportPlyFlatPatternsDxf([
+    { plyId: 'CFRP_P1', angleDeg: 0, boundary2D: relieved.flatBoundary2D },
+    { plyId: 'CFRP_P2', angleDeg: 45, boundary2D: relieved.flatBoundary2D },
+  ]);
+  assert.equal(dxf.plyCount, 2);
+  assert.ok(dxf.dxfText.includes('LWPOLYLINE') && dxf.totalCutPerimeterMM > 1000);
+
+  const laser = exportLaserProjectionContours(plies, { originMM: [0, 0, 115], warpAxis: [1, 0, 0], normalAxis: [0, 0, 1] }, relieved);
+  assert.equal(laser.length, 16);
+  assert.ok(laser[0].boundary3D.length >= 32);
+
+  const svg = renderCompositeDrapingHeatmapSvg(rawSteep);
+  assert.ok(svg.startsWith('<svg') && svg.includes('DRAPING SHEAR MAP') && svg.includes('2D CNC FLAT PATTERN'));
 });
 
 test('#1582 Simultaneous 5-Axis Swarf CAM solves A/C trunnion IK, verifies head clearance & emits G43.4 G-code', () => {

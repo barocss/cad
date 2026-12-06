@@ -1609,10 +1609,25 @@ export {
 
 export {
   evaluateCompositeLaminateClt,
+  evaluateCompositeLaminateAbd,
+  buildCompositePlyDropOffSchedule,
   analyzeKinematicDrapingShear,
+  simulatePinJointedDraping,
+  exportPlyFlatPatternsDxf,
+  exportLaserProjectionContours,
+  renderCompositeDrapingHeatmapSvg,
   type CompositePlySpec,
   type LaminateStiffnessSummary,
+  type LaminateAbdSummary,
+  type CompositePlyZoneSpec,
+  type CompositeRosetteFrame,
   type DrapingWrinkleReport,
+  type DoublyCurvedFairingParams,
+  type DrapingDartCutProposal,
+  type DrapingNetCell,
+  type PinJointedDrapingResult,
+  type CompositeFlatPatternDxf,
+  type LaserProjectionPlyGuide,
 } from './analysis/composite-ply-draping.js';
 
 export {
