@@ -1464,10 +1464,16 @@ export {
   fitPlaneFromPointCloud,
   fitSphereFromPointCloud,
   computeScanDeviationHeatmap,
+  fitCylinderRansac,
+  generateIndustrialFlangeScanCloud,
+  reconstructFlangeBrepFromScanCloud,
+  renderScanDeviationHeatmapSvg,
   type ScanPoint3,
   type FittedPlanePrimitive,
   type FittedSpherePrimitive,
+  type FittedCylinderPrimitive,
   type ScanDeviationHeatmap,
+  type ScanToBrepReconstructionResult,
 } from './analysis/reverse-engineering.js';
 
 export {

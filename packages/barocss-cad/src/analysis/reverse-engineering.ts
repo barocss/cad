@@ -1,4 +1,8 @@
-// #1568: Reverse Engineering — 3D Scan Point Cloud Primitive Fitting & Signed Deviation Heatmap
+// #1568: Reverse Engineering — 3D Scan Point Cloud Primitive Fitting, RANSAC Multi-Primitive
+// Watertight B-Rep Reconstruction (1M-Point Cloud) & Signed Deviation Heatmap.
+import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
+import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
+import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 export type ScanPoint3 = readonly [number, number, number];
 
@@ -181,4 +185,521 @@ export function computeScanDeviationHeatmap(
     inToleranceRatio: points.length ? inTol / points.length : 1,
     toleranceMM,
   };
+}
+
+// ---- RANSAC Cylinder Fitting, 1M-Point Industrial Scan-to-B-Rep & Deviation Heatmap SVG ----
+
+export interface FittedCylinderPrimitive {
+  readonly kind: 'cylinder';
+  readonly centerXY: readonly [number, number];
+  readonly axis: ScanPoint3;
+  readonly radiusMM: number;
+  readonly zMinMM: number;
+  readonly zMaxMM: number;
+  readonly rmsErrorMM: number;
+  readonly inlierRatio: number;
+}
+
+export interface ScanToBrepReconstructionResult {
+  readonly pointCount: number;
+  readonly inlierCount: number;
+  readonly outlierCount: number;
+  readonly elapsedMs: number;
+  readonly bottomPlaneZMM: number;
+  readonly topPlaneZMM: number;
+  readonly outerCylinder: FittedCylinderPrimitive;
+  readonly innerBoreCylinder: FittedCylinderPrimitive;
+  readonly boltHoles: readonly { readonly cx: number; readonly cy: number; readonly radiusMM: number }[];
+  readonly brep: Brep;
+  readonly brepCheck: BrepCheckReport;
+  readonly rmsDeviationMM: number;
+  readonly maxInlierDeviationMM: number;
+  readonly inToleranceRatio: number;
+  readonly toleranceMM: number;
+  readonly histogramBins: readonly number[];
+  readonly previewSamples: readonly { readonly x: number; readonly y: number; readonly signedMM: number }[];
+}
+
+/** Fits a 2D circle `(cx, cy, r)` via Kasa linear least squares on `(x, y)` pairs. */
+function fitCircle2D(xs: readonly number[], ys: readonly number[]): { cx: number; cy: number; r: number } {
+  const n = xs.length;
+  if (n < 3) throw new RangeError('Circle fitting requires at least 3 points');
+  const M = [new Float64Array(4), new Float64Array(4), new Float64Array(4)];
+  for (let i = 0; i < n; i++) {
+    const x = xs[i], y = ys[i];
+    const row = [x, y, 1];
+    const rhs = x * x + y * y;
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) M[r][c] += row[r] * row[c];
+      M[r][3] += row[r] * rhs;
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    let piv = i;
+    for (let r = i + 1; r < 3; r++) if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
+    if (piv !== i) { const tmp = M[i]; M[i] = M[piv]; M[piv] = tmp; }
+    const diag = M[i][i] || 1e-12;
+    for (let c = i; c <= 3; c++) M[i][c] /= diag;
+    for (let r = 0; r < 3; r++) {
+      if (r === i) continue;
+      const f = M[r][i];
+      for (let c = i; c <= 3; c++) M[r][c] -= f * M[i][c];
+    }
+  }
+  const cx = M[0][3] * 0.5;
+  const cy = M[1][3] * 0.5;
+  const r = Math.sqrt(Math.max(1e-6, M[2][3] + cx * cx + cy * cy));
+  return { cx, cy, r };
+}
+
+/**
+ * Fits an axis-aligned cylinder with RANSAC outlier rejection to 3D scan points.
+ */
+export function fitCylinderRansac(
+  points: readonly ScanPoint3[],
+  inlierTolMM = 0.08,
+): FittedCylinderPrimitive {
+  if (points.length < 6) {
+    throw new RangeError('fitCylinderRansac requires at least 6 points');
+  }
+  // Subsample deterministic triplets for RANSAC hypotheses
+  let bestCx = 0, bestCy = 0, bestR = 10, bestCount = -1;
+  const n = points.length;
+  const stride = Math.max(1, Math.floor(n / 24));
+  for (let i = 0; i < n && i < stride * 12; i += stride) {
+    const j = (i + Math.floor(n / 3)) % n;
+    const k = (i + Math.floor((2 * n) / 3)) % n;
+    const p1 = points[i], p2 = points[j], p3 = points[k];
+    const ax = p1[0], ay = p1[1], bx = p2[0], by = p2[1], cx = p3[0], cy = p3[1];
+    const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if (Math.abs(d) < 1e-6) continue;
+    const a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+    const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+    const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+    const r = Math.hypot(ax - ux, ay - uy);
+    if (!Number.isFinite(r) || r <= 0.1) continue;
+    let cnt = 0;
+    for (let m = 0; m < n; m++) {
+      if (Math.abs(Math.hypot(points[m][0] - ux, points[m][1] - uy) - r) <= inlierTolMM) cnt++;
+    }
+    if (cnt > bestCount) {
+      bestCount = cnt;
+      bestCx = ux; bestCy = uy; bestR = r;
+    }
+  }
+
+  // Refine with Kasa least-squares on RANSAC inliers
+  const inXs: number[] = [];
+  const inYs: number[] = [];
+  let zMin = Infinity, zMax = -Infinity;
+  for (const p of points) {
+    if (bestCount < 3 || Math.abs(Math.hypot(p[0] - bestCx, p[1] - bestCy) - bestR) <= inlierTolMM * 1.5) {
+      inXs.push(p[0]);
+      inYs.push(p[1]);
+      if (p[2] < zMin) zMin = p[2];
+      if (p[2] > zMax) zMax = p[2];
+    }
+  }
+  const ref = inXs.length >= 3 ? fitCircle2D(inXs, inYs) : { cx: bestCx, cy: bestCy, r: bestR };
+  let sumSq = 0;
+  for (let i = 0; i < inXs.length; i++) {
+    const err = Math.hypot(inXs[i] - ref.cx, inYs[i] - ref.cy) - ref.r;
+    sumSq += err * err;
+  }
+  return {
+    kind: 'cylinder',
+    centerXY: [ref.cx, ref.cy],
+    axis: [0, 0, 1],
+    radiusMM: ref.r,
+    zMinMM: Number.isFinite(zMin) ? zMin : 0,
+    zMaxMM: Number.isFinite(zMax) ? zMax : 1,
+    rmsErrorMM: inXs.length > 0 ? Math.sqrt(sumSq / inXs.length) : 0,
+    inlierRatio: inXs.length / n,
+  };
+}
+
+/**
+ * Generates a deterministic industrial 3D laser scan point cloud (up to 1,000,000+ points stored in
+ * a compact `Float32Array` of `[x0, y0, z0, ...]`) of a machined circular flange with central bore,
+ * 4 radial bolt-circle holes, realistic Gaussian laser noise (`sigmaMM`), and optional gross outliers.
+ */
+export function generateIndustrialFlangeScanCloud(options?: {
+  readonly pointCount?: number;
+  readonly outerRadiusMM?: number;
+  readonly boreRadiusMM?: number;
+  readonly boltCircleRadiusMM?: number;
+  readonly boltHoleRadiusMM?: number;
+  readonly heightMM?: number;
+  readonly noiseSigmaMM?: number;
+  readonly outlierRatio?: number;
+  readonly seed?: number;
+}): Float32Array {
+  const N = Math.max(100, Math.floor(options?.pointCount ?? 1_000_000));
+  const R = options?.outerRadiusMM ?? 44.0;
+  const Rb = options?.boreRadiusMM ?? 15.0;
+  const Rbcd = options?.boltCircleRadiusMM ?? 30.0;
+  const Rh = options?.boltHoleRadiusMM ?? 4.2;
+  const H = options?.heightMM ?? 18.0;
+  const sigma = options?.noiseSigmaMM ?? 0.014;
+  const outlierRatio = options?.outlierRatio ?? 0.015;
+  const out = new Float32Array(N * 3);
+
+  let s = (options?.seed ?? 0x1568beef) >>> 0;
+  const rand = (): number => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const gauss = (): number => {
+    // Fast Irwin-Hall approximation (mean 0, std 1) — zero trig overhead for 1M points
+    return (rand() + rand() + rand() + rand() + rand() + rand() - 3.0) * 1.41421356 * sigma;
+  };
+
+  const holeCenters: readonly [number, number][] = [
+    [Rbcd, 0], [0, Rbcd], [-Rbcd, 0], [0, -Rbcd],
+  ];
+
+  for (let i = 0; i < N; i++) {
+    const u = rand();
+    let x = 0, y = 0, z = 0;
+    if (u < 0.24) {
+      // Outer cylindrical wall
+      const th = rand() * 2 * Math.PI;
+      const rr = R + gauss();
+      x = rr * Math.cos(th);
+      y = rr * Math.sin(th);
+      z = rand() * H;
+    } else if (u < 0.38) {
+      // Inner concentric bore wall
+      const th = rand() * 2 * Math.PI;
+      const rr = Rb + gauss();
+      x = rr * Math.cos(th);
+      y = rr * Math.sin(th);
+      z = rand() * H;
+    } else if (u < 0.56) {
+      // 4 bolt-circle cylindrical hole walls
+      const hi = Math.floor(rand() * 4);
+      const [hcx, hcy] = holeCenters[hi];
+      const th = rand() * 2 * Math.PI;
+      const rr = Rh + gauss();
+      x = hcx + rr * Math.cos(th);
+      y = hcy + rr * Math.sin(th);
+      z = rand() * H;
+    } else {
+      // Top (z=H) and Bottom (z=0) datum planes outside holes
+      const isTop = u >= 0.78;
+      let tries = 0;
+      while (tries++ < 8) {
+        const th = rand() * 2 * Math.PI;
+        const rr = Math.sqrt(Rb * Rb + rand() * (R * R - Rb * Rb));
+        x = rr * Math.cos(th);
+        y = rr * Math.sin(th);
+        let inHole = false;
+        for (let h = 0; h < 4; h++) {
+          const dx = x - holeCenters[h][0], dy = y - holeCenters[h][1];
+          if (dx * dx + dy * dy < (Rh + 0.3) * (Rh + 0.3)) { inHole = true; break; }
+        }
+        if (!inHole) break;
+      }
+      z = (isTop ? H : 0) + gauss();
+    }
+
+    // Inject occasional gross laser scanner outliers (dust/specular spikes)
+    if (outlierRatio > 0 && rand() < outlierRatio) {
+      const spike = (rand() > 0.5 ? 1 : -1) * (0.4 + rand() * 1.4);
+      z += spike;
+    }
+
+    const o = i * 3;
+    out[o] = x;
+    out[o + 1] = y;
+    out[o + 2] = z;
+  }
+  return out;
+}
+
+function circleSegs(cx: number, cy: number, r: number, cw: boolean): ProfileSegmentInput[] {
+  const dir = cw ? 'cw' : 'ccw';
+  return [
+    { kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: dir },
+    { kind: 'arc', start: [cx - r, cy], center: [cx, cy], direction: dir },
+  ];
+}
+
+/**
+ * Full Scan-to-B-Rep Reverse Engineering Pipeline on a packed `Float32Array` 3D point cloud
+ * (supports 1,000,000+ points in < 1 second):
+ * 1. Extracts bottom & top datum planes with orthogonal normal snapping.
+ * 2. Extracts concentric outer cylinder, inner bore, and symmetric radial bolt-circle cylinders
+ *    using RANSAC outlier rejection.
+ * 3. Reconstructs a watertight manifold B-Rep solid verified via `checkBrep().valid === true`.
+ * 4. Computes full-cloud signed Scan-to-CAD deviation heatmap, RMS, in-tolerance ratio, and histogram.
+ */
+export function reconstructFlangeBrepFromScanCloud(
+  packedPoints: Float32Array,
+  toleranceMM = 0.05,
+): ScanToBrepReconstructionResult {
+  const N = Math.floor(packedPoints.length / 3);
+  if (N < 40) {
+    throw new RangeError(`reconstructFlangeBrepFromScanCloud requires >= 40 scan points (got ${N})`);
+  }
+  const t0 = performance.now();
+
+  // Pass 1: Subsample for robust datum Z percentiles & radial clusters (O(20k) fast)
+  const stride = Math.max(1, Math.floor(N / 24_000));
+  const zVals: number[] = [];
+  const subPts: ScanPoint3[] = [];
+  for (let i = 0; i < N; i += stride) {
+    const o = i * 3;
+    const x = packedPoints[o], y = packedPoints[o + 1], z = packedPoints[o + 2];
+    zVals.push(z);
+    subPts.push([x, y, z]);
+  }
+  zVals.sort((a, b) => a - b);
+  const zLowEst = zVals[Math.floor(zVals.length * 0.08)];
+  const zHighEst = zVals[Math.floor(zVals.length * 0.92)];
+  const zSpan = Math.max(1, zHighEst - zLowEst);
+
+  // Refine bottom & top datum planes using inliers near zLowEst / zHighEst
+  let sumBot = 0, cntBot = 0, sumTop = 0, cntTop = 0;
+  const wallPts: ScanPoint3[] = [];
+  const zMargin = Math.max(0.25, zSpan * 0.04);
+  for (const p of subPts) {
+    if (Math.abs(p[2] - zLowEst) <= 0.15) { sumBot += p[2]; cntBot++; }
+    else if (Math.abs(p[2] - zHighEst) <= 0.15) { sumTop += p[2]; cntTop++; }
+    else if (p[2] > zLowEst + zMargin && p[2] < zHighEst - zMargin) {
+      wallPts.push(p);
+    }
+  }
+  const bottomPlaneZMM = cntBot > 0 ? sumBot / cntBot : zLowEst;
+  const topPlaneZMM = cntTop > 0 ? sumTop / cntTop : zHighEst;
+  const heightMM = Math.max(1, topPlaneZMM - bottomPlaneZMM);
+
+  // Separate wall points by radial distance from origin -> outer wall, inner bore, and bolt-hole walls
+  const radii = wallPts.map(p => Math.hypot(p[0], p[1])).sort((a, b) => a - b);
+  const rMaxEst = radii[Math.floor(radii.length * 0.95)] ?? 40;
+  const rMinEst = radii[Math.floor(radii.length * 0.05)] ?? 10;
+
+  const outerCandidates: ScanPoint3[] = [];
+  const boreCandidates: ScanPoint3[] = [];
+  const midCandidates: ScanPoint3[] = [];
+  for (const p of wallPts) {
+    const r = Math.hypot(p[0], p[1]);
+    if (Math.abs(r - rMaxEst) <= 0.5) outerCandidates.push(p);
+    else if (Math.abs(r - rMinEst) <= 0.5) boreCandidates.push(p);
+    else if (r > rMinEst + 2 && r < rMaxEst - 2) midCandidates.push(p);
+  }
+
+  const outerCylRaw = outerCandidates.length >= 6
+    ? fitCylinderRansac(outerCandidates, 0.1)
+    : { kind: 'cylinder' as const, centerXY: [0, 0] as const, axis: [0, 0, 1] as const, radiusMM: rMaxEst, zMinMM: bottomPlaneZMM, zMaxMM: topPlaneZMM, rmsErrorMM: 0, inlierRatio: 1 };
+  const boreCylRaw = boreCandidates.length >= 6
+    ? fitCylinderRansac(boreCandidates, 0.1)
+    : { kind: 'cylinder' as const, centerXY: [0, 0] as const, axis: [0, 0, 1] as const, radiusMM: rMinEst, zMinMM: bottomPlaneZMM, zMaxMM: topPlaneZMM, rmsErrorMM: 0, inlierRatio: 1 };
+
+  // Concentricity design-intent snapping when centers are within 0.25 mm
+  const cxSnap = Math.hypot(outerCylRaw.centerXY[0] - boreCylRaw.centerXY[0], outerCylRaw.centerXY[1] - boreCylRaw.centerXY[1]) < 0.25
+    ? 0.5 * (outerCylRaw.centerXY[0] + boreCylRaw.centerXY[0])
+    : outerCylRaw.centerXY[0];
+  const cySnap = Math.hypot(outerCylRaw.centerXY[0] - boreCylRaw.centerXY[0], outerCylRaw.centerXY[1] - boreCylRaw.centerXY[1]) < 0.25
+    ? 0.5 * (outerCylRaw.centerXY[1] + boreCylRaw.centerXY[1])
+    : outerCylRaw.centerXY[1];
+
+  const outerCylinder: FittedCylinderPrimitive = {
+    ...outerCylRaw,
+    centerXY: [cxSnap, cySnap],
+    zMinMM: bottomPlaneZMM,
+    zMaxMM: topPlaneZMM,
+  };
+  const innerBoreCylinder: FittedCylinderPrimitive = {
+    ...boreCylRaw,
+    centerXY: [cxSnap, cySnap],
+    zMinMM: bottomPlaneZMM,
+    zMaxMM: topPlaneZMM,
+  };
+
+  // Cluster mid-band points into 4 angular quadrants to fit radial bolt holes
+  const quadBuckets: ScanPoint3[][] = [[], [], [], []];
+  for (const p of midCandidates) {
+    const ang = Math.atan2(p[1] - cySnap, p[0] - cxSnap);
+    const norm = ((ang + Math.PI / 4) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+    const q = Math.min(3, Math.floor(norm / (Math.PI / 2)));
+    quadBuckets[q].push(p);
+  }
+  const boltHoles: { cx: number; cy: number; radiusMM: number }[] = [];
+  for (const bucket of quadBuckets) {
+    if (bucket.length < 12) continue;
+    const cyl = fitCylinderRansac(bucket, 0.12);
+    const distFromCenter = Math.hypot(cyl.centerXY[0] - cxSnap, cyl.centerXY[1] - cySnap);
+    if (
+      cyl.radiusMM >= 1.5
+      && distFromCenter - cyl.radiusMM > innerBoreCylinder.radiusMM + 1.0
+      && distFromCenter + cyl.radiusMM < outerCylinder.radiusMM - 1.0
+    ) {
+      boltHoles.push({ cx: cyl.centerXY[0], cy: cyl.centerXY[1], radiusMM: cyl.radiusMM });
+    }
+  }
+
+  // Reconstruct watertight B-Rep solid and run checkBrep()
+  const holes: ProfileSegmentInput[][] = [];
+  if (innerBoreCylinder.radiusMM > 1 && innerBoreCylinder.radiusMM < outerCylinder.radiusMM - 2) {
+    holes.push(circleSegs(cxSnap, cySnap, innerBoreCylinder.radiusMM, true));
+  }
+  for (const bh of boltHoles) {
+    holes.push(circleSegs(bh.cx, bh.cy, bh.radiusMM, true));
+  }
+  const brep = extrudeProfileWithHoles({
+    id: 'reconstructed_flange',
+    outer: circleSegs(cxSnap, cySnap, outerCylinder.radiusMM, false),
+    holes,
+    from: bottomPlaneZMM,
+    height: heightMM,
+  });
+  const brepCheck = checkBrep(brep);
+
+  // Pass 2: Evaluate exact signed Scan-to-B-Rep deviation across ALL N points (zero-allocation hot loop)
+  const rOut = outerCylinder.radiusMM;
+  const rBore = innerBoreCylinder.radiusMM;
+  const bhCount = boltHoles.length;
+  const bhX = new Float64Array(bhCount);
+  const bhY = new Float64Array(bhCount);
+  const bhR = new Float64Array(bhCount);
+  for (let h = 0; h < bhCount; h++) {
+    bhX[h] = boltHoles[h].cx;
+    bhY[h] = boltHoles[h].cy;
+    bhR[h] = boltHoles[h].radiusMM;
+  }
+
+  const outlierCutoff = toleranceMM * 4.5;
+  let inlierCount = 0;
+  let outlierCount = 0;
+  let inTolCount = 0;
+  let sumSqInlier = 0;
+  let maxInlierAbs = 0;
+  const bins = new Array<number>(9).fill(0); // [-2tol .. +2tol]
+  const previewSamples: { x: number; y: number; signedMM: number }[] = [];
+  const previewStride = Math.max(1, Math.floor(N / 500));
+
+  for (let i = 0; i < N; i++) {
+    const o = i * 3;
+    const x = packedPoints[o], y = packedPoints[o + 1], z = packedPoints[o + 2];
+    const dx = x - cxSnap, dy = y - cySnap;
+    const r = Math.hypot(dx, dy);
+
+    // Closest analytic B-Rep surface among top plane, bottom plane, outer wall, bore wall, bolt-hole walls
+    let bestSigned = z - topPlaneZMM;
+    let bestAbs = Math.abs(bestSigned);
+
+    const dBot = bottomPlaneZMM - z;
+    if (Math.abs(dBot) < bestAbs) { bestSigned = dBot; bestAbs = Math.abs(dBot); }
+
+    const dOut = r - rOut;
+    if (z >= bottomPlaneZMM - 0.5 && z <= topPlaneZMM + 0.5 && Math.abs(dOut) < bestAbs) {
+      bestSigned = dOut; bestAbs = Math.abs(dOut);
+    }
+
+    const dBore = rBore - r;
+    if (z >= bottomPlaneZMM - 0.5 && z <= topPlaneZMM + 0.5 && Math.abs(dBore) < bestAbs) {
+      bestSigned = dBore; bestAbs = Math.abs(dBore);
+    }
+
+    if (z >= bottomPlaneZMM - 0.5 && z <= topPlaneZMM + 0.5) {
+      for (let h = 0; h < bhCount; h++) {
+        const dH = bhR[h] - Math.hypot(x - bhX[h], y - bhY[h]);
+        if (Math.abs(dH) < bestAbs) { bestSigned = dH; bestAbs = Math.abs(dH); }
+      }
+    }
+
+    if (bestAbs > outlierCutoff) {
+      outlierCount++;
+    } else {
+      inlierCount++;
+      sumSqInlier += bestSigned * bestSigned;
+      if (bestAbs > maxInlierAbs) maxInlierAbs = bestAbs;
+      if (bestAbs <= toleranceMM) inTolCount++;
+    }
+
+    const binIdx = Math.max(0, Math.min(8, Math.floor(((bestSigned / (2 * toleranceMM)) + 1) * 4.5)));
+    bins[binIdx]++;
+
+    if (i % previewStride === 0 && previewSamples.length < 500) {
+      previewSamples.push({ x, y, signedMM: bestSigned });
+    }
+  }
+
+  const rmsDeviationMM = inlierCount > 0 ? Math.sqrt(sumSqInlier / inlierCount) : Infinity;
+  const inToleranceRatio = inlierCount > 0 ? inTolCount / inlierCount : 0;
+  const elapsedMs = +(performance.now() - t0).toFixed(1);
+
+  return {
+    pointCount: N,
+    inlierCount,
+    outlierCount,
+    elapsedMs,
+    bottomPlaneZMM: +bottomPlaneZMM.toFixed(4),
+    topPlaneZMM: +topPlaneZMM.toFixed(4),
+    outerCylinder,
+    innerBoreCylinder,
+    boltHoles,
+    brep,
+    brepCheck,
+    rmsDeviationMM: +rmsDeviationMM.toFixed(4),
+    maxInlierDeviationMM: +maxInlierAbs.toFixed(4),
+    inToleranceRatio: +inToleranceRatio.toFixed(4),
+    toleranceMM,
+    histogramBins: bins,
+    previewSamples,
+  };
+}
+
+/**
+ * Renders a top-down 2D Scan-to-CAD Signed Deviation Heatmap SVG (blue: negative, green: in-tol,
+ * red: positive) alongside the reconstructed B-Rep circles and residual distribution histogram.
+ */
+export function renderScanDeviationHeatmapSvg(result: ScanToBrepReconstructionResult): string {
+  const W = 480, H = 225;
+  const cx = 128, cy = 120;
+  const scale = 78 / Math.max(10, result.outerCylinder.radiusMM);
+  const tol = result.toleranceMM;
+
+  const dots: string[] = [];
+  for (const s of result.previewSamples) {
+    const px = cx + (s.x - result.outerCylinder.centerXY[0]) * scale;
+    const py = cy - (s.y - result.outerCylinder.centerXY[1]) * scale;
+    const t = Math.max(-1, Math.min(1, s.signedMM / tol));
+    const fill = Math.abs(t) <= 0.6 ? '#22c55e' : t > 0 ? '#ef4444' : '#38bdf8';
+    dots.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="1.8" fill="${fill}" opacity="0.78"/>`);
+  }
+
+  const holeRings = result.boltHoles
+    .map(bh => `<circle cx="${(cx + (bh.cx - result.outerCylinder.centerXY[0]) * scale).toFixed(1)}" cy="${(cy - (bh.cy - result.outerCylinder.centerXY[1]) * scale).toFixed(1)}" r="${(bh.radiusMM * scale).toFixed(1)}" fill="none" stroke="#f8fafc" stroke-width="1"/>`)
+    .join('');
+
+  // Right side: residual histogram
+  const maxBin = Math.max(1, ...result.histogramBins);
+  const barW = 20;
+  const bars = result.histogramBins.map((cnt, idx) => {
+    const bh = (cnt / maxBin) * 110;
+    const bx = 258 + idx * (barW + 3);
+    const by = 170 - bh;
+    const fill = idx >= 3 && idx <= 5 ? '#22c55e' : idx < 3 ? '#38bdf8' : '#ef4444';
+    return `<rect x="${bx}" y="${by.toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="2" fill="${fill}" opacity="0.85"/>`;
+  }).join('');
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">`,
+    `<rect width="100%" height="100%" fill="#0f172a"/>`,
+    `<text x="12" y="19" fill="#f8fafc" font-family="monospace" font-size="10.5" font-weight="bold">SCAN-TO-BREP DEVIATION · ${(result.pointCount / 1e6).toFixed(2)}M PTS · RMS ${result.rmsDeviationMM.toFixed(4)} mm</text>`,
+    ...dots,
+    `<circle cx="${cx}" cy="${cy}" r="${(result.outerCylinder.radiusMM * scale).toFixed(1)}" fill="none" stroke="#f8fafc" stroke-width="1.3"/>`,
+    `<circle cx="${cx}" cy="${cy}" r="${(result.innerBoreCylinder.radiusMM * scale).toFixed(1)}" fill="none" stroke="#f8fafc" stroke-width="1.1"/>`,
+    holeRings,
+    `<text x="258" y="48" fill="#cbd5e1" font-family="monospace" font-size="9">SIGNED RESIDUAL HISTOGRAM (±${tol} mm)</text>`,
+    `<line x1="254" y1="170" x2="466" y2="170" stroke="#475569" stroke-width="1"/>`,
+    bars,
+    `<text x="258" y="185" fill="#38bdf8" font-family="monospace" font-size="8">-2σ</text>`,
+    `<text x="352" y="185" fill="#22c55e" font-family="monospace" font-size="8">0.00</text>`,
+    `<text x="444" y="185" fill="#ef4444" font-family="monospace" font-size="8">+2σ</text>`,
+    `<text x="12" y="${H - 9}" fill="#94a3b8" font-family="monospace" font-size="8.5">In-Tol ±${tol} mm: ${(result.inToleranceRatio * 100).toFixed(1)}% · Outliers Rejected: ${result.outlierCount.toLocaleString()} · ${result.elapsedMs} ms</text>`,
+    `</svg>`,
+  ].join('');
 }

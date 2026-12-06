@@ -10,6 +10,10 @@ import {
   fitPlaneFromPointCloud,
   fitSphereFromPointCloud,
   computeScanDeviationHeatmap,
+  fitCylinderRansac,
+  generateIndustrialFlangeScanCloud,
+  reconstructFlangeBrepFromScanCloud,
+  renderScanDeviationHeatmapSvg,
   routePipe3D,
   rebaseToFloatingOrigin,
   clipElementsByStoreyElevation,
@@ -134,6 +138,25 @@ test('#1568 Reverse Engineering fits planes and spheres from noisy 3D scans with
   const sphere = fitSphereFromPointCloud(spherePts);
   assert.ok(Math.abs(sphere.radiusMM - 12) < 1e-3);
   assert.ok(Math.hypot(sphere.center[0] - 10, sphere.center[1] + 5, sphere.center[2] - 2) < 1e-3);
+
+  // RANSAC cylinder fitting with gross outlier spikes + full scan-to-B-Rep reconstruction
+  const cylPts = [];
+  for (let i = 0; i < 40; i++) {
+    const th = (i * 2 * Math.PI) / 40;
+    cylPts.push([25 * Math.cos(th), 25 * Math.sin(th), (i % 5) * 3]);
+  }
+  cylPts.push([40, 0, 5], [-38, 12, 8]); // gross outliers
+  const cyl = fitCylinderRansac(cylPts, 0.1);
+  assert.ok(Math.abs(cyl.radiusMM - 25) < 1e-2, `radius=${cyl.radiusMM}`);
+
+  const cloud = generateIndustrialFlangeScanCloud({ pointCount: 50_000, noiseSigmaMM: 0.012, outlierRatio: 0.015 });
+  const recon = reconstructFlangeBrepFromScanCloud(cloud, 0.05);
+  assert.equal(recon.brepCheck.valid, true);
+  assert.ok(recon.rmsDeviationMM < 0.05, `rms=${recon.rmsDeviationMM}`);
+  assert.equal(recon.boltHoles.length, 4);
+  assert.ok(recon.inToleranceRatio > 0.95);
+  const svg = renderScanDeviationHeatmapSvg(recon);
+  assert.ok(svg.startsWith('<svg') && svg.includes('SCAN-TO-BREP DEVIATION'));
 });
 
 test('#1573 Piping & HVAC auto-routes around obstacles with pressure drop and ISO spool segments', () => {
