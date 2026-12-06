@@ -8,8 +8,37 @@ import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 import { linearToleranceMM } from '../numeric-policy.js';
+import {
+  basisFuns,
+  evaluateNurbs2,
+  findSpan,
+  interpolateCubicClamped2D,
+  type NurbsCurve2,
+} from '../nurbs/curves/nurbs-subcurve-2d.js';
 
 type XY = [number, number];
+export interface NurbsCurve3 {
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly controlPoints: readonly Point[];
+  readonly weights?: readonly number[];
+}
+export interface SynchronizedIntersectionCertification {
+  readonly maxDeviation3dA: number;
+  readonly maxDeviation3dB: number;
+  readonly maxDeviation: number;
+  readonly tolerance: number;
+  readonly certified: boolean;
+  readonly sampleCount: number;
+}
+export interface SynchronizedIntersectionCurve {
+  readonly curve3d: NurbsCurve3;
+  readonly pcurveA: NurbsCurve2;
+  readonly pcurveB: NurbsCurve2;
+  readonly knots: readonly number[];
+  readonly closed: boolean;
+  readonly certification: SynchronizedIntersectionCertification;
+}
 export interface Patch {
   readonly at: (p: XY) => Point;
   readonly box: readonly [XY, XY];
@@ -25,30 +54,67 @@ export interface IntersectionChain {
 }
 export class SurfaceIntersectionError extends KernelError { constructor(detail: string) { super('Surface intersection: ' + detail, { code: 'SURFACE_INTERSECTION' }); this.name = 'SurfaceIntersectionError'; } }
 
-const _uv: XY = [0, 0];
-const _projD = new Float64Array(9);
-const _da = new Float64Array(9), _db = new Float64Array(9), _normD = new Float64Array(9);
-const _r0 = new Float64Array(5), _r1 = new Float64Array(5), _r2 = new Float64Array(5), _r3 = new Float64Array(5);
-const _rows = [_r0, _r1, _r2, _r3];
-const _jj0 = new Float64Array(4), _jj1 = new Float64Array(4), _jj2 = new Float64Array(4), _jj3 = new Float64Array(4);
-const _JJ = [_jj0, _jj1, _jj2, _jj3];
-const _rhs = new Float64Array(4), _sol = new Float64Array(4);
+/** Per-invocation scratch buffers pooled for zero-alloc re-entrant SSI marching (#1543). */
+export interface MarchScratch {
+  readonly uv: XY;
+  readonly projD: Float64Array;
+  readonly da: Float64Array;
+  readonly db: Float64Array;
+  readonly normD: Float64Array;
+  readonly rows: [Float64Array, Float64Array, Float64Array, Float64Array];
+  readonly JJ: [Float64Array, Float64Array, Float64Array, Float64Array];
+  readonly rhs: Float64Array;
+  readonly sol: Float64Array;
+  readonly taBuf: FlatTriBuf;
+  readonly tbBuf: FlatTriBuf;
+  tbOrder: Int32Array;
+  tbMinA: Float64Array;
+  tbMaxA: Float64Array;
+  tbPrefixMax: Float64Array;
+}
+function createMarchScratch(): MarchScratch {
+  return {
+    uv: [0, 0],
+    projD: new Float64Array(9),
+    da: new Float64Array(9),
+    db: new Float64Array(9),
+    normD: new Float64Array(9),
+    rows: [new Float64Array(5), new Float64Array(5), new Float64Array(5), new Float64Array(5)],
+    JJ: [new Float64Array(4), new Float64Array(4), new Float64Array(4), new Float64Array(4)],
+    rhs: new Float64Array(4),
+    sol: new Float64Array(4),
+    taBuf: { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 },
+    tbBuf: { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 },
+    tbOrder: new Int32Array(24 * 24 * 2),
+    tbMinA: new Float64Array(24 * 24 * 2),
+    tbMaxA: new Float64Array(24 * 24 * 2),
+    tbPrefixMax: new Float64Array(24 * 24 * 2),
+  };
+}
+const _marchScratchPool: MarchScratch[] = [];
+export function acquireMarchScratch(): MarchScratch {
+  return _marchScratchPool.pop() ?? createMarchScratch();
+}
+export function releaseMarchScratch(scratch: MarchScratch): void {
+  if (_marchScratchPool.length < 16) _marchScratchPool.push(scratch);
+}
 
-function derivativesInto(P: Patch, u: number, v: number, out: Float64Array): void {
+function derivativesInto(P: Patch, u: number, v: number, out: Float64Array, s: MarchScratch): void {
+  const uv = s.uv;
   const d1 = (P as PatchWithD1).d1;
   if (d1) {
-    _uv[0] = u; _uv[1] = v;
-    if (d1(_uv, out)) return;
+    uv[0] = u; uv[1] = v;
+    if (d1(uv, out)) return;
   }
   const b0 = P.box[0], b1 = P.box[1];
   const hu = 1e-6 * (b1[0] - b0[0] || 1), hv = 1e-6 * (b1[1] - b0[1] || 1);
   // Evaluate (u+hu,v), (u-hu,v), (u,v), (u,v+hv), (u,v-hv) so surfaceEvaluator's lastU/lastV basis cache
   // hits on 4 of the 5 calls (6 basis evaluations instead of 8, bit-identical).
-  _uv[0] = u + hu; _uv[1] = v; const a = P.at(_uv);
-  _uv[0] = u - hu; const b = P.at(_uv);
-  _uv[0] = u; const x = P.at(_uv);
-  _uv[1] = v + hv; const c = P.at(_uv);
-  _uv[1] = v - hv; const d = P.at(_uv);
+  uv[0] = u + hu; uv[1] = v; const a = P.at(uv);
+  uv[0] = u - hu; uv[1] = v; const b = P.at(uv);
+  uv[0] = u; uv[1] = v; const x = P.at(uv);
+  uv[0] = u; uv[1] = v + hv; const c = P.at(uv);
+  uv[0] = u; uv[1] = v - hv; const d = P.at(uv);
   const inv2hu = 1 / (2 * hu), inv2hv = 1 / (2 * hv);
   out[0] = x[0]; out[1] = x[1]; out[2] = x[2];
   out[3] = (a[0] - b[0]) * inv2hu; out[4] = (a[1] - b[1]) * inv2hu; out[5] = (a[2] - b[2]) * inv2hu;
@@ -58,14 +124,15 @@ const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[
 /** Within a hundredth of each side's length of the patch's box. */
 const nearBox = (P: Patch, p: XY) => { const [[u0, v0], [u1, v1]] = P.box, su = 0.01 * (u1 - u0), sv = 0.01 * (v1 - v0); return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv; };
 /** Nearest point of a patch to x by Newton (from a start), unclamped (callers test the box). */
-function project(P: Patch, x: Point, start: XY): XY {
+function project(P: Patch, x: Point, start: XY, s: MarchScratch): XY {
   let pu = start[0], pv = start[1];
   const x0 = x[0], x1 = x[1], x2 = x[2];
+  const projD = s.projD;
   for (let it = 0; it < 30; it++) {
-    derivativesInto(P, pu, pv, _projD);
-    const rx = x0 - _projD[0], ry = x1 - _projD[1], rz = x2 - _projD[2];
-    const dux = _projD[3], duy = _projD[4], duz = _projD[5];
-    const dvx = _projD[6], dvy = _projD[7], dvz = _projD[8];
+    derivativesInto(P, pu, pv, projD, s);
+    const rx = x0 - projD[0], ry = x1 - projD[1], rz = x2 - projD[2];
+    const dux = projD[3], duy = projD[4], duz = projD[5];
+    const dvx = projD[6], dvy = projD[7], dvz = projD[8];
     const g11 = dux * dux + duy * duy + duz * duz;
     const g12 = dux * dvx + duy * dvy + duz * dvz;
     const g22 = dvx * dvx + dvy * dvy + dvz * dvz;
@@ -83,33 +150,35 @@ function project(P: Patch, x: Point, start: XY): XY {
  * A point on both surfaces near x (and, with a plane, on it): Newton on F = PA(a) − PB(b) (3 rows) plus
  * the plane row, solved by least squares over the 4 parameters.
  */
-function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, plane?: { o: Point; n: Point }): { pa: XY; pb: XY; x: Point } | null {
+function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, s: MarchScratch, plane?: { o: Point; n: Point }): { pa: XY; pb: XY; x: Point } | null {
   const m = plane ? 4 : 3;
   let pa0 = pa[0], pa1 = pa[1], pb0 = pb[0], pb1 = pb[1];
+  const da = s.da, db = s.db, rows = s.rows, JJ = s.JJ, rhs = s.rhs, sol = s.sol;
+  const r0 = rows[0], r1 = rows[1], r2 = rows[2], r3 = rows[3];
   for (let it = 0; it < 40; it++) {
-    derivativesInto(A, pa0, pa1, _da);
-    derivativesInto(B, pb0, pb1, _db);
-    const fx = _da[0] - _db[0], fy = _da[1] - _db[1], fz = _da[2] - _db[2];
+    derivativesInto(A, pa0, pa1, da, s);
+    derivativesInto(B, pb0, pb1, db, s);
+    const fx = da[0] - db[0], fy = da[1] - db[1], fz = da[2] - db[2];
     // Rows: F (3) and optionally n·(PA − o) (1); columns: a0, a1, b0, b1.
-    _r0[0] = _da[3]; _r0[1] = _da[6]; _r0[2] = -_db[3]; _r0[3] = -_db[6]; _r0[4] = -fx;
-    _r1[0] = _da[4]; _r1[1] = _da[7]; _r1[2] = -_db[4]; _r1[3] = -_db[7]; _r1[4] = -fy;
-    _r2[0] = _da[5]; _r2[1] = _da[8]; _r2[2] = -_db[5]; _r2[3] = -_db[8]; _r2[4] = -fz;
+    r0[0] = da[3]; r0[1] = da[6]; r0[2] = -db[3]; r0[3] = -db[6]; r0[4] = -fx;
+    r1[0] = da[4]; r1[1] = da[7]; r1[2] = -db[4]; r1[3] = -db[7]; r1[4] = -fy;
+    r2[0] = da[5]; r2[1] = da[8]; r2[2] = -db[5]; r2[3] = -db[8]; r2[4] = -fz;
     if (plane) {
       const pn = plane.n, po = plane.o;
-      _r3[0] = pn[0] * _da[3] + pn[1] * _da[4] + pn[2] * _da[5];
-      _r3[1] = pn[0] * _da[6] + pn[1] * _da[7] + pn[2] * _da[8];
-      _r3[2] = 0; _r3[3] = 0;
-      _r3[4] = -(pn[0] * (_da[0] - po[0]) + pn[1] * (_da[1] - po[1]) + pn[2] * (_da[2] - po[2]));
+      r3[0] = pn[0] * da[3] + pn[1] * da[4] + pn[2] * da[5];
+      r3[1] = pn[0] * da[6] + pn[1] * da[7] + pn[2] * da[8];
+      r3[2] = 0; r3[3] = 0;
+      r3[4] = -(pn[0] * (da[0] - po[0]) + pn[1] * (da[1] - po[1]) + pn[2] * (da[2] - po[2]));
     }
     // Minimum-norm least squares: solve (J Jᵀ) y = rhs, step = Jᵀ y.
     for (let i = 0; i < m; i++) {
-      const r = _rows[i], row = _JJ[i];
-      for (let k = 0; k < m; k++) { const q = _rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
-      _rhs[i] = r[4];
+      const r = rows[i], row = JJ[i];
+      for (let k = 0; k < m; k++) { const q = rows[k]; row[k] = r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3] * q[3]; }
+      rhs[i] = r[4];
     }
-    if (!solveInto(_JJ, _rhs, _sol, m)) return null;
+    if (!solveInto(JJ, rhs, sol, m)) return null;
     let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-    for (let i = 0; i < m; i++) { const ri = _rows[i], yi = _sol[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
+    for (let i = 0; i < m; i++) { const ri = rows[i], yi = sol[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
     pa0 += s0; pa1 += s1; pb0 += s2; pb1 += s3;
     if (Math.abs(s0) + Math.abs(s1) + Math.abs(s2) + Math.abs(s3) < 1e-14 * (1 + Math.abs(pa0) + Math.abs(pa1) + Math.abs(pb0) + Math.abs(pb1))) break;
   }
@@ -140,20 +209,21 @@ function solveInto(M: Float64Array[], b: Float64Array, x: Float64Array, n: numbe
   }
   return true;
 }
-function normalOf(P: Patch, p: XY): Point {
+function normalOf(P: Patch, p: XY, s: MarchScratch): Point {
   const u = p[0], v = p[1];
+  const normD = s.normD, uv = s.uv;
   let dux: number, duy: number, duz: number, dvx: number, dvy: number, dvz: number;
   const d1 = (P as PatchWithD1).d1;
-  if (d1 && d1(p, _normD)) {
-    dux = _normD[3]; duy = _normD[4]; duz = _normD[5];
-    dvx = _normD[6]; dvy = _normD[7]; dvz = _normD[8];
+  if (d1 && d1(p, normD)) {
+    dux = normD[3]; duy = normD[4]; duz = normD[5];
+    dvx = normD[6]; dvy = normD[7]; dvz = normD[8];
   } else {
     const b0 = P.box[0], b1 = P.box[1];
     const hu = 1e-6 * (b1[0] - b0[0] || 1), hv = 1e-6 * (b1[1] - b0[1] || 1);
-    _uv[0] = u + hu; _uv[1] = v; const a = P.at(_uv);
-    _uv[0] = u - hu; const b = P.at(_uv);
-    _uv[0] = u; _uv[1] = v + hv; const c = P.at(_uv);
-    _uv[1] = v - hv; const d = P.at(_uv);
+    uv[0] = u + hu; uv[1] = v; const a = P.at(uv);
+    uv[0] = u - hu; uv[1] = v; const b = P.at(uv);
+    uv[0] = u; uv[1] = v + hv; const c = P.at(uv);
+    uv[0] = u; uv[1] = v - hv; const d = P.at(uv);
     const inv2hu = 1 / (2 * hu), inv2hv = 1 / (2 * hv);
     dux = (a[0] - b[0]) * inv2hu; duy = (a[1] - b[1]) * inv2hu; duz = (a[2] - b[2]) * inv2hu;
     dvx = (c[0] - d[0]) * inv2hv; dvy = (c[1] - d[1]) * inv2hv; dvz = (c[2] - d[2]) * inv2hv;
@@ -222,12 +292,6 @@ function ensureFlatTriBuf(buf: FlatTriBuf, need: number): void {
   buf.offs = new Int32Array(need * 3);
   buf.boxes = new Float64Array(need * 6);
 }
-const _taBuf: FlatTriBuf = { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 };
-const _tbBuf: FlatTriBuf = { offs: new Int32Array(24 * 24 * 2 * 3), boxes: new Float64Array(24 * 24 * 2 * 6), cap: 24 * 24 * 2 };
-let _tbOrder = new Int32Array(24 * 24 * 2);
-let _tbMinA = new Float64Array(24 * 24 * 2);
-let _tbMaxA = new Float64Array(24 * 24 * 2);
-let _tbPrefixMax = new Float64Array(24 * 24 * 2);
 
 const patchGridCache = new WeakMap<Patch, { n: number; u0: number; v0: number; u1: number; v1: number; grid: FlatPatchGrid }>();
 /** Fill flat triangle offset/AABB buffers for all grid triangles overlapping [ox0..oz1], with per-row AABB culling. */
@@ -316,9 +380,10 @@ function tangentAtEndpoint(
   pa: XY,
   pb: XY,
   fallbackDir: Point,
+  scratch: MarchScratch,
   crossFloor = 1e-2,
 ): Point {
-  const nAE = normalOf(A, pa), nBE = normalOf(B, pb);
+  const nAE = normalOf(A, pa, scratch), nBE = normalOf(B, pb, scratch);
   const cEnd = cross(nAE, nBE);
   if (len(cEnd) > crossFloor) {
     const u = unit(cEnd);
@@ -347,8 +412,9 @@ function finishTangentBoundary(
   t: Point,
   h: number,
   tol: number,
+  scratch: MarchScratch,
 ): { pa: XY; pb: XY; x: Point; tan: Point } | null {
-  const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb);
+  const nA0 = normalOf(A, pa, scratch), nB0 = normalOf(B, pb, scratch);
   const align = dot(nA0, nB0) >= 0 ? 1 : -1;
   // Higher-order (G2) osculation makes |nA x nB| = O(s^2) drop below 1e-4 up to ~1.5h ahead of the true corner,
   // while bounding lookahead near one step avoids jumping across padded tangent quadric seams.
@@ -368,10 +434,10 @@ function finishTangentBoundary(
   ) => {
     const uvP: XY = axis === 0 ? [edge, s] : [s, edge];
     const p3 = P.at(uvP);
-    const uvQ = project(Q, p3, qSeed);
+    const uvQ = project(Q, p3, qSeed, scratch);
     const q3 = Q.at(uvQ);
-    const nQ = normalOf(Q, uvQ);
-    const nP = normalOf(P, uvP);
+    const nQ = normalOf(Q, uvQ, scratch);
+    const nP = normalOf(P, uvP, scratch);
     const sd = dot(sub(p3, q3), nQ);
     const span = sMax - sMin;
     const ds = Math.max(1e-7 * Math.max(1, span), 1e-6 * span);
@@ -396,7 +462,7 @@ function finishTangentBoundary(
     }
   };
   for (const [P, Q, p, q] of [[A, B, pa, pb], [B, A, pb, pa]] as const) {
-    const pProbe = project(P, add(x, scale(t, epsStep)), p);
+    const pProbe = project(P, add(x, scale(t, epsStep)), p, scratch);
     const rates: XY = [(pProbe[0] - p[0]) / epsStep, (pProbe[1] - p[1]) / epsStep];
     const uvSpeed = Math.hypot(rates[0], rates[1]);
     for (const axis of [0, 1] as const) {
@@ -462,7 +528,7 @@ function finishTangentBoundary(
   }
   if (!best) return null;
   const chosen: { pa: XY; pb: XY; x: Point; dist: number } = best;
-  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan: tangentAtEndpoint(A, B, chosen.pa, chosen.pb, t) };
+  return { pa: chosen.pa, pb: chosen.pb, x: chosen.x, tan: tangentAtEndpoint(A, B, chosen.pa, chosen.pb, t, scratch) };
 }
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
@@ -488,6 +554,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   if (!Number.isFinite(h) || !(h > 0)) throw new SurfaceIntersectionError('step must be a finite positive number');
   if (!Number.isFinite(tol) || !(tol >= 0)) throw new SurfaceIntersectionError('tolerance must be a finite nonnegative number');
   if (!Number.isFinite(n) || !Number.isInteger(n) || !(n > 0)) throw new SurfaceIntersectionError('grid must be a finite positive integer');
+  const scratch = acquireMarchScratch();
+  try {
   // A chain point and both parameter tracks must describe the same finite intersection.
   const withinTolerance = (r: NonNullable<ReturnType<typeof onBoth>>): boolean => {
     if (!Number.isFinite(r.pa[0]) || !Number.isFinite(r.pa[1]) || !Number.isFinite(r.pb[0]) || !Number.isFinite(r.pb[1])
@@ -516,7 +584,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     let lo = 0, hi = 1, last = start;
     for (let it = 0; it < 40; it++) {
       spend();
-      const m = (lo + hi) / 2, g = add(start.x, scale(sub(outside.x, start.x), m)), r = onBoth(A, B, project(A, g, start.pa), project(B, g, start.pb), { o: g, n: t });
+      const m = (lo + hi) / 2, g = add(start.x, scale(sub(outside.x, start.x), m)), r = onBoth(A, B, project(A, g, start.pa, scratch), project(B, g, start.pb, scratch), scratch, { o: g, n: t });
       // A correction that fails is not taken as a point, inside or outside: the end is sought short of it, between the
       // last inside point and it. (Before a cone's apex or a ball's pole — on a domain's side, the normal undefined —
       // corrections fail within a few 1e-6 of it; the end lands there and D208/D269 carry the curve on to the point.)
@@ -541,7 +609,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       const g = 0.5 * (Math.sqrt(5) - 1), pt = (w: number): XY => k === 0 ? [at, w] : [w, at];
       // Clamp projected UV to Q.box so flat G2 osculation zones do not score zero outside Q's domain.
       const clampedDist = (w: number): number => {
-        const xw = P.at(pt(w)), qp = project(Q, xw, q0);
+        const xw = P.at(pt(w)), qp = project(Q, xw, q0, scratch);
         return len(sub(xw, Q.at([Math.max(Q.box[0][0], Math.min(Q.box[1][0], qp[0])), Math.max(Q.box[0][1], Math.min(Q.box[1][1], qp[1]))])));
       };
       let c = b - g * (b - a), e = a + g * (b - a), fc = clampedDist(c), fe = clampedDist(e);
@@ -550,18 +618,18 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         if (fc < fe) { b = e; e = c; fe = fc; c = b - g * (b - a); fc = clampedDist(c); }
         else { a = c; c = e; fc = fe; e = a + g * (b - a); fe = clampedDist(e); }
       }
-      const w = fc < fe ? c : e, pp = pt(w), x = P.at(pp), qq = project(Q, x, q0);
+      const w = fc < fe ? c : e, pp = pt(w), x = P.at(pp), qq = project(Q, x, q0, scratch);
       const makeHit = (ppIn: XY, qqIn: XY, xIn: Point): Hit =>
         s ? { pa: qqIn, pb: ppIn, x: scale(add(Q.at(qqIn), xIn), 0.5) } : { pa: ppIn, pb: qqIn, x: scale(add(xIn, Q.at(qqIn)), 0.5) };
       const r = makeHit(pp, qq, x);
       if (withinTolerance(r) && inside(Q, qq, 1e-9) && len(sub(r.x, last.x)) <= len(sub(outside.x, last.x))) {
         // Golden section can settle inside a 1e-14 flat G2 basin; walk forward to Q's boundary when crossed.
         const tryBound = (endW: number): Hit | null => {
-          const xe = P.at(pt(endW)), qe = project(Q, xe, qq);
+          const xe = P.at(pt(endW)), qe = project(Q, xe, qq, scratch);
           if (inside(Q, qe, 1e-9)) return null;
           let inW = w, outW = endW, bestPp = pp, bestQq = qq, bestX = x;
           for (let it = 0; it < 44; it++) {
-            const mw = 0.5 * (inW + outW), mp = pt(mw), mx = P.at(mp), mq = project(Q, mx, bestQq);
+            const mw = 0.5 * (inW + outW), mp = pt(mw), mx = P.at(mp), mq = project(Q, mx, bestQq, scratch);
             if (inside(Q, mq, 1e-9)) { inW = mw; bestPp = mp; bestQq = mq; bestX = mx; } else outW = mw;
           }
           const rc = makeHit(bestPp, bestQq, bestX);
@@ -607,7 +675,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         for (let tries = 0, step = h; tries < 6 && !advanced; tries++, step /= 2) {
           spend();
           const guess = add(cur.x, scale(tDir, step));
-          const r = onBoth(A, B, project(A, guess, cur.pa), project(B, guess, cur.pb), { o: guess, n: tDir });
+          const r = onBoth(A, B, project(A, guess, cur.pa, scratch), project(B, guess, cur.pb, scratch), scratch, { o: guess, n: tDir });
           if (r && withinTolerance(r) && len(sub(r.x, guess)) < step && dot(sub(r.x, cur.x), tDir) > 0) advanced = r;
         }
         if (!advanced) break;
@@ -625,7 +693,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         spend();
         const m = 0.5 * (lo + hi);
         const g = add(aHit.x, scale(sub(bHit.x, aHit.x), m));
-        const r = onBoth(A, B, project(A, g, best.pa), project(B, g, best.pb), { o: g, n: tDir });
+        const r = onBoth(A, B, project(A, g, best.pa, scratch), project(B, g, best.pb, scratch), scratch, { o: g, n: tDir });
         if (!r || !withinTolerance(r)) { hi = m; continue; }
         if (fitsBox(r, sAu0, sAu1, sAv0, sAv1, sBu0, sBu1, sBv0, sBv1)) { lo = m; best = r; }
         else hi = m;
@@ -637,7 +705,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     // Refine at exact zero slack on any transverse bound that stays strictly inside at the midpoint of [last, pass1].
     const mMid = 0.5 * pass1.m;
     const gMid = add(last.x, scale(sub(farOut.x, last.x), mMid));
-    const midHit = onBoth(A, B, project(A, gMid, last.pa), project(B, gMid, last.pb), { o: gMid, n: tDir });
+    const midHit = onBoth(A, B, project(A, gMid, last.pa, scratch), project(B, gMid, last.pb, scratch), scratch, { o: gMid, n: tDir });
     let refined = pass1.hit;
     if (midHit && withinTolerance(midHit)) {
       const [[au0, av0], [au1, av1]] = A.box, [[bu0, bv0], [bu1, bv1]] = B.box;
@@ -675,8 +743,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       for (let j = 0; j <= n; j++) {
         const pv = v0 + dv * j / n;
         if (!(Number.isFinite(pu) && Number.isFinite(pv))) throw new SurfaceIntersectionError('grid parameters must be finite');
-        _uv[0] = pu; _uv[1] = pv;
-        const x = P.at(_uv);
+        scratch.uv[0] = pu; scratch.uv[1] = pv;
+        const x = P.at(scratch.uv);
         if (!x || x.length !== 3 || !Number.isFinite(x[0]) || !Number.isFinite(x[1]) || !Number.isFinite(x[2])) {
           throw new SurfaceIntersectionError('patch grid evaluation must return a finite 3D point');
         }
@@ -741,10 +809,10 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         || pz < bB.min[2] - overlapTol || pz > bB.max[2] + overlapTol) continue;
       const pA: Point = [px, py, pz];
       const uvA: XY = [dataA[idx], dataA[idx + 1]];
-      const uvB = project(B, pA, nearestGridUV(GB, pA));
+      const uvB = project(B, pA, nearestGridUV(GB, pA), scratch);
       if (!inside(B, uvB, 1e-9)) continue;
       if (len(sub(pA, B.at(uvB))) > overlapTol) continue;
-      if (len(cross(normalOf(A, uvA), normalOf(B, uvB))) >= 1e-4) continue;
+      if (len(cross(normalOf(A, uvA, scratch), normalOf(B, uvB, scratch))) >= 1e-4) continue;
       hits2d.push(pA);
       if (hits2d.length >= 3) {
         const p0 = hits2d[0];
@@ -763,33 +831,34 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   // Facet crossings, refined onto both surfaces only when reached (most lie on a chain traced by then).
   const raw: { x: Point; ua: XY; ub: XY }[] = [];
   if (boxesMeet(bA, bB, tol)) {
-    const taCount = fillGridTrianglesInBox(GA, n, bB.min[0] - tol, bB.min[1] - tol, bB.min[2] - tol, bB.max[0] + tol, bB.max[1] + tol, bB.max[2] + tol, _taBuf);
-    const tbCount = fillGridTrianglesInBox(GB, n, bA.min[0] - tol, bA.min[1] - tol, bA.min[2] - tol, bA.max[0] + tol, bA.max[1] + tol, bA.max[2] + tol, _tbBuf);
+    const taCount = fillGridTrianglesInBox(GA, n, bB.min[0] - tol, bB.min[1] - tol, bB.min[2] - tol, bB.max[0] + tol, bB.max[1] + tol, bB.max[2] + tol, scratch.taBuf);
+    const tbCount = fillGridTrianglesInBox(GB, n, bA.min[0] - tol, bA.min[1] - tol, bA.min[2] - tol, bA.max[0] + tol, bA.max[1] + tol, bA.max[2] + tol, scratch.tbBuf);
     if (taCount && tbCount) {
       // Sweep-and-prune along TB's widest axis with prefix-max pruning; sort matched indices back into
       // original TB order so raw seeds are emitted in the exact same order (bit-identical).
       const sx = bB.max[0] - bB.min[0], sy = bB.max[1] - bB.min[1], sz = bB.max[2] - bB.min[2];
       const axis = sx >= sy && sx >= sz ? 0 : sy >= sz ? 1 : 2;
-      if (_tbOrder.length < tbCount) {
-        _tbOrder = new Int32Array(tbCount);
-        _tbMinA = new Float64Array(tbCount);
-        _tbMaxA = new Float64Array(tbCount);
-        _tbPrefixMax = new Float64Array(tbCount);
+      if (scratch.tbOrder.length < tbCount) {
+        scratch.tbOrder = new Int32Array(tbCount);
+        scratch.tbMinA = new Float64Array(tbCount);
+        scratch.tbMaxA = new Float64Array(tbCount);
+        scratch.tbPrefixMax = new Float64Array(tbCount);
       }
-      const order = _tbOrder.subarray(0, tbCount);
-      const tbBoxes = _tbBuf.boxes, tbOffs = _tbBuf.offs;
-      const taBoxes = _taBuf.boxes, taOffs = _taBuf.offs;
+      const order = scratch.tbOrder.subarray(0, tbCount);
+      const tbMinA = scratch.tbMinA, tbMaxA = scratch.tbMaxA, tbPrefixMax = scratch.tbPrefixMax;
+      const tbBoxes = scratch.tbBuf.boxes, tbOffs = scratch.tbBuf.offs;
+      const taBoxes = scratch.taBuf.boxes, taOffs = scratch.taBuf.offs;
       const dataA = GA.data, dataB = GB.data;
       for (let j = 0; j < tbCount; j++) order[j] = j;
       order.sort((i, j) => tbBoxes[i * 6 + axis] - tbBoxes[j * 6 + axis]);
       let runMax = -Infinity;
       for (let k = 0; k < tbCount; k++) {
         const b6 = order[k] * 6;
-        _tbMinA[k] = tbBoxes[b6 + axis];
+        tbMinA[k] = tbBoxes[b6 + axis];
         const mx = tbBoxes[b6 + 3 + axis];
-        _tbMaxA[k] = mx;
+        tbMaxA[k] = mx;
         if (mx > runMax) runMax = mx;
-        _tbPrefixMax[k] = runMax;
+        tbPrefixMax[k] = runMax;
       }
       const hits: number[] = [];
       const crossingsBuf: Point[] = [];
@@ -799,13 +868,13 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         const aMin1 = taBoxes[a6 + 1] - tol, aMax1 = taBoxes[a6 + 4] + tol;
         const aMin2 = taBoxes[a6 + 2] - tol, aMax2 = taBoxes[a6 + 5] + tol;
         const loLim = taBoxes[a6 + axis] - tol, hiLim = taBoxes[a6 + 3 + axis] + tol;
-        // Binary search upper bound: largest k with _tbMinA[k] <= hiLim
+        // Binary search upper bound: largest k with tbMinA[k] <= hiLim
         let lo = 0, hi = tbCount;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (_tbMinA[mid] <= hiLim) lo = mid + 1; else hi = mid; }
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (tbMinA[mid] <= hiLim) lo = mid + 1; else hi = mid; }
         hits.length = 0;
         for (let k = lo - 1; k >= 0; k--) {
-          if (_tbPrefixMax[k] < loLim) break;
-          if (_tbMaxA[k] < loLim) continue;
+          if (tbPrefixMax[k] < loLim) break;
+          if (tbMaxA[k] < loLim) continue;
           const orig = order[k], b6 = orig * 6;
           if (tbBoxes[b6 + 3] < aMin0 || tbBoxes[b6] > aMax0 || tbBoxes[b6 + 4] < aMin1 || tbBoxes[b6 + 1] > aMax1 || tbBoxes[b6 + 5] < aMin2 || tbBoxes[b6 + 2] > aMax2) continue;
           hits.push(orig);
@@ -848,9 +917,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     const subdivideForSeeds = (P: Patch, GP: FlatPatchGrid, Q: Patch, GQ: FlatPatchGrid, pIsA: boolean): void => {
       const qMin = GQ.min, qMax = GQ.max;
       const evalSd = (p: Point, qSeed: XY): { uvQ: XY; sd: number; inQ: boolean } => {
-        const uvQ = project(Q, p, qSeed);
+        const uvQ = project(Q, p, qSeed, scratch);
         const q3 = Q.at(uvQ);
-        const nQ = normalOf(Q, uvQ);
+        const nQ = normalOf(Q, uvQ, scratch);
         return { uvQ, sd: dot(sub(p, q3), nQ), inQ: inside(Q, uvQ, 0.05) };
       };
       const probeCell = (u0: number, v0: number, u1: number, v1: number, p00: Point, p10: Point, p11: Point, p01: Point, depth: number): void => {
@@ -989,13 +1058,13 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   };
   function* seeds() {
     for (const x of options.seeds ?? []) {
-      const s = onBoth(A, B, project(A, x, nearest(GA, x)), project(B, x, nearest(GB, x)));
+      const s = onBoth(A, B, project(A, x, nearest(GA, x), scratch), project(B, x, nearest(GB, x), scratch), scratch);
       if (s && withinTolerance(s) && len(sub(s.x, x)) <= 100 * tol && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield s;
     }
     for (const c of raw) {
       // A crossing well within a traced chain's reach refines onto that chain: skipped unrefined.
       if (near(c.x, h / 2) || options.skipNear?.(c.x, h / 2)) continue;
-      const s = onBoth(A, B, project(A, c.x, c.ua), project(B, c.x, c.ub));
+      const s = onBoth(A, B, project(A, c.x, c.ua, scratch), project(B, c.x, c.ub, scratch), scratch);
       if (s && withinTolerance(s) && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield s;
     }
   }
@@ -1003,17 +1072,17 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     if (covered(initial.x) || options.skip?.(initial.x)) continue;
     let seed = initial;
     // Tangent contact (normals within about 0.006°, above the differencing noise at a domain edge): not traced.
-    if (len(cross(normalOf(A, seed.pa), normalOf(B, seed.pb))) < 1e-4) continue;
+    if (len(cross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch))) < 1e-4) continue;
     if (!strictlyInside(seed)) {
       // Seeds alone admit the existing 1e-9 UV slack. Marching needs a strict inside start:
       // recover the actual boundary from a corrected inside point, rather than clamping UV or dropping the seed.
-      const tangent = unit(cross(normalOf(A, seed.pa), normalOf(B, seed.pb)));
+      const tangent = unit(cross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch)));
       let recovered: Hit | null = null, passesBy = true;
       for (const sign of [1, -1]) {
         const t = scale(tangent, sign);
         for (let tries = 0, step = h; tries < 6; tries++, step /= 2) {
           spend();
-          const guess = add(seed.x, scale(t, step)), r = onBoth(A, B, project(A, guess, seed.pa), project(B, guess, seed.pb), { o: guess, n: t });
+          const guess = add(seed.x, scale(t, step)), r = onBoth(A, B, project(A, guess, seed.pa, scratch), project(B, guess, seed.pb, scratch), scratch, { o: guess, n: t });
           const onCurve = !!r && withinTolerance(r) && onPredictionPlane(r, guess, t) && len(sub(r.x, guess)) < step && dot(sub(r.x, seed.x), t) > 0;
           if (onCurve && strictlyInside(r)) { recovered = boundary(r, seed, t, true); break; }
           if (!onCurve) passesBy = false;
@@ -1036,7 +1105,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       let curStep = h;
       const minAdaptStep = 0.2 * h, maxAdaptStep = 2.5 * h;
       const finishAtBoundary = (pa: XY, pb: XY, x: Point, tDir: Point): boolean => {
-        const end = finishTangentBoundary(A, B, pa, pb, x, tDir, h, tol);
+        const end = finishTangentBoundary(A, B, pa, pb, x, tDir, h, tol, scratch);
         if (!end) return false;
         if (len(sub(end.x, x)) > tol) { pts.push(end.x); uvA.push(end.pa); uvB.push(end.pb); tans.push(end.tan); }
         else if (pts.length > 1) { pts[pts.length - 1] = end.x; uvA[uvA.length - 1] = end.pa; uvB[uvB.length - 1] = end.pb; tans[tans.length - 1] = end.tan; }
@@ -1045,11 +1114,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       for (; k < maxSteps; k++) {
         spend();
         const pa = uvA[uvA.length - 1], pb = uvB[uvB.length - 1], x = pts[pts.length - 1];
-        const nA0 = normalOf(A, pa), nB0 = normalOf(B, pb), c = cross(nA0, nB0);
+        const nA0 = normalOf(A, pa, scratch), nB0 = normalOf(B, pb, scratch), c = cross(nA0, nB0);
         // The surfaces turn tangent: finish onto any patch boundary right ahead along the curve, else end here.
         if (len(c) < 1e-4) {
           if (tans.length > 0) {
-            const tEnd = tangentAtEndpoint(A, B, pa, pb, tans[tans.length - 1]);
+            const tEnd = tangentAtEndpoint(A, B, pa, pb, tans[tans.length - 1], scratch);
             tans.push(tEnd);
             finishAtBoundary(pa, pb, x, tEnd);
           }
@@ -1070,11 +1139,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         let step = options.adaptiveStep ? curStep : h, taken = step, next: ReturnType<typeof onBoth> = null;
         for (let tries = 0; tries < 6 && !next; tries++, step /= 2) {
           const guess = add(x, scale(t, step));
-          const r = onBoth(A, B, project(A, guess, pa), project(B, guess, pb), { o: guess, n: t });
+          const r = onBoth(A, B, project(A, guess, pa, scratch), project(B, guess, pb, scratch), scratch, { o: guess, n: t });
           if (!r || !(len(sub(r.x, guess)) < step) || !withinTolerance(r)) continue;
           // Do not bridge a singular C0 cusp where a surface normal flips abruptly (e.g. stepping past a cone apex),
           // while allowing smooth tight bends (e.g. springs and helical gears) to march normally.
-          const nA1 = normalOf(A, r.pa), nB1 = normalOf(B, r.pb);
+          const nA1 = normalOf(A, r.pa, scratch), nB1 = normalOf(B, r.pb, scratch);
           if (dot(nA0, nA1) < 0.5 || dot(nB0, nB1) < 0.5) {
             const rc = cross(nA1, nB1);
             if (len(rc) >= 1e-4 && Math.abs(dot(unit(rc), t)) < 0.7) continue;
@@ -1091,12 +1160,12 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // Leaving a box: cut the step at the box edge (bisection on the fraction of the step).
         if (!strictlyInside(next)) {
           let last: Hit = boundary({ pa, pb, x }, next, t), endTan: Point | null = null;
-          if (len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-3) {
+          if (len(cross(normalOf(A, last.pa, scratch), normalOf(B, last.pb, scratch))) < 1e-3) {
             const r = touchOnSide(last, next);
-            if (r) { last = r; endTan = tangentAtEndpoint(A, B, r.pa, r.pb, t); }
+            if (r) { last = r; endTan = tangentAtEndpoint(A, B, r.pa, r.pb, t, scratch); }
           }
-          if (!endTan && len(cross(normalOf(A, last.pa), normalOf(B, last.pb))) < 1e-4) {
-            const fEnd = finishTangentBoundary(A, B, last.pa, last.pb, last.x, t, h, tol);
+          if (!endTan && len(cross(normalOf(A, last.pa, scratch), normalOf(B, last.pb, scratch))) < 1e-4) {
+            const fEnd = finishTangentBoundary(A, B, last.pa, last.pb, last.x, t, h, tol, scratch);
             if (fEnd) { last = { pa: fEnd.pa, pb: fEnd.pb, x: fEnd.x }; endTan = fEnd.tan; }
           }
           if (!endTan) {
@@ -1105,8 +1174,8 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
           // normals' cross has no direction: resolve onto the shared tangent plane.)
-          const cLast = cross(normalOf(A, last.pa), normalOf(B, last.pb));
-          const resolvedTan = endTan ?? (len(cLast) >= 1e-3 ? scale(unit(cLast), sign) : tangentAtEndpoint(A, B, last.pa, last.pb, t));
+          const cLast = cross(normalOf(A, last.pa, scratch), normalOf(B, last.pb, scratch));
+          const resolvedTan = endTan ?? (len(cLast) >= 1e-3 ? scale(unit(cLast), sign) : tangentAtEndpoint(A, B, last.pa, last.pb, t, scratch));
           if (len(sub(last.x, x)) > tol) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); tans.push(resolvedTan); }
           else if (last.x !== x) { pts[pts.length - 1] = last.x; uvA[uvA.length - 1] = last.pa; uvB[uvB.length - 1] = last.pb; tans[tans.length - 1] = resolvedTan; }
           break;
@@ -1121,7 +1190,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         }
         pts.push(next.x); uvA.push(next.pa); uvB.push(next.pb);
         if (options.adaptiveStep) {
-          const cNext = cross(normalOf(A, next.pa), normalOf(B, next.pb));
+          const cNext = cross(normalOf(A, next.pa, scratch), normalOf(B, next.pb, scratch));
           if (len(cNext) >= 1e-4) {
             const cosTurn = Math.min(1, Math.abs(dot(unit(cNext), t)));
             const dTheta = Math.acos(cosTurn);
@@ -1145,6 +1214,9 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     if (points.length >= 2) addChain({ points, tangents, closed: false, uvA: [...back.uvA.slice(1).reverse(), ...fwd.uvA], uvB: [...back.uvB.slice(1).reverse(), ...fwd.uvB], ...(touches.length ? { touches } : {}) });
   }
   return chains;
+  } finally {
+    releaseMarchScratch(scratch);
+  }
 }
 
 /**
@@ -1165,6 +1237,8 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       dx: add(add(scale(P[i], g00 / d), scale(T[i], g10)), add(scale(P[i + 1], g01 / d), scale(T[i + 1], g11))) };
   };
   if (on) {
+    const scratch = acquireMarchScratch();
+    try {
     let modelScale = 0;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
@@ -1181,12 +1255,12 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       if (turn > 0.999999 && len(sub(dir, t0)) < 1e-4) { P.push(x1); T.push(t1); return; }
       const seedA: XY = [(a0[0] + a1[0]) * 0.5, (a0[1] + a1[1]) * 0.5];
       const seedB: XY = [(b0[0] + b1[0]) * 0.5, (b0[1] + b1[1]) * 0.5];
-      let r = onBoth(on.A, on.B, project(on.A, x, seedA), project(on.B, x, seedB), { o: x, n: dir });
+      let r = onBoth(on.A, on.B, project(on.A, x, seedA, scratch), project(on.B, x, seedB, scratch), scratch, { o: x, n: dir });
       if (!r || !nearBox(on.A, r.pa) || !nearBox(on.B, r.pb)) {
-        r = onBoth(on.A, on.B, project(on.A, x, a0), project(on.B, x, b0), { o: x, n: dir });
+        r = onBoth(on.A, on.B, project(on.A, x, a0, scratch), project(on.B, x, b0, scratch), scratch, { o: x, n: dir });
       }
       if (r && len(sub(r.x, x)) < d * 0.5 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
-        const c = cross(normalOf(on.A, r.pa), normalOf(on.B, r.pb));
+        const c = cross(normalOf(on.A, r.pa, scratch), normalOf(on.B, r.pb, scratch));
         const cl = len(c);
         // Skip near-tangent intersections (small |nA x nB|) where onBoth across branches shifts cusps;
         // enter adaptive refinement only past 3 * baseTol (leaving mild arcs untouched), then refine to baseTol.
@@ -1205,11 +1279,11 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       const subs: { x: Point; t: Point; a: XY; b: XY }[] = [{ x: pts[i], t: tans[i], a: uvA[i], b: uvB[i] }];
       for (let j = 1; j < 4; j++) {
         const { x, dx } = hermite(pts, tans, i, d, j / 4), k = j < 2 ? i : i + 1, dir = unit(dx);
-        const r = onBoth(on.A, on.B, project(on.A, x, uvA[k]), project(on.B, x, uvB[k]), { o: x, n: dir });
+        const r = onBoth(on.A, on.B, project(on.A, x, uvA[k], scratch), project(on.B, x, uvB[k], scratch), scratch, { o: x, n: dir });
         // (Not a point Newton took off either patch: beside a ball's pole, from a hint across it, the ball's u ran to
         // −21091 and the point found lay on the surface's extension, 1.2e-5 mm off the ball. L4 fuzz 110, D235.)
         if (r && len(sub(r.x, x)) < d / 4 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
-          subs.push({ x: r.x, t: tangentAtEndpoint(on.A, on.B, r.pa, r.pb, dir, 1e-4), a: r.pa, b: r.pb });
+          subs.push({ x: r.x, t: tangentAtEndpoint(on.A, on.B, r.pa, r.pb, dir, scratch, 1e-4), a: r.pa, b: r.pb });
         }
       }
       subs.push({ x: pts[i + 1], t: tans[i + 1], a: uvA[i + 1], b: uvB[i + 1] });
@@ -1219,6 +1293,9 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       }
     }
     pts = P; tans = T;
+    } finally {
+      releaseMarchScratch(scratch);
+    }
   }
   const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + len(sub(pts[i], pts[i - 1])));
   const L = s[s.length - 1] || 1;
@@ -1228,4 +1305,285 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
     const d = s[i + 1] - s[i] || 1;
     return hermite(pts, tans, i, d, (target - s[i]) / d).x;
   };
+}
+
+/** Evaluate a 3D rational or non-rational NURBS curve at parameter `u`. */
+export function evaluateNurbs3(c: NurbsCurve3, u: number): Point {
+  const p = c.degree;
+  const U = c.knots;
+  const P = c.controlPoints;
+  const W = c.weights;
+  const n = P.length - 1;
+  const span = findSpan(n, p, u, U);
+  const N = basisFuns(span, u, p, U);
+  let wx = 0, wy = 0, wz = 0, wSum = 0;
+  for (let j = 0; j <= p; j++) {
+    const idx = span - p + j;
+    const weight = W ? W[idx] : 1;
+    const nw = N[j] * weight;
+    wx += nw * P[idx][0];
+    wy += nw * P[idx][1];
+    wz += nw * P[idx][2];
+    wSum += nw;
+  }
+  return [wx / wSum, wy / wSum, wz / wSum];
+}
+
+function solveLinear3D(A: number[][], B: Point[]): Point[] {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) {
+      if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    }
+    if (Math.abs(M[piv][c]) < 1e-14) throw new SurfaceIntersectionError('singular 3D spline interpolation matrix');
+    if (piv !== c) [M[c], M[piv]] = [M[piv], M[c]];
+    const diag = M[c][c];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / diag;
+      if (f !== 0) {
+        for (let k = c; k < n + 3; k++) M[r][k] -= f * M[c][k];
+      }
+    }
+  }
+  return M.map((row, i) => [row[n] / row[i], row[n + 1] / row[i], row[n + 2] / row[i]]);
+}
+
+function interpolateCubicClamped3D(
+  points: readonly Point[],
+  params: readonly number[],
+  d0: Point,
+  d1: Point,
+): { degree: 3; knots: number[]; controlPoints: Point[]; weights: number[] } {
+  const M = points.length - 1;
+  if (M < 1) throw new SurfaceIntersectionError('synchronized curve fitting requires at least 2 points');
+  const n = M + 2;
+  const knots = [0, 0, 0, 0, ...params.slice(1, M), 1, 1, 1, 1];
+  const p0: Point = [points[0][0], points[0][1], points[0][2]];
+  const pLast: Point = [points[M][0], points[M][1], points[M][2]];
+  const c0 = knots[4] / 3;
+  const c1 = (1 - knots[M + 2]) / 3;
+  const p1: Point = [p0[0] + c0 * d0[0], p0[1] + c0 * d0[1], p0[2] + c0 * d0[2]];
+  const pPrev: Point = [pLast[0] - c1 * d1[0], pLast[1] - c1 * d1[1], pLast[2] - c1 * d1[2]];
+  if (M === 1) {
+    return { degree: 3, knots, controlPoints: [p0, p1, pPrev, pLast], weights: [1, 1, 1, 1] };
+  }
+  const inner = M - 1;
+  const A: number[][] = Array.from({ length: inner }, () => new Array<number>(inner).fill(0));
+  const rhs: Point[] = Array.from({ length: inner }, () => [0, 0, 0]);
+  for (let k = 1; k < M; k++) {
+    const u = params[k];
+    const span = findSpan(n, 3, u, knots);
+    const N = basisFuns(span, u, 3, knots);
+    const r = k - 1;
+    let tx = points[k][0], ty = points[k][1], tz = points[k][2];
+    for (let j = 0; j <= 3; j++) {
+      const idx = span - 3 + j;
+      const w = N[j];
+      if (!w) continue;
+      if (idx === 0) { tx -= w * p0[0]; ty -= w * p0[1]; tz -= w * p0[2]; }
+      else if (idx === 1) { tx -= w * p1[0]; ty -= w * p1[1]; tz -= w * p1[2]; }
+      else if (idx === n - 1) { tx -= w * pPrev[0]; ty -= w * pPrev[1]; tz -= w * pPrev[2]; }
+      else if (idx === n) { tx -= w * pLast[0]; ty -= w * pLast[1]; tz -= w * pLast[2]; }
+      else A[r][idx - 2] = w;
+    }
+    rhs[r] = [tx, ty, tz];
+  }
+  const mid = solveLinear3D(A, rhs);
+  const controlPoints: Point[] = [p0, p1, ...mid, pPrev, pLast];
+  return { degree: 3, knots, controlPoints, weights: controlPoints.map(() => 1) };
+}
+
+function projectTangentToUV(P: Patch, uv: XY, tangent3D: Point, fallback: XY, scratch: MarchScratch): XY {
+  derivativesInto(P, uv[0], uv[1], scratch.projD, scratch);
+  const dux = scratch.projD[3], duy = scratch.projD[4], duz = scratch.projD[5];
+  const dvx = scratch.projD[6], dvy = scratch.projD[7], dvz = scratch.projD[8];
+  const g11 = dux * dux + duy * duy + duz * duz;
+  const g12 = dux * dvx + duy * dvy + duz * dvz;
+  const g22 = dvx * dvx + dvy * dvy + dvz * dvz;
+  const det = g11 * g22 - g12 * g12;
+  if (!(Math.abs(det) > 1e-24)) return fallback;
+  const r1 = tangent3D[0] * dux + tangent3D[1] * duy + tangent3D[2] * duz;
+  const r2 = tangent3D[0] * dvx + tangent3D[1] * dvy + tangent3D[2] * dvz;
+  const du = (r1 * g22 - r2 * g12) / det;
+  const dv = (g11 * r2 - g12 * r1) / det;
+  return Number.isFinite(du) && Number.isFinite(dv) ? [du, dv] : fallback;
+}
+
+function unwrapClosingUV(P: Patch, prevUV: XY, startUV: XY, tol: number): XY {
+  const [[u0, v0], [u1, v1]] = P.box;
+  const du = u1 - u0, dv = v1 - v0;
+  const pRef = P.at(startUV);
+  let best: XY = startUV;
+  let bestDist = Math.hypot(startUV[0] - prevUV[0], startUV[1] - prevUV[1]);
+  for (const ku of [-1, 0, 1]) {
+    for (const kv of [-1, 0, 1]) {
+      if (ku === 0 && kv === 0) continue;
+      const cand: XY = [startUV[0] + ku * du, startUV[1] + kv * dv];
+      const dUV = Math.hypot(cand[0] - prevUV[0], cand[1] - prevUV[1]);
+      if (dUV >= bestDist) continue;
+      const pc = P.at(cand);
+      if (len(sub(pc, pRef)) <= Math.max(tol, 1e-7)) {
+        best = cand;
+        bestDist = dUV;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Fit a synchronized 3D cubic NURBS curve and both patch UV `NurbsCurve2` pcurves sharing the exact
+ * same clamped knot vector, adaptively refining spans where `max(|C3D(t) - A(pA(t))|, |C3D(t) - B(pB(t))|)`
+ * exceeds `tolerance`, and returning certification metadata (#1543).
+ */
+export function fitSynchronizedIntersectionCurve(
+  chain: IntersectionChain,
+  A: Patch,
+  B: Patch,
+  options: { readonly tolerance?: number; readonly maxRefinements?: number } = {},
+): SynchronizedIntersectionCurve {
+  if (chain.points.length < 2) {
+    throw new SurfaceIntersectionError('synchronized curve fitting requires at least 2 chain points');
+  }
+  let modelScale = 0;
+  for (let i = 0; i < chain.points.length; i++) {
+    const p = chain.points[i];
+    modelScale = Math.max(modelScale, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+  }
+  const tol = options.tolerance ?? linearToleranceMM(modelScale);
+  const maxRefinements = options.maxRefinements ?? 6;
+  const scratch = acquireMarchScratch();
+  try {
+    const pts: Point[] = chain.points.map(p => [p[0], p[1], p[2]]);
+    const tans: Point[] = chain.tangents.map(t => unit(t));
+    const uvA: XY[] = chain.uvA.map(q => [q[0], q[1]]);
+    const uvB: XY[] = chain.uvB.map(q => [q[0], q[1]]);
+    if (chain.closed) {
+      const last = pts[pts.length - 1];
+      if (len(sub(last, pts[0])) > 1e-12) {
+        pts.push([pts[0][0], pts[0][1], pts[0][2]]);
+        tans.push([tans[0][0], tans[0][1], tans[0][2]]);
+        uvA.push(unwrapClosingUV(A, uvA[uvA.length - 1], uvA[0], tol));
+        uvB.push(unwrapClosingUV(B, uvB[uvB.length - 1], uvB[0], tol));
+      } else {
+        // Ensure exact periodic continuity at the closing endpoint if already duplicated.
+        uvA[uvA.length - 1] = unwrapClosingUV(A, uvA[uvA.length - 2], uvA[0], tol);
+        uvB[uvB.length - 1] = unwrapClosingUV(B, uvB[uvB.length - 2], uvB[0], tol);
+      }
+    }
+
+    const buildParams = (P: readonly Point[]): { params: number[]; totalLen: number } => {
+      const cum = new Array<number>(P.length);
+      cum[0] = 0;
+      for (let i = 1; i < P.length; i++) {
+        cum[i] = cum[i - 1] + Math.max(1e-12, len(sub(P[i], P[i - 1])));
+      }
+      const totalLen = cum[cum.length - 1] || 1;
+      const params = cum.map(v => v / totalLen);
+      params[0] = 0;
+      params[params.length - 1] = 1;
+      return { params, totalLen };
+    };
+
+    const fitAll = () => {
+      const { params, totalLen } = buildParams(pts);
+      const M = pts.length - 1;
+      const d0_3d = scale(tans[0], totalLen);
+      const d1_3d = scale(tans[M], totalLen);
+      const dt0 = params[1] - params[0] || 1;
+      const dt1 = params[M] - params[M - 1] || 1;
+      const fbA0: XY = [(uvA[1][0] - uvA[0][0]) / dt0, (uvA[1][1] - uvA[0][1]) / dt0];
+      const fbA1: XY = [(uvA[M][0] - uvA[M - 1][0]) / dt1, (uvA[M][1] - uvA[M - 1][1]) / dt1];
+      const fbB0: XY = [(uvB[1][0] - uvB[0][0]) / dt0, (uvB[1][1] - uvB[0][1]) / dt0];
+      const fbB1: XY = [(uvB[M][0] - uvB[M - 1][0]) / dt1, (uvB[M][1] - uvB[M - 1][1]) / dt1];
+      const d0A = projectTangentToUV(A, uvA[0], d0_3d, fbA0, scratch);
+      const d1A = projectTangentToUV(A, uvA[M], d1_3d, fbA1, scratch);
+      const d0B = projectTangentToUV(B, uvB[0], d0_3d, fbB0, scratch);
+      const d1B = projectTangentToUV(B, uvB[M], d1_3d, fbB1, scratch);
+      const curve3d = interpolateCubicClamped3D(pts, params, d0_3d, d1_3d);
+      const pcurveA = interpolateCubicClamped2D(uvA, params, d0A, d1A);
+      const pcurveB = interpolateCubicClamped2D(uvB, params, d0B, d1B);
+      return { params, curve3d, pcurveA, pcurveB };
+    };
+
+    let fitted = fitAll();
+    let maxDevA = 0, maxDevB = 0, sampleCount = 0;
+
+    for (let iter = 0; iter <= maxRefinements; iter++) {
+      maxDevA = 0;
+      maxDevB = 0;
+      sampleCount = 0;
+      const badSpans: { idx: number; tMid: number; p3: Point; pa: XY; pb: XY }[] = [];
+      const { params, curve3d, pcurveA, pcurveB } = fitted;
+      for (let i = 0; i + 1 < params.length; i++) {
+        const u0 = params[i], u1 = params[i + 1];
+        let spanBad = false;
+        let worstT = 0.5 * (u0 + u1), worstErr = 0;
+        let worstP3: Point = pts[i], worstPa: XY = uvA[i], worstPb: XY = uvB[i];
+        for (const f of [0.25, 0.5, 0.75]) {
+          const t = u0 + (u1 - u0) * f;
+          const p3 = evaluateNurbs3(curve3d, t);
+          const pa = evaluateNurbs2(pcurveA, t);
+          const pb = evaluateNurbs2(pcurveB, t);
+          const dA = len(sub(p3, A.at(pa)));
+          const dB = len(sub(p3, B.at(pb)));
+          if (dA > maxDevA) maxDevA = dA;
+          if (dB > maxDevB) maxDevB = dB;
+          sampleCount++;
+          const err = dA > dB ? dA : dB;
+          if (err > tol && err > worstErr) {
+            spanBad = true;
+            worstErr = err;
+            worstT = t;
+            worstP3 = p3;
+            worstPa = pa;
+            worstPb = pb;
+          }
+        }
+        if (spanBad) badSpans.push({ idx: i, tMid: worstT, p3: worstP3, pa: worstPa, pb: worstPb });
+      }
+      if (!badSpans.length || iter === maxRefinements || pts.length >= 512) break;
+      let inserted = 0;
+      for (let b = badSpans.length - 1; b >= 0; b--) {
+        const sp = badSpans[b];
+        const dir = unit(sub(pts[sp.idx + 1], pts[sp.idx]));
+        const r = onBoth(A, B, project(A, sp.p3, sp.pa, scratch), project(B, sp.p3, sp.pb, scratch), scratch, { o: sp.p3, n: dir });
+        if (!r) continue;
+        // Guard against duplicate or collapsed insertion
+        if (len(sub(r.x, pts[sp.idx])) <= 1e-10 || len(sub(r.x, pts[sp.idx + 1])) <= 1e-10) continue;
+        const tMid = tangentAtEndpoint(A, B, r.pa, r.pb, dir, scratch, 1e-4);
+        const alignedPa = unwrapClosingUV(A, uvA[sp.idx], r.pa, tol);
+        const alignedPb = unwrapClosingUV(B, uvB[sp.idx], r.pb, tol);
+        pts.splice(sp.idx + 1, 0, r.x);
+        tans.splice(sp.idx + 1, 0, tMid);
+        uvA.splice(sp.idx + 1, 0, alignedPa);
+        uvB.splice(sp.idx + 1, 0, alignedPb);
+        inserted++;
+      }
+      if (!inserted) break;
+      fitted = fitAll();
+    }
+
+    const maxDeviation = Math.max(maxDevA, maxDevB);
+    return {
+      curve3d: fitted.curve3d,
+      pcurveA: fitted.pcurveA,
+      pcurveB: fitted.pcurveB,
+      knots: fitted.curve3d.knots,
+      closed: chain.closed,
+      certification: {
+        maxDeviation3dA: maxDevA,
+        maxDeviation3dB: maxDevB,
+        maxDeviation,
+        tolerance: tol,
+        certified: maxDeviation <= tol,
+        sampleCount,
+      },
+    };
+  } finally {
+    releaseMarchScratch(scratch);
+  }
 }
