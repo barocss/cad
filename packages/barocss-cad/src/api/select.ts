@@ -7,9 +7,10 @@ import { readFaceGeometry } from '../brep/analytic-surface.js';
 import type { BrepMesh, BrepMeshFace } from '../brep/brep-tessellate.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import { refuse } from './refusal.js';
+import type { Point } from '../types.js';
 
 /** A point or direction, mm, Z up: the facades' one shape (api-conventions §10.2), the same tuple gpu's core/geometry-types.ts declares. */
-export type Vec3 = readonly [number, number, number];
+export type Vec3 = Readonly<Point>;
 export type AxisName = 'x' | 'y' | 'z';
 /** An outward direction along an axis, for faces: '+z' is a face whose normal points up. */
 export type Direction = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';

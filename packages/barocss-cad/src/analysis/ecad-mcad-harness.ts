@@ -1,6 +1,7 @@
 // #1565: ECAD–MCAD Bidirectional Co-Design — PCB Clearance, Thermal Path & 3D Wire Harness Routing
+import type { Point } from '../types.js';
 
-export type Vec3Tuple = readonly [number, number, number];
+export type Vec3Tuple = Readonly<Point>;
 
 export interface PcbComponentBox {
   readonly refDes: string;
