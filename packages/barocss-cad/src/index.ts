@@ -1515,9 +1515,29 @@ export {
 
 export {
   generateFitTestCoupon,
+  computeSleeveMatingFingerprint,
+  extractSleeveFitCoupons,
+  buildSleeveCouponBrep,
+  measureSleeveCouponBrep,
+  recordPhysicalFitTest,
+  evaluatePhysicalFitStatus,
+  proposeApplyFitDiameter,
+  compareCouponWithFullPart,
   type FitCouponRequest,
   type FitCouponVariant,
   type FitCouponSpec,
+  type FitCouponEntryGeometry,
+  type FitCouponPrintContext,
+  type FitCouponSlicerEstimate,
+  type SleeveMatingFeature,
+  type SleeveFitCouponVariant,
+  type SleeveCouponExtractResult,
+  type PhysicalFitOutcome,
+  type PhysicalFitTestRecord,
+  type FitTestStalenessReport,
+  type ApplyFitDiameterProposal,
+  type MeasuredSleeveCoupon,
+  type CouponSavingsComparison,
 } from './document/fit-coupon.js';
 
 export {
