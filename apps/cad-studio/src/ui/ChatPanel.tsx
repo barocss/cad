@@ -279,7 +279,10 @@ export function ChatPanel(props: ChatPanelProps) {
         <button className="tool small" aria-label="Close chat" title="Close" onClick={props.onClose}><Icon name="close" small /></button>
       </div>
       {activeMode === 'instant' ? (
-        <LocalParametricCopilotPane onCommit={nextDoc => props.onCommit(nextDoc)} />
+        <LocalParametricCopilotPane
+          docParameters={props.browserSummary?.doc.parameters}
+          onCommit={nextDoc => props.onCommit(nextDoc)}
+        />
       ) : (
         <>
           <div className="chat-log" ref={log} aria-live="polite">

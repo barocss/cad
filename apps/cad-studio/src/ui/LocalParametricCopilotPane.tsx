@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   autoRepairGraphDfm,
   synthesizeParametricGraph,
@@ -13,12 +13,21 @@ import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 
 export interface LocalParametricCopilotPaneProps {
+  /** Live top-level document parameters from Studio so external slider edits stay in bidirectional sync. */
+  docParameters?: Readonly<Record<string, number>>;
   onCommit(doc: StudioDoc): void;
+}
+
+interface SliderBounds {
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
 }
 
 interface ActiveCopilotState {
   readonly prompt: string;
   readonly graph: CopilotFeatureGraph;
+  readonly bounds: Readonly<Record<string, SliderBounds>>;
   readonly violations: readonly CopilotDfmViolation[];
   readonly appliedFixes: readonly string[];
   readonly dagSvg: string;
@@ -28,7 +37,7 @@ interface ActiveCopilotState {
   readonly highlightedParam: string;
 }
 
-function sliderRange(name: string, val: number): { min: number; max: number; step: number } {
+function initialSliderRange(name: string, val: number): SliderBounds {
   const lower = name.toLowerCase();
   if (lower.includes('wall') || lower.includes('thick') || lower.includes('fillet')) {
     return { min: 0.5, max: Math.max(12, Math.round(val * 3)), step: 0.2 };
@@ -39,19 +48,63 @@ function sliderRange(name: string, val: number): { min: number; max: number; ste
   return { min: Math.max(8, Math.round(val * 0.4)), max: Math.max(160, Math.round(val * 2.2)), step: 1 };
 }
 
+function buildBoundsMap(graph: CopilotFeatureGraph): Record<string, SliderBounds> {
+  const map: Record<string, SliderBounds> = {};
+  for (const p of graph.parameters) {
+    map[p.name] = initialSliderRange(p.name, p.valueMM);
+  }
+  return map;
+}
+
 /**
  * Zero-latency local Parametric CAD Copilot embedded directly in ChatPanel:
- * parses Korean & English mechanical design prompts into watertight 3D B-Rep solids,
- * exposes live interactive parameter sliders, runs instant DFM checks, and auto-repairs
- * manufacturability issues with one click ($0, works 100% offline/locally).
+ * parses Korean & English mechanical design prompts into native live-editable parametric 3D B-Rep solids,
+ * exposes flicker-free locked-bound parameter sliders (committing cleanly on release), runs instant
+ * DFM checks, and auto-repairs manufacturability issues with one click ($0, works 100% offline/locally).
  */
-export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotPaneProps) {
+export function LocalParametricCopilotPane({ docParameters, onCommit }: LocalParametricCopilotPaneProps) {
   const [prompt, setPrompt] = useState<string>(COPILOT_PROMPT_PRESETS[0].prompt);
   const [state, setState] = useState<ActiveCopilotState | null>(null);
+  const [draftValues, setDraftValues] = useState<Record<string, number>>({});
+  const committedGraphRef = useRef<CopilotFeatureGraph | null>(null);
 
-  const applyGraph = (
+  // Sync external Studio parameter edits (e.g. from QuickParameterSliders or Specs inspector) back into
+  // Instant CAD without triggering another rebuild or shifting locked slider bounds.
+  useEffect(() => {
+    if (!docParameters || !committedGraphRef.current) return;
+    setState(prev => {
+      if (!prev) return prev;
+      let changed = false;
+      const nextParams = prev.graph.parameters.map(p => {
+        const ext = docParameters[p.name];
+        if (typeof ext === 'number' && Number.isFinite(ext) && ext !== p.valueMM) {
+          changed = true;
+          return { ...p, valueMM: ext };
+        }
+        return p;
+      });
+      if (!changed) return prev;
+      const nextGraph: CopilotFeatureGraph = { ...prev.graph, parameters: nextParams };
+      committedGraphRef.current = nextGraph;
+      const nextBounds: Record<string, SliderBounds> = { ...prev.bounds };
+      for (const p of nextParams) {
+        const b = nextBounds[p.name] ?? initialSliderRange(p.name, p.valueMM);
+        if (p.valueMM < b.min || p.valueMM > b.max) {
+          nextBounds[p.name] = {
+            ...b,
+            min: Math.min(b.min, p.valueMM),
+            max: Math.max(b.max, p.valueMM),
+          };
+        }
+      }
+      return { ...prev, graph: nextGraph, bounds: nextBounds };
+    });
+  }, [docParameters]);
+
+  const commitGraph = (
     nextPrompt: string,
     graph: CopilotFeatureGraph,
+    bounds: Readonly<Record<string, SliderBounds>>,
     highlightedParam = 'W',
     appliedFixes: readonly string[] = [],
     repairedFeatureIds: readonly string[] = [],
@@ -61,9 +114,12 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
       repairedFeatureIds,
     });
     const volMM3 = compiled.volumeMM3;
+    committedGraphRef.current = graph;
+    setDraftValues({});
     setState({
       prompt: nextPrompt,
       graph,
+      bounds,
       violations: compiled.violations,
       appliedFixes,
       dagSvg: compiled.dagSvg,
@@ -80,26 +136,48 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
     if (!trimmed) return;
     setPrompt(trimmed);
     const graph = synthesizeParametricGraph(trimmed);
-    applyGraph(trimmed, graph, graph.parameters[0]?.name ?? 'W');
+    commitGraph(trimmed, graph, buildBoundsMap(graph), graph.parameters[0]?.name ?? 'W');
   };
 
-  const updateParam = (paramName: string, nextVal: number) => {
+  const commitParamValue = (paramName: string, nextVal: number) => {
     if (!state) return;
+    const baseGraph = committedGraphRef.current ?? state.graph;
+    const existing = baseGraph.parameters.find(p => p.name === paramName)?.valueMM;
+    if (existing === nextVal) {
+      setDraftValues(prev => {
+        if (!(paramName in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[paramName];
+        return copy;
+      });
+      return;
+    }
     const nextGraph: CopilotFeatureGraph = {
-      ...state.graph,
-      parameters: state.graph.parameters.map(p =>
+      ...baseGraph,
+      parameters: baseGraph.parameters.map(p =>
         p.name === paramName ? { ...p, valueMM: nextVal } : p,
       ),
     };
-    applyGraph(state.prompt, nextGraph, paramName, state.appliedFixes);
+    // Keep locked slider bounds intact (only widen if value goes outside) so the track never jumps!
+    const prevBound = state.bounds[paramName] ?? initialSliderRange(paramName, nextVal);
+    const nextBounds: Record<string, SliderBounds> = {
+      ...state.bounds,
+      [paramName]: {
+        ...prevBound,
+        min: Math.min(prevBound.min, nextVal),
+        max: Math.max(prevBound.max, nextVal),
+      },
+    };
+    commitGraph(state.prompt, nextGraph, nextBounds, paramName, state.appliedFixes);
   };
 
   const runDfmAutoRepair = () => {
     if (!state) return;
     const repair = autoRepairGraphDfm(state.graph);
-    applyGraph(
+    commitGraph(
       state.prompt,
       repair.repairedGraph,
+      buildBoundsMap(repair.repairedGraph),
       state.highlightedParam,
       repair.appliedFixes,
       repair.violationsBefore.map(v => v.featureId),
@@ -123,7 +201,7 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
       }}
     >
       <div style={{ fontSize: 11, color: 'var(--muted-foreground, #94a3b8)', lineHeight: 1.4 }}>
-        Instant Local Parametric Engine (EN / KO · 0 ms · Offline-Ready). Describe a mechanical part to generate a live watertight 3D B-Rep.
+        Instant Local Parametric Engine (EN / KO · 0 ms · Offline-Ready). Describe a mechanical part to generate a native live-editable 3D B-Rep.
       </div>
 
       {/* Quick engineering prompt chips */}
@@ -225,7 +303,7 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
             )}
           </div>
 
-          {/* Live Interactive Parameter Sliders */}
+          {/* Live Interactive Parameter Sliders (locked bounds, flicker-free commit on release) */}
           <div
             style={{
               display: 'flex',
@@ -238,16 +316,22 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
             }}
           >
             <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', opacity: 0.7 }}>
-              LIVE PARAMETERS (DRAG TO REBUILD 3D)
+              LIVE PARAMETERS (RELEASE TO REBUILD 3D)
             </div>
-            {state.graph.parameters.map(p => {
-              const range = sliderRange(p.name, p.valueMM);
+            {state.graph.parameters
+              .filter(p => {
+                const isCircular = state.graph.features.some(f => f.kind === 'sketch' && f.params.profile === 'circle');
+                return !(isCircular && p.name === 'D');
+              })
+              .map(p => {
+              const range = state.bounds[p.name] ?? initialSliderRange(p.name, p.valueMM);
+              const val = draftValues[p.name] ?? p.valueMM;
               return (
                 <label
                   key={p.name}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '64px 1fr 48px',
+                    gridTemplateColumns: '64px 1fr 52px',
                     alignItems: 'center',
                     gap: 6,
                     fontSize: 11,
@@ -260,11 +344,34 @@ export function LocalParametricCopilotPane({ onCommit }: LocalParametricCopilotP
                     min={range.min}
                     max={range.max}
                     step={range.step}
-                    value={p.valueMM}
-                    onChange={e => updateParam(p.name, Number(e.target.value))}
+                    value={val}
+                    style={{ accentColor: 'var(--accent, #e5c05b)' }}
+                    onChange={e => {
+                      const next = Number(e.target.value);
+                      if (Number.isFinite(next)) {
+                        setDraftValues(prev => ({ ...prev, [p.name]: next }));
+                      }
+                    }}
+                    onPointerUp={e => {
+                      const next = Number(e.currentTarget.value);
+                      if (Number.isFinite(next)) commitParamValue(p.name, next);
+                    }}
+                    onTouchEnd={e => {
+                      const next = Number(e.currentTarget.value);
+                      if (Number.isFinite(next)) commitParamValue(p.name, next);
+                    }}
+                    onKeyUp={e => {
+                      const next = Number(e.currentTarget.value);
+                      if (Number.isFinite(next)) commitParamValue(p.name, next);
+                    }}
+                    onBlur={e => {
+                      const next = Number(e.currentTarget.value);
+                      if (Number.isFinite(next)) commitParamValue(p.name, next);
+                    }}
+                    onKeyDown={e => e.stopPropagation()}
                   />
                   <span style={{ textAlign: 'right', fontFamily: 'ui-monospace, monospace' }}>
-                    {p.valueMM.toFixed(1)} mm
+                    {val.toFixed(1)} mm
                   </span>
                 </label>
               );
