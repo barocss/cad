@@ -7,6 +7,7 @@ import type { useBrowserActions } from '../app/useBrowserActions';
 import { onBlockRender } from '../devRenders';
 import { renderBodyTreeRow, useBodyRowRenderers, type BodyBrowserRows } from './BodyBrowserRows';
 import { BodySelectionQuery } from './BodySelectionQuery';
+import { SavedBodySelections } from './SavedBodySelections';
 import { ConstructionPlaneRow, DirectRow, SkeletonRow, SketchRow, type DirectBrowserRows, type SkeletonBrowserRows, type SketchBrowserRows } from './BrowserGeometryRows';
 import { CutRow, type OutlinerCuts } from './OutlinerCuts';
 import { CanvasesHead, CanvasRow } from './OutlinerCanvases';
@@ -60,6 +61,15 @@ export function ModelBrowser({ ref, embedded = false, model, state, actions, geo
   const bodyRows = (
     <>
       <BodySelectionQuery key={generation} doc={doc} bodies={bodies} owner={queryOwner} blocked={blocked} onSelect={selectQueryMatches} />
+      <SavedBodySelections
+        doc={doc}
+        bodies={bodies}
+        selectedBodyIndices={geometry.bodies.selection.bodies}
+        owner={queryOwner}
+        blocked={blocked}
+        onSelect={selectQueryMatches}
+        onCommit={geometry.bodies.changes.commit}
+      />
       <ModelTreeRows key={`model-tree:${generation}`} model={model} reveal={reveal} isolationAction={isolationAction} geometry={geometry} sectionViews={sectionViews} referenceCanvases={referenceCanvases}
         label={embedded ? 'Model tree' : 'Browser'} />
       {children}

@@ -61,3 +61,12 @@ export {
 export type { Problem } from './engine/refusal';
 export type { Problem as ReferenceProblem } from './engine/references';
 export { boundsOf, bodyBounds, nativeBoundsOf, type BoundsBasis, type BoundsWithBasis } from './engine/bounds';
+export {
+  MAX_NAMED_SELECTIONS,
+  MAX_NAMED_SELECTION_NAME_LENGTH,
+  MAX_NAMED_SELECTION_ID_LENGTH,
+  checkNamedSelections,
+  checkDocumentNamedSelections,
+  withNamedSelections,
+} from './engine/namedSelections';
+export type { NamedBodySelection } from './doc/types';
