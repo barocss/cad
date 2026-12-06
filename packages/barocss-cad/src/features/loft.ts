@@ -18,7 +18,7 @@ import { admitNurbsGuide, type LoftNurbsGuideInput, type LoftNurbsGuideSpan } fr
 import { orientedLoftSolid } from './oriented-loft.js';
 import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
-import { fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
+import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
 
 type Piece = { readonly kind: 'line'; readonly a: XY; readonly b: XY } | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly dt: number };
 /** One span of a piece as a Bézier curve in the plane: control points and weights. */
@@ -331,17 +331,21 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     });
   });
   const nOuterRaw = Math.max(...outerPreSections.map(p => p.length));
+  const uniformStations = Array.from({ length: K + 1 }, (_, i) => i / K);
   // A proved polygon Screw owns the authored corner order. Nearest cyclic matching can reverse
   // its winding once a polygon's half-sector is smaller than an admitted 30-degree station step.
   const authoredScrew = holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && nOuterRaw >= 4
     && outerPreSections.every(row => row.length === nOuterRaw && row.every(piece => piece.kind === 'line'))
-    ? fitConvexPolygonScrew(outerPreSections.map(row => row.map(startOf)), z, z.map(value => (value - z[0]) / (z[K] - z[0]))) : null;
+    ? fitConvexPolygonScrew(outerPreSections.map(row => row.map(startOf)), z, uniformStations) : null;
   let authoredLineArc: ReturnType<typeof fitLineArcScrew> = null;
-  if (holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && K >= 6 && K <= 15
-    && loops[0].segments.length === 2 && loops[0].segments.filter(segment => segment.kind === 'line').length === 1) {
-    const rows = outerPreSections.map(row => row.map((_, i) => pieceBezier(row, i)));
-    const stations = z.map(value => (value - z[0]) / (z[K] - z[0]));
-    authoredLineArc = fitLineArcScrew(loops, rows, z, stations) ?? fitLineArcTurn(loops, rows, z, stations);
+  if (holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && K >= 6 && K <= 24) {
+    if (loops[0].segments.length === 2 && loops[0].segments.filter(segment => segment.kind === 'line').length === 1) {
+      const rows = outerPreSections.map(row => row.map((_, i) => pieceBezier(row, i)));
+      authoredLineArc = fitLineArcScrew(loops, rows, z, uniformStations) ?? fitLineArcTurn(loops, rows, z, uniformStations);
+    } else if (loops[0].segments.length === 1 && loops[0].segments[0].kind === 'arc') {
+      const rows = outerPreSections.map(row => row.map((_, i) => pieceBezier(row, i)));
+      authoredLineArc = fitCircularScrew(loops, rows, z, uniformStations);
+    }
   }
   const autoAlign = !authoredScrew && !authoredLineArc && !guideFactory && !nurbsGuide;
   const outerAligned = alignLoopSections(S.map(s => s.profile), z, input.sideTags !== undefined, autoAlign);
@@ -587,10 +591,11 @@ function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: strin
     return { brep, mass: density => brepMassProperties(brep, density) };
   }
   let fit = hasHoles ? null : authoredScrew;
-  if (!hasHoles && !fit && K >= 6 && K <= 15 && (n === 3 || n === 4) && rows.every(row => row.every(piece => piece.p.length === 2))) {
+  if (!hasHoles && !fit && K >= 6 && K <= 24 && (n === 3 || n === 4) && rows.every(row => row.every(piece => piece.p.length === 2))) {
     const corners = rows.map(row => row.map(piece => piece.p[0]));
-    fit = n === 3 ? fitTriangularTurn(corners, z, v) ?? fitTriangularScrew(corners, z, v)
-      : fitRectangularTurn(corners, z, v) ?? fitRectangularScrew(corners, z, v);
+    const uniformV = Array.from({ length: K + 1 }, (_, i) => i / K);
+    fit = n === 3 ? fitTriangularTurn(corners, z, uniformV) ?? fitTriangularScrew(corners, z, uniformV)
+      : fitRectangularTurn(corners, z, uniformV) ?? fitRectangularScrew(corners, z, uniformV);
   }
   if (!hasHoles && fit) {
     const rails = fit.rails.map(rail => rail.map(([x, y, zz]): H => [x, y, zz, 1]));
