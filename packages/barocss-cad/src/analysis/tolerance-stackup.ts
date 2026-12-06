@@ -802,3 +802,214 @@ export function analyzeKinematicChainStackUp3D(
 
   return analyzeToleranceStackUp3D(variables, measure, options);
 }
+
+// ---- Cost-Optimal Tolerance Allocation (Lagrange Multiplier) & Monte Carlo / Pareto SVG ----
+
+export interface ToleranceAllocationItem extends ToleranceContributor1D {
+  /** Relative machining cost weight `c_i` in `Cost = sum(c_i / t_i^2)` (default: 1.0). */
+  readonly costWeight?: number;
+  readonly minHalfTolMM?: number;
+  readonly maxHalfTolMM?: number;
+}
+
+export interface AllocatedToleranceItem {
+  readonly id: string;
+  readonly name: string;
+  readonly originalHalfTolMM: number;
+  readonly allocatedHalfTolMM: number;
+  readonly action: 'tighten' | 'relax' | 'keep';
+  readonly costBefore: number;
+  readonly costAfter: number;
+}
+
+export interface ToleranceAllocationResult {
+  readonly targetCpk: number;
+  readonly achievedCpk: number;
+  readonly totalCostBefore: number;
+  readonly totalCostAfter: number;
+  readonly costChangePct: number;
+  readonly items: readonly AllocatedToleranceItem[];
+  readonly allocatedContributors: readonly ToleranceContributor1D[];
+}
+
+/**
+ * Computes Cost-Optimal Tolerance Allocation via closed-form Lagrange multipliers minimizing
+ * `C(t) = sum(c_i / t_i^2)` subject to achieving `targetCpk` within `[spec.lsl, spec.usl]`.
+ */
+export function optimizeToleranceAllocation(
+  items: readonly ToleranceAllocationItem[],
+  spec: ToleranceSpecLimits,
+  targetCpk = 1.67,
+): ToleranceAllocationResult {
+  if (items.length === 0) throw new RangeError('optimizeToleranceAllocation requires at least one item');
+  if (spec.lsl === undefined || spec.usl === undefined || !(spec.usl > spec.lsl)) {
+    throw new RangeError('optimizeToleranceAllocation requires finite lsl < usl');
+  }
+  if (!(targetCpk > 0 && Number.isFinite(targetCpk))) {
+    throw new RangeError('optimizeToleranceAllocation requires positive finite targetCpk');
+  }
+
+  const base = analyzeToleranceStackUp1D(items, { spec, samples: 0 });
+  const halfMargin = Math.min(base.mean - spec.lsl, spec.usl - base.mean);
+  if (halfMargin <= 1e-6) {
+    throw new RangeError('Assembly mean lies outside specification limits; recenter nominal first');
+  }
+  const targetSigma = halfMargin / (3 * targetCpk);
+  const targetVar = targetSigma * targetSigma;
+
+  // For Cost = sum(c_i / t_i^2) s.t. sum(a_i * t_i^2) = targetVar where a_i = (s_i / (3 * Cp_i))^2:
+  // Optimal t_i^2 = targetVar * sqrt(c_i / a_i) / sum(sqrt(c_j * a_j))
+  const aCoeffs = items.map(it => {
+    const s = Math.abs(it.sensitivity ?? 1);
+    const cp = Math.max(1e-6, it.processCp ?? 1.0);
+    return (s / (3 * cp)) ** 2;
+  });
+  const cWeights = items.map(it => Math.max(0.05, it.costWeight ?? 1.0));
+  let denom = 0;
+  for (let i = 0; i < items.length; i++) {
+    denom += Math.sqrt(cWeights[i] * aCoeffs[i]);
+  }
+  denom = Math.max(1e-18, denom);
+
+  const allocHalfTols = items.map((it, i) => {
+    const rawT = Math.sqrt((targetVar * Math.sqrt(cWeights[i] / Math.max(1e-18, aCoeffs[i]))) / denom);
+    const lo = it.minHalfTolMM ?? 0.005;
+    const hi = it.maxHalfTolMM ?? 0.5;
+    return Math.max(lo, Math.min(hi, rawT));
+  });
+
+  // One renormalization pass if clamping pushed variance above targetVar
+  let curVar = 0;
+  for (let i = 0; i < items.length; i++) curVar += aCoeffs[i] * allocHalfTols[i] ** 2;
+  if (curVar > targetVar && curVar > 1e-18) {
+    const scale = Math.sqrt(targetVar / curVar);
+    for (let i = 0; i < items.length; i++) {
+      const lo = items[i].minHalfTolMM ?? 0.005;
+      allocHalfTols[i] = Math.max(lo, allocHalfTols[i] * scale);
+    }
+  }
+
+  let totalCostBefore = 0;
+  let totalCostAfter = 0;
+  const resultItems: AllocatedToleranceItem[] = [];
+  const allocatedContributors: ToleranceContributor1D[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const origT = Math.max(1e-4, 0.5 * (it.plusTol + it.minusTol));
+    const newT = +allocHalfTols[i].toFixed(4);
+    const cBefore = cWeights[i] / (origT * origT);
+    const cAfter = cWeights[i] / (newT * newT);
+    totalCostBefore += cBefore;
+    totalCostAfter += cAfter;
+    const action: AllocatedToleranceItem['action'] =
+      newT < origT * 0.97 ? 'tighten' : newT > origT * 1.03 ? 'relax' : 'keep';
+    resultItems.push({
+      id: it.id,
+      name: it.name ?? it.id,
+      originalHalfTolMM: +origT.toFixed(4),
+      allocatedHalfTolMM: newT,
+      action,
+      costBefore: +cBefore.toFixed(1),
+      costAfter: +cAfter.toFixed(1),
+    });
+    allocatedContributors.push({
+      ...it,
+      plusTol: newT,
+      minusTol: newT,
+    });
+  }
+
+  const after = analyzeToleranceStackUp1D(allocatedContributors, { spec, samples: 0 });
+  const costChangePct = totalCostBefore > 1e-9
+    ? +(((totalCostAfter - totalCostBefore) / totalCostBefore) * 100).toFixed(1)
+    : 0;
+
+  return {
+    targetCpk,
+    achievedCpk: +(after.rss.capability.cpk ?? 0).toFixed(3),
+    totalCostBefore: +totalCostBefore.toFixed(1),
+    totalCostAfter: +totalCostAfter.toFixed(1),
+    costChangePct,
+    items: resultItems,
+    allocatedContributors,
+  };
+}
+
+/**
+ * Renders a Monte Carlo Distribution Histogram + LSL/USL Spec Limits + Pareto Contributor SVG.
+ */
+export function renderToleranceHistogramSvg(
+  result: ToleranceStackUpResult,
+  spec: ToleranceSpecLimits,
+  label = '3D TOLERANCE STACK-UP',
+): string {
+  const W = 490, H = 225;
+  const mc = result.monteCarlo;
+  const bins = mc?.histogram ?? [];
+  const maxFreq = Math.max(1e-6, ...bins.map(b => b.frequency));
+
+  const chartX = 16, chartY = 36, chartW = 264, chartH = 136;
+  const minX = Math.min(spec.lsl ?? result.worstCase.min, mc?.min ?? result.worstCase.min) - 0.02;
+  const maxX = Math.max(spec.usl ?? result.worstCase.max, mc?.max ?? result.worstCase.max) + 0.02;
+  const spanX = Math.max(1e-6, maxX - minX);
+  const mapX = (v: number) => chartX + ((v - minX) / spanX) * chartW;
+
+  const bars = bins.map(b => {
+    const x0 = mapX(b.min);
+    const x1 = mapX(b.max);
+    const bw = Math.max(2, x1 - x0 - 1);
+    const bh = (b.frequency / maxFreq) * (chartH - 10);
+    const mid = 0.5 * (b.min + b.max);
+    const out = (spec.lsl !== undefined && mid < spec.lsl) || (spec.usl !== undefined && mid > spec.usl);
+    const fill = out ? '#ef4444' : '#38bdf8';
+    return `<rect x="${x0.toFixed(1)}" y="${(chartY + chartH - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1" fill="${fill}" opacity="0.85"/>`;
+  }).join('');
+
+  const specLines: string[] = [];
+  if (spec.lsl !== undefined) {
+    const lx = mapX(spec.lsl);
+    specLines.push(
+      `<line x1="${lx.toFixed(1)}" y1="${chartY}" x2="${lx.toFixed(1)}" y2="${chartY + chartH}" stroke="#f87171" stroke-width="1.5" stroke-dasharray="4,2"/>`,
+      `<text x="${lx.toFixed(1)}" y="${chartY + chartH + 12}" fill="#fca5a5" font-family="monospace" font-size="8" text-anchor="middle">LSL ${spec.lsl}</text>`,
+    );
+  }
+  if (spec.usl !== undefined) {
+    const ux = mapX(spec.usl);
+    specLines.push(
+      `<line x1="${ux.toFixed(1)}" y1="${chartY}" x2="${ux.toFixed(1)}" y2="${chartY + chartH}" stroke="#f87171" stroke-width="1.5" stroke-dasharray="4,2"/>`,
+      `<text x="${ux.toFixed(1)}" y="${chartY + chartH + 12}" fill="#fca5a5" font-family="monospace" font-size="8" text-anchor="middle">USL ${spec.usl}</text>`,
+    );
+  }
+
+  // Right side: Top-4 Pareto contributors
+  const paretoX = 296;
+  const topContribs = result.contributors.slice(0, 4);
+  const paretoRows = topContribs.map((c, idx) => {
+    const y = 52 + idx * 32;
+    const barLen = Math.max(4, (c.percentContribution / 100) * 172);
+    const color = idx === 0 ? '#f59e0b' : idx === 1 ? '#38bdf8' : '#22c55e';
+    return [
+      `<text x="${paretoX}" y="${y}" fill="#e2e8f0" font-family="monospace" font-size="8.5">${c.name.slice(0, 18)} (${c.percentContribution.toFixed(1)}%)</text>`,
+      `<rect x="${paretoX}" y="${y + 4}" width="176" height="9" rx="2" fill="#1e293b"/>`,
+      `<rect x="${paretoX}" y="${y + 4}" width="${barLen.toFixed(1)}" height="9" rx="2" fill="${color}"/>`,
+    ].join('');
+  }).join('');
+
+  const cpk = result.rss.capability.cpk ?? 0;
+  const yieldPct = ((mc?.empiricalYieldRate ?? result.rss.capability.yieldRate) * 100).toFixed(3);
+  const ppm = Math.round(mc?.empiricalDefectRatePPM ?? result.rss.capability.defectRatePPM);
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">`,
+    `<rect width="100%" height="100%" fill="#0f172a"/>`,
+    `<text x="14" y="19" fill="#f8fafc" font-family="monospace" font-size="10.5" font-weight="bold">${label} · N=${(mc?.sampleCount ?? 0).toLocaleString()} · Cpk=${cpk.toFixed(2)} · Yield ${yieldPct}%</text>`,
+    `<rect x="${chartX}" y="${chartY}" width="${chartW}" height="${chartH}" fill="#111827" stroke="#334155" stroke-width="1"/>`,
+    bars,
+    ...specLines,
+    `<text x="${paretoX}" y="38" fill="#cbd5e1" font-family="monospace" font-size="9" font-weight="bold">PARETO VARIANCE CONTRIBUTION</text>`,
+    paretoRows,
+    `<text x="14" y="${H - 8}" fill="#94a3b8" font-family="monospace" font-size="8.5">Nom ${result.nominal.toFixed(3)} mm · RSS σ=${result.rss.sigma.toFixed(4)} mm · WC [${result.worstCase.min.toFixed(3)}, ${result.worstCase.max.toFixed(3)}] · ${ppm} PPM</text>`,
+    `</svg>`,
+  ].join('');
+}

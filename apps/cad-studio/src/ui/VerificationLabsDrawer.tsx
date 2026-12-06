@@ -44,6 +44,9 @@ const ReverseEngineeringLabPanel = lazy(() =>
 const MoldDesignLabPanel = lazy(() =>
   import('./MoldDesignLabPanel').then(m => ({ default: m.MoldDesignLabPanel })),
 );
+const ToleranceStackUpLabPanel = lazy(() =>
+  import('./ToleranceStackUpLabPanel').then(m => ({ default: m.ToleranceStackUpLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -59,7 +62,8 @@ export type VerificationLabId =
   | 'robotics-urdf-ik'
   | 'ai-copilot'
   | 'reverse-engineering'
-  | 'mold-design';
+  | 'mold-design'
+  | 'tolerance-stackup';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -81,6 +85,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'ai-copilot', label: 'AI Parametric Copilot' },
   { id: 'reverse-engineering', label: 'Reverse Eng. Scan' },
   { id: 'mold-design', label: 'Mold & Die Split' },
+  { id: 'tolerance-stackup', label: 'Tolerance & Cpk' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -179,6 +184,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'mold-design' && (
               <MoldDesignLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'tolerance-stackup' && (
+              <ToleranceStackUpLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>
