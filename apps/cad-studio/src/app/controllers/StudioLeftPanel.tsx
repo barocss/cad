@@ -1,13 +1,14 @@
-import { useCallback } from 'react';
+import { Suspense, lazy, useCallback, useMemo } from 'react';
 import type { PartInstance } from '@barocss/cad-model/doc';
 import { linkSource } from '../../storage/linked';
-import { VersionsPanel } from '../../storage/VersionsPanel';
 import { LeftNavigationPanel } from '../../ui/LeftNavigationPanel';
 import { ModelBrowser } from '../../ui/ModelBrowser';
-import { ParametersPanel } from '../../ui/ParametersPanel';
 import { countRenderedInstanceBodies, resolveBrowserBodyReadout } from '../../ui/studioBodyReadout';
-import { StudioBrowserPanels } from '../../ui/StudioBrowserPanels';
 import type { StudioSessionController } from './useStudioSessionController';
+
+const ParametersPanel = lazy(() => import('../../ui/ParametersPanel').then(m => ({ default: m.ParametersPanel })));
+const StudioBrowserPanels = lazy(() => import('../../ui/StudioBrowserPanels').then(m => ({ default: m.StudioBrowserPanels })));
+const VersionsPanel = lazy(() => import('../../storage/VersionsPanel').then(m => ({ default: m.VersionsPanel })));
 
 /**
  * Controller-bound Left Navigation Panel (#934):
@@ -44,7 +45,9 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     commitInstances((instances ?? []).map(i => i.id === inst.id ? { ...i, ghost: i.ghost ? undefined : true } : i));
   }, [instances, commitInstances]);
 
-  const browserPanelsProps = {
+  const panelVisible = browserOpen && !leftPanelHidden;
+  const needBrowserPanels = panelVisible && (leftPanelTab === 'specs' || leftPanelTab === 'versions');
+  const browserPanelsProps = needBrowserPanels ? {
     doc,
     bodies,
     specification: { onAnswer: answerQuestions, onAcceptAll: acceptAll, confirmBrief },
@@ -65,7 +68,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     decisions: !sketch && !active && !rendering && (refMarks.length > 0 || refProblems.length > 0)
       ? { referenceLabels, refMarks, refProblems, refChoices, previewReference, settleRef, showRefChoices }
       : null,
-  };
+  } : null;
 
   const paramCount = Object.keys(doc.parameters).length + drivenState.entries.length;
   const renderedInstanceBodyCount = countRenderedInstanceBodies(viewportInstances) + c.meshAssembly.bodyCount;
@@ -77,17 +80,21 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     busy,
     instancesBusy: placedBusy,
   });
+  const badges = useMemo(
+    () => ({ tree: browserReadout.count, specs: paramCount || null }),
+    [browserReadout.count, paramCount],
+  );
 
   return (
     <LeftNavigationPanel
       open={browserOpen}
       tab={leftPanelTab}
       hidden={leftPanelHidden}
-      badges={{ tree: browserReadout.count, specs: paramCount || null }}
+      badges={badges}
       onToggle={toggleBrowser}
       onSelectTab={setLeftPanelTab}
       onCollapse={clearReferencePreview}
-      treeContent={
+      treeContent={panelVisible && leftPanelTab === 'tree' ? (
         <ModelBrowser
           ref={referenceBrowser}
           embedded
@@ -144,9 +151,9 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             locked: !!active || !!sketch || rendering || drawing,
           }}
         />
-      }
-      specsContent={
-        <>
+      ) : null}
+      specsContent={panelVisible && leftPanelTab === 'specs' && browserPanelsProps ? (
+        <Suspense fallback={null}>
           <ParametersPanel
             doc={doc}
             bodies={bodies}
@@ -161,10 +168,10 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             onClose={() => setLeftPanelTab('tree')}
           />
           <StudioBrowserPanels section="specs" {...browserPanelsProps} />
-        </>
-      }
-      versionsContent={
-        <>
+        </Suspense>
+      ) : null}
+      versionsContent={panelVisible && leftPanelTab === 'versions' && browserPanelsProps ? (
+        <Suspense fallback={null}>
           {versionsVisible && (
             <VersionsPanel
               project={project}
@@ -190,8 +197,8 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             />
           )}
           <StudioBrowserPanels section="history" {...browserPanelsProps} />
-        </>
-      }
+        </Suspense>
+      ) : null}
     />
   );
 }

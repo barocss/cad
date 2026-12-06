@@ -5,43 +5,43 @@ import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
 import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
 import { onBlockRender } from '../../devRenders';
-import { RobotInspector } from '../../robot/RobotInspector';
-import { AssemblyCutHud } from '../../ui/AssemblyCutHud';
-import { AssemblyStepsPanel } from '../../ui/AssemblyStepsPanel';
 import { BomPanel } from '../../ui/BomPanel';
-import { BridgeCurvePanel } from '../../ui/BridgeCurvePanel';
-import { CagePanel } from '../../ui/CagePanel';
-import { DirectFillPanel } from '../../ui/DirectFillPanel';
-import { DirectInspector } from '../../ui/DirectInspector';
-import { GravityExperimentPanel } from '../../ui/GravityExperimentPanel';
 import { HistoryFeatureEditor } from '../../ui/HistoryFeatureEditor';
-import { InsetSourceReview } from '../../ui/InsetSourceReview';
 import { InstanceInspector } from '../../ui/InstanceInspector';
-import { KicadPcbPanel } from '../../ui/KicadPcbPanel';
-import { LibraryPanel } from '../../ui/LibraryPanel';
-import { ManufactureWorkspacePanel } from '../../ui/ManufactureWorkspacePanel';
-import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
-import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
 import { NamedSectionViews } from '../../ui/NamedSectionViews';
-import { HingeCablePanel } from '../../ui/HingeCablePanel';
-import { BatchFastenerPanel } from '../../ui/BatchFastenerPanel';
-import { RigidBlockPanel } from '../../ui/RigidBlockPanel';
-import { FitCouponPanel } from '../../ui/FitCouponPanel';
-import { ReferenceCanvasPanel } from '../../ui/ReferenceCanvasPanel';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
 import { SelectionInspector } from '../../ui/SelectionInspector';
-import { StepAssemblyCheckPanel } from '../../ui/StepAssemblyCheckPanel';
-import { SkeletonPanel } from '../../ui/SkeletonPanel';
-import { StudioSketchInspector } from '../../ui/StudioSketchInspector';
-import { VariantsPanel } from '../../ui/VariantsPanel';
 import { ClearancePanel } from '../../viewport/ClearancePanel';
 import { supportsPlacedBoxSnapRotation } from '../../viewport/placedBoxSnap';
 import { NO_INSTANCES } from '../studioConstants';
 import { resolveInspectorSurface } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
+const RobotInspector = lazy(() => import('../../robot/RobotInspector').then(m => ({ default: m.RobotInspector })));
+const AssemblyCutHud = lazy(() => import('../../ui/AssemblyCutHud').then(m => ({ default: m.AssemblyCutHud })));
+const AssemblyStepsPanel = lazy(() => import('../../ui/AssemblyStepsPanel').then(m => ({ default: m.AssemblyStepsPanel })));
+const BridgeCurvePanel = lazy(() => import('../../ui/BridgeCurvePanel').then(m => ({ default: m.BridgeCurvePanel })));
+const CagePanel = lazy(() => import('../../ui/CagePanel').then(m => ({ default: m.CagePanel })));
+const DirectFillPanel = lazy(() => import('../../ui/DirectFillPanel').then(m => ({ default: m.DirectFillPanel })));
+const DirectInspector = lazy(() => import('../../ui/DirectInspector').then(m => ({ default: m.DirectInspector })));
+const GravityExperimentPanel = lazy(() => import('../../ui/GravityExperimentPanel').then(m => ({ default: m.GravityExperimentPanel })));
+const InsetSourceReview = lazy(() => import('../../ui/InsetSourceReview').then(m => ({ default: m.InsetSourceReview })));
+const KicadPcbPanel = lazy(() => import('../../ui/KicadPcbPanel').then(m => ({ default: m.KicadPcbPanel })));
+const LibraryPanel = lazy(() => import('../../ui/LibraryPanel').then(m => ({ default: m.LibraryPanel })));
+const ManufactureWorkspacePanel = lazy(() => import('../../ui/ManufactureWorkspacePanel').then(m => ({ default: m.ManufactureWorkspacePanel })));
+const MatePanel = lazy(() => import('../../ui/MatePanel').then(m => ({ default: m.MatePanel })));
+const MidpointSketchReview = lazy(() => import('../../ui/MidpointSketchReview').then(m => ({ default: m.MidpointSketchReview })));
+const RigidBlockPanel = lazy(() => import('../../ui/RigidBlockPanel').then(m => ({ default: m.RigidBlockPanel })));
+const FitCouponPanel = lazy(() => import('../../ui/FitCouponPanel').then(m => ({ default: m.FitCouponPanel })));
+const HingeCablePanel = lazy(() => import('../../ui/HingeCablePanel').then(m => ({ default: m.HingeCablePanel })));
+const BatchFastenerPanel = lazy(() => import('../../ui/BatchFastenerPanel').then(m => ({ default: m.BatchFastenerPanel })));
+const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
+const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
+const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
+const StudioSketchInspector = lazy(() => import('../../ui/StudioSketchInspector').then(m => ({ default: m.StudioSketchInspector })));
+const VariantsPanel = lazy(() => import('../../ui/VariantsPanel').then(m => ({ default: m.VariantsPanel })));
 const RenderPanel = lazy(() => import('../../ui/RenderPanel').then(m => ({ default: m.RenderPanel })));
 
 /**
@@ -126,12 +126,13 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     clearanceActive: previewMode === 'clearance',
   });
 
-  const firstSheetBody = bodies.find(b => b.sheet);
-  const hasFrameBody = doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
+  const firstSheetBody = surface === 'manufacture' ? bodies.find(b => b.sheet) : undefined;
+  const hasFrameBody = surface === 'manufacture' && doc.nodes.some(n => n.kind === 'frame' || n.kind === 'frame-member');
 
   return (
     <Profiler id="right-col" onRender={onBlockRender}>
       <div className="right-col" data-inspector-surface={surface}>
+        <Suspense fallback={null}>
         {surface === 'inset-review' && insetReview && (
           <InsetSourceReview review={insetReview} cancel={() => insetRelink.cancel(true)} apply={insetRelink.apply} />
         )}
@@ -662,6 +663,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           <NamedSectionViews sectionViews={sectionViews} />
           </>
         )}
+        </Suspense>
       </div>
     </Profiler>
   );
