@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Headless declarative JSX CAD compiler and embeddable React CAD SDK for BaroCSS",
   "license": "MIT",
   "repository": {
