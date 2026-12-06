@@ -1210,6 +1210,12 @@ export {
   type StreamingStepPlan,
   type StreamingCacheStats,
   type AssemblyRaycastHit,
+  MemoryOutOfCoreChunkStore,
+  OpfsOutOfCoreChunkStore,
+  LazyExactBrepLoader,
+  benchmarkOutOfCoreAssembly10k,
+  type OutOfCoreChunkStore,
+  type LazyExactBrepEntry,
 } from './document/assembly-streaming-hlod.js';
 
 export {

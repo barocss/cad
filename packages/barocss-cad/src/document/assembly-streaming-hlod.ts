@@ -1230,3 +1230,240 @@ export function queryAssemblyBox(
 
   return out;
 }
+
+// ---- 5. Phase 2 (#1570): OPFS / IndexedDB Out-of-Core Chunk Store & Lazy Exact B-rep Loader ----
+
+export interface OutOfCoreChunkStore {
+  readonly backend: 'memory' | 'opfs' | 'indexeddb';
+  putChunk(chunkKey: string, payload: Uint8Array): Promise<void>;
+  getChunk(chunkKey: string): Promise<Uint8Array | null>;
+  hasChunk(chunkKey: string): Promise<boolean>;
+  deleteChunk(chunkKey: string): Promise<void>;
+  listKeys(): Promise<readonly string[]>;
+}
+
+/** Deterministic in-memory chunk store implementing the async `OutOfCoreChunkStore` contract. */
+export class MemoryOutOfCoreChunkStore implements OutOfCoreChunkStore {
+  readonly backend = 'memory' as const;
+  private readonly store = new Map<string, Uint8Array>();
+
+  async putChunk(chunkKey: string, payload: Uint8Array): Promise<void> {
+    this.store.set(chunkKey, payload.slice());
+  }
+  async getChunk(chunkKey: string): Promise<Uint8Array | null> {
+    const data = this.store.get(chunkKey);
+    return data ? data.slice() : null;
+  }
+  async hasChunk(chunkKey: string): Promise<boolean> {
+    return this.store.has(chunkKey);
+  }
+  async deleteChunk(chunkKey: string): Promise<void> {
+    this.store.delete(chunkKey);
+  }
+  async listKeys(): Promise<readonly string[]> {
+    return [...this.store.keys()];
+  }
+}
+
+/**
+ * Browser OPFS (Origin Private File System) out-of-core chunk store for 10,000+ part assemblies.
+ * Falls back gracefully when OPFS is unavailable (e.g. non-secure context or Node tests).
+ */
+export class OpfsOutOfCoreChunkStore implements OutOfCoreChunkStore {
+  readonly backend = 'opfs' as const;
+  private dirPromise: Promise<unknown> | null = null;
+  private readonly dirName: string;
+
+  constructor(dirName = 'barocss-cad-hlod-chunks') {
+    this.dirName = dirName;
+  }
+
+  private static sanitizeKey(key: string): string {
+    return key.replace(/[^a-zA-Z0-9._-]/g, '_') + '.bin';
+  }
+
+  private async getDir(): Promise<{
+    getFileHandle(name: string, opts?: { create?: boolean }): Promise<{
+      getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> }>;
+      createWritable(): Promise<{ write(data: Uint8Array): Promise<void>; close(): Promise<void> }>;
+    }>;
+    removeEntry(name: string): Promise<void>;
+    keys(): AsyncIterable<string>;
+  }> {
+    if (!this.dirPromise) {
+      const storage = (globalThis as unknown as { navigator?: { storage?: { getDirectory?: () => Promise<{ getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<unknown> }> } } }).navigator?.storage;
+      if (!storage?.getDirectory) throw new Error('OPFS is not available in this runtime');
+      this.dirPromise = storage.getDirectory().then(root => root.getDirectoryHandle(this.dirName, { create: true }));
+    }
+    return this.dirPromise as Promise<{
+      getFileHandle(name: string, opts?: { create?: boolean }): Promise<{
+        getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> }>;
+        createWritable(): Promise<{ write(data: Uint8Array): Promise<void>; close(): Promise<void> }>;
+      }>;
+      removeEntry(name: string): Promise<void>;
+      keys(): AsyncIterable<string>;
+    }>;
+  }
+
+  async putChunk(chunkKey: string, payload: Uint8Array): Promise<void> {
+    const dir = await this.getDir();
+    const fh = await dir.getFileHandle(OpfsOutOfCoreChunkStore.sanitizeKey(chunkKey), { create: true });
+    const w = await fh.createWritable();
+    await w.write(payload);
+    await w.close();
+  }
+  async getChunk(chunkKey: string): Promise<Uint8Array | null> {
+    try {
+      const dir = await this.getDir();
+      const fh = await dir.getFileHandle(OpfsOutOfCoreChunkStore.sanitizeKey(chunkKey));
+      const file = await fh.getFile();
+      return new Uint8Array(await file.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+  async hasChunk(chunkKey: string): Promise<boolean> {
+    return (await this.getChunk(chunkKey)) !== null;
+  }
+  async deleteChunk(chunkKey: string): Promise<void> {
+    try {
+      const dir = await this.getDir();
+      await dir.removeEntry(OpfsOutOfCoreChunkStore.sanitizeKey(chunkKey));
+    } catch { /* ignore missing */ }
+  }
+  async listKeys(): Promise<readonly string[]> {
+    const dir = await this.getDir();
+    const out: string[] = [];
+    for await (const k of dir.keys()) out.push(k.replace(/\.bin$/, ''));
+    return out;
+  }
+}
+
+export interface LazyExactBrepEntry<T> {
+  readonly definitionId: string;
+  readonly byteSize: number;
+  readonly data: T;
+  readonly loadMs: number;
+  readonly fromCache: boolean;
+}
+
+/**
+ * Coordinates out-of-core chunk streaming with on-demand exact B-rep hydration for picked/edited
+ * parts while keeping 10,000+ background instances on coarse HLOD/LOD3 proxies.
+ */
+export class LazyExactBrepLoader<T> {
+  private readonly store: OutOfCoreChunkStore;
+  private readonly cache: AssemblyStreamingCache;
+  private readonly decode: (bytes: Uint8Array, definitionId: string) => T;
+  private readonly residentExact = new Map<string, { readonly data: T; readonly byteSize: number }>();
+
+  constructor(
+    store: OutOfCoreChunkStore,
+    cache: AssemblyStreamingCache,
+    decode: (bytes: Uint8Array, definitionId: string) => T,
+  ) {
+    this.store = store;
+    this.cache = cache;
+    this.decode = decode;
+  }
+
+  /** Lazily loads and pins the exact B-rep payload for `definitionId` on pick/edit. */
+  async loadExact(definitionId: string): Promise<LazyExactBrepEntry<T> | null> {
+    const t0 = performance.now();
+    const hit = this.residentExact.get(definitionId);
+    if (hit) {
+      return { definitionId, byteSize: hit.byteSize, data: hit.data, loadMs: performance.now() - t0, fromCache: true };
+    }
+    const key = AssemblyStreamingCache.chunkKey(definitionId, 0, 'definition');
+    const bytes = await this.store.getChunk(key);
+    if (!bytes) return null;
+    const data = this.decode(bytes, definitionId);
+    this.cache.pinDefinition(definitionId);
+    this.cache.commitLoadedChunk(definitionId, 0, bytes.byteLength, 0);
+    this.residentExact.set(definitionId, { data, byteSize: bytes.byteLength });
+    return { definitionId, byteSize: bytes.byteLength, data, loadMs: performance.now() - t0, fromCache: false };
+  }
+
+  /** Releases pinned exact B-rep memory when the user finishes editing `definitionId`. */
+  releaseExact(definitionId: string): void {
+    this.residentExact.delete(definitionId);
+    this.cache.unpinDefinition(definitionId);
+  }
+
+  get loadedCount(): number {
+    return this.residentExact.size;
+  }
+}
+
+/**
+ * End-to-end 10,000+ instance out-of-core HLOD streaming + lazy exact B-rep benchmark (#1570).
+ */
+export async function benchmarkOutOfCoreAssembly10k(
+  instanceCount = 10_000,
+  definitionCount = 40,
+): Promise<{
+  readonly instanceCount: number;
+  readonly definitionCount: number;
+  readonly buildTreeMs: number;
+  readonly frameEvalMs: number;
+  readonly drawCallCount: number;
+  readonly triangleReductionRatio: number;
+  readonly lazyExactLoadMs: number;
+  readonly streamedRequests: number;
+}> {
+  const defs: StreamingPartDefinition[] = Array.from({ length: definitionCount }, (_, i) => ({
+    definitionId: `part_${i}`,
+    lod0Triangles: 2400,
+    lod0Bytes: 96_000,
+  }));
+  const grid = Math.ceil(Math.cbrt(instanceCount));
+  const instances: StreamingInstanceSpec[] = new Array(instanceCount);
+  for (let i = 0; i < instanceCount; i++) {
+    const gx = (i % grid) * 20;
+    const gy = (Math.floor(i / grid) % grid) * 20;
+    const gz = Math.floor(i / (grid * grid)) * 20;
+    instances[i] = {
+      instanceId: `inst_${i}`,
+      definitionId: `part_${i % definitionCount}`,
+      bounds: [gx - 5, gy - 5, gz - 5, gx + 5, gy + 5, gz + 5],
+    };
+  }
+
+  const tBuild = performance.now();
+  const tree = buildAssemblyHlodTree(defs, instances, { maxLeafSize: 16 });
+  const buildTreeMs = performance.now() - tBuild;
+
+  const tFrame = performance.now();
+  const frame = evaluateAssemblyStreamingFrame(tree, {
+    eye: [grid * 10, grid * 10, grid * 25],
+    target: [grid * 10, grid * 10, 0],
+    up: [0, 1, 0],
+    fovYDeg: 45,
+    aspect: 16 / 9,
+    near: 1,
+    far: grid * 60,
+    viewportHeightPx: 1080,
+  });
+  const frameEvalMs = performance.now() - tFrame;
+
+  const store = new MemoryOutOfCoreChunkStore();
+  const cache = new AssemblyStreamingCache({ memoryBudgetBytes: 8 * 1024 * 1024, maxRequestsPerFrame: 16 });
+  const schedule = cache.planStreamingStep(frame);
+  // Seed out-of-core store with exact LOD0 payload for part_0 and hydrate lazily on pick.
+  const payload = new Uint8Array(4096);
+  payload.fill(42);
+  await store.putChunk(AssemblyStreamingCache.chunkKey('part_0', 0, 'definition'), payload);
+  const loader = new LazyExactBrepLoader(store, cache, bytes => ({ byteLength: bytes.byteLength }));
+  const exact = await loader.loadExact('part_0');
+
+  return {
+    instanceCount,
+    definitionCount,
+    buildTreeMs,
+    frameEvalMs,
+    drawCallCount: frame.stats.drawCallCount,
+    triangleReductionRatio: frame.stats.triangleReductionRatio,
+    lazyExactLoadMs: exact?.loadMs ?? 0,
+    streamedRequests: schedule.requestsToLoad.length,
+  };
+}

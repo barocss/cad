@@ -7,6 +7,9 @@ import {
   AssemblyStreamingCache,
   raycastAssemblyHlod,
   queryAssemblyBox,
+  MemoryOutOfCoreChunkStore,
+  LazyExactBrepLoader,
+  benchmarkOutOfCoreAssembly10k,
 } from '../dist/index.js';
 
 /** Generates a synthetic 12,000-part 3D factory/machine assembly with 24 shared part prototypes. */
@@ -353,4 +356,28 @@ test('#1570 nearly parallel, scaled and malformed directions keep the mm ray con
   assert.deepEqual(hit([0,8,4],[Number.MAX_VALUE,0,0]),[['mount_0',10,20],['mount_1',40,50]]);
   for (const dir of [[0,0,0],[NaN,0,0],[Infinity,0,0]]) assert.deepEqual(hit([0,8,4],dir),[]);
   assert.deepEqual(hit([0,8,4],[1,0,0],NaN),[]);
+});
+
+test('#1570 Phase 2: Out-of-Core chunk store, LazyExactBrepLoader & 10,000-instance assembly streaming benchmark', async () => {
+  const store = new MemoryOutOfCoreChunkStore();
+  const key = AssemblyStreamingCache.chunkKey('bracket_a', 0, 'definition');
+  await store.putChunk(key, new Uint8Array([1, 2, 3, 4]));
+  assert.equal(await store.hasChunk(key), true);
+  assert.deepEqual([...(await store.getChunk(key))], [1, 2, 3, 4]);
+
+  const cache = new AssemblyStreamingCache({ memoryBudgetBytes: 64 * 1024 });
+  const loader = new LazyExactBrepLoader(store, cache, bytes => ({ sum: bytes.reduce((a, b) => a + b, 0) }));
+  const first = await loader.loadExact('bracket_a');
+  assert.ok(first && first.fromCache === false && first.data.sum === 10);
+  const second = await loader.loadExact('bracket_a');
+  assert.ok(second && second.fromCache === true);
+  assert.equal(loader.loadedCount, 1);
+  loader.releaseExact('bracket_a');
+  assert.equal(loader.loadedCount, 0);
+
+  const bench = await benchmarkOutOfCoreAssembly10k(10_000, 40);
+  assert.equal(bench.instanceCount, 10_000);
+  assert.ok(bench.frameEvalMs < 50, `10k HLOD frame eval too slow: ${bench.frameEvalMs.toFixed(2)}ms`);
+  assert.ok(bench.triangleReductionRatio > 0.5, `expected >50% triangle reduction via HLOD, got ${bench.triangleReductionRatio}`);
+  assert.ok(bench.lazyExactLoadMs < 20);
 });
