@@ -39,22 +39,40 @@ interface RetainedPiece { polygon: XY[]; previous: number | null; next: number |
  */
 function retainedPieces(initial: XY[], bounds: (polygon: XY[]) => Bounds, visit: () => void, reference: (change: number) => void) {
   const pieces = new Map<number, RetainedPiece>([[0, { polygon: initial, previous: null, next: null }]]);
-  let head: number | null = 0, sequence = 1, residentReferences = 0, grid: Map<number, Set<number>> | null = null, target: Bounds;
+  let head: number | null = 0, sequence = 1, residentReferences = 0;
+  let grid: (number[] | null)[] | null = null;
+  let seen = new Int32Array(32);
+  let queryStamp = 0;
+  let target: Bounds;
+  const compareAsc = (a: number, b: number) => a - b;
   const cell = (value: number, min: number, max: number) => Math.max(0, Math.min(7, Math.floor((value - min) / (max - min) * 8)));
   const eachCell = (box: Bounds, action: (key: number) => void) => {
-    for (let y = cell(box.y0, target.y0, target.y1); y <= cell(box.y1, target.y0, target.y1); y++) for (let x = cell(box.x0, target.x0, target.x1); x <= cell(box.x1, target.x0, target.x1); x++) { visit(); action(y * 8 + x); }
+    const y0 = cell(box.y0, target.y0, target.y1), y1 = cell(box.y1, target.y0, target.y1);
+    const x0 = cell(box.x0, target.x0, target.x1), x1 = cell(box.x1, target.x0, target.x1);
+    for (let y = y0; y <= y1; y++) {
+      const row = y * 8;
+      for (let x = x0; x <= x1; x++) {
+        visit();
+        action(row + x);
+      }
+    }
   };
   const insert = (id: number, piece: RetainedPiece) => {
-    piece.cells = [];
+    const cells: number[] = [];
+    piece.cells = cells;
     eachCell(bounds(piece.polygon), key => {
-      let bucket = grid!.get(key); if (!bucket) grid!.set(key, bucket = new Set());
-      reference(1); residentReferences++;
-      bucket.add(id); piece.cells!.push(key);
+      let bucket = grid![key];
+      if (!bucket) grid![key] = bucket = [];
+      reference(1);
+      residentReferences++;
+      bucket.push(id);
+      cells.push(key);
     });
   };
   const activate = () => {
     if (grid || pieces.size <= 8) return;
-    target = bounds(initial); grid = new Map();
+    target = bounds(initial);
+    grid = new Array<number[] | null>(64).fill(null);
     for (const [id, piece] of pieces) insert(id, piece);
   };
   return {
@@ -64,19 +82,59 @@ function retainedPieces(initial: XY[], bounds: (polygon: XY[]) => Bounds, visit:
       if (!grid) {
         const ids: number[] = [];
         for (const [id, piece] of pieces) {
-          visit(); const own = bounds(piece.polygon);
+          visit();
+          const own = bounds(piece.polygon);
           if (own.x0 < box.x1 && own.x1 > box.x0 && own.y0 < box.y1 && own.y1 > box.y0) ids.push(id);
         }
         return ids;
       }
-      const ids = new Set<number>();
-      eachCell(box, key => { for (const id of grid!.get(key) ?? []) { visit(); ids.add(id); } });
-      return [...ids].sort((a, b) => a - b);
+      if (sequence > seen.length) {
+        let nextCap = seen.length;
+        while (nextCap < sequence) nextCap *= 2;
+        seen = new Int32Array(nextCap);
+        queryStamp = 0;
+      }
+      if (++queryStamp === 0x7fffffff) {
+        seen.fill(0);
+        queryStamp = 1;
+      }
+      const stamp = queryStamp;
+      const ids: number[] = [];
+      eachCell(box, key => {
+        const bucket = grid![key];
+        if (!bucket) return;
+        for (let i = 0; i < bucket.length; i++) {
+          visit();
+          const id = bucket[i];
+          if (seen[id] !== stamp) {
+            seen[id] = stamp;
+            ids.push(id);
+          }
+        }
+      });
+      if (ids.length > 1) ids.sort(compareAsc);
+      return ids;
     },
     replace(id: number, polygons: XY[][]) {
       const original = pieces.get(id)!;
       if (polygons.length === 1 && polygons[0] === original.polygon) return;
-      if (grid) for (const key of original.cells!) { visit(); const bucket = grid.get(key)!; bucket.delete(id); reference(-1); residentReferences--; if (!bucket.size) grid.delete(key); }
+      if (grid) {
+        const origCells = original.cells!;
+        for (let ci = 0; ci < origCells.length; ci++) {
+          const key = origCells[ci];
+          visit();
+          const bucket = grid[key]!;
+          const idx = bucket.indexOf(id);
+          if (idx >= 0) {
+            const last = bucket.length - 1;
+            if (idx !== last) bucket[idx] = bucket[last];
+            bucket.pop();
+          }
+          reference(-1);
+          residentReferences--;
+          if (!bucket.length) grid[key] = null;
+        }
+      }
       pieces.delete(id);
       let previous = original.previous;
       for (const polygon of polygons) {
@@ -94,7 +152,7 @@ function retainedPieces(initial: XY[], bounds: (polygon: XY[]) => Bounds, visit:
       let id = head;
       while (id !== null) { const piece = pieces.get(id)!; yield piece.polygon; id = piece.next; }
     },
-    dispose() { reference(-residentReferences); residentReferences = 0; grid?.clear(); pieces.clear(); head = null; },
+    dispose() { reference(-residentReferences); residentReferences = 0; grid = null; pieces.clear(); head = null; },
   };
 }
 const fail = (code: FillVisibilityError['code'], message: string): never => { throw new FillVisibilityError(code, message); };

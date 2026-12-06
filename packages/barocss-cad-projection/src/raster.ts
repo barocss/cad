@@ -256,7 +256,10 @@ export function rasterDepthTriangle(
   }
 }
 
-/** Paint already-visible convex fill polygons with the shared CPU triangle mask. */
+/** Paint already-visible convex fill polygons with the shared CPU triangle mask.
+ * Optional cell bounds scope the Z-buffer to the target viewport cell (4x less memory and
+ * compositing work on 2x2 four-view sheets while producing bit-identical RGBA output).
+ */
 export function rasterFillPolygons(
   img: Uint8ClampedArray,
   W: number,
@@ -265,27 +268,50 @@ export function rasterFillPolygons(
   scale: number,
   ox: number,
   oy: number,
+  cellX = 0,
+  cellY = 0,
+  cellW = W,
+  cellH = H,
 ): void {
   if (!fills.length) return;
-  const ids = new Int32Array(W * H).fill(-1), depth = new Float32Array(W * H).fill(-Infinity);
+  const cx0 = Math.max(0, Math.floor(cellX));
+  const cy0 = Math.max(0, Math.floor(cellY));
+  const cw = Math.min(W - cx0, Math.ceil(cellW));
+  const ch = Math.min(H - cy0, Math.ceil(cellH));
+  if (cw <= 0 || ch <= 0) return;
+
+  const ids = new Int32Array(cw * ch).fill(-1);
+  const depth = new Float32Array(cw * ch).fill(-Infinity);
   const colors = fills.map(fill => [parseInt(fill.color.slice(1, 3), 16), parseInt(fill.color.slice(3, 5), 16), parseInt(fill.color.slice(5, 7), 16)]);
   fills.forEach((fill, id) => {
     for (const polygon of fill.polygons) {
-      const a = polygon[0], ax = ox + scale * a[0], ay = oy - scale * a[1];
+      const a = polygon[0];
+      const ax = (ox + scale * a[0]) - cx0;
+      const ay = (oy - scale * a[1]) - cy0;
       for (let i = 1; i + 1 < polygon.length; i++) {
         const b = polygon[i], c = polygon[i + 1];
         // All polygons are already visibility-clipped. Paint order only resolves shared raster boundaries.
-        rasterDepthTriangle(ids, depth, W, H, ax, ay, id, ox + scale * b[0], oy - scale * b[1], id, ox + scale * c[0], oy - scale * c[1], id, id, true);
+        rasterDepthTriangle(
+          ids, depth, cw, ch,
+          ax, ay, id,
+          (ox + scale * b[0]) - cx0, (oy - scale * b[1]) - cy0, id,
+          (ox + scale * c[0]) - cx0, (oy - scale * c[1]) - cy0, id,
+          id, true,
+        );
       }
     }
   });
-  for (let pixel = 0; pixel < ids.length; pixel++) {
-    const id = ids[pixel];
-    if (id < 0) continue;
-    const color = colors[id], at = pixel * 4;
-    img[at] = color[0];
-    img[at + 1] = color[1];
-    img[at + 2] = color[2];
+  for (let y = 0; y < ch; y++) {
+    const srcRow = y * cw;
+    const dstRow = (cy0 + y) * W + cx0;
+    for (let x = 0; x < cw; x++) {
+      const id = ids[srcRow + x];
+      if (id < 0) continue;
+      const color = colors[id], at = (dstRow + x) * 4;
+      img[at] = color[0];
+      img[at + 1] = color[1];
+      img[at + 2] = color[2];
+    }
   }
 }
 

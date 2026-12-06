@@ -19,6 +19,26 @@
     "./inspect": {
       "types": "./src/inspect.ts",
       "import": "./src/inspect.ts"
+    },
+    "./render": {
+      "types": "./src/render.ts",
+      "import": "./src/render.ts"
+    },
+    "./views": {
+      "types": "./src/views.ts",
+      "import": "./src/views.ts"
+    },
+    "./detail": {
+      "types": "./src/detail.ts",
+      "import": "./src/detail.ts"
+    },
+    "./diff": {
+      "types": "./src/diff.ts",
+      "import": "./src/diff.ts"
+    },
+    "./explode": {
+      "types": "./src/explode.ts",
+      "import": "./src/explode.ts"
     }
   },
   "files": [
@@ -87,6 +107,26 @@
       "./inspect": {
         "types": "./dist/inspect.d.ts",
         "import": "./dist/inspect.js"
+      },
+      "./render": {
+        "types": "./dist/render.d.ts",
+        "import": "./dist/render.js"
+      },
+      "./views": {
+        "types": "./dist/views.d.ts",
+        "import": "./dist/views.js"
+      },
+      "./detail": {
+        "types": "./dist/detail.d.ts",
+        "import": "./dist/detail.js"
+      },
+      "./diff": {
+        "types": "./dist/diff.d.ts",
+        "import": "./dist/diff.js"
+      },
+      "./explode": {
+        "types": "./dist/explode.d.ts",
+        "import": "./dist/explode.js"
       }
     }
   },
