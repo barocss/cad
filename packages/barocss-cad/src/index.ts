@@ -1666,3 +1666,15 @@ export {
   type BooleanSeedAuditSummary,
   type BooleanContactQualificationReport,
 } from './part/boolean-contact-qualification.js';
+
+export {
+  qualifyNurbsSurfaceSeamJoin,
+  sampleNurbsSurfaceBoundarySeam,
+  runNurbsConstructionAndJoinQualification,
+  type NurbsSeamSample,
+  type NurbsSeamJoinRefusalCode,
+  type NurbsSeamJoinOptions,
+  type NurbsSeamJoinQualification,
+  type NurbsConstructionOracleResult,
+  type NurbsSurfaceJoinQualificationReport,
+} from './part/nurbs-surface-join-qualification.js';

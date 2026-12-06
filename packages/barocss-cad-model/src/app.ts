@@ -56,3 +56,4 @@ export * from './app/historyDisplayGroups';
 export * from './app/smoothScrewVariable';
 export * from './app/profileSimilarity';
 export * from './app/booleanContactQualification';
+export * from './app/nurbsSurfaceJoinQualification';
