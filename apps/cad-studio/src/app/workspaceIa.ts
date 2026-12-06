@@ -272,3 +272,43 @@ export function resolveInspectorSurface(input: InspectorSurfaceInput): Inspector
   if (input.roboticsPackActive && input.hasJointTree) return 'robot';
   return 'selection';
 }
+
+export type WorkspacePreviewMode = 'none' | 'print' | 'cnc' | 'clearance' | 'analysis';
+
+/**
+ * Pure transition rule keeping Manufacture/Print/CAM/Analysis preview states cleanly isolated
+ * when switching workspaces (so leaving Manufacture never leaks 2D print bed slices or blocks
+ * 3D B-Rep face picking inside Simulate, Draw, Render, Design, or Assemble).
+ */
+export function resolvePreviewModeForWorkspace(
+  current: WorkspacePreviewMode,
+  nextWorkspace: StudioWorkspace,
+  manufactureTab: ManufactureTab,
+): WorkspacePreviewMode {
+  if (nextWorkspace === 'Manufacture') {
+    if (manufactureTab === 'print') return 'print';
+    if (manufactureTab === 'cam') return 'cnc';
+    return 'none';
+  }
+  if (nextWorkspace === 'Simulate' || nextWorkspace === 'Draw' || nextWorkspace === 'Render') {
+    return 'none';
+  }
+  return current === 'print' || current === 'cnc' ? 'none' : current;
+}
+
+/**
+ * Compact `Preview & Analysis` dock section belongs only to Design/Assemble;
+ * Manufacture, Simulate, Render, and Draw own their dedicated workspace panels.
+ */
+export function shouldShowCompactPreview(
+  workspace: StudioWorkspace,
+  flags: { hasActiveCommand: boolean; stepAsk: boolean; routePanelOpen: boolean },
+): boolean {
+  if (workspace !== 'Design' && workspace !== 'Assemble') return false;
+  return !flags.hasActiveCommand && !flags.stepAsk && !flags.routePanelOpen;
+}
+
+/** 3D camera navigation, status readout, view controls, and feature history stay hidden on the 2D Draw sheet. */
+export function shouldShow3dStageChrome(drawing: boolean): boolean {
+  return !drawing;
+}
