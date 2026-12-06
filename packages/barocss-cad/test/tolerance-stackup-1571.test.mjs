@@ -7,6 +7,8 @@ import {
   analyzeToleranceStackUp1D,
   analyzeToleranceStackUp3D,
   analyzeKinematicChainStackUp3D,
+  optimizeToleranceAllocation,
+  renderToleranceHistogramSvg,
 } from '../dist/index.js';
 
 test('#1571 1D stack-up computes exact Worst-Case, RSS, Modified RSS, and Pareto contributor ranking', () => {
@@ -221,4 +223,32 @@ test('#1606 complete finite runs still distinguish real out-of-spec samples', ()
   assert.equal(narrowed.empiricalYieldRate, 1 - outOfSpec / 1000);
   assert.equal(narrowed.empiricalDefectRatePPM, outOfSpec / 1000 * 1_000_000);
   assert.equal(narrowed.histogram.reduce((sum, bin) => sum + bin.count, 0), 1000);
+});
+
+test('#1571 100k Monte Carlo (<200ms, <0.5% vs analytical RSS), Cost-Optimal Tolerance Allocation & Histogram SVG', () => {
+  const stack = [
+    { id: 'housing_bore_len', name: 'Housing Cavity', nominal: 60.0, plusTol: 0.08, minusTol: 0.08, sensitivity: +1, costWeight: 1.8 },
+    { id: 'bearing_l', name: '6204 Bearing L', nominal: 14.0, plusTol: 0.025, minusTol: 0.025, sensitivity: -1, costWeight: 3.5 },
+    { id: 'bearing_r', name: '6204 Bearing R', nominal: 14.0, plusTol: 0.025, minusTol: 0.025, sensitivity: -1, costWeight: 3.5 },
+    { id: 'shaft_shoulder', name: 'Shaft Spacer', nominal: 30.0, plusTol: 0.06, minusTol: 0.06, sensitivity: -1, costWeight: 1.0 },
+    { id: 'snap_ring', name: 'Retaining Ring', nominal: 1.75, plusTol: 0.03, minusTol: 0.03, sensitivity: -1, costWeight: 0.6 },
+  ];
+  const spec = { lsl: 0.05, usl: 0.45 };
+  const t0 = performance.now();
+  const res = analyzeToleranceStackUp1D(stack, { spec, samples: 100_000, seed: 1571 });
+  const elapsedMs = performance.now() - t0;
+
+  assert.ok(elapsedMs < 200, `100k Monte Carlo took ${elapsedMs.toFixed(1)} ms (> 200 ms)`);
+  assert.ok(res.monteCarlo);
+  const meanErrPct = Math.abs(res.monteCarlo.mean - res.mean) / Math.max(0.05, Math.abs(res.mean)) * 100;
+  const sigmaErrPct = Math.abs(res.monteCarlo.stdDev - res.rss.sigma) / res.rss.sigma * 100;
+  assert.ok(meanErrPct < 0.5, `meanErrPct=${meanErrPct}`);
+  assert.ok(sigmaErrPct < 0.5, `sigmaErrPct=${sigmaErrPct}`);
+
+  const opt = optimizeToleranceAllocation(stack, spec, 1.67);
+  assert.ok(opt.achievedCpk >= 1.65, `achievedCpk=${opt.achievedCpk}`);
+  assert.ok(opt.totalCostAfter < opt.totalCostBefore, `expected lower cost: ${opt.totalCostAfter} vs ${opt.totalCostBefore}`);
+
+  const svg = renderToleranceHistogramSvg(res, spec, 'SHAFT-BEARING-HOUSING');
+  assert.ok(svg.startsWith('<svg') && svg.includes('PARETO VARIANCE CONTRIBUTION'));
 });

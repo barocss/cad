@@ -980,6 +980,11 @@ export {
   type ToleranceStackUpResult,
   type ChainLink3D,
   type ChainStackUp3DInput,
+  optimizeToleranceAllocation,
+  renderToleranceHistogramSvg,
+  type ToleranceAllocationItem,
+  type AllocatedToleranceItem,
+  type ToleranceAllocationResult,
 } from './analysis/tolerance-stackup.js';
 
 export {
