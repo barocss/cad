@@ -11,6 +11,9 @@ import {
   SharedCommandRingBuffer,
   WorkerComputePool,
   ComputeJobCancelledError,
+  FrameTimeTelemetry,
+  FeatureDagScheduler,
+  dispatchParallelFaceTasks,
 } from '../dist/index.js';
 
 test('#1575 SharedGeometryArena & packSharedMesh perform zero-copy aligned allocation, cancel, progress, and reset', () => {
@@ -207,4 +210,50 @@ test('#1575 transport identity and synchronous failure cannot deliver a mismatch
   assert.equal(await pool.submit('area','current').promise,42);
   assert.equal(pool.getStats().failedJobs,2);
   await pool.shutdown();
+});
+
+test('#1575 Phase 2: FeatureDagScheduler executes parallel waves with incremental cache hits and FrameTimeTelemetry', async () => {
+  const telemetry = new FrameTimeTelemetry({ budgetMs: 16.67 });
+  const scheduler = new FeatureDagScheduler();
+  const pool = new WorkerComputePool({ workerCount: 4 });
+  pool.registerKernel('evalFeature', (p) => p.value * 2);
+
+  const nodes = [
+    { id: 'sketch_0', kind: 'sketch', kernel: 'evalFeature', dependsOn: [], inputHash: 'h1', payload: { value: 10 } },
+    { id: 'extrude_1', kind: 'extrude', kernel: 'evalFeature', dependsOn: ['sketch_0'], inputHash: 'h2', payload: { value: 20 } },
+    { id: 'hole_2', kind: 'hole', kernel: 'evalFeature', dependsOn: ['extrude_1'], inputHash: 'h3', payload: { value: 30 } },
+    { id: 'fillet_3', kind: 'fillet', kernel: 'evalFeature', dependsOn: ['extrude_1'], inputHash: 'h4', payload: { value: 40 } },
+  ];
+
+  // First build: all 4 executed across 3 topological waves (hole_2 & fillet_3 in parallel)
+  const first = await scheduler.execute(nodes, pool, telemetry);
+  assert.equal(first.waves.length, 3);
+  assert.deepEqual(first.waves[2].slice().sort(), ['fillet_3', 'hole_2']);
+  assert.equal(first.executedCount, 4);
+  assert.equal(first.cacheHits, 0);
+  assert.equal(first.results.get('fillet_3'), 80);
+
+  // Incremental rebuild: only fillet_3 hash changed -> 3 cache hits, 1 execution
+  const nodes2 = nodes.map(n => (n.id === 'fillet_3' ? { ...n, inputHash: 'h4-v2', payload: { value: 55 } } : n));
+  const second = await scheduler.execute(nodes2, pool, telemetry);
+  assert.equal(second.cacheHits, 3);
+  assert.equal(second.executedCount, 1);
+  assert.equal(second.results.get('fillet_3'), 110);
+
+  telemetry.recordFrame(6.2);
+  telemetry.recordFrame(8.5);
+  const summary = telemetry.getSummary();
+  assert.equal(summary.within60FpsBudget, true);
+  assert.ok(summary.cacheHitRate >= 3 / 8 - 1e-6);
+
+  // Parallel 500-face batch dispatch
+  const faces = Array.from({ length: 512 }, (_, i) => ({ faceId: i, area: (i + 1) * 0.5 }));
+  const facePool = new WorkerComputePool({ workerCount: 4 });
+  facePool.registerKernel('tessellateChunk', (chunk) => chunk.map(f => ({ faceId: f.faceId, tris: 12 })));
+  const batch = await dispatchParallelFaceTasks(faces, facePool, 'tessellateChunk', { chunkSize: 64 });
+  assert.equal(batch.faceCount, 512);
+  assert.equal(batch.chunkCount, 8);
+  assert.equal(batch.results.length, 512);
+
+  await Promise.all([pool.shutdown(), facePool.shutdown()]);
 });

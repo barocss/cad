@@ -1277,6 +1277,14 @@ export {
   type ParallelMapOptions,
   type WorkerPoolOptions,
   type WorkerPoolStats,
+  FrameTimeTelemetry,
+  FeatureDagScheduler,
+  dispatchParallelFaceTasks,
+  type FeatureTimingRecord,
+  type FrameTimeSummary,
+  type FeatureDagNode,
+  type FeatureDagResult,
+  type ParallelFaceBatchResult,
 } from './core/worker-compute-offload.js';
 
 export {
