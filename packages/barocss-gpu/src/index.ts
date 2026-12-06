@@ -311,6 +311,13 @@ export {
   type SectionHatchConfig,
   type ProceduralMatCapTexture,
   type TechnicalShadingWGSLModule,
+  TECHNICAL_GOOCH_SURFACE_SHADER,
+  stencilSectionCapWGSL,
+  extractSilhouetteCreaseWGSL,
+  extractSilhouetteCreaseEdges,
+  benchmarkTechnicalAssemblyExtraction,
+  type TechnicalEdgeAdjacency,
+  type ExtractedTechnicalEdge,
 } from './material/technical-shading-wgsl.js';
 /** @deprecated Use `@barocss/gpu/experimental` instead. */
 export * as computeExperimental from './compute/index.js';

@@ -71,6 +71,7 @@ export const PALETTE_EXTRA = [
 ];
 export const CAD_DISPLAY_MODES: { value: DisplayMode; label: string }[] = [
   { value: 'shaded-with-edges', label: 'Shaded with edges' },
+  { value: 'technical', label: 'Technical (Gooch)' },
   { value: 'hidden-lines-removed', label: 'Hidden lines removed' },
   { value: 'hidden-lines-dashed', label: 'Hidden lines dashed' },
   { value: 'wireframe', label: 'Wireframe' },

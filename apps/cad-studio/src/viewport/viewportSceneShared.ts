@@ -35,7 +35,7 @@ export interface CanvasVisual {
   readonly opacity: number;
   readonly selected?: boolean;
 }
-export type DisplayMode = 'shaded-with-edges' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
+export type DisplayMode = 'shaded-with-edges' | 'technical' | 'hidden-lines-removed' | 'hidden-lines-dashed' | 'wireframe' | 'x-ray';
 export interface DisplayModeStatus { requested: DisplayMode; effective: DisplayMode; supported: boolean; reason?: string }
 
 export const lineDisplayMode = (mode: DisplayMode): boolean =>
@@ -48,7 +48,7 @@ export function displayModeStatus(
   localReason?: string,
 ): DisplayModeStatus {
   const requested = view.displayMode ?? 'shaded-with-edges';
-  const known = ['shaded-with-edges', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray'].includes(requested);
+  const known = ['shaded-with-edges', 'technical', 'hidden-lines-removed', 'hidden-lines-dashed', 'wireframe', 'x-ray'].includes(requested);
   const reason = !known ? 'Unknown CAD display mode.' : requested === 'shaded-with-edges' ? undefined : view.displayModeUnsupported ?? localReason;
   return { requested, effective: reason ? previous : requested, supported: !reason, ...(reason ? { reason } : {}) };
 }
