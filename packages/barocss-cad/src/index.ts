@@ -506,6 +506,8 @@ export type { BrepAffine } from './brep/brep-transform.js';
 export { prismaticMassProperties, brepMassProperties, brepSurfaceArea, combineMassProperties, solidMassFromIntegrals, solidMassError, isSolidMassError } from './brep/solid-mass.js';
 export { loftSolid, type LoftInput, type LoftQuadraticGuide, type LoftSectionInput, type LoftSectionFrame } from './features/loft.js';
 export { generalShell } from './blend/general-shell.js';
+export { regionShell, regionShellWithReport } from './blend/region-shell.js';
+export { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } from './blend/offset-cavity.js';
 export {
   perFaceShell,
   groupLogicalFaces,

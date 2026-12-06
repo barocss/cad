@@ -20,6 +20,7 @@ import type {
 import type { BoundaryFillCellInfo, BoundaryFillSelect } from '../brep/boundary-fill.js';
 import type { DecimateReport } from '../mesh/mesh-decimate.js';
 import type { MeshToCadReport } from '../mesh/mesh-to-cad.js';
+import type { OffsetCavityReport } from '../blend/offset-cavity.js';
 import type { FilletReport } from '../blend/rolling-ball.js';
 import type { SideTags } from '../document/side-names.js';
 import type { SpurRackReport, SpurRackSpec } from '../machine/gear-rack.js';
@@ -1019,6 +1020,8 @@ export interface CadPartOutput {
   readonly chamferTargets?: readonly string[];
   /** A mesh body's shell (R11.3, D114): the wall asked for and the wall its offset achieves, measured. */
   readonly shell?: MeshShellReport;
+  /** Offset approximation deviation bound reported by a NURBS or mixed-face Shell (`offsetCavity`, `offsetShell`, `regionShellWithReport`). */
+  readonly shellOffset?: OffsetCavityReport;
   /** A sheet-metal body's rules and bends (R12.1, D116); carried through holes and cuts (R12.2). */
   readonly sheet?: SheetReport;
   /** A structural member's section, line and frame (FR1, D123). */
@@ -1114,6 +1117,7 @@ export interface Part {
   readonly filletTargets?: readonly string[];
   readonly chamferTargets?: readonly string[];
   readonly shell?: MeshShellReport;
+  readonly shellOffset?: OffsetCavityReport;
   readonly sheet?: SheetReport;
   readonly member?: FrameMemberReport;
   /** A frame member's placement as built (FRk1): its section on its line, its length and how far each end runs on, its face prefix. */

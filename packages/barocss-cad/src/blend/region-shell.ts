@@ -23,8 +23,8 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepFromPrismatic, prismaticExtrude } from '../features/prismatic-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { joined } from './general-shell.js';
-import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE } from './offset-cavity.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { chunksOf, curvePiece, edgeAngles, offsetFace, regionSlab, SMOOTH_EDGE, type OffsetCavityReport } from './offset-cavity.js';
+import { basis, curveDomain, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -33,8 +33,8 @@ const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { throw
 /** How far a slab reaches out of the body, in walls (the slab route's). */
 const OUT = 1.37;
 
-/** The shell of `body` t thick, the faces named in `open` opened, by bounding planes' bands and regions' slabs. */
-export function regionShell(body: Brep, t: number, open: ReadonlySet<string>, id: string): Brep {
+/** The shell of `body` t thick, the faces named in `open` opened, by bounding planes' bands and regions' slabs, with the real measured offset deviation report. */
+export function regionShellWithReport(body: Brep, t: number, open: ReadonlySet<string>, id: string): { brep: Brep; report: OffsetCavityReport } {
   try { return shellBy(body, t, open, id); }
   catch (cause) {
     if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
@@ -47,34 +47,52 @@ export function regionShell(body: Brep, t: number, open: ReadonlySet<string>, id
   }
 }
 
-function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): Brep {
+/** The shell of `body` t thick, the faces named in `open` opened, by bounding planes' bands and regions' slabs. */
+export function regionShell(body: Brep, t: number, open: ReadonlySet<string>, id: string): Brep {
+  return regionShellWithReport(body, t, open, id).brep;
+}
+
+function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): { brep: Brep; report: OffsetCavityReport } {
   if (!(t > 0)) refuse('the wall must be positive');
   let parts = partsOf(body, open);
-  // A face opened beside a region: the body run out through it (a prism on it, 2 walls deep), the parts the extended body's.
+  // A face opened beside a region: the body run out through it (a tangent-continuous extension on it), the parts the extended body's.
   let work = body;
   const opened = new Set(open);
   const besideRegion = (b: Brep, p: ReturnType<typeof partsOf>) => b.faces.filter(f => f.name && opened.has(f.name) && p.neighbours(f).some(g => p.regionOf.has(g.id)));
   const exits = besideRegion(body, parts);
   if (exits.length) {
     for (const f0 of exits) {
-      // (Each on the body as extended so far: an earlier prism's glue renames its faces.)
+      // (Each on the body as extended so far: an earlier extension's glue renames its faces.)
       const fInit = work.faces.find(x => x.name === f0.name)!, g = planeOf(fInit) ?? refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${fInit.name} lies beside a smooth region and is not a plane: opening there is not supported yet`);
       work = splitDenseFaceEdges(work, fInit);
       const f = work.faces.find(x => x.name === f0.name)!;
-      const prism = prismOn(work, f, g.n, 2 * t, `${id}_x${exits.indexOf(f0)}`);
+      const prism = prismOn(work, f, g.n, g.o, 2 * t, `${id}_x${exits.indexOf(f0)}`);
       work = glueAtSharedFace(work, prism, work.source) ?? refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${f.name} could not be extended through`);
       opened.delete(f.name!); opened.add(`${f.name}.ext`);
     }
     parts = partsOf(work, opened);
   }
-  const size = parts.size, slabs: Brep[] = [];
+  const size = parts.size, slabs: Brep[] = [], reports: OffsetCavityReport[] = [];
   parts.bands.forEach((P, k) => slabs.push(bandOf(P.n, P.o, t, 4 * size * (1 + 0.013 * k), `${id}_p${k}`)));
-  parts.regions.forEach((R, k) => slabs.push(regionSlab(work, R, t, `${id}_g${k}`, id).slab));
+  parts.regions.forEach((R, k) => {
+    const built = regionSlab(work, R, t, `${id}_g${k}`, id);
+    slabs.push(built.slab);
+    reports.push(built.report);
+  });
   if (!slabs.length) refuse('every face is opened');
   const wall = joined(slabs, `${id}_wall`);
+  const report: OffsetCavityReport = {
+    deviationMM: reports.length ? Math.max(...reports.map(r => r.deviationMM)) : 0,
+    targetMM: reports.length ? Math.max(...reports.map(r => r.targetMM)) : 1e-6 * size,
+    faces: reports.reduce((acc, r) => acc + r.faces, 0),
+    minRadiusMM: reports.length ? Math.min(...reports.map(r => r.minRadiusMM)) : Infinity,
+  };
   // Nothing opened: the union's voids are the hollow (its slabs reach out of the body everywhere), the body's cavities.
-  if (!open.size) return wall.bodies.flatMap(b => b.shells.slice(1)).reduce((acc, sh, k) => withCavities(acc, voidSolid(wall, sh, `${id}_h${k}`), { family: 'shell', id }), body);
-  return booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true });
+  if (!open.size) {
+    const brep = wall.bodies.flatMap(b => b.shells.slice(1)).reduce((acc, sh, k) => withCavities(acc, voidSolid(wall, sh, `${id}_h${k}`), { family: 'shell', id }), body);
+    return { brep, report };
+  }
+  return { brep: booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true }), report };
 }
 
 /** A void of a solid (one of its inner shells) as a solid of its own: its faces turned to face out of it. */
@@ -266,23 +284,254 @@ function splitDenseFaceEdges(body: Brep, f: BrepFace): Brep {
   });
 }
 
+/** Outward unit normal of face `face` at 3D point `p` on its boundary. */
+function faceNormalAtPoint(face: BrepFace, p: Point): Point | null {
+  const pl = planeOf(face);
+  if (pl) return pl.n;
+  const S = nurbsOf(face);
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+  const evalS = surfaceEvaluator(S);
+  let bestU = (u0 + u1) / 2, bestV = (v0 + v1) / 2, bestD2 = Infinity;
+  // Coarse search over the 4 boundary edges first (untrimmed patches meet the opening along an isoparameter), then interior grid.
+  const nGrid = 16;
+  const check = (u: number, v: number) => {
+    const q = evalS(u, v);
+    const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestD2) { bestD2 = d2; bestU = u; bestV = v; }
+  };
+  for (let i = 0; i <= nGrid; i++) {
+    const tu = u0 + (u1 - u0) * i / nGrid, tv = v0 + (v1 - v0) * i / nGrid;
+    check(tu, v0); check(tu, v1); check(u0, tv); check(u1, tv);
+  }
+  if (bestD2 > 1e-6) {
+    for (let i = 1; i < 8; i++) for (let j = 1; j < 8; j++) {
+      check(u0 + (u1 - u0) * i / 8, v0 + (v1 - v0) * j / 8);
+    }
+  }
+  // Gauss-Newton refinement in (u, v) clamped to domain.
+  const duSpan = u1 - u0, dvSpan = v1 - v0;
+  const epsU = 1e-6 * duSpan, epsV = 1e-6 * dvSpan;
+  const deriv = (u: number, v: number) => {
+    const uLo = Math.max(u0, u - epsU), uHi = Math.min(u1, u + epsU);
+    const vLo = Math.max(v0, v - epsV), vHi = Math.min(v1, v + epsV);
+    const P = evalS(u, v);
+    const Su = scale(sub(evalS(uHi, v), evalS(uLo, v)), 1 / (uHi - uLo));
+    const Sv = scale(sub(evalS(u, vHi), evalS(u, vLo)), 1 / (vHi - vLo));
+    return { P, Su, Sv };
+  };
+  let u = bestU, v = bestV;
+  for (let iter = 0; iter < 12; iter++) {
+    const { P, Su, Sv } = deriv(u, v);
+    const r = sub(P, p);
+    if (dot(r, r) < 1e-20) break;
+    const a11 = dot(Su, Su), a12 = dot(Su, Sv), a22 = dot(Sv, Sv);
+    const b1 = -dot(Su, r), b2 = -dot(Sv, r);
+    const det = a11 * a22 - a12 * a12;
+    if (!(Math.abs(det) > 1e-24)) break;
+    const du = (b1 * a22 - b2 * a12) / det;
+    const dv = (a11 * b2 - a12 * b1) / det;
+    u = Math.max(u0, Math.min(u1, u + du));
+    v = Math.max(v0, Math.min(v1, v + dv));
+    if (Math.abs(du) < 1e-12 * duSpan && Math.abs(dv) < 1e-12 * dvSpan) break;
+  }
+  const { Su, Sv } = deriv(u, v);
+  const raw = cross(Su, Sv);
+  if (!(len(raw) > 1e-12)) return null;
+  const n = unit(raw);
+  return face.sense === 'forward' ? n : scale(n, -1);
+}
+
+/** Solve small n×n linear system A * X = B (each row of B is a 3D point) via Gaussian elimination with partial pivoting. */
+function solvePointSystem(A: number[][], B: Point[]): Point[] {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, B[i][0], B[i][1], B[i][2]]);
+  for (let col = 0; col < n; col++) {
+    let piv = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-14) throw new Error('singular rational curve interpolation');
+    if (piv !== col) { const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp; }
+    const diag = M[col][col];
+    for (let c = col; c < n + 3; c++) M[col][c] /= diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      if (factor === 0) continue;
+      for (let c = col; c < n + 3; c++) M[r][c] -= factor * M[col][c];
+    }
+  }
+  return M.map(row => [row[n], row[n + 1], row[n + 2]] as Point);
+}
+
+/** Tangent extension vector along an adjacent face with outward normal `N` onto the parallel plane `d` beyond opening normal `n`. */
+function tangentShift(n: Point, N: Point, d: number, faceLabel: string): Point {
+  const c = dot(n, N);
+  const denom = 1 - c * c;
+  if (!(denom > 2e-3)) {
+    refuse(`[SHELL_OPENING_TANGENT] face ${faceLabel} meets the opened face nearly tangentially: opening extension is not supported yet`);
+  }
+  return scale(sub(n, scale(N, c)), d / denom);
+}
+
+/** Project `p` strictly onto the plane passing through `planeOrigin` with unit normal `n`. */
+function snapToPlane(p: Point, planeOrigin: Point, n: Point): Point {
+  const err = dot(sub(p, planeOrigin), n);
+  return sub(p, scale(n, err));
+}
+
 /**
- * A prism on a planar face, d deep along its outward normal n: the face turned over (to glue onto the body's), its copy
- * moved (named `<face>.ext`), and a side on each edge, ruled between the edge and its copy.
+ * A tangent-continuous extension on planar opened face `f`, `d` deep along its outward normal `n`: the face turned over
+ * (to glue onto the body's), its top cap on the parallel plane `o + d·n` (named `<face>.ext`), and a ruled side on each
+ * edge tangent (C¹) to the adjacent face of the body. For perpendicular adjacent walls this reduces identically to a
+ * straight prism along `n`; for flared or tapered NURBS lofts it keeps the extension inside the same smooth region.
  */
-function prismOn(body: Brep, f: BrepFace, n: Point, d: number, id: string): Brep {
-  const off = scale(n, d), move = (p: Point): Point => add(p, off);
+function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: string): Brep {
   const loops = new Map(body.loops.map(l => [l.id, l])), coedges = new Map(body.coedges.map(c => [c.id, c])), edges = new Map(body.edges.map(e => [e.id, e])), vertices = new Map(body.vertices.map(v => [v.id, v]));
-  const moveCurve = (c: Curve, cid: string): Curve => ({ ...c, id: cid, controlPoints: c.controlPoints.map(move) });
-  const S = nurbsOf(f), top: Surface = { ...S, id: `${id}_top`, controlPoints: S.controlPoints.map(r => r.map(move)) };
+  const adjOfEdge = new Map<string, BrepFace>();
+  for (const face of body.faces) {
+    if (face.id === f.id) continue;
+    for (const lid of face.loops) for (const cid of loops.get(lid)!.coedges) {
+      adjOfEdge.set(coedges.get(cid)!.edge, face);
+    }
+  }
   const usedEdges = [...new Set(f.loops.flatMap(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge)))];
   const usedVerts = [...new Set(usedEdges.flatMap(e => [...edges.get(e)!.vertices]))];
+  const topPlaneOrigin = add(o, scale(n, d));
+
+  // Determine the exact extension top point for each boundary vertex from its incident adjacent faces.
+  const incidentFaces = new Map<string, BrepFace[]>();
+  for (const eid of usedEdges) {
+    const adj = adjOfEdge.get(eid);
+    if (!adj) continue;
+    for (const vid of edges.get(eid)!.vertices) {
+      const list = incidentFaces.get(vid) ?? [];
+      if (!list.includes(adj)) list.push(adj);
+      incidentFaces.set(vid, list);
+    }
+  }
+  const topVert = new Map<string, Point>();
+  for (const vid of usedVerts) {
+    const p = vertices.get(vid)!.point;
+    const faces = incidentFaces.get(vid) ?? [];
+    const normals: Point[] = [];
+    for (const adj of faces) {
+      const N = faceNormalAtPoint(adj, p);
+      if (N) normals.push(N);
+    }
+    let shift: Point;
+    if (!normals.length) {
+      shift = scale(n, d);
+    } else if (normals.length === 1) {
+      shift = tangentShift(n, normals[0], d, faces[0].name ?? faces[0].id);
+    } else {
+      // Check if incident faces meet smoothly at this vertex; if so average their normals, otherwise intersect their tangent planes.
+      const n0 = normals[0], n1 = normals[1];
+      const cr = cross(n0, n1);
+      if (len(cr) < SMOOTH_EDGE && dot(n0, n1) > 0) {
+        shift = tangentShift(n, unit(add(n0, n1)), d, faces[0].name ?? faces[0].id);
+      } else {
+        const denom = dot(cr, n);
+        if (Math.abs(denom) > 1e-6) shift = scale(cr, d / denom);
+        else shift = tangentShift(n, n0, d, faces[0].name ?? faces[0].id);
+      }
+    }
+    topVert.set(vid, snapToPlane(add(p, shift), topPlaneOrigin, n));
+  }
+
+  // Build each top curve Q(s) sharing the exact degree, knots, and weights of its base curve P(s).
+  const topCurveOf = new Map<string, Curve>();
+  const allTopPoles: Point[] = [];
+  for (const eid of usedEdges) {
+    const e = edges.get(eid)!, C = e.curve, adj = adjOfEdge.get(eid);
+    const m = C.controlPoints.length, deg = C.degree;
+    const q0 = topVert.get(e.vertices[0])!, q1 = topVert.get(e.vertices[1])!;
+    let qPoles: Point[];
+    if (m === 2 && deg === 1) {
+      qPoles = [q0, q1];
+    } else if (!adj) {
+      const off = scale(n, d);
+      qPoles = C.controlPoints.map((pt, idx) => idx === 0 ? q0 : idx === m - 1 ? q1 : snapToPlane(add(pt, off), topPlaneOrigin, n));
+    } else {
+      // Greville abscissae interpolation preserving exact rational weights & knots of C.
+      const taus: number[] = [];
+      for (let i = 0; i < m; i++) {
+        let sum = 0;
+        for (let k = 1; k <= deg; k++) sum += C.knots[i + k];
+        taus.push(sum / deg);
+      }
+      const targets: Point[] = taus.map((tau, i) => {
+        if (i === 0) return q0;
+        if (i === m - 1) return q1;
+        const pt = evaluateCurve(C, tau);
+        const N = faceNormalAtPoint(adj, pt);
+        const shift = N ? tangentShift(n, N, d, adj.name ?? adj.id) : scale(n, d);
+        return snapToPlane(add(pt, shift), topPlaneOrigin, n);
+      });
+      const A: number[][] = taus.map(tau => {
+        const { start, values } = basis(C.knots, deg, m, tau);
+        const row = new Array<number>(m).fill(0);
+        let wSum = 0;
+        for (let k = 0; k <= deg; k++) {
+          const j = start + k;
+          if (j >= 0 && j < m) {
+            const wv = values[k] * C.weights[j];
+            row[j] = wv;
+            wSum += wv;
+          }
+        }
+        if (wSum !== 0) for (let j = 0; j < m; j++) row[j] /= wSum;
+        return row;
+      });
+      qPoles = solvePointSystem(A, targets).map((pt, idx) => idx === 0 ? q0 : idx === m - 1 ? q1 : snapToPlane(pt, topPlaneOrigin, n));
+    }
+    for (const pt of qPoles) allTopPoles.push(pt);
+    topCurveOf.set(eid, { ...C, id: `${id}_t_${eid}`.replace(/[^A-Za-z0-9_-]/g, '_'), controlPoints: qPoles });
+  }
+
+  // Build top planar surface covering all top curve control points with outward normal `n`.
+  const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), e2 = cross(n, e1);
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const pt of allTopPoles) {
+    const rel = sub(pt, topPlaneOrigin);
+    const u = dot(rel, e1), v = dot(rel, e2);
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+  const pad = Math.max(1, 0.25 * Math.max(uMax - uMin, vMax - vMin));
+  uMin -= pad; uMax += pad; vMin -= pad; vMax += pad;
+  const ptOnTop = (u: number, v: number): Point => add(topPlaneOrigin, add(scale(e1, u), scale(e2, v)));
+  const S = nurbsOf(f);
+  const top: Surface = {
+    kind: 'surface',
+    id: `${id}_top`,
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [0, 0, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [ptOnTop(uMin, vMin), ptOnTop(uMin, vMax)],
+      [ptOnTop(uMax, vMin), ptOnTop(uMax, vMax)],
+    ],
+    weights: [[1, 1], [1, 1]],
+  };
+
   const sides: { id: string; name: string; surface: Surface; sense: 'forward' | 'reversed'; loops: { kind: 'outer'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] }[] = [];
   let k = 0;
   for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
-    const c = coedges.get(cid)!, e = edges.get(c.edge)!, C = e.curve;
-    // u along the edge, v out along n: du × dv faces out of the prism where the face's loop runs with the edge.
-    const surface: Surface = { kind: 'surface', id: `${id}_s${k}`, degreeU: C.degree, degreeV: 1, knotsU: [...C.knots], knotsV: [0, 0, 1, 1], controlPoints: C.controlPoints.map(p => [p, move(p)]), weights: C.weights.map(w => [w, w]) };
+    const c = coedges.get(cid)!, e = edges.get(c.edge)!, C = e.curve, Q = topCurveOf.get(e.id)!;
+    // u along the edge, v out along the tangent extension: du × dv faces out of the extension where the face's loop runs with the edge.
+    const surface: Surface = {
+      kind: 'surface',
+      id: `${id}_s${k}`,
+      degreeU: C.degree,
+      degreeV: 1,
+      knotsU: [...C.knots],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: C.controlPoints.map((p, idx) => [p, Q.controlPoints[idx]]),
+      weights: C.weights.map(w => [w, w]),
+    };
     const loop = [{ edge: `b_${e.id}`, sense: 'forward' as const }, { edge: `l_${e.vertices[1]}`, sense: 'forward' as const }, { edge: `t_${e.id}`, sense: 'reversed' as const }, { edge: `l_${e.vertices[0]}`, sense: 'reversed' as const }];
     const flipped = loop.slice().reverse().map(u => ({ edge: u.edge, sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed' }));
     sides.push({ id: `${id}_f${k}`, name: `${f.name}.ext.side${k}`, surface, sense: c.sense, loops: [{ kind: 'outer', uses: c.sense === 'forward' ? loop : flipped }] });
@@ -294,13 +543,15 @@ function prismOn(body: Brep, f: BrepFace, n: Point, d: number, id: string): Brep
   });
   return buildBrep({
     source: { family: 'shell', id },
-    vertices: [...usedVerts.map(v => ({ id: `b_${v}`, point: vertices.get(v)!.point })), ...usedVerts.map(v => ({ id: `t_${v}`, point: move(vertices.get(v)!.point) }))],
-    edges: [...usedEdges.map(e => ({ id: `b_${e}`, curve: { ...edges.get(e)!.curve, id: `${id}_b_${e}`.replace(/[^A-Za-z0-9_-]/g, '_') }, vertices: [`b_${edges.get(e)!.vertices[0]}`, `b_${edges.get(e)!.vertices[1]}`] as [string, string] })),
-      ...usedEdges.map(e => ({ id: `t_${e}`, curve: moveCurve(edges.get(e)!.curve, `${id}_t_${e}`.replace(/[^A-Za-z0-9_-]/g, '_')), vertices: [`t_${edges.get(e)!.vertices[0]}`, `t_${edges.get(e)!.vertices[1]}`] as [string, string] })),
-      ...usedVerts.map(v => ({ id: `l_${v}`, curve: { kind: 'curve' as const, id: `${id}_l_${v}`.replace(/[^A-Za-z0-9_-]/g, '_'), degree: 1, knots: [0, 0, 1, 1], controlPoints: [vertices.get(v)!.point, move(vertices.get(v)!.point)], weights: [1, 1] }, vertices: [`b_${v}`, `t_${v}`] as [string, string] }))],
+    vertices: [...usedVerts.map(v => ({ id: `b_${v}`, point: vertices.get(v)!.point })), ...usedVerts.map(v => ({ id: `t_${v}`, point: topVert.get(v)! }))],
+    edges: [
+      ...usedEdges.map(e => ({ id: `b_${e}`, curve: { ...edges.get(e)!.curve, id: `${id}_b_${e}`.replace(/[^A-Za-z0-9_-]/g, '_') }, vertices: [`b_${edges.get(e)!.vertices[0]}`, `b_${edges.get(e)!.vertices[1]}`] as [string, string] })),
+      ...usedEdges.map(e => ({ id: `t_${e}`, curve: topCurveOf.get(e)!, vertices: [`t_${edges.get(e)!.vertices[0]}`, `t_${edges.get(e)!.vertices[1]}`] as [string, string] })),
+      ...usedVerts.map(v => ({ id: `l_${v}`, curve: { kind: 'curve' as const, id: `${id}_l_${v}`.replace(/[^A-Za-z0-9_-]/g, '_'), degree: 1, knots: [0, 0, 1, 1], controlPoints: [vertices.get(v)!.point, topVert.get(v)!], weights: [1, 1] }, vertices: [`b_${v}`, `t_${v}`] as [string, string] })),
+    ],
     bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: [
       { id: `${id}_base`, surface: S, sense: (f.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed', loops: faceLoops('b_', true) },
-      { id: `${id}_top`, name: `${f.name}.ext`, surface: top, sense: f.sense, loops: faceLoops('t_', false) },
+      { id: `${id}_top`, name: `${f.name}.ext`, surface: top, sense: 'forward', loops: faceLoops('t_', false) },
       ...sides,
     ] }] }],
   });
