@@ -106,3 +106,4 @@ export {
 export * from './bom/ecoDiff';
 export * from './assembly/hingeCable';
 export * from './assembly/batchFasteners';
+export * from './io/stepNamedUcs';

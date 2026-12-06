@@ -8,6 +8,10 @@ import {
   type StepFlatnessPmiRecord,
   type StepPmiInspectionReport,
 } from './step-pmi.js';
+import {
+  readNamedCoordinateSystemsFromData,
+  type StepNamedCoordinateSystemReport,
+} from './step-ucs.js';
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 // STEP (ISO 10303-21) import of B-rep solids into the shared B-rep, where every face is a bounded
 // NURBS patch without seams and every edge has two vertices.
@@ -1093,6 +1097,11 @@ export function inspectStepPresentationLosses(source: string): StepPresentationL
 /** Independently inspects ISO 10303-242 FLATNESS_TOLERANCE entities and face links via Part 21 parsing. */
 export function inspectStepFlatnessPmi(source: string): StepPmiInspectionReport {
   return readFlatnessPmiFromData(parseData(source), extractStepSchema(source));
+}
+
+/** Independently inspects semantic named coordinate systems (UCS) from CONSTRUCTIVE_GEOMETRY_REPRESENTATION entities (#205). */
+export function inspectStepNamedCoordinateSystems(source: string): StepNamedCoordinateSystemReport {
+  return readNamedCoordinateSystemsFromData(parseData(source));
 }
 
 /** Independently verifies expected AP242 flatness tolerances and face bindings against parsed Part 21 entities. */
