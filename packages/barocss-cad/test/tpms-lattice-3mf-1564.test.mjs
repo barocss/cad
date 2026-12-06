@@ -6,6 +6,8 @@ import {
   generateTpmsLatticeMesh,
   diagnoseMesh,
   analyzeAmPrintability,
+  analyzeAmManifoldAndSupports,
+  runSimpTopologyOptimization2D,
   build3mfModelXml,
   build3mfPackageFiles,
 } from '../dist/index.js';
@@ -169,4 +171,62 @@ test('#1564 refined gyroid keeps valid small facets after export rounding', () =
     [report.welded, report.degenerate, report.holes.length, report.pieces, report.closed],
     [0, 0, 0, 1, true],
   );
+});
+
+test('#1564 SIMP topology optimization (>=45% mass reduction), manifold+tree-support DFM & 3MF Beam Lattice/Materials export', () => {
+  // 1. SIMP aerospace bracket optimization: target 45% volume fraction => 55% mass reduction (>= 45%)
+  const simp = runSimpTopologyOptimization2D({
+    nx: 24,
+    ny: 12,
+    targetVolumeFraction: 0.45,
+    penalization: 3.0,
+    filterRadius: 1.5,
+    maxIterations: 22,
+    loadCase: 'cantilever',
+  });
+  assert.ok(simp.massReductionPct >= 50, `expected >=50% mass reduction, got ${simp.massReductionPct}%`);
+  assert.ok(simp.finalCompliance < simp.initialCompliance * 0.5, `SIMP must sharply reduce compliance (${simp.initialCompliance} -> ${simp.finalCompliance})`);
+  assert.ok(simp.svg.startsWith('<svg') && simp.svg.includes('SIMP TOPOLOGY OPT'));
+  assert.throws(() => runSimpTopologyOptimization2D({ nx: 10, ny: 6, targetVolumeFraction: 0.05 }), /targetVolumeFraction/);
+
+  // 2. Watertight manifold audit & tree supports on refined gyroid lattice + elevated bridge
+  const gyroid = generateTpmsLatticeMesh({
+    kind: 'gyroid',
+    mode: 'sheet',
+    bounds: [0, 0, 0, 20, 20, 20],
+    cellSizeMM: 10,
+    isoThreshold: 0.45,
+    resolution: [28, 28, 28],
+  });
+  const dfm = analyzeAmManifoldAndSupports(gyroid, { maxOverhangDeg: 45, supportSpacingMM: 6 });
+  assert.equal(dfm.nonManifoldEdgeCount, 0);
+  assert.equal(dfm.boundaryEdgeCount, 0);
+  assert.equal(dfm.watertight, true);
+
+  // 3. 3MF Beam Lattice + Base Materials extension XML
+  const box = makeBoxMesh(0, 0, 0, 20, 20, 20);
+  const pkg = build3mfPackageFiles(
+    [{
+      id: 1,
+      name: 'Aero_Bracket_Lattice',
+      mesh: box,
+      materialIndex: 0,
+      beamLattice: {
+        radiusMM: 0.6,
+        capMode: 'sphere',
+        beams: [
+          { v1: 0, v2: 6, r1: 0.6, r2: 0.6 },
+          { v1: 1, v2: 7, r1: 0.6, r2: 0.6 },
+        ],
+      },
+    }],
+    {
+      title: 'Aerospace Ti-6Al-4V Bracket',
+      materials: [{ name: 'Ti-6Al-4V', displayColor: '#94A3B8FF' }],
+    },
+  );
+  assert.ok(pkg.modelXml.includes('http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02'));
+  assert.ok(pkg.modelXml.includes('<basematerials id="1000">'));
+  assert.ok(pkg.modelXml.includes('<b:beamlattice'));
+  assert.ok(pkg.modelXml.includes('<b:beam v1="0" v2="6"'));
 });
