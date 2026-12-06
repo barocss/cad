@@ -34,6 +34,7 @@ import {
 import { buildKicadPcbOverlayDrawings } from './viewport/pcbOverlay';
 import { ViewportErrorBoundary } from './viewport/ViewportErrorBoundary';
 import { buildConstructionPlaneVisuals } from './viewport/constructionPlanes';
+import { useMcpLiveBridge } from './app/useMcpLiveBridge';
 import { viewportRecoveryToast, type ViewportRecoveryNotice } from './viewport/viewportRecovery';
 
 const EMPTY_PROFILES: never[] = [];
@@ -106,6 +107,7 @@ function StudioShell() {
     reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies,
     chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt, toast, recovery, recoveryActions, workerFailure,
   } = c;
+  useMcpLiveBridge(open, setToast);
 
   const variantExplorer = useVariantExplorer({
     doc,
