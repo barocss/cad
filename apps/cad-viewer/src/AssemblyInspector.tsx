@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Viewer } from '@barocss/viewer';
 import { Button } from './components/ui/button';
@@ -12,7 +12,7 @@ export type AssemblyPoint = Pick<ReturnType<Viewer['queryAssemblyInstancePoint']
   'instanceId' | 'assemblyId' | 'assemblyRevision' | 'reference' | 'worldMatrix' | 'query'
   | 'originalLocalPointMM' | 'assemblyPointMM'>;
 
-export function AssemblyInspector({ inspection, onInspect, onSetPoint }: {
+export const AssemblyInspector = memo(function AssemblyInspector({ inspection, onInspect, onSetPoint }: {
   inspection: AssemblyInspection; onInspect: (query: AssemblyPointQuery) => void;
   onSetPoint: (endpoint: 'a' | 'b') => void;
 }) {
@@ -61,9 +61,9 @@ export function AssemblyInspector({ inspection, onInspect, onSetPoint }: {
         </dl></div>)}
     </div>}
   </section>;
-}
+});
 
-export function AssemblyPoints({ points, distance, error, onClear }: {
+export const AssemblyPoints = memo(function AssemblyPoints({ points, distance, error, onClear }: {
   points: (AssemblyPoint | null)[]; distance: number | null; error: string; onClear: () => void;
 }) {
   if (!points.some(Boolean)) return null;
@@ -93,4 +93,4 @@ export function AssemblyPoints({ points, distance, error, onClear }: {
     </div>
     {error && <p className="distance-error" role="alert">{error}</p>}
   </section>;
-}
+});

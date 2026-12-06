@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import {
   CadDrawing,
   CadViewport,
@@ -38,7 +38,7 @@ function detectMissingWebGpu(): string | null {
   return null;
 }
 
-export function ReviewViewport({
+export const ReviewViewport = memo(function ReviewViewport({
   displayMeshes,
   projectionItems,
   label,
@@ -182,4 +182,4 @@ export function ReviewViewport({
       onError={handleViewportError}
     />
   );
-}
+});

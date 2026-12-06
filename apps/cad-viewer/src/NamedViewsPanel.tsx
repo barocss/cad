@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -50,7 +50,7 @@ function SavedViewRow({ name, disabled, onRestore, onRename, onDelete, register,
   </li>;
 }
 
-export function NamedViewsPanel({ names, disabled, measurementActive, error, onSave, onRestore, onRename, onDelete }: {
+export const NamedViewsPanel = memo(function NamedViewsPanel({ names, disabled, measurementActive, error, onSave, onRestore, onRename, onDelete }: {
   names: string[]; disabled: boolean; measurementActive: boolean; error: string;
   onSave: (name: string) => Promise<boolean>; onRestore: (name: string) => void;
   onRename: (name: string, nextName: string) => Promise<boolean>; onDelete: (name: string) => Promise<boolean>;
@@ -105,4 +105,4 @@ export function NamedViewsPanel({ names, disabled, measurementActive, error, onS
       onRestore={() => onRestore(value)} onRename={next => onRename(value, next)} onDelete={() => { void remove(value); }} />)}</ul>}
     {error && <p id="named-view-error" className="lighting-error" role="alert">{error}</p>}
   </section>;
-}
+});

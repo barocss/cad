@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CadDrawing,
   type CadDrawingEdgeHit,
@@ -44,7 +44,7 @@ export interface DrawingPreviewPanelProps {
   readonly selectedEntityId?: string | null;
 }
 
-export function DrawingPreviewPanel({
+export const DrawingPreviewPanel = memo(function DrawingPreviewPanel({
   state,
   disabled,
   label,
@@ -286,4 +286,4 @@ export function DrawingPreviewPanel({
       </Button>
     </section>
   );
-}
+});
