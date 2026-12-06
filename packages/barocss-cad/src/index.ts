@@ -1587,10 +1587,18 @@ export {
 export {
   buildBatchFastenerPreview,
   selectApprovedFastenerPlacements,
+  buildTwoPlateBatchFastenerPreview,
+  selectApprovedTwoPlateFasteners,
   type AssemblyHoleCandidate,
   type FastenerCandidateStatus,
   type BatchFastenerProposalRow,
   type BatchFastenerPreview,
+  type FastenerVec3,
+  type PlateThroughHole,
+  type TwoPlateFastenerScope,
+  type TwoPlateFastenerStatus,
+  type TwoPlateFastenerRow,
+  type TwoPlateBatchFastenerPreview,
 } from './document/batch-fastener-preview.js';
 
 export {
