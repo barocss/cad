@@ -74,3 +74,4 @@ export * from './app/directModelingStress';
 export * from './app/structuralFeaStress';
 export * from './app/associativeDrawingStress';
 export * from './app/sheetMetalNestingStress';
+export * from './app/multiplayerCollabStress';

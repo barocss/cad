@@ -25,6 +25,8 @@ export interface CrdtFeatureOp {
   readonly orderKey: number;
   readonly deleted: boolean;
   readonly clock: HlcTimestamp;
+  /** Optional per-parameter HLC timestamps enabling field-level concurrent merge on the same feature. */
+  readonly paramClocks?: Readonly<Record<string, HlcTimestamp>>;
 }
 
 export interface GeometryRegionSummary {
@@ -74,6 +76,7 @@ export class FeatureGraphCrdt {
   private wallMs = 0;
   private logical = 0;
   private readonly entries = new Map<string, CrdtFeatureEntry>();
+  private readonly entryParamClocks = new Map<string, Record<string, HlcTimestamp>>();
 
   constructor(peerId: string) {
     this.peerId = peerId;
@@ -96,13 +99,48 @@ export class FeatureGraphCrdt {
     orderKey: number,
     nowMs = Date.now(),
   ): CrdtFeatureOp {
+    const clock = this.tick(nowMs);
+    const paramClocks: Record<string, HlcTimestamp> = {};
+    for (const k of Object.keys(params)) paramClocks[k] = { ...clock };
     const op: CrdtFeatureOp = {
       featureId,
       kind,
       params: { ...params },
       orderKey,
       deleted: false,
-      clock: this.tick(nowMs),
+      clock,
+      paramClocks,
+    };
+    this.applyOp(op);
+    return op;
+  }
+
+  /**
+   * Fine-grained field-level CRDT update on a single parameter of an existing feature so concurrent
+   * edits to distinct parameters of the same feature (e.g. width vs depth) merge without lost updates.
+   */
+  updateFeatureParam(
+    featureId: string,
+    paramKey: string,
+    value: number | string | boolean,
+    nowMs = Date.now(),
+  ): CrdtFeatureOp {
+    const existing = this.entries.get(featureId);
+    const clock = this.tick(nowMs);
+    const prevClocks = this.entryParamClocks.get(featureId) ?? {};
+    const nextParams = { ...(existing?.params ?? {}), [paramKey]: value };
+    const nextParamClocks: Record<string, HlcTimestamp> = {
+      ...prevClocks,
+      [paramKey]: { ...clock },
+    };
+    const op: CrdtFeatureOp = {
+      featureId,
+      kind: existing?.kind ?? 'unknown',
+      params: nextParams,
+      orderKey: existing?.orderKey ?? 0,
+      deleted: false,
+      clock,
+      paramClocks: nextParamClocks,
     };
     this.applyOp(op);
     return op;
@@ -117,6 +155,7 @@ export class FeatureGraphCrdt {
       orderKey: existing?.orderKey ?? 0,
       deleted: true,
       clock: this.tick(nowMs),
+      paramClocks: { ...(this.entryParamClocks.get(featureId) ?? {}) },
     };
     this.applyOp(op);
     return op;
@@ -130,15 +169,51 @@ export class FeatureGraphCrdt {
       this.logical = op.clock.logical + 1;
     }
     const prev = this.entries.get(op.featureId);
-    if (prev && compareHlc(prev.clock, op.clock) >= 0) return false;
+    const prevPClocks = this.entryParamClocks.get(op.featureId) ?? {};
+    const incomingPClocks: Record<string, HlcTimestamp> = {};
+    for (const k of Object.keys(op.params)) {
+      incomingPClocks[k] = op.paramClocks?.[k] ? { ...op.paramClocks[k] } : { ...op.clock };
+    }
+
+    if (!prev) {
+      this.entries.set(op.featureId, {
+        id: op.featureId,
+        kind: op.kind,
+        params: { ...op.params },
+        orderKey: op.orderKey,
+        deleted: op.deleted,
+        clock: { ...op.clock },
+      });
+      this.entryParamClocks.set(op.featureId, incomingPClocks);
+      return true;
+    }
+
+    const opNewerFeature = compareHlc(op.clock, prev.clock) > 0;
+    const mergedParams: Record<string, number | string | boolean> = { ...prev.params };
+    const mergedClocks: Record<string, HlcTimestamp> = { ...prevPClocks };
+    let paramChanged = false;
+
+    for (const [k, val] of Object.entries(op.params)) {
+      const incClock = incomingPClocks[k];
+      const curClock = mergedClocks[k] ?? prev.clock;
+      if (!(k in mergedParams) || compareHlc(incClock, curClock) > 0) {
+        mergedParams[k] = val;
+        mergedClocks[k] = { ...incClock };
+        paramChanged = true;
+      }
+    }
+
+    if (!opNewerFeature && !paramChanged) return false;
+
     this.entries.set(op.featureId, {
       id: op.featureId,
-      kind: op.kind,
-      params: { ...op.params },
-      orderKey: op.orderKey,
-      deleted: op.deleted,
-      clock: { ...op.clock },
+      kind: opNewerFeature ? op.kind : prev.kind,
+      params: mergedParams,
+      orderKey: opNewerFeature ? op.orderKey : prev.orderKey,
+      deleted: opNewerFeature ? op.deleted : prev.deleted,
+      clock: opNewerFeature ? { ...op.clock } : prev.clock,
     });
+    this.entryParamClocks.set(op.featureId, mergedClocks);
     return true;
   }
 
@@ -158,6 +233,7 @@ export class FeatureGraphCrdt {
       orderKey: e.orderKey,
       deleted: e.deleted,
       clock: { ...e.clock },
+      paramClocks: { ...(this.entryParamClocks.get(e.id) ?? {}) },
     }));
   }
 
@@ -165,6 +241,25 @@ export class FeatureGraphCrdt {
     return [...this.entries.values()]
       .filter(e => !e.deleted)
       .sort((a, b) => a.orderKey - b.orderKey || (a.id < b.id ? -1 : 1));
+  }
+
+  /** Deterministic canonical state digest (FNV-1a 64-bit hex) across active features & params. */
+  stateDigest(): string {
+    const canonical = this.getActiveFeatures().map(f => ({
+      id: f.id,
+      kind: f.kind,
+      orderKey: f.orderKey,
+      params: Object.fromEntries(Object.entries(f.params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    }));
+    const text = JSON.stringify(canonical);
+    let h = 0xcbf29ce484222325n;
+    const prime = 0x100000001b3n;
+    const mask = 0xffffffffffffffffn;
+    for (let i = 0; i < text.length; i++) {
+      h ^= BigInt(text.charCodeAt(i));
+      h = (h * prime) & mask;
+    }
+    return h.toString(16).padStart(16, '0');
   }
 }
 
