@@ -24,6 +24,7 @@ import { MatePanel } from '../../ui/MatePanel';
 import { InterferenceInspector } from '../../ui/MeasurementInspector';
 import { MidpointSketchReview } from '../../ui/MidpointSketchReview';
 import { NamedSectionViews } from '../../ui/NamedSectionViews';
+import { RigidBlockPanel } from '../../ui/RigidBlockPanel';
 import { ReferenceCanvasPanel } from '../../ui/ReferenceCanvasPanel';
 import { RebuildPanel } from '../../ui/RebuildPanel';
 import { SelectedInstancesPanel } from '../../ui/SelectedInstancesPanel';
@@ -589,6 +590,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             })()}
             {edgeInspection.panel}
             {edgeInspection.combControls}
+            <RigidBlockPanel doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}

@@ -196,8 +196,15 @@ export interface CellGridNode {
   maxCells?: number;
 }
 
-import type { EquationCurveCloseMode, EquationCurveRangeUnit } from '@barocss/cad';
-export type { EquationCurveCloseMode, EquationCurveRangeUnit };
+import type { EquationCurveCloseMode, EquationCurveRangeUnit, RigidSketchBlock } from '@barocss/cad';
+export type { EquationCurveCloseMode, EquationCurveRangeUnit, RigidSketchBlock };
+
+/** Persisted rigid sketch block binding a subset of circles inside a sketch outline (#1533). */
+export interface RigidSketchBlockRecord {
+  readonly block: RigidSketchBlock;
+  readonly circleIndices: readonly number[];
+  readonly circleIds: readonly string[];
+}
 
 /** A sheet's K (R12.4, D120): one K-factor, or a bend table (the shop's, loaded from a file) giving each bend's. */
 export type SheetK = { kFactor: number; bendTable?: undefined } | { bendTable: BendTable; kFactor?: undefined };
@@ -218,6 +225,8 @@ export interface SketchOutline {
   references?: SketchReferenceDimension[];
   /** Circles dimensioned from the outline (they are also the profile's holes or regions). */
   circles?: { c: [number, number]; r: number }[];
+  /** Persisted rigid sketch blocks moving grouped holes as one proper SE(2) rigid unit (#1533). */
+  rigidBlocks?: RigidSketchBlockRecord[];
   /** 1D linear circle patterns derived from attached seed circles (#223). */
   patterns?: SketchLinearPattern[];
   /** Monotonic pattern ID counter so deleted pattern IDs are never reused. */
