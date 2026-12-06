@@ -34,7 +34,6 @@ const ManufactureWorkspacePanel = lazy(() => import('../../ui/ManufactureWorkspa
 const SimulateWorkspacePanel = lazy(() => import('../../ui/SimulateWorkspacePanel').then(m => ({ default: m.SimulateWorkspacePanel })));
 const MatePanel = lazy(() => import('../../ui/MatePanel').then(m => ({ default: m.MatePanel })));
 const MidpointSketchReview = lazy(() => import('../../ui/MidpointSketchReview').then(m => ({ default: m.MidpointSketchReview })));
-const VerificationLabsDrawer = lazy(() => import('../../ui/VerificationLabsDrawer').then(m => ({ default: m.VerificationLabsDrawer })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
 const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
@@ -617,7 +616,6 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             })()}
             {edgeInspection.panel}
             {edgeInspection.combControls}
-            <VerificationLabsDrawer doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}

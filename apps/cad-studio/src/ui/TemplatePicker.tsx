@@ -22,7 +22,7 @@ interface TemplatePickerProps {
   inOverflow?: boolean;
   doc: StudioDoc;
   state: { templatesOpen: boolean; setTemplatesOpen: Dispatch<SetStateAction<boolean>>; templateName: string; setTemplateName: Dispatch<SetStateAction<string>> };
-  onTemplate(doc: StudioDoc, focus: HTMLElement | null): void;
+  onTemplate(doc: StudioDoc, focus: HTMLElement | null, title?: string): void;
   open(file: File): Promise<void>;
   onNotice(notice: FriendlyError): void;
 }
@@ -50,7 +50,7 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
 
   const openLazyTemplate = (entry: StudioTemplateEntry) => {
     const built = finalizeTemplateDoc(entry.doc());
-    onTemplate(built, originFocus.current);
+    onTemplate(built, originFocus.current, entry.name);
     setTemplatesOpen(false);
   };
 
@@ -114,7 +114,7 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
                 role="menuitem"
                 aria-label={`New from ${t.name}`}
                 onClick={() => {
-                  onTemplate(finalizeTemplateDoc(t.doc), originFocus.current);
+                  onTemplate(finalizeTemplateDoc(t.doc), originFocus.current, t.name);
                   setTemplatesOpen(false);
                 }}
               >

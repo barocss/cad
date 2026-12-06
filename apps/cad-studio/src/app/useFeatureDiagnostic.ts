@@ -38,6 +38,21 @@ interface CapturedHudError {
   readonly owner: Active;
 }
 
+export function awaitingSelectionHint(commandId: string, selection: Selection): string | null {
+  const hasAny = selection.edges.length > 0 || selection.faces.length > 0 || selection.bodies.length > 0;
+  if (hasAny) return null;
+  if (commandId === 'fillet' || commandId === 'face-fillet' || commandId === 'full-round-fillet') {
+    return 'Select one or more edges or a face in the 3D viewport to fillet.';
+  }
+  if (commandId === 'chamfer') {
+    return 'Select one or more edges or a face in the 3D viewport to chamfer.';
+  }
+  if (commandId === 'shell') {
+    return 'Select one or more open faces on the solid to shell.';
+  }
+  return null;
+}
+
 export function useFeatureDiagnostic({
   activeStore,
   doc,
@@ -85,6 +100,7 @@ export function useFeatureDiagnostic({
 
   const inlineDiagnostic = useMemo<ResolvedFeatureDiagnostic | null>(() => {
     if (!hudError) return null;
+    if (awaitingSelectionHint(hudError.commandId, hudError.selection)) return null;
     return resolveFeatureDiagnostic({
       error: hudError.error,
       bodies,
