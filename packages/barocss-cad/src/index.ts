@@ -1421,12 +1421,22 @@ export {
   checkPcbEnclosureClearance,
   analyzePcbThermalPath,
   routeWireHarness3D,
+  computeEcadMcadSyncDiff,
+  routeMultiBranchHarness3D,
+  generateHarnessNailboardSvg,
   type PcbComponentBox,
   type EnclosureKeepoutBox,
   type EcadClearanceFinding,
   type ThermalViaPathResult,
   type WireHarnessSpec,
   type RoutedWireHarness,
+  type BoardHoleSpec,
+  type EcadMcadBoardState,
+  type EcadMcadSyncChange,
+  type EcadMcadSyncReport,
+  type HarnessBranchSpec,
+  type RoutedHarnessBranch,
+  type MultiBranchHarnessReport,
 } from './analysis/ecad-mcad-harness.js';
 
 export {
