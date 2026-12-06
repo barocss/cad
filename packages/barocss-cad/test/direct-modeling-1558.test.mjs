@@ -6,12 +6,15 @@ import {
   evaluateCadPart,
   booleanAnalytic,
   finishBrepEdges,
+  exportStep,
+  importStep,
   brepMassProperties,
   checkBrep,
   recognizeDirectFeatures,
   deleteFacesAndHeal,
   resizeCylindricalFeature,
   directMoveFaces,
+  directMoveFacesWithAutoReblend,
 } from '../dist/index.js';
 
 function makeBox(id, x0, y0, x1, y1, z0, z1) {
@@ -191,4 +194,90 @@ test('#1558 refuses a bore that jumps completely outside its supporting face', (
   assert.throws(() => move(25.1), /invalid solid|outside/);
   assert.throws(() => move(36), /inner loop.*outside/);
   assert.equal(recognizeDirectFeatures(model).features.find(f => f.kind === 'through-hole').origin[0], 30);
+});
+
+test('#1558 nameless STEP bracket: G1+G2 fillet & filleted pocket recognition, pocket wall move, and G1/G2 auto-reblend', () => {
+  // Complex bracket: 100x60x24 block + 56x36x12 blind pocket + 2 through-holes + outer G1 fillet + outer G2 NURBS fillet + concave pocket floor fillet
+  const base = makeBox('blk', 0, 0, 100, 60, 0, 24);
+  const pkt = makeBox('pkt', 22, 12, 78, 48, 12, 26);
+  const h1 = makeCylinder('h1', 11, 30, 4.5, -2, 26);
+  const h2 = makeCylinder('h2', 89, 30, 4.5, -2, 26);
+  let part = booleanAnalytic(base, pkt, 'difference', { id: 'p1' });
+  part = booleanAnalytic(part, h1, 'difference', { id: 'p2' });
+  part = booleanAnalytic(part, h2, 'difference', { id: 'p3' });
+
+  const eG1 = part.edges.find(e => (e.name ?? '').includes('blk.side0|blk.top')).name;
+  const eG2 = part.edges.find(e => (e.name ?? '').includes('blk.side2|blk.top')).name;
+  const ePktFloor = part.edges.find(e => (e.name ?? '').includes('pkt.bottom') && (e.name ?? '').includes('pkt.side0')).name;
+
+  part = finishBrepEdges(part, [eG1], 3, 'fillet', 'fg1');
+  part = finishBrepEdges(part, [eG2], 3, 'fillet', 'fg2', { shape: { kind: 'g2', tension: 0.5 } });
+  part = finishBrepEdges(part, [ePktFloor], 2.5, 'fillet', 'fpkt');
+
+  // Round-trip through STEP AP214 and strip all face/edge names to guarantee zero history dependence
+  const stepText = exportStep(part, { name: 'history_free_bracket' });
+  const rawImported = importStep(stepText);
+  const imported = {
+    ...rawImported,
+    faces: rawImported.faces.map(f => ({ ...f, name: undefined })),
+    edges: rawImported.edges.map(e => ({ ...e, name: undefined })),
+  };
+  assert.equal(checkBrep(imported, { strict: true }).valid, true);
+
+  // 1. AAG Recognition finds both G1 & G2 fillets, filleted pocket, and 2 through-holes
+  const rec0 = recognizeDirectFeatures(imported);
+  assert.equal(rec0.counts.throughHoles, 2);
+  assert.equal(rec0.counts.fillets, 3);
+  assert.equal(rec0.counts.pockets, 1);
+
+  const g2Fillet = rec0.features.find(f => f.kind === 'fillet' && f.continuity === 'G2');
+  assert.ok(g2Fillet && g2Fillet.faceNames.length >= 2, 'G2 fillet must be recognized as multi-patch NURBS strip');
+  assert.ok(Math.abs(g2Fillet.radiusMM - 3.0) < 0.05, `G2 radius expected ~3.0, got ${g2Fillet.radiusMM}`);
+
+  const pktFillet = rec0.features.find(f => f.kind === 'fillet' && f.convexity === 'concave');
+  const pocketFeat = rec0.features.find(f => f.kind === 'pocket');
+  assert.ok(pktFillet && pocketFeat);
+
+  // 2. Unblend -> Move Pocket Vertical Wall (-4 mm outward, widening pocket by 4 mm: ΔV = -56 * 12 * 4 = -2688 mm³) -> Auto-Reblend (G1)
+  const pocketFloorName = pocketFeat.faceNames[0];
+  const pocketWallName = pktFillet.supportFaceNames.find(n => n !== pocketFloorName);
+  assert.ok(pocketWallName, 'must identify vertical pocket wall from concave floor fillet');
+
+  const wallRes = directMoveFacesWithAutoReblend(
+    imported,
+    { faces: [pocketWallName], mode: 'offset', distanceMM: -4 },
+    { id: 'step_pkt_wall_move' },
+  );
+  assert.equal(wallRes.operation, 'move-face-auto-reblend');
+  assert.equal(wallRes.sharpIntermediateCheck.valid, true);
+  assert.equal(wallRes.movedSharpCheck.valid, true);
+  assert.equal(wallRes.check.valid, true, wallRes.check.issues.join('\n'));
+  assert.equal(wallRes.unblendedBlends.length, 1);
+  assert.deepEqual(wallRes.restoredContinuities, ['G1']);
+  assert.ok(Math.abs(wallRes.volumeDeltaMM3 - (-2688)) < 1.0, `expected pocket wall ΔV=-2688 mm³, got ${wallRes.volumeDeltaMM3}`);
+
+  // 3. Unblend -> Move Top Face (+4 mm thicker, touching BOTH outer G1 & 6-patch G2 fillets!) -> Auto-Reblend (G1 + G2)
+  const topFaceName = pocketFeat.supportFaceNames[0];
+  const topRes = directMoveFacesWithAutoReblend(
+    wallRes.brep,
+    { faces: [topFaceName], mode: 'offset', distanceMM: 4 },
+    { id: 'step_top_g1_g2_move' },
+  );
+  assert.equal(topRes.sharpIntermediateCheck.valid, true);
+  assert.equal(topRes.movedSharpCheck.valid, true);
+  assert.equal(topRes.check.valid, true, topRes.check.issues.join('\n'));
+  assert.equal(topRes.unblendedBlends.length, 2);
+  assert.ok(topRes.restoredContinuities.includes('G1') && topRes.restoredContinuities.includes('G2'));
+
+  const recFinal = recognizeDirectFeatures(topRes.brep);
+  assert.equal(recFinal.counts.fillets, 3);
+  assert.equal(recFinal.counts.pockets, 1);
+  assert.equal(recFinal.counts.throughHoles, 2);
+  assert.ok(recFinal.features.some(f => f.kind === 'fillet' && f.continuity === 'G2' && Math.abs(f.radiusMM - 3) < 0.05));
+
+  // 4. Negative controls: invalid G2 tension rejected
+  assert.throws(
+    () => directMoveFacesWithAutoReblend(imported, { faces: [pocketWallName], mode: 'offset', distanceMM: -2 }, { g2Tension: 1.5 }),
+    /g2Tension/,
+  );
 });
