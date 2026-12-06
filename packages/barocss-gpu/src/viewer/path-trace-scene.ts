@@ -57,14 +57,19 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
 /** Convert each image to identical atlas dimensions, preserving its declared colour space. */
 export function traceMapPixels(map: ImageTexture, width: number, height: number): Uint8Array {
   const source = map.source;
-  const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = map.options.filter !== 'nearest';
-  if ('data' in source) {
-    const original = new OffscreenCanvas(source.width, source.height), c = original.getContext('2d')!;
-    c.putImageData(new ImageData(new Uint8ClampedArray(source.data), source.width, source.height), 0, 0);
-    ctx.drawImage(original, 0, 0, width, height);
-  } else ctx.drawImage(source, 0, 0, width, height);
-  const bytes = new Uint8Array(ctx.getImageData(0, 0, width, height).data);
+  let bytes: Uint8Array;
+  if ('data' in source && width === source.width && height === source.height) {
+    bytes = Uint8Array.from(source.data);
+  } else {
+    const canvas = new OffscreenCanvas(width, height), ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = map.options.filter !== 'nearest';
+    if ('data' in source) {
+      const original = new OffscreenCanvas(source.width, source.height), c = original.getContext('2d')!;
+      c.putImageData(new ImageData(new Uint8ClampedArray(source.data), source.width, source.height), 0, 0);
+      ctx.drawImage(original, 0, 0, width, height);
+    } else ctx.drawImage(source, 0, 0, width, height);
+    bytes = new Uint8Array(ctx.getImageData(0, 0, width, height).data);
+  }
   if (!map.options.srgb) for (let i = 0; i < bytes.length; i++) if (i % 4 !== 3) { const v = bytes[i] / 255; bytes[i] = Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)); }
   return bytes;
 }

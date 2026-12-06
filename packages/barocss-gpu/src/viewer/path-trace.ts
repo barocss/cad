@@ -1,14 +1,31 @@
 // Offscreen progressive compute rendering. A session owns an immutable scene/camera snapshot and its GPU resources.
 import { BufferUsage, MapMode, TextureUsage, type BindGroup, type Buffer, type Device, type Pipeline, type Texture } from './gpu.js';
-import { Camera } from './camera.js';
+import { Camera, type CameraState } from './camera.js';
 import { linear, packOutput, parseColor, type Background, type Environment, type Light } from './lights.js';
 import { normalize } from './math.js';
 import { ImageTexture, type Mesh } from './scene.js';
 import { traceLights } from './path-trace-lights.js';
-import { buildEnvImportanceCdf, packEnvCdfBuffer } from './path-trace-env.js';
+import { packEnvCdfBuffer } from './path-trace-env.js';
+import {
+  EnvImportanceCdfCache,
+  TEMPORAL_REPROJECTION_WGSL,
+} from './path-trace-temporal.js';
 import { traceDataMapPixels, traceMapPixels, traceScene, traceSize } from './path-trace-scene.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
 import { ViewerError } from './viewer-error.js';
+
+const SHARED_ENV_CDF_CACHE = new EnvImportanceCdfCache(8);
+
+function fingerprintEnvPixels(rgba: Uint8Array, width: number, height: number): string {
+  const len = rgba.length;
+  let h = (2166136261 ^ width ^ (height << 16)) >>> 0;
+  const stride = Math.max(1, Math.floor(len / 256));
+  for (let i = 0; i < len; i += stride) {
+    h ^= rgba[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `env:${width}x${height}:${len}:${h.toString(16)}`;
+}
 
 export interface PathTraceOptions {
   /** Output backing pixels, independent of the interactive canvas. Defaults to that canvas's size. */
@@ -17,6 +34,20 @@ export interface PathTraceOptions {
   bounces?: number;
   /** Enable ISO 128 diagonal hatching on clipped section caps (default true). */
   hatchCaps?: boolean;
+  /** Enable interactive temporal reprojection compute pass + live `setCamera()` history blending (default false). */
+  temporalReprojection?: boolean;
+  /** Optional custom HDRI MIS CDF cache instance (defaults to a shared bounded LRU cache). */
+  envCdfCache?: EnvImportanceCdfCache;
+  /** Optional explicit cache key for the environment map CDF. */
+  envCacheKey?: string;
+}
+
+export interface PathTraceInteractiveStats {
+  readonly samples: number;
+  readonly cameraUpdates: number;
+  readonly temporalEnabled: boolean;
+  readonly temporalFrames: number;
+  readonly envCdfCacheHit: boolean;
 }
 /** Pixels and their completed accumulation count, fixed when the queued capture runs. */
 export interface PathTraceImage { width: number; height: number; samples: number; data: Uint8Array }
@@ -45,9 +76,26 @@ export class PathTraceSession {
   private blitPipelines = new Map<string, Pipeline>();
   private blitGroup: BindGroup | null = null;
   private block!: Float32Array;
+  private temporalEnabled = false;
+  private temporalPipeline: Pipeline | null = null;
+  private temporalGroup: BindGroup | null = null;
+  private temporalParams: Buffer | null = null;
+  private temporalFrames = 0;
+  private cameraUpdates = 0;
+  private envCdfCacheHit = false;
+  private activeCamera!: Camera;
   private constructor(private readonly device: Device, readonly width: number, readonly height: number, private readonly removed: (session: PathTraceSession) => void) {}
   get samples(): number { return this.count; }
   get running(): boolean { return this.active; }
+  interactiveStats(): PathTraceInteractiveStats {
+    return {
+      samples: this.count,
+      cameraUpdates: this.cameraUpdates,
+      temporalEnabled: this.temporalEnabled,
+      temporalFrames: this.temporalFrames,
+      envCdfCacheHit: this.envCdfCacheHit,
+    };
+  }
 
   /** @internal The viewer owns creation and disposes sessions on device loss or shutdown. */
   static async create(device: Device, snapshot: TraceSnapshot, options: PathTraceOptions, removed: (session: PathTraceSession) => void): Promise<PathTraceSession> {
@@ -78,18 +126,27 @@ export class PathTraceSession {
     device.pushErrorScope('validation');
     let scope = true;
     try {
+      const temporalEnabled = options.temporalReprojection === true;
+      session.temporalEnabled = temporalEnabled;
       const traceModule = device.createShaderModule({ code: pathTraceWGSL, label: 'path trace transport' });
       const atrousModule = device.createShaderModule({ code: pathTraceAtrousWGSL, label: 'path trace a-trous denoise' });
       const displayModule = device.createShaderModule({ code: pathTraceDisplayWGSL, label: 'path trace output' });
-      const diagnostics = await Promise.all([traceModule.getCompilationInfo(), atrousModule.getCompilationInfo(), displayModule.getCompilationInfo()]);
+      const temporalModule = temporalEnabled
+        ? device.createShaderModule({ code: TEMPORAL_REPROJECTION_WGSL, label: 'path trace temporal reprojection' })
+        : null;
+      const modules = temporalModule ? [traceModule, atrousModule, displayModule, temporalModule] : [traceModule, atrousModule, displayModule];
+      const diagnostics = await Promise.all(modules.map(m => m.getCompilationInfo()));
       const errors = diagnostics.flatMap(info => info.messages.filter(m => m.type === 'error').map(m => `${m.lineNum}: ${m.message}`));
       if (errors.length) throw new ViewerError('SHADER', errors.join('\n'));
-      const [trace, atrous, display] = await Promise.all([
+      const [trace, atrous, display, temporal] = await Promise.all([
         device.createComputePipelineAsync({ label: 'viewer path trace', layout: 'auto', compute: { module: traceModule, entryPoint: 'trace' } }),
         device.createComputePipelineAsync({ label: 'viewer path trace a-trous', layout: 'auto', compute: { module: atrousModule, entryPoint: 'denoise' } }),
         device.createComputePipelineAsync({ label: 'viewer path trace denoise/output', layout: 'auto', compute: { module: displayModule, entryPoint: 'display' } }),
+        temporalModule
+          ? device.createComputePipelineAsync({ label: 'viewer path trace temporal reprojection', layout: 'auto', compute: { module: temporalModule, entryPoint: 'reproject' } })
+          : Promise.resolve(null),
       ]);
-      session.tracePipeline = trace; session.atrousPipeline = atrous; session.displayPipeline = display;
+      session.tracePipeline = trace; session.atrousPipeline = atrous; session.displayPipeline = display; session.temporalPipeline = temporal;
       const storage = (data: ArrayBuffer | Float32Array | number, label: string, uniform = false) => {
         const size = typeof data === 'number' ? data : data.byteLength;
         if (size > device.limits.maxBufferSize || (!uniform && size > device.limits.maxStorageBufferBindingSize)) throw new ViewerError('SIZE_INVALID', 'Path tracing data exceeds the device buffer limit');
@@ -102,6 +159,7 @@ export class PathTraceSession {
       const accumulation = storage(width * height * 16, 'trace accumulation'), guides = storage(width * height * 16, 'trace guides');
       const denoiseA = storage(width * height * 16, 'trace denoise A'), denoiseB = storage(width * height * 16, 'trace denoise B');
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
+      session.activeCamera = camera;
       const basis = camera.basis(), aspect = width / height, half = camera.projection === 'perspective' ? Math.tan(camera.fovY * Math.PI / 360) : camera.halfHeight;
       const f = new Float32Array(64), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
@@ -109,9 +167,24 @@ export class PathTraceSession {
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, 0], 12);
       f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), 0], 20);
       u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, 0], 28); f.set([...normalize(camera.up), 0], 32);
-      const envCdf = envLayer > 0 ? buildEnvImportanceCdf(pixels[envLayer - 1], atlasWidth, atlasHeight) : null;
-      const envCdfBuffer = storage(packEnvCdfBuffer(envCdf), 'trace env importance CDF');
-      u.set([clipPlanes.length, hatchCaps ? 1 : 0, envCdf?.width ?? 0, envCdf?.height ?? 0], 36);
+      const envCdfCache = options.envCdfCache ?? SHARED_ENV_CDF_CACHE;
+      let envCdfWidth = 0;
+      let envCdfHeight = 0;
+      let envPacked: Float32Array;
+      if (envLayer > 0) {
+        const envPixels = pixels[envLayer - 1];
+        const cacheKey = options.envCacheKey ?? fingerprintEnvPixels(envPixels, atlasWidth, atlasHeight);
+        const hitsBefore = envCdfCache.stats().hits;
+        const cached = envCdfCache.getOrBuild(cacheKey, envPixels, atlasWidth, atlasHeight);
+        session.envCdfCacheHit = envCdfCache.stats().hits > hitsBefore;
+        envCdfWidth = cached.cdf.width;
+        envCdfHeight = cached.cdf.height;
+        envPacked = cached.packedBuffer;
+      } else {
+        envPacked = packEnvCdfBuffer(null);
+      }
+      const envCdfBuffer = storage(envPacked, 'trace env importance CDF');
+      u.set([clipPlanes.length, hatchCaps ? 1 : 0, envCdfWidth, envCdfHeight], 36);
       for (let i = 0; i < clipPlanes.length; i++) {
         const pl = clipPlanes[i];
         const n = normalize([pl.normal[0], pl.normal[1], pl.normal[2]]);
@@ -140,6 +213,28 @@ export class PathTraceSession {
         makeAtrousStep(2, denoiseA, denoiseB),
         makeAtrousStep(4, denoiseB, denoiseA),
       ];
+      if (temporalEnabled && temporal) {
+        const historyColor = storage(width * height * 16, 'trace temporal history color');
+        const historyGuide = storage(width * height * 16, 'trace temporal history guide');
+        const motionUv = storage(width * height * 8, 'trace temporal motion vectors');
+        const temporalOut = storage(width * height * 16, 'trace temporal output');
+        const tParamsBuf = new ArrayBuffer(32);
+        new Uint32Array(tParamsBuf, 0, 2).set([width, height]);
+        new Float32Array(tParamsBuf, 8, 6).set([0.1, 32, 0.05, 0.85, 1.5, 0]);
+        session.temporalParams = storage(tParamsBuf, 'trace temporal params', true);
+        session.temporalGroup = device.createBindGroup({
+          layout: temporal.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: accumulation } },
+            { binding: 1, resource: { buffer: guides } },
+            { binding: 2, resource: { buffer: motionUv } },
+            { binding: 3, resource: { buffer: historyColor } },
+            { binding: 4, resource: { buffer: historyGuide } },
+            { binding: 5, resource: { buffer: temporalOut } },
+            { binding: 6, resource: { buffer: session.temporalParams } },
+          ],
+        });
+      }
       session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC | TextureUsage.TEXTURE_BINDING });
       const output = storage(packOutput(env, [], 0, snapshot.background), 'trace tone/grading', true);
       const displayLayout = display.getBindGroupLayout(0);
@@ -163,12 +258,46 @@ export class PathTraceSession {
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
     const next = this.tail.then(() => { this.alive(); return work(); }); this.tail = next.catch(() => undefined); return next;
   }
+  /**
+   * Updates the active path-tracer camera without rebuilding BVH, textures, or pipelines.
+   * Resets progressive sample accumulation while retaining interactive temporal history.
+   */
+  setCamera(nextCamera: Camera | CameraState): Promise<void> {
+    return this.enqueue(async () => {
+      const cam = nextCamera instanceof Camera ? new Camera(nextCamera.state()) : new Camera(structuredClone(nextCamera));
+      if (nextCamera instanceof Camera) cam.near = nextCamera.near;
+      else cam.near = this.activeCamera.near;
+      this.activeCamera = cam;
+      const basis = cam.basis();
+      const aspect = this.width / this.height;
+      const half = cam.projection === 'perspective' ? Math.tan(cam.fovY * Math.PI / 360) : cam.halfHeight;
+      const origin = cam.projection === 'perspective' ? cam.position : cam.position.map((v, i) => v + basis.forward[i] * cam.near);
+      this.block.set([...origin, cam.projection === 'perspective' ? 1 : 0], 0);
+      this.block.set([...basis.right, half * aspect], 4);
+      this.block.set([...basis.up, half], 8);
+      this.block.set([...basis.forward, 0], 12);
+      this.block.set([...normalize(cam.up), 0], 32);
+      this.count = 0;
+      this.cameraUpdates++;
+      new Uint32Array(this.block.buffer)[26] = 0;
+      this.device.queue.writeBuffer(this.params, 0, this.block);
+    });
+  }
   private one(): Promise<number> {
     return this.enqueue(async () => {
       if (this.count >= 16777215) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing reached its f32 sample count limit');
+      const wgX = Math.ceil(this.width / 8), wgY = Math.ceil(this.height / 8);
       new Uint32Array(this.block.buffer)[26] = this.count; this.device.queue.writeBuffer(this.params, 0, this.block);
       const enc = this.device.createCommandEncoder(), pass = enc.beginComputePass({ label: 'progressive still sample' });
-      pass.setPipeline(this.tracePipeline); pass.setBindGroup(0, this.traceGroup); pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8)); pass.end();
+      pass.setPipeline(this.tracePipeline); pass.setBindGroup(0, this.traceGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
+      if (this.temporalEnabled && this.temporalPipeline && this.temporalGroup) {
+        const tPass = enc.beginComputePass({ label: 'temporal reprojection' });
+        tPass.setPipeline(this.temporalPipeline);
+        tPass.setBindGroup(0, this.temporalGroup);
+        tPass.dispatchWorkgroups(wgX, wgY);
+        tPass.end();
+        this.temporalFrames++;
+      }
       this.device.queue.submit([enc.finish()]); await this.device.queue.onSubmittedWorkDone(); this.alive(); return ++this.count;
     });
   }
