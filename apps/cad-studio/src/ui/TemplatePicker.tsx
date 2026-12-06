@@ -17,6 +17,7 @@ import {
   type StudioTemplateEntry,
 } from '../app/templates';
 import { ROBOT_SAMPLES, robotSampleFile } from '../app/samples';
+import { useExclusivePopover } from '../app/popoverBus';
 
 interface TemplatePickerProps {
   inOverflow?: boolean;
@@ -36,6 +37,7 @@ export function TemplatePicker({ doc, state, onTemplate, open, onNotice: setToas
   const { templatesOpen, setTemplatesOpen, templateName, setTemplateName } = state;
   const originFocus = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null), focusOnOpen = useRef(false);
+  useExclusivePopover('templates', templatesOpen && !inOverflow, () => setTemplatesOpen(false));
 
   useEffect(() => {
     if (inOverflow) return () => setTemplatesOpen(false);

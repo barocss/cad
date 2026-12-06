@@ -289,10 +289,9 @@ export function ChatPanel(props: ChatPanelProps) {
             {(browserSummary?.failed || browserProposal?.failed) && <div className="chat-msg notice" role="status">Browser tools are unavailable.</div>}
             {status && !enabled && <div className="chat-setup" role="note">
               <b>External Agent Chat is off.</b>
-              {status.reason ? <span>{status.reason}</span> : <>
-                <span>Use the built-in Instant CAD Parametric Copilot right now, or connect BYOK / Cloud Trial / local Chat server:</span>
-                <code>{START_CHAT_COMMAND}</code>
-              </>}
+              {status.reason ? <span>{status.reason}</span> : (
+                <span>Use the built-in Instant CAD Parametric Copilot right now, or connect BYOK / Cloud Trial.</span>
+              )}
               <div className="chat-setup-actions">
                 <Button type="button" size="xs" variant="default" onClick={() => setCopilotMode('instant')}>
                   Open Instant CAD Copilot
@@ -304,6 +303,12 @@ export function ChatPanel(props: ChatPanelProps) {
                   {runtime.probingLocal ? 'Checking…' : 'Recheck MCP'}
                 </Button>
               </div>
+              {!status.reason && (
+                <details className="small muted" style={{ marginTop: 4 }}>
+                  <summary style={{ cursor: 'pointer' }}>Local MCP / CLI setup</summary>
+                  <code style={{ display: 'block', marginTop: 4 }}>{START_CHAT_COMMAND}</code>
+                </details>
+              )}
             </div>}
         {enabled && !messages.length && !props.taskRun?.reopened && (
           <div className="chat-empty muted cad-scope-row" {...cadContractAttrs({ status: 'empty' })}>

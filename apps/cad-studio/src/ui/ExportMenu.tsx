@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type SetStateAction } from 'react';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { useExclusivePopover } from '../app/popoverBus';
 import { Icon } from './atoms';
 
 export interface ExportMenuExchange {
@@ -160,6 +161,8 @@ export function ExportMenu({ exchange, state, defaultOpen = false, inOverflow, o
   useEffect(() => {
     if (inOverflow) return () => setOpen(false);
   }, [inOverflow, setOpen]);
+
+  useExclusivePopover('export', open && !inOverflow, () => setOpen(false));
 
   useLayoutEffect(() => {
     if (open && focusOnOpen.current) {

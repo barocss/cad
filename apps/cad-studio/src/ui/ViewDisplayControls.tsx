@@ -20,6 +20,7 @@ import { InfoTip } from './InfoTip';
 import { ExplodeButton } from './ExplodeButton';
 import { ContactStopToolbarChip } from './ContactStopControl';
 import type { ContactStopController } from '../viewport/useContactStopController';
+import { useExclusivePopover } from '../app/popoverBus';
 import { MapLegend, MouldLegend, ThicknessUnavailableLegend } from './MapLegend';
 import { SectionBar } from './SectionBar';
 import { SelectMenu } from './SelectMenu';
@@ -165,6 +166,8 @@ export function ViewDisplayControls({ inspection, doc, viewport, cornerRight, di
     snapStep, cycleSnapStep, setSelection, contactStop,
   } = picking;
   const [selectOpen, setSelectOpen] = useState(false);
+  useExclusivePopover('display', displayOpen, () => setDisplayOpen(false));
+  useExclusivePopover('select', selectOpen, () => setSelectOpen(false));
   const sharpCommand = commandById('select-sharp-edges');
   const selectMenuCommands = (['select-edge-loop', 'select-boundary-edges', 'invert-selection'] as const)
     .map(id => commandById(id))

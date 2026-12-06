@@ -4,6 +4,7 @@
 // with Accept / Customize / Compare controls.
 import type { VariantCandidateResult, VariantDfmSummary, VariantSpecSummary, VariantThumbnail } from '@barocss/cad-worker/variantPool';
 import type { VariantExplorerController } from '../state/useVariantExplorer';
+import { useExclusivePopover } from '../app/popoverBus';
 import { Icon } from './atoms';
 import './variantExplorer.css';
 
@@ -192,6 +193,8 @@ export function VariantExplorerOverlay({ controller, showLauncher = true }: Vari
     acceptActive,
     stageActiveAsProposal,
   } = controller;
+
+  useExclusivePopover('variants', open, closeExplorer);
 
   if (!open) {
     if (!showLauncher) return null;

@@ -134,31 +134,46 @@ export interface ParameterSliderBounds {
   step: number;
 }
 
+function decimalAlignedStep(value: number, defaultStep: number): number {
+  const scaled10 = value * 10;
+  const hasTenths = Math.abs(scaled10 - Math.round(scaled10)) < 1e-6 && Math.abs(value - Math.round(value)) > 1e-6;
+  if (hasTenths && defaultStep > 0.1) return 0.1;
+  const scaled100 = value * 100;
+  const hasHundredths = Math.abs(scaled100 - Math.round(scaled100)) < 1e-6 && Math.abs(scaled10 - Math.round(scaled10)) > 1e-6;
+  if (hasHundredths && defaultStep > 0.05) return 0.05;
+  return defaultStep;
+}
+
+function alignMinToStep(min: number, step: number): number {
+  return Number((Math.floor(min / step) * step).toFixed(4));
+}
+
 /** Computes ergonomic tactile slider bounds `[min, max, step]` for a top-level numeric CAD parameter. */
 export function sliderBoundsForParameter(name: string, value: number): ParameterSliderBounds {
   const lower = name.toLowerCase();
   if (!Number.isFinite(value)) return { min: 1, max: 100, step: 1 };
   if (lower.includes('wall') || lower.includes('thick') || lower.includes('fillet') || lower.includes('chamfer')) {
-    const min = Math.max(0.5, Number((value * 0.4).toFixed(2)));
+    const step = decimalAlignedStep(value, value <= 5 ? 0.25 : 0.5);
+    const min = Math.max(step, alignMinToStep(Math.max(0.5, value * 0.4), step));
     const max = Math.max(value * 2.5, value + 4);
-    const step = value <= 5 ? 0.25 : 0.5;
     return { min, max: Number(max.toFixed(2)), step };
   }
   if (lower.includes('radius') || lower.includes('bolt') || lower.includes('hole') || lower.includes('dia')) {
-    const min = Math.max(0.5, Number((value * 0.5).toFixed(2)));
+    const step = decimalAlignedStep(value, value < 5 ? 0.25 : 0.5);
+    const min = Math.max(step, alignMinToStep(Math.max(0.5, value * 0.5), step));
     const max = Math.max(value * 2, value + 4);
-    const step = value < 5 ? 0.25 : 0.5;
     return { min, max: Number(max.toFixed(2)), step };
   }
   if (value > 0) {
-    const min = Math.max(1, Math.round(value * 0.4));
+    const step = decimalAlignedStep(value, value >= 20 ? 1 : 0.5);
+    const min = Math.max(step, alignMinToStep(Math.max(1, value * 0.4), step));
     const max = Math.max(min + 10, Math.round(value * 2.2));
-    const step = value >= 20 ? 1 : 0.5;
     return { min, max, step };
   }
   if (value < 0) {
+    const step = decimalAlignedStep(value, 1);
     const span = Math.max(10, Math.abs(value));
-    return { min: Math.round(value - span), max: Math.round(value + span), step: 1 };
+    return { min: alignMinToStep(value - span, step), max: Math.round(value + span), step };
   }
   return { min: -50, max: 50, step: 1 };
 }
