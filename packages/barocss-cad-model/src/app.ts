@@ -67,3 +67,4 @@ export * from './app/multiAgentDeliveryFixtures';
 export * from './app/agentBenchmarkFixtures';
 export * from './app/assemblyPreviewScaling';
 export * from './app/femCantileverFixtures';
+export * from './app/localVlmReviewFixtures';
