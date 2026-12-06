@@ -1,11 +1,9 @@
 import { prepareViewerDisplayMeshes } from './display-mesh.js';
 import type { ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
 export type { ViewerDisplayMeshInputV0, ViewerDisplayMeshStateV0 } from './display-mesh.js';
-import { reviewRecord, validateReviewScene } from './review-state.js';
 import type { ViewerReviewSceneV1, ViewerReviewStateV1 } from './review-state.js';
 export type { ViewerReviewSceneV1, ViewerReviewStateV1, ViewerMeasuredReviewStateV1 } from './review-state.js';
-import { createCadGeometryReference, curveDomain, evaluateCurve, evaluateSurface,
-  queryCadDocumentBounds, queryCadAssemblyInstancePoint, surfaceDomain, validateCadDocumentBounds } from '@barocss/cad';
+import { queryCadAssemblyInstancePoint } from '@barocss/cad';
 import type { CadAssemblyResult, BooleanExtrusionFeatureGraphResult } from '@barocss/cad';
 import { BaroCadLoadAbortError, loadBaroCadSource, parseBaroCadSource } from '@barocss/cad-interop/native';
 import type { BaroCadLoadTransportOptions, BaroCadNativeResult } from '@barocss/cad-interop/native';
@@ -21,12 +19,7 @@ import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateMeshMat
 import type { MeshCamera, MeshLighting,
   PrimitiveSceneEntryV2, MeshMaterialBinding, ParticleLayerV0, ClothLayerV0,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0, BooleanShellSceneInputV0 } from '@barocss/gpu';
-import type {
-  SurfaceAnalysisAxis,
-  SurfaceAnalysisMode,
-  SurfaceAnalysisOptions,
-  SurfaceAnalysisPullAxis,
-} from '@barocss/gpu/viewer';
+import type { SurfaceAnalysisOptions } from '@barocss/gpu/viewer';
 export type {
   SurfaceAnalysisAxis,
   SurfaceAnalysisMode,
@@ -95,7 +88,7 @@ export type {
   ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
 } from './viewer-types.js';
 import type {
-  Vec3, ReadVec3, Quat, PreparedReviewCandidate, ViewerCurveEntry,
+  Vec3, ReadVec3, PreparedReviewCandidate, ViewerCurveEntry,
   ViewerAssemblyPointQuery, ViewerAssemblyPoint, ViewerAssemblyPointDistance,
   ViewerOptions, ViewerLightingCapabilities,
   ViewerPointerControlOptions, ViewerPointerControls,
@@ -103,33 +96,48 @@ import type {
   NativeLoadOptions, ViewerNativeCurveLoadOptions, ViewerNativeCurveLoadOptionsV1,
   ViewerRef, ViewerSurfaceMaterial, ViewerQualifiedFaceAppearanceHandoffResult,
   ViewerGeometryRef, ViewerPacket, ViewerFluidFrameV0,
-  ViewerNativeSurfaceParameter, ViewerNativeSurfacePoint, ViewerNativeSurfaceMeasurement,
-  ViewerMotionBinding, ViewerPoseFrame, ViewerDisplayPose, ViewerMotionState,
+  ViewerNativeSurfaceParameter, ViewerNativeSurfaceMeasurement,
+  ViewerMotionBinding, ViewerPoseFrame, ViewerMotionState,
   ViewerGeometryMotionBinding, ViewerGeometryDisplayPose, ViewerGeometryMotionState,
   ViewerNativeSceneReplacementV0,
-  ViewerCurveRef, ViewerNativeCurveParameter, ViewerNativeCurvePoint,
+  ViewerNativeCurveParameter,
   ViewerNativeCurveMeasurement, ViewerNativeSurfaceCurveMeasurement,
-  ViewerNativePointInput, ViewerNativePoint, ViewerNativePointDistance, ViewerNativePointProjection,
+  ViewerNativePointInput, ViewerNativePointDistance, ViewerNativePointProjection,
   ViewerPick, ViewerSurfacePickOptions, ViewerGeometryPoint, ViewerGeometryPickOptions, ViewerGeometryPick,
   ViewerDocumentBody, ViewerNativeDocumentFitInput, ViewerNativeDocumentBodiesFitInput, ViewerState,
 } from './viewer-types.js';
 import {
-  check, sameRef, sameGeometryRef, refKey, geometryKey,
-  add, subtract, multiply, dot, cross, unit,
+  check, sameRef, sameGeometryRef, geometryKey,
+  subtract,
   displayVertex, surfacePose, curvePose, viewerCurveId,
   isGpuCurveSample, isWideGpuCurveSample, cameraForBounds, fittedCamera, sphereItem,
 } from './viewer-math.js';
 import {
   PALETTE, SELECTED_COLOR, INITIAL_CAMERA, ID, MODEL_ID,
-  ownRecord, finite, vector, denseArray, parseMotionFrame, parseLighting, parseViewerOptions,
+  ownRecord, denseArray, parseMotionFrame, parseLighting, parseViewerOptions,
   parseNativeOptions, parseAssemblyNativeOptions, parseRef, parseGeometryRef,
-  parseNativeParameter, parseNativeCurveParameter, parseNativePointInput,
-  tagSurfacePoint, tagCurvePoint, nativeDistance,
-  parseMotionBindings, parseGeometryMotionBindings,
+  parseNativePointInput,
+  parseGeometryMotionBindings,
 } from './viewer-parse.js';
 import { prepareViewerFluidFrame } from './viewer-fluid.js';
 import { attachViewerKeyboardControls, attachViewerPointerControls } from './viewer-controls.js';
 import { pickViewerGeometry, pickViewerSurface } from './viewer-picking.js';
+import {
+  evaluateNativePointInModel,
+  measureNativeCurvePair,
+  measureNativePointPair,
+  measureNativeSurfaceCurvePair,
+  measureNativeSurfacePair,
+  projectNativePointToScreen,
+} from './viewer-native-measurement.js';
+import { prepareGeometryMotionState, prepareSurfaceMotionState } from './viewer-motion.js';
+import {
+  computeNativeDocumentBodyBounds,
+  computeOrbitCamera,
+  computePanCamera,
+  computeZoomCamera,
+} from './viewer-camera.js';
+import { prepareViewerMeasuredReviewCandidate, prepareViewerReviewCandidate } from './viewer-review.js';
 
 /** One canvas and one BaroCSS GPU scene backend. The caller retains canvas ownership. */
 export class Viewer {
@@ -1006,26 +1014,7 @@ export class Viewer {
   measureNativeSurfacePoints(firstInput: ViewerNativeSurfaceParameter,
     secondInput: ViewerNativeSurfaceParameter): ViewerNativeSurfaceMeasurement {
     this.live(); this.nativeScope(); check(!this.assembly, 'Use revision-pinned queryAssemblyInstancePoint for assembly inspection');
-    const first = parseNativeParameter(firstInput), second = parseNativeParameter(secondInput);
-    const model = this.nativeModel(first.modelId);
-    check(model && second.modelId === first.modelId,
-      'Both points must belong to the accepted native model');
-    const point = (input: ViewerNativeSurfaceParameter): ViewerNativeSurfacePoint => {
-      const surface = model.objects.find(object => object.kind === 'surface' && object.id === input.surfaceId);
-      check(surface && surface.kind === 'surface', 'Native Surface reference is unknown');
-      const domain = surfaceDomain(surface);
-      check(input.u >= domain.u[0] && input.u <= domain.u[1]
-        && input.v >= domain.v[0] && input.v <= domain.v[1],
-      'Native U/V parameters must be inside the original Surface domain');
-      return { ref: { modelId: input.modelId, surfaceId: input.surfaceId }, u: input.u, v: input.v,
-        pointMM: [...evaluateSurface(surface, input.u, input.v)] as Vec3 };
-    };
-    const firstPoint = point(first), secondPoint = point(second);
-    const distanceMM = Math.hypot(...subtract(firstPoint.pointMM, secondPoint.pointMM));
-    check(Number.isFinite(distanceMM), 'Native point distance is not finite');
-    const result: ViewerNativeSurfaceMeasurement = { first: firstPoint, second: secondPoint,
-      distanceMM, space: 'native-authored', certification: 'not-certified' };
-    const latest = nativeDistance(tagSurfacePoint(firstPoint), tagSurfacePoint(secondPoint));
+    const { result, latest } = measureNativeSurfacePair(firstInput, secondInput, id => this.nativeModel(id));
     this.measurement = result;
     this.nativeMeasurement = latest;
     return structuredClone(result);
@@ -1033,29 +1022,7 @@ export class Viewer {
   applyMotionFrame(input: ViewerPoseFrame, inputBindings: ViewerMotionBinding[],
     inputOptions: { basis: 'part-xyz-matches-rhyup' }): void {
     this.gpuLive(); this.primitiveScope(); check(!this.assembly, 'Assembly authored poses cannot be overridden or reset'); check(this.packets.length > 0, 'Viewer has no surfaces');
-    const basis = ownRecord(inputOptions, ['basis'], 'Motion basis');
-    check(basis.basis === 'part-xyz-matches-rhyup', 'Motion part XYZ/mm basis must explicitly match Viewer Y-up/mm');
-    const frame = parseMotionFrame(input);
-    const bindings = parseMotionBindings(inputBindings, frame, this.packets);
-    const poses = new Map(frame.poses.map(pose => [pose.targetId, pose]));
-    const displayPoses = bindings.map(binding => {
-      const pose = poses.get(binding.targetId)!;
-      return { ref: binding.ref,
-        translation: pose.translation ?? [0, 0, 0] as Vec3,
-        rotationXYZW: pose.rotation ?? [0, 0, 0, 1] as Quat,
-        scale: pose.scale ?? [1, 1, 1] as Vec3 };
-    });
-    const motion: ViewerMotionState = { basis: 'part-xyz-matches-rhyup', frame, bindings, displayPoses };
-    for (const entry of this.packets) {
-      const pose = displayPoses.find(value => sameRef(value.ref,
-        { modelId: entry.modelId, surfaceId: entry.packet.surfaceId }))!;
-      for (let offset = 0; offset < entry.packet.positions.length; offset += 3) {
-        const point = displayVertex(entry.packet.positions.slice(offset, offset + 3) as Vec3,
-          pose, this.options.mmToSceneUnit);
-        check(point.every(value => Number.isFinite(value) && Math.abs(value) <= 1000),
-          'Transformed Viewer position exceeds GPU scene bounds');
-      }
-    }
+    const motion = prepareSurfaceMotionState(input, inputBindings, inputOptions, this.packets, this.options.mmToSceneUnit);
     this.present(this.packets, this.curves, this.camera, this.selected, motion, this.selectedGeometry, null);
     this.motion = motion;
     this.geometryMotion = null;
@@ -1063,36 +1030,7 @@ export class Viewer {
   applyGeometryMotionFrame(input: ViewerPoseFrame, inputBindings: ViewerGeometryMotionBinding[],
     inputOptions: { basis: 'part-xyz-matches-rhyup' }): void {
     this.gpuLive(); this.primitiveScope(); check(!this.assembly, 'Assembly authored poses cannot be overridden or reset'); check(this.packets.length + this.curves.length > 0, 'Viewer has no geometry');
-    const basis = ownRecord(inputOptions, ['basis'], 'Motion basis');
-    check(basis.basis === 'part-xyz-matches-rhyup', 'Motion part XYZ/mm basis must explicitly match Viewer Y-up/mm');
-    const frame = parseMotionFrame(input);
-    const bindings = parseGeometryMotionBindings(inputBindings, frame, this.packets, this.curves);
-    const poses = new Map(frame.poses.map(pose => [pose.targetId, pose]));
-    const displayPoses: ViewerGeometryDisplayPose[] = bindings.map(binding => {
-      const pose = poses.get(binding.targetId)!;
-      return { ref: binding.ref,
-        translation: pose.translation ?? [0, 0, 0] as Vec3,
-        rotationXYZW: pose.rotation ?? [0, 0, 0, 1] as Quat,
-        scale: pose.scale ?? [1, 1, 1] as Vec3 };
-    });
-    const geometryMotion: ViewerGeometryMotionState = {
-      basis: 'part-xyz-matches-rhyup', frame, bindings, displayPoses,
-    };
-    const withinBounds = (point: Vec3): void => check(point.every(value =>
-      Number.isFinite(value) && Math.abs(value) <= 1000), 'Transformed Viewer position exceeds GPU scene bounds');
-    for (const entry of this.packets) {
-      const pose = surfacePose({ modelId: entry.modelId, surfaceId: entry.packet.surfaceId }, null, geometryMotion);
-      for (let offset = 0; offset < entry.packet.positions.length; offset += 3) {
-        withinBounds(displayVertex(entry.packet.positions.slice(offset, offset + 3) as Vec3,
-          pose, this.options.mmToSceneUnit));
-      }
-    }
-    for (const entry of this.curves) {
-      const pose = curvePose({ modelId: entry.modelId, curveId: viewerCurveId(entry) }, geometryMotion);
-      for (const point of entry.sample.pointsMM) {
-        withinBounds(displayVertex(point as Vec3, pose, this.options.mmToSceneUnit));
-      }
-    }
+    const geometryMotion = prepareGeometryMotionState(input, inputBindings, inputOptions, this.packets, this.curves, this.options.mmToSceneUnit);
     this.present(this.packets, this.curves, this.camera, this.selected, null,
       this.selectedGeometry, geometryMotion);
     this.motion = null;
@@ -1108,25 +1046,7 @@ export class Viewer {
   measureNativeCurvePoints(firstInput: ViewerNativeCurveParameter,
     secondInput: ViewerNativeCurveParameter): ViewerNativeCurveMeasurement {
     this.live(); this.nativeScope(); check(!this.assembly, 'Use revision-pinned queryAssemblyInstancePoint for assembly inspection');
-    const first = parseNativeCurveParameter(firstInput), second = parseNativeCurveParameter(secondInput);
-    const model = this.nativeModel(first.modelId);
-    check(model && second.modelId === first.modelId,
-      'Both Curve points must belong to the accepted native model');
-    const point = (input: ViewerNativeCurveParameter): ViewerNativeCurvePoint => {
-      const curve = model.objects.find(object => object.kind === 'curve' && object.id === input.curveId);
-      check(curve && curve.kind === 'curve', 'Native Curve reference is unknown');
-      const domain = curveDomain(curve);
-      check(input.t >= domain[0] && input.t <= domain[1],
-        'Native Curve parameter must be inside the original domain');
-      return { ref: { modelId: input.modelId, curveId: input.curveId }, t: input.t,
-        pointMM: [...evaluateCurve(curve, input.t)] as Vec3 };
-    };
-    const firstPoint = point(first), secondPoint = point(second);
-    const distanceMM = Math.hypot(...subtract(firstPoint.pointMM, secondPoint.pointMM));
-    check(Number.isFinite(distanceMM), 'Native Curve chord distance is not finite');
-    const result: ViewerNativeCurveMeasurement = { first: firstPoint, second: secondPoint,
-      distanceMM, metric: 'straight-chord', space: 'native-authored', certification: 'not-certified' };
-    const latest = nativeDistance(tagCurvePoint(firstPoint), tagCurvePoint(secondPoint));
+    const { result, latest } = measureNativeCurvePair(firstInput, secondInput, id => this.nativeModel(id));
     this.curveMeasurement = result;
     this.nativeMeasurement = latest;
     return structuredClone(result);
@@ -1134,35 +1054,7 @@ export class Viewer {
   measureNativeSurfaceCurvePoints(surfaceInput: ViewerNativeSurfaceParameter,
     curveInput: ViewerNativeCurveParameter): ViewerNativeSurfaceCurveMeasurement {
     this.live(); this.nativeScope(); check(!this.assembly, 'Use revision-pinned queryAssemblyInstancePoint for assembly inspection');
-    const surfaceParameter = parseNativeParameter(surfaceInput);
-    const curveParameter = parseNativeCurveParameter(curveInput);
-    const model = this.nativeModel(surfaceParameter.modelId);
-    check(model && curveParameter.modelId === surfaceParameter.modelId,
-      'Both points must belong to the accepted native model');
-    const surface = model.objects.find(object => object.kind === 'surface'
-      && object.id === surfaceParameter.surfaceId);
-    check(surface && surface.kind === 'surface', 'Native Surface reference is unknown');
-    const surfaceBounds = surfaceDomain(surface);
-    check(surfaceParameter.u >= surfaceBounds.u[0] && surfaceParameter.u <= surfaceBounds.u[1]
-      && surfaceParameter.v >= surfaceBounds.v[0] && surfaceParameter.v <= surfaceBounds.v[1],
-    'Native U/V parameters must be inside the original Surface domain');
-    const curve = model.objects.find(object => object.kind === 'curve'
-      && object.id === curveParameter.curveId);
-    check(curve && curve.kind === 'curve', 'Native Curve reference is unknown');
-    const curveBounds = curveDomain(curve);
-    check(curveParameter.t >= curveBounds[0] && curveParameter.t <= curveBounds[1],
-      'Native Curve parameter must be inside the original domain');
-    const surfacePoint: ViewerNativeSurfacePoint = { ref: { modelId: surfaceParameter.modelId,
-      surfaceId: surfaceParameter.surfaceId }, u: surfaceParameter.u, v: surfaceParameter.v,
-    pointMM: [...evaluateSurface(surface, surfaceParameter.u, surfaceParameter.v)] as Vec3 };
-    const curvePoint: ViewerNativeCurvePoint = { ref: { modelId: curveParameter.modelId,
-      curveId: curveParameter.curveId }, t: curveParameter.t,
-    pointMM: [...evaluateCurve(curve, curveParameter.t)] as Vec3 };
-    const distanceMM = Math.hypot(...subtract(surfacePoint.pointMM, curvePoint.pointMM));
-    check(Number.isFinite(distanceMM), 'Native Surface-to-Curve distance is not finite');
-    const result: ViewerNativeSurfaceCurveMeasurement = { surface: surfacePoint, curve: curvePoint,
-      distanceMM, metric: 'straight-line', space: 'native-authored', certification: 'not-certified' };
-    const latest = nativeDistance(tagSurfacePoint(surfacePoint), tagCurvePoint(curvePoint));
+    const { result, latest } = measureNativeSurfaceCurvePair(surfaceInput, curveInput, id => this.nativeModel(id));
     this.surfaceCurveMeasurement = result;
     this.nativeMeasurement = latest;
     return structuredClone(result);
@@ -1170,34 +1062,9 @@ export class Viewer {
   measureNativePoints(firstInput: ViewerNativePointInput,
     secondInput: ViewerNativePointInput): ViewerNativePointDistance {
     this.live(); this.nativeScope(); check(!this.assembly, 'Use revision-pinned queryAssemblyInstancePoint for assembly inspection');
-    const first = parseNativePointInput(firstInput), second = parseNativePointInput(secondInput);
-    const model = this.nativeModel(first.modelId);
-    check(model && second.modelId === first.modelId,
-      'Both points must belong to the accepted native model');
-    const result = nativeDistance(this.evaluateNativePoint(first, model),
-      this.evaluateNativePoint(second, model));
+    const result = measureNativePointPair(firstInput, secondInput, id => this.nativeModel(id));
     this.nativeMeasurement = result;
     return structuredClone(result);
-  }
-  private evaluateNativePoint(input: ViewerNativePointInput,
-    model: BaroCadNativeResult['model']): ViewerNativePoint {
-    if (input.kind === 'surface') {
-      const surface = model.objects.find(object => object.kind === 'surface' && object.id === input.surfaceId);
-      check(surface && surface.kind === 'surface', 'Native Surface reference is unknown');
-      const domain = surfaceDomain(surface);
-      check(input.u >= domain.u[0] && input.u <= domain.u[1]
-        && input.v >= domain.v[0] && input.v <= domain.v[1],
-      'Native U/V parameters must be inside the original Surface domain');
-      return { kind: 'surface', ref: { modelId: input.modelId, surfaceId: input.surfaceId },
-        u: input.u, v: input.v, pointMM: [...evaluateSurface(surface, input.u, input.v)] as Vec3 };
-    }
-    const curve = model.objects.find(object => object.kind === 'curve' && object.id === input.curveId);
-    check(curve && curve.kind === 'curve', 'Native Curve reference is unknown');
-    const domain = curveDomain(curve);
-    check(input.t >= domain[0] && input.t <= domain[1],
-      'Native Curve parameter must be inside the original domain');
-    return { kind: 'curve', ref: { modelId: input.modelId, curveId: input.curveId },
-      t: input.t, pointMM: [...evaluateCurve(curve, input.t)] as Vec3 };
   }
   projectNativePoint(input: ViewerNativePointInput): ViewerNativePointProjection | null {
     this.gpuLive(); this.primitiveScope(); check(!this.assembly, 'Use revision-pinned queryAssemblyInstancePoint for assembly inspection');
@@ -1210,30 +1077,13 @@ export class Viewer {
       'Native point must reference visible displayed geometry');
     const model = this.nativeModel(parsed.modelId);
     check(model, 'Native point has no accepted model');
-    const point = this.evaluateNativePoint(parsed, model);
+    const point = evaluateNativePointInModel(parsed, model);
     if ((this.uniformCurve || this.selectedUniformCurve) && !this.visible(ref)) return null;
     const pose = parsed.kind === 'surface'
       ? surfacePose({ modelId: parsed.modelId, surfaceId: parsed.surfaceId }, this.motion, this.geometryMotion)
       : curvePose({ modelId: parsed.modelId, curveId: parsed.curveId }, this.geometryMotion);
-    const displayPositionScene = displayVertex(point.pointMM, pose, this.options.mmToSceneUnit);
-    check(displayPositionScene.every(Number.isFinite), 'Projected native point is not finite');
-    const rect = this.canvas.getBoundingClientRect();
-    check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for projection');
-    const backward = unit(subtract(this.camera.eye, this.camera.target));
-    const forward = multiply(backward, -1);
-    const right = unit(cross(this.camera.up, backward)), up = cross(backward, right);
-    const offset = subtract(displayPositionScene, this.camera.eye);
-    const depthScene = dot(offset, forward);
-    if (depthScene < this.camera.near || depthScene > this.camera.far) return null;
-    const tangent = Math.tan(this.camera.fovY * Math.PI / 360);
-    const aspect = this.canvas.width / this.canvas.height;
-    const x = dot(offset, right) / (depthScene * tangent * aspect);
-    const y = dot(offset, up) / (depthScene * tangent);
-    if (Math.abs(x) > 1 || Math.abs(y) > 1) return null;
     const documentBody = this.documentBodies.find(body => sameGeometryRef(body.ref, ref))?.binding ?? null;
-    return structuredClone({ point, displayPositionScene,
-      xCss: rect.width * (1 + x) / 2, yCss: rect.height * (1 - y) / 2,
-      depthScene, approximate: true, occlusion: 'not-tested', documentBody });
+    return projectNativePointToScreen(point, pose, this.options.mmToSceneUnit, this.camera, this.canvas, documentBody);
   }
   setVisibleGeometry(input: ViewerGeometryRef[]): void {
     this.gpuLive(); this.primitiveScope();
@@ -1304,42 +1154,16 @@ export class Viewer {
   }
   private nativeDocumentBodyBounds(ref: ViewerGeometryRef, documentRevision: number):
     { low: Vec3; high: Vec3 } {
-    check(this.document !== null, 'Native document fit requires an accepted CAD document');
-    const body = this.documentBodies.find(value => sameGeometryRef(value.ref, ref));
-    check(body && this.visible(ref), 'Native document fit requires one visible selected body');
-    check(body.binding.documentRevision === documentRevision,
-      'Native document fit reference is stale');
-    const { reference } = createCadGeometryReference(this.document, { bodyId: body.binding.bodyId });
-    const result = queryCadDocumentBounds(this.document, reference);
-    validateCadDocumentBounds(this.document, result);
-    check(reference.documentId === body.binding.documentId
-      && reference.documentRevision === body.binding.documentRevision
-      && reference.bodyId === body.binding.bodyId
-      && reference.assetId === body.binding.assetId
-      && reference.assetRevision === body.binding.assetRevision
-      && reference.geometryId === body.binding.geometryId
-      && reference.geometryKind === body.binding.geometryKind
-      && reference.sourceFrame === body.binding.sourceFrame,
-    'Native document bounds differ from the accepted Viewer body');
-    const pose = ref.kind === 'surface'
-      ? surfacePose(ref, this.motion, this.geometryMotion)
-      : curvePose(ref, this.geometryMotion);
-    const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
-    for (const x of [result.boundsMM.min[0], result.boundsMM.max[0]]) {
-      for (const y of [result.boundsMM.min[1], result.boundsMM.max[1]]) {
-        for (const z of [result.boundsMM.min[2], result.boundsMM.max[2]]) {
-          const point = displayVertex([x, y, z], pose, this.options.mmToSceneUnit);
-          for (let axis = 0; axis < 3; axis++) {
-            low[axis] = Math.min(low[axis], point[axis]);
-            high[axis] = Math.max(high[axis], point[axis]);
-          }
-        }
-      }
-    }
-    check(low.every((value, axis) => Number.isFinite(value) && Number.isFinite(high[axis])
-      && value <= high[axis] && Math.abs(value) <= 1000 && Math.abs(high[axis]) <= 1000),
-    'Native document bounds exceed finite GPU coordinates');
-    return { low, high };
+    return computeNativeDocumentBodyBounds(
+      this.document,
+      this.documentBodies,
+      ref,
+      documentRevision,
+      r => this.visible(r),
+      this.motion,
+      this.geometryMotion,
+      this.options.mmToSceneUnit,
+    );
   }
   fitNativeDocumentBody(input: ViewerNativeDocumentFitInput): void {
     this.gpuLive(); this.primitiveScope();
@@ -1412,28 +1236,16 @@ export class Viewer {
     this.camera = camera;
   }
   orbit(deltaAzimuthRadians: number, deltaElevationRadians: number): void {
-    this.gpuLive(); const az = finite(deltaAzimuthRadians, 'Orbit azimuth', -Math.PI * 2, Math.PI * 2);
-    const el = finite(deltaElevationRadians, 'Orbit elevation', -Math.PI, Math.PI);
-    const offset = subtract(this.camera.eye, this.camera.target), distance = Math.hypot(...offset);
-    const azimuth = Math.atan2(offset[0], offset[2]) + az;
-    const elevation = Math.max(-Math.PI / 2 + 0.001, Math.min(Math.PI / 2 - 0.001,
-      Math.asin(offset[1] / distance) + el));
-    this.setView({ ...this.camera, eye: add(this.camera.target,
-      [distance * Math.sin(azimuth) * Math.cos(elevation), distance * Math.sin(elevation),
-        distance * Math.cos(azimuth) * Math.cos(elevation)]) });
+    this.gpuLive();
+    this.setView(computeOrbitCamera(this.camera, deltaAzimuthRadians, deltaElevationRadians));
   }
   pan(deltaXScene: number, deltaYScene: number): void {
-    this.gpuLive(); const x = finite(deltaXScene, 'Pan X', -1000, 1000), y = finite(deltaYScene, 'Pan Y', -1000, 1000);
-    const backward = unit(subtract(this.camera.eye, this.camera.target));
-    const right = unit(cross(this.camera.up, backward)), vertical = cross(backward, right);
-    const shift = add(multiply(right, x), multiply(vertical, y));
-    this.setView({ ...this.camera, eye: add(this.camera.eye, shift), target: add(this.camera.target, shift) });
+    this.gpuLive();
+    this.setView(computePanCamera(this.camera, deltaXScene, deltaYScene));
   }
   zoom(factor: number): void {
-    this.gpuLive(); finite(factor, 'Zoom factor', 0.1, 10);
-    const offset = multiply(subtract(this.camera.eye, this.camera.target), 1 / factor);
-    const distance = Math.hypot(...offset), near = Math.max(0.0001, distance / 1000), far = Math.min(10000, distance * 1000);
-    this.setView({ ...this.camera, eye: add(this.camera.target, offset), near, far });
+    this.gpuLive();
+    this.setView(computeZoomCamera(this.camera, factor));
   }
   private pickContext() {
     return {
@@ -1577,37 +1389,20 @@ export class Viewer {
   applyReviewState(input: unknown): void {
     this.presentReviewCandidate(this.prepareReviewCandidate(input));
   }
+  private reviewContext() {
+    return {
+      scene: this.reviewScene(),
+      inventory: this.geometryRefs(),
+      hasClothFrame: this.clothFrame !== null,
+      hasFluidFrame: this.fluidFrame !== null,
+      surfaceMaterials: this.surfaceMaterials,
+      acceptedLighting: this.acceptedLighting,
+      getLightingCapabilities: () => this.getLightingCapabilities(),
+      nativeModel: (modelId: string) => this.nativeModel(modelId),
+    };
+  }
   private prepareReviewCandidate(input: unknown): PreparedReviewCandidate {
-    const scene = this.reviewScene();
-    const data = reviewRecord(input, ['schema', 'version', 'scene', 'camera', 'visibleGeometry', 'selectedGeometry'], 'Review');
-    check(data.schema === 'barocss-viewer-review' && data.version === 1, 'Unsupported Viewer review format');
-    validateReviewScene(data.scene, scene);
-    const cameraData = reviewRecord(data.camera, ['eye', 'target', 'up', 'fovY', 'near', 'far'], 'Review camera');
-    // The GPU validator checks camera geometry. Validate vectors first to refuse accessors/non-data arrays.
-    const camera = validateMeshCamera({ eye: vector(cameraData.eye, 'Review eye', -1000, 1000),
-      target: vector(cameraData.target, 'Review target', -1000, 1000),
-      up: vector(cameraData.up, 'Review up', -Number.MAX_VALUE, Number.MAX_VALUE),
-      fovY: finite(cameraData.fovY, 'Review fovY', 10, 100),
-      near: finite(cameraData.near, 'Review near', 0.0001, 10000),
-      far: finite(cameraData.far, 'Review far', 0.0001, 10000) });
-    check(Array.isArray(data.visibleGeometry) && data.visibleGeometry.length <= 4,
-      'Review visible geometry requires 0..4 references');
-    const visible = denseArray(data.visibleGeometry, data.visibleGeometry.length, 'Review visible geometry').map(parseGeometryRef);
-    const inventory = this.geometryRefs();
-    check(visible.every(ref => inventory.some(value => sameGeometryRef(value, ref))), 'Review contains unknown geometry');
-    check(visible.every((ref, i) => visible.findIndex(value => sameGeometryRef(value, ref)) === i),
-      'Review contains duplicate geometry');
-    const selection = data.selectedGeometry === null ? null : parseGeometryRef(data.selectedGeometry);
-    check(selection === null || visible.some(ref => sameGeometryRef(ref, selection)), 'Review selection must be visible');
-    check(!this.clothFrame || visible.some(ref => ref.kind === 'surface'), 'Clear cloth layer before hiding the native Surface');
-    check(!this.fluidFrame || visible.some(ref => ref.kind === 'surface'), 'Clear fluid layer before hiding the native Surface');
-    check(this.surfaceMaterials.every(material => visible.some(ref => ref.kind === 'surface' && sameRef(ref, material.ref))),
-      'Clear Surface material before hiding its native Surface');
-    check(selection?.kind !== 'surface' || !this.surfaceMaterials.some(material => sameRef(selection, material.ref)),
-      'Clear Surface material before selecting the bound Surface');
-    const hidden = inventory.filter(ref => !visible.some(value => sameGeometryRef(value, ref)));
-    const surface = selection?.kind === 'surface' ? { modelId: selection.modelId, surfaceId: selection.surfaceId } : null;
-    return { camera, visible, hidden, surface, selection };
+    return prepareViewerReviewCandidate(input, this.reviewContext());
   }
   private presentReviewCandidate(candidate: PreparedReviewCandidate,
     lighting: MeshLighting | null = this.acceptedLighting): void {
@@ -1640,46 +1435,7 @@ export class Viewer {
     review: PreparedReviewCandidate; lighting: MeshLighting | null;
     result: ViewerNativePointDistance | null; detached: ViewerNativePointDistance | null;
   } {
-    const scene = this.reviewScene();
-    const hasLighting = input !== null && typeof input === 'object' && Object.hasOwn(input, 'lighting');
-    const data = reviewRecord(input, hasLighting
-      ? ['schema', 'version', 'review', 'measurement', 'lighting']
-      : ['schema', 'version', 'review', 'measurement'], 'Measured review');
-    check(data.schema === 'barocss-viewer-measured-review' && data.version === 1,
-      'Unsupported Viewer measured review format');
-    const review = this.prepareReviewCandidate(data.review);
-    const lighting = hasLighting ? data.lighting === null ? null : parseLighting(data.lighting) : this.acceptedLighting;
-    if (hasLighting) {
-      const capabilities = this.getLightingCapabilities();
-      check(capabilities.supported, capabilities.reason!);
-    }
-    let result: ViewerNativePointDistance | null = null;
-    if (data.measurement !== null) {
-      check(scene.kind === 'document', 'Measured review requires a native CAD document');
-      const measurement = reviewRecord(data.measurement,
-        ['first', 'second', 'distanceMM', 'metric', 'space', 'certification'], 'Review measurement');
-      check(measurement.metric === 'straight-line' && measurement.space === 'native-authored'
-        && measurement.certification === 'not-certified', 'Unsupported review measurement units or metric');
-      const distanceMM = finite(measurement.distanceMM, 'Review distanceMM', 0, Number.MAX_VALUE);
-      const first = parseNativePointInput(measurement.first), second = parseNativePointInput(measurement.second);
-      const model = this.nativeModel(first.modelId);
-      check(model && second.modelId === first.modelId,
-        'Both review points must belong to the accepted native model');
-      const inventory = this.geometryRefs();
-      for (const point of [first, second]) {
-        const ref: ViewerGeometryRef = point.kind === 'surface'
-          ? { kind: 'surface', modelId: point.modelId, surfaceId: point.surfaceId }
-          : { kind: 'curve', modelId: point.modelId, curveId: point.curveId };
-        check(inventory.some(value => sameGeometryRef(value, ref))
-          && review.visible.some(value => sameGeometryRef(value, ref)),
-        'Review points must reference admitted and candidate-visible geometry');
-      }
-      result = nativeDistance(this.evaluateNativePoint(first, model), this.evaluateNativePoint(second, model));
-      check(distanceMM === result.distanceMM, 'Review distanceMM differs from the original native points');
-    }
-    // All evaluation and copying precede presentation. A failed draw leaves every cache intact.
-    const detached = result === null ? null : structuredClone(result);
-    return { review, lighting, result, detached };
+    return prepareViewerMeasuredReviewCandidate(input, this.reviewContext());
   }
   getState(): ViewerState {
     const status = this.disposed ? 'disposed' : this.packets.length + this.curves.length || this.shell?.boundsScene || this.qualifiedFaceScene || this.displayMeshes ? 'ready' : 'empty';
