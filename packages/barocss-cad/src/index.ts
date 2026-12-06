@@ -1760,3 +1760,15 @@ export { growVertexTolerance, growEdgeTolerance } from './brep/brep-core.js';
 export { curveFaceRegionsAudited } from './brep/curved-arrangement.js';
 export type { NonManifoldMode } from './brep/analytic-boolean.js';
 export type { BrepNonManifoldSummary } from './brep/brep-core.js';
+export {
+  KERNEL_THROUGHPUT_TARGETS,
+  INCREMENT3_CLOSEST_POINT_VERDICT,
+  computeLogLogScalingSlope,
+  buildPatternedHolePlateBrep,
+  buildEllipseExtrudeDoc,
+  buildRoundedPlateBossChainDoc,
+  runKernelThroughputScalingSuite,
+  type ThroughputRowMeasurement,
+  type KernelThroughputTargets,
+  type KernelThroughputScalingReport,
+} from './part/throughput-benchmark.js';
