@@ -63,6 +63,30 @@ export {
 export type {
   CadErrorBoundaryProps,
 } from './sdk-error-boundary.js';
+export {
+  CadParameterPanel,
+  CadEmbed,
+} from './sdk-embed.js';
+export type {
+  CadParameterPanelProps,
+  CadEmbedMode,
+  CadEmbedDrawingView,
+  CadEmbedProps,
+} from './sdk-embed.js';
+export {
+  inferCadParameterUnit,
+  deriveCadParameterBounds,
+  deriveCadParameterDefinitions,
+  extractDslParameters,
+  bindDslParameters,
+  serializeDslParametersSnippet,
+} from './dsl-binding.js';
+export type {
+  DerivedParameterBounds,
+  ExtractedDslParameters,
+  BoundDslParametersResult,
+  SerializeDslParametersOptions,
+} from './dsl-binding.js';
 export type {
   ProjectionItem,
   ViewId,
