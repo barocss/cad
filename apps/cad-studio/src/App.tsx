@@ -11,8 +11,6 @@ import { StudioLeftPanel } from './app/controllers/StudioLeftPanel';
 import { StudioStageOverlays } from './app/controllers/StudioStageOverlays';
 import { useStudioSessionController } from './app/controllers/useStudioSessionController';
 import { countRender, onBlockRender } from './devRenders';
-import { ModelExportDialogs } from './files/ModelExportDialogs';
-import { StepExportPanel } from './files/StepExportPanel';
 import { ChatColumn } from './layout/ChatColumn';
 import { Dock } from './layout/Dock';
 import { PreviewSection } from './layout/PreviewSection';
@@ -22,14 +20,9 @@ import { useVariantExplorer } from './state/useVariantExplorer';
 import { indexedDbBlobStore } from './ui/blobStore';
 import { Hud } from './ui/Hud';
 import { ModelTools } from './ui/ModelTools';
-import { ProposalBrowser } from './ui/ProposalBrowser';
-import { QuickFitModeView } from './ui/QuickFitModeView';
-import { RouteBundlePanel } from './ui/RouteBundlePanel';
 import { StudioNoticeStack } from './ui/StudioNoticeStack';
 import { StudioTopBar } from './ui/StudioTopBar';
 import { TooltipLayer } from './ui/Tooltip';
-import { VariantExplorerOverlay } from './ui/VariantExplorerOverlay';
-import { VariantParameterScrubber } from './ui/VariantParameterScrubber';
 import './ui/workspace-ia.css';
 import { SceneViewport } from './viewport/SceneViewport';
 import {
@@ -50,6 +43,13 @@ const EMPTY_MODEL_DIMS: never[] = [];
 setBlobStore(indexedDbBlobStore());
 
 const ChatPanel = lazy(() => import('./ui/ChatPanel').then(m => ({ default: m.ChatPanel })));
+const ModelExportDialogs = lazy(() => import('./files/ModelExportDialogs').then(m => ({ default: m.ModelExportDialogs })));
+const StepExportPanel = lazy(() => import('./files/StepExportPanel').then(m => ({ default: m.StepExportPanel })));
+const ProposalBrowser = lazy(() => import('./ui/ProposalBrowser').then(m => ({ default: m.ProposalBrowser })));
+const QuickFitModeView = lazy(() => import('./ui/QuickFitModeView').then(m => ({ default: m.QuickFitModeView })));
+const RouteBundlePanel = lazy(() => import('./ui/RouteBundlePanel').then(m => ({ default: m.RouteBundlePanel })));
+const VariantExplorerOverlay = lazy(() => import('./ui/VariantExplorerOverlay').then(m => ({ default: m.VariantExplorerOverlay })));
+const VariantParameterScrubber = lazy(() => import('./ui/VariantParameterScrubber').then(m => ({ default: m.VariantParameterScrubber })));
 
 function StudioShell() {
   countRender('App');
@@ -363,32 +363,34 @@ function StudioShell() {
   if (quickFitMode) {
     return (
       <>
-        <QuickFitModeView
-          fileName={fileName}
-          doc={doc}
-          bodies={bodies}
-          fresh={fresh}
-          busy={busy}
-          preset={quickFitPreset}
-          viewport={viewportElement}
-          embed={embedConfig.embed}
-          embedChrome={embedConfig.chrome}
-          onSelectPreset={id => selectQuickFitPreset(id)}
-          onChangeParameter={handleQuickParameterChange}
-          onApplyConfiguration={name => {
-            const values = doc.configurations?.[name];
-            if (values) parameterActions.submit({ parameters: { ...doc.parameters, ...values }, nodes: doc.nodes, configurations: doc.configurations });
-          }}
-          onReset={resetQuickFit}
-          onCopyShareLink={copyQuickFitShareLink}
-          onExportStep={() => void exportStepFile()}
-          onExportStl={askStlExport}
-          onExportThreeMf={() => void exportThreeMf()}
-          onExportBcad={saveShared}
-          onAskAi={prompt => { exitQuickFit(); setChat(true); setChatOutbox({ id: Date.now(), text: prompt }); }}
-          onExitQuickFit={exitQuickFit}
-        />
-        <ModelExportDialogs controller={modelExports} />
+        <Suspense fallback={null}>
+          <QuickFitModeView
+            fileName={fileName}
+            doc={doc}
+            bodies={bodies}
+            fresh={fresh}
+            busy={busy}
+            preset={quickFitPreset}
+            viewport={viewportElement}
+            embed={embedConfig.embed}
+            embedChrome={embedConfig.chrome}
+            onSelectPreset={id => selectQuickFitPreset(id)}
+            onChangeParameter={handleQuickParameterChange}
+            onApplyConfiguration={name => {
+              const values = doc.configurations?.[name];
+              if (values) parameterActions.submit({ parameters: { ...doc.parameters, ...values }, nodes: doc.nodes, configurations: doc.configurations });
+            }}
+            onReset={resetQuickFit}
+            onCopyShareLink={copyQuickFitShareLink}
+            onExportStep={() => void exportStepFile()}
+            onExportStl={askStlExport}
+            onExportThreeMf={() => void exportThreeMf()}
+            onExportBcad={saveShared}
+            onAskAi={prompt => { exitQuickFit(); setChat(true); setChatOutbox({ id: Date.now(), text: prompt }); }}
+            onExitQuickFit={exitQuickFit}
+          />
+          {modelExports.stlAsk && <ModelExportDialogs controller={modelExports} />}
+        </Suspense>
         <StudioNoticeStack
           recovery={null}
           notice={toast}
@@ -530,37 +532,43 @@ function StudioShell() {
           </nav>
         </Profiler>
         <StudioStageOverlays c={stageController} variantExplorerOpen={variantExplorer.open} />
-        <VariantExplorerOverlay
-          controller={variantExplorer}
-          showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0}
-        />
-        <VariantParameterScrubber controller={variantExplorer} />
+        {(variantExplorer.open || variantExplorer.scrubberOpen || (!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0)) && (
+          <Suspense fallback={null}>
+            <VariantExplorerOverlay
+              controller={variantExplorer}
+              showLauncher={!sketch && !drawing && !rendering && !active && !c.showQuickstart && !ghost && doc.nodes.length > 0}
+            />
+            {variantExplorer.scrubberOpen && <VariantParameterScrubber controller={variantExplorer} />}
+          </Suspense>
+        )}
       </div>
 
       {!dockHidden && (
       <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} sheetRightOffset={chatColumnShown ? layout.chatShown : CHAT_STRIP} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
         {dockDocked && hud ? hud : stepAsk ? (
-          <StepExportPanel controller={modelExports} />
+          <Suspense fallback={null}><StepExportPanel controller={modelExports} /></Suspense>
         ) : routePanelOpen ? (
-          <RouteBundlePanel
-            doc={routeViewDoc ?? doc}
-            directSelection={directSel}
-            busy={routeContext.current.blocked || routePhase === 'preview' || routePhase === 'validating'}
-            phase={routePhase}
-            createDraft={routeCreate}
-            moveDraft={routeMove}
-            selectedBundleId={routeSelected}
-            error={routeError}
-            onCreateDraftChange={next => { discardRouteRef.current(); setRouteCreate(next); setRoutePhase('draft'); }}
-            onMoveDraftChange={changeRouteMove}
-            onBundleChange={selectRouteBundle}
-            onCreate={createRoute}
-            onPreview={previewRoute}
-            onApply={applyRoute}
-            onCancel={discardRoute}
-            onDetach={detachRoute}
-            onClose={() => { discardRouteRef.current(); setRoutePanelOpen(false); }}
-          />
+          <Suspense fallback={null}>
+            <RouteBundlePanel
+              doc={routeViewDoc ?? doc}
+              directSelection={directSel}
+              busy={routeContext.current.blocked || routePhase === 'preview' || routePhase === 'validating'}
+              phase={routePhase}
+              createDraft={routeCreate}
+              moveDraft={routeMove}
+              selectedBundleId={routeSelected}
+              error={routeError}
+              onCreateDraftChange={next => { discardRouteRef.current(); setRouteCreate(next); setRoutePhase('draft'); }}
+              onMoveDraftChange={changeRouteMove}
+              onBundleChange={selectRouteBundle}
+              onCreate={createRoute}
+              onPreview={previewRoute}
+              onApply={applyRoute}
+              onCancel={discardRoute}
+              onDetach={detachRoute}
+              onClose={() => { discardRouteRef.current(); setRoutePanelOpen(false); }}
+            />
+          </Suspense>
         ) : (
           <StudioInspectorColumn c={stageController} />
         )}
@@ -598,7 +606,11 @@ function StudioShell() {
         decided={decidedProposals}
         decidedShown={decidedShown}
         onShowDecided={() => setDecidedShown(true)}
-        proposals={<ProposalBrowser controller={proposals} reviewRecovery={proposalReviewRecovery} doc={doc} bodies={bodies} fresh={fresh} massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} decidedShown={decidedShown} setDecidedShown={setDecidedShown} />}
+        proposals={(openProposals > 0 || (decidedProposals > 0 && decidedShown)) ? (
+          <Suspense fallback={null}>
+            <ProposalBrowser controller={proposals} reviewRecovery={proposalReviewRecovery} doc={doc} bodies={bodies} fresh={fresh} massReady={massReady} placedPreviewEnabled={placedPreviewEnabled} decidedShown={decidedShown} setDecidedShown={setDecidedShown} />
+          </Suspense>
+        ) : null}
         content={
           <Suspense fallback={null}>
             <ChatPanel
