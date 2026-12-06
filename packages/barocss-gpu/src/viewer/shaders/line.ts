@@ -99,4 +99,77 @@ fn lineColor(in: LOut, dash: vec2f) -> vec4f {
 }
 @fragment fn fs(in: LOut) -> @location(0) vec4f { return lineColor(in, object.params.yz); }
 @fragment fn fsHidden(in: LOut) -> @location(0) vec4f { return lineColor(in, object.hatch.xy) * object.params.w; }
+
+// Polyline Miter / Round join geometry & analytical fragment coverage AA (#1548).
+struct JoinOut {
+  @builtin(position) clip: vec4f,
+  @location(0) color: vec4f,
+  @location(1) world: vec3f,
+  @location(2) @interpolate(linear) localPos: vec2f,
+  @location(3) @interpolate(flat) halfWidth: f32,
+  @location(4) @interpolate(flat) joinMode: u32, // 0 = round, 1 = miter (bevel-clamped)
+}
+
+@vertex fn vsJoin(
+  @builtin(vertex_index) vi: u32,
+  @location(0) prev: vec3f,
+  @location(1) curr: vec3f,
+  @location(2) next: vec3f,
+  @location(3) color: vec4f,
+) -> JoinOut {
+  var o: JoinOut;
+  let wCurr = object.model * vec4f(curr, 1.0);
+  let pPrev = frame.viewProj * (object.model * vec4f(prev, 1.0));
+  let pCurr = frame.viewProj * wCurr;
+  let pNext = frame.viewProj * (object.model * vec4f(next, 1.0));
+  if (pCurr.w < 1e-6) { o.clip = vec4f(0.0, 0.0, -1.0, 1.0); return o; }
+
+  let half = frame.viewport.xy * 0.5;
+  let sPrev = pPrev.xy / max(pPrev.w, 1e-6) * half;
+  let sCurr = pCurr.xy / pCurr.w * half;
+  let sNext = pNext.xy / max(pNext.w, 1e-6) * half;
+  let d0 = sCurr - sPrev;
+  let d1 = sNext - sCurr;
+  let t0 = select(vec2f(1.0, 0.0), normalize(d0), length(d0) > 1e-6);
+  let t1 = select(t0, normalize(d1), length(d1) > 1e-6);
+  let n0 = vec2f(-t0.y, t0.x);
+  let n1 = vec2f(-t1.y, t1.x);
+
+  let halfW = max(object.params.x, 1.0) * 0.5;
+  let miterLimit = 4.0;
+  let joinMode = select(0u, 1u, object.hatch.z > 0.5);
+  var corners = array<vec2f, 6>(
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+    vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0)
+  );
+  let c = corners[vi];
+  var extent = halfW + 0.75;
+  if (joinMode == 1u) {
+    let bisector = n0 + n1;
+    let bLen = length(bisector);
+    if (bLen > 1e-4) {
+      let miterDir = bisector / bLen;
+      let miterScale = min(miterLimit, 1.0 / max(abs(dot(miterDir, n0)), 0.1));
+      extent = halfW * miterScale + 0.75;
+    }
+  }
+  let localPx = c * extent;
+  let off = localPx / half * pCurr.w;
+  o.clip = vec4f(pCurr.xy + off, pCurr.zw);
+  o.color = color * object.color;
+  o.world = wCurr.xyz;
+  o.localPos = localPx;
+  o.halfWidth = halfW;
+  o.joinMode = joinMode;
+  return o;
+}
+
+@fragment fn fsJoin(in: JoinOut) -> @location(0) vec4f {
+  if (clippedAway(in.world)) { discard; }
+  let dist = select(max(abs(in.localPos.x), abs(in.localPos.y)), length(in.localPos), in.joinMode == 0u);
+  let cov = clamp(in.halfWidth + 0.5 - dist, 0.0, 1.0);
+  if (cov <= 0.0) { discard; }
+  let a = in.color.a * cov;
+  return vec4f(in.color.rgb * a, a);
+}
 `;
