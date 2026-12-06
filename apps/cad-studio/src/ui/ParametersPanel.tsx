@@ -587,6 +587,7 @@ export function ParametersPanel({
               <Input
                 className="min-w-0 flex-1 mono"
                 aria-label={`Name of ${name}`}
+                title={name}
                 defaultValue={name}
                 key={'n' + name}
                 onFocus={() => setActiveParam(name)}
@@ -596,7 +597,7 @@ export function ParametersPanel({
               <Input
                 type="number"
                 step="any"
-                className="w-20 text-right"
+                className="w-[72px] shrink-0 text-right"
                 aria-label={`Value of ${name}`}
                 value={draft[name] ?? String(value)}
                 onChange={e => setDraft(d => ({ ...d, [name]: e.target.value }))}
@@ -623,6 +624,8 @@ export function ParametersPanel({
                   e.stopPropagation();
                 }}
               />
+            </div>
+            <div className="flex items-center justify-end gap-1 pb-0.5">
               <button
                 type="button"
                 className={'param-fx-btn' + (effectiveExpr || showExprInput ? ' has-expr' : '')}

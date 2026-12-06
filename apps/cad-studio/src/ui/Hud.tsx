@@ -60,6 +60,7 @@ import { sweepPathFeedback } from '../app/sweepPathFeedback';
 import { loftTwoGuideFeedback } from '../app/loftTwoGuideFeedback';
 import { loftGuideFeedback } from '../app/loftGuideFeedback';
 import { ContactStopHudRow } from './ContactStopControl';
+import { awaitingSelectionHint } from '../app/useFeatureDiagnostic';
 import type { ContactStopController } from '../viewport/useContactStopController';
 
 /** The HUD's field box: 26 px, the studio's mono type, the accent ring when focused. */
@@ -323,10 +324,12 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
       {suggestion && <span className="muted small col-span-2" id={suggestionId}>Suggested · {suggestion}</span>}
     </label>;
   };
-  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : preview;
+  const selectionHint = awaitingSelectionHint(active.cmd.id, active.ctx.selection);
+  const statusClass = hasVisibleExprError ? 'error' : hasExprDraft ? 'busy' : selectionHint ? 'input' : preview;
   const statusContract = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'stale'
-    : preview === 'ok' ? 'ready' : preview === 'error' ? 'invalid' : preview === 'busy' ? 'busy' : 'empty';
+    : selectionHint ? 'empty' : preview === 'ok' ? 'ready' : preview === 'error' ? 'invalid' : preview === 'busy' ? 'busy' : 'empty';
   const statusLabel = hasVisibleExprError ? 'invalid' : hasExprDraft ? 'formula'
+    : selectionHint ? (active.cmd.id === 'shell' ? 'pick face' : 'pick edges')
     : preview === 'busy' ? 'evaluating…' : preview === 'ok' ? 'preview' : preview === 'input' ? (replacingAxis ? 'pick edge' : active.cmd.id === 'snap-move' ? 'pick point/edge' : 'pick face') : 'refused';
   return (
     <div className="card hud" role="dialog" aria-label={active.fillet ? 'Fillet' : active.cmd.label}>
@@ -410,7 +413,13 @@ export function Hud({ filletEndpoints, extraParameters, store, onChange, onExpre
           <div className="small muted">R: +90° · F: Flip · C: Clamp · Alt+Scroll: Spin</div>
         </div>
       )}
-      {preview === 'error' && view.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(view) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && view.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && view.error.code === 'DRAFT_ANGLE') && !(view.error.historyField && (interiorProblems[view.error.historyField as FilletInteriorKey] || view.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? view.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />}
+      {selectionHint ? (
+        <div className="small muted" role="status" data-selection-guidance="true" style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(255,255,255,0.035)', border: '1px solid var(--line-soft)' }}>
+          {selectionHint}
+        </div>
+      ) : (
+        preview === 'error' && view.error && !faceSelectionFeedback?.hideError && !guideFeedback && !twoGuideFeedback && !pathFeedback && !collapseFeedback && !neutralFeedback && !extrudeFeedback && !sectionRecovery && !hasInlineFilletRadiusError(view) && !(active.cmd.id === 'scale' && featureNumberInvalid(active.values.factor, 'scale-factor') && view.error.title === 'Enter a valid Factor') && !(draftAngleInvalid && view.error.code === 'DRAFT_ANGLE') && !(view.error.historyField && (interiorProblems[view.error.historyField as FilletInteriorKey] || view.error.historyField === sectionProblem?.key)) && <FeatureFailureNotice error={dependentHoleFeedback ?? view.error} diagnostic={errorDiagnostic} onApplySafeRepair={onApplySafeRepair} onAskAi={onAskAiRepair} onFocusEntity={onFocusDiagnosticEntity} />
+      )}
       <div className="hud-actions">
         {active.cmd.id === 'align' && active.values.target === 'face' && (
           <>

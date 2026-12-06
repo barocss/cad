@@ -22,11 +22,12 @@ export function createStudioDocumentEntryActions({ sessionBlocked, switchWhenRea
         title: drafts.cage() ? 'Discard cage draft and start a new part?' : undefined,
       });
     },
-    chooseTemplate(next: StudioDoc, focus: HTMLElement | null) {
+    chooseTemplate(next: StudioDoc, focus: HTMLElement | null, title?: string) {
       if (sessionBlocked('starting from a template')) return;
       switchWhenReady(() => {
         if (!replace(next)) return;
-        template.setFileName('Untitled');
+        const cleanTitle = title?.trim();
+        template.setFileName(cleanTitle && cleanTitle !== 'Blank part' ? cleanTitle : 'Untitled');
         setTimeout(template.fit, 300);
       }, { originFocus: focus });
     },

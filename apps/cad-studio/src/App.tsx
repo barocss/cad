@@ -52,6 +52,7 @@ const QuickFitModeView = lazy(() => import('./ui/QuickFitModeView').then(m => ({
 const RouteBundlePanel = lazy(() => import('./ui/RouteBundlePanel').then(m => ({ default: m.RouteBundlePanel })));
 const VariantExplorerOverlay = lazy(() => import('./ui/VariantExplorerOverlay').then(m => ({ default: m.VariantExplorerOverlay })));
 const VariantParameterScrubber = lazy(() => import('./ui/VariantParameterScrubber').then(m => ({ default: m.VariantParameterScrubber })));
+const VerificationLabsDrawer = lazy(() => import('./ui/VerificationLabsDrawer').then(m => ({ default: m.VerificationLabsDrawer })));
 
 function StudioShell() {
   countRender('App');
@@ -600,6 +601,11 @@ function StudioShell() {
             }}
             annotations={{ enabled: pmiEnabled, onEnabledChange: setPmiEnabled, reason: pmiReason, error: pmiSheet.error, busy: pmiSheet.busy, items: pmiItems, sheetOnly: pmiSheet.annotations?.left.length, selected: pmiSelected }}
           />
+        )}
+        {workspace === 'Design' && !active && !stepAsk && !routePanelOpen && !sketch && (
+          <Suspense fallback={null}>
+            <VerificationLabsDrawer doc={doc} onCommit={commit} />
+          </Suspense>
         )}
       </Dock>
       )}
