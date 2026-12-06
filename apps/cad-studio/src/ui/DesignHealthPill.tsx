@@ -8,6 +8,7 @@ import {
   type HealthItemCategory,
 } from '../app/designHealth';
 import { Icon } from './atoms';
+import { useExclusivePopover } from '../app/popoverBus';
 
 export interface DesignHealthPillProps {
   report: DesignHealthReport;
@@ -44,6 +45,7 @@ export function DesignHealthPill({ report, onSelectEntities, onApplyQuickFix, on
   const setOpen = state ? state.setOpen : setInternalOpen;
   const anchor = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  useExclusivePopover('checks', open, () => setOpen(false));
 
   useEffect(() => {
     if (!open) return;

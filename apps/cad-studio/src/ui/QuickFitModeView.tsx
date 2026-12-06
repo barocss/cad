@@ -1,11 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { boundsOf, fmt, type StudioDoc } from '@barocss/cad-model/doc';
 import type { BodyResult } from '@barocss/cad-model/engine';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { buildFullStudioUrl, type EmbedChrome } from '../app/embedMode';
 import { isNamedQuickFitPreset, QUICK_FIT_PRESETS, type QuickFitPresetId } from '../app/quickFitMode';
-import { sliderBoundsForParameter } from '../app/quickstartTemplates';
+import { sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 
 export interface QuickFitModeViewProps {
@@ -59,18 +59,76 @@ export function QuickFitModeView({
   onExitQuickFit,
 }: QuickFitModeViewProps) {
   const [drafts, setDrafts] = useState<Record<string, number>>({});
+  const [lockedBounds, setLockedBounds] = useState<Record<string, ParameterSliderBounds>>({});
   const [aiInput, setAiInput] = useState('');
   const [copied, setCopied] = useState(false);
+  const draggingNameRef = useRef<string | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const pendingCommitRef = useRef<{ name: string; value: number } | null>(null);
+
+  const paramEntries = Object.entries(doc.parameters).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
 
   useEffect(() => {
-    setDrafts({});
+    setLockedBounds(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [name, val] of paramEntries) {
+        const existing = next[name];
+        if (!existing) {
+          next[name] = sliderBoundsForParameter(name, val);
+          changed = true;
+        } else if (val < existing.min || val > existing.max) {
+          next[name] = {
+            ...existing,
+            min: Math.min(existing.min, val),
+            max: Math.max(existing.max, val),
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [doc.parameters]);
 
   useEffect(() => {
+    setDrafts(prev => {
+      const active = draggingNameRef.current;
+      const pending = pendingCommitRef.current?.name ?? null;
+      if (!active && !pending) return {};
+      const kept: Record<string, number> = {};
+      if (active && active in prev) kept[active] = prev[active];
+      if (pending && pending in prev) kept[pending] = prev[pending];
+      return kept;
+    });
+  }, [doc.parameters]);
+
+  useEffect(() => {
+    if (busy) return;
+    const pending = pendingCommitRef.current;
+    if (!pending || draggingNameRef.current === pending.name) return;
+    pendingCommitRef.current = null;
+    if (doc.parameters[pending.name] !== pending.value) {
+      onChangeParameter(pending.name, pending.value);
+    }
+  }, [busy, doc.parameters, onChangeParameter]);
+
+  const flushCommit = (name: string, value: number) => {
+    if (busyRef.current) {
+      pendingCommitRef.current = { name, value };
+      return;
+    }
+    pendingCommitRef.current = null;
+    if (doc.parameters[name] !== value) {
+      onChangeParameter(name, value);
+    }
+  };
+
+  useEffect(() => {
     setCopied(false);
+    setLockedBounds({});
   }, [preset]);
 
-  const paramEntries = Object.entries(doc.parameters).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
   const configNames = Object.keys(doc.configurations ?? {});
   const box = fresh && bodies.length ? boundsOf([...bodies]) : null;
   const dimsLabel = box
@@ -192,7 +250,7 @@ export function QuickFitModeView({
             ) : (
               paramEntries.map(([name, committed]) => {
                 const current = drafts[name] ?? committed;
-                const bounds = sliderBoundsForParameter(name, committed);
+                const bounds = lockedBounds[name] ?? sliderBoundsForParameter(name, committed);
                 const min = Math.min(bounds.min, current);
                 const max = Math.max(bounds.max, current);
                 return (
@@ -210,7 +268,7 @@ export function QuickFitModeView({
                             const next = Number(event.currentTarget.value);
                             if (!Number.isFinite(next)) return;
                             setDrafts(prev => ({ ...prev, [name]: next }));
-                            onChangeParameter(name, next);
+                            flushCommit(name, next);
                           }}
                         />
                         <span className="muted mono">mm</span>
@@ -223,12 +281,32 @@ export function QuickFitModeView({
                       max={max}
                       step={bounds.step}
                       value={current}
-                      disabled={busy}
+                      onPointerDown={() => { draggingNameRef.current = name; }}
                       onChange={event => {
                         const next = Number(event.currentTarget.value);
                         if (!Number.isFinite(next)) return;
                         setDrafts(prev => ({ ...prev, [name]: next }));
-                        onChangeParameter(name, next);
+                        pendingCommitRef.current = { name, value: next };
+                      }}
+                      onPointerUp={event => {
+                        draggingNameRef.current = null;
+                        const next = Number(event.currentTarget.value);
+                        if (Number.isFinite(next)) flushCommit(name, next);
+                      }}
+                      onTouchEnd={event => {
+                        draggingNameRef.current = null;
+                        const next = Number(event.currentTarget.value);
+                        if (Number.isFinite(next)) flushCommit(name, next);
+                      }}
+                      onKeyUp={event => {
+                        draggingNameRef.current = null;
+                        const next = Number(event.currentTarget.value);
+                        if (Number.isFinite(next)) flushCommit(name, next);
+                      }}
+                      onBlur={() => {
+                        draggingNameRef.current = null;
+                        const pending = pendingCommitRef.current;
+                        if (pending && pending.name === name) flushCommit(pending.name, pending.value);
                       }}
                     />
                   </div>
