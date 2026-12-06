@@ -18,6 +18,8 @@ import { PrintPanel } from '../viewport/PrintPanel';
 import type { MapKind } from '../viewport/scalarMaps';
 import { Icon } from './atoms';
 import { commandIconName } from './commandIcons';
+import { ManufactureCostDfmPanel } from './ManufactureCostDfmPanel';
+import { ManufactureCamAdvancedPanel } from './ManufactureCamAdvancedPanel';
 
 export interface ManufactureWorkspacePanelProps {
   tab: ManufactureTab;
@@ -103,6 +105,7 @@ function QuickCommandButtons({
 export function ManufactureWorkspacePanel({
   tab,
   onTab,
+  bodies,
   ctx,
   onStartCommand,
   print,
@@ -246,8 +249,11 @@ export function ManufactureWorkspacePanel({
             <span className="muted">Display simulation only</span>
           </div>
           <CamPanel {...cam} />
+          <ManufactureCamAdvancedPanel bodies={bodies} />
         </div>
       )}
+
+      {tab === 'cost' && <ManufactureCostDfmPanel bodies={bodies} />}
 
       {tab === 'sheet' && (
         <div className="mfg-section" role="tabpanel" aria-label="Sheet Metal">

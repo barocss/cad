@@ -48,7 +48,7 @@ export const LEFT_PANEL_TABS: readonly LeftPanelTabMeta[] = [
 ];
 
 /** Sub-views consolidated inside the Manufacture workspace (#934). */
-export type ManufactureTab = 'print' | 'cam' | 'sheet' | 'frame' | 'mould';
+export type ManufactureTab = 'print' | 'cam' | 'sheet' | 'frame' | 'mould' | 'cost';
 
 export interface ManufactureTabMeta {
   readonly id: ManufactureTab;
@@ -62,6 +62,7 @@ export const MANUFACTURE_TABS: readonly ManufactureTabMeta[] = [
   { id: 'frame', label: 'Frame' },
   { id: 'mould', label: 'Mould' },
   { id: 'cam', label: 'CAM', badge: 'Beta' },
+  { id: 'cost', label: 'Cost' },
 ];
 
 /** Opt-in specialized verticals hidden behind Domain Packs until needed (#934). */
