@@ -1,5 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { CadPartLimits } from '@barocss/cad';
+import {
+  createBrowserDirectApplyGrant,
+  executeBrowserDirectApply,
+  revokeBrowserDirectApplyGrant,
+  type BrowserDirectApplyAction,
+  type BrowserDirectApplyGrant,
+  type BrowserDirectApplyValues,
+} from '@barocss/cad-model/chat';
 import { browserBoxDepthReferenceSides, browserBoxHeightReferenceSides, browserBoxReferenceSides, browserBoxWidthTargets, browserCylinderTarget, browserExtrudeTarget, browserProposalMinimum,
   canProposeBrowserPrimitive, isBrowserBoxDepthReferenceSide, isBrowserBoxHeightReferenceSide, isBrowserBoxReferenceSide,
   validBoxDimension, validClosedShellDimensions, validCylinderRadius, validExtrudeDistance, validHoleDiameter, validShellThickness } from '@barocss/cad-model/chat/browserProposalTargets';
@@ -282,6 +290,114 @@ export function useBrowserPartProposal(source: BrowserPartSummarySource | undefi
       if (enabled) live.current.active = false;
       setFailedGrant(undefined);
       setGrant(same && grant?.kind === choice ? undefined : { owner, scope, kind: choice });
+    },
+  };
+}
+
+/**
+ * Separate Studio-authorized WebMCP L2 bound direct-apply hook (#796).
+ * Registers one exact one-use `cad_part_direct_apply` tool bound to the current open document,
+ * scope, revision, action, target, and values at L2–L4, with instant revocation and late-result drop.
+ */
+export function useBrowserDirectApply(
+  source: BrowserPartSummarySource | undefined,
+  action: BrowserPartProposalSource | undefined,
+  readShared: boolean,
+  autonomyLevel: 1 | 2 | 3 | 4 = 2,
+) {
+  const api = modelContext();
+  const owner = source?.doc, scope = source?.scope;
+  const [grant, setGrant] = useState<BrowserDirectApplyGrant>();
+  const [lastRefusal, setLastRefusal] = useState<string>();
+  const same = !!grant && grant.owner === owner && grant.scope === scope && !grant.isRevoked() && !grant.isUsed();
+  if (grant && (!same || !readShared || autonomyLevel < 2)) {
+    revokeBrowserDirectApplyGrant(grant);
+    setGrant(undefined);
+  }
+  const active = !!api && !!grant && same && readShared && !!source?.ready && !!action && autonomyLevel >= 2;
+  const live = useRef({ source, action, grant, active, autonomyLevel });
+  live.current = { source, action, grant, active, autonomyLevel };
+
+  useLayoutEffect(() => {
+    if (!active || !api || !grant) return;
+    const controller = new AbortController();
+    const register = async () => {
+      try {
+        await api.registerTool({
+          name: 'cad_part_direct_apply',
+          description: `Execute the single user-authorized WebMCP L2 direct-apply grant (${grant.action} on ${grant.target}) bound to revision ${grant.expectedRevision}.`,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: [grant.action] },
+              target: { type: 'string', minLength: 1, maxLength: 128 },
+              expectedRevision: browserRevisionField,
+            },
+            required: ['action', 'target', 'expectedRevision'],
+            additionalProperties: false,
+          },
+          annotations: { readOnlyHint: false },
+          async execute(input, options) {
+            if (!plainInput(input)) return browserToolFailure('invalid_arguments', 'Expected a plain JSON object.');
+            const reqAction = input.action as BrowserDirectApplyAction;
+            const reqTarget = typeof input.target === 'string' ? input.target : '';
+            const expectedRevision = typeof input.expectedRevision === 'string' ? input.expectedRevision : '';
+            const outcome = await executeBrowserDirectApply(
+              grant,
+              { action: reqAction, target: reqTarget, values: grant.values, expectedRevision },
+              {
+                getSnapshot: () => {
+                  const s = live.current.source;
+                  return s ? { doc: s.doc, scope: s.scope, bodies: s.bodies, autonomyLevel: live.current.autonomyLevel } : undefined;
+                },
+                isCurrent: () => Boolean(live.current.active && live.current.source?.isCurrent() && live.current.action?.isIdle()),
+                evaluate: live.current.action!.evaluate,
+                commit: nextDoc => Boolean(live.current.action?.stage(nextDoc)),
+                signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+              },
+            );
+            if (!outcome.ok) return browserToolFailure(outcome.code, outcome.message);
+            setGrant(undefined);
+            return { applied: true, profile: outcome.profile, grantId: outcome.grantId, revision: outcome.revision, historyId: outcome.historyId };
+          },
+        }, { signal: controller.signal });
+      } catch {
+        if (!controller.signal.aborted) {
+          controller.abort();
+          revokeBrowserDirectApplyGrant(grant);
+          setGrant(prev => prev === grant ? undefined : prev);
+        }
+      }
+    };
+    void register();
+    return () => controller.abort();
+  }, [active, api, grant]);
+
+  if (!api || !owner || !scope || !readShared) return;
+  return {
+    grant: same ? grant : undefined,
+    lastRefusal,
+    authorize(spec: { action: BrowserDirectApplyAction; target: string; values: BrowserDirectApplyValues }) {
+      if (!source) return false;
+      const created = createBrowserDirectApplyGrant({
+        doc: source.doc,
+        scope: source.scope,
+        bodies: source.bodies,
+        autonomyLevel,
+        ...spec,
+      });
+      if (!created.ok) {
+        setLastRefusal(`${created.code}: ${created.message}`);
+        return false;
+      }
+      if (grant) revokeBrowserDirectApplyGrant(grant);
+      setLastRefusal(undefined);
+      setGrant(created.grant);
+      return true;
+    },
+    revoke() {
+      if (grant) revokeBrowserDirectApplyGrant(grant);
+      setGrant(undefined);
     },
   };
 }

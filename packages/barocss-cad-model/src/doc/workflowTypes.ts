@@ -70,12 +70,24 @@ export interface Proposal {
 }
 export type TurnCode = 'TURN_SAME_NODE' | 'TURN_NODE_GONE' | 'TURN_PARAMETER_CHANGED' | 'TURN_FIELD_CHANGED' | 'TURN_NOT_REPLAYABLE' | 'TURN_BUILDS_ON_DEFERRED' | 'TURN_SHAPE_DIFFERS' | 'TURN_STILL_EDITING';
 export interface TurnConflict { op: number; tool: string; code: TurnCode; reason: string }
+export type BrowserDirectApplyAction = 'first-box' | 'first-cylinder' | 'edit-extrude' | 'edit-parameter';
+export interface BrowserDirectApplyAuditRecord {
+  readonly profile: 'browser-authorized-direct-l2';
+  readonly grantId: string;
+  readonly authorizedBy: 'user';
+  readonly autonomyLevel: 2 | 3 | 4;
+  readonly baseRevision: string;
+  readonly action: BrowserDirectApplyAction;
+  readonly target: string;
+  readonly values: Readonly<Record<string, number | string>>;
+}
 export interface HistoryEntry {
   id: string; at: string;
-  kind: 'prompt' | 'change' | 'proposal' | 'rebase' | 'accept' | 'reject' | 'compacted';
+  kind: 'prompt' | 'change' | 'proposal' | 'rebase' | 'accept' | 'reject' | 'direct_apply' | 'compacted';
   by: { agent: string; model?: string };
   prompt?: string; plan?: string; summary?: string; requirements?: string[];
   model_hash?: string; proposal?: string; risk?: Risk;
+  direct_apply?: BrowserDirectApplyAuditRecord;
   evidence_revisions?: AcceptanceEvidence;
   proposed_by?: { agent: string; model?: string }; base_was?: string;
   compacted?: { entries: number; kinds: Record<string, number>; from: string; to: string };
