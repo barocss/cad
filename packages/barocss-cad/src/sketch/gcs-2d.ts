@@ -24,6 +24,20 @@ export interface GcsCircle2 {
   readonly fixedRadius?: boolean;
 }
 
+export interface GcsArc2 {
+  readonly id: string;
+  readonly centerPointId: string;
+  readonly startPointId: string;
+  readonly endPointId: string;
+  readonly radius: number;
+  readonly fixedRadius?: boolean;
+}
+
+export interface GcsSpline2 {
+  readonly id: string;
+  readonly controlPointIds: readonly [string, string, string, string];
+}
+
 export type GcsConstraint2 =
   | { readonly id: string; readonly kind: 'fixed'; readonly pointId: string; readonly x: number; readonly y: number }
   | { readonly id: string; readonly kind: 'coincident'; readonly pointA: string; readonly pointB: string }
@@ -43,7 +57,12 @@ export type GcsConstraint2 =
   | { readonly id: string; readonly kind: 'radius'; readonly circleId: string; readonly value: number }
   | { readonly id: string; readonly kind: 'equal-radius'; readonly circleA: string; readonly circleB: string }
   | { readonly id: string; readonly kind: 'tangent-line-circle'; readonly lineId: string; readonly circleId: string }
-  | { readonly id: string; readonly kind: 'tangent-circle-circle'; readonly circleA: string; readonly circleB: string; readonly mode?: 'external' | 'internal' };
+  | { readonly id: string; readonly kind: 'tangent-circle-circle'; readonly circleA: string; readonly circleB: string; readonly mode?: 'external' | 'internal' }
+  | { readonly id: string; readonly kind: 'arc-radius'; readonly arcId: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'tangent-line-arc'; readonly lineId: string; readonly arcId: string }
+  | { readonly id: string; readonly kind: 'tangent-arc-arc'; readonly arcA: string; readonly arcB: string; readonly mode?: 'external' | 'internal' }
+  | { readonly id: string; readonly kind: 'tangent-line-spline'; readonly lineId: string; readonly splineId: string; readonly end: 'start' | 'end' }
+  | { readonly id: string; readonly kind: 'tangent-spline-spline'; readonly splineA: string; readonly endA: 'start' | 'end'; readonly splineB: string; readonly endB: 'start' | 'end' };
 
 export interface GcsDragTarget2 {
   readonly pointId: string;
@@ -56,6 +75,8 @@ export interface GcsSketch2 {
   readonly points: readonly GcsPoint2[];
   readonly lines?: readonly GcsLine2[];
   readonly circles?: readonly GcsCircle2[];
+  readonly arcs?: readonly GcsArc2[];
+  readonly splines?: readonly GcsSpline2[];
   readonly constraints: readonly GcsConstraint2[];
 }
 
@@ -78,6 +99,7 @@ export interface GcsSolveResult2 {
   readonly status: GcsSolveStatus2;
   readonly points: readonly GcsPoint2[];
   readonly circles: readonly GcsCircle2[];
+  readonly arcs: readonly GcsArc2[];
   readonly dof: number;
   readonly rank: number;
   readonly unknownCount: number;
@@ -182,10 +204,14 @@ interface VarLayout {
   readonly ptX: ReadonlyMap<string, number>;
   readonly ptY: ReadonlyMap<string, number>;
   readonly circR: ReadonlyMap<string, number>;
+  readonly arcR: ReadonlyMap<string, number>;
   readonly fixedPt: ReadonlyMap<string, readonly [number, number]>;
   readonly fixedCircR: ReadonlyMap<string, number>;
+  readonly fixedArcR: ReadonlyMap<string, number>;
   readonly lineMap: ReadonlyMap<string, GcsLine2>;
   readonly circleMap: ReadonlyMap<string, GcsCircle2>;
+  readonly arcMap: ReadonlyMap<string, GcsArc2>;
+  readonly splineMap: ReadonlyMap<string, GcsSpline2>;
 }
 
 function buildLayout(sketch: GcsSketch2): { layout: VarLayout; x0: Float64Array } {
@@ -194,6 +220,8 @@ function buildLayout(sketch: GcsSketch2): { layout: VarLayout; x0: Float64Array 
   const fixedPt = new Map<string, readonly [number, number]>();
   const circR = new Map<string, number>();
   const fixedCircR = new Map<string, number>();
+  const arcR = new Map<string, number>();
+  const fixedArcR = new Map<string, number>();
   const init: number[] = [];
 
   for (const p of sketch.points) {
@@ -215,10 +243,49 @@ function buildLayout(sketch: GcsSketch2): { layout: VarLayout; x0: Float64Array 
       circR.set(c.id, init.length); init.push(c.radius);
     }
   }
+  const arcs = sketch.arcs ?? [];
+  const arcMap = new Map<string, GcsArc2>(arcs.map(a => [a.id, a]));
+  for (const a of arcs) {
+    if (a.fixedRadius) {
+      fixedArcR.set(a.id, a.radius);
+    } else {
+      arcR.set(a.id, init.length); init.push(a.radius);
+    }
+  }
+  const splines = sketch.splines ?? [];
+  const splineMap = new Map<string, GcsSpline2>(splines.map(s => [s.id, s]));
   return {
-    layout: { varCount: init.length, ptX, ptY, circR, fixedPt, fixedCircR, lineMap, circleMap },
+    layout: {
+      varCount: init.length,
+      ptX,
+      ptY,
+      circR,
+      arcR,
+      fixedPt,
+      fixedCircR,
+      fixedArcR,
+      lineMap,
+      circleMap,
+      arcMap,
+      splineMap,
+    },
     x0: Float64Array.from(init),
   };
+}
+
+/** Synthesize implicit trimmed-arc endpoint-on-circle constraints so arc endpoints stay equidistant from center. */
+type InternalArcConstraint =
+  | { readonly id: string; readonly kind: '__arc-endpoint'; readonly arcId: string; readonly which: 'start' | 'end' };
+
+type EffectiveConstraint = GcsConstraint2 | InternalArcConstraint;
+
+function effectiveConstraintsOf(sketch: GcsSketch2): EffectiveConstraint[] {
+  const out: EffectiveConstraint[] = [...sketch.constraints];
+  for (const arc of sketch.arcs ?? []) {
+    out.push({ id: `__arc_${arc.id}_start`, kind: '__arc-endpoint', arcId: arc.id, which: 'start' });
+    out.push({ id: `__arc_${arc.id}_end`, kind: '__arc-endpoint', arcId: arc.id, which: 'end' });
+  }
+  return out;
 }
 
 interface EvalRow {
@@ -229,7 +296,7 @@ interface EvalRow {
 }
 
 function evalConstraints(
-  constraints: readonly GcsConstraint2[],
+  constraints: readonly EffectiveConstraint[],
   layout: VarLayout,
   x: Float64Array,
 ): EvalRow[] {
@@ -254,6 +321,23 @@ function evalConstraints(
     const ir = layout.circR.get(id);
     const r = ir !== undefined ? x[ir] : layout.fixedCircR.get(id)!;
     return { center, r, ir: ir ?? -1 };
+  };
+  const getArc = (id: string) => {
+    const a = layout.arcMap.get(id);
+    if (!a) throw new Error(`GCS2D: unknown arc '${id}'`);
+    const center = getPt(a.centerPointId);
+    const start = getPt(a.startPointId);
+    const end = getPt(a.endPointId);
+    const ir = layout.arcR.get(id);
+    const r = ir !== undefined ? x[ir] : layout.fixedArcR.get(id)!;
+    return { center, start, end, r, ir: ir ?? -1 };
+  };
+  const getSplineEnd = (id: string, end: 'start' | 'end') => {
+    const s = layout.splineMap.get(id);
+    if (!s) throw new Error(`GCS2D: unknown spline '${id}'`);
+    const a = getPt(end === 'start' ? s.controlPointIds[0] : s.controlPointIds[2]);
+    const b = getPt(end === 'start' ? s.controlPointIds[1] : s.controlPointIds[3]);
+    return { a, b, dx: b.x - a.x, dy: b.y - a.y };
   };
   const push = (constraintId: string, component: string, residual: number, rawTerms: readonly [number, number][]) => {
     const terms: [number, number][] = [];
@@ -439,19 +523,85 @@ function evalConstraints(
         }
         break;
       }
+      case '__arc-endpoint': {
+        const arc = getArc(c.arcId);
+        const p = c.which === 'start' ? arc.start : arc.end;
+        const dx = p.x - arc.center.x, dy = p.y - arc.center.y, d = Math.hypot(dx, dy) || 1e-12;
+        push(c.id, `arc-${c.which}`, d - arc.r, [
+          [p.ix, dx / d], [p.iy, dy / d], [arc.center.ix, -dx / d], [arc.center.iy, -dy / d], [arc.ir, -1],
+        ]);
+        break;
+      }
+      case 'arc-radius': {
+        const arc = getArc(c.arcId);
+        push(c.id, 'arc-radius', arc.r - c.value, [[arc.ir, 1]]);
+        break;
+      }
+      case 'tangent-line-arc': {
+        const l = getLine(c.lineId), arc = getArc(c.arcId);
+        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const ux = l.dx / lenL, uy = l.dy / lenL;
+        const cx = arc.center.x - l.a.x, cy = arc.center.y - l.a.y;
+        const sd = ux * cy - uy * cx;
+        const sgn = sd >= 0 ? 1 : -1;
+        const t = (cx * ux + cy * uy) / lenL;
+        push(c.id, 'tangent-line-arc', Math.abs(sd) - arc.r, [
+          [arc.center.ix, -sgn * uy], [arc.center.iy, sgn * ux],
+          [l.a.ix, sgn * uy * (1 - t)], [l.a.iy, -sgn * ux * (1 - t)],
+          [l.b.ix, sgn * uy * t], [l.b.iy, -sgn * ux * t],
+          [arc.ir, -1],
+        ]);
+        break;
+      }
+      case 'tangent-arc-arc': {
+        const aA = getArc(c.arcA), aB = getArc(c.arcB);
+        const dx = aB.center.x - aA.center.x, dy = aB.center.y - aA.center.y, d = Math.hypot(dx, dy) || 1e-12;
+        if (c.mode === 'internal') {
+          const dr = aA.r - aB.r;
+          const sgn = dr >= 0 ? 1 : -1;
+          push(c.id, 'tangent-arc-internal', d - Math.abs(dr), [
+            [aA.center.ix, -dx / d], [aA.center.iy, -dy / d], [aB.center.ix, dx / d], [aB.center.iy, dy / d],
+            [aA.ir, -sgn], [aB.ir, sgn],
+          ]);
+        } else {
+          push(c.id, 'tangent-arc-external', d - (aA.r + aB.r), [
+            [aA.center.ix, -dx / d], [aA.center.iy, -dy / d], [aB.center.ix, dx / d], [aB.center.iy, dy / d],
+            [aA.ir, -1], [aB.ir, -1],
+          ]);
+        }
+        break;
+      }
+      case 'tangent-line-spline': {
+        const lA = getLine(c.lineId), lB = getSplineEnd(c.splineId, c.end);
+        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        push(c.id, 'tangent-line-spline', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
+          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
+          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        ]);
+        break;
+      }
+      case 'tangent-spline-spline': {
+        const lA = getSplineEnd(c.splineA, c.endA), lB = getSplineEnd(c.splineB, c.endB);
+        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        push(c.id, 'tangent-spline-spline', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
+          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
+          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        ]);
+        break;
+      }
     }
   }
   return rows;
 }
 
-/** Decomposes variables and constraints into independent connected components for block-diagonal solving. */
-export function decomposeGcsComponents(
+function decomposeEffectiveComponents(
   sketch: GcsSketch2,
-): { readonly componentCount: number; readonly components: readonly { readonly varIndices: readonly number[]; readonly constraints: readonly GcsConstraint2[] }[] } {
+  allConstraints: readonly EffectiveConstraint[],
+): { readonly componentCount: number; readonly components: readonly { readonly varIndices: readonly number[]; readonly constraints: readonly EffectiveConstraint[] }[] } {
   const { layout, x0 } = buildLayout(sketch);
   const n = layout.varCount;
-  if (n === 0) return { componentCount: sketch.constraints.length ? 1 : 0, components: sketch.constraints.length ? [{ varIndices: [], constraints: sketch.constraints }] : [] };
-  const sampleRows = evalConstraints(sketch.constraints, layout, x0);
+  if (n === 0) return { componentCount: allConstraints.length ? 1 : 0, components: allConstraints.length ? [{ varIndices: [], constraints: allConstraints }] : [] };
+  const sampleRows = evalConstraints(allConstraints, layout, x0);
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   const union = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
@@ -479,9 +629,9 @@ export function decomposeGcsComponents(
     if (!list) { list = []; compVars.set(r, list); }
     list.push(i);
   }
-  const compConstraints = new Map<number, GcsConstraint2[]>();
-  const zeroVarConstraints: GcsConstraint2[] = [];
-  for (const c of sketch.constraints) {
+  const compConstraints = new Map<number, EffectiveConstraint[]>();
+  const zeroVarConstraints: EffectiveConstraint[] = [];
+  for (const c of allConstraints) {
     const vars = cVars.get(c.id);
     if (!vars || vars.size === 0) { zeroVarConstraints.push(c); continue; }
     const r = find(vars.values().next().value!);
@@ -489,7 +639,7 @@ export function decomposeGcsComponents(
     if (!list) { list = []; compConstraints.set(r, list); }
     list.push(c);
   }
-  const components: { varIndices: number[]; constraints: GcsConstraint2[] }[] = [];
+  const components: { varIndices: number[]; constraints: EffectiveConstraint[] }[] = [];
   for (const [r, varIndices] of compVars) {
     components.push({ varIndices, constraints: compConstraints.get(r) ?? [] });
   }
@@ -498,6 +648,20 @@ export function decomposeGcsComponents(
     else components.push({ varIndices: [], constraints: zeroVarConstraints });
   }
   return { componentCount: components.length, components };
+}
+
+/** Decomposes variables and constraints into independent connected components for block-diagonal solving. */
+export function decomposeGcsComponents(
+  sketch: GcsSketch2,
+): { readonly componentCount: number; readonly components: readonly { readonly varIndices: readonly number[]; readonly constraints: readonly GcsConstraint2[] }[] } {
+  const eff = decomposeEffectiveComponents(sketch, effectiveConstraintsOf(sketch));
+  return {
+    componentCount: eff.componentCount,
+    components: eff.components.map(comp => ({
+      varIndices: comp.varIndices,
+      constraints: comp.constraints.filter((c): c is GcsConstraint2 => c.kind !== '__arc-endpoint'),
+    })),
+  };
 }
 
 /**
@@ -512,7 +676,8 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   const dragMap = new Map<string, GcsDragTarget2>();
   for (const d of options.drag ?? []) dragMap.set(d.pointId, d);
 
-  const { componentCount, components } = decomposeGcsComponents(sketch);
+  const allConstraints = effectiveConstraintsOf(sketch);
+  const { componentCount, components } = decomposeEffectiveComponents(sketch, allConstraints);
   let totalIterations = 0;
 
   for (const comp of components) {
@@ -589,8 +754,9 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
           cand[vars[i]] += step[i];
           stepNorm = Math.max(stepNorm, Math.abs(step[i]));
         }
-        // Keep circle radii strictly positive.
+        // Keep circle and arc radii strictly positive.
         for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+        for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
         const next = evalComp(cand);
         if (next.totalObj < cur.totalObj - 1e-18 || (next.maxR < cur.maxR && next.hardObj <= cur.hardObj)) {
           for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
@@ -635,6 +801,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
           const cand = x.slice();
           for (let i = 0; i < k; i++) cand[vars[i]] += step[i];
           for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
+          for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
           const next = evalComp(cand);
           if (next.hardObj < cur.hardObj) {
             for (let i = 0; i < k; i++) x[vars[i]] = cand[vars[i]];
@@ -651,7 +818,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   }
 
   // Final evaluation & structural DOF / redundancy / conflict diagnostics.
-  const finalRows = evalConstraints(sketch.constraints, layout, x);
+  const finalRows = evalConstraints(allConstraints, layout, x);
   const residuals: GcsResidual2[] = [];
   let maxResidual = 0;
   const conflictingSet = new Set<string>();
@@ -707,12 +874,17 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     const ir = layout.circR.get(c.id);
     return ir !== undefined ? { ...c, radius: x[ir] } : c;
   });
+  const outArcs: GcsArc2[] = (sketch.arcs ?? []).map(a => {
+    const ir = layout.arcR.get(a.id);
+    return ir !== undefined ? { ...a, radius: x[ir] } : a;
+  });
 
   return {
     converged,
     status,
     points: outPoints,
     circles: outCircles,
+    arcs: outArcs,
     dof,
     rank,
     unknownCount: layout.varCount,

@@ -924,6 +924,8 @@ export {
   type GcsPoint2,
   type GcsLine2,
   type GcsCircle2,
+  type GcsArc2,
+  type GcsSpline2,
   type GcsConstraint2,
   type GcsDragTarget2,
   type GcsSketch2,
