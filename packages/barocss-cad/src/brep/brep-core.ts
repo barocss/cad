@@ -32,7 +32,7 @@ import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
 import { validateAnalyticDescriptor, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { mergeLineageTables, validateLineageTable, type BrepLineageTable } from './brep-lineage.js';
 export type { AnalyticSurfaceDescriptor, AnalyticPlaneDescriptor, AnalyticCylinderDescriptor, AnalyticConeDescriptor, AnalyticSphereDescriptor, AnalyticTorusDescriptor, AnalyticSurfaceKind } from './analytic-descriptor.js';
-export type { BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution } from './brep-lineage.js';
+export type { BrepLineageTable, BrepLineageEntry, BrepLineageRelation, BrepLineageEntityKind, LineageTraceResult, CrossEditLineageResolution, RemapCandidate, CrossEditRecoveryContext } from './brep-lineage.js';
 
 export interface BrepVertex { readonly id: string; readonly point: Point; readonly tolerance: number }
 /** An edge runs along `curve` over its whole domain, from vertices[0] (domain start) to vertices[1] (domain end). */

@@ -7,7 +7,7 @@
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Point } from '../types.js';
 
-export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'generated' | 'deleted';
+export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
 
 export interface BrepLineageEntry {
@@ -24,7 +24,7 @@ export interface BrepLineageTable {
   readonly entries: readonly BrepLineageEntry[];
 }
 
-const VALID_RELATIONS = new Set<string>(['retained', 'modified', 'split', 'generated', 'deleted']);
+const VALID_RELATIONS = new Set<string>(['retained', 'modified', 'split', 'merged', 'generated', 'deleted']);
 
 const entityIdOf = (entity: { readonly id: string; readonly name?: string }): string => entity.name ?? entity.id;
 
@@ -474,8 +474,6 @@ function faceVertexHash(fp: FaceFingerprint): string {
   return hash;
 }
 
-const faceUnchangedUsed = new Uint8Array(32);
-
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   if (a.loopCount !== b.loopCount || a.edgeCount !== b.edgeCount) return false;
   const tol = Math.max(1e-5, a.tolerance * 20, b.tolerance * 20);
@@ -483,11 +481,11 @@ function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   const ptsA = faceVertexPoints(a), ptsB = faceVertexPoints(b);
   if (ptsA.length !== ptsB.length) return false;
   if (ptsA.length <= 32) {
-    faceUnchangedUsed.fill(0, 0, ptsB.length);
+    const used = new Uint8Array(ptsB.length);
     for (let i = 0; i < ptsA.length; i++) {
       let matched = false;
       for (let j = 0; j < ptsB.length; j++) {
-        if (!faceUnchangedUsed[j] && samePoint(ptsA[i], ptsB[j], tol)) { faceUnchangedUsed[j] = 1; matched = true; break; }
+        if (!used[j] && samePoint(ptsA[i], ptsB[j], tol)) { used[j] = 1; matched = true; break; }
       }
       if (!matched) return false;
     }
@@ -557,6 +555,9 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     }
   }
 
+  // Scale-invariant bounding boxes for disambiguating same-base multi-face / multi-edge ties (#1544).
+  const inBox = brepBoundingBoxOfMany(inputs);
+  const outBox = brepBoundingBox(output);
   const outFp = fingerprintBrep(output);
 
   // ---- Face lineage ----
@@ -598,13 +599,19 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
         if (sameBase && sameBase.length === 1) {
           srcs = [sameBase[0].key];
         } else if (sameBase && sameBase.length > 1) {
-          // Pick closest geometric carrier among same-base input faces.
+          // Pick closest scale-invariant carrier among same-base input faces (relative bbox + normal cosine).
+          const outRel = normalizePointInBox(outF.centroid, outBox);
+          const outNorm = newellNormalOfFace(outF);
           let best = sameBase[0];
-          let bestDist = Infinity;
+          let bestCost = Infinity;
           for (let j = 0; j < sameBase.length; j++) {
             const c = sameBase[j];
-            const d = Math.hypot(c.centroid[0] - outF.centroid[0], c.centroid[1] - outF.centroid[1], c.centroid[2] - outF.centroid[2]);
-            if (d < bestDist) { bestDist = d; best = c; }
+            const cRel = normalizePointInBox(c.centroid, inBox);
+            const relDist = Math.hypot(cRel[0] - outRel[0], cRel[1] - outRel[1], cRel[2] - outRel[2]);
+            const cNorm = newellNormalOfFace(c);
+            const normPen = outNorm && cNorm ? 0.5 * (1 - Math.max(-1, Math.min(1, outNorm[0] * cNorm[0] + outNorm[1] * cNorm[1] + outNorm[2] * cNorm[2]))) : 0;
+            const cost = relDist + normPen;
+            if (cost < bestCost) { bestCost = cost; best = c; }
           }
           srcs = [best.key];
         }
@@ -624,7 +631,26 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     }
   }
 
+  // Detect many-to-one face merges (e.g. coplanar merge / healing where multiple source faces combine into one target face).
+  const mergedSrcKeys = new Set<string>();
+  for (const [dstKey, srcs] of outFaceSources) {
+    if (srcs.length < 2) continue;
+    let allExclusiveToDst = true;
+    for (let s = 0; s < srcs.length; s++) {
+      const targets = faceTargetsBySrc.get(srcs[s]);
+      if (!targets || targets.length !== 1 || targets[0].key !== dstKey) {
+        allExclusiveToDst = false;
+        break;
+      }
+    }
+    if (allExclusiveToDst) {
+      for (let s = 0; s < srcs.length; s++) mergedSrcKeys.add(srcs[s]);
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [...srcs], relation: 'merged', targetEntityIds: [dstKey] });
+    }
+  }
+
   for (const [srcKey, inF] of inFaceByKey) {
+    if (mergedSrcKeys.has(srcKey)) continue;
     const targets = faceTargetsBySrc.get(srcKey);
     if (!targets || targets.length === 0) {
       entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation: 'deleted', targetEntityIds: [] });
@@ -711,13 +737,15 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
         if (candidates && candidates.length === 1) {
           matchedSrc = candidates[0];
         } else if (candidates && candidates.length > 1) {
-          // Disambiguate multiple edges between the same two faces by midpoint proximity.
-          const omx = (outE.p0[0] + outE.p1[0]) / 2, omy = (outE.p0[1] + outE.p1[1]) / 2, omz = (outE.p0[2] + outE.p1[2]) / 2;
+          // Disambiguate multiple edges between the same two faces by scale-invariant relative midpoint proximity (#1544).
+          const outMid: Point = [(outE.p0[0] + outE.p1[0]) / 2, (outE.p0[1] + outE.p1[1]) / 2, (outE.p0[2] + outE.p1[2]) / 2];
+          const outRel = normalizePointInBox(outMid, outBox);
           let best = candidates[0], bestDist = Infinity;
           for (let c = 0; c < candidates.length; c++) {
             const cand = candidates[c];
-            const cmx = (cand.p0[0] + cand.p1[0]) / 2, cmy = (cand.p0[1] + cand.p1[1]) / 2, cmz = (cand.p0[2] + cand.p1[2]) / 2;
-            const d = Math.hypot(cmx - omx, cmy - omy, cmz - omz);
+            const candMid: Point = [(cand.p0[0] + cand.p1[0]) / 2, (cand.p0[1] + cand.p1[1]) / 2, (cand.p0[2] + cand.p1[2]) / 2];
+            const candRel = normalizePointInBox(candMid, inBox);
+            const d = Math.hypot(candRel[0] - outRel[0], candRel[1] - outRel[1], candRel[2] - outRel[2]);
             if (d < bestDist) { bestDist = d; best = cand; }
           }
           matchedSrc = best;
@@ -864,14 +892,14 @@ export function attachOperationLineage(
 }
 
 export interface LineageTraceResult {
-  readonly status: 'untracked' | 'retained' | 'modified' | 'split' | 'deleted';
+  readonly status: 'untracked' | 'retained' | 'modified' | 'split' | 'merged' | 'deleted';
   readonly targets: readonly string[];
   readonly ops: readonly string[];
 }
 
 /**
  * Traces `entityId` forward chronologically through a `BrepLineageTable` across chained operations.
- * Follows `retained`, `modified`, `split`, and `deleted` transitions; `generated` entries do not
+ * Follows `retained`, `modified`, `split`, `merged`, and `deleted` transitions; `generated` entries do not
  * replace surviving source identities (e.g. patterned copies `@1` do not hijack the seed entity).
  */
 export function traceEntityLineage(
@@ -884,6 +912,7 @@ export function traceEntityLineage(
   let touched = false;
   let everModified = false;
   let everSplit = false;
+  let everMerged = false;
   const ops: string[] = [];
 
   // Process entries grouped by operation step (consecutive entries with the same opId) so a
@@ -908,6 +937,7 @@ export function traceEntityLineage(
       if (e.relation === 'deleted') continue;
       if (e.relation === 'modified') everModified = true;
       if (e.relation === 'split') everSplit = true;
+      if (e.relation === 'merged') { everMerged = true; everModified = true; }
       for (let t = 0; t < e.targetEntityIds.length; t++) next.add(e.targetEntityIds[t]);
     }
     if (stepTouched) {
@@ -920,6 +950,7 @@ export function traceEntityLineage(
   const targets = [...active];
   if (targets.length === 0) return { status: 'deleted', targets: [], ops };
   if (targets.length > 1 || everSplit) return { status: targets.length > 1 ? 'split' : 'modified', targets, ops };
+  if (everMerged) return { status: 'merged', targets, ops };
   return { status: everModified || targets[0] !== entityId ? 'modified' : 'retained', targets, ops };
 }
 
@@ -957,10 +988,29 @@ export function ancestorsOfEntity(
   return current.size ? [...current] : [entityId];
 }
 
+export interface RemapCandidate {
+  readonly entityId: string;
+  readonly score: number;
+  readonly reason: 'exact-lineage' | 'merged-target' | 'split-piece' | 'scale-invariant-geometry' | 'adjacency-match';
+  readonly distanceMM: number;
+  readonly relativeDistance: number;
+  readonly normalSimilarity: number;
+  readonly adjacencyOverlap: number;
+}
+
+export interface CrossEditRecoveryContext {
+  readonly beforeBrep: Brep;
+  readonly afterBrep: Brep;
+  readonly signature?: BrepEntitySignature;
+  readonly maxCandidates?: number;
+}
+
 export interface CrossEditLineageResolution {
   readonly status: 'unique' | 'split' | 'deleted' | 'untracked';
   readonly targets: readonly string[];
   readonly roots: readonly string[];
+  /** Scored geometric/topological recovery candidates when `recoveryContext` is supplied (#1544, #1538). */
+  readonly remapCandidates?: readonly RemapCandidate[];
 }
 
 /**
@@ -969,39 +1019,64 @@ export interface CrossEditLineageResolution {
  * 1. Traces `entityId` backward in `beforeLineage` to its root ancestor(s) (stripping `#1`/`#2` split
  *    artefacts from earlier operations).
  * 2. Traces those root ancestor(s) forward through `afterLineage` to find all surviving descendants.
+ * 3. When `recoveryContext` is provided, computes scored `remapCandidates` for UI/agent recovery (#1538/#1544).
  */
 export function resolveEntityAcrossLineage(
   beforeLineage: BrepLineageTable | undefined,
   afterLineage: BrepLineageTable | undefined,
   entityId: string,
   kind?: BrepLineageEntityKind,
+  recoveryContext?: CrossEditRecoveryContext,
 ): CrossEditLineageResolution {
-  if (!afterLineage?.entries.length) return { status: 'untracked', targets: [], roots: [entityId] };
+  const withCandidates = (base: CrossEditLineageResolution, anyMerged = false): CrossEditLineageResolution => {
+    if (!recoveryContext) return base;
+    const entityKind: BrepLineageEntityKind = kind ?? (recoveryContext.signature?.kind === 'edge' ? 'edge' : 'face');
+    const maxCandidates = recoveryContext.maxCandidates ?? 5;
+    const candidates = computeRemapCandidates(
+      recoveryContext.beforeBrep,
+      recoveryContext.afterBrep,
+      entityId,
+      entityKind,
+      base,
+      anyMerged,
+      recoveryContext.signature,
+      maxCandidates,
+    );
+    return { ...base, remapCandidates: candidates };
+  };
+
+  if (!afterLineage?.entries.length) return withCandidates({ status: 'untracked', targets: [], roots: [entityId] });
   const roots = ancestorsOfEntity(beforeLineage, entityId, kind);
   const surviving = new Set<string>();
   let anyTracked = false;
   let anyDeleted = false;
+  let anyMerged = false;
   for (let i = 0; i < roots.length; i++) {
     const traced = traceEntityLineage(afterLineage, roots[i], kind);
     if (traced.status === 'untracked') continue;
     anyTracked = true;
     if (traced.status === 'deleted') anyDeleted = true;
+    if (traced.status === 'merged') anyMerged = true;
     for (let t = 0; t < traced.targets.length; t++) surviving.add(traced.targets[t]);
   }
   if (!anyTracked) {
     // Also try tracing entityId directly in afterLineage (e.g. when entityId was created before afterLineage's first op).
     const direct = traceEntityLineage(afterLineage, entityId, kind);
-    if (direct.status === 'untracked') return { status: 'untracked', targets: [], roots };
-    if (direct.status === 'deleted') return { status: 'deleted', targets: [], roots };
-    return { status: direct.targets.length === 1 ? 'unique' : 'split', targets: direct.targets, roots };
+    if (direct.status === 'untracked') return withCandidates({ status: 'untracked', targets: [], roots });
+    if (direct.status === 'deleted') return withCandidates({ status: 'deleted', targets: [], roots });
+    return withCandidates(
+      { status: direct.targets.length === 1 ? 'unique' : 'split', targets: direct.targets, roots },
+      direct.status === 'merged',
+    );
   }
   const targets = [...surviving];
-  if (targets.length === 0) return { status: anyDeleted ? 'deleted' : 'untracked', targets: [], roots };
-  return { status: targets.length === 1 ? 'unique' : 'split', targets, roots };
+  if (targets.length === 0) return withCandidates({ status: anyDeleted ? 'deleted' : 'untracked', targets: [], roots });
+  return withCandidates({ status: targets.length === 1 ? 'unique' : 'split', targets, roots }, anyMerged);
 }
 
 /** Feature kinds in CadPartDocument that record operation-level topology lineage. */
 export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
+  'extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face',
   'union', 'difference', 'intersect', 'hole', 'blind-drill-hole',
   'split', 'split-face',
   'fillet', 'chamfer', 'face-fillet', 'full-round',
@@ -1009,6 +1084,41 @@ export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'mounting-boss', 'lip-groove', 'snap-fit', 'vent', 'cell-grid',
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
+
+/**
+ * Records stable sketch segment provenance (`sketchSegmentId -> generated side face id(s)`) onto
+ * `output.lineage` so downstream faces and split descendants can trace back to their originating
+ * sketch segment (#1544).
+ */
+export function attachSketchSegmentLineage(
+  output: Brep,
+  opId: string,
+  opKind: string,
+  sketchSegmentFaces: ReadonlyMap<string, readonly string[]> | Readonly<Record<string, string | readonly string[]>>,
+): Brep {
+  const entries: BrepLineageEntry[] = [];
+  const pushPair = (segId: string, faceIds: readonly string[]) => {
+    const clean = faceIds.filter(Boolean);
+    if (!segId || !clean.length) return;
+    entries.push({
+      opId,
+      entityKind: 'face',
+      opKind,
+      sourceEntityIds: [segId],
+      relation: 'generated',
+      targetEntityIds: clean,
+    });
+  };
+  if (sketchSegmentFaces instanceof Map) {
+    for (const [segId, faces] of sketchSegmentFaces) pushPair(segId, faces);
+  } else {
+    for (const [segId, faces] of Object.entries(sketchSegmentFaces)) {
+      pushPair(segId, typeof faces === 'string' ? [faces] : faces);
+    }
+  }
+  if (!entries.length) return output;
+  return appendLineage(output, entries, output.lineage);
+}
 
 export const PATTERN_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
@@ -1067,7 +1177,11 @@ export interface BrepFaceSignature {
   readonly kind: 'face';
   readonly entityId: string;
   readonly centroid: Point;
+  /** Scale-invariant centroid normalized into [0, 1]^3 of the owning body AABB (#1544). */
+  readonly relativeCentroid?: Point;
   readonly normal?: Point;
+  /** Analytic or surface family kind (e.g. 'plane', 'cylinder', 'sphere', 'facet') (#1544). */
+  readonly surfaceKind?: string;
   readonly loopCount: number;
   readonly edgeCount: number;
   readonly adjacentFaces: readonly string[];
@@ -1077,6 +1191,8 @@ export interface BrepEdgeSignature {
   readonly kind: 'edge';
   readonly entityId: string;
   readonly midpoint: Point;
+  /** Scale-invariant midpoint normalized into [0, 1]^3 of the owning body AABB (#1544). */
+  readonly relativeMidpoint?: Point;
   readonly direction?: Point;
   readonly length: number;
   readonly adjacentFaces: readonly string[];
@@ -1138,7 +1254,12 @@ function newellNormalOfFace(fp: FaceFingerprint): Point | undefined {
   return l > 1e-12 ? [nx / l, ny / l, nz / l] : undefined;
 }
 
-function brepModelScaleMM(brep: Brep): number {
+interface BrepBox3 {
+  readonly min: Point;
+  readonly max: Point;
+}
+
+function brepBoundingBox(brep: Brep): BrepBox3 {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < brep.vertices.length; i++) {
@@ -1147,8 +1268,40 @@ function brepModelScaleMM(brep: Brep): number {
     if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
     if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
   }
-  if (!Number.isFinite(minX)) return 10;
-  return Math.max(1, 0.25 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+  if (!Number.isFinite(minX)) return { min: [0, 0, 0], max: [1, 1, 1] };
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+function brepBoundingBoxOfMany(breps: readonly Brep[]): BrepBox3 {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let b = 0; b < breps.length; b++) {
+    const verts = breps[b].vertices;
+    for (let i = 0; i < verts.length; i++) {
+      const p = verts[i].point;
+      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+    }
+  }
+  if (!Number.isFinite(minX)) return { min: [0, 0, 0], max: [1, 1, 1] };
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+function normalizePointInBox(p: Point, box: BrepBox3): Point {
+  const dx = box.max[0] - box.min[0];
+  const dy = box.max[1] - box.min[1];
+  const dz = box.max[2] - box.min[2];
+  return [
+    dx > 1e-12 ? (p[0] - box.min[0]) / dx : 0.5,
+    dy > 1e-12 ? (p[1] - box.min[1]) / dy : 0.5,
+    dz > 1e-12 ? (p[2] - box.min[2]) / dz : 0.5,
+  ];
+}
+
+function brepModelScaleMM(brep: Brep): number {
+  const box = brepBoundingBox(brep);
+  return Math.max(1, 0.25 * Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]));
 }
 
 function jaccardOverlap(expected: ReadonlySet<string>, actual: readonly string[]): number {
@@ -1172,9 +1325,12 @@ export function captureEntitySignature(
   kind: 'face' | 'edge' | 'vertex',
 ): BrepEntitySignature | null {
   const fp = fingerprintBrep(brep);
+  const box = brepBoundingBox(brep);
   if (kind === 'face') {
     const face = fp.faces.find(f => f.key === entityId || f.id === entityId);
     if (!face) return null;
+    const rawFace = brep.faces.find(f => f.id === face.id);
+    const surfaceKind = rawFace?.analytic?.kind ?? (rawFace?.surface && 'kind' in rawFace.surface ? String(rawFace.surface.kind) : undefined);
     const adj = new Set<string>();
     for (let i = 0; i < fp.edges.length; i++) {
       const ef = fp.edges[i].faces;
@@ -1182,11 +1338,14 @@ export function captureEntitySignature(
       for (let j = 0; j < ef.length; j++) if (ef[j] !== face.key) adj.add(ef[j]);
     }
     const normal = newellNormalOfFace(face);
+    const centroid: Point = [face.centroid[0], face.centroid[1], face.centroid[2]];
     return {
       kind: 'face',
       entityId: face.key,
-      centroid: [face.centroid[0], face.centroid[1], face.centroid[2]],
+      centroid,
+      relativeCentroid: normalizePointInBox(centroid, box),
       ...(normal ? { normal } : {}),
+      ...(surfaceKind ? { surfaceKind } : {}),
       loopCount: face.loopCount,
       edgeCount: face.edgeCount,
       adjacentFaces: [...adj].sort(),
@@ -1198,10 +1357,12 @@ export function captureEntitySignature(
     const dx = edge.p1[0] - edge.p0[0], dy = edge.p1[1] - edge.p0[1], dz = edge.p1[2] - edge.p0[2];
     const length = Math.hypot(dx, dy, dz);
     const direction: Point | undefined = length > 1e-12 ? [dx / length, dy / length, dz / length] : undefined;
+    const midpoint: Point = [(edge.p0[0] + edge.p1[0]) * 0.5, (edge.p0[1] + edge.p1[1]) * 0.5, (edge.p0[2] + edge.p1[2]) * 0.5];
     return {
       kind: 'edge',
       entityId: edge.key,
-      midpoint: [(edge.p0[0] + edge.p1[0]) * 0.5, (edge.p0[1] + edge.p1[1]) * 0.5, (edge.p0[2] + edge.p1[2]) * 0.5],
+      midpoint,
+      relativeMidpoint: normalizePointInBox(midpoint, box),
       ...(direction ? { direction } : {}),
       length,
       adjacentFaces: [...edge.faces],
@@ -1313,24 +1474,36 @@ export function resolveEntityV3(
       if (!cSig) continue;
       if (sig.kind === 'face' && cSig.kind === 'face') {
         const dist = Math.hypot(cSig.centroid[0] - sig.centroid[0], cSig.centroid[1] - sig.centroid[1], cSig.centroid[2] - sig.centroid[2]);
-        const prox = Math.exp(-dist / scale);
+        const absProx = Math.exp(-dist / scale);
+        const relDist = sig.relativeCentroid && cSig.relativeCentroid
+          ? Math.hypot(cSig.relativeCentroid[0] - sig.relativeCentroid[0], cSig.relativeCentroid[1] - sig.relativeCentroid[1], cSig.relativeCentroid[2] - sig.relativeCentroid[2])
+          : dist / scale;
+        const relProx = Math.exp(-relDist / 0.35);
+        // Scale-invariant proximity: use max(absolute, bbox-relative) so large resizes/translations remain invariant.
+        const prox = Math.max(absProx, relProx);
         const normalSim = sig.normal && cSig.normal
           ? Math.max(0, sig.normal[0] * cSig.normal[0] + sig.normal[1] * cSig.normal[1] + sig.normal[2] * cSig.normal[2])
           : 0.5;
+        const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
         const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
         const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
-        const score = 0.40 * prox + 0.25 * normalSim + 0.25 * adj + 0.10 * topoSim;
+        const score = 0.40 * prox + 0.25 * normalSim + 0.15 * adj + 0.10 * kindBonus + 0.10 * topoSim;
         out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
       } else if (sig.kind === 'edge' && cSig.kind === 'edge') {
         const dist = Math.hypot(cSig.midpoint[0] - sig.midpoint[0], cSig.midpoint[1] - sig.midpoint[1], cSig.midpoint[2] - sig.midpoint[2]);
-        const prox = Math.exp(-dist / scale);
+        const absProx = Math.exp(-dist / scale);
+        const relDist = sig.relativeMidpoint && cSig.relativeMidpoint
+          ? Math.hypot(cSig.relativeMidpoint[0] - sig.relativeMidpoint[0], cSig.relativeMidpoint[1] - sig.relativeMidpoint[1], cSig.relativeMidpoint[2] - sig.relativeMidpoint[2])
+          : dist / scale;
+        const relProx = Math.exp(-relDist / 0.35);
+        const prox = Math.max(absProx, relProx);
         const dirSim = sig.direction && cSig.direction
           ? Math.abs(sig.direction[0] * cSig.direction[0] + sig.direction[1] * cSig.direction[1] + sig.direction[2] * cSig.direction[2])
           : 0.5;
         const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
         const maxLen = Math.max(sig.length, cSig.length, 1e-6);
         const lenSim = Math.min(sig.length, cSig.length) / maxLen;
-        const score = 0.40 * prox + 0.25 * dirSim + 0.25 * adj + 0.10 * lenSim;
+        const score = 0.42 * prox + 0.25 * dirSim + 0.23 * adj + 0.10 * lenSim;
         out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
       }
     }
@@ -1400,6 +1573,105 @@ export function resolveEntityV3(
     roots: lineageRes.roots,
     candidates: [],
   };
+}
+
+function computeRemapCandidates(
+  beforeBrep: Brep,
+  afterBrep: Brep,
+  entityId: string,
+  kind: BrepLineageEntityKind,
+  resolution: CrossEditLineageResolution,
+  anyMerged: boolean,
+  explicitSig: BrepEntitySignature | undefined,
+  maxCandidates: number,
+): RemapCandidate[] {
+  const afterFp = fingerprintBrep(afterBrep);
+  const afterKeys = new Set<string>(kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key));
+  const liveTargets = resolution.targets.filter(t => afterKeys.has(t));
+  const sig = explicitSig?.kind === kind ? explicitSig : captureEntitySignature(beforeBrep, entityId, kind);
+
+  if (resolution.status === 'unique' && liveTargets.length === 1) {
+    return [{
+      entityId: liveTargets[0],
+      score: 1,
+      reason: anyMerged ? 'merged-target' : 'exact-lineage',
+      distanceMM: 0,
+      relativeDistance: 0,
+      normalSimilarity: 1,
+      adjacencyOverlap: 1,
+    }];
+  }
+
+  const pool = liveTargets.length > 0
+    ? liveTargets
+    : (kind === 'face' ? afterFp.faces.map(f => f.key) : afterFp.edges.map(e => e.key));
+  if (!sig || sig.kind === 'vertex') {
+    return pool.slice(0, maxCandidates).map(id => ({
+      entityId: id,
+      score: liveTargets.includes(id) ? 0.5 : 0,
+      reason: liveTargets.length > 1 ? 'split-piece' : 'scale-invariant-geometry',
+      distanceMM: Infinity,
+      relativeDistance: Infinity,
+      normalSimilarity: 0.5,
+      adjacencyOverlap: 0,
+    }));
+  }
+
+  const scale = Math.max(1e-3, brepModelScaleMM(afterBrep));
+  const expectedAdj = new Set<string>();
+  for (let i = 0; i < sig.adjacentFaces.length; i++) {
+    const f = sig.adjacentFaces[i];
+    const r = resolveEntityAcrossLineage(beforeBrep.lineage, afterBrep.lineage, f, 'face');
+    if (r.targets.length > 0) for (const t of r.targets) expectedAdj.add(t);
+    else { expectedAdj.add(f); expectedAdj.add(stripPieceSuffix(f)); }
+  }
+
+  const out: RemapCandidate[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const candId = pool[i];
+    const cSig = captureEntitySignature(afterBrep, candId, kind);
+    if (!cSig || cSig.kind !== sig.kind) continue;
+    let dist = 0, relDist = 0, normSim = 0.5, adj = 0, score = 0;
+    if (sig.kind === 'face' && cSig.kind === 'face') {
+      dist = Math.hypot(cSig.centroid[0] - sig.centroid[0], cSig.centroid[1] - sig.centroid[1], cSig.centroid[2] - sig.centroid[2]);
+      relDist = sig.relativeCentroid && cSig.relativeCentroid
+        ? Math.hypot(cSig.relativeCentroid[0] - sig.relativeCentroid[0], cSig.relativeCentroid[1] - sig.relativeCentroid[1], cSig.relativeCentroid[2] - sig.relativeCentroid[2])
+        : dist / scale;
+      const absProx = Math.exp(-dist / scale);
+      const relProx = Math.exp(-relDist / 0.35);
+      const prox = Math.max(absProx, relProx);
+      normSim = sig.normal && cSig.normal
+        ? Math.max(0, sig.normal[0] * cSig.normal[0] + sig.normal[1] * cSig.normal[1] + sig.normal[2] * cSig.normal[2])
+        : 0.5;
+      const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
+      adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
+      const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
+      score = 0.40 * prox + 0.25 * normSim + 0.15 * adj + 0.10 * kindBonus + 0.10 * topoSim;
+    } else if (sig.kind === 'edge' && cSig.kind === 'edge') {
+      dist = Math.hypot(cSig.midpoint[0] - sig.midpoint[0], cSig.midpoint[1] - sig.midpoint[1], cSig.midpoint[2] - sig.midpoint[2]);
+      relDist = sig.relativeMidpoint && cSig.relativeMidpoint
+        ? Math.hypot(cSig.relativeMidpoint[0] - sig.relativeMidpoint[0], cSig.relativeMidpoint[1] - sig.relativeMidpoint[1], cSig.relativeMidpoint[2] - sig.relativeMidpoint[2])
+        : dist / scale;
+      const absProx = Math.exp(-dist / scale);
+      const relProx = Math.exp(-relDist / 0.35);
+      const prox = Math.max(absProx, relProx);
+      normSim = sig.direction && cSig.direction
+        ? Math.abs(sig.direction[0] * cSig.direction[0] + sig.direction[1] * cSig.direction[1] + sig.direction[2] * cSig.direction[2])
+        : 0.5;
+      adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
+      const maxLen = Math.max(sig.length, cSig.length, 1e-6);
+      const lenSim = Math.min(sig.length, cSig.length) / maxLen;
+      score = 0.42 * prox + 0.25 * normSim + 0.23 * adj + 0.10 * lenSim;
+    }
+    const reason: RemapCandidate['reason'] = liveTargets.length > 1
+      ? 'split-piece'
+      : adj >= 0.75 && relDist > 0.35
+        ? 'adjacency-match'
+        : 'scale-invariant-geometry';
+    out.push({ entityId: candId, score, reason, distanceMM: dist, relativeDistance: relDist, normalSimilarity: normSim, adjacencyOverlap: adj });
+  }
+  out.sort((a, b) => b.score - a.score || a.relativeDistance - b.relativeDistance || a.entityId.localeCompare(b.entityId));
+  return out.slice(0, maxCandidates);
 }
 
 /**
