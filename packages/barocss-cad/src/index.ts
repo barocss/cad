@@ -1540,3 +1540,42 @@ export {
   type BatchFastenerProposalRow,
   type BatchFastenerPreview,
 } from './document/batch-fastener-preview.js';
+
+export {
+  previewDrawingBreakInterval,
+  organizeHistoryDisplayGroups,
+  computeClosedCurveSignature,
+  searchSimilarClosedCurves,
+  auditStepNamedCsysRoundTrip,
+  evaluateLocalVlmReviewContract,
+  type DrawingProtectedFeature,
+  type DrawingBreakPreviewResult,
+  type HistoryDisplayGroup,
+  type HistoryDisplayPlan,
+  type ClosedCurveSignature,
+  type CurveSimilarityMatch,
+  type StepNamedCsys,
+  type StepCsysRoundTripReport,
+  type LocalVlmReviewEvaluation,
+} from './document/studio-research-contracts.js';
+
+export {
+  measurePreviewBoundsScaling,
+  qualifyNurbsSurfaceJoining,
+  roundTripAp242ModelPmi,
+  qualifyPerFaceMixedShellOffset,
+  classifyMultiResultBooleanOutput,
+  admitDirectManipulationTarget,
+  verifyMultiAgentWebMcpDelivery,
+  evaluateVariablePitchSmoothScrew,
+  validateFemSolidRequirements,
+  queryAcceptedGeometryPointAndTangent,
+  benchmarkKernelLargeModelThroughput,
+  certifyCurvedArrangementTolerance,
+  type QualVec3,
+  type Ap242PmiAnnotation,
+  type PerFaceShellSpec,
+  type BooleanOutputClassification,
+  type AgentScenarioOutcome,
+  type Fem00ValidationReport,
+} from './analysis/kernel-qualification-suite.js';
