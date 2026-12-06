@@ -14,6 +14,11 @@
 import { linearToleranceMM } from '../numeric-policy.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import {
+  ToleranceLedger,
+  type ToleranceGrowthRecord,
+  type TolerancePolicyMode,
+} from '../exact-proof/certified-predicates.js';
+import {
   evaluateNurbs2D1,
   evaluateNurbs2D2,
   nurbs2Domain,
@@ -814,7 +819,46 @@ const traced = (x: CurveSegment2) => x.kind === 'curve' && !(x as { exact?: bool
  * tolerances apart: the face was then not divided. 10 tolerances is half the stitch's vertex merge radius, so no feature
  * the stitch keeps is joined away. (L4 fuzz 74, D237.)
  */
-function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number): void {
+interface LooseEndAuditPolicy {
+  readonly mode: TolerancePolicyMode;
+  readonly ledger?: ToleranceLedger;
+}
+
+function recordOrRefuseLooseEndJoin(
+  audit: LooseEndAuditPolicy | undefined,
+  entityKind: 'arrangement-vertex' | 'arrangement-edge',
+  entityId: string,
+  eps: number,
+  gap: number,
+  dRecord: string,
+  fuzzCase: string,
+  reason: string,
+): void {
+  if (!audit || gap <= eps) return;
+  if (audit.mode === 'refuse') {
+    throw kernelRefusal(
+      'curved-arrangement',
+      'TOLERANCE_GROWTH_REFUSED',
+      `Curved arrangement: ${entityKind} ${entityId} loose-end gap ${gap} mm exceeds base eps ${eps} mm under refuse policy (${dRecord}: ${reason})`,
+    );
+  }
+  if (audit.ledger) {
+    audit.ledger.record({
+      entityKind,
+      entityId,
+      previousTolMM: eps,
+      newTolMM: gap,
+      measuredGapMM: gap,
+      multiplier: gap / eps,
+      reason,
+      dRecord,
+      fuzzCase,
+      predicate: 'joinLooseEnds',
+    });
+  }
+}
+
+function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number, audit?: LooseEndAuditPolicy): void {
   const degree = new Int32Array(points.length);
   for (const e of edges) { degree[e.u]++; degree[e.v]++; }
   for (let v = 0; v < points.length; v++) {
@@ -824,10 +868,14 @@ function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number): void 
     // (A stub: a cut's tail a hair past a crossing it already has. Joined to the ring beside it, it made a sliver.)
     if (Math.hypot(points[other][0] - points[v][0], points[other][1] - points[v][1]) <= 10 * eps) continue;
     let best = -1, bd = 10 * eps;
+    let joinRecord: { dRecord: string; fuzzCase: string; reason: string; gap: number } | null = null;
     for (let w = 0; w < points.length; w++) {
       if (w === v || w === other || degree[w] === 0) continue;
       const d = Math.hypot(points[w][0] - points[v][0], points[w][1] - points[v][1]);
-      if (d <= bd) { bd = d; best = w; }
+      if (d <= bd) {
+        bd = d; best = w;
+        if (audit) joinRecord = { dRecord: 'D237', fuzzCase: 'L4 fuzz 20261023 #74/#170', reason: 'loose cut end joined to nearest arrangement vertex within 10*eps', gap: d };
+      }
     }
     // (Two loose ends, each meeting nothing, join within 100 tolerances: the traced curves' own tolerance, within which the
     // stitch takes a ring's consecutive pieces to meet. A ruling clipped against a cylinder's traced trim ended 1e-4 short
@@ -835,9 +883,15 @@ function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number): void 
     if (best < 0) for (let w = 0, d0 = 100 * eps; w < points.length; w++) {
       if (w === v || w === other || degree[w] !== 1) continue;
       const d = Math.hypot(points[w][0] - points[v][0], points[w][1] - points[v][1]);
-      if (d <= d0) { d0 = d; best = w; }
+      if (d <= d0) {
+        d0 = d; best = w;
+        if (audit) joinRecord = { dRecord: 'D255', fuzzCase: 'L4 fuzz 20261025 #148', reason: 'two degree-1 loose ends joined within 100*eps traced tolerance', gap: d };
+      }
     }
-    if (best >= 0) { if (edges[e].u === v) edges[e].u = best; else edges[e].v = best; degree[v] = 0; degree[best]++; continue; }
+    if (best >= 0) {
+      if (joinRecord) recordOrRefuseLooseEndJoin(audit, 'arrangement-vertex', `v${v}->v${best}`, eps, joinRecord.gap, joinRecord.dRecord, joinRecord.fuzzCase, joinRecord.reason);
+      if (edges[e].u === v) edges[e].u = best; else edges[e].v = best; degree[v] = 0; degree[best]++; continue;
+    }
     const p = points[v];
     // (A segment at the other end is left out only for a short cut, its other end within 100 tolerances: a long cut whose
     // two ends both stop short of one segment — a ball's circle ending a tolerance short of its patch's seam at both
@@ -850,20 +904,30 @@ function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number): void 
     // off) left an edge 1.2e-5 off its face. Traced onto traced keeps 10: joined so, a short traced cut 43 tolerances from
     // a traced trim made an edge used three times, 20261024 #55.)
     const tracedEnd = traced(edges[e].seg);
-    let split = -1, at = 0, sd = 10 * eps;
+    let split = -1, at = 0, sd = 10 * eps, splitTracedSeg = false;
     for (let f = 0; f < edges.length; f++) {
       const g = edges[f], tracedSeg = traced(g.seg), reach = (tracedEnd ? (tracedSeg ? 10 : 20) : (tracedSeg ? 100 : 10)) * eps;
       if (f === e || g.u === v || g.v === v || (short && (g.u === other || g.v === other)) || surelyOff(g.seg, p, Math.max(sd, reach))) continue;
       const d = segDistance(g.seg, p); if (d > reach || (split >= 0 && d > sd)) continue;
-      const u = paramOf(g.seg, p); if (u > 0 && u < 1) { sd = d; split = f; at = u; }
+      const u = paramOf(g.seg, p); if (u > 0 && u < 1) { sd = d; split = f; at = u; splitTracedSeg = tracedSeg; }
     }
     if (split < 0) continue;
+    if (audit) {
+      const dRecord = tracedEnd ? (splitTracedSeg ? 'D237' : 'D261') : (splitTracedSeg ? 'D255' : 'D237');
+      const fuzzCase = dRecord === 'D261' ? 'L4 fuzz 20261025 #170' : dRecord === 'D255' ? 'L4 fuzz 20261025 #148' : 'L4 fuzz 20261023 #74';
+      const reason = dRecord === 'D261'
+        ? 'traced cut loose end split exact segment within 20*eps vertex merge radius'
+        : dRecord === 'D255'
+          ? 'exact cut loose end split traced segment within 100*eps traced tolerance'
+          : 'loose cut end split target segment within 10*eps tolerance';
+      recordOrRefuseLooseEndJoin(audit, 'arrangement-edge', `v${v}->e${split}`, eps, sd, dRecord, fuzzCase, reason);
+    }
     const g = edges[split];
     edges.push({ u: v, v: g.v, seg: segPart(g.seg, at, 1, p, points[g.v]), c0: g.c0, c1: g.c1, extraCount: g.extraCount ? new Map(g.extraCount) : null });
     g.seg = segPart(g.seg, 0, at, points[g.u], p); g.v = v; degree[v] += 2;
   }
 }
-function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2[] }[], tolerance?: number, joinEnds = false) {
+function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2[] }[], tolerance?: number, joinEnds = false, audit?: LooseEndAuditPolicy) {
   const pieces: Piece[] = [];
   for (const { polygon, ring } of rings) for (const seg of ring) for (const h of halves(seg)) pieces.push({ seg: h, polygon });
   const eps = tolerance ?? curveTolerance(rings.map(r => r.ring));
@@ -1051,7 +1115,7 @@ function arrange(rings: readonly { polygon: number; ring: readonly CurveSegment2
       prevU = st.u; prevV = st.v;
     }
   }
-  if (joinEnds) joinLooseEnds(points, edges, eps);
+  if (joinEnds) joinLooseEnds(points, edges, eps, audit);
   // Half-edges ordered by leaving tangent, then curvature (the more leftward-curving one later).
   const edgeCount = edges.length, halfCount = edgeCount * 2;
   const half = new Array<Half>(halfCount);
@@ -1449,6 +1513,38 @@ export function curveFaceRegions(rings: readonly (readonly CurveSegment2[])[], c
     else { const r = out.get(f) ?? { outer: [], holes: [] }; r.holes.push(ring); out.set(f, r); }
   });
   return [...out.values()].filter(r => r.outer.length);
+}
+
+/**
+ * Policy-governed face-splitting arrangement (#8):
+ * - Under `mode: 'refuse'`, any loose-end gap exceeding `eps` throws `TOLERANCE_GROWTH_REFUSED` instead of silently healing.
+ * - Under `mode: 'grow-tolerance'`, records every loose-end tolerance jump (`D237`, `D255`, `D261`) into the returned `ToleranceLedger`.
+ */
+export function curveFaceRegionsAudited(
+  rings: readonly (readonly CurveSegment2[])[],
+  cuts: readonly CurveSegment2[],
+  options: { readonly tolerance?: number; readonly mode?: TolerancePolicyMode; readonly ledger?: ToleranceLedger } = {},
+): { readonly regions: CurveRegion2[]; readonly growthRecords: readonly ToleranceGrowthRecord[] } {
+  const ledger = options.ledger ?? new ToleranceLedger();
+  const mode = options.mode ?? 'grow-tolerance';
+  const startCount = ledger.records.length;
+  const arr = arrange(
+    [...rings.map(ring => ({ polygon: 0, ring })), ...cuts.map(c => ({ polygon: -1, ring: [c] }))],
+    options.tolerance,
+    true,
+    { mode, ledger },
+  );
+  const { winding, faceOfCycle, areas } = regions(arr, 1), { cycles, segOfHalf } = arr, out = new Map<number, CurveRegion2 & { holes: CurveSegment2[][] }>();
+  cycles.forEach((c, i) => {
+    const f = faceOfCycle[i]; if (f < 0 || !(winding.get(f)?.[0])) return;
+    const ring = c.map(segOfHalf);
+    if (areas[i] > 0 && f === i) out.set(f, { outer: ring, holes: [...(out.get(f)?.holes ?? [])] });
+    else { const r = out.get(f) ?? { outer: [], holes: [] }; r.holes.push(ring); out.set(f, r); }
+  });
+  return {
+    regions: [...out.values()].filter(r => r.outer.length),
+    growthRecords: ledger.records.slice(startCount),
+  };
 }
 
 /**
