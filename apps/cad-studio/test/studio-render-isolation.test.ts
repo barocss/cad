@@ -144,3 +144,13 @@ test('useOwnedScalarHoverStore retires stale callbacks and clears synchronously 
     h.cleanup();
   }
 });
+
+test('sameSliceExcept ignores leaf-only UI fields while detecting root-owned slice updates (#1700)', async () => {
+  const { sameSliceExcept } = await import('../src/state/store/useStudioSliceAdapters');
+  const eq = sameSliceExcept<{ selection: number; expanded: string[]; rowHover: number | null }>(new Set(['expanded', 'rowHover']));
+
+  const base = { selection: 1, expanded: ['b0'], rowHover: null };
+  assert.equal(eq(base, { ...base, expanded: ['b0', 'b1'] }), true, 'expanded change must not invalidate root selector');
+  assert.equal(eq(base, { ...base, rowHover: 2 }), true, 'rowHover change must not invalidate root selector');
+  assert.equal(eq(base, { ...base, selection: 2 }), false, 'selection change must invalidate root selector');
+});

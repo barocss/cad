@@ -1,9 +1,29 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { StudioWorkspace } from '../../app/workspaceIa';
-import { fieldRef, type SliceStore } from './createSlice';
+import { fieldRef, useSliceSelector, type SliceStore } from './createSlice';
+import type { SelectionSliceState } from './selectionSlice';
 import { useStudioStore, type StudioStore } from './studioStore';
 import type { ViewportSliceState } from './viewportSlice';
+
+const identity = <T,>(state: T): T => state;
+
+/** Shallow object comparison ignoring keys subscribed directly by leaf UI selectors (#1700). */
+export function sameSliceExcept<S extends object>(ignored: ReadonlySet<keyof S>): (a: S, b: S) => boolean {
+  return (a, b) => {
+    if (Object.is(a, b)) return true;
+    const keys = Object.keys(a) as (keyof S)[];
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (ignored.has(key)) continue;
+      if (!Object.is(a[key], b[key])) return false;
+    }
+    return true;
+  };
+}
+
+const SAME_SELECTION_FOR_ROOT = sameSliceExcept<SelectionSliceState>(new Set(['expanded', 'rowHover']));
+const SAME_VIEWPORT_FOR_ROOT = sameSliceExcept<ViewportSliceState>(new Set(['historyOpen', 'failingOnly']));
 
 /** Update surface shader analysis while clearing any mutually exclusive scalar/mould map. */
 export function setSurfaceAnalysisAction(
@@ -59,8 +79,8 @@ export function useStudioDomainSlices(overrideStore?: StudioStore) {
   const store = overrideStore ?? ctxStore;
 
   const docState = useSyncExternalStore(store.document.store.subscribe, store.document.store.get, store.document.store.get);
-  const selState = useSyncExternalStore(store.selection.store.subscribe, store.selection.store.get, store.selection.store.get);
-  const viewState = useSyncExternalStore(store.viewport.store.subscribe, store.viewport.store.get, store.viewport.store.get);
+  const selState = useSliceSelector(store.selection.store, identity, SAME_SELECTION_FOR_ROOT);
+  const viewState = useSliceSelector(store.viewport.store, identity, SAME_VIEWPORT_FOR_ROOT);
   const cmdState = useSyncExternalStore(store.command.store.subscribe, store.command.store.get, store.command.store.get);
   const aiState = useSyncExternalStore(store.ai.store.subscribe, store.ai.store.get, store.ai.store.get);
 

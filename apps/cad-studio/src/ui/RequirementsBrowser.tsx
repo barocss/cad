@@ -6,6 +6,7 @@ import type { Selection } from '@barocss/cad-model/app/commands';
 import { resolveNames } from '@barocss/cad-model/chat/names';
 import { expectedOf } from '@barocss/cad-model/chat/spec';
 import { ToolIconButton } from '@/components/ui/tool-button';
+import { useOptionalViewportSelector } from '../state/store';
 import { Icon } from './atoms';
 type RequirementReport = { summary: { pass: number; fail: number; unknown: number }; outcomes: Record<string, Outcome> };
 interface RequirementsBrowserProps {
@@ -19,7 +20,8 @@ interface RequirementsBrowserProps {
   setSelection: Dispatch<SetStateAction<Selection>>;
   setRequirement(id: string, value: number): void;
 }
-export function RequirementsBrowser({ doc, bodies, spec, specRunning, specStale, failingOnly, setFailingOnly, setSelection, setRequirement }: RequirementsBrowserProps) {
+export function RequirementsBrowser({ doc, bodies, spec, specRunning, specStale, failingOnly: failingOnlyProp, setFailingOnly, setSelection, setRequirement }: RequirementsBrowserProps) {
+  const failingOnly = useOptionalViewportSelector(s => s.failingOnly, failingOnlyProp);
   const current = specStale ? null : spec;
   const status = specRunning ? 'checking…' : specStale ? 'stale' : '';
   return <>

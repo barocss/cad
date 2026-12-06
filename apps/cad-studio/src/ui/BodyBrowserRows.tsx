@@ -5,6 +5,7 @@ import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { selectedBodies, refOf, type Selection } from '@barocss/cad-model/app/commands';
 import { bodyName, bodySteps, lastFeature, lookOf, withLook } from '@barocss/cad-model/app/bodies';
 import { emptySel } from '../app/studioConstants';
+import { useOptionalSelectionSelector } from '../state/store';
 import { iconFor } from './featureIcon';
 import { Icon } from './atoms';
 import { ModelTree } from './modelTree/ModelTree';
@@ -26,7 +27,8 @@ export interface BodyBrowserRowsProps {
  */
 export function useBodyRowRenderers({ model, selection, rows, changes, registerBodyRow }: BodyBrowserRowsProps) {
   const { doc, evaluated, namesDoc, bodies, fresh, busy } = model;
-  const { expanded, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes } = rows;
+  const { expanded: expandedProp, setExpanded, renaming, setRenaming, editNode, setRowHover, highlightedNodes } = rows;
+  const expanded = useOptionalSelectionSelector(s => s.expanded, expandedProp);
   const { commit, commitVisibility, setSelection, setDirectSel, setInstanceSel, editFeature, openBodyMenu, rememberFocus, editRepair } = changes;
   const meshBadges = (bodyIndex: number, body: BodyResult, steps: readonly number[]) => {
     const index = [refOf(body).node, ...steps].find(step => evaluated.nodes[step]?.kind === 'mesh');
