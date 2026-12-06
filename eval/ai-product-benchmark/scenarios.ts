@@ -737,8 +737,11 @@ const R04: BenchmarkScenario = {
     };
     const palm = r04MountFace(occurrence('p1'), 1);
     const mountChecks = (side: 'left' | 'right', id: string, x: number) => {
-      const finger = r04MountFace(occurrence(id), -1);
+      const brep = occurrence(id);
+      const finger = r04MountFace(brep, -1);
+      const top = r04MountFace(brep, 1);
       const gaps = palm && finger ? finger.points.map(point => point[2] - palm.z) : [];
+      const heightMm = top && finger ? top.z - finger.z : NaN;
       const refIs = (ref: { part: string; face: string }, part: string, face: string) =>
         ref.part === part && ref.face === face;
       const mate = palm && finger && doc.mates?.find(({ kind, a, b }) => kind === 'coincident'
@@ -748,6 +751,8 @@ const R04: BenchmarkScenario = {
         check(side + '-seat', gaps.length === 4 && gaps.every(gap => near(gap, 0, R04_POSITION_TOL_MM)),
           gaps.length ? `signed gap ${Math.min(...gaps).toFixed(4)}…${Math.max(...gaps).toFixed(4)} mm` : 'native mount face unavailable'),
         check(side + '-footprint', r04Rectangle(finger, x, 5, 10, 20), `expected 10 × 20 mm sole at (${x}, 5)`),
+        check(side + '-height', Number.isFinite(heightMm) && near(heightMm, 50, R04_POSITION_TOL_MM),
+          Number.isFinite(heightMm) ? `sole Z=${finger!.z.toFixed(2)}, top Z=${top!.z.toFixed(2)}, height=${heightMm.toFixed(2)} mm` : 'native top/sole face unavailable'),
         check(side + '-mate', !!mate, mate ? `coincident mate ${mate.id}` : 'missing coincident mate between the native mount faces'),
       ];
     };
@@ -995,6 +1000,43 @@ const R08: BenchmarkScenario = {
   },
 };
 
+/**
+ * Order-independent 1-to-1 bolt-hole center-set comparison (#792):
+ * passes symmetric whole-pitch relabels while rejecting phase rotations by exact displacement.
+ */
+export function compareBoltCenterSet(
+  actual: readonly (readonly [number, number])[],
+  expected: readonly (readonly [number, number])[],
+  tolMm = 0.05,
+): { readonly pass: boolean; readonly maxNearestDisplacementMm: number } {
+  if (actual.length !== expected.length || actual.length === 0) {
+    return { pass: false, maxNearestDisplacementMm: Infinity };
+  }
+  const used = new Set<number>();
+  let maxDisp = 0;
+  for (const exp of expected) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < actual.length; i++) {
+      if (used.has(i)) continue;
+      const d = Math.hypot(actual[i][0] - exp[0], actual[i][1] - exp[1]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return { pass: false, maxNearestDisplacementMm: Infinity };
+    used.add(bestIdx);
+    if (bestDist > maxDisp) maxDisp = bestDist;
+  }
+  return { pass: maxDisp <= tolMm, maxNearestDisplacementMm: maxDisp };
+}
+
+const R09_EXPECTED_BOLT_CENTERS: readonly (readonly [number, number])[] = [45, 135, 225, 315].map(deg => {
+  const rad = (deg * Math.PI) / 180;
+  return [45 + 30 * Math.cos(rad), 45 + 30 * Math.sin(rad)] as const;
+});
+
 const R09: BenchmarkScenario = {
   id: 'R09',
   alignedWith: 'Robotics-09',
@@ -1020,6 +1062,8 @@ const R09: BenchmarkScenario = {
     const cyls = distinctCylinders(cylindersOf(bodies)).filter(c => parallel(c.a, [0, 0, 1]));
     const bearingBore = cyls.find(c => near(c.r, 16, 0.05));
     const boltHoles = cyls.filter(c => near(c.r, 3.25, 0.05));
+    const boltCenters = boltHoles.map(c => [c.c[0], c.c[1]] as const);
+    const centerCheck = compareBoltCenterSet(boltCenters, R09_EXPECTED_BOLT_CENTERS, 0.05);
     const svgArtifact = validateSvgDrawingExport(doc, 'R09 Gearbox End-Plate', { minDimensions: 3 });
     const dimCall = [...toolTrace].reverse().find(t => t.tool === 'drawing' && t.action === 'dimensions' && !t.isError);
     let hasBearingDim = false;
@@ -1031,6 +1075,13 @@ const R09: BenchmarkScenario = {
       check('single-solid', bodies.length === 1, `bodies=${bodies.length}`),
       check('bearing-bore-32mm', !!bearingBore, bearingBore ? `Ø${(bearingBore.r * 2).toFixed(1)}` : 'missing Ø32 bore'),
       check('bolt-circle-4x', boltHoles.length === 4, `boltHoles=${boltHoles.length}`),
+      check(
+        'bolt-circle-centers',
+        centerCheck.pass,
+        Number.isFinite(centerCheck.maxNearestDisplacementMm)
+          ? `maxCenterDisp=${centerCheck.maxNearestDisplacementMm.toFixed(4)} mm`
+          : `boltCenters=${boltCenters.length}`,
+      ),
       check('svg-export', svgArtifact.valid, svgArtifact.detail),
       check('diameter-verified', hasBearingDim, `hasØ32Dimension=${hasBearingDim}`),
     ];
@@ -1047,7 +1098,7 @@ const R10: BenchmarkScenario = {
   expectedArtifacts: ['stability'],
   turns: [
     {
-      prompt: 'Assemble a rover chassis: grounded aluminum 6061 Deck 240 × 160 × 8 mm at origin; steel BatteryPack (p1) 100 × 70 × 35 mm mated centered on top of the deck at x=70, y=45; aluminum 6061 SensorMast (p2) 30 × 30 × 80 mm mated on top of the deck at x=165, y=65. Verify mass properties and zero interference for 4-wheel stability across support points (20,20), (220,20), (220,140), (20,140).',
+      prompt: 'Assemble a rover chassis: grounded aluminum 6061 Deck (p1) 240 × 160 × 8 mm at origin; steel BatteryPack (p2) 100 × 70 × 35 mm mated on top of the deck at x=70, y=45; aluminum 6061 SensorMast (p3) 30 × 30 × 80 mm mated on top of the deck at x=180, y=65 (leaving a 10 mm clearance gap from the battery pack). Verify mass properties and zero interference for 4-wheel stability across support points (20,20), (220,20), (220,140), (20,140).',
       steps: [
         { tool: 'assembly', args: { action: 'add_part', name: 'Deck', grounded: true } },
         partCmd('p1', 'box', { w: 240, d: 160, h: 8, x: 0, y: 0, z: 0 }),
@@ -1069,7 +1120,17 @@ const R10: BenchmarkScenario = {
     },
   ],
   async verify({ doc, evaluate }) {
+    const placed = await assemblyBodies(doc, evaluate);
     const gate = await checkAssembly(doc, evaluate);
+    const batBodies = placed.get('p2') ?? [];
+    const mastBodies = placed.get('p3') ?? [];
+    const bBat = batBodies.length ? boundsOf(batBodies) : null;
+    const bMast = mastBodies.length ? boundsOf(mastBodies) : null;
+    const batPlaced = !!bBat && near(bBat.min[0], 70, 0.1) && near(bBat.max[0], 170, 0.1)
+      && near(bBat.min[1], 45, 0.1) && near(bBat.max[1], 115, 0.1) && near(bBat.min[2], 8, 0.1);
+    const mastPlaced = !!bMast && near(bMast.min[0], 180, 0.1) && near(bMast.max[0], 210, 0.1)
+      && near(bMast.min[1], 65, 0.1) && near(bMast.max[1], 95, 0.1) && near(bMast.min[2], 8, 0.1);
+    const batMastGapMm = bBat && bMast ? bMast.min[0] - bBat.max[0] : -Infinity;
     const supportPoints: readonly (readonly [number, number, number])[] = [
       [20, 20, 0],
       [220, 20, 0],
@@ -1079,6 +1140,9 @@ const R10: BenchmarkScenario = {
     const stab = await validateAssemblyStability(doc, evaluate, supportPoints, 40);
     const checks: CheckOutcome[] = [
       check('three-parts', (doc.instances?.length ?? 0) === 3, `instances=${doc.instances?.length ?? 0}`),
+      check('battery-placement', batPlaced, bBat ? `X=[${bBat.min[0].toFixed(1)},${bBat.max[0].toFixed(1)}]` : 'missing p2'),
+      check('mast-placement', mastPlaced, bMast ? `X=[${bMast.min[0].toFixed(1)},${bMast.max[0].toFixed(1)}]` : 'missing p3'),
+      check('battery-mast-clearance', near(batMastGapMm, 10, 0.1), `gap=${batMastGapMm.toFixed(2)} mm`),
       check('no-interference', gate.verdict === 'pass', `verdict=${gate.verdict}`),
       check('physics-stability', stab.artifact.valid, stab.artifact.detail),
     ];

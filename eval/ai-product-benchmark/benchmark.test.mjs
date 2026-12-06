@@ -158,14 +158,30 @@ describe('AI Product Benchmark (Issue #932)', () => {
     const reversedMateRefs = {
       ...doc, mates: doc.mates.map(mate => mate.kind === 'coincident' ? { ...mate, a: mate.b, b: mate.a } : mate),
     };
+    const shortFingers = (leftH, rightH) => ({
+      ...doc,
+      instances: doc.instances.map(inst => {
+        if (inst.id !== 'p2' && inst.id !== 'p3') return inst;
+        const h = inst.id === 'p2' ? leftH : rightH;
+        return {
+          ...inst,
+          doc: {
+            ...inst.doc,
+            nodes: inst.doc.nodes.map(n => n.kind === 'extrude' ? { ...n, height: h } : n),
+          },
+        };
+      }),
+    });
     const controls = [
-      ['floating 2 mm', moved([15, 5, 14], [55, 5, 14]), false, ['left-seat', 'right-seat'], ['jaw-gap-30mm', 'no-interference']],
-      ['stock', doc, true, [], ['left-seat', 'right-seat', 'left-footprint', 'right-footprint', 'left-mate', 'right-mate']],
-      ['reversed mate endpoints', reversedMateRefs, true, [], ['left-mate', 'right-mate']],
-      ['only right lifted 2 mm', moved([15, 5, 12], [55, 5, 14]), false, ['right-seat'], ['left-seat', 'jaw-gap-30mm']],
-      ['both shifted +1 mm in Y', moved([15, 6, 12], [55, 6, 12]), false, ['left-footprint', 'right-footprint'], ['jaw-gap-30mm', 'left-seat', 'right-seat']],
-      ['matching geometry but missing mounts', noMountMates, false, ['left-mate', 'right-mate'], ['left-seat', 'right-seat']],
-      ['right jaw gap 31 mm', moved([15, 5, 12], [56, 5, 12]), false, ['jaw-gap-30mm', 'right-footprint'], ['left-footprint']],
+      ['floating 2 mm', moved([15, 5, 14], [55, 5, 14]), false, ['left-seat', 'right-seat'], ['jaw-gap-30mm', 'no-interference', 'left-height', 'right-height']],
+      ['stock', doc, true, [], ['left-seat', 'right-seat', 'left-footprint', 'right-footprint', 'left-height', 'right-height', 'left-mate', 'right-mate']],
+      ['reversed mate endpoints', reversedMateRefs, true, [], ['left-mate', 'right-mate', 'left-height', 'right-height']],
+      ['only right lifted 2 mm', moved([15, 5, 12], [55, 5, 14]), false, ['right-seat'], ['left-seat', 'jaw-gap-30mm', 'left-height', 'right-height']],
+      ['both shifted +1 mm in Y', moved([15, 6, 12], [55, 6, 12]), false, ['left-footprint', 'right-footprint'], ['jaw-gap-30mm', 'left-seat', 'right-seat', 'left-height', 'right-height']],
+      ['matching geometry but missing mounts', noMountMates, false, ['left-mate', 'right-mate'], ['left-seat', 'right-seat', 'left-height', 'right-height']],
+      ['right jaw gap 31 mm', moved([15, 5, 12], [56, 5, 12]), false, ['jaw-gap-30mm', 'right-footprint'], ['left-footprint', 'left-height', 'right-height']],
+      ['both fingers short 40 mm', shortFingers(40, 40), false, ['left-height', 'right-height'], ['left-seat', 'right-seat', 'left-mate', 'right-mate', 'jaw-gap-30mm', 'no-interference']],
+      ['only right finger short 40 mm', shortFingers(50, 40), false, ['right-height'], ['left-height', 'left-seat', 'right-seat', 'left-mate', 'right-mate', 'jaw-gap-30mm', 'no-interference']],
     ];
     for (const [label, fixture, pass, failed, passed] of controls) {
       const reopened = await cad.readStudioWorkingCopy(cad.encodeStudioFile(fixture));
@@ -179,6 +195,82 @@ describe('AI Product Benchmark (Issue #932)', () => {
         for (const id of failed) assert.equal(byId.get(id)?.pass, false, label + ': ' + id);
         for (const id of passed) assert.equal(byId.get(id)?.pass, true, label + ': ' + id);
       }
+    }
+  });
+
+  it('rejects R09 phase-rotated bolt circle and validates OmniCAD 6-hole PCD 120 phase control (#792)', async () => {
+    const pcd60 = phaseDeg => Array.from({ length: 6 }, (_, i) => {
+      const a = ((phaseDeg + i * 60) * Math.PI) / 180;
+      return [60 * Math.cos(a), 60 * Math.sin(a)];
+    });
+    const deg0 = scenariosMod.compareBoltCenterSet(pcd60(0), pcd60(0), 0.05);
+    const deg60 = scenariosMod.compareBoltCenterSet(pcd60(60), pcd60(0), 0.05);
+    const deg30 = scenariosMod.compareBoltCenterSet(pcd60(30), pcd60(0), 0.05);
+    assert.equal(deg0.pass, true);
+    assert.equal(deg60.pass, true);
+    assert.equal(deg30.pass, false);
+    assert.ok(Math.abs(deg30.maxNearestDisplacementMm - 31.0582854) < 1e-4, `got ${deg30.maxNearestDisplacementMm}`);
+
+    const r09 = scenariosMod.SCENARIOS.find(s => s.id === 'R09');
+    const replay = await runnerMod.runScenario(r09, { mode: 'replay' });
+    assert.equal(replay.passed, true, JSON.stringify(replay.checks));
+    assert.equal(replay.checks.find(c => c.id === 'bolt-circle-centers')?.pass, true);
+
+    // Phase-rotate the R09 4-bolt circle from 45° to 0° (starts at (75, 45) instead of (66.2132, 66.2132)).
+    const evaluate = async doc => cad.evaluatePart(doc, 1);
+    let state = { doc: cad.emptyDoc(), bodies: [], turnBase: cad.emptyDoc(), turns: [] };
+    const trace = [];
+    for (const step of r09.turns[0].steps) {
+      const args = step.args?.command === 'hole' && step.args?.values?.pat === 'circle'
+        ? { ...step.args, values: { ...step.args.values, x: 75, y: 45 } }
+        : step.args;
+      const out = await cad.dispatchTool(state, step.tool, args, evaluate);
+      assert.equal(out.isError, false, out.content);
+      state = out.state;
+      trace.push({ tool: step.tool, action: args.action, isError: false, content: out.content });
+    }
+    const reopened = await cad.readStudioWorkingCopy(cad.encodeStudioFile(state.doc));
+    assert.ok('doc' in reopened, reopened.error);
+    for (const candidate of [state.doc, reopened.doc]) {
+      const ev = await evaluate(candidate);
+      assert.equal(ev.ok, true);
+      const res = await r09.verify({ doc: candidate, bodies: ev.bodies, evaluate, toolTrace: trace, produceArtifacts: true });
+      assert.equal(res.specPass, false);
+      const byId = new Map(res.checks.map(c => [c.id, c]));
+      assert.equal(byId.get('bolt-circle-4x')?.pass, true);
+      assert.equal(byId.get('bolt-circle-centers')?.pass, false);
+    }
+  });
+
+  it('verifies R10 feasible X=180 mm clearance and isolates X=165 mm interference control before & after reopen (#792)', async () => {
+    const r10 = scenariosMod.SCENARIOS.find(s => s.id === 'R10');
+    const replay = await runnerMod.runScenario(r10, { mode: 'replay' });
+    assert.equal(replay.passed, true, JSON.stringify(replay.checks));
+    assert.equal(replay.checks.find(c => c.id === 'battery-mast-clearance')?.pass, true);
+
+    const evaluate = async doc => cad.evaluatePart(doc, 1);
+    let state = { doc: cad.emptyDoc(), bodies: [], turnBase: cad.emptyDoc(), turns: [] };
+    for (const step of r10.turns[0].steps) {
+      const isMastX = step.tool === 'assembly' && step.args?.action === 'add_mate' && step.args?.kind === 'distance'
+        && step.args?.b?.part === 'p3' && step.args?.distance === 180;
+      const args = isMastX ? { ...step.args, distance: 165 } : step.args;
+      const out = await cad.dispatchTool(state, step.tool, args, evaluate);
+      assert.equal(out.isError, false, out.content);
+      state = out.state;
+    }
+    const reopened = await cad.readStudioWorkingCopy(cad.encodeStudioFile(state.doc));
+    assert.ok('doc' in reopened, reopened.error);
+    for (const candidate of [state.doc, reopened.doc]) {
+      cad.forgetSnapshots();
+      cad.forgetPlacedOutputs();
+      const res = await r10.verify({ doc: candidate, bodies: [], evaluate, produceArtifacts: true });
+      assert.equal(res.specPass, false);
+      const byId = new Map(res.checks.map(c => [c.id, c]));
+      assert.equal(byId.get('battery-placement')?.pass, true);
+      assert.equal(byId.get('mast-placement')?.pass, false);
+      assert.equal(byId.get('battery-mast-clearance')?.pass, false);
+      assert.equal(byId.get('no-interference')?.pass, false);
+      assert.equal(byId.get('physics-stability')?.pass, true);
     }
   });
 
