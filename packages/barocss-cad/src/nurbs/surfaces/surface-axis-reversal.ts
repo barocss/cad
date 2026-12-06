@@ -7,7 +7,7 @@ import type { ReversedCurveResult } from '../curves/curve-reversal.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
-import type { Curve, Surface, Model, Point } from '../../types.js';
+import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
@@ -23,7 +23,7 @@ export class SurfaceAxisReversalError extends KernelError {
     this.name='SurfaceAxisReversalError'; this.code=code;
   }
 }
-export interface SurfaceAxisReversalDomain { u:[number,number]; v:[number,number] }
+export type SurfaceAxisReversalDomain = SurfaceDomain;
 export interface SurfaceAxisReversalOptions { surfaceId:string; axis:'u'|'v'; resultIdPrefix:string }
 export type SurfaceAxisReversalD1State = {status:'evaluated';value:SurfaceD1Result}|{status:'native-refused';reason:string};
 export interface SurfaceAxisReversalStrip { fixedPoleIndex:number; result:ReversedCurveResult }

@@ -5,9 +5,8 @@ import { buildProfileLoop, type ProfileSegmentInput } from './extruded-profile-s
 import { admitLoftGuide, type LoftGuideFactory, type LoftLegacyBuilder } from './loft-guide.js';
 import { admitLoftCommonFrame, loftFrameOffset, loftFramePoint, loftFrameVector, placeLoftInFrame, type LoftFrameBasis } from './loft-common-frame.js';
 import type { LoftInput } from './loft.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
 
-type XY = [number, number];
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed mixed curves ${detail}`); };
 
 export function framedMixedLoftSolid(input: LoftInput, frames: readonly LoftFrameBasis[], legacy: LoftLegacyBuilder) {

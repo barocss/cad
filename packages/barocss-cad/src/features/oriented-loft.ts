@@ -14,13 +14,11 @@ import type { LoftInput, LoftSectionFrame } from './loft.js';
 import type { LoftLegacyBuilder } from './loft-guide.js';
 import { framedMixedLoftSolid } from './framed-mixed-loft.js';
 import { framedNurbsLoftSolid } from './framed-nurbs-loft.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
+import { dot, cross } from '../core/vec3.js';
 
-type XY = [number, number];
 type Basis = { origin: Point; u: Point; v: Point };
 const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const cross = (a: Point, b: Point): Point => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const mix = (a: Point, b: Point, t: number): Point => [0, 1, 2].map(i => a[i] + t * (b[i] - a[i])) as Point;
 const point = (f: Basis, q: XY): Point => [0, 1, 2].map(i => f.origin[i] + q[0] * f.u[i] + q[1] * f.v[i]) as Point;
 const turn = (a: XY, b: XY, c: XY) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);

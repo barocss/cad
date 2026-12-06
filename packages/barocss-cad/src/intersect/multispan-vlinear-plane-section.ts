@@ -6,7 +6,7 @@ import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { prepareCurvePlaneAxesTrusted } from './own-curve-plane-intersection.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
 import type { SectionRational, SectionFraction } from '../section-rational-internal.js';
-import type { Curve, Surface, Point, Model } from '../types.js';
+import type { Curve, Surface, Point, Model, SurfaceDomain } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -22,7 +22,7 @@ export interface MultiSpanVLinearSurfacePlaneSectionAsset { sourceId: string; so
 export interface MultiSpanVLinearSurfacePlaneSectionOptions { evaluationId: string; curveId: string; surfacePcurveId: string; planePcurveId: string; maximumObservations: number }
 type Fraction = SectionFraction;
 type Bound = { exact: Fraction; upper: number };
-type Domains = { u: [number, number]; v: [number, number] };
+type Domains = SurfaceDomain;
 type UVSidecar = { coordinateSystem: 'native-surface-uv' | 'native-plane-uv'; lengthUnit: 'dimensionless'; curve: Curve };
 type PoleProof = { index: number; homogeneous: Fraction[]; idealCartesian: Fraction[]; storedCartesian: Point; coordinateErrors: Fraction[]; l1Error: Fraction };
 type ProductContribution = { firstIndex: number; secondIndex: number; factor: Fraction; f1H0: Fraction[]; negativeF0H1: Fraction[]; contribution: Fraction[] };

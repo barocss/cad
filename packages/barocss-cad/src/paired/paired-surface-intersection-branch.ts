@@ -1,5 +1,5 @@
 import { CadNumericPolicy } from '../numeric-policy.js';
-import type { Surface, Model, Point } from '../types.js';
+import type { Surface, Model, Point, SurfaceDomain } from '../types.js';
 import { compileCadModel } from '../model-compiler.js';
 import { validateSurface, surfaceDomain, evaluateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
@@ -10,7 +10,7 @@ import { KernelError } from '../core/barocss-error.js';
 type Two<T> = [T,T];
 type Three<T> = [T,T,T];
 type Size = {utf16:number;utf8:number};
-type Domains = {u:[number,number];v:[number,number]};
+type Domains = SurfaceDomain;
 type Asset = {sourceId:string;source:string;surface:Surface};
 type UV = [number,number];
 type UnknownCoordinates = [number,number,number]; // VA,UB,VB

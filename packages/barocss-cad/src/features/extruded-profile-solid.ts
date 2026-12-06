@@ -1,4 +1,4 @@
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 import { evaluateCurve, evaluateSurface } from '../core/math.js';
 import { encodeBinaryStl } from '../io/stl.js';
 import { dist as d3 } from '../core/vec3.js';
@@ -27,7 +27,7 @@ export const extrudedProfileError = (code: ExtrudedProfileDiagnosticCode, detail
 /** Whether something thrown is this module's refusal. */
 export const isExtrudedProfileError = (e: unknown): e is KernelError & { readonly code: ExtrudedProfileDiagnosticCode } => isFrom<ExtrudedProfileDiagnosticCode>(e, 'extruded-profile');
 
-export type XY = [number, number];
+export type { XY };
 /** One loop segment runs from its `start` to the next segment's `start` (the loop closes). */
 export type ProfileSegmentInput =
   | { readonly kind: 'line'; readonly start: XY }

@@ -2,11 +2,11 @@ import type { TranslatedSurfaceBaseFaceResult } from './translated-surface-base-
 import type { TranslatedSurfaceEndFacesResult } from './translated-surface-end-faces.js';
 import type { TranslatedSurfaceStripVolumeResult } from './translated-surface-strip-volume.js';
 import type { SectionRationalContext, SectionFraction, SectionRational } from '../section-rational-internal.js';
-import type { Curve, Surface } from '../types.js';
+import type { Curve, Surface, SurfaceDomain } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
 type Role='lower'|'upper'|'cap'|'base'|'uMin'|'uMax';
-type Domains={u:[number,number];v:[number,number]};
+type Domains = SurfaceDomain;
 type Bound={exact:SectionFraction;upper:number};
 export interface QualifiedTranslatedStripMaterialBindings {
   faceIds:{lower:string;upper:string;cap:string;base:string;uMin:string;uMax:string};

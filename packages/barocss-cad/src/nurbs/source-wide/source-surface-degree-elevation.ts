@@ -7,7 +7,7 @@ import { curveDecimal } from '../curves/curve-source.js';
 import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { SurfaceD1Result } from '../../core/derivatives.js';
-import type { Curve, Surface, Model, Point } from '../../types.js';
+import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
@@ -44,7 +44,7 @@ export interface SourceSurfaceDegreeElevationPatch {
 }
 type Size = { utf16: number; utf8: number };
 type Degrees = { u: number; v: number };
-type Domains = { u: [number, number]; v: [number, number] };
+type Domains = SurfaceDomain;
 type Grid = { u: number; v: number; total: number };
 type D1State = { status: 'evaluated'; value: SurfaceD1Result } |
   { status: 'refused-c0'; name: string; reason: string; value: null };

@@ -10,7 +10,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { basis, curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath, type QuarterSweepContactProof } from './rolling-contact-fit.js';
 import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
@@ -21,7 +21,6 @@ import {
 } from './rolling-ball-sheet.js';
 export { invertOn, normalCurvature, normalOn, pointOn, sectionOf, sheetOf, solveStation, type Section, type SectionShape, type ShapeAt, type Sheet, type Station };
 
-type XY = [number, number];
 
 /**
  * The derivative (per station index) of values around a ring at i, within its segment [a, b] (lofted indices between

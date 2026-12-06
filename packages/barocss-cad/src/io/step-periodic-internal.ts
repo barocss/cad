@@ -2,13 +2,9 @@ import { BrepError } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
+import type { StepFrameLike } from './step-assembly-graph-internal.js';
 
-export interface PeriodicFrame {
-  o: Point;
-  x: Point;
-  y: Point;
-  z: Point;
-}
+export type PeriodicFrame = StepFrameLike;
 
 export type PeriodicGeo =
   | { kind: 'line'; p: Point; q: Point }

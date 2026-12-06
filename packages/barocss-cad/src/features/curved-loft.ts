@@ -10,16 +10,14 @@ import { buildXYArc } from '../xy-arc.js';
 import { buildProfileLoop, capSurface, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftGuide } from './loft-guide.js';
 import type { LoftInput, LoftSectionInput } from './loft.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, Point, XY } from '../types.js';
+import { dot, cross } from '../core/vec3.js';
 
-type XY = [number, number];
 type Frame = { readonly origin: Point; readonly u: Point; readonly v: Point };
 type Ellipse = { readonly center: XY; readonly radii: XY };
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: curved sections ${detail}`); };
 const map = (f: Frame, p: XY): Point => [0, 1, 2].map(c => f.origin[c] + f.u[c] * p[0] + f.v[c] * p[1]) as Point;
 const mix = (a: Point, b: Point, t: number): Point => [0, 1, 2].map(c => a[c] + t * (b[c] - a[c])) as Point;
-const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Point, b: Point): Point => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 function admit(profile: LoftSectionInput['profile']): Ellipse {
   if (Array.isArray(profile)) {

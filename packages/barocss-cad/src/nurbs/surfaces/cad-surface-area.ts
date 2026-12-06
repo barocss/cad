@@ -3,7 +3,7 @@ import type { CadGeometryReferenceV0 } from '../../document/cad-document-referen
 import type { CadDocumentResult } from '../../cad-document.js';
 import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { evaluateSurfaceD1 } from '../../core/derivatives.js';
-import type { Surface, Point } from '../../types.js';
+import type { Surface, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
 
@@ -19,7 +19,7 @@ export class CadSurfaceAreaError extends KernelError {
     this.name = 'CadSurfaceAreaError'; this.code = code;
   }
 }
-type Region = { u: [number, number]; v: [number, number] };
+type Region = SurfaceDomain;
 export interface CadSurfaceAreaOptions {
   region: Region | null; absoluteToleranceMM2: number; relativeTolerance: number;
   maximumEvaluations: number; maximumSubdivisions: number; maximumDepth: number;

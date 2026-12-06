@@ -10,7 +10,7 @@ import { buildBrep, checkBrep, lineCurve, BrepError, type Brep, type BrepFaceInp
 import { buildProfileLoop, capSurface, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { validateLoftSlice2D, validateProfileHoles2D } from './holed-profile.js';
 import { brepMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 import { gauss } from '../core/quadrature.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { LoftGuideFactory } from './loft-guide.js';
@@ -20,7 +20,6 @@ import { patchLoftGuideSides } from './loft-guide-patches.js';
 import { twoGuideLoftSolid } from './loft-two-guides.js';
 import { fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
 
-type XY = [number, number];
 type Piece = { readonly kind: 'line'; readonly a: XY; readonly b: XY } | { readonly kind: 'arc'; readonly c: XY; readonly r: number; readonly t0: number; readonly dt: number };
 /** One span of a piece as a Bézier curve in the plane: control points and weights. */
 interface Bezier { readonly p: readonly XY[]; readonly w: readonly number[] }

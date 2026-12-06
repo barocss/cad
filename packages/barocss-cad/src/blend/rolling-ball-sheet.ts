@@ -1,8 +1,7 @@
 import { surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, XY } from '../types.js';
 
-type XY = [number, number];
 /** A face's surface, ready to evaluate: clamped to its domain, its outward side `sense`. */
 /** `pu`, `pv`: the surface closes on itself that way (a full turn): there the parameter wraps round its seam. */
 export interface Sheet { readonly S: Surface; readonly at: (u: number, v: number) => Point; readonly atInto?: (u: number, v: number, out: Float64Array | number[]) => void; readonly d1Into?: (u: number, v: number, out: Float64Array | number[]) => boolean; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly sense: number; readonly hu: number; readonly hv: number; readonly pu: boolean; readonly pv: boolean; /** Original proven carrier normal, when supplied by the narrow quarter-Sweep path. */ readonly normalAt?: (point: Point) => Point | undefined }

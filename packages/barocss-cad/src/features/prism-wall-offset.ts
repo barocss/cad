@@ -1,7 +1,7 @@
 import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex } from '../brep/brep-core.js';
 import { add, cross, dist, dot, len, lerp, scale, sub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 
 const HEXAGON_SIDE_COUNT = 6;
 // Match the authored Part polygon limit. The quadratic support proof is bounded by this count.
@@ -351,7 +351,7 @@ export function rebindPrismTrim(brep: Brep, moved: ReadonlyMap<string, Point>, c
   return { ...brep, vertices, edges, faces, coedges };
 }
 
-type ReplacementPlane = { readonly origin: Point; readonly normal: Point };
+type ReplacementPlane = Readonly<PlaneOriginNormal>;
 type PrismCap = { readonly prism: Prism; readonly cap: Face; readonly end: 0 | 1 };
 
 function admittedPrismCap(brep: Brep, faceName: string): PrismCap | undefined {

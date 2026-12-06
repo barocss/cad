@@ -2,13 +2,12 @@
 // plane, extracts oriented closed outer and hole intersection loops, and automatically fits straight
 // lines, circular arcs, and full circles into closed 2D sketch profiles ready for `extrude`/`revolve`.
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
 import type { MeshToCadInput } from './mesh-to-cad.js';
 
-type XY = [number, number];
 type CadPartLoopSegment =
   | { readonly kind: 'line'; readonly start: XY }
   | { readonly kind: 'arc'; readonly start: XY; readonly center: XY; readonly direction: 'ccw' | 'cw' };

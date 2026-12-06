@@ -1,6 +1,6 @@
 // Public face-edit capability queries, exact semicylinder edit replay, and geometry admission receipts.
 import type { Brep } from './brep-core.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, PlaneOriginNormal } from '../types.js';
 import {
   boxCapOffsetFrame,
   boxFaceReplacementFrame,
@@ -108,10 +108,7 @@ export interface ExactSweepSourceContext {
   readonly path: Curve;
 }
 
-export interface FaceReplacementPlane {
-  readonly origin: Point;
-  readonly normal: Point;
-}
+export type FaceReplacementPlane = Readonly<PlaneOriginNormal>;
 
 export interface FaceEditCapabilityOptions {
   /** Which capability channels to probe (defaults to 'both'). */

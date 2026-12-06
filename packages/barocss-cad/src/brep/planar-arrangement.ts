@@ -16,8 +16,9 @@
 import { binary64Dyadic } from '../core/dyadic.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
+import type { XY } from '../types.js';
 
-export type XY = [number, number];
+export type { XY };
 export interface PolygonWithHoles { readonly outer: readonly XY[]; readonly holes: readonly (readonly XY[])[] }
 export type PlanarBooleanOperation = 'union' | 'intersection' | 'difference' | 'xor';
 /** This module's refusal (R7.3a batch 2: the PlanarArrangementError class folded, D279): a BarocssError, `details.source` 'planar-arrangement'. */

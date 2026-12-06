@@ -4,7 +4,7 @@
 // of the model's size. Kept out of the builders' own checks (assertValidBrep): they cost point inversions.
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
-import type { Curve, FacetPatch, Point, Surface } from '../types.js';
+import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
 import { add, cross, dist, dot, sub, unit } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
 import {
@@ -28,7 +28,6 @@ function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (ki
   }
 }
 
-type XY = [number, number];
 export interface StrictGeometry { maximumEdgeSurfaceGapMM: number }
 interface Maps { loops: Map<string, Brep['loops'][number]>; coedges: Map<string, Brep['coedges'][number]>; edges: Map<string, Brep['edges'][number]> }
 interface StrictCacheContext {

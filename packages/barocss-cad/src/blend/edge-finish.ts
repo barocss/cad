@@ -43,7 +43,7 @@ import { acrossOf, filletSection, refuseFillet, type SectionSide } from './fille
 import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type FilletReport, type RadiusAt, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import {
@@ -55,7 +55,6 @@ import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner
 export { halfRingFilletReferenceRims } from '../brep/exact-ring-intersect.js';
 export { faceReach, type ChamferProfile, type EdgeFinishKind };
 
-type XY = [number, number];
 const TAU = 2 * Math.PI;
 const TANGENT_SAMPLE_FRACTIONS = [0.5, 0.25, 0.75] as const;
 

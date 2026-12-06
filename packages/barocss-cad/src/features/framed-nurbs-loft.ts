@@ -5,9 +5,8 @@ import { admitLoftCommonFrame, loftFrameOffset, loftFramePoint, loftFrameLocal, 
 import type { LoftInput } from './loft.js';
 import type { LoftLegacyBuilder } from './loft-guide.js';
 import type { LoftNurbsGuideInput } from './loft-nurbs-guide.js';
-import type { Point } from '../types.js';
+import type { Point, XY } from '../types.js';
 
-type XY = [number, number];
 const fail = (detail: string): never => { throw new BrepError('INPUT', `loft: framed polynomial guide ${detail}`); };
 const separation = 'loft: framed polynomial guides need positive plane separation';
 

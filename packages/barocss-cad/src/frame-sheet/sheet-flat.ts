@@ -1,5 +1,5 @@
 import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '../brep/brep-core.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
@@ -25,7 +25,7 @@ import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.j
 // other face meet the skins square (a normal cut); the body's volume must be T times its skin at the middle — else the
 // body is no sheet of T, refused by name. The outline is the skin's boundary, walked through the B-rep's own loops.
 
-export type XY = [number, number];
+export type { XY };
 /** A piece of the flat's outline: a line, a circular arc (`ccw` from `start` to `end`), or a planar curve's exact image. */
 export type FlatSegment =
   | { readonly kind: 'line'; readonly a: XY; readonly b: XY }

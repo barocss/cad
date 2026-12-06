@@ -4,7 +4,7 @@ import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateCurve } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from '../features/loft-rectangular-turn.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, Point, XY } from '../types.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import { triangleScrewAxisTolerance } from './triangular-screw-axis.js';
 import { convexPolygonScrewAxisTolerance } from './convex-polygon-screw-axis.js';
@@ -54,7 +54,6 @@ function sideUsesRows(face: BrepFace, edges: readonly BrepEdge[], count: number)
   return matches.every(found => found.length === 1) && new Set(matches.map(found => found[0].id)).size === 4;
 }
 
-type XY = [number, number];
 
 function externalScrewPivot(poles: readonly Point[][], tolerance: number, polygon = false): XY | undefined {
   const first = poles.map(rail => rail[0]);

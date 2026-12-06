@@ -7,12 +7,11 @@ import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateSurface } from '../core/math.js';
 import { add, dist, dot, len, scale, sub } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY, PlaneOriginNormal } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
 import { capSurface } from './extruded-profile-solid.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
 
-type XY = [number, number];
 type StockKind = 'bored' | 'two-bore' | 'circular' | 'annular';
 type Cap = { readonly point: Point; readonly sign: 1 | -1; readonly opposite: number; readonly min: XY; readonly max: XY;
   readonly center: XY; readonly radius: number };
@@ -23,7 +22,7 @@ type AxialStock = {
   readonly lo: number; readonly hi: number; readonly anchorX: number; readonly anchorY: number; readonly radius: number;
   readonly min: XY; readonly max: XY; readonly center: XY;
 };
-type ReplacementPlane = { readonly origin: Point; readonly normal: Point };
+type ReplacementPlane = Readonly<PlaneOriginNormal>;
 type Use = { readonly edge: BrepEdge; readonly pcurve: Curve; readonly neighbor: BrepFace; readonly neighborLoop: BrepLoop };
 const lineKnots = [0, 0, 1, 1];
 const halfCircleKnots = [0, 0, 0, 0.5, 0.5, 1, 1, 1];

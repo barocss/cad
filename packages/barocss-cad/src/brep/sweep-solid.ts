@@ -7,10 +7,9 @@ import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { Brep } from './brep-core.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, Point, XY } from '../types.js';
 import { cross, dot, sub } from '../core/vec3.js';
 
-type XY = [number, number];
 export interface SweepSolidRequest {
   readonly id?: string;
   /** The profile in its plane's coordinates: an outer loop and holes (points in order, either way round). */

@@ -1,8 +1,8 @@
 import { BrepError } from './brep-core.js';
 import { turn, type Triangle } from './brep-planar-boundary.js';
 import type { NativeMeshPreparationGuard } from './brep-tessellate.js';
+import type { XY } from '../types.js';
 
-type XY = [number, number];
 
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
 /** Whether y lies on the segment o–x (collinear, within its box). */
