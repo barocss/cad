@@ -13,6 +13,11 @@ import {
   type CadPartSnapshot,
 } from '@barocss/cad';
 
+export type CadDocumentEvaluator = (
+  document: CadPartDocument,
+  options?: CadPartEvaluationOptions,
+) => Promise<CadPartSnapshot>;
+
 export interface UseCadDocumentOptions {
   /** Maximum undo history entries retained. Default: 100. */
   readonly maxHistory?: number;
@@ -20,6 +25,11 @@ export interface UseCadDocumentOptions {
   readonly evaluationOptions?: CadPartEvaluationOptions;
   /** Automatically evaluate the document whenever it changes. Default: true. */
   readonly autoEvaluate?: boolean;
+  /**
+   * Optional async evaluator (e.g., `@barocss/cad-worker` client) to offload evaluation off the
+   * main UI thread. Out-of-order stale replies are discarded deterministically (#1702).
+   */
+  readonly evaluator?: CadDocumentEvaluator;
 }
 
 export interface UseCadDocumentResult {
@@ -27,6 +37,8 @@ export interface UseCadDocumentResult {
   readonly snapshot: CadPartSnapshot | null;
   readonly outputs: readonly CadPartOutput[];
   readonly error: Error | null;
+  /** True while an async `evaluator` request is in flight (always `false` in synchronous mode). */
+  readonly pending: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly historyLength: number;
@@ -71,6 +83,7 @@ export function useCadDocument(
 ): UseCadDocumentResult {
   const maxHistory = options.maxHistory ?? 100;
   const autoEvaluate = options.autoEvaluate ?? true;
+  const evaluator = options.evaluator;
   const rawEvalOpts = options.evaluationOptions;
   const optFacetExplode = rawEvalOpts?.facetExplodeTriangles;
   const optProfile = rawEvalOpts?.profile;
@@ -95,9 +108,15 @@ export function useCadDocument(
   }));
 
   const prevSnapshotRef = React.useRef<CadPartSnapshot | null>(null);
+  const asyncEpochRef = React.useRef(0);
+  const [asyncEvaluation, setAsyncEvaluation] = React.useState<{
+    readonly snapshot: CadPartSnapshot | null;
+    readonly error: Error | null;
+    readonly pending: boolean;
+  }>({ snapshot: null, error: null, pending: false });
 
-  const evaluation = React.useMemo<{ snapshot: CadPartSnapshot | null; error: Error | null }>(() => {
-    if (!autoEvaluate) {
+  const syncEvaluation = React.useMemo<{ snapshot: CadPartSnapshot | null; error: Error | null }>(() => {
+    if (!autoEvaluate || evaluator) {
       return { snapshot: null, error: null };
     }
     try {
@@ -110,7 +129,42 @@ export function useCadDocument(
     } catch (cause) {
       return { snapshot: null, error: toError(cause) };
     }
-  }, [history.present, autoEvaluate, stableEvaluationOptions]);
+  }, [history.present, autoEvaluate, evaluator, stableEvaluationOptions]);
+
+  React.useEffect(() => {
+    if (!autoEvaluate || !evaluator) {
+      asyncEpochRef.current += 1;
+      setAsyncEvaluation(prev => (
+        prev.snapshot === null && prev.error === null && !prev.pending
+          ? prev
+          : { snapshot: null, error: null, pending: false }
+      ));
+      return;
+    }
+    const epoch = ++asyncEpochRef.current;
+    let cancelled = false;
+    setAsyncEvaluation(prev => ({ snapshot: prev.snapshot, error: null, pending: true }));
+    void Promise.resolve()
+      .then(() => evaluator(history.present, stableEvaluationOptions))
+      .then(
+        snapshot => {
+          if (cancelled || asyncEpochRef.current !== epoch) return;
+          prevSnapshotRef.current = snapshot;
+          setAsyncEvaluation({ snapshot, error: null, pending: false });
+        },
+        cause => {
+          if (cancelled || asyncEpochRef.current !== epoch) return;
+          setAsyncEvaluation(prev => ({ snapshot: prev.snapshot, error: toError(cause), pending: false }));
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [history.present, autoEvaluate, evaluator, stableEvaluationOptions]);
+
+  const evaluation = evaluator
+    ? asyncEvaluation
+    : { snapshot: syncEvaluation.snapshot, error: syncEvaluation.error, pending: false };
 
   const commit = React.useCallback(
     (updater: (prev: CadPartDocument) => CadPartDocument) => {
@@ -237,6 +291,7 @@ export function useCadDocument(
     snapshot: evaluation.snapshot,
     outputs: evaluation.snapshot?.outputs ?? EMPTY_OUTPUTS,
     error: evaluation.error,
+    pending: evaluation.pending,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
     historyLength: history.past.length,
