@@ -7,7 +7,7 @@
 Studio uses a focused **3-panel layout** built around five task-intent workspaces:
 
 - **Top bar:**
-  - **Workspace switcher:** **Design**, **Assemble**, **Draw**, **Manufacture** (`Print`, `Sheet`, `Frame`, `Mould`, `CAM`), **Simulate**, and **Render**.
+  - **Workspace switcher:** **Design**, **Assemble**, **Draw**, **Manufacture** (`Print`, `Sheet`, `Frame`, `Mould`, `CAM`, `Cost`), **Simulate**, and **Render**.
   - **Design Health Pill:** Live status badge showing geometry validity and requirement checks; click any error to highlight the failing 3D face/edge and run 1-click deterministic or AI repair.
   - **Document & Export menu:** **New part**, **Templates**, **Open**, **Save**, **Undo**/**Redo**, **Quick-Fit** toggle, and a consolidated **Export** menu (STEP, IGES, STL, 3MF, URDF/MJCF/SDF/USD).
   - **Domain Packs:** Toggle specialized command groups (**Robotics & URDF**, **Structural Frames & Welds**, **Mould**, **SubD**, **Developer**) on demand without cluttering the core toolbar.

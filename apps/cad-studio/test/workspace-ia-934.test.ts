@@ -260,8 +260,8 @@ test('resolveInspectorSurface enforces single-purpose contextual inspector witho
   assert.equal(resolveInspectorSurface({ ...base, hasJointTree: true, roboticsPackActive: true }), 'robot');
 });
 
-test('ManufactureWorkspacePanel consolidates 5 disciplines and badges CAM as Beta Preview · Not for Production', () => {
-  assert.deepEqual(MANUFACTURE_TABS.map(t => t.id), ['print', 'sheet', 'frame', 'mould', 'cam']);
+test('ManufactureWorkspacePanel consolidates 6 disciplines and badges CAM as Beta Preview · Not for Production', () => {
+  assert.deepEqual(MANUFACTURE_TABS.map(t => t.id), ['print', 'sheet', 'frame', 'mould', 'cam', 'cost']);
   const doc = rectanglePart(40, 24, 12);
   const res = evaluateDoc(doc, 0);
   assert.ok(res.ok);
