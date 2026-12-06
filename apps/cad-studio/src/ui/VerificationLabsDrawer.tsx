@@ -23,6 +23,9 @@ const SheetMetalNestingLabPanel = lazy(() =>
 const StructuralFeaLabPanel = lazy(() =>
   import('./StructuralFeaLabPanel').then(m => ({ default: m.StructuralFeaLabPanel })),
 );
+const MultiplayerCollabLabPanel = lazy(() =>
+  import('./MultiplayerCollabLabPanel').then(m => ({ default: m.MultiplayerCollabLabPanel })),
+);
 
 export type VerificationLabId =
   | 'local-visual-review'
@@ -31,7 +34,8 @@ export type VerificationLabId =
   | 'associative-drawing'
   | 'direct-modeling'
   | 'sheet-metal-nesting'
-  | 'structural-fea';
+  | 'structural-fea'
+  | 'multiplayer-collab';
 
 interface VerificationLabEntry {
   readonly id: VerificationLabId;
@@ -46,6 +50,7 @@ const LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'direct-modeling', label: 'Direct Modeling & Heal' },
   { id: 'sheet-metal-nesting', label: 'Sheet Relief & Nesting' },
   { id: 'structural-fea', label: 'Structural FEA' },
+  { id: 'multiplayer-collab', label: 'CRDT Collab & Diff' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -123,6 +128,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
             )}
             {activeLab === 'structural-fea' && (
               <StructuralFeaLabPanel doc={doc} onCommit={onCommit} />
+            )}
+            {activeLab === 'multiplayer-collab' && (
+              <MultiplayerCollabLabPanel doc={doc} onCommit={onCommit} />
             )}
           </Suspense>
         </div>

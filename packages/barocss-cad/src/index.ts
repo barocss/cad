@@ -1366,6 +1366,18 @@ export {
 } from './document/crdt-collab.js';
 
 export {
+  computeBrepFingerprint,
+  computeBrepRevisionDiff,
+  anchorReviewPinOnBrep,
+  rebindReviewPinOnBrep,
+  renderBrepRevisionDiffSvg,
+  type BrepFaceDiffEntry,
+  type BrepRevisionDiffReport,
+  type TnpAnchoredReviewPin,
+  type TnpReboundPinResult,
+} from './analysis/brep-revision-diff.js';
+
+export {
   synthesizeParametricGraph,
   checkCopilotGraphDfm,
   autoRepairGraphDfm,

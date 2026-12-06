@@ -4,6 +4,13 @@ import {
   FeatureGraphCrdt,
   computeGeometryDiff,
   resolveReviewPin,
+  computeBrepFingerprint,
+  computeBrepRevisionDiff,
+  anchorReviewPinOnBrep,
+  rebindReviewPinOnBrep,
+  renderBrepRevisionDiffSvg,
+  evaluateCadPart,
+  booleanAnalytic,
   synthesizeParametricGraph,
   checkCopilotGraphDfm,
   autoRepairGraphDfm,
@@ -48,6 +55,94 @@ test('#1563 FeatureGraphCrdt converges deterministically across peers, computes 
   const anchored = resolveReviewPin(pin, (id) => (id === 'extrude.top' ? [0, 0, 15] : null));
   assert.equal(anchored.attached, true);
   assert.deepEqual(anchored.pin.worldPositionMM, [0, 0, 15]);
+});
+
+test('#1563 per-parameter CRDT Strong Eventual Consistency (identical B-Rep hash) + TNP v3 B-Rep diff & pin rebinding', () => {
+  // 1. Concurrent per-parameter edits on SAME feature by 3 peers delivered in scrambled orders
+  const alice = new FeatureGraphCrdt('peer-alice');
+  const bob = new FeatureGraphCrdt('peer-bob');
+  const carol = new FeatureGraphCrdt('peer-carol');
+
+  const initOp = alice.upsertFeature('housing', 'extrude', { width: 80, depth: 50, height: 18 }, 1, 1000);
+  bob.mergeState([initOp]);
+  carol.mergeState([initOp]);
+
+  // Concurrent edits: Alice widens X=80->96, Bob raises Z=18->24, Carol adds boss feature
+  const opAliceW = alice.updateFeatureParam('housing', 'width', 96, 1010);
+  const opBobH = bob.updateFeatureParam('housing', 'height', 24, 1012);
+  const opCarolBoss = carol.upsertFeature('boss', 'cylinder', { cx: 48, cy: 25, radius: 12, height: 10 }, 2, 1015);
+
+  // Deliver in completely different orders
+  alice.mergeState([opCarolBoss, opBobH]);
+  bob.mergeState([opAliceW, opCarolBoss]);
+  carol.mergeState([opBobH, opAliceW, opAliceW]); // duplicate op idempotency check!
+
+  assert.equal(alice.stateDigest(), bob.stateDigest());
+  assert.equal(bob.stateDigest(), carol.stateDigest());
+
+  const mergedHousing = alice.getActiveFeatures().find(f => f.id === 'housing');
+  assert.equal(mergedHousing.params.width, 96, 'Alice width edit preserved');
+  assert.equal(mergedHousing.params.height, 24, 'Bob height edit preserved without clobbering Alice');
+  assert.equal(mergedHousing.params.depth, 50);
+
+  // 2. Build real B-Reps from each peer's converged CRDT state -> 100% identical B-Rep hash
+  const buildFromCrdt = (crdt) => {
+    const h = crdt.getActiveFeatures().find(f => f.id === 'housing').params;
+    const base = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [h.width, h.depth] },
+        { id: 'ex', kind: 'extrude', sketch: 'sk', height: h.height, from: 0 },
+      ],
+    }).outputs[0].brep;
+    const boss = crdt.getActiveFeatures().find(f => f.id === 'boss');
+    if (!boss) return base;
+    const bp = boss.params;
+    const bossCyl = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'bsk', kind: 'sketch', profile: 'circle', center: [bp.cx, bp.cy], radius: bp.radius },
+        { id: 'bex', kind: 'extrude', sketch: 'bsk', height: bp.height, from: h.height },
+      ],
+    }).outputs[0].brep;
+    return booleanAnalytic(base, bossCyl, 'union', { id: 'merged_part' });
+  };
+
+  const rev0 = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 18, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const revAlice = buildFromCrdt(alice);
+  const revBob = buildFromCrdt(bob);
+  const revCarol = buildFromCrdt(carol);
+
+  assert.equal(computeBrepFingerprint(revAlice), computeBrepFingerprint(revBob));
+  assert.equal(computeBrepFingerprint(revBob), computeBrepFingerprint(revCarol));
+
+  // 3. Real B-Rep Revision Diff + TNP v3 Review Pin Rebinding
+  const pinTop = anchorReviewPinOnBrep(rev0, {
+    id: 'PIN-1', faceSelector: 'ex.top', author: 'alice', comment: 'Check boss clearance',
+  });
+  const pinSide = anchorReviewPinOnBrep(rev0, {
+    id: 'PIN-2', faceSelector: 'ex.side1', author: 'bob', comment: 'Machining datum B',
+  });
+  const diff = computeBrepRevisionDiff(rev0, revAlice);
+  assert.ok(diff.addedFaceIds.length >= 2, 'added boss faces detected');
+  assert.ok(diff.modifiedFaceIds.length >= 1, 'modified housing faces detected');
+  assert.ok(diff.volumeDeltaMM3 > 40_000);
+  assert.ok(diff.addedVolumeMM3 > 40_000);
+
+  const rebound1 = rebindReviewPinOnBrep(rev0, revAlice, pinTop);
+  const rebound2 = rebindReviewPinOnBrep(rev0, revAlice, pinSide);
+  assert.equal(rebound1.attached, true);
+  assert.equal(rebound2.attached, true);
+  assert.ok(Math.abs(rebound1.pin.worldPositionMM[2] - 24) < 0.1, `top pin moved Z=18->24 (got ${rebound1.pin.worldPositionMM[2]})`);
+
+  const svg = renderBrepRevisionDiffSvg(rev0, revAlice, diff, [rebound1, rebound2]);
+  assert.ok(svg.startsWith('<svg') && svg.includes('3D B-REP DIFF') && svg.includes('PIN-1'));
 });
 
 test('#1567 synthesizeParametricGraph & autoRepairGraphDfm generate and auto-fix DFM-compliant parametric graphs', () => {
