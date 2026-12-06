@@ -1578,12 +1578,33 @@ export {
 } from './analysis/cmm-dmis-fai.js';
 
 export {
+  MANIKIN_JOINT_ROM_LIMITS,
   getManikinAnthropometry,
   evaluateManikinServiceability,
+  solveManikinArmIk,
+  evaluateRulaRebaScore,
+  evaluateToolSwingClearance,
+  evaluateBinocularVisionLineOfSight,
+  computeManikinReachEnvelope,
+  runEvServiceBayErgonomicsBenchmark,
   type ErgoVec3,
   type ManikinPercentile,
   type ManikinAnthropometry,
+  type ManikinJointRomLimits,
+  type ErgoObstacleAabb,
   type ServiceabilityCheckResult,
+  type ManikinJointAnglesDeg,
+  type ManikinSkeletonPose,
+  type ManikinArmIkResult,
+  type RulaRebaResult,
+  type ServiceToolSpec,
+  type ToolSwingAngleSample,
+  type ToolSwingClearanceResult,
+  type BinocularVisionResult,
+  type ReachEnvelopeShell,
+  type EvServiceTargetSpec,
+  type EvTargetEvaluationRow,
+  type EvServiceBayBenchmarkResult,
 } from './analysis/ergonomics-manikin.js';
 
 export {
