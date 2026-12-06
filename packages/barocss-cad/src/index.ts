@@ -1595,10 +1595,25 @@ export {
 
 export {
   solveAcTrunnionIk,
+  solveFiveAxisKinematics,
+  computeLeadLagTiltAxis,
+  smoothToolAxesC2,
   generateFiveAxisSwarfToolpath,
+  postProcessFiveAxisRtcp,
+  buildImpellerBladeSurfaces,
+  evaluateToolHolderBladeClearance,
+  evaluateRotaryDynamics,
+  runImpeller12Blade5AxisBenchmark,
   type Cam5Vec3,
+  type FiveAxisKinematicsKind,
+  type FiveAxisRtcpDialect,
   type FiveAxisWaypoint,
   type FiveAxisSwarfResult,
+  type FiveAxisToolAssemblySpec,
+  type ImpellerSpec,
+  type ImpellerBladeSurface,
+  type RotaryDynamicsStats,
+  type Impeller5AxisBenchmarkResult,
 } from './analysis/five-axis-cam.js';
 
 export {
