@@ -85,3 +85,4 @@ export * from './app/toleranceStackupStress';
 export * from './app/pipingHvacStress';
 export * from './app/openCadScriptingStress';
 export * from './app/compositePlyDrapingStress';
+export * from './app/parametricShowcaseModels';
