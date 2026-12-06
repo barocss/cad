@@ -111,6 +111,9 @@ const SmoothScrewPanel = lazy(() =>
 const StepNamedUcsPanel = lazy(() =>
   import('./StepNamedUcsPanel').then(m => ({ default: m.StepNamedUcsPanel })),
 );
+const StepHealingDiagnosticsPanel = lazy(() =>
+  import('./StepHealingDiagnosticsPanel').then(m => ({ default: m.StepHealingDiagnosticsPanel })),
+);
 const RigidBlockPanel = lazy(() =>
   import('./RigidBlockPanel').then(m => ({ default: m.RigidBlockPanel })),
 );
@@ -173,6 +176,7 @@ export type VerificationLabId =
   | 'profile-similarity'
   | 'smooth-screw'
   | 'step-named-ucs'
+  | 'step-healing'
   | 'rigid-block'
   | 'fit-coupon'
   | 'hinge-cable'
@@ -226,6 +230,7 @@ export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
   { id: 'profile-similarity', label: 'Profile Similarity', category: 'kernel' },
   { id: 'smooth-screw', label: 'Smooth Screw', category: 'kernel' },
   { id: 'step-named-ucs', label: 'STEP Named UCS', category: 'kernel' },
+  { id: 'step-healing', label: 'STEP Heal & Stress', category: 'kernel' },
   { id: 'rigid-block', label: 'Rigid Block', category: 'kernel' },
   { id: 'fit-coupon', label: 'Fit Coupon', category: 'kernel' },
   { id: 'hinge-cable', label: 'Hinge Cable', category: 'kernel' },
@@ -384,6 +389,9 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
               {activeLab === 'smooth-screw' && <SmoothScrewPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'step-named-ucs' && (
                 <StepNamedUcsPanel doc={doc} onCommit={next => onCommit(next, false)} />
+              )}
+              {activeLab === 'step-healing' && (
+                <StepHealingDiagnosticsPanel doc={doc} onCommit={onCommit} />
               )}
               {activeLab === 'rigid-block' && <RigidBlockPanel doc={doc} onCommit={onCommit} />}
               {activeLab === 'fit-coupon' && <FitCouponPanel doc={doc} onCommit={onCommit} />}

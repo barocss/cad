@@ -581,6 +581,21 @@ export {
 } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
+export {
+  detectStepLengthUnit,
+  diagnoseStepBrep,
+  healStepBrep,
+  diagnoseAndHealStepSource,
+  runIndustrialStepStressSuite,
+  type StepDiagnosticCode,
+  type StepDiagnosticIssue,
+  type StepBrepDiagnosis,
+  type StepHealOptions,
+  type StepHealResult,
+  type StepSourceDiagnosticsReport,
+  type IndustrialStepScenarioResult,
+  type IndustrialStepStressSuiteResult,
+} from './io/step-healing.js';
 export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';
