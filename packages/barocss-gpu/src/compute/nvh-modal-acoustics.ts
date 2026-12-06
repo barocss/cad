@@ -157,7 +157,7 @@ fn rayleigh_spl(@builtin(global_invocation_id) gid: vec3<u32>) {
     let src = surfaceSources[s];
     let dx = rx - src.x;
     let dy = ry - src.y;
-    let dist = max(0.012, sqrt(dx * dx + dy * dy));
+    let dist = max(0.015, sqrt(dx * dx + dy * dy));
     let phase = ap.phaseRad - ap.waveNumberK * dist;
     let coeff = (ap.omegaRhoFactor * src.z * src.w) / dist;
     // i * exp(i * phase) = -sin(phase) + i * cos(phase)
