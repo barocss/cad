@@ -33,25 +33,6 @@ const LibraryPanel = lazy(() => import('../../ui/LibraryPanel').then(m => ({ def
 const ManufactureWorkspacePanel = lazy(() => import('../../ui/ManufactureWorkspacePanel').then(m => ({ default: m.ManufactureWorkspacePanel })));
 const MatePanel = lazy(() => import('../../ui/MatePanel').then(m => ({ default: m.MatePanel })));
 const MidpointSketchReview = lazy(() => import('../../ui/MidpointSketchReview').then(m => ({ default: m.MidpointSketchReview })));
-const RigidBlockPanel = lazy(() => import('../../ui/RigidBlockPanel').then(m => ({ default: m.RigidBlockPanel })));
-const FitCouponPanel = lazy(() => import('../../ui/FitCouponPanel').then(m => ({ default: m.FitCouponPanel })));
-const HingeCablePanel = lazy(() => import('../../ui/HingeCablePanel').then(m => ({ default: m.HingeCablePanel })));
-const BatchFastenerPanel = lazy(() => import('../../ui/BatchFastenerPanel').then(m => ({ default: m.BatchFastenerPanel })));
-const SmoothScrewPanel = lazy(() => import('../../ui/SmoothScrewPanel').then(m => ({ default: m.SmoothScrewPanel })));
-const StepNamedUcsPanel = lazy(() => import('../../ui/StepNamedUcsPanel').then(m => ({ default: m.StepNamedUcsPanel })));
-const ProfileSimilarityPanel = lazy(() => import('../../ui/ProfileSimilarityPanel').then(m => ({ default: m.ProfileSimilarityPanel })));
-const BooleanContactPanel = lazy(() => import('../../ui/BooleanContactPanel').then(m => ({ default: m.BooleanContactPanel })));
-const NurbsSurfaceJoinPanel = lazy(() => import('../../ui/NurbsSurfaceJoinPanel').then(m => ({ default: m.NurbsSurfaceJoinPanel })));
-const DirectManipulationPanel = lazy(() => import('../../ui/DirectManipulationPanel').then(m => ({ default: m.DirectManipulationPanel })));
-const ExactThickenPanel = lazy(() => import('../../ui/ExactThickenPanel').then(m => ({ default: m.ExactThickenPanel })));
-const CertifiedPredicatesPanel = lazy(() => import('../../ui/CertifiedPredicatesPanel').then(m => ({ default: m.CertifiedPredicatesPanel })));
-const NonManifoldBooleanPanel = lazy(() => import('../../ui/NonManifoldBooleanPanel').then(m => ({ default: m.NonManifoldBooleanPanel })));
-const KernelThroughputPanel = lazy(() => import('../../ui/KernelThroughputPanel').then(m => ({ default: m.KernelThroughputPanel })));
-const WebMcpPolicyPanel = lazy(() => import('../../ui/WebMcpPolicyPanel').then(m => ({ default: m.WebMcpPolicyPanel })));
-const MultiAgentDeliveryPanel = lazy(() => import('../../ui/MultiAgentDeliveryPanel').then(m => ({ default: m.MultiAgentDeliveryPanel })));
-const AgentBenchmarkPanel = lazy(() => import('../../ui/AgentBenchmarkPanel').then(m => ({ default: m.AgentBenchmarkPanel })));
-const AssemblyPreviewScalingPanel = lazy(() => import('../../ui/AssemblyPreviewScalingPanel').then(m => ({ default: m.AssemblyPreviewScalingPanel })));
-const FemSolidValidationPanel = lazy(() => import('../../ui/FemSolidValidationPanel').then(m => ({ default: m.FemSolidValidationPanel })));
 const VerificationLabsDrawer = lazy(() => import('../../ui/VerificationLabsDrawer').then(m => ({ default: m.VerificationLabsDrawer })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
@@ -610,25 +591,6 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             })()}
             {edgeInspection.panel}
             {edgeInspection.combControls}
-            <RigidBlockPanel doc={doc} onCommit={commit} />
-            <FitCouponPanel doc={doc} onCommit={commit} />
-            <HingeCablePanel doc={doc} onCommit={commit} />
-            <BatchFastenerPanel doc={doc} onCommit={commit} />
-            <SmoothScrewPanel doc={doc} onCommit={commit} />
-            <StepNamedUcsPanel doc={doc} onCommit={next => commit(next, false)} />
-            <ProfileSimilarityPanel doc={doc} onCommit={commit} />
-            <BooleanContactPanel doc={doc} onCommit={commit} />
-            <NurbsSurfaceJoinPanel doc={doc} onCommit={commit} />
-            <DirectManipulationPanel doc={doc} onCommit={commit} />
-            <ExactThickenPanel doc={doc} onCommit={commit} />
-            <CertifiedPredicatesPanel doc={doc} onCommit={commit} />
-            <NonManifoldBooleanPanel doc={doc} onCommit={commit} />
-            <KernelThroughputPanel doc={doc} onCommit={commit} />
-            <WebMcpPolicyPanel doc={doc} onCommit={commit} />
-            <MultiAgentDeliveryPanel doc={doc} onCommit={commit} />
-            <AgentBenchmarkPanel doc={doc} onCommit={commit} />
-            <AssemblyPreviewScalingPanel doc={doc} onCommit={commit} />
-            <FemSolidValidationPanel doc={doc} onCommit={commit} />
             <VerificationLabsDrawer doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor

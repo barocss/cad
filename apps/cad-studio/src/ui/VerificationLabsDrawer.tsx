@@ -2,12 +2,7 @@ import { Suspense, lazy, useState } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { Button } from '@/components/ui/button';
 
-const LocalVisualReviewPanel = lazy(() =>
-  import('./LocalVisualReviewPanel').then(m => ({ default: m.LocalVisualReviewPanel })),
-);
-const NativePointTangentPanel = lazy(() =>
-  import('./NativePointTangentPanel').then(m => ({ default: m.NativePointTangentPanel })),
-);
+// Domain & Plant Labs
 const AssemblyKinematicsLabPanel = lazy(() =>
   import('./AssemblyKinematicsLabPanel').then(m => ({ default: m.AssemblyKinematicsLabPanel })),
 );
@@ -20,12 +15,6 @@ const DirectModelingLabPanel = lazy(() =>
 const SheetMetalNestingLabPanel = lazy(() =>
   import('./SheetMetalNestingLabPanel').then(m => ({ default: m.SheetMetalNestingLabPanel })),
 );
-const StructuralFeaLabPanel = lazy(() =>
-  import('./StructuralFeaLabPanel').then(m => ({ default: m.StructuralFeaLabPanel })),
-);
-const MultiplayerCollabLabPanel = lazy(() =>
-  import('./MultiplayerCollabLabPanel').then(m => ({ default: m.MultiplayerCollabLabPanel })),
-);
 const AdditiveTpmsSimpLabPanel = lazy(() =>
   import('./AdditiveTpmsSimpLabPanel').then(m => ({ default: m.AdditiveTpmsSimpLabPanel })),
 );
@@ -34,9 +23,6 @@ const EcadMcadHarnessLabPanel = lazy(() =>
 );
 const RoboticsUrdfIkLabPanel = lazy(() =>
   import('./RoboticsUrdfIkLabPanel').then(m => ({ default: m.RoboticsUrdfIkLabPanel })),
-);
-const AiCopilotLabPanel = lazy(() =>
-  import('./AiCopilotLabPanel').then(m => ({ default: m.AiCopilotLabPanel })),
 );
 const ReverseEngineeringLabPanel = lazy(() =>
   import('./ReverseEngineeringLabPanel').then(m => ({ default: m.ReverseEngineeringLabPanel })),
@@ -57,50 +43,188 @@ const CompositePlyDrapingLabPanel = lazy(() =>
   import('./CompositePlyDrapingLabPanel').then(m => ({ default: m.CompositePlyDrapingLabPanel })),
 );
 
+// Simulation & CAE Labs
+const StructuralFeaLabPanel = lazy(() =>
+  import('./StructuralFeaLabPanel').then(m => ({ default: m.StructuralFeaLabPanel })),
+);
+const FemSolidValidationPanel = lazy(() =>
+  import('./FemSolidValidationPanel').then(m => ({ default: m.FemSolidValidationPanel })),
+);
+const AssemblyPreviewScalingPanel = lazy(() =>
+  import('./AssemblyPreviewScalingPanel').then(m => ({ default: m.AssemblyPreviewScalingPanel })),
+);
+
+// AI & Agents Labs
+const AiCopilotLabPanel = lazy(() =>
+  import('./AiCopilotLabPanel').then(m => ({ default: m.AiCopilotLabPanel })),
+);
+const MultiplayerCollabLabPanel = lazy(() =>
+  import('./MultiplayerCollabLabPanel').then(m => ({ default: m.MultiplayerCollabLabPanel })),
+);
+const LocalVisualReviewPanel = lazy(() =>
+  import('./LocalVisualReviewPanel').then(m => ({ default: m.LocalVisualReviewPanel })),
+);
+const WebMcpPolicyPanel = lazy(() =>
+  import('./WebMcpPolicyPanel').then(m => ({ default: m.WebMcpPolicyPanel })),
+);
+const MultiAgentDeliveryPanel = lazy(() =>
+  import('./MultiAgentDeliveryPanel').then(m => ({ default: m.MultiAgentDeliveryPanel })),
+);
+const AgentBenchmarkPanel = lazy(() =>
+  import('./AgentBenchmarkPanel').then(m => ({ default: m.AgentBenchmarkPanel })),
+);
+
+// Kernel & Geometry Qualification Labs
+const NativePointTangentPanel = lazy(() =>
+  import('./NativePointTangentPanel').then(m => ({ default: m.NativePointTangentPanel })),
+);
+const BooleanContactPanel = lazy(() =>
+  import('./BooleanContactPanel').then(m => ({ default: m.BooleanContactPanel })),
+);
+const NurbsSurfaceJoinPanel = lazy(() =>
+  import('./NurbsSurfaceJoinPanel').then(m => ({ default: m.NurbsSurfaceJoinPanel })),
+);
+const DirectManipulationPanel = lazy(() =>
+  import('./DirectManipulationPanel').then(m => ({ default: m.DirectManipulationPanel })),
+);
+const ExactThickenPanel = lazy(() =>
+  import('./ExactThickenPanel').then(m => ({ default: m.ExactThickenPanel })),
+);
+const CertifiedPredicatesPanel = lazy(() =>
+  import('./CertifiedPredicatesPanel').then(m => ({ default: m.CertifiedPredicatesPanel })),
+);
+const NonManifoldBooleanPanel = lazy(() =>
+  import('./NonManifoldBooleanPanel').then(m => ({ default: m.NonManifoldBooleanPanel })),
+);
+const KernelThroughputPanel = lazy(() =>
+  import('./KernelThroughputPanel').then(m => ({ default: m.KernelThroughputPanel })),
+);
+const ProfileSimilarityPanel = lazy(() =>
+  import('./ProfileSimilarityPanel').then(m => ({ default: m.ProfileSimilarityPanel })),
+);
+const SmoothScrewPanel = lazy(() =>
+  import('./SmoothScrewPanel').then(m => ({ default: m.SmoothScrewPanel })),
+);
+const StepNamedUcsPanel = lazy(() =>
+  import('./StepNamedUcsPanel').then(m => ({ default: m.StepNamedUcsPanel })),
+);
+const RigidBlockPanel = lazy(() =>
+  import('./RigidBlockPanel').then(m => ({ default: m.RigidBlockPanel })),
+);
+const FitCouponPanel = lazy(() =>
+  import('./FitCouponPanel').then(m => ({ default: m.FitCouponPanel })),
+);
+const HingeCablePanel = lazy(() =>
+  import('./HingeCablePanel').then(m => ({ default: m.HingeCablePanel })),
+);
+const BatchFastenerPanel = lazy(() =>
+  import('./BatchFastenerPanel').then(m => ({ default: m.BatchFastenerPanel })),
+);
+
+export type VerificationLabCategoryId = 'domain' | 'simulation' | 'ai-agents' | 'kernel';
+
+export interface VerificationLabCategory {
+  readonly id: VerificationLabCategoryId;
+  readonly label: string;
+}
+
+export const VERIFICATION_LAB_CATEGORIES: readonly VerificationLabCategory[] = [
+  { id: 'domain', label: 'Domain' },
+  { id: 'simulation', label: 'CAE & LOD' },
+  { id: 'ai-agents', label: 'AI & Agents' },
+  { id: 'kernel', label: 'Kernel' },
+];
+
 export type VerificationLabId =
-  | 'local-visual-review'
-  | 'native-point-tangent'
   | 'assembly-kinematics'
   | 'associative-drawing'
   | 'direct-modeling'
   | 'sheet-metal-nesting'
-  | 'structural-fea'
-  | 'multiplayer-collab'
   | 'additive-tpms-simp'
   | 'ecad-mcad-harness'
   | 'robotics-urdf-ik'
-  | 'ai-copilot'
   | 'reverse-engineering'
   | 'mold-design'
   | 'tolerance-stackup'
   | 'piping-hvac'
   | 'open-cad-scripting'
-  | 'composite-ply-draping';
+  | 'composite-ply-draping'
+  | 'structural-fea'
+  | 'fem-solid-validation'
+  | 'assembly-preview-scaling'
+  | 'ai-copilot'
+  | 'multiplayer-collab'
+  | 'local-visual-review'
+  | 'webmcp-policy'
+  | 'multi-agent-delivery'
+  | 'agent-benchmark'
+  | 'native-point-tangent'
+  | 'boolean-contact'
+  | 'nurbs-surface-join'
+  | 'direct-manipulation'
+  | 'exact-thicken'
+  | 'certified-predicates'
+  | 'non-manifold-boolean'
+  | 'kernel-throughput'
+  | 'profile-similarity'
+  | 'smooth-screw'
+  | 'step-named-ucs'
+  | 'rigid-block'
+  | 'fit-coupon'
+  | 'hinge-cable'
+  | 'batch-fastener';
 
-interface VerificationLabEntry {
+export interface VerificationLabEntry {
   readonly id: VerificationLabId;
   readonly label: string;
+  readonly category: VerificationLabCategoryId;
 }
 
-const LAB_ENTRIES: readonly VerificationLabEntry[] = [
-  { id: 'local-visual-review', label: 'Local Visual Review' },
-  { id: 'native-point-tangent', label: 'Native Point & D1' },
-  { id: 'assembly-kinematics', label: '3D Kinematics & Sweep' },
-  { id: 'associative-drawing', label: 'Associative 2D Drawing' },
-  { id: 'direct-modeling', label: 'Direct Modeling & Heal' },
-  { id: 'sheet-metal-nesting', label: 'Sheet Relief & Nesting' },
-  { id: 'structural-fea', label: 'Structural FEA' },
-  { id: 'multiplayer-collab', label: 'CRDT Collab & Diff' },
-  { id: 'additive-tpms-simp', label: 'TPMS, SIMP & 3MF' },
-  { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness' },
-  { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK' },
-  { id: 'ai-copilot', label: 'AI Parametric Copilot' },
-  { id: 'reverse-engineering', label: 'Reverse Eng. Scan' },
-  { id: 'mold-design', label: 'Mold & Die Split' },
-  { id: 'tolerance-stackup', label: 'Tolerance & Cpk' },
-  { id: 'piping-hvac', label: 'Piping & HVAC ISO' },
-  { id: 'open-cad-scripting', label: 'Node Scripting & SDK' },
-  { id: 'composite-ply-draping', label: 'CFRP Ply & Draping' },
+export const VERIFICATION_LAB_ENTRIES: readonly VerificationLabEntry[] = [
+  // Domain & Plant
+  { id: 'assembly-kinematics', label: '3D Kinematics & Sweep', category: 'domain' },
+  { id: 'associative-drawing', label: 'Associative 2D Drawing', category: 'domain' },
+  { id: 'direct-modeling', label: 'Direct Modeling & Heal', category: 'domain' },
+  { id: 'sheet-metal-nesting', label: 'Sheet Relief & Nesting', category: 'domain' },
+  { id: 'additive-tpms-simp', label: 'TPMS, SIMP & 3MF', category: 'domain' },
+  { id: 'ecad-mcad-harness', label: 'ECAD & Wire Harness', category: 'domain' },
+  { id: 'robotics-urdf-ik', label: 'Robotics URDF & IK', category: 'domain' },
+  { id: 'reverse-engineering', label: 'Reverse Eng. Scan', category: 'domain' },
+  { id: 'mold-design', label: 'Mold & Die Split', category: 'domain' },
+  { id: 'tolerance-stackup', label: 'Tolerance & Cpk', category: 'domain' },
+  { id: 'piping-hvac', label: 'Piping & HVAC ISO', category: 'domain' },
+  { id: 'open-cad-scripting', label: 'Node Scripting & SDK', category: 'domain' },
+  { id: 'composite-ply-draping', label: 'CFRP Ply & Draping', category: 'domain' },
+
+  // Simulation & CAE
+  { id: 'structural-fea', label: 'Structural FEA', category: 'simulation' },
+  { id: 'fem-solid-validation', label: 'FEM Solid Validation', category: 'simulation' },
+  { id: 'assembly-preview-scaling', label: 'Preview & LOD Scaling', category: 'simulation' },
+
+  // AI & Agents
+  { id: 'ai-copilot', label: 'AI Parametric Copilot', category: 'ai-agents' },
+  { id: 'multiplayer-collab', label: 'CRDT Collab & Diff', category: 'ai-agents' },
+  { id: 'local-visual-review', label: 'Local Visual Review', category: 'ai-agents' },
+  { id: 'webmcp-policy', label: 'WebMCP L2 Policy', category: 'ai-agents' },
+  { id: 'multi-agent-delivery', label: 'Multi-Agent Delivery', category: 'ai-agents' },
+  { id: 'agent-benchmark', label: 'Agent Benchmark', category: 'ai-agents' },
+
+  // Kernel & Geometry Qualification
+  { id: 'native-point-tangent', label: 'Native Point & D1', category: 'kernel' },
+  { id: 'boolean-contact', label: 'Boolean Contact', category: 'kernel' },
+  { id: 'nurbs-surface-join', label: 'NURBS Surface Join', category: 'kernel' },
+  { id: 'direct-manipulation', label: 'Direct Manipulation', category: 'kernel' },
+  { id: 'exact-thicken', label: 'Exact Thicken', category: 'kernel' },
+  { id: 'certified-predicates', label: 'Certified Predicates', category: 'kernel' },
+  { id: 'non-manifold-boolean', label: 'Non-Manifold Boolean', category: 'kernel' },
+  { id: 'kernel-throughput', label: 'Kernel Throughput', category: 'kernel' },
+  { id: 'profile-similarity', label: 'Profile Similarity', category: 'kernel' },
+  { id: 'smooth-screw', label: 'Smooth Screw', category: 'kernel' },
+  { id: 'step-named-ucs', label: 'STEP Named UCS', category: 'kernel' },
+  { id: 'rigid-block', label: 'Rigid Block', category: 'kernel' },
+  { id: 'fit-coupon', label: 'Fit Coupon', category: 'kernel' },
+  { id: 'hinge-cable', label: 'Hinge Cable', category: 'kernel' },
+  { id: 'batch-fastener', label: 'Batch Fastener', category: 'kernel' },
 ];
 
 export interface VerificationLabsDrawerProps {
@@ -109,21 +233,31 @@ export interface VerificationLabsDrawerProps {
 }
 
 /**
- * Collapsible Verification Labs drawer: keeps developer/QA qualification workbenches
- * out of the default Design inspector and shows at most one active lab at a time.
+ * Collapsible, categorized Verification Labs drawer:
+ * keeps all QA/qualification workbenches, fixture loaders, and benchmarks completely out of
+ * the default Design inspector and renders at most one active workbench at a time.
  */
 export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawerProps) {
   const [open, setOpen] = useState(false);
-  const [activeLab, setActiveLab] = useState<VerificationLabId>('local-visual-review');
+  const [category, setCategory] = useState<VerificationLabCategoryId>('domain');
+  const [activeLab, setActiveLab] = useState<VerificationLabId>('assembly-kinematics');
+
+  const visibleEntries = VERIFICATION_LAB_ENTRIES.filter(e => e.category === category);
+
+  const selectCategory = (nextCat: VerificationLabCategoryId) => {
+    setCategory(nextCat);
+    const first = VERIFICATION_LAB_ENTRIES.find(e => e.category === nextCat);
+    if (first) setActiveLab(first.id);
+  };
 
   return (
     <div
       className="block"
       data-verification-labs-drawer="true"
       style={{
-        marginTop: 8,
-        paddingTop: 8,
-        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+        marginTop: 10,
+        paddingTop: 10,
+        borderTop: '1px solid var(--border-subtle, rgba(255,255,255,0.12))',
       }}
     >
       <div
@@ -138,14 +272,44 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
           data-verification-labs-toggle="true"
           onClick={() => setOpen(v => !v)}
         >
-          {open ? 'Hide Labs' : `Open (${LAB_ENTRIES.length})`}
+          {open ? 'Hide Labs' : `Open (${VERIFICATION_LAB_ENTRIES.length})`}
         </Button>
       </div>
 
       {open && (
-        <div style={{ marginTop: 8 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
-            {LAB_ENTRIES.map(entry => (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {/* Category Rail (Exclusive 4-group filter so lab buttons never form a scroll wall) */}
+          <div
+            role="tablist"
+            aria-label="Verification Lab Categories"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gap: 4,
+              padding: 3,
+              borderRadius: 6,
+              background: 'rgba(255,255,255,0.03)',
+              border: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+            }}
+          >
+            {VERIFICATION_LAB_CATEGORIES.map(cat => (
+              <Button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={category === cat.id}
+                size="xs"
+                variant={category === cat.id ? 'secondary' : 'ghost'}
+                onClick={() => selectCategory(cat.id)}
+              >
+                {cat.label}
+              </Button>
+            ))}
+          </div>
+
+          {/* Active Category Lab Selector */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {visibleEntries.map(entry => (
               <Button
                 key={entry.id}
                 type="button"
@@ -157,62 +321,68 @@ export function VerificationLabsDrawer({ doc, onCommit }: VerificationLabsDrawer
               </Button>
             ))}
           </div>
-          <Suspense fallback={null}>
-            {activeLab === 'local-visual-review' && (
-              <LocalVisualReviewPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'native-point-tangent' && (
-              <NativePointTangentPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'assembly-kinematics' && (
-              <AssemblyKinematicsLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'associative-drawing' && (
-              <AssociativeDrawingLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'direct-modeling' && (
-              <DirectModelingLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'sheet-metal-nesting' && (
-              <SheetMetalNestingLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'structural-fea' && (
-              <StructuralFeaLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'multiplayer-collab' && (
-              <MultiplayerCollabLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'additive-tpms-simp' && (
-              <AdditiveTpmsSimpLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'ecad-mcad-harness' && (
-              <EcadMcadHarnessLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'robotics-urdf-ik' && (
-              <RoboticsUrdfIkLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'ai-copilot' && (
-              <AiCopilotLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'reverse-engineering' && (
-              <ReverseEngineeringLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'mold-design' && (
-              <MoldDesignLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'tolerance-stackup' && (
-              <ToleranceStackUpLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'piping-hvac' && (
-              <PipingHvacLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'open-cad-scripting' && (
-              <OpenCadScriptingLabPanel doc={doc} onCommit={onCommit} />
-            )}
-            {activeLab === 'composite-ply-draping' && (
-              <CompositePlyDrapingLabPanel doc={doc} onCommit={onCommit} />
-            )}
-          </Suspense>
+
+          {/* Single Active Lab Card with clean card boundary & wrap-safe status strings */}
+          <div
+            data-active-verification-lab={activeLab}
+            style={{
+              padding: 10,
+              borderRadius: 8,
+              background: 'rgba(255,255,255,0.025)',
+              border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+            }}
+          >
+            <Suspense fallback={null}>
+              {activeLab === 'assembly-kinematics' && <AssemblyKinematicsLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'associative-drawing' && <AssociativeDrawingLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'direct-modeling' && <DirectModelingLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'sheet-metal-nesting' && <SheetMetalNestingLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'additive-tpms-simp' && <AdditiveTpmsSimpLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'ecad-mcad-harness' && <EcadMcadHarnessLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'robotics-urdf-ik' && <RoboticsUrdfIkLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'reverse-engineering' && <ReverseEngineeringLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'mold-design' && <MoldDesignLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'tolerance-stackup' && <ToleranceStackUpLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'piping-hvac' && <PipingHvacLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'open-cad-scripting' && <OpenCadScriptingLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'composite-ply-draping' && (
+                <CompositePlyDrapingLabPanel doc={doc} onCommit={onCommit} />
+              )}
+
+              {activeLab === 'structural-fea' && <StructuralFeaLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'fem-solid-validation' && <FemSolidValidationPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'assembly-preview-scaling' && (
+                <AssemblyPreviewScalingPanel doc={doc} onCommit={onCommit} />
+              )}
+
+              {activeLab === 'ai-copilot' && <AiCopilotLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'multiplayer-collab' && <MultiplayerCollabLabPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'local-visual-review' && <LocalVisualReviewPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'webmcp-policy' && <WebMcpPolicyPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'multi-agent-delivery' && <MultiAgentDeliveryPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'agent-benchmark' && <AgentBenchmarkPanel doc={doc} onCommit={onCommit} />}
+
+              {activeLab === 'native-point-tangent' && <NativePointTangentPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'boolean-contact' && <BooleanContactPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'nurbs-surface-join' && <NurbsSurfaceJoinPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'direct-manipulation' && <DirectManipulationPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'exact-thicken' && <ExactThickenPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'certified-predicates' && <CertifiedPredicatesPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'non-manifold-boolean' && <NonManifoldBooleanPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'kernel-throughput' && <KernelThroughputPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'profile-similarity' && <ProfileSimilarityPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'smooth-screw' && <SmoothScrewPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'step-named-ucs' && (
+                <StepNamedUcsPanel doc={doc} onCommit={next => onCommit(next, false)} />
+              )}
+              {activeLab === 'rigid-block' && <RigidBlockPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'fit-coupon' && <FitCouponPanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'hinge-cable' && <HingeCablePanel doc={doc} onCommit={onCommit} />}
+              {activeLab === 'batch-fastener' && <BatchFastenerPanel doc={doc} onCommit={onCommit} />}
+            </Suspense>
+          </div>
         </div>
       )}
     </div>
