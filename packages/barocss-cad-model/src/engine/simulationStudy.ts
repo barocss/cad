@@ -8,12 +8,17 @@ import { isObj as record, isFiniteNum as finite } from '../util/guards';
 const MATERIALS = new Set(['aluminum-6061', 'steel-a36', 'stainless-304', 'titanium-ti6al4v', 'abs']);
 const DISPLAY_FIELDS = new Set(['vonMises', 'safetyFactor', 'displacement']);
 const LOAD_DIRECTIONS = new Set(['normal', '+x', '-x', '+y', '-y', '+z', '-z']);
+const PROTOCOLS = new Set(['mqtt', 'websocket', 'opcua']);
 const STUDY_FIELDS = new Set([
   'version', 'material', 'fixedFaces', 'loads', 'gravity',
-  'targetSafetyFactor', 'displayField', 'meshDivisions',
+  'targetSafetyFactor', 'displayField', 'meshDivisions', 'telemetryBindings',
 ]);
 const TARGET_FIELDS = new Set(['bodyKey', 'face', 'centroid', 'normal']);
 const LOAD_FIELDS = new Set(['id', 'target', 'magnitudeN', 'direction']);
+const TELEMETRY_FIELDS = new Set([
+  'id', 'label', 'protocol', 'topic', 'unit', 'target',
+  'minValue', 'maxValue', 'warningThreshold', 'criticalThreshold',
+]);
 
 export function defaultSimulationStudy(): SimulationStudyDoc {
   return {
@@ -102,6 +107,34 @@ export function checkSimulationStudy(value: unknown, where = 'simulation'): Prob
   }
   if (value.meshDivisions !== undefined && (!Number.isInteger(value.meshDivisions) || (value.meshDivisions as number) < 4 || (value.meshDivisions as number) > 24)) {
     return bad('meshDivisions must be an integer between 4 and 24');
+  }
+  if (value.telemetryBindings !== undefined) {
+    if (!Array.isArray(value.telemetryBindings) || value.telemetryBindings.length > 64) {
+      return bad('telemetryBindings must be an array of up to 64 sensor bindings');
+    }
+    for (let i = 0; i < value.telemetryBindings.length; i++) {
+      const item = value.telemetryBindings[i];
+      const at = `${where}.telemetryBindings[${i}]`;
+      if (!record(item)) return [problem('BAD_VALUE', `${at}: expected a telemetry binding object`)];
+      const extraField = Object.keys(item).find(k => !TELEMETRY_FIELDS.has(k));
+      if (extraField !== undefined) return [problem('BAD_VALUE', `${at}: unknown field ${extraField}`)];
+      if (typeof item.id !== 'string' || !item.id.trim()) return [problem('BAD_VALUE', `${at}.id: non-empty string required`)];
+      if (typeof item.label !== 'string' || !item.label.trim()) return [problem('BAD_VALUE', `${at}.label: non-empty string required`)];
+      if (typeof item.protocol !== 'string' || !PROTOCOLS.has(item.protocol)) return [problem('BAD_VALUE', `${at}.protocol: must be mqtt, websocket, or opcua`)];
+      if (typeof item.topic !== 'string' || !item.topic.trim()) return [problem('BAD_VALUE', `${at}.topic: non-empty string required`)];
+      if (typeof item.unit !== 'string' || !item.unit.trim()) return [problem('BAD_VALUE', `${at}.unit: non-empty string required`)];
+      const tp = checkFaceTarget(item.target, `${at}.target`);
+      if (tp.length) return tp;
+      if (!finite(item.minValue) || !finite(item.maxValue) || item.maxValue <= item.minValue) {
+        return [problem('BAD_VALUE', `${at}: maxValue must be greater than minValue`)];
+      }
+      if (item.warningThreshold !== undefined && !finite(item.warningThreshold)) {
+        return [problem('BAD_VALUE', `${at}.warningThreshold: finite number required`)];
+      }
+      if (item.criticalThreshold !== undefined && !finite(item.criticalThreshold)) {
+        return [problem('BAD_VALUE', `${at}.criticalThreshold: finite number required`)];
+      }
+    }
   }
   return [];
 }

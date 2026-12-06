@@ -84,7 +84,9 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
     applyPrintFace, resetBodyPrintFace, printFaceControls, printPlacement, printPrinterControls, customPrinters,
     camOptions, patchCam, camState, camReason,
     askStlExport, exportThreeMf, mapKind, setMapKind, setMapHover, setMouldSpread,
-    simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled, commitSimulationStudy, runSimulationSolve, clearSimulationResults,
+    simulationMode, setSimulationMode, simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled,
+    digitalTwinSession, twinReplayIndex, setTwinReplayIndex,
+    commitSimulationStudy, runSimulationSolve, clearSimulationResults,
     previewMode, clearanceNear, setClearanceNear, clearanceDisplay, clearanceReason, clearanceLabels,
     stepAsk, routePanelOpen, sectionViews, referenceCanvases,
     pcbStepManifest, setPcbStepManifest, pcbFitSpec, setPcbFitSpec,
@@ -300,7 +302,12 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               doc={doc}
               bodies={bodies}
               selectedFaces={selection.faces}
+              mode={simulationMode}
+              onMode={setSimulationMode}
               outcome={simulationOutcome}
+              digitalTwinSession={digitalTwinSession}
+              twinReplayIndex={twinReplayIndex}
+              onTwinReplayIndex={setTwinReplayIndex}
               overlayEnabled={simulationOverlayEnabled}
               onOverlayEnabled={setSimulationOverlayEnabled}
               onCommitStudy={commitSimulationStudy}

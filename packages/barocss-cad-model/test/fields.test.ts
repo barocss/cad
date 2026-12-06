@@ -55,6 +55,18 @@ function full(): StudioDoc {
       targetSafetyFactor: 2,
       displayField: 'vonMises',
       meshDivisions: 10,
+      telemetryBindings: [{
+        id: 'twin-1',
+        label: 'Bearing Bore Temp',
+        protocol: 'mqtt',
+        topic: 'factory/cell1/bearing/temp',
+        unit: '°C',
+        target: { bodyKey: 'b2', face: 'n1.top', centroid: [20, 10, 8], normal: [0, 0, 1] },
+        minValue: 20,
+        maxValue: 100,
+        warningThreshold: 72,
+        criticalThreshold: 85,
+      }],
     },
     pcb: {
       version: 1,
