@@ -197,20 +197,20 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
       const pins = extractDfmSpatialPins(doc, bodies, report);
       const matchingPin = pins.find(pin =>
         pin.fixes.some(f => !f.advisoryOnly)
-        && (item.id.includes(pin.ruleId) || item.title.toLowerCase().includes(pin.ruleId) || pin.entities.some(e => item.entities?.includes(e)))
+        && (item.id.includes(pin.ruleId) || item.label.toLowerCase().includes(pin.ruleId) || pin.entities.some(e => item.entities?.includes(e)))
       ) ?? pins.find(pin => pin.fixes.some(f => !f.advisoryOnly));
       const proposal = matchingPin?.fixes.find(f => !f.advisoryOnly);
       if (!proposal) {
-        setToast({ tone: 'info', text: 'No deterministic quick fix available for this check — try Fix with AI.' });
+        setToast({ title: 'No deterministic quick fix', hint: 'Try Fix with AI for this check.', detail: '' });
         return;
       }
       const applied = applyDfmFixProposal(doc, proposal);
       if (!applied.ok) {
-        setToast({ tone: 'warn', text: applied.reason ?? 'Quick fix could not be applied.' });
+        setToast({ title: 'Quick fix refused', hint: applied.reason ?? 'Quick fix could not be applied.', detail: '' });
         return;
       }
       commit(applied.doc, true);
-      setToast({ tone: 'ok', text: `Applied quick fix: ${proposal.label}` });
+      setToast({ title: 'Quick fix applied', hint: proposal.label, detail: '' });
     })();
   }, [doc, bodies, commit, setToast]);
 
