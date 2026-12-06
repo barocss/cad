@@ -2,9 +2,11 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { ToolIconButton } from '@/components/ui/tool-button';
 import { whenOf } from '../app/studioConstants';
+import { useOptionalViewportSelector } from '../state/store';
 import { Icon } from './atoms';
 interface DesignHistoryProps { doc: StudioDoc; historyOpen: boolean; setHistoryOpen: Dispatch<SetStateAction<boolean>>; saveShared(): void }
-export function DesignHistory({ doc, historyOpen, setHistoryOpen, saveShared }: DesignHistoryProps) {
+export function DesignHistory({ doc, historyOpen: historyOpenProp, setHistoryOpen, saveShared }: DesignHistoryProps) {
+  const historyOpen = useOptionalViewportSelector(s => s.historyOpen, historyOpenProp);
   return <>
         {!!doc.history?.length && <><div className="ol-head req-head">Design history <span className="muted">{doc.history.length}</span>
           <ToolIconButton size="tiny" state={historyOpen ? 'on' : 'idle'} aria-label="Show design history" data-tip={historyOpen ? 'Hide' : 'Show'} onClick={() => setHistoryOpen(f => !f)}><Icon name={historyOpen ? 'expand_less' : 'expand_more'} small /></ToolIconButton></div>
