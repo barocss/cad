@@ -68,3 +68,4 @@ export * from './app/agentBenchmarkFixtures';
 export * from './app/assemblyPreviewScaling';
 export * from './app/femCantileverFixtures';
 export * from './app/localVlmReviewFixtures';
+export * from './app/nativePointTangentQueries';
