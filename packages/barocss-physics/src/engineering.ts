@@ -1,6 +1,23 @@
 export { checkAssemblyStability } from './engineering/stability.js';
 export { checkMotionClearance } from './engineering/clearance.js';
 export { simulateDropSettle } from './engineering/drop-settle.js';
+export {
+  evaluateCamMotionLaw,
+  sampleCamProfileMeters,
+  simulateHarmonicOscillatorRk4,
+  simulateCamFollowerMbd,
+} from './engineering/mbd-solver.js';
+export type {
+  MbdCamLaw,
+  MbdCamSegment,
+  MbdCamFollowerInput,
+  MbdCamSample,
+  MbdFeaBoundaryLoad,
+  MbdPeakFeaLoadCase,
+  MbdCamFollowerResult,
+  HarmonicOscillatorInput,
+  HarmonicOscillatorResult,
+} from './engineering/mbd-solver.js';
 export { buildContactStopBvh, getCachedContactStopBvh, minDistanceBetweenBvhs, querySweptContact } from './contact-stop.js';
 export type {
   BvhDistanceResult,

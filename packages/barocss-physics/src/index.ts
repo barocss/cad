@@ -9,3 +9,20 @@ export type { CapsuleControllerConfigV1, CapsuleControllerStepV1, CapsuleControl
 
 export { buildContactStopBvh, getCachedContactStopBvh, minDistanceBetweenBvhs, querySweptContact } from './contact-stop.js';
 export type { BvhDistanceResult, ContactStopBvh, ContactStopMesh, SweptContactHit, SweptContactQueryInput, Vec3Tuple } from './contact-stop.js';
+export {
+  evaluateCamMotionLaw,
+  sampleCamProfileMeters,
+  simulateHarmonicOscillatorRk4,
+  simulateCamFollowerMbd,
+} from './engineering/mbd-solver.js';
+export type {
+  MbdCamLaw,
+  MbdCamSegment,
+  MbdCamFollowerInput,
+  MbdCamSample,
+  MbdFeaBoundaryLoad,
+  MbdPeakFeaLoadCase,
+  MbdCamFollowerResult,
+  HarmonicOscillatorInput,
+  HarmonicOscillatorResult,
+} from './engineering/mbd-solver.js';

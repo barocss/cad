@@ -1,0 +1,643 @@
+/**
+ * Multi-Body Dynamics (MBD) engine: symplectic/RK4 rigid-body spring-damper integration,
+ * cam-follower Hertz contact + Coulomb friction dynamics, energy balance verification,
+ * and Peak-Load Timestep → FEA boundary-load export (#1593).
+ */
+
+export type MbdCamLaw = 'harmonic' | 'cycloidal' | 'polynomial-345' | 'modified-trapezoid';
+
+export interface MbdCamSegment {
+  /** Cam rotation span in degrees (positive; all segments sum to 360°). */
+  readonly angleDeg: number;
+  /** Target follower lift at the end of this segment in mm (omitted = dwell at previous lift). */
+  readonly toLiftMM?: number;
+  /** Motion law used across rise/return segments. Default: 'polynomial-345'. */
+  readonly law?: MbdCamLaw;
+}
+
+export interface MbdCamFollowerInput {
+  /** Cam base-circle radius in mm. */
+  readonly baseRadiusMM: number;
+  /** Follower roller radius in mm (0 for flat-faced follower). Default: 8. */
+  readonly rollerRadiusMM?: number;
+  /** Translating follower lateral offset in mm. Default: 0. */
+  readonly offsetMM?: number;
+  /** Cam angular speed in RPM (revolutions per minute). */
+  readonly rpm: number;
+  /** Translating follower + valve assembly mass in kg. */
+  readonly followerMassKg: number;
+  /** Return spring stiffness in N/m. */
+  readonly springStiffnessNPerM: number;
+  /** Return spring installed preload force at zero lift in N. */
+  readonly springPreloadN: number;
+  /** Viscous guide damping coefficient in N·s/m. Default: 2.0. */
+  readonly dampingNsPerM?: number;
+  /** Hertzian contact stiffness K_h in N / m^1.5. Default: 8e8. */
+  readonly hertzStiffnessNPerM15?: number;
+  /** Contact normal damping coefficient in N·s/m. Default: 45. */
+  readonly contactDampingNsPerM?: number;
+  /** Coulomb sliding/rolling friction coefficient μ at cam-follower interface. Default: 0.04. */
+  readonly frictionCoeff?: number;
+  /** Gravitational acceleration along -lift axis in m/s² (0 = horizontal). Default: 9.81. */
+  readonly gravityMPerS2?: number;
+  /** Motion program segments summing to 360°. */
+  readonly segments: readonly MbdCamSegment[];
+  /** Number of output samples per revolution. Default: 180. */
+  readonly outputSamples?: number;
+  /** Integration substeps per output sample (RK4). Default: 32. */
+  readonly substepsPerSample?: number;
+  /** Number of cam revolutions to simulate (last revolution reported for steady state). Default: 2. */
+  readonly revolutions?: number;
+}
+
+export interface MbdCamSample {
+  readonly index: number;
+  readonly timeS: number;
+  readonly angleDeg: number;
+  readonly camLiftMM: number;
+  readonly followerLiftMM: number;
+  readonly followerVelocityMMPerS: number;
+  readonly followerAccelMMPerS2: number;
+  readonly pressureAngleDeg: number;
+  readonly contactForceN: number;
+  readonly analyticalContactForceN: number;
+  readonly frictionForceN: number;
+  readonly springForceN: number;
+  readonly camTorqueNm: number;
+  readonly jumpSeparationMM: number;
+  readonly inContact: boolean;
+  readonly kineticEnergyJ: number;
+  readonly potentialEnergyJ: number;
+}
+
+export interface MbdFeaBoundaryLoad {
+  readonly loadId: string;
+  readonly kind: 'contact-normal' | 'contact-friction' | 'spring-seat' | 'shaft-torque';
+  readonly targetComponent: 'follower' | 'cam' | 'rocker-arm';
+  readonly magnitude: number;
+  readonly unit: 'N' | 'N·m';
+  readonly direction: readonly [number, number, number];
+  readonly applicationPointMM: readonly [number, number, number];
+}
+
+export interface MbdPeakFeaLoadCase {
+  readonly loadCaseId: string;
+  readonly peakContactTimeS: number;
+  readonly peakContactAngleDeg: number;
+  readonly peakContactForceN: number;
+  readonly peakFrictionForceN: number;
+  readonly peakSpringForceN: number;
+  readonly peakCamTorqueNm: number;
+  readonly peakCamTorqueAngleDeg: number;
+  readonly pressureAngleAtPeakDeg: number;
+  readonly followerLiftAtPeakMM: number;
+  readonly jumpDetected: boolean;
+  readonly maxJumpSeparationMM: number;
+  readonly boundaryLoads: readonly MbdFeaBoundaryLoad[];
+}
+
+export interface MbdCamFollowerResult {
+  readonly rpm: number;
+  readonly omegaRadPerS: number;
+  readonly cycleDurationS: number;
+  readonly samples: readonly MbdCamSample[];
+  readonly maxContactForceN: number;
+  readonly minContactForceN: number;
+  readonly maxCamTorqueNm: number;
+  readonly maxPressureAngleDeg: number;
+  readonly maxLiftMM: number;
+  readonly maxJumpSeparationMM: number;
+  readonly jumpOccurred: boolean;
+  /** Relative RMS error between Hertz-contact MBD force and closed-form rigid analytical contact force (%). */
+  readonly analyticalForceRmsErrorPct: number;
+  /** Energy balance drift across the final steady-state cycle relative to peak mechanical energy (%). */
+  readonly energyBalanceErrorPct: number;
+  readonly peakFeaLoadCase: MbdPeakFeaLoadCase;
+}
+
+export interface HarmonicOscillatorInput {
+  readonly massKg: number;
+  readonly stiffnessNPerM: number;
+  readonly initialDisplacementM: number;
+  readonly initialVelocityMPerS?: number;
+  readonly dampingNsPerM?: number;
+  readonly durationS: number;
+  readonly dtS?: number;
+}
+
+export interface HarmonicOscillatorResult {
+  readonly finalTimeS: number;
+  readonly finalDisplacementM: number;
+  readonly finalVelocityMPerS: number;
+  readonly initialEnergyJ: number;
+  readonly finalEnergyJ: number;
+  readonly maxEnergyDriftPct: number;
+  readonly steps: number;
+}
+
+const TWO_PI = 2 * Math.PI;
+const MOD_TRAP_A = (8 * Math.PI) / (Math.PI + 2);
+
+/**
+ * Evaluates normalized cam motion law `[f(u), f'(u), f''(u)]` for `u ∈ [0, 1]`.
+ */
+export function evaluateCamMotionLaw(uRaw: number, law: MbdCamLaw = 'polynomial-345'): readonly [number, number, number] {
+  const u = Math.max(0, Math.min(1, uRaw));
+  if (law === 'harmonic') {
+    const p = Math.PI * u;
+    return [
+      0.5 * (1 - Math.cos(p)),
+      0.5 * Math.PI * Math.sin(p),
+      0.5 * Math.PI * Math.PI * Math.cos(p),
+    ];
+  }
+  if (law === 'cycloidal') {
+    const p = TWO_PI * u;
+    return [
+      u - Math.sin(p) / TWO_PI,
+      1 - Math.cos(p),
+      TWO_PI * Math.sin(p),
+    ];
+  }
+  if (law === 'modified-trapezoid') {
+    const A = MOD_TRAP_A;
+    const pi = Math.PI;
+    const c1 = A / (4 * pi);
+    if (u <= 0.125) {
+      const a = 4 * pi * u;
+      const fpp = A * Math.sin(a);
+      const fp = c1 * (1 - Math.cos(a));
+      const f = c1 * (u - Math.sin(a) / (4 * pi));
+      return [f, fp, fpp];
+    }
+    const f1 = c1 * (0.125 - 1 / (4 * pi));
+    const fp1 = c1;
+    if (u <= 0.375) {
+      const du = u - 0.125;
+      return [f1 + fp1 * du + 0.5 * A * du * du, fp1 + A * du, A];
+    }
+    const f2 = f1 + fp1 * 0.25 + 0.5 * A * 0.0625;
+    const fp2 = fp1 + 0.25 * A;
+    if (u <= 0.625) {
+      const du = u - 0.375;
+      const a = 4 * pi * du;
+      const fpp = A * Math.cos(a);
+      const fp = fp2 + c1 * Math.sin(a);
+      const f = f2 + fp2 * du + (c1 / (4 * pi)) * (1 - Math.cos(a));
+      return [f, fp, fpp];
+    }
+    const f3 = f2 + fp2 * 0.25 + (2 * c1) / (4 * pi);
+    const fp3 = fp2;
+    if (u <= 0.875) {
+      const du = u - 0.625;
+      return [f3 + fp3 * du - 0.5 * A * du * du, fp3 - A * du, -A];
+    }
+    const f4 = f3 + fp3 * 0.25 - 0.5 * A * 0.0625;
+    const fp4 = fp3 - 0.25 * A;
+    const du = u - 0.875;
+    const a = 4 * pi * du;
+    const fpp = -A * Math.cos(a);
+    const fp = fp4 - c1 * Math.sin(a);
+    const f = f4 + fp4 * du - (c1 / (4 * pi)) * (1 - Math.cos(a));
+    return [Math.min(1, Math.max(0, f)), Math.max(0, fp), fpp];
+  }
+  // Default: polynomial-345 (C² continuous at dwell boundaries: zero start/end velocity & accel)
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const u4 = u3 * u;
+  const u5 = u4 * u;
+  return [
+    10 * u3 - 15 * u4 + 6 * u5,
+    30 * u2 * (1 - u) * (1 - u),
+    60 * u - 180 * u2 + 120 * u3,
+  ];
+}
+
+interface CompiledSegment {
+  readonly startRad: number;
+  readonly endRad: number;
+  readonly spanRad: number;
+  readonly fromM: number;
+  readonly toM: number;
+  readonly law: MbdCamLaw;
+}
+
+function compileCamSegments(segments: readonly MbdCamSegment[]): CompiledSegment[] {
+  if (!segments.length) {
+    throw new RangeError('MbdCamFollowerInput.segments must contain at least one segment');
+  }
+  const out: CompiledSegment[] = [];
+  let cursorDeg = 0;
+  let prevLiftMM = 0;
+  for (const seg of segments) {
+    if (!Number.isFinite(seg.angleDeg) || seg.angleDeg <= 0) {
+      throw new RangeError('Each cam segment angleDeg must be finite and > 0');
+    }
+    const nextLiftMM = seg.toLiftMM !== undefined ? seg.toLiftMM : prevLiftMM;
+    const startRad = (cursorDeg * Math.PI) / 180;
+    cursorDeg += seg.angleDeg;
+    const endRad = (cursorDeg * Math.PI) / 180;
+    out.push({
+      startRad,
+      endRad,
+      spanRad: endRad - startRad,
+      fromM: prevLiftMM * 1e-3,
+      toM: nextLiftMM * 1e-3,
+      law: seg.law ?? 'polynomial-345',
+    });
+    prevLiftMM = nextLiftMM;
+  }
+  if (Math.abs(cursorDeg - 360) > 1e-4) {
+    throw new RangeError(`Cam segments must sum to 360°, got ${cursorDeg}°`);
+  }
+  return out;
+}
+
+/** Evaluates `[liftM, dLift_dTheta (m/rad), d2Lift_dTheta2 (m/rad²)]` at cam angle `thetaRad`. */
+export function sampleCamProfileMeters(
+  segments: readonly CompiledSegment[],
+  thetaRad: number,
+): readonly [number, number, number] {
+  const wrapped = ((thetaRad % TWO_PI) + TWO_PI) % TWO_PI;
+  let seg = segments[segments.length - 1];
+  for (let i = 0; i < segments.length; i++) {
+    if (wrapped < segments[i].endRad || i === segments.length - 1) {
+      seg = segments[i];
+      break;
+    }
+  }
+  const delta = seg.toM - seg.fromM;
+  if (Math.abs(delta) < 1e-12) {
+    return [seg.fromM, 0, 0];
+  }
+  const u = (wrapped - seg.startRad) / seg.spanRad;
+  const [f, fp, fpp] = evaluateCamMotionLaw(u, seg.law);
+  return [
+    seg.fromM + delta * f,
+    (delta * fp) / seg.spanRad,
+    (delta * fpp) / (seg.spanRad * seg.spanRad),
+  ];
+}
+
+/**
+ * Integrates an undamped or damped 1-DOF spring-mass oscillator using 4th-order Runge-Kutta
+ * (RK4) to verify symplectic-grade energy conservation (`maxEnergyDriftPct < 0.01%`).
+ */
+export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): HarmonicOscillatorResult {
+  const m = input.massKg;
+  const k = input.stiffnessNPerM;
+  const c = input.dampingNsPerM ?? 0;
+  if (!(m > 0) || !(k > 0) || !(input.durationS > 0)) {
+    throw new RangeError('massKg, stiffnessNPerM, and durationS must be positive');
+  }
+  const dt = input.dtS ?? 1e-4;
+  const steps = Math.max(1, Math.ceil(input.durationS / dt));
+  const h = input.durationS / steps;
+
+  let y = input.initialDisplacementM;
+  let v = input.initialVelocityMPerS ?? 0;
+  const energy = (pos: number, vel: number) => 0.5 * m * vel * vel + 0.5 * k * pos * pos;
+  const initialEnergyJ = energy(y, v);
+  let maxDrift = 0;
+
+  const accel = (pos: number, vel: number) => (-k * pos - c * vel) / m;
+
+  for (let i = 0; i < steps; i++) {
+    const k1y = v;
+    const k1v = accel(y, v);
+    const k2y = v + 0.5 * h * k1v;
+    const k2v = accel(y + 0.5 * h * k1y, v + 0.5 * h * k1v);
+    const k3y = v + 0.5 * h * k2v;
+    const k3v = accel(y + 0.5 * h * k2y, v + 0.5 * h * k2v);
+    const k4y = v + h * k3v;
+    const k4v = accel(y + h * k3y, v + h * k3v);
+
+    y += (h / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
+    v += (h / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
+
+    if (c === 0 && initialEnergyJ > 1e-12) {
+      const drift = (Math.abs(energy(y, v) - initialEnergyJ) / initialEnergyJ) * 100;
+      if (drift > maxDrift) maxDrift = drift;
+    }
+  }
+
+  return {
+    finalTimeS: input.durationS,
+    finalDisplacementM: y,
+    finalVelocityMPerS: v,
+    initialEnergyJ,
+    finalEnergyJ: energy(y, v),
+    maxEnergyDriftPct: maxDrift,
+    steps,
+  };
+}
+
+/**
+ * Simulates a cam-follower valvetrain MBD system with Hertzian contact stiffness,
+ * Coulomb friction, return spring preload & viscous damping, and automatic
+ * Peak-Load Timestep → FEA boundary-load extraction (#1593).
+ */
+export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollowerResult {
+  if (!(input.baseRadiusMM > 0) || !(input.rpm > 0) || !(input.followerMassKg > 0)) {
+    throw new RangeError('baseRadiusMM, rpm, and followerMassKg must be > 0');
+  }
+  if (!(input.springStiffnessNPerM >= 0) || !(input.springPreloadN >= 0)) {
+    throw new RangeError('springStiffnessNPerM and springPreloadN must be >= 0');
+  }
+
+  const compiled = compileCamSegments(input.segments);
+  const rollerRadiusM = Math.max(0, input.rollerRadiusMM ?? 8) * 1e-3;
+  const baseRadiusM = input.baseRadiusMM * 1e-3;
+  const primeRadiusM = baseRadiusM + rollerRadiusM;
+  const offsetM = (input.offsetMM ?? 0) * 1e-3;
+  const dPrimeM = Math.sqrt(Math.max(1e-8, primeRadiusM * primeRadiusM - offsetM * offsetM));
+
+  const omega = (input.rpm * TWO_PI) / 60;
+  const cycleDurationS = TWO_PI / omega;
+  const m = input.followerMassKg;
+  const kSpring = input.springStiffnessNPerM;
+  const fPreload = input.springPreloadN;
+  const cGuide = input.dampingNsPerM ?? 2.0;
+  const kHertz = input.hertzStiffnessNPerM15 ?? 8e8;
+  const cContact = input.contactDampingNsPerM ?? 45;
+  const mu = Math.max(0, input.frictionCoeff ?? 0.04);
+  const g = input.gravityMPerS2 ?? 9.81;
+
+  const outputSamples = Math.max(36, Math.floor(input.outputSamples ?? 180));
+  const substeps = Math.max(8, Math.floor(input.substepsPerSample ?? 32));
+  const revolutions = Math.max(1, Math.floor(input.revolutions ?? 2));
+  const dtOut = cycleDurationS / outputSamples;
+  const dt = dtOut / substeps;
+
+  // Initial static equilibrium at theta = 0 (s = 0) under preload + gravity
+  const initStaticForce = fPreload + m * g;
+  const initIndent = initStaticForce > 0 ? Math.pow(initStaticForce / kHertz, 2 / 3) : 0;
+  let y = -initIndent;
+  let v = 0;
+
+  // Contact vertical force and normal force helper
+  function evalContact(theta: number, posY: number, velY: number): {
+    readonly camLiftM: number;
+    readonly camVelMPerS: number;
+    readonly camAccMPerS2: number;
+    readonly phiRad: number;
+    readonly cosPhi: number;
+    readonly contactVerticalN: number;
+    readonly normalForceN: number;
+    readonly frictionForceN: number;
+    readonly springForceN: number;
+    readonly jumpM: number;
+  } {
+    const [s, sp, spp] = sampleCamProfileMeters(compiled, theta);
+    const camVel = sp * omega;
+    const camAcc = spp * omega * omega;
+    const phiRad = Math.atan2(sp - offsetM, dPrimeM + s);
+    const cosPhi = Math.max(0.25, Math.cos(phiRad));
+    const delta = s - posY; // positive = penetration into cam (in contact), negative = jump separation
+    let contactVert = 0;
+    if (delta > 0) {
+      const relVel = camVel - velY;
+      contactVert = Math.max(0, kHertz * Math.pow(delta, 1.5) + cContact * relVel);
+    }
+    const normalForceN = contactVert / cosPhi;
+    const frictionForceN = mu * normalForceN;
+    const springForceN = fPreload + kSpring * posY;
+    return {
+      camLiftM: s,
+      camVelMPerS: camVel,
+      camAccMPerS2: camAcc,
+      phiRad,
+      cosPhi,
+      contactVerticalN: contactVert,
+      normalForceN,
+      frictionForceN,
+      springForceN,
+      jumpM: delta < 0 ? -delta : 0,
+    };
+  }
+
+  function accelAt(theta: number, posY: number, velY: number): number {
+    const c = evalContact(theta, posY, velY);
+    const netVertical = c.contactVerticalN - c.springForceN - cGuide * velY - m * g;
+    return netVertical / m;
+  }
+
+  const samples: MbdCamSample[] = [];
+  let maxContactForceN = 0;
+  let minContactForceN = Infinity;
+  let maxCamTorqueNm = 0;
+  let maxPressureAngleDeg = 0;
+  let maxLiftMM = 0;
+  let maxJumpSeparationMM = 0;
+
+  let peakContactSample: MbdCamSample | null = null;
+  let peakTorqueSample: MbdCamSample | null = null;
+  let sqErrSum = 0;
+  let sqRefSum = 0;
+
+  // Track work-energy balance over the final revolution
+  let startMechEnergyJ = 0;
+  let peakMechEnergyJ = 1e-6;
+  let camInputWorkJ = 0;
+  let guideDissipatedJ = 0;
+  let contactDissipatedJ = 0;
+
+  const totalSteps = revolutions * outputSamples;
+  const recordStart = (revolutions - 1) * outputSamples;
+  let t = 0;
+
+  for (let outIdx = 0; outIdx < totalSteps; outIdx++) {
+    const recording = outIdx >= recordStart;
+    if (outIdx === recordStart) {
+      const s0 = y;
+      const pe0 = 0.5 * kSpring * s0 * s0 + fPreload * s0 + m * g * s0;
+      const ke0 = 0.5 * m * v * v;
+      startMechEnergyJ = ke0 + pe0;
+    }
+
+    // Record sample at start of each output step in the final steady-state revolution
+    if (recording) {
+      const localIdx = outIdx - recordStart;
+      const theta = omega * t;
+      const angleDeg = (((theta * 180) / Math.PI) % 360 + 360) % 360;
+      const c = evalContact(theta, y, v);
+      const aY = (c.contactVerticalN - c.springForceN - cGuide * v - m * g) / m;
+
+      // Exact closed-form rigid-body analytical contact normal force (for benchmark parity check)
+      const analyticVert = Math.max(0, m * c.camAccMPerS2 + cGuide * c.camVelMPerS + fPreload + kSpring * c.camLiftM + m * g);
+      const analyticalNormalN = analyticVert / c.cosPhi;
+
+      // Cam driving torque: T = F_v * (ds/dtheta) + friction_torque
+      const sp = c.camVelMPerS / omega;
+      const contactArmM = primeRadiusM + c.camLiftM;
+      const camTorqueNm = c.contactVerticalN * sp + c.frictionForceN * contactArmM;
+
+      const ke = 0.5 * m * v * v;
+      const pe = 0.5 * kSpring * y * y + fPreload * y + m * g * y;
+      if (ke + Math.abs(pe) > peakMechEnergyJ) peakMechEnergyJ = ke + Math.abs(pe);
+
+      const sample: MbdCamSample = {
+        index: localIdx,
+        timeS: Number((localIdx * dtOut).toFixed(6)),
+        angleDeg: Number(angleDeg.toFixed(3)),
+        camLiftMM: Number((c.camLiftM * 1e3).toFixed(4)),
+        followerLiftMM: Number((y * 1e3).toFixed(4)),
+        followerVelocityMMPerS: Number((v * 1e3).toFixed(3)),
+        followerAccelMMPerS2: Number((aY * 1e3).toFixed(2)),
+        pressureAngleDeg: Number(((c.phiRad * 180) / Math.PI).toFixed(3)),
+        contactForceN: Number(c.normalForceN.toFixed(3)),
+        analyticalContactForceN: Number(analyticalNormalN.toFixed(3)),
+        frictionForceN: Number(c.frictionForceN.toFixed(3)),
+        springForceN: Number(c.springForceN.toFixed(3)),
+        camTorqueNm: Number(camTorqueNm.toFixed(4)),
+        jumpSeparationMM: Number((c.jumpM * 1e3).toFixed(4)),
+        inContact: c.jumpM === 0,
+        kineticEnergyJ: Number(ke.toFixed(6)),
+        potentialEnergyJ: Number(pe.toFixed(6)),
+      };
+      samples.push(sample);
+
+      if (sample.contactForceN > maxContactForceN) {
+        maxContactForceN = sample.contactForceN;
+        peakContactSample = sample;
+      }
+      if (sample.contactForceN < minContactForceN) minContactForceN = sample.contactForceN;
+      if (Math.abs(sample.camTorqueNm) > Math.abs(maxCamTorqueNm)) {
+        maxCamTorqueNm = sample.camTorqueNm;
+        peakTorqueSample = sample;
+      }
+      if (Math.abs(sample.pressureAngleDeg) > maxPressureAngleDeg) {
+        maxPressureAngleDeg = Math.abs(sample.pressureAngleDeg);
+      }
+      if (sample.camLiftMM > maxLiftMM) maxLiftMM = sample.camLiftMM;
+      if (sample.jumpSeparationMM > maxJumpSeparationMM) maxJumpSeparationMM = sample.jumpSeparationMM;
+
+      const diff = c.normalForceN - analyticalNormalN;
+      sqErrSum += diff * diff;
+      sqRefSum += analyticalNormalN * analyticalNormalN;
+    }
+
+    // Advance substeps using RK4
+    for (let s = 0; s < substeps; s++) {
+      const th0 = omega * t;
+      const thMid = omega * (t + 0.5 * dt);
+      const th1 = omega * (t + dt);
+
+      const k1y = v;
+      const k1v = accelAt(th0, y, v);
+
+      const y2 = y + 0.5 * dt * k1y;
+      const v2 = v + 0.5 * dt * k1v;
+      const k2y = v2;
+      const k2v = accelAt(thMid, y2, v2);
+
+      const y3 = y + 0.5 * dt * k2y;
+      const v3 = v + 0.5 * dt * k2v;
+      const k3y = v3;
+      const k3v = accelAt(thMid, y3, v3);
+
+      const y4 = y + dt * k3y;
+      const v4 = v + dt * k3v;
+      const k4y = v4;
+      const k4v = accelAt(th1, y4, v4);
+
+      if (recording) {
+        const cMid = evalContact(thMid, y2, v2);
+        const dyStep = (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
+        camInputWorkJ += cMid.contactVerticalN * dyStep;
+        guideDissipatedJ += cGuide * v2 * dyStep;
+        const relVel = cMid.camVelMPerS - v2;
+        if (cMid.jumpM === 0) {
+          contactDissipatedJ += Math.max(0, cContact * relVel * relVel) * dt;
+        }
+      }
+
+      y += (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
+      v += (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
+      t += dt;
+    }
+  }
+
+  const endMechEnergyJ = 0.5 * m * v * v + 0.5 * kSpring * y * y + fPreload * y + m * g * y;
+  const energyResidualJ = Math.abs((endMechEnergyJ - startMechEnergyJ) - (camInputWorkJ - guideDissipatedJ));
+  const energyBalanceErrorPct = Number(
+    ((energyResidualJ / Math.max(1e-4, peakMechEnergyJ + Math.abs(camInputWorkJ) + contactDissipatedJ)) * 100).toFixed(4),
+  );
+  const analyticalForceRmsErrorPct =
+    sqRefSum > 1e-12 ? Number((Math.sqrt(sqErrSum / sqRefSum) * 100).toFixed(4)) : 0;
+
+  const peak = peakContactSample ?? samples[0];
+  const peakTq = peakTorqueSample ?? peak;
+  const phiRad = (peak.pressureAngleDeg * Math.PI) / 180;
+  const contactPointYMM = input.baseRadiusMM + (input.rollerRadiusMM ?? 8) + peak.followerLiftMM;
+
+  const peakFeaLoadCase: MbdPeakFeaLoadCase = {
+    loadCaseId: `mbd-peak-${Math.round(input.rpm)}rpm`,
+    peakContactTimeS: peak.timeS,
+    peakContactAngleDeg: peak.angleDeg,
+    peakContactForceN: peak.contactForceN,
+    peakFrictionForceN: peak.frictionForceN,
+    peakSpringForceN: peak.springForceN,
+    peakCamTorqueNm: peakTq.camTorqueNm,
+    peakCamTorqueAngleDeg: peakTq.angleDeg,
+    pressureAngleAtPeakDeg: peak.pressureAngleDeg,
+    followerLiftAtPeakMM: peak.followerLiftMM,
+    jumpDetected: maxJumpSeparationMM > 1e-3,
+    maxJumpSeparationMM: Number(maxJumpSeparationMM.toFixed(4)),
+    boundaryLoads: [
+      {
+        loadId: 'cam-follower-normal',
+        kind: 'contact-normal',
+        targetComponent: 'follower',
+        magnitude: peak.contactForceN,
+        unit: 'N',
+        direction: [-Math.sin(phiRad), Math.cos(phiRad), 0],
+        applicationPointMM: [input.offsetMM ?? 0, Number(contactPointYMM.toFixed(3)), 0],
+      },
+      {
+        loadId: 'cam-follower-friction',
+        kind: 'contact-friction',
+        targetComponent: 'follower',
+        magnitude: peak.frictionForceN,
+        unit: 'N',
+        direction: [-Math.cos(phiRad), -Math.sin(phiRad), 0],
+        applicationPointMM: [input.offsetMM ?? 0, Number(contactPointYMM.toFixed(3)), 0],
+      },
+      {
+        loadId: 'return-spring-seat',
+        kind: 'spring-seat',
+        targetComponent: 'follower',
+        magnitude: peak.springForceN,
+        unit: 'N',
+        direction: [0, -1, 0],
+        applicationPointMM: [input.offsetMM ?? 0, Number((contactPointYMM + 24).toFixed(3)), 0],
+      },
+      {
+        loadId: 'cam-drive-torque',
+        kind: 'shaft-torque',
+        targetComponent: 'cam',
+        magnitude: peakTq.camTorqueNm,
+        unit: 'N·m',
+        direction: [0, 0, 1],
+        applicationPointMM: [0, 0, 0],
+      },
+    ],
+  };
+
+  return {
+    rpm: input.rpm,
+    omegaRadPerS: Number(omega.toFixed(4)),
+    cycleDurationS: Number(cycleDurationS.toFixed(6)),
+    samples,
+    maxContactForceN: Number(maxContactForceN.toFixed(3)),
+    minContactForceN: Number((Number.isFinite(minContactForceN) ? minContactForceN : 0).toFixed(3)),
+    maxCamTorqueNm: Number(maxCamTorqueNm.toFixed(4)),
+    maxPressureAngleDeg: Number(maxPressureAngleDeg.toFixed(3)),
+    maxLiftMM: Number(maxLiftMM.toFixed(4)),
+    maxJumpSeparationMM: Number(maxJumpSeparationMM.toFixed(4)),
+    jumpOccurred: maxJumpSeparationMM > 1e-3,
+    analyticalForceRmsErrorPct,
+    energyBalanceErrorPct,
+    peakFeaLoadCase,
+  };
+}
