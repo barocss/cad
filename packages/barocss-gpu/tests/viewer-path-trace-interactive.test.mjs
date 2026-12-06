@@ -34,6 +34,8 @@ function makeFakeGpu() {
   const resources = [];
   const passLabels = [];
   const writeCalls = [];
+  const bindGroups = [];
+  const bufferCopies = [];
 
   const resource = (kind, descriptor) => {
     const data = kind === 'buffer' ? new ArrayBuffer(descriptor.size) : null;
@@ -59,16 +61,22 @@ function makeFakeGpu() {
     pushErrorScope() {},
     popErrorScope: async () => null,
     createShaderModule() { return { getCompilationInfo: async () => ({ messages: [] }) }; },
-    createComputePipelineAsync: async (desc) => ({ label: desc.label, getBindGroupLayout: () => ({}) }),
+    createComputePipelineAsync: async (desc) => ({ label: desc.label, getBindGroupLayout: () => ({ pipelineLabel: desc.label }) }),
     createBuffer: (desc) => resource('buffer', desc),
     createTexture: (desc) => resource('texture', desc),
-    createBindGroup: (desc) => desc,
+    createBindGroup: (desc) => {
+      bindGroups.push(desc);
+      return desc;
+    },
     createCommandEncoder() {
       const localLabels = [];
       return {
         beginComputePass(desc) {
           localLabels.push(desc.label);
           return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} };
+        },
+        copyBufferToBuffer(src, srcOff, dst, dstOff, size) {
+          bufferCopies.push({ src: src.label, dst: dst.label, size });
         },
         copyTextureToBuffer() {},
         finish() { return { labels: localLabels }; },
@@ -90,7 +98,7 @@ function makeFakeGpu() {
     },
   };
 
-  return { device, resources, passLabels, writeCalls };
+  return { device, resources, passLabels, writeCalls, bindGroups, bufferCopies };
 }
 
 test('PathTraceSession wires interactive temporal reprojection pass, live setCamera(), and clean disposal', async () => {
@@ -115,12 +123,28 @@ test('PathTraceSession wires interactive temporal reprojection pass, live setCam
     'temporal reprojection',
   ]);
 
-  // Move camera interactively without recreating BVH/pipelines/textures
+  // Verify displayGroup and atrous step 1 both read from 'trace temporal output' when temporalReprojection is enabled
+  const atrousStep1Bg = fake.bindGroups.find((g) => g.layout?.pipelineLabel === 'viewer path trace a-trous');
+  const displayBgs = fake.bindGroups.filter((g) => g.layout?.pipelineLabel === 'viewer path trace denoise/output');
+  assert.equal(atrousStep1Bg?.entries[0]?.resource?.buffer?.label, 'trace temporal output');
+  assert.equal(displayBgs[0]?.entries[0]?.resource?.buffer?.label, 'trace temporal output');
+  assert.equal(displayBgs[1]?.entries[0]?.resource?.buffer?.label, 'trace denoise A');
+
+  // Move camera interactively without recreating BVH/pipelines/textures — must snapshot temporal history!
   const resourceCountBefore = fake.resources.length;
   await session.setCamera({ position: [3, 2, 4], target: [0, 0, 0] });
   assert.equal(fake.resources.length, resourceCountBefore, 'setCamera allocates zero new GPU resources');
   assert.equal(session.samples, 0, 'resets progressive sample count on camera move');
   assert.equal(session.interactiveStats().cameraUpdates, 1);
+  assert.deepEqual(
+    fake.bufferCopies.map((c) => `${c.src}->${c.dst}`),
+    [
+      'trace temporal output->trace temporal history color',
+      'trace guides->trace temporal history guide',
+      'trace temporal output count->trace temporal history count',
+    ],
+    'setCamera snapshots temporal output, guides, and sample counts into history buffers',
+  );
 
   await session.sample(1);
   assert.equal(session.samples, 1);
