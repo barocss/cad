@@ -1,0 +1,76 @@
+name: Release Packages & GitHub Releases
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0)'
+        required: true
+        type: string
+      publish_npm:
+        description: 'Publish packages to npm using OIDC Trusted Publishing (--provenance)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify release manifest & SemVer
+        run: node scripts/release-notes.mjs --check
+
+      - name: Type-check and build workspace
+        run: |
+          pnpm type-check
+          pnpm build
+
+      - name: Generate release notes
+        id: notes
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          node scripts/release-notes.mjs --tag "$RELEASE_TAG" --out RELEASE_NOTES.md
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish packages to npm (OIDC Trusted Publishing)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm == true }}
+        run: |
+          for pkg in packages/barocss-cad packages/barocss-cad-model packages/barocss-gpu packages/barocss-viewer packages/barocss-cad-react; do
+            pnpm --dir "$pkg" publish --access public --provenance --no-git-checks
+          done
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.notes.outputs.tag }}
+          name: barocss/cad ${{ steps.notes.outputs.tag }}
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
