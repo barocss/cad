@@ -38,3 +38,20 @@ export {
   gtaoHalfResWGSL,
   type GtaoUniformParams,
 } from './shaders/gtao.js';
+export {
+  GpuDrivenIndirectController,
+  type IndirectDrawDispatchRecord,
+  type GpuDrivenIndirectFramePlan,
+} from './gpu-driven-pass.js';
+export {
+  AssemblySceneRenderer,
+  planAssemblyIndirectBatches,
+  type AssemblyPartInstance,
+  type CompactedAssemblyBatch,
+  type AssemblyIndirectBatchPlan,
+  type SceneHighlightState,
+  type SceneRendererTelemetry,
+  type SceneRenderFramePlan,
+  type InstanceCullClassification,
+  type AssemblySceneRendererOptions,
+} from './scene-renderer.js';

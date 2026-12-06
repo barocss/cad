@@ -366,3 +366,15 @@ export {
   type IndirectDrawDispatchRecord,
   type GpuDrivenIndirectFramePlan,
 } from './viewer/gpu-driven-pass.js';
+export {
+  AssemblySceneRenderer,
+  planAssemblyIndirectBatches,
+  type AssemblyPartInstance,
+  type CompactedAssemblyBatch,
+  type AssemblyIndirectBatchPlan,
+  type SceneHighlightState,
+  type SceneRendererTelemetry,
+  type SceneRenderFramePlan,
+  type InstanceCullClassification,
+  type AssemblySceneRendererOptions,
+} from './viewer/scene-renderer.js';
