@@ -232,7 +232,7 @@ fn updateE(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Yee-Cell FDTD CPU Mirror & EMI Slot Leakage Diagnostics
 // ---------------------------------------------------------------------------
 
-function buildPmlDamping(nx: number, ny: number, pmlCells: number): Float32Array {
+export function buildPmlDamping(nx: number, ny: number, pmlCells: number): Float32Array {
   const sigma = new Float32Array(nx * ny);
   const maxDamp = 0.28;
   for (let y = 0; y < ny; y++) {
@@ -248,7 +248,7 @@ function buildPmlDamping(nx: number, ny: number, pmlCells: number): Float32Array
   return sigma;
 }
 
-function rasterizeEnclosurePec(
+export function rasterizeEnclosurePec(
   nx: number,
   ny: number,
   cellSizeMM: number,
@@ -449,6 +449,64 @@ export function runFdtdEmiSimulation(input: FdtdEmiInput = {}): FdtdEmiResult {
 
   const shielded = runCoreFdtd2D(nx, ny, dxM, dt, steps, freqHz, srcX, srcY, pecMask, pmlSigma);
   const freeSpace = runCoreFdtd2D(nx, ny, dxM, dt, steps, freqHz, srcX, srcY, emptyMask, pmlSigma);
+  return finalizeFdtdEmiResult(input, {
+    nx,
+    ny,
+    cellSizeMM,
+    pmlCells,
+    frequencyGHz,
+    wavelengthMM,
+    dt,
+    steps,
+    domainCenterX,
+    domainCenterY,
+    probeX,
+    probeY,
+    pecMask,
+    shielded,
+    freeSpace,
+  });
+}
+
+export interface FdtdEmiFinalizeContext {
+  readonly nx: number;
+  readonly ny: number;
+  readonly cellSizeMM: number;
+  readonly pmlCells: number;
+  readonly frequencyGHz: number;
+  readonly wavelengthMM: number;
+  readonly dt: number;
+  readonly steps: number;
+  readonly domainCenterX: number;
+  readonly domainCenterY: number;
+  readonly probeX: number;
+  readonly probeY: number;
+  readonly pecMask: Uint8Array;
+  readonly shielded: { readonly ez: Float32Array; readonly ezRms: Float32Array; readonly stable: boolean };
+  readonly freeSpace: { readonly ez: Float32Array; readonly ezRms: Float32Array; readonly stable: boolean };
+}
+
+export function finalizeFdtdEmiResult(
+  input: FdtdEmiInput,
+  ctx: FdtdEmiFinalizeContext,
+): FdtdEmiResult {
+  const {
+    nx,
+    ny,
+    cellSizeMM,
+    pmlCells,
+    frequencyGHz,
+    wavelengthMM,
+    dt,
+    steps,
+    domainCenterX,
+    domainCenterY,
+    probeX,
+    probeY,
+    pecMask,
+    shielded,
+    freeSpace,
+  } = ctx;
 
   // Measure interior vs exterior RMS fields and Shielding Effectiveness at probe
   let maxInteriorRms = 0;

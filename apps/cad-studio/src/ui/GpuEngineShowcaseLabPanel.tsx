@@ -44,8 +44,19 @@ interface ClassADfmSnapshot {
 interface MultiphysicsSnapshot {
   readonly kind: MultiphysicsKind;
   readonly headline: string;
+  readonly backend: 'WEBGPU' | 'CPU';
+  readonly computeTimeMs: number;
+  readonly shaderValidated: boolean;
   readonly metrics: readonly { readonly label: string; readonly value: string }[];
   readonly svgMarkup: string;
+}
+
+let cachedComputeDevicePromise: Promise<import('@barocss/gpu').MultiphysicsGpuDevice | null> | null = null;
+async function getComputeDevice(): Promise<import('@barocss/gpu').MultiphysicsGpuDevice | null> {
+  if (!cachedComputeDevicePromise) {
+    cachedComputeDevicePromise = import('@barocss/gpu').then(gpu => gpu.requestComputeGpuDevice());
+  }
+  return cachedComputeDevicePromise;
 }
 
 interface TwinSampleRow {
@@ -294,8 +305,9 @@ async function runClassADfmShowcase(): Promise<ClassADfmSnapshot> {
 
 async function runMultiphysicsShowcase(kind: MultiphysicsKind): Promise<MultiphysicsSnapshot> {
   const gpu = await import('@barocss/gpu');
+  const device = await getComputeDevice();
   if (kind === 'fdtd') {
-    const emi = gpu.runFdtdEmiSimulation({ nx: 48, ny: 36, steps: 90, frequencyGHz: 2.4 });
+    const emi = await gpu.runFdtdEmiWebGpu(device, { nx: 64, ny: 48, steps: 120, frequencyGHz: 2.45 });
     const ant = gpu.estimatePatchAntennaResonance({
       lengthMM: 28.8,
       widthMM: 37.2,
@@ -306,28 +318,35 @@ async function runMultiphysicsShowcase(kind: MultiphysicsKind): Promise<Multiphy
     return {
       kind,
       headline: '2D-TMz FDTD Shielding & 2.45 GHz Patch Antenna',
+      backend: emi.backend === 'webgpu' ? 'WEBGPU' : 'CPU',
+      computeTimeMs: emi.computeTimeMs,
+      shaderValidated: emi.shaderValidated,
       metrics: [
         { label: 'Shielding Eff.', value: `${emi.shieldingEffectivenessDb.toFixed(1)} dB (${emi.leakageHotspots.length} hotspots)` },
         { label: 'Patch Resonance', value: `${ant.resonantFrequencyGHz.toFixed(3)} GHz (err ${ant.frequencyErrorPct.toFixed(2)}%)` },
         { label: 'Return Loss S11', value: `${ant.minS11Db.toFixed(1)} dB · BW ${ant.bandwidth10dBMHz.toFixed(0)} MHz` },
       ],
-      svgMarkup: buildHeatmapSvg(emi.ezRms, emi.nx, emi.ny, plasmaPalette, 'FDTD RMS |Ez| Field (V/m) + PEC Enclosure', emi.pecMask),
+      svgMarkup: buildHeatmapSvg(emi.ezRms, emi.nx, emi.ny, plasmaPalette, `FDTD RMS |Ez| (${emi.backend.toUpperCase()} · ${emi.computeTimeMs}ms)`, emi.pecMask),
     };
   }
   if (kind === 'lbm') {
-    const lbm = gpu.runLbmThermalCfdSimulation({ nx: 48, ny: 24, steps: 80 });
+    const lbm = await gpu.runLbmThermalCfdWebGpu(device, { nx: 64, ny: 32, steps: 120 });
     return {
       kind,
       headline: 'LBM Thermal-CFD Forced-Convection Heatsink',
+      backend: lbm.backend === 'webgpu' ? 'WEBGPU' : 'CPU',
+      computeTimeMs: lbm.computeTimeMs,
+      shaderValidated: lbm.shaderValidated,
       metrics: [
         { label: 'Junction Temp', value: `${lbm.junctionTempC.toFixed(1)} °C (Rth ${lbm.thermalResistanceCPerW.toFixed(2)} °C/W)` },
         { label: 'Pressure Drop', value: `${lbm.pressureDropPa.toFixed(1)} Pa · Peak U ${lbm.maxSpeedMPerS.toFixed(2)} m/s` },
         { label: 'RK4 Streamlines', value: `${lbm.streamlines.length} paths · Validation ${lbm.meetsAccuracy10Pct ? 'PASS' : 'WARN'}` },
       ],
-      svgMarkup: buildHeatmapSvg(lbm.tempC, lbm.nx, lbm.ny, thermalPalette, 'LBM Thermal Field (°C) + Aluminum Fins', lbm.solidMask),
+      svgMarkup: buildHeatmapSvg(lbm.tempC, lbm.nx, lbm.ny, thermalPalette, `LBM Thermal Field (${lbm.backend.toUpperCase()} · ${lbm.computeTimeMs}ms)`, lbm.solidMask),
     };
   }
   if (kind === 'optics') {
+    const t0 = performance.now();
     const lens = gpu.traceOpticalSystem(
       [
         { vertexZMM: 10, radiusMM: 42, conicK: -0.6, semiApertureMM: 14, materialAfter: 'N-BK7' },
@@ -345,6 +364,9 @@ async function runMultiphysicsShowcase(kind: MultiphysicsKind): Promise<Multiphy
     return {
       kind,
       headline: 'Spectral Sellmeier Raytracer & TIR Light Guide',
+      backend: 'CPU',
+      computeTimeMs: Number((performance.now() - t0).toFixed(2)),
+      shaderValidated: false,
       metrics: [
         { label: 'Chromatic Shift', value: `LCA ${lens.longitudinalChromaticAberrationMM.toFixed(3)} mm · RMS ${lens.polychromaticRmsSpotUM.toFixed(1)} µm` },
         { label: 'Snell Residual', value: `${lens.maxSnellErrorRad.toExponential(1)} rad (${lens.meetsSnellTolerance1e5Rad ? 'PASS' : 'WARN'})` },
@@ -358,16 +380,19 @@ async function runMultiphysicsShowcase(kind: MultiphysicsKind): Promise<Multiphy
     { name: 'PWM Carrier 1.2 kHz', frequencyHz: modal.modes[0]?.frequencyHz ?? 800, forceN: 45 },
     { name: 'Rotor Pole Pass', frequencyHz: (modal.modes[1]?.frequencyHz ?? 1400) * 0.96, forceN: 28 },
   ], { fMinHz: 100, fMaxHz: 4000, bins: 64 });
-  const rayleigh = gpu.evaluateRayleighAcousticField(modal, 1, { nx: 32, ny: 24, fieldExtentMM: 450 });
+  const rayleigh = await gpu.evaluateRayleighAcousticFieldWebGpu(device, modal, 1, { nx: 64, ny: 48, fieldExtentMM: 600 });
   return {
     kind,
     headline: 'NVH Modal Eigenvalues & Rayleigh Acoustic Radiation',
+    backend: rayleigh.backend === 'webgpu' ? 'WEBGPU' : 'CPU',
+    computeTimeMs: rayleigh.computeTimeMs,
+    shaderValidated: rayleigh.shaderValidated,
     metrics: [
       { label: 'Mode 1 / Mode 2', value: `${modal.modes[0]?.frequencyHz.toFixed(1)} Hz / ${modal.modes[1]?.frequencyHz.toFixed(1)} Hz (err ${modal.maxFrequencyErrorPct.toFixed(2)}%)` },
       { label: 'FRF Resonance', value: `${frf.peakMagnitudeDB.toFixed(1)} dB @ ${frf.peakFrequencyHz.toFixed(0)} Hz (${frf.alerts.length} alerts)` },
       { label: 'Rayleigh SPL', value: `Peak ${rayleigh.peakSplDB.toFixed(1)} dB · 1 m ${rayleigh.splAt1MeterDB.toFixed(1)} dB` },
     ],
-    svgMarkup: buildHeatmapSvg(rayleigh.splDB, rayleigh.nx, rayleigh.ny, plasmaPalette, 'Rayleigh Integral Acoustic Field SPL (dB)'),
+    svgMarkup: buildHeatmapSvg(rayleigh.splDB, rayleigh.nx, rayleigh.ny, plasmaPalette, `Rayleigh SPL (${rayleigh.backend.toUpperCase()} · ${rayleigh.computeTimeMs}ms)`),
   };
 }
 
@@ -520,6 +545,8 @@ export function GpuEngineShowcaseLabPanel(_props: GpuEngineShowcaseLabPanelProps
   const [gpuDriven, setGpuDriven] = useState<GpuDrivenSnapshot | null>(null);
   const [classADfm, setClassADfm] = useState<ClassADfmSnapshot | null>(null);
   const [multiphysics, setMultiphysics] = useState<MultiphysicsSnapshot | null>(null);
+  const [parityBench, setParityBench] = useState<import('@barocss/gpu').WebGpuMultiphysicsBenchmarkResult | null>(null);
+  const [parityBusy, setParityBusy] = useState(false);
   const [digitalTwin, setDigitalTwin] = useState<DigitalTwinSnapshot | null>(null);
   const [replayIndex, setReplayIndex] = useState(12);
   const [xrBim, setXrBim] = useState<XrBimSnapshot | null>(null);
@@ -678,7 +705,24 @@ export function GpuEngineShowcaseLabPanel(_props: GpuEngineShowcaseLabPanelProps
           </div>
           {multiphysics && (
             <>
-              <div className="muted small" style={{ marginBottom: 4 }}>{multiphysics.headline}</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                <span className="muted small">{multiphysics.headline}</span>
+                <span
+                  className="mono"
+                  data-multiphysics-backend={multiphysics.backend}
+                  style={{
+                    fontSize: 10,
+                    padding: '1px 6px',
+                    borderRadius: 99,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    background: multiphysics.backend === 'WEBGPU' ? 'rgba(34,197,94,0.18)' : 'rgba(148,163,184,0.18)',
+                    color: multiphysics.backend === 'WEBGPU' ? '#4ade80' : '#cbd5e1',
+                  }}
+                >
+                  {multiphysics.backend} · {multiphysics.computeTimeMs}ms
+                </span>
+              </div>
               {multiphysics.metrics.map(m => (
                 <div className="kv" key={m.label}>
                   <span>{m.label}</span>
@@ -691,6 +735,64 @@ export function GpuEngineShowcaseLabPanel(_props: GpuEngineShowcaseLabPanelProps
                   alt={multiphysics.headline}
                   style={{ width: '100%', height: 'auto', display: 'block' }}
                 />
+              </div>
+              <div style={{ marginTop: 8 }}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={parityBusy}
+                  data-run-webgpu-parity="true"
+                  onClick={() => {
+                    setParityBusy(true);
+                    void (async () => {
+                      try {
+                        const gpu = await import('@barocss/gpu');
+                        const dev = await getComputeDevice();
+                        const res = await gpu.benchmarkWebGpuMultiphysicsParity(dev);
+                        setParityBench(res);
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setParityBusy(false);
+                      }
+                    })();
+                  }}
+                >
+                  {parityBusy ? 'Benchmarking WGSL Shaders…' : 'Verify CPU ↔ WebGPU WGSL Parity (3 Shaders)'}
+                </Button>
+                {parityBench && (
+                  <div style={{ marginTop: 6 }} data-webgpu-parity-results="true">
+                    <div className="kv">
+                      <span>WGSL Status</span>
+                      <span className="mono" style={{ color: parityBench.allParityPassed ? '#4ade80' : '#f87171', whiteSpace: 'nowrap' }}>
+                        {parityBench.webgpuAvailable ? 'WEBGPU LIVE' : 'CPU FALLBACK'} · {parityBench.allParityPassed ? '3/3 PASS' : 'CHECK'}
+                      </span>
+                    </div>
+                    {parityBench.entries.map(row => (
+                      <div
+                        key={row.solver}
+                        style={{
+                          marginTop: 4,
+                          padding: '5px 7px',
+                          borderRadius: 6,
+                          background: 'rgba(255,255,255,0.025)',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10.5 }}>
+                          <span style={{ fontWeight: 600 }}>{row.label}</span>
+                          <span className="mono" style={{ color: row.parityPassed ? '#4ade80' : '#f87171', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            {row.backend.toUpperCase()} · {row.parityPassed ? 'PASS' : 'FAIL'}
+                          </span>
+                        </div>
+                        <div className="muted mono" style={{ fontSize: 9.5, marginTop: 2 }}>
+                          CPU {row.cpuTimeMs}ms vs GPU {row.gpuTimeMs}ms ({row.speedupX}×) · Δ {row.relErrorPct}%
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </>
           )}
