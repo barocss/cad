@@ -42,6 +42,7 @@ const StepNamedUcsPanel = lazy(() => import('../../ui/StepNamedUcsPanel').then(m
 const ProfileSimilarityPanel = lazy(() => import('../../ui/ProfileSimilarityPanel').then(m => ({ default: m.ProfileSimilarityPanel })));
 const BooleanContactPanel = lazy(() => import('../../ui/BooleanContactPanel').then(m => ({ default: m.BooleanContactPanel })));
 const NurbsSurfaceJoinPanel = lazy(() => import('../../ui/NurbsSurfaceJoinPanel').then(m => ({ default: m.NurbsSurfaceJoinPanel })));
+const DirectManipulationPanel = lazy(() => import('../../ui/DirectManipulationPanel').then(m => ({ default: m.DirectManipulationPanel })));
 const ReferenceCanvasPanel = lazy(() => import('../../ui/ReferenceCanvasPanel').then(m => ({ default: m.ReferenceCanvasPanel })));
 const StepAssemblyCheckPanel = lazy(() => import('../../ui/StepAssemblyCheckPanel').then(m => ({ default: m.StepAssemblyCheckPanel })));
 const SkeletonPanel = lazy(() => import('../../ui/SkeletonPanel').then(m => ({ default: m.SkeletonPanel })));
@@ -608,6 +609,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
             <ProfileSimilarityPanel doc={doc} onCommit={commit} />
             <BooleanContactPanel doc={doc} onCommit={commit} />
             <NurbsSurfaceJoinPanel doc={doc} onCommit={commit} />
+            <DirectManipulationPanel doc={doc} onCommit={commit} />
             {editNode !== null && (
               <HistoryFeatureEditor
                 model={{ doc, evaluated, commandDoc, editNode, fresh, busy, workerSession, effectiveParameters }}

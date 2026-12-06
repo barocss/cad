@@ -57,3 +57,4 @@ export * from './app/smoothScrewVariable';
 export * from './app/profileSimilarity';
 export * from './app/booleanContactQualification';
 export * from './app/nurbsSurfaceJoinQualification';
+export * from './app/directManipulationQualification';

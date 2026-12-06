@@ -1678,3 +1678,16 @@ export {
   type NurbsConstructionOracleResult,
   type NurbsSurfaceJoinQualificationReport,
 } from './part/nurbs-surface-join-qualification.js';
+
+export {
+  admitDirectManipulationTarget,
+  runDirectManipulationQualificationSuite,
+  type DirectManipulationOperationKind,
+  type DirectManipulationSurfaceKind,
+  type DirectManipulationAdmissionCode,
+  type DirectManipulationFaceTarget,
+  type DirectManipulationAdmissionRequest,
+  type DirectManipulationAdmissionResult,
+  type DirectManipulationCaseReport,
+  type DirectManipulationQualificationReport,
+} from './part/direct-manipulation-qualification.js';
