@@ -24,3 +24,17 @@ export type { MaterializedGlbTextures } from './glb-textures.js';
 export type { PreparedGlbPrimitive, PreparedTexturedGlb, PreparedTexturedGlbPrimitive } from './glb-scene.js';
 
 export type { LabelGlyphBounds, LabelBoundsSnapshot } from './label-bounds.js';
+export {
+  CURVATURE_METRIC_ID,
+  curvatureHeatmapWGSL,
+  curvatureRampRGB,
+  evaluateCurvatureMetric,
+  packPrincipalCurvatureAttribute,
+  type CurvatureHeatmapMetric,
+} from './shaders/curvature-heatmap.js';
+export {
+  gtaoBilateralBlurWGSL,
+  gtaoHalfResSize,
+  gtaoHalfResWGSL,
+  type GtaoUniformParams,
+} from './shaders/gtao.js';
