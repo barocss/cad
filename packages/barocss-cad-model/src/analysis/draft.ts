@@ -9,6 +9,7 @@ import { closestPointOnSurface, surfaceSeedGrid, type Brep, type SurfaceSeedGrid
 import type { StudioDoc } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
+import { stripSeamSuffix as baseName } from '../util/ids';
 
 export type DraftClass = 'drafted' | 'steep' | 'straddle';
 export interface DraftFace {
@@ -56,7 +57,6 @@ function normalAt(N: Normal, x: number, y: number, z: number, tri: readonly numb
   for (const P of N.pieces) { const d = foot(P, x, y, z, scratch); if (d < bd) { bd = d; best.set(scratch); } }
   out.set(best);
 }
-const baseName = (name: string) => name.replace(/#\d+$/, '');
 /** Each display face's way to its exact normal: the display face's exact geometry, else its B-rep pieces (NURBS or facets). */
 function normalsOf(body: BodyResult, brep: Brep | undefined): Map<number, Normal> {
   const m = body.mesh, out = new Map<number, Normal>();

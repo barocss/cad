@@ -6,7 +6,7 @@ import { bodyKeyFor, featureId } from '../doc/ids';
 import type { Proposal } from '../engine/schema/proposals';
 import { dot, len, sub, type Vec3 } from '../engine/vec3';
 import { digestOf } from '../util/digest';
-import { isObj } from '../util/guards';
+import { isObj, isFiniteNum as finite } from '../util/guards';
 import { canonical, revisionContent, revisionOf } from '../util/revision';
 import { isolatedDuctShell, outwardDuctCavity } from './closedRectangularDuctEvidence';
 import { pairedDuctSection } from './rectangularDuctProposalReview';
@@ -15,7 +15,6 @@ import { racetrackFrame } from './racetrackSweepEvidence';
 
 const tolerance = CadNumericPolicy.linearTolerance;
 const near = (a: number, b: number, limit: number = tolerance) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= limit;
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const solid = (node: number) => ({ node, side: 'solid' as const });
 const content = (doc: StudioDoc) => [revisionContent(doc), doc.direct, doc.nextId];
 const plain = (value: object, keys: string[]) => Object.keys(value).every(key => keys.includes(key));

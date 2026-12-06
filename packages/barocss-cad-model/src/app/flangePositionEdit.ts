@@ -3,12 +3,10 @@ import { bodyKeyFor } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { canonical } from '../util/revision';
 import type { EditField } from '../doc/editFieldTypes';
+import { isObj as record, isFiniteNum as finite, isXY as pair } from '../util/guards';
 const POSITIONS = ['material-inside','material-outside','bend-outside'];
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const only = (v: object, keys: string[]) => Object.keys(v).every(k => keys.includes(k));
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const positive = (v: unknown): v is number => finite(v) && v > 0;
-const pair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && finite(v[0]) && finite(v[1]);
 function admitted(doc: unknown, nodes: readonly ModelNode[], index: number): doc is StudioDoc {
  if (!record(doc) || doc.format !== 'barocss-cad-model' || doc.schema !== 3 || doc.units !== 'mm'
   || !record(doc.parameters) || !Number.isInteger(doc.nextId) || !Array.isArray(doc.nodes) || doc.nodes.length !== 3

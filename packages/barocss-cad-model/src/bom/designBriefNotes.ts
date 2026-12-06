@@ -4,6 +4,7 @@ import type { Field } from '../engine/schema/brief';
 import { canonical } from '../util/revision';
 import type { BomPanelData } from './bom';
 import { purchaseCell } from './csvCell';
+import { isObj as record } from '../util/guards';
 
 const sources = new WeakMap<BomPanelData, StudioDoc>();
 /** Called only by the BOM derivation boundary; not stored in a document or serialized report. */
@@ -16,7 +17,6 @@ export interface DesignBriefNoteGroup {
 }
 export interface DesignBriefNoteLine { itemNo: number; parts: string[]; groups: DesignBriefNoteGroup[] }
 export type DesignBriefNotes = { ok: true; lines: DesignBriefNoteLine[]; excluded: { itemNo: number; parts: string[]; reason: string }[] } | { ok: false; error: string };
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 function validField(x: unknown): x is Field<string> {
   if (!record(x) || typeof x.value !== 'string' || !['stated', 'assumed', 'ambiguous'].includes(String(x.basis))) return false;
   if (Object.keys(x).some(k => !['value', 'basis', 'source', 'why', 'confirmed', 'said'].includes(k))) return false;

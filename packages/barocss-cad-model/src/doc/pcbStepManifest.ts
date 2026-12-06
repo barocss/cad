@@ -1,3 +1,4 @@
+import { isObj as isRecord, isFiniteNum } from '../util/guards';
 /** Population expectations explicitly paired with an installed PCB revision. */
 export interface PcbFitBinding {
   readonly revision: string;
@@ -74,11 +75,7 @@ export interface PcbStepManifest {
   readonly components: readonly PcbStepComponentExpectation[];
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
 
-const isFiniteNum = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v);
 
 function readVec2(v: unknown, label: string): [number, number] {
   if (!Array.isArray(v) || v.length !== 2 || !isFiniteNum(v[0]) || !isFiniteNum(v[1])) {

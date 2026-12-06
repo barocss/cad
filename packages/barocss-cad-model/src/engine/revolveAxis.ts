@@ -5,10 +5,10 @@ import { nativeStraightEdgeMatches } from './nativeStraightEdge';
 
 import type { RevolveAxisRef } from '../doc/refTypes';
 import type { XY } from '../doc/drawingTypes';
+import { isObj as record } from '../util/guards';
 export type { RevolveAxisRef } from '../doc/refTypes';
 export type RevolveNode = Extract<ModelNode, { kind: 'revolve' }>;
 
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const isXY = (p: DocPlane | undefined) => p === undefined || (Array.isArray(p?.origin) && p.origin.length === 3
   && [0, 1, 2].every(i => Number.isFinite(p.origin[i]))
   && Array.isArray(p.normal) && p.normal.length === 3 && p.normal[0] === 0 && p.normal[1] === 0 && p.normal[2] === 1

@@ -10,11 +10,11 @@ import { edgeAngle } from './terms';
 import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { endpointPerpendicular, endpointPerpendicularMet, endpointRuleProblem, hasEndpointMarker } from './endpointPerpendicular';
+import { isFiniteNum as num } from '../util/guards';
 
 type Params = Readonly<Record<string, number>>;
 type Obj = Record<string, unknown>;
 const record = (x: unknown): x is Obj => !!x && typeof x === 'object' && !Array.isArray(x);
-const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const point = (x: unknown, n = 2): x is number[] => Array.isArray(x) && x.length === n && x.every(num);
 const equal = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;

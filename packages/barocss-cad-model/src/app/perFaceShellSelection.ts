@@ -5,6 +5,7 @@ import type { Sig } from '../engine/references';
 import { refusal } from '../engine/refusal';
 import { perFaceWallKey, perFaceWallLabel } from '../engine/shellWalls';
 import type { Ctx, Values } from './commands';
+import { stripSeamSuffix as stripSeam } from '../util/ids';
 
 export interface PerFaceWallField {
   readonly name: string;
@@ -20,7 +21,6 @@ export interface PerFaceShellSelection {
   readonly hasConcaveCorner: boolean;
 }
 
-const stripSeam = (name: string): string => name.replace(/#\d+$/, '');
 
 function meshHasConcavePlanarCorner(mesh: DisplayMesh): boolean {
   for (const edge of mesh.edges) {

@@ -6,6 +6,7 @@ import { withNode } from '../doc/graph';
 import type { FrameAnchor, FrameCorners, FrameNotch, MemberSection, ModelNode } from '../doc/types';
 import type { Command, Ctx, Field, Values } from './commands';
 import { refusal } from '../engine/refusal';
+import { r6 as round6 } from '../util/round';
 
 const ok = { ok: true as const };
 const KINDS = [{ value: 'rect-tube', label: 'Rectangular tube' }, { value: 'round-tube', label: 'Round tube' }, { value: 'angle', label: 'Angle' }, { value: 'channel', label: 'Channel' }, { value: 'i-beam', label: 'I/H beam' }, { value: 'tslot', label: 'T-slot (20 class)' }];
@@ -122,7 +123,6 @@ export function edgesSkeleton(ctx: Ctx): { points: P3[]; segments: [number, numb
   for (const e of edges) segments.push([pointIndex(points, e.a), pointIndex(points, e.b)]);
   return { points, segments };
 }
-const round6 = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
 function pointIndex(points: P3[], p: readonly number[]): number {
   const q = p.map(round6) as P3, k = points.findIndex(r => Math.hypot(r[0] - q[0], r[1] - q[1], r[2] - q[2]) <= 1e-6);
   if (k >= 0) return k;

@@ -10,7 +10,7 @@ import { PARAMETER_NAME, parameterUses, withParameters } from '../engine/paramet
 import { BRIEF_FIELDS, type Brief } from '../engine/schema/brief';
 import type { Predicate, Requirement } from '../engine/schema/spec';
 import { digestOf } from '../util/digest';
-import { isObj, isVec3 } from '../util/guards';
+import { isObj, isVec3, isFiniteNum as finite } from '../util/guards';
 import { readInterfaces, type Interfaces } from './interfaces';
 
 interface TaskIdentity { readonly projectId: string; readonly documentId: string }
@@ -94,7 +94,6 @@ const admitted = new WeakSet<object>();
 export const isTaskPlan = (value: unknown): value is TaskPlan => isObj(value) && admitted.has(value);
 const error = (code: string, message: string): TaskPlanError => ({ error: { code, message } });
 const name = (v: unknown): v is string => typeof v === 'string' && v.length <= 128 && !!v.trim() && v === v.trim();
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const positive = (v: unknown): v is number => finite(v) && v > 0;
 export function readRectangleFootprint(value: unknown): RectangleFootprint | undefined {
   if (!isObj(value) || !only(value, ['widthMm', 'depthMm']) || Object.keys(value).length !== 2

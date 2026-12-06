@@ -3,6 +3,7 @@ import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { Vec3 } from '../engine/mesh';
 import { printability, type PrintabilityReport, type PrintRule } from './rules';
+import { r3Signed as r3 } from '../util/round';
 
 export type DfmPinCategory =
   | 'thin-wall'
@@ -76,7 +77,6 @@ export interface DfmFixPreviewDiff {
   readonly newlyAffectedEntities?: readonly string[];
 }
 
-const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
 
 function categoryOf(ruleId: string): DfmPinCategory {
   if (ruleId === 'wall' || ruleId === 'wall-rec' || ruleId === 'wall-material' || ruleId === 'wall-uniform') return 'thin-wall';

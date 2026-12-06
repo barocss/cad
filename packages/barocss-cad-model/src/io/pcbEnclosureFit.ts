@@ -44,6 +44,7 @@ import {
   type PcbStepManifest,
   type StepOccurrenceDetail,
 } from './pcbStepCheck';
+import { isObj as isRecord, isFiniteNum } from '../util/guards';
 
 export type PcbFitCheckStatus = 'pass' | 'fail' | 'untested';
 export type ConnectorInsertionAxis = '+Y' | '-Y' | '+X' | '-X';
@@ -268,10 +269,6 @@ export interface PcbEnclosureFitReport {
   };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
-const isFiniteNum = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v);
 
 function readVec2(v: unknown, label: string): [number, number] {
   if (!Array.isArray(v) || v.length !== 2 || !isFiniteNum(v[0]) || !isFiniteNum(v[1])) {

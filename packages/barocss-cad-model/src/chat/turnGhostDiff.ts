@@ -3,6 +3,7 @@
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { DEG, matMul, rotationMatrix, type Mat3 } from '../util/rotation';
+import { r3Signed as r3 } from '../util/round';
 
 export const MAX_TURN_CHECKPOINTS = 25;
 const POSE_TRANSLATION_EPS_MM = 1e-6;
@@ -104,10 +105,6 @@ export interface RollbackTurnResult {
   readonly ledger: TurnCheckpointLedger;
 }
 
-const r3 = (v: number) => {
-  const n = Math.round(v * 1e3) / 1e3;
-  return Object.is(n, -0) ? 0 : n;
-};
 const totalVol = (bodies: readonly BodyResult[]) => bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
 
 function transpose3(m: Mat3): Mat3 {

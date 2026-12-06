@@ -1,8 +1,8 @@
 import { featureId } from '../doc/ids';
 import type { ModelNode } from '../doc/types';
+import { isFiniteNum as finite } from '../util/guards';
 
 type Nodes = readonly ModelNode[];
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const only = (value: object, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
 
 /** A terminal, unlinked cardinal axis in an independent plain XY rectangular profile. */

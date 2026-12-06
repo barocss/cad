@@ -6,12 +6,9 @@ import {
   evaluateDocMotionClearance,
   evaluateDocStability,
 } from '../../analysis/engineeringPhysics';
-import { isObj } from '../../util/guards';
+import { isObj, isFiniteNum as isFiniteNumber } from '../../util/guards';
 import { type ChatState, type Evaluate, type PartHandler, type ToolOutcome, fail, json } from '../toolKit';
 
-function isFiniteNumber(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v);
-}
 
 function isVec3Tuple(v: unknown): v is [number, number, number] {
   return Array.isArray(v) && v.length === 3 && v.every(isFiniteNumber);

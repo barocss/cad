@@ -1,4 +1,5 @@
 import { NODE_EXTRA_FIELDS, type BodyRef, type Dim, type ModelNode, type StudioDoc } from '../doc/types';
+import { isObj as isRecord } from '../util/guards';
 
 export const SHELL_CORNER_KIND = 'shell-corner' as const;
 export const SHELL_CORNER_VERSION = 1 as const;
@@ -53,8 +54,6 @@ function shellCornerFields(): ReadonlySet<string> {
   return cachedShellCornerFields;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const isPositiveFinite = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;

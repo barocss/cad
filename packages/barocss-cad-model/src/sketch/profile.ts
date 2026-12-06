@@ -7,6 +7,7 @@ import type { SketchLinearPattern } from './linearPattern';
 import { rectilinearConflict } from './conflict';
 import type { FixedTriangleSeed } from './fixedTriangleLength';
 import { endpointPerpendicular, endpointRuleProblem } from './endpointPerpendicular';
+import { r6 as snap } from '../util/round';
 
 export type P2 = [number, number];
 export type LoopSegment =
@@ -16,7 +17,6 @@ export type LoopSegment =
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
 const cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0];
 /** v on the 1e-6 mm grid (never −0). */
-const snap = (v: number) => Math.round(v * 1e6) / 1e6 || 0;
 
 /** Bulge of the arc from a to b that passes through p; 0 when p is (nearly) on the chord line. */
 export function bulgeThrough(a: P2, b: P2, p: P2): number {

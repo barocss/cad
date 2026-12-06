@@ -6,3 +6,6 @@ export function nextFreeId(prefix: string, taken: { has(id: string): boolean }, 
   while (taken.has(`${prefix}${n}`)) n++;
   return `${prefix}${n}`;
 }
+
+/** Strip a trailing seam-split suffix (`#1`, `#2`, …) from a face or edge name. */
+export const stripSeamSuffix = (name: string): string => name.replace(/#\d+$/, '');

@@ -1,7 +1,6 @@
 import type { LoopSegment, RegionLengths } from '../../doc/types';
+import { isObj as isRecord } from '../../util/guards';
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value);
 
 /** A recipe must describe the same literal native sides and already satisfy its constraints. */
 export function matchesRegionLengths(value: unknown, loop: readonly LoopSegment[], sides: readonly string[]): value is RegionLengths {

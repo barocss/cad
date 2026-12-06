@@ -1,8 +1,8 @@
 import { problem, type Problem } from '../engine/refusal';
 import { checkDrawingScope } from './scope';
 import { readDrawing } from './types';
+import { isObj as record } from '../util/guards';
 
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const edgeRef = (value: unknown) => record(value) && typeof value.edge === 'string' && !!value.edge
   && Array.isArray(value.near) && value.near.length === 3 && value.near.every(value => typeof value === 'number' && Number.isFinite(value));
 

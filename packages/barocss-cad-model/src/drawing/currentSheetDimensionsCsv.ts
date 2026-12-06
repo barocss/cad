@@ -5,6 +5,7 @@ import { dimensionLine } from './sheet';
 import { forSheet, sheetCount } from './sheets';
 import { presetFor } from './standard';
 import type { DrawingSettings, Tolerance } from './types';
+import { isFiniteNum as finite } from '../util/guards';
 
 export interface CurrentSheetDimensionsCsvInput {
   resolved: readonly Resolved[];
@@ -14,7 +15,6 @@ export interface CurrentSheetDimensionsCsvInput {
   sheetNumber: number;
 }
 export type CurrentSheetDimensionsCsvResult = { ok: true; csv: string; rowCount: number } | { ok: false; error: string };
-const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const fail = (error: string): CurrentSheetDimensionsCsvResult => ({ ok: false, error });
 function toleranceValid(t: Tolerance): boolean {
   if (!t || typeof t !== 'object' || Array.isArray(t)) return false;

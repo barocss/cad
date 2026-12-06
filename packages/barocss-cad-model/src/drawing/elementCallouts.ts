@@ -10,6 +10,7 @@ import { inView } from './dimensions';
 import { toSheet, type SheetLayout } from './views';
 import type { LengthFormat } from './standard';
 import type { DrawingNote, DrawingSettings, DrawingViews, ViewId, XY } from './types';
+import { stripSeamSuffix as faceOf } from '../util/ids';
 /** An element and its node (the evaluated bodies', or `partElements`'). */
 export interface PartElement { node: number; id: string; element: BodyElement }
 /** The bodies' elements (the studio's: evaluated off the main thread already). */
@@ -19,7 +20,6 @@ const plain: LengthFormat = (x, places = 3) => `${+x.toFixed(places)}`;
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
 const cited = (row: ElementRow | undefined) => row ? (row.source ? ` (${row.source})` : row.estimate ? ' (est.)' : '') : ' (est.)';
 /** A face's name as the studio shows it: no piece number (`#1`). */
-const faceOf = (name: string) => name.replace(/#\d+$/, '');
 interface Rule { test: (face: string) => boolean; diameter: number; text: (f: LengthFormat) => string }
 
 /** The part's elements evaluated here (the chat's and the servers' drawings; the studio passes its bodies'). */

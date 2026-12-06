@@ -3,6 +3,7 @@ import {
   measureBrepEdgeContinuity, type Brep, type BrepFace, type Point,
 } from '@barocss/cad';
 import { cross, dot, len, sub } from '../engine/vec3';
+import { stripSeamSuffix as baseName } from '../util/ids';
 
 interface Section { readonly radial: number; readonly axial: number }
 export interface PairedDuctIntersectionDimensions {
@@ -15,7 +16,6 @@ interface Bounds extends Section { interval: readonly number[]; names?: Readonly
 const tolerance = CadNumericPolicy.linearTolerance;
 const angularTolerance = CadNumericPolicy.relativeComparison * 180 / Math.PI;
 const near = (a: number, b: number) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
-const baseName = (name: string) => name.replace(/#\d+$/, '');
 
 function sections(dimensions: PairedDuctIntersectionDimensions): Bounds[] | undefined {
   const { pathRadius: radius, exterior, cavities } = dimensions;

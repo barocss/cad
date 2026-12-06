@@ -1,18 +1,16 @@
 // DR-6b first slice: face datum features. Saved edge references retain their existing metadata and diagnostics.
 import { problem, type Problem } from '../engine/refusal';
-import { isVec3 } from '../util/guards';
+import { isVec3, isObj as record, isFiniteNum as finite } from '../util/guards';
 import type { DrawingDatum, DrawingFace, DrawingFaceRef, EdgeRef, ViewId, XY } from '../doc/drawingTypes';
 import type { Vec3 } from '../doc/refTypes';
 import type { DrawingViews } from './types';
 
 export type { DrawingFace, DrawingFaceRef };
 
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const label = (x: unknown): x is string => typeof x === 'string' && !!x.trim() && x.length <= 512;
 const letter = (x: unknown): x is string => typeof x === 'string' && /^[A-HJ-NPR-Z]$/.test(x);
 const view = (x: unknown): x is ViewId => typeof x === 'string' && ['front', 'top', 'right', 'iso'].includes(x);
 const xy = (x: unknown): x is XY => Array.isArray(x) && x.length === 2 && x.every(v => typeof v === 'number' && Number.isFinite(v));
-const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 /** Authored tuples must contain every coordinate; keep the legacy saved-reader checks separate. */
 function authoredTuple(x: unknown, size: number): boolean {
   if (!Array.isArray(x) || x.length !== size) return false;

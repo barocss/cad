@@ -3,8 +3,8 @@ import { fillFeaturePatternSpec, type FillFeaturePatternRegion } from '@barocss/
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode, type StudioDoc } from '../doc/types';
 import { featurePatternTargetProblem, rectangularFeaturePatternSourceProblem } from '../doc/validate';
 import { refusal } from './refusal';
+import { isObj as record } from '../util/guards';
 
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const fail = (message: string): never => { throw refusal('VALUE', `Fill cut pattern: ${message}`); };
 type DataFields = Record<string, PropertyDescriptor>;
 function dataFields(value: unknown, what: string): DataFields {

@@ -1,7 +1,7 @@
 import { problem, type Problem } from '../engine/refusal';
 import { noteTargetValid } from './noteTargets';
 import { checkDrawingScope } from './scope';
-const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
+import { isObj as record } from '../util/guards';
 const xy=(x:unknown)=>Array.isArray(x)&&x.length===2&&[0,1].every(k=>Object.hasOwn(x,k)&&typeof x[k]==='number'&&Number.isFinite(x[k]));
 /** Inspect raw new fields before the legacy reader can discard a note or its leader. No source auto-repair. */
 export function checkSavedNoteTargets(raw: unknown): Problem[] {

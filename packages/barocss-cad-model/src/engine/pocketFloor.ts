@@ -3,11 +3,10 @@ import { dimNumber, type BodyRef, type DocPlane, type SketchNode, type StudioDoc
 import { featureId } from '../doc/ids';
 
 import type { PocketFloorBinding } from '../doc/refTypes';
+import { isObj as record, isXY as pair } from '../util/guards';
 export type { PocketFloorBinding } from '../doc/refTypes';
 
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= CadNumericPolicy.coordinateAbs;
-const pair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && finite(v[0]) && finite(v[1]);
 const ref = (v: unknown): v is BodyRef => record(v) && Object.keys(v).length === 2 && v.side === 'solid'
   && typeof v.node === 'number' && Number.isInteger(v.node) && v.node >= 0;
 const isXY = (plane: unknown): plane is DocPlane => record(plane)

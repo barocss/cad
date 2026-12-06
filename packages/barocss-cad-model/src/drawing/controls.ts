@@ -4,6 +4,7 @@ import type { Mark } from './sheet';
 import { STANDARDS, type DrawingStandard } from './standard';
 import { CHARACTERISTICS, type AroundModifier, type Characteristic, type DrawingFrame, type DrawingFrameComposite, type DrawingSettings, type MaterialModifier, type XY } from '../doc/drawingTypes';
 import { isDimView } from './viewIds';
+import { isObj as record } from '../util/guards';
 
 export { CHARACTERISTICS };
 export type { AroundModifier, Characteristic, DrawingFrame, DrawingFrameComposite, MaterialModifier };
@@ -26,7 +27,6 @@ export function ambiguousFrameMessage(frame: Extract<DrawingFrame, { dim: string
 export const fmtTol = (v: number): string => String(Number(v.toFixed(4)));
 /** The zone sign before a row's value: SØ for a spherical zone, Ø for a diameter zone (position's default), else none. */
 export const zonePrefix = (f: { characteristic: Characteristic; sphere?: boolean }, row: { diameter?: boolean }): string => f.sphere ? 'SØ' : (row.diameter ?? f.characteristic === 'position') ? 'Ø' : '';
-const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const label = (x: unknown): x is string => typeof x === 'string' && !!x.trim() && x.length <= 120;
 const material = (x: unknown): x is MaterialModifier => x === 'maximum' || x === 'least';
 const keys = ['id', 'dim', 'view', 'place', 'characteristic', 'value', 'datums', 'diameter', 'material', 'datumModifiers', 'projected', 'freeState', 'tangentPlane', 'composite', 'stacked', 'sphere', 'statistical', 'unequal', 'around'];

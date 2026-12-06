@@ -7,6 +7,7 @@ import { profileOf } from '../loops';
 import { arcOf, type P2 } from '../profile';
 import { loopShape } from '../reopen';
 import { planRoundedRectangleInset, roundedInsetMinimumSpan } from './roundedRectangleInset';
+import { isObj as record } from '../../util/guards';
 
 const recipeKind = 'rounded-rectangle-inset';
 const envelopeKeys = STUDIO_DOC_FIELDS;
@@ -15,8 +16,6 @@ const sourceKeys = ['kind', 'profile', 'segments', 'sideTags', 'id', 'plane', 'o
 const roundOutlineKeys = ['points', 'bulges', 'radii', 'tangents', 'hv'];
 const extrudeKeys = ['kind', 'sketch', 'height', 'from', 'draft', ...NODE_EXTRA_FIELDS];
 const tolerance = CadNumericPolicy.linearTolerance;
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 const only = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const featureId = (value: unknown): value is string => typeof value === 'string' && /^n(?:0|[1-9]\d*)$/.test(value)
   && Number.isSafeInteger(Number(value.slice(1))) && Number(value.slice(1)) < Number.MAX_SAFE_INTEGER;

@@ -5,9 +5,9 @@ import type { ModelNode, StudioDoc } from '../doc/types';
 import { linearSpanPatternInput } from '../engine/linearSpanPattern';
 import { featureId } from '../doc/ids';
 import { isDefaultPlane } from '../sketch/plane';
+import { isFiniteNum as finite, isXY as pair } from '../util/guards';
 
 type Result = { nodes: ModelNode[] } | { error: FriendlyError };
-const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const numericPair = (value: readonly [unknown, unknown]): value is readonly [number, number] =>
   finite(value[0]) && finite(value[1]);
 
@@ -19,7 +19,6 @@ const same = (a: unknown, b: unknown): boolean => {
   return ak.length === bk.length && ak.every(key => Object.hasOwn(b, key)
     && same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 };
-const pair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && finite(v[0]) && finite(v[1]);
 
 export function changesFixedSpanCountAndLength(before: ModelNode | undefined, after: ModelNode | undefined): boolean {
   return before?.kind === 'linear-span-pattern' && after?.kind === 'linear-span-pattern'

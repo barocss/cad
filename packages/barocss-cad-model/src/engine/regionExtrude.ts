@@ -4,9 +4,9 @@ import { xyPlane } from '../sketch/plane';
 import { resolveSketchDims } from '../sketch/reopen';
 import { NODE_EXTRA_FIELDS, type ModelNode, type RegionExtrudeNode, type SketchNode } from '../doc/types';
 import { refusal } from './refusal';
+import { isObj as record } from '../util/guards';
 
 const recipeFields = new Set(['kind', 'sketch', 'sourceFeature', 'plane', 'boundary', 'height']);
-const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const xyz = (p: unknown): p is [number, number, number] =>
   Array.isArray(p) && p.length === 3 && p.every(v => typeof v === 'number' && Number.isFinite(v));
 const frame = (p: unknown): p is RegionExtrudeNode['plane'] =>

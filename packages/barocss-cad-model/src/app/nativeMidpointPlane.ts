@@ -6,6 +6,7 @@ import { bodyKeyFor, featureId } from '../doc/ids';
 import { refusal } from '../engine/refusal';
 import { cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { yAxisOf, type SketchPlane } from '../sketch/plane';
+import { stripSeamSuffix as baseName } from '../util/ids';
 
 export type NativeMidpointFace = { id: string; name: string };
 
@@ -18,7 +19,6 @@ const maxFaces = 48, maxBoundary = 192;
 const unsupported = (message: string) => refusal('VALUE', message);
 const abs = (n: bigint) => n < 0n ? -n : n;
 const zero = (n: number) => n === 0 ? 0 : n;
-const baseName = (name: string) => name.replace(/#\d+$/, '');
 const inRange = (point: Vec3) => point.length === 3
   && point.every(value => Number.isFinite(value) && Math.abs(value) <= CadNumericPolicy.coordinateAbs);
 

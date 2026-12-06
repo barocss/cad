@@ -19,8 +19,8 @@ import { NODE_EXTRA_FIELDS, resolveDim } from '../doc/types';
 import { modelOf } from './directModel';
 import { refusal } from './refusal';
 import { cross, unit, type Vec3 } from './vec3';
+import { isObj as isRecord } from '../util/guards';
 
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const MAX_COPIES = 64;
 const LENGTH_LIMIT = 10000;
 

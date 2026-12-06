@@ -15,8 +15,8 @@ import { editSections } from '../frames/sections';
 import { isSectionTable, sectionTableRows } from '../frames/sectionTables';
 import { authorizeRows, ROW_KINDS, rowEntries, rowKey, validRowSupplies, type RowKind, type SuppliedRowDoc } from '../engine/rowSources';
 import { personRowFile, ROWS_NOT_FROM_PERSON, type PersonRowFiles, type RowFileSource } from '../engine/rowFiles';
+import { isObj as object } from '../util/guards';
 
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 /** The file's rows replace the same ids in place and the rest are appended; the unnamed rows keep their objects. */
 function mergeById<T extends { id: string }>(was: readonly T[] | undefined, incoming: readonly T[]): T[] {

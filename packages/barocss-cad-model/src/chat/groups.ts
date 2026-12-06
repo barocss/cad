@@ -1,3 +1,4 @@
+import { isObj as isRecord } from '../util/guards';
 // The consolidated tool set (A5.3, O11; contract `barocss-cad-tools-v2`): 13 tools, each an `action` beside the
 // arguments of the handler it stands for. A call is the handler's call: the same gates, results and refusals. Since
 // O105 (the owner, 2026-10-21) this is the only list a model reads, and MCP calls only these names; the handlers keep
@@ -165,7 +166,6 @@ export function v2Call(name: string, input: unknown): [string, Record<string, un
 /** A handler's name with an underscore, not already an action's (`assembly.add_part`). */
 const HANDLER_WORD = /(?<![.\w])[a-z]+(?:_[a-z]+)+\b/g;
 const actionOf = (w: string) => V2_OF.get(w) ?? w;
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Where the handlers' texts write a one-word handler as a tool (propose; the rest only as English words). */
 const ONE_WORD: readonly [string, string][] = [['(propose)', '(proposals.propose)'], ['with propose,', 'with proposals.propose,']];
 /** Text as a v2 caller reads it (O105b): each handler named as its action (`get_part_summary` → `query.summary`). */

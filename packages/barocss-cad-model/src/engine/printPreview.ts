@@ -1,6 +1,6 @@
 // Saved display controls only. Validation never fills defaults or creates print.direction.
 import { problem, type Problem } from './refusal';
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+import { isObj as record } from '../util/guards';
 
 /** A refusal for invalid saved controls: none, or its one problem; undefined means absent. No values are changed. */
 export function checkPrintPreview(value: unknown, where = 'printPreview'): Problem[] {
