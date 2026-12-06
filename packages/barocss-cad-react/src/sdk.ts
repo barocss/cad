@@ -6,6 +6,7 @@ export {
   useCadSelection,
 } from './sdk-hooks.js';
 export type {
+  CadDocumentEvaluator,
   UseCadDocumentOptions,
   UseCadDocumentResult,
   CadSelectionKind,
@@ -36,6 +37,12 @@ export type {
   ViewerFactory,
   CadViewportProps,
 } from './sdk-viewport.js';
+export {
+  CadErrorBoundary,
+} from './sdk-error-boundary.js';
+export type {
+  CadErrorBoundaryProps,
+} from './sdk-error-boundary.js';
 export type {
   ProjectionItem,
   ViewId,

@@ -134,7 +134,7 @@ function toError(cause: unknown): Error {
  * Embeds `@barocss/viewer` in a React application with automatic host creation,
  * container resize tracking, display-mesh updates, and cleanup on unmount.
  */
-export function CadViewport({
+export const CadViewport = React.memo(function CadViewport({
   snapshot,
   meshes,
   tessellationOptions,
@@ -336,4 +336,4 @@ export function CadViewport({
       />
     </div>
   );
-}
+});
