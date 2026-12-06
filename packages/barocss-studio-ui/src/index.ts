@@ -20,3 +20,4 @@ export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '.
 export { ToggleGroup, ToggleGroupItem, toggleVariants } from './toggle-group';
 export { ToolIconButton, toolButtonVariants } from './tool-button';
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from './tooltip';
+export { UnitInput, type UnitInputProps } from './unit-input';

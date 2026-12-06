@@ -48,6 +48,13 @@ export {
   type EngineMassPatch,
 } from './port';
 export {
+  createCadPartEvaluator,
+  type CadPartEvaluatorController,
+  type CadPartEvaluatorFn,
+  type CadPartEvaluatorOptions,
+  type CadPartEvaluatorStats,
+} from './partEvaluator';
+export {
   VariantWorkerPool,
   appendVariantHistory,
   applyCandidateToDoc,
