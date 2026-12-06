@@ -711,3 +711,193 @@ fn fs_technical_section(in: TechnicalFragmentInput) -> @location(0) vec4<f32> {
     wgsl,
   };
 }
+
+// --- Phase 2 (#1559): Studio Gooch surface shader, Stencil Section Cap & Compute Silhouette/Crease Extraction ---
+
+/** Ready-to-use `SurfaceShader` expression for real-time WebGPU Gooch warm-cool technical shading in CAD Studio. */
+export const TECHNICAL_GOOCH_SURFACE_SHADER = {
+  expression: `mix(vec3f(0.18, 0.30, 0.56), vec3f(0.86, 0.78, 0.58), clamp(dot(normalize(normal), normalize(vec3f(0.45, 0.65, 0.61))) * 0.5 + 0.5, 0.0, 1.0)) * (0.72 + 0.28 * pow(abs(dot(normalize(normal), normalize(frame.eye.xyz - world))), 0.6))`,
+} as const;
+
+/**
+ * Two-pass stencil section cap WGSL:
+ * - Pass 1 (`vs_stencil_cap`): renders clipped geometry with `front.passOp = decrement-wrap`, `back.passOp = increment-wrap`.
+ * - Pass 2 (`vs_cap_quad` / `fs_cap_quad`): renders fullscreen quad where `stencil != 0`, reconstructing plane world coordinates
+ *   and applying `fwidth`-antialiased ISO 128 diagonal cross-section hatching.
+ */
+export const stencilSectionCapWGSL = /* wgsl */ `
+struct CapUniforms {
+  viewProj: mat4x4f,
+  invViewProj: mat4x4f,
+  plane: vec4f,       // xyz=unit normal, w=offset
+  capColor: vec4f,    // rgb=fill, a=opacity
+  lineColor: vec4f,   // rgb=hatch line, a=spacingMM
+}
+@group(0) @binding(0) var<uniform> uCap: CapUniforms;
+
+@vertex fn vs_stencil_cap(@location(0) position: vec3f) -> @builtin(position) vec4f {
+  return uCap.viewProj * vec4f(position, 1.0);
+}
+
+struct QuadOut {
+  @builtin(position) clip: vec4f,
+  @location(0) ndc: vec2f,
+}
+@vertex fn vs_cap_quad(@builtin(vertex_index) vid: u32) -> QuadOut {
+  var pos = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  let p = pos[vid];
+  return QuadOut(vec4f(p, 0.0, 1.0), p);
+}
+
+fn capPlaneBasis(n: vec3f) -> mat2x3<f32> {
+  let refV = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.7);
+  let t = normalize(cross(n, refV));
+  let b = cross(n, t);
+  return mat2x3<f32>(t, b);
+}
+
+@fragment fn fs_cap_quad(in: QuadOut) -> @location(0) vec4f {
+  let nearH = uCap.invViewProj * vec4f(in.ndc, 0.0, 1.0);
+  let farH = uCap.invViewProj * vec4f(in.ndc, 1.0, 1.0);
+  let o = nearH.xyz / nearH.w;
+  let d = normalize(farH.xyz / farH.w - o);
+  let denom = dot(d, uCap.plane.xyz);
+  if (abs(denom) < 1e-6) { discard; }
+  let t = (uCap.plane.w - dot(o, uCap.plane.xyz)) / denom;
+  let world = o + d * t;
+  let basis = capPlaneBasis(normalize(uCap.plane.xyz));
+  let u = dot(world, basis[0]);
+  let v = dot(world, basis[1]);
+  let spacing = max(uCap.lineColor.a, 0.5);
+  let coord = (u + v) * 0.70710678 / spacing;
+  let fw = max(fwidth(coord), 1e-4);
+  let dist = abs(fract(coord) - 0.5);
+  let lineMask = 1.0 - smoothstep(0.14 - fw, 0.14 + fw, dist);
+  let col = mix(uCap.capColor.rgb, uCap.lineColor.rgb, lineMask);
+  return vec4f(col, uCap.capColor.a);
+}
+`;
+
+/**
+ * Compute-shader silhouette & sharp crease edge extractor (`@workgroup_size(64)`).
+ * Classifies each manifold edge into silhouette (`(nA·v)*(nB·v) <= 0`) or crease (`dot(nA,nB) < cosAngle`)
+ * and appends accepted segments atomically to an indirect line-draw buffer.
+ */
+export const extractSilhouetteCreaseWGSL = /* wgsl */ `
+struct EdgeRecord {
+  p0: vec4f, // xyz=start, w=partId
+  p1: vec4f, // xyz=end, w=flags
+  nA: vec4f, // xyz=face A normal
+  nB: vec4f, // xyz=face B normal
+}
+struct ExtractedEdge {
+  p0: vec4f,
+  p1: vec4f, // w=edgeKind (1=silhouette, 2=crease)
+}
+struct ExtractUniforms {
+  eye: vec4f,      // xyz=camera eye, w=isPerspective
+  forward: vec4f,  // xyz=view forward, w=cosCreaseAngle
+  counts: vec4u,   // x=edgeCount
+}
+struct DrawIndirect {
+  vertexCount: u32,
+  instanceCount: atomic<u32>,
+  firstVertex: u32,
+  firstInstance: u32,
+}
+@group(0) @binding(0) var<storage, read> edgesIn: array<EdgeRecord>;
+@group(0) @binding(1) var<storage, read_write> edgesOut: array<ExtractedEdge>;
+@group(0) @binding(2) var<storage, read_write> drawIndirect: DrawIndirect;
+@group(0) @binding(3) var<uniform> uExt: ExtractUniforms;
+
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let idx = id.x;
+  if (idx >= uExt.counts.x) { return; }
+  let e = edgesIn[idx];
+  let mid = 0.5 * (e.p0.xyz + e.p1.xyz);
+  let viewDir = select(-uExt.forward.xyz, normalize(uExt.eye.xyz - mid), uExt.eye.w > 0.5);
+  let fA = dot(e.nA.xyz, viewDir);
+  let fB = dot(e.nB.xyz, viewDir);
+  let isSil = (fA * fB) <= 0.0;
+  let isCrease = dot(e.nA.xyz, e.nB.xyz) < uExt.forward.w;
+  if (isSil || isCrease) {
+    let slot = atomicAdd(&drawIndirect.instanceCount, 1u);
+    let kind = select(2.0, 1.0, isSil);
+    edgesOut[slot] = ExtractedEdge(vec4f(e.p0.xyz, e.p0.w), vec4f(e.p1.xyz, kind));
+  }
+}
+`;
+
+export interface TechnicalEdgeAdjacency {
+  readonly p0: Vec3Tuple;
+  readonly p1: Vec3Tuple;
+  readonly nA: Vec3Tuple;
+  readonly nB: Vec3Tuple;
+  readonly partId?: number;
+}
+
+export interface ExtractedTechnicalEdge {
+  readonly p0: Vec3Tuple;
+  readonly p1: Vec3Tuple;
+  readonly kind: 'silhouette' | 'crease';
+  readonly partId: number;
+}
+
+/** CPU reference implementation of `extractSilhouetteCreaseWGSL` for deterministic tests & benchmarks. */
+export function extractSilhouetteCreaseEdges(
+  edges: readonly TechnicalEdgeAdjacency[],
+  eyePos: Vec3Tuple,
+  creaseAngleDeg = 30,
+): ExtractedTechnicalEdge[] {
+  const cosCrease = Math.cos((creaseAngleDeg * Math.PI) / 180);
+  const out: ExtractedTechnicalEdge[] = [];
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const mx = 0.5 * (e.p0[0] + e.p1[0]);
+    const my = 0.5 * (e.p0[1] + e.p1[1]);
+    const mz = 0.5 * (e.p0[2] + e.p1[2]);
+    const vx = eyePos[0] - mx, vy = eyePos[1] - my, vz = eyePos[2] - mz;
+    const vl = Math.hypot(vx, vy, vz) || 1;
+    const ux = vx / vl, uy = vy / vl, uz = vz / vl;
+    const fA = e.nA[0] * ux + e.nA[1] * uy + e.nA[2] * uz;
+    const fB = e.nB[0] * ux + e.nB[1] * uy + e.nB[2] * uz;
+    const isSil = fA * fB <= 0;
+    const isCrease = (e.nA[0] * e.nB[0] + e.nA[1] * e.nB[1] + e.nA[2] * e.nB[2]) < cosCrease;
+    if (isSil || isCrease) {
+      out.push({
+        p0: e.p0,
+        p1: e.p1,
+        kind: isSil ? 'silhouette' : 'crease',
+        partId: e.partId ?? 0,
+      });
+    }
+  }
+  return out;
+}
+
+/** Benchmarks silhouette/crease extraction across `partCount` parts (default 60 parts) for 60fps acceptance. */
+export function benchmarkTechnicalAssemblyExtraction(
+  partCount = 60,
+  edgesPerPart = 200,
+): { readonly partCount: number; readonly totalEdges: number; readonly extractedCount: number; readonly elapsedMs: number } {
+  const edges: TechnicalEdgeAdjacency[] = [];
+  for (let p = 0; p < partCount; p++) {
+    const ox = (p % 10) * 30, oy = Math.floor(p / 10) * 30;
+    for (let k = 0; k < edgesPerPart; k++) {
+      const a = (k / edgesPerPart) * Math.PI * 2;
+      const b = ((k + 1) / edgesPerPart) * Math.PI * 2;
+      const sharp = k % 5 === 0;
+      edges.push({
+        p0: [ox + Math.cos(a) * 10, oy + Math.sin(a) * 10, 0],
+        p1: [ox + Math.cos(b) * 10, oy + Math.sin(b) * 10, 10],
+        nA: [Math.cos(a), Math.sin(a), 0],
+        nB: sharp ? [0, 0, 1] : [Math.cos(b), Math.sin(b), 0],
+        partId: p,
+      });
+    }
+  }
+  const t0 = performance.now();
+  const extracted = extractSilhouetteCreaseEdges(edges, [150, -120, 180], 30);
+  const elapsedMs = performance.now() - t0;
+  return { partCount, totalEdges: edges.length, extractedCount: extracted.length, elapsedMs };
+}
