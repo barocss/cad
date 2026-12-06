@@ -34,6 +34,7 @@ import { withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
+import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentSectionViews } from './sectionViews';
 import { parsePcbFitBinding } from '../doc/pcbStepManifest';
 import { checkDocumentCanvases } from './canvases';
@@ -81,6 +82,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (previewProblem) return { error: previewProblem };
   const inspectionProblem = firstProblem(checkDocumentInspectionViews(o));
   if (inspectionProblem) return { error: inspectionProblem };
+  const namedSelectionProblem = firstProblem(checkDocumentNamedSelections(o));
+  if (namedSelectionProblem) return { error: namedSelectionProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
   if (o.pcbFitBinding !== undefined) {
