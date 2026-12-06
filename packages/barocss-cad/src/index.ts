@@ -1569,10 +1569,23 @@ export {
 
 export {
   synthesize321FixturePlan,
+  analyzeFixtureFormClosure6Dof,
+  planKeepOutSafeClamps,
+  synthesizeSoftJawPocket,
+  evaluateWorkholdingElasticDeflection,
+  runAerospaceHousingFixtureBenchmark,
   type FixVec3,
+  type FixVec2,
   type FixtureLocatorPin,
   type FixtureClampSpec,
   type WorkholdingPlanResult,
+  type CamKeepOutZoneAabb,
+  type FormClosure6DofResult,
+  type KeepOutClampPlanResult,
+  type SoftJawProfile,
+  type SoftJawSynthesisResult,
+  type WorkholdingDeflectionFieldResult,
+  type AerospaceWorkholdingBenchmarkResult,
 } from './analysis/workholding-fixture.js';
 
 export {
