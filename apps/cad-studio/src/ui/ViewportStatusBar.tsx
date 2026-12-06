@@ -1,4 +1,4 @@
-import { useMemo, type MutableRefObject } from 'react';
+import { memo, useMemo, type MutableRefObject } from 'react';
 import type { Selection } from '@barocss/cad-model/app/commands';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
@@ -64,7 +64,7 @@ export interface ViewportStatusBarProps {
 }
 
 /** Bottom-left viewport status bar showing live Quick Measurement above projection/body/timing readout. */
-export function ViewportStatusBar({
+export const ViewportStatusBar = memo(function ViewportStatusBar({
   ortho,
   busy,
   slow,
@@ -220,4 +220,4 @@ export function ViewportStatusBar({
       )}
     </div>
   );
-}
+});

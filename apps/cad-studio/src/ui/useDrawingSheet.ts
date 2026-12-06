@@ -37,17 +37,28 @@ export function useDrawingSheet(active: boolean, { engine, doc: sourceDoc, bodie
   /** 11 ④: the whole drawing's sections, cut whichever sheet is shown (a detail on this sheet may enlarge a section on another). Absent: this settings' own. */ allSections?: readonly DrawingSection[];
   drawingSetWantsBom?: boolean; sourceCurrent?: boolean;
 }) {
-  const scopeRead = (() => {
-    try { return { scope: drawingScopeOf(settings), error: null }; }
-    catch (cause) { return { scope: null, error: cause instanceof Error ? cause.message : String(cause) }; }
-  })();
+  const { scopeRead, scopeKey } = useMemo(() => {
+    try {
+      const read = { scope: drawingScopeOf(settings), error: null as string | null };
+      return { scopeRead: read, scopeKey: JSON.stringify([read.scope, read.error]) };
+    } catch (cause) {
+      const read = { scope: null as DrawingScope | null, error: cause instanceof Error ? cause.message : String(cause) };
+      return { scopeRead: read, scopeKey: JSON.stringify([read.scope, read.error]) };
+    }
+  }, [settings]);
   // This placeholder is only for disabled controls; an invalid persisted scope never reaches the engine.
   const scope: DrawingScope = scopeRead.scope ?? { kind: 'part' };
   // (Inactive, the document is not canonicalised on every render: nothing is built from it then.)
-  const scopeKey = JSON.stringify([scopeRead.scope, scopeRead.error]), sourceKey = active ? drawingModelKey(sourceDoc) : '';
-  let bodySettingsError: string | null = null;
-  try { assertDrawingBodySettings(readDrawing(sourceDoc.drawing)); assertDrawingBodySettings(settings); }
-  catch (cause) { bodySettingsError = cause instanceof Error ? cause.message : String(cause); }
+  const sourceKey = useMemo(() => (active ? drawingModelKey(sourceDoc) : ''), [active, sourceDoc]);
+  const bodySettingsError = useMemo(() => {
+    try {
+      assertDrawingBodySettings(readDrawing(sourceDoc.drawing));
+      assertDrawingBodySettings(settings);
+      return null;
+    } catch (cause) {
+      return cause instanceof Error ? cause.message : String(cause);
+    }
+  }, [sourceDoc.drawing, settings]);
   const scoped = useMemo(() => {
     try { if (bodySettingsError) throw new Error(bodySettingsError); return { doc: drawingDocument(sourceDoc, settings), authored: drawingSource(sourceDoc, settings), error: null }; }
     catch (cause) { return { doc: { ...sourceDoc, nodes: [], instances: [] } as StudioDoc, authored: null, error: cause instanceof Error ? cause.message : String(cause) }; }
@@ -80,8 +91,22 @@ export function useDrawingSheet(active: boolean, { engine, doc: sourceDoc, bodie
     return { owner: {}, doc: sourceDoc, ready, choices: ready ? drawingBodyChoices(sourceDoc, choiceBodies!) : [] };
   }, [active, sourceCurrent, scopeKey, choiceBodies, sourceDoc, engine, workerSession, modelInput]);
   const selectedBody = scope.kind === 'part' ? scope.body : undefined;
-  const sectionList = sectionsOf(settings), sectionKey = JSON.stringify(sectionList), cutList = sectionGeometryInputs(allSections ?? sectionList), cutKey = JSON.stringify(cutList), madeOnly = drawsMadeOnly(settings);
-  const projectionKey = JSON.stringify([workerSession, settings.orientation, !!settings.tangent, madeOnly, cutKey, selectedBody]);
+  const { sectionList, sectionKey, cutList, cutKey, madeOnly, projectionKey } = useMemo(() => {
+    const nextSectionList = sectionsOf(settings);
+    const nextSectionKey = JSON.stringify(nextSectionList);
+    const nextCutList = sectionGeometryInputs(allSections ?? nextSectionList);
+    const nextCutKey = JSON.stringify(nextCutList);
+    const nextMadeOnly = drawsMadeOnly(settings);
+    const nextProjectionKey = JSON.stringify([workerSession, settings.orientation, !!settings.tangent, nextMadeOnly, nextCutKey, selectedBody]);
+    return {
+      sectionList: nextSectionList,
+      sectionKey: nextSectionKey,
+      cutList: nextCutList,
+      cutKey: nextCutKey,
+      madeOnly: nextMadeOnly,
+      projectionKey: nextProjectionKey,
+    };
+  }, [settings, allSections, workerSession, selectedBody]);
   // The views as projected, with the front side they were projected for (R14.3b): only those of the drawing's side are used.
   const [projected, setProjected] = useState<{ views: DrawingViews; side: string; model: StudioDoc; inputKey: string; engine: EngineClient } | null>(null);
   const views = projected && projected.model === model && projected.engine === engine && projected.inputKey === projectionKey && projected.side === (settings.orientation ?? 'y-') ? projected.views : null;
@@ -162,17 +187,26 @@ export function useDrawingSheet(active: boolean, { engine, doc: sourceDoc, bodie
     return sourced.get(x.id) ?? (x.from === 'bom' && bom
       ? tableContent(x, { doc, bom }) : { error: 'its source was not run for this sheet' });
   }, [sourced, doc, bom, sourceDoc, projectionCurrent]);
-  const hasSheet = (bodies ?? []).some(b => b.flat && b.flat.bends.length);
-  const hasFrame = (bodies ?? []).some(b => b.cutPiece);
-  // (O144: machine elements' tables, offered when the part has such an element.)
-  const kinds = new Set((bodies ?? []).flatMap(b => b.element ? [b.element.kind] : [])), hasBought = (bodies ?? []).some(b => b.ref && doc.nodes[b.ref.node]?.bought === true);
+  const { hasSheet, hasFrame, kinds, hasBought } = useMemo(() => {
+    const list = bodies ?? [];
+    return {
+      hasSheet: list.some(b => b.flat && b.flat.bends.length),
+      hasFrame: list.some(b => b.cutPiece),
+      // (O144: machine elements' tables, offered when the part has such an element.)
+      kinds: new Set(list.flatMap(b => b.element ? [b.element.kind] : [])),
+      hasBought: list.some(b => b.ref && doc.nodes[b.ref.node]?.bought === true),
+    };
+  }, [bodies, doc.nodes]);
   // (FRd2, O119: the frame's weld joints for the symbols, when they are shown.)
   const weldJoints = useMemo(() => settings.weldSymbols && bodies ? weldList(doc, bodies).joints : undefined, [settings.weldSymbols, doc, bodies]);
   // (O177: the base part's bodies' face names, for the balloons of its own BOM lines — members, made bodies.)
   const bodyFaces = useMemo(() => settings.balloons && bodies ? bodyFacesOf(bodies) : undefined, [settings.balloons, bodies]);
   const bodyMassSources = useMemo(() => active && sourceCurrent && !scoped.error && bodies ? qualifiedCenterOfMassSources(doc, bodies, scope) : undefined, [active, sourceCurrent, scoped.error, doc, bodies, scopeKey]);
-  const svgSectionTextClearance = active && sourceCurrent && projectionCurrent && !scoped.error
-    && sectionTextClearanceScope(sourceDoc, doc, settings, bodies);
+  const svgSectionTextClearance = useMemo(
+    () => active && sourceCurrent && projectionCurrent && !scoped.error
+      && sectionTextClearanceScope(sourceDoc, doc, settings, bodies),
+    [active, sourceCurrent, projectionCurrent, scoped.error, sourceDoc, doc, settings, bodies],
+  );
   const sheet = useMemo(() => views && layout && buildSheet(views, layout, settings, { svgSectionTextClearance, title, date: today(), source, callout, threads, tableContent: tableContentOf, welds: weldJoints, bodyFaces, bodyMassSources, doc, ...(bom ? { bom } : {}) }, cuts), [views, layout, settings, title, cuts, callout, threads, tableContentOf, weldJoints, bodyFaces, bodyMassSources, doc, bom, svgSectionTextClearance]);
   const annotations = useMemo<ModelAnnotations | null>(() => active && wantAnnotations && sheet && layout && views ? modelAnnotations({ views, layout, settings, sheet, ...(weldJoints ? { welds: weldJoints } : {}) }) : null,
     [active, wantAnnotations, sheet, layout, views, settings, weldJoints]);
