@@ -55,3 +55,4 @@ export * from './app/unitProvenance';
 export * from './app/historyDisplayGroups';
 export * from './app/smoothScrewVariable';
 export * from './app/profileSimilarity';
+export * from './app/booleanContactQualification';

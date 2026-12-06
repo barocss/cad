@@ -1651,3 +1651,18 @@ export {
   type ProfileSimilarityQueryOptions,
   type ProfileSimilarityQueryResult,
 } from './analysis/profile-similarity.js';
+
+export {
+  VERIFIED_FOUR_SEED_LEDGER,
+  classifyBooleanRefusalDisposition,
+  countOpenMeshEdges,
+  computeBooleanQualificationFingerprint,
+  runBooleanContactQualificationSuite,
+  type BooleanRefusalRoute,
+  type BooleanRefusalDisposition,
+  type BooleanQualificationFingerprint,
+  type BooleanCommutativityCheckResult,
+  type BooleanRefusalControlResult,
+  type BooleanSeedAuditSummary,
+  type BooleanContactQualificationReport,
+} from './part/boolean-contact-qualification.js';
