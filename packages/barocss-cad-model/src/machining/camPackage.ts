@@ -12,9 +12,10 @@ import { camPreview, NOT_FOR_PRODUCTION, type DrillPoint, type PocketPass } from
 import { chooseStock } from './stock';
 import { DIRECTION_NAMES, DIRECTIONS } from './access';
 import { madeBodies } from '../engine/elements';
+import type { Vec3 } from '../doc/refTypes';
+import { dot } from '../engine/vec3';
 
 export const CAM_PACKAGE_VERSION = 'cam-package-v1';
-type Vec3 = [number, number, number];
 export type MoveKind = 'rapid' | 'feed' | 'plunge' | 'ramp' | 'retract';
 /** A move of the tool's tip, in its setup's machine frame (mm). */
 export interface Move { kind: MoveKind; a: Vec3; b: Vec3 }
@@ -47,7 +48,6 @@ export interface CamPackage {
 }
 
 const SAFE_ABOVE_MM = 5, RAMP_DEG = 3;
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** A setup's machine axes: x, y across, z its direction (the tool's axis, out of the material), right-handed. */
 function axesOf(n: readonly number[]): [Vec3, Vec3, Vec3] {
   const X = Math.abs(n[0]) < 0.9 ? [0, 1, 2].map(k => [1, 0, 0][k] - n[0] * n[k]) : [0, 1, 2].map(k => [0, 1, 0][k] - n[1] * n[k]), l = Math.hypot(X[0], X[1], X[2]);

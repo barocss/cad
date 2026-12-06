@@ -21,8 +21,9 @@ import { beadIdOf, beadRefusal } from '../engine/part';
 import type { TableContent } from '../doc/tableTypes';
 import type { BeadSharedComponent, BeadSharedSeam } from '@barocss/cad';
 import { beadAccounting, type BeadAccounting } from './beadAccounting';
+import type { Vec3 } from '../doc/refTypes';
+import { sub, dot } from '../engine/vec3';
 
-type Vec3 = [number, number, number];
 export type WeldKind = 'fillet' | 'butt';
 export interface WeldRecord { joint: string; kind?: WeldKind; size?: number; allRound?: boolean; /** Whether the end face's inner loop (a tube's bore) is welded too: the person's alone, never a default. */ inner?: boolean; notes?: string }
 export interface WeldJoint {
@@ -52,8 +53,6 @@ export interface WeldJoint {
 export interface WeldList { readonly joints: readonly WeldJoint[]; readonly totals: { readonly count: number; readonly seamLength: number; readonly beads?: BeadAccounting; /** Joints whose inner loop's weld is not said. */ readonly innerUnset: number }; readonly orphaned: readonly WeldRecord[]; readonly notes: readonly string[] }
 
 const PLANE = 1e-6, r6 = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
-const sub = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const perimeter = (loop: readonly Vec3[]) => { let t = 0; for (let i = 0; i < loop.length; i++) { const p = loop[i], q = loop[(i + 1) % loop.length]; t += Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]); } return t; };
 
 /** The joints of the part's frame members, with their welds (the document's records over the rule's). */

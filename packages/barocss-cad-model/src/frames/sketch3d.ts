@@ -8,6 +8,7 @@
 
 import type { Axis3, Constraint3D, V3 } from '../doc/renderTypes';
 import { refusal } from '../engine/refusal';
+import { sub, dot, cross } from '../engine/vec3';
 export type { Axis3, BoundConstraint3D, Constraint3D, V3, Value3D } from '../doc/renderTypes';
 
 export type Solve3DStatus = 'well' | 'under' | 'over' | 'conflict';
@@ -147,10 +148,7 @@ function rows(x: Float64Array, segments: readonly [number, number][], cs: readon
 }
 /** Point i of the flattened coordinates. */
 const at = (x: Float64Array, i: number): V3 => [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
-const sub = (a: readonly number[], b: readonly number[]): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const norm = (a: readonly number[]) => Math.hypot(a[0], a[1], a[2]) || 1e-300;
-const cross = (a: readonly number[], b: readonly number[]): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 /** [a]×'s entry (d, e): (a × q)_d = Σ_e [a]×(d, e) q_e. */
 const skew = (a: readonly number[], d: number, e: number) => d === e ? 0 : (d + 1) % 3 === e ? -a[(d + 2) % 3] : a[(d + 1) % 3];
 

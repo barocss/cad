@@ -27,6 +27,7 @@ import { isRefusal, refusal } from '../engine/refusal';
 
 
 import { REFERENCE_PREFIX, datumWorld, isReferenceName, readReferences } from '../engine/datumReferences';
+import { add, sub, dot, cross } from '../engine/vec3';
 export { REFERENCE_PREFIX, datumWorld, isReferenceName, readReferences };
 
 const nextId = (prefix: string, taken: readonly { id: string }[]) => nextFreeId(prefix, new Set(taken.map(x => x.id)));
@@ -63,12 +64,8 @@ export function placeReference(local: readonly BodyResult[], at: Placement): Bod
   return local.map(b => placeBody({ ...b, mesh: { ...b.mesh, positions: b.mesh.positions.slice(), normals: b.mesh.normals.slice(), edgeLines: b.mesh.edgeLines.slice() } }, matrixOf(at), at.position));
 }
 const turn = (m: readonly number[], v: readonly number[]): Vec3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
-const add = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 // ——— datums fitted to a face's vertices
-const sub = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: readonly number[], b: readonly number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The face's vertices and normals (from the display mesh). */
 function faceSamples(mesh: DisplayMesh, face: number): { p: Vec3[]; n: Vec3[] } {

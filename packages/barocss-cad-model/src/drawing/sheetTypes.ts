@@ -134,6 +134,8 @@ export const add = (a: XY, b: XY, k = 1): XY => [a[0] + b[0] * k, a[1] + b[1] * 
 export const sub = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
 export const dot2 = (a: XY, b: XY) => a[0] * b[0] + a[1] * b[1];
 export const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** Project a 3D model point onto a drawing view's 2D plane (`[p · right, p · up]`). */
+export const projectToViewPlane = (pr: { readonly right: readonly number[]; readonly up: readonly number[] }, p: readonly number[]): XY => [dot3(p, pr.right), dot3(p, pr.up)];
 export const circlePoints = (c: XY, r: number): XY[] => Array.from({ length: 12 }, (_, k) => [c[0] + r * Math.cos(k * Math.PI / 6), c[1] + r * Math.sin(k * Math.PI / 6)] as XY);
 export const circleMark = (c: XY, r: number, pen: Pen): Mark => ({ kind: 'arc', center: c, u: [r, 0], v: [0, r], t0: 0, t1: 2 * Math.PI, pen });
 

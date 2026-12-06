@@ -4,8 +4,8 @@
 import { triangulatePolygonWithHoles } from '@barocss/cad';
 import type { DisplayFace, DisplayMesh, Vec3 } from './mesh';
 import { signedArea as area, insideRing as inside } from './geom2';
+import type { XY } from '../doc/drawingTypes';
 
-type XY = [number, number];
 
 /**
  * The mesh on the `keep` side of the plane across axis `k` at `at`, its cut capped by one face named

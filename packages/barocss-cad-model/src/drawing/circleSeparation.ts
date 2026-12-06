@@ -5,9 +5,10 @@
 //   - `max`: farthest circumference span `d + rA + rB` between `C_A - rA·u` and `C_B + rB·u`
 // where `d = |C_B - C_A|` and `u = (C_B - C_A) / d`.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { isOrthographicView } from './foreshorten';
 import type { CircleSeparationMode, DimView, EdgeRef, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 export interface CircleSeparationGeometry {
   /** 2D center of the first circle in view coordinates (mm). */
@@ -46,13 +47,7 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
   return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - NORMAL_TOL;

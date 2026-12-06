@@ -9,10 +9,11 @@
 // straight down (K2 rays) to the part or the bed — so their volume is AM4's support volume for the direction.
 import { booleanPolygons, rayHit, triangleBvh, type TriangleBvh } from '@barocss/cad';
 import type { DisplayMesh } from '../engine/mesh';
+import type { Vec3 } from '../doc/refTypes';
+import type { XY } from '../doc/drawingTypes';
+import { cross } from '../engine/vec3';
 
 export const PRINT_LAYERS_VERSION = 'print-layers-v1';
-type Vec3 = [number, number, number];
-type XY = [number, number];
 /** A closed loop on a layer: x, y pairs flat (bed mm), at the layer's z; holes clockwise. */
 export interface LayerLoop { points: Float64Array; hole: boolean }
 export interface PrintLayer { k: number; z: number; contours: LayerLoop[]; overhang: LayerLoop[]; support: LayerLoop[] }
@@ -34,7 +35,6 @@ export interface PrintLayers {
   layer(k: number): PrintLayer;
 }
 
-const cross = (a: readonly number[], b: readonly number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** The bed frame's axes: u, v across the bed, b up (right-handed); +Z stays as it is. */
 function axesOf(b: Vec3): [Vec3, Vec3, Vec3] {

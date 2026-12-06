@@ -17,6 +17,7 @@ import { KERNEL_DENSITY } from '../app/mass';
 
 // (The one Mat3, engine/placement's: 9 numbers, row-major, its columns the frame's axes.)
 import type { Mat3 } from '../engine/placement';
+import { matTranspose as transpose, cross as crossV } from '../engine/vec3';
 export type { Mat3 };
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
 export type V3 = import('../engine/vec3').Vec3;
@@ -50,10 +51,8 @@ export interface LinkInertia {
 }
 
 const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const transpose = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const applyM = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
-const crossV = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 /** The rotation `I_L = Rᵀ I R` (R's columns: the new axes in the old coordinates). */
 export const rotateInertia = (I: Mat3, R: Mat3): Mat3 => mul(mul(transpose(R), I), R);
 

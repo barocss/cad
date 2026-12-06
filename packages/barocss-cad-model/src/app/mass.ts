@@ -2,8 +2,8 @@
 // works them out for aluminium; both scale with density), inertia about its centre of mass or another
 // point (the parallel-axis rule), and several bodies' combined mass and centre of mass.
 import type { BodyResult } from '../engine/evaluate';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
-type V3 = [number, number, number];
 /** g/cm³: the density the kernel's mass and inertia are for (aluminium); a material's figures scale by its own over this. */
 export const KERNEL_DENSITY = 2.7;
 /** A volume's mass (g) at a density (g/cm³). */

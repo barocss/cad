@@ -8,13 +8,10 @@ import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, type Brep }
 import { clean } from '../engine/placement';
 import type { FaceTable, MateFace, Vec3 } from './mates';
 import { segmentsLength, type CurveSegment } from './pathCurve';
+import { sub, add as addTo, dot, cross } from '../engine/vec3';
 
 type P = readonly number[];
-const sub = (a: P, b: P): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const addTo = (a: P, b: P): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const scale = (a: P, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: P, b: P) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: P, b: P): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const len = (a: P) => Math.hypot(a[0], a[1], a[2]);
 const unit = (a: P): Vec3 => scale(a, 1 / len(a));
 const snap = (p: P): Vec3 => [clean(p[0]), clean(p[1]), clean(p[2])];

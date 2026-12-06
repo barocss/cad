@@ -13,12 +13,12 @@ import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { esc, frameExportNames, namer, num, nums, robotParts, rpyOf, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
 import type { MjcfClosure } from './mjcf';
+import { matTranspose as tr } from '../engine/vec3';
 
 export const SDF_EXPORT_VERSION = 'barocss-sdf-v1';
 export type SdfResult =
   | { ok: true; sdf: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
-const tr = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 
 /** The robot as an SDF document and its mesh files, or what refuses it. */

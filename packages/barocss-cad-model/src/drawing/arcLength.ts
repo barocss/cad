@@ -2,9 +2,10 @@
 // unbroken orthographic view (`front`, `top`, `right`) and measures its exact model arc length
 // `L = radius * sweep` (mm). Never falls back to chord length, radius, full circles, or silhouettes.
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { isOrthographicView } from './foreshorten';
 import type { DimView, EdgeRef, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 type CircularArcCurve = Extract<ProjectedCurve, { kind: 'arc' }>;
 
@@ -36,13 +37,7 @@ function norm2pi(angle: number): number {
   return ((angle % TWO_PI) + TWO_PI) % TWO_PI;
 }
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function isRoundInView(pr: BrepProjection, edge: ProjectedEdge): boolean {
   return !!edge.circle && Math.abs(dot(edge.circle.normal, pr.toward)) > 1 - 1e-6;

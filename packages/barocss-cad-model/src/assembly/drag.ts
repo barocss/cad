@@ -4,9 +4,9 @@
 import type { PartInstance } from '../doc/types';
 import { type Freedom } from './mates';
 import { eulerOf, rotationMatrix } from '../engine/placement';
-import type { Axis3 } from '../engine/vec3';
+import { type Axis3, matTranspose as transpose } from '../engine/vec3';
+import type { Vec3 } from '../doc/refTypes';
 
-type Vec3 = [number, number, number];
 type Mat3 = Parameters<typeof eulerOf>[0];
 const clean = (v: number) => Math.abs(v - Math.round(v)) < 1e-9 ? Math.round(v) || 0 : v;
 
@@ -46,7 +46,6 @@ export type InstanceDrag =
   | { kind: 'move'; delta: Vec3 }
   | { kind: 'turn'; axis: Axis3; degrees: number; centre: Vec3 }
   | { kind: 'pose'; from: { position: Vec3; rotation: Vec3 }; to: { position: Vec3; rotation: Vec3 } };
-const transpose = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 /** The drag as a 4 × 4 column-major matrix on the instance's placed meshes (for the renderer's preview). */
 export function previewMatrix(drag: InstanceDrag): Float64Array {
   const m = new Float64Array(16); m[0] = m[5] = m[10] = m[15] = 1;

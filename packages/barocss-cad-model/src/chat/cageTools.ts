@@ -13,9 +13,9 @@ import { digestOf } from '../util/digest';
 import { r6Signed as r6 } from '../util/round';
 import { isObj, isVec3 } from '../util/guards';
 import { updateSubdCage } from '../subd/cageProvenance';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
 type SubdNode = Extract<ModelNode, { kind: 'subd' }>;
-type V3 = [number, number, number];
 type Args = Record<string, unknown>;
 export const CAGE_TOOL_NAMES = new Set(['subd_cage', 'subd_select', 'subd_move', 'subd_scale', 'subd_rotate', 'subd_extrude', 'subd_insert_loop', 'subd_bridge', 'subd_fill', 'subd_weld', 'subd_crease', 'subd_delete']);
 /** The ones that change the part. */

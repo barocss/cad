@@ -22,11 +22,12 @@ import { rotationMatrix } from '../engine/placement';
 import { partBreps, type BodyResult } from '../engine/evaluate';
 import { bodyMesh, type DisplayMesh } from '../engine/mesh';
 import type { Evaluate } from '../chat/tools';
+import type { Vec3 } from '../doc/refTypes';
+import { dist as len } from '../engine/vec3';
 
 export const CLEARANCE_MAP_VERSION = 'clearance-map-v1';
 /** At most this overlap (mm³) is no volume: faces coincident, the Boolean's round-off. */
 export const TOUCHING_MM3 = 1e-6;
-type Vec3 = [number, number, number];
 /** A body as the assembly places it: world = m·local + t. */
 export interface Pose { m: number[]; t: Vec3 }
 /** One side's band: the refined triangles within the band of the other body, in this body's frame, the distance at each vertex (clamped at the band). */
@@ -229,7 +230,6 @@ function bandOf(A: Prepared, B: Prepared, near: number): Band {
   }
   return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx), field: Float32Array.from(fld) };
 }
-const len = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const mid = (a: Vec3, b: Vec3): Vec3 => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 const centroid = (a: Vec3, b: Vec3, c: Vec3): Vec3 => [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
 

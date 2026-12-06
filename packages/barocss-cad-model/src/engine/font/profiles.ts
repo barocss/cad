@@ -2,6 +2,7 @@ import { BarocssError } from '@barocss/cad/api';
 import { booleanCurveRegions, CadNumericPolicy, isCurvedArrangementError, locateInRegion, type CurveRegion2, type CurveSegment2 } from '@barocss/cad';
 import { nextHangulLayoutScalar } from './layoutText';
 import type { TrueTypeFont, TrueTypeGlyph, TrueTypePoint } from './trueType';
+import type { XY } from '../../doc/drawingTypes';
 
 /** Internal, line-only approximation of one static TrueType scalar run. No document node is added. */
 export type FontProfileErrorCode = 'FONT_PROFILE_INPUT' | 'FONT_PROFILE_BUDGET' | 'FONT_PROFILE_GEOMETRY' | 'FONT_PROFILE_TOPOLOGY';
@@ -35,7 +36,6 @@ const MAX_RUN_SEGMENTS = 8192;
 const MAX_PAIR_WORK = 1048576;
 const MAX_DEPTH = 20;
 const ROUND = 64 * Number.EPSILON;
-type XY = [number, number];
 type Line = Extract<CurveSegment2, { readonly kind: 'line' }>;
 interface FlatEdge { a: XY; b: XY; control?: XY; error: number; hullError?: number }
 interface Quadratic { a: XY; control: XY; b: XY; depth: number; uncertainty: number }

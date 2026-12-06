@@ -6,6 +6,7 @@ import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
 import { nextFreeId } from '../util/ids';
 import { extractArcLengthGeometry, resolveArcLengthEdge } from './arcLength';
 import type { DrawingArcCenterline, EdgeRef, SectionViewId, Vec3, XY } from './types';
+import { dist as dist3 } from '../engine/vec3';
 
 export interface ArcCenterlineGeometry {
   /** Shared 2D center in view coordinates (mm). */
@@ -54,9 +55,6 @@ function angularDiff(a: number, b: number): number {
   return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function isPrincipalOrthoView(view: string): view is SectionViewId {
   return view === 'front' || view === 'top' || view === 'right';

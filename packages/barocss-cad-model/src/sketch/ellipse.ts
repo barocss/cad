@@ -5,7 +5,7 @@
 import type { SketchShape } from './types';
 import { arcOf } from './profile';
 import { outlineMatches, splineEditError, splineOutline } from './spline';
-type P2 = [number, number];
+import type { XY as P2 } from '../doc/drawingTypes';
 
 /** The fit points of every ellipse outline (the outline has twice as many points). Measured: 96 holds ELLIPSE_TOLERANCE for every ratio down to 1 : 5 (48 gives 6.7e-5, 80 gives 1.2e-5). */
 export const ELLIPSE_POINTS = 96;

@@ -1,12 +1,12 @@
 import { CadNumericPolicy, type BrepProjection, type ProjectedEdge } from '@barocss/cad';
 import { dot } from '../engine/vec3';
 import type { DrawingViews, EdgeRef, NativeTopEdge, Vec3, XY } from './types';
+import { projectToViewPlane as inView } from './sheetTypes';
 
 const tolerance = CadNumericPolicy.linearTolerance;
 const gap = (a: readonly number[], b: readonly number[]) => Math.hypot(...a.map((value, axis) => value - b[axis]));
 const finite = (point: unknown): point is Vec3 => Array.isArray(point) && point.length === 3
   && point.every(value => typeof value === 'number' && Number.isFinite(value));
-const inView = (pr: BrepProjection, point: Vec3): XY => [dot(point, pr.right), dot(point, pr.up)];
 const fail = (why: string) => ({ ok: false as const, reason: `Reflex angle: ${why}. Restore the linked corner or select both native edges again.` });
 
 /** Every original edge must have its own complete visible straight ink, including the corner. */

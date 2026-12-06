@@ -8,6 +8,7 @@ import { digestOf, requirementEvidenceRevision } from '../util/digest';
 import { isObj } from '../util/guards';
 import { canonical, canonicalOf, revisionOf } from '../util/revision';
 import { editSketchCorner, sketchEditChamfers, sketchEditCorners } from './part/sketchCorner';
+import { dot } from '../engine/vec3';
 
 type SidePair = [string, string];
 type Operation = 'fillet' | 'chamfer';
@@ -108,7 +109,6 @@ function prism(doc: StudioDoc, source: NonNullable<ReturnType<typeof scope>>) {
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) <= CadNumericPolicy.linearTolerance;
-const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const signedDistance = (p: Point, { o, n }: Plane) => dot([p[0] - o[0], p[1] - o[1], p[2] - o[2]], n);
 
 function wallSeams(brep: Brep, face: BrepFace) {

@@ -11,6 +11,7 @@ import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { encodeBinaryStl } from '@barocss/cad';
 import { esc, frameExportNames, namer, num, nums, robotParts, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
+import { matTranspose as tr } from '../engine/vec3';
 
 export const MJCF_EXPORT_VERSION = 'barocss-mjcf-v1';
 export type MjcfResult =
@@ -18,7 +19,6 @@ export type MjcfResult =
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
 
 const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const tr = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 /** A rotation's unit quaternion, w x y z (w ≥ 0), by the largest of its four (Shepperd). */
 export function quatOf(R: Mat3): [number, number, number, number] {

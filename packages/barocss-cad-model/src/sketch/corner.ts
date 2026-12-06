@@ -10,9 +10,9 @@ import { edgeAngle, type SketchRule } from './terms';
 import { hvOf } from './rules';
 import { arcMeetsOtherOutline, sideMeetsOtherOutline } from './trim';
 import { r6Signed as r6 } from '../util/round';
+import type { XY as P2 } from '../doc/drawingTypes';
 
 type Polygon = Extract<SketchShape, { kind: 'polygon' }>;
-type P2 = [number, number];
 
 function roundLineArc(s: Polygon, i: number, r: number): { shape: Polygon } | { error: string } {
   const prepared = preparePinnedLineArcRound(s, i, r);

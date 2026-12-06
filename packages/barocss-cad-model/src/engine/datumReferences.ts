@@ -2,6 +2,7 @@
 import type { Vec3 } from '../doc/refTypes';
 import { rotationMatrix } from './placement';
 import type { Datum, Placement, ReferenceSet } from './schema/references';
+import { add } from './vec3';
 
 export const readReferences = (raw: unknown): ReferenceSet => {
   const r = raw as ReferenceSet | undefined;
@@ -21,7 +22,6 @@ const turn = (m: readonly number[], v: readonly number[]): Vec3 => [
   m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
   m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
 ];
-const add = (a: readonly number[], b: readonly number[]): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 /** A datum where its reference is placed (the part's coordinates). */
 export function datumWorld(set: ReferenceSet, d: Datum): Datum {

@@ -26,6 +26,7 @@ import { partParent } from '../robot/sweep';
 import { jointValuesIn, jointValuesOut } from '../robot/units';
 import { robotViewOf, treeOf, type RobotView } from '../robot/verbs';
 import { r3Signed as r3, r6 } from '../util/round';
+import type { Vec3 as Vec3Tuple } from '../doc/refTypes';
 
 export type StabilityStatus = 'stable' | 'marginal' | 'tipping';
 
@@ -155,7 +156,6 @@ export interface DocMotionClearanceResult {
   readonly ignoredPairs: readonly (readonly [string, string])[];
 }
 
-type Vec3Tuple = [number, number, number];
 type QuatTuple = [number, number, number, number];
 type EvaluateDocFn = (doc: StudioDoc) => Promise<EvalResult | null>;
 

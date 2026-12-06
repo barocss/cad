@@ -4,8 +4,8 @@
 // RM2's. The gravity run (a 6R arm hanging stably) needs MuJoCo itself: scripts/mjcf-oracle.py, pending.
 import { parseXml, type XmlNode } from './urdfCheck';
 import { symmetricEigenvalues3 } from './eigen';
+import type { Vec3 as V3 } from '../doc/refTypes';
 
-type V3 = [number, number, number];
 export interface MjcfBody { name: string; parent: string | null; pos: V3; quat: [number, number, number, number]; joint?: { name: string; type: string; axis: V3; pos: V3; range?: [number, number] }; inertial?: { pos: V3; mass: number; I: number[] }; meshes: string[] }
 export interface MjcfModel { name: string; bodies: MjcfBody[]; meshes: Map<string, string>; equality: { joint1: string; joint2: string; polycoef: number[] }[];
   /** Loop closures (RM8): body1's anchor (its frame, m) held on body2's point as it stands at qpos 0. */

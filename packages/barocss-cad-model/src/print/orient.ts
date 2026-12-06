@@ -8,6 +8,7 @@ import { rayHit, triangleBvh } from '@barocss/cad';
 import type { DisplayMesh } from '../engine/mesh';
 import type { FaceTable } from '../assembly/mates';
 import { overhangOf, type Vec3 } from './overhang';
+import { dot } from '../engine/vec3';
 
 /** The score's normalised terms (each before its weight): support / (area · diag), overhang / area, height / diag, contact / area. */
 export interface OrientationTerms { readonly support: number; readonly overhang: number; readonly height: number; readonly contact: number }
@@ -22,7 +23,6 @@ export function fibonacciDirections(n = 64): Vec3[] {
   for (let i = 0; i < n; i++) { const z = 1 - 2 * (i + 0.5) / n, r = Math.sqrt(1 - z * z), a = g * i; out.push([r * Math.cos(a), r * Math.sin(a), z]); }
   return out;
 }
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** The deterministic order: the score, then the lower height, then the candidate's index. */
 function order(a: { score: number; height: number; index: number }, b: { score: number; height: number; index: number }): number {
   return (Math.abs(a.score - b.score) > 1e-12 ? a.score - b.score : 0) || (Math.abs(a.height - b.height) > 1e-9 ? a.height - b.height : 0) || a.index - b.index;

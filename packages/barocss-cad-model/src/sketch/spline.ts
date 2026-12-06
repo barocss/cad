@@ -6,7 +6,7 @@
 // with bulges, so it extrudes, dimensions and trims like any line-and-arc outline.
 import type { SketchShape } from './types';
 import { arcOf } from './profile';
-type P2 = [number, number];
+import type { XY as P2 } from '../doc/drawingTypes';
 
 const unit = (v: P2): P2 => { const l = Math.hypot(v[0], v[1]); return l > 0 ? [v[0] / l, v[1] / l] : [1, 0]; };
 const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];

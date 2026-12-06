@@ -6,6 +6,8 @@ import { prefixDoc } from '../doc/graph';
 import type { AssemblyCut, ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import { clean, rotationMatrix } from './placement';
 import { boughtOf } from './elements';
+import type { Vec3 as V3 } from '../doc/refTypes';
+import { dot } from './vec3';
 
 /** The kernel's length limit: a point's coordinates and a tool's length are within ±10,000 mm, so a through tool is at most this long. */
 export const KERNEL_REACH = 10000;
@@ -20,7 +22,6 @@ export const partBoxOf = (doc: StudioDoc, key: object): PartBox | null => { try 
 /** (A sub-assembly is not cut in v1: a cut that still names one is kept and reported, never made.) */
 export const cutsOf = (inst: PartInstance, parent: Pick<StudioDoc, 'assemblyCuts'>): AssemblyCut[] => inst.doc.instances?.length ? [] : (parent.assemblyCuts ?? []).filter(c => c.targets.includes(inst.id));
 
-type V3 = [number, number, number];
 const unit = (v: readonly number[]): V3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 
 /** The profile plane's X axis in the assembly's frame: the assembly's X (Y for a cut along X), made square to the cut direction. */
@@ -32,7 +33,6 @@ export function profileAxis(dir: readonly number[]): V3 {
 
 /** A cut's tool: one sketch on a plane and the solid grown from it along the normal, all in the part's own frame. */
 export interface CutChunk { origin: V3; normal: V3; xAxis: V3; height: number }
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /**
  * The cut in the part's own frame: the assembly point p is the part's R⁻¹ (p − t) (R, t the occurrence's rotation and position), the direction

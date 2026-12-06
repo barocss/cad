@@ -30,6 +30,7 @@ import { r3, r6 } from '../util/round';
 import { boundsOf } from '../engine/bounds';
 
 import type { PrintRule, RuleStatus } from '../doc/reportTypes';
+import { dot } from '../engine/vec3';
 export type { PrintRule, RuleStatus } from '../doc/reportTypes';
 /**
  * The manufacturability report for the part's process (IM1, O77: printing, injection moulding; machining to come):
@@ -69,7 +70,6 @@ export interface PrintabilityReport {
 type Evaluate = (doc: StudioDoc) => Promise<{ ok: boolean } | null>;
 
 const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const RANK: Record<RuleStatus, number> = { fail: 4, warn: 3, unknown: 2, pass: 1, 'n/a': 0 };
 /** Two unit vectors across b (the bed's axes). */
 function across(b: Vec3): [Vec3, Vec3] {

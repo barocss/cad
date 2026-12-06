@@ -9,8 +9,8 @@ import type { BodyResult } from '../engine/evaluate';
 import type { DisplayMesh } from '../engine/mesh';
 import { rayHit, triangleBvh } from '@barocss/cad';
 import { fastenerSizesOf } from '../engine/fastenerSizeRows';
+import { dot } from '../engine/vec3';
 
-type Vec3 = readonly [number, number, number] | readonly number[];
 export interface HoleStep { readonly faces: readonly string[]; readonly diameter: number; readonly from: number; readonly to: number; readonly reach: number | null }
 export interface Hole {
   readonly body: string;
@@ -24,7 +24,6 @@ export interface Hole {
 }
 export interface TappedHole { readonly node: string; readonly thread: string; readonly size: number; readonly pitch: number; readonly tapDiameter: number | null; readonly bore: number | null; readonly length: number | null; readonly faces: readonly string[] }
 
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 interface Piece { face: number; c: number[]; a: number[]; r: number }
 /** A cylinder piece's span round its axis (radians) when it faces its axis (concave: a bore or an inside fillet), else null. */
 export function concaveSpan(m: DisplayMesh, f: number, c: readonly number[], a: readonly number[]): number | null {

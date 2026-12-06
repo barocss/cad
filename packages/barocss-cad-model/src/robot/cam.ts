@@ -14,6 +14,7 @@ import { withBeadRetry } from '../engine/part';
 import { faceKey } from '../assembly/faces';
 import { refusal } from '../engine/refusal';
 import { clean } from '../engine/placement';
+import { dot, cross } from '../engine/vec3';
 
 type V3 = readonly [number, number, number];
 /** A face of a part as a cam reads it, in the part's own coordinates: its kind, a round face's circle, its boundary's samples. */
@@ -59,8 +60,6 @@ export interface CamLift {
   /** The support at θ = 0 (mm), and a bound on |dh/dθ| (mm per radian: the profile's farthest reach from the axis). */
   h0: number; reach: number;
 }
-const dot = (x: readonly number[], y: readonly number[]) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-const cross = (x: readonly number[], y: readonly number[]): V3 => [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
 const E = [0, 0, 0], B1 = [0, 0, 0], B2 = [0, 0, 0];
 /** The lobe's support at cam angle θ (radians, the cam joint's own sense), along u: the follower face's distance from the axis. */
 export function camSupport(c: CamLift, theta: number): number {

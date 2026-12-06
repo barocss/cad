@@ -15,13 +15,13 @@ import { mimicInSI, type JointTree } from './joints';
 import { type Mat3, type V3 } from './inertia';
 import { frameExportNames, namer, num, robotParts, type UrdfPart, type UrdfRefusal } from './urdf';
 import { quatOf, type MjcfClosure } from './mjcf';
+import { matTranspose as tr } from '../engine/vec3';
 
 export const USD_EXPORT_VERSION = 'barocss-usd-v1';
 export type UsdResult =
   | { ok: true; usda: string; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
 const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const tr = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const tuple = (v: readonly number[]) => `(${v.map(num).join(', ')})`;
 const DEG = 180 / Math.PI;

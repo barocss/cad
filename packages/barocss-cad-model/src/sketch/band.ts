@@ -9,9 +9,9 @@ import { loopOf, shapeNode } from './loops';
 import { tagsOf, withIds } from './entityIds';
 import { resolveSketchDims } from './reopen';
 import { isRefusal, refusal } from '../engine/refusal';
+import type { XY as P2 } from '../doc/drawingTypes';
 
 type Params = Readonly<Record<string, number>>;
-type P2 = [number, number];
 type Segs = LoopSegment[];
 /** The band's loops: the hull (`outer`; with a `width` the hull at offset + width) and, for a strip, the hull at the offset as `hole`; the side tags in the same order. */
 export interface BandLoops { outer: Segs; hole?: Segs; tags: { outer: string[]; holes?: string[][] } }

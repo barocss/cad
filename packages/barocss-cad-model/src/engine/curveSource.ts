@@ -5,8 +5,8 @@ import type { SketchPlane } from '../sketch/plane';
 import { toWorld, xyPlane } from '../sketch/plane';
 import { arcOf } from '../sketch/profile';
 import type { DisplayMesh, Vec3 } from './mesh';
+import type { XY as P2 } from '../doc/drawingTypes';
 
-type P2 = [number, number];
 export interface NurbsCurve { degree: number; knots: number[]; points: Vec3[]; weights: number[] }
 // Only newly constructed, certified circular arcs use full precision. This is not stored metadata.
 const canonicalArcCurves = new WeakMap<NurbsCurve, string>();

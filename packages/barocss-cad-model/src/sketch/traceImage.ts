@@ -6,6 +6,7 @@ import { canvasPixelToPlane, type CanvasTransformFields } from '../engine/canvas
 import { profileOf } from './loops';
 import { splineShape } from './spline';
 import type { SketchShape } from './types';
+import type { XY as P2 } from '../doc/drawingTypes';
 
 export interface TraceImageInput {
   /** Image width in pixels (`>= 1`). */
@@ -58,7 +59,6 @@ export interface CanvasTraceResult {
   channelUsed: 'luminance' | 'alpha';
 }
 
-type P2 = [number, number];
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 

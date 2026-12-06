@@ -13,9 +13,9 @@ import { signaturesOf } from '../engine/rematch';
 import { canonical, modelContent } from '../util/revision';
 import { refOf } from './bodyRef';
 import type { Ctx } from './commands';
+import type { XY } from '../doc/drawingTypes';
 
 type XYZ = [number, number, number];
-type XY = [number, number];
 type Axis = 0 | 1 | 2;
 export interface NativeOffsetFaceProfile {
   readonly sketch: SketchNode;

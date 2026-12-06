@@ -25,6 +25,7 @@ import { nextFreeId } from '../util/ids';
 import { sameLinearDependency, samePointDependency } from './measurement';
 import type { DrawingCallout } from './callout';
 import { holeCalloutGroups, holesOf, type Hole } from './holeCircles';
+import { dot as dot3 } from '../engine/vec3';
 export { holesOf, type Hole } from './holeCircles';
 
 export const AUTO_DIMENSIONS_VERSION = 'cad-studio-auto-dimensions-v1';
@@ -187,7 +188,6 @@ function ringsOf(pr: BrepProjection, holes: readonly Hole[]): Ring[] {
   }
   return out;
 }
-const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** Positions inside a view along one axis: edge levels and hole centres, each with a reference point. */
 export interface Mark { x: number; ref: DimPoint; hole: boolean }

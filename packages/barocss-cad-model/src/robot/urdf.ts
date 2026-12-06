@@ -17,6 +17,7 @@ import { mimicInSI, type Joint, type JointTree } from './joints';
 import { linkFrames, type Frame, type LinkInertia, type Mat3, type V3 } from './inertia';
 import { nativeLinkInertia, type NativeInertiaBasis } from './nativeInertia';
 import { namer, type FrameCode } from './frames';
+import { matTranspose as tr, cross as crossV } from '../engine/vec3';
 
 export const URDF_EXPORT_VERSION = 'barocss-urdf-v1';
 /** A dummy link's mass (kg) and inertia (kg·m²): small enough to change nothing, not zero (a static link in PyBullet). */
@@ -29,10 +30,8 @@ export type UrdfResult =
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
 
 const mul = (a: Mat3, b: Mat3): Mat3 => { const r = new Array(9).fill(0) as Mat3; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) r[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j]; return r; };
-const tr = (m: Mat3): Mat3 => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
 const ap = (m: Mat3, v: readonly number[]): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 const unit = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
-const crossV = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 /** URDF's roll, pitch, yaw: R = Rz(yaw) · Ry(pitch) · Rx(roll). */
 export function rpyOf(R: Mat3): V3 {
   const pitch = Math.atan2(-R[6], Math.hypot(R[7], R[8]));

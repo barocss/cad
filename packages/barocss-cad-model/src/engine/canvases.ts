@@ -4,6 +4,8 @@ import { featureId } from '../doc/ids';
 import { featureLabel } from '../doc/labels';
 import { isConstructionPlaneNode, type CanvasMimeType, type CanvasPlaneKind, type DocCanvas, type DocPlane, type ModelNode, type StudioDoc } from '../doc/types';
 import { problem, type Problem } from './refusal';
+import type { Vec3 as V3 } from '../doc/refTypes';
+import { dot as dot3, sub as sub3 } from './vec3';
 
 export const MAX_CANVASES = 32;
 export const MAX_CANVAS_ID_LENGTH = 80;
@@ -22,14 +24,11 @@ const CANVAS_FIELDS = new Set([
 ]);
 const PLANE_FIELDS = new Set(['origin', 'normal', 'xAxis']);
 
-type V3 = [number, number, number];
 type V2 = [number, number];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const cleanZero = (v: number): number => (Object.is(v, -0) ? 0 : v);
-const dot3 = (a: readonly [number, number, number], b: readonly [number, number, number]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const sub3 = (a: readonly [number, number, number], b: readonly [number, number, number]): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross3 = (a: readonly [number, number, number], b: readonly [number, number, number]): V3 => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],

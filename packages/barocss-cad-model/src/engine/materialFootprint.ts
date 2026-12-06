@@ -2,8 +2,8 @@ import { booleanPolygons, CadNumericPolicy, checkBrep, coedgeVertices, prismatic
 import type { SketchNode, StudioDoc } from '../doc/types';
 import { partBreps } from './evaluate';
 import { refusal } from './refusal';
+import type { XY } from '../doc/drawingTypes';
 
-type XY = [number, number];
 const axes = [0, 1, 2] as const;
 const limit = { faces: 48, coedges: 192, sketchEdges: 128 };
 const unsupported = (reason: string) => refusal('VALUE', `Project to sketch: ${reason}`);

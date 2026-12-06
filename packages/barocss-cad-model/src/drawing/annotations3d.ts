@@ -20,7 +20,7 @@ import type { WeldJoint } from '../frames/welds';
 
 export const MODEL_ANNOTATIONS_VERSION = 'model-annotations-v1';
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
-import type { Vec3 } from '../engine/vec3';
+import { type Vec3, dot as dot3 } from '../engine/vec3';
 export type { Vec3 };
 /** The plane an annotation lies in: its view's axes (model), through `depth` along `normal` (the view's toward). */
 export interface AnnotationPlane { normal: Vec3; right: Vec3; up: Vec3; depth: number }
@@ -55,7 +55,6 @@ export interface ModelAnnotations { version: typeof MODEL_ANNOTATIONS_VERSION; i
 export interface AnnotationInputs { views: DrawingViews; layout: SheetLayout; settings: DrawingSettings; sheet: Sheet; welds?: readonly WeldJoint[] }
 
 const add3 = (a: readonly number[], b: readonly number[], k = 1): Vec3 => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
-const dot3 = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const z0 = (v: Vec3): Vec3 => [v[0] + 0, v[1] + 0, v[2] + 0];
 const ROLE_OF: Record<string, LineRole> = { dimension: 'dimension', datum: 'leader', control: 'frame', weld: 'weld' };
 

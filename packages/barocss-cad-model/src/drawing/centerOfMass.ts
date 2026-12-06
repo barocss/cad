@@ -12,11 +12,11 @@
 import type { BrepProjection } from '@barocss/cad';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { dot } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';
 import type { DrawingScope } from './scope';
 import type { Mark } from './sheet';
 import { SECTION_VIEWS, type DimView, type DrawingCenterOfMass, type SectionViewId, type Vec3, type XY } from './types';
+import { projectToViewPlane as projectToView } from './sheetTypes';
 
 export const COM_SYMBOL_DEFAULT_MM = 4;
 export const COM_SYMBOL_MIN_MM = 2;
@@ -60,9 +60,6 @@ function isFiniteVec3(v: unknown): v is Vec3 {
   return Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
 }
 
-function projectToView(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 /**
  * Extract live qualified center-of-mass sources from evaluated part bodies.

@@ -18,6 +18,7 @@ import {
   type PictorialViewId, type ViewId, type XY,
 } from './types';
 import { SCALES, sectionDepth, toSheet } from './views';
+import { dot as dotOf } from '../engine/vec3';
 
 export type IssueEvaluator = (ctx: IssueContext) => DrawingIssue[];
 
@@ -729,7 +730,6 @@ function sectionLettersForFix(s: DrawingSettings): Set<string> {
   return new Set([...(s.sheetContext?.sectionLetters ?? []), ...(s.details ?? []).map(d => d.id), ...reservedSectionLetters(s)]);
 }
 
-const dotOf = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 function roundEdgeOf(views: DrawingViews, face: string): { center: readonly number[]; normal: readonly number[] } | null {
   for (const id of ['front', 'top', 'right'] as const) for (const e of views[id].edges) if (e.circle && e.name.split('|').some(f => { const g = f.replace(/~sil\d*$/, '').replace(/(#\d+)+$/, ''); return g === face || g.startsWith(`${face}.`); })) return { center: e.circle.center, normal: e.circle.normal };

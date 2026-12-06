@@ -7,7 +7,7 @@ import type { DisplayMesh } from '../engine/mesh';
 import type { FaceTable } from '../assembly/mates';
 
 // (R7.3c, conventions §10.2: the one Vec3, engine/vec3's.)
-import type { Vec3 } from '../engine/vec3';
+import { type Vec3, dot } from '../engine/vec3';
 export type { Vec3 };
 export interface OverhangFace { readonly name: string; readonly area: number; readonly worstAngle: number; readonly exact: boolean }
 export interface OverhangReport {
@@ -19,7 +19,6 @@ export interface OverhangReport {
   /** The area resting on the bed, left out. */
   readonly contactArea: number;
 }
-const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (v: readonly number[]): Vec3 => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
 /** An overhang's angle from the vertical, degrees: 0 a vertical wall, 90 a ceiling. */
 const fromVertical = (nb: number) => Math.asin(Math.max(-1, Math.min(1, -nb))) * 180 / Math.PI;

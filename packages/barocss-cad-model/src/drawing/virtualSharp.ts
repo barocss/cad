@@ -3,9 +3,10 @@
 // orthographic view (`front`, `top`, `right`). Computes exact 2D/3D intersection coordinates
 // without modifying model B-rep topology, and provides witness extension lines to the virtual corner.
 import type { BrepProjection, ProjectedEdge } from '@barocss/cad';
-import { dot } from '../engine/vec3';
+import { dot, dist as dist3 } from '../engine/vec3';
 import { nextFreeId } from '../util/ids';
 import type { DrawingVirtualSharp, EdgeRef, SectionViewId, Vec3, XY } from './types';
+import { projectToViewPlane as projectPoint } from './sheetTypes';
 
 /** Paper-mm overshoot past the virtual sharp intersection along each extended edge direction. */
 export const VIRTUAL_SHARP_OVERSHOOT_MM = 1.5;
@@ -49,9 +50,6 @@ function sub3(a: readonly number[], b: readonly number[]): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-function dist3(a: readonly number[], b: readonly number[]): number {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
 
 function mid3(a: readonly number[], b: readonly number[]): Vec3 {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
@@ -65,9 +63,6 @@ function cross3(a: readonly number[], b: readonly number[]): Vec3 {
   ];
 }
 
-function projectPoint(pr: BrepProjection, p: readonly number[]): XY {
-  return [dot(p, pr.right), dot(p, pr.up)];
-}
 
 function isPrincipalOrthoView(view: string): view is SectionViewId {
   return view === 'front' || view === 'top' || view === 'right';
