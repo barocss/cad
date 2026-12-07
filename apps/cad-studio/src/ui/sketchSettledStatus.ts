@@ -109,10 +109,18 @@ export function sketchProfileSummary(
   } else if (active) {
     if (active.kind === 'polygon') {
       if (active.closed && !active.pending) {
-        if (solved) {
+        if (active.ellipse && ellipseMatches(active)) {
+          constraintLabel = 'Ellipse';
+          constraintTone = 'ok';
+        } else if (solved) {
           if (!solved.ok) {
-            constraintLabel = 'Constraint conflict';
-            constraintTone = 'error';
+            if (/too many points|64 segments/i.test(solved.reason ?? '')) {
+              constraintLabel = 'Complex outline (64+ seg)';
+              constraintTone = 'muted';
+            } else {
+              constraintLabel = 'Constraint conflict';
+              constraintTone = 'error';
+            }
           } else {
             const extra = redundancy(solved);
             if (extra > 0) {

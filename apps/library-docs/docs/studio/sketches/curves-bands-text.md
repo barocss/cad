@@ -38,6 +38,10 @@ Once the badge reads `Closed profile ready (1)`, click **Extrude** in the top ba
 
 ![3D Harmonic cam solid extruded directly from the parametric Equation curve sketch](/shots/studio/sketches/stage-07-equation-cam-3d.jpg)
 
+For open wave or profile shapes defined as `y = f(x)`, switch to **Explicit y = f(x)** (for example the built-in **Sine plate** preset `10 * sin(x / 10) + 16` with `Close to X axis`):
+
+![Explicit y = f(x) Sine plate equation curve closed cleanly to the X axis, ready for direct 3D extrusion](/shots/studio/sketches/stage-16-equation-sine-plate.jpg)
+
 ## 2. Splines (`P`) & draggable tangent handles
 
 Press <kbd>P</kbd> (**Spline**) and click sequential fit points. Click the starting point to close the loop (or switch tools to leave it open).
@@ -59,12 +63,16 @@ Click three points: centre, end of the first semi-axis (`Rx` and rotation angle)
 - Aspect ratios narrower than `1 : 5` are refused (use **Slot** or **Spline** instead).
 - Click **Make curves of the sketch** to convert a kept main-shape ellipse into an exact degree-2 rational ellipse curve for **Loft** or **Sweep**.
 
+![Exact Ellipse drawn with tool I showing Rx, Ry, Angle controls in the ELLIPSE section and 192 tangent arcs](/shots/studio/sketches/stage-14-ellipse-exact.jpg)
+
 ### Bézier (`B`)
 Click 3 control points for a quadratic Bézier or 4 control points for a cubic Bézier.
 
 - The solid curve starts along the first control leg and arrives along the last without passing through the interior poles.
 - Edit exact pole coordinates in the **BÉZIER** section while it is the active shape.
-- A Bézier curve is never part of a closed sketch profile; click **Make curves of the sketch** to promote it into a single exact polynomial 3D curve usable as a **Loft** guide or **Sweep** path.
+- Click **Make curves of the sketch** to promote it into a single exact polynomial 3D curve usable as a **Loft** guide or **Sweep** path, or click **Finish open path (Thin extrude)** to extrude a thin wall directly along the Bézier curve.
+
+![Cubic Bézier curve with 4 control points, dashed control polygon, BÉZIER coordinate table, and Finish open path (Thin extrude)](/shots/studio/sketches/stage-15-cubic-bezier.jpg)
 
 ## 4. Pulley belt Bands (`M`)
 
@@ -88,5 +96,17 @@ Moving a source pulley, changing its radius, or binding **Offset** / **Width** t
 Press <kbd>G</kbd> (**Text**) and click an anchor point on the sketch plane to configure 2D typography for engraving, embossing, or stencil cuts:
 
 1. In **SKETCH TEXT**, enter your string in **Text**, select a `.ttf` TrueType font file, and tune **Size** (mm), **Anchor X** / **Anchor Y**, **Angle**, **Tracking**, and curve **Tol** (mm).
-2. Click **Place text** to commit the text entity onto the sketch plane.
-3. Click **Explode text** to convert the TrueType glyph outlines into editable closed sketch loops ready for **Extrude** (boss emboss or cut engrave).
+2. Uploading a `.ttf` font places the live text preview directly at your anchor (or click **Place text** / **Add another**).
+3. Click **Explode text** to convert the TrueType glyph outlines (including inner counters such as the holes inside `A` and `D`) into editable closed sketch curves ready for **Extrude** (boss emboss or cut engrave).
+
+![Exploded TrueType text CAD converted into 5 closed curve loops ready for direct extrusion](/shots/studio/sketches/stage-17-text-exploded.jpg)
+
+Click **Extrude** in the top bar right after **Explode text** to generate exact 3D embossed lettering with preserved inner counters:
+
+![3D solid CAD lettering extruded directly from exploded TrueType sketch text](/shots/studio/sketches/stage-18-text-extruded-3d.jpg)
+
+<ModelingVideo
+  src="/videos/studio/sketches/sketch-text-trim-advanced.mp4"
+  poster="/shots/studio/sketches/stage-17-text-exploded.jpg"
+  caption="Live walkthrough of exact Ellipse, TrueType Text + Explode text extruded to 3D lettering, tilted 30° offset plane with Find open ends, and closed outline editing."
+/>

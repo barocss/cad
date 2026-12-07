@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.edge';
 import { solveShape } from '@barocss/cad-model/sketch/rules';
+import { ellipseShape } from '@barocss/cad-model/sketch/ellipse';
 import { sketchProfileSummary } from '../src/ui/sketchSettledStatus';
 import { InlineSketchDimension } from '../src/ui/InlineSketchDimension';
 
@@ -76,6 +77,21 @@ test('sketchProfileSummary reports empty, open contour, under-constrained, and f
   assert.equal(bandSummary.readyToExtrude, true);
   assert.equal(bandSummary.profileLabel, 'Closed profile ready (1)');
   assert.equal(bandSummary.constraintLabel, 'Band profile');
+
+  const ellipse = ellipseShape({ center: [0, 0], rx: 30, ry: 16, angle: 15 });
+  const ellipseSummary = sketchProfileSummary({ shape: ellipse, done: [] }, solveShape(ellipse));
+  assert.equal(ellipseSummary.readyToExtrude, true);
+  assert.equal(ellipseSummary.profileLabel, 'Closed profile ready (1)');
+  assert.equal(ellipseSummary.constraintLabel, 'Ellipse');
+  assert.equal(ellipseSummary.constraintTone, 'ok');
+
+  const complexSummary = sketchProfileSummary(
+    { shape: rectFull, done: [] },
+    { ok: false, reason: 'Too many points, arcs and point dimensions for the sketch solver (64 points / 64 segments)' } as any,
+  );
+  assert.equal(complexSummary.readyToExtrude, true);
+  assert.equal(complexSummary.constraintLabel, 'Complex outline (64+ seg)');
+  assert.equal(complexSummary.constraintTone, 'muted');
 });
 
 test('InlineSketchDimension advertises Tab next dim when onTabNext is supplied', () => {

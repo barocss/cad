@@ -81,7 +81,9 @@ Instead of leaving corner rounding only to 3D features, you can round or bevel 2
 Circles drawn inside a closed polygon outline attach to that outline so you can constrain them directly against outline edges and vertices:
 
 - Constrain a hole's centre distance (`dx` / `dy` / Euclidean), wall clearance gap to an edge, or tangency / concentricity with other circles or arcs.
-- Select a single attached circle in **Select** (<kbd>S</kbd>) to create a 1D **Linear pattern** along `X` or `Y` with parametric `Spacing` and `Count`. Derived copies stay linked to the seed circle and can themselves be referenced by pattern-copy dimensions.
+- Select a single attached circle in **Select** (<kbd>S</kbd>) to create a 1D linear pattern (`LINEAR PATTERNS`) along `X` or `Y` with parametric spacing (`20 mm`) and count (`× 3`). Derived copies stay linked to the seed circle and can themselves be referenced by pattern-copy dimensions.
+
+![Closed outline with a 3x Linear Circle Pattern (sp1, 20 mm spacing along +X) and a diagonal read-only Reference Dimension (73.79)](/shots/studio/sketches/stage-20-pattern-and-refdim.jpg)
 
 ## 8. Redundancy & conflict diagnostics
 
