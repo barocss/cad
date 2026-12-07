@@ -1,8 +1,9 @@
 import { defineConfig, type Connect, type Plugin } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { connect } from 'node:net';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const repo = resolve(import.meta.dirname, '../..');
 // The chat server (`pnpm chat`, scripts/chat-server.mjs) runs the claude CLI for the chat panel.
@@ -27,43 +28,195 @@ const chatOff: Connect.NextHandleFunction = (req, res, next) => {
 };
 const chatStatusOff: Plugin = { name: 'cad-studio-chat-status-off', configureServer: s => { s.middlewares.use(chatOff); }, configurePreviewServer: s => { s.middlewares.use(chatOff); } };
 
-// Live MCP Document Bridge: when `CAD_STUDIO_MCP_DOC=<abs-path.bcad>` is set,
-// streams atomic `.bcad` saves from `scripts/cad-mcp.mjs --doc <path>` directly
-// into the open CAD Studio browser viewport without manual File -> Open clicks.
+// Bi-Directional Live MCP Document Bridge: when `CAD_STUDIO_MCP_DOC=<abs-path.bcad>` is set,
+// streams atomic `.bcad` saves from `barocss-cad mcp --doc <path>` into CAD Studio over SSE (< 50 ms)
+// AND accepts manual `.bcad` write-backs + 3D viewport selection sync (`/api/mcp-live-selection`).
 const mcpDocPath = process.env.CAD_STUDIO_MCP_DOC ? resolve(process.env.CAD_STUDIO_MCP_DOC) : null;
-const mcpLiveMiddleware: Connect.NextHandleFunction = (req, res, next) => {
-  const path = req.url?.split('?')[0];
-  if (path !== '/api/mcp-live-doc/status' && path !== '/api/mcp-live-doc') return next();
-  res.setHeader('cache-control', 'no-store');
+const mcpSelectionSidecarPath = mcpDocPath ? join(dirname(mcpDocPath), '.barocss-selection.json') : null;
+let mcpLatestSelection: Record<string, unknown> | null = (() => {
+  if (!mcpSelectionSidecarPath || !existsSync(mcpSelectionSidecarPath)) return null;
+  try { return JSON.parse(readFileSync(mcpSelectionSidecarPath, 'utf8')) as Record<string, unknown>; } catch { return null; }
+})();
+const mcpSseClients = new Set<ServerResponse>();
+let mcpWatcher: FSWatcher | null = null;
+let mcpLastBroadcastStamp: string | null = null;
+let mcpWatchDebounce: ReturnType<typeof setTimeout> | null = null;
+
+function readMcpStatus() {
   if (!mcpDocPath) {
-    if (path === '/api/mcp-live-doc/status') {
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ active: false, ready: false, fileName: null }));
-      return;
-    }
-    res.statusCode = 404;
-    res.end('MCP live doc bridge is not configured.');
-    return;
+    return { active: false, ready: false, bidirectional: false, sse: false, fileName: null, stamp: null, selectionUpdatedAt: null };
   }
   const fileName = basename(mcpDocPath);
   let st: ReturnType<typeof statSync> | null = null;
   try { st = statSync(mcpDocPath); } catch { st = null; }
-  if (path === '/api/mcp-live-doc/status') {
-    res.setHeader('content-type', 'application/json');
-    if (!st) {
-      res.end(JSON.stringify({ active: true, ready: false, fileName, stamp: null }));
-      return;
+  const selectionUpdatedAt = typeof mcpLatestSelection?.updatedAt === 'string' ? mcpLatestSelection.updatedAt : null;
+  if (!st) {
+    return { active: true, ready: false, bidirectional: true, sse: true, fileName, stamp: null, selectionUpdatedAt };
+  }
+  return {
+    active: true,
+    ready: true,
+    bidirectional: true,
+    sse: true,
+    fileName,
+    mtimeMs: st.mtimeMs,
+    sizeBytes: st.size,
+    stamp: `${Math.round(st.mtimeMs)}:${st.size}`,
+    selectionUpdatedAt,
+  };
+}
+
+function broadcastMcpSse(event: string, payload: unknown): void {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of mcpSseClients) {
+    if (client.destroyed || client.writableEnded) {
+      mcpSseClients.delete(client);
+      continue;
     }
-    res.end(JSON.stringify({
-      active: true,
-      ready: true,
-      fileName,
-      mtimeMs: st.mtimeMs,
-      sizeBytes: st.size,
-      stamp: `${Math.round(st.mtimeMs)}:${st.size}`,
-    }));
+    client.write(frame);
+  }
+}
+
+function ensureMcpWatcher(): void {
+  if (!mcpDocPath || mcpWatcher) return;
+  const watchDir = dirname(mcpDocPath);
+  try {
+    mkdirSync(watchDir, { recursive: true });
+    const targetBase = basename(mcpDocPath);
+    mcpLastBroadcastStamp = readMcpStatus().stamp;
+    mcpWatcher = watch(watchDir, (_eventType, filename) => {
+      if (filename && filename !== targetBase && !String(filename).endsWith('.bcad')) return;
+      if (mcpWatchDebounce) clearTimeout(mcpWatchDebounce);
+      mcpWatchDebounce = setTimeout(() => {
+        const next = readMcpStatus();
+        if (next.stamp && next.stamp !== mcpLastBroadcastStamp) {
+          mcpLastBroadcastStamp = next.stamp;
+          broadcastMcpSse('doc-updated', next);
+        }
+      }, 20);
+    });
+  } catch {
+    mcpWatcher = null;
+  }
+}
+
+function readReqBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer | string) => chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk));
+    req.on('end', () => resolveBody(Buffer.concat(chunks)));
+    req.on('error', rejectBody);
+  });
+}
+
+function writeAtomicSync(targetPath: string, data: Buffer | string): void {
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, targetPath);
+}
+
+const mcpLiveMiddleware: Connect.NextHandleFunction = (req, res, next) => {
+  const path = req.url?.split('?')[0];
+  if (
+    path !== '/api/mcp-live-doc/status' &&
+    path !== '/api/mcp-live-doc/stream' &&
+    path !== '/api/mcp-live-doc' &&
+    path !== '/api/mcp-live-selection'
+  ) {
+    return next();
+  }
+  const method = (req.method ?? 'GET').toUpperCase();
+  res.setHeader('cache-control', 'no-store');
+
+  if (path === '/api/mcp-live-doc/status' && method === 'GET') {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(readMcpStatus()));
     return;
   }
+
+  if (path === '/api/mcp-live-selection') {
+    if (method === 'GET') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true, active: Boolean(mcpDocPath), selection: mcpLatestSelection }));
+      return;
+    }
+    if (method === 'POST') {
+      void readReqBody(req).then(buf => {
+        try {
+          const parsed = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
+          mcpLatestSelection = {
+            fileName: typeof parsed.fileName === 'string' ? parsed.fileName : (mcpDocPath ? basename(mcpDocPath) : null),
+            bodies: Array.isArray(parsed.bodies) ? parsed.bodies : [],
+            faces: Array.isArray(parsed.faces) ? parsed.faces : [],
+            edges: Array.isArray(parsed.edges) ? parsed.edges : [],
+            instances: Array.isArray(parsed.instances) ? parsed.instances : [],
+            direct: Array.isArray(parsed.direct) ? parsed.direct : [],
+            updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+          };
+          if (mcpSelectionSidecarPath) {
+            writeAtomicSync(mcpSelectionSidecarPath, `${JSON.stringify(mcpLatestSelection, null, 2)}\n`);
+          }
+          broadcastMcpSse('selection-updated', mcpLatestSelection);
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ ok: true, selection: mcpLatestSelection }));
+        } catch {
+          res.statusCode = 400;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'Invalid selection JSON.' }));
+        }
+      });
+      return;
+    }
+  }
+
+  if (!mcpDocPath) {
+    res.statusCode = 404;
+    res.end('MCP live doc bridge is not configured.');
+    return;
+  }
+
+  if (path === '/api/mcp-live-doc/stream' && method === 'GET') {
+    ensureMcpWatcher();
+    res.statusCode = 200;
+    res.setHeader('content-type', 'text/event-stream; charset=utf-8');
+    res.setHeader('cache-control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('connection', 'keep-alive');
+    res.flushHeaders?.();
+    mcpSseClients.add(res);
+    res.write(`event: status\ndata: ${JSON.stringify(readMcpStatus())}\n\n`);
+    if (mcpLatestSelection) {
+      res.write(`event: selection-updated\ndata: ${JSON.stringify(mcpLatestSelection)}\n\n`);
+    }
+    req.on('close', () => { mcpSseClients.delete(res); });
+    return;
+  }
+
+  if (path === '/api/mcp-live-doc' && method === 'POST') {
+    void readReqBody(req).then(buf => {
+      if (!buf.length) {
+        res.statusCode = 400;
+        res.end('Empty .bcad document payload.');
+        return;
+      }
+      try {
+        writeAtomicSync(mcpDocPath, buf);
+        const status = readMcpStatus();
+        mcpLastBroadcastStamp = status.stamp;
+        broadcastMcpSse('doc-updated', status);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, ...status }));
+      } catch {
+        res.statusCode = 500;
+        res.end('Failed to save MCP document.');
+      }
+    });
+    return;
+  }
+
+  const fileName = basename(mcpDocPath);
+  let st: ReturnType<typeof statSync> | null = null;
+  try { st = statSync(mcpDocPath); } catch { st = null; }
   if (!st) {
     res.statusCode = 404;
     res.end('Waiting for MCP document to be written.');
@@ -82,8 +235,14 @@ const mcpLiveMiddleware: Connect.NextHandleFunction = (req, res, next) => {
 };
 const mcpLiveBridge: Plugin = {
   name: 'cad-studio-mcp-live-bridge',
-  configureServer: s => { s.middlewares.use(mcpLiveMiddleware); },
-  configurePreviewServer: s => { s.middlewares.use(mcpLiveMiddleware); },
+  configureServer: s => {
+    ensureMcpWatcher();
+    s.middlewares.use(mcpLiveMiddleware);
+  },
+  configurePreviewServer: s => {
+    ensureMcpWatcher();
+    s.middlewares.use(mcpLiveMiddleware);
+  },
 };
 
 // Workspace CAD library packages declare `"sideEffects": false` in their package.json manifests,

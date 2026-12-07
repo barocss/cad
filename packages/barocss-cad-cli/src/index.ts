@@ -22,7 +22,37 @@ export {
 export { decodeJpeg, decodePng, decodeReferenceImage, detectImageFormat, type DecodedRgbaImage } from './imageCodec.ts';
 export { exportDocument, EXPORT_FORMATS, type ExportFormat, type ExportOptions, type ExportResult } from './export.ts';
 export { encodeBodiesGlb } from './glb.ts';
-export { serveStructuredMcp, type McpOptions } from './mcp.ts';
+export {
+  createMcpDispatcher,
+  serveStructuredMcp,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type McpDispatcher,
+  type McpOptions,
+} from './mcp.ts';
+export {
+  FALLBACK_SKILL_MD,
+  installCadSkillAndMcp,
+  parseInitClients,
+  readBundledSkillMarkdown,
+  upsertClaudeMcpJson,
+  upsertCodexMcpToml,
+  type InitClient,
+  type InitFileChange,
+  type InitOptions,
+  type InitReport,
+  type InitScope,
+} from './init.ts';
+export {
+  defaultSelectionSidecarPath,
+  normalizeSelectionPayload,
+  readSidecarSelection,
+  startStudioBridgeServer,
+  type StudioBridgeHandle,
+  type StudioBridgeOptions,
+  type StudioBridgeStatus,
+  type StudioSelectionSnapshot,
+} from './studioBridge.ts';
 export { buildCommandsSchemas, STRUCTURED_MCP_TOOLS, type CommandSchemasCatalog, type StructuredMcpToolSpec } from './schemas.ts';
 export { buildDocSnapshot, type BodySnapshot, type DocSnapshot } from './snapshot.ts';
 export {

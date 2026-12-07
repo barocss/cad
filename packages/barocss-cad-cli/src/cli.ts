@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   exportTimelineScript,
@@ -13,10 +13,12 @@ import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
 import { EXPORT_FORMATS, exportDocument, type ExportFormat } from './export.ts';
+import { installCadSkillAndMcp, parseInitClients, type InitScope } from './init.ts';
 import { serveStructuredMcp } from './mcp.ts';
 import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 import { buildCommandsSchemas } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
+import { startStudioBridgeServer } from './studioBridge.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -43,8 +45,14 @@ Usage:
   barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Evaluate a parametric build script or timeline script headlessly.
 
-  barocss-cad mcp [--structured] [--doc <file.bcad>]
+  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>]
       Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call).
+
+  barocss-cad init [--client claude|codex|all] [--scope user|project] [--workspace <dir>] [--doc <file.bcad>] [--bridge-url <url>] [--dry-run]
+      Install official barocss-cad SKILL.md and register stdio MCP server for Claude Code and/or OpenAI Codex.
+
+  barocss-cad studio [file.bcad|workspaceDir] [--port <n>] [--host <addr>] [--static-dir <dist>]
+      Run standalone bi-directional SSE Live CAD Studio bridge for instant MCP sync & selection handoff.
 `;
 
 function writeOut(data: unknown, pretty = true): void {
@@ -353,8 +361,109 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   if (sub === 'mcp') {
     const docPath = getFlagValue(rest, ['--doc']);
+    const workspaceDir = getFlagValue(rest, ['--workspace']);
+    const bridgeUrl = getFlagValue(rest, ['--bridge-url']);
     const structured = rest.includes('--structured') || true;
-    return serveStructuredMcp({ structured, ...(docPath ? { docPath } : {}) });
+    return serveStructuredMcp({
+      structured,
+      ...(docPath ? { docPath } : {}),
+      ...(workspaceDir ? { workspaceDir } : {}),
+      ...(bridgeUrl ? { bridgeUrl } : {}),
+    });
+  }
+
+  if (sub === 'init') {
+    const clientsRaw = getFlagValue(rest, ['--client', '--clients']);
+    const clients = parseInitClients(clientsRaw);
+    if (!clients) {
+      writeErr(`Unsupported --client "${clientsRaw ?? ''}". Expected claude, codex, claude,codex, or all.`);
+      return 2;
+    }
+    const scopeRaw = (getFlagValue(rest, ['--scope']) ?? 'user').toLowerCase();
+    if (scopeRaw !== 'user' && scopeRaw !== 'project') {
+      writeErr(`Unsupported --scope "${scopeRaw}". Expected user or project.`);
+      return 2;
+    }
+    const homeDir = getFlagValue(rest, ['--home']);
+    const projectDir = getFlagValue(rest, ['--project']);
+    const workspaceDir = getFlagValue(rest, ['--workspace']);
+    const docPath = getFlagValue(rest, ['--doc']);
+    const bridgeUrl = getFlagValue(rest, ['--bridge-url']);
+    const command = getFlagValue(rest, ['--command']);
+    const dryRun = rest.includes('--dry-run');
+    try {
+      const report = installCadSkillAndMcp({
+        clients,
+        scope: scopeRaw as InitScope,
+        ...(homeDir ? { homeDir } : {}),
+        ...(projectDir ? { projectDir } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+        ...(docPath ? { docPath } : {}),
+        ...(bridgeUrl ? { bridgeUrl } : {}),
+        ...(command ? { command } : {}),
+        dryRun,
+      });
+      writeOut(report);
+      return 0;
+    } catch (error) {
+      writeOut({ schema: 'barocss-cad-init', version: 1, ok: false, refusal: toCliRefusal(error, 'INIT_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'studio') {
+    const valueFlags = new Set(['--port', '-p', '--host', '--static-dir', '--workspace', '--doc']);
+    const target = firstPositional(rest, valueFlags);
+    const portRaw = getFlagValue(rest, ['--port', '-p']);
+    const host = getFlagValue(rest, ['--host']) ?? '127.0.0.1';
+    const staticDir = getFlagValue(rest, ['--static-dir']);
+    let docPath = getFlagValue(rest, ['--doc']);
+    let workspaceDir = getFlagValue(rest, ['--workspace']);
+
+    if (target) {
+      const absTarget = resolve(target);
+      if (existsSync(absTarget) && statSync(absTarget).isDirectory()) {
+        workspaceDir = workspaceDir ?? absTarget;
+      } else {
+        docPath = docPath ?? absTarget;
+      }
+    }
+
+    let port = 52024;
+    if (portRaw !== undefined) {
+      port = Number(portRaw);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        writeErr(`Invalid --port "${portRaw}" (expected integer 0..65535).`);
+        return 2;
+      }
+    }
+
+    const handle = await startStudioBridgeServer({
+      host,
+      port,
+      ...(docPath ? { docPath } : {}),
+      ...(workspaceDir ? { workspaceDir } : {}),
+      ...(staticDir ? { staticDir } : {}),
+    });
+    writeOut({
+      schema: 'barocss-cad-studio-bridge',
+      version: 1,
+      ok: true,
+      url: handle.url,
+      docPath: handle.docPath,
+      workspaceDir: handle.workspaceDir,
+      sseStream: `${handle.url}/api/mcp-live-doc/stream`,
+      selectionEndpoint: `${handle.url}/api/mcp-live-selection`,
+    });
+
+    await new Promise<void>(resolveStop => {
+      const shutdown = () => {
+        void handle.close().then(() => resolveStop());
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+    });
+    return 0;
   }
 
   if (sub === 'run' || sub === 'replay-script') {

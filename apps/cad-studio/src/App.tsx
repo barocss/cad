@@ -109,7 +109,15 @@ function StudioShell() {
     reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies,
     chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt, toast, recovery, recoveryActions, workerFailure,
   } = c;
-  useMcpLiveBridge(open, setToast);
+  const mcpSelection = useMemo(() => ({
+    fileName,
+    bodies: c.selection.bodies,
+    faces: c.selection.faces,
+    edges: c.selection.edges,
+    instances: instanceSel,
+    direct: directSel,
+  }), [fileName, c.selection.bodies, c.selection.faces, c.selection.edges, instanceSel, directSel]);
+  useMcpLiveBridge(open, setToast, { selection: mcpSelection });
 
   const variantExplorer = useVariantExplorer({
     doc,
