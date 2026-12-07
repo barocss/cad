@@ -1323,11 +1323,26 @@ const allCommands: Command[] = [
   ...(['union', 'difference', 'intersect'] as const).map((kind): Command => ({
     id: kind, label: kind === 'union' ? 'Union' : kind === 'difference' ? 'Subtract' : 'Intersect',
     icon: kind === 'union' ? 'cad-union' : kind === 'difference' ? 'cad-subtract' : 'cad-intersect',
-    hint: kind === 'union' ? 'Join two bodies into one' : kind === 'difference' ? 'Cut the second body out of the first' : 'Keep only where two bodies overlap',
+    hint: kind === 'union' ? 'Join two or more bodies into one' : kind === 'difference' ? 'Cut the second body out of the first' : 'Keep only where two bodies overlap',
     shortcut: kind === 'union' ? 'U' : kind === 'difference' ? 'D' : 'I', group: 'combine', keywords: 'boolean combine merge cut',
-    available: ctx => selectedBodies(ctx.selection).length === 2 ? ok : no('Select two bodies (Shift-click the second).'),
+    available: ctx => {
+      const count = selectedBodies(ctx.selection).length;
+      if (kind === 'union') return count >= 2 ? ok : no('Select two or more bodies (Shift-click to add).');
+      return count === 2 ? ok : no('Select two bodies (Shift-click the second).');
+    },
     build: ctx => {
-      const [a, b] = selectedBodies(ctx.selection).map(i => refOf(ctx.bodies[i]));
+      const refs = selectedBodies(ctx.selection).map(i => refOf(ctx.bodies[i]));
+      if (kind === 'union' && refs.length > 2) {
+        let doc = ctx.doc;
+        let acc = refs[0];
+        for (let idx = 1; idx < refs.length; idx++) {
+          const nextIndex = doc.nodes.length;
+          doc = withNode(doc, { kind: 'union', left: acc, right: refs[idx] });
+          acc = { node: nextIndex, side: 'solid' };
+        }
+        return doc;
+      }
+      const [a, b] = refs;
       const node: ModelNode = kind === 'difference' ? { kind, parent: a, tool: b } : { kind, left: a, right: b };
       return withNode(ctx.doc, node);
     },

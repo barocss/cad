@@ -414,17 +414,24 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       partTarget = (args[args.length - 1] as Record<string, Value>).part as string;
       args = args.slice(0, -1);
     }
+    const booleanBodyCommand = command === 'union' || command === 'difference' || command === 'intersect';
+    const extraSelections: Value[] = [];
     for (const [i, a] of args.entries()) {
       if (isPlainObj(a) && values === undefined && i === args.length - 1) values = a;
       else if (selection === undefined && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) selection = a;
+      else if (booleanBodyCommand && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) extraSelections.push(a);
       else fail('TYPE', `${name} takes a selection (faces, edges or features) and then {values}`, at.args[i]);
     }
     const out: Record<string, unknown> = { command, ...(partTarget ? { part: partTarget } : {}) };
     if (values) out.values = plain(values, at);
     if (selection !== undefined) {
       const faces: unknown[] = [], edges: unknown[] = [], bodies: string[] = [];
-      for (const s of Array.isArray(selection) ? selection : [selection]) {
-        if (typeof s === 'string') (s.includes('|') ? edges : faces).push(s);
+      const flat = [selection, ...extraSelections].flatMap(item => Array.isArray(item) ? item : [item]);
+      for (const s of flat) {
+        if (typeof s === 'string') {
+          if (booleanBodyCommand && !s.includes('.') && !s.includes('|')) bodies.push(s);
+          else (s.includes('|') ? edges : faces).push(s);
+        }
         else if (isHandle(s) && s.h === 'face') faces.push(s.sel);
         else if (isHandle(s) && s.h === 'edge') edges.push(s.sel);
         else if (isHandle(s) && s.h === 'body') bodies.push(s.key);
