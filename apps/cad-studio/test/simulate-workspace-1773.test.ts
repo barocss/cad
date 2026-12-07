@@ -117,3 +117,64 @@ test('Simulate workspace resolves inspector surface cleanly and solves live B-Re
     if (field === 'displacement') assert.equal(map.unit, 'mm');
   }
 });
+
+test('Auto-Setup & voxelizer converge cleanly on thin-walled axisymmetric ring housings with bolt holes', () => {
+  const circleHole = (cx: number, cy: number, r: number) => [
+    { kind: 'arc' as const, start: [cx + r, cy] as [number, number], end: [cx - r, cy] as [number, number], center: [cx, cy] as [number, number], direction: 'ccw' as const },
+    { kind: 'arc' as const, start: [cx - r, cy] as [number, number], end: [cx + r, cy] as [number, number], center: [cx, cy] as [number, number], direction: 'ccw' as const },
+  ];
+  const ringHousing: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: {},
+    nodes: [
+      {
+        kind: 'sketch',
+        profile: 'circle',
+        center: [0, 0],
+        radius: 61,
+        holes: [
+          circleHole(0, 0, 7),
+          circleHole(56, 0, 3),
+          circleHole(0, 56, 3),
+          circleHole(-56, 0, 3),
+          circleHole(0, -56, 3),
+        ],
+      },
+      { kind: 'extrude', sketch: 0, height: 6 },
+      {
+        kind: 'sketch',
+        plane: { origin: [0, 0, 6], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        profile: 'circle',
+        center: [0, 0],
+        radius: 61,
+        holes: [
+          circleHole(0, 0, 51),
+          circleHole(56, 0, 3),
+          circleHole(0, 56, 3),
+          circleHole(-56, 0, 3),
+          circleHole(0, -56, 3),
+        ],
+      },
+      { kind: 'extrude', sketch: 2, height: 18 },
+      { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } },
+    ],
+    outputs: { b1: { node: 4, side: 'solid' } },
+  };
+
+  const evaluated = evaluateDoc(ringHousing);
+  assert.equal(evaluated.bodies.length, 1);
+  const study = buildAutoCantileverStudy(evaluated.bodies);
+  assert.ok(study, 'auto-setup must build a study for ring housing');
+  assert.ok(!/\.hole\d*\./i.test(study.fixedFaces[0].face), `fixed face should avoid tiny bolt holes, got ${study.fixedFaces[0].face}`);
+  assert.ok(!/\.hole\d*\./i.test(study.loads[0].target.face), `load face should avoid tiny bolt holes, got ${study.loads[0].target.face}`);
+
+  const out = solveStudioSimulation(evaluated.bodies, { ...study, meshDivisions: 10 });
+  assert.ok(out.ok, JSON.stringify(out));
+  assert.equal(out.fea.converged, true, 'ring housing FEA must converge cleanly');
+  assert.ok(out.elementCount >= 40, `expected >= 40 H8 elements for ring housing, got ${out.elementCount}`);
+  assert.ok(out.fea.maxDisplacementMM > 0 && out.fea.maxDisplacementMM < 1, `expected physical displacement < 1 mm, got ${out.fea.maxDisplacementMM}`);
+  assert.ok(out.fea.maxVonMisesMPa > 0 && out.fea.maxVonMisesMPa < 50, `expected physical Von Mises < 50 MPa, got ${out.fea.maxVonMisesMPa}`);
+  assert.ok(out.reactionBalanceErrN < 1.0, `expected equilibrium error < 1 N, got ${out.reactionBalanceErrN}`);
+});

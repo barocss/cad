@@ -113,7 +113,13 @@ export function buildAutoCantileverStudy(
 ): SimulationStudyDoc | null {
   const body = bodies.find(b => b.mesh.indices.length > 0 && b.mesh.faces.length >= 2);
   if (!body) return null;
-  const faces = body.mesh.faces;
+  const allFaces = body.mesh.faces;
+  // Prefer outer/structural faces over small internal bolt-hole walls so thin annular
+  // housings never get pinned only on tiny cylindrical hole faces.
+  const nonHoleFaces = allFaces.filter(f => !/\.hole\d*\.|^hole\d*\./i.test(f.name));
+  const faces = nonHoleFaces.length >= 2 ? nonHoleFaces : allFaces;
+
+  const spanX = Math.max(1e-3, body.mesh.bounds.max[0] - body.mesh.bounds.min[0]);
   let fixedFace = faces[0];
   let loadFace = faces[faces.length - 1];
   let minX = Infinity;
@@ -126,6 +132,22 @@ export function buildAutoCantileverStudy(
     if (f.centroid[0] > maxX) {
       maxX = f.centroid[0];
       loadFace = f;
+    }
+  }
+  // Axisymmetric / annular parts (e.g. ring housings, flanges) share X centroid across
+  // concentric faces: fall back to opposing Z faces (bottom base fixed, top rim loaded).
+  if (loadFace.index === fixedFace.index || maxX - minX < spanX * 0.1) {
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const f of faces) {
+      if (f.centroid[2] < minZ) {
+        minZ = f.centroid[2];
+        fixedFace = f;
+      }
+      if (f.centroid[2] > maxZ) {
+        maxZ = f.centroid[2];
+        loadFace = f;
+      }
     }
   }
   if (loadFace.index === fixedFace.index) {
@@ -194,13 +216,28 @@ function buildVoxelHexMeshFromDisplay(mesh: DisplayMesh, maxAxisDivisions: numbe
   const cellIdx = (ix: number, iy: number, iz: number) => (iz * ny + iy) * nx + ix;
   let activeCount = 0;
 
+  const subOffsets: readonly [number, number, number][] = [
+    [0, 0, 0],
+    [-0.28, -0.28, -0.28],
+    [0.28, 0.28, -0.28],
+    [-0.28, 0.28, 0.28],
+    [0.28, -0.28, 0.28],
+  ];
   for (let iz = 0; iz < nz; iz++) {
     const cz = bMin[2] + (iz + 0.5) * dz;
     for (let iy = 0; iy < ny; iy++) {
       const cy = bMin[1] + (iy + 0.5) * dy;
       for (let ix = 0; ix < nx; ix++) {
         const cx = bMin[0] + (ix + 0.5) * dx;
-        if (isPointInsideClosedMesh(bvh, cx, cy, cz)) {
+        let inside = false;
+        for (let s = 0; s < subOffsets.length; s++) {
+          const [ox, oy, oz] = subOffsets[s];
+          if (isPointInsideClosedMesh(bvh, cx + ox * dx, cy + oy * dy, cz + oz * dz)) {
+            inside = true;
+            break;
+          }
+        }
+        if (inside) {
           active[cellIdx(ix, iy, iz)] = 1;
           activeCount++;
         }
