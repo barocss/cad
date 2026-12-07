@@ -33,6 +33,7 @@ import {
 } from '@barocss/cad-model/engine/parameters';
 import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { isExpressionTriggerKey } from '../app/mathExpression';
+import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 import { InfoTip } from './InfoTip';
 import { cadContractAttrs } from './cadContract';
@@ -96,6 +97,7 @@ export function ParametersPanel({
   onError,
   onClose,
   bodies,
+  busy = false,
   drivenValues,
   selectedParameter,
   onSelectParameter,
@@ -110,6 +112,7 @@ export function ParametersPanel({
   onError(message: string): void;
   onClose(): void;
   bodies?: readonly DrivenBodyInput[];
+  busy?: boolean;
   drivenValues?: Readonly<Record<string, number>>;
   selectedParameter?: string | null;
   onSelectParameter?(name: string | null): void;
@@ -132,6 +135,13 @@ export function ParametersPanel({
   const [exprDraft, setExprDraft] = useState<Record<string, string | null>>({});
   const [editingExpr, setEditingExpr] = useState<Record<string, boolean>>({});
   const [batchMode, setBatchMode] = useState(false);
+  const [showSliders, setShowSliders] = useState(true);
+  const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
+  const [lockedBounds, setLockedBounds] = useState<Record<string, ParameterSliderBounds>>({});
+  const draggingNameRef = useRef<string | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const pendingSliderCommitRef = useRef<{ name: string; value: number } | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
 
   const [adding, setAdding] = useState({ name: '', value: '10' });
@@ -215,6 +225,82 @@ export function ParametersPanel({
       } catch (error) {
         onError(cleanErrorMessage(error));
       }
+    }
+  };
+
+  // Initialize stable locked slider bounds per parameter (widens only if external value exceeds range,
+  // never shifts track scale mid-drag).
+  const paramKeysSig = Object.keys(params).join('|');
+  useEffect(() => {
+    setLockedBounds(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [name, val] of Object.entries(params)) {
+        if (!Number.isFinite(val)) continue;
+        const existing = next[name];
+        if (!existing) {
+          next[name] = sliderBoundsForParameter(name, val);
+          changed = true;
+        } else if (val < existing.min || val > existing.max) {
+          next[name] = {
+            ...existing,
+            min: Math.min(existing.min, val),
+            max: Math.max(existing.max, val),
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [params, paramKeysSig]);
+
+  // Keep active drag / queued commit drafts alive across external doc updates so sliders never snap back.
+  useEffect(() => {
+    setSliderDrafts(prev => {
+      const active = draggingNameRef.current;
+      const pending = pendingSliderCommitRef.current?.name ?? null;
+      if (!active && !pending) return {};
+      const kept: Record<string, number> = {};
+      if (active && active in prev) kept[active] = prev[active];
+      if (pending && pending in prev) kept[pending] = prev[pending];
+      return kept;
+    });
+  }, [params]);
+
+  // Flush queued slider commit automatically when worker evaluation finishes (`busy: true -> false`).
+  useEffect(() => {
+    if (busy) return;
+    const pending = pendingSliderCommitRef.current;
+    if (!pending) return;
+    if (draggingNameRef.current === pending.name) return;
+    pendingSliderCommitRef.current = null;
+    if (params[pending.name] !== pending.value) {
+      commitSingleValue(pending.name, String(pending.value));
+    } else {
+      setSliderDrafts(prev => {
+        if (!(pending.name in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[pending.name];
+        return copy;
+      });
+    }
+  }, [busy, params]);
+
+  const flushSliderCommit = (name: string, nextValue: number) => {
+    if (batchMode) {
+      setDraft(d => ({ ...d, [name]: String(nextValue) }));
+      setSliderDrafts(prev => without(prev, name));
+      return;
+    }
+    if (busyRef.current) {
+      pendingSliderCommitRef.current = { name, value: nextValue };
+      return;
+    }
+    pendingSliderCommitRef.current = null;
+    if (params[name] !== nextValue) {
+      commitSingleValue(name, String(nextValue));
+    } else {
+      setSliderDrafts(prev => without(prev, name));
     }
   };
 
@@ -532,19 +618,30 @@ export function ParametersPanel({
               </Button>
             )}
           </div>
-          <label className="param-batch-toggle">
-            <input
-              type="checkbox"
-              aria-label="Apply all edits together"
-              checked={batchMode}
-              onChange={e => {
-                const next = e.currentTarget.checked;
-                setBatchMode(next);
-                if (!next) discardBatch();
-              }}
-            />
-            <span>Apply all edits together</span>
-          </label>
+          <div className="param-controls-toggles">
+            <label className="param-batch-toggle">
+              <input
+                type="checkbox"
+                aria-label="Apply all edits together"
+                checked={batchMode}
+                onChange={e => {
+                  const next = e.currentTarget.checked;
+                  setBatchMode(next);
+                  if (!next) discardBatch();
+                }}
+              />
+              <span>Apply all edits together</span>
+            </label>
+            <label className="param-batch-toggle">
+              <input
+                type="checkbox"
+                aria-label="Show inline sliders"
+                checked={showSliders}
+                onChange={e => setShowSliders(e.currentTarget.checked)}
+              />
+              <span>Sliders</span>
+            </label>
+          </div>
           {batchMode && (
             <div className="param-batch-bar" role="region" aria-label="Batch parameter edits">
               <span className="muted small">
@@ -580,6 +677,12 @@ export function ParametersPanel({
         const matchInfo = filterQuery.trim() ? matchByName.get(name) : undefined;
         const isDirtyValue = batchMode && draft[name] !== undefined && draft[name] !== String(value);
         const isDirtyExpr = batchMode && stagedExpr !== undefined && normalizeFormulaInput(stagedExpr ?? '') !== (storedExpr ?? null);
+        const unit = parameterUnit(name);
+        const liveSliderValue = sliderDrafts[name] ?? (draft[name] !== undefined && Number.isFinite(Number(draft[name])) ? Number(draft[name]) : value);
+        const bounds = lockedBounds[name] ?? sliderBoundsForParameter(name, value);
+        const sliderMin = Math.min(bounds.min, liveSliderValue);
+        const sliderMax = Math.max(bounds.max, liveSliderValue);
+        const canSlide = showSliders && !effectiveExpr && !showExprInput && Number.isFinite(value);
 
         return (
           <div key={name} className={'param-entry' + (isSelected ? ' is-selected' : '') + (isDirtyValue || isDirtyExpr ? ' is-pending' : '')}>
@@ -594,37 +697,86 @@ export function ParametersPanel({
                 onBlur={e => { if (!rename(name, e.currentTarget.value)) e.currentTarget.value = name; }}
                 onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); e.stopPropagation(); }}
               />
-              <Input
-                type="number"
-                step="any"
-                className="w-[72px] shrink-0 text-right"
-                aria-label={`Value of ${name}`}
-                value={draft[name] ?? String(value)}
-                onChange={e => setDraft(d => ({ ...d, [name]: e.target.value }))}
-                onFocus={() => setActiveParam(name)}
-                onBlur={() => {
-                  if (batchMode) return;
-                  if (draft[name] !== undefined) {
-                    commitSingleValue(name, draft[name]);
-                    setDraft(d => without(d, name));
-                  }
-                }}
-                onKeyDown={e => {
-                  if (isExpressionTriggerKey(e.key)) {
-                    e.preventDefault();
-                    const base = exprs[name] ?? (e.key === '=' ? '' : `${draft[name] ?? String(value)}${e.key}`);
-                    openFormulaEditor(name, base);
+              <div className="param-val-wrap">
+                <Input
+                  type="number"
+                  step="any"
+                  className="w-[62px] shrink-0 text-right"
+                  aria-label={`Value of ${name}`}
+                  value={sliderDrafts[name] !== undefined ? String(Number(sliderDrafts[name].toFixed(2))) : (draft[name] ?? String(value))}
+                  onChange={e => setDraft(d => ({ ...d, [name]: e.target.value }))}
+                  onFocus={() => setActiveParam(name)}
+                  onBlur={() => {
+                    if (batchMode) return;
+                    if (draft[name] !== undefined) {
+                      commitSingleValue(name, draft[name]);
+                      setDraft(d => without(d, name));
+                    }
+                  }}
+                  onKeyDown={e => {
+                    if (isExpressionTriggerKey(e.key)) {
+                      e.preventDefault();
+                      const base = exprs[name] ?? (e.key === '=' ? '' : `${draft[name] ?? String(value)}${e.key}`);
+                      openFormulaEditor(name, base);
+                      e.stopPropagation();
+                      return;
+                    }
+                    if (e.key === 'Enter') {
+                      if (batchMode) applyBatch();
+                      else e.currentTarget.blur();
+                    }
                     e.stopPropagation();
-                    return;
-                  }
-                  if (e.key === 'Enter') {
-                    if (batchMode) applyBatch();
-                    else e.currentTarget.blur();
-                  }
-                  e.stopPropagation();
-                }}
-              />
+                  }}
+                />
+                {unit && (
+                  <span className="param-unit mono" aria-label={`Unit for ${name}`}>{unit}</span>
+                )}
+              </div>
             </div>
+            {canSlide && (
+              <div className="param-inline-slider-row">
+                <input
+                  type="range"
+                  className="param-inline-slider"
+                  aria-label={`Slide ${name}`}
+                  min={sliderMin}
+                  max={sliderMax}
+                  step={bounds.step}
+                  value={liveSliderValue}
+                  onPointerDown={() => {
+                    setActiveParam(name);
+                    draggingNameRef.current = name;
+                  }}
+                  onChange={e => {
+                    const nextVal = Number(e.currentTarget.value);
+                    if (!Number.isFinite(nextVal)) return;
+                    setSliderDrafts(d => ({ ...d, [name]: nextVal }));
+                    if (draggingNameRef.current !== name) {
+                      flushSliderCommit(name, nextVal);
+                    }
+                  }}
+                  onPointerUp={e => {
+                    draggingNameRef.current = null;
+                    const nextVal = Number(e.currentTarget.value);
+                    if (Number.isFinite(nextVal)) flushSliderCommit(name, nextVal);
+                  }}
+                  onPointerCancel={() => {
+                    draggingNameRef.current = null;
+                  }}
+                  onBlur={e => {
+                    if (draggingNameRef.current === name) {
+                      draggingNameRef.current = null;
+                      const nextVal = Number(e.currentTarget.value);
+                      if (Number.isFinite(nextVal)) flushSliderCommit(name, nextVal);
+                    }
+                  }}
+                  onKeyDown={e => e.stopPropagation()}
+                />
+                <span className="param-inline-bounds mono">
+                  {Number(sliderMin.toFixed(1))}–{Number(sliderMax.toFixed(1))}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-end gap-1 pb-0.5">
               <button
                 type="button"

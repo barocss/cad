@@ -2,9 +2,11 @@
 // Appears over the live WebGPU viewport whenever a Quickstart parametric template or an AI turn
 // introduces top-level document parameters, enabling immediate tactile adjustment.
 import { useEffect, useRef, useState } from 'react';
-import { sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
+import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 import './quickstart.css';
+
+export { parameterUnit };
 
 export interface QuickParameterSlidersProps {
   /** Top-level document parameters (`doc.parameters`). */
@@ -19,14 +21,6 @@ export interface QuickParameterSlidersProps {
 }
 
 const MAX_SLIDERS = 6;
-
-export function parameterUnit(name: string): string {
-  const n = name.trim();
-  if (/^(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)\b|_(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)$/i.test(n)) return '';
-  if (/(^|_)(angle|deg|degrees|tilt|draft|twist|taper|sweep_angle)$/i.test(n)) return '°';
-  if (/(^|_)(ratio|factor|scale)$/i.test(n)) return '×';
-  return 'mm';
-}
 
 export function QuickParameterSliders({
   parameters,

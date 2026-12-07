@@ -157,6 +157,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
           <ParametersPanel
             doc={doc}
             bodies={bodies}
+            busy={busy}
             drivenValues={drivenState.values}
             highlightedUsage={highlightedUsage}
             highlightedReaders={highlightedReaders}

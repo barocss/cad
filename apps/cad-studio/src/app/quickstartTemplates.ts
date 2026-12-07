@@ -134,6 +134,15 @@ export interface ParameterSliderBounds {
   step: number;
 }
 
+/** Infers display unit (`mm`, `°`, `×`, or unitless `''` for counts) from a CAD parameter name. */
+export function parameterUnit(name: string): string {
+  const n = name.trim();
+  if (/^(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)\b|_(count|num|qty|teeth|holes|copies|ribs|fins|blades|slots|rows|cols|steps|segments|sides|turns|bolts)$/i.test(n)) return '';
+  if (/(^|_)(angle|deg|degrees|tilt|draft|twist|taper|sweep_angle)$/i.test(n)) return '°';
+  if (/(^|_)(ratio|factor|scale)$/i.test(n)) return '×';
+  return 'mm';
+}
+
 function decimalAlignedStep(value: number, defaultStep: number): number {
   const scaled10 = value * 10;
   const hasTenths = Math.abs(scaled10 - Math.round(scaled10)) < 1e-6 && Math.abs(value - Math.round(value)) > 1e-6;
