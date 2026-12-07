@@ -242,7 +242,7 @@ function seedForDoc(doc: StudioDoc): CadPartSnapshot | null {
     seedByStructure.set(sKey, hit);
     return hit;
   }
-  return last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+  return last ?? lastPreview.preview ?? lastParts.get('agent') ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
 }
 function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
   partSnapshotCache.delete(key);
@@ -255,7 +255,7 @@ function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
 }
 function snapshotForDoc(doc: StudioDoc, build: () => CadPartSnapshot, options?: EvalOperationOptions): CadPartSnapshot {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
-  if (bearingContextOf(doc) || options?.onProgress) return build();
+  if (bearingContextOf(doc)) return build();
   const key = evaluationKey(doc);
   const hit = partSnapshotCache.get(key);
   if (hit) {
@@ -281,7 +281,7 @@ async function snapshotForDocAsync(
     part => seed ? reevaluateAsync(seed, { document: part }, evalOpts, yieldTick) : evaluateCadPartAsync(part, undefined, evalOpts, yieldTick),
     yieldTick,
   );
-  if (bearingContextOf(doc) || options?.onProgress) return build();
+  if (bearingContextOf(doc)) return build();
   const key = evaluationKey(doc);
   const hit = partSnapshotCache.get(key);
   if (hit && (!requireProfile || hit.profile)) {
@@ -501,7 +501,7 @@ const PROFILED = { profile: true } as const;
 export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadPartSnapshot {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
-  if (bearingContextOf(doc) || options?.onProgress) {
+  if (bearingContextOf(doc)) {
     const seed = seedForDoc(doc);
     const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
     rememberSeed(doc, built);

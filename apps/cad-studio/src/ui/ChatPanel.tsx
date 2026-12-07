@@ -348,6 +348,7 @@ export function ChatPanel(props: ChatPanelProps) {
           settings={runtime.settings}
           resolved={runtime.resolved}
           probingLocal={runtime.probingLocal}
+          compact
           open={runtimePopoverOpen}
           onOpenChange={setRuntimePopoverOpen}
           onUpdateSettings={runtime.updateSettings}
