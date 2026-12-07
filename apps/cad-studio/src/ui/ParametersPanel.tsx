@@ -3,12 +3,21 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { newParameterInput, type NewParameterInput } from './newParameterInput';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import { expressionParameterNames } from '@barocss/cad-model/engine';
+import {
+  getActiveExpressionEditorId,
+  subscribeActiveExpressionEditor,
+  tryInsertDimensionReference,
+} from '../app/expressionReferenceBridge';
+import {
+  evaluateDrivenDimensionsFromBodies,
+  type DrivenBodyInput,
+  type DrivenDimensionEntry,
+} from '@barocss/cad-model/engine/drivenDimensions';
 import {
   addParameters,
   applyParameterBatch,
   buildParameterUsedByIndex,
-  evaluateDrivenDimensionsFromBodies,
-  expressionParameterNames,
   filterParametersByQuery,
   findParameterUsages,
   removeDrivenDimension,
@@ -17,19 +26,12 @@ import {
   renameParameter as renamedDoc,
   setParameterExpression,
   withParameters,
-  type DrivenBodyInput,
-  type DrivenDimensionEntry,
   type ParameterFilterMatch,
   type ParameterReader,
   type ParameterUsage,
   type ParameterUsageReport,
-} from '@barocss/cad-model/engine';
-import { resolveSketchDims } from '@barocss/cad-model/sketch';
-import {
-  getActiveExpressionEditorId,
-  subscribeActiveExpressionEditor,
-  tryInsertDimensionReference,
-} from '../app/expressionReferenceBridge';
+} from '@barocss/cad-model/engine/parameters';
+import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { isExpressionTriggerKey } from '../app/mathExpression';
 import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
