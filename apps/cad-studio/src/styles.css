@@ -405,7 +405,7 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .quick-measure-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* (A narrow centre wraps the view bar onto a second row rather than past the stage's left edge; the history bar, measuring
    it, stacks above.) */
-.corner-right { position: absolute; right: calc(12px + var(--dock-strip-w, 0px)); bottom: calc(16px + var(--history-height, 0px)); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; z-index: 2; max-width: calc(100% - 220px - var(--strip-w, 0px) - var(--dock-strip-w, 0px)); pointer-events: none; }
+.corner-right { position: absolute; right: calc(12px + var(--dock-strip-w, 0px)); bottom: calc(14px + var(--history-height, 0px)); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; z-index: 2; max-width: calc(100% - 140px - var(--strip-w, 0px) - var(--dock-strip-w, 0px)); pointer-events: none; }
 .corner-right > * { pointer-events: auto; }
 .corner-right:has(.previews) { z-index: 7; }
 .corner-right .card.views { flex-wrap: wrap; }
@@ -684,6 +684,15 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 
 /* Viewport status bar navigation switcher & CAD Navigation Preferences modal (#1340). */
 .nav-status-bar { pointer-events: auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.corner-left-row { pointer-events: auto; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+.corner-status-text { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.corner-cursor-line { font-size: 9.5px; opacity: 0.72; pointer-events: none; line-height: 1.1; }
+.corner-cursor-line:empty { display: none; }
+.nav-popover-anchor { position: relative; display: inline-flex; align-items: center; }
+.nav-popover { position: absolute; left: 0; bottom: calc(100% + 6px); padding: 6px 8px; z-index: 14; white-space: nowrap; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42); }
+.viewport-tools-popover { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42); }
+.viewport-tools-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.viewport-tools-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); min-width: 72px; }
 .nav-status-select, .nav-status-btn, .nav-status-tag { height: 22px; padding: 0 7px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); font: 500 10px/20px var(--sans); backdrop-filter: blur(6px); }
 .nav-status-select { cursor: pointer; padding-right: 4px; }
 .nav-status-btn { cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }

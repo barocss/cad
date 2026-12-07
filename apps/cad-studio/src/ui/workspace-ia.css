@@ -22,8 +22,8 @@
 }
 
 .studio.ia-3panel .corner-left {
-  left: calc(56px + var(--strip-w, 0px));
-  max-width: min(360px, calc(100% - 140px - var(--strip-w, 0px)));
+  left: calc(46px + var(--strip-w, 0px));
+  max-width: min(236px, calc(100% - 548px));
 }
 
 .studio.ia-3panel .corner-left > .mono {
@@ -35,21 +35,21 @@
 }
 
 .studio.ia-3panel .corner-right {
-  gap: 3px;
+  gap: 2px;
 }
 
 .studio.ia-3panel .corner-right .card.views {
-  gap: 1px;
-  padding: 2px 3px;
+  gap: 0px;
+  padding: 2px 2px;
 }
 
 .studio.ia-3panel .corner-right .card.views button[data-slot="button"] {
-  padding-inline: 5px;
+  padding-inline: 4px;
   font-size: 10.5px;
 }
 
 .studio.ia-3panel .corner-right .chip.snap {
-  padding-inline: 5px;
+  padding-inline: 4px;
   font-size: 10.5px;
 }
 

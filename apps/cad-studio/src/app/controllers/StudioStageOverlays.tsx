@@ -327,6 +327,7 @@ export function StudioStageOverlays({
 
       {shouldShow3dStageChrome(drawing) && (
       <ViewportStatusBar
+        compactNav
         ortho={ortho}
         busy={busy}
         slow={slow}
