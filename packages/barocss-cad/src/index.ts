@@ -2065,3 +2065,16 @@ export {
   type FemVisualQuantitativeContract,
   type FemCantileverValidationReport,
 } from './analysis/fem-cantilever-validation.js';
+export {
+  reverseEngineerMeshToCad,
+  extractLoftSectionsFromMesh,
+  runHybridReverseEngineeringSuite,
+  type HybridMeshSource,
+  type PrecisionFeatureOp,
+  type HybridReverseEngineeringOptions,
+  type HybridReverseEngineeringReport,
+  type HybridReverseEngineeringResult,
+  type MultiSliceSectionExtraction,
+  type HybridReverseEngineeringScenarioResult,
+  type HybridReverseEngineeringSuiteReport,
+} from './mesh/hybrid-reverse-engineering.js';

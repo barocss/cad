@@ -581,3 +581,18 @@ export {
   type WebGpuParityEntry,
   type WebGpuMultiphysicsBenchmarkResult,
 } from './compute/webgpu-multiphysics-executor.js';
+export {
+  ENGINEERING_MATERIALS,
+  STUDIO_LIGHTING_PRESETS,
+  sampleEngineeringColormap,
+  buildScalarVertexColors,
+  EngineeringStage,
+  createEngineeringStage,
+  type EngineeringMaterialId,
+  type StudioLightingPresetId,
+  type ScalarColormapId,
+  type EngineeringPartEntry,
+  type EngineeringSectionSpec,
+  type EngineeringStageStats,
+  type EngineeringTopologyPick,
+} from './api/engineering-sdk.js';

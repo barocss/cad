@@ -48,3 +48,16 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+export {
+  reverseEngineerMeshToCad,
+  extractLoftSectionsFromMesh,
+  runHybridReverseEngineeringSuite,
+  type HybridMeshSource,
+  type PrecisionFeatureOp,
+  type HybridReverseEngineeringOptions,
+  type HybridReverseEngineeringReport,
+  type HybridReverseEngineeringResult,
+  type MultiSliceSectionExtraction,
+  type HybridReverseEngineeringScenarioResult,
+  type HybridReverseEngineeringSuiteReport,
+} from './hybrid-reverse-engineering.js';
