@@ -8528,105 +8528,98 @@ Continue to [NURBS surfacing & SubD cage sculpting](/studio/modeling/surfacing-s
 
 <!-- Group: Studio | Route: /studio/modeling/plastic-enclosures -->
 
-# Plastic enclosures & CNC joinery
+# Plastic enclosures, reliefs, wraps & additive mesh tools
 
-Build production-ready injection-molded housings and flat-pack CNC joinery in minutes using the **Plastic** ribbon tab: **Shell**, **Lip & Groove**, **Mounting Boss**, **Snap-Fit Hook**, **Vent / Grill**, **Rib**, and CNC joinery (**Dogbone**, tab-and-slot, finger joints).
+Build injection-molded and 3D-printed housings in the **Plastic** ribbon (**Rib**, **Lip & groove**, **Snap-fit**, **Mounting boss**, **Vent / Grill**, **Connector**, **O-ring gland**, **Text relief**, **Cylindrical wrap**, **Profile relief**, **Explode text**), and prepare parts for additive manufacturing or reverse engineering in the **Mesh** ribbon (**Hollow for printing**, **Fill with a lattice**, **Split to fit the bed**, **Convert mesh to CAD**, **Fit section curves**).
 
-## Recommended enclosure modeling order
+## 1. Plastic ribbon command reference
 
-Building an enclosure in this order keeps every face reference stable and ensures draft/clearances propagate cleanly:
+Switch to the **Plastic** tab in the Design ribbon after hollowing your housing with **Shell**:
 
-1. **Outer envelope**: Start with a **Box** or extruded rounded profile (plus outer **Draft** / corner **Fillet** if desired).
-2. **Shell**: Pick the open mating face (`top`) and hollow to uniform nominal wall thickness (`2.4–3.0 mm` typical).
-3. **Lip & Groove**: Pick the open rim face to add an interlocking stepped **Lip (raised)** on one half and a **Groove (recessed)** with clearance on the mating lid.
-4. **Vent / Grill**: Cut cooling slot arrays into the inner floor or outer side walls before placing bosses nearby so airflow clearance is obvious.
-5. **Mounting Boss** & **Rib**: Pick the inner floor face (`n2.floor`) to add screw standoffs with pilot holes, mold draft, and radial stiffening ribs.
-6. **Snap-Fit Hook**: Pick the top rim or inner floor to place tapered cantilever latches facing the mating catch.
-
-## Selection preconditions
-
-Switch to the **Plastic** domain sub-tab in the Design ribbon to access all enclosure tools in one row:
-
-| Command | Select before clicking | Key HUD parameters |
+| Command | Selection precondition | Key HUD fields & options |
 |---|---|---|
-| **Shell** | 1+ faces to open | **Thickness** |
-| **Lip & Groove** | 1 flat open rim face of a shelled body | **Type** (**Lip (raised)** / **Groove (recessed)**), **Side** (**Inner wall** / **Outer wall**), **Lip height**, **Lip thickness**, **Clearance** |
-| **Mounting Boss** | 1 flat floor/wall face | **Outer Ø**, **Height**, **Pilot hole Ø**, **Hole depth**, **Draft angle**, **Radial ribs**, **Rib thickness**, **Rib height**, **Rib length**, **Centre U** / **Centre V** |
-| **Snap-Fit Hook** | 1 flat rim or floor face | **Beam length**, **Width**, **Base thickness**, **Tip thickness**, **Hook undercut**, **Entry angle**, **Retention angle**, **Hook direction** |
-| **Vent / Grill** | 1 flat wall face (or closed boundary sketch) | **Pattern** (**Linear slots** / **Honeycomb** / **Radial rings**), **Boundary** (**Rectangle** / **Circle**), **Width**, **Height**, slot/spar/rim widths |
-| **Rib** | 1 flat face or parent body | **Min** / **Max** bounds or attached profile |
+| **Rib** | Planar attachment face (top/bottom) | **Length**, **Width**, **Protrusion**, **Centre X**, **Centre Y** |
+| **Lip & groove** | Open rim face of a shelled enclosure | Stepped mating lip or groove around the perimeter for alignment & dust sealing |
+| **Snap-fit** | Inner wall or rim face | Cantilever snap hook with beam thickness, overhang, lead-in angle, and clearance |
+| **Mounting boss** | Inner floor face | Outer diameter, pilot bore, height, gusset ribs, and mold draft |
+| **Vent / Grill** | Planar face (+ optional sketch outline) | **Pattern** (`Linear slots`, `Honeycomb`, `Radial rings`), **Boundary** (`Rectangle`, `Circle`), **Width** / **Diameter**, **Height**, **Rim width**, **Spar width**, **Slot width**, **Radial spars** (radial), **Pattern angle**, **Centre U** / **Centre V** |
+| **Connector** | Enclosure wall face | Standard connector panel cutouts (USB, RJ45, barrel jack, custom rows in **Library**) |
+| **O-ring gland** | Cylindrical shaft/bore or planar face | **O-ring row** (AS568/metric), **Rod Ø it seals on** / **Bore Ø it seals on**, **Groove bottom Ø** / **Groove inner Ø**, **Groove width**, **Groove depth** (auto-estimated for 20–25% squeeze and 80% fill) |
+| **Text relief** | Planar face | **Text**, **Font file** (`.ttf`), **Em size**, **Depth**, **Curve tolerance**, **Tracking**, **Baseline X** / **Baseline Y**, **Operation** (`Emboss`, `Engrave`), live 3D depth arrow |
+| **Cylindrical wrap** | Original `+Y` wall of a **Cylinder** primitive | **U start (native)**, **U end (native)** (`0 < U < 0.5`), **V start (native)**, **V end (native)** (`0 < V < 1`), **Height** (equal to cylinder radius for native wrap) |
+| **Profile relief** / **Explode text** | Sketch outline or sketch text | Emboss/engrave custom profiles or convert sketch TrueType text into editable native spline/line outlines |
 
-## Step-by-step in Studio: complete electronics housing
+### Recommended enclosure modeling order
 
-1. Create and shell the housing:
-   - Press <kbd>B</kbd> (**Box**), set `110 × 70 × 30` mm centered at `(-55, -35, 0)`, and click **Apply**.
-   - Click the top face, switch to **Shell**, set **Thickness** = `3` mm, and click **Apply**.
+1. Create the outer solid envelope and add exterior **Draft** and outer **Fillet** rounds.
+2. Run **Shell** leaving the mating split face open (`2–3` mm uniform wall).
+3. Add **Lip & groove** on the open rim, **Vent / Grill** cutouts, **Mounting boss** standoffs, **Rib** stiffeners, and **Snap-fit** hooks.
+4. Apply interior **Text relief** labels or **O-ring gland** seals last so earlier shell/lip faces remain stable.
+
+![Stage 1: Shelled electronics enclosure in the Plastic ribbon with live Honeycomb Vent / Grill preview punched cleanly through the inner floor face](/shots/studio/modeling/part3-deep/stage-05-plastic-vent-honeycomb.jpg)
+
+## 2. Cylindrical wrap on a native cylinder
+
+To wrap a raised pad onto a curved cylindrical wall:
+
+1. Create a native **Cylinder** primitive (for example **Radius** = `12` mm, **Height** = `36` mm).
+2. Switch to the **Plastic** tab, orbit to view the `+Y` cylindrical wall, and click that cylindrical face.
+3. Run **Cylindrical wrap**, set **U start (native)** = `0.1`, **U end (native)** = `0.4`, **V start (native)** = `0.2`, **V end (native)** = `0.75`, and set **Height** equal to the cylinder radius (`12` mm).
+4. Confirm the green `preview` showing `Region: Original +Y half, first native quarter` and click **Apply**.
+
+![Stage 2: Cylindrical wrap green preview in the Plastic tab wrapping a raised radial sector onto the +Y first quarter of a Ø24 mm Cylinder primitive](/shots/studio/modeling/part3-deep/stage-06-cylindrical-wrap.jpg)
+
+## 3. Mesh & Additive Printing tools (**Mesh** ribbon)
+
+Switch to the **Mesh** tab in the Design ribbon for 3D-printing optimization and reverse engineering imported `.stl` / `.obj` scans:
+
+| Command | What it does |
+|---|---|
+| **Hollow for printing** | Hollows a solid part to a target wall thickness (exact outside kept) with an automatic drain hole into every internal cavity |
+| **Fill with a lattice** | Fills a hollowed cavity with a gyroid TPMS lattice mesh body and drain channels to cut weight while keeping stiffness |
+| **Split to fit the bed** | Splits an oversized part into printable sections joined by clearance-fitted dowels or plugs |
+| **Cell grid** | Generates structured cellular grid infill geometry |
+| **Convert mesh to CAD** | Fits exact analytic planes, cylinders, and B-rep surfaces to an imported mesh body for STEP export |
+| **Fit section curves** | Slices a mesh body with a plane and fits closed 2D lines, arcs, and circles ready for **Extrude** or **Revolve** |
+| **Decimate** | Reduces triangle count on dense imported meshes while preserving sharp feature edges |
+
+## Step-by-step showcase: complete electronics housing
+
+### 1. Hollow the outer housing with Shell
+
+Create a `110 × 70 × 30` mm outer solid and run **Shell** (`Thickness: 3` mm) with the top face open.
 
 ![Step 1: Outer 110 × 70 × 30 mm enclosure hollowed with 3 mm Shell leaving the top face open](/shots/studio/modeling/plastic-step1-shell.jpg)
-2. Add the mating lip:
-   - Switch to the **Plastic** ribbon tab.
-   - Click the flat top rim face (`n1.top`), click **Lip & Groove**, choose **Lip (raised)** on **Inner wall**, set **Lip height** = `2.5` mm, **Lip thickness** = `1.5` mm, **Clearance** = `0.15` mm, and click **Apply**.
-3. Cut cooling vents:
-   - Click the inner floor face (`n2.floor`), click **Vent / Grill**, choose **Radial rings** with **Boundary** = **Circle**, **Diameter** = `30` mm, 6 spokes, and click **Apply**.
-   - Click the right side wall (`n1.side1`), click **Vent / Grill**, choose **Linear slots** inside a `40 × 14` mm **Rectangle**, and click **Apply**.
+
+### 2. Add Lip & groove and cooling Vents
+
+Add a raised inner **Lip & groove** rim around the top opening, plus radial floor and linear side **Vent / Grill** cutouts.
 
 ![Step 2: Raised inner Lip & Groove rim plus radial floor and linear side cooling vents](/shots/studio/modeling/plastic-step2-lip-vents.jpg)
-4. Place two ribbed PCB mounting bosses:
-   - Click the inner floor face (`n2.floor`), click **Mounting Boss**.
-   - Set **Outer Ø** = `10` mm, **Height** = `16` mm, **Pilot hole Ø** = `3.5` mm, **Hole depth** = `12` mm, **Draft angle** = `1.5°`, **Radial ribs** = `4` (`1.6` mm thick, `10` mm tall, `5` mm long), place at `(-38, -20)` and `(38, 20)`, and click **Apply**.
+
+### 3. Place ribbed PCB Mounting bosses
+
+Place two 4-ribbed **Mounting boss** standoffs with pilot holes and mold draft on the inner floor face.
 
 ![Step 3: Two 4-ribbed PCB Mounting Bosses with pilot holes and mold draft placed on the inner shell floor](/shots/studio/modeling/plastic-step3-bosses.jpg)
-5. Add a cantilever snap-fit hook:
-   - Click the top rim face (`n1.top`), click **Snap-Fit Hook**.
-   - Set **Beam length** = `10` mm, **Width** = `10` mm, **Base thickness** = `2.2` mm, **Tip thickness** = `1.3` mm, **Hook undercut** = `1.4` mm, **Entry angle** = `30°`, **Retention angle** = `85°`, and click **Apply**.
+
+### 4. Finish with a front cantilever Snap-fit hook
+
+Attach a front cantilever **Snap-fit** latch on the mating wall to complete the injection-molded housing.
 
 ![Step 4: Completed injection-molded electronics enclosure with front cantilever Snap-Fit Hook](/shots/studio/modeling/plastic-enclosures.jpg)
-
-## CNC joinery notes (flat-pack plywood / sheet fabrication)
-
-When designing CNC-routed interlocking plates rather than molded plastic:
-- **Dogbone**: Pick interior pocket corners (edges or pocket faces) and set **Bit diameter** (`classic-dogbone`, `t-bone`, or `minimal`) so square tabs seat cleanly into milled slots.
-- **Tab-and-slot** & **Finger-joint**: Connect perpendicular plates (`plateA` edge to `plateB` face) with automatic kerf clearance validation that refuses overlapping clearance-expanded slots.
 
 ## Same enclosure via MCP (`feature_add`)
 
 ```json
 {
   "features": [
-    { "kind": "box", "id": "enc_raw", "origin": [-55, -35, 0], "width": 110, "depth": 70, "height": 30 },
-    { "kind": "shell", "id": "enc_shell", "parent": "enc_raw", "thickness": 3, "open": ["n1.top"] },
-    {
-      "kind": "lip-groove", "id": "enc_lip", "parent": "enc_shell", "face": "n1.top",
-      "mode": "lip", "side": "inner", "lipHeight": 2.5, "lipThickness": 1.5, "clearance": 0.15
-    },
-    {
-      "kind": "vent", "id": "floor_vent", "parent": "enc_lip", "face": "n2.floor",
-      "boundary": "circle", "center": [0, 0], "width": 30, "pattern": "radial",
-      "rimWidth": 2, "sparWidth": 2.2, "slotWidth": 3, "spokeCount": 6
-    },
-    {
-      "kind": "vent", "id": "side_vent", "parent": "floor_vent", "face": "n1.side1",
-      "boundary": "rectangle", "center": [0, 14], "width": 40, "height": 14,
-      "pattern": "linear", "rimWidth": 1.5, "sparWidth": 2, "slotWidth": 2.4
-    },
-    {
-      "kind": "mounting-boss", "id": "boss_1", "parent": "side_vent", "face": "n2.floor",
-      "center": [-38, -20], "outerDiameter": 10, "height": 16,
-      "holeDiameter": 3.5, "holeDepth": 12, "draft": 1.5,
-      "ribCount": 4, "ribThickness": 1.6, "ribHeight": 10, "ribLength": 5
-    },
-    {
-      "kind": "mounting-boss", "id": "boss_2", "parent": "boss_1", "face": "n2.floor",
-      "center": [38, 20], "outerDiameter": 10, "height": 16,
-      "holeDiameter": 3.5, "holeDepth": 12, "draft": 1.5,
-      "ribCount": 4, "ribThickness": 1.6, "ribHeight": 10, "ribLength": 5
-    },
-    {
-      "kind": "snap-fit", "id": "latch", "parent": "boss_2", "face": "n1.top",
-      "position": [0, -33.5], "direction": 90,
-      "baseThickness": 2.2, "tipThickness": 1.3, "beamLength": 10,
-      "width": 10, "hookUndercut": 1.4, "entryAngle": 30, "retentionAngle": 85
-    }
+    { "kind": "sketch", "id": "enc_sk", "profile": "rectangle", "min": [-55, -35], "max": [55, 35] },
+    { "kind": "extrude", "id": "enc_box", "sketch": "enc_sk", "height": 30 },
+    { "kind": "shell", "id": "enc_shell", "parent": "enc_box", "thickness": 3, "faces": ["enc_box.top"] },
+    { "kind": "vent", "id": "floor_vent", "parent": "enc_shell", "face": "enc_shell.floor", "pattern": "radial", "boundary": "circle", "width": 36, "rimWidth": 2, "sparWidth": 2, "slotWidth": 3, "spokeCount": 6, "x": 0, "y": 0 },
+    { "kind": "mounting-boss", "id": "boss_l", "parent": "floor_vent", "face": "enc_shell.floor", "outerDiameter": 10, "holeDiameter": 3.2, "height": 12, "ribCount": 4, "x": -34, "y": -18 },
+    { "kind": "mounting-boss", "id": "boss_r", "parent": "boss_l", "face": "enc_shell.floor", "outerDiameter": 10, "holeDiameter": 3.2, "height": 12, "ribCount": 4, "x": 34, "y": 18 }
   ]
 }
 ```
@@ -8635,66 +8628,82 @@ When designing CNC-routed interlocking plates rather than molded plastic:
 
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
-| **Lip & Groove** refuses the face | Picked the inner floor instead of the narrow open top rim | Click the flat top rim strip (`n1.top`) around the shell opening |
-| **Mounting Boss** pilot hole cuts through the bottom | **Hole depth** is deeper than `boss height + floor thickness` | Keep **Hole depth** shorter than **Height** (e.g., `12 mm` hole in a `16 mm` boss) |
-| **Vent / Grill** produces zero slots | **Slot width** + **Spar width** + `2 × rimWidth` exceeds the boundary width/height | Increase boundary size or reduce `rimWidth` / `sparWidth` |
-| **Snap-Fit Hook** points outward instead of inward | **Hook direction** angle is rotated 180° from the mating wall | Rotate **Hook direction** in 90° increments (`0°`, `90°`, `180°`, `270°`) while watching the live preview |
+| **Cylindrical wrap** refuses with `CAPABILITY` (*place one rectangle inside its +Y first quarter (height = radius)*) | Target was a sketch-extruded cylinder, `-Y` face was picked, or **Height** did not match the cylinder radius | Start from a **Cylinder** primitive, pick its `+Y` wall, keep `0 < U < 0.5` and `0 < V < 1`, and set **Height** equal to the cylinder radius |
+| **Vent / Grill** refuses or produces zero slots | **Width** / **Height** is smaller than `2 × Rim width + Slot width` | Increase the vent boundary or reduce **Rim width** and **Spar width** |
+| **Mounting boss** clips through outer wall | Boss center is too close to the shelled wall boundary | Shift **Position U** / **Position V** inward by at least `outerDiameter / 2 + wallThickness + 1` mm |
+| **O-ring gland** shows empty **O-ring row** dropdown | No O-ring standard catalog JSON is loaded yet | Open **Library** and load an O-ring rows JSON file via **Add an O-ring rows file…** |
 
 ## Related guides
 
-- [Modeling workflow hub](/studio/modeling)
-- [Part features reference](/studio/features)
-- [Manufacturing checks (Moulding, Print & CNC)](/studio/manufacturing)
+- [Fillet, Chamfer, Shell, Draft & Split](/studio/modeling/fillet-chamfer-shell)
+- [Sheet metal, CNC joinery & machine elements](/studio/modeling/sheet-metal-gears)
+- [Manufacturing: Cost, DFM, Print Prep & CNC CAM](/studio/manufacturing)
 
 ---
 
 <!-- Group: Studio | Route: /studio/modeling/booleans-patterns -->
 
-# Booleans, patterns & precision placement
+# Booleans, Patterns, Transform & Direct Face Editing
 
-Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply features across rows, rings, and grids with **Linear pattern**, **Circular pattern**, and **Mirror**, and position assemblies to exact faces with **Align**, **Move**, and **Rotate**.
+Combine solids with **Union**, **Subtract**, and **Intersect**; multiply bodies and cuts along lines, circles, grids, regions, and 3D curves; align and mirror parts; and reshape native B-rep faces directly in feature history with **Offset face**, **Transform face**, **Replace face**, and **Delete face**.
 
-## When to use these tools
+## 1. Booleans & Pattern command reference
 
-- Use **Linear pattern** (<kbd>P</kbd>) and **Circular pattern** when repeating identical fins, ribs, bosses, or bolt-hole cutter tools — editing the original seed updates every copy automatically.
-- Use **Union** (<kbd>U</kbd>) to fuse overlapping bodies into one watertight solid, **Subtract** (<kbd>D</kbd>) to carve pockets or patterned hole sets with a tool body, and **Intersect** (<kbd>I</kbd>) to keep only the overlapping volume.
-- Use **Mirror** (<kbd>M</kbd>) to duplicate symmetric halves across `XY`, `XZ`, or `YZ`.
-- Use **Align** (<kbd>A</kbd>) and **Move** (<kbd>G</kbd>) / **Rotate** (<kbd>R</kbd>) when mating faces flush, centering between two faces, or distributing multiple bodies evenly.
-
-## Selection preconditions
-
-| Command | Shortcut | Select before clicking | Notes |
+| Command | Ribbon / shortcut | Selection precondition | Key HUD options |
 |---|---|---|---|
-| **Union** | <kbd>U</kbd> | 2 overlapping solid bodies (<kbd>Shift</kbd>-click) | Bodies must overlap in volume (not just touch along an edge or point) |
-| **Subtract** | <kbd>D</kbd> | Target solid first, then tool solid (<kbd>Shift</kbd>-click) | Patterned bodies work directly as a single multi-piece tool |
-| **Intersect** | <kbd>I</kbd> | 2 overlapping solid bodies | Keeps shared intersection volume |
-| **Linear pattern** | <kbd>P</kbd> | 1 body | Set axis (`X`/`Y`/`Z`), **Spacing**, and **Count** |
-| **Circular pattern** | — | 1 body | Set axis (`X`/`Y`/`Z`), **Angle**, **Count**, and pivot point |
-| **Mirror** | <kbd>M</kbd> | 1 body | Choose mirror plane (`XY`, `XZ`, `YZ`) and whether to keep the original |
-| **Align** | <kbd>A</kbd> | 1 source face on the body to move, then 1 target face | Supports flush or coplanar mating with optional gap and in-plane spin |
+| **Union** / **Subtract** / **Intersect** | **Solid** | 2+ overlapping solid bodies (pick target first, cutter second for **Subtract**) | Combines overlapping solids into a single watertight B-rep |
+| **Linear pattern** | **Solid** (<kbd>P</kbd>) | 1 body | **Direction** (`X`, `Y`, `Z`), **Distance mode** (`Spacing`, `Total span`), **Spacing** / **Total span**, **Count**, **Result** (`One body`, `Separate bodies`, or `Join to plate` on a boss), live 3D spacing & count handles |
+| **Circular pattern** | **Solid** | 1 body | **Axis** (`Z`, `X`, `Y`), **Count** (`2–36`), **Spread over** (`1°–360°`), **Axis at X** / **Axis at Y**, **Result** (`One body`, `Separate bodies`), live 3D center puck & arc handle |
+| **Curve pattern** | <kbd>Space</kbd> palette | 1 body + direct or sketch curve | **Guide curve**, **Spacing mode** (`Count`, `Spacing (mm)`), host-face orientation |
+| **Mirror** | **Solid** (<kbd>M</kbd>) | 1 body | Reflect across a coordinate plane or picked flat face with live drag arrow |
+| **Duplicate** | **Solid** (<kbd>⌘D</kbd>) | 1 body | Independent body copy with live puck/arrow translation |
+| **Linear cut pattern** / **Rectangular cut pattern** / **Fill cut pattern** / **Path cut pattern** | <kbd>Space</kbd> palette | Existing cut feature | Repeats a boolean cut along 1 axis, 2 global axes, a straight XY boundary mask (`≤ 16` vertices), or an open polyline / planar quadratic curve |
 
-## Step-by-step in Studio: finned heatsink + 6-bolt flanged hub
+![Stage 1: Six-fin heatsink built with Linear pattern (Total span = 48 mm) beside a live Circular pattern preview (6 bosses over 300°) showing the 3D center puck and spread arc handle](/shots/studio/modeling/part3-deep/stage-01-linear-circular-pattern.jpg)
+
+## 2. Transform & Alignment tools (**Move & Align**)
+
+Open the **Transform** split menu in the **Solid** ribbon to position bodies precisely without breaking feature history:
+
+- **Move**, **Rotate**, and **Scale** — translate, spin, or scale a body about its center with live 3D gizmos or numeric inputs.
+- **Align** (<kbd>A</kbd>) and **Distribute** — line up faces/edges/bounds across multiple bodies or space bodies evenly along an axis.
+- **Snap Move / Copy** — snap a source face or point directly onto a target face with optional copy mode.
+- **Center between faces** — place a body midway between two parallel reference faces.
+- **Place on face** — orient and seat a body directly onto a picked planar or curved face.
+
+## 3. Direct Face Editing (**Face tools**)
+
+Use the **Face tools** split menu in the **Solid** ribbon to modify existing solid faces parametrically in history — ideal for quick engineering revisions, clearance adjustments, or imported STEP geometry:
+
+| Command | Selection precondition | Key HUD options & behavior |
+|---|---|---|
+| **Offset face** | 1+ faces on a solid | Moves planar, cylindrical, or conical faces along their outward/inward normal and re-intersects adjacent walls |
+| **Transform face** | 1+ faces on a solid | **Mode** = **Translate** (**Offset X** / **Offset Y** / **Offset Z**), **Rotate** (**Pivot X** / **Pivot Y** / **Pivot Z**, **Axis X** / **Axis Y** / **Axis Z**, **Angle**), or **Normal offset** (**Normal distance**) |
+| **Replace face** | 1 source face + reference plane/face | Extends or trims the solid so the source face conforms cleanly to a new target plane |
+| **Delete face** | 1+ faces (for example a pocket, fillet, or boss face set) | Removes the picked faces and heals the surrounding faces back into a closed solid |
+
+![Stage 2: Transform face live preview in Rotate mode tilting a flat top face by 18° around Pivot (-24, 0, 24) and Axis Y into a ramped wedge](/shots/studio/modeling/part3-deep/stage-02-direct-face-transform.jpg)
+
+## Step-by-step showcase: finned heatsink + 6-bolt flanged hub
 
 ### 1. Build the seed solids
 
-1. On the left (`X = -75.. -11`), create the `64 × 52 × 6` mm heatsink base plate and one `4 × 46 × 22` mm cooling fin seated `1 mm` into the top of the base (`Z = 5..27`) so the upcoming **Union** overlaps cleanly in volume.
-2. On the right (`center = [42, 0]`), create a Ø64 × 10 mm flange cylinder and a concentric Ø28 × 16 mm raised hub (`Z = 8..24`, overlapping `2 mm` into the flange).
+1. Sketch the heatsink base (`60 × 36` mm) and **Extrude** `6` mm, then sketch one fin (`3 × 34` mm) on its top face and **Extrude** `18` mm as a **New body**.
+2. Alongside it, build a Ø62 mm × `8` mm flange disc, a Ø30 mm × `22` mm central hub, and a single Ø6 mm bolt-hole cutter cylinder at radius `22` mm.
 
 ![Step 1: Heatsink base with one seed fin on the left and concentric flange plus hub cylinders on the right](/shots/studio/modeling/patterns-step1-base.jpg)
 
 ### 2. Pattern the fins and bolt-hole cutters
 
-1. Select the single cooling fin, press <kbd>P</kbd> (**Linear pattern**), choose axis `X`, set spacing to `9` mm and count to `7`, and click **Apply**.
-2. Select the flange and hub together, press <kbd>U</kbd> (**Union**) to merge them into one solid.
-3. Create one Ø7 mm cutter cylinder at `(65, 0, -2)` with height `14` mm (passing cleanly above and below the 10 mm flange), select it, and run **Circular pattern** around `Z` with pivot `(42, 0, 0)`, angle `60°`, and count `6`.
+1. Select the seed fin and run **Linear pattern** (`Count: 7`, `Spacing: 8` mm along `X`).
+2. Select the bolt-hole cutter cylinder and run **Circular pattern** (`Axis: Z`, `Count: 6`, `Spread over: 360°`, `Axis at X: 54`, `Axis at Y: 0`).
 
 ![Step 2: Seven linearly patterned heatsink fins on the left and six circular-patterned bolt-hole cutter tools around the flange hub on the right](/shots/studio/modeling/patterns-step2-patterns.jpg)
 
 ### 3. Combine with Union & Subtract, then drill the center bore
 
-1. <kbd>Shift</kbd>-click the heatsink base and the 7-fin pattern, then press <kbd>U</kbd> (**Union**) to fuse all 7 fins into a single monolithic heatsink solid.
-2. <kbd>Shift</kbd>-click the merged flange hub first and the 6-cylinder bolt ring second, then press <kbd>D</kbd> (**Subtract**) to carve all six bolt holes in one boolean step.
-3. Select the top face of the hub, press <kbd>H</kbd> (**Hole**), and drill a Ø14 mm **Through** center bore at `(42, 0)`.
+1. **Union** the heatsink base with the 7 patterned fins into one monolithic heatsink solid.
+2. **Union** the flange disc and central hub, then **Subtract** the 6 circular-patterned bolt-hole cutters and bore a Ø14 mm through-hole down the hub axis.
 
 ![Step 3: Completed monolithic 7-fin heatsink and 6-bolt flanged hub with center bore](/shots/studio/modeling/booleans-patterns.jpg)
 
@@ -8703,17 +8712,21 @@ Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply
 ```json
 {
   "features": [
-    { "kind": "box", "id": "hs_base", "origin": [-75, -26, 0], "width": 64, "depth": 52, "height": 6 },
-    { "kind": "box", "id": "fin0", "origin": [-72, -23, 5], "width": 4, "depth": 46, "height": 22 },
-    { "kind": "linear-pattern", "id": "fins", "parent": "fin0", "direction": [1, 0, 0], "spacing": 9, "count": 7 },
-    { "kind": "union", "id": "heatsink", "left": "hs_base", "right": "fins" },
-    { "kind": "cylinder", "id": "flange_raw", "center": [42, 0, 0], "radius": 32, "height": 10 },
-    { "kind": "cylinder", "id": "hub", "center": [42, 0, 8], "radius": 14, "height": 16 },
-    { "kind": "union", "id": "flange_hub", "left": "flange_raw", "right": "hub" },
-    { "kind": "cylinder", "id": "bolt_tool", "center": [65, 0, -2], "radius": 3.5, "height": 14 },
-    { "kind": "circular-pattern", "id": "bolt_ring", "parent": "bolt_tool", "axis": "z", "angle": 60, "count": 6, "pivot": [42, 0, 0] },
-    { "kind": "difference", "id": "flange_bolted", "parent": "flange_hub", "tool": "bolt_ring" },
-    { "kind": "hole", "id": "center_bore", "parent": "flange_bolted", "center": [42, 0], "radius": 7 }
+    { "kind": "sketch", "id": "hb_sk", "profile": "rectangle", "min": [-70, -18], "max": [-10, 18] },
+    { "kind": "extrude", "id": "hb", "sketch": "hb_sk", "height": 6 },
+    { "kind": "sketch", "id": "fin_sk", "profile": "rectangle", "min": [-66, -17], "max": [-63, 17], "plane": { "origin": [0, 0, 6], "normal": [0, 0, 1], "xAxis": [1, 0, 0] } },
+    { "kind": "extrude", "id": "fin0", "sketch": "fin_sk", "height": 18 },
+    { "kind": "linear-pattern", "id": "fins", "target": "fin0", "axis": "x", "count": 7, "spacing": 8 },
+    { "kind": "union", "id": "heatsink", "a": "hb", "b": "fins" },
+    { "kind": "sketch", "id": "fl_sk", "profile": "circle", "center": [54, 0], "radius": 31 },
+    { "kind": "extrude", "id": "flange", "sketch": "fl_sk", "height": 8 },
+    { "kind": "sketch", "id": "hub_sk", "profile": "circle", "center": [54, 0], "radius": 15, "plane": { "origin": [0, 0, 8], "normal": [0, 0, 1], "xAxis": [1, 0, 0] } },
+    { "kind": "extrude", "id": "hub", "sketch": "hub_sk", "height": 14 },
+    { "kind": "union", "id": "flange_hub", "a": "flange", "b": "hub" },
+    { "kind": "sketch", "id": "bolt_sk", "profile": "circle", "center": [76, 0], "radius": 3 },
+    { "kind": "extrude", "id": "bolt0", "sketch": "bolt_sk", "height": 12 },
+    { "kind": "circular-pattern", "id": "bolts", "target": "bolt0", "axis": "z", "center": [54, 0], "count": 6, "angle": 360 },
+    { "kind": "subtract", "id": "hub_bolted", "a": "flange_hub", "b": "bolts" }
   ]
 }
 ```
@@ -8722,13 +8735,14 @@ Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply
 
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
-| **Union** leaves two separate bodies or refuses non-manifold contact | Solids touch only along a coplanar face, edge, or vertex with zero overlap | Extend one solid `0.5–1.0 mm` into the other before running **Union** |
-| **Subtract** leaves a thin paper skin on the top/bottom face | Cutter height ends exactly coplanar with the target face (`Z = 0` or `Z = 10`) | Overshoot cutter tools past both entry and exit faces (e.g., `Z = -2..12` for a `0..10` plate) |
-| **Circular pattern** overlaps copies | `angle × count > 360°` or copies intersect each other | Set `angle = 360 / count` (e.g., `60°` for 6 copies) |
+| **Union** refuses with disjoint bodies | The two picked bodies do not touch or overlap | Overlap by `≥ 0.01` mm (or seat one sketch directly on the target face) before combining |
+| **Subtract** removes the wrong body | Cutter and target were picked in reverse order | Click the base body first, then <kbd>Shift</kbd>-click the cutter tool second |
+| **Transform face** refuses on large rotation angles | The rotated plane crosses an adjacent face edge and inverts a side wall | Reduce **Angle** or move **Pivot X** / **Pivot Y** / **Pivot Z** to the edge you want to hinge about |
+| **Delete face** cannot heal the gap | Surrounding faces do not intersect cleanly to close the void | Select all faces of the feature together (for example every wall of a slot or fillet chain) |
 
 ## Next playbook
 
-Continue to [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd).
+Continue to [Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe).
 
 ---
 
@@ -8865,51 +8879,65 @@ Continue to [Sheet metal & machine elements](/studio/modeling/sheet-metal-gears)
 
 <!-- Group: Studio | Route: /studio/modeling/sheet-metal-gears -->
 
-# Sheet metal & machine elements
+# Sheet metal, CNC joinery & machine elements
 
-Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** ribbon tab, and generate involute **Spur gear**s, internal ring gears, bevel gears, and helical springs in the **Parts** ribbon tab.
+Author bend-compensated sheet-metal enclosures with **Sheet plate**, **Sheet profile**, **Flange**, **Path flange**, **Corner relief**, **Bead**, **Perforate**, and custom bend tables; generate flat-pack **Tab & slot**, **Finger joint**, and **Dogbone** joinery; and generate exact involute gears, pulleys, shafts, bearings, threads, and fasteners from the **Parts** ribbon.
 
-## When to use these tools
+## 1. Sheet ribbon command reference
 
-- Use **Sheet plate**, **Flange**, **Path flange**, **Bead**, **Perforate**, and **Corner relief** whenever a part will be laser-cut and press-brake bent — every bend tracks thickness, inner bend radius, and K-factor so **Show the flat pattern** and **Export flat DXF** produce shop-ready blanks.
-- Use **Spur gear**, internal ring gear, bevel gear, helical spring, **Shaft**, and **Bearing** in the **Parts** tab instead of sketching tooth profiles by hand — the kernel generates exact involute flanks with center-distance meshing checks.
+Switch to the **Sheet** tab in the Design ribbon for sheet-metal fabrication and CNC flat-pack joinery:
 
-## Selection preconditions
+| Command | Selection precondition | Key HUD fields & options |
+|---|---|---|
+| **Sheet plate** | 1 finished sketch | **Thickness**, **Bend radius (inner)**, **K-factor (0.5: estimate)**, **Side** (`Along the normal`, `Against it`) |
+| **Sheet profile** | Nothing (creates a bent bracket directly) | **Shape** (`L bracket`, `U channel`, `Z`, `Hat`), **Base (outside)**, **Leg (outside)**, **Lip** (Z/Hat), **Bend angle** (L), **Width (along Y)**, **Thickness**, **Bend radius (inner)**, **K-factor (0.5: estimate)** |
+| **Flange** | 1 straight edge on a sheet-metal body | **Length**, **Angle** (`1°–179°`), **Position** (`Material inside`, `Material outside`, `Bend outside`), **Length to** (`Outer sharp`, `Inner sharp`, `From the bend`), **Bend radius (0: the sheet’s)**, **Offset at start** / **Offset at end**, **Relief** (`Rectangular`, `Obround`, `None`), **Corner overlap** (`None`, `Butt`, `Partial overlap`, `Full overlap`), live 3D length & angle arc handles |
+| **Path flange** | Open or closed contour edge chain | **Flange height**, **Bend angle**, **Position** |
+| **Corner relief** | Corner edge of a sheet-metal body | **Shape** (`Square`, `Round`), **Size (default R + T)** |
+| **Bead** | Planar sheet face | Stiffening rib/bead embossed into sheet metal |
+| **Perforate** | Planar sheet face | Punches structured cooling/lightening hole arrays while respecting bend margins |
+| **Tab & slot** / **Finger joint** / **Dogbone** | Intersecting plate edges or inside CNC corners | Automated flat-pack tabs/slots, interlocking finger joints, and corner dogbone overcuts for circular endmills |
 
-| Command | Ribbon tab | Select before clicking | Notes |
-|---|---|---|---|
-| **Sheet plate** | **Sheet** | 1 closed sketch | Sets shared thickness, inner bend radius, and K-factor (or bend table) |
-| **Flange** | **Sheet** | 1+ straight sheet edges | Drag length/angle handles directly on the viewport edge |
-| **Corner relief** | **Sheet** | 1 bend corner edge | Cuts square or round tear relief before bending |
-| **Perforate** | **Sheet** | 1 planar sheet face (or closed boundary sketch) | Punches hex, round, square, or slotted vent arrays respecting bend margins |
-| **Bead** | **Sheet** | 1 planar sheet face + path | Forms stiffening rib along a path |
-| **Spur gear** / internal gear / bevel gear / spring | **Parts** | Nothing required | Parametric module, teeth, face width, bore, and center coordinates |
+::: tip Custom shop bend tables & flat-pattern export
+Select any sheet-metal body in the Browser tree to inspect its **K** factor in the right inspector, load a JSON shop bend table via **Bend table…**, and generate 1:1 flat-pattern DXF cutouts with bend-line callouts in the **Draw** workspace.
+:::
 
-## Step-by-step in Studio
+![Stage 1: Sheet profile U-channel with a partial-width Flange preview (6 mm start/end offsets, Obround bend relief) showing live 3D bend-angle arc and flange-length arrow handles](/shots/studio/modeling/part3-deep/stage-03-sheet-profile-flange.jpg)
+
+## 2. Parts ribbon command reference (Machine Elements & Drives)
+
+Switch to the **Parts** tab in the Design ribbon for parametric mechanical components organized into three split menus plus four direct tools:
+
+| Split / tool | Commands included | Key parameters & notes |
+|---|---|---|
+| **Gears** | **Spur gear**, **Internal gear**, **Bevel gear**, **Gear mesh**, **Gear rack** | Involute **Module (heel)** / module, **Teeth**, **Mate's teeth**, **Shaft angle Σ**, **Face width**, **Bore**, **Spiral angle β** |
+| **Belt & Chain** | **Sprocket**, **Pulley**, **Belt or chain** | **Belt row** (timing, V-belt, flat belt), **Grooves (teeth)**, **Datum Ø** / **Face Ø**, **Crown height (0: flat)**, **Second sprocket** link-distance snap |
+| **Shafts & Keys** | **Shaft**, **Key**, **Keyway**, **Coupling**, **Retaining ring** | Stepped shafts, DIN/ISO keys & keyways, couplings, and circlip grooves |
+| **Bearing** / **Fastener** / **Pin** / **Mount** | Direct buttons in **Parts** | Catalog bearings, hex/socket fasteners, dowel pins, and NEMA/bracket mounts; add custom JSON rows in **Library** |
+| **Thread** | **Solid** ribbon (`face-thread`) | Cuts a modelled right- or left-hand ISO metric thread directly onto a picked shaft or tap-drill hole cylinder, with automatic shoulder relief grooves |
+
+![Stage 2: Spur gear (m=2, z=20) alongside a live Bevel gear preview in the Parts tab showing Module (heel), Teeth, Mate's teeth, Shaft angle Σ, Face width, Bore, and Spiral angle β](/shots/studio/modeling/part3-deep/stage-04-parts-bevel-spur-gear.jpg)
+
+## Step-by-step showcase: perforated U-tray + meshing gears + spring
 
 ### 1. Start a sheet-metal base plate
 
-1. Sketch a `70 × 56` mm rectangle on XY and click **Finish sketch**.
-2. Switch to the **Sheet** ribbon tab, select the sketch, and click **Sheet plate**.
-3. Set thickness to `1.5` mm, inner bend radius to `2` mm, and K-factor to `0.5` (or bind your shop's bend table rows), then click **Apply**.
+1. Sketch a `70 × 56` mm rectangle on XY (`min: [-80, -28]`, `max: [-10, 28]`) and finish the sketch.
+2. Switch to the **Sheet** tab, select the sketch, and click **Sheet plate** with **Thickness** = `1.5` mm, **Bend radius (inner)** = `2.0` mm, and **K-factor (0.5: estimate)** = `0.42`.
 
 ![Step 1: Flat 70 × 56 × 1.5 mm Sheet plate ready for edge flanges in the Sheet ribbon tab](/shots/studio/modeling/sheet-gears-step1-plate.jpg)
 
 ### 2. Bend 90° flanges and punch hex perforations
 
-1. Click the front top edge (`n1.side0|n1.top`), click **Flange**, set length to `24` mm and angle to `90°`, and click **Apply**.
-2. Repeat on the opposite top edge (`n1.side2|n1.top`) to form a U-channel tray.
-3. Click the flat floor face (`n1.top`), click **Perforate**, choose `hex` pattern with hole size `5` mm, pitch `8.5` mm, margin `10` mm, and bend margin `6` mm, and click **Apply**.
-4. Select the sheet body to inspect its **Flat pattern** dimensions in the Inspector, click **Show the flat pattern** to preview bend centerlines, or click **Export flat DXF** for laser/waterjet cutting.
+1. Pick the front and back outer edges and run **Flange** (`Length: 20` mm, `Angle: 90°`).
+2. Select the base face and run **Perforate** to punch a hexagonal cooling array respecting the bend-zone setback margin.
 
 ![Step 2: U-channel sheet metal tray with two 90° edge flanges and hex cooling perforations respecting bend margins](/shots/studio/modeling/sheet-gears-step2-flanges.jpg)
 
-### 3. Add a meshing planetary gear pair and helical spring
+### 3. Add a meshing gear pair and helical spring
 
-1. Switch to the **Parts** ribbon tab.
-2. Insert a **Spur gear** sun (`module = 2`, `teeth = 18`, `faceWidth = 10`, `bore = 10`) at center `(30, 0)`.
-3. Insert a concentric internal ring gear (`module = 2`, `teeth = 48`, `faceWidth = 10`, `rim = 112`) at the same center `(30, 0)` — pitch diameters are `36 mm` and `96 mm`, leaving an exact `30 mm` annulus for `15`-tooth planet gears (`(48 − 18) / 2 = 15`).
-4. Add a helical compression spring (`wire = 2.2`, `diameter = 20`, `activeCoils = 6`, `freeLength = 42`) beside the gearset at `(108, 0)`.
+1. Switch to the **Parts** tab and insert a **Spur gear** (`m = 2`, `z = 16`) meshing with an **Internal gear** (`m = 2`, `z = 36`, offset by `20` mm = `m · (z_ring − z_sun) / 2`).
+2. Insert a helical compression spring (`wire: 2.2` mm, `diameter: 22` mm, `activeCoils: 6`, `freeLength: 38` mm).
 
 ![Step 3: Complete showcase of perforated sheet-metal U-tray, meshing m=2 spur and internal ring gears, and helical compression spring in the Parts tab](/shots/studio/modeling/sheet-metal-gears.jpg)
 
@@ -8918,17 +8946,11 @@ Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** 
 ```json
 {
   "features": [
-    { "kind": "sketch", "id": "sh_sk", "profile": "rectangle", "min": [-115, -28], "max": [-45, 28] },
-    { "kind": "sheet-base", "id": "plate", "sketch": "sh_sk", "thickness": 1.5, "bendRadius": 2, "kFactor": 0.5 },
-    { "kind": "sheet-flange", "id": "flange_l", "parent": "plate", "edges": ["n1.side0|n1.top"], "length": 24, "angleDegrees": 90 },
-    { "kind": "sheet-flange", "id": "flange_r", "parent": "flange_l", "edges": ["n1.side2|n1.top"], "length": 24, "angleDegrees": 90 },
-    {
-      "kind": "sheet-perforate", "id": "perf", "parent": "flange_r", "face": "n1.top",
-      "pattern": "hex", "holeSize": 5, "pitch": 8.5, "margin": 10, "bendMargin": 6
-    },
-    { "kind": "gear", "id": "sun_gear", "module": 2, "teeth": 18, "width": 10, "bore": 10, "center": [30, 0] },
-    { "kind": "internal-gear", "id": "ring_gear", "module": 2, "teeth": 48, "width": 10, "rim": 112, "center": [30, 0] },
-    { "kind": "spring", "id": "coil_spring", "wire": 2.2, "diameter": 20, "activeCoils": 6, "freeLength": 42, "center": [108, 0] }
+    { "kind": "sketch", "id": "plate_sk", "profile": "rectangle", "min": [-80, -28], "max": [-10, 28] },
+    { "kind": "sheet-plate", "id": "tray", "sketch": "plate_sk", "thickness": 1.5, "bendRadius": 2.0, "kFactor": 0.42 },
+    { "kind": "gear", "id": "sun", "module": 2, "teeth": 16, "faceWidth": 12, "center": [24, 0], "generator": "spur-gear@1" },
+    { "kind": "internal-gear", "id": "ring", "module": 2, "teeth": 36, "faceWidth": 12, "rim": 86, "center": [44, 0], "generator": "internal-gear@1" },
+    { "kind": "spring", "id": "coil", "wire": 2.2, "diameter": 22, "activeCoils": 6, "freeLength": 38, "hand": "right", "center": [108, 0], "generator": "spring@0" }
   ]
 }
 ```
@@ -8937,17 +8959,16 @@ Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** 
 
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
-| **Flange** is disabled on a box | The body is a regular extruded solid, not a sheet-metal body | Start from **Sheet plate** (not **Box** or **Extrude**) so the body carries sheet rules |
-| Internal gear refused under 34 teeth | Unshifted internal gear tip falls inside its base circle | Increase tooth count (`≥ 34`) or add the positive profile shift `profileShift` suggested by the refusal |
-| `internal-gear@1` asks for `cutter` | Shaper-cut generator requires pinion-cutter teeth `{ teeth }` | Supply `cutter: { teeth: 24 }` or omit `generator` (MCP defaults to schematic `internal-gear@0`) |
-| **Perforate** cuts zero holes | `margin` + `bendMargin` leaves less space than `holeSize` | Reduce `margin` / `bendMargin` or shrink `holeSize` / `pitch` |
+| **Flange** is unavailable after picking a face | **Flange** requires a straight thickness edge, not a planar face | Click a straight edge along the outer rim of the sheet plate or existing flange leg |
+| **Flange** relief fields are hidden | Relief options only apply to partial-width flanges inset from the edge ends | Enter a non-zero **Offset at start** or **Offset at end** to reveal **Relief**, **Relief width (0: T, estimate)**, and **Relief depth (0: T, estimate)** |
+| **Perforate** skips holes near bends | Holes would fall inside the bend deformation zone | Reduce the perforation boundary or keep a margin of at least `2 × T + R` from every bend line |
+| Meshing gears interfere at teeth | Center distance does not match `m · (z1 + z2) / 2` (external) or `m · (z2 − z1) / 2` (internal) | Match the exact pitch-circle center distance or use **Gear mesh** to auto-position the mating gear |
 
 ## Related guides
 
-- [Modeling workflow hub](/studio/modeling)
-- [Part features reference](/studio/features)
-- [Shop rows (bend tables, fasteners & mounts)](/studio/rows)
-- [Threads, gears and springs (kernel math)](/how/threads-gears)
+- [Plastic enclosures, reliefs, wraps & additive mesh tools](/studio/modeling/plastic-enclosures)
+- [2D Drawings & flat-pattern DXF export](/studio/drawings)
+- [Assemblies & gear-ratio mates](/studio/assemblies)
 
 ---
 

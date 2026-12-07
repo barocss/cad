@@ -1,54 +1,68 @@
-# Sheet metal & machine elements
+# Sheet metal, CNC joinery & machine elements
 
-Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** ribbon tab, and generate involute **Spur gear**s, internal ring gears, bevel gears, and helical springs in the **Parts** ribbon tab.
+Author bend-compensated sheet-metal enclosures with **Sheet plate**, **Sheet profile**, **Flange**, **Path flange**, **Corner relief**, **Bead**, **Perforate**, and custom bend tables; generate flat-pack **Tab & slot**, **Finger joint**, and **Dogbone** joinery; and generate exact involute gears, pulleys, shafts, bearings, threads, and fasteners from the **Parts** ribbon.
 
 <ModelingVideo
-  src="/videos/studio/modeling/sheet-metal-gears-walkthrough.mp4"
-  poster="/shots/studio/modeling/sheet-metal-gears.jpg"
-  caption="Sheet metal & machine elements walkthrough: 1.5 mm Sheet plate → 90° Flanges & hex Perforate → meshing Spur + Internal gears & helical spring."
+  src="/videos/studio/modeling/sheet-metal-gears-deep-dive.mp4"
+  poster="/shots/studio/modeling/part3-deep/stage-03-sheet-profile-flange.jpg"
+  caption="Sheet & Parts deep dive: Sheet profile U-channel → partial-width Flange with Obround bend relief & live 3D length/angle handles → Spur gear & Bevel gear in the Parts tab."
 />
 
-## When to use these tools
+## 1. Sheet ribbon command reference
 
-- Use **Sheet plate**, **Flange**, **Path flange**, **Bead**, **Perforate**, and **Corner relief** whenever a part will be laser-cut and press-brake bent — every bend tracks thickness, inner bend radius, and K-factor so **Show the flat pattern** and **Export flat DXF** produce shop-ready blanks.
-- Use **Spur gear**, internal ring gear, bevel gear, helical spring, **Shaft**, and **Bearing** in the **Parts** tab instead of sketching tooth profiles by hand — the kernel generates exact involute flanks with center-distance meshing checks.
+Switch to the **Sheet** tab in the Design ribbon for sheet-metal fabrication and CNC flat-pack joinery:
 
-## Selection preconditions
+| Command | Selection precondition | Key HUD fields & options |
+|---|---|---|
+| **Sheet plate** | 1 finished sketch | **Thickness**, **Bend radius (inner)**, **K-factor (0.5: estimate)**, **Side** (`Along the normal`, `Against it`) |
+| **Sheet profile** | Nothing (creates a bent bracket directly) | **Shape** (`L bracket`, `U channel`, `Z`, `Hat`), **Base (outside)**, **Leg (outside)**, **Lip** (Z/Hat), **Bend angle** (L), **Width (along Y)**, **Thickness**, **Bend radius (inner)**, **K-factor (0.5: estimate)** |
+| **Flange** | 1 straight edge on a sheet-metal body | **Length**, **Angle** (`1°–179°`), **Position** (`Material inside`, `Material outside`, `Bend outside`), **Length to** (`Outer sharp`, `Inner sharp`, `From the bend`), **Bend radius (0: the sheet’s)**, **Offset at start** / **Offset at end**, **Relief** (`Rectangular`, `Obround`, `None`), **Corner overlap** (`None`, `Butt`, `Partial overlap`, `Full overlap`), live 3D length & angle arc handles |
+| **Path flange** | Open or closed contour edge chain | **Flange height**, **Bend angle**, **Position** |
+| **Corner relief** | Corner edge of a sheet-metal body | **Shape** (`Square`, `Round`), **Size (default R + T)** |
+| **Bead** | Planar sheet face | Stiffening rib/bead embossed into sheet metal |
+| **Perforate** | Planar sheet face | Punches structured cooling/lightening hole arrays while respecting bend margins |
+| **Tab & slot** / **Finger joint** / **Dogbone** | Intersecting plate edges or inside CNC corners | Automated flat-pack tabs/slots, interlocking finger joints, and corner dogbone overcuts for circular endmills |
 
-| Command | Ribbon tab | Select before clicking | Notes |
-|---|---|---|---|
-| **Sheet plate** | **Sheet** | 1 closed sketch | Sets shared thickness, inner bend radius, and K-factor (or bend table) |
-| **Flange** | **Sheet** | 1+ straight sheet edges | Drag length/angle handles directly on the viewport edge |
-| **Corner relief** | **Sheet** | 1 bend corner edge | Cuts square or round tear relief before bending |
-| **Perforate** | **Sheet** | 1 planar sheet face (or closed boundary sketch) | Punches hex, round, square, or slotted vent arrays respecting bend margins |
-| **Bead** | **Sheet** | 1 planar sheet face + path | Forms stiffening rib along a path |
-| **Spur gear** / internal gear / bevel gear / spring | **Parts** | Nothing required | Parametric module, teeth, face width, bore, and center coordinates |
+::: tip Custom shop bend tables & flat-pattern export
+Select any sheet-metal body in the Browser tree to inspect its **K** factor in the right inspector, load a JSON shop bend table via **Bend table…**, and generate 1:1 flat-pattern DXF cutouts with bend-line callouts in the **Draw** workspace.
+:::
 
-## Step-by-step in Studio
+![Stage 1: Sheet profile U-channel with a partial-width Flange preview (6 mm start/end offsets, Obround bend relief) showing live 3D bend-angle arc and flange-length arrow handles](/shots/studio/modeling/part3-deep/stage-03-sheet-profile-flange.jpg)
+
+## 2. Parts ribbon command reference (Machine Elements & Drives)
+
+Switch to the **Parts** tab in the Design ribbon for parametric mechanical components organized into three split menus plus four direct tools:
+
+| Split / tool | Commands included | Key parameters & notes |
+|---|---|---|
+| **Gears** | **Spur gear**, **Internal gear**, **Bevel gear**, **Gear mesh**, **Gear rack** | Involute **Module (heel)** / module, **Teeth**, **Mate's teeth**, **Shaft angle Σ**, **Face width**, **Bore**, **Spiral angle β** |
+| **Belt & Chain** | **Sprocket**, **Pulley**, **Belt or chain** | **Belt row** (timing, V-belt, flat belt), **Grooves (teeth)**, **Datum Ø** / **Face Ø**, **Crown height (0: flat)**, **Second sprocket** link-distance snap |
+| **Shafts & Keys** | **Shaft**, **Key**, **Keyway**, **Coupling**, **Retaining ring** | Stepped shafts, DIN/ISO keys & keyways, couplings, and circlip grooves |
+| **Bearing** / **Fastener** / **Pin** / **Mount** | Direct buttons in **Parts** | Catalog bearings, hex/socket fasteners, dowel pins, and NEMA/bracket mounts; add custom JSON rows in **Library** |
+| **Thread** | **Solid** ribbon (`face-thread`) | Cuts a modelled right- or left-hand ISO metric thread directly onto a picked shaft or tap-drill hole cylinder, with automatic shoulder relief grooves |
+
+![Stage 2: Spur gear (m=2, z=20) alongside a live Bevel gear preview in the Parts tab showing Module (heel), Teeth, Mate's teeth, Shaft angle Σ, Face width, Bore, and Spiral angle β](/shots/studio/modeling/part3-deep/stage-04-parts-bevel-spur-gear.jpg)
+
+## Step-by-step showcase: perforated U-tray + meshing gears + spring
 
 ### 1. Start a sheet-metal base plate
 
-1. Sketch a `70 × 56` mm rectangle on XY and click **Finish sketch**.
-2. Switch to the **Sheet** ribbon tab, select the sketch, and click **Sheet plate**.
-3. Set thickness to `1.5` mm, inner bend radius to `2` mm, and K-factor to `0.5` (or bind your shop's bend table rows), then click **Apply**.
+1. Sketch a `70 × 56` mm rectangle on XY (`min: [-80, -28]`, `max: [-10, 28]`) and finish the sketch.
+2. Switch to the **Sheet** tab, select the sketch, and click **Sheet plate** with **Thickness** = `1.5` mm, **Bend radius (inner)** = `2.0` mm, and **K-factor (0.5: estimate)** = `0.42`.
 
 ![Step 1: Flat 70 × 56 × 1.5 mm Sheet plate ready for edge flanges in the Sheet ribbon tab](/shots/studio/modeling/sheet-gears-step1-plate.jpg)
 
 ### 2. Bend 90° flanges and punch hex perforations
 
-1. Click the front top edge (`n1.side0|n1.top`), click **Flange**, set length to `24` mm and angle to `90°`, and click **Apply**.
-2. Repeat on the opposite top edge (`n1.side2|n1.top`) to form a U-channel tray.
-3. Click the flat floor face (`n1.top`), click **Perforate**, choose `hex` pattern with hole size `5` mm, pitch `8.5` mm, margin `10` mm, and bend margin `6` mm, and click **Apply**.
-4. Select the sheet body to inspect its **Flat pattern** dimensions in the Inspector, click **Show the flat pattern** to preview bend centerlines, or click **Export flat DXF** for laser/waterjet cutting.
+1. Pick the front and back outer edges and run **Flange** (`Length: 20` mm, `Angle: 90°`).
+2. Select the base face and run **Perforate** to punch a hexagonal cooling array respecting the bend-zone setback margin.
 
 ![Step 2: U-channel sheet metal tray with two 90° edge flanges and hex cooling perforations respecting bend margins](/shots/studio/modeling/sheet-gears-step2-flanges.jpg)
 
-### 3. Add a meshing planetary gear pair and helical spring
+### 3. Add a meshing gear pair and helical spring
 
-1. Switch to the **Parts** ribbon tab.
-2. Insert a **Spur gear** sun (`module = 2`, `teeth = 18`, `faceWidth = 10`, `bore = 10`) at center `(30, 0)`.
-3. Insert a concentric internal ring gear (`module = 2`, `teeth = 48`, `faceWidth = 10`, `rim = 112`) at the same center `(30, 0)` — pitch diameters are `36 mm` and `96 mm`, leaving an exact `30 mm` annulus for `15`-tooth planet gears (`(48 − 18) / 2 = 15`).
-4. Add a helical compression spring (`wire = 2.2`, `diameter = 20`, `activeCoils = 6`, `freeLength = 42`) beside the gearset at `(108, 0)`.
+1. Switch to the **Parts** tab and insert a **Spur gear** (`m = 2`, `z = 16`) meshing with an **Internal gear** (`m = 2`, `z = 36`, offset by `20` mm = `m · (z_ring − z_sun) / 2`).
+2. Insert a helical compression spring (`wire: 2.2` mm, `diameter: 22` mm, `activeCoils: 6`, `freeLength: 38` mm).
 
 ![Step 3: Complete showcase of perforated sheet-metal U-tray, meshing m=2 spur and internal ring gears, and helical compression spring in the Parts tab](/shots/studio/modeling/sheet-metal-gears.jpg)
 
@@ -57,17 +71,11 @@ Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** 
 ```json
 {
   "features": [
-    { "kind": "sketch", "id": "sh_sk", "profile": "rectangle", "min": [-115, -28], "max": [-45, 28] },
-    { "kind": "sheet-base", "id": "plate", "sketch": "sh_sk", "thickness": 1.5, "bendRadius": 2, "kFactor": 0.5 },
-    { "kind": "sheet-flange", "id": "flange_l", "parent": "plate", "edges": ["n1.side0|n1.top"], "length": 24, "angleDegrees": 90 },
-    { "kind": "sheet-flange", "id": "flange_r", "parent": "flange_l", "edges": ["n1.side2|n1.top"], "length": 24, "angleDegrees": 90 },
-    {
-      "kind": "sheet-perforate", "id": "perf", "parent": "flange_r", "face": "n1.top",
-      "pattern": "hex", "holeSize": 5, "pitch": 8.5, "margin": 10, "bendMargin": 6
-    },
-    { "kind": "gear", "id": "sun_gear", "module": 2, "teeth": 18, "width": 10, "bore": 10, "center": [30, 0] },
-    { "kind": "internal-gear", "id": "ring_gear", "module": 2, "teeth": 48, "width": 10, "rim": 112, "center": [30, 0] },
-    { "kind": "spring", "id": "coil_spring", "wire": 2.2, "diameter": 20, "activeCoils": 6, "freeLength": 42, "center": [108, 0] }
+    { "kind": "sketch", "id": "plate_sk", "profile": "rectangle", "min": [-80, -28], "max": [-10, 28] },
+    { "kind": "sheet-plate", "id": "tray", "sketch": "plate_sk", "thickness": 1.5, "bendRadius": 2.0, "kFactor": 0.42 },
+    { "kind": "gear", "id": "sun", "module": 2, "teeth": 16, "faceWidth": 12, "center": [24, 0], "generator": "spur-gear@1" },
+    { "kind": "internal-gear", "id": "ring", "module": 2, "teeth": 36, "faceWidth": 12, "rim": 86, "center": [44, 0], "generator": "internal-gear@1" },
+    { "kind": "spring", "id": "coil", "wire": 2.2, "diameter": 22, "activeCoils": 6, "freeLength": 38, "hand": "right", "center": [108, 0], "generator": "spring@0" }
   ]
 }
 ```
@@ -76,14 +84,13 @@ Design bendable sheet-metal trays with flat-pattern DXF export in the **Sheet** 
 
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
-| **Flange** is disabled on a box | The body is a regular extruded solid, not a sheet-metal body | Start from **Sheet plate** (not **Box** or **Extrude**) so the body carries sheet rules |
-| Internal gear refused under 34 teeth | Unshifted internal gear tip falls inside its base circle | Increase tooth count (`≥ 34`) or add the positive profile shift `profileShift` suggested by the refusal |
-| `internal-gear@1` asks for `cutter` | Shaper-cut generator requires pinion-cutter teeth `{ teeth }` | Supply `cutter: { teeth: 24 }` or omit `generator` (MCP defaults to schematic `internal-gear@0`) |
-| **Perforate** cuts zero holes | `margin` + `bendMargin` leaves less space than `holeSize` | Reduce `margin` / `bendMargin` or shrink `holeSize` / `pitch` |
+| **Flange** is unavailable after picking a face | **Flange** requires a straight thickness edge, not a planar face | Click a straight edge along the outer rim of the sheet plate or existing flange leg |
+| **Flange** relief fields are hidden | Relief options only apply to partial-width flanges inset from the edge ends | Enter a non-zero **Offset at start** or **Offset at end** to reveal **Relief**, **Relief width (0: T, estimate)**, and **Relief depth (0: T, estimate)** |
+| **Perforate** skips holes near bends | Holes would fall inside the bend deformation zone | Reduce the perforation boundary or keep a margin of at least `2 × T + R` from every bend line |
+| Meshing gears interfere at teeth | Center distance does not match `m · (z1 + z2) / 2` (external) or `m · (z2 − z1) / 2` (internal) | Match the exact pitch-circle center distance or use **Gear mesh** to auto-position the mating gear |
 
 ## Related guides
 
-- [Modeling workflow hub](/studio/modeling)
-- [Part features reference](/studio/features)
-- [Shop rows (bend tables, fasteners & mounts)](/studio/rows)
-- [Threads, gears and springs (kernel math)](/how/threads-gears)
+- [Plastic enclosures, reliefs, wraps & additive mesh tools](/studio/modeling/plastic-enclosures)
+- [2D Drawings & flat-pattern DXF export](/studio/drawings)
+- [Assemblies & gear-ratio mates](/studio/assemblies)
