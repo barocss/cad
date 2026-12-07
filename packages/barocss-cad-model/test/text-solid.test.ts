@@ -226,9 +226,14 @@ test('current-format text validation rejects malformed or non-printing recipes w
   assert.deepEqual(toPartDocument(document({ ...valid, suppressed: true } as TextNode)).features, []);
 });
 test('expanded features and placed coordinates are refused before native evaluation exceeds its limits', async () => {
-  const font = await realFont(), exact = document(recipe(font, 'A'.repeat(171)));
-  assert.equal(toPartDocument(exact).features.length, 512);
-  typed(() => toPartDocument(document(recipe(font, 'A'.repeat(172)))), 'LIMIT');
+  const font = await realFont();
+  // Each 'A' expands to 3 features - 1 union = 3*n - 1 (so 4×171 = 2048 features exactly).
+  let exact = document(recipe(font, 'A'.repeat(171)));
+  for (let k = 0; k < 3; k++) exact = withNode(exact, recipe(font, 'A'.repeat(171)));
+  assert.equal(toPartDocument(exact).features.length, 2048);
+  let over = document(recipe(font, 'A'.repeat(172)));
+  for (let k = 0; k < 3; k++) over = withNode(over, recipe(font, 'A'.repeat(171)));
+  typed(() => toPartDocument(over), 'LIMIT');
   typed(() => toPartDocument(withNode(exact, { kind: 'translate', parent: { node: 0, side: 'solid' }, offset: [1, 0, 0] })), 'LIMIT');
   typed(() => toPartDocument(document({ ...recipe(font), plane: { origin: [9999, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } })), 'LIMIT');
   typed(() => toPartDocument(document({ ...recipe(font), height: 10000, plane: { origin: [0, 0, 1], normal: [0, 0, 1], xAxis: [1, 0, 0] } })), 'LIMIT');
