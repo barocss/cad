@@ -25,6 +25,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CONTROL, FIELD, NUM, TICK } from './panelStyles';
+import {
+  formatWorkspaceReportCsv,
+  WorkspaceKpiGrid,
+  WorkspaceReportExportBar,
+} from './WorkspaceKpiCard';
 
 export interface SimulateWorkspacePanelProps {
   doc: StudioDoc;
@@ -680,7 +685,34 @@ export function SimulateWorkspacePanel({
 
         {outcome?.ok && (
           <div style={{ marginTop: 8 }} data-simulate-results="true">
-            <div className="kv">
+            <WorkspaceKpiGrid
+              workspace="simulate"
+              metrics={[
+                {
+                  id: 'von-mises',
+                  label: 'Von Mises',
+                  value: `${outcome.fea.maxVonMisesMPa.toFixed(1)} MPa`,
+                  sub: `Yield ${outcome.material.yieldStrengthMPa} MPa`,
+                  tone: outcome.fea.maxVonMisesMPa <= outcome.material.yieldStrengthMPa ? 'neutral' : 'error',
+                },
+                {
+                  id: 'safety-factor',
+                  label: 'Safety',
+                  value: `${outcome.fea.minSafetyFactor.toFixed(2)}×`,
+                  sub: `Target ${outcome.targetSafetyFactor.toFixed(1)}×`,
+                  badge: outcome.passesTargetSf ? 'PASS' : 'LOW',
+                  tone: outcome.passesTargetSf ? 'ok' : 'error',
+                },
+                {
+                  id: 'displacement',
+                  label: 'Disp.',
+                  value: `${outcome.fea.maxDisplacementMM.toFixed(3)} mm`,
+                  sub: `${outcome.solveTimeMs} ms`,
+                  tone: 'neutral',
+                },
+              ]}
+            />
+            <div className="kv" style={{ marginTop: 6 }}>
               <span>Max Von Mises</span>
               <span className="mono">{outcome.fea.maxVonMisesMPa.toFixed(2)} MPa / {outcome.material.yieldStrengthMPa} MPa</span>
             </div>
@@ -704,6 +736,54 @@ export function SimulateWorkspacePanel({
                 {outcome.fea.converged ? 'CONVERGED' : 'MAX ITER'} · |ΣF| {outcome.reactionBalanceErrN} N · {outcome.fixedNodeCount} fix / {outcome.loadedNodeCount} load
               </span>
             </div>
+            <WorkspaceReportExportBar
+              workspace="simulate"
+              jsonFilename="barocss-simulate-fea-report.json"
+              csvFilename="barocss-simulate-fea-report.csv"
+              buildJson={() => ({
+                workspace: 'simulate',
+                mode: 'fea',
+                material: study.material,
+                yieldStrengthMPa: outcome.material.yieldStrengthMPa,
+                targetSafetyFactor: outcome.targetSafetyFactor,
+                passesTargetSf: outcome.passesTargetSf,
+                maxVonMisesMPa: outcome.fea.maxVonMisesMPa,
+                minSafetyFactor: outcome.fea.minSafetyFactor,
+                maxDisplacementMM: outcome.fea.maxDisplacementMM,
+                elementCount: outcome.elementCount,
+                dofCount: outcome.fea.dofCount,
+                iterations: outcome.fea.iterations,
+                converged: outcome.fea.converged,
+                solveTimeMs: outcome.solveTimeMs,
+                reactionBalanceErrN: outcome.reactionBalanceErrN,
+              })}
+              buildCsv={() => formatWorkspaceReportCsv([
+                {
+                  metric: 'Max Von Mises Stress',
+                  value: outcome.fea.maxVonMisesMPa.toFixed(4),
+                  unit: 'MPa',
+                  status: outcome.fea.maxVonMisesMPa <= outcome.material.yieldStrengthMPa ? 'OK' : 'EXCEEDS_YIELD',
+                },
+                {
+                  metric: 'Min Safety Factor',
+                  value: outcome.fea.minSafetyFactor.toFixed(4),
+                  unit: 'x',
+                  status: outcome.passesTargetSf ? 'PASS' : 'FAIL',
+                },
+                {
+                  metric: 'Max Displacement',
+                  value: outcome.fea.maxDisplacementMM.toFixed(6),
+                  unit: 'mm',
+                  status: 'INFO',
+                },
+                {
+                  metric: 'Solver Convergence',
+                  value: outcome.fea.iterations,
+                  unit: 'iterations',
+                  status: outcome.fea.converged ? 'CONVERGED' : 'MAX_ITER',
+                },
+              ])}
+            />
           </div>
         )}
       </div>

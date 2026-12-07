@@ -8,6 +8,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { CONTROL, FIELD } from './panelStyles';
+import {
+  formatWorkspaceReportCsv,
+  WorkspaceKpiGrid,
+  WorkspaceReportExportBar,
+} from './WorkspaceKpiCard';
 
 export interface ManufactureCostDfmPanelProps {
   bodies: readonly BodyResult[];
@@ -33,16 +38,6 @@ const PROCESS_LABELS: Record<ManufacturingProcessKind, string> = {
   'additive-sls': '3D Print SLS',
   'additive-dmls': 'Metal DMLS',
 };
-
-function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps) {
   const [material, setMaterial] = useState<DfmMaterialId>('aluminum-6061');
@@ -79,20 +74,6 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
-
-  const exportQuote = () => {
-    const payload = {
-      material,
-      quantity,
-      toleranceTier,
-      boundingBoxMM: report.boundingBoxMM,
-      volumeCM3: report.volumeCM3,
-      recommendedProcess: report.comparison.recommendedProcess,
-      estimates: report.comparison.estimates,
-      whatIfSavings: report.whatIfSavings,
-    };
-    downloadTextFile('barocss-dfm-quote.json', JSON.stringify(payload, null, 2), 'application/json');
-  };
 
   return (
     <div className="mfg-section" role="tabpanel" aria-label="Cost & DFM" data-mfg-cost-panel="true">
@@ -153,27 +134,37 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
       </div>
 
       {best && (
-        <div
-          className="block"
-          style={{
-            marginTop: 8,
-            padding: 8,
-            borderRadius: 6,
-            background: 'rgba(34,197,94,0.08)',
-            border: '1px solid rgba(34,197,94,0.28)',
-          }}
-          data-mfg-cost-best="true"
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-            <span style={{ fontWeight: 600, fontSize: 12 }}>
-              Best: {PROCESS_LABELS[best.process]}
-            </span>
-            <span className="mono" style={{ fontWeight: 700, fontSize: 14, color: '#4ade80' }}>
-              ${best.unitCostUSD.toFixed(2)} / unit
-            </span>
-          </div>
-          <div className="muted small" style={{ marginTop: 2 }}>
-            Batch ({quantity.toLocaleString()}): ${(best.unitCostUSD * quantity).toFixed(2)} · Stock ${best.materialCostPerUnitUSD.toFixed(2)} · Setup ${best.setupCostPerUnitUSD.toFixed(2)} · Cycle ${best.machiningOrCycleCostPerUnitUSD.toFixed(2)}
+        <div style={{ marginTop: 8 }} data-mfg-cost-best="true">
+          <WorkspaceKpiGrid
+            workspace="manufacture"
+            metrics={[
+              {
+                id: 'unit-cost',
+                label: 'Unit Cost',
+                value: `$${best.unitCostUSD.toFixed(2)}`,
+                sub: PROCESS_LABELS[best.process],
+                badge: 'BEST',
+                tone: 'ok',
+              },
+              {
+                id: 'dfm-status',
+                label: 'DFM Check',
+                value: report.whatIfSavings.length === 0 ? 'Pass' : `${report.whatIfSavings.length} tips`,
+                sub: `${report.faceCount}f · ${report.boreCount} bores`,
+                badge: report.whatIfSavings.length === 0 ? 'OK' : 'OPT',
+                tone: report.whatIfSavings.length === 0 ? 'ok' : 'warn',
+              },
+              {
+                id: 'cycle-cost',
+                label: 'Batch',
+                value: `$${(best.unitCostUSD * quantity).toFixed(0)}`,
+                sub: `${quantity.toLocaleString()} u · $${best.machiningOrCycleCostPerUnitUSD.toFixed(2)} cyc`,
+                tone: 'neutral',
+              },
+            ]}
+          />
+          <div className="muted small" style={{ marginTop: 4 }}>
+            Best: {PROCESS_LABELS[best.process]} · Stock ${best.materialCostPerUnitUSD.toFixed(2)} · Setup ${best.setupCostPerUnitUSD.toFixed(2)} · Cycle ${best.machiningOrCycleCostPerUnitUSD.toFixed(2)}
           </div>
         </div>
       )}
@@ -219,11 +210,36 @@ export function ManufactureCostDfmPanel({ bodies }: ManufactureCostDfmPanelProps
         </div>
       )}
 
-      <div style={{ marginTop: 8 }}>
-        <Button type="button" size="xs" variant="outline" onClick={exportQuote}>
-          Export Quote JSON
-        </Button>
-      </div>
+      <WorkspaceReportExportBar
+        workspace="manufacture"
+        jsonFilename="barocss-dfm-quote.json"
+        csvFilename="barocss-dfm-quote.csv"
+        buildJson={() => ({
+          workspace: 'manufacture',
+          material,
+          quantity,
+          toleranceTier,
+          boundingBoxMM: report.boundingBoxMM,
+          volumeCM3: report.volumeCM3,
+          recommendedProcess: report.comparison.recommendedProcess,
+          estimates: report.comparison.estimates,
+          whatIfSavings: report.whatIfSavings,
+        })}
+        buildCsv={() => formatWorkspaceReportCsv(
+          report.comparison.estimates.map(est => ({
+            process: PROCESS_LABELS[est.process],
+            material,
+            quantity,
+            toleranceTier,
+            unitCostUSD: est.unitCostUSD.toFixed(2),
+            batchTotalUSD: (est.unitCostUSD * quantity).toFixed(2),
+            materialCostUSD: est.materialCostPerUnitUSD.toFixed(2),
+            setupCostUSD: est.setupCostPerUnitUSD.toFixed(2),
+            cycleCostUSD: est.machiningOrCycleCostPerUnitUSD.toFixed(2),
+            toolingCostUSD: est.toolingCostTotalUSD.toFixed(2),
+          })),
+        )}
+      />
     </div>
   );
 }

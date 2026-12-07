@@ -21,13 +21,19 @@ function labelled(map: ScalarMap, lo: number, span: number): ScalarMap['threshol
 }
 const fmt = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
 
+const MAP_LEGEND_SAFE_STYLE = {
+  maxWidth: 'min(236px, calc(100vw - 380px))',
+  marginBottom: 8,
+  zIndex: 18,
+} as const;
+
 export const MapLegend = memo(function MapLegend({ map, hover, hoverStore, scope = 'Body mesh', note }: { map: ScalarMap; hover: number | null; hoverStore?: ValueStore<number | null>; scope?: MapSourceScope; note?: string | null }) {
   const liveHover = useStoreValue(hoverStore ?? NO_MAP_HOVER, !!hoverStore);
   const shownHover = hoverStore ? liveHover : hover;
   const [lo, hi] = map.range, span = Math.max(1e-12, hi - lo), at = (v: number) => `${(((v - lo) / span) * 100).toFixed(2)}%`;
   const gradient = `linear-gradient(to right, ${map.legend.stops.map(([v, c]) => `${c} ${at(v)}`).join(', ')})`;
   return (
-    <div className="card map-legend" role="group" aria-label="Map legend">
+    <div className="card map-legend" data-map-legend="true" style={MAP_LEGEND_SAFE_STYLE} role="group" aria-label="Map legend">
       <div className="map-legend-head"><span>{map.legend.title}<span className="muted small block" aria-label="Map source scope">{scope}</span></span><span className="mono" aria-label="Map value">{shownHover === null ? '—' : `${fmt(shownHover)} ${map.unit}`}</span></div>
       <div className="map-legend-bar">
         <div className="map-legend-ramp" style={{ background: gradient }} />
@@ -43,7 +49,7 @@ export const MapLegend = memo(function MapLegend({ map, hover, hoverStore, scope
 /** Legend state shown when Wall Thickness cannot be measured for the active bodies (e.g. open SubD/surface sheets). */
 export function ThicknessUnavailableLegend({ scope = 'Body mesh', reason }: { scope?: MapSourceScope; reason: string }) {
   return (
-    <div className="card map-legend" role="group" aria-label="Map legend">
+    <div className="card map-legend" data-map-legend="true" style={MAP_LEGEND_SAFE_STYLE} role="group" aria-label="Map legend">
       <div className="map-legend-head">
         <span>Wall thickness<span className="muted small block" aria-label="Map source scope">{scope}</span></span>
         <span className="mono" aria-label="Map value">—</span>
@@ -64,7 +70,7 @@ export function MouldLegend({ kind, result, pull, spread, onSpread }: { kind: 'p
   const r = result && result !== 'working' && !('error' in result) ? result : null, size = r ? Math.max(1, ...[...r.plus, ...r.minus].map(b => Math.hypot(b.mesh.bounds.max[0] - b.mesh.bounds.min[0], b.mesh.bounds.max[1] - b.mesh.bounds.min[1], b.mesh.bounds.max[2] - b.mesh.bounds.min[2]))) : 1;
   const flat = r ? r.loops.filter(l => l.flat).length : 0;
   return (
-    <div className="card map-legend" role="group" aria-label="Mould legend">
+    <div className="card map-legend" data-map-legend="true" style={MAP_LEGEND_SAFE_STYLE} role="group" aria-label="Mould legend">
       <div className="map-legend-head"><span>{kind === 'parting' ? 'Parting line' : 'Mould halves'}</span>
         {kind === 'halves' && r && (r.plus.length || r.minus.length) ? <Button variant="ghost" size="xs" aria-label="Spread the halves" onClick={() => onSpread(spread ? 0 : size * 0.4)}>{spread ? 'Close' : 'Spread'}</Button> : null}</div>
       {!pull ? <div className="muted">No pull: set the moulding's pull first.</div>
