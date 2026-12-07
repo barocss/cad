@@ -86,8 +86,14 @@ export async function serveMcp(source: string | McpStore, input: NodeJS.Readable
   const tools = [...TOOLS_LISTED, ...(robotL3() ? [robotCheckListed()] : []), ...(selection ? [selectedNativeCheckTool] : []),
     ...(approval ? [selectedApprovalEvidenceTool] : []), ...(approval?.repair ? [selectedFollowUpRepairTool] : []),
     ...(faceDiagnosis ? [selectedFaceDiagnosisTool] : [])];
-  const first = await evaluate(saved.doc);
-  let state: ChatState = { doc: saved.doc, turnBase: saved.doc, bodies: first.ok ? first.bodies : [], ...(saved.rowFiles ? { rowFiles: saved.rowFiles } : {}), ...(saved.selection ? { selection: saved.selection } : {}), ...(saved.images ? { images: saved.images } : {}), ...(saved.turns ? { turns: saved.turns } : {}), ...(saved.versions ? { versions: saved.versions } : {}) };
+  let state: ChatState = { doc: saved.doc, turnBase: saved.doc, bodies: [], ...(saved.rowFiles ? { rowFiles: saved.rowFiles } : {}), ...(saved.selection ? { selection: saved.selection } : {}), ...(saved.images ? { images: saved.images } : {}), ...(saved.turns ? { turns: saved.turns } : {}), ...(saved.versions ? { versions: saved.versions } : {}) };
+  let initialEvaluated = false;
+  const ensureInitialEvaluation = async () => {
+    if (initialEvaluated) return;
+    initialEvaluated = true;
+    const first = await evaluate(state.doc);
+    if (first.ok) state = { ...state, bodies: first.bodies };
+  };
   let changed = saved.changed, version = saved.version, versionsChanged = false;
   // (O133: each call that changed the part, captured as what it did — the studio merges them onto the part as the person has it.)
   const ops: TurnOp[] = [];
@@ -106,6 +112,7 @@ export async function serveMcp(source: string | McpStore, input: NodeJS.Readable
       // (O15: robot_check only in RD10's L3 run, CAD_ROBOT_L3=1.)
       case 'tools/list': return reply(msg.id, { tools });
       case 'tools/call': {
+        await ensureInitialEvaluation();
         // (Only the listed tools: a handler's own name (`run_command`) is not one, O105. Ops inside a batch or a proposal
         // name tools as before; saved proposals replay.)
         if (robotL3() && msg.params?.name === ROBOT_CHECK) { const r = await robotCheckCall(state.doc, state.bodies, evaluate, msg.params?.arguments ?? {}); return reply(msg.id, { content: [{ type: 'text', text: r.text }], ...(r.isError ? { isError: true } : {}) }); }

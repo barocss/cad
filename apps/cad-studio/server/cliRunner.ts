@@ -66,6 +66,7 @@ export interface CliRunnerOptions {
 export function claudeArgs(o: {
   mcpConfig: string;
   model: string;
+  maxTurns?: number;
   session?: string;
   selectedNativeCheck?: boolean;
   selectedApproval?: boolean;
@@ -74,7 +75,7 @@ export function claudeArgs(o: {
 }): string[] {
   return [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--model', o.model, '--max-turns', String(MAX_TURNS),
+    '--model', o.model, '--max-turns', String(o.maxTurns ?? MAX_TURNS),
     // Only the studio's tools: no built-in tools, no other MCP servers, settings or skills.
     '--tools', '', '--mcp-config', o.mcpConfig, '--strict-mcp-config', '--allowedTools', [
       ...TOOLSET.tools.map(t => `mcp__cad__${t.name}`),
@@ -159,6 +160,7 @@ export function createCliRunner(options: CliRunnerOptions): AgentTurnRunner {
       const args = claudeArgs({
         mcpConfig,
         model,
+        maxTurns,
         selectedNativeCheck: !!request.selectedTools.nativeCheck,
         selectedApproval: !!request.selectedTools.approval,
         selectedFollowUpRepair: !!request.selectedTools.followUpRepair,
