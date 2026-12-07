@@ -18,7 +18,7 @@ export interface StudioTopBarProps {
     dirty: boolean;
     rename(name: string): void;
     newPart: ButtonClick;
-    open(file: File, focus?: HTMLElement | null): Promise<void>;
+    open(file: File, focus?: HTMLElement | null): Promise<boolean | void>;
     save(): void;
     saveHint?: string;
     insertPart(file: File): Promise<void>;

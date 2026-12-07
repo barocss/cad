@@ -104,7 +104,7 @@ export async function pushDocBytesToMcpBridge(
 }
 
 export function useMcpLiveBridge(
-  openFile: (file: File) => Promise<void>,
+  openFile: (file: File) => Promise<boolean | void>,
   onNotice?: (notice: McpLiveNotice) => void,
   optionsOrPollMs: number | McpLiveBridgeOptions = 800,
 ): McpLiveDocStatus | null {
@@ -141,12 +141,14 @@ export function useMcpLiveBridge(
           const bytes = await docRes.arrayBuffer();
           const fileName = status.fileName || 'mcp-live.bcad';
           lastStamp = status.stamp ?? null;
-          await openRef.current(new File([bytes], fileName, { type: 'application/octet-stream' }));
-          noticeRef.current?.({
-            title: 'MCP Live Sync',
-            hint: `Loaded live updates from ${fileName}`,
-            detail: '',
-          });
+          const opened = await openRef.current(new File([bytes], fileName, { type: 'application/octet-stream' }));
+          if (opened !== false && !cancelled) {
+            noticeRef.current?.({
+              title: 'MCP Live Sync',
+              hint: `Loaded live updates from ${fileName}`,
+              detail: '',
+            });
+          }
         }
       } finally {
         loading = false;

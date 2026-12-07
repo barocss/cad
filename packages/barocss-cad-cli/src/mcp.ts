@@ -24,6 +24,7 @@ import {
   type SegmentationMode,
 } from './comparePicture.ts';
 import { exportDocument, EXPORT_FORMATS, type ExportFormat } from './export.ts';
+import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import {
@@ -425,11 +426,16 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
           if (revRefusal) return toolRefusal(revRefusal);
           const baseState = makeSessionBaseState(session);
+          const normalizedFeatures = normalizeMcpFeatures(
+            features,
+            scope.doc.nodes,
+            scope.doc.parameters ?? {},
+          );
           outcome = await dispatchTool(
             baseState,
             'add_features',
             {
-              features,
+              features: normalizedFeatures,
               ...(typeof args.part === 'string' ? { part: args.part } : {}),
             },
             evaluate,

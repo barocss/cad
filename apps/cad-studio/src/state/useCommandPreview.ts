@@ -56,7 +56,7 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
    * held at the last good one (no flicking between a broken and a good preview); the values between the two
    * are still tried, and the preview bisects toward the real limit (`step` apart at the end).
    */
-  const handleDrag = useRef<{ key: string; lastOk: number; wall: number; bad: number | null; want: number; step: number; dragging: boolean } | null>(null);
+  const handleDrag = useRef<{ key: string; lastOk: number; hasOk?: boolean; wall: number; bad: number | null; want: number; step: number; dragging: boolean } | null>(null);
   const lastTyped = useRef(0);
   /**
    * While a handle is dragged on a feature that later ones build on (a box under fillets), the preview is the
@@ -221,11 +221,14 @@ export function useCommandPreview({ command, worker, result }: CommandPreviewOpt
           if (result.ok) {
             if (!rolled) {
               // (A stale success never moves the last good value back from the bound.)
-              if (live || hd.bad === null || (hv - hd.lastOk) * hd.wall > 0) hd.lastOk = hv;
+              if (hd.hasOk === false || live || hd.bad === null || (hv - hd.lastOk) * hd.wall > 0) {
+                hd.lastOk = hv;
+                hd.hasOk = true;
+              }
               if (hd.bad !== null && (hv - hd.bad) * hd.wall >= 0) { hd.bad = null; hd.wall = 0; }
               bisect = live;
             }
-          } else if (hv !== hd.lastOk) {
+          } else if (hd.hasOk !== false && hv !== hd.lastOk) {
             // The failing value closest to the last good one is the bound; a stale failure never resets the current value.
             const side = Math.sign(hv - hd.lastOk);
             if (hd.bad === null || side !== hd.wall || Math.abs(hv - hd.lastOk) < Math.abs(hd.bad - hd.lastOk)) { hd.bad = hv; hd.wall = side; }

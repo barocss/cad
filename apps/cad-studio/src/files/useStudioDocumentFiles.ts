@@ -673,19 +673,19 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
     }
   };
 
-  const open = async (file: File, focus: HTMLElement | null = null) => {
-    if (sessionBlocked('opening a file')) return;
-    if (file.name.toLowerCase().endsWith(TASK_RUN_HANDOFF_EXT)) return reopenTaskRun(file);
+  const open = async (file: File, focus: HTMLElement | null = null): Promise<boolean> => {
+    if (sessionBlocked('opening a file')) return false;
+    if (file.name.toLowerCase().endsWith(TASK_RUN_HANDOFF_EXT)) { await reopenTaskRun(file); return true; }
     const scope = beginOpenIntent(), owner = captureImportOwner();
     setMeshAsk(null); setRepairAsk(null);
     try {
       if (file.name.toLowerCase().endsWith(TASK_CANDIDATE_EXT)) {
         await openCandidate(file, owner.isCurrent);
-        return;
+        return true;
       }
       if (file.name.toLowerCase().endsWith(TASK_CHECKPOINT_EXT)) {
         await openCheckpoint(file, owner.isCurrent);
-        return;
+        return true;
       }
       if (isImportedFile(file.name)) {
         const { openImportedFile } = await import('./importedFile');
@@ -695,23 +695,23 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
               if (owner.isCurrent() && openedImport(next, name)) onAccepted();
             }, focus);
           } } });
-        return;
+        return true;
       }
       // Any other kind of file is named, with what Open reads; the part unchanged. (A file without an extension is still
       // tried as a model below.)
-      if (/\.[^./\\]+$/.test(file.name) && !/\.(bcad|json)$/i.test(file.name)) { setToast({ title: `Can’t open ${file.name}`, hint: OPEN_READS, detail: '' }); return; }
+      if (/\.[^./\\]+$/.test(file.name) && !/\.(bcad|json)$/i.test(file.name)) { setToast({ title: `Can’t open ${file.name}`, hint: OPEN_READS, detail: '' }); return false; }
       // Checked and, for an older file, brought up to date (said what was filled in); the file is left as it is.
       const read = await readDocumentFile(file, () => isOpenCurrent(scope));
-      if (!read || !isOpenCurrent(scope)) return;
-      if ('error' in read) { setToast({ title: 'Could not open this file', hint: `${read.error} Your part is unchanged.`, detail: '' }); return; }
+      if (!read || !isOpenCurrent(scope)) return false;
+      if ('error' in read) { setToast({ title: 'Could not open this file', hint: `${read.error} Your part is unchanged.`, detail: '' }); return false; }
       const parsed = read.doc;
       const nativeCheck = verifyStoredNativeOpen(parsed, d => engine.part(d, nextRevision(), 'read'), d => engine.verifyStoredInsets(d), owner.isCurrent);
       if (nativeCheck) {
         await nativeCheck;
-        if (!owner.isCurrent()) return;
+        if (!owner.isCurrent()) return false;
       }
       const prepared = await prepareSignedFinishOpen(parsed, d => engine.part(d, nextRevision(), 'refs'), owner.isCurrent);
-      if (!owner.isCurrent()) return;
+      if (!owner.isCurrent()) return false;
       const source = prepared?.doc ?? parsed;
       const acceptedDoc = { ...source, ...(source.render ? { render: readRender(source.render) } : {}), ...(source.drawing ? { drawing: readDrawing(source.drawing) } : {}) };
       const directProblems = directOpenProblems(acceptedDoc.direct);
@@ -736,7 +736,8 @@ export function useStudioDocumentFiles({ document, ownership, worker, changes, v
         if (!beginPlacedOpen?.(acceptedDoc, fitOpened)) setTimeout(fitOpened, 300);
         if (!prepared) void verifyOpened(acceptedDoc, accepted, dispatch);
       }, focus);
-    } catch (e) { if (owner.isCurrent()) { meshImport.setStage(null); setToast({ title: 'Could not open this file', hint: String(e instanceof Error ? e.message : e), detail: '' }); } }
+      return true;
+    } catch (e) { if (owner.isCurrent()) { meshImport.setStage(null); setToast({ title: 'Could not open this file', hint: String(e instanceof Error ? e.message : e), detail: '' }); } return false; }
   };
 
   return { open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun, observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval, checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, reviewTaskRun, decideTaskRunCandidate, cancelLocalCandidateReview, meshImport, editRepair };
