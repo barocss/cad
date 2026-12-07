@@ -41,6 +41,7 @@ import {
   type CloudSharePayload,
   type TeamLibrary,
 } from './cloudStore';
+import { LiveCollabRoomSection } from '../ui/LiveCollabRoomSection';
 
 const isCloudStore = (store: ProjectActions['view']['store']): store is CloudProjectStore =>
   Boolean(store && store.kind === 'cloud' && 'createShareUrl' in store && 'teamLibraries' in store);
@@ -304,6 +305,14 @@ export function VersionsPanel({ project, doc, onMakeVersion, onOpen, onCompare, 
           </div>)}
         </div>)}
       </div>}
+      {/^https?:\/\//i.test(cloudStore.baseUrl) && (
+        <LiveCollabRoomSection
+          baseUrl={cloudStore.baseUrl}
+          roomId={cloudStore.projectId}
+          doc={doc}
+          onApplyDoc={onOpen}
+        />
+      )}
     </div>}
     <div className="card-title" style={{ marginTop: 6 }}>DOCUMENTS · {view.parts.length}</div>
     <ul className="m-0 list-none p-0" aria-label="Project documents">{view.parts.map(p => <li key={p.path} className={ROW} data-active={p.path === view.part || undefined}>
