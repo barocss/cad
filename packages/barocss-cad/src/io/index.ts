@@ -81,3 +81,16 @@ export {
   type KicadSexprList,
   type KicadSexprNode,
 } from './kicad-pcb.js';
+export {
+  reverseEngineerMeshToCad,
+  extractLoftSectionsFromMesh,
+  runHybridReverseEngineeringSuite,
+  type HybridMeshSource,
+  type PrecisionFeatureOp,
+  type HybridReverseEngineeringOptions,
+  type HybridReverseEngineeringReport,
+  type HybridReverseEngineeringResult,
+  type MultiSliceSectionExtraction,
+  type HybridReverseEngineeringScenarioResult,
+  type HybridReverseEngineeringSuiteReport,
+} from './hybrid-reverse-engineering.js';

@@ -5521,7 +5521,9 @@ This package supplies the low-level canvas renderer. For the `Viewer` SDK class 
 - **How the studio uses it.** The studio draws with this viewer when the browser has WebGPU. Its WebGL2 fallback is
   the studio's own renderer, not part of this package (see [WebGPU and WebGL2](#webgpu-and-webgl2)).
 - **In code.** `@barocss/gpu/api` describes a scene as an immutable object: a part's meshes, their materials, lights
-  and a camera view. `show(viewer, scene)` puts it in the viewer below. See [Object API](/packages/api#scenes).
+  and a camera view. `show(viewer, scene)` puts it in the viewer below. See [Object API](/packages/api#scenes) and
+  the [Engineering WebGPU SDK & Reverse Engineering guide](/guide/engineering-webgpu-sdk) for the high-level
+  `createEngineeringStage` facade (`ENGINEERING_MATERIALS`, `STUDIO_LIGHTING_PRESETS`, live section caps, scalar colormaps, and exact topology picking).
 
 ### Model meshes in a scene
 

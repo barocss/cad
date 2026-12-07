@@ -12,6 +12,7 @@ export const sidebar = [
       { text: 'Claude Code, Codex & Live MCP', link: '/guide/claude-codex-mcp', lane: 'outer' },
       { text: 'Desktop App (Tauri v2) & Model Router', link: '/guide/desktop-app', lane: 'outer' },
       { text: 'CAD Cloud, Remote MCP & ChatGPT Apps', link: '/guide/cloud-remote-mcp', lane: 'outer' },
+      { text: 'Engineering WebGPU SDK & Reverse Engineering', link: '/guide/engineering-webgpu-sdk', lane: 'outer' },
       { text: 'Embedding & self-hosting', link: '/guide/embedding', lane: 'outer' },
       { text: 'Browser support & FAQ', link: '/guide/faq', lane: 'outer' },
       { text: 'Concepts', link: '/guide/concepts', lane: 'coordinator' },
