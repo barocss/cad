@@ -210,20 +210,21 @@ export function SimulateWorkspacePanel({
     onSolve(next);
   };
 
+  const feaConverged = !!outcome?.ok && outcome.fea.converged;
   const statusBadge = mode === 'twin'
     ? activeTwinFrame
       ? activeTwinFrame.hasAnomaly ? 'ALERT' : 'LIVE'
       : 'SETUP'
     : outcome?.ok
-      ? outcome.passesTargetSf ? 'PASS' : 'BELOW TARGET'
+      ? !feaConverged ? 'UNCONVERGED' : outcome.passesTargetSf ? 'PASS' : 'BELOW TARGET'
       : canSolve ? 'READY' : 'SETUP';
 
   const badgeGood = mode === 'twin'
     ? !!activeTwinFrame && !activeTwinFrame.hasAnomaly
-    : !!outcome?.ok && outcome.passesTargetSf;
+    : feaConverged && outcome.passesTargetSf;
   const badgeWarn = mode === 'twin'
     ? !!activeTwinFrame?.hasAnomaly
-    : !!outcome?.ok && !outcome.passesTargetSf;
+    : !!outcome?.ok && (!feaConverged || !outcome.passesTargetSf);
 
   return (
     <aside className="card props" aria-label="Simulate" data-simulate-workspace-panel="true">
@@ -685,28 +686,33 @@ export function SimulateWorkspacePanel({
 
         {outcome?.ok && (
           <div style={{ marginTop: 8 }} data-simulate-results="true">
+            {!outcome.fea.converged && (
+              <div role="status" className="diag" style={{ marginBottom: 6 }} data-simulate-unconverged="true">
+                PCG solver reached max iterations — try a finer Mesh Grid or assign larger planar faces for Fixed Support and Force Load.
+              </div>
+            )}
             <WorkspaceKpiGrid
               workspace="simulate"
               metrics={[
                 {
                   id: 'von-mises',
                   label: 'Von Mises',
-                  value: `${outcome.fea.maxVonMisesMPa.toFixed(1)} MPa`,
+                  value: `${outcome.fea.maxVonMisesMPa >= 10000 ? outcome.fea.maxVonMisesMPa.toExponential(1) : outcome.fea.maxVonMisesMPa.toFixed(1)} MPa`,
                   sub: `Yield ${outcome.material.yieldStrengthMPa} MPa`,
-                  tone: outcome.fea.maxVonMisesMPa <= outcome.material.yieldStrengthMPa ? 'neutral' : 'error',
+                  tone: outcome.fea.converged && outcome.fea.maxVonMisesMPa <= outcome.material.yieldStrengthMPa ? 'neutral' : 'error',
                 },
                 {
                   id: 'safety-factor',
                   label: 'Safety',
                   value: `${outcome.fea.minSafetyFactor.toFixed(2)}×`,
                   sub: `Target ${outcome.targetSafetyFactor.toFixed(1)}×`,
-                  badge: outcome.passesTargetSf ? 'PASS' : 'LOW',
-                  tone: outcome.passesTargetSf ? 'ok' : 'error',
+                  badge: !outcome.fea.converged ? 'WARN' : outcome.passesTargetSf ? 'PASS' : 'LOW',
+                  tone: outcome.fea.converged && outcome.passesTargetSf ? 'ok' : 'error',
                 },
                 {
                   id: 'displacement',
                   label: 'Disp.',
-                  value: `${outcome.fea.maxDisplacementMM.toFixed(3)} mm`,
+                  value: `${outcome.fea.maxDisplacementMM >= 1000 ? outcome.fea.maxDisplacementMM.toExponential(1) : outcome.fea.maxDisplacementMM.toFixed(3)} mm`,
                   sub: `${outcome.solveTimeMs} ms`,
                   tone: 'neutral',
                 },
