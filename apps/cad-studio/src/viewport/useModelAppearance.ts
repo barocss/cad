@@ -3,7 +3,7 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { Vec3 } from '@barocss/cad-model/engine/mesh';
 import { bodyNodeOf } from '@barocss/cad-model/engine/ids';
-import { lookKey, lookOf, rgbOf, rootOf } from '@barocss/cad-model/app/bodies';
+import { lookKeyChain, lookOf, rgbOf, rootOf } from '@barocss/cad-model/app/bodies';
 import type { ProposalOverlay } from '../engine/client';
 import type { Active } from '../app/commandState';
 import { meshSig, sameMeshes } from '../app/bodyResults';
@@ -81,8 +81,12 @@ export function useModelAppearance({ model, preview, display }: ModelAppearanceO
     }),
   ), [shownBodies, doc]);
   const bodyLookKeys = useMemo(() => new Map(
-    shownBodies.map((b, i) => [i, lookKey(doc.nodes, b)] as [number, string]),
-  ), [shownBodies, doc.nodes]);
+    shownBodies.map((b, i) => {
+      const chain = lookKeyChain(doc.nodes, b);
+      const matched = chain.find(k => !!doc.render?.appearances?.[k]);
+      return [i, matched ?? chain[0]] as [number, string];
+    }),
+  ), [shownBodies, doc.nodes, doc.render?.appearances]);
   const inspectionVisible = display.inspectionVisibleKeys;
   const hiddenBodies = useMemo(() => {
     const keep = inspectionVisible ? new Set(inspectionVisible) : null;

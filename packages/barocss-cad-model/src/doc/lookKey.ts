@@ -2,7 +2,7 @@
 import { refOf, type KeyedBody } from './bodyRef';
 import { bodyKey, parentsOf } from './graph';
 import type { BodyRef, ModelNode } from './nodeTypes';
-import { isSketchNode } from './types';
+import { isSketchNode, isSolidNode } from './types';
 
 /** The feature a body was first made by: back through each feature to the solid it was built on (a Boolean's first body). */
 export function rootOf(nodes: readonly ModelNode[], index: number): number {
@@ -42,4 +42,72 @@ export function bodyLookRef(nodes: readonly ModelNode[], ref: BodyRef): BodyRef 
 export function lookKey(nodes: readonly ModelNode[], body: KeyedBody): string {
   if (!/^b\d+(_.+)?$/.test(body.key)) return body.key;
   return bodyKey(bodyLookRef(nodes, refOf(body)), nodes);
+}
+
+function primaryParentOf(feature: ModelNode): BodyRef | undefined {
+  if (feature.suppressed || !isSolidNode(feature)) return undefined;
+  if (feature.kind === 'band-surface' || feature.kind === 'surface-patch' || feature.kind === 'ruled-surface' || feature.kind === 'boundary-fill') return undefined;
+  if (feature.kind === 'union' || feature.kind === 'intersect') return feature.left;
+  if (feature.kind === 'library') return feature.addTo;
+  if ('parent' in feature) return feature.parent;
+  return undefined;
+}
+
+function primaryChildCounts(nodes: readonly ModelNode[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < nodes.length; i++) {
+    const feature = nodes[i];
+    if (!feature) continue;
+    const parent = primaryParentOf(feature);
+    if (!parent || parent.node >= i) continue;
+    const key = `${parent.node}:${parent.side}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Ordered look keys for a body from its most-specific fork/split branch back to the root `lookKey`.
+ * For unforked linear histories, returns `[lookKey]`.
+ * When an ancestor solid splits (`positive`/`negative`), separates (`partN`), patterns (`instanceN`),
+ * or forks into 2+ active downstream branches, returns `[branchKey, ..., legacyLookKey, rootLookKey]`
+ * so styling one branch stays independent while still inheriting any un-overridden ancestor look.
+ */
+export function lookKeyChain(nodes: readonly ModelNode[], body: KeyedBody): string[] {
+  if (!/^b\d+(_.+)?$/.test(body.key)) return [body.key];
+  const counts = primaryChildCounts(nodes);
+  const chain: string[] = [];
+  const push = (k: string) => { if (!chain.includes(k)) chain.push(k); };
+  const startRef = refOf(body);
+  let source = startRef;
+  for (let guard = 0; guard < 4096; guard++) {
+    const feature = nodes[source.node];
+    if (!feature) break;
+    if ((feature.kind === 'tab-and-slot' || feature.kind === 'finger-joint') && (source.side === 'part0' || source.side === 'part1')) {
+      const sideParent = source.side === 'part0' ? feature.plateA : feature.plateB;
+      if (sideParent.node >= source.node) break;
+      source = sideParent;
+      continue;
+    }
+    if (source.side !== 'solid') {
+      push(bodyKey(source, nodes));
+    }
+    const parent = primaryParentOf(feature);
+    if (!parent || parent.node >= source.node) break;
+    if (source.side === 'solid' && (counts.get(`${parent.node}:${parent.side}`) ?? 0) > 1) {
+      push(bodyKey(source, nodes));
+    }
+    source = parent;
+  }
+  push(bodyKey(bodyLookRef(nodes, startRef), nodes));
+  push(bodyKey({ node: rootOf(nodes, startRef.node), side: 'solid' }, nodes));
+  return chain;
+}
+
+/**
+ * Fork-safe look key for writing a body's look or Render appearance: identical to `lookKey`
+ * for unforked linear chains, and returns the branch's own stable key when an ancestor forked.
+ */
+export function ownLookKey(nodes: readonly ModelNode[], body: KeyedBody): string {
+  return lookKeyChain(nodes, body)[0];
 }

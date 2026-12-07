@@ -1,5 +1,5 @@
 import type { BodyLook } from '../doc/types';
-import { lookKey } from '../doc/lookKey';
+import { lookKeyChain } from '../doc/lookKey';
 import { printBedTransformOf, printFaceDirection } from './printBed';
 import { bearingContextOf } from './bearingContext';
 import { checkDrawingBodyOwner } from './drawingScopeCheck';
@@ -1583,8 +1583,7 @@ export function stlFor(
     if (!output) return null;
     let transform = options.transform;
     if (!transform && (options.orientToBed || options.direction)) {
-      const lKey = lookKey(doc.nodes, { key });
-      const look = doc.bodies?.[lKey] ?? doc.bodies?.[key];
+      const look = lookKeyChain(doc.nodes, { key }).map(k => doc.bodies?.[k]).find(Boolean) ?? doc.bodies?.[key];
       const dir = options.direction ?? (look?.printFace ? printFaceDirection(look.printFace.normal) : doc.print?.direction);
       if (dir) {
         transform = printBedTransformOf([bodyMesh(output.brep, 0).positions], dir).affine12;
