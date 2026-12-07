@@ -219,10 +219,13 @@ select.param-bind { width: 44px; margin-left: 4px; font-size: 11px; padding: 2px
 .shapes-more { display: grid; grid-template-columns: repeat(6, 30px); gap: 2px; padding: 6px; }
 .shapes .tool { width: 30px; height: 30px; }
 /* The right-hand tools (ui/ToolsTray.tsx): the bar's spacing between them; the rest in More tools, under its button at the right. */
-.tools-tray { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
-.tools-tray > .tool-group-start:not(:first-child) { position: relative; margin-left: 11px; }
-.tools-tray > .tool-group-start:not(:first-child)::before { content: ''; position: absolute; left: -6px; top: 5px; bottom: 5px; width: 1px; background: rgba(255, 255, 255, 0.22); pointer-events: none; }
+.tools-tray { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.tools-tray > .tool-group-start:not(:first-child) { position: relative; margin-left: 9px; }
+.tools-tray > .tool-group-start:not(:first-child)::before { content: ''; position: absolute; left: -5px; top: 5px; bottom: 5px; width: 1px; background: rgba(255, 255, 255, 0.22); pointer-events: none; }
 :root[data-theme='light'] .tools-tray > .tool-group-start:not(:first-child)::before { background: rgba(0, 0, 0, 0.2); }
+.tools-tray .tool.tool-labeled { width: auto; padding: 0 7px; gap: 4px; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.tools-more .tool.tool-labeled { width: 30px; padding: 0; }
+.tools-more .tool.tool-labeled > span:not(.cad-icon):not(.export-caret) { display: none; }
 .tools-more .tool-group-start { margin-left: 0; }
 .tools-more .tool-group-start::before { display: none; }
 .tools-more-anchor { position: relative; display: inline-flex; }

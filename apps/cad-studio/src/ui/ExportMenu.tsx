@@ -211,7 +211,7 @@ export function ExportMenu({ exchange, state, defaultOpen = false, inOverflow, o
 
   const triggerButton = <ToolIconButton
     ref={trigger}
-    className="export-trigger"
+    className={inOverflow ? 'export-trigger' : 'export-trigger tool-labeled'}
     state={open ? 'on' : 'idle'}
     aria-label="Export"
     aria-haspopup="menu"
@@ -230,7 +230,8 @@ export function ExportMenu({ exchange, state, defaultOpen = false, inOverflow, o
       setOpen(value => !value);
     }}
   >
-    <Icon name="download" />
+    <Icon name="download" small={!inOverflow} />
+    {!inOverflow && <span>Export</span>}
     <span className="export-caret" aria-hidden="true">▾</span>
   </ToolIconButton>;
 
