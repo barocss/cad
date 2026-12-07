@@ -236,10 +236,17 @@ export function createLocalParametricTransport(
           errorText: `${compiled.violations.length} DFM violation(s): ${compiled.violations.map(v => v.rule).join(', ')}`,
         });
       }
+      const paramRows = graph.parameters
+        .slice(0, 4)
+        .map(p => `| \`${p.name}\` | ${p.valueMM} mm |`)
+        .join('\n');
+      const paramTable = paramRows
+        ? `\n\n| ${korean ? '파라미터' : 'Parameter'} | ${korean ? '값' : 'Value'} |\n|---|---:|\n${paramRows}`
+        : '';
       writer.text(
-        korean
+        (korean
           ? `**${graph.family.toUpperCase()}** (${graph.process.toUpperCase()} · ${graph.material.toUpperCase()}) 파라메트릭 B-Rep을 생성했습니다 (**${volumeCM3} cm³**, 홀 ${payload.holeCount}개). 대화로 치수를 계속 수정할 수 있습니다.`
-          : `Generated a native parametric **${graph.family.toUpperCase()}** (${graph.process.toUpperCase()} · ${graph.material.toUpperCase()}, **${volumeCM3} cm³**, ${payload.holeCount} holes). Reply with follow-up edits to refine dimensions.`,
+          : `Generated a native parametric **${graph.family.toUpperCase()}** (${graph.process.toUpperCase()} · ${graph.material.toUpperCase()}, **${volumeCM3} cm³**, ${payload.holeCount} holes). Reply with follow-up edits to refine dimensions.`) + paramTable,
         { mode: 'instant' },
       );
       writer.data({ type: 'data-cadTurn', data: payload });
