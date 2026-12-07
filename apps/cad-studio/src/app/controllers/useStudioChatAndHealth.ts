@@ -64,6 +64,8 @@ export interface UseStudioChatAndHealthParams {
   setChat: (open: boolean) => void;
   setChatOutbox: (next: ChatOutboxMessage | null) => void;
   setToast: (notice: StudioNotice | null) => void;
+  fileName?: string;
+  setFileName?: (name: string) => void;
   onParametersSurfaced?: (added: string[], nextParameters: StudioDoc['parameters']) => void;
 }
 
@@ -78,7 +80,7 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
     viewport, viewBackend, effectiveDisplayMode, section, sectionLive, sectionExactShown, excludedSectionInstances,
     selection, instanceSel, directSel, workerFailure, rebuildStore, assemblyProblems, refProblems,
     spec, specRunning, specStale, interferenceResult, printWarnings,
-    chatSelectionRef, undoNowRef, commit, setSelection, setInstanceSel, setDirectSel, setChat, setChatOutbox, setToast, onParametersSurfaced,
+    chatSelectionRef, undoNowRef, commit, setSelection, setInstanceSel, setDirectSel, setChat, setChatOutbox, setToast, fileName, setFileName, onParametersSurfaced,
   } = params;
 
   const chatContext = useMemo(() => [
@@ -90,6 +92,8 @@ export function useStudioChatAndHealth(params: UseStudioChatAndHealthParams) {
   const chatTurnActionsRaw = createStudioChatTurnActions({
     doc,
     bodies,
+    fileName,
+    setFileName,
     commit,
     rememberSelection: sel => { chatSelectionRef.current = sel; },
     select: setSelection,

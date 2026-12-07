@@ -106,7 +106,7 @@ function StudioShell() {
     decidedTaskRun, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun, rebuildTaskRun,
     observeTaskRunStatus, openTaskRunCheckpoint, openTaskRunBaseline, readTaskRunApproval,
     checkWorkingApproval, prepareWorkingRepair, prepareTaskReplacement, saveAcceptanceScope,
-    reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies,
+    reviewTaskRun, reviewView, setChatRunning, chatRowFiles, setPreviewBodies, setChatPreviewDoc,
     chatOutbox, setChatOutbox, isStale, acceptIt, rejectIt, toast, recovery, recoveryActions, workerFailure,
   } = c;
   const mcpSelection = useMemo(() => ({
@@ -700,7 +700,10 @@ function StudioShell() {
               modeGuidance={chatAndHealth.chatModeGuidance}
               studioContext={chatAndHealth.readStudioTurnContext}
               captureViewport={chatAndHealth.captureLiveViewport}
-              onPreview={sketch || active ? () => {} : setPreviewBodies}
+              onPreview={sketch || active ? () => {} : (nextBodies, nextDoc) => {
+                setPreviewBodies(nextBodies);
+                setChatPreviewDoc(nextBodies ? (nextDoc ?? null) : null);
+              }}
               {...chatAndHealth.chatTurnActions}
               runtime={aiRuntime}
               onClose={() => setChat(false)}

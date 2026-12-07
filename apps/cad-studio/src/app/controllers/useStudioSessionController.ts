@@ -2828,6 +2828,7 @@ export function useStudioSessionController() {
   const aiRuntime = useAiRuntime();
   const [quickstartDismissed, setQuickstartDismissed] = useState(false);
   const [surfacedParams, setSurfacedParams] = useState<string[]>([]);
+  const [chatPreviewDoc, setChatPreviewDoc] = useState<StudioDoc | null>(null);
 
   const chatAndHealth = useStudioChatAndHealth({
     doc, evaluated, bodies, instanceBodies, fresh, busy, modelUnavailable,
@@ -2839,6 +2840,7 @@ export function useStudioSessionController() {
     spec, specRunning, specStale, interferenceResult: interference.result, printWarnings,
     chatSelectionRef: chatSelection, undoNowRef: undoNow,
     commit, setSelection, setInstanceSel, setDirectSel, setChat, setChatOutbox, setToast,
+    fileName, setFileName,
     onParametersSurfaced: (added, nextParameters) => {
       setSurfacedParams(prev => [...new Set([...added, ...prev])].filter(name => name in nextParameters));
     },
@@ -3178,7 +3180,7 @@ export function useStudioSessionController() {
     snapStep, cycleSnapStep, contactStop, material, setMaterial,
     // Command, sketch, notices
     active, activeStore, setActive, sketch, setSketch, sketchGeneration, sketchModeButton,
-    previewBodies, setPreviewBodies, cutDraft, historyMenu, setHistoryMenu,
+    previewBodies, setPreviewBodies, chatPreviewDoc, setChatPreviewDoc, cutDraft, historyMenu, setHistoryMenu,
     objectSnapKinds, setObjectSnapKinds, toast, setToast, clearOwnedNotice,
     // Actions & controllers
     canChangeDocument, pushUndo, setDoc, commit, commitRender, commitPrintPreview, commitPrintDirection,
