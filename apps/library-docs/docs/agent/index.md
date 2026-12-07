@@ -47,4 +47,4 @@ These captures show the deterministic proposal lifecycle exercised against the r
 
    ![The chat column showing thinking, tool calls, the refused direct batch, and proposal P1](/shots/agent/proposals/refused-then-proposed.png)
 
-Continue to [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).
+Continue to [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp), [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app), [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp), [Generative Variant Explorer & Visual Self-Verification](/agent/variants), [Tools](/agent/tools), [MCP and CLI](/agent/cli), or [AI-Ready Docs (`/llms.txt`)](/agent/ai-ready).

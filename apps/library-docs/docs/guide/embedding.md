@@ -131,6 +131,9 @@ On browsers without WebGPU (Firefox, Safari, VMs, headless environments), BaroCS
 
 ## Related Pages
 
+- [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp)
+- [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app)
+- [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp)
 - [Quick-Fit & Casual Studio](/studio/quick-fit)
 - [BaroCSS Review](/studio/review)
 - [React CAD SDK (`@barocss/cad-react/sdk`)](/packages/cad-react/sdk)

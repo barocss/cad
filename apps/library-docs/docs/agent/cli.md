@@ -10,6 +10,10 @@ contract (see [Tools](/agent/tools)). Both work on local files only.
 
 <McpSetupTabs />
 
+::: tip Looking for the full distribution guides?
+See [Claude Code, Codex & Live Studio MCP](/guide/claude-codex-mcp) for `barocss-cad init`, `SKILL.md`, and the bi-directional SSE Live Studio bridge, [Desktop App (Tauri v2) & AI Model Router](/guide/desktop-app) for the bundled desktop daemon and Ollama discovery, or [CAD Cloud, Remote MCP & ChatGPT Apps SDK](/guide/cloud-remote-mcp) for OAuth 2.1 PKCE and Streamable HTTP `/mcp`.
+:::
+
 ## cad-mcp: the tools over MCP
 
 ```bash
