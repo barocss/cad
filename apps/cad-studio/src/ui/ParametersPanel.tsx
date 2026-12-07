@@ -33,6 +33,7 @@ import {
 } from '@barocss/cad-model/engine/parameters';
 import { resolveSketchDims } from '@barocss/cad-model/sketch/reopen';
 import { isExpressionTriggerKey } from '../app/mathExpression';
+import { formatParameterDelta } from '../app/editChangeDiffHelpers';
 import { parameterUnit, sliderBoundsForParameter, type ParameterSliderBounds } from '../app/quickstartTemplates';
 import { Icon } from './atoms';
 import { InfoTip } from './InfoTip';
@@ -98,6 +99,9 @@ export function ParametersPanel({
   onClose,
   bodies,
   busy = false,
+  resetScopeKey = 0,
+  showEditDiff,
+  onToggleEditDiff,
   drivenValues,
   selectedParameter,
   onSelectParameter,
@@ -113,6 +117,9 @@ export function ParametersPanel({
   onClose(): void;
   bodies?: readonly DrivenBodyInput[];
   busy?: boolean;
+  resetScopeKey?: number | string;
+  showEditDiff?: boolean;
+  onToggleEditDiff?(enabled: boolean): void;
   drivenValues?: Readonly<Record<string, number>>;
   selectedParameter?: string | null;
   onSelectParameter?(name: string | null): void;
@@ -138,6 +145,8 @@ export function ParametersPanel({
   const [showSliders, setShowSliders] = useState(true);
   const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
   const [lockedBounds, setLockedBounds] = useState<Record<string, ParameterSliderBounds>>({});
+  const [initialSnapshot, setInitialSnapshot] = useState<Record<string, number>>(() => ({ ...params }));
+  const lastScopeKeyRef = useRef<number | string>(resetScopeKey);
   const draggingNameRef = useRef<string | null>(null);
   const busyRef = useRef(busy);
   busyRef.current = busy;
@@ -228,9 +237,30 @@ export function ParametersPanel({
     }
   };
 
-  // Initialize stable locked slider bounds per parameter (widens only if external value exceeds range,
-  // never shifts track scale mid-drag).
+  // Initialize stable locked slider bounds & baseline snapshot per document scope (resetScopeKey).
   const paramKeysSig = Object.keys(params).join('|');
+  useEffect(() => {
+    const scopeChanged = lastScopeKeyRef.current !== resetScopeKey;
+    if (scopeChanged) lastScopeKeyRef.current = resetScopeKey;
+    setInitialSnapshot(prev => {
+      const next: Record<string, number> = scopeChanged ? {} : { ...prev };
+      let changed = scopeChanged;
+      for (const [name, val] of Object.entries(params)) {
+        if (!Number.isFinite(val)) continue;
+        if (!(name in next)) {
+          next[name] = val;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (scopeChanged) {
+      setLockedBounds({});
+      setSliderDrafts({});
+      pendingSliderCommitRef.current = null;
+    }
+  }, [resetScopeKey, paramKeysSig, params]);
+
   useEffect(() => {
     setLockedBounds(prev => {
       let changed = false;
@@ -301,6 +331,43 @@ export function ParametersPanel({
       commitSingleValue(name, String(nextValue));
     } else {
       setSliderDrafts(prev => without(prev, name));
+    }
+  };
+
+  const modifiedParamNames = useMemo(
+    () => Object.entries(params)
+      .filter(([name, value]) => !exprs[name] && formatParameterDelta(sliderDrafts[name] ?? value, initialSnapshot[name], '') !== null)
+      .map(([name]) => name),
+    [params, exprs, sliderDrafts, initialSnapshot],
+  );
+
+  const resetSingleParameter = (name: string) => {
+    const initial = initialSnapshot[name];
+    if (typeof initial !== 'number' || !Number.isFinite(initial)) return;
+    setDraft(d => without(d, name));
+    setSliderDrafts(d => without(d, name));
+    if (params[name] !== initial) {
+      commitSingleValue(name, String(initial));
+    }
+  };
+
+  const resetAllParameters = () => {
+    if (!modifiedParamNames.length) return;
+    const patchValues: Record<string, number> = {};
+    for (const name of modifiedParamNames) {
+      const initial = initialSnapshot[name];
+      if (typeof initial === 'number' && Number.isFinite(initial)) {
+        patchValues[name] = initial;
+      }
+    }
+    if (!Object.keys(patchValues).length) return;
+    try {
+      const next = withParameters(doc, patchValues, { drivenValues: evaluatedDriven.values });
+      setDraft({});
+      setSliderDrafts({});
+      set(exprSyncFields(next));
+    } catch (error) {
+      onError(cleanErrorMessage(error));
     }
   };
 
@@ -630,7 +697,7 @@ export function ParametersPanel({
                   if (!next) discardBatch();
                 }}
               />
-              <span>Apply all edits together</span>
+              <span>Batch</span>
             </label>
             <label className="param-batch-toggle">
               <input
@@ -641,6 +708,28 @@ export function ParametersPanel({
               />
               <span>Sliders</span>
             </label>
+            {onToggleEditDiff && (
+              <label className="param-batch-toggle" title="Highlight added (green) and removed (red) 3D material after edits">
+                <input
+                  type="checkbox"
+                  aria-label="Show 3D change diff"
+                  checked={showEditDiff !== false}
+                  onChange={e => onToggleEditDiff(e.currentTarget.checked)}
+                />
+                <span>3D Diff</span>
+              </label>
+            )}
+            {modifiedParamNames.length > 0 && (
+              <button
+                type="button"
+                className="param-reset-all-btn"
+                aria-label="Reset all parameters"
+                title="Reset all modified parameters to initial values"
+                onClick={resetAllParameters}
+              >
+                Reset
+              </button>
+            )}
           </div>
           {batchMode && (
             <div className="param-batch-bar" role="region" aria-label="Batch parameter edits">
@@ -683,6 +772,7 @@ export function ParametersPanel({
         const sliderMin = Math.min(bounds.min, liveSliderValue);
         const sliderMax = Math.max(bounds.max, liveSliderValue);
         const canSlide = showSliders && !effectiveExpr && !showExprInput && Number.isFinite(value);
+        const deltaBadge = !effectiveExpr ? formatParameterDelta(liveSliderValue, initialSnapshot[name], unit) : null;
 
         return (
           <div key={name} className={'param-entry' + (isSelected ? ' is-selected' : '') + (isDirtyValue || isDirtyExpr ? ' is-pending' : '')}>
@@ -777,7 +867,29 @@ export function ParametersPanel({
                 </span>
               </div>
             )}
-            <div className="flex items-center justify-end gap-1 pb-0.5">
+            <div className="flex items-center justify-between gap-1 pb-0.5">
+              <div className="param-delta-slot">
+                {deltaBadge && (
+                  <>
+                    <span
+                      className={'param-delta-badge mono ' + (deltaBadge.sign === 'add' ? 'is-add' : 'is-remove')}
+                      aria-label={`Change for ${name}: ${deltaBadge.text}`}
+                    >
+                      {deltaBadge.text}
+                    </span>
+                    <button
+                      type="button"
+                      className="param-reset-btn"
+                      aria-label={`Reset ${name}`}
+                      title={`Reset ${name} to ${Number((initialSnapshot[name] ?? value).toFixed(2))}${unit ? ` ${unit}` : ''}`}
+                      onClick={() => resetSingleParameter(name)}
+                    >
+                      <Icon name="undo" small />
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-1">
               <button
                 type="button"
                 className={'param-fx-btn' + (effectiveExpr || showExprInput ? ' has-expr' : '')}
@@ -835,6 +947,7 @@ export function ParametersPanel({
               <Button variant="ghost" size="xs" aria-label={`Delete ${name}`} data-tip="Delete" data-tip-desc="Its uses keep its value as a number" onClick={() => remove(name)}>
                 <Icon name="close" small />
               </Button>
+              </div>
             </div>
 
             {(effectiveExpr || (matchInfo?.matchedByExpression && !matchInfo.matchedByName)) && !showExprInput && (
