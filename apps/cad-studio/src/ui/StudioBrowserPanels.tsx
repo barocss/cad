@@ -5,6 +5,7 @@ import { readReferences } from '@barocss/cad-model/chat/references';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import type { StudioNotice } from '../app/studioNotice';
+import { assumptionsOf } from '@barocss/cad-model/chat/questions';
 import { BriefPanel } from './BriefPanel';
 import { DesignHistory } from './DesignHistory';
 import { DraftsPanel } from './DraftsPanel';
@@ -52,12 +53,24 @@ export function StudioBrowserPanels({ section = 'all', doc, bodies, specificatio
     return <DesignHistory doc={doc} {...history} />;
   }
 
+  const hasSpecifyAssumptions = assumptionsOf(doc).length > 0;
   return <>
     <SpecifyPanel doc={doc} {...answers} />
     <DraftsPanel drafts={liveDrafts(doc)} underlays={doc.underlays ?? []}
       onUnderlay={setUnderlay} onAddDrawing={drafts.addDrawing} onConfirm={confirm} />
     <ReferencesPanel set={readReferences(doc.references)} resetKey={doc} {...references} />
-    {brief && <BriefPanel brief={brief} onConfirm={confirmBrief} />}
+    {brief && (
+      hasSpecifyAssumptions ? (
+        <details className="specs-brief-details">
+          <summary className="ol-head specify-head specs-brief-summary">
+            Brief details <span className="muted">optional · confirm per field</span>
+          </summary>
+          <BriefPanel brief={brief} onConfirm={confirmBrief} />
+        </details>
+      ) : (
+        <BriefPanel brief={brief} onConfirm={confirmBrief} />
+      )
+    )}
     <RequirementsBrowser doc={doc} bodies={bodies} {...requirements} />
     {section === 'all' && <DesignHistory doc={doc} {...history} />}
     {decisions && <ReferenceDecisions doc={doc} {...decisions} />}
