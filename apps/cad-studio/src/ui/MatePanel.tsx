@@ -30,6 +30,63 @@ export function faceLabel(name: string, table: FaceTable | undefined): string {
   return side ? `Side face ${Number(side[1]) + 1}` : tagged ? `Side face ${tagged[1]}` : tail === 'top' ? 'Top face' : tail === 'bottom' ? 'Bottom face' : tail;
 }
 
+export interface MateDraftGuideState {
+  readonly step: 1 | 2 | 3;
+  readonly step1Done: boolean;
+  readonly step2Done: boolean;
+  readonly headline: string;
+  readonly tone: 'active' | 'ready' | 'error';
+}
+
+export function mateDraftGuide(
+  draft: Pick<NonNullable<Assembly['draft']>, 'picks' | 'error' | 'kind'>,
+): MateDraftGuideState {
+  const step1Done = Boolean(draft.picks[0]);
+  const step2Done = Boolean(draft.picks[1]);
+  if (draft.error) {
+    return {
+      step: step2Done ? 3 : step1Done ? 2 : 1,
+      step1Done,
+      step2Done,
+      headline: 'Check mate conflict or pick compatible faces',
+      tone: 'error',
+    };
+  }
+  if (step1Done && step2Done) {
+    const label = draft.kind === 'auto' ? 'Auto mate' : KIND_LABEL[draft.kind];
+    return {
+      step: 3,
+      step1Done: true,
+      step2Done: true,
+      headline: `Live ${label.toLowerCase()} preview active`,
+      tone: 'ready',
+    };
+  }
+  if (step1Done) {
+    return {
+      step: 2,
+      step1Done: true,
+      step2Done: false,
+      headline: 'Step 2 of 2 — Pick mating face or axis on moving part',
+      tone: 'active',
+    };
+  }
+  return {
+    step: 1,
+    step1Done: false,
+    step2Done: false,
+    headline: 'Step 1 of 2 — Pick reference face or axis that stays',
+    tone: 'active',
+  };
+}
+
+export const QUICK_MATE_TYPES: readonly { readonly kind: MateKind | 'auto'; readonly label: string }[] = [
+  { kind: 'auto', label: 'Auto' },
+  { kind: 'coincident', label: 'Coincident' },
+  { kind: 'concentric', label: 'Concentric' },
+  { kind: 'distance', label: 'Offset' },
+];
+
 /** Mates: the list (pick one to edit or delete it), and "Add mate": a face that stays, then a face on the part to move. */
 export function MatePanel({ assembly, instances, instance, onRefused }: { assembly: Assembly; instances: PartInstance[]; instance?: string; onRefused(reason: string): void }) {
   const { mates, problems, draft, tableFor } = assembly;
@@ -65,7 +122,63 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
         {!draft && <Button variant="ghost" style={{ marginLeft: 'auto' }} onClick={assembly.start}>Add mate</Button>}</div>
       {instance && !draft && !instances.find(i => i.id === instance)?.pattern && <LockRow instance={instance} instances={instances} onLock={to => { const why = assembly.lock(instance, to); if (why) onRefused(why); }} />}
       {instance && !draft && <div className="kv" aria-label="Freedom">{instances.find(i => i.id === instance)?.name ?? instance} <b>{freedomText(instance)}</b></div>}
-      {draft && <div ref={draftPanel} className="mate-draft" style={{ display: 'grid', gap: 6, marginBottom: 8 }}>
+      {draft && (() => {
+        const guide = mateDraftGuide(draft);
+        return <div ref={draftPanel} className="mate-draft" style={{ display: 'grid', gap: 6, marginBottom: 8 }}>
+        <div
+          data-mate-step-guide
+          data-mate-step={guide.step}
+          className="rounded-md border border-border/70 bg-background/50 p-2"
+        >
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.05em]">
+            <span className={guide.step1Done ? 'text-emerald-600 dark:text-emerald-400' : guide.step === 1 ? 'text-primary' : 'text-muted-foreground'}>
+              {guide.step1Done ? '✓ 1. Reference' : '1. Reference'}
+            </span>
+            <span className="text-muted-foreground">→</span>
+            <span className={guide.step2Done ? 'text-emerald-600 dark:text-emerald-400' : guide.step === 2 ? 'text-primary' : 'text-muted-foreground'}>
+              {guide.step2Done ? '✓ 2. Mating' : '2. Mating'}
+            </span>
+          </div>
+          <div
+            role="status"
+            data-mate-guide-status
+            className={
+              'mt-1 text-[11px] '
+              + (guide.tone === 'error'
+                ? 'text-destructive'
+                : guide.tone === 'ready'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-muted-foreground')
+            }
+          >
+            {guide.headline}
+          </div>
+        </div>
+        <div className="grid grid-cols-4 gap-1" role="group" aria-label="Quick mate types" data-mate-quick-types>
+          {QUICK_MATE_TYPES.map(item => {
+            const active = draft.kind === item.kind;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                data-mate-quick-type={item.kind}
+                aria-pressed={active}
+                onClick={() => assembly.setDraft({
+                  kind: item.kind,
+                  ...(item.kind === 'distance' ? { distance: draft.distance ?? 5 } : {}),
+                })}
+                className={
+                  'rounded-md border px-1 py-1 text-[10px] font-medium transition-colors cursor-pointer '
+                  + (active
+                    ? 'border-primary/70 bg-primary/15 text-foreground'
+                    : 'border-border/60 bg-background/40 text-muted-foreground hover:border-border hover:text-foreground')
+                }
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
         <label className={FIELD}><span>Type</span>
           <NativeSelect className={CONTROL} aria-label="Mate type" value={draft.kind} onChange={e => {
             const nextKind = e.target.value as MateKind | 'auto';
@@ -137,7 +250,8 @@ export function MatePanel({ assembly, instances, instance, onRefused }: { assemb
           {(draft.kind === 'universal' || draft.kind === 'cylindrical') && <div className="empty">Mate connector limits are unavailable. Robot motion uses {draft.kind === 'universal' ? 'two rotation axes' : 'one axial slide and one rotation'} and a logical intermediate link. Coupled mates and closed loops are unsupported.</div>}
         </details>
         <div className="flex flex-wrap gap-1"><Button variant="ghost" onClick={assembly.cancel}>Cancel</Button></div>
-      </div>}
+      </div>;
+      })()}
       {!draft && problems.length > 0 && (
         <div className="hud-error" role="status" aria-label="Mate conflicts" style={{ marginBottom: 8 }}>
           <div className="hud-error-title">{problems.length} mate conflict{problems.length > 1 ? 's' : ''}</div>
