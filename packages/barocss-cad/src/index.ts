@@ -2077,4 +2077,4 @@ export {
   type MultiSliceSectionExtraction,
   type HybridReverseEngineeringScenarioResult,
   type HybridReverseEngineeringSuiteReport,
-} from './mesh/hybrid-reverse-engineering.js';
+} from './io/hybrid-reverse-engineering.js';

@@ -3,7 +3,7 @@
 BaroCSS provides two dedicated engineering pipelines that go far beyond a generic 3D scene graph:
 
 1. **Standalone Engineering WebGPU SDK (`@barocss/gpu/api`)** — A Three.js-ergonomic, CAD/Robotics/Digital-Twin-native WebGPU stage (`createEngineeringStage`) built directly on `@barocss/gpu`, with physically calibrated engineering PBR materials, studio lighting rigs, live solid-capped section planes, FEA/CFD/EMI scalar vertex heatmaps, and exact B-rep topology picking.
-2. **Hybrid Scan-Mesh & SubD-to-Brep Reverse Engineering (`@barocss/cad/mesh`)** — A pure TypeScript, zero-WASM scan-to-CAD reconstruction pipeline (`reverseEngineerMeshToCad`, `extractLoftSectionsFromMesh`) that repairs broken STL/OBJ scans, applies feature-preserving QEM decimation, recognizes analytic primitives (planes, cylinders, cones, spheres), audits Hausdorff/RMS deviation, applies precision Boolean mounting features, and exports ISO 10303 STEP AP214.
+2. **Hybrid Scan-Mesh & SubD-to-Brep Reverse Engineering (`@barocss/cad/io`)** — A pure TypeScript, zero-WASM scan-to-CAD reconstruction pipeline (`reverseEngineerMeshToCad`, `extractLoftSectionsFromMesh`) that repairs broken STL/OBJ scans, applies feature-preserving QEM decimation, recognizes analytic primitives (planes, cylinders, cones, spheres), audits Hausdorff/RMS deviation, applies precision Boolean mounting features, and exports ISO 10303 STEP AP214.
 
 ![Live WebGPU EngineeringStage showing Hybrid Reverse-Engineered Mount, Scalar Heatmap with Section Cap, and Multi-Material Assembly](/shots/guide/engineering-webgpu-sdk-live.png)
 
@@ -137,7 +137,7 @@ console.log(stats);
 
 ---
 
-## Part 2 — Hybrid Scan-Mesh & SubD-to-Brep Reverse Engineering (`@barocss/cad/mesh`)
+## Part 2 — Hybrid Scan-Mesh & SubD-to-Brep Reverse Engineering (`@barocss/cad/io`)
 
 3D scanners, photogrammetry tools, and sculpt/SubD modelers produce dense, noisy, often broken triangle meshes (holes, flipped normals, non-manifold fins). Manufacturing requires watertight **exact analytic B-rep solids** with precision datum features and ISO 10303 **STEP AP214** output.
 
@@ -158,7 +158,7 @@ Input (STL / OBJ / Triangle Soup)
 ### Example: Damaged Scan Mesh → Precision Machined Part → STEP AP214
 
 ```ts
-import { reverseEngineerMeshToCad } from '@barocss/cad/mesh';
+import { reverseEngineerMeshToCad } from '@barocss/cad/io';
 import { brepFromPrismatic, prismaticFromProfile } from '@barocss/cad';
 
 // Precision machined bore tool (exact analytic cylinder B-rep)
@@ -207,7 +207,7 @@ console.log({
 For organic scans, ducts, blades, or ergonomic grips that should be rebuilt as parametric **Loft** or **Revolve** features, slice the mesh across multiple Z planes to fit exact closed 2D sketch profiles (lines, circular arcs, full circles):
 
 ```ts
-import { extractLoftSectionsFromMesh } from '@barocss/cad/mesh';
+import { extractLoftSectionsFromMesh } from '@barocss/cad/io';
 
 const extracted = extractLoftSectionsFromMesh(positions, indices, [10, 30, 50]);
 for (const slice of extracted.slices) {
@@ -231,10 +231,10 @@ The kernel ships with a built-in deterministic 5-scenario stress test verifying 
 
 ## Combining Both Pipelines: Scan-to-WebGPU Inspection App
 
-Combine `@barocss/cad/mesh` and `@barocss/gpu/api` to build a browser-native reverse-engineering inspection station with zero server backend:
+Combine `@barocss/cad/io` and `@barocss/gpu/api` to build a browser-native reverse-engineering inspection station with zero server backend:
 
 ```ts
-import { reverseEngineerMeshToCad } from '@barocss/cad/mesh';
+import { reverseEngineerMeshToCad } from '@barocss/cad/io';
 import { tessellateBrep } from '@barocss/cad/brep';
 import { createViewer } from '@barocss/gpu/viewer';
 import { createEngineeringStage } from '@barocss/gpu/api';

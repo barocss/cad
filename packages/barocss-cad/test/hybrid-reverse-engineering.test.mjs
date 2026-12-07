@@ -4,7 +4,7 @@ import {
   reverseEngineerMeshToCad,
   extractLoftSectionsFromMesh,
   runHybridReverseEngineeringSuite,
-} from '../dist/mesh/index.js';
+} from '../dist/io/index.js';
 
 test('Hybrid Reverse Engineering 5-scenario suite passes 5/5 (#1839)', () => {
   const report = runHybridReverseEngineeringSuite();

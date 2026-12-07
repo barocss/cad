@@ -8,28 +8,28 @@ import type { Point } from '../types.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
-import { exportStep } from '../io/step.js';
-import { decimateMesh, type DecimateReport } from './mesh-decimate.js';
-import { facetBoolean } from './facet-boolean.js';
-import { facetBrepFromTriangles } from './facet-brep.js';
-import { readObj, readStl } from './mesh-brep.js';
-import { meshDistance } from './mesh-distance.js';
+import { exportStep } from './step.js';
+import { decimateMesh, type DecimateReport } from '../mesh/mesh-decimate.js';
+import { facetBoolean } from '../mesh/facet-boolean.js';
+import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
+import { readObj, readStl } from '../mesh/mesh-brep.js';
+import { meshDistance } from '../mesh/mesh-distance.js';
 import {
   DEFAULT_REPAIR,
   diagnoseMesh,
   repairMesh,
   type MeshDiagnosis,
   type MeshRepairReport,
-} from './mesh-repair.js';
+} from '../mesh/mesh-repair.js';
 import {
   fitCurvesToMeshSection,
   type MeshSectionFitResult,
-} from './mesh-section-fit.js';
+} from '../mesh/mesh-section-fit.js';
 import {
   convertMeshToCad,
   type ConvertMeshToCadOptions,
   type MeshToCadReport,
-} from './mesh-to-cad.js';
+} from '../mesh/mesh-to-cad.js';
 
 export type HybridMeshSource =
   | { readonly kind: 'soup'; readonly positions: ArrayLike<number>; readonly indices?: ArrayLike<number> | null }
