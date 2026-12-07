@@ -27,7 +27,7 @@ export const GROUPS: Record<string, Group> = {
       parameters: ['set_parameters', 'add?, set?, rename?, bind?, remove?'],
       load_rows: ['load_rows', 'kind, file, part?, feature?'],
       delete: ['delete_feature', 'index, expectedRevision?'],
-      material: ['set_material', 'material?, color?, opacity?, name?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part?'],
+      material: ['set_material', 'material?, color?, opacity?, name?, group?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part?'],
       stock: ['set_stock', 'file?, remove?, allowance?'],
       frame_stock: ['set_frame_stock', 'file?, remove?, kerf?'],
       frame_sections: ['set_frame_sections', 'file?, remove?'],

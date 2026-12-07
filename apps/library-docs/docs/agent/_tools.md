@@ -20,7 +20,7 @@ Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or select
 | `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? |
 | `features.load_rows` | `load_rows` | kind, file, part?, feature? |
 | `features.delete` | `delete_feature` | index, expectedRevision? |
-| `features.material` | `set_material` | material?, color?, opacity?, name?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? |
+| `features.material` | `set_material` | material?, color?, opacity?, name?, group?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? |
 | `features.stock` | `set_stock` | file?, remove?, allowance? |
 | `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? |
 | `features.frame_sections` | `set_frame_sections` | file?, remove? |

@@ -221,7 +221,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
   },
   {
     name: 'set_material',
-    description: 'Sets engineering material, display look (color #RRGGBB/null, opacity 0.1..1, name — semantic part name like "Front Splitter", NEVER a material name; omit name when styling multiple bodies so each keeps its part name), and/or Render PBR appearance (appearance preset e.g. look-cast-aluminium/look-chrome/look-painted-red/look-rubber, metallic 0..1, roughness 0..1, clearcoat 0..1, film 0..1, finish: cast|sand-cast|machined|turned|brushed|knurled|blasted|none) on base-part or part bodies. bodies: body keys (default: all).',
+    description: 'Sets engineering material, display look (color #RRGGBB/null, opacity 0.1..1, name — semantic part name like "Front Splitter", NEVER a material name; omit name when styling multiple bodies so each keeps its part name; group — collapsible Model Tree folder like "Body", "Wheels", "Aero", or null to ungroup), and/or Render PBR appearance (appearance preset e.g. look-cast-aluminium/look-chrome/look-painted-red/look-rubber, metallic 0..1, roughness 0..1, clearcoat 0..1, film 0..1, finish: cast|sand-cast|machined|turned|brushed|knurled|blasted|none) on base-part or part bodies. bodies: body keys (default: all).',
     input_schema: {
       type: 'object',
       properties: {
@@ -229,6 +229,7 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
         color: { type: ['string', 'null'] },
         opacity: { type: ['number', 'null'], minimum: 0.1, maximum: 1 },
         name: { type: ['string', 'null'] },
+        group: { type: ['string', 'null'] },
         appearance: { type: ['string', 'null'] },
         metallic: { type: 'number', minimum: 0, maximum: 1 },
         roughness: { type: 'number', minimum: 0, maximum: 1 },
@@ -582,7 +583,7 @@ Start from the brief: set_brief with its purpose, process and material (required
 
 Work like an engineer: prefer the commands (box, cylinder, hole, fillet, chamfer, shell, patterns, Booleans) and use add_features for profiles and solids no command makes. Make each change, read the result — its facts (solids, volume, mass, centroid, box, face/edge/vertex counts) and change (what moved since the last step) — and correct yourself when a tool refuses or a volume or bound is not what the request implies; inspect gives a face's or edge's detail (neighbours, the feature that made it). A mass is only a fact once the body's material is set: facts say mass_assumed when a body has none (aluminium taken); set the material, or state the assumption, before checking a mass against a requirement. mass_properties, interference (overlap and clearance), section, wall_thickness and draft analyse the part without changing it. When the user asks for options or a review, or a change is risky, propose it (propose) instead of making it: the user accepts or rejects it. Each message says your autonomy level: at L1 propose every change; at L2 (the default) change values of one feature or of parameters directly — anything more in a turn (several features; adding, deleting or moving features; what a feature is built on) you propose, except on an empty part, whose first build you make directly; at L3 and L4 you may accept proposals yourself (accept_proposal) within its limits. Before modelling a brief, write its requirements with set_requirements (quote the words; say what you assumed), and run check_spec after changes and before saying you are done. Ask only what blocks the design — ask_user, at most 5 questions a batch and 2 batches, each naming the gap it settles (a required brief field, or a hard requirement whose value you assumed); assume everything else, with why, and say what you chose: nothing waits on the answers. When the user attaches images (a sketch, a photo, a dimensioned drawing), model the part they show: take dimensions written on a drawing as given; read views (top, front, side) together; for a photo or an undimensioned sketch, estimate proportions from the picture and scale them by any one known size, and if no size is given or implied, ask for one key dimension (ask_user, within the batches) and build at an assumed size meanwhile, said so. Always say which dimensions you read and which you assumed.
 
-Use run_script for multi-step builds, loops and arithmetic. Use handles for downstream face references. A refused line gives its number and applies nothing.
+Use run_script for multi-step builds, loops and arithmetic. Use handles for downstream face references. A refused line gives its number and applies nothing. On loft/freeform bodies, probe_surface reads exact [x,y,z] & normals before placing glass/trim; organize multi-body parts with set_material group and check bounds, floating parts & render_views.
 
 Drawing changes require approval as ops of propose. Use drawing_issues and tolerance_suggestions to review. Name the source of suggested tolerances and label estimates.
 

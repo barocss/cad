@@ -1030,6 +1030,7 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   const hasColor = args.color !== undefined;
   const hasOpacity = args.opacity !== undefined;
   const hasName = args.name !== undefined;
+  const hasGroup = args.group !== undefined;
   const hasAppearance = args.appearance !== undefined;
   const hasMetallic = args.metallic !== undefined;
   const hasRoughness = args.roughness !== undefined;
@@ -1038,8 +1039,8 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   const hasFinish = args.finish !== undefined;
   const hasPbr = hasAppearance || hasMetallic || hasRoughness || hasClearcoat || hasFilm || hasFinish;
 
-  if (!hasMaterial && !hasColor && !hasOpacity && !hasName && !hasPbr) {
-    return fail(state, '[MATERIAL_UNKNOWN] Pass "material", "color", "opacity", "name", or Render PBR ("appearance", "metallic", "roughness", "clearcoat", "film", "finish").');
+  if (!hasMaterial && !hasColor && !hasOpacity && !hasName && !hasGroup && !hasPbr) {
+    return fail(state, '[MATERIAL_UNKNOWN] Pass "material", "color", "opacity", "name", "group", or Render PBR ("appearance", "metallic", "roughness", "clearcoat", "film", "finish").');
   }
 
   const patch: Record<string, unknown> = {};
@@ -1101,6 +1102,19 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
       patch.name = normalizedName || undefined;
     } else {
       return fail(state, '[BAD_NAME] "name" must be a string or null to clear.');
+    }
+  }
+
+  let normalizedGroup: string | null | undefined;
+  if (hasGroup) {
+    if (args.group === null || args.group === '') {
+      normalizedGroup = null;
+      patch.group = undefined;
+    } else if (typeof args.group === 'string') {
+      normalizedGroup = args.group.trim().slice(0, 60);
+      patch.group = normalizedGroup || undefined;
+    } else {
+      return fail(state, '[BAD_GROUP] "group" must be a string or null to ungroup.');
     }
   }
 
@@ -1229,6 +1243,7 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   if (filmVal !== undefined) parts.push(`film ${filmVal}`);
   if (finishVal !== undefined) parts.push(finishVal ? `finish ${finishVal.kind}` : 'no finish');
   if (normalizedName !== undefined) parts.push(normalizedName ? `"${normalizedName}"` : 'cleared name');
+  if (normalizedGroup !== undefined) parts.push(normalizedGroup ? `group "${normalizedGroup}"` : 'ungrouped');
   return {
     state: { ...state, doc },
     content: json({
@@ -1244,6 +1259,7 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
       ...(filmVal !== undefined ? { film: filmVal } : {}),
       ...(finishVal !== undefined ? { finish: finishVal ? finishVal.kind : null } : {}),
       ...(normalizedName !== undefined ? { name: normalizedName } : {}),
+      ...(normalizedGroup !== undefined ? { group: normalizedGroup } : {}),
     }),
     isError: false,
     changed: true,
