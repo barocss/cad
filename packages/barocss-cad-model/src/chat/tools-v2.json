@@ -352,6 +352,7 @@
        "mass",
        "interference",
        "section",
+       "probe",
        "native_joints",
        "edge_continuity",
        "edge_curvature",

@@ -238,7 +238,7 @@ function buildGroupWrapperTool(group: string, remainingActions: string[]): ToolD
   const g = GROUPS[group];
   return {
     name: group,
-    description: `${g.title} long-tail actions (use describe for schema): ${remainingActions.join(', ')}.`,
+    description: `${g.title} actions (use describe): ${remainingActions.join(', ')}.`,
     input_schema: {
       type: 'object',
       properties: { action: { type: 'string', enum: remainingActions } },

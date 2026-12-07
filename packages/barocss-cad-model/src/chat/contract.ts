@@ -130,7 +130,7 @@ const READ: Record<string, JsonSchema | null> = {
   output_cam_package: o({ revision: str, files: arr }, ['revision', 'files']),
   output_print_layers: o({ revision: str, files: arr }, ['revision', 'files']),
   output_bundle: o({ revision: str, files: arr }, ['revision', 'files']),
-  get_part_summary: o({ feature_count: num, facts: obj, parameters: obj, features: arr, bodies: arr, held_finish_recovery: heldFinishRecovery, direct_curves: arr, direct_surfaces: arr, direct_revision: str, note: str, followed_changed: arr, variability: obj }, ['feature_count', 'facts', 'parameters', 'features', 'bodies']),
+  get_part_summary: o({ feature_count: num, feature_counts: obj, facts: obj, parameters: obj, features: arr, bodies: arr, held_finish_recovery: heldFinishRecovery, direct_curves: arr, direct_surfaces: arr, direct_revision: str, note: str, followed_changed: arr, variability: obj }, ['feature_count', 'facts', 'parameters', 'features', 'bodies']),
   get_image_layers: null,
   measure_photo_pair: o({
     calibration: o({ name: str, diameterMM: num, frontMMPerPixel: num, sideMMPerPixel: num, registrationToleranceMM: num },
@@ -145,6 +145,7 @@ const READ: Record<string, JsonSchema | null> = {
   mass_properties: o({ bodies: arr, note: str, revision: str, direct_revision: str }, ['bodies']),
   interference: o({ pairs: arr, note: str }, ['pairs']),
   section: o({ axis: str, at: num, cut: arr }, ['axis', 'at', 'cut']),
+  probe_surface: o({ results: arr, note: str }, ['results']),
   wall_thickness: o({ body: str, thinnest: num, at: arr, face: str, note: str }, ['body']),
   draft: o({ body: str, pull: arr, walls: arr, under_min: arr, note: str }, ['body', 'walls']),
   check_stability: o({

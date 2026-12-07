@@ -12,8 +12,9 @@ describe('#1904 Render Timeline UX (single-row layout, collapse pill, auto-turnt
     assert.doesNotMatch(src, /No body selected\./);
   });
 
-  it('positions .studio.ia-3panel .timeline cleanly above the bottom HUD bar rather than floating over the 3D subject', () => {
+  it('positions .studio.ia-3panel .timeline cleanly above the bottom HUD bar and keeps compact timeline single-row', () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/workspace-ia.css'), 'utf8');
     assert.match(css, /\.studio\.ia-3panel \.timeline\s*\{[^}]*bottom:\s*calc\(var\(--corner-h,\s*36px\)\s*\+\s*18px/);
+    assert.match(css, /\.studio\.ia-3panel \.timeline\.timeline-compact\s*\{[^}]*flex-wrap:\s*nowrap/);
   });
 });

@@ -306,6 +306,37 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
     input_schema: { type: 'object', properties: { axis: { type: 'string', enum: ['x', 'y', 'z'] }, at: { type: 'number' } }, required: ['axis', 'at'], additionalProperties: false },
   },
   {
+    name: 'probe_surface',
+    description: 'Casts 1..64 rays onto the evaluated 3D bodies and returns the exact surface hit point [x,y,z] (mm), outward normal, body key/name, and face name for each ray. Ideal for finding exact heights or contours on Loft/freeform bodies before placing windshields, trim, badges, or struts. Omit the coordinate along an axis-aligned dir (e.g. {x: 120, y: 0, dir: "-z"}) to start automatically outside the part bounds. Pass all: true to return every intersection along each ray.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        points: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: 'object',
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+              z: { type: 'number' },
+              dir: { description: 'Ray direction: "-z" (default), "+z", "-x", "+x", "-y", "+y", or [dx, dy, dz].' },
+            },
+            additionalProperties: false,
+          },
+        },
+        x: { type: 'number', description: 'Single-ray shorthand X (mm).' },
+        y: { type: 'number', description: 'Single-ray shorthand Y (mm).' },
+        z: { type: 'number', description: 'Single-ray shorthand Z (mm).' },
+        dir: { description: 'Single-ray shorthand direction (default "-z").' },
+        bodies: { ...nameList, description: 'Body keys to test (default: all visible bodies).' },
+        all: { type: 'boolean', description: 'Return all intersections along each ray sorted near-to-far (default: false, nearest hit only).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'wall_thickness',
     description: 'A body\'s thinnest wall (inward from each face to the next wall) with where and on which face; with "below", every face thinner than that.',
     input_schema: { type: 'object', properties: { body: { type: 'string' }, below: { type: 'number' } }, additionalProperties: false },

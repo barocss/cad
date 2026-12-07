@@ -54,7 +54,7 @@ export function Timeline({ animation, time, playing, bodyKey, bodyLabel, onTime,
     );
   }
   return (
-    <div className="card timeline" aria-label="Timeline">
+    <div className={'card timeline' + (!bodyKey ? ' timeline-compact' : '')} aria-label="Timeline">
       <ToolIconButton aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause animation' : animated === 0 && !animation.turntable ? 'Play 360° turntable' : 'Play animation'} onClick={handlePlayToggle}><Icon name={playing ? 'pause' : 'play_arrow'} /></ToolIconButton>
       <input className="scrub" type="range" aria-label="Time" min={0} max={animation.duration} step={0.01} value={time} onChange={e => onTime(Number(e.target.value))} />
       <span className="mono">{time.toFixed(2)} / </span>
