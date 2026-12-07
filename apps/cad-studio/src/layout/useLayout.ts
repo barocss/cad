@@ -43,7 +43,8 @@ export function useLayout() {
   // (G12b: the dock's width, and whether it is docked beside the centre or a strip with a sheet — the chat shown or not.)
   const dockWidth = windowWidth >= 1280 ? DOCK_WIDTH : DOCK_NARROW;
   const [dockSheet, setDockSheet] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
   const dockDocked = (chatColumnWidth: number, leftPanelWidth = 0) =>
     windowWidth - chatColumnWidth - leftPanelWidth >= dockWidth + CENTRE_MIN;
-  return { chatOpen, setChatOpen, chatWidth, chatShown, setChatWidth, windowWidth, dockWidth, dockDocked, dockSheet, setDockSheet };
+  return { chatOpen, setChatOpen, chatWidth, chatShown, setChatWidth, windowWidth, dockWidth, dockDocked, dockSheet, setDockSheet, dockCollapsed, setDockCollapsed };
 }

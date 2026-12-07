@@ -48,6 +48,7 @@ export interface StudioTopBarProps {
   };
   panels: {
     chat: PanelToggle;
+    inspector?: PanelToggle;
     library: PanelToggle;
     parameters: PanelToggle;
     versions: PanelToggle;
@@ -71,7 +72,7 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
   const activeWorkspace: StudioWorkspace = workspace.active ?? (rendering ? 'Render' : drawing ? 'Draw' : 'Design');
   const sketching = sketchPlane !== undefined;
   const hideModelTools = activeWorkspace === 'Render' || activeWorkspace === 'Draw';
-  const { chat, library, parameters, versions, quickFit, route } = panels;
+  const { chat, inspector, library, parameters, versions, quickFit, route } = panels;
 
   return <header className="topbar">
     <span className="brand"><Icon name="deployed_code" className="accent" />barocss</span>
@@ -158,6 +159,19 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
       <ToolIconButton key="tool13" aria-label="Insert part" data-tip="Insert part" data-tip-desc="Place another part (.bcad) as an instance"
         onClick={() => partInput.current?.click()}><Icon name="add_to_photos" /></ToolIconButton>,
     ]} />
+    {inspector && (
+      <ToolIconButton
+        className="inspector-nav-btn"
+        state={inspector.open ? 'on' : 'idle'}
+        aria-label={inspector.open ? 'Close the dock' : 'Open the dock'}
+        aria-pressed={inspector.open}
+        data-tip="Inspector"
+        data-tip-desc="Show or hide the right Inspector & Properties dock"
+        onClick={inspector.toggle}
+      >
+        <Icon name={inspector.open ? 'right_panel_close' : 'right_panel_open'} small />
+      </ToolIconButton>
+    )}
     <ToolIconButton
       className="tool-labeled ai-nav-btn"
       state={chat.open ? 'on' : 'idle'}

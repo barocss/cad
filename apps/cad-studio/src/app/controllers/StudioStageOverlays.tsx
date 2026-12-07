@@ -88,7 +88,7 @@ export function StudioStageOverlays({
     instanceSel, setInstanceSel, setDirectSel, setEditNode, setMeasure, setToast, clearOwnedNotice,
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
-    dockDocked, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
+    dockDocked, layout, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
     exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, startInPlace, finishInPlaceSession, cancelInPlaceSession,
@@ -177,7 +177,7 @@ export function StudioStageOverlays({
         </Suspense>
       )}
 
-      {!dockDocked && hud}
+      {(!dockDocked || layout.dockCollapsed) && hud}
 
       {rendering && !sketch && (
         <Suspense fallback={null}>

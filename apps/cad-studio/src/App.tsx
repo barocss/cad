@@ -489,6 +489,26 @@ function StudioShell() {
           history={historyControls}
           panels={{
             chat: { open: chat, toggle: () => setChat(v => !v) },
+            inspector: !dockHidden
+              ? {
+                  open: dockDocked ? !layout.dockCollapsed : layout.dockSheet,
+                  toggle: () => {
+                    if (dockDocked) {
+                      if (!layout.dockCollapsed) {
+                        cancelLocalCandidateReview();
+                        cancelNativeReview();
+                      }
+                      layout.setDockCollapsed(v => !v);
+                    } else {
+                      if (layout.dockSheet) {
+                        cancelLocalCandidateReview();
+                        cancelNativeReview();
+                      }
+                      layout.setDockSheet(v => !v);
+                    }
+                  },
+                }
+              : undefined,
             library: { open: libraryOpen, toggle: () => setLibraryOpen(v => !v) },
             parameters: { open: browserOpen && leftPanelTab === 'specs', toggle: () => openLeftTab('specs') },
             versions: { open: browserOpen && leftPanelTab === 'versions', toggle: () => openLeftTab('versions') },
@@ -576,8 +596,16 @@ function StudioShell() {
       </div>
 
       {!dockHidden && (
-      <Dock width={layout.dockWidth} docked={dockDocked} sheet={layout.dockSheet} sheetRightOffset={chatColumnShown ? layout.chatShown : 0} onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}>
-        {dockDocked && hud ? hud : stepAsk ? (
+      <Dock
+        width={layout.dockWidth}
+        docked={dockDocked}
+        collapsed={layout.dockCollapsed}
+        sheet={layout.dockSheet}
+        sheetRightOffset={chatColumnShown ? layout.chatShown : 0}
+        hideStrip
+        onSheet={isOpen => { if (!isOpen) { cancelLocalCandidateReview(); cancelNativeReview(); } layout.setDockSheet(isOpen); }}
+      >
+        {dockDocked && !layout.dockCollapsed && hud ? hud : stepAsk ? (
           <Suspense fallback={null}><StepExportPanel controller={modelExports} /></Suspense>
         ) : routePanelOpen ? (
           <Suspense fallback={null}>
