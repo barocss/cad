@@ -14,7 +14,7 @@ import { switchTool } from '../sketchControls';
 import { FeatureHistoryBar } from '../../ui/FeatureHistoryBar';
 import { FloatingProposalBar } from '../../ui/FloatingProposalBar';
 import { InPlaceEditStatus } from '../../ui/InPlaceEditStatus';
-import { QuickParameterSliders } from '../../ui/QuickParameterSliders';
+import { summarizeEditDiffOverlay } from '../editChangeDiffHelpers';
 import { ShortcutHelp } from '../../ui/ShortcutHelp';
 import { Icon, Kbd } from '../../ui/atoms';
 import { describeActiveGestureTrigger } from '../../viewport/mouseGestureRing';

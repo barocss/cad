@@ -111,6 +111,7 @@ import { createValueStore } from '../../state/valueStore';
 import { useStudioDomainSlices } from '../../state/store/useStudioSliceAdapters';
 import { useProject } from '../../storage/useProject';
 import { useWorkingVersionComparison } from '../../storage/useWorkingVersionComparison';
+import { useEditChangeDiff, type EditChangeDiffSource } from '../useEditChangeDiff';
 import { useCageEditor } from '../../subd/useCageEditor';
 import { bomHasLinkedHousing } from '../../ui/BomPanel';
 import { browserStore } from '../../ui/browserStore';
@@ -528,6 +529,16 @@ export function useStudioSessionController() {
   const skel = useSkeletonEditor(doc, useCallback((next: StudioDoc) => commitRef.current(next), []), useCallback((title: string, hint: string) => setToast({ title, hint, detail: '' }), [setToast]), snapStep, sketch3dInputActive, { hiddenKeys: hiddenSkeletonKeySet, selectedIndices: validSkeletonSel });
 
   const { compareBase, setCompareBase, workingComparison, compareOverlay } = useWorkingVersionComparison(doc, project.view, engine, lanes, revision);
+  const editChangeDiff = useEditChangeDiff({
+    doc,
+    docGeneration,
+    engine,
+    lanes,
+    revision,
+    suppressed: Boolean(sketch || drawing || rendering || active || workingComparison),
+  });
+  const recordEditDiffRef = useRef<(beforeDoc: StudioDoc, afterDoc: StudioDoc, source: EditChangeDiffSource) => void>(() => {});
+  recordEditDiffRef.current = editChangeDiff.record;
   const bearingEditor = usePlacedBearingEditor({ doc, instanceSel, editNode, engine, lanes, revision, onNotice: setToast });
   const { instanceEdit, setInstanceEdit, scope: bearingEditScope } = bearingEditor;
   const evaluateVersion = useCallback((input: StudioDoc) => engine.part(input, revision.current++, 'read'), [engine]);
@@ -701,13 +712,21 @@ export function useStudioSessionController() {
     return true;
   }, [doc, marker, acceptanceScope]);
 
-  const { stageFeatureCandidate, commitDirect } = useStudioDirectCommit({
+  const { stageFeatureCandidate, commitDirect: commitDirectRaw } = useStudioDirectCommit({
     model: { doc, marker, acceptanceScope, bodiesFor, fresh, busy, massReady, workerFailure },
     current: { doc: docNow, evaluated: evaluatedRef, shown: shownDocNow, marker: markerNow, variant: shownVariant,
       inPlace: inPlaceNow, active: activeStore.get, opening: project.opening, ownsEvaluatedSource, referenceProblems: referenceProblems.current },
     work: { ownership: workOwnership, request: parameterRequest, edit: parameterEditNow, setEdit: setParameterEdit, setBusy },
     changes: { canChangeDocument, commit, pushUndo, setDoc, setDirty, setDirectSel, setToast },
   });
+  const commitDirect = useCallback((next: Parameters<typeof commitDirectRaw>[0], opts?: Parameters<typeof commitDirectRaw>[1]) => {
+    const prevDoc = docNow.current;
+    const ok = commitDirectRaw(next, opts);
+    if (ok && next) {
+      recordEditDiffRef.current(prevDoc, { ...prevDoc, direct: next }, 'gizmo');
+    }
+    return ok;
+  }, [commitDirectRaw]);
   const applyRoundedInsetEdit = createRoundedInsetHistoryEdit({
     doc, index: editNode, canChangeDocument, ready: () => markerNow.current === null && !shownVariant.current && fresh && !busy,
     stage: stageFeatureCandidate, notice: setToast,
@@ -828,7 +847,15 @@ export function useStudioSessionController() {
   const activeJoinSource = active?.independentExtrude ? doc : undefined;
   useEffect(() => commandPreview.watch(), [active?.cmd, engine, bearingRootCurrent, activeStore, activeJoinView, activeJoinSource]);
 
-  const commitApply = useCallback((id: string, next: StudioDoc) => commit(id === 'move' || id === 'align' || id === 'distribute' || id === 'center-between-faces' || id === 'snap-move' ? moveRenderAppearance(doc, next) : next), [commit, doc]);
+  const commitApply = useCallback((id: string, next: StudioDoc) => {
+    const prevDoc = docNow.current;
+    const finalDoc = id === 'move' || id === 'align' || id === 'distribute' || id === 'center-between-faces' || id === 'snap-move'
+      ? moveRenderAppearance(doc, next)
+      : next;
+    const ok = commit(finalDoc);
+    if (ok) recordEditDiffRef.current(prevDoc, finalDoc, 'gizmo');
+    return ok;
+  }, [commit, doc]);
   const { discardFeatureDraft, apply, uploadFont } = useStudioCommandApply({
     command: { activeStore, activeCommand: active?.cmd, commandApply, bearingRootCurrent, commandDoc },
     model: { doc, evaluated, docNow, evaluatedRef, markerNow, acceptanceScope, fresh, busy, massReady, canChangeDocument, commitApply, stageFeatureCandidate },
@@ -1928,8 +1955,9 @@ export function useStudioSessionController() {
     },
   });
 
+  const effectiveCompareOverlay = compareOverlay ?? (ghost ? null : editChangeDiff.overlay);
   const appearance = useModelAppearance({
-    model: { doc, evaluated, bodies }, preview: { active, previewBodies: shownPreviewBodies, routePreviewBodies, ghost, proposalOverlay, compareOverlay },
+    model: { doc, evaluated, bodies }, preview: { active, previewBodies: shownPreviewBodies, routePreviewBodies, ghost, proposalOverlay, compareOverlay: effectiveCompareOverlay },
     display: { inspectionVisibleKeys: inspection.visibleKeys, bodyDrag: !!bodyDrag, section: !!section, sketch: !!sketch, sectionBodies, sectionExactShown, sectionExact, animatedAt },
   });
   const { drawnBodies, shownBodies, animatedOffsets, bodyColors, hiddenBodies, docGhostBodies, bodyOpacities, faceColors, proposalTint, placeSkip } = appearance;
@@ -2592,7 +2620,7 @@ export function useStudioSessionController() {
     model: { doc, evaluated, bodies, fresh, massReady, hasReferenceProblems: refProblems.length > 0 },
     owner: { scope: acceptanceScope, document: () => docNow.current, work: () => workOwnership.current, showingVariant: () => !!shownVariant.current },
     edit: { current: parameterEdit, nextRequest: () => ++parameterRequest.current, stage: setParameterEdit },
-    evidence: evaluationEvidence, canChangeDocument, commit: next => { commit(next, false); }, notice: setToast,
+    evidence: evaluationEvidence, canChangeDocument, commit: next => { const prevDoc = docNow.current; const ok = commit(next, false); if (ok) recordEditDiffRef.current(prevDoc, next, 'parameter'); }, notice: setToast,
   });
   const drivenState = useMemo(() => evaluateDrivenDimensionsFromBodies(doc, bodies, resolveSketchDims), [doc, bodies]);
   const effectiveParameters = useMemo(() => Object.keys(drivenState.values).length ? { ...doc.parameters, ...drivenState.values } : doc.parameters, [doc.parameters, drivenState.values]);
@@ -2917,6 +2945,7 @@ export function useStudioSessionController() {
       documentEntry.chooseTemplate(next, null);
       setFileName('NEMA-17 Bracket');
       setSurfacedParams(Object.keys(next.parameters));
+      showLeftTab('specs');
       return;
     }
     if (cardId === 'enclosure') {
@@ -2924,6 +2953,7 @@ export function useStudioSessionController() {
       documentEntry.chooseTemplate(next, null);
       setFileName('Sensor Enclosure');
       setSurfacedParams(Object.keys(next.parameters));
+      showLeftTab('specs');
       return;
     }
     if (cardId === 'blank-sketch') {
@@ -3149,7 +3179,7 @@ export function useStudioSessionController() {
     openHistoryFeature, readFeatureTransitionDraft, historyControls, historyLayout,
     deleteNode, separate, reorder, toggleSuppress, removeHistory, cascade, setCascade, deleteCascade, deleteSelection,
     workspaceModeExit, requestWorkspace, requestSketchWorkspace,
-    project, versionsVisible, compareBase, setCompareBase, compareOverlay, evaluateVersion, checkpointReview,
+    project, versionsVisible, compareBase, setCompareBase, compareOverlay, editChangeDiff, evaluateVersion, checkpointReview,
     versionActions, candidateReview, candidateAvailable, hideCandidatePreview, toggleCandidatePreview,
     cancelLocalCandidateReview, decideTaskRunCandidate,
     open, save, makeVersion, saveShared, exportTaskRun, startTaskRun, stopTaskRun, refreshTaskRun,

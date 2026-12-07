@@ -31,7 +31,7 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
     spec, specRunning, specStale, failingOnly, setFailingOnly, setRequirement,
     historyOpen, setHistoryOpen, saveShared, referenceLabels, refMarks, refProblems, refChoices,
     previewReference, settleRef, showRefChoices,
-    parameterActions, drivenState, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven,
+    parameterActions, drivenState, highlightedUsage, highlightedReaders, selectParameterUsage, selectAllParameterUsages, submitDriven, editChangeDiff,
     versionsVisible, project, makeVersion, compareBase, setCompareBase,
     evaluateVersion, checkpointReview, versionActions, cancelLocalCandidateReview, hideCandidatePreview,
     candidateReview, candidateAvailable, toggleCandidatePreview, decideTaskRunCandidate, insertPart, modelExports,
@@ -158,6 +158,9 @@ export function StudioLeftPanel({ c }: { c: StudioSessionController }) {
             doc={doc}
             bodies={bodies}
             busy={busy}
+            resetScopeKey={docGeneration}
+            showEditDiff={editChangeDiff.enabled}
+            onToggleEditDiff={editChangeDiff.setEnabled}
             drivenValues={drivenState.values}
             highlightedUsage={highlightedUsage}
             highlightedReaders={highlightedReaders}

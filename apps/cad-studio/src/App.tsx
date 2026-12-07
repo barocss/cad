@@ -62,7 +62,7 @@ function StudioShell() {
     fresh, busy, massReady, modelUnavailable, fileName, setFileName, dirty,
     marker, inPlace, engine, revision, viewport, editNode,
     instanceSel, directSel, selBodies, workspace, rendering, drawing, sketch, setSketch, sketchModeButton,
-    leftPanelTab, openLeftTab, activeDomainPacks, toggleDomainPack,
+    leftPanelTab, openLeftTab, showLeftTab, activeDomainPacks, toggleDomainPack,
     quickFitMode, quickFitPreset, enterQuickFit, exitQuickFit, selectQuickFitPreset, resetQuickFit, copyQuickFitShareLink, embedConfig,
     active, activeStore, layout, chat, setChat, chatColumnShown, dockHidden, dockDocked, dockEdge, historyLeft, historyLayout, drivenState,
     open, save, saveShared, insertPart, documentEntry, historyControls, requestWorkspace, requestSketchWorkspace,
@@ -85,7 +85,7 @@ function StudioShell() {
     clearanceDisplay, displayScopeReason, stepsDisp, stepConnVisuals, onStepCameraInteract, openSteps, isolatedInstances, isolatedBodies, isolationContextMode,
     peekHiddenActive, peekHitStore, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover, hoverBodyStore,
-    mouldShown, isoclines, proposalOverlay, compareOverlay, placeSkip, onSpot, placeOnFace,
+    mouldShown, isoclines, proposalOverlay, compareOverlay, editChangeDiff, placeSkip, onSpot, placeOnFace,
     bodyColors, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
@@ -297,7 +297,7 @@ function StudioShell() {
       onHoverScalar={mapHoverOwner ? setMapHover : undefined}
       mould={mouldShown}
       isoclines={isoclines}
-      proposal={ghost ? proposalOverlay : compareOverlay}
+      proposal={ghost ? proposalOverlay : (compareOverlay ?? editChangeDiff.overlay)}
       placing={!!active?.placing && active.cmd.id !== 'place-on-face'}
       placeSkip={placeSkip}
       onSpot={onSpot}
@@ -492,7 +492,14 @@ function StudioShell() {
             quickFit: { active: quickFitMode, enter: () => enterQuickFit() },
             route: routeAvailable ? { open: routePanelOpen, disabled: routeContext.current.blocked, show: openRoute } : undefined,
           }}
-          template={{ doc, onTemplate: documentEntry.chooseTemplate, onNotice: setToast }}
+          template={{
+            doc,
+            onTemplate: (next, focus, title) => {
+              documentEntry.chooseTemplate(next, focus, title);
+              if (Object.keys(next.parameters).length > 0) showLeftTab('specs');
+            },
+            onNotice: setToast,
+          }}
           exchange={{
             stl: askStlExport,
             threeMf: exportThreeMf,
