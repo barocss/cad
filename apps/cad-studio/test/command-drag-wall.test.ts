@@ -217,3 +217,36 @@ test('an idle handle drag on a quick part shows the whole part from its first pr
   assert.deepEqual(sent.filter(n => n !== 2), [], `sent ${sent}`);
   assert.equal(final, 7);
 });
+
+test('a handle drag whose starting preview was already in error does not snap back to the failed start value', async () => {
+  const store = createValueStore<Active | null>({ cmd, ctx, values: { radius: 8 }, preview: 'error', error: { title: 'initial failed' } } as unknown as Active);
+  const engine = { preview: async (d: { nodes: { radius?: number }[] }) => {
+    const r = d.nodes[d.nodes.length - 1].radius!;
+    await sleep(5);
+    return r <= 5 ? { ok: true, bodies: [] } : { ok: false, error: { title: 'too large' } };
+  } };
+  const previewFor = { current: null as string | null };
+  let preview!: ReturnType<typeof useCommandPreview>;
+  const Hooks = () => { preview = useCommandPreview({ command: { activeStore: store, bearingRootCurrent: true }, worker: { engine: engine as unknown as EngineClient, nextRevision: () => 0, currentBearingDoc: () => null as never }, result: { setPreviewBodies() {}, previewFor } }); return null; };
+  renderToString(createElement(Hooks));
+  const stop = preview.watch();
+  let handle!: FeatureHandle;
+  const Gizmos = () => { handle = useCommandGizmos({ model: { doc: ctx.doc, evaluated: ctx.doc, bodies: [], selection, marker: null, editNode: null },
+    command: { active: store.get(), ctx, setActive: store.set, handleDrag: preview.handleDrag, previewFor },
+    context: { sketch: null, rendering: false, drawing: false, measure: null, assemblyDraft: null, instanceCount: 0, snapStep: 1 },
+    retireScalarDraft: preview.retire,
+    drag: { bodyDrag: null, setBodyDrag() {} } }).handles[0]; return null; };
+  const fresh = () => { renderToString(createElement(Gizmos)); return handle; };
+  // Dragging from failed 8 -> failed 12 must NOT snap back to 8; value stays at 12 with error shown.
+  fresh().onDrag(12, false);
+  await sleep(30);
+  assert.equal(Number(store.get()!.values.radius), 12);
+  assert.equal(store.get()!.preview, 'error');
+  // Once dragged into a valid range (4), preview recovers and hasOk latches true.
+  fresh().onDrag(4, true);
+  await sleep(30);
+  assert.equal(Number(store.get()!.values.radius), 4);
+  assert.equal(store.get()!.preview, 'ok');
+  assert.equal(preview.handleDrag.current?.hasOk, true);
+  stop();
+});

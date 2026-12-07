@@ -49,7 +49,7 @@ interface TemplatePickerProps {
     setTemplateName: Dispatch<SetStateAction<string>>;
   };
   onTemplate(doc: StudioDoc, focus: HTMLElement | null, title?: string): void;
-  open(file: File): Promise<void>;
+  open(file: File): Promise<boolean | void>;
   onNotice(notice: FriendlyError): void;
 }
 

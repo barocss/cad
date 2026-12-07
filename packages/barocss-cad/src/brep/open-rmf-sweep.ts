@@ -238,12 +238,23 @@ function sampleRail(path: Curve, spans: RailSpan[], tolerance: number, refuse: R
   return samples;
 }
 
-function rotationMinimizingFrames(stations: readonly Station[], corners: Section, initialX: Point): FramedStation[] {
+function rotationMinimizingFrames(stations: readonly Station[], corners: Section, initialX: Point, law?: ClosedSweepSectionLaw): FramedStation[] {
   const transported = transportedSweepAxes(stations, initialX);
+  const t0 = stations[0].parameter, span = stations[stations.length - 1].parameter - t0;
   return stations.map((station, i) => {
     const { center, tangent } = station;
-    const x = transported[i];
-    const y = cross(tangent, x);
+    let x = transported[i];
+    let y = cross(tangent, x);
+    if (law) {
+      const u = span > 0 ? (station.parameter - t0) / span : 0;
+      const angle = (law.twist * Math.PI / 180) * u;
+      const size = 1 + (law.scale - 1) * u;
+      const cosine = Math.cos(angle), sine = Math.sin(angle);
+      const rx = add(scale(x, cosine), scale(y, sine));
+      const ry = sub(scale(y, cosine), scale(x, sine));
+      x = scale(rx, size);
+      y = scale(ry, size);
+    }
     return { parameter: station.parameter, center, tangent, corners: mapFour(k => add(center, add(scale(x, corners[k][0]), scale(y, corners[k][1])))) };
   });
 }
@@ -341,9 +352,9 @@ function fitCounts(layout: FitJoin | undefined): readonly number[] {
 }
 
 function fitSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
-  uvShift?: number, join?: FitJoin): Fit {
-  const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
-  const dense = rotationMinimizingFrames(stations, corners, axes[0]);
+  uvShift?: number, join?: FitJoin, law?: ClosedSweepSectionLaw): Fit {
+  const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0], law);
+  const dense = rotationMinimizingFrames(stations, corners, axes[0], law);
   let frameConvergenceMM = 0, sampledDeviationMM = Infinity;
   coarse.forEach((s, i) => s.corners.forEach((p, k) => { frameConvergenceMM = Math.max(frameConvergenceMM, dist(p, dense[2 * i].corners[k])); }));
   if (!(frameConvergenceMM <= fitTargetMM / 16))
@@ -390,9 +401,9 @@ function fitSection(id: string, stations: Station[], corners: Section, axes: Axe
 }
 
 function fitSegmentedSection(id: string, stations: Station[], corners: Section, axes: Axes, fitTargetMM: number, refuse: Refuse,
-  uvShift: number | undefined, splitKnots: readonly number[], interiorKnots: readonly number[]): { carriers: Four<Curve>[]; report: OpenSweepFitReport } {
-  const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0]);
-  const dense = rotationMinimizingFrames(stations, corners, axes[0]);
+  uvShift: number | undefined, splitKnots: readonly number[], interiorKnots: readonly number[], law?: ClosedSweepSectionLaw): { carriers: Four<Curve>[]; report: OpenSweepFitReport } {
+  const coarse = rotationMinimizingFrames(stations.filter((_, i) => i % 2 === 0), corners, axes[0], law);
+  const dense = rotationMinimizingFrames(stations, corners, axes[0], law);
   let frameConvergenceMM = 0;
   coarse.forEach((s, i) => s.corners.forEach((p, k) => { frameConvergenceMM = Math.max(frameConvergenceMM, dist(p, dense[2 * i].corners[k])); }));
   if (!(frameConvergenceMM <= fitTargetMM / 16))
@@ -554,7 +565,12 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   if (frameLaw === 'frenet') return refuse('CAPABILITY', '[SWEEP_FRENET] Frenet needs a fitted closed cubic rail.');
   if (frameLaw === 'binormal') return refuse('CAPABILITY', '[SWEEP_BINORMAL] Binormal needs a fitted closed cubic rail.');
   if (frameLaw) return refuse('CAPABILITY', '[SWEEP_FIXED_FRAME] Fixed direction needs a fitted closed cubic rail.');
-  if (law) return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted closed cubic rail.');
+  if (law) {
+    if (path.degree !== 3)
+      return refuse('CAPABILITY', '[SWEEP_SECTION_LAW] Twist and scale need a fitted cubic rail.');
+    if (!closedSweepSectionLawValid(law))
+      return refuse('PARAMETER', '[SWEEP_SECTION_LAW] Twist must be between −180° and 180°. Scale must be finite and greater than zero.');
+  }
   if (guide) return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
   const mixed = outer.some(side => side.kind === 'arc') && outer.some(side => side.kind === 'line')
@@ -562,6 +578,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   const centered = (point: Point): Point => mixed ? sub(point, mixed.centroid) : point;
   const section = mixed ? { corners: mapFour(i => centered(mixed.corners[i])), radius: mixed.radius,
     side: mixed.minimumWidth, tags: mixed.tags } : squareSection(outer, tags?.outer, refuse, 'Fitted open sweep');
+  const maxSectionScale = law ? Math.max(1, law.scale) : 1;
+  const minSectionScale = law ? Math.min(1, law.scale) : 1;
   const foldPoints = mixed ? mixed.boundaryPoints.map(centered) : section.corners;
   const extent = geometryScaleMM(path.controlPoints);
   if (extent > CadNumericPolicy.coordinateAbs)
@@ -588,7 +606,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius + tolerance, interior, railDegree);
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius * maxSectionScale + tolerance, interior, railDegree);
     if (clearance === 'discontinuous')
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
     if (clearance !== 'clear')
@@ -600,14 +618,14 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     const { spans } = rail, first = spans[0], derivatives = derivativePoles(first.poles);
     initial = frame(unit(sub(first.poles[1], first.poles[0])));
     checkInitialFold(derivatives[0], derivativePoles(derivatives)[0], foldPoints, initial, tolerance, refuse);
-    certifyRailClearance(spans, section.radius, tolerance, refuse);
+    certifyRailClearance(spans, section.radius * maxSectionScale, tolerance, refuse);
     stations = sampleRail(path, spans, tolerance, refuse);
   }
-  const fitTargetMM = Math.min(0.01, section.side * 0.005);
+  const fitTargetMM = Math.min(0.01, section.side * minSectionScale * 0.005);
   const segmented = (rail.kind === 'rational' && knots.length >= 6) || splitKnots.length >= 4 || (railDegree > 3 && splitKnots.length >= 1);
   if (segmented) {
     const { carriers, report: sweepFit } = fitSegmentedSection(id, stations, section.corners, initial, fitTargetMM, refuse,
-      mixed?.maximumUvShift, splitKnots, knots.slice(1, -1));
+      mixed?.maximumUvShift, splitKnots, knots.slice(1, -1), law);
     certifyFittedClearance(carriers, tolerance, refuse);
     try {
       const build = (name: string, tracks: Four<Curve>) => mixed ? buildOpenRmfMixedBrep(name, mixed, tracks, refuse)
@@ -633,7 +651,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     : rail.kind === 'rational' && (path.controlPoints.length === railDegree + 2 || knots.length >= 4)
       ? { parameters: knots.slice(1, -1), minimumSmoothMultiplicity: knots.length === 5 ? 3 : undefined } : undefined;
   const fit = fitSection(id, stations, section.corners, initial, fitTargetMM, refuse,
-    mixed?.maximumUvShift, fitJoin);
+    mixed?.maximumUvShift, fitJoin, law);
   certifyFittedClearance([fit.tracks], tolerance, refuse);
   try {
     const build = (name: string, fitted: Fit) => mixed ? buildOpenRmfMixedBrep(name, mixed, fitted.tracks, refuse)

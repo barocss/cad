@@ -326,6 +326,24 @@
   }
 }
 
+/* Keep floating toasts, work-bar, and pills below the 2-tier header (topbar + command ribbon) */
+.studio.ia-3panel .toast:not(.flat-pattern):not(.cut-list),
+.studio.ia-3panel .work-bar,
+.studio.ia-3panel .repeat-command-pill {
+  top: calc(var(--topbar-h, 38px) + var(--ribbon-h, 42px) + 12px);
+}
+
+.studio.ia-3panel .toast-stack {
+  top: max(
+    calc(var(--topbar-h, 38px) + var(--ribbon-h, 42px) + 12px),
+    calc(var(--in-place-status-bottom, 0px) + 8px)
+  );
+}
+
+.studio.ia-3panel .toast-stack > .toast {
+  top: auto;
+}
+
 @media (max-width: 1260px) {
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-command,
   .studio.ia-3panel .toolbar.command-ribbon .tool.model-group-trigger {

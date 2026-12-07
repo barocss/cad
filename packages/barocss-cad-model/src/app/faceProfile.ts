@@ -66,13 +66,41 @@ export function fitLoop(ring: readonly XY[], tol: number): LoopSegment[] {
     }
     if (arc && k > j) {
       const dir = turn(pts[i], pts[i + 1], pts[i + 2]) > 0 ? 'ccw' : 'cw';
-      out.push({ kind: 'arc', start: [r4(pts[i][0]), r4(pts[i][1])], center: [r4(arc.c[0]), r4(arc.c[1])], direction: dir });
+      out.push({ kind: 'arc', start: [r4(pts[i][0]), r4(pts[i][1])], center: [arc.c[0], arc.c[1]], direction: dir });
       i = k;
     } else { out.push({ kind: 'line', start: [r4(pts[i][0]), r4(pts[i][1])] }); i = j; }
   }
   // An arc the start fell inside (tangent joints bend no more than the chords): its two pieces as one.
   const same = (a: LoopSegment, b: LoopSegment) => a.kind === 'arc' && b.kind === 'arc' && a.direction === b.direction && Math.hypot(Number(a.center[0]) - Number(b.center[0]), Number(a.center[1]) - Number(b.center[1])) < tol;
   if (out.length > 2 && same(out[out.length - 1], out[0])) out.shift();
+  // Project each arc's center onto the exact perpendicular bisector of its rounded endpoints
+  // whenever 0.1 µm center rounding would violate the kernel's 1e-6 mm circle check.
+  if (out.length > 1) {
+    for (let idx = 0; idx < out.length; idx++) {
+      const seg = out[idx];
+      if (seg.kind !== 'arc') continue;
+      const next = out[(idx + 1) % out.length];
+      const ax = Number(seg.start[0]), ay = Number(seg.start[1]);
+      const bx = Number(next.start[0]), by = Number(next.start[1]);
+      const cx = Number(seg.center[0]), cy = Number(seg.center[1]);
+      const rx = r4(cx), ry = r4(cy);
+      const r0Rounded = Math.hypot(ax - rx, ay - ry);
+      const r1Rounded = Math.hypot(bx - rx, by - ry);
+      if (Math.abs(r0Rounded - r1Rounded) <= 1e-10) {
+        out[idx] = { ...seg, center: [rx, ry] };
+        continue;
+      }
+      const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+      if (len2 > 1e-18) {
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        const t = ((cx - mx) * -dy + (cy - my) * dx) / len2;
+        const px = mx - dy * t || 0, py = my + dx * t || 0;
+        out[idx] = { ...seg, center: [px, py] };
+      } else {
+        out[idx] = { ...seg, center: [rx, ry] };
+      }
+    }
+  }
   return out;
 }
 
