@@ -1,5 +1,31 @@
 # Frames and weldments
 
+A frame turns straight lines, arcs and bends into structural members — rectangular and round tubes, angles, channels, I/H beams and T-slot extrusions — trimmed cleanly at corners and T-joints, then finished with **Gusset**, **End cap**, **Weld bead**, and an automatic **Cut list**.
+
+<ModelingVideo
+  src="/videos/studio/frames-weldments-deep-dive.mp4"
+  poster="/shots/studio/phase4-deep/stage-02-frame-table-hud.jpg"
+  caption="Structural Frames & Weldments walkthrough: Table (top and legs) preset with 40×40×3 RHS tubes and mitred corners → committing 8 trimmed members → adding a Tangent bend 20×40 T-slot Structural member."
+/>
+
+## Frame & Weldment HUD reference
+
+Run **Frame** or **Structural member** from the command palette (<kbd>Space</kbd>) — which automatically enables the **Frames** domain pack in the Design ribbon — or activate **Frames** under **Packs**:
+
+| Command | Key HUD fields & options |
+|---|---|
+| **Frame** | **Skeleton** (`Table (top and legs)`, `Box (12 edges)`, `Rectangle`, `Picked edges`, `L (two members)`, `T (through and branch)`), **Width (X)** / **Depth (Y)** / **Height (Z)**, **Section** (`Rectangular tube`, `Round tube`, `Angle`, `Channel`, `I/H beam`, `T-slot (20 class)`, `From your library`), **Lines through**, **Roll**, **Corners (two members)** (`Mitre`, `Butt`, `None (overlap)`), **Three or more members** (`Ordered trim`, `None (overlap)`), **T-joints** (`Butt`, `Cope`, `None (overlap)`), **Weld end gap**, **Joint notch** (`None`, `Hole saw`, `V notch`) |
+| **Structural member** | **Member path** (`Straight`, `Arc by center`, `Arc through point`, `Tangent bend` with **Bend radius**), **Section** & **Size** (`20 × 20`, `20 × 40` for T-slot), **Start X** / **Start Y** / **Start Z**, **End X** / **End Y** / **End Z**, **Line through**, **Roll** |
+| **Gusset** | **Leg along the first member**, **Leg along the second member**, **Thickness**, **Corner clip (0: none)**, **Off the members' plane**, **Along the member running through** (on T-joints) |
+| **End cap** | **End** (`Its end`, `Its start`), **Fit** (`Over the end`, `In the bore (a plug)`), **Thickness** |
+| **Weld bead** | **Leg size**, **End** (`Its end`, `Its start`), **Inner bore fillet** (`Outer only`, `Include inner bore`) |
+
+![Stage 1: Structural Frame live preview using the Table (top and legs) skeleton (600 × 400 × 450 mm) with 40 × 40 × 3 mm Rectangular tube, Mitre corners, and Ordered trim](/shots/studio/phase4-deep/stage-02-frame-table-hud.jpg)
+
+![Stage 2: Committed 8-member RHS frame alongside a live Tangent bend T-slot (20 class) 20 × 40 Structural member preview](/shots/studio/phase4-deep/stage-03-frame-member-tslot.jpg)
+
+## Frame presets and members
+
 A frame is a set of structural members along a skeleton, each member a body of its own. The members share their
 section, and their joints are cut to fit.
 
