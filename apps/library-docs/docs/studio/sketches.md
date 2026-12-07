@@ -8,9 +8,10 @@ Each major sketch capability has its own step-by-step visual guide with live sta
 
 | Playbook | What you build & master |
 |---|---|
-| [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, live **Active outline mobility** (DOF), inline formulas, **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), **Fillet** / **Chamfer** corner batches, and linear circle patterns |
+| [Constraints, dimensions & solver](/studio/sketches/constraints-dimensions) | All geometric constraints, inline `=` formulas (`w = 80`, `w / 2`), live **Active outline mobility** (DOF), **Reference** dimensions, **About Y** / **About X** Revolve diameters (`Ø`), batch **Fillet** & **Two distances** **Chamfer**, constraint filtering, and linear circle patterns |
 | [Curves, equations, bands & text](/studio/sketches/curves-bands-text) | Parametric & explicit **Equation curve** presets (Harmonic cam, Sine plate, Teardrop foil, Hyperbolic arch), **Spline** tangent handles, exact **Ellipse** & **Bézier** curves, **Band** pulley belts, and **Text** + **Explode text** |
-| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, associative **Offset**, 3D-space planes & face projection, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
+| [Modify, offsets, planes & DXF](/studio/sketches/modify-planes-dxf) | **Trim**, **Extend**, **Split**, **Centre arc**, gap cuts, **Find open ends**, **Find overlaid lines**, in-place **Move** / **Rotate** / **Mirror** transforms, **Circle from two points**, **Two-point snap**, **Arc extension snap**, **Hide construction**, associative **Offset**, 3D-space planes & face projection, direct 3D **Create** bar, **DXF** Drafts, and **Reference Canvas** auto-trace (**Canvas to Sketch**) |
+| [3D sketch (wireframes & frames)](/studio/sketches/3d-sketch) | Full 3D space wireframe sketching across **XY**, **XZ**, and **YZ** work planes (<kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd>/<kbd>Tab</kbd>), **X**/**Y**/**Z** axis locks, 3D constraints (**Fixed**, **Length**, **Angle**, **Parallel**, **Perpendicular**), and 3D DOF diagnostics |
 
 ---
 

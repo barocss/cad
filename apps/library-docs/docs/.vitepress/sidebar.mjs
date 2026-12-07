@@ -206,6 +206,7 @@ export const sidebar = [
               { text: 'Constraints, dimensions & solver', link: '/studio/sketches/constraints-dimensions', lane: 'outer' },
               { text: 'Curves, equations, bands & text', link: '/studio/sketches/curves-bands-text', lane: 'outer' },
               { text: 'Modify, offsets, planes & DXF', link: '/studio/sketches/modify-planes-dxf', lane: 'outer' },
+              { text: '3D sketch (wireframes & frames)', link: '/studio/sketches/3d-sketch', lane: 'outer' },
             ],
           },
           { text: 'Part features', link: '/studio/features', lane: 'outer' },
