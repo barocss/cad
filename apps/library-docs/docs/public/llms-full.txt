@@ -12924,7 +12924,7 @@ Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or select
 | `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? — named parameters; bind a feature's value to one |
 | `features.load_rows` | `load_rows` | kind, file, part?, feature? — rows from the person’s conversation file |
 | `features.delete` | `delete_feature` | index, expectedRevision? |
-| `features.material` | `set_material` | material?, color?, opacity?, name?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? — material, color & render PBR |
+| `features.material` | `set_material` | material?, color?, opacity?, name? (part name only, omit for bulk), appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? |
 | `features.stock` | `set_stock` | file?, remove?, allowance? — the shop's stock list and the allowance |
 | `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? — the shop's stock lengths for frames and the saw's kerf |
 | `features.frame_sections` | `set_frame_sections` | file?, remove? — your section library: rows a frame names by {kind: "library", id} |

@@ -23,7 +23,26 @@ import {
 } from './agentRunner';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
+/** Detects tool failure strings even when MCP/CLI wrappers omit `is_error: true`. */
+export function isToolResultErrorText(text: string): boolean {
+  const trimmed = text.trim();
+  return /"ok"\s*:\s*false/.test(trimmed)
+    || /^Error:/i.test(trimmed)
+    || /exceeds maximum allowed tokens/i.test(trimmed)
+    || /^\[(?:REFUSED|SYNTAX)\]/i.test(trimmed);
+}
+
+/**
+ * Default agent turn cap. Can be overridden via `CAD_MAX_TURNS` for complex multi-body builds.
+ */
 export const MAX_TURNS = 24;
+
+export function resolveConfiguredMaxTurns(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.CAD_MAX_TURNS;
+  if (!raw) return MAX_TURNS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 100 ? parsed : MAX_TURNS;
+}
 
 export const CLI_UNAVAILABLE = 'Claude Code is unavailable. Check the installation, sign in with claude auth login, then restart the chat server.';
 export const CLI_START_FAILED = 'Could not start Claude Code. Check the installation and restart the chat server.';
@@ -206,7 +225,7 @@ export function createCliRunner(options: CliRunnerOptions): AgentTurnRunner {
             const call = calls.get(b.tool_use_id) ?? { name: 'tool', input: {} };
             const text = typeof b.content === 'string' ? b.content : (b.content ?? []).map((c: { text?: string }) => c.text ?? '').join('');
             const handler = v1NameOf(call.name, call.input);
-            const isError = !!b.is_error || /"ok":false/.test(text);
+            const isError = !!b.is_error || isToolResultErrorText(text);
             const offer = !isError && handler === 'inspect_local_task_plan' ? readyTaskRunOffer(text, call.input) : null;
             const s = read();
             const op = handler === SELECTED_FOLLOW_UP_REPAIR && !isError ? s?.ops?.at(-1) : undefined;

@@ -909,7 +909,7 @@ export class GpuRenderer implements ViewRenderer {
       const wireContext = isolated && isolationMode === 'wireframe';
       const hideContext = isolated && isolationMode === 'hide';
       const fadeContext = isolated && isolationMode === 'ghost';
-      const look = this.settings ? resolveBaseBodyRenderAppearance(this.settings, b.result.key, bodyColor, view.bodyMaterials?.get(bi)) : null;
+      const look = this.settings ? resolveBaseBodyRenderAppearance(this.settings, b.result.key, bodyColor, view.bodyMaterials?.get(bi), view.bodyLookKeys?.get(bi)) : null;
       const lookOpacity = look ? look.opacity : 1;
       const baseOpacity = customOpacity !== undefined
         ? Math.max(0.1, Math.min(1, lookOpacity * customOpacity))

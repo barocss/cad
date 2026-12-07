@@ -549,7 +549,11 @@ export async function runBrowserByokTurn(options: BrowserByokTurnOptions): Promi
           state = out.state;
           changed ||= out.changed;
           toolText = v2Result(out.content, handler);
-          isError = out.isError || /"ok":false/.test(toolText);
+          isError = out.isError
+            || /"ok"\s*:\s*false/.test(toolText)
+            || /^Error:/i.test(toolText.trim())
+            || /exceeds maximum allowed tokens/i.test(toolText)
+            || /^\[(?:REFUSED|SYNTAX)\]/i.test(toolText.trim());
           rawSummary = out.summary;
           if (!isError && out.images?.length) {
             const remaining = Math.max(0, maxToolImages - toolImagesSent);

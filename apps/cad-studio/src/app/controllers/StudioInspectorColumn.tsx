@@ -2,7 +2,7 @@ import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
 import { defaultPbrForMaterial } from '../../viewport/renderAppearanceResolve';
-import { lookOf } from '@barocss/cad-model/app';
+import { lookKey, lookOf } from '@barocss/cad-model/app';
 import type { Appearance } from '@barocss/cad-model/doc';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
@@ -205,7 +205,11 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
 
         {surface === 'render' && (() => {
           const instanceRender = renderKeysOf(instanceSel, id => instanceBodies.get(id));
-          const baseKeys = selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k);
+          const baseKeys = selectedBodies(selection).map(i => {
+            const b = bodies[i];
+            if (!b) return undefined;
+            return render.appearances[b.key] ? b.key : lookKey(doc.nodes, b);
+          }).filter((k): k is string => !!k);
           const allSelectedKeys = [...baseKeys, ...instanceRender.keys];
           const firstKey = allSelectedKeys[0];
           let inheritedAppearance: Appearance | undefined;
@@ -217,7 +221,9 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 const instId = rest.slice(0, sep), bodyKey = rest.slice(sep + 1);
                 const inst = doc.instances?.find(i => i.id === instId);
                 const instBody = instanceBodies.get(instId)?.bodies.find(b => b.key === bodyKey);
-                const instRender = inst?.doc.render?.appearances?.[bodyKey];
+                const instLookKey = inst && instBody ? lookKey(inst.doc.nodes, instBody) : undefined;
+                const instRender = inst?.doc.render?.appearances?.[bodyKey]
+                  ?? (instLookKey ? inst?.doc.render?.appearances?.[instLookKey] : undefined);
                 if (instRender) {
                   inheritedAppearance = instRender;
                 } else {
@@ -234,7 +240,7 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
                 }
               }
             } else {
-              const body = bodies.find(b => b.key === firstKey);
+              const body = bodies.find(b => b.key === firstKey || lookKey(doc.nodes, b) === firstKey);
               const look = body ? lookOf(doc, body) : doc.bodies?.[firstKey];
               const rawColor = look?.color;
               const matPbr = defaultPbrForMaterial(look?.material);

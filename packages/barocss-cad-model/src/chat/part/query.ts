@@ -37,17 +37,33 @@ async function getPartSummaryTool(state: ChatState, args: Record<string, unknown
   const stale = followedStale(state.doc);
   const { curves, surfaces } = await visibleDirectGeometry(state.doc.direct);
   const recovery = responseFormat !== 'concise' && await heldFinishRecovery(state, evaluate, only, page, pageSize);
+  const rawFeatures = features(state.doc);
+  const fullFeatures = responseFormat === 'concise'
+    ? null
+    : rawFeatures.map(f => ({
+        index: f.index, label: f.label,
+        ...(f.node.kind === 'sketch' ? { id: featureId(state.doc.nodes, f.index) } : {}),
+        node: f.node.kind === 'sketch' ? { kind: 'sketch', profile: f.node.profile } : f.node,
+      }));
+  const compactLargeFeatures = responseFormat !== 'detailed' && responseFormat !== 'concise' && (
+    rawFeatures.length > 60 || (fullFeatures !== null && json(fullFeatures).length > 16_000)
+  );
+  const featureList = responseFormat === 'concise' || compactLargeFeatures
+    ? rawFeatures.map(f => ({
+        index: f.index, label: f.label, kind: f.node.kind,
+        ...(f.node.kind === 'sketch' ? { id: featureId(state.doc.nodes, f.index) } : {}),
+      }))
+    : fullFeatures!;
+  const notes: string[] = [];
+  if (many && !only) notes.push('Faces and edges are listed per body: call again with {"body": key}.');
+  if (compactLargeFeatures) notes.push('Raw feature nodes omitted to stay within tool output limits: call query.edit_fields {"index": i} or pass response_format: "detailed".');
   const body = { feature_count: state.doc.nodes.length, facts: factsOf(state.doc, state.bodies), parameters: state.doc.parameters,
-    features: features(state.doc).map(f => ({
-      index: f.index, label: f.label,
-      ...(f.node.kind === 'sketch' ? { id: featureId(state.doc.nodes, f.index) } : {}),
-      ...(responseFormat === 'concise' ? {} : { node: f.node.kind === 'sketch' ? { kind: 'sketch', profile: f.node.profile } : f.node }),
-    })),
+    features: featureList,
     ...(recovery ? { held_finish_recovery: recovery } : {}),
     ...(curves.length ? { direct_curves: curves } : {}),
     ...(surfaces.length ? { direct_surfaces: surfaces } : {}),
     ...(!state.partOf && (curves.length || surfaces.length) ? { direct_revision: directInspectionRevision(state.doc) } : {}),
-    bodies: list, ...(many && !only ? { note: 'Faces and edges are listed per body: call again with {"body": key}.' } : {}),
+    bodies: list, ...(notes.length ? { note: notes.join(' ') } : {}),
     // (FRf2, O125: frames following a placed part's sketch that changed since linked — current geometry, to relink.)
     ...(stale.length ? { followed_changed: stale.map(x => ({ frame: x.frame, part: x.part, sketch: x.sketch, was: x.was, now: x.now, message: staleText(x) })) } : {}),
     // (O11: the assembly's inputs, its variants and the active one — the master is what the tools edit.)

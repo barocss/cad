@@ -1970,7 +1970,7 @@ export function useStudioSessionController() {
     model: { doc, evaluated, bodies }, preview: { active, previewBodies: shownPreviewBodies, routePreviewBodies, ghost, proposalOverlay, compareOverlay: effectiveCompareOverlay },
     display: { inspectionVisibleKeys: inspection.visibleKeys, bodyDrag: !!bodyDrag, section: !!section, sketch: !!sketch, sectionBodies, sectionExactShown, sectionExact, animatedAt },
   });
-  const { drawnBodies, shownBodies, animatedOffsets, bodyColors, bodyMaterials, hiddenBodies, docGhostBodies, bodyOpacities, faceColors, proposalTint, placeSkip } = appearance;
+  const { drawnBodies, shownBodies, animatedOffsets, bodyColors, bodyMaterials, bodyLookKeys, hiddenBodies, docGhostBodies, bodyOpacities, faceColors, proposalTint, placeSkip } = appearance;
   const isolatedBodies = useMemo(() => {
     if (!isolatedBodyKeys?.length) return undefined;
     const keys = new Set(isolatedBodyKeys);
@@ -3227,7 +3227,7 @@ export function useStudioSessionController() {
     heldDraftFace, shellFaceEditor, shellFaceReplacement, finishEdgeEditor, edgeReplacement,
     discardDirectCandidateRef, bearingEditScope, ownsEvaluatedSource, nativeVertexReady,
     inspection, viewDisplay, effectiveDisplayMode, displayScopeReason, isolationSelection, isolationReason,
-    animatedOffsets, bodyColors, bodyMaterials, hiddenBodies, faceColors, placeSkip,
+    animatedOffsets, bodyColors, bodyMaterials, bodyLookKeys, hiddenBodies, faceColors, placeSkip,
     scalarMaps, isoclines, mouldShown, mapLegend, mapUnavailableReason, mapNote, dfmSummary, mapScope, mapHoverOwner, mapHoverStore, setMapHover,
     simulationMode, setSimulationMode, simulationOutcome, simulationOverlayEnabled, setSimulationOverlayEnabled,
     digitalTwinSession, twinReplayIndex, setTwinReplayIndex,

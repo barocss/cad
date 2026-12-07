@@ -34,7 +34,7 @@ import {
   type ViewportSnapshot,
 } from '../src/chat/viewportSnapshot';
 import { summarize, type AgentRuntimeMode, type AgentTurnRunner, type ChatServerEvent, type TurnImage, type TurnUsage } from './agentRunner';
-import { claudeArgs, createCliRunner, DEFAULT_MODEL, MAX_TURNS, userMessage, type CliSpawn } from './cliRunner';
+import { claudeArgs, createCliRunner, DEFAULT_MODEL, MAX_TURNS, resolveConfiguredMaxTurns, userMessage, type CliSpawn } from './cliRunner';
 import { createDirectAiRunner, type DirectAiRunnerOptions } from './directAiRunner';
 
 export { DEFAULT_MODEL, MAX_TURNS, claudeArgs, userMessage, summarize };
@@ -371,7 +371,7 @@ export function createChatServer(options: ChatServerOptions) {
         taskRunDir,
         teamDir,
         ...(options.model ? { model: options.model } : {}),
-        maxTurns: MAX_TURNS,
+        maxTurns: resolveConfiguredMaxTurns(),
       }, { emit, signal: controller.signal });
     } finally {
       res.end();

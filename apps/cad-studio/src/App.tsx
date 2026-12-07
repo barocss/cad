@@ -88,7 +88,7 @@ function StudioShell() {
     peekHiddenActive, peekHitStore, setPeekHit, hiddenCursorInstances, restoreHiddenTarget, docGhostBodies, bodyOpacities, viewportGhost,
     sectionClip, sectionVertex, viewportSelection, sectionHatchLines, scalarMaps, mapHoverOwner, setMapHover, hoverBodyStore,
     mouldShown, isoclines, proposalOverlay, compareOverlay, editChangeDiff, placeSkip, onSpot, placeOnFace,
-    bodyColors, bodyMaterials, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
+    bodyColors, bodyMaterials, bodyLookKeys, faceColors, hiddenBodies, snapStep, contactStop, crossingBodies, placedSketchSnaps,
     objectSnapKinds, onCursor, showBox, measurementReadouts,
     ctx, variants, startTool, toolDragStart, toolDragEnd, browserOpen, commit,
     filletEndpointLocations, changeHudValue, setHudExpressionDraft, changeFillet, removeFilletEdge, locateFilletEdge,
@@ -307,6 +307,7 @@ function StudioShell() {
       placeOnFaceIndicator={placeOnFace.indicator}
       bodyColors={bodyColors}
       bodyMaterials={bodyMaterials}
+      bodyLookKeys={bodyLookKeys}
       faceColors={faceColors}
       hiddenBodies={hiddenBodies}
       snapStep={snapStep}

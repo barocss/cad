@@ -31,7 +31,7 @@ import { ROWS_NOT_FROM_PERSON } from '../../engine/rowFiles';
 import type { RowKind } from '../../engine/rowDefinitions';
 import { datumPlane, readReferences } from '../references';
 import { checkNode, deleteFeature } from '../features';
-import { lookOf, withLook } from '../../app/bodies';
+import { lookKey, lookOf, withLook } from '../../app/bodies';
 import { APPEARANCES, FINISH_KINDS, defaultRender, type Appearance, type AppearanceFinish, type FinishKind, type Hex } from '../../engine/render';
 import { MATERIALS } from '../../library/materials';
 import { resolveNames, resolveSelectors } from '../names';
@@ -1150,16 +1150,21 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
   // Update Render PBR appearances (doc.render.appearances) when PBR fields are given,
   // or keep existing explicit Render appearances in sync when color/opacity changes.
   const clearOnly = appearancePreset === null && !hasMetallic && !hasRoughness && !hasClearcoat && !hasFilm && !hasFinish;
-  const needsRenderUpdate = hasPbr || ((hasColor || hasOpacity) && picked.some(b => !!doc.render?.appearances?.[b.key]));
+  const needsRenderUpdate = hasPbr || ((hasColor || hasOpacity) && picked.some(b => {
+    const lKey = lookKey(doc.nodes, b);
+    return !!(doc.render?.appearances?.[b.key] || doc.render?.appearances?.[lKey]);
+  }));
   if (needsRenderUpdate) {
     const baseRender = doc.render ?? defaultRender();
     const nextAppearances: Record<string, Appearance> = { ...baseRender.appearances };
     for (const b of picked) {
+      const lKey = lookKey(doc.nodes, b);
       if (clearOnly) {
         delete nextAppearances[b.key];
+        delete nextAppearances[lKey];
         continue;
       }
-      const existingRender = nextAppearances[b.key];
+      const existingRender = nextAppearances[b.key] ?? nextAppearances[lKey];
       const existingDesignColor = lookOf(doc, b).color;
       const start: Appearance = appearancePreset
         ? { ...appearancePreset.appearance }
@@ -1186,7 +1191,9 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
         if (finishVal === null) delete start.finish;
         else start.finish = finishVal;
       }
-      nextAppearances[b.key] = start;
+      // Store under the lineage-stable lookKey so downstream Booleans (Subtract/Union/Fillet) preserve Render PBR.
+      nextAppearances[lKey] = start;
+      if (b.key !== lKey) delete nextAppearances[b.key];
     }
     doc = { ...doc, render: { ...baseRender, appearances: nextAppearances } };
   }
