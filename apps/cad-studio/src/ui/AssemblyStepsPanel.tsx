@@ -30,6 +30,27 @@ function StepExplodeInput({ value, onCommit }: { value: number; onCommit(value: 
     if (next !== value) onCommit(next);
   };
   return <div className="flex flex-col gap-1">
+    <div className="flex items-center gap-1.5">
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={5}
+        aria-label="Step explode slider"
+        data-step-explode-slider
+        value={Math.round(Math.min(1, Math.max(0, value)) * 100)}
+        onChange={e => {
+          const next = Math.round(Number(e.target.value)) / 100;
+          setDraft(String(next));
+          setError(false);
+          if (next !== value) onCommit(next);
+        }}
+        className="h-1 flex-1 cursor-pointer accent-primary"
+      />
+      <span className="w-8 text-right font-mono text-[10px] tabular-nums text-muted-foreground">
+        {Math.round(Math.max(0, value) * 100)}%
+      </span>
+    </div>
     <div className="flex items-center gap-1"><label className={FIELD}><span>Scale</span><Input aria-label="Step explode scale" type="number" min="0" max={MAX_STEP_EXPLODE} step="any" className="w-24" value={draft} aria-invalid={error} onChange={e => { setDraft(e.target.value); setError(false); }} onKeyDown={e => {
       if (e.key === 'Enter') { e.preventDefault(); apply(); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(String(value)); setError(false); }
