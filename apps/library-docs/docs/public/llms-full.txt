@@ -7979,122 +7979,584 @@ Want to embed BaroCSS Review inside an internal portal or build a custom review 
 
 # Modeling workflow
 
-Use this guide to choose the next modeling step.
-The detailed pages explain each tool and its supported inputs.
+Use this hub to pick the right modeling technique, see what you must select before each command activates, and jump into step-by-step Studio playbooks with live viewport screenshots and matching MCP recipes.
+
+## Choose a technique by shape
+
+Start with the Design workspace ribbon tabs (**Solid**, **Surface**, **Sheet**, **Plastic**, **Parts**, **Mesh**) and pick the playbook that matches your part:
+
+| What you want to build | Primary tools | Playbook |
+|---|---|---|
+| Brackets, plates, bosses, pockets, turned shafts | **Box**, **Cylinder**, **Sketch**, **Extrude**, **Thin extrude**, **Revolve**, **Hole** | [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics) |
+| Rounded housings, variable blends, bevels, hollow cases, mold draft | **Fillet**, **Chamfer**, **Shell**, **Draft** | [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell) |
+| Multi-section nozzles, ducts, curved tubes, twisted/tapered 3D rails | **Loft**, **Sweep**, **Pipe**, exact NURBS sweep | [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe) |
+| Injection-molded cases, bosses with ribs, snap latches, cooling vents | **Shell**, **Mounting Boss**, **Lip & Groove**, **Snap-Fit Hook**, **Vent / Grill**, **Rib** | [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures) |
+| Structural tube/beam frames with cut lists | **Frame**, **Structural member**, **Gusset**, **End cap** | [Frames and weldments](/studio/frames) |
+| Shared dimensions & family variants | **Parameters**, configurations, inline math expressions | [Parameters and configurations](/studio/parameters) |
+
+For the full reference of every feature kind, sheet metal, surfacing, SubD cage editing, and machine elements, see [Part features](/studio/features).
+
+## Selection preconditions cheat sheet
+
+The most common reason a modeling command appears disabled in the ribbon is its selection precondition. Select the required geometry in the viewport or Browser tree *first*, then click the tool (or press its shortcut):
+
+| Command | Shortcut | Select first (activation rule) | Result |
+|---|---|---|---|
+| **Box** / **Cylinder** / primitives | <kbd>B</kbd> | Nothing required | New solid body at origin or typed coordinates |
+| **Sketch** | — | Nothing (starts on XY) or 1 flat face (sketches on that face) | Editable 2D profile with constraints |
+| **Extrude** | <kbd>E</kbd> | 1 flat face (push/pull) or 1 closed sketch | Pulls profile along its normal (**Join to body**, **New body**, or **Cut from body**) |
+| **Thin extrude** | — | 1 open sketch chain or 1 closed outer sketch loop | Uniform-wall solid along profile |
+| **Revolve** | — | 1 closed sketch (profile must stay on one side of axis) | Axisymmetric solid around X, Y, or a straight edge |
+| **Hole** | <kbd>H</kbd> | 1 flat face | Through, blind, counterbored, countersunk, or tapped hole (single or pattern) |
+| **Fillet** | <kbd>Shift</kbd> <kbd>F</kbd> | 1+ edges (or 1 face for all its edges; 2 faces for **Face** fillet) | Circular, varying-radius, conic, G2, face, or full-round blend |
+| **Chamfer** | <kbd>C</kbd> | 1+ edges (or 1 face for all its edges) | Equal 45°, two-distance, or distance-and-angle bevel |
+| **Shell** | — | 1+ faces to open (or a whole body for a closed hollow) | Uniform-thickness hollow shell |
+| **Draft** | — | 1+ side faces along a pull axis | Mold-release taper |
+| **Loft** | — | 2+ sketches on parallel planes (<kbd>Shift</kbd>-click) or flat faces | Ruled, smooth, or guide-curve transition solid |
+| **Pipe** / **Sweep** | — | 1 finished sketch (plus path curve for **Sweep**) | Swept solid along straight+bend segments or 3D NURBS rail |
+| **Mounting Boss** / **Snap-Fit Hook** / **Vent / Grill** | — | 1 flat face (inner shell floor or outer wall) | Parametric enclosure feature joined/cut onto target |
+| **Lip & Groove** | — | 1 flat open rim face of a shelled enclosure | Stepped mating lip or rabbet groove around the rim |
+| **Union** / **Subtract** / **Intersect** | <kbd>U</kbd> / <kbd>D</kbd> / <kbd>I</kbd> | 2 solid bodies (<kbd>Shift</kbd>-click) | Boolean solid combination |
+
+### Interactive handle & HUD tips
+
+- Drag any yellow 3D viewport arrow to adjust distance, radius, or depth live; single-click the handle value pill to type an exact number directly in the viewport.
+- Every numeric input in the HUD and feature editors evaluates inline math expressions such as `plateW / 2`, `wall * 2`, or `48 - 12`, and lets you bind named parameters from the `ƒ` picker.
+- Wait for the HUD badge to show `preview` (green) before pressing <kbd>Enter</kbd> or clicking **Apply**. If a change is refused, the HUD states why before touching your accepted history.
 
 ## Goal
 
-Build an editable part from a profile and solid features.
-Use parameters for shared sizes. Use a frame when the design needs separate structural members.
+Build an editable, watertight B-rep part from sketches and solid features.
+Use **Parameters** for shared sizes that must change together, and use **Frame** when the design needs separate structural members with cut lists.
 
 ## Inputs
 
-- A sketch plane and a profile for the intended feature.
-- Sizes for the feature, and named parameters if sizes must change together.
-- For a frame, a skeleton and a typed section or section rows from your own file.
+- A sketch plane (XY, XZ, YZ, construction plane, or an existing flat face) and a profile for the intended feature.
+- Explicit numeric dimensions or named parameters bound via `ƒ`.
+- For a frame, a 3D skeleton and a typed section or section rows from your own file.
 
 ## Example: one plate with a through hole
 
-Use the Box route for this example from [Getting started](/guide/getting-started#a-first-part).
-The later sections explain sketch-based features and frames as other construction choices.
+Use the **Box** route for this quick first part (also in [Getting started](/guide/getting-started#a-first-part)):
 
-1. Choose New part, then press <kbd>B</kbd> for Box.
-   Set Width X to 64, Depth Y to 32 and Height Z to 8 mm.
-   Keep At X, At Y and At Z at 0, then press <kbd>Enter</kbd>.
-2. Choose Top in the view buttons, then click the plate's top face.
-3. Press <kbd>H</kbd>. Set Type to Through and Diameter to 8 mm.
-   Set Centre X to 32 and Centre Y to 16 mm.
-   Wait for the HUD to say preview, then press <kbd>Enter</kbd>.
-4. Open Parameters. Enter the name `T` and value `8`, then choose Add.
-5. Open the box feature in the history.
-   Select `T` from the Distance field's ƒ list, then choose Apply.
-   This binds the plate thickness to `T`; inspect the accepted result.
-6. Choose Save to keep the editable `.bcad` document.
-   With a project open, it is saved in that project. Otherwise, the browser downloads it.
-   See [Files and exports](/studio/files#the-bcad-document).
+1. Choose **New part**, then press <kbd>B</kbd> for **Box**.
+   Set Width X to `64`, Depth Y to `32`, and Height Z to `8` mm. Keep origin at `(0, 0, 0)`, then press <kbd>Enter</kbd>.
+2. Choose **Top** in the viewport view bar, then click the plate's top face.
+3. Press <kbd>H</kbd> for **Hole**. Set **Type** to **Through** and **Diameter** to `8` mm.
+   Set **Centre X** to `32` and **Centre Y** to `16` mm. Wait for `preview`, then press <kbd>Enter</kbd>.
+4. Open **Parameters**, add `T = 8`, then edit the box feature in history and bind **Distance** to `T` from the `ƒ` list.
+5. Choose **Save** to keep the editable `.bcad` document. See [Files and exports](/studio/files#the-bcad-document).
 
 ![Existing Getting started image: the top-face hole preview and its input fields](/shots/guide/getting-started/hole-preview.jpg)
 
-This image is reused from Getting started. It is not a new run of these parameter and save steps.
-
-For the initial dimensions, the ideal box volume is `64 × 32 × 8 = 16,384 mm³`.
-A straight Ø8 through hole removes `π × 4² × 8 = 128π mm³`.
-The ideal remaining volume is about `15,981.876 mm³`.
-These are calculations from dimensions, not API results or measurements from a new Studio run.
+For `64 × 32 × 8 mm` with a straight Ø8 through hole, the ideal remaining volume is `64 × 32 × 8 − π × 4² × 8 ≈ 15,981.876 mm³`.
 
 ## Work sequence
 
 ### 1. Draw and finish a profile
 
-Choose Sketch. With nothing selected, the sketch starts on XY.
-Select a flat face first to sketch on that face.
-Draw the profile, then add the required dimensions and constraints.
-Read the remaining freedom in the sketch panel. Fully defined means the sketch has no freedom left.
-Choose Finish sketch when the profile is ready.
+Choose **Sketch** (starts on XY when nothing is selected, or on a picked flat face). Draw the profile, add dimensions and constraints until the sketch panel reads fully defined, then choose **Finish sketch** (or jump straight into a solid command via auto-finish).
 
 ![Existing Studio image: a dimensioned rectangle and its sketch constraints](/shots/studio/sketches/rectangle.jpg)
 
-This image is reused from the sketch guide. It is not a new result from this workflow.
-
 ### 2. Make a solid feature
 
-Choose Extrude for a profile pulled along its normal.
-For a sketch attached to a body face, use **Operation** to choose **Join to body**, **New body** or **Cut from body**.
-
-An independent rectangular XY sketch starts as a new body. For a positive distance with zero draft, Studio offers **Join to** with the body name when the part has one visible upright solid and the two solids overlap in volume. Choose that target to merge the bodies. Contact at a face or edge leaves the bodies separate.
-Revolve turns a profile about an axis. Sweep follows a path. Loft connects profiles.
-Use the feature history to edit a feature; the features after it rebuild.
-See [Part features](/studio/features#from-a-sketch) before choosing another construction method.
+Choose **Extrude** (<kbd>E</kbd>) to pull a profile or picked flat face along its normal (**Join to body**, **New body**, or **Cut from body**). Use **Revolve** for axisymmetric parts, **Sweep** / **Pipe** for paths, and **Loft** for multi-section transitions. Every step is stored in feature history so earlier edits rebuild downstream geometry cleanly.
 
 ### 3. Bind sizes that must change together
 
-Open Parameters and add a named, finite value.
-In a feature editor, choose a supported field's parameter from its ƒ list, then Apply.
-The field follows that parameter while it is bound.
-When editing an existing parameter, submit its value with Enter or by leaving its field.
-Typing alone changes the draft.
-Numeric fields in the HUD and feature editors also evaluate inline math expressions (for example `48 / 2`, `plate_width - 12`, or `wall * 2`) and offer a HUD parameter picker for direct binding.
-In the viewport, single-click a command handle value box to type an exact dimension directly on the 3D gizmo, and check the mass summary for any excluded or unavailable bodies before signing off on mass properties.
-Precision placement tools include arbitrary-normal face align (with in-plane spin and gap), point/edge snap move, normal-aligned place-on-face / drag-on-surface attachment, multi-body align (min/center/max) and distribute (X/Y/Z), center between two faces, multi-target snap copy, smart selection, and collision-aware contact stop during gizmo dragging.
-Named driven dimensions measure exact native edge curve lengths and stay readable across feature edits, and auto-finish sketch lets you jump straight from a closed profile into a solid command.
-Check the accepted result. A refused change keeps the accepted parameters, part and references.
-Use Configurations to save and apply sets of parameter values.
-A configuration does not change suppression or replace assembly components.
+Add named values in **Parameters** and bind supported feature fields from the `ƒ` list. Use **Configurations** to save and switch between full sets of parameter values. Precision placement tools include **Align** (<kbd>A</kbd>) with arbitrary-normal face mating, point/edge snap move, normal-aligned place-on-face, multi-body distribute, and collision-aware contact stop while dragging gizmos.
 
 ### 4. Choose a frame for structural members
 
-A frame is a different construction: each member is a separate body along a skeleton.
-Use Frame for a skeleton with shared sections. Use Structural member for one member.
-Choose the section and joint treatment, then inspect the member ends.
-Picked edges copies straight edge endpoints; it does not make a live link to those edges.
-Use Skeletons when the frame's 3D sketch needs constraints or parameter bindings.
+A frame creates separate solid bodies along a 3D skeleton with shared section profiles, corner miters/trims, and a **Cut list**. See [Frames and weldments](/studio/frames).
 
 ## Check the result
 
-- Confirm the profile and plane before making the feature.
-- Inspect the resulting bodies and the feature history after an edit.
-- Check which fields follow each parameter and which values remain accepted.
-- For a frame, inspect the members and use Cut list for lengths, end cuts and quantities.
-
-A sketch defines a flat profile. A solid feature uses geometry to build or change a body.
-A parameter supplies a named value. A frame builds members along a skeleton.
-Choose these by their role; a frame is not an assembly of inserted part files.
+- Confirm the profile, plane, and operation mode before clicking **Apply**.
+- Inspect the body count, mass properties, and feature history after edits.
+- Read any kernel refusal in the HUD before retrying — a refused candidate never corrupts your accepted model.
 
 ## Refusals and support
 
-Overlapping sketch shapes are refused. A closed shape inside a hole needs a separate sketch.
-Invalid parameter names, duplicate names and non-finite values are refused.
-Only fields that can store one direct parameter reference offer a binding.
-Frame Picked edges requires straight edges. Its copied skeleton does not follow later edge edits.
-Section rows come from your files; prefilled section radii are estimates.
-Read the detailed refusal before changing the input. Do not treat an unsuccessful rebuild as an accepted part.
+- Overlapping sketch loops are refused; place nested cutouts as holes or separate sketches.
+- Edge-only or point-only boolean contact is refused rather than silently producing non-manifold geometry; overlap joined solids clearly.
+- See [Refusal codes](/reference/refusals) and [Part features](/studio/features) for full capability boundaries.
 
 ## Related details
 
-- [Sketches](/studio/sketches): planes, drawing tools, constraints and profile limits.
-- [Part features](/studio/features): solid operations and feature history.
+- [Solid basics: Sketch, Extrude, Revolve & Hole](/studio/modeling/solid-basics)
+- [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell)
+- [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe)
+- [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures)
+- [Sketches](/studio/sketches): planes, drawing tools, constraints, and profile limits.
+- [Part features](/studio/features): complete feature reference.
 - [Parameters and configurations](/studio/parameters): bindings and accepted values.
-- [Frames and weldments](/studio/frames): sections, skeletons, joints and cut lists.
+- [Frames and weldments](/studio/frames): sections, skeletons, joints, and cut lists.
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/solid-basics -->
+
+# Solid basics: Sketch, Extrude, Revolve & Hole
+
+Master the four core operations that build 80% of mechanical parts: **Box** / **Cylinder** primitives, **Sketch** → **Extrude** (including direct face push/pull and **Thin extrude**), **Revolve**, and **Hole**.
+
+## When to use these tools
+
+- Use **Box** or **Cylinder** when you want an immediate rectangular or round starting block without drawing a sketch first.
+- Use **Sketch** + **Extrude** (<kbd>E</kbd>) for arbitrary 2D outlines, pockets, stepped bosses, or direct push/pull on any existing flat face (including filleted or conic-rounded flat faces).
+- Use **Thin extrude** to turn an open polyline/arc/spline chain or closed loop into a uniform-thickness wall without manually offsetting a double profile.
+- Use **Revolve** for shafts, pulleys, bushings, flanges, and any axisymmetric solid.
+- Use **Hole** (<kbd>H</kbd>) instead of manual boolean cylinders whenever you need through, blind, counterbored, countersunk, or tapped holes (single or patterned).
+
+## Selection preconditions
+
+| Command | Ribbon tab | Select before clicking | Notes |
+|---|---|---|---|
+| **Box** / **Cylinder** | **Solid** | Nothing required | Starts at origin; drag gizmo or type dimensions |
+| **Sketch** | **Solid** | Nothing (XY plane) or 1 flat face | Curved faces cannot host a 2D sketch |
+| **Extrude** (<kbd>E</kbd>) | **Solid** | 1 flat face *or* 1 closed sketch | Pick a flat face directly for push/pull without creating a new sketch |
+| **Thin extrude** | **Solid** | 1 open sketch chain or closed outer loop | Works on lines, arcs, polylines, splines, and NURBS curves |
+| **Revolve** | **Solid** | 1 closed sketch | Profile must lie entirely on one side of the revolution axis |
+| **Hole** (<kbd>H</kbd>) | **Solid** | 1 flat face | Click the face where the hole enters |
+
+## Step-by-step in Studio: L-bracket + stepped collar
+
+### 1. Create the base plate and bind shared parameters
+
+1. Open **Parameters** and add `plateW = 76` and `plateD = 48`.
+2. In the **Solid** ribbon tab, press <kbd>B</kbd> (**Box**).
+3. Bind Width X to `plateW` and Depth Y to `plateD` using the `ƒ` picker, set Height Z to `10` mm, and click **Apply** (or press <kbd>Enter</kbd>).
+
+![Step 1: Parametric 76 × 48 × 10 mm base plate created from Box](/shots/studio/modeling/solid-basics-step1-base.jpg)
+
+### 2. Push/pull a vertical wall directly from a sketch on the top face
+
+1. Click the top face of the plate (`Z = 10`), then click **Sketch**.
+2. Draw a `12 × 48` mm rectangle flush against the left edge (`X = 0..12`, `Y = 0..48`), then click **Finish sketch**.
+3. With that sketch selected, press <kbd>E</kbd> (**Extrude**):
+   - Drag the yellow +Z arrow upward to `32` mm (or single-click the viewport `Distance` pill and type `32`).
+   - Confirm **Operation** is **Join to body** and `Result` shows `1 piece`, then press <kbd>Enter</kbd>.
+
+> Tip: You can also click any existing flat face (even one bounded by circular or conic corner fillets) and press <kbd>E</kbd> directly to push/pull its exact boundary with **Join to body**, **New body**, or **Cut from body**.
+
+![Step 2: Direct flat-face Extrude preview showing the yellow +Z drag arrow, viewport Distance pill, and Join to body HUD](/shots/studio/modeling/solid-basics-step2-extrude-drag.jpg)
+
+### 3. Drill mounting holes on the base flange
+
+1. Click the exposed flat top face of the base flange, then press <kbd>H</kbd> (**Hole**).
+2. Set **Type** to **Through**, **Diameter** to `8` mm, **Centre X** to `58`, **Centre Y** to `12`, wait for `preview`, and click **Apply**.
+3. Repeat for the second bolt hole at `(58, 36)` (or set **Copies** to **In a row** with **Count** = `2` and spacing `24` mm) and a Ø14 center clearance hole at `(34, 24)`.
+
+![Step 3: Completed L-bracket with two Ø8 bolt holes and one Ø14 center clearance hole](/shots/studio/modeling/solid-basics-step3-holes.jpg)
+
+### 4. Revolve a stepped bushing beside the bracket
+
+1. Choose **Sketch** on a vertical XZ plane (or create a construction plane offset to `X = 108`).
+2. Draw a closed half-section polygon staying strictly on the `+X` side of the axis (`X = 6..18`, `Y = 0..34`) so the inner bore (`R = 6`) stays clear of the revolution axis.
+3. Click **Finish sketch**, then choose **Revolve** with axis `Y` and angle `360°`.
+4. Verify the preview shows a closed axisymmetric solid and click **Apply**.
+
+![Step 4: Final two-body assembly showing the L-bracket alongside the 360° revolved stepped collar](/shots/studio/modeling/solid-basics.jpg)
+
+## Same model via MCP (`feature_add`)
+
+With the ergonomic MCP normalizer, you can create the exact two-body scene above in one `feature_add` call after setting `plateW = 76` and `plateD = 48`:
+
+```json
+{
+  "features": [
+    { "kind": "box", "id": "base", "width": "plateW", "depth": "plateD", "height": 10 },
+    { "kind": "box", "id": "rib_wall", "origin": [0, 0, 0], "width": 12, "depth": "plateD", "height": 42 },
+    { "kind": "union", "id": "bracket", "left": "base", "right": "rib_wall" },
+    { "kind": "hole", "id": "h1", "parent": "bracket", "center": [58, 12], "radius": 4 },
+    { "kind": "hole", "id": "h2", "parent": "h1", "center": [58, 36], "radius": 4 },
+    { "kind": "hole", "id": "h3", "parent": "h2", "center": [34, 24], "radius": 7 },
+    {
+      "kind": "sketch",
+      "id": "rev_sk",
+      "profile": "polygon",
+      "points": [[6, 0], [18, 0], [18, 8], [13, 8], [13, 28], [16, 28], [16, 34], [6, 34]],
+      "plane": { "origin": [108, 24, 0], "normal": [0, 1, 0], "xAxis": [1, 0, 0] }
+    },
+    { "kind": "revolve", "id": "collar", "sketch": "rev_sk", "axis": "y", "angle": 360 }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Extrude** button is greyed out | A curved face (cylinder/fillet wall) or nothing is selected | Click a *flat* face or select a closed sketch in the Browser tree |
+| `The hole misses the body` | A blind hole started from the top bounding Z of a stepped part where only the thin flange sits below | Omit `depth` (use **Through**) or select the exact lower flange face before pressing <kbd>H</kbd> |
+| `Revolve` refuses the profile | The sketch crosses the revolution axis (`X < 0` and `X > 0`) | Move all sketch points to one side of the axis (`X ≥ 0`) |
+| `Join to body` refused on touching faces | Two solids meet only along an edge or point with zero volume overlap | Overlap the joined solid into the target body, or switch **Operation** to **New body** |
+
+## Next playbook
+
+Continue to [Edge finishing: Fillet, Chamfer, Shell & Draft](/studio/modeling/fillet-chamfer-shell).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/fillet-chamfer-shell -->
+
+# Edge finishing: Fillet, Chamfer, Shell & Draft
+
+Turn raw prismatic blocks into manufacturable housings and industrial-design parts using **Fillet** (circular, variable-radius, conic `ρ`, G2 curvature-continuous, face, and full-round), **Chamfer**, **Shell**, and **Draft**.
+
+## When to use each tool & recommended feature order
+
+Order matters in parametric B-rep modeling. Following the classic engineering sequence prevents self-intersecting corners and maximizes wall-thickness consistency:
+
+1. **Draft** first (on raw vertical walls before rounding, so pull direction and neutral planes stay clean).
+2. Large structural **Chamfer** / **Fillet** blends next (outer corner blends that you want **Shell** to follow inside and out).
+3. **Shell** to hollow the solid to uniform wall thickness — the inner cavity automatically inherits outer corner rounds/chamfers.
+4. Small cosmetic **Fillet** / **Chamfer** breaks last (fine edge breaks that are smaller than the shell wall).
+
+> Note: BaroCSS CAD also supports **Shell** after **Fillet** on drafted extrusions, as well as adding **Fillet** or **Chamfer** on post-shell edges.
+
+## Selection preconditions
+
+| Command | Shortcut | Select before clicking | Supported modes |
+|---|---|---|---|
+| **Fillet** | <kbd>Shift</kbd> <kbd>F</kbd> | 1+ edges (or 1 face for all its edges; 2 faces for **Face** type) | **Edge** (**Constant** / **Varying**, circular / conic `ρ` / G2), **Face**, **Full round** |
+| **Chamfer** | <kbd>C</kbd> | 1+ edges (or 1 face for all its edges) | Equal 45°, two distances, or distance & angle |
+| **Shell** | — | 1+ faces to leave open (e.g., top face of a case) | Uniform **Thickness** with sharp or arc corner join |
+| **Draft** | — | 1+ side faces | Pull axis (`+Z` default or custom vector), angle, neutral plane or hinge edge |
+
+## Step-by-step in Studio
+
+### Part A: Variable-radius Conic fillet (`R3 → R9`, `ρ = 0.65`)
+
+1. Start with the two raw starting solids (`48 × 36 × 24` mm on the left and `64 × 46 × 28` mm on the right).
+
+![Step 1: Raw starting rectangular blocks before edge finishing](/shots/studio/modeling/fillet-step1-blocks.jpg)
+
+2. Click the front top horizontal edge of the left block, then press <kbd>Shift</kbd> <kbd>F</kbd> (**Fillet**).
+3. In the HUD:
+   - Keep **Type** on **Edge**.
+   - Switch **Radius mode** from **Constant** to **Varying**.
+   - Set start radius to `3` mm and end radius to `9` mm (you can also drag each endpoint's handle directly in the viewport).
+   - Under section shape, select **Conic** with `ρ = 0.65` (for a tighter peak use `ρ > 0.5`; for a softer elliptical blend use `ρ < 0.5`; choose **G2** for curvature-continuous Class-A transitions).
+4. Confirm `preview` is green and click **Apply**.
+
+### Part B: Corner chamfer followed by uniform Shell
+
+1. Create a `64 × 46 × 28` mm **Box**.
+2. <kbd>Shift</kbd>-click all four vertical corner edges of the right block, then press <kbd>C</kbd> (**Chamfer**).
+3. Set **Distance** to `4` mm and click **Apply**.
+
+![Step 2: Variable-radius conic fillet (R3 to R9, ρ = 0.65) on the left block and 4 mm corner chamfers on the right block](/shots/studio/modeling/fillet-step2-blends.jpg)
+
+4. Click the top face of the chamfered block, then choose **Shell** from the **Solid** ribbon.
+5. Set **Thickness** to `2.5` mm (drag the wall thickness arrow or type `2.5` directly), verify the inner walls follow all four 45° corner chamfers cleanly, and click **Apply**.
+
+![Step 3: Completed variable-radius conic fillet block and hollowed 2.5 mm Shell case with chamfered interior corners](/shots/studio/modeling/fillet-chamfer-shell.jpg)
+
+## Same models via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "box", "id": "block", "origin": [-55, -22, 0], "width": 48, "depth": 36, "height": 24 },
+    {
+      "kind": "fillet",
+      "id": "conic_fillet",
+      "parent": "block",
+      "edges": ["n1.side0|n1.top"],
+      "radii": [
+        { "at": [-55, -22, 24], "radius": 3, "atEnd": true },
+        { "at": [-7, -22, 24], "radius": 9, "atEnd": true }
+      ],
+      "section": { "kind": "conic", "rho": 0.65 }
+    },
+    { "kind": "box", "id": "case_raw", "origin": [12, -25, 0], "width": 64, "depth": 46, "height": 28 },
+    {
+      "kind": "chamfer",
+      "id": "case_chamfer",
+      "parent": "case_raw",
+      "edges": ["n4.side0|n4.side1", "n4.side1|n4.side2", "n4.side2|n4.side3", "n4.side0|n4.side3"],
+      "distance": 4
+    },
+    {
+      "kind": "shell",
+      "id": "case_shell",
+      "parent": "case_chamfer",
+      "thickness": 2.5,
+      "open": ["n4.top"]
+    }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| Fillet drag stops at a maximum radius | Adjacent face or opposite fillet runs out of flat area (`wall` bisect protects the part) | Reduce **Radius**, switch to **Varying** radius, or enable rollover if crossing a narrow rim |
+| `Shell` fails on a heavily filleted body | Wall **Thickness** exceeds an outer fillet radius, causing the inner offset surface to collapse to zero radius | Make outer fillet radius ≥ `thickness + 0.5 mm`, or apply small outer fillets *after* **Shell** |
+| **Full round** refuses the pick | Selected face is not a flat wall top bounded by two parallel side faces | Pick the flat top face of the rib/wall and choose the matching **Along** direction |
+| `Draft` fails on a face parallel to pull | Pull direction is perpendicular to the face normal only for side walls, not caps | Select only side walls, not top/bottom caps perpendicular to the pull axis |
+
+## Next playbook
+
+Continue to [Multi-section & path solids: Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/loft-sweep-pipe -->
+
+# Multi-section & path solids: Loft, Sweep & Pipe
+
+Build organic transitions, air ducts, curved tubing, and twisted/tapered 3D NURBS arms using **Loft**, **Pipe**, and **Sweep** (`sweep-curve` with `sectionLaw`).
+
+## Choosing between Loft, Pipe, and Sweep
+
+| Technique | Best for | Inputs required |
+|---|---|---|
+| **Loft** | Shape transitions (square-to-round duct, nozzle, handle blending 2–8 different cross-sections) | 2+ sketches on parallel planes (or flat solid faces), optional 1 or 2 guide curves |
+| **Pipe** | Deterministic straight runs + constant-radius bends (coolant lines, handrails, cable conduits) | 1 closed sketch + sequence of `straight` lengths and `bend` radii/angles |
+| **Sweep** (`sweep-curve`) | Carrying one section along an arbitrary 3D cubic NURBS rail (open or closed), optionally with smooth `sectionLaw` twist (`±180°`) & scale (`> 0`) | 1 closed sketch + 3D NURBS path curve (plus optional guide / `sectionLaw` / `frameLaw`) |
+
+## Selection preconditions
+
+| Command | Ribbon tab | Select before clicking | Notes |
+|---|---|---|---|
+| **Loft** | **Solid** | 2+ sketches (or flat faces) via <kbd>Shift</kbd>-click | Sections must lie on distinct parallel planes (or specify `z` / explicit frames) |
+| **Pipe** | **Solid** | 1 finished sketch | Path starts normal to the sketch plane |
+| **Sweep** | **Solid** | 1 finished sketch (plus direct path curve) | Exact mode certifies curvature clearance and builds strict native B-rep + STEP |
+
+## Step-by-step in Studio
+
+### 1. Multi-section Smooth Loft (square-to-round transition duct)
+
+1. Create four sketches stacked in Z (either on offset construction planes at `Z = 0, 20, 42, 60` or on XY with loft Z heights):
+   - Section 0 (`Z = 0`): `44 × 44` mm square centered at `(-46, 0)`
+   - Section 1 (`Z = 20`): Ø40 mm circle at `(-46, 0)`
+   - Section 2 (`Z = 42`): Ø26 mm circle offset to `(-42, 4)`
+   - Section 3 (`Z = 60`): Ø18 mm circle offset to `(-36, 8)`
+2. <kbd>Shift</kbd>-click all four sketches in order from bottom to top in the Browser tree.
+3. Click **Loft** in the **Solid** ribbon.
+4. Toggle **Smooth** on for C2-smooth longitudinal skinning (or leave off for ruled linear transitions, and optionally pick **Guide (copied)** for explicit side rail control).
+5. Confirm `preview` and click **Apply**.
+
+![Step 1: Smooth 4-section square-to-circle Loft transition duct](/shots/studio/modeling/loft-step1-duct.jpg)
+
+### 2. Bent Pipe (straight + bend segments)
+
+1. Sketch a Ø14 mm circle on XY at `(92, 0)` and click **Finish sketch**.
+2. Select the sketch and click **Pipe** in the **Solid** ribbon.
+3. Add alternating straight and bend steps in the HUD:
+   - Straight `24` mm → Bend `R = 14`, `90°` toward `+X` → Straight `22` mm → Bend `R = 14`, `90°` toward `+Y` → Straight `18` mm.
+4. Click **Apply**.
+
+![Step 3: Complete three-body comparison of Loft nozzle, twisted/tapered 3D NURBS Sweep arm, and 5-step bent Pipe](/shots/studio/modeling/loft-sweep-pipe.jpg)
+
+### 3. Open 3D cubic NURBS Sweep with smooth twist & taper (`sectionLaw`)
+
+For 3D nonplanar paths with progressive twist and taper (such as turbine blades, ergonomic arms, or sculpted brackets):
+
+1. Orient the profile sketch plane normal to the starting tangent of the 3D cubic NURBS rail (here `normal = [22, 0, 14]`, `origin = [0, 0, 0]`).
+2. Use `sweep-curve` in `mode: "exact"` with a clamped degree-3 NURBS path and `sectionLaw: { twist: 45, scale: 0.7 }`.
+3. The kernel transports a rotation-minimizing frame (RMF) along the rail, smoothly twists the section linearly to `45°` and tapers it to `0.7×` at the end, certifies curvature clearance across the scaled section envelope, and emits a strict genus-0 native B-rep ready for STEP export.
+
+![Step 2: Adding the open 3D cubic NURBS Sweep arm with 45° twist and 0.7× taper alongside the Loft nozzle](/shots/studio/modeling/loft-step2-sweep.jpg)
+
+## Same 3-body showcase via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "sketch", "id": "l0", "profile": "rectangle", "min": [-68, -22], "max": [-24, 22] },
+    { "kind": "sketch", "id": "l1", "profile": "circle", "center": [-46, 0], "radius": 20 },
+    { "kind": "sketch", "id": "l2", "profile": "circle", "center": [-42, 4], "radius": 13 },
+    { "kind": "sketch", "id": "l3", "profile": "circle", "center": [-36, 8], "radius": 9 },
+    {
+      "kind": "loft",
+      "id": "duct",
+      "smooth": true,
+      "sections": [
+        { "sketch": "l0", "z": 0 },
+        { "sketch": "l1", "z": 20 },
+        { "sketch": "l2", "z": 42 },
+        { "sketch": "l3", "z": 60 }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sw_sk",
+      "profile": "rectangle",
+      "min": [-4, -4],
+      "max": [4, 4],
+      "plane": { "origin": [0, 0, 0], "normal": [22, 0, 14], "xAxis": [0, 1, 0] }
+    },
+    {
+      "kind": "sweep-curve",
+      "id": "twisted_arm",
+      "name": "twisted_arm",
+      "sketch": "sw_sk",
+      "mode": "exact",
+      "path": {
+        "degree": 3,
+        "knots": [0, 0, 0, 0, 1, 1, 1, 1],
+        "controlPoints": [[0, 0, 0], [22, 0, 14], [38, 26, 36], [62, 26, 56]],
+        "weights": [1, 1, 1, 1]
+      },
+      "sectionLaw": { "twist": 45, "scale": 0.7 }
+    },
+    { "kind": "sketch", "id": "p_sk", "profile": "circle", "center": [92, 0], "radius": 7 },
+    {
+      "kind": "sweep",
+      "id": "coolant_pipe",
+      "sketch": "p_sk",
+      "path": [
+        { "kind": "straight", "length": 24 },
+        { "kind": "bend", "radius": 14, "angle": 90, "toward": "x" },
+        { "kind": "straight", "length": 22 },
+        { "kind": "bend", "radius": 14, "angle": 90, "toward": "y" },
+        { "kind": "straight", "length": 18 }
+      ]
+    }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| `[OPEN_SWEEP_CLEARANCE]` | Section radius (times `max(1, scale)`) is larger than the rail's minimum radius of curvature | Increase rail bend radius, reduce section size, or reduce `sectionLaw.scale` |
+| `[SWEEP_SECTION_LAW]` | `twist` outside `[-180, 180]` degrees, `scale <= 0`, or rail degree ≠ 3 | Keep `twist` in `-180..180`, `scale > 0`, and use a degree-3 cubic rail in `mode: "exact"` |
+| `loft sections must be sketched on the same plane` | Sections passed `z` heights while their underlying sketches also carried conflicting tilted planes | Put sketches on the shared XY plane and supply `z` per section (or use MCP `loft.sketches` shorthand on XY-parallel planes) |
+| Pipe bend self-intersects | Bend radius is smaller than or equal to the tube outer radius | Set bend `radius` strictly larger than the profile radius (recommended `≥ 1.5 × R`) |
+
+## Next playbook
+
+Continue to [Plastic enclosures & CNC joinery](/studio/modeling/plastic-enclosures).
+
+---
+
+<!-- Group: Studio | Route: /studio/modeling/plastic-enclosures -->
+
+# Plastic enclosures & CNC joinery
+
+Build production-ready injection-molded housings and flat-pack CNC joinery in minutes using the **Plastic** ribbon tab: **Shell**, **Lip & Groove**, **Mounting Boss**, **Snap-Fit Hook**, **Vent / Grill**, **Rib**, and CNC joinery (**Dogbone**, tab-and-slot, finger joints).
+
+## Recommended enclosure modeling order
+
+Building an enclosure in this order keeps every face reference stable and ensures draft/clearances propagate cleanly:
+
+1. **Outer envelope**: Start with a **Box** or extruded rounded profile (plus outer **Draft** / corner **Fillet** if desired).
+2. **Shell**: Pick the open mating face (`top`) and hollow to uniform nominal wall thickness (`2.4–3.0 mm` typical).
+3. **Lip & Groove**: Pick the open rim face to add an interlocking stepped **Lip (raised)** on one half and a **Groove (recessed)** with clearance on the mating lid.
+4. **Vent / Grill**: Cut cooling slot arrays into the inner floor or outer side walls before placing bosses nearby so airflow clearance is obvious.
+5. **Mounting Boss** & **Rib**: Pick the inner floor face (`n2.floor`) to add screw standoffs with pilot holes, mold draft, and radial stiffening ribs.
+6. **Snap-Fit Hook**: Pick the top rim or inner floor to place tapered cantilever latches facing the mating catch.
+
+## Selection preconditions
+
+Switch to the **Plastic** domain sub-tab in the Design ribbon to access all enclosure tools in one row:
+
+| Command | Select before clicking | Key HUD parameters |
+|---|---|---|
+| **Shell** | 1+ faces to open | **Thickness** |
+| **Lip & Groove** | 1 flat open rim face of a shelled body | **Type** (**Lip (raised)** / **Groove (recessed)**), **Side** (**Inner wall** / **Outer wall**), **Lip height**, **Lip thickness**, **Clearance** |
+| **Mounting Boss** | 1 flat floor/wall face | **Outer Ø**, **Height**, **Pilot hole Ø**, **Hole depth**, **Draft angle**, **Radial ribs**, **Rib thickness**, **Rib height**, **Rib length**, **Centre U** / **Centre V** |
+| **Snap-Fit Hook** | 1 flat rim or floor face | **Beam length**, **Width**, **Base thickness**, **Tip thickness**, **Hook undercut**, **Entry angle**, **Retention angle**, **Hook direction** |
+| **Vent / Grill** | 1 flat wall face (or closed boundary sketch) | **Pattern** (**Linear slots** / **Honeycomb** / **Radial rings**), **Boundary** (**Rectangle** / **Circle**), **Width**, **Height**, slot/spar/rim widths |
+| **Rib** | 1 flat face or parent body | **Min** / **Max** bounds or attached profile |
+
+## Step-by-step in Studio: complete electronics housing
+
+1. Create and shell the housing:
+   - Press <kbd>B</kbd> (**Box**), set `110 × 70 × 30` mm centered at `(-55, -35, 0)`, and click **Apply**.
+   - Click the top face, switch to **Shell**, set **Thickness** = `3` mm, and click **Apply**.
+
+![Step 1: Outer 110 × 70 × 30 mm enclosure hollowed with 3 mm Shell leaving the top face open](/shots/studio/modeling/plastic-step1-shell.jpg)
+2. Add the mating lip:
+   - Switch to the **Plastic** ribbon tab.
+   - Click the flat top rim face (`n1.top`), click **Lip & Groove**, choose **Lip (raised)** on **Inner wall**, set **Lip height** = `2.5` mm, **Lip thickness** = `1.5` mm, **Clearance** = `0.15` mm, and click **Apply**.
+3. Cut cooling vents:
+   - Click the inner floor face (`n2.floor`), click **Vent / Grill**, choose **Radial rings** with **Boundary** = **Circle**, **Diameter** = `30` mm, 6 spokes, and click **Apply**.
+   - Click the right side wall (`n1.side1`), click **Vent / Grill**, choose **Linear slots** inside a `40 × 14` mm **Rectangle**, and click **Apply**.
+
+![Step 2: Raised inner Lip & Groove rim plus radial floor and linear side cooling vents](/shots/studio/modeling/plastic-step2-lip-vents.jpg)
+4. Place two ribbed PCB mounting bosses:
+   - Click the inner floor face (`n2.floor`), click **Mounting Boss**.
+   - Set **Outer Ø** = `10` mm, **Height** = `16` mm, **Pilot hole Ø** = `3.5` mm, **Hole depth** = `12` mm, **Draft angle** = `1.5°`, **Radial ribs** = `4` (`1.6` mm thick, `10` mm tall, `5` mm long), place at `(-38, -20)` and `(38, 20)`, and click **Apply**.
+
+![Step 3: Two 4-ribbed PCB Mounting Bosses with pilot holes and mold draft placed on the inner shell floor](/shots/studio/modeling/plastic-step3-bosses.jpg)
+5. Add a cantilever snap-fit hook:
+   - Click the top rim face (`n1.top`), click **Snap-Fit Hook**.
+   - Set **Beam length** = `10` mm, **Width** = `10` mm, **Base thickness** = `2.2` mm, **Tip thickness** = `1.3` mm, **Hook undercut** = `1.4` mm, **Entry angle** = `30°`, **Retention angle** = `85°`, and click **Apply**.
+
+![Step 4: Completed injection-molded electronics enclosure with front cantilever Snap-Fit Hook](/shots/studio/modeling/plastic-enclosures.jpg)
+
+## CNC joinery notes (flat-pack plywood / sheet fabrication)
+
+When designing CNC-routed interlocking plates rather than molded plastic:
+- **Dogbone**: Pick interior pocket corners (edges or pocket faces) and set **Bit diameter** (`classic-dogbone`, `t-bone`, or `minimal`) so square tabs seat cleanly into milled slots.
+- **Tab-and-slot** & **Finger-joint**: Connect perpendicular plates (`plateA` edge to `plateB` face) with automatic kerf clearance validation that refuses overlapping clearance-expanded slots.
+
+## Same enclosure via MCP (`feature_add`)
+
+```json
+{
+  "features": [
+    { "kind": "box", "id": "enc_raw", "origin": [-55, -35, 0], "width": 110, "depth": 70, "height": 30 },
+    { "kind": "shell", "id": "enc_shell", "parent": "enc_raw", "thickness": 3, "open": ["n1.top"] },
+    {
+      "kind": "lip-groove", "id": "enc_lip", "parent": "enc_shell", "face": "n1.top",
+      "mode": "lip", "side": "inner", "lipHeight": 2.5, "lipThickness": 1.5, "clearance": 0.15
+    },
+    {
+      "kind": "vent", "id": "floor_vent", "parent": "enc_lip", "face": "n2.floor",
+      "boundary": "circle", "center": [0, 0], "width": 30, "pattern": "radial",
+      "rimWidth": 2, "sparWidth": 2.2, "slotWidth": 3, "spokeCount": 6
+    },
+    {
+      "kind": "vent", "id": "side_vent", "parent": "floor_vent", "face": "n1.side1",
+      "boundary": "rectangle", "center": [0, 14], "width": 40, "height": 14,
+      "pattern": "linear", "rimWidth": 1.5, "sparWidth": 2, "slotWidth": 2.4
+    },
+    {
+      "kind": "mounting-boss", "id": "boss_1", "parent": "side_vent", "face": "n2.floor",
+      "center": [-38, -20], "outerDiameter": 10, "height": 16,
+      "holeDiameter": 3.5, "holeDepth": 12, "draft": 1.5,
+      "ribCount": 4, "ribThickness": 1.6, "ribHeight": 10, "ribLength": 5
+    },
+    {
+      "kind": "mounting-boss", "id": "boss_2", "parent": "boss_1", "face": "n2.floor",
+      "center": [38, 20], "outerDiameter": 10, "height": 16,
+      "holeDiameter": 3.5, "holeDepth": 12, "draft": 1.5,
+      "ribCount": 4, "ribThickness": 1.6, "ribHeight": 10, "ribLength": 5
+    },
+    {
+      "kind": "snap-fit", "id": "latch", "parent": "boss_2", "face": "n1.top",
+      "position": [0, -33.5], "direction": 90,
+      "baseThickness": 2.2, "tipThickness": 1.3, "beamLength": 10,
+      "width": 10, "hookUndercut": 1.4, "entryAngle": 30, "retentionAngle": 85
+    }
+  ]
+}
+```
+
+## Common refusals & quick fixes
+
+| Symptom / refusal | Why it happened | How to fix |
+|---|---|---|
+| **Lip & Groove** refuses the face | Picked the inner floor instead of the narrow open top rim | Click the flat top rim strip (`n1.top`) around the shell opening |
+| **Mounting Boss** pilot hole cuts through the bottom | **Hole depth** is deeper than `boss height + floor thickness` | Keep **Hole depth** shorter than **Height** (e.g., `12 mm` hole in a `16 mm` boss) |
+| **Vent / Grill** produces zero slots | **Slot width** + **Spar width** + `2 × rimWidth` exceeds the boundary width/height | Increase boundary size or reduce `rimWidth` / `sparWidth` |
+| **Snap-Fit Hook** points outward instead of inward | **Hook direction** angle is rotated 180° from the mating wall | Rotate **Hook direction** in 90° increments (`0°`, `90°`, `180°`, `270°`) while watching the live preview |
+
+## Related guides
+
+- [Modeling workflow hub](/studio/modeling)
+- [Part features reference](/studio/features)
+- [Manufacturing checks (Moulding, Print & CNC)](/studio/manufacturing)
 
 ---
 

@@ -190,6 +190,10 @@ export const sidebar = [
         lane: 'outer',
         collapsed: true,
         items: [
+          { text: 'Solid basics: Sketch, Extrude, Revolve & Hole', link: '/studio/modeling/solid-basics', lane: 'outer' },
+          { text: 'Fillet, Chamfer, Shell & Draft', link: '/studio/modeling/fillet-chamfer-shell', lane: 'outer' },
+          { text: 'Loft, Sweep & Pipe', link: '/studio/modeling/loft-sweep-pipe', lane: 'outer' },
+          { text: 'Plastic enclosures & CNC joinery', link: '/studio/modeling/plastic-enclosures', lane: 'outer' },
           { text: 'Sketches', link: '/studio/sketches', lane: 'outer' },
           { text: 'Part features', link: '/studio/features', lane: 'outer' },
           { text: 'Parameters and configurations', link: '/studio/parameters', lane: 'outer' },

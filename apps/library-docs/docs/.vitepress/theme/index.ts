@@ -9,6 +9,7 @@ import ReviewEmbed from './ReviewEmbed.vue';
 import TableFilterBar from './TableFilterBar.vue';
 import ShowcaseGallery from './ShowcaseGallery.vue';
 import LiveTsPlayground from './LiveTsPlayground.vue';
+import ModelingVideo from './ModelingVideo.vue';
 import './custom.css';
 
 export default {
@@ -23,5 +24,6 @@ export default {
     app.component('TableFilterBar', TableFilterBar);
     app.component('ShowcaseGallery', ShowcaseGallery);
     app.component('LiveTsPlayground', LiveTsPlayground);
+    app.component('ModelingVideo', ModelingVideo);
   },
 } satisfies Theme;
