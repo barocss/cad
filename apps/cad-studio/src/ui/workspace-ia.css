@@ -155,6 +155,59 @@
   justify-content: flex-start;
 }
 
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown {
+  min-width: 224px;
+  padding: 6px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown-right {
+  left: auto;
+  right: 0;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown .tool.model-command {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown .tool-btn-label {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-dropdown .kbd {
+  margin-left: auto;
+  font-size: 9.5px;
+  height: 16px;
+  padding: 0 4px;
+  opacity: 0.72;
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-menu-section {
+  padding: 5px 8px 3px;
+  font: 600 9.5px/1 var(--sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.studio.ia-3panel .toolbar.command-ribbon .ribbon-menu-section:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
+}
+
+@media (max-width: 1260px) {
+  .studio.ia-3panel .toolbar.command-ribbon .tool.model-command,
+  .studio.ia-3panel .toolbar.command-ribbon .tool.model-group-trigger {
+    padding: 0 6px;
+    font-size: 11px;
+    gap: 4px;
+  }
+}
+
 /* Horizontal categorized Sketch palette inside the 2nd-tier ribbon */
 .studio.ia-3panel .toolbar.command-ribbon.sketch-toolbar {
   padding: 0 12px;
