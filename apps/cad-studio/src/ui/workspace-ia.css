@@ -488,15 +488,18 @@
   padding: 0;
 }
 
-/* Floating Contextual Action Chips above Feature History Bar */
+/* Floating Contextual Action Chips above Feature History Bar & Quick Measurement pill */
 .context-chips {
   position: absolute;
   left: 50%;
-  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 24px);
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 60px);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: calc(100% - 32px);
+  overflow-x: auto;
+  scrollbar-width: none;
   padding: 4px 6px;
   border-radius: 999px;
   background: var(--panel);
@@ -506,8 +509,18 @@
   z-index: 6;
 }
 
+.context-chips::-webkit-scrollbar {
+  display: none;
+}
+
 .studio.history-stacked .context-chips {
-  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 58px);
+  bottom: calc(var(--corner-h, 36px) + var(--history-height, 0px) + 92px);
+}
+
+.context-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .context-chip {

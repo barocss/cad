@@ -2,6 +2,7 @@ import { commandIconName } from './commandIcons';
 import { useMemo } from 'react';
 import { commands, type Command, type Ctx } from '@barocss/cad-model/app/commands';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { contextualCommandPriority } from '../app/modelRail';
 import { Icon, Kbd } from './atoms';
 
 export interface MenuAction { label: string; icon: string; shortcut?: string; run(): void }
@@ -24,7 +25,19 @@ export function ContextMenu({ at, ctx, title, actions, onRun, onClose, commands:
   at: { x: number; y: number }; ctx: Ctx; title: string; actions: MenuAction[]; onRun(c: Command): void; onClose(): void; commands?: boolean;
 }) {
   // (Shapes are made from the shapes bar, not on what was clicked.)
-  const usable = withCommands ? commands.filter(c => c.id !== 'measure' && !c.place && c.available(ctx).ok) : [];
+  const priority = withCommands ? contextualCommandPriority(ctx) : [];
+  const usable = withCommands
+    ? commands
+        .filter(c => c.id !== 'measure' && !c.place && c.available(ctx).ok)
+        .sort((a, b) => {
+          const ia = priority.indexOf(a.id);
+          const ib = priority.indexOf(b.id);
+          if (ia === -1 && ib === -1) return 0;
+          if (ia === -1) return 1;
+          if (ib === -1) return -1;
+          return ia - ib;
+        })
+    : [];
   // (Measured as it opens, at each new click.)
   const room = useMemo(() => stageRoom(), [at]);
   return <DropdownMenu open modal={false} onOpenChange={open => { if (!open) onClose(); }}>

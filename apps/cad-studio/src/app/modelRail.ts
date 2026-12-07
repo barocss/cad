@@ -13,10 +13,12 @@ const chamfer = findCmd('chamfer');
 const offsetFace = findCmd('offset-face');
 const shell = findCmd('shell');
 const mirror = findCmd('mirror');
+const move = findCmd('move');
+const linearPattern = findCmd('linear-pattern');
+const measure = findCmd('measure');
 const align = findCmd('align');
 const distribute = findCmd('distribute');
 const centerBetweenFaces = findCmd('center-between-faces');
-const placeOnFace = findCmd('place-on-face');
 const snapMove = findCmd('snap-move');
 const union = findCmd('union');
 const difference = findCmd('difference');
@@ -143,16 +145,17 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
   }
   const pickedBodies = selectedBodies(ctx.selection);
 
-  // Single face selected -> Sketch, Hole, Offset face, Shell (+ Tangent plane on curved faces)
+  // Single face selected -> Sketch on Face, Extrude, Hole, Shell, Offset Face (+ Tangent plane on curved faces)
   if (!edges.length && !bodies.length && faces.length === 1) {
     const face = faces[0];
     const body = ctx.bodies[face.body];
     const mf = body?.mesh.faces[face.face];
     if (!body || !mf) return [];
-    pushIfAvailable(sketch, 'Sketch');
+    pushIfAvailable(sketch, 'Sketch on Face');
+    pushIfAvailable(extrude, 'Extrude');
     pushIfAvailable(hole, 'Hole');
-    pushIfAvailable(offsetFace, 'Offset');
     pushIfAvailable(shell, 'Shell');
+    pushIfAvailable(offsetFace, 'Offset Face');
     if (mf.kind === 'curved') pushIfAvailable(tangentPlane, 'Tangent plane');
     return chips;
   }
@@ -163,13 +166,14 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Edge(s) selected -> Fillet, Chamfer
+  // Edge(s) selected -> Fillet, Chamfer, Measure (+ Plane along path on single edge)
   if (!faces.length && !bodies.length && edges.length > 0) {
     const body = ctx.bodies[edges[0].body];
     if (!body || body.family === 'faceted' || body.band || body.role === 'infill') return [];
     if (!edges.every(edge => edge.body === edges[0].body && body.mesh.edges[edge.edge])) return [];
     pushIfAvailable(fillet, 'Fillet');
     pushIfAvailable(chamfer, 'Chamfer');
+    pushIfAvailable(measure, 'Measure');
     if (edges.length === 1) pushIfAvailable(planeAlongPath, 'Plane along path');
     return chips;
   }
@@ -193,7 +197,7 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
     return chips;
   }
 
-  // Single body selected -> Convert to B-Rep / Fit Section (if faceted mesh), plus Shell, Mirror, Place on face, Center Between Faces
+  // Single body selected -> Convert to B-Rep / Fit Section (if faceted mesh), plus Move, Mirror, Pattern
   if (!faces.length && !edges.length && pickedBodies.length === 1) {
     const pickedBody = ctx.bodies[pickedBodies[0]];
     if (!pickedBody) return [];
@@ -201,12 +205,31 @@ export function contextualActionChips(ctx: Ctx, current: boolean): ContextualAct
       pushIfAvailable(convertMeshToCad, 'Convert to B-Rep');
       pushIfAvailable(fitMeshSection, 'Fit Section');
     }
-    pushIfAvailable(shell, 'Shell');
+    pushIfAvailable(move, 'Move');
     pushIfAvailable(mirror, 'Mirror');
-    pushIfAvailable(placeOnFace, 'Place on face');
-    pushIfAvailable(centerBetweenFaces, 'Center Between Faces');
+    pushIfAvailable(linearPattern, 'Pattern');
     return chips;
   }
 
   return chips;
+}
+
+/** Priority ordering for right-click ContextMenu commands matching contextualActionChips frequency. */
+export function contextualCommandPriority(ctx: Ctx): readonly string[] {
+  const { faces, edges, bodies, sketches } = ctx.selection;
+  if (sketches?.length) return ['extrude', 'revolve', 'loft', 'sweep-curve'];
+  if (!edges.length && !bodies.length && faces.length === 1) {
+    return ['sketch', 'extrude', 'hole', 'shell', 'offset-face', 'draft', 'tangent-plane'];
+  }
+  if (!faces.length && !bodies.length && edges.length > 0) {
+    return ['fillet', 'chamfer', 'plane-along-path'];
+  }
+  const pickedBodies = selectedBodies(ctx.selection);
+  if (!faces.length && !edges.length && pickedBodies.length === 2) {
+    return ['union', 'difference', 'intersect', 'align', 'interference'];
+  }
+  if (!faces.length && !edges.length && pickedBodies.length === 1) {
+    return ['move', 'mirror', 'linear-pattern', 'circular-pattern', 'shell', 'rotate', 'scale'];
+  }
+  return [];
 }
