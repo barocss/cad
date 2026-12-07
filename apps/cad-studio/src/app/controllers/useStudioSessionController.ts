@@ -1326,9 +1326,19 @@ export function useStudioSessionController() {
     if (!dockDockedRef.current) layout.setDockSheet(true);
   };
   const { onPick, picking } = useViewportPicking({
-    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace, onDoubleClickInstance: startInPlace, onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
+    meshCirclePick, doc, modelUnavailable, nativeVertexReady, nativePlanePickState: footprintState, sectionPickRef, sectionVertexPick: sectionVertexActions, activeStore, setActive, onFilletPick: pickFillet, onReferenceFacePick: pickCommandReferenceFace, onRevolveAxisPick: pickRevolveAxis, onTransformFacePick: pickTransformFace,
+    onDoubleClickInstance: (id, bodyIndex) => {
+      if (rendering && bodyIndex !== undefined) {
+        setInstanceSel([`${id}#${bodyIndex}`]);
+        setSelection(emptySel);
+        setDirectSel([]);
+        return;
+      }
+      startInPlace(id);
+    },
+    onDoubleClickFaceEdit: doubleClickFaceEdit, retargetSweep: retargetActiveSweep, measure, assembly, sectionRef, sectionFacePickRef, viewBodiesRef,
     sectionBoxRef, setSection, setSectionFacePick, setToast, activeRef, halvesShownRef, setPick, setInstanceSel, setSelection, directSel, setDirectSel, setMeasure, measureNativeReady, measureInstances, placedMeasureContextReady, pickFilterRef,
-    scene: { active, section, sketch: !!sketch, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
+    scene: { active, section, sketch: !!sketch, rendering, bodies, commandDoc, selection, instanceSelection: instanceSel, setMenu, openSelectOther },
   });
   const finishEdgePick = finishEdgeEditor.current ? finishEdgeEditor.pick : undefined;
   const pickProfile = picking.onPickProfile;

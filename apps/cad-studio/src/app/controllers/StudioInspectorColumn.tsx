@@ -1,6 +1,7 @@
 import { Profiler, Suspense, lazy } from 'react';
 import { featureLabel, fmt } from '@barocss/cad-model/engine/doc';
 import { pointsBounds } from '../../skeleton/skeletonBounds';
+import { lookOf } from '@barocss/cad-model/app';
 import { commands, selectedBodies } from '@barocss/cad-model/app/commands';
 import { renderKeysOf, singleTop } from '../../assembly/nestedSelection';
 import { selectedInstanceActions } from '../../assembly/selectedInstanceActions';
@@ -200,19 +201,43 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
           </>
         )}
 
-        {surface === 'render' && (
+        {surface === 'render' && (() => {
+          const instanceRender = renderKeysOf(instanceSel, id => instanceBodies.get(id));
+          const baseKeys = selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k);
+          const allSelectedKeys = [...baseKeys, ...instanceRender.keys];
+          const firstKey = allSelectedKeys[0];
+          let inheritedColor: `#${string}` | undefined;
+          if (firstKey && !render.appearances[firstKey]) {
+            if (firstKey.startsWith('inst:')) {
+              const rest = firstKey.slice(5);
+              const sep = rest.indexOf(':');
+              if (sep > 0) {
+                const instId = rest.slice(0, sep), bodyKey = rest.slice(sep + 1);
+                const inst = doc.instances?.find(i => i.id === instId);
+                const instBody = instanceBodies.get(instId)?.bodies.find(b => b.key === bodyKey);
+                const raw = inst?.looks?.[bodyKey]?.color ?? (inst && instBody ? lookOf(inst.doc, instBody).color : inst?.doc.bodies?.[bodyKey]?.color);
+                if (typeof raw === 'string' && raw.startsWith('#')) inheritedColor = raw as `#${string}`;
+              }
+            } else {
+              const body = bodies.find(b => b.key === firstKey);
+              const raw = body ? lookOf(doc, body).color : doc.bodies?.[firstKey]?.color;
+              if (typeof raw === 'string' && raw.startsWith('#')) inheritedColor = raw as `#${string}`;
+            }
+          }
+          return (
           <Suspense fallback={null}>
             <RenderPanel
               key={docGeneration}
               render={render}
-              lookDisabled={renderKeysOf(instanceSel).mode === 'disabled' && !selectedBodies(selection).length}
-              note={renderKeysOf(instanceSel).nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined}
+              lookDisabled={instanceRender.mode === 'disabled' && !selectedBodies(selection).length}
+              note={instanceRender.nested ? 'A part inside a sub-assembly is styled through its sub-assembly: select the sub-assembly.' : undefined}
               onError={m => {
                 if (docNow.current === doc) setToast({ title: 'Could not use that image', hint: m, detail: '', documentSource: { doc } });
               }}
               available={viewport.current?.backend === 'webgpu'}
               geometryReady={renderGeometryReady}
-              selectedKeys={[...selectedBodies(selection).map(i => bodies[i]?.key).filter((k): k is string => !!k), ...renderKeysOf(instanceSel).keys]}
+              selectedKeys={allSelectedKeys}
+              inheritedColor={inheritedColor}
               onChange={commitRender}
               onExport={exportImage}
               shots={{
@@ -234,7 +259,8 @@ export function StudioInspectorColumn({ c }: { c: StudioSessionController }) {
               onUseCamera={() => { if (render.camera) { viewport.current?.setCamera(render.camera); setFov(Math.round(render.camera.fovY * 180 / Math.PI)); } }}
             />
           </Suspense>
-        )}
+          );
+        })()}
 
         {surface === 'manufacture' && (
           <ManufactureWorkspacePanel

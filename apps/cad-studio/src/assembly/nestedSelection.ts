@@ -90,12 +90,29 @@ export function viewportInstanceSelection(selection: readonly string[], entryOf:
 }
 
 /**
- * The Render panel's target for a selection: a part inside a sub-assembly has no appearance key (it is styled through its
- * host). `mode`: 'default' nothing selected (the default appearance), 'keys' top-level parts, 'disabled' only nested parts
- * (the controls have no target and must not fall back to the default).
+ * The Render panel's target for a selection:
+ * - Top-level instance `id` -> `'inst:' + id`
+ * - Individual body inside a placed instance `id#bodyIndex` -> `'inst:' + id + ':' + bodyKey` (falling back to `'inst:' + id`)
+ * - Nested part inside a sub-assembly (`sub1/p2`) -> has no own appearance key (`disabled` if only nested parts are selected).
  */
-export function renderKeysOf(selection: readonly string[]): { keys: string[]; nested: boolean; mode: 'default' | 'keys' | 'disabled' } {
-  const keys = topLevelIds(selection).map(id => 'inst:' + id), nested = selection.some(isNestedId);
+export function renderKeysOf(
+  selection: readonly string[],
+  entryOf?: (host: string) => { bodies: readonly { key: string }[] } | undefined,
+): { keys: string[]; nested: boolean; mode: 'default' | 'keys' | 'disabled' } {
+  const keys: string[] = [];
+  const nested = selection.some(isNestedId);
+  for (const entry of selection) {
+    if (isNestedId(entry)) continue;
+    const hash = entry.lastIndexOf('#');
+    if (hash > 0 && /^\d+$/.test(entry.slice(hash + 1))) {
+      const host = entry.slice(0, hash);
+      const bodyIndex = Number(entry.slice(hash + 1));
+      const bodyKey = entryOf?.(host)?.bodies[bodyIndex]?.key;
+      keys.push(bodyKey ? `inst:${host}:${bodyKey}` : `inst:${host}`);
+    } else {
+      keys.push(`inst:${entry}`);
+    }
+  }
   return { keys, nested, mode: keys.length ? 'keys' : nested ? 'disabled' : 'default' };
 }
 

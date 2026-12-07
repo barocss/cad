@@ -32,10 +32,12 @@ export interface RenderPanelShotsActions {
  * contents on shadcn (Button, Input, NativeSelect, FIELD / NUM / SLIDER rows); the shell (its title and Export image),
  * the tabs, the colour and range inputs and the source editors are the studio's.
  */
-export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, onSyncPathTraceCamera, imageName, onError, shots }: {
+export function RenderPanel({ render, note, lookDisabled, selectedKeys, inheritedColor, onChange, onSaveCamera, onUseCamera, onExport, available, geometryReady, fov, onFov, onPickFocus, onCreatePathTrace, onSyncPathTraceCamera, imageName, onError, shots }: {
   render: RenderSettings;
   /** Body keys the appearance edits apply to; empty: the default appearance. */
   selectedKeys: string[];
+  /** Optional Design body colour inherited when the selected body has no explicit Render override yet. */
+  inheritedColor?: Hex;
   /** A short hint under the selection line (a nested part has no appearance of its own). */
   note?: string;
   /** Only nested parts are selected: the appearance controls would have no target. */
@@ -168,7 +170,8 @@ export function RenderPanel({ render, note, lookDisabled, selectedKeys, onChange
   const [radiusErrors, setRadiusErrors] = useState<Record<number, string>>({});
   // Light indices can change on removal or Undo. Do not carry a draft onto another light.
   useEffect(() => { setRadiusDrafts({}); setRadiusErrors({}); setShadowErrors({}); setLightError(null); }, [render.lights]);
-  const current: Appearance = selectedKeys.length ? render.appearances[selectedKeys[0]] ?? render.defaultAppearance : render.defaultAppearance;
+  const fallbackAppearance: Appearance = inheritedColor ? { ...render.defaultAppearance, color: inheritedColor } : render.defaultAppearance;
+  const current: Appearance = selectedKeys.length ? render.appearances[selectedKeys[0]] ?? fallbackAppearance : render.defaultAppearance;
   const setLook = (patch: Partial<Appearance>) => {
     if (lookDisabled) return;
     const next = { ...current, ...patch };
