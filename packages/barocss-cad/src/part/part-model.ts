@@ -370,7 +370,8 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
   const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
   const remember = (key: string, deps: readonly Result[], result: Result) => { const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]); };
-  const featureKind: Tools['featureKind'] = id => doc.features.find(feature => feature.id === id)?.kind;
+  const featureKinds = new Map<string, CadPartFeature['kind']>(doc.features.map(feature => [feature.id, feature.kind]));
+  const featureKind: Tools['featureKind'] = id => featureKinds.get(id);
   const consumed = new Map<string, Set<number> | 'all'>(), features: { id: string; kind: CadPartFeature['kind']; dependencies: string[] }[] = [];
   const evaluated: string[] = [], reusedIds: string[] = [], profile: Record<string, CadPartFeatureProfile> | null = options.profile === true ? {} : null;
   // One frame plan per evaluation. A participant cannot escape a peer's refusal through the result cache.

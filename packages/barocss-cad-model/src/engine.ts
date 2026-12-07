@@ -1,4 +1,12 @@
 // Curated domain entrypoint (`@barocss/cad-model/engine`): document evaluation, part/mesh outputs, references, direct edits, and refusals.
+export {
+  INDUSTRIAL_TORTURE_MODELS,
+  runIndustrialTortureModel,
+  runIndustrialTortureSuite,
+  type IndustrialTortureModelResult,
+  type IndustrialTortureModelSpec,
+  type IndustrialTortureSuiteReport,
+} from './engine/industrialTortureSuite';
 export { placeBody, placedMassFields } from './engine/placeBody';
 export * from './engine/evaluate';
 export { placementOf, rotationSteps } from './engine/placement';

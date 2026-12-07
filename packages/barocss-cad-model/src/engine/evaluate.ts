@@ -214,6 +214,36 @@ const ALUMINIUM = 2.7;
 let last: CadPartSnapshot | null = null;
 const PART_SNAPSHOT_CACHE_LIMIT = 8;
 const partSnapshotCache = new Map<string, CadPartSnapshot>();
+const STRUCTURE_SEED_CACHE_LIMIT = 16;
+const seedByStructure = new Map<string, CadPartSnapshot>();
+function structureKeyOf(doc: StudioDoc): string {
+  const parts: string[] = [String(doc.nodes.length)];
+  for (let i = 0; i < doc.nodes.length; i++) {
+    const n = doc.nodes[i];
+    parts.push(`${n.id ?? i}:${n.kind}${n.suppressed ? ':s' : ''}`);
+  }
+  return parts.join('|');
+}
+function rememberSeed(doc: StudioDoc, snapshot: CadPartSnapshot): void {
+  const sKey = structureKeyOf(doc);
+  seedByStructure.delete(sKey);
+  seedByStructure.set(sKey, snapshot);
+  while (seedByStructure.size > STRUCTURE_SEED_CACHE_LIMIT) {
+    const oldest = seedByStructure.keys().next().value;
+    if (oldest === undefined) break;
+    seedByStructure.delete(oldest);
+  }
+}
+function seedForDoc(doc: StudioDoc): CadPartSnapshot | null {
+  const sKey = structureKeyOf(doc);
+  const hit = seedByStructure.get(sKey);
+  if (hit) {
+    seedByStructure.delete(sKey);
+    seedByStructure.set(sKey, hit);
+    return hit;
+  }
+  return last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+}
 function rememberPartSnapshot(key: string, snapshot: CadPartSnapshot): void {
   partSnapshotCache.delete(key);
   partSnapshotCache.set(key, snapshot);
@@ -261,6 +291,7 @@ async function snapshotForDocAsync(
   }
   const built = await build();
   rememberPartSnapshot(key, built);
+  rememberSeed(doc, built);
   return built;
 }
 
@@ -319,6 +350,16 @@ export function massOfRef(ref: number, place: readonly { m: readonly number[]; t
 }
 // (The surface area, once a B-rep: the kernel's over its exact surfaces, null where it cannot.)
 const areas = new WeakMap<Brep, number | null>();
+const displayMeshAreas = new WeakMap<DisplayMesh, number>();
+const topologies = new WeakMap<Brep, NativeBodyTopology>();
+function topologyOf(brep: Brep): NativeBodyTopology {
+  let t = topologies.get(brep);
+  if (!t) {
+    t = nativeBodyTopology(brep);
+    topologies.set(brep, t);
+  }
+  return t;
+}
 const enclosingBounds = new WeakMap<Brep, { min: [number, number, number]; max: [number, number, number] } | null>();
 function boundsFieldsOf(brep: Brep, mesh: DisplayMesh): { nativeBounds?: { min: [number, number, number]; max: [number, number, number] }; boundsBasis: 'native' | 'display mesh' } {
   if (brep.source?.family === 'mesh') return { boundsBasis: 'display mesh' };
@@ -350,9 +391,14 @@ function meshOf(brep: Brep, revision: number, quality: number): DisplayMesh {
   return { ...m, positions: m.positions.slice(), normals: m.normals.slice(), faceOfVertex: m.faceOfVertex.slice(), indices: m.indices.slice(), edgeLines: m.edgeLines.slice(), edgeOfSegment: m.edgeOfSegment.slice() };
 }
 /** The body's area fields: the kernel's exact area, else the display mesh's triangles, labelled. */
-function areaOf(A: number | null, brep: Brep, revision: number, quality: number): { area: number; areaBasis: 'exact' | 'display mesh' } {
+function areaOf(A: number | null, mesh: DisplayMesh): { area: number; areaBasis: 'exact' | 'display mesh' } {
   if (A !== null) return { area: A, areaBasis: 'exact' };
-  return { area: meshOf(brep, revision, quality).faces.reduce((t, f) => t + f.area, 0), areaBasis: 'display mesh' };
+  let sum = displayMeshAreas.get(mesh);
+  if (sum === undefined) {
+    sum = mesh.faces.reduce((t, f) => t + f.area, 0);
+    displayMeshAreas.set(mesh, sum);
+  }
+  return { area: sum, areaBasis: 'display mesh' };
 }
 /** A sheet body's fields but its notes (those go in the body's one list). */
 function sheetFields(s: ReturnType<typeof sheetOf>): Omit<ReturnType<typeof sheetOf>, 'notes'> { const out = { ...s }; delete out.notes; return out; }
@@ -444,7 +490,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
   const lineage = o.lineage ?? o.brep.lineage;
   const importedLook = node?.kind === 'import' ? importedSurfaceLook(o.brep) : undefined;
-  return { ...at, ...(importedLook ? { importedLook } : {}), topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, o.brep, revision, quality), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  return { ...at, ...(importedLook ? { importedLook } : {}), topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, mesh), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
     ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
@@ -456,24 +502,28 @@ export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadP
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
   if (bearingContextOf(doc) || options?.onProgress) {
-    const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
-    return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+    const seed = seedForDoc(doc);
+    const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
+    rememberSeed(doc, built);
+    return built;
   }
   const key = evaluationKey(doc);
   const hit = partSnapshotCache.get(key);
   if (hit?.profile) {
     partSnapshotCache.delete(key);
     partSnapshotCache.set(key, hit);
+    rememberSeed(doc, hit);
     return hit;
   }
-  const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+  const seed = seedForDoc(doc);
   const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
   rememberPartSnapshot(key, built);
+  rememberSeed(doc, built);
   return built;
 }
 export function snapshotOfAsync(doc: StudioDoc, options?: EvalOperationOptions, yieldTick?: () => Promise<void>): Promise<CadPartSnapshot> {
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
-  const seed = last ?? lastPreview.preview ?? lastParts.get('refs') ?? lastParts.get('part') ?? null;
+  const seed = seedForDoc(doc);
   return snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick, true);
 }
 const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
@@ -1613,7 +1663,7 @@ const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSn
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
 export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
+export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
 /** Exact derived bead & rigid placed B-reps reuse cached origin snapshots and transformBrep without redundant per-copy feature evaluation. */
 function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: StudioDoc): CadPartSnapshot['outputs'] {
   const base = placedBase(inst, parent), place = placementOf(inst);
