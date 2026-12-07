@@ -130,8 +130,8 @@ export interface ViewportPointerProps {
   onDropFiles?(files: readonly File[], spot: Spot | null): void;
   /** Place on Face / Drag-on-Surface real-time surface raycast controller (#1185). */
   placeOnFace?: PlaceOnFaceViewportInput | null;
-  /** A double-click on a placed instance enters Edit in Place; on a body's face: edit its originating feature (falling back to picking the body); on an edge: its chain (`onPickChain`). */
-  onDoubleClickInstance?(id: string): void;
+  /** A double-click on a placed instance enters Edit in Place (or selects the clicked body in Render mode); on a body's face: edit its originating feature (falling back to picking the body); on an edge: its chain (`onPickChain`). */
+  onDoubleClickInstance?(id: string, bodyIndex?: number): void;
   onPickBody?(body: number): void;
   onDoubleClickFace?(face: FaceRef): void;
   onPickChain?(body: number, edge: number): void;
@@ -2205,7 +2205,7 @@ export function useViewportPointerInput({ canvas, camera, propsRef, rendering, f
     const { x, y } = local(e);
     const instance = r.pickInstanceFace?.(x, y, camera.current) ?? null;
     if (instance && p.onDoubleClickInstance) {
-      p.onDoubleClickInstance(instance.id);
+      p.onDoubleClickInstance(instance.id, instance.body);
       return;
     }
     const { face, edge } = pickAt(r, x, y);

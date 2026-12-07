@@ -42,7 +42,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
   onReferenceFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
   onRevolveAxisPick(hit: RevolveAxisHit, blocked: boolean): boolean;
   onTransformFacePick(hit: ExtrudeEndHit, blocked: boolean): boolean;
-  onDoubleClickInstance?(id: string): void;
+  onDoubleClickInstance?(id: string, bodyIndex?: number): void;
   onDoubleClickFaceEdit?(face: { body: number; face: number }): void;
   onFilletPick?(hit: { face: { body: number; face: number } | null; edge: { body: number; edge: number } | null; instance?: string }, additive: boolean): boolean;
   sectionPickRef: RefObject<SectionPick>;
@@ -65,6 +65,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
     active: Active | null;
     section: Section | null;
     sketch: boolean;
+    rendering?: boolean;
     bodies: BodyResult[];
     commandDoc: StudioDoc;
     selection: Selection;
@@ -164,7 +165,21 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
         ? { ...emptySel, sketches: previous.sketches } : emptySel);
       setInstanceSel([]); return;
     }
-    if (hit.instance) { setInstanceSel([hit.instance]); setSelection(emptySel); setDirectSel([]); return; }
+    if (hit.instance) {
+      const id = hit.instance;
+      const bodyIdx = hit.instanceFace?.body;
+      setInstanceSel(prev => {
+        if (scene.rendering && bodyIdx !== undefined) {
+          const token = `${id}#${bodyIdx}`;
+          if (prev.some(s => s.startsWith(`${id}#`))) {
+            if (additive) return prev.includes(token) ? prev.filter(s => s !== token) : [...prev, token];
+            return [token];
+          }
+        }
+        return [id];
+      });
+      setSelection(emptySel); setDirectSel([]); return;
+    }
     if (!additive) { setDirectSel([]); setInstanceSel([]); }
     if (measure) {
       if (!hit.face && !hit.edge && !hit.vertex) return;
@@ -194,7 +209,7 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
       }
       return hit.edge ? { faces: [], edges: [hit.edge], bodies: [] } : { faces: [hit.face!], edges: [], bodies: [] };
     });
-  }, [meshCirclePick, activeStore, measure, measureNativeReady, measureInstances, assembly, doc, modelUnavailable, nativeVertexReady, nativePlanePickState, viewBodiesRef, sectionPickRef, sectionVertexPick, scene.bodies, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, retargetSweep]);
+  }, [meshCirclePick, activeStore, measure, measureNativeReady, measureInstances, assembly, doc, modelUnavailable, nativeVertexReady, nativePlanePickState, viewBodiesRef, sectionPickRef, sectionVertexPick, scene.bodies, scene.rendering, onFilletPick, onReferenceFacePick, onRevolveAxisPick, onTransformFacePick, retargetSweep]);
 
   // The viewport, Browser and History use the same action for a finished sketch.
   const onPickProfile = useCallback((id: number | null, additive: boolean, region?: number) => {
@@ -216,9 +231,9 @@ export function useViewportPicking({ meshCirclePick, doc, modelUnavailable, nati
   const picking = {
     onPick,
     onPickProfile,
-    onDoubleClickInstance(id: string) {
+    onDoubleClickInstance(id: string, bodyIndex?: number) {
       if (modelUnavailable || scene.active || scene.section || scene.sketch) return;
-      onDoubleClickInstance?.(id);
+      onDoubleClickInstance?.(id, bodyIndex);
     },
     onPickBody(body) {
       if (meshCirclePick?.current?.({})) return;
