@@ -9,7 +9,7 @@ import type { ChatStatus } from './client';
 
 export type AiRuntimeMode = 'trial' | 'byok' | 'local-mcp' | 'offline';
 export type AiRuntimePreference = 'auto' | AiRuntimeMode;
-export type ByokProvider = 'anthropic' | 'google' | 'openai' | 'openai-compatible';
+export type ByokProvider = 'anthropic' | 'google' | 'openai' | 'openrouter' | 'openai-compatible';
 
 export interface ByokConfig {
   provider: ByokProvider;
@@ -18,10 +18,31 @@ export interface ByokConfig {
   baseUrl?: string;
 }
 
+export interface ModelRoutingProfile {
+  /** Primary planning & complex assembly architecture model. */
+  planningModel?: string;
+  /** Fast interactive parametric / fillet / dimension tweak model. */
+  fastEditModel?: string;
+  /** Multimodal vision QA model for multi-view preview inspection. */
+  visionQaModel?: string;
+}
+
 export interface StoredAiRuntimeSettings {
   preference: AiRuntimePreference;
   byok: ByokConfig;
+  routing?: ModelRoutingProfile;
   trialUrl?: string;
+}
+
+export interface DiscoveredLocalModel {
+  id: string;
+  ownedBy?: string;
+}
+
+export interface WebGpuCapabilityReport {
+  supported: boolean;
+  backend: 'webgpu' | 'webgl2' | 'unavailable';
+  label: string;
 }
 
 export interface TrialRuntimeConfig {
@@ -59,11 +80,19 @@ export const AI_RUNTIME_STORAGE_KEY = 'studio.aiRuntime';
 export const TRIAL_USAGE_STORAGE_KEY = 'studio.aiTrialTurns';
 export const DEFAULT_TRIAL_MAX_TURNS = 10;
 
-export const BYOK_PROVIDERS: readonly { id: ByokProvider; label: string; defaultModel: string; defaultBaseUrl: string; keyPlaceholder: string }[] = [
+export const BYOK_PROVIDERS: readonly {
+  id: ByokProvider;
+  label: string;
+  defaultModel: string;
+  recommendedModels: readonly string[];
+  defaultBaseUrl: string;
+  keyPlaceholder: string;
+}[] = [
   {
     id: 'anthropic',
     label: 'Anthropic',
     defaultModel: 'claude-sonnet-4-5',
+    recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-6', 'claude-haiku-4-5'],
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     keyPlaceholder: 'sk-ant-…',
   },
@@ -71,6 +100,7 @@ export const BYOK_PROVIDERS: readonly { id: ByokProvider; label: string; default
     id: 'google',
     label: 'Google Gemini',
     defaultModel: 'gemini-2.5-pro',
+    recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     keyPlaceholder: 'AIza…',
   },
@@ -78,15 +108,25 @@ export const BYOK_PROVIDERS: readonly { id: ByokProvider; label: string; default
     id: 'openai',
     label: 'OpenAI',
     defaultModel: 'gpt-4.1',
+    recommendedModels: ['gpt-4.1', 'o4-mini', 'gpt-4.1-mini'],
     defaultBaseUrl: 'https://api.openai.com/v1',
     keyPlaceholder: 'sk-…',
   },
   {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    defaultModel: 'anthropic/claude-sonnet-4.5',
+    recommendedModels: ['anthropic/claude-sonnet-4.5', 'google/gemini-2.5-pro', 'openai/gpt-4.1'],
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    keyPlaceholder: 'sk-or-v1-…',
+  },
+  {
     id: 'openai-compatible',
-    label: 'OpenAI-compatible',
-    defaultModel: 'local-model',
+    label: 'Ollama / Local OpenAI-compatible',
+    defaultModel: 'qwen2.5-coder:32b',
+    recommendedModels: ['qwen2.5-coder:32b', 'llama3.3:70b', 'deepseek-r1:32b'],
     defaultBaseUrl: 'http://127.0.0.1:11434/v1',
-    keyPlaceholder: 'Optional API key',
+    keyPlaceholder: 'Optional API key (blank for Ollama)',
   },
 ];
 
@@ -110,7 +150,13 @@ function browserStorage(storage?: StorageLike | null): StorageLike | null {
 }
 
 function isByokProvider(value: unknown): value is ByokProvider {
-  return value === 'anthropic' || value === 'google' || value === 'openai' || value === 'openai-compatible';
+  return (
+    value === 'anthropic' ||
+    value === 'google' ||
+    value === 'openai' ||
+    value === 'openrouter' ||
+    value === 'openai-compatible'
+  );
 }
 
 function isRuntimePreference(value: unknown): value is AiRuntimePreference {
@@ -127,6 +173,20 @@ export function readAiRuntimeSettings(storage?: StorageLike | null): StoredAiRun
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const byokRaw = parsed && typeof parsed.byok === 'object' && parsed.byok ? parsed.byok as Record<string, unknown> : {};
+    const routingRaw = parsed && typeof parsed.routing === 'object' && parsed.routing ? parsed.routing as Record<string, unknown> : null;
+    const routing: ModelRoutingProfile | undefined = routingRaw
+      ? {
+          ...(typeof routingRaw.planningModel === 'string' && routingRaw.planningModel.trim()
+            ? { planningModel: routingRaw.planningModel.trim() }
+            : {}),
+          ...(typeof routingRaw.fastEditModel === 'string' && routingRaw.fastEditModel.trim()
+            ? { fastEditModel: routingRaw.fastEditModel.trim() }
+            : {}),
+          ...(typeof routingRaw.visionQaModel === 'string' && routingRaw.visionQaModel.trim()
+            ? { visionQaModel: routingRaw.visionQaModel.trim() }
+            : {}),
+        }
+      : undefined;
     const provider = isByokProvider(byokRaw.provider) ? byokRaw.provider : fallback.byok.provider;
     return {
       preference: isRuntimePreference(parsed.preference) ? parsed.preference : 'auto',
@@ -136,6 +196,7 @@ export function readAiRuntimeSettings(storage?: StorageLike | null): StoredAiRun
         ...(typeof byokRaw.model === 'string' && byokRaw.model.trim() ? { model: byokRaw.model.trim() } : {}),
         ...(typeof byokRaw.baseUrl === 'string' && byokRaw.baseUrl.trim() ? { baseUrl: byokRaw.baseUrl.trim() } : {}),
       },
+      ...(routing && Object.keys(routing).length ? { routing } : {}),
       ...(typeof parsed.trialUrl === 'string' && parsed.trialUrl.trim() ? { trialUrl: parsed.trialUrl.trim() } : {}),
     };
   } catch {
@@ -199,6 +260,112 @@ export function effectiveByokModel(byok: ByokConfig): string {
 
 export function effectiveByokBaseUrl(byok: ByokConfig): string {
   return (byok.baseUrl?.trim() || byokProviderInfo(byok.provider).defaultBaseUrl).replace(/\/+$/, '');
+}
+
+/** Resolves the effective model ID for a given agent role (`planning`, `fastEdit`, or `visionQa`). */
+export function resolveRoleModel(
+  settings: StoredAiRuntimeSettings,
+  role: 'planning' | 'fastEdit' | 'visionQa',
+): string {
+  const routing = settings.routing;
+  if (role === 'planning' && routing?.planningModel?.trim()) return routing.planningModel.trim();
+  if (role === 'fastEdit' && routing?.fastEditModel?.trim()) return routing.fastEditModel.trim();
+  if (role === 'visionQa' && routing?.visionQaModel?.trim()) return routing.visionQaModel.trim();
+  return effectiveByokModel(settings.byok);
+}
+
+/** Queries an OpenAI-compatible `/v1/models` endpoint (Ollama, LM Studio, vLLM, or Desktop AI proxy). */
+export async function discoverOpenAiCompatibleModels(
+  baseUrl: string,
+  apiKey?: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<{ ok: boolean; models: DiscoveredLocalModel[]; error?: string }> {
+  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+  if (!cleanBase) return { ok: false, models: [], error: 'Base URL is required.' };
+  const url = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+  try {
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (apiKey?.trim()) headers.authorization = `Bearer ${apiKey.trim()}`;
+    const res = await fetchImpl(url, { headers });
+    if (!res.ok) {
+      return { ok: false, models: [], error: `HTTP ${res.status} from ${url}` };
+    }
+    const body = (await res.json()) as {
+      data?: Array<{ id?: string; owned_by?: string }>;
+      models?: Array<{ id?: string; name?: string }>;
+    };
+    const models: DiscoveredLocalModel[] = Array.isArray(body.data)
+      ? body.data
+          .filter(m => typeof m?.id === 'string' && m.id.length > 0)
+          .map(m => ({ id: m.id!, ...(m.owned_by ? { ownedBy: m.owned_by } : {}) }))
+      : Array.isArray(body.models)
+        ? body.models
+            .filter(m => typeof (m?.id ?? m?.name) === 'string')
+            .map(m => ({ id: (m.id ?? m.name)!, ownedBy: 'ollama' }))
+        : [];
+    return { ok: true, models };
+  } catch (error) {
+    return {
+      ok: false,
+      models: [],
+      error: error instanceof Error ? error.message : 'Unable to reach model endpoint.',
+    };
+  }
+}
+
+/** Reports WebGPU vs WebGL2 graphics capability for desktop/browser preflight status. */
+export function detectWebGpuCapability(
+  nav: { gpu?: unknown } | undefined = typeof navigator !== 'undefined' ? (navigator as { gpu?: unknown }) : undefined,
+): WebGpuCapabilityReport {
+  if (nav && typeof nav.gpu === 'object' && nav.gpu !== null) {
+    return { supported: true, backend: 'webgpu', label: 'WebGPU Ready' };
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas');
+      if (canvas.getContext('webgl2')) {
+        return { supported: false, backend: 'webgl2', label: 'WebGL2 Fallback' };
+      }
+    } catch {
+      // Headless / test environment
+    }
+  }
+  return { supported: false, backend: 'unavailable', label: 'Software Fallback' };
+}
+
+/** Generates copy-pasteable Claude Code JSON and Codex TOML MCP configs for external AI clients. */
+export function buildExternalMcpConfigSnippets(options: {
+  workspaceDir?: string;
+  bridgeUrl?: string;
+  command?: string;
+} = {}): { claudeJson: string; codexToml: string; initCli: string } {
+  const cmd = options.command?.trim() || 'barocss-cad';
+  const args = ['mcp', '--structured'];
+  if (options.workspaceDir?.trim()) args.push('--workspace', options.workspaceDir.trim());
+  if (options.bridgeUrl?.trim()) args.push('--bridge-url', options.bridgeUrl.trim());
+
+  const claudeJson = JSON.stringify(
+    {
+      mcpServers: {
+        'barocss-cad': {
+          type: 'stdio',
+          command: cmd,
+          args,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const codexToml = [
+    '[mcp_servers.barocss_cad]',
+    `command = "${cmd}"`,
+    `args = [${args.map(a => `"${a}"`).join(', ')}]`,
+  ].join('\n');
+
+  const initCli = `barocss-cad init --client claude,codex`;
+  return { claudeJson, codexToml, initCli };
 }
 
 /**

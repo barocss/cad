@@ -17,6 +17,7 @@
     "bench:mesh": "node scripts/bench-mesh.mjs",
     "chat": "node scripts/chat-server.mjs",
     "cloud": "node scripts/cloud-server.mjs",
+    "desktop-daemon": "node scripts/desktop-daemon.mjs",
     "mcp": "node scripts/cad-mcp.mjs",
     "cli": "node scripts/cad-cli.mjs",
     "ab": "node scripts/ab.mjs",
