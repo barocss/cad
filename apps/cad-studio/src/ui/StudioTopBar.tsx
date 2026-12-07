@@ -33,6 +33,8 @@ export interface StudioTopBarProps {
     requestMode(mode: LegacyWorkspaceMode, event: MouseEvent<HTMLButtonElement>): void;
     requestSketch: ButtonClick;
     finishSketch(): void;
+    finishAndExtrude?(): void;
+    closedProfileReady?: boolean;
     cancelSketch?(): void;
     finishBlocked: boolean;
     focus: {
@@ -117,6 +119,19 @@ export function StudioTopBar({ file, workspace, history, panels, template, excha
         >
           <Icon name="check" small />Finish <Kbd>⏎</Kbd>
         </Button>
+        {workspace.closedProfileReady && workspace.finishAndExtrude && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="sketch-quick-extrude"
+            data-sketch-quick-extrude
+            disabled={workspace.finishBlocked}
+            title="Finish sketch and immediately extrude the closed profile"
+            onClick={workspace.finishAndExtrude}
+          >
+            <Icon name="cad-extrude" small />Extrude <Kbd>E</Kbd>
+          </Button>
+        )}
         {workspace.cancelSketch && (
           <Button variant="ghost" size="sm" className="sketch-exit-btn" onClick={workspace.cancelSketch} aria-label="Exit sketch">
             <Icon name="close" small />

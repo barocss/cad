@@ -21,7 +21,7 @@ import './constraints.css';
 export interface MarkHandlers {
   onDimClick?(key: string, source?: SketchShape): void;
   onDimEdit?(key: string | null): void;
-  onDimCommit?(key: string, value: number, source: Polygon | Extract<SketchShape, { kind: 'circle' }>, meta?: InlineSketchDimensionConfirmMeta): void;
+  onDimCommit?(key: string, value: number, source: Polygon | Extract<SketchShape, { kind: 'circle' | 'rectangle' }>, meta?: InlineSketchDimensionConfirmMeta): void;
 }
 interface Args extends MarkHandlers { shape: Polygon; project: Project; outlinePath(index: number): readonly XY[]; view: { width: number; height: number }; dimensionArea?: ScreenBox; outlineLabels: readonly ScreenBox[]; referenceAnchors: ReadonlyMap<string, XY>; rail?: ScreenBox; picked: readonly SketchPick[]; inspected?: readonly SketchPick[]; hover: SketchPick | null; editDim: string | null | undefined;
   doc?: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
@@ -395,11 +395,28 @@ export function sketchMarks({ shape: s, project, outlinePath, view, dimensionAre
       const initialExpr = s.expressions?.[editDim] ?? s.dimHints?.[editDim] ?? null;
       const rawTrim = initialExpr?.trim() ?? '';
       const boundParameter = rawTrim && PARAMETER_NAME.test(rawTrim) && !isReservedParameterIdentifier(rawTrim) ? rawTrim : null;
+      const tabCycle: string[] = [];
+      if (s.closed && n === 4 && s.hv?.h.includes(0) && s.hv?.v.includes(1) && !(s.bulges ?? []).some(b => Math.abs(b) > 1e-6)) {
+        tabCycle.push('len0', 'len1');
+      } else {
+        for (let i = 0; i < (s.closed ? n : Math.max(0, n - 1)); i++) {
+          const isArc = Math.abs(s.bulges?.[i] ?? 0) > 1e-6;
+          tabCycle.push(`${isArc ? 'rad' : 'len'}${i}`);
+        }
+      }
+      const tabIdx = tabCycle.indexOf(editDim);
+      const handleTabNext = tabCycle.length > 1 && tabIdx >= 0
+        ? (dir: 1 | -1) => {
+            const nextKey = tabCycle[(tabIdx + dir + tabCycle.length) % tabCycle.length];
+            onDimEdit?.(nextKey);
+          }
+        : undefined;
       html = <InlineSketchDimension key={editDim} at={at} area={dimensionArea} value={v} label={dimensionLabel(s, editDim)}
         driving={authored !== undefined} arc={editDim.startsWith('rad')}
         sourceId={'sk-dim:' + editDim} doc={doc} extraParameters={extraParameters} extraExpressions={extraExpressions}
         initialExpr={initialExpr} boundParameter={boundParameter}
         onConfirm={(value, meta) => onDimCommit?.(editDim, value, s, meta)} onClose={() => onDimEdit?.(null)}
+        onTabNext={handleTabNext}
         onAxis={pair ? (axis: DimensionAxis) => onDimEdit?.(axes[axis] + pair[1] + '_' + pair[2]) : undefined} />;
     }
   }

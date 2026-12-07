@@ -1,11 +1,140 @@
 import { openChainGuidance } from '../app/sketchOpenGuidance';
-import type { SketchShape } from '@barocss/cad-model/sketch/types';
+import type { SketchShape, SketchState } from '@barocss/cad-model/sketch/types';
 import type { SolveResult } from '@barocss/cad-model/sketch/profile';
 import { wellFormedBezier } from '@barocss/cad-model/sketch/bezier';
 import { evaluateEquationCurveShape, wellFormedEquationCurve } from '@barocss/cad-model/sketch';
 import { ellipseMatches } from '@barocss/cad-model/sketch/ellipse';
 import { sketchTextShapeError } from '@barocss/cad-model/sketch';
 import { redundancy } from '@barocss/cad-model/sketch/rules';
+
+export type SketchBadgeTone = 'ok' | 'warn' | 'error' | 'muted';
+
+export interface SketchProfileSummary {
+  closedProfiles: number;
+  openEnds: number;
+  profileLabel: string;
+  profileTone: SketchBadgeTone;
+  constraintLabel: string | null;
+  constraintTone: SketchBadgeTone;
+  readyToExtrude: boolean;
+}
+
+function classifyShapeProfile(
+  shape: SketchShape,
+  parameters: Readonly<Record<string, number>>,
+): { closed: boolean; openEnds: number } {
+  if ((shape as { construction?: boolean }).construction) {
+    return { closed: false, openEnds: 0 };
+  }
+  switch (shape.kind) {
+    case 'rectangle': {
+      const w = Math.abs(shape.b[0] - shape.a[0]);
+      const h = Math.abs(shape.b[1] - shape.a[1]);
+      return { closed: w > 1e-6 && h > 1e-6, openEnds: 0 };
+    }
+    case 'circle':
+      return { closed: shape.r > 0, openEnds: 0 };
+    case 'slot':
+      return { closed: shape.r > 0, openEnds: shape.r > 0 ? 0 : 2 };
+    case 'polygon':
+      if (shape.closed && !shape.pending && shape.points.length >= 3) {
+        return { closed: true, openEnds: 0 };
+      }
+      return { closed: false, openEnds: shape.points.length >= 2 ? 2 : 0 };
+    case 'bezier':
+      return { closed: false, openEnds: wellFormedBezier(shape) ? 2 : 0 };
+    case 'equation-curve': {
+      if (!wellFormedEquationCurve(shape)) return { closed: false, openEnds: 2 };
+      const ev = evaluateEquationCurveShape(shape, parameters);
+      if (!ev.ok) return { closed: false, openEnds: 2 };
+      return ev.result.closedProfile ? { closed: true, openEnds: 0 } : { closed: false, openEnds: 2 };
+    }
+    case 'text':
+    default:
+      return { closed: false, openEnds: 0 };
+  }
+}
+
+/**
+ * Summarizes the active sketch's profile readiness (closed loops vs open ends)
+ * and constraint/DOF status for the Sketch Inspector badge strip and quick-Extrude CTA.
+ */
+export function sketchProfileSummary(
+  sketch: Pick<SketchState, 'shape' | 'done'>,
+  solved: SolveResult | null,
+  parameters: Readonly<Record<string, number>> = {},
+): SketchProfileSummary {
+  const shapes: SketchShape[] = [
+    ...(sketch.done ?? []),
+    ...(sketch.shape ? [sketch.shape] : []),
+  ];
+  let closedProfiles = 0;
+  let openEnds = 0;
+  for (const item of shapes) {
+    const info = classifyShapeProfile(item, parameters);
+    if (info.closed) closedProfiles += 1;
+    openEnds += info.openEnds;
+  }
+
+  let profileLabel: string;
+  let profileTone: SketchBadgeTone;
+  if (closedProfiles > 0 && openEnds === 0) {
+    profileLabel = `Closed profile ready (${closedProfiles})`;
+    profileTone = 'ok';
+  } else if (openEnds > 0) {
+    profileLabel = closedProfiles > 0
+      ? `${closedProfiles} closed · ${openEnds} open ends`
+      : `Open contour (${openEnds} open ends)`;
+    profileTone = 'warn';
+  } else {
+    profileLabel = 'Draw a profile';
+    profileTone = 'muted';
+  }
+
+  let constraintLabel: string | null = null;
+  let constraintTone: SketchBadgeTone = 'muted';
+  const active = sketch.shape;
+  if (active) {
+    if (active.kind === 'polygon') {
+      if (active.closed && !active.pending) {
+        if (solved) {
+          if (!solved.ok) {
+            constraintLabel = 'Constraint conflict';
+            constraintTone = 'error';
+          } else {
+            const extra = redundancy(solved);
+            if (extra > 0) {
+              constraintLabel = `Over-constrained (${extra} redundant)`;
+              constraintTone = 'error';
+            } else if (solved.dof === 0) {
+              constraintLabel = 'Fully constrained';
+              constraintTone = 'ok';
+            } else {
+              constraintLabel = `Under-constrained (${solved.dof} DOF)`;
+              constraintTone = 'warn';
+            }
+          }
+        } else {
+          constraintLabel = 'Fully constrained';
+          constraintTone = 'ok';
+        }
+      }
+    } else if (active.kind === 'rectangle' || active.kind === 'circle' || active.kind === 'slot') {
+      constraintLabel = 'Fully constrained';
+      constraintTone = 'ok';
+    }
+  }
+
+  return {
+    closedProfiles,
+    openEnds,
+    profileLabel,
+    profileTone,
+    constraintLabel,
+    constraintTone,
+    readyToExtrude: closedProfiles > 0 && openEnds === 0,
+  };
+}
 
 export function sketchStatus(s: SketchShape | null, solved: SolveResult | null, tool?: string, parameters: Readonly<Record<string, number>> = {}): { text: string; warn: boolean } {
   if (!s) return { text: '', warn: false };

@@ -8,7 +8,7 @@ import { slotCentre } from '../sketch/slotCentre';
 import { VertexPlaneSummary } from './VertexPlaneSummary';
 import type { CoordinateIntent } from '../sketch/coordinateFeedback';
 import { SketchRefusalDiagnostic, SketchSolverDiagnostics } from './sketchPresentation';
-import { sketchStatus } from './sketchSettledStatus';
+import { sketchProfileSummary, sketchStatus, type SketchBadgeTone } from './sketchSettledStatus';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { featureLabel } from '@barocss/cad-model/doc';
 import { constructionPlaneIndices, expressionParameterNames, isReservedParameterIdentifier, PARAMETER_NAME } from '@barocss/cad-model/engine';
@@ -360,6 +360,41 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   };
   const solved = useMemo(() => isSettled(s) ? solveShape(s) : null, [s]);
   const status = sketchStatus(s, solved, sketch.tool, constraintDocument.parameters);
+  const profileSummary = useMemo(
+    () => sketchProfileSummary(sketch, solved, constraintDocument.parameters),
+    [sketch, solved, constraintDocument.parameters],
+  );
+  const badgeStyle = (tone: SketchBadgeTone) => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '2px 8px',
+    borderRadius: 999,
+    fontSize: 11,
+    fontWeight: 600,
+    lineHeight: '16px',
+    border: tone === 'ok'
+      ? '1px solid rgba(52, 211, 153, 0.35)'
+      : tone === 'warn'
+        ? '1px solid rgba(251, 191, 36, 0.38)'
+        : tone === 'error'
+          ? '1px solid rgba(248, 113, 113, 0.45)'
+          : '1px solid var(--line-soft, rgba(255,255,255,0.12))',
+    background: tone === 'ok'
+      ? 'rgba(16, 185, 129, 0.14)'
+      : tone === 'warn'
+        ? 'rgba(245, 158, 11, 0.14)'
+        : tone === 'error'
+          ? 'rgba(239, 68, 68, 0.15)'
+          : 'rgba(255, 255, 255, 0.04)',
+    color: tone === 'ok'
+      ? '#6ee7b7'
+      : tone === 'warn'
+        ? '#fcd34d'
+        : tone === 'error'
+          ? '#fca5a5'
+          : 'var(--muted, #9aa0aa)',
+  });
   // A matching ellipse is edited by its definition: its 192 outline points, joints and arc pairs are not listed, and its constraint list is one summary row (plus any non-arc constraint).
   const ell = s?.kind === 'polygon' && !!s.ellipse && !s.pending && ellipseMatches(s);
   const constraints = s && !isSettled(s) ? (ell ? ellipseConstraintRows(inferred(s)) : inferred(s)) : [];
@@ -401,6 +436,28 @@ export function SketchPanel({ sketch, constraintInspection, constraintDocument, 
   return (
     <aside className="card props sk-panel" aria-label="Sketch">
       <div className="card-title">SKETCH · {toolLabel}{sketch.base ? ' · on face' : ''}</div>
+      <div
+        className="sk-status-badges"
+        data-sketch-status-badges
+        aria-label="Sketch profile and constraint status"
+        style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}
+      >
+        <span
+          data-sketch-profile-badge
+          data-sketch-profile-ready={profileSummary.readyToExtrude ? 'true' : 'false'}
+          style={badgeStyle(profileSummary.profileTone)}
+        >
+          {profileSummary.profileLabel}
+        </span>
+        {profileSummary.constraintLabel && (
+          <span
+            data-sketch-dof-badge
+            style={badgeStyle(profileSummary.constraintTone)}
+          >
+            {profileSummary.constraintLabel}
+          </span>
+        )}
+      </div>
       {sketch.associationDetached && <p role="status">Link detached by a geometry or plane edit. This profile is now a snapshot.</p>}
       {onPlace && (() => {
         const anchor = sketch.anchor ?? { kind: 'xy' as const, offset: 0 };
