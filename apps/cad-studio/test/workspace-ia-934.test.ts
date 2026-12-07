@@ -332,7 +332,7 @@ test('Design quick rail exposes 6 essential commands and expands contextual chip
 
   const edgeCtx: Ctx = { doc: twoBodiesDoc, bodies: evaluated.bodies, selection: { ...empty, edges: [{ body: 0, edge: 0 }] } };
   const edgeChips = contextualActionChips(edgeCtx, true).map(c => c.command.id);
-  assert.deepEqual(edgeChips, ['fillet', 'chamfer']);
+  assert.deepEqual(edgeChips, ['fillet', 'chamfer', 'measure']);
 
   const twoBodyCtx: Ctx = { doc: twoBodiesDoc, bodies: evaluated.bodies, selection: { ...empty, bodies: [0, 1] } };
   const twoBodyChips = contextualActionChips(twoBodyCtx, true).map(c => c.command.id);

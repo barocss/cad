@@ -1,5 +1,5 @@
 import { memo, Profiler, Suspense, lazy, useCallback, useMemo, useState } from 'react';
-import { bodyName } from '@barocss/cad-model/app';
+import { bodyName, lookOf, withLook } from '@barocss/cad-model/app';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { useStoreValue, type ValueStore } from '../../state/valueStore';
 import type { HiddenCursorHit } from '../../viewport/hiddenUnderCursor';
@@ -23,7 +23,7 @@ import { createRepeatLastCommandEntry, formatShortcutKbd } from '../repeatComman
 import { StudioNoticeStack } from '../../ui/StudioNoticeStack';
 import { Timeline } from '../../ui/Timeline';
 import { ViewDisplayControls } from '../../ui/ViewDisplayControls';
-import { PALETTE_EXTRA } from '../studioConstants';
+import { emptySel, PALETTE_EXTRA } from '../studioConstants';
 import { shouldShow3dStageChrome } from '../workspaceIa';
 import type { StudioSessionController } from './useStudioSessionController';
 
@@ -342,6 +342,18 @@ export function StudioStageOverlays({
           current={fresh && !busy && !variants.showing && !instanceSel.length}
           onStart={cmd => start(cmd)}
           onStartSketch={requestSketchWorkspace}
+          isolation={{
+            canIsolate: !!(isolationSelection?.length || isolationBodySelection?.length),
+            active: !!(isolatedInstances?.length || isolatedBodyKeys?.length),
+            toggle: toggleIsolateSelection,
+          }}
+          onHideBodies={() => {
+            const picked = selectedBodies(ctx.selection).filter(i => bodies[i]);
+            if (!picked.length) return;
+            const keep = (i: number) => !picked.includes(i) && !lookOf(doc, bodies[i]).hidden;
+            commit(bodies.reduce((d, b, i) => withLook(d, b, { hidden: !keep(i) }), doc));
+            setSelection(emptySel);
+          }}
         />
       )}
 
