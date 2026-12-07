@@ -1068,14 +1068,24 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
     }
   }
 
+  const coerceFinite = (raw: unknown): number | undefined => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return n;
+    }
+    return undefined;
+  };
+
   let normalizedOpacity: number | undefined;
   if (hasOpacity) {
+    const numOpacity = coerceFinite(args.opacity);
     if (args.opacity === null) {
       normalizedOpacity = 1;
       patch.opacity = 1;
-    } else if (typeof args.opacity === 'number' && Number.isFinite(args.opacity) && args.opacity >= 0.1 && args.opacity <= 1) {
-      normalizedOpacity = args.opacity;
-      patch.opacity = args.opacity;
+    } else if (numOpacity !== undefined && numOpacity >= 0.1 && numOpacity <= 1) {
+      normalizedOpacity = numOpacity;
+      patch.opacity = numOpacity;
     } else {
       return fail(state, '[BAD_OPACITY] "opacity" must be a number between 0.1 and 1.');
     }
@@ -1110,9 +1120,11 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
     }
   }
 
-  const parseUnit = (raw: unknown, field: string): number | undefined | { error: string } => {
+  const parseUnit = (raw: unknown, field: string): number | null | undefined | { error: string } => {
     if (raw === undefined) return undefined;
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    if (raw === null) return null;
+    const n = coerceFinite(raw);
+    if (n !== undefined && n >= 0 && n <= 1) return n;
     return { error: `[BAD_PBR] "${field}" must be a number between 0 and 1.` };
   };
   const metallicVal = parseUnit(args.metallic, 'metallic');
@@ -1182,14 +1194,14 @@ async function setMaterialTool(state: ChatState, args: Record<string, unknown>):
       if (typeof normalizedColor === 'string') start.color = normalizedColor as Hex;
       else if (normalizedColor === null && !appearancePreset) start.color = baseRender.defaultAppearance.color;
       if (normalizedOpacity !== undefined) start.opacity = normalizedOpacity;
-      if (metallicVal !== undefined) start.metallic = metallicVal;
-      if (roughnessVal !== undefined) start.roughness = roughnessVal;
+      if (metallicVal !== undefined) start.metallic = metallicVal === null ? baseRender.defaultAppearance.metallic : metallicVal;
+      if (roughnessVal !== undefined) start.roughness = roughnessVal === null ? baseRender.defaultAppearance.roughness : roughnessVal;
       if (clearcoatVal !== undefined) {
-        if (clearcoatVal > 0) start.clearcoat = clearcoatVal;
+        if (clearcoatVal !== null && clearcoatVal > 0) start.clearcoat = clearcoatVal;
         else delete start.clearcoat;
       }
       if (filmVal !== undefined) {
-        if (filmVal > 0) start.film = filmVal;
+        if (filmVal !== null && filmVal > 0) start.film = filmVal;
         else delete start.film;
       }
       if (finishVal !== undefined) {

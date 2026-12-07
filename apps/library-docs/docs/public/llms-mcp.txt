@@ -347,17 +347,17 @@ Edit features. Use face and edge names ("n1.top", "n1.side0|n1.side1") or select
 |---|---|---|
 | `features.command` | `run_command` | command, values?, faces?, edges?, bodies?, point?, expectedRevision? |
 | `features.add` | `add_features` | features: [node] — raw feature nodes (sketches, extrudes, revolves, sweeps, lofts, …) |
-| `features.edit` | `edit_feature` | index, values? \| feature?, expectedRevision? — detachToDistance:true fixes Extrude length; Box corner proposal: absolute X or match to a second vertex (see describe) |
-| `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? — named parameters; bind a feature's value to one |
-| `features.load_rows` | `load_rows` | kind, file, part?, feature? — rows from the person’s conversation file |
+| `features.edit` | `edit_feature` | index, values? \| feature?, expectedRevision? |
+| `features.parameters` | `set_parameters` | add?, set?, rename?, bind?, remove? |
+| `features.load_rows` | `load_rows` | kind, file, part?, feature? |
 | `features.delete` | `delete_feature` | index, expectedRevision? |
-| `features.material` | `set_material` | material?, color?, opacity?, name? (part name only, omit for bulk), appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? |
-| `features.stock` | `set_stock` | file?, remove?, allowance? — the shop's stock list and the allowance |
-| `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? — the shop's stock lengths for frames and the saw's kerf |
-| `features.frame_sections` | `set_frame_sections` | file?, remove? — your section library: rows a frame names by {kind: "library", id} |
-| `features.welds` | `set_welds` | welds?, remove?, beadOwnership? — joint welds and ownership policy |
-| `features.casting` | `set_casting` | machined?, allowance?, shrink?, gate? — casting faces, allowances and gate |
-| `features.batch` | `apply_ops` | ops: [{tool, args, opId?}], dryRun? — several calls all or nothing |
+| `features.material` | `set_material` | material?, color?, opacity?, name?, appearance?, metallic?, roughness?, clearcoat?, finish?, bodies?, part? |
+| `features.stock` | `set_stock` | file?, remove?, allowance? |
+| `features.frame_stock` | `set_frame_stock` | file?, remove?, kerf? |
+| `features.frame_sections` | `set_frame_sections` | file?, remove? |
+| `features.welds` | `set_welds` | welds?, remove?, beadOwnership? |
+| `features.casting` | `set_casting` | machined?, allowance?, shrink?, gate? |
+| `features.batch` | `apply_ops` | ops: [{tool, args, opId?}], dryRun? |
 
 ### `query`: Query
 
@@ -365,12 +365,13 @@ Reads the part without changing it.
 
 | Action | Handler | Arguments and notes |
 |---|---|---|
-| `query.summary` | `get_part_summary` | body?, page? — features and persistent geometry names |
-| `query.inspect` | `inspect` | faces?, edges?, curve?, surface?, guidedFill? — native detail and review pins |
-| `query.measure` | `measure` | a, b? — a face or edge, or the distance and angle between two |
-| `query.mass` | `mass_properties` | bodies? — describe for full area |
-| `query.interference` | `interference` | bodies? — overlap and clearance |
+| `query.summary` | `get_part_summary` | body?, page? |
+| `query.inspect` | `inspect` | faces?, edges?, curve?, surface?, guidedFill? |
+| `query.measure` | `measure` | a, b? |
+| `query.mass` | `mass_properties` | bodies? |
+| `query.interference` | `interference` | bodies? |
 | `query.section` | `section` | axis, at |
+| `query.probe` | `probe_surface` | points? \| x?,y?,z?,dir?, bodies?, all? |
 | `query.native_joints` | `list_native_joints` | body |
 | `query.edge_continuity` | `measure_edge_continuity` | body, edgeId, expectedRevision, curvature? |
 | `query.edge_curvature` | `measure_edge_curvature` | body, edgeId, expectedRevision |

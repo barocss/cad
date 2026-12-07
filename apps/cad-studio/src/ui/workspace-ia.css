@@ -450,8 +450,25 @@
   left: calc(var(--strip-w, 0px) + (100% - var(--strip-w, 0px) - var(--dock-strip-w, 0px)) / 2);
   bottom: calc(var(--corner-h, 36px) + 18px + var(--history-height, 0px));
   max-width: min(860px, max(220px, calc(100% - var(--strip-w, 0px) - var(--dock-strip-w, 0px) - 24px)));
-  padding: 4px 10px;
+  padding: 4px 8px;
+  gap: 5px;
   box-sizing: border-box;
+}
+
+.studio.ia-3panel .timeline.timeline-compact {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.studio.ia-3panel .timeline.timeline-compact .mono,
+.studio.ia-3panel .timeline.timeline-compact .check-inline,
+.studio.ia-3panel .timeline.timeline-compact button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.studio.ia-3panel .timeline.timeline-compact input.dur {
+  width: 42px;
 }
 
 .studio.ia-3panel .timeline.timeline-collapsed {
@@ -460,10 +477,10 @@
 }
 
 .studio.ia-3panel .timeline .scrub {
-  flex: 1 1 110px;
+  flex: 1 1 72px;
   width: auto;
-  min-width: 80px;
-  max-width: 220px;
+  min-width: 48px;
+  max-width: 190px;
 }
 
 /* Left collapsible navigation panel (Tree / Specs / Versions) */
