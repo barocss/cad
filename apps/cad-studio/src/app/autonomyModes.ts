@@ -28,7 +28,7 @@ const MODE_SPECS: readonly {
   {
     level: 3,
     label: 'Auto-Build Safe',
-    description: 'Applies part changes live step-by-step with 1-click Undo; auto-accepts low/medium-risk proposals passing hard checks',
+    description: 'Builds live step-by-step; auto-accepts low/medium-risk safe edits',
   },
   {
     level: 4,
