@@ -420,7 +420,8 @@ button { font: inherit; color: inherit; }
   .tpl-gallery-footer { flex-direction: column; align-items: stretch; }
   .tpl-gallery-save-form { max-width: none; }
 }
-.history .hs.suppressed { opacity: 0.45; text-decoration: line-through; }
+.history .hs.suppressed { opacity: 0.48; text-decoration: line-through; border: 1px dashed rgba(255, 255, 255, 0.24); position: relative; }
+.history .hs-suppressed-mark { position: absolute; right: 1px; bottom: 0; font-size: 9px; line-height: 1; color: var(--muted); pointer-events: none; }
 /* A step storing a reference matched again (or held until one is picked): marked, see engine/references.ts. */
 .history .hs.rematched { box-shadow: inset 0 -2px 0 var(--warn, #e0a030); }
 .refs { position: absolute; left: calc(270px + var(--strip-w, 0px) + (100% - 870px - var(--strip-w, 0px)) / 2); bottom: 64px; transform: translateX(-50%); width: min(520px, calc(100% - 32px)); padding: 10px; z-index: 3; }
@@ -611,9 +612,36 @@ details code { display: block; white-space: pre-wrap; word-break: break-word; fo
 .hs-more { flex: none; color: var(--accent); }
 .history.expanded { flex-wrap: nowrap; overflow-x: auto; }
 .hs.edit { outline: 1px dashed var(--accent); background: var(--accent-soft); color: #f3d98f; }
-.hs.rolled { opacity: 0.35; }
+.hs.rolled { opacity: 0.34; border: 1px dashed rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.03); }
 .marker { width: 4px; height: 26px; border: 0; border-radius: 2px; background: var(--accent); margin: 0 4px; cursor: pointer; }
+.marker.active { width: 5px; box-shadow: 0 0 8px rgba(232, 194, 90, 0.55); }
 .history .marker { flex: none; }
+.history-rollback-banner {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 4px 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 194, 90, 0.45);
+  background: rgba(232, 194, 90, 0.12);
+  color: #f3d98f;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.history-restore-end-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.history-restore-end-btn:hover { filter: brightness(1.06); }
 /* Named contiguous display groups for long modeling histories (#764) */
 .history-shell { display: contents; }
 .history-groups-btn, .history-jump-issue-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; background: #26282c; color: var(--text-2); font-size: 11px; cursor: pointer; white-space: nowrap; }

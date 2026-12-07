@@ -89,7 +89,7 @@ export function StudioStageOverlays({
     commit, commitDrawing, commitRender,
     referencePreview, clearReferencePreview, receiveReferenceLabels,
     dockDocked, layout, hud, render, renderGeometryReady, renderShots, time, setTime, playing, setPlaying, play, videoBusy,
-    exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches,
+    exportRenderVideo, viewport, historyLayout, editNode, highlightedReaders, innerSteps, freeSketches, setRowHover,
     pickProfile, openFromHistory, setHistoryMenu, openHistoryFeature, workspaceModeExit,
     inPlace, askDiscard, setAskDiscard, startInPlace, finishInPlaceSession, cancelInPlaceSession,
     stage, stageProgress, evalProgress, stopStage, cancelWork, ortho, lastMs, cursorSink,
@@ -230,6 +230,14 @@ export function StudioStageOverlays({
               openHistoryFeature,
               rememberFocus: workspaceModeExit.rememberFocus,
               takeFocus: workspaceModeExit.takeFocus,
+              onHoverNode: nodeIndex => {
+                if (nodeIndex === null) { setRowHover(null); return; }
+                const directIdx = bodies.findIndex(b => refOf(b)?.node === nodeIndex);
+                if (directIdx >= 0) { setRowHover(directIdx); return; }
+                // For modifier features (hole, fillet, chamfer, shell, etc.), highlight the body they belong to.
+                const fallbackIdx = bodies.length === 1 && nodeIndex < (marker ?? doc.nodes.length) ? 0 : -1;
+                setRowHover(fallbackIdx >= 0 ? fallbackIdx : null);
+              },
             }}
           />
         )}
