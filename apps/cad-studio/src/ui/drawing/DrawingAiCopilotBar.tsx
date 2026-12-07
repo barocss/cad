@@ -68,11 +68,12 @@ export function DrawingAiCopilotBar({
 
   return (
     <div className="card dw-ai-bar" role="toolbar" aria-label="AI Drawing actions">
-      <div className="dw-ai-group">
+      <div className="dw-ai-group" data-ai-group="primary">
         <button
           type="button"
-          className="dw-ai-btn"
+          className="dw-ai-btn font-semibold"
           data-ai-action="auto-dim"
+          data-ai-tier="primary"
           disabled={busy || (!canAutoDimension && !autoDimAiOnly)}
           aria-label={autoDimAiOnly ? 'Ask AI to Auto-Dim' : 'Auto-Dim'}
           data-tip={autoDimAiOnly ? 'Ask AI to Auto-Dim' : 'Auto-Dim'}
@@ -92,8 +93,9 @@ export function DrawingAiCopilotBar({
         {canAutoDimension && onAskDrawingAi && (
           <button
             type="button"
-            className="dw-ai-btn dw-ai-sub"
+            className="dw-ai-btn dw-ai-sub opacity-80 hover:opacity-100"
             data-ai-action="auto-dim-ai"
+            data-ai-tier="secondary"
             disabled={busy}
             aria-label="Ask AI for layout & dimensioning"
             data-tip="Ask AI to lay out & dimension"
@@ -125,8 +127,9 @@ export function DrawingAiCopilotBar({
           <>
             <button
               type="button"
-              className="dw-ai-btn warn"
+              className="dw-ai-btn warn font-semibold"
               data-ai-action="fix-issues"
+              data-ai-tier="primary"
               disabled={busy}
               aria-label={`Fix ${issueCount} ${issueWord}`}
               data-tip={`Fix ${issueCount} ${issueWord}`}
@@ -141,8 +144,9 @@ export function DrawingAiCopilotBar({
             {onAskDrawingAi && (
               <button
                 type="button"
-                className="dw-ai-btn dw-ai-sub"
+                className="dw-ai-btn dw-ai-sub opacity-80 hover:opacity-100"
                 data-ai-action="ask-ai-fix"
+                data-ai-tier="secondary"
                 disabled={busy}
                 aria-label="Ask AI to fix issues"
                 data-tip="Ask AI to fix"
@@ -176,8 +180,9 @@ export function DrawingAiCopilotBar({
 
       <button
         type="button"
-        className="dw-ai-btn accent"
+        className="dw-ai-btn dw-ai-sub opacity-85 hover:opacity-100"
         data-ai-action="gdt-review"
+        data-ai-tier="secondary"
         disabled={busy || !onAskDrawingAi}
         aria-label="AI GD&T & Review"
         data-tip="AI GD&T & Review"
