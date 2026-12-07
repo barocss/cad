@@ -1,54 +1,70 @@
-# Booleans, patterns & precision placement
+# Booleans, Patterns, Transform & Direct Face Editing
 
-Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply features across rows, rings, and grids with **Linear pattern**, **Circular pattern**, and **Mirror**, and position assemblies to exact faces with **Align**, **Move**, and **Rotate**.
+Combine solids with **Union**, **Subtract**, and **Intersect**; multiply bodies and cuts along lines, circles, grids, regions, and 3D curves; align and mirror parts; and reshape native B-rep faces directly in feature history with **Offset face**, **Transform face**, **Replace face**, and **Delete face**.
 
 <ModelingVideo
-  src="/videos/studio/modeling/booleans-patterns-walkthrough.mp4"
-  poster="/shots/studio/modeling/booleans-patterns.jpg"
-  caption="Patterns & Booleans walkthrough: starting blanks → Linear fin array & Circular bolt ring → Union heatsink & Subtracted 6-bolt flange."
+  src="/videos/studio/modeling/booleans-patterns-deep-dive.mp4"
+  poster="/shots/studio/modeling/part3-deep/stage-01-linear-circular-pattern.jpg"
+  caption="Patterns & Direct Face Edit deep dive: Linear pattern (Total span) → Circular pattern with live 3D center puck & 300° spread arc → Transform face (Rotate) ramping a solid top face."
 />
 
-## When to use these tools
+## 1. Booleans & Pattern command reference
 
-- Use **Linear pattern** (<kbd>P</kbd>) and **Circular pattern** when repeating identical fins, ribs, bosses, or bolt-hole cutter tools — editing the original seed updates every copy automatically.
-- Use **Union** (<kbd>U</kbd>) to fuse overlapping bodies into one watertight solid, **Subtract** (<kbd>D</kbd>) to carve pockets or patterned hole sets with a tool body, and **Intersect** (<kbd>I</kbd>) to keep only the overlapping volume.
-- Use **Mirror** (<kbd>M</kbd>) to duplicate symmetric halves across `XY`, `XZ`, or `YZ`.
-- Use **Align** (<kbd>A</kbd>) and **Move** (<kbd>G</kbd>) / **Rotate** (<kbd>R</kbd>) when mating faces flush, centering between two faces, or distributing multiple bodies evenly.
-
-## Selection preconditions
-
-| Command | Shortcut | Select before clicking | Notes |
+| Command | Ribbon / shortcut | Selection precondition | Key HUD options |
 |---|---|---|---|
-| **Union** | <kbd>U</kbd> | 2 overlapping solid bodies (<kbd>Shift</kbd>-click) | Bodies must overlap in volume (not just touch along an edge or point) |
-| **Subtract** | <kbd>D</kbd> | Target solid first, then tool solid (<kbd>Shift</kbd>-click) | Patterned bodies work directly as a single multi-piece tool |
-| **Intersect** | <kbd>I</kbd> | 2 overlapping solid bodies | Keeps shared intersection volume |
-| **Linear pattern** | <kbd>P</kbd> | 1 body | Set axis (`X`/`Y`/`Z`), **Spacing**, and **Count** |
-| **Circular pattern** | — | 1 body | Set axis (`X`/`Y`/`Z`), **Angle**, **Count**, and pivot point |
-| **Mirror** | <kbd>M</kbd> | 1 body | Choose mirror plane (`XY`, `XZ`, `YZ`) and whether to keep the original |
-| **Align** | <kbd>A</kbd> | 1 source face on the body to move, then 1 target face | Supports flush or coplanar mating with optional gap and in-plane spin |
+| **Union** / **Subtract** / **Intersect** | **Solid** | 2+ overlapping solid bodies (pick target first, cutter second for **Subtract**) | Combines overlapping solids into a single watertight B-rep |
+| **Linear pattern** | **Solid** (<kbd>P</kbd>) | 1 body | **Direction** (`X`, `Y`, `Z`), **Distance mode** (`Spacing`, `Total span`), **Spacing** / **Total span**, **Count**, **Result** (`One body`, `Separate bodies`, or `Join to plate` on a boss), live 3D spacing & count handles |
+| **Circular pattern** | **Solid** | 1 body | **Axis** (`Z`, `X`, `Y`), **Count** (`2–36`), **Spread over** (`1°–360°`), **Axis at X** / **Axis at Y**, **Result** (`One body`, `Separate bodies`), live 3D center puck & arc handle |
+| **Curve pattern** | <kbd>Space</kbd> palette | 1 body + direct or sketch curve | **Guide curve**, **Spacing mode** (`Count`, `Spacing (mm)`), host-face orientation |
+| **Mirror** | **Solid** (<kbd>M</kbd>) | 1 body | Reflect across a coordinate plane or picked flat face with live drag arrow |
+| **Duplicate** | **Solid** (<kbd>⌘D</kbd>) | 1 body | Independent body copy with live puck/arrow translation |
+| **Linear cut pattern** / **Rectangular cut pattern** / **Fill cut pattern** / **Path cut pattern** | <kbd>Space</kbd> palette | Existing cut feature | Repeats a boolean cut along 1 axis, 2 global axes, a straight XY boundary mask (`≤ 16` vertices), or an open polyline / planar quadratic curve |
 
-## Step-by-step in Studio: finned heatsink + 6-bolt flanged hub
+![Stage 1: Six-fin heatsink built with Linear pattern (Total span = 48 mm) beside a live Circular pattern preview (6 bosses over 300°) showing the 3D center puck and spread arc handle](/shots/studio/modeling/part3-deep/stage-01-linear-circular-pattern.jpg)
+
+## 2. Transform & Alignment tools (**Move & Align**)
+
+Open the **Transform** split menu in the **Solid** ribbon to position bodies precisely without breaking feature history:
+
+- **Move**, **Rotate**, and **Scale** — translate, spin, or scale a body about its center with live 3D gizmos or numeric inputs.
+- **Align** (<kbd>A</kbd>) and **Distribute** — line up faces/edges/bounds across multiple bodies or space bodies evenly along an axis.
+- **Snap Move / Copy** — snap a source face or point directly onto a target face with optional copy mode.
+- **Center between faces** — place a body midway between two parallel reference faces.
+- **Place on face** — orient and seat a body directly onto a picked planar or curved face.
+
+## 3. Direct Face Editing (**Face tools**)
+
+Use the **Face tools** split menu in the **Solid** ribbon to modify existing solid faces parametrically in history — ideal for quick engineering revisions, clearance adjustments, or imported STEP geometry:
+
+| Command | Selection precondition | Key HUD options & behavior |
+|---|---|---|
+| **Offset face** | 1+ faces on a solid | Moves planar, cylindrical, or conical faces along their outward/inward normal and re-intersects adjacent walls |
+| **Transform face** | 1+ faces on a solid | **Mode** = **Translate** (**Offset X** / **Offset Y** / **Offset Z**), **Rotate** (**Pivot X** / **Pivot Y** / **Pivot Z**, **Axis X** / **Axis Y** / **Axis Z**, **Angle**), or **Normal offset** (**Normal distance**) |
+| **Replace face** | 1 source face + reference plane/face | Extends or trims the solid so the source face conforms cleanly to a new target plane |
+| **Delete face** | 1+ faces (for example a pocket, fillet, or boss face set) | Removes the picked faces and heals the surrounding faces back into a closed solid |
+
+![Stage 2: Transform face live preview in Rotate mode tilting a flat top face by 18° around Pivot (-24, 0, 24) and Axis Y into a ramped wedge](/shots/studio/modeling/part3-deep/stage-02-direct-face-transform.jpg)
+
+## Step-by-step showcase: finned heatsink + 6-bolt flanged hub
 
 ### 1. Build the seed solids
 
-1. On the left (`X = -75.. -11`), create the `64 × 52 × 6` mm heatsink base plate and one `4 × 46 × 22` mm cooling fin seated `1 mm` into the top of the base (`Z = 5..27`) so the upcoming **Union** overlaps cleanly in volume.
-2. On the right (`center = [42, 0]`), create a Ø64 × 10 mm flange cylinder and a concentric Ø28 × 16 mm raised hub (`Z = 8..24`, overlapping `2 mm` into the flange).
+1. Sketch the heatsink base (`60 × 36` mm) and **Extrude** `6` mm, then sketch one fin (`3 × 34` mm) on its top face and **Extrude** `18` mm as a **New body**.
+2. Alongside it, build a Ø62 mm × `8` mm flange disc, a Ø30 mm × `22` mm central hub, and a single Ø6 mm bolt-hole cutter cylinder at radius `22` mm.
 
 ![Step 1: Heatsink base with one seed fin on the left and concentric flange plus hub cylinders on the right](/shots/studio/modeling/patterns-step1-base.jpg)
 
 ### 2. Pattern the fins and bolt-hole cutters
 
-1. Select the single cooling fin, press <kbd>P</kbd> (**Linear pattern**), choose axis `X`, set spacing to `9` mm and count to `7`, and click **Apply**.
-2. Select the flange and hub together, press <kbd>U</kbd> (**Union**) to merge them into one solid.
-3. Create one Ø7 mm cutter cylinder at `(65, 0, -2)` with height `14` mm (passing cleanly above and below the 10 mm flange), select it, and run **Circular pattern** around `Z` with pivot `(42, 0, 0)`, angle `60°`, and count `6`.
+1. Select the seed fin and run **Linear pattern** (`Count: 7`, `Spacing: 8` mm along `X`).
+2. Select the bolt-hole cutter cylinder and run **Circular pattern** (`Axis: Z`, `Count: 6`, `Spread over: 360°`, `Axis at X: 54`, `Axis at Y: 0`).
 
 ![Step 2: Seven linearly patterned heatsink fins on the left and six circular-patterned bolt-hole cutter tools around the flange hub on the right](/shots/studio/modeling/patterns-step2-patterns.jpg)
 
 ### 3. Combine with Union & Subtract, then drill the center bore
 
-1. <kbd>Shift</kbd>-click the heatsink base and the 7-fin pattern, then press <kbd>U</kbd> (**Union**) to fuse all 7 fins into a single monolithic heatsink solid.
-2. <kbd>Shift</kbd>-click the merged flange hub first and the 6-cylinder bolt ring second, then press <kbd>D</kbd> (**Subtract**) to carve all six bolt holes in one boolean step.
-3. Select the top face of the hub, press <kbd>H</kbd> (**Hole**), and drill a Ø14 mm **Through** center bore at `(42, 0)`.
+1. **Union** the heatsink base with the 7 patterned fins into one monolithic heatsink solid.
+2. **Union** the flange disc and central hub, then **Subtract** the 6 circular-patterned bolt-hole cutters and bore a Ø14 mm through-hole down the hub axis.
 
 ![Step 3: Completed monolithic 7-fin heatsink and 6-bolt flanged hub with center bore](/shots/studio/modeling/booleans-patterns.jpg)
 
@@ -57,17 +73,21 @@ Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply
 ```json
 {
   "features": [
-    { "kind": "box", "id": "hs_base", "origin": [-75, -26, 0], "width": 64, "depth": 52, "height": 6 },
-    { "kind": "box", "id": "fin0", "origin": [-72, -23, 5], "width": 4, "depth": 46, "height": 22 },
-    { "kind": "linear-pattern", "id": "fins", "parent": "fin0", "direction": [1, 0, 0], "spacing": 9, "count": 7 },
-    { "kind": "union", "id": "heatsink", "left": "hs_base", "right": "fins" },
-    { "kind": "cylinder", "id": "flange_raw", "center": [42, 0, 0], "radius": 32, "height": 10 },
-    { "kind": "cylinder", "id": "hub", "center": [42, 0, 8], "radius": 14, "height": 16 },
-    { "kind": "union", "id": "flange_hub", "left": "flange_raw", "right": "hub" },
-    { "kind": "cylinder", "id": "bolt_tool", "center": [65, 0, -2], "radius": 3.5, "height": 14 },
-    { "kind": "circular-pattern", "id": "bolt_ring", "parent": "bolt_tool", "axis": "z", "angle": 60, "count": 6, "pivot": [42, 0, 0] },
-    { "kind": "difference", "id": "flange_bolted", "parent": "flange_hub", "tool": "bolt_ring" },
-    { "kind": "hole", "id": "center_bore", "parent": "flange_bolted", "center": [42, 0], "radius": 7 }
+    { "kind": "sketch", "id": "hb_sk", "profile": "rectangle", "min": [-70, -18], "max": [-10, 18] },
+    { "kind": "extrude", "id": "hb", "sketch": "hb_sk", "height": 6 },
+    { "kind": "sketch", "id": "fin_sk", "profile": "rectangle", "min": [-66, -17], "max": [-63, 17], "plane": { "origin": [0, 0, 6], "normal": [0, 0, 1], "xAxis": [1, 0, 0] } },
+    { "kind": "extrude", "id": "fin0", "sketch": "fin_sk", "height": 18 },
+    { "kind": "linear-pattern", "id": "fins", "target": "fin0", "axis": "x", "count": 7, "spacing": 8 },
+    { "kind": "union", "id": "heatsink", "a": "hb", "b": "fins" },
+    { "kind": "sketch", "id": "fl_sk", "profile": "circle", "center": [54, 0], "radius": 31 },
+    { "kind": "extrude", "id": "flange", "sketch": "fl_sk", "height": 8 },
+    { "kind": "sketch", "id": "hub_sk", "profile": "circle", "center": [54, 0], "radius": 15, "plane": { "origin": [0, 0, 8], "normal": [0, 0, 1], "xAxis": [1, 0, 0] } },
+    { "kind": "extrude", "id": "hub", "sketch": "hub_sk", "height": 14 },
+    { "kind": "union", "id": "flange_hub", "a": "flange", "b": "hub" },
+    { "kind": "sketch", "id": "bolt_sk", "profile": "circle", "center": [76, 0], "radius": 3 },
+    { "kind": "extrude", "id": "bolt0", "sketch": "bolt_sk", "height": 12 },
+    { "kind": "circular-pattern", "id": "bolts", "target": "bolt0", "axis": "z", "center": [54, 0], "count": 6, "angle": 360 },
+    { "kind": "subtract", "id": "hub_bolted", "a": "flange_hub", "b": "bolts" }
   ]
 }
 ```
@@ -76,10 +96,11 @@ Combine bodies cleanly with **Union**, **Subtract**, and **Intersect**, multiply
 
 | Symptom / refusal | Why it happened | How to fix |
 |---|---|---|
-| **Union** leaves two separate bodies or refuses non-manifold contact | Solids touch only along a coplanar face, edge, or vertex with zero overlap | Extend one solid `0.5–1.0 mm` into the other before running **Union** |
-| **Subtract** leaves a thin paper skin on the top/bottom face | Cutter height ends exactly coplanar with the target face (`Z = 0` or `Z = 10`) | Overshoot cutter tools past both entry and exit faces (e.g., `Z = -2..12` for a `0..10` plate) |
-| **Circular pattern** overlaps copies | `angle × count > 360°` or copies intersect each other | Set `angle = 360 / count` (e.g., `60°` for 6 copies) |
+| **Union** refuses with disjoint bodies | The two picked bodies do not touch or overlap | Overlap by `≥ 0.01` mm (or seat one sketch directly on the target face) before combining |
+| **Subtract** removes the wrong body | Cutter and target were picked in reverse order | Click the base body first, then <kbd>Shift</kbd>-click the cutter tool second |
+| **Transform face** refuses on large rotation angles | The rotated plane crosses an adjacent face edge and inverts a side wall | Reduce **Angle** or move **Pivot X** / **Pivot Y** / **Pivot Z** to the edge you want to hinge about |
+| **Delete face** cannot heal the gap | Surrounding faces do not intersect cleanly to close the void | Select all faces of the feature together (for example every wall of a slot or fillet chain) |
 
 ## Next playbook
 
-Continue to [Freeform NURBS surfacing & SubD](/studio/modeling/surfacing-subd).
+Continue to [Loft, Sweep & Pipe](/studio/modeling/loft-sweep-pipe).
