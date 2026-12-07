@@ -5,6 +5,14 @@ For joint timing, pose sampling and the boundary with dynamics, see [Robot motio
 An assembly whose mates leave motion free is a mechanism. The **Joints** card reads it as a robot: links, joints and
 their limits. You can move it, check it and export it for simulators.
 
+<ModelingVideo
+  src="/videos/studio/robots-kinematics-deep-dive.mp4"
+  poster="/shots/studio/phase4-deep/stage-04-robot-6r-live-motion.jpg"
+  caption="6R Robot Arm live kinematics walkthrough: articulating six revolute joints in the Assemble workspace with real-time gravity holding torque (N·mm) and joint-limit readouts."
+/>
+
+![Live 6R robot arm in the Assemble workspace showing all six Revolute joints, Pose (degree) controls, live gravity holding torques (N·mm), velocity limits, and motion timeline](/shots/studio/phase4-deep/stage-04-robot-6r-live-motion.jpg)
+
 ## The joint tree
 
 Each pair of parts with mates between them is one joint. The kind of joint is read from the motion the mates leave

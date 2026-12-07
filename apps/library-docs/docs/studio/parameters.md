@@ -4,6 +4,27 @@ A parameter is a named size the part depends on, such as `C = 3`. A feature's va
 the parameter changes every feature that uses it. A configuration is a saved set of parameter values, applied in one
 step.
 
+<ModelingVideo
+  src="/videos/studio/parameters-deep-dive.mp4"
+  poster="/shots/studio/phase4-deep/stage-01-parameters-live-drive.jpg"
+  caption="Parameters & Configurations walkthrough: live slider scrubbing with 3D Diff and one-click switching between Compact, Standard, and Heavy-duty configurations."
+/>
+
+## Interactive controls in the Parameters dock
+
+Open **Parameters** in the top bar (or switch to the **Specs** tab in the left dock) to inspect and scrub all named dimensions live:
+
+| Control | What it does |
+|---|---|
+| **Filter name or expression…** | Narrow long parameter tables by name or expression fragment |
+| **Batch** | Stage multiple parameter edits together before running a single regeneration pass |
+| **Sliders** | Toggle inline min/max range sliders beneath every parameter for real-time scrubbing |
+| **3D Diff** | Highlight geometric deltas in the viewport while scrubbing or switching configurations |
+| `ƒ= 1×` | Reverse-reference usage count; click to inspect and select every consuming feature or dimension |
+| **CONFIGURATIONS** (**Apply** / **Save**) | Switch the entire parameter table in one click (the active set is marked with `· now`) or store the current values under **Save these values as…** |
+
+![Live Parameters and Configurations dock showing Batch, Sliders, 3D Diff, four active parameter sliders, and Compact / Standard / Heavy-duty presets](/shots/studio/phase4-deep/stage-01-parameters-live-drive.jpg)
+
 ## Named sizes
 
 Open **Parameters** in the top bar:
