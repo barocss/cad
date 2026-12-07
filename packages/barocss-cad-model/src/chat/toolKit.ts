@@ -1,6 +1,7 @@
 // The chat tools' shared kit (R3, split from chat/tools.ts): the state a call acts on, its outcome, the per-call
 // flags, and the helpers every handler uses — accept (evaluate a candidate, or refuse it) and fail (a refusal).
 import { refOf, shownFields, type Field, type Values } from '../app/commands';
+import { lookOf } from '../app/bodies';
 import { featureLabel, type StudioDoc } from '../engine/doc';
 import type { BodyResult } from '../engine/evaluate';
 import type { Evaluate } from '../engine/evalMemo';
@@ -50,8 +51,9 @@ export const json = (v: unknown) => JSON.stringify(v);
 export function describeBodies(doc: StudioDoc, bodies: BodyResult[], detail: boolean, cap = 120, page = 1) {
   return bodies.map(b => {
     const ref = refOf(b), node = doc.nodes[ref.node], m = b.mesh;
+    const ownName = lookOf(doc, b).name;
     const out: Record<string, unknown> = {
-      key: b.key, made_by: node ? `${ref.node}: ${featureLabel(node, ref.node, doc.nodes)}` : undefined, ...(b.idealModel ? { ideal_model: b.idealModel } : {}),
+      key: b.key, ...(ownName ? { name: ownName } : {}), made_by: node ? `${ref.node}: ${featureLabel(node, ref.node, doc.nodes)}` : undefined, ...(b.idealModel ? { ideal_model: b.idealModel } : {}),
       volume: b.volume === null ? null : r3(b.volume), bounds: { min: v3(m.bounds.min), max: v3(m.bounds.max) },
       ...(b.sweepFit ? { sweep_fit: b.sweepFit } : {}),
       face_count: m.faces.length, edge_count: m.edges.length,

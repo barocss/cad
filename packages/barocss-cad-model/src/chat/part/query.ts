@@ -48,17 +48,29 @@ async function getPartSummaryTool(state: ChatState, args: Record<string, unknown
   const compactLargeFeatures = responseFormat !== 'detailed' && responseFormat !== 'concise' && (
     rawFeatures.length > 60 || (fullFeatures !== null && json(fullFeatures).length > 16_000)
   );
-  const featureList = responseFormat === 'concise' || compactLargeFeatures
-    ? rawFeatures.map(f => ({
+  const tailOnlyFeatures = responseFormat !== 'detailed' && rawFeatures.length > 150;
+  const featureCounts = tailOnlyFeatures
+    ? rawFeatures.reduce<Record<string, number>>((acc, f) => {
+        acc[f.node.kind] = (acc[f.node.kind] ?? 0) + 1;
+        return acc;
+      }, {})
+    : null;
+  const compactFeatures = responseFormat === 'concise' || compactLargeFeatures || tailOnlyFeatures
+    ? (tailOnlyFeatures ? rawFeatures.slice(-40) : rawFeatures).map(f => ({
         index: f.index, label: f.label, kind: f.node.kind,
         ...(f.node.kind === 'sketch' ? { id: featureId(state.doc.nodes, f.index) } : {}),
       }))
     : fullFeatures!;
   const notes: string[] = [];
   if (many && !only) notes.push('Faces and edges are listed per body: call again with {"body": key}.');
-  if (compactLargeFeatures) notes.push('Raw feature nodes omitted to stay within tool output limits: call query.edit_fields {"index": i} or pass response_format: "detailed".');
+  if (tailOnlyFeatures) {
+    notes.push(`Showing last ${compactFeatures.length} of ${rawFeatures.length} features (counts in feature_counts) to stay within tool output limits: call query.edit_fields {"index": i} or pass response_format: "detailed".`);
+  } else if (compactLargeFeatures) {
+    notes.push('Raw feature nodes omitted to stay within tool output limits: call query.edit_fields {"index": i} or pass response_format: "detailed".');
+  }
   const body = { feature_count: state.doc.nodes.length, facts: factsOf(state.doc, state.bodies), parameters: state.doc.parameters,
-    features: featureList,
+    ...(featureCounts ? { feature_counts: featureCounts } : {}),
+    features: compactFeatures,
     ...(recovery ? { held_finish_recovery: recovery } : {}),
     ...(curves.length ? { direct_curves: curves } : {}),
     ...(surfaces.length ? { direct_surfaces: surfaces } : {}),
