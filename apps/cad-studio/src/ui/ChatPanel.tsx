@@ -34,6 +34,15 @@ import { ProposalLink } from '@/components/ai/proposal';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Icon } from './atoms';
 import { isVariantExplorerPrompt } from '../state/useVariantExplorer';
+import {
+  createQueuedTurn,
+  enqueueTurn,
+  formatQueueSummary,
+  popNextQueuedTurn,
+  prependSteerTurn,
+  removeQueuedTurn,
+  type QueuedChatTurn,
+} from '../chat/chatQueue';
 import { InfoTip } from './InfoTip';
 import { LocalParametricCopilotPane } from './LocalParametricCopilotPane';
 import { cadContractAttrs } from './cadContract';
@@ -143,6 +152,9 @@ export function ChatPanel(props: ChatPanelProps) {
   const browserProposal = useBrowserPartProposal(props.browserSummary, props.browserProposal, !!browserSummary?.enabled);
   useEffect(() => { props.onRunning?.(running); return () => props.onRunning?.(false); }, [running]);
   const [text, setText] = useState('');
+  const [queue, setQueue] = useState<QueuedChatTurn[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const drainingQueue = useRef(false);
   const [copilotMode, setCopilotMode] = useState<'agent' | 'instant'>('agent');
   const [taskFinding, setTaskFinding] = useState<TaskRunFindingSelection>();
   const [runStatuses, setRunStatuses] = useState<ReadonlyMap<string, TaskRunStatus>>(() => new Map());
@@ -209,13 +221,60 @@ export function ChatPanel(props: ChatPanelProps) {
       }
     }
   };
+  const hasDraft = Boolean(text.trim() || images.length || rowFiles.length || includeViewport);
+
+  const captureDraftAsQueuedTurn = (): QueuedChatTurn | null => {
+    if (!status?.enabled || props.blocked || !hasDraft) return null;
+    const limit = chat.imageLimitNotice(images.length);
+    if (limit) { chat.notice(limit); return null; }
+    const item = createQueuedTurn({
+      text,
+      images,
+      rowFiles,
+      chips,
+      includeViewport,
+    });
+    setText(''); setImages([]); setRowFiles([]); setIncludeViewport(false);
+    return item;
+  };
+
+  const dispatchQueuedItem = (item: QueuedChatTurn) => {
+    if (isVariantExplorerPrompt(item.text)) props.onExploreVariants?.(item.text);
+    void chat.send(item.text, [...item.images], [...item.rowFiles], [...item.chips], {
+      includeViewport: item.includeViewport,
+    });
+  };
+
+  // Auto-drain pending queue items sequentially whenever the active turn settles (unless paused via manual Stop).
+  useEffect(() => {
+    if (running || queuePaused || !queue.length || !status?.enabled || props.blocked || drainingQueue.current) return;
+    const { next, rest } = popNextQueuedTurn(queue);
+    if (!next) return;
+    drainingQueue.current = true;
+    setQueue(rest);
+    if (isVariantExplorerPrompt(next.text)) props.onExploreVariants?.(next.text);
+    void chat.send(next.text, [...next.images], [...next.rowFiles], [...next.chips], {
+      includeViewport: next.includeViewport,
+    }).finally(() => {
+      drainingQueue.current = false;
+    });
+  }, [running, queuePaused, queue, status?.enabled, props.blocked]);
+
   const send = () => {
-    if (running || !status?.enabled || props.blocked || (!text.trim() && !images.length && !rowFiles.length && !includeViewport)) return;
+    if (!status?.enabled || props.blocked || !hasDraft) return;
+    if (running) {
+      const item = captureDraftAsQueuedTurn();
+      if (!item) return;
+      setQueuePaused(false);
+      setQueue(prev => enqueueTurn(prev, item));
+      return;
+    }
     const limit = chat.imageLimitNotice(images.length);
     if (limit) { chat.notice(limit); return; }
     const typed = text, attached = images, rows = rowFiles, withViewport = includeViewport;
     if (isVariantExplorerPrompt(typed)) props.onExploreVariants?.(typed);
     const approval = props.approvalAttachment, faceDiagnosis = props.faceDiagnosis;
+    setQueuePaused(false);
     void chat.send(typed, attached, rows, chips, { taskFinding, approval, faceDiagnosis, includeViewport: withViewport, onAdmitted: () => {
       setText(''); setImages([]); setRowFiles([]); setIncludeViewport(false);
     } }).then(sent => {
@@ -225,11 +284,42 @@ export function ChatPanel(props: ChatPanelProps) {
     });
   };
 
+  /** Interrupt the active turn (keeping geometry built so far) and immediately run the current draft or queued item next. */
+  const steer = (existing?: QueuedChatTurn) => {
+    if (!status?.enabled || props.blocked) return;
+    const item = existing ?? captureDraftAsQueuedTurn();
+    if (!item) return;
+    if (!running) {
+      if (existing) setQueue(prev => removeQueuedTurn(prev, existing.id));
+      setQueuePaused(false);
+      dispatchQueuedItem(item);
+      return;
+    }
+    setQueuePaused(false);
+    setQueue(prev => prependSteerTurn(prev, item));
+    chat.stop();
+  };
+
+  const stopActiveTurn = () => {
+    if (queue.length > 0) setQueuePaused(true);
+    chat.stop();
+  };
+
+  const editQueued = (item: QueuedChatTurn) => {
+    setQueue(prev => removeQueuedTurn(prev, item.id));
+    setText(prev => (prev.trim() ? `${item.text}\n${prev}` : item.text));
+    if (item.images.length) setImages(prev => [...item.images, ...prev].slice(0, 4));
+    if (item.rowFiles.length) setRowFiles(prev => [...item.rowFiles, ...prev]);
+    if (item.includeViewport) setIncludeViewport(true);
+  };
+
   const newConversation = () => {
     imageDraftGeneration.current++;
     setImages([]);
     setIncludeViewport(false);
     setRowFiles([]);
+    setQueue([]);
+    setQueuePaused(false);
     setTaskFinding(undefined);
     if (props.approvalAttachment) props.onClearApprovalAttachment?.(props.approvalAttachment);
     if (props.faceDiagnosis) props.onClearFaceDiagnosis?.(props.faceDiagnosis);
@@ -243,7 +333,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return (
     <aside className="card chat" aria-label="Chat"
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-      onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled && !running) void attach(e.dataTransfer.files); }}>
+      onDrop={e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); if (enabled) void attach(e.dataTransfer.files); }}>
       <div className="card-title">CHAT
         <Button
           type="button"
@@ -417,23 +507,83 @@ export function ChatPanel(props: ChatPanelProps) {
       </div>}
       {!!chips.length && <div className="chat-chips" aria-label="Selection sent as context">{chips.map(c => <span key={c.name} className="chat-chip" title={`Selected ${c.kind} sent as context`}>{c.name}
         <button type="button" aria-label={`Leave out ${c.name}`} onClick={() => setDropped(d => [...d, c.name])}><Icon name="close" small /></button></span>)}</div>}
+      {queue.length > 0 && (
+        <div className="chat-queue" role="region" aria-label="Queued follow-up messages" data-chat-queue="true">
+          <div className="chat-queue-head">
+            <span className="chat-queue-title">
+              Queued ({queue.length}){queuePaused ? ' · paused' : ''}
+            </span>
+            <div className="chat-queue-head-actions">
+              {queuePaused && !running && (
+                <button type="button" className="chat-queue-action" onClick={() => setQueuePaused(false)}>
+                  Resume
+                </button>
+              )}
+              <button type="button" className="chat-queue-action" onClick={() => { setQueue([]); setQueuePaused(false); }}>
+                Clear
+              </button>
+            </div>
+          </div>
+          <ul className="chat-queue-list">
+            {queue.map((item, idx) => (
+              <li key={item.id} className="chat-queue-item" data-chat-queue-item="true">
+                <span className="chat-queue-index">#{idx + 1}</span>
+                <span className="chat-queue-text" title={item.text}>{formatQueueSummary(item)}</span>
+                <button type="button" className="chat-queue-item-btn steer" title="Stop current turn and run this next" onClick={() => steer(item)}>
+                  Steer
+                </button>
+                <button type="button" className="chat-queue-item-btn" title="Move back to input" onClick={() => editQueued(item)}>
+                  Edit
+                </button>
+                <button type="button" className="chat-queue-item-btn" aria-label={`Remove queued message ${idx + 1}`} onClick={() => setQueue(prev => removeQueuedTurn(prev, item.id))}>
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <form className="chat-input chat-composer-card" onSubmit={e => { e.preventDefault(); send(); }}>
         <input ref={fileInput} type="file" accept={`${ACCEPT},application/json,.json`} multiple hidden aria-label="Chat image file" onChange={e => { if (e.target.files) void attach([...e.target.files]); e.target.value = ''; }} />
-        <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled || running} placeholder={props.blocked ?? (enabled ? (props.modeGuidance?.placeholder ?? 'Ask for a part or a change…') : 'Chat is off')}
+        <textarea aria-label="Chat message" rows={2} value={text} disabled={!enabled} placeholder={props.blocked ?? (enabled ? (running ? 'Type follow-up to queue (⌘↵ to Steer now)…' : (props.modeGuidance?.placeholder ?? 'Ask for a part or a change…')) : 'Chat is off')}
           onChange={e => setText(e.target.value)}
           onPaste={e => { const files = [...e.clipboardData.files].filter(f => f.type.startsWith('image/') || /\.json$/i.test(f.name)); if (files.length) { e.preventDefault(); void attach(files); } }}
-          onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          onKeyDown={e => {
+            e.stopPropagation();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && running && hasDraft) {
+              e.preventDefault();
+              steer();
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+          }} />
         <div className="chat-composer-bar">
           <div className="chat-composer-tools">
-            <button type="button" className="tool chat-composer-icon" aria-label="Attach image" title="Attach image or JSON (or paste/drop)" disabled={!enabled || running || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" small /></button>
+            <button type="button" className="tool chat-composer-icon" aria-label="Attach image" title="Attach image or JSON (or paste/drop)" disabled={!enabled || images.length >= 4} onClick={() => fileInput.current?.click()}><Icon name="image" small /></button>
             {props.captureViewport && <button type="button" className={'tool chat-composer-icon' + (includeViewport ? ' on' : '')} aria-label="Include live viewport snapshot" aria-pressed={includeViewport}
               title={includeViewport ? 'Viewport snapshot attached to next send' : 'Attach live viewport snapshot'}
-              disabled={!enabled || running} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" small /></button>}
-            <span className="chat-composer-hint" aria-hidden="true">Enter ↵</span>
+              disabled={!enabled} onClick={() => setIncludeViewport(v => !v)}><Icon name="photo_camera" small /></button>}
+            <span className="chat-composer-hint" aria-hidden="true">{running ? (hasDraft ? '↵ Queue · ⌘↵ Steer' : 'Type to queue…') : 'Enter ↵'}</span>
           </div>
-          {running
-            ? <button type="button" className="chat-stop-btn" onClick={chat.stop}>Stop</button>
-            : <button type="submit" className="primary chat-send-btn" disabled={!enabled || (!text.trim() && !images.length && !rowFiles.length && !includeViewport) || !!props.blocked}>Send</button>}
+          <div className="chat-composer-actions">
+            {running ? (
+              <>
+                {hasDraft && (
+                  <>
+                    <button type="button" className="chat-steer-btn" data-chat-steer-btn="true" title="Stop current turn (keep progress) and run this immediately" disabled={!!props.blocked} onClick={() => steer()}>
+                      Steer
+                    </button>
+                    <button type="submit" className="primary chat-send-btn" data-chat-queue-btn="true" disabled={!!props.blocked}>
+                      Queue
+                    </button>
+                  </>
+                )}
+                <button type="button" className="chat-stop-btn" onClick={stopActiveTurn}>Stop</button>
+              </>
+            ) : (
+              <button type="submit" className="primary chat-send-btn" disabled={!enabled || !hasDraft || !!props.blocked}>Send</button>
+            )}
+          </div>
         </div>
       </form>
         </>
